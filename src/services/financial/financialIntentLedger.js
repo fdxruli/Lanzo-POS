@@ -1,5 +1,6 @@
 import { db, STORES } from '../db/dexie';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
+import { bindCheckoutFinancialIntent } from './checkoutAttemptRecovery';
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
 import { callCloudSyncRpc } from '../sync/cloudSyncProtocolV2';
@@ -875,10 +876,12 @@ const prepareFinancialIntent = async ({
   return { intent, handle };
 };
 
-const persistPreparedFinancialIntent = async (intent) => {
+const persistPreparedFinancialIntent = async (intent, checkoutBinding = null, actorHandle = null) => {
   const table = db.table(STORES.FINANCIAL_INTENTS);
+  const sales = checkoutBinding ? db.table(STORES.SALES) : null;
   try {
-    await db.transaction('rw', table, async () => {
+    await db.transaction('rw', ...(sales ? [table, sales] : [table]), async () => {
+      if (checkoutBinding) await bindCheckoutFinancialIntent({ sales, intent, binding: checkoutBinding, actorHandle });
       if (intent.operationType === 'layaway.payment') {
         const unresolved = await layawayPaymentIntents(table).filter((row) => (
           row.requestPayload.layaway_id === intent.requestPayload.layaway_id
@@ -1176,10 +1179,11 @@ export const executeNewFinancialIntent = async (options) => {
     // The initial owner is written together with the intent. A duplicate
     // allocator can therefore observe an active lease immediately after the
     // unique-K winner exists; it cannot race the first dispatch.
-    await persistPreparedFinancialIntent(leasedIntent);
+    await persistPreparedFinancialIntent(leasedIntent, options.checkoutBinding, prepared.handle);
   } catch (error) {
     if (
-      !error?.isFinancialIntentOwnershipError
+      options?.checkoutBinding
+      || !error?.isFinancialIntentOwnershipError
       || !options?.idempotencyKey
       || !isExplicitSaleFinancialRetry(prepared.intent.operationType)
     ) throw error;

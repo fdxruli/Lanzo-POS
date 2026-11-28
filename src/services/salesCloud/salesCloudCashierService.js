@@ -1192,7 +1192,7 @@ export const salesCloudCashierService = {
     }
   },
 
-  async processCloudCashierSale({ sale, processedItems = [], paymentData = {}, total, licenseDetails = null, restaurantOrder = null, productCatalog = [], batchCatalog = null } = {}) {
+  async processCloudCashierSale({ sale, processedItems = [], paymentData = {}, total, licenseDetails = null, restaurantOrder = null, productCatalog = [], batchCatalog = null, checkoutBinding = null } = {}) {
     const actorHandle = actorRuntimeController.capture();
     actorHandle.assertCurrent('pos');
     const context = await getRuntimeContext();
@@ -1298,6 +1298,7 @@ export const salesCloudCashierService = {
         restaurantSettlement,
         idempotencyKey,
         actorHandle,
+        ...(checkoutBinding ? { checkoutBinding } : {}),
         project: applySalesFinancialResponseProjection
       });
 

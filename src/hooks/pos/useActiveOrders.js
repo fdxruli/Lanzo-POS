@@ -34,6 +34,8 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
+import { checkoutAttemptFields, clearedCheckoutAttempt } from '../../services/financial/checkoutAttemptRecovery';
+import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
   normalizeStableSaleTimestamp,
@@ -687,6 +689,7 @@ export const useActiveOrders = create(
 
         const order = state.activeOrders.get(orderId);
         assertRestaurantCloudTableEditable(order);
+        if (order.isLockedForCheckout) return state;
         const resolvedUpdates = typeof updates === 'function' ? updates(order) : updates;
         if (!resolvedUpdates) return state;
 
@@ -991,6 +994,12 @@ export const useActiveOrders = create(
           await cancelPersistedOrder(orderId, actorHandle, 'Sistema: Orden cancelada desde POS', (receipt) => {
             rememberCancellationReceipt(orderId, receipt);
           });
+        } else if (order?.checkoutDraft === true) {
+          await db.transaction('rw', db.table(STORES.SALES), async () => {
+            const existing = await db.table(STORES.SALES).get(orderId);
+            if (existing?.isLockedForCheckout || existing?.checkoutAttemptId || existing?.checkoutFinancialIntentId) throw new Error('ORDER_CHECKOUT_LOCKED');
+            if (existing?.checkoutDraft === true && existing.status === SALE_STATUS.OPEN) await db.table(STORES.SALES).delete(orderId);
+          });
         }
 
         // Conservar todas las demás ventas, aun con el toggle desactivado.
@@ -1030,6 +1039,12 @@ export const useActiveOrders = create(
         if (order?.isSaved) {
           await cancelPersistedOrder(orderId, actorHandle, 'Sistema: Orden cancelada desde POS', (receipt) => {
             rememberCancellationReceipt(orderId, receipt);
+          });
+        } else if (order?.checkoutDraft === true) {
+          await db.transaction('rw', db.table(STORES.SALES), async () => {
+            const existing = await db.table(STORES.SALES).get(orderId);
+            if (existing?.isLockedForCheckout || existing?.checkoutAttemptId || existing?.checkoutFinancialIntentId) throw new Error('ORDER_CHECKOUT_LOCKED');
+            if (existing?.checkoutDraft === true && existing.status === SALE_STATUS.OPEN) await db.table(STORES.SALES).delete(orderId);
           });
         }
 
@@ -1238,14 +1253,15 @@ export const useActiveOrders = create(
         // Primero agregar órdenes guardadas en BD
         openSales.forEach(sale => {
           ordersMap.set(sale.id, {
-            ...((isRestaurantCloudTableShadow(sale) || isRestaurantCloudTableTerminal(sale)) ? sale : {}),
+            ...((isRestaurantCloudTableShadow(sale) || isRestaurantCloudTableTerminal(sale) || sale.isLockedForCheckout || sale.checkoutDraft || sale.checkoutAttemptId) ? sale : {}),
+            isLockedForCheckout: Boolean(sale.isLockedForCheckout || (sale.checkoutAttemptId && sale.checkoutSaleTimestamp)),
             id: sale.id,
             items: normalizeCartItems(sale.items),
             customer: sale.customerId ? { id: sale.customerId } : null,
             tableData: normalizeTableData(sale.tableData),
             createdAt: resolveImmutableOrderCreatedAt({ durableOrder: sale, fallbackToNow: false }),
             total: sale.total || 0,
-            isSaved: true,
+            isSaved: sale.checkoutDraft !== true,
             folio: sale.folio || null,
             fulfillmentStatus: sale.fulfillmentStatus || 'open',
             revision: normalizeOrderRevision(sale.revision),
@@ -1255,13 +1271,26 @@ export const useActiveOrders = create(
         });
 
         // Luego PRESERVAR órdenes que estaban en localStorage pero no en BD
+        const terminalCheckoutIds = new Set();
+        for (const [id, draft] of persistedOrdersMap) {
+          if (ordersMap.has(id) || (!draft.isLockedForCheckout && !draft.checkoutAttemptId)) continue;
+          const durable = await db.table(STORES.SALES).get(id);
+          if (durable?.status !== SALE_STATUS.CLOSED) continue;
+          const logs = await db.table(STORES.TRANSACTION_LOG).filter(log => log?.saleId === id).toArray();
+          if (hasCommittedCheckoutReceipt({ ...durable, isLockedForCheckout: true }, logs)) terminalCheckoutIds.add(id);
+        }
+        actorHandle?.assertCurrent();
         persistedOrdersMap.forEach((draftOrder, orderId) => {
+          if (terminalCheckoutIds.has(orderId)) return;
           if (pendingTableIds.has(orderId) && draftOrder?.isSaved !== true) return;
           const existing = ordersMap.get(orderId);
 
           if (existing) {
             // A remote snapshot's Cloud version wins over a local session draft.
-            if (isRestaurantCloudTableShadow(existing) || isRestaurantCloudTableTerminal(existing)) return;
+            if (isRestaurantCloudTableShadow(existing) || isRestaurantCloudTableTerminal(existing) || existing.isLockedForCheckout) return;
+            // A recovered draft has authoritative unlocked contents; a stale
+            // locked localStorage copy cannot override them.
+            if (existing.checkoutDraft && (draftOrder.isLockedForCheckout || draftOrder.checkoutAttemptId)) return;
             const newest = selectNewestOrder(draftOrder, existing);
             const selectedOrder = newest.order || existing;
             ordersMap.set(orderId, {
@@ -1277,7 +1306,8 @@ export const useActiveOrders = create(
                 persistedDraft: draftOrder
               }),
               total: selectedOrder.total ?? calculateOrderTotalExact(selectedOrder.items),
-              isSaved: true,
+              isSaved: existing.isSaved,
+              ...(existing.checkoutDraft ? clearedCheckoutAttempt : { isLockedForCheckout: false }),
               folio: selectedOrder.folio ?? existing.folio ?? null,
               fulfillmentStatus: existing.fulfillmentStatus || 'open',
               revision: normalizeOrderRevision(selectedOrder.revision),
@@ -1367,7 +1397,7 @@ export const useActiveOrders = create(
      * @param {string} orderId - ID de la orden a bloquear
      * @returns {Promise<{ success: boolean, reason?: string }>}
      */
-    lockOrderForCheckout: async (orderId) => {
+    lockOrderForCheckout: async (orderId, { checkoutAttemptId = null } = {}) => {
       if (!orderId) return { success: false, reason: 'ID de orden requerido.' };
 
       const state = get();
@@ -1386,6 +1416,7 @@ export const useActiveOrders = create(
         ? actorRuntimeController.capture() : null;
 
       let lockAcquired = false;
+      let lockFields = {};
       let transactionCommitted = false;
       try {
 
@@ -1405,19 +1436,28 @@ export const useActiveOrders = create(
           }
 
           // La orden puede no estar en DB todavía (borrador en memoria)
-          if (existing && existing.isLockedForCheckout === true) {
+          if (existing && (existing.isLockedForCheckout === true || (existing.checkoutAttemptId && existing.checkoutSaleTimestamp) || (existing.status && existing.status !== SALE_STATUS.OPEN))) {
             // Otro dispositivo ya tomó el lock → abortar
             lockAcquired = false;
             return; // Dexie aborta la transacción si lanzamos, usamos flag en su lugar
           }
 
           const lockedAt = new Date().toISOString();
+          lockFields = checkoutAttemptFields(order, checkoutAttemptId, actorHandle, lockedAt);
+          const directDraft = lockFields.checkoutRecoveryVersion ? {
+            items: normalizeCartItems(order.items), total: order.total || 0,
+            customerId: order.customer?.id || order.customerId || null,
+            saleDiscount: order.saleDiscount || null,
+            updatedAt: order.updatedAt || lockedAt, revision: normalizeOrderRevision(order.revision)
+          } : {};
 
           if (existing) {
             await db.table(STORES.SALES).update(orderId, {
               isLockedForCheckout: true,
               lockedAt,
-              checkoutDraft: existing.checkoutDraft ?? !order.isSaved
+              checkoutDraft: existing.checkoutDraft ?? !order.isSaved,
+              ...directDraft,
+              ...lockFields
             });
           } else {
             // La orden aún no fue persistida: la insertamos con el lock ya puesto.
@@ -1433,7 +1473,11 @@ export const useActiveOrders = create(
               deviceId: order.deviceId || getOrderDeviceId(),
               isLockedForCheckout: true,
               lockedAt,
-              checkoutDraft: !order.isSaved
+              checkoutDraft: !order.isSaved,
+              origin: order.origin || null,
+              orderType: order.orderType || null,
+              ...directDraft,
+              ...lockFields
             });
           }
 
@@ -1448,7 +1492,7 @@ export const useActiveOrders = create(
           console.warn(
             `[lockOrderForCheckout] Orden ${orderId} ya está bloqueada por otro proceso.`
           );
-          return { success: false, reason: 'La orden ya está siendo cobrada desde otro dispositivo.' };
+          return { success: false, reason: 'Esta orden tiene un intento de cobro pendiente. Verifica su estado antes de cobrar.' };
         }
 
         // Actualizar memoria en memoria (inmutabilidad)
@@ -1457,7 +1501,8 @@ export const useActiveOrders = create(
         nextOrders.set(orderId, {
           ...order,
           isLockedForCheckout: true,
-          lockedAt
+          lockedAt,
+          ...lockFields
         });
 
         set({
@@ -1487,24 +1532,27 @@ export const useActiveOrders = create(
      * @param {string} orderId - ID de la orden a desbloquear
      * @returns {Promise<{ success: boolean }>}
      */
-    unlockOrder: async (orderId) => {
+    unlockOrder: async (orderId, { expectedAttemptId = null } = {}) => {
       if (!orderId) return { success: false };
 
       const state = get();
 
       try {
-        // Liberar en BD
-        const existing = await db.table(STORES.SALES).get(orderId);
-        if (existing?.checkoutDraft === true && existing.status === (SALE_STATUS.OPEN || 'open')) {
-          // Esta fila se creó solo para coordinar el lock del checkout; no debe
-          // reaparecer como una mesa guardada después de Cancelar.
-          await db.table(STORES.SALES).delete(orderId);
-        } else if (existing) {
-          await db.table(STORES.SALES).update(orderId, {
-            isLockedForCheckout: false,
-            lockedAt: null
-          });
-        }
+        // The same attempt must still own the row. A linked financial
+        // operation cannot be discarded by ordinary modal cleanup.
+        const released = await db.transaction('rw', db.table(STORES.SALES), async () => {
+          const existing = await db.table(STORES.SALES).get(orderId);
+          if (expectedAttemptId && existing?.checkoutAttemptId !== expectedAttemptId) return false;
+          if (existing?.checkoutFinancialIntentId && existing.status === SALE_STATUS.OPEN) return false;
+          if (existing?.status && existing.status !== SALE_STATUS.OPEN) return existing.isLockedForCheckout !== true;
+          if (existing?.checkoutDraft === true && existing.status === SALE_STATUS.OPEN) {
+            await db.table(STORES.SALES).delete(orderId);
+          } else if (existing) {
+            await db.table(STORES.SALES).update(orderId, clearedCheckoutAttempt);
+          }
+          return true;
+        });
+        if (!released) return { success: false, reason: 'CHECKOUT_RECOVERY_PENDING' };
 
         // Liberar en memoria
         const order = state.activeOrders.get(orderId);
@@ -1512,8 +1560,7 @@ export const useActiveOrders = create(
           const nextOrders = new Map(state.activeOrders);
           nextOrders.set(orderId, {
             ...order,
-            isLockedForCheckout: false,
-            lockedAt: null
+            ...clearedCheckoutAttempt
           });
 
           set({

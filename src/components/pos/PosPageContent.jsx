@@ -243,7 +243,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                 <div className="pos-grid">
                     <ProductMenu
                         products={data.menuVisual}
-                        readOnly={isRemoteTableReview}
+                        readOnly={isRemoteTableReview || isCurrentOrderLocked}
                         categories={data.categories}
                         selectedCategoryId={data.activeCategoryId}
                         onSelectCategory={ui.handleSelectCategory}

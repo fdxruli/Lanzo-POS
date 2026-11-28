@@ -432,11 +432,18 @@ const installActiveOrderGuards = ({ useActiveOrders, db, STORES }) => {
             result = await originalLock(orderId, ...args);
             assertCurrent();
             if (result?.success && orderId) {
-              await db.table(STORES.SALES).update(orderId, {
-                checkoutActorKey: handle.actorKey,
-                checkoutActorGeneration: handle.generation,
-                checkoutLockedAt: new Date().toISOString()
-              });
+              const requestedAttempt = args[0]?.checkoutAttemptId;
+              const row = await db.table(STORES.SALES).get(orderId);
+              if (requestedAttempt && (row?.isLockedForCheckout !== true || row.checkoutAttemptId !== requestedAttempt)) {
+                throw new Error('CHECKOUT_ATTEMPT_STALE');
+              }
+              if (!row?.checkoutRecoveryVersion) {
+                await db.table(STORES.SALES).update(orderId, {
+                  checkoutActorKey: handle.actorKey,
+                  checkoutActorGeneration: handle.generation,
+                  checkoutLockedAt: new Date().toISOString()
+                });
+              }
               assertCurrent();
               checkoutOwnership.set(orderId, {
                 orderId,
@@ -454,7 +461,7 @@ const installActiveOrderGuards = ({ useActiveOrders, db, STORES }) => {
             // Compensate only the lock this attempt just acquired; no sale,
             // stock or payment is replayed during authority recovery.
             if ((result?.success || error?.details?.checkoutLockAcquired) && orderId) {
-              try { await compensateAcquiredLock?.(orderId); } catch { /* keep original error */ }
+              try { await compensateAcquiredLock?.(orderId, ...(args[0]?.checkoutAttemptId ? [{ expectedAttemptId: args[0].checkoutAttemptId }] : [])); } catch { /* keep original error */ }
             }
             throw error;
           }
@@ -476,17 +483,25 @@ const installActiveOrderGuards = ({ useActiveOrders, db, STORES }) => {
           assertCurrent();
           if (result?.success && orderId) {
             try {
-              await db.table(STORES.SALES).update(orderId, {
-                checkoutActorKey: null,
-                checkoutActorGeneration: null,
-                checkoutLockedAt: null
-              });
+              // Attempt-aware raw unlock already clears the durable owner.
+              // Never overwrite an intervening checkout's ownership.
+              if (!args[0]?.expectedAttemptId) {
+                const row = await db.table(STORES.SALES).get(orderId);
+                if (row && row.isLockedForCheckout !== true) {
+                  await db.table(STORES.SALES).update(orderId, {
+                    checkoutActorKey: null,
+                    checkoutActorGeneration: null,
+                    checkoutLockedAt: null
+                  });
+                }
+              }
             } catch {
-              // isLockedForCheckout=false remains authoritative; stale metadata
-              // is ignored by persisted checkout inspection.
+              // isLockedForCheckout=false remains authoritative.
             }
-            checkoutOwnership.delete(orderId);
-            notifyActorOperationalActivity();
+            if (checkoutOwnership.get(orderId) === ownership) {
+              checkoutOwnership.delete(orderId);
+              notifyActorOperationalActivity();
+            }
           }
           return result;
         }
