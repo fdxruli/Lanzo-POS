@@ -2,6 +2,8 @@
 import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { checkoutAttemptFields } from '../../../services/financial/checkoutAttemptRecovery';
+import { configureActorOperationalPersistence } from '../../../services/auth/actorOperationalHandoff';
+import { db, STORES } from '../../../services/db/dexie';
 import { webcrypto } from 'node:crypto';
 import { financialRequestHashV1 } from '../../../services/financial/financialCanonicalV1';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
@@ -25,7 +27,9 @@ const mocks = vi.hoisted(() => ({
   cloudCashierEnabled: false,
   cloudCreditEnabled: false,
   sales: new Map(),
-  intents: new Map()
+  intents: new Map(),
+  logs: [],
+  salesUnavailable: false
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
@@ -45,11 +49,17 @@ vi.mock('../../../services/utils', () => ({
 }));
 
 vi.mock('../../../services/db/dexie', () => ({
-  STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'intents' },
+  STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'intents', TRANSACTION_LOG: 'transaction_log' },
   db: {
     transaction: vi.fn(async (...args) => args.at(-1)()),
     table: vi.fn((name) => ({
-      get: vi.fn(async (id) => (name === 'intents' ? mocks.intents : mocks.sales).get(id) || null),
+      get: vi.fn(async (id) => {
+        if (name === 'sales' && mocks.salesUnavailable) throw new Error('IndexedDB unavailable');
+        return (name === 'intents' ? mocks.intents : mocks.sales).get(id) || null;
+      }),
+      filter: predicate => ({ toArray: async () => (
+        name === 'transaction_log' ? mocks.logs : Array.from(mocks.sales.values())
+      ).filter(predicate) }),
       update: vi.fn(async (id, changes) => {
         const current = mocks.sales.get(id);
         if (!current) return 0;
@@ -66,7 +76,7 @@ vi.mock('../useActiveOrders', () => ({
     {
       getState: () => mocks.activeState,
       setState: (partial) => {
-        mocks.activeState = { ...mocks.activeState, ...partial };
+        mocks.activeState = { ...mocks.activeState, ...(typeof partial === 'function' ? partial(mocks.activeState) : partial) };
       }
     }
   )
@@ -254,6 +264,8 @@ beforeEach(() => {
   mocks.processSale.mockReset();
   mocks.sales.clear();
   mocks.intents.clear();
+  mocks.logs = [];
+  mocks.salesUnavailable = false;
   mocks.appState = {
     licenseDetails: { valid: true },
     companyProfile: { name: 'Lanzo' }
@@ -1146,4 +1158,34 @@ it.each([
   expect(mocks.sales.get(orderA.id)).toMatchObject({
     isLockedForCheckout: true, checkoutAttemptId, checkoutFinancialIntentId: financialIntentId
   });
+});
+
+it('verifies the original Local sale after an unavailable read without executing a second sale', async () => {
+  setOrders([makeOrder({ isSaved: false, tableData: null })]);
+  const deps = makeDeps();
+  const hook = renderHook(() => usePosCheckout(deps.args));
+  const { checkoutAttemptId } = await initiateCheckout(hook.result);
+  const actorKey = actorRuntimeController.capture('pos').actorKey;
+  configureActorOperationalPersistence({ db, stores: STORES });
+  mocks.processSale.mockImplementationOnce(async () => {
+    mocks.sales.set('order-a', {
+      ...mocks.sales.get('order-a'), status: 'closed', isLockedForCheckout: false,
+      checkoutActorKey: actorKey, checkoutAttemptId, localCheckoutAttemptId: checkoutAttemptId,
+      localCommitBinding: { actorKey }, folio: 'F-1'
+    });
+    mocks.logs = [{ saleId: 'order-a', status: 'COMPLETED', type: 'SALE' }];
+    mocks.salesUnavailable = true;
+    return { success: false, code: 'LOCAL_COMMIT_UNCERTAIN', retryable: false };
+  });
+  await act(async () => {
+    await hook.result.current.handleProcessOrder({ paymentMethod: 'efectivo', amountPaid: 20 });
+  });
+  await expect(initiateCheckout(hook.result)).resolves.toMatchObject({ code: 'CHECKOUT_RECOVERY_STORAGE_UNAVAILABLE' });
+  expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
+  mocks.salesUnavailable = false;
+  await expect(initiateCheckout(hook.result)).resolves.toMatchObject({
+    success: true, code: 'CHECKOUT_RECOVERED_COMMITTED', saleId: 'order-a', folio: 'F-1'
+  });
+  expect(mocks.processSale).toHaveBeenCalledTimes(1);
+  expect(mocks.activeState.removeOrder).toHaveBeenCalledWith('order-a');
 });

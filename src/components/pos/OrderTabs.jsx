@@ -1,3 +1,4 @@
+import { isCheckoutPendingReview } from '../../services/financial/checkoutAttemptRecovery';
 import { useState } from 'react';
 import { Star, Plus, Check } from 'lucide-react';
 import './OrderTabs.css';
@@ -48,6 +49,8 @@ const OrderTabs = ({
           } else {
             displayName = `Orden #${shortId}`;
           }
+
+          if (isCheckoutPendingReview(order)) displayName += ' · Cobro pendiente';
 
           return (
             <button

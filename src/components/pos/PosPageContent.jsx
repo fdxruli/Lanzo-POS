@@ -1,3 +1,4 @@
+import { isCheckoutPendingReview } from '../../services/financial/checkoutAttemptRecovery';
 // src/components/pos/PosPageContent.jsx
 import PropTypes from 'prop-types';
 import ProductMenu from './ProductMenu';
@@ -38,7 +39,10 @@ const ActiveOrderControls = () => {
     const cancelOrder = useActiveOrders((state) => state.cancelOrder);
     const enableMultipleOrders = useAppStore((state) => state.enableMultipleOrders);
     const [isPausing, setIsPausing] = useState(false);
-    const shouldShowOrderTabs = activeOrders.size > 1 || (activeOrders.size >= 1 && enableMultipleOrders);
+    const orders = Array.from(activeOrders.values());
+    const hasPendingReview = orders.some(isCheckoutPendingReview);
+    const canCreateOrder = enableMultipleOrders || !orders.some(order => !isCheckoutPendingReview(order));
+    const shouldShowOrderTabs = hasPendingReview || activeOrders.size > 1 || (activeOrders.size >= 1 && enableMultipleOrders);
 
     const handleCreateOrder = (name) => createOrder(null, name || null);
     const handleDeleteOrder = async (id) => {
@@ -70,7 +74,7 @@ const ActiveOrderControls = () => {
                     activeOrders={activeOrders}
                     currentOrderId={currentOrderId}
                     isPausing={isPausing}
-                    canCreateOrder={enableMultipleOrders}
+                    canCreateOrder={canCreateOrder}
                     onSwitchOrder={switchOrder}
                     inventoryConflictNotice={inventoryConflictNotice?.orderId === currentOrderId
                         ? inventoryConflictNotice : null}

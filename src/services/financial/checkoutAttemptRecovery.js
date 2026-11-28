@@ -1,5 +1,6 @@
 // Checkout recovery coordinates the existing local order and FIN01 stores.
 export const CHECKOUT_RECOVERY_VERSION = 1;
+export const CHECKOUT_PROJECTION_APPLIED_EVENT = 'lanzo:checkout-projection-applied';
 const saleTypes = ['sale.cashier', 'sale.cashier_inventory', 'sale.credit'];
 export const isCheckoutSaleIntent = intent => saleTypes.includes(intent?.operationType);
 const present = value => typeof value === 'string' && value.trim().length > 0;
@@ -14,6 +15,13 @@ export const isDirectCheckoutDraft = order => Boolean(order
   && order.reservationAuthority !== 'cloud'
   && !(order.items || []).some(item => item?.inventoryReservation?.source === 'table'));
 
+// Only the verified, dispatched direct checkout can vacate a cart slot.
+export const isCheckoutPendingReview = order => Boolean(
+  order?.isLockedForCheckout === true && isDirectCheckoutDraft(order)
+  && present(order.checkoutAttemptId) && order.checkoutParkedAttemptId === order.checkoutAttemptId
+  && present(order.checkoutFinancialIntentId) && present(order.checkoutFinancialIdempotencyKey)
+);
+
 export const checkoutAttemptFields = (order, attemptId, handle, at) => {
   if (!present(attemptId)) return {};
   const fields = { checkoutAttemptId: attemptId, checkoutSaleTimestamp: null };
@@ -26,7 +34,7 @@ export const checkoutAttemptFields = (order, attemptId, handle, at) => {
     checkoutLockedAt: at, checkoutDeviceRef: handle.deviceRef,
     checkoutTenantOpaqueId: handle.tenant.opaqueId,
     checkoutTenantDatabaseName: handle.tenant.databaseName,
-    checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null
+    checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null, checkoutParkedAttemptId: null
   };
 };
 
@@ -35,7 +43,7 @@ export const clearedCheckoutAttempt = Object.freeze({
   checkoutSaleTimestamp: null, checkoutActorKey: null, checkoutActorGeneration: null,
   checkoutLockedAt: null, checkoutRecoveryVersion: null, checkoutDeviceRef: null,
   checkoutTenantOpaqueId: null, checkoutTenantDatabaseName: null,
-  checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null
+  checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null, checkoutParkedAttemptId: null
 });
 
 export const ownsDurableCheckout = (order, attemptId, handle) => Boolean(

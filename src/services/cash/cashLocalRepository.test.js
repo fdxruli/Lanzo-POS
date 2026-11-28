@@ -76,9 +76,11 @@ const processCashSale = ({
   total = 20,
   amountPaid = paymentMethod === 'efectivo' ? total : 0,
   saldoPendiente = total - amountPaid,
-  customerId = null
+  customerId = null,
+  product = saleProduct,
+  execute = executeSaleTransactionSafe
 }) => processSaleCore({
-  order: [{ id: saleProduct.id, name: saleProduct.name, price: 20, quantity: total / 20 }],
+  order: [{ ...product, quantity: total / Number(product.price) }],
   paymentData: {
     paymentMethod,
     amountPaid: String(amountPaid),
@@ -89,7 +91,7 @@ const processCashSale = ({
     sendReceipt: false
   },
   total,
-  allProducts: [saleProduct],
+  allProducts: [product],
   features: { hasRecipes: false, hasKDS: false, hasLabFields: false, hasTables: false },
   companyName: 'Negocio de prueba',
   tempPrescriptionData: null,
@@ -105,7 +107,7 @@ const processCashSale = ({
   STORES,
   queryBatchesByProductIdAndActive,
   queryByIndex,
-  executeSaleTransactionSafe,
+  executeSaleTransactionSafe: execute,
   useStatsStore: { getState: () => ({ updateStatsForNewSale: vi.fn(async () => {}) }) },
   roundCurrency,
   sendReceiptWhatsApp: vi.fn(async () => ({ status: 'not_requested' })),
@@ -754,4 +756,43 @@ describe('cashLocalRepository shared-terminal financial ownership', () => {
     });
     expect(closed.diferencia).toBe('0');
   });
+});
+
+it('reconciles two cash sales and stock once after losing the first Local response', async () => {
+  const product = { ...saleProduct, price: '100', stock: 10, trackStock: true };
+  await db.table(STORES.MENU).put(product);
+  const actor = grantCashActor();
+  const cashSession = await cashLocalRepository.openCashSession({
+    actorKey: actor.actorKey, actorGeneration: actor.generation, localStationKey: stationKey, montoInicial: '1000'
+  });
+  const opening = Date.parse(cashSession.fecha_apertura);
+  const request = (id, total, offset) => ({
+    id, total, product, cashSession, saleTimestamp: new Date(opening + offset).toISOString()
+  });
+  const a = request('cash-a', 200, 1000);
+  const b = request('cash-b', 300, 2000);
+  for (const { id, total } of [a, b]) {
+    await db.table(STORES.SALES).put({
+      id, status: 'open', isLockedForCheckout: true, checkoutActorKey: actor.actorKey,
+      checkoutAttemptId: 'attempt-' + id, items: [{ ...product, quantity: total / 100 }]
+    });
+  }
+  const first = await processCashSale({
+    ...a,
+    execute: async (...args) => {
+      await executeSaleTransactionSafe(...args);
+      throw new Error('Local response lost after commit');
+    }
+  });
+  const second = await processCashSale(b);
+  expect(first).toMatchObject({ success: true, saleId: 'cash-a' });
+  expect(second).toMatchObject({ success: true, saleId: 'cash-b' });
+  expect(await processCashSale(a)).toMatchObject({ success: true, saleId: first.saleId, folio: first.folio });
+  expect(await processCashSale(b)).toMatchObject({ success: true, saleId: second.saleId, folio: second.folio });
+  expect((await db.table(STORES.MENU).get(product.id)).stock).toBe(5);
+  const sales = await db.table(STORES.SALES).toArray();
+  expect(sales.map(sale => sale.id).sort()).toEqual(['cash-a', 'cash-b']);
+  const cashProjection = await loadCashSessionProjection(db, cashSession);
+  expect(cashProjection.reconciliation).toMatchObject({ directCashSales: 500, theoreticalCash: 1500 });
+  expect(cashProjection.movements.filter(movement => movement.tipo === 'venta')).toHaveLength(2);
 });

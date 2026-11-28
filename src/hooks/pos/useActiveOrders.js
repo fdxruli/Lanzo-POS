@@ -34,7 +34,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { checkoutAttemptFields, clearedCheckoutAttempt } from '../../services/financial/checkoutAttemptRecovery';
+import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -333,11 +333,12 @@ export const useActiveOrders = create(
       // para permitir abrir pestañas a clientes que se atrasan.
 
       const enableMultipleOrders = useAppStore.getState().enableMultipleOrders;
-      if (!enableMultipleOrders && state.activeOrders.size >= 1) {
+      const commercialCount = Array.from(state.activeOrders.values()).filter(order => !isCheckoutPendingReview(order)).length;
+      if (!enableMultipleOrders && commercialCount >= 1) {
         return null; // Block creation if multiple orders are disabled and there's already one
       }
 
-      if (state.activeOrders.size >= 10) {
+      if (commercialCount >= 10) {
         throw new Error("Límite máximo de 10 órdenes simultáneas alcanzado.");
       }
 
@@ -611,7 +612,8 @@ export const useActiveOrders = create(
         if (state.currentOrderId === orderId) {
 
           if (nextOrders.size > 0) {
-            get().switchOrder(Array.from(nextOrders.keys())[0]);
+            const next = Array.from(nextOrders.values()).find(order => !isCheckoutPendingReview(order));
+            get().switchOrder(next?.id || nextOrders.keys().next().value);
           } else {
             set({ currentOrderId: null });
             get().createOrder();
@@ -625,6 +627,23 @@ export const useActiveOrders = create(
       } finally {
         set({ isLoading: false });
       }
+    },
+
+    reconcileParkedCloudCheckout: async ({ orderId, intentId, actorHandle }) => {
+      const matches = order => isCheckoutPendingReview(order)
+        && order.checkoutFinancialIntentId === intentId
+        && order.checkoutActorKey === actorHandle.actorKey;
+      if (!matches(get().activeOrders.get(orderId))) return false;
+      const { sale, logs } = await db.transaction('r', db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG), async () => ({
+        sale: await db.table(STORES.SALES).get(orderId),
+        logs: await db.table(STORES.TRANSACTION_LOG).filter(log => log?.saleId === orderId).toArray()
+      }));
+      actorHandle.assertCurrent('pos');
+      if (sale?.sourceMode !== 'cloud_committed'
+        || !hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)
+        || !matches(get().activeOrders.get(orderId))) return false;
+      await get().removeOrder(orderId);
+      return true;
     },
 
     discardTableEditSession: async (orderId, expectedOrder) => {
@@ -1359,9 +1378,11 @@ export const useActiveOrders = create(
         set({ activeOrders: ordersMap });
 
         // 5️⃣ Activar orden: preferir la que estaba activa, o la primera disponible
-        const nextCurrentOrderId = state.currentOrderId && ordersMap.has(state.currentOrderId)
-          ? state.currentOrderId
-          : Array.from(ordersMap.keys())[0];
+        const selected = ordersMap.get(get().currentOrderId);
+        const commercial = Array.from(ordersMap.values()).find(order => !isCheckoutPendingReview(order));
+        const nextCurrentOrderId = selected && !isCheckoutPendingReview(selected)
+          ? selected.id
+          : commercial?.id || ordersMap.keys().next().value;
 
         if (nextCurrentOrderId) {
           get().switchOrder(nextCurrentOrderId);
@@ -1600,7 +1621,9 @@ export const useActiveOrders = create(
     storage: createJSONStorage(() => tenantScopedZustandStorage),
     skipHydration: true,
     partialize: (state) => ({
-      activeOrders: Array.from(state.activeOrders.entries()),
+      activeOrders: Array.from(state.activeOrders.entries(), ([id, order]) => [
+        id, { ...order, checkoutParkedAttemptId: null }
+      ]),
       currentOrderId: state.currentOrderId
     }),
     merge: (persistedState, currentState) => {
@@ -1616,6 +1639,7 @@ export const useActiveOrders = create(
           orderId,
           {
             ...order,
+            checkoutParkedAttemptId: null,
             items: normalizeCartItems(order?.items)
           }
         ])),

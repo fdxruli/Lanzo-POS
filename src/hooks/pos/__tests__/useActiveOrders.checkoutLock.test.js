@@ -2,8 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const dbState = vi.hoisted(() => ({
   sales: new Map(),
+  logs: [],
   products: new Map(),
   batches: []
+}));
+
+vi.mock('../../../store/useAppStore', () => ({
+  useAppStore: { getState: () => ({ enableMultipleOrders: false }) }
 }));
 
 vi.mock('../../../services/ecommerce/ecommerceOrderService', () => ({
@@ -49,11 +54,12 @@ vi.mock('../../../services/db/dexie', () => {
   };
 
   return {
-    STORES: { SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches' },
+    STORES: { SALES: 'sales', TRANSACTION_LOG: 'transaction_log', MENU: 'menu', PRODUCT_BATCHES: 'product_batches' },
     db: {
-      transaction: vi.fn(async (_mode, _table, callback) => callback()),
+      transaction: vi.fn(async (...args) => args.at(-1)()),
       table: vi.fn((storeName) => {
         if (storeName === 'sales') return salesTable;
+        if (storeName === 'transaction_log') return { filter: predicate => ({ toArray: async () => dbState.logs.filter(predicate) }) };
         if (storeName === 'menu') {
           return {
             toArray: vi.fn(async () => Array.from(dbState.products.values())),
@@ -99,6 +105,7 @@ const makeOrder = (id) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   dbState.sales.clear();
+  dbState.logs = [];
   const orderA = makeOrder('order-a');
   const orderC = makeOrder('order-c');
   dbState.sales.set(orderA.id, { ...orderA, status: 'open' });
@@ -197,4 +204,43 @@ describe('useActiveOrders checkout lock persistence', () => {
     expect(useActiveOrders.getState().activeOrders.get('order-c')).toEqual(makeOrder('order-c'));
     expect(dbState.sales.get('order-c')).toMatchObject({ isLockedForCheckout: false, lockedAt: null });
   });
+});
+
+it('retains a pending direct checkout while allowing only one commercial cart across hydration', async () => {
+  const pending = {
+    ...dbState.sales.get('order-a'),
+    checkoutDraft: true,
+    checkoutAttemptId: 'attempt-a',
+    checkoutParkedAttemptId: 'attempt-a',
+    checkoutFinancialIntentId: 'intent-a',
+    checkoutFinancialIdempotencyKey: 'key-a',
+    checkoutActorKey: 'actor-a',
+    isLockedForCheckout: true
+  };
+  dbState.sales.set(pending.id, pending);
+  dbState.sales.delete('order-c');
+  useActiveOrders.setState({ activeOrders: new Map(), currentOrderId: null });
+  await useActiveOrders.getState().loadOrdersFromDB();
+  const orderB = useActiveOrders.getState().createOrder();
+  expect(orderB).toBe('sal-generated');
+  expect(useActiveOrders.getState().createOrder()).toBeNull();
+
+  const draftB = { ...useActiveOrders.getState().activeOrders.get(orderB), customer: { id: 'buyer-b' }, saleDiscount: { amount: 2 } };
+  useActiveOrders.setState({ activeOrders: new Map([[orderB, draftB]]), currentOrderId: 'order-a' });
+  await useActiveOrders.getState().loadOrdersFromDB();
+  expect(useActiveOrders.getState().currentOrderId).toBe(orderB);
+  expect(useActiveOrders.getState().activeOrders.get('order-a')).toMatchObject({ ...pending, isSaved: false });
+  expect(useActiveOrders.getState().createOrder()).toBeNull();
+
+  const restoredB = useActiveOrders.getState().activeOrders.get(orderB);
+  dbState.sales.set('order-a', { ...pending, status: 'closed', sourceMode: 'cloud_committed', cloudSaleId: 'cloud-a', cloudSalesSyncStatus: 'synced' });
+  dbState.logs = [{ saleId: 'order-a', status: 'COMPLETED', type: 'CLOUD_SALE', sourceMode: 'cloud_committed', cloudSaleId: 'cloud-a' }];
+  const reconcile = () => useActiveOrders.getState().reconcileParkedCloudCheckout({
+    orderId: 'order-a', intentId: 'intent-a', actorHandle: { actorKey: 'actor-a', assertCurrent: vi.fn() }
+  });
+  expect(await reconcile()).toBe(true);
+  expect(await reconcile()).toBe(false);
+  expect(useActiveOrders.getState().currentOrderId).toBe(orderB);
+  expect(useActiveOrders.getState().activeOrders.get(orderB)).toBe(restoredB);
+  expect(dbState.sales.get('order-a').cloudSaleId).toBe('cloud-a');
 });
