@@ -113,6 +113,34 @@ beforeEach(() => {
 });
 
 describe('useActiveOrders checkout lock persistence', () => {
+  it.each(['loadOpenOrder', 'loadOrdersFromDB'])(
+    '%s derives protection from the durable draft even when the lock flag is missing',
+    async (load) => {
+      const durable = {
+        ...dbState.sales.get('order-a'),
+        checkoutDraft: true,
+        checkoutAttemptId: 'attempt-a',
+        checkoutActorKey: 'actor-a',
+        checkoutActorGeneration: 2,
+        checkoutDeviceRef: 'device-a',
+        checkoutTenantOpaqueId: 'tenant-a',
+        checkoutTenantDatabaseName: 'db-a',
+        checkoutFinancialIdempotencyKey: 'key-a',
+        total: 17,
+        saleDiscount: { amount: 3 }
+      };
+      dbState.sales.set('order-a', durable);
+
+      await useActiveOrders.getState()[load]('order-a');
+
+      expect(useActiveOrders.getState().activeOrders.get('order-a')).toMatchObject({
+        ...durable, isSaved: false, isLockedForCheckout: true,
+        items: [expect.objectContaining(durable.items[0])]
+      });
+      expect(useActiveOrders.getState().isCurrentOrderLocked).toBe(true);
+    }
+  );
+
   it('persists lock A in memory and Dexie', async () => {
     const result = await useActiveOrders.getState().lockOrderForCheckout('order-a');
 

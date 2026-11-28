@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
+import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
+import { checkoutAttemptFields } from '../../../services/financial/checkoutAttemptRecovery';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import toast from 'react-hot-toast';
@@ -20,7 +22,8 @@ const mocks = vi.hoisted(() => ({
   processSale: vi.fn(),
   cloudCashierEnabled: false,
   cloudCreditEnabled: false,
-  sales: new Map()
+  sales: new Map(),
+  intents: new Map()
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
@@ -40,11 +43,11 @@ vi.mock('../../../services/utils', () => ({
 }));
 
 vi.mock('../../../services/db/dexie', () => ({
-  STORES: { SALES: 'sales' },
+  STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'intents' },
   db: {
     transaction: vi.fn(async (...args) => args.at(-1)()),
-    table: vi.fn(() => ({
-      get: vi.fn(async (id) => mocks.sales.get(id) || null),
+    table: vi.fn((name) => ({
+      get: vi.fn(async (id) => (name === 'intents' ? mocks.intents : mocks.sales).get(id) || null),
       update: vi.fn(async (id, changes) => {
         const current = mocks.sales.get(id);
         if (!current) return 0;
@@ -248,6 +251,7 @@ beforeEach(() => {
   // interrupted test, which can turn the next checkout into a false success.
   mocks.processSale.mockReset();
   mocks.sales.clear();
+  mocks.intents.clear();
   mocks.appState = {
     licenseDetails: { valid: true },
     companyProfile: { name: 'Lanzo' }
@@ -1053,4 +1057,64 @@ it.each(['LOCAL_COMMIT_UNCERTAIN', 'CLOUD_COMMIT_UNCERTAIN'])('retains the check
   expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
   expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(true);
   hook.unmount();
+});
+
+it.each([true, false])('allows checkout B only with a durable FIN01 binding for A (%s)', async (withIntent) => {
+  const orderA = makeOrder({ isSaved: false, tableData: null });
+  const orderB = makeOrder({ id: 'order-b' });
+  setOrders([orderA, orderB]);
+  const deps = makeDeps();
+  const hook = renderHook(() => usePosCheckout(deps.args));
+  const { checkoutAttemptId } = await initiateCheckout(hook.result);
+  deps.modal.activeModal = 'payment';
+  hook.rerender();
+  const isAttemptA = hook.result.current.isCurrentPaymentAttempt;
+  expect(isAttemptA()).toBe(true);
+  const financialIntentId = 'intent-a';
+  const financialIdempotencyKey = 'key-a';
+
+  mocks.processSale.mockImplementationOnce(async () => {
+    const persisted = mocks.sales.get(orderA.id);
+    mocks.sales.set(orderA.id, {
+      ...persisted,
+      ...checkoutAttemptFields(persisted, checkoutAttemptId, actorRuntimeController.capture('pos'), persisted.lockedAt),
+      checkoutFinancialIntentId: financialIntentId,
+      checkoutFinancialIdempotencyKey: financialIdempotencyKey
+    });
+    if (withIntent) {
+      mocks.intents.set(financialIntentId, {
+        idempotencyKey: financialIdempotencyKey,
+        requestPayload: { sale: { local_sale_id: orderA.id } }
+      });
+    }
+    return {
+      success: false, code: 'CLOUD_COMMIT_UNCERTAIN', saleId: orderA.id,
+      financialIntentId, financialIdempotencyKey, retryable: false
+    };
+  });
+
+  await act(async () => {
+    await hook.result.current.handleProcessOrder({ paymentMethod: 'efectivo', amountPaid: 20 });
+  });
+  switchToOrder(orderB);
+  const startB = await initiateCheckout(hook.result, { expectedOrderId: orderB.id });
+  if (withIntent) {
+    expect(startB).toMatchObject({ success: true, orderId: orderB.id });
+    hook.rerender();
+    expect(isAttemptA()).toBe(false);
+    expect(hook.result.current.isCurrentPaymentAttempt()).toBe(true);
+    deps.modal.closeModal.mockClear();
+    await act(async () => {
+      await expect(hook.result.current.handlePaymentModalClose({
+        expectedOrderId: orderA.id, expectedCheckoutAttemptId: checkoutAttemptId
+      })).resolves.toMatchObject({ staleAttempt: true });
+    });
+    expect(deps.modal.closeModal).not.toHaveBeenCalled();
+  } else {
+    expect(startB).toMatchObject({ code: 'POS_CHECKOUT_ALREADY_ACTIVE_FOR_ANOTHER_ORDER' });
+  }
+  expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
+  expect(mocks.sales.get(orderA.id)).toMatchObject({
+    isLockedForCheckout: true, checkoutAttemptId, checkoutFinancialIntentId: financialIntentId
+  });
 });

@@ -7,7 +7,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { broadcastDBChange } from '../../services/products/productCatalogEvents';
 import { showConfirmModal, showMessageModal } from '../../services/utils';
 import { db, STORES } from '../../services/db/dexie';
-import { checkoutIntentsForOrder, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
+import { checkoutIntentsForOrder, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { useActiveOrders } from './useActiveOrders';
 import { validateCartCheckoutPriority } from '../../services/sales/localCartPriority';
@@ -54,6 +54,31 @@ const runPosCheckoutOperation = (action, ...args) => runPosActorUiOperation('che
     actorRuntimeController.capture('pos');
     return action(...params);
 }, ...args);
+
+const hasDurablePendingCloudCheckout = async (snapshot, result) => {
+    const { orderId, checkoutAttemptId } = snapshot;
+    const { financialIntentId, financialIdempotencyKey } = result;
+    if (result.saleId !== orderId || !financialIntentId || !financialIdempotencyKey) {
+        return false;
+    }
+
+    const actorHandle = actorRuntimeController.capture('pos');
+    const sales = db.table(STORES.SALES);
+    const intents = db.table(STORES.FINANCIAL_INTENTS);
+    return db.transaction('r', sales, intents, async () => {
+        const order = await sales.get(orderId);
+        if (!ownsDurableCheckout(order, checkoutAttemptId, actorHandle)
+            || order.checkoutActorGeneration !== actorHandle.generation
+            || order.checkoutFinancialIntentId !== financialIntentId
+            || order.checkoutFinancialIdempotencyKey !== financialIdempotencyKey) {
+            return false;
+        }
+        const intent = await intents.get(financialIntentId);
+        actorHandle.assertCurrent('pos');
+        return intent?.idempotencyKey === financialIdempotencyKey
+            && intent.requestPayload?.sale?.local_sale_id === orderId;
+    });
+};
 
 const CLOUD_TURN_REQUIRED_PAYMENT_METHODS = new Set(['cash', 'card', 'transfer', 'credit', 'mixed']);
 const POS_CHECKOUT_SNAPSHOT_STALE = 'POS_CHECKOUT_SNAPSHOT_STALE';
@@ -772,6 +797,8 @@ export function usePosCheckout({
             return buildStaleCheckoutAttemptResult();
         }
 
+        if (processInFlightRef.current) return { success: false, code: 'CHECKOUT_PROCESSING' };
+
         if (snapshot) {
             const releaseResult = await releaseCheckoutSnapshotLock(snapshot, {
                 reason: 'payment_modal_closed',
@@ -1323,6 +1350,9 @@ export function usePosCheckout({
     const handleProcessOrder = useCallback(async (paymentData, forceSale = false, partialAuthorization = null) => {
         const snapshot = checkoutSnapshotRef.current;
         if (snapshot?.cancellationOnly) return getPosCheckoutSnapshotStaleResult();
+        if (snapshot?.localCommitUncertain) {
+            return { success: false, code: snapshot.commitUncertainCode, retryable: false };
+        }
         const initialSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
         if (initialSnapshotError) return initialSnapshotError;
 
@@ -1532,8 +1562,25 @@ export function usePosCheckout({
             if (['LOCAL_COMMIT_UNCERTAIN', 'CLOUD_COMMIT_UNCERTAIN'].includes(result.code)) {
                 snapshot.localCommitUncertain = true;
                 snapshot.commitUncertainCode = result.code;
+                let detached = false;
+                if (result.code === 'CLOUD_COMMIT_UNCERTAIN') {
+                    try {
+                        const durable = await hasDurablePendingCloudCheckout(snapshot, result);
+                        if (durable && checkoutSnapshotRef.current === snapshot) {
+                            // The payment modal is already closed. Keep the persisted
+                            // order and its FIN01 intent available for verification.
+                            forgetPrepaymentCheckout(snapshot.orderId, snapshot.checkoutAttemptId);
+                            checkoutSnapshotRef.current = null;
+                            detached = true;
+                        }
+                    } catch (error) {
+                        console.warn('[Checkout recovery] No se pudo verificar el vínculo persistido:', error?.code || error?.message);
+                    }
+                }
                 showMessageModal(
-                    'El resultado del cobro sigue pendiente de confirmación. Revisa Ventas → Historial; no lo repitas.',
+                    detached
+                        ? 'El cobro sigue pendiente de confirmación. No solicites el pago nuevamente. Puedes verificar este pedido o continuar con otro pedido permitido.'
+                        : 'El resultado del cobro sigue pendiente de confirmación. Revisa Ventas → Historial; no lo repitas.',
                     null,
                     { type: 'warning', duration: 7000 }
                 );
@@ -1810,7 +1857,11 @@ export function usePosCheckout({
     const safeQuickCajaClose = useCallback((...args) => runPosCheckoutOperation(handleQuickCajaClose, ...args), [handleQuickCajaClose]);
     const safeQuickCajaSubmit = useCallback((...args) => runPosCheckoutOperation(handleQuickCajaSubmit, ...args), [handleQuickCajaSubmit]);
 
+    const paymentSnapshot = modal.activeModal === 'payment' ? checkoutSnapshotRef.current : null;
+    const isCurrentPaymentAttempt = () => Boolean(paymentSnapshot && checkoutSnapshotRef.current === paymentSnapshot);
+
     return {
+        isCurrentPaymentAttempt,
         handleInitiateCheckout: safeInitiateCheckout,
         handleProcessOrder: safeHandleProcessOrder,
         handlePaymentModalClose: safePaymentModalClose,
