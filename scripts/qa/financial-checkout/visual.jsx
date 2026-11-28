@@ -1,0 +1,54 @@
+import { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
+import OrderSummary from '../../../src/components/pos/OrderSummary';
+import PaymentModal from '../../../src/components/common/PaymentModal';
+import GlobalToaster from '../../../src/components/layout/GlobalToaster';
+import { usePosCheckout } from '../../../src/hooks/pos/usePosCheckout';
+import { useActiveOrders } from '../../../src/hooks/pos/useActiveOrders';
+
+const noop = () => {};
+const permit = async () => true;
+
+function Checkout({ session, product }) {
+  const order = useActiveOrders(state => state.activeOrders.get(state.currentOrderId));
+  const [activeModal, setModal] = useState(null);
+  const [result, setResult] = useState('');
+  const checkout = usePosCheckout({
+    pos: {
+      activeOrderId: order?.id, order: order?.items || [], cajaActual: session,
+      verifySessionIntegrity: permit, asegurarCajaAbierta: async () => session
+    },
+    posSearch: { menuVisual: [product], refreshOutOfStock: noop },
+    modal: { activeModal, openModal: setModal, closeModal: () => setModal(null) },
+    mobileCart: { closeCart: noop },
+    prescription: { tempPrescriptionData: null, setTempPrescriptionData: noop, setPrescriptionItems: noop },
+    features: { hasTables: false, hasLabFields: false },
+    fetchActiveTablesCount: noop
+  });
+  return <>
+    <button type="button" onClick={async () => {
+      const state = useActiveOrders.getState();
+      const id = state.currentOrderId || state.createOrder();
+      await state.addItemToOrder(id, product);
+    }}>Agregar producto QA</button>
+    <OrderSummary onOpenPayment={async () => {
+      const response = await checkout.handleInitiateCheckout();
+      setResult(response?.code || '');
+    }} />
+    <PaymentModal show={activeModal === 'payment'} total={order?.total || 0}
+      onClose={() => checkout.handlePaymentModalClose()}
+      onConfirm={async payment => {
+        const response = await checkout.handleProcessOrder({ ...payment, sendReceipt: false });
+        setResult(response?.code || (response?.success ? 'SALE_CONFIRMED' : response?.message || 'FAILED'));
+      }} />
+    <output aria-label="Resultado QA">{result}</output>
+    <GlobalToaster />
+  </>;
+}
+
+export function mountVisualCheckout({ session, product }) {
+  const container = document.createElement('div');
+  document.body.append(container);
+  createRoot(container).render(<MemoryRouter><Checkout session={session} product={product} /></MemoryRouter>);
+}

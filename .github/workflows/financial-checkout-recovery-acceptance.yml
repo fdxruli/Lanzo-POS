@@ -131,7 +131,7 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/financial-playwright" playwright@1.56.1
           "$RUNNER_TEMP/financial-playwright/node_modules/.bin/playwright" install --with-deps chromium
-      - name: Verify three offline Local sales and offline reload
+      - name: Verify offline Local sales, reload and visual checkout recovery
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
           FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs

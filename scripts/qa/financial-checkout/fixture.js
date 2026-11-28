@@ -1,3 +1,4 @@
+import { configureActorOperationalPersistence } from '../../../src/services/auth/actorOperationalHandoff';
 import { resolveActiveTenantIdentity } from '../../../src/services/tenant/localTenantGuard';
 import { salesCloudLocalRepository } from '../../../src/services/salesCloud/salesCloudLocalRepository';
 import { syncOutboxService } from '../../../src/services/sync/syncOutboxService';
@@ -39,6 +40,12 @@ async function boot() {
   });
   sessionStorage.setItem('qa-register', session.id);
   const state = () => useActiveOrders.getState();
+  if (new URLSearchParams(location.search).has('visual')) {
+    configureActorOperationalPersistence({ db, stores: STORES });
+    useAppStore.setState({ licenseDetails: { license_key: licenseKey, valid: true, features: {} } });
+    const { mountVisualCheckout } = await import('./visual.jsx');
+    mountVisualCheckout({ session, product });
+  }
   return {
     enableShadow() {
       useAppStore.setState({ licenseDetails: { license_key: licenseKey,
@@ -108,6 +115,10 @@ async function boot() {
       await reconcileCommittedCheckoutLocks({ db, saleId: id, assertCurrent: () => actorHandle.assertCurrent('pos') });
       await state().loadOrdersFromDB();
       return { id, folio: sale.folio, completedLogs: logs.filter(row => row.status === 'COMPLETED').length };
+    },
+    async saleReceipts(id) {
+      return (await db.table(STORES.TRANSACTION_LOG).filter(row => row.saleId === id).toArray())
+        .map(({ type, status }) => ({ type, status }));
     },
     async snapshot() {
       const sales = (await db.table(STORES.SALES).toArray()).filter(row => row.status === 'closed')

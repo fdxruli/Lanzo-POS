@@ -5,14 +5,42 @@ import { createServer } from 'node:http';
 import { join, resolve, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'vite';
+import react from '@vitejs/plugin-react';
 
 const output = resolve(process.env.FINANCIAL_QA_OUTPUT || '/tmp/lanzo-financial-browser');
 const dist = join(output, 'site');
 await mkdir(output, { recursive: true });
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 if (process.env.CANDIDATE) assert.equal(sha, process.env.CANDIDATE);
+const localResponseFault = {
+  name: 'financial-qa-local-response-fault',
+  enforce: 'pre',
+  transform(source, id) {
+    if (!id.endsWith('/src/services/salesService.js')) return;
+    const start = '    return processSaleCore(params, {';
+    assert.ok(source.includes(start), 'Local sale dependency boundary changed');
+    return source.replace(start + '\n        loadData,', start + `
+        loadData: (table, id) => {
+            if (table === STORES.SALES && id && globalThis.qaLostLocalResponse === id) {
+                delete globalThis.qaLostLocalResponse;
+                throw new Error('QA receipt read unavailable');
+            }
+            return loadData(table, id);
+        },`).replace('        queryByIndex,\n        executeSaleTransactionSafe,\n        loadMultipleData,', `        queryByIndex,
+        executeSaleTransactionSafe: async (...args) => {
+            const result = await executeSaleTransactionSafe(...args);
+            if (result.success && globalThis.qaArmLocalResponseLoss) {
+                delete globalThis.qaArmLocalResponseLoss;
+                globalThis.qaLostLocalResponse = params.activeOrderId;
+                throw new Error('QA Local response lost after commit');
+            }
+            return result;
+        },
+        loadMultipleData,`);
+  }
+};
 await build({
-  configFile: false, root: resolve('scripts/qa/financial-checkout'), envFile: false,
+  configFile: false, plugins: [localResponseFault, react()], root: resolve('scripts/qa/financial-checkout'), envFile: false,
   define: { 'import.meta.env.VITE_SUPABASE_URL': JSON.stringify('http://127.0.0.1:9'),
     'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('synthetic-local-key') },
   resolve: { alias: { '@': resolve('src') } },
@@ -49,6 +77,8 @@ await new Promise(resolveListening => server.listen(0, '127.0.0.1', resolveListe
 const origin = 'http://127.0.0.1:' + server.address().port;
 const evidence = { sha, scope: 'QA entry, production Local services and order store, QA service worker', profiles: {} };
 const recovery = { sha, scope: "Production Local transaction, receipt and hydration helpers, without checkout UI", profiles: {} };
+const visual = { sha, scope: "Production OrderSummary, PaymentModal, usePosCheckout and Local sale services", status: "NOT RUN" };
+const localVisual = { sha, status: "NOT RUN" };
 let browser;
 try {
   const { chromium } = await import(pathToFileURL(process.env.FINANCIAL_QA_PLAYWRIGHT).href);
@@ -140,9 +170,70 @@ try {
       await context.close();
     }
   }
+  const context = await browser.newContext();
+  await context.route(url => url.origin !== origin, route => route.abort());
+  await context.tracing.start({ screenshots: true, snapshots: true });
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/?visual');
+    await page.waitForFunction(() => globalThis.financialQA || globalThis.financialQAError);
+    assert.equal(await page.evaluate(() => globalThis.financialQAError), undefined);
+    await page.getByRole('button', { name: 'Agregar producto QA' }).click();
+    await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+    await page.waitForFunction(() => document.querySelector('output[aria-label="Resultado QA"]')?.textContent === 'SALE_CONFIRMED');
+    visual.persisted = await page.evaluate(() => globalThis.financialQA.snapshot());
+    assert.equal(visual.persisted.sales.length, 1);
+    assert.equal(visual.persisted.stock, 9);
+    assert.equal(visual.persisted.cash, 100);
+    assert.equal(visual.persisted.theoreticalCash, 1100);
+    visual.status = 'PASS';
+    await page.screenshot({ path: join(output, 'checkout-react.png') });
+    localVisual.status = 'FAIL';
+    await page.getByRole('button', { name: 'Agregar producto QA' }).click();
+    await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    await page.evaluate(() => { globalThis.qaArmLocalResponseLoss = true; });
+    await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+    await page.getByText('LOCAL_COMMIT_UNCERTAIN', { exact: true }).waitFor();
+    localVisual.uncertain = await page.evaluate(() => globalThis.financialQA.snapshot());
+    assert.equal(localVisual.uncertain.sales.length, 2);
+    localVisual.protectedSale = localVisual.uncertain.sales.find(row => row.id !== visual.persisted.sales[0].id);
+    const verification = page.getByRole('button', { name: 'Verificar estado del cobro' });
+    await verification.waitFor();
+    await page.screenshot({ path: join(output, 'local-visual-pending.png') });
+    await verification.click();
+    await page.getByText('CHECKOUT_RECOVERED_COMMITTED', { exact: true }).waitFor();
+    localVisual.recovered = await page.evaluate(() => globalThis.financialQA.snapshot());
+    assert.deepEqual(localVisual.recovered, localVisual.uncertain);
+    await page.getByRole('button', { name: 'Agregar producto QA' }).click();
+    await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+    await page.getByText('SALE_CONFIRMED', { exact: true }).waitFor();
+    localVisual.final = await page.evaluate(() => globalThis.financialQA.snapshot());
+    assert.equal(localVisual.final.sales.length, 3);
+    assert.equal(new Set(localVisual.final.sales.map(row => row.folio)).size, 3);
+    assert.equal(localVisual.final.stock, 7);
+    assert.equal(localVisual.final.cash, 300);
+    assert.equal(localVisual.final.theoreticalCash, 1300);
+    localVisual.receipts = await page.evaluate(id => globalThis.financialQA.saleReceipts(id), localVisual.protectedSale.id);
+    assert.deepEqual(localVisual.receipts, [{ type: 'SALE', status: 'COMPLETED' }]);
+    localVisual.status = 'PASS';
+    await page.screenshot({ path: join(output, 'local-visual-recovery.png') });
+  } catch (error) {
+    const failed = visual.status === 'PASS' ? localVisual : visual;
+    failed.status = 'FAIL';
+    failed.error = String(error.stack || error);
+    await page.screenshot({ path: join(output, 'checkout-react-failure.png') }).catch(() => {});
+    await context.tracing.stop({ path: join(output, 'checkout-react-trace.zip') });
+    throw error;
+  } finally {
+    await context.close();
+  }
 } finally {
   await writeFile(join(output, 'offline-browser-evidence.json'), JSON.stringify(evidence, null, 2));
   await writeFile(join(output, 'local-uncertain-checkout-evidence.json'), JSON.stringify(recovery, null, 2));
+  await writeFile(join(output, 'checkout-react-fixture-evidence.json'), JSON.stringify(visual, null, 2));
+  await writeFile(join(output, 'local-visual-recovery-evidence.json'), JSON.stringify(localVisual, null, 2));
   await browser?.close();
   server.close();
 }
