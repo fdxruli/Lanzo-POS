@@ -1,3 +1,5 @@
+import { useAppStore } from '../../store/useAppStore';
+import { getLicenseKeyFromDetails, isCloudSalesBaseSyncEnabled } from '../sync/syncConstants';
 import { restoreAbortedCheckoutCancellation, forgetPrepaymentCheckout } from '../auth/actorOperationalHandoff';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { validateStockBeforeSale } from './stockValidation';
@@ -875,6 +877,12 @@ export const processSaleCore = async ({
                 restoreAbortedCheckoutCancellation({ orderId: sale.id, checkoutAttemptId: attemptId, handle: actorContext });
             }
         };
+        const shadowLicense = useAppStore.getState().licenseDetails;
+        if (getLicenseKeyFromDetails(shadowLicense) && isCloudSalesBaseSyncEnabled(shadowLicense)) {
+            // Commit the recovery marker with the sale. Posting or enqueueing
+            // Shadow can be interrupted after the Local transaction succeeds.
+            sale.cloudSalesSyncStatus = 'pending';
+        }
         let transactionResult;
         forgetPrepaymentCheckout(sale.id, attemptId);
         try {
