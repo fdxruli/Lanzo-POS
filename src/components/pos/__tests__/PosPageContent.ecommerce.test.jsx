@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { fireEvent, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -44,9 +44,6 @@ vi.mock('../PosToast', () => ({
 }));
 vi.mock('../PosFloatingBar', () => ({
   default: () => <div data-testid="floating-bar" />
-}));
-vi.mock('../OrderTabs', () => ({
-  default: () => <div data-testid="order-tabs" />
 }));
 
 import PosPageContent from '../PosPageContent';
@@ -160,4 +157,23 @@ describe('PosPageContent ecommerce discount surface', () => {
     expect(screen.queryByTestId('discount-panel')).not.toBeInTheDocument();
     expect(mocks.posModalData.saleDiscount).toEqual(data.saleDiscount);
   });
+});
+
+it('shows a protected direct checkout in restaurant mode without showing table tabs', async () => {
+  const pending = {
+    id: 'pending-direct', isSaved: false, checkoutDraft: true, isLockedForCheckout: true,
+    checkoutAttemptId: 'attempt-a', checkoutParkedAttemptId: 'attempt-a',
+    checkoutFinancialIntentId: 'intent-a', checkoutFinancialIdempotencyKey: 'key-a',
+    items: [], total: 20
+  };
+  mocks.activeState.activeOrders = new Map([
+    [pending.id, pending],
+    ['restaurant-order', { id: 'restaurant-order', tableData: 'Mesa de prueba', isSaved: true, items: [] }]
+  ]);
+  mocks.activeState.currentOrderId = 'restaurant-order';
+  render(<PosPageContent data={data} ui={ui} actions={actions} features={{ hasTables: true }} />);
+  const tab = await screen.findByRole('button', { name: /Cobro pendiente/i });
+  expect(screen.queryByRole('button', { name: /Mesa de prueba/i })).toBeNull();
+  fireEvent.click(tab);
+  expect(mocks.activeState.switchOrder).toHaveBeenCalledWith(pending.id);
 });

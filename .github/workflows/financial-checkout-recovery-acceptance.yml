@@ -1,0 +1,112 @@
+name: Financial Checkout Recovery Acceptance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/financial-checkout-recovery-acceptance.yml'
+      - 'src/components/pos/**'
+      - 'src/hooks/pos/**'
+      - 'src/services/financial/**'
+      - 'src/services/cash/**'
+      - 'src/services/sales/**'
+      - 'scripts/supabase/restaurant-real-financial-lab.mjs'
+      - 'supabase/tests/fixtures/pr338-real-financial/**'
+      - 'supabase/migrations/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Verify exact candidate and run Local integration
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          mkdir -p acceptance
+          printf '%s\n' "$CANDIDATE" > acceptance/sha.txt
+          npm exec -- vitest run --reporter=json --outputFile=acceptance/local-integration.json \
+            src/components/pos/__tests__/PosPageContent.ecommerce.test.jsx \
+            src/hooks/pos/__tests__/useActiveOrders.checkoutLock.test.js \
+            src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
+            src/services/cash/cashLocalRepository.test.js \
+            src/services/sales/__tests__/localCommitBoundary.test.js \
+            src/services/financial/__tests__
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checkout-local-integration
+          path: acceptance/
+
+  postgres-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: pr338_integrated_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run the existing real SQL fixture inside the disposable service
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pr338_integrated_fixture
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -n "$POSTGRES_SERVICE"
+          export PSQL_BIN="$RUNNER_TEMP/checkout-fixture-psql"
+          export PR338_LAB_EVIDENCE_DIR="$RUNNER_TEMP/checkout-postgres"
+          mkdir -p "$PR338_LAB_EVIDENCE_DIR"
+          printf '%s\n' "$CANDIDATE" > "$PR338_LAB_EVIDENCE_DIR/sha.txt"
+          cat > "$PSQL_BIN" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          args=()
+          while (($#)); do
+            case "$1" in
+              -f)
+                exec docker exec -i "$POSTGRES_SERVICE" psql -U postgres "${args[@]}" -f - < "$2"
+                ;;
+              *)
+                args+=("$1")
+                shift
+                ;;
+            esac
+          done
+          exec docker exec -i "$POSTGRES_SERVICE" psql -U postgres "${args[@]}"
+          SH
+          chmod +x "$PSQL_BIN"
+          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture
+          cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checkout-postgres-fixture
+          path: ${{ runner.temp }}/checkout-postgres/
