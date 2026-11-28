@@ -48,6 +48,7 @@ const server = createServer(async (request, response) => {
 await new Promise(resolveListening => server.listen(0, '127.0.0.1', resolveListening));
 const origin = 'http://127.0.0.1:' + server.address().port;
 const evidence = { sha, scope: 'QA entry, production Local services and order store, QA service worker', profiles: {} };
+const recovery = { sha, scope: "Production Local transaction, receipt and hydration helpers, without checkout UI", profiles: {} };
 let browser;
 try {
   const { chromium } = await import(pathToFileURL(process.env.FINANCIAL_QA_PLAYWRIGHT).href);
@@ -91,9 +92,33 @@ try {
       observed.reconnected = await snapshot();
       assert.deepEqual(observed.reconnected, { ...after, online: true });
       observed.status = 'PASS';
+      await context.setOffline(true);
+      const uncertain = await page.evaluate(() => globalThis.financialQA.sell(1, { loseCommitResponse: true }));
+      const recoveryProfile = recovery.profiles[profile] = { uncertain };
+      assert.equal(uncertain.code, 'LOCAL_COMMIT_UNCERTAIN');
+      assert.equal(uncertain.protectedInStore, true);
+      recoveryProfile.afterCommit = await snapshot();
+      assert.equal(recoveryProfile.afterCommit.stock, 3);
+      assert.equal(recoveryProfile.afterCommit.cash, 700);
+      await page.reload();
+      await ready();
+      const verify = () => page.evaluate(attempt => globalThis.financialQA.verifyLocal(attempt), uncertain);
+      recoveryProfile.receipt = await verify();
+      assert.equal(recoveryProfile.receipt.completedLogs, 1);
+      assert.equal(recoveryProfile.receipt.folio, recoveryProfile.afterCommit.sales.find(row => row.id === uncertain.id)?.folio);
+      assert.deepEqual(await verify(), recoveryProfile.receipt);
+      recoveryProfile.next = await page.evaluate(() => globalThis.financialQA.sell(1));
+      recoveryProfile.final = await snapshot();
+      assert.notEqual(recoveryProfile.next.id, uncertain.id);
+      assert.equal(recoveryProfile.final.sales.length, 5);
+      assert.equal(recoveryProfile.final.stock, 2);
+      assert.equal(recoveryProfile.final.cash, 800);
+      assert.equal(recoveryProfile.final.theoreticalCash, 1800);
+      recoveryProfile.status = 'PASS';
     } catch (error) {
-      observed.status = 'FAIL';
-      observed.error = String(error.stack || error);
+      const failure = recovery.profiles[profile] || observed;
+      failure.status = 'FAIL';
+      failure.error = String(error.stack || error);
       await page.screenshot({ path: join(output, profile + '.png') }).catch(() => {});
       await context.tracing.stop({ path: join(output, profile + '-trace.zip') });
       throw error;
@@ -103,6 +128,7 @@ try {
   }
 } finally {
   await writeFile(join(output, 'offline-browser-evidence.json'), JSON.stringify(evidence, null, 2));
+  await writeFile(join(output, 'local-uncertain-checkout-evidence.json'), JSON.stringify(recovery, null, 2));
   await browser?.close();
   server.close();
 }

@@ -1,3 +1,4 @@
+import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../../src/services/auth/committedCheckoutLockReconciliation';
 import { db, STORES } from '../../../src/services/db/dexie';
 import { openTenantRuntime, getActiveTenantRuntime } from '../../../src/services/db/tenantRuntimeRouter';
 import { localTenantAccessController } from '../../../src/services/tenant/localTenantPolicy';
@@ -36,7 +37,7 @@ async function boot() {
   sessionStorage.setItem('qa-register', session.id);
   const state = () => useActiveOrders.getState();
   return {
-    async sell(quantity) {
+    async sell(quantity, { loseCommitResponse = false } = {}) {
       if (navigator.onLine) throw new Error('Sale must execute offline');
       const id = state().currentOrderId || state().createOrder();
       if (!id || state().createOrder() !== null) throw new Error('Single-order capacity violated');
@@ -46,6 +47,7 @@ async function boot() {
       const lock = await state().lockOrderForCheckout(id, { checkoutAttemptId });
       if (!lock.success) throw new Error(lock.reason || 'Checkout lock rejected');
       const total = quantity * 100;
+      let receiptUnavailable = false;
       const result = await processSaleCore({
         order: items, total, allProducts: [product], activeOrderId: id, checkoutAttemptId,
         paymentData: { paymentMethod: 'efectivo', amountPaid: String(total), saldoPendiente: '0',
@@ -53,14 +55,43 @@ async function boot() {
         features: {}, companyName: 'Comercio QA', saleTimestamp: new Date().toISOString(),
         actorContext: actorRuntimeController.capture('pos')
       }, {
-        loadData, loadMultipleData, saveData, STORES, queryBatchesByProductIdAndActive,
-        queryByIndex, executeSaleTransactionSafe, roundCurrency, calculatePricingDetails,
+        loadData: (table, rowId) => {
+          if (receiptUnavailable && table === STORES.SALES && rowId === id) {
+            throw new Error('QA: committed receipt temporarily inaccessible');
+          }
+          return loadData(table, rowId);
+        },
+        loadMultipleData, saveData, STORES, queryBatchesByProductIdAndActive, queryByIndex,
+        executeSaleTransactionSafe: async (...args) => {
+          const committed = await executeSaleTransactionSafe(...args);
+          if (loseCommitResponse && committed.success) {
+            receiptUnavailable = true;
+            throw new Error('QA: response lost after Local commit');
+          }
+          return committed;
+        },
+        roundCurrency, calculatePricingDetails,
         useStatsStore: { getState: () => ({ updateStatsForNewSale: async () => {} }) },
         Logger: { time() {}, timeEnd() {}, info() {}, warn() {}, error() {} }
       });
+      if (loseCommitResponse) return {
+        id, checkoutAttemptId, code: result.code, protectedInStore: state().activeOrders.get(id)?.isLockedForCheckout
+      };
       if (!result.success) throw new Error(result.code || result.message || 'Local sale failed');
       await state().removeOrder(id);
       return { id, folio: result.folio };
+    },
+    async verifyLocal({ id, checkoutAttemptId }) {
+      const actorHandle = actorRuntimeController.capture('pos');
+      const sale = await db.table(STORES.SALES).get(id);
+      const logs = await db.table(STORES.TRANSACTION_LOG).filter(row => row.saleId === id).toArray();
+      if (sale?.checkoutAttemptId !== checkoutAttemptId || sale.localCommitBinding?.actorKey !== actorHandle.actorKey
+          || !hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)) {
+        throw new Error('Local receipt proof missing: ' + JSON.stringify({ attempt: sale?.checkoutAttemptId, localAttempt: sale?.localCheckoutAttemptId, owner: sale?.checkoutActorKey, binding: sale?.localCommitBinding?.actorKey, logs: logs.map(({ type, status }) => ({ type, status })) }));
+      }
+      await reconcileCommittedCheckoutLocks({ db, saleId: id, assertCurrent: () => actorHandle.assertCurrent('pos') });
+      await state().loadOrdersFromDB();
+      return { id, folio: sale.folio, completedLogs: logs.filter(row => row.status === 'COMPLETED').length };
     },
     async snapshot() {
       const sales = (await db.table(STORES.SALES).toArray()).filter(row => row.status === 'closed')
