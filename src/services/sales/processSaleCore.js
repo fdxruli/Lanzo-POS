@@ -864,6 +864,10 @@ export const processSaleCore = async ({
             sale.isLockedForCheckout = false;
             sale.localCommitBinding = localBinding;
             sale.localCheckoutAttemptId = attemptId;
+            // The sale replaces the open order in SALES. Keep the identity
+            // required by receipt reconciliation after a lost response.
+            sale.checkoutAttemptId = attemptId;
+            sale.checkoutActorKey = localBinding.actorKey;
         }
         const restoreCancellationIfAborted = persisted => {
             if (localBinding && persisted?.status === SALE_STATUS.OPEN && persisted.isLockedForCheckout === true &&
