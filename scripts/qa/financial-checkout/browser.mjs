@@ -93,8 +93,11 @@ try {
       assert.deepEqual(observed.reconnected, { ...after, online: true });
       observed.status = 'PASS';
       await context.setOffline(true);
+      await page.evaluate(() => globalThis.financialQA.enableShadow());
       const uncertain = await page.evaluate(() => globalThis.financialQA.sell(1, { loseCommitResponse: true }));
       const recoveryProfile = recovery.profiles[profile] = { uncertain };
+      recoveryProfile.shadowAfterCommit = await page.evaluate(id => globalThis.financialQA.shadowState(id), uncertain.id);
+      assert.deepEqual(recoveryProfile.shadowAfterCommit, { recoverable: true, outbox: [] });
       assert.equal(uncertain.code, 'LOCAL_COMMIT_UNCERTAIN');
       assert.equal(uncertain.protectedInStore, true);
       recoveryProfile.afterCommit = await snapshot();
@@ -102,12 +105,23 @@ try {
       assert.equal(recoveryProfile.afterCommit.cash, 700);
       await page.reload();
       await ready();
+      recoveryProfile.shadowAfterReload = await page.evaluate(id => globalThis.financialQA.shadowState(id), uncertain.id);
+      assert.deepEqual(recoveryProfile.shadowAfterReload, recoveryProfile.shadowAfterCommit);
       const verify = () => page.evaluate(attempt => globalThis.financialQA.verifyLocal(attempt), uncertain);
       recoveryProfile.receipt = await verify();
       assert.equal(recoveryProfile.receipt.completedLogs, 1);
       assert.equal(recoveryProfile.receipt.folio, recoveryProfile.afterCommit.sales.find(row => row.id === uncertain.id)?.folio);
       assert.deepEqual(await verify(), recoveryProfile.receipt);
+      await page.evaluate(() => globalThis.financialQA.enableShadow());
       recoveryProfile.next = await page.evaluate(() => globalThis.financialQA.sell(1));
+      await page.waitForFunction(async id => (await globalThis.financialQA.shadowState(id)).outbox.length === 1,
+        recoveryProfile.next.id);
+      recoveryProfile.ordinaryShadow = await page.evaluate(id => globalThis.financialQA.shadowState(id), recoveryProfile.next.id);
+      assert.match(recoveryProfile.ordinaryShadow.outbox[0].idempotencyKey, /^sales\.shadow_upsert:/);
+      await page.reload();
+      await ready();
+      assert.deepEqual(await page.evaluate(id => globalThis.financialQA.shadowState(id), recoveryProfile.next.id),
+        recoveryProfile.ordinaryShadow);
       recoveryProfile.final = await snapshot();
       assert.notEqual(recoveryProfile.next.id, uncertain.id);
       assert.equal(recoveryProfile.final.sales.length, 5);

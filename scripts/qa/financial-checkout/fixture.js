@@ -1,3 +1,6 @@
+import { resolveActiveTenantIdentity } from '../../../src/services/tenant/localTenantGuard';
+import { salesCloudLocalRepository } from '../../../src/services/salesCloud/salesCloudLocalRepository';
+import { syncOutboxService } from '../../../src/services/sync/syncOutboxService';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../../src/services/auth/committedCheckoutLockReconciliation';
 import { db, STORES } from '../../../src/services/db/dexie';
 import { openTenantRuntime, getActiveTenantRuntime } from '../../../src/services/db/tenantRuntimeRouter';
@@ -12,13 +15,13 @@ import { roundCurrency } from '../../../src/services/utils';
 import { useAppStore } from '../../../src/store/useAppStore';
 import { useActiveOrders } from '../../../src/hooks/pos/useActiveOrders';
 
-const key = 'license-key-sha256:browser-financial-qa';
-const identity = { primary: key, aliases: [key], authority: 'license_key_sha256' };
+const licenseKey = 'synthetic-shadow-license';
 const station = 'local:device:financial-browser';
 const product = { id: 'qa-item', name: 'Producto QA', price: '100', cost: '0', stock: 10, trackStock: true };
 
 async function boot() {
   if (location.hostname !== '127.0.0.1') throw new Error('Loopback required');
+  const identity = await resolveActiveTenantIdentity(licenseKey);
   localTenantAccessController.enable('financial_browser_qa');
   localTenantAccessController.grant(identity, 'financial_browser_qa');
   await openTenantRuntime(identity);
@@ -37,6 +40,19 @@ async function boot() {
   sessionStorage.setItem('qa-register', session.id);
   const state = () => useActiveOrders.getState();
   return {
+    enableShadow() {
+      useAppStore.setState({ licenseDetails: { license_key: licenseKey,
+        features: { cloud_pos_sync: true, cloud_sales_sync_base: true } } });
+    },
+    async shadowState(id) {
+      const sales = await salesCloudLocalRepository.getPendingShadowSales();
+      const outbox = await syncOutboxService.listOperationsForEntity({
+        licenseKey, entityType: 'sale', entityId: id
+      });
+      return { recoverable: sales.some(sale => sale.id === id), outbox: outbox.map(row => ({
+        id: row.id, idempotencyKey: row.idempotencyKey, origin: row.payload?.sale?.origin_actor_key
+      })) };
+    },
     async sell(quantity, { loseCommitResponse = false } = {}) {
       if (navigator.onLine) throw new Error('Sale must execute offline');
       const id = state().currentOrderId || state().createOrder();
