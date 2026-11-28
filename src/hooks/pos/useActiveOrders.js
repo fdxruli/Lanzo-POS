@@ -62,6 +62,44 @@ const calculateOrderTotalExact = (order = []) => {
   return Money.toNumber(exactTotal);
 };
 
+// Both entry points must derive the same checkout protection from the durable row.
+const hasCheckoutProtection = sale => Boolean(sale.isLockedForCheckout
+  || (sale.checkoutAttemptId && sale.checkoutSaleTimestamp)
+  || sale.checkoutFinancialIntentId || sale.checkoutFinancialIdempotencyKey);
+
+const hydrateOpenSale = (sale, { explicit = false } = {}) => {
+  const remote = isRestaurantCloudTableShadow(sale) || isRestaurantCloudTableTerminal(sale);
+  const protectedCheckout = hasCheckoutProtection(sale);
+  const preserveCheckout = protectedCheckout || sale.checkoutDraft === true || Boolean(sale.checkoutAttemptId);
+  return {
+    ...((remote || preserveCheckout) ? sale : {}),
+    id: sale.id,
+    isLockedForCheckout: protectedCheckout,
+    items: normalizeCartItems(sale.items),
+    customer: sale.customerId ? { id: sale.customerId } : null,
+    tableData: normalizeTableData(sale.tableData),
+    createdAt: resolveImmutableOrderCreatedAt({ durableOrder: sale, fallbackToNow: explicit }),
+    total: preserveCheckout || isRestaurantCloudTableShadow(sale)
+      ? sale.total ?? 0
+      : sale.total || (explicit ? calculateOrderTotalExact(sale.items) : 0),
+    isSaved: sale.checkoutDraft !== true,
+    folio: sale.folio || null,
+    fulfillmentStatus: sale.fulfillmentStatus || 'open',
+    revision: normalizeOrderRevision(sale.revision),
+    updatedAt: sale.updatedAt || sale.timestamp || (explicit ? new Date().toISOString() : null),
+    deviceId: sale.deviceId || null,
+    ...(explicit ? {
+      restaurantOrderId: sale.restaurantOrderId,
+      cloudRestaurantOrderId: sale.cloudRestaurantOrderId,
+      cloudRestaurantOrderUpdatedAt: sale.cloudRestaurantOrderUpdatedAt,
+      restaurantCloudExpectedVersion: sale.restaurantCloudExpectedVersion,
+      restaurantCancellationCleanupPending: sale.restaurantCancellationCleanupPending,
+      restaurantCloudTerminalState: sale.restaurantCloudTerminalState,
+      orderType: sale.orderType
+    } : {})
+  };
+};
+
 const EMPTY_ORDER_ITEMS = Object.freeze([]);
 
 const cleanupPersistedOrder = async (orderId, actorHandle, noteLine, cloudConfirmed = false) => db.transaction(
@@ -527,30 +565,7 @@ export const useActiveOrders = create(
           return { success: false, message: 'La orden abierta ya no existe.' };
         }
 
-        const order = {
-          ...((isRestaurantCloudTableShadow(sale) || isRestaurantCloudTableTerminal(sale)) ? sale : {}),
-          id: sale.id,
-          items: normalizeCartItems(sale.items),
-          customer: sale.customerId ? { id: sale.customerId } : null,
-          tableData: normalizeTableData(sale.tableData),
-          createdAt: resolveImmutableOrderCreatedAt({ durableOrder: sale }),
-          total: isRestaurantCloudTableShadow(sale)
-            ? sale.total
-            : sale.total || calculateOrderTotalExact(sale.items),
-          isSaved: true,
-          folio: sale.folio || null,
-          fulfillmentStatus: sale.fulfillmentStatus || 'open',
-          revision: normalizeOrderRevision(sale.revision),
-          updatedAt: sale.updatedAt || sale.timestamp || new Date().toISOString(),
-          deviceId: sale.deviceId || null,
-          restaurantOrderId: sale.restaurantOrderId,
-          cloudRestaurantOrderId: sale.cloudRestaurantOrderId,
-          cloudRestaurantOrderUpdatedAt: sale.cloudRestaurantOrderUpdatedAt,
-          restaurantCloudExpectedVersion: sale.restaurantCloudExpectedVersion,
-          restaurantCancellationCleanupPending: sale.restaurantCancellationCleanupPending,
-          restaurantCloudTerminalState: sale.restaurantCloudTerminalState,
-          orderType: sale.orderType
-        };
+        const order = hydrateOpenSale(sale, { explicit: true });
 
         const nextOrders = new Map(get().activeOrders);
         nextOrders.set(orderId, order);
@@ -558,7 +573,7 @@ export const useActiveOrders = create(
         set({
           activeOrders: nextOrders,
           currentOrderId: orderId,
-          isCurrentOrderLocked: Boolean(sale.isLockedForCheckout)
+          isCurrentOrderLocked: order.isLockedForCheckout
         });
 
         return { success: true };
@@ -1244,7 +1259,7 @@ export const useActiveOrders = create(
         // Las órdenes con fulfillmentStatus='pending' ya están en cocina y se manejan desde OrderPage
         const openSales = allOpenSales.filter(sale =>
           !sale.fulfillmentStatus || sale.fulfillmentStatus === 'open'
-          || (isRestaurantCloudTableShadow(sale) && persistedOrdersMap.has(sale.id))
+          || ((isRestaurantCloudTableShadow(sale) || hasCheckoutProtection(sale)) && persistedOrdersMap.has(sale.id))
         );
 
         // 3️⃣ Crear mapa consolidado: localStorage + BD
@@ -1252,22 +1267,7 @@ export const useActiveOrders = create(
 
         // Primero agregar órdenes guardadas en BD
         openSales.forEach(sale => {
-          ordersMap.set(sale.id, {
-            ...((isRestaurantCloudTableShadow(sale) || isRestaurantCloudTableTerminal(sale) || sale.isLockedForCheckout || sale.checkoutDraft || sale.checkoutAttemptId) ? sale : {}),
-            isLockedForCheckout: Boolean(sale.isLockedForCheckout || (sale.checkoutAttemptId && sale.checkoutSaleTimestamp)),
-            id: sale.id,
-            items: normalizeCartItems(sale.items),
-            customer: sale.customerId ? { id: sale.customerId } : null,
-            tableData: normalizeTableData(sale.tableData),
-            createdAt: resolveImmutableOrderCreatedAt({ durableOrder: sale, fallbackToNow: false }),
-            total: sale.total || 0,
-            isSaved: sale.checkoutDraft !== true,
-            folio: sale.folio || null,
-            fulfillmentStatus: sale.fulfillmentStatus || 'open',
-            revision: normalizeOrderRevision(sale.revision),
-            updatedAt: sale.updatedAt || sale.timestamp || null,
-            deviceId: sale.deviceId || null
-          });
+          ordersMap.set(sale.id, hydrateOpenSale(sale));
         });
 
         // Luego PRESERVAR órdenes que estaban en localStorage pero no en BD
@@ -1307,7 +1307,7 @@ export const useActiveOrders = create(
               }),
               total: selectedOrder.total ?? calculateOrderTotalExact(selectedOrder.items),
               isSaved: existing.isSaved,
-              ...(existing.checkoutDraft ? clearedCheckoutAttempt : { isLockedForCheckout: false }),
+              ...(existing.checkoutDraft ? { ...clearedCheckoutAttempt, checkoutDraft: true } : { isLockedForCheckout: false }),
               folio: selectedOrder.folio ?? existing.folio ?? null,
               fulfillmentStatus: existing.fulfillmentStatus || 'open',
               revision: normalizeOrderRevision(selectedOrder.revision),
@@ -1436,7 +1436,7 @@ export const useActiveOrders = create(
           }
 
           // La orden puede no estar en DB todavía (borrador en memoria)
-          if (existing && (existing.isLockedForCheckout === true || (existing.checkoutAttemptId && existing.checkoutSaleTimestamp) || (existing.status && existing.status !== SALE_STATUS.OPEN))) {
+          if (existing && (hasCheckoutProtection(existing) || (existing.status && existing.status !== SALE_STATUS.OPEN))) {
             // Otro dispositivo ya tomó el lock → abortar
             lockAcquired = false;
             return; // Dexie aborta la transacción si lanzamos, usamos flag en su lugar
@@ -1543,7 +1543,7 @@ export const useActiveOrders = create(
         const released = await db.transaction('rw', db.table(STORES.SALES), async () => {
           const existing = await db.table(STORES.SALES).get(orderId);
           if (expectedAttemptId && existing?.checkoutAttemptId !== expectedAttemptId) return false;
-          if (existing?.checkoutFinancialIntentId && existing.status === SALE_STATUS.OPEN) return false;
+          if ((existing?.checkoutFinancialIntentId || existing?.checkoutFinancialIdempotencyKey) && existing.status === SALE_STATUS.OPEN) return false;
           if (existing?.status && existing.status !== SALE_STATUS.OPEN) return existing.isLockedForCheckout !== true;
           if (existing?.checkoutDraft === true && existing.status === SALE_STATUS.OPEN) {
             await db.table(STORES.SALES).delete(orderId);
