@@ -183,10 +183,10 @@ const patchActiveOrders = () => {
       await Promise.all(Array.from(useActiveOrders.getState().activeOrders.keys()).map((orderId) => refreshLoadedOrderFromDb(orderId, actorHandle)));
       return result;
     },
-    lockOrderForCheckout: async (orderId) => {
+    lockOrderForCheckout: async (orderId, ...args) => {
       const actorHandle = actorRuntimeController.capture();
       setOrderTotalsInState(orderId, actorHandle);
-      const result = await originalLockOrderForCheckout(orderId);
+      const result = await originalLockOrderForCheckout(orderId, ...args);
       actorHandle.assertCurrent();
       return result;
     }

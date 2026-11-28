@@ -222,6 +222,13 @@ const initiateCheckout = async (hookResult, options) => {
   return response;
 };
 
+const getCheckoutAttemptId = (orderId) => {
+  const call = mocks.activeState.lockOrderForCheckout.mock.calls.find(([calledOrderId]) => calledOrderId === orderId);
+  expect(call).toBeDefined();
+  expect(call[1]).toMatchObject({ checkoutAttemptId: expect.any(String) });
+  return call[1].checkoutAttemptId;
+};
+
 const mountRealToastLayer = async () => {
   toast.remove();
   vi.stubGlobal('matchMedia', vi.fn(() => ({
@@ -391,7 +398,9 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       expect(deps.pos.verifySessionIntegrity).not.toHaveBeenCalled();
       expect(deps.pos.asegurarCajaAbierta).not.toHaveBeenCalled();
       expect(mocks.cloudStatus).not.toHaveBeenCalled();
-      expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
+      expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(
+        1, 'order-a', { expectedAttemptId: getCheckoutAttemptId('order-a') }
+      );
     }
   );
 
@@ -431,7 +440,9 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     const result = await initiateCheckout(hook.result);
 
     expect(result).toMatchObject({ success: true });
-    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith('order-a');
+    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith('order-a', {
+      checkoutAttemptId: expect.any(String)
+    });
     expect(deps.modal.openModal).toHaveBeenCalledWith('payment');
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(deps.pos.asegurarCajaAbierta).not.toHaveBeenCalled();
@@ -522,10 +533,11 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(deps.pos.verifySessionIntegrity).not.toHaveBeenCalled();
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
+    const attemptId = getCheckoutAttemptId('order-a');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', { expectedAttemptId: attemptId });
     expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(false);
     expect(mocks.activeState.activeOrders.get('order-b')).toEqual(orderB);
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith('order-b');
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual(['order-a']);
   });
 
   it('returns stale and releases A once when the live order changes from normal A to normal C', async () => {
@@ -546,8 +558,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(response).toMatchObject({ success: false, code: STALE_CODE });
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith('order-c');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', {
+      expectedAttemptId: getCheckoutAttemptId('order-a')
+    });
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual(['order-a']);
   });
 
   it('does not repeat unlock when the payment modal closes after invalidation already released A', async () => {
@@ -590,8 +604,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(deps.pos.abrirCaja).not.toHaveBeenCalled();
     expect(deps.modal.openModal).not.toHaveBeenCalledWith('payment');
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith('order-b');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', {
+      expectedAttemptId: getCheckoutAttemptId('order-a')
+    });
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual(['order-a']);
   });
 
   it('keeps its lock during an eligible direct stock warning and reuses it with the exact approval', async () => {
@@ -673,12 +689,13 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     const { result } = renderHook(() => usePosCheckout(deps.args));
 
     await initiateCheckout(result);
+    const attemptId = getCheckoutAttemptId('order-a');
     await act(async () => {
       await result.current.handlePaymentModalClose();
     });
 
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', { expectedAttemptId: attemptId });
     expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(false);
   });
 
@@ -839,15 +856,16 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(response).toMatchObject({ success: false, code: STALE_CODE });
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a');
+    const attemptId = getCheckoutAttemptId('order-a');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', { expectedAttemptId: attemptId });
 
     await act(async () => {
       await result.current.handlePaymentModalClose();
     });
 
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(2);
-    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(2, 'order-a');
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith('order-c');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(2, 'order-a', { expectedAttemptId: attemptId });
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual(['order-a', 'order-a']);
     expect(consoleError).toHaveBeenCalled();
     consoleError.mockRestore();
   });
@@ -898,9 +916,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       });
     });
 
-    await waitFor(() => {
-      expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderA.id);
-    });
+    await waitFor(() => expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderA.id, {
+      checkoutAttemptId: expect.any(String)
+    }));
+    const attemptId = getCheckoutAttemptId(orderA.id);
     switchToOrder(orderB);
     fefo.resolve({ blocked: false, warnings: [] });
 
@@ -909,8 +928,8 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       code: ECOMMERCE_TARGET_CHANGED
     });
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith(orderA.id);
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith(orderB.id);
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, orderA.id, { expectedAttemptId: attemptId });
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual([orderA.id]);
     expect(mocks.activeState.activeOrders.get(orderA.id).isLockedForCheckout).toBe(false);
     expect(mocks.activeState.activeOrders.get(orderB.id)).toEqual(orderB);
     expect(deps.modal.openModal).not.toHaveBeenCalledWith('payment');
@@ -968,7 +987,7 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
         expectedCheckoutAttemptId: startedB.checkoutAttemptId
       });
     });
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith(orderB.id);
+    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith(orderB.id, { expectedAttemptId: startedB.checkoutAttemptId });
     expect(deps.modal.closeModal).toHaveBeenCalledWith('payment');
   });
 
@@ -1008,7 +1027,9 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       checkoutAttemptId: startedB.checkoutAttemptId
     });
     expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderB.id);
+    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderB.id, {
+      checkoutAttemptId: startedB.checkoutAttemptId
+    });
     expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
     expect(mocks.activeState.activeOrders.get(orderB.id).isLockedForCheckout).toBe(true);
     expect(mocks.activeState.activeOrders.get(orderA.id).isLockedForCheckout).toBe(false);
