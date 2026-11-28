@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/financial-checkout-recovery-acceptance.yml'
       - 'src/components/pos/**'
+      - 'scripts/qa/financial-checkout/**'
       - 'src/hooks/pos/**'
       - 'src/services/financial/**'
       - 'src/services/cash/**'
@@ -110,3 +111,35 @@ jobs:
         with:
           name: checkout-postgres-fixture
           path: ${{ runner.temp }}/checkout-postgres/
+
+  browser-offline-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium for the QA fixture
+        run: |
+          npm install --prefix "$RUNNER_TEMP/financial-playwright" playwright@1.56.1
+          "$RUNNER_TEMP/financial-playwright/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify three offline Local sales and offline reload
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
+          FINANCIAL_QA_OUTPUT: ${{ runner.temp }}/financial-browser-evidence
+        run: node scripts/qa/financial-checkout/browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checkout-browser-offline
+          path: |
+            ${{ runner.temp }}/financial-browser-evidence/*.json
+            ${{ runner.temp }}/financial-browser-evidence/*.png
+            ${{ runner.temp }}/financial-browser-evidence/*.zip

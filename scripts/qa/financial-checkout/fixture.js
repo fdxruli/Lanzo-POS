@@ -1,0 +1,86 @@
+import { db, STORES } from '../../../src/services/db/dexie';
+import { openTenantRuntime, getActiveTenantRuntime } from '../../../src/services/db/tenantRuntimeRouter';
+import { localTenantAccessController } from '../../../src/services/tenant/localTenantPolicy';
+import { actorRuntimeController } from '../../../src/services/auth/actorRuntimeController';
+import { cashLocalRepository } from '../../../src/services/cash/cashLocalRepository';
+import { loadCashSessionProjection } from '../../../src/services/cajaProjection';
+import { processSaleCore } from '../../../src/services/sales/processSaleCore';
+import { executeSaleTransactionSafe, loadData, loadMultipleData, queryBatchesByProductIdAndActive, queryByIndex, saveData } from '../../../src/services/database';
+import { calculatePricingDetails } from '../../../src/services/pricingLogic';
+import { roundCurrency } from '../../../src/services/utils';
+import { useAppStore } from '../../../src/store/useAppStore';
+import { useActiveOrders } from '../../../src/hooks/pos/useActiveOrders';
+
+const key = 'license-key-sha256:browser-financial-qa';
+const identity = { primary: key, aliases: [key], authority: 'license_key_sha256' };
+const station = 'local:device:financial-browser';
+const product = { id: 'qa-item', name: 'Producto QA', price: '100', cost: '0', stock: 10, trackStock: true };
+
+async function boot() {
+  if (location.hostname !== '127.0.0.1') throw new Error('Loopback required');
+  localTenantAccessController.enable('financial_browser_qa');
+  localTenantAccessController.grant(identity, 'financial_browser_qa');
+  await openTenantRuntime(identity);
+  actorRuntimeController.beginAuthentication({ actorType: 'admin', deviceRef: station });
+  const actor = actorRuntimeController.grant({
+    actorType: 'admin', actorId: 'qa', sessionId: 'qa-browser-session', permissions: ['*'],
+    tenantOpaqueId: getActiveTenantRuntime().opaqueId, deviceRef: station,
+    authorizationExpiresAt: new Date(Date.now() + 600_000).toISOString()
+  });
+  useAppStore.setState({ enableMultipleOrders: false });
+  if (!await db.table(STORES.MENU).get(product.id)) await db.table(STORES.MENU).put(product);
+  const sessionId = sessionStorage.getItem('qa-register');
+  const session = sessionId ? await db.table(STORES.CAJAS).get(sessionId) : await cashLocalRepository.openCashSession({
+    actorKey: actor.actorKey, actorGeneration: actor.generation, localStationKey: station, montoInicial: '1000'
+  });
+  sessionStorage.setItem('qa-register', session.id);
+  const state = () => useActiveOrders.getState();
+  return {
+    async sell(quantity) {
+      if (navigator.onLine) throw new Error('Sale must execute offline');
+      const id = state().currentOrderId || state().createOrder();
+      if (!id || state().createOrder() !== null) throw new Error('Single-order capacity violated');
+      const items = [{ ...product, quantity }];
+      state().updateOrder(id, { items, total: quantity * 100 });
+      const checkoutAttemptId = crypto.randomUUID();
+      const lock = await state().lockOrderForCheckout(id, { checkoutAttemptId });
+      if (!lock.success) throw new Error(lock.reason || 'Checkout lock rejected');
+      const total = quantity * 100;
+      const result = await processSaleCore({
+        order: items, total, allProducts: [product], activeOrderId: id, checkoutAttemptId,
+        paymentData: { paymentMethod: 'efectivo', amountPaid: String(total), saldoPendiente: '0',
+          cashSessionId: session.id, localStationKey: station, sendReceipt: false },
+        features: {}, companyName: 'Comercio QA', saleTimestamp: new Date().toISOString(),
+        actorContext: actorRuntimeController.capture('pos')
+      }, {
+        loadData, loadMultipleData, saveData, STORES, queryBatchesByProductIdAndActive,
+        queryByIndex, executeSaleTransactionSafe, roundCurrency, calculatePricingDetails,
+        useStatsStore: { getState: () => ({ updateStatsForNewSale: async () => {} }) },
+        Logger: { time() {}, timeEnd() {}, info() {}, warn() {}, error() {} }
+      });
+      if (!result.success) throw new Error(result.code || result.message || 'Local sale failed');
+      await state().removeOrder(id);
+      return { id, folio: result.folio };
+    },
+    async snapshot() {
+      const sales = (await db.table(STORES.SALES).toArray()).filter(row => row.status === 'closed')
+        .map(({ id, folio, total }) => ({ id, folio, total: Number(total) })).sort((a, b) => a.id.localeCompare(b.id));
+      const { reconciliation } = await loadCashSessionProjection(db, session);
+      return {
+        online: navigator.onLine, sales,
+        stock: Number((await db.table(STORES.MENU).get(product.id)).stock),
+        cash: reconciliation.directCashSales, theoreticalCash: reconciliation.theoreticalCash
+      };
+    }
+  };
+}
+
+boot().then(async api => {
+  if (!navigator.serviceWorker.controller) await navigator.serviceWorker.register('/qa-worker.js');
+  await navigator.serviceWorker.ready;
+  globalThis.financialQA = api;
+  document.querySelector('#status').textContent = 'Listo';
+}).catch(error => {
+  globalThis.financialQAError = String(error.stack || error);
+  document.querySelector('#status').textContent = globalThis.financialQAError;
+});
