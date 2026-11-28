@@ -9,6 +9,7 @@ on:
       - 'src/services/financial/**'
       - 'src/services/cash/**'
       - 'src/services/sales/**'
+      - 'src/services/salesCloud/**'
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
       - 'supabase/tests/fixtures/pr338-real-financial/**'
       - 'supabase/migrations/**'
@@ -44,6 +45,7 @@ jobs:
             src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
             src/services/cash/cashLocalRepository.test.js \
             src/services/sales/__tests__/localCommitBoundary.test.js \
+            src/services/salesCloud/__tests__/salesCloudFinancialRetry.integration.test.js \
             src/services/financial/__tests__
       - uses: actions/upload-artifact@v4
         if: always()
