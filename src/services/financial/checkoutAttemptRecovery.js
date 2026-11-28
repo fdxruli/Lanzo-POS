@@ -1,6 +1,7 @@
 // Checkout recovery coordinates the existing local order and FIN01 stores.
 export const CHECKOUT_RECOVERY_VERSION = 1;
 const saleTypes = ['sale.cashier', 'sale.cashier_inventory', 'sale.credit'];
+export const isCheckoutSaleIntent = intent => saleTypes.includes(intent?.operationType);
 const present = value => typeof value === 'string' && value.trim().length > 0;
 
 export const isDirectCheckoutDraft = order => Boolean(order

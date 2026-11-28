@@ -2,6 +2,8 @@
 import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { checkoutAttemptFields } from '../../../services/financial/checkoutAttemptRecovery';
+import { webcrypto } from 'node:crypto';
+import { financialRequestHashV1 } from '../../../services/financial/financialCanonicalV1';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import toast from 'react-hot-toast';
@@ -1059,7 +1061,21 @@ it.each(['LOCAL_COMMIT_UNCERTAIN', 'CLOUD_COMMIT_UNCERTAIN'])('retains the check
   hook.unmount();
 });
 
-it.each([true, false])('allows checkout B only with a durable FIN01 binding for A (%s)', async (withIntent) => {
+it.each([
+  ['valid', {}], ['missing', null],
+  ['type', { operationType: 'cash.admin_close' }],
+  ['intent ID', { id: 'other-intent' }],
+  ['idempotency key', { idempotencyKey: 'other-key' }],
+  ['sale ID', { requestPayload: { sale: { local_sale_id: 'other-sale' } } }],
+  ['actor', { originActorKey: 'other-actor' }],
+  ['tenant', { originTenantOpaqueId: 'other-tenant' }],
+  ['device', { originDeviceRef: 'other-device' }],
+  ['prepared', { status: 'PREPARED', dispatchAttemptCount: 0 }],
+  ['cash session', { cashSessionId: 'other-session' }],
+  ['cash station', { cashStationId: 'other-station' }],
+  ['invalid hash', { requestHash: 'invalid' }]
+])('allows checkout B only with recoverable FIN01 evidence for A (%s)', async (scenario, overrides) => {
+  vi.stubGlobal('crypto', webcrypto);
   const orderA = makeOrder({ isSaved: false, tableData: null });
   const orderB = makeOrder({ id: 'order-b' });
   setOrders([orderA, orderB]);
@@ -1081,10 +1097,23 @@ it.each([true, false])('allows checkout B only with a durable FIN01 binding for 
       checkoutFinancialIntentId: financialIntentId,
       checkoutFinancialIdempotencyKey: financialIdempotencyKey
     });
-    if (withIntent) {
+    if (overrides) {
+      const actor = actorRuntimeController.capture('pos');
+      const operationType = 'sale.cashier';
+      const requestPayload = { sale: { local_sale_id: orderA.id }, items: [], payments: [] };
+      const cashSessionId = 'cash-a';
+      const cashStationId = 'station-a';
+      const evidence = await financialRequestHashV1({
+        operationType, request: requestPayload, actorKey: actor.actorKey, cashSessionId, cashStationId
+      });
       mocks.intents.set(financialIntentId, {
-        idempotencyKey: financialIdempotencyKey,
-        requestPayload: { sale: { local_sale_id: orderA.id } }
+        id: financialIntentId, idempotencyKey: financialIdempotencyKey,
+        ledgerVersion: 1, requestContractVersion: 1, operationType, requestPayload,
+        status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, firstDispatchAt: '2026-07-11T12:00:00Z',
+        originActorKey: actor.actorKey, originActorType: actor.actorType, originActorId: actor.actorId,
+        originActorSessionId: actor.sessionId, originTenantOpaqueId: actor.tenant.opaqueId,
+        originTenantDatabaseName: actor.tenant.databaseName, originDeviceRef: actor.deviceRef,
+        cashSessionId, cashStationId, ...evidence, ...overrides
       });
     }
     return {
@@ -1098,7 +1127,7 @@ it.each([true, false])('allows checkout B only with a durable FIN01 binding for 
   });
   switchToOrder(orderB);
   const startB = await initiateCheckout(hook.result, { expectedOrderId: orderB.id });
-  if (withIntent) {
+  if (scenario === 'valid') {
     expect(startB).toMatchObject({ success: true, orderId: orderB.id });
     hook.rerender();
     expect(isAttemptA()).toBe(false);

@@ -7,7 +7,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { broadcastDBChange } from '../../services/products/productCatalogEvents';
 import { showConfirmModal, showMessageModal } from '../../services/utils';
 import { db, STORES } from '../../services/db/dexie';
-import { checkoutIntentsForOrder, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
+import { checkoutIntentsForOrder, isCheckoutSaleIntent, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { useActiveOrders } from './useActiveOrders';
 import { validateCartCheckoutPriority } from '../../services/sales/localCartPriority';
@@ -65,19 +65,38 @@ const hasDurablePendingCloudCheckout = async (snapshot, result) => {
     const actorHandle = actorRuntimeController.capture('pos');
     const sales = db.table(STORES.SALES);
     const intents = db.table(STORES.FINANCIAL_INTENTS);
-    return db.transaction('r', sales, intents, async () => {
+    const intent = await db.transaction('r', sales, intents, async () => {
         const order = await sales.get(orderId);
         if (!ownsDurableCheckout(order, checkoutAttemptId, actorHandle)
             || order.checkoutActorGeneration !== actorHandle.generation
             || order.checkoutFinancialIntentId !== financialIntentId
             || order.checkoutFinancialIdempotencyKey !== financialIdempotencyKey) {
-            return false;
+            return null;
         }
-        const intent = await intents.get(financialIntentId);
-        actorHandle.assertCurrent('pos');
-        return intent?.idempotencyKey === financialIdempotencyKey
-            && intent.requestPayload?.sale?.local_sale_id === orderId;
+        return intents.get(financialIntentId);
     });
+    if (!isCheckoutSaleIntent(intent)
+        || intent.id !== financialIntentId
+        || intent.idempotencyKey !== financialIdempotencyKey
+        || intent.requestPayload?.sale?.local_sale_id !== orderId
+        || intent.ledgerVersion !== 1 || intent.requestContractVersion !== 1
+        || !['DISPATCHING', 'PENDING_RECEIPT', 'COMPLETED', 'BLOCKED', 'CONFLICT'].includes(intent.status)
+        || !Number.isInteger(intent.dispatchAttemptCount) || intent.dispatchAttemptCount < 1
+        || !intent.firstDispatchAt || !intent.originActorSessionId) return false;
+
+    const { assertFinancialIntentRecoveryAuthority } = await import('../../services/financial/financialIntentLedger');
+    const { canonicalJsonV1, financialRequestHashV1 } = await import('../../services/financial/financialCanonicalV1');
+    assertFinancialIntentRecoveryAuthority(intent, actorHandle);
+    const { canonicalRequest, requestHash } = await financialRequestHashV1({
+        operationType: intent.operationType,
+        request: intent.requestPayload,
+        actorKey: intent.originActorKey,
+        cashSessionId: intent.cashSessionId,
+        cashStationId: intent.cashStationId
+    });
+    actorHandle.assertCurrent('pos');
+    return requestHash === intent.requestHash
+        && canonicalJsonV1(canonicalRequest) === canonicalJsonV1(intent.canonicalRequest);
 };
 
 const CLOUD_TURN_REQUIRED_PAYMENT_METHODS = new Set(['cash', 'card', 'transfer', 'credit', 'mixed']);
@@ -986,10 +1005,15 @@ export function usePosCheckout({
 
         const activeOrderId = initialTarget.orderId;
         if (processInFlightRef.current) return { success: false, code: 'CHECKOUT_PROCESSING' };
+        const durableOrder = await db.table(STORES.SALES).get(activeOrderId);
+        if (durableOrder?.checkoutFinancialIntentId || durableOrder?.checkoutFinancialIdempotencyKey
+            || (durableOrder?.status === 'closed' && durableOrder.localCommitBinding)) {
+            return verifyLockedCheckout(activeOrderId, durableOrder);
+        }
         if (!checkoutSnapshotRef.current) {
             const recovered = recoverPrepaymentCheckout(activeOrderId);
             if (recovered) {
-                const persisted = await db.table(STORES.SALES).get(activeOrderId);
+                const persisted = durableOrder;
                 recovered.recoveryHandle.assertCurrent('pos');
                 if (persisted?.isLockedForCheckout !== true ||
                     persisted?.checkoutAttemptId !== recovered.checkoutAttemptId ||
@@ -1008,7 +1032,6 @@ export function usePosCheckout({
             return { success: false, code: 'CHECKOUT_RECOVERY_CANCEL_REQUIRED' };
         }
         let activeOrder = initialTarget.activeOrder;
-        const durableOrder = await db.table(STORES.SALES).get(activeOrderId);
         if ((!checkoutSnapshotRef.current || checkoutSnapshotRef.current.localCommitUncertain || durableOrder?.checkoutFinancialIntentId)
             && (durableOrder?.isLockedForCheckout || activeOrder?.isLockedForCheckout
                 || (durableOrder?.checkoutAttemptId && durableOrder?.checkoutSaleTimestamp))) {
