@@ -487,6 +487,53 @@ describe('customerRepository IndexedDB integration', () => {
     expect(await syncMetaService.getMeta('customers_last_change_seq', 0, { licenseKey: TEST_LICENSE_KEY })).toBe(41);
   });
 
+  it('preserves a newer pulled customer when the matching write ACK arrives late', async () => {
+    setCloudMode();
+    const pending = pendingDirectoryCustomer('customer-late-own-ack', 'Edición pendiente');
+    await db.table(STORES.CUSTOMERS).put(pending);
+    await customerLocalRepository.applyCloudCustomer(remoteCustomer(pending.id, {
+      name: 'Versión posterior', server_version: 3
+    }));
+    mocks.cloud.upsertCustomer.mockResolvedValueOnce({
+      success: true,
+      customer: remoteCustomer(pending.id, { name: 'Versión confirmada', server_version: 2 })
+    });
+
+    await customerSyncHandler.pushOperation(customerUpsertOperation(pending.id, pending.name));
+    expect(await customerLocalRepository.getCustomerById(pending.id)).toMatchObject({
+      name: 'Versión posterior', serverVersion: 3, syncStatus: 'synced', pendingOperationId: null
+    });
+  });
+
+  it.each([null, { id: 'different-customer' }])('keeps a queued customer pending when its ACK is missing or unrelated', async (customer) => {
+    setCloudMode();
+    const pending = pendingDirectoryCustomer('customer-unconfirmed-ack', 'Edición pendiente');
+    await db.table(STORES.CUSTOMERS).put(pending);
+    mocks.cloud.upsertCustomer.mockResolvedValueOnce({ success: true, customer });
+
+    await expect(customerSyncHandler.pushOperation(customerUpsertOperation(pending.id, pending.name)))
+      .rejects.toMatchObject({ code: 'CUSTOMER_MUTATION_ACK_UNCONFIRMED', retryable: true });
+    expect(await customerLocalRepository.getCustomerById(pending.id)).toMatchObject({
+      syncStatus: 'pending', pendingOperationId: pending.id
+    });
+  });
+
+  it('rolls back a pending Local customer if the corresponding outbox insert fails', async () => {
+    setCloudMode();
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    const outbox = db.table(POS_SYNC_STORES.OUTBOX);
+    const failOutboxWrite = () => { throw new Error('outbox write failed'); };
+    outbox.hook('creating', failOutboxWrite);
+    try {
+      await expect(customerRepository.saveCustomer({ name: 'Cliente pendiente', phone: '5552223333', creditLimit: 0 }))
+        .rejects.toThrow('outbox write failed');
+      expect(await db.table(STORES.CUSTOMERS).count()).toBe(0);
+      expect(await outbox.count()).toBe(0);
+    } finally {
+      outbox.hook('creating').unsubscribe(failOutboxWrite);
+    }
+  });
+
   it('rejects a late customer ACK after the actor session changes without touching either license cursor', async () => {
     setCloudMode();
     await syncMetaService.setMeta('customers_last_change_seq', 40, { licenseKey: TEST_LICENSE_KEY });

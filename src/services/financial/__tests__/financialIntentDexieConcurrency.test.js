@@ -96,6 +96,7 @@ vi.mock('../../supabase', () => ({
 }));
 
 import { createActorRuntimeController } from '../../auth/actorRuntimeController';
+import { checkoutIntentsForOrder } from '../checkoutAttemptRecovery';
 import { recoverFinancialIntent } from '../financialIntentRecovery';
 import {
   FINANCIAL_INTENT_STATUS,
@@ -240,6 +241,32 @@ describe('financial intent real Dexie fencing', () => {
       actorHandle: runtime.handle
     })).rejects.toThrow('FINANCIAL_RECOVERY_INCONSISTENT_PREPARED_STATE');
     expect(runtime.rpcCalls.some(({ name }) => name === 'pos_execute_financial_operation_v2')).toBe(false);
+  });
+
+  it.each(['P0001', 'NETWORK_ERROR'])('releases a rejected checkout only with exact server rollback evidence (%s)', async (code) => {
+    const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
+    runtime.execute.mockRejectedValueOnce({ code, message: 'CASHIER_CUSTOMER_UNAVAILABLE' });
+    await expect(executePreparedFinancialIntentForRecovery({
+      intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle
+    })).rejects.toMatchObject({ code });
+
+    const release = await releaseUnsentCheckoutFinancialIntent({
+      intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle
+    });
+    const storedOrder = await runtime.database.table('sales').get(orderId);
+    const storedIntent = await getFinancialIntent(intent.id);
+    const activeIntents = await checkoutIntentsForOrder(runtime.database.table('financial_intents'), orderId);
+    if (code === 'P0001') {
+      expect(release).toEqual({ outcome: 'released', reason: 'customer_rollback' });
+      expect(storedOrder.isLockedForCheckout).toBe(false);
+      expect(storedIntent).toMatchObject({ status: 'ABORTED', lastReceiptStatus: 'SERVER_ROLLBACK', idempotencyKey: intent.idempotencyKey });
+      expect(activeIntents).toEqual([]);
+    } else {
+      expect(release).toEqual({ outcome: 'pending' });
+      expect(storedOrder.isLockedForCheckout).toBe(true);
+      expect(activeIntents.map((row) => row.id)).toEqual([intent.id]);
+    }
+    expect(runtime.rpcCalls.filter(({ name }) => name === 'pos_execute_financial_operation_v2')).toHaveLength(1);
   });
 
   it('keeps a dispatched or ambiguous linked checkout protected', async () => {

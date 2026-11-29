@@ -999,10 +999,7 @@ export function usePosCheckout({
             if (intent
                 && durableOrder?.checkoutFinancialIntentId === intent.id
                 && durableOrder.checkoutFinancialIdempotencyKey === intent.idempotencyKey
-                && intent.status === 'PREPARED'
-                && Number(intent.dispatchAttemptCount || 0) === 0
-                && !intent.firstDispatchAt
-                && !intent.lastDispatchAt) {
+                && (intent.status === 'PREPARED' || intent.lastReceiptStatus === 'SERVER_ROLLBACK')) {
                 const { releaseUnsentCheckoutFinancialIntent } = await import('../../services/financial/financialIntentLedger');
                 const unsent = await releaseUnsentCheckoutFinancialIntent({
                     intentId: intent.id,
@@ -1015,6 +1012,10 @@ export function usePosCheckout({
                     await refreshOwnership();
                     if (checkoutSnapshotRef.current?.orderId === orderId) checkoutSnapshotRef.current = null;
                     await useActiveOrders.getState().loadOrdersFromDB();
+                    if (unsent.reason === 'customer_rollback') {
+                        showMessageModal('Cloud rechazó al cliente seleccionado y no confirmó la venta. Actualiza el directorio o selecciona otro cliente. Verifica cualquier pago externo antes de continuar.', null, { type: 'warning' });
+                        return { success: true, code: 'CHECKOUT_RECOVERED_CUSTOMER_REJECTED' };
+                    }
                     showMessageModal('El intento preparado no llegó a enviarse. Se liberó el pedido; verifica el medio de pago antes de iniciar un nuevo cobro.', null, { type: 'success' });
                     return { success: true, code: 'CHECKOUT_RECOVERED_UNSENT' };
                 }

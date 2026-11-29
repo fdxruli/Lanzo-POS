@@ -247,7 +247,9 @@ const enqueueCustomerOperation = async ({
   expectedVersion = null,
   creditLimitContext = 'directory',
   minimumCreditLimit = 0,
-  reconciliationAttempts = 0
+  reconciliationAttempts = 0,
+  actorHandle,
+  localWrite
 }) => syncOutboxService.enqueueOperation({
   licenseKey,
   entityType: SYNC_ENTITY_TYPES.CUSTOMER,
@@ -259,6 +261,14 @@ const enqueueCustomerOperation = async ({
     expectedVersion
   },
   idempotencyKey,
+  actorSensitive: true,
+  originActor: {
+    actorType: actorHandle.actorType,
+    actorId: actorHandle.actorId,
+    actorKey: actorHandle.actorKey,
+    actorGeneration: actorHandle.generation
+  },
+  localWrite,
   metadata: {
     phase: 'fase1_customers_directory',
     creditLimitContext,
@@ -553,13 +563,7 @@ export const customerRepository = {
     const queueAttempt = async (currentAttempt, message) => {
       assertCloudContext();
       const payload = localCustomerToCloudPayload(currentAttempt.candidate);
-      const localResult = await customerLocalRepository.saveCustomerLocal(currentAttempt.candidate, {
-        existingCustomer: latestLocal || currentAttempt.baseline,
-        syncStatus: CUSTOMER_SYNC_STATUS.PENDING,
-        pendingOperationId: currentAttempt.idempotencyKey
-      });
-      if (!localResult.success) return localResult;
-
+      let localResult;
       await enqueueCustomerOperation({
         licenseKey: mode.licenseKey,
         operation: SYNC_OPERATIONS.UPSERT,
@@ -570,8 +574,23 @@ export const customerRepository = {
         expectedVersion: currentAttempt.expectedVersion,
         creditLimitContext,
         minimumCreditLimit,
-        reconciliationAttempts: currentAttempt.reconciliationAttempts
+        reconciliationAttempts: currentAttempt.reconciliationAttempts,
+        actorHandle,
+        localWrite: {
+          tables: customerLocalRepository.pendingWriteTables(),
+          apply: async () => {
+            assertCloudContext();
+            localResult = await customerLocalRepository.saveCustomerLocal(currentAttempt.candidate, {
+              existingCustomer: latestLocal || currentAttempt.baseline,
+              syncStatus: CUSTOMER_SYNC_STATUS.PENDING,
+              pendingOperationId: currentAttempt.idempotencyKey
+            });
+            assertCloudContext();
+            return localResult.success;
+          }
+        }
       });
+      if (localResult && !localResult.success) return localResult;
       return {
         success: true,
         pending: true,
@@ -747,8 +766,12 @@ export const customerRepository = {
 
   async deleteCustomer(customerId) {
     const mode = getMode();
+    const actorHandle = mode.cloudEnabled ? actorRuntimeController.capture('customers') : null;
+    const assertCloudContext = () => assertCustomerReadContext(mode.licenseKey, actorHandle);
+    if (actorHandle) assertCloudContext();
     const existingCustomer = await customerLocalRepository.getCustomerById(customerId);
 
+    if (actorHandle) assertCloudContext();
     if (!existingCustomer) {
       return { success: false, message: 'El cliente ya no existe.' };
     }
@@ -769,65 +792,68 @@ export const customerRepository = {
     });
     const expectedVersion = normalizeCustomerServerVersion(existingCustomer.serverVersion ?? existingCustomer.server_version);
 
-    if (!isOnline()) {
-      const localResult = await customerLocalRepository.markCustomerDeletedPending(existingCustomer, { operationId: idempotencyKey });
-      if (!localResult.success) return localResult;
-
+    const queueDelete = async () => {
+      let localResult;
       await enqueueCustomerOperation({
         licenseKey: mode.licenseKey,
         operation: SYNC_OPERATIONS.DELETE,
         customer: existingCustomer,
         cloudPayload: { id: customerId },
         idempotencyKey,
-        expectedVersion
+        expectedVersion,
+        actorHandle,
+        localWrite: {
+          tables: customerLocalRepository.pendingWriteTables(),
+          apply: async () => {
+            assertCloudContext();
+            localResult = await customerLocalRepository.markCustomerDeletedPending(existingCustomer, { operationId: idempotencyKey });
+            assertCloudContext();
+            return localResult.success;
+          }
+        }
       });
-
+      if (localResult && !localResult.success) return localResult;
       return {
         success: true,
         pending: true,
-        message: 'Cliente eliminado localmente. Se sincronizara cuando vuelva internet.'
+        message: 'Archivado guardado en este dispositivo. Sincronización pendiente.'
       };
-    }
+    };
+    if (!isOnline()) return queueDelete();
 
     try {
       const response = await customerCloudRepository.deleteCustomer({
         licenseKey: mode.licenseKey,
         customerId,
         expectedVersion,
-        idempotencyKey
+        idempotencyKey,
+        actorHandle
       });
+      assertCloudContext();
 
       if (response?.success === false) {
         if (response.code === 'VERSION_CONFLICT') {
-          if (response.customer?.id) await customerLocalRepository.applyCloudCustomer(response.customer);
+          if (response.customer?.id === customerId) {
+            await customerLocalRepository.applyCloudCustomer(response.customer, { actorHandle });
+          }
         }
         return normalizeCloudFailure(response);
       }
 
-      await customerLocalRepository.applyCloudCustomer(response.customer);
+      if (response?.success !== true || response.customer?.id !== customerId) {
+        return { success: false, code: 'CUSTOMER_DELETE_UNCONFIRMED', message: 'Cloud todavía no confirmó el archivado.' };
+      }
+      await customerLocalRepository.applyCloudCustomer(response.customer, {
+        actorHandle, source: 'mutation_ack', operationId: idempotencyKey
+      });
       posSyncOrchestrator.pullIncremental('customer_delete').catch(() => {});
       return { success: true, response };
     } catch (error) {
       Logger.warn('[Customers] Delete cloud fallo:', error);
 
       if (isRetryableCloudError(error)) {
-        const localResult = await customerLocalRepository.markCustomerDeletedPending(existingCustomer, { operationId: idempotencyKey });
-        if (!localResult.success) return localResult;
-
-        await enqueueCustomerOperation({
-          licenseKey: mode.licenseKey,
-          operation: SYNC_OPERATIONS.DELETE,
-          customer: existingCustomer,
-          cloudPayload: { id: customerId },
-          idempotencyKey,
-          expectedVersion
-        });
-
-        return {
-          success: true,
-          pending: true,
-          message: 'Cliente eliminado localmente. La sincronizacion quedo pendiente y se reintentara automaticamente.'
-        };
+        assertCloudContext();
+        return queueDelete();
       }
 
       return {

@@ -61,7 +61,8 @@ const getExpectedVersion = (operation = {}) => {
   return normalizeCustomerServerVersion(value);
 };
 
-const savePushConflict = async ({ operation, response, baseline = null, proposed = null, current = null, conflicts = [] }) => {
+const savePushConflict = async ({ operation, response, actorHandle, baseline = null, proposed = null, current = null, conflicts = [] }) => {
+  assertCustomerReadContext(operation.licenseKey, actorHandle);
   const conflictType = response?.code || 'CUSTOMER_SYNC_CONFLICT';
 
   await syncConflictService.saveConflict({
@@ -84,7 +85,9 @@ const savePushConflict = async ({ operation, response, baseline = null, proposed
         serverCustomer: current || response?.customer || null,
         baselineCustomer: baseline,
         conflicts,
-        preservePendingOperation: false
+        preservePendingOperation: false,
+        expectedPendingOperationId: operation.id,
+        actorHandle
       });
     }
   }
@@ -249,10 +252,11 @@ export const customerSyncHandler = {
     return { applied, latestChangeSeq: sinceChangeSeq, syncDeferred };
   },
 
-  canPushOperation: canSyncCustomers,
+  canPushOperation: (operation) => canSyncCustomers()
+    && operation?.actorSensitivity !== 'legacy_unresolved',
 
   async pushOperation(operation) {
-    const licenseKey = operation?.licenseKey || getRuntimeLicenseKey();
+    const licenseKey = operation?.licenseKey;
     if (!licenseKey) {
       throw new Error('CUSTOMER_OUTBOX_LICENSE_REQUIRED');
     }
@@ -261,6 +265,13 @@ export const customerSyncHandler = {
     }
 
     const actorHandle = actorRuntimeController.capture('customers');
+    assertCustomerReadContext(licenseKey, actorHandle);
+    if (operation.actorSensitivity === 'actor_bound' && operation.originActorKey !== actorHandle.actorKey) {
+      throw Object.assign(new Error('CUSTOMER_OUTBOX_ACTOR_MISMATCH'), { retryable: false });
+    }
+    if (!operation.entityId || operation.payload?.customer?.id !== operation.entityId) {
+      throw Object.assign(new Error('CUSTOMER_OUTBOX_IDENTITY_MISMATCH'), { retryable: false });
+    }
     let currentOperation = operation;
     let expectedVersion = getExpectedVersion(currentOperation);
     let idempotencyKey = currentOperation?.idempotencyKey || currentOperation?.id;
@@ -307,7 +318,7 @@ export const customerSyncHandler = {
           message: Object.values(fieldErrors)[0],
           fieldErrors
         };
-        await savePushConflict({ operation, response: invalidLimit, proposed: queuedCustomerData });
+        await savePushConflict({ operation, actorHandle, response: invalidLimit, proposed: queuedCustomerData });
         notifyCustomersChanged();
         return { conflict: invalidLimit };
       }
@@ -336,7 +347,7 @@ export const customerSyncHandler = {
 
           if (current?.deletedAt || current?.deletedTimestamp) {
             const deleted = { ...response, code: 'CUSTOMER_DELETED', customer: current };
-            await savePushConflict({ operation: currentOperation, response: deleted, baseline, proposed: local, current });
+            await savePushConflict({ operation: currentOperation, actorHandle, response: deleted, baseline, proposed: local, current });
             notifyCustomersChanged();
             return { conflict: deleted };
           }
@@ -386,6 +397,7 @@ export const customerSyncHandler = {
                     : [];
                   await savePushConflict({
                     operation: currentOperation,
+                    actorHandle,
                     response: { ...response, code: 'CUSTOMER_RETRY_LIMIT_REACHED' },
                     baseline: current,
                     proposed: validation.customer,
@@ -398,6 +410,7 @@ export const customerSyncHandler = {
               } else {
                 await savePushConflict({
                   operation: currentOperation,
+                  actorHandle,
                   response: { success: false, code: 'INVALID_CUSTOMER_DIRECTORY_FIELDS', message: Object.values(validation.fieldErrors || {})[0] },
                   baseline,
                   proposed: local,
@@ -407,7 +420,7 @@ export const customerSyncHandler = {
                 return { conflict: { code: 'INVALID_CUSTOMER_DIRECTORY_FIELDS', fieldErrors: validation.fieldErrors } };
               }
             } else {
-              await savePushConflict({ operation: currentOperation, response, baseline, proposed: local, current, conflicts: merged.conflicts });
+              await savePushConflict({ operation: currentOperation, actorHandle, response, baseline, proposed: local, current, conflicts: merged.conflicts });
               notifyCustomersChanged();
               return { conflict: response };
             }
@@ -415,7 +428,7 @@ export const customerSyncHandler = {
             const conflicts = current && baseline
               ? buildCustomerRetryLimitConflicts({ baseline, local, cloud: current })
               : [];
-            await savePushConflict({ operation: currentOperation, response, baseline, proposed: local, current, conflicts });
+            await savePushConflict({ operation: currentOperation, actorHandle, response, baseline, proposed: local, current, conflicts });
             notifyCustomersChanged();
             return { conflict: response };
           }
@@ -426,14 +439,14 @@ export const customerSyncHandler = {
           const conflicts = response.code === 'DUPLICATE_PHONE'
             ? [{ field: 'phone', label: 'teléfono', proposedValue: proposed.phone, reason: 'duplicate_phone' }]
             : [];
-          await savePushConflict({ operation: currentOperation, response, baseline: null, proposed, current, conflicts });
+          await savePushConflict({ operation: currentOperation, actorHandle, response, baseline: null, proposed, current, conflicts });
           notifyCustomersChanged();
           return { conflict: response };
         }
       }
 
       if (response?.success === false && CONFLICT_CODES.has(response.code)) {
-        await savePushConflict({ operation: currentOperation, response });
+        await savePushConflict({ operation: currentOperation, actorHandle, response });
         notifyCustomersChanged();
         return { conflict: response };
       }
@@ -441,13 +454,18 @@ export const customerSyncHandler = {
       throw new Error(response.message || response.code || 'CUSTOMER_PUSH_FAILED');
     }
 
-    if (response?.customer) {
-      await customerLocalRepository.applyCloudCustomer(response.customer, {
-        actorHandle,
-        source: 'mutation_ack',
-        operationId: currentOperation.id
+    assertCustomerReadContext(licenseKey, actorHandle);
+    if (response?.success !== true || response.customer?.id !== currentOperation.entityId) {
+      throw Object.assign(new Error('CUSTOMER_MUTATION_ACK_UNCONFIRMED'), {
+        code: 'CUSTOMER_MUTATION_ACK_UNCONFIRMED',
+        retryable: true
       });
     }
+    await customerLocalRepository.applyCloudCustomer(response.customer, {
+      actorHandle,
+      source: 'mutation_ack',
+      operationId: currentOperation.id
+    });
 
     // A write ACK confirms this mutation only; onEvents owns the customer read cursor.
     notifyCustomersChanged();

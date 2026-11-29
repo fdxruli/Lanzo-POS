@@ -157,7 +157,8 @@ export const syncOutboxService = {
     metadata = null,
     actorSensitive = false,
     captureCurrentActor = false,
-    originActor = null
+    originActor = null,
+    localWrite = null
   }) {
     if (!licenseKey) {
       throw new LocalTenantAccessError(LOCAL_TENANT_ERROR_CODES.SYNC_BLOCKED, {
@@ -191,34 +192,40 @@ export const syncOutboxService = {
         const createdAt = nowIso();
         const resolvedIdempotencyKey = idempotencyKey || generateIdempotencyKey({ entityType, operation, entityId });
         const table = db.table(POS_SYNC_STORES.OUTBOX);
-        const existing = await table.get(resolvedIdempotencyKey);
+        const persist = async () => {
+          const existing = await table.get(resolvedIdempotencyKey);
 
-        if (existing) {
-          if (existing.licenseKey !== licenseKey) {
-            throw new LocalTenantAccessError(LOCAL_TENANT_ERROR_CODES.SYNC_BLOCKED, {
-              reason: existing.licenseKey ? 'outbox_tenant_mismatch' : 'outbox_tenant_missing'
-            });
+          if (existing) {
+            if (existing.licenseKey !== licenseKey) {
+              throw new LocalTenantAccessError(LOCAL_TENANT_ERROR_CODES.SYNC_BLOCKED, {
+                reason: existing.licenseKey ? 'outbox_tenant_mismatch' : 'outbox_tenant_missing'
+              });
+            }
+            // Idempotency never rewrites the origin actor of an existing row.
+            return existing;
           }
-          // Idempotency never rewrites the origin actor of an existing row.
-          return existing;
-        }
 
-        capturedHandle?.assertCurrent();
-        const row = buildSyncOutboxRecord({
-          licenseKey,
-          entityType,
-          operation,
-          entityId,
-          payload,
-          idempotencyKey: resolvedIdempotencyKey,
-          metadata,
-          actorSensitive,
-          originActor: resolvedOriginActor,
-          createdAt
-        });
+          capturedHandle?.assertCurrent();
+          const row = buildSyncOutboxRecord({
+            licenseKey,
+            entityType,
+            operation,
+            entityId,
+            payload,
+            idempotencyKey: resolvedIdempotencyKey,
+            metadata,
+            actorSensitive,
+            originActor: resolvedOriginActor,
+            createdAt
+          });
 
-        await table.put(row);
-        return row;
+          if (localWrite && !await localWrite.apply()) return null;
+          await table.put(row);
+          return row;
+        };
+        // The customer's pending projection and its message must survive
+        // or roll back together, even when IndexedDB fails mid-write.
+        return localWrite ? db.transaction('rw', [table, ...localWrite.tables], persist) : persist();
       }
     );
   },
