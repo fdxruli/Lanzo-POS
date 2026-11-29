@@ -18,7 +18,8 @@ export const OUTBOX_STATUS = Object.freeze({
   UPDATE_REQUIRED: 'update_required',
   SYNCED: 'synced',
   FAILED: 'failed',
-  CONFLICT: 'conflict'
+  CONFLICT: 'conflict',
+  CANCELLED_BEFORE_DISPATCH: 'cancelled_before_dispatch'
 });
 
 export const CONFLICT_STATUS = Object.freeze({

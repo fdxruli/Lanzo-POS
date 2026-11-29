@@ -255,19 +255,22 @@ export const salesCloudLocalRepository = {
   async markShadowPending(saleId, { reason = 'pending_shadow_sync' } = {}) {
     if (!saleId) return null;
     await ensureOpen();
-    const existing = await db.table(STORES.SALES).get(saleId);
-    if (!existing || existing.sourceMode === 'cloud_committed') return null;
+    return db.transaction('rw', db.table(STORES.SALES), async () => {
+      const table = db.table(STORES.SALES);
+      const existing = await table.get(saleId);
+      if (!existing || existing.sourceMode === 'cloud_committed' || existing.status === 'cancelled') return null;
 
-    const patch = {
-      cloudSalesSyncStatus: 'pending',
-      cloudSalesLastSyncAt: existing.cloudSalesLastSyncAt || null,
-      cloudSalesSyncError: reason,
-      sourceMode: existing.sourceMode || 'shadow',
-      effectsStatus: existing.effectsStatus || 'local_applied'
-    };
+      const patch = {
+        cloudSalesSyncStatus: 'pending',
+        cloudSalesLastSyncAt: existing.cloudSalesLastSyncAt || null,
+        cloudSalesSyncError: reason,
+        sourceMode: existing.sourceMode || 'shadow',
+        effectsStatus: existing.effectsStatus || 'local_applied'
+      };
 
-    await db.table(STORES.SALES).update(saleId, patch);
-    return { ...existing, ...patch };
+      await table.update(saleId, patch);
+      return { ...existing, ...patch };
+    });
   },
 
   async markShadowFailed(saleId, error) {

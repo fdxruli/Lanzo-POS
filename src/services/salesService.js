@@ -11,6 +11,7 @@ import {
     productsRepository
 } from './database';
 import { useStatsStore } from '../store/useStatsStore';
+import { useAppStore } from '../store/useAppStore';
 import { generateID, roundCurrency, sendWhatsAppMessage } from './utils';
 import { calculatePricingDetails } from './pricingLogic';
 import Logger from './Logger';
@@ -30,6 +31,7 @@ import { isCloudCommittedSale } from './salesCloud/salesCloudCancellationMapper'
 import { cashRepository } from './cash/cashRepository';
 import { captureCashActorContext } from './cash/cashFinancialGate';
 import { normalizeSaleRefunds } from './sales/saleRefunds';
+import { getLicenseKeyFromDetails } from './sync/syncConstants';
 
 export { updateDailyStats, getFastDashboardStats } from './sales/statsService';
 
@@ -424,7 +426,8 @@ export const cancelSale = async ({
             allowWaste,
             refunds: normalizedRefunds,
             cashSession,
-            cashActorContext
+            cashActorContext,
+            licenseKey: getLicenseKeyFromDetails(useAppStore.getState().licenseDetails)
         },
         {
             STORES,

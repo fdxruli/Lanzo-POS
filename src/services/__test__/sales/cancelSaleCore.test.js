@@ -3,6 +3,7 @@ import {
   CANCELLATION_ACTIONS,
   cancelSaleCore
 } from '../../sales/cancelSaleCore';
+import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../sync/syncConstants';
 
 const STORES = {
   SALES: 'sales',
@@ -14,7 +15,8 @@ const STORES = {
   CUSTOMERS: 'customers',
   CUSTOMER_LEDGER: 'customer_ledger',
   CAJAS: 'cajas',
-  MOVIMIENTOS_CAJA: 'movimientos_caja'
+  MOVIMIENTOS_CAJA: 'movimientos_caja',
+  OUTBOX: POS_SYNC_STORES.OUTBOX
 };
 
 const makeDb = (initialSales = []) => {
@@ -94,6 +96,43 @@ const makeSale = (overrides = {}) => ({
   ...overrides
 });
 
+const makeUnsentShadowOperation = (sale, overrides = {}) => {
+  const idempotencyKey = sale.cloudShadowIdempotencyKey;
+  return {
+    id: idempotencyKey,
+    idempotencyKey,
+    licenseKey: 'license-a',
+    entityType: SYNC_ENTITY_TYPES.SALE,
+    operation: SYNC_OPERATIONS.UPSERT_SHADOW,
+    entityId: sale.id,
+    payload: {
+      sale: {
+        id: sale.id,
+        status: sale.status,
+        origin_actor_key: sale.cashOriginActorKey,
+        metadata: { originDeviceRef: sale.cloudShadowOriginDeviceRef }
+      },
+      items: [],
+      payments: [],
+      idempotencyKey
+    },
+    status: OUTBOX_STATUS.PENDING,
+    attempts: 0,
+    lastError: null,
+    nextRetryAt: null,
+    result: null,
+    actorOwnershipStatus: 'bound',
+    originActorKey: sale.cashOriginActorKey,
+    createdAt: '2026-11-29T10:00:00.000Z',
+    updatedAt: '2026-11-29T10:00:00.000Z',
+    metadata: {
+      phase: 'fase6a_sales_cloud_base', sourceMode: 'shadow',
+      effectsStatus: 'local_applied', reason: 'offline'
+    },
+    ...overrides
+  };
+};
+
 describe('cancelSaleCore', () => {
   it.each(['pending', 'synced', 'failed'])('does not locally cancel a Shadow sale with %s replication state', async (cloudSalesSyncStatus) => {
     const sale = makeSale({ cloudSalesSyncStatus, sourceMode: 'shadow', total: '20' });
@@ -105,6 +144,115 @@ describe('cancelSaleCore', () => {
     expect(db.maps[STORES.SALES].get(sale.id)).toMatchObject({ status: 'closed', cloudSalesSyncStatus });
     expect(db.maps[STORES.TRANSACTION_LOG].size).toBe(0);
     expect(db.maps[STORES.MOVIMIENTOS_CAJA].size).toBe(0);
+  });
+
+  it('atomically cancels a Shadow sale only when its versioned outbox message is provably undispatched', async () => {
+    const sale = makeSale({
+      sourceMode: 'shadow', cloudSalesSyncStatus: 'pending', total: '20',
+      cloudShadowMessageContractVersion: 1,
+      cloudShadowIdempotencyKey: 'shadow-key-a', cloudShadowOriginDeviceRef: 'device-a',
+      cashOriginActorKey: 'staff:actor-a'
+    });
+    const db = makeDb([sale]);
+    const operation = makeUnsentShadowOperation(sale);
+    db.maps[STORES.OUTBOX].set(operation.id, structuredClone(operation));
+
+    const result = await cancelSaleCore({
+      saleId: sale.id, currentSales: [sale], licenseKey: 'license-a'
+    }, makeDeps(db));
+
+    expect(result).toMatchObject({ success: true, code: 'CANCELLED', sale: {
+      status: 'cancelled', cloudSalesSyncStatus: OUTBOX_STATUS.CANCELLED_BEFORE_DISPATCH
+    } });
+    expect(db.maps[STORES.OUTBOX].get(operation.id)).toMatchObject({
+      id: operation.id,
+      idempotencyKey: operation.idempotencyKey,
+      payload: operation.payload,
+      status: OUTBOX_STATUS.CANCELLED_BEFORE_DISPATCH,
+      lastError: 'SALE_CANCELLED_BEFORE_SHADOW_DISPATCH',
+      cancellationId: `cancel:${sale.id}`
+    });
+    expect(db.maps[STORES.TRANSACTION_LOG].size).toBe(1);
+  });
+
+  it('requires one matching Shadow outbox message before neutralizing it', async () => {
+    const sale = makeSale({
+      sourceMode: 'shadow', cloudSalesSyncStatus: 'pending',
+      cloudShadowMessageContractVersion: 1,
+      cloudShadowIdempotencyKey: 'shadow-key-a', cloudShadowOriginDeviceRef: 'device-a',
+      cashOriginActorKey: 'staff:actor-a'
+    });
+    const db = makeDb([sale]);
+    const operation = makeUnsentShadowOperation(sale);
+    db.maps[STORES.OUTBOX].set(operation.id, structuredClone(operation));
+    const duplicate = makeUnsentShadowOperation(sale, {
+      id: 'shadow-key-duplicate', idempotencyKey: 'shadow-key-duplicate',
+      payload: { ...operation.payload, idempotencyKey: 'shadow-key-duplicate' }
+    });
+    db.maps[STORES.OUTBOX].set(duplicate.id, structuredClone(duplicate));
+
+    const result = await cancelSaleCore({
+      saleId: sale.id, currentSales: [sale], licenseKey: 'license-a'
+    }, makeDeps(db));
+
+    expect(result).toMatchObject({ success: false, code: 'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION' });
+    expect(db.maps[STORES.SALES].get(sale.id)).toMatchObject({ status: 'closed' });
+    expect(db.maps[STORES.OUTBOX].get(operation.id)).toEqual(operation);
+    expect(db.maps[STORES.OUTBOX].get(duplicate.id)).toEqual(duplicate);
+    expect(db.maps[STORES.TRANSACTION_LOG].size).toBe(0);
+  });
+
+  it.each([
+    ['claim already started', { status: OUTBOX_STATUS.PROCESSING, updatedAt: '2026-11-29T10:00:01.000Z' }, 'pending'],
+    ['remote response already confirmed', { status: OUTBOX_STATUS.SYNCED }, 'synced'],
+    ['delivery failed after an attempt', { status: OUTBOX_STATUS.PENDING, attempts: 1, updatedAt: '2026-11-29T10:00:01.000Z' }, 'failed'],
+    ['identity conflict', { status: OUTBOX_STATUS.CONFLICT, attempts: 1 }, 'conflict'],
+    ['legacy pending message', { status: OUTBOX_STATUS.PENDING, updatedAt: '2026-11-29T10:00:01.000Z' }, 'pending']
+  ])('keeps Shadow cancellation protected when %s', async (_caseName, operationChanges, cloudSalesSyncStatus) => {
+    const sale = makeSale({
+      sourceMode: 'shadow', cloudSalesSyncStatus, total: '20',
+      cloudShadowMessageContractVersion: 1,
+      cloudShadowIdempotencyKey: 'shadow-key-a', cloudShadowOriginDeviceRef: 'device-a',
+      cashOriginActorKey: 'staff:actor-a'
+    });
+    const db = makeDb([sale]);
+    const operation = makeUnsentShadowOperation(sale, operationChanges);
+    db.maps[STORES.OUTBOX].set(operation.id, structuredClone(operation));
+
+    const result = await cancelSaleCore({
+      saleId: sale.id, currentSales: [sale], licenseKey: 'license-a'
+    }, makeDeps(db));
+
+    expect(result).toMatchObject({ success: false, code: 'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION' });
+    expect(db.maps[STORES.SALES].get(sale.id)).toMatchObject({ status: 'closed', cloudSalesSyncStatus });
+    expect(db.maps[STORES.OUTBOX].get(operation.id)).toEqual(operation);
+    expect(db.maps[STORES.TRANSACTION_LOG].size).toBe(0);
+    expect(db.maps[STORES.MOVIMIENTOS_CAJA].size).toBe(0);
+  });
+
+  it('preserves the existing idempotent result for an already cancelled Shadow sale', async () => {
+    const sale = makeSale({
+      status: 'cancelled', sourceMode: 'shadow', cloudSalesSyncStatus: 'synced',
+      cancellationFinancials: { version: 1, refunds: [], cashRefundMovementId: null }
+    });
+    const db = makeDb([sale]);
+
+    const result = await cancelSaleCore({ saleId: sale.id, currentSales: [sale] }, makeDeps(db));
+
+    expect(result).toMatchObject({ success: true, code: 'ALREADY_CANCELLED', alreadyCancelled: true });
+    expect(db.maps[STORES.SALES].get(sale.id)).toEqual(sale);
+    expect(db.maps[STORES.TRANSACTION_LOG].size).toBe(0);
+  });
+
+  it('does not apply local effects to a Cloud committed sale outside its Cloud authority', async () => {
+    const sale = makeSale({ sourceMode: 'cloud_committed', cloudSalesSyncStatus: 'synced' });
+    const db = makeDb([sale]);
+
+    const result = await cancelSaleCore({ saleId: sale.id, currentSales: [sale] }, makeDeps(db));
+
+    expect(result).toMatchObject({ success: false, code: 'CLOUD_CANCELLATION_REQUIRES_AUTHORITY' });
+    expect(db.maps[STORES.SALES].get(sale.id)).toEqual(sale);
+    expect(db.maps[STORES.TRANSACTION_LOG].size).toBe(0);
   });
 
   it('fails closed for a Shadow sale whose replication marker is missing', async () => {
