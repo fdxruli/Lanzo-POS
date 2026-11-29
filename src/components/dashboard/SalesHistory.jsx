@@ -24,6 +24,7 @@ import {
   saleMatchesReference
 } from '../../services/sales/saleReference';
 import './SalesHistory.css';
+import './SalesHistory.reconciliation.css';
 
 const toText = (value) => String(value || '').trim().toLowerCase();
 
