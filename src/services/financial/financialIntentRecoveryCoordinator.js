@@ -5,6 +5,7 @@ import '../salesCloud/salesCloudCashierService';
 import './financialCancellationProjection';
 import { listFinancialIntentsForRecovery } from './financialIntentLedger';
 import { recoverFinancialIntent } from './financialIntentRecovery';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT, isCheckoutSaleIntent } from './checkoutAttemptRecovery';
 import { applyFinancialProjection } from './financialProjectionRegistry';
 
 let installed = false;
@@ -65,6 +66,15 @@ export const recoverCurrentFinancialIntents = async ({ reason = 'manual', limit 
       // outside the awaited financial runner. Never certify those descendants.
       if (['projection_applied', 'projection_failed', 'first_dispatch'].includes(result?.outcome)) {
         task?.markUnobservable('financial_projection_subscriber_lifetime');
+      }
+      const orderId = intent.requestPayload?.sale?.local_sale_id;
+      if (typeof window !== 'undefined' && orderId && isCheckoutSaleIntent(intent)
+          && result?.outcome === 'projection_applied') {
+        handle.assertCurrent();
+        task?.assertCurrent();
+        window.dispatchEvent(new CustomEvent(CHECKOUT_PROJECTION_APPLIED_EVENT, {
+          detail: { orderId, intentId: intent.id }
+        }));
       }
       results.push(result);
     }

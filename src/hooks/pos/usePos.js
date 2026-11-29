@@ -8,6 +8,7 @@ import { usePrescriptionFlow } from './usePrescriptionFlow';
 import { useActiveTablesCount } from './useActiveTablesCount';
 import { usePosPage } from './usePosPage';
 import { usePosCheckout } from './usePosCheckout';
+import { buildStaleCheckoutAttemptResult } from './checkoutTargetIdentity';
 import { useEcommercePosCheckoutGate } from './useEcommercePosCheckoutGate';
 import { useEcommercePosCheckoutSingleFlight } from './useEcommercePosCheckoutSingleFlight';
 
@@ -110,8 +111,12 @@ export function usePos() {
 
         actions: {
             handleInitiateCheckout: checkout.handleInitiateCheckout,
-            handleProcessOrder: checkout.handleProcessOrder,
-            handlePaymentModalClose: checkout.handlePaymentModalClose,
+            handleProcessOrder: (...args) => canonicalCheckout.isCurrentPaymentAttempt()
+                ? checkout.handleProcessOrder(...args)
+                : buildStaleCheckoutAttemptResult(),
+            handlePaymentModalClose: (...args) => canonicalCheckout.isCurrentPaymentAttempt()
+                ? checkout.handlePaymentModalClose(...args)
+                : buildStaleCheckoutAttemptResult(),
             handleQuickCajaSubmit: checkout.handleQuickCajaSubmit,
             handleQuickCajaClose: checkout.handleQuickCajaClose,
 

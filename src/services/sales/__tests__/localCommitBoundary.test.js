@@ -167,3 +167,43 @@ it.each(['before', 'after'])('preserves the local boundary with a real same-sess
     expect(() => authority.capture('pos')).toThrow();
   } finally { db.table('sales').hook('updating').unsubscribe(hook); }
 });
+
+it('preserves both local sale identities and deducts stock once when A loses its response', async () => {
+  const saleA = {
+    ...params(),
+    order: [{ ...product, quantity: 2 }],
+    total: 20,
+    paymentData: { paymentMethod: 'tarjeta', amountPaid: 20 }
+  };
+  const saleB = {
+    ...params(),
+    activeOrderId: 'order-b',
+    order: [{ ...product, quantity: 3 }],
+    total: 30,
+    paymentData: { paymentMethod: 'tarjeta', amountPaid: 30 }
+  };
+  await db.table('sales').put({
+    id: 'order-b', status: 'open', isLockedForCheckout: true,
+    checkoutAttemptId: 'attempt-b', checkoutActorKey: handle.actorKey, items: saleB.order
+  });
+
+  const recoveredA = await processSaleCore(saleA, deps(async (...args) => {
+    await execute(...args);
+    throw new Error('Response lost after commit');
+  }));
+  const completedB = await processSaleCore(saleB, deps(execute));
+  expect(recoveredA).toMatchObject({ success: true, saleId: 'order-a' });
+  expect(completedB).toMatchObject({ success: true, saleId: 'order-b' });
+
+  for (const [request, result] of [[saleA, recoveredA], [saleB, completedB]]) {
+    const repeat = await processSaleCore(request, deps(execute));
+    expect(repeat).toMatchObject({ success: true, saleId: result.saleId, folio: result.folio });
+  }
+
+  const sales = await db.table('sales').toArray();
+  expect(sales.map(sale => sale.id).sort()).toEqual(['order-a', 'order-b']);
+  expect(sales.every(sale => sale.status === 'closed')).toBe(true);
+  expect(sales.reduce((sum, sale) => sum + Number(sale.total), 0)).toBe(50);
+  expect((await db.table('menu').get('p')).stock).toBe(5);
+  expect(await db.table('transaction_log').count()).toBe(2);
+});

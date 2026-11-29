@@ -1,3 +1,5 @@
+import { useAppStore } from '../../store/useAppStore';
+import { getLicenseKeyFromDetails, isCloudSalesBaseSyncEnabled } from '../sync/syncConstants';
 import { restoreAbortedCheckoutCancellation, forgetPrepaymentCheckout } from '../auth/actorOperationalHandoff';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { validateStockBeforeSale } from './stockValidation';
@@ -319,6 +321,7 @@ export const processSaleCore = async ({
     ignoreStock = false,
     partialAuthorization = null,
     activeOrderId,
+    checkoutAttemptId = null,
     saleTimestamp = null,
     activeOrderCreatedAt = null,
     createdAt = null,
@@ -352,7 +355,13 @@ export const processSaleCore = async ({
             }
         }
         const attemptId = persistedOrder?.checkoutAttemptId || persistedOrder?.localCheckoutAttemptId || null;
+        if (checkoutAttemptId && checkoutAttemptId !== attemptId) {
+            return withFinancialFailure({ success: false, code: 'CHECKOUT_ATTEMPT_STALE', message: 'El intento de cobro ya no está vigente.' });
+        }
         if (sameLocalCommit(persistedOrder, localBinding, attemptId)) return localCommitResult(persistedOrder);
+        if (persistedOrder?.checkoutRecoveryVersion && (checkoutAttemptId !== attemptId || persistedOrder?.isLockedForCheckout !== true)) {
+            return withFinancialFailure({ success: false, code: 'CHECKOUT_ATTEMPT_STALE', message: 'El intento de cobro ya no está vigente.' });
+        }
         if (persistedOrder?.localCommitBinding && persistedOrder.status === SALE_STATUS.CLOSED) {
             throw new Error('LOCAL_COMMIT_ORIGIN_MISMATCH');
         }
@@ -747,6 +756,7 @@ export const processSaleCore = async ({
                     paymentData: { ...safePaymentData, saleDiscount: saleDiscountAudit },
                     total: Money.toExactString(totalNum),
                     restaurantOrder: restaurantCheckoutOrder,
+                    ...(persistedOrder?.checkoutRecoveryVersion === 1 ? { checkoutBinding: { orderId: activeOrderId, attemptId: checkoutAttemptId } } : {}),
                     productCatalog: allProducts,
                     batchCatalog: batchesMap
                 });
@@ -856,6 +866,10 @@ export const processSaleCore = async ({
             sale.isLockedForCheckout = false;
             sale.localCommitBinding = localBinding;
             sale.localCheckoutAttemptId = attemptId;
+            // The sale replaces the open order in SALES. Keep the identity
+            // required by receipt reconciliation after a lost response.
+            sale.checkoutAttemptId = attemptId;
+            sale.checkoutActorKey = localBinding.actorKey;
         }
         const restoreCancellationIfAborted = persisted => {
             if (localBinding && persisted?.status === SALE_STATUS.OPEN && persisted.isLockedForCheckout === true &&
@@ -863,6 +877,12 @@ export const processSaleCore = async ({
                 restoreAbortedCheckoutCancellation({ orderId: sale.id, checkoutAttemptId: attemptId, handle: actorContext });
             }
         };
+        const shadowLicense = useAppStore.getState().licenseDetails;
+        if (getLicenseKeyFromDetails(shadowLicense) && isCloudSalesBaseSyncEnabled(shadowLicense)) {
+            // Commit the recovery marker with the sale. Posting or enqueueing
+            // Shadow can be interrupted after the Local transaction succeeds.
+            sale.cloudSalesSyncStatus = 'pending';
+        }
         let transactionResult;
         forgetPrepaymentCheckout(sale.id, attemptId);
         try {

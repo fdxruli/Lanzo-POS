@@ -1,0 +1,68 @@
+import 'fake-indexeddb/auto';
+import Dexie from 'dexie';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { checkoutAttemptFields, releaseCheckoutWithoutIntent, bindCheckoutFinancialIntent } from '../checkoutAttemptRecovery';
+
+const stores = { SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' };
+const actorHandle = { actorKey: 'admin:a', generation: 1, deviceRef: 'device-a',
+  tenant: { opaqueId: 'tenant-a', databaseName: 'tenant-a-db' }, assertCurrent() {} };
+const attemptId = 'attempt-a';
+const orderId = 'order-a';
+const binding = { orderId, attemptId };
+const attempt = { id: 'intent-a', operationType: 'sale.cashier_inventory', idempotencyKey: 'key-a',
+  requestPayload: { sale: { local_sale_id: orderId } }, status: 'PREPARED' };
+let db;
+let sales;
+let intents;
+const release = (actor = actorHandle) => releaseCheckoutWithoutIntent({ db, stores, orderId, attemptId, actorHandle: actor });
+const allocate = () => db.transaction('rw', sales, intents, async () => {
+  await bindCheckoutFinancialIntent({ sales, intent: attempt, binding, actorHandle });
+  await intents.add(attempt);
+});
+beforeEach(async () => {
+  db = new Dexie('checkout-recovery-' + crypto.randomUUID());
+  db.version(1).stores({ sales: 'id,status', financial_intents: 'id,operationType,&idempotencyKey' });
+  await db.open();
+  sales = db.table(stores.SALES);
+  intents = db.table(stores.FINANCIAL_INTENTS);
+  await sales.put({ id: orderId, status: 'open', checkoutDraft: true, isLockedForCheckout: true,
+    items: [{ id: 'product-a', quantity: 1 }], ...checkoutAttemptFields({ isSaved: false }, attemptId, actorHandle, '2026-11-28T10:00:00Z'),
+    checkoutSaleTimestamp: '2026-11-28T10:01:00Z' });
+});
+afterEach(async () => { await db.delete(); });
+describe('durable checkout recovery transaction', () => {
+  it('recovers a confirmed-in-UI attempt before FIN01 allocation and fences late allocation', async () => {
+    expect(await release()).toEqual({ outcome: 'released' });
+    expect(await sales.get(orderId)).toMatchObject({ isLockedForCheckout: false, checkoutAttemptId: null, items: [{ id: 'product-a', quantity: 1 }] });
+    await expect(allocate()).rejects.toThrow('CHECKOUT_FINANCIAL_BINDING_STALE');
+    expect(await intents.count()).toBe(0);
+  });
+  it('keeps the lock after an intent wins the transaction', async () => {
+    await allocate();
+    expect(await release()).toEqual({ outcome: 'pending' });
+    expect(await sales.get(orderId)).toMatchObject({ isLockedForCheckout: true, checkoutFinancialIntentId: attempt.id });
+  });
+  it('rejects legacy incomplete identity and another device or actor', async () => {
+    expect(await release({ ...actorHandle, deviceRef: 'device-b' })).toEqual({ outcome: 'unresolved' });
+    expect(await release({ ...actorHandle, actorKey: 'admin:b' })).toEqual({ outcome: 'unresolved' });
+    await sales.update(orderId, { checkoutRecoveryVersion: null });
+    expect(await release()).toEqual({ outcome: 'unresolved' });
+    expect((await sales.get(orderId)).isLockedForCheckout).toBe(true);
+  });
+  it('serializes concurrent allocation and recovery; cannot both succeed', async () => {
+    const results = await Promise.allSettled([allocate(), release()]);
+    const row = await sales.get(orderId);
+    if (row.isLockedForCheckout) {
+      expect(await intents.count()).toBe(1);
+      expect(results[1].value.outcome).toBe('pending');
+    } else {
+      expect(await intents.count()).toBe(0);
+      expect(results[0].status).toBe('rejected');
+    }
+  });
+  it('does not release a legacy matching financial intent without a link', async () => {
+    await intents.add({ ...attempt, status: 'PENDING_RECEIPT' });
+    expect(await release()).toEqual({ outcome: 'pending' });
+    expect((await sales.get(orderId)).isLockedForCheckout).toBe(true);
+  });
+});

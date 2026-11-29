@@ -33,7 +33,8 @@ export const hasCommittedCheckoutReceipt = (sale, logs = []) => {
 
 export const reconcileCommittedCheckoutLocks = async ({
   db,
-  assertCurrent
+  assertCurrent,
+  saleId = null
 } = {}) => {
   if (!db || typeof assertCurrent !== 'function') {
     throw new TypeError('Authenticated tenant context required for checkout reconciliation');
@@ -46,7 +47,7 @@ export const reconcileCommittedCheckoutLocks = async ({
   await db.transaction('rw', db.table('sales'), db.table('transaction_log'), async () => {
     assertCurrent();
     const locks = await db.table('sales')
-      .filter(row => row?.isLockedForCheckout === true)
+      .filter(row => row?.isLockedForCheckout === true && (!saleId || row.id === saleId))
       .toArray();
     if (locks.length === 0) return;
 

@@ -164,6 +164,7 @@ export default function OrderSummary({
   const tablesBadgeTotal = activeTablesCount + kitchenRejectedOpenCount;
   const isEcommerceDraft = currentOrder?.origin === 'ecommerce';
   const isRemoteTableReview = isRestaurantCloudTableShadow(currentOrder);
+  const isCheckoutLocked = currentOrder?.isLockedForCheckout === true;
   const isOriginTable = isOriginRestaurantTable(currentOrder);
   const tableActionPending = useRef(false);
   const [isTableActionPending, setIsTableActionPending] = useState(false);
@@ -192,7 +193,7 @@ export default function OrderSummary({
   }, [currentOrder, ecommerceLocalSubtotal, isEcommerceDraft, order]);
 
   const handleQuantityChange = (lineId, change) => {
-    if (isRemoteTableReview) return;
+    if (isRemoteTableReview || isCheckoutLocked) return;
     const item = order.find((orderItem, index) => getCartLineId(orderItem, index) === lineId);
     if (!item) return;
 
@@ -204,7 +205,7 @@ export default function OrderSummary({
   };
 
   const handleRemoveKitchenCancelledItems = async () => {
-    if (isRemoteTableReview) return;
+    if (isRemoteTableReview || isCheckoutLocked) return;
     if (!currentOrderId || !isEditMode) {
       showMessageModal('Primero carga una mesa guardada para ajustar cancelaciones de cocina.', null, { type: 'warning' });
       return;
@@ -301,7 +302,7 @@ export default function OrderSummary({
   };
 
   const handleBulkInputChange = (lineId, value) => {
-    if (isRemoteTableReview) return;
+    if (isRemoteTableReview || isCheckoutLocked) return;
     const newQuantity = parseFloat(value);
     if (newQuantity === 0) {
       removeItem(lineId);
@@ -316,7 +317,7 @@ export default function OrderSummary({
   };
 
   const handleCancelOrder = async () => {
-    if (isOriginTable || isRemoteTableReview) return;
+    if (isOriginTable || isRemoteTableReview || isCheckoutLocked) return;
     if (isEcommerceDraft) {
       const confirmed = await showConfirmModal(
         'El pedido seguirá aceptado en la bandeja y podrá prepararse nuevamente. No se registrará ninguna venta.',
@@ -702,7 +703,8 @@ export default function OrderSummary({
                     )}
                   </div>
 
-                  {!isRemoteTableReview && (isUnitSale ? (
+                  {isCheckoutLocked && <span className="quantity-display">Cantidad: {item.quantity}</span>}
+                  {!isRemoteTableReview && !isCheckoutLocked && (isUnitSale ? (
                     <div className="order-item-controls" aria-label={`Cantidad de ${item.name}`}>
                       <button
                         type="button"
@@ -757,7 +759,7 @@ export default function OrderSummary({
 
       </div>
 
-      {!isEcommerceDraft && !isRemoteTableReview && order.length > 0 && isDiscountModalOpen && (
+      {!isEcommerceDraft && !isRemoteTableReview && !isCheckoutLocked && order.length > 0 && isDiscountModalOpen && (
         <div
           className="order-discount-modal"
           role="dialog"
@@ -790,7 +792,7 @@ export default function OrderSummary({
 
       {(order.length > 0 || isRemoteTableReview || isOriginTable) && (
           <footer className="order-checkout">
-            {!isEcommerceDraft && !isRemoteTableReview && order.length > 0 && (
+            {!isEcommerceDraft && !isRemoteTableReview && !isCheckoutLocked && order.length > 0 && (
               <div className="order-discount-trigger-row">
                 <OrderDiscountPanel
                   compact
@@ -815,11 +817,11 @@ export default function OrderSummary({
                 onClick={onOpenPayment}
               >
                 <CreditCard size={21} aria-hidden="true" />
-                <span>Cobrar</span>
+                <span>{isCheckoutLocked ? 'Verificar estado del cobro' : 'Cobrar'}</span>
               </button>
               )}
 
-              {showRestaurantActions && !isRemoteTableReview && order.length > 0 && (
+              {showRestaurantActions && !isRemoteTableReview && !isCheckoutLocked && order.length > 0 && (
                 <button
                   type="button"
                   className={`order-action-btn order-action-btn--save${isEditMode ? ' order-action-btn--update' : ''}`}
@@ -843,7 +845,7 @@ export default function OrderSummary({
                 </button>
               )}
 
-              {!isRemoteTableReview && features.hasLayaway && order.length > 0 && (
+              {!isRemoteTableReview && !isCheckoutLocked && features.hasLayaway && order.length > 0 && (
                 <button
                   type="button"
                   className="order-action-btn order-action-btn--layaway"
@@ -881,7 +883,7 @@ export default function OrderSummary({
                   Cancelar mesa
                 </button>
               )}
-              {!isOriginTable && !isRemoteTableReview && (!isEditMode || isEcommerceDraft || canManageRefunds) && (
+              {!isOriginTable && !isRemoteTableReview && !isCheckoutLocked && (!isEditMode || isEcommerceDraft || canManageRefunds) && (
                 <button
                   type="button"
                   className="order-action-btn order-action-btn--danger"

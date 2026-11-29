@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
 import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
+import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
+import { checkoutAttemptFields } from '../../../services/financial/checkoutAttemptRecovery';
+import { configureActorOperationalPersistence } from '../../../services/auth/actorOperationalHandoff';
+import { db, STORES } from '../../../services/db/dexie';
+import { webcrypto } from 'node:crypto';
+import { financialRequestHashV1 } from '../../../services/financial/financialCanonicalV1';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import toast from 'react-hot-toast';
@@ -20,7 +26,10 @@ const mocks = vi.hoisted(() => ({
   processSale: vi.fn(),
   cloudCashierEnabled: false,
   cloudCreditEnabled: false,
-  sales: new Map()
+  sales: new Map(),
+  intents: new Map(),
+  logs: [],
+  salesUnavailable: false
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
@@ -40,11 +49,17 @@ vi.mock('../../../services/utils', () => ({
 }));
 
 vi.mock('../../../services/db/dexie', () => ({
-  STORES: { SALES: 'sales' },
+  STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'intents', TRANSACTION_LOG: 'transaction_log' },
   db: {
     transaction: vi.fn(async (...args) => args.at(-1)()),
-    table: vi.fn(() => ({
-      get: vi.fn(async (id) => mocks.sales.get(id) || null),
+    table: vi.fn((name) => ({
+      get: vi.fn(async (id) => {
+        if (name === 'sales' && mocks.salesUnavailable) throw new Error('IndexedDB unavailable');
+        return (name === 'intents' ? mocks.intents : mocks.sales).get(id) || null;
+      }),
+      filter: predicate => ({ toArray: async () => (
+        name === 'transaction_log' ? mocks.logs : Array.from(mocks.sales.values())
+      ).filter(predicate) }),
       update: vi.fn(async (id, changes) => {
         const current = mocks.sales.get(id);
         if (!current) return 0;
@@ -61,7 +76,7 @@ vi.mock('../useActiveOrders', () => ({
     {
       getState: () => mocks.activeState,
       setState: (partial) => {
-        mocks.activeState = { ...mocks.activeState, ...partial };
+        mocks.activeState = { ...mocks.activeState, ...(typeof partial === 'function' ? partial(mocks.activeState) : partial) };
       }
     }
   )
@@ -222,6 +237,13 @@ const initiateCheckout = async (hookResult, options) => {
   return response;
 };
 
+const getCheckoutAttemptId = (orderId) => {
+  const call = mocks.activeState.lockOrderForCheckout.mock.calls.find(([calledOrderId]) => calledOrderId === orderId);
+  expect(call).toBeDefined();
+  expect(call[1]).toMatchObject({ checkoutAttemptId: expect.any(String) });
+  return call[1].checkoutAttemptId;
+};
+
 const mountRealToastLayer = async () => {
   toast.remove();
   vi.stubGlobal('matchMedia', vi.fn(() => ({
@@ -241,6 +263,9 @@ beforeEach(() => {
   // interrupted test, which can turn the next checkout into a false success.
   mocks.processSale.mockReset();
   mocks.sales.clear();
+  mocks.intents.clear();
+  mocks.logs = [];
+  mocks.salesUnavailable = false;
   mocks.appState = {
     licenseDetails: { valid: true },
     companyProfile: { name: 'Lanzo' }
@@ -391,7 +416,9 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       expect(deps.pos.verifySessionIntegrity).not.toHaveBeenCalled();
       expect(deps.pos.asegurarCajaAbierta).not.toHaveBeenCalled();
       expect(mocks.cloudStatus).not.toHaveBeenCalled();
-      expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
+      expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(
+        1, 'order-a', { expectedAttemptId: getCheckoutAttemptId('order-a') }
+      );
     }
   );
 
@@ -431,7 +458,9 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     const result = await initiateCheckout(hook.result);
 
     expect(result).toMatchObject({ success: true });
-    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith('order-a');
+    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith('order-a', {
+      checkoutAttemptId: expect.any(String)
+    });
     expect(deps.modal.openModal).toHaveBeenCalledWith('payment');
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(deps.pos.asegurarCajaAbierta).not.toHaveBeenCalled();
@@ -522,10 +551,11 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(deps.pos.verifySessionIntegrity).not.toHaveBeenCalled();
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
+    const attemptId = getCheckoutAttemptId('order-a');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', { expectedAttemptId: attemptId });
     expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(false);
     expect(mocks.activeState.activeOrders.get('order-b')).toEqual(orderB);
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith('order-b');
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual(['order-a']);
   });
 
   it('returns stale and releases A once when the live order changes from normal A to normal C', async () => {
@@ -546,8 +576,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(response).toMatchObject({ success: false, code: STALE_CODE });
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith('order-c');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', {
+      expectedAttemptId: getCheckoutAttemptId('order-a')
+    });
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual(['order-a']);
   });
 
   it('does not repeat unlock when the payment modal closes after invalidation already released A', async () => {
@@ -590,8 +622,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(deps.pos.abrirCaja).not.toHaveBeenCalled();
     expect(deps.modal.openModal).not.toHaveBeenCalledWith('payment');
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith('order-b');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', {
+      expectedAttemptId: getCheckoutAttemptId('order-a')
+    });
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual(['order-a']);
   });
 
   it('keeps its lock during an eligible direct stock warning and reuses it with the exact approval', async () => {
@@ -673,12 +707,13 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     const { result } = renderHook(() => usePosCheckout(deps.args));
 
     await initiateCheckout(result);
+    const attemptId = getCheckoutAttemptId('order-a');
     await act(async () => {
       await result.current.handlePaymentModalClose();
     });
 
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', { expectedAttemptId: attemptId });
     expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(false);
   });
 
@@ -839,15 +874,16 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(response).toMatchObject({ success: false, code: STALE_CODE });
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a');
+    const attemptId = getCheckoutAttemptId('order-a');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, 'order-a', { expectedAttemptId: attemptId });
 
     await act(async () => {
       await result.current.handlePaymentModalClose();
     });
 
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(2);
-    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(2, 'order-a');
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith('order-c');
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(2, 'order-a', { expectedAttemptId: attemptId });
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual(['order-a', 'order-a']);
     expect(consoleError).toHaveBeenCalled();
     consoleError.mockRestore();
   });
@@ -898,9 +934,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       });
     });
 
-    await waitFor(() => {
-      expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderA.id);
-    });
+    await waitFor(() => expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderA.id, {
+      checkoutAttemptId: expect.any(String)
+    }));
+    const attemptId = getCheckoutAttemptId(orderA.id);
     switchToOrder(orderB);
     fefo.resolve({ blocked: false, warnings: [] });
 
@@ -909,8 +946,8 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       code: ECOMMERCE_TARGET_CHANGED
     });
     expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith(orderA.id);
-    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalledWith(orderB.id);
+    expect(mocks.activeState.unlockOrder).toHaveBeenNthCalledWith(1, orderA.id, { expectedAttemptId: attemptId });
+    expect(mocks.activeState.unlockOrder.mock.calls.map(([orderId]) => orderId)).toEqual([orderA.id]);
     expect(mocks.activeState.activeOrders.get(orderA.id).isLockedForCheckout).toBe(false);
     expect(mocks.activeState.activeOrders.get(orderB.id)).toEqual(orderB);
     expect(deps.modal.openModal).not.toHaveBeenCalledWith('payment');
@@ -968,7 +1005,7 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
         expectedCheckoutAttemptId: startedB.checkoutAttemptId
       });
     });
-    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith(orderB.id);
+    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith(orderB.id, { expectedAttemptId: startedB.checkoutAttemptId });
     expect(deps.modal.closeModal).toHaveBeenCalledWith('payment');
   });
 
@@ -1008,7 +1045,9 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       checkoutAttemptId: startedB.checkoutAttemptId
     });
     expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderB.id);
+    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderB.id, {
+      checkoutAttemptId: startedB.checkoutAttemptId
+    });
     expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
     expect(mocks.activeState.activeOrders.get(orderB.id).isLockedForCheckout).toBe(true);
     expect(mocks.activeState.activeOrders.get(orderA.id).isLockedForCheckout).toBe(false);
@@ -1032,4 +1071,121 @@ it.each(['LOCAL_COMMIT_UNCERTAIN', 'CLOUD_COMMIT_UNCERTAIN'])('retains the check
   expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
   expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(true);
   hook.unmount();
+});
+
+it.each([
+  ['valid', {}], ['missing', null],
+  ['type', { operationType: 'cash.admin_close' }],
+  ['intent ID', { id: 'other-intent' }],
+  ['idempotency key', { idempotencyKey: 'other-key' }],
+  ['sale ID', { requestPayload: { sale: { local_sale_id: 'other-sale' } } }],
+  ['actor', { originActorKey: 'other-actor' }],
+  ['tenant', { originTenantOpaqueId: 'other-tenant' }],
+  ['device', { originDeviceRef: 'other-device' }],
+  ['prepared', { status: 'PREPARED', dispatchAttemptCount: 0 }],
+  ['cash session', { cashSessionId: 'other-session' }],
+  ['cash station', { cashStationId: 'other-station' }],
+  ['invalid hash', { requestHash: 'invalid' }]
+])('allows checkout B only with recoverable FIN01 evidence for A (%s)', async (scenario, overrides) => {
+  vi.stubGlobal('crypto', webcrypto);
+  const orderA = makeOrder({ isSaved: false, tableData: null });
+  const orderB = makeOrder({ id: 'order-b' });
+  setOrders([orderA, orderB]);
+  const deps = makeDeps();
+  const hook = renderHook(() => usePosCheckout(deps.args));
+  const { checkoutAttemptId } = await initiateCheckout(hook.result);
+  deps.modal.activeModal = 'payment';
+  hook.rerender();
+  const isAttemptA = hook.result.current.isCurrentPaymentAttempt;
+  expect(isAttemptA()).toBe(true);
+  const financialIntentId = 'intent-a';
+  const financialIdempotencyKey = 'key-a';
+
+  mocks.processSale.mockImplementationOnce(async () => {
+    const persisted = mocks.sales.get(orderA.id);
+    mocks.sales.set(orderA.id, {
+      ...persisted,
+      ...checkoutAttemptFields(persisted, checkoutAttemptId, actorRuntimeController.capture('pos'), persisted.lockedAt),
+      checkoutFinancialIntentId: financialIntentId,
+      checkoutFinancialIdempotencyKey: financialIdempotencyKey
+    });
+    if (overrides) {
+      const actor = actorRuntimeController.capture('pos');
+      const operationType = 'sale.cashier';
+      const requestPayload = { sale: { local_sale_id: orderA.id }, items: [], payments: [] };
+      const cashSessionId = 'cash-a';
+      const cashStationId = 'station-a';
+      const evidence = await financialRequestHashV1({
+        operationType, request: requestPayload, actorKey: actor.actorKey, cashSessionId, cashStationId
+      });
+      mocks.intents.set(financialIntentId, {
+        id: financialIntentId, idempotencyKey: financialIdempotencyKey,
+        ledgerVersion: 1, requestContractVersion: 1, operationType, requestPayload,
+        status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, firstDispatchAt: '2026-07-11T12:00:00Z',
+        originActorKey: actor.actorKey, originActorType: actor.actorType, originActorId: actor.actorId,
+        originActorSessionId: actor.sessionId, originTenantOpaqueId: actor.tenant.opaqueId,
+        originTenantDatabaseName: actor.tenant.databaseName, originDeviceRef: actor.deviceRef,
+        cashSessionId, cashStationId, ...evidence, ...overrides
+      });
+    }
+    return {
+      success: false, code: 'CLOUD_COMMIT_UNCERTAIN', saleId: orderA.id,
+      financialIntentId, financialIdempotencyKey, retryable: false
+    };
+  });
+
+  await act(async () => {
+    await hook.result.current.handleProcessOrder({ paymentMethod: 'efectivo', amountPaid: 20 });
+  });
+  switchToOrder(orderB);
+  const startB = await initiateCheckout(hook.result, { expectedOrderId: orderB.id });
+  if (scenario === 'valid') {
+    expect(startB).toMatchObject({ success: true, orderId: orderB.id });
+    hook.rerender();
+    expect(isAttemptA()).toBe(false);
+    expect(hook.result.current.isCurrentPaymentAttempt()).toBe(true);
+    deps.modal.closeModal.mockClear();
+    await act(async () => {
+      await expect(hook.result.current.handlePaymentModalClose({
+        expectedOrderId: orderA.id, expectedCheckoutAttemptId: checkoutAttemptId
+      })).resolves.toMatchObject({ staleAttempt: true });
+    });
+    expect(deps.modal.closeModal).not.toHaveBeenCalled();
+  } else {
+    expect(startB).toMatchObject({ code: 'POS_CHECKOUT_ALREADY_ACTIVE_FOR_ANOTHER_ORDER' });
+  }
+  expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
+  expect(mocks.sales.get(orderA.id)).toMatchObject({
+    isLockedForCheckout: true, checkoutAttemptId, checkoutFinancialIntentId: financialIntentId
+  });
+});
+
+it('verifies the original Local sale after an unavailable read without executing a second sale', async () => {
+  setOrders([makeOrder({ isSaved: false, tableData: null })]);
+  const deps = makeDeps();
+  const hook = renderHook(() => usePosCheckout(deps.args));
+  const { checkoutAttemptId } = await initiateCheckout(hook.result);
+  const actorKey = actorRuntimeController.capture('pos').actorKey;
+  configureActorOperationalPersistence({ db, stores: STORES });
+  mocks.processSale.mockImplementationOnce(async () => {
+    mocks.sales.set('order-a', {
+      ...mocks.sales.get('order-a'), status: 'closed', isLockedForCheckout: false,
+      checkoutActorKey: actorKey, checkoutAttemptId, localCheckoutAttemptId: checkoutAttemptId,
+      localCommitBinding: { actorKey }, folio: 'F-1'
+    });
+    mocks.logs = [{ saleId: 'order-a', status: 'COMPLETED', type: 'SALE' }];
+    mocks.salesUnavailable = true;
+    return { success: false, code: 'LOCAL_COMMIT_UNCERTAIN', retryable: false };
+  });
+  await act(async () => {
+    await hook.result.current.handleProcessOrder({ paymentMethod: 'efectivo', amountPaid: 20 });
+  });
+  await expect(initiateCheckout(hook.result)).resolves.toMatchObject({ code: 'CHECKOUT_RECOVERY_STORAGE_UNAVAILABLE' });
+  expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
+  mocks.salesUnavailable = false;
+  await expect(initiateCheckout(hook.result)).resolves.toMatchObject({
+    success: true, code: 'CHECKOUT_RECOVERED_COMMITTED', saleId: 'order-a', folio: 'F-1'
+  });
+  expect(mocks.processSale).toHaveBeenCalledTimes(1);
+  expect(mocks.activeState.removeOrder).toHaveBeenCalledWith('order-a');
 });

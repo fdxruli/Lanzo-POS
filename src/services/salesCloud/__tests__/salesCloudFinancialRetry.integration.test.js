@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runtime = vi.hoisted(() => ({
   database: null,
+  recoveryScenario: null,
   failNextExecute: false,
   executeCalls: 0,
   receiptCalls: 0,
@@ -58,6 +59,27 @@ vi.mock('../../supabase', () => ({
           operation_type: args.p_operation_type || payload.operation_type
         }
       });
+      if (runtime.recoveryScenario) {
+        const scenario = runtime.recoveryScenario;
+        if (name === 'pos_fin01_sync_contract_v1') return { data: { contract_version: 2, tenant_id: 'tenant-a', server_status: 'UPDATE_REQUIRED', active_protocol: 1, reason: 'QA_PILOT_NOT_ENABLED' }, error: null };
+        if (name === 'pos_execute_financial_operation_v1') {
+          const sale = args.p_request.sale;
+          const id = sale.local_sale_id || sale.id;
+          const result = { success: true, sale: {
+            ...sale, id: 'remote-' + id, local_sale_id: id, status: 'closed', source_mode: 'cloud_committed',
+            pos_folio: 'folio-' + id, effects_status: 'payment_recorded'
+          }, items: [], payments: [] };
+          scenario.dispatches.push({ id, key: args.p_idempotency_key, hash: args.p_request_hash, result });
+          if (id === orderId) return { data: null, error: new TypeError('Failed to fetch') };
+          return { data: result, error: null };
+        }
+        if (name === 'pos_get_financial_operation_receipt') {
+          scenario.receipts.push(args.p_idempotency_key);
+          const commit = scenario.receiptAvailable && scenario.dispatches.find(row => row.key === args.p_idempotency_key);
+          return { data: commit && commit.hash === args.p_request_hash
+            ? { status: 'COMPLETED', result: commit.result } : { status: 'NOT_FOUND' }, error: null };
+        }
+      }
       if (name === 'pos_fin01_sync_contract_v1') return { data: {
         contract_version: 2, tenant_id: 'tenant-a', server_status: 'SUPPORTED',
         endpoint_families: ['financial_operations'],
@@ -151,7 +173,7 @@ vi.mock('../../sync/posSyncClient', () => ({
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
-  useAppStore: { getState: () => ({ licenseDetails: { license_key: 'fixture-license' }, enableMultipleOrders: true }) }
+  useAppStore: { getState: () => ({ licenseDetails: { license_key: 'fixture-license' }, enableMultipleOrders: !runtime.recoveryScenario }) }
 }));
 
 vi.mock('../../sync/syncConstants', () => ({
@@ -244,13 +266,13 @@ vi.mock('../salesCloudLocalRepository', async (importOriginal) => {
       saveCloudCommittedSaleSnapshot: vi.fn(async ({ localSale, response }) => {
         runtime.snapshotCalls += 1;
         if (runtime.projectionFailure) throw Object.assign(new Error('LOCAL_PROJECTION_FAILED'), { code: 'LOCAL_PROJECTION_FAILED' });
-        if (localSale.splitGroupId) return actual.saveCloudCommittedSaleSnapshot({ localSale, response });
+        if (runtime.recoveryScenario || localSale.splitGroupId) return actual.saveCloudCommittedSaleSnapshot({ localSale, response });
         return { ...localSale, status: 'closed' };
       }),
       applyCloudSalesPayload: vi.fn(async (response) => {
         runtime.payloadCalls += 1;
         if (runtime.projectionFailure) throw Object.assign(new Error('LOCAL_PROJECTION_FAILED'), { code: 'LOCAL_PROJECTION_FAILED' });
-        if (response.children) return actual.applyCloudSalesPayload(response);
+        if (runtime.recoveryScenario || response.children) return actual.applyCloudSalesPayload(response);
         return { success: true };
       })
     }
@@ -295,12 +317,12 @@ beforeEach(async () => {
   const name = `lanzo-sales-retry-${crypto.randomUUID()}`;
   const database = new Dexie(name);
   database.version(1).stores({
-    sales: 'id, timestamp, status',
+    sales: 'id, timestamp, status, cloudSaleId',
     menu: 'id',
     product_batches: 'id,productId',
     transaction_log: 'id',
     sync_cache: 'key',
-    financial_intents: 'id, &idempotencyKey, operationType',
+    financial_intents: 'id, &idempotencyKey, operationType, originActorKey',
     layaways: 'id'
   });
   await database.open();
@@ -434,6 +456,7 @@ describe('Cloud layaway payment recovery', () => {
 });
 
 afterEach(async () => {
+  runtime.recoveryScenario = null;
   const database = runtime.database;
   runtime.database = null;
   if (database?.isOpen()) database.close();
@@ -700,4 +723,76 @@ describe('active-order cloud retry transport', () => {
       projectionStatus: 'APPLIED'
     });
   });
+});
+
+it.each(['event', 'hydration'])('recovers a lost V1 Cloud response and finalizes the next cart (%s)', async recoveryPath => {
+  const scenario = runtime.recoveryScenario = { dispatches: [], receipts: [] };
+  const { recoverFinancialIntent } = await import('../../financial/financialIntentRecovery');
+  const state = () => useActiveOrders.getState();
+  const attempt = 'attempt-lost-v1';
+  await runtime.database.table('sales').put({
+    ...makeActiveOrder(), status: 'open', checkoutDraft: true,
+    isLockedForCheckout: true, checkoutRecoveryVersion: 1, checkoutAttemptId: attempt,
+    checkoutActorKey: runtime.actorHandle.actorKey, checkoutDeviceRef: runtime.actorHandle.deviceRef,
+    checkoutTenantOpaqueId: runtime.actorHandle.tenant.opaqueId,
+    checkoutTenantDatabaseName: runtime.actorHandle.tenant.databaseName
+  });
+  await state().loadOrdersFromDB();
+  const request = checkoutTransport();
+  await expect(salesCloudCashierService.processCloudCashierSale({
+    ...request, checkoutBinding: { orderId, attemptId: attempt }
+  })).rejects.toMatchObject({ isFinancialOperationAmbiguous: true });
+
+  const [intent] = await runtime.database.table('financial_intents').toArray();
+  const protectedOrder = await runtime.database.table('sales').get(orderId);
+  expect(protectedOrder).toMatchObject({
+    checkoutAttemptId: attempt, checkoutFinancialIntentId: intent.id,
+    checkoutFinancialIdempotencyKey: intent.idempotencyKey, isLockedForCheckout: true
+  });
+
+  // The hook normally persists this marker after validating the uncertain result.
+  await runtime.database.table('sales').update(orderId, { checkoutParkedAttemptId: attempt });
+  await state().loadOrdersFromDB();
+  const orderB = state().createOrder();
+  expect(orderB).toBeTruthy();
+  expect(state().createOrder()).toBeNull();
+  state().updateOrder(orderB, {
+    items: request.processedItems, total: 10
+  });
+  const cartB = state().activeOrders.get(orderB);
+  scenario.receiptAvailable = true;
+  const recover = () => recoverFinancialIntent({
+    intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.actorHandle
+  });
+  await expect(recover()).resolves.toMatchObject({ outcome: 'projection_applied' });
+  const reconcile = () => state().reconcileParkedCloudCheckout({
+    orderId, intentId: intent.id, actorHandle: runtime.actorHandle
+  });
+  expect(await state().reconcileParkedCloudCheckout({
+    orderId, intentId: 'different-intent', actorHandle: runtime.actorHandle
+  })).toBe(false);
+  if (recoveryPath === 'event') {
+    expect(await reconcile()).toBe(true);
+    expect(state().activeOrders.get(orderB)).toBe(cartB);
+  } else {
+    await state().loadOrdersFromDB();
+  }
+  expect(state().currentOrderId).toBe(orderB);
+  expect(state().activeOrders.get(orderB)).toMatchObject({ id: cartB.id, items: cartB.items, total: cartB.total });
+  expect(state().activeOrders.has(orderId)).toBe(false);
+
+  const completed = await salesCloudCashierService.processCloudCashierSale(checkoutTransport());
+  expect(completed).toMatchObject({ success: true, projectionDeferred: false });
+  await recover();
+  expect(await reconcile()).toBe(false);
+  expect(scenario.dispatches.map(row => row.id)).toEqual([orderId, orderB]);
+  expect(scenario.receipts).toEqual([intent.idempotencyKey, intent.idempotencyKey]);
+  const sales = await runtime.database.table('sales').toArray();
+  expect(sales).toHaveLength(2);
+  for (const id of [orderId, orderB]) {
+    expect(sales.find(sale => sale.id === id)).toMatchObject({
+      status: 'closed', cloudSaleId: 'remote-' + id, posFolio: 'folio-' + id
+    });
+  }
+  expect(await runtime.database.table('transaction_log').count()).toBe(2);
 });

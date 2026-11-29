@@ -789,33 +789,16 @@ export const useOrderStore = create((set, get) => {
       reconcileOrphanedOrders: async () => {
         const currentActiveId = useActiveOrders.getState().currentOrderId;
         const now = new Date();
-        const LOCK_TTL_MINUTES = 15;
 
         try {
           const openSales = await db.table(STORES.SALES).where('status').equals(SALE_STATUS.OPEN).toArray();
           if (openSales.length === 0) return { success: true, count: 0 };
 
-          let unlockedCount = 0;
-          for (const sale of openSales) {
-            if (sale.isLockedForCheckout && sale.lockedAt) {
-              const lockedDate = new Date(sale.lockedAt);
-              const minutesLocked = (now - lockedDate) / (1000 * 60);
-
-              if (minutesLocked > LOCK_TTL_MINUTES) {
-                await db.table(STORES.SALES).update(sale.id, {
-                  isLockedForCheckout: false,
-                  lockedAt: null,
-                  updatedAt: now.toISOString()
-                });
-                console.warn(`[Garbage Collector] Orden ${sale.id} liberada.`);
-                unlockedCount++;
-                sale.isLockedForCheckout = false;
-              }
-            }
-          }
+          // Only authoritative checkout recovery may release a lock.
+          const unlockedCount = 0;
 
           const orphanedSales = openSales.filter((sale) => {
-            if (sale.id === currentActiveId) return false;
+            if (sale.id === currentActiveId || sale.isLockedForCheckout) return false;
             const saleDate = new Date(sale.updatedAt || sale.timestamp);
             const hoursDiff = (now - saleDate) / (1000 * 60 * 60);
             return hoursDiff > 2;

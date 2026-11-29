@@ -843,6 +843,7 @@ export const createOrderActions = (set, get) => ({
         if (isRestaurantCloudTableShadow(currentOrder) || isRestaurantCloudTableShadow(state.activeOrders.get(orderId))) {
           return restaurantCloudTableBlockedResult();
         }
+        if (currentOrder?.isLockedForCheckout || state.activeOrders.get(orderId)?.isLockedForCheckout) return { success: false, code: 'ORDER_CHECKOUT_LOCKED' };
         const order = currentOrder?.items || [];
         const tableData = currentOrder?.tableData || null;
         const isSavedOrder = currentOrder?.isSaved || false;
@@ -862,7 +863,9 @@ export const createOrderActions = (set, get) => ({
               const salesTable = db.table(STORES.SALES);
               let existingSale = null;
               if (activeOrderId) {
-                assertRestaurantCloudTableEditable(await salesTable.get(activeOrderId));
+                const durableOrder = await salesTable.get(activeOrderId);
+                assertRestaurantCloudTableEditable(durableOrder);
+                if (durableOrder?.isLockedForCheckout) throw new Error('ORDER_CHECKOUT_LOCKED');
               }
 
               // A successful table save may outlive the actor that was closing
@@ -998,7 +1001,6 @@ export const createOrderActions = (set, get) => ({
       reconcileOrphanedOrders: async () => {
         const currentActiveId = get().currentOrderId;
         const now = new Date();
-        const LOCK_TTL_MINUTES = 15;
 
         try {
           const repairedBatchParents = await reconcileBatchParentCommittedStock();
@@ -1034,29 +1036,12 @@ export const createOrderActions = (set, get) => ({
             return { success: true, count: 0, recovered: 0, repairedBatchParents };
           }
 
-          let unlockedCount = 0;
-          for (const sale of recoverableOpenSales) {
-            if (isRestaurantCloudTableShadow(sale)) continue;
-            if (sale.isLockedForCheckout && sale.lockedAt) {
-              const lockedDate = new Date(sale.lockedAt);
-              const minutesLocked = (now - lockedDate) / (1000 * 60);
-
-              if (minutesLocked > LOCK_TTL_MINUTES) {
-                await salesTable.update(sale.id, {
-                  isLockedForCheckout: false,
-                  lockedAt: null,
-                  updatedAt: now.toISOString()
-                });
-                console.warn(`[Garbage Collector] Orden ${sale.id} liberada.`);
-                unlockedCount++;
-                sale.isLockedForCheckout = false;
-              }
-            }
-          }
+          // Age is not a financial receipt. Checkout locks are resolved explicitly.
+          const unlockedCount = 0;
 
           const orphanedSales = recoverableOpenSales.filter((sale) => {
             if (isRestaurantCloudTableShadow(sale)) return false;
-            if (sale.id === currentActiveId) return false;
+            if (sale.id === currentActiveId || sale.isLockedForCheckout) return false;
             const saleDate = new Date(sale.updatedAt || sale.timestamp);
             const hoursDiff = (now - saleDate) / (1000 * 60 * 60);
             return hoursDiff > 2;

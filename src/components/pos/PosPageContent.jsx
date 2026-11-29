@@ -1,3 +1,4 @@
+import { isCheckoutPendingReview, isDirectCheckoutDraft } from '../../services/financial/checkoutAttemptRecovery';
 // src/components/pos/PosPageContent.jsx
 import PropTypes from 'prop-types';
 import ProductMenu from './ProductMenu';
@@ -27,7 +28,7 @@ const hasBlockingScannerDialog = () => Boolean(
 );
 const isPosSearchCaptureTarget = (target) => target?.dataset?.posPhysicalCapture === 'true';
 
-const ActiveOrderControls = () => {
+const ActiveOrderControls = ({ directRecoveryOnly }) => {
     const activeOrders = useActiveOrders((state) => state.activeOrders);
     const currentOrderId = useActiveOrders((state) => state.currentOrderId);
     const createOrder = useActiveOrders((state) => state.createOrder);
@@ -38,9 +39,17 @@ const ActiveOrderControls = () => {
     const cancelOrder = useActiveOrders((state) => state.cancelOrder);
     const enableMultipleOrders = useAppStore((state) => state.enableMultipleOrders);
     const [isPausing, setIsPausing] = useState(false);
-    const shouldShowOrderTabs = activeOrders.size > 1 || (activeOrders.size >= 1 && enableMultipleOrders);
+    const orders = Array.from(activeOrders.values());
+    const hasPendingReview = orders.some(isCheckoutPendingReview);
+    const canCreateOrder = (enableMultipleOrders && !directRecoveryOnly)
+        || !orders.some(order => !isCheckoutPendingReview(order));
+    const shouldShowOrderTabs = hasPendingReview || activeOrders.size > 1 || (activeOrders.size >= 1 && enableMultipleOrders);
 
-    const handleCreateOrder = (name) => createOrder(null, name || null);
+    if (directRecoveryOnly && !hasPendingReview) return null;
+    const visibleOrders = directRecoveryOnly
+        ? new Map(orders.filter(isDirectCheckoutDraft).map(order => [order.id, order]))
+        : activeOrders;
+    const handleCreateOrder = (name) => createOrder(null, directRecoveryOnly ? null : name || null);
     const handleDeleteOrder = async (id) => {
         try {
             setIsPausing(true);
@@ -67,17 +76,17 @@ const ActiveOrderControls = () => {
 
             {shouldShowOrderTabs && (
                 <OrderTabs
-                    activeOrders={activeOrders}
+                    activeOrders={visibleOrders}
                     currentOrderId={currentOrderId}
                     isPausing={isPausing}
-                    canCreateOrder={enableMultipleOrders}
+                    canCreateOrder={canCreateOrder}
                     onSwitchOrder={switchOrder}
                     inventoryConflictNotice={inventoryConflictNotice?.orderId === currentOrderId
                         ? inventoryConflictNotice : null}
                     onDismissInventoryNotice={dismissInventoryConflictNotice}
                     onOpenInventorySource={openInventoryConflictSource}
                     onCreateOrder={handleCreateOrder}
-                    onDeleteOrder={handleDeleteOrder}
+                    onDeleteOrder={directRecoveryOnly ? undefined : handleDeleteOrder}
                 />
             )}
         </>
@@ -237,13 +246,13 @@ const PosPageContent = ({ data, ui, actions, features }) => {
 
     return (
         <>
-            {!features.hasTables && <ActiveOrderControls />}
+            <ActiveOrderControls directRecoveryOnly={features.hasTables} />
 
             <div className={`pos-page-layout${hasMobileFloatingBar ? ' pos-page-layout--with-floating-bar' : ''}`}>
                 <div className="pos-grid">
                     <ProductMenu
                         products={data.menuVisual}
-                        readOnly={isRemoteTableReview}
+                        readOnly={isRemoteTableReview || isCurrentOrderLocked}
                         categories={data.categories}
                         selectedCategoryId={data.activeCategoryId}
                         onSelectCategory={ui.handleSelectCategory}
