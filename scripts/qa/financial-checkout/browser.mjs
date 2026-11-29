@@ -42,7 +42,8 @@ const localResponseFault = {
 await build({
   configFile: false, plugins: [localResponseFault, react()], root: resolve('scripts/qa/financial-checkout'), envFile: false,
   define: { 'import.meta.env.VITE_SUPABASE_URL': JSON.stringify('http://127.0.0.1:9'),
-    'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('synthetic-local-key') },
+    'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('synthetic-local-key'),
+    'import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES': JSON.stringify('true') },
   resolve: { alias: { '@': resolve('src') } },
   build: { outDir: dist, emptyOutDir: true }, logLevel: 'error'
 });
@@ -79,6 +80,9 @@ const evidence = { sha, scope: 'QA entry, production Local services and order st
 const recovery = { sha, scope: "Production Local transaction, receipt and hydration helpers, without checkout UI", profiles: {} };
 const visual = { sha, scope: "Production OrderSummary, PaymentModal, usePosCheckout and Local sale services", status: "NOT RUN" };
 const localVisual = { sha, status: "NOT RUN" };
+const cloudVisual = { sha, level: 'L3', status: 'NOT RUN', transport: 'Simulated FIN01 RPC only; checkout, hook, store, ledger, IndexedDB coordinator and projection are real.' };
+const shadowRetry = { sha, level: 'L2 + simulated remote transport', status: 'NOT RUN', transport: 'Simulated pos_upsert_sale_shadow only; local sales, Outbox, IndexedDB and coordinator are real.' };
+const scenarioFailures = [];
 let browser;
 try {
   const { chromium } = await import(pathToFileURL(process.env.FINANCIAL_QA_PLAYWRIGHT).href);
@@ -229,11 +233,206 @@ try {
   } finally {
     await context.close();
   }
+
+  const cloudContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await cloudContext.route(url => url.origin !== origin, route => route.abort());
+  await cloudContext.tracing.start({ screenshots: true, snapshots: true });
+  const cloudPage = await cloudContext.newPage();
+  try {
+    await cloudPage.goto(origin + '/?scenario=cloud');
+    await cloudPage.waitForFunction(() => globalThis.financialQA || globalThis.financialQAError);
+    assert.equal(await cloudPage.evaluate(() => globalThis.financialQAError), undefined);
+    await cloudPage.getByRole('button', { name: 'Agregar producto QA' }).click();
+    await cloudPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    cloudVisual.orderAReady = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    cloudVisual.preflight = await cloudPage.evaluate(() => globalThis.financialQA.cloudDecision());
+    await cloudPage.evaluate(() => globalThis.financialQA.armCloudResponseLoss());
+    await cloudPage.getByRole('button', { name: 'Confirmar Pago' }).click();
+    await cloudPage.getByText('CLOUD_COMMIT_UNCERTAIN', { exact: true }).waitFor({ timeout: 10000 });
+    cloudVisual.afterUncertainA = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    const orderA = cloudVisual.afterUncertainA.activeOrders.find(order => order.checkoutParkedAttemptId);
+    const intentA = cloudVisual.afterUncertainA.intents.find(intent => intent.saleId === orderA?.id);
+    assert.ok(orderA?.checkoutAttemptId, 'A must retain its checkout attempt identity');
+    assert.equal(orderA.checkoutParkedAttemptId, orderA.checkoutAttemptId);
+    assert.equal(orderA.isLockedForCheckout, true);
+    assert.equal(intentA?.status, 'PENDING_RECEIPT');
+    assert.equal(intentA?.dispatchAttemptCount, 1);
+    assert.equal(cloudVisual.afterUncertainA.transport.dispatches.length, 1);
+    await cloudContext.setOffline(true);
+    await cloudPage.screenshot({ path: join(output, 'cloud-a-pending.png') });
+
+    await cloudPage.getByRole('button', { name: 'Crear pedido B QA' }).click();
+    await cloudPage.getByText('ORDER_B_READY', { exact: true }).waitFor();
+    await cloudPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    const businessSnapshot = state => ({
+      id: state.id,
+      items: state.items,
+      customer: state.customer,
+      customerId: state.customerId,
+      saleDiscount: state.saleDiscount,
+      discountTotal: state.discountTotal,
+      total: state.total,
+      checkoutAttemptId: state.checkoutAttemptId,
+      isLockedForCheckout: state.isLockedForCheckout
+    });
+    cloudVisual.beforeRecoveryBState = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    const orderB = cloudVisual.beforeRecoveryBState.activeOrders.find(order => order.id === cloudVisual.beforeRecoveryBState.currentOrderId);
+    assert.ok(orderB && orderB.id !== orderA.id);
+    assert.equal(orderB.customerId, 'qa-customer');
+    assert.equal(orderB.items.reduce((sum, item) => sum + Number(item.quantity || 0), 0), 2);
+    assert.equal(Number(orderB.discountTotal), 20);
+    assert.equal(Number(orderB.total), 180);
+    assert.ok(orderB.checkoutAttemptId);
+    assert.equal(cloudVisual.beforeRecoveryBState.checkoutUi?.paymentModalVisible, true);
+    cloudVisual.beforeRecoveryB = businessSnapshot(orderB);
+    await cloudPage.screenshot({ path: join(output, 'cloud-b-payment-before-a-recovery.png') });
+
+    await cloudPage.evaluate(() => globalThis.financialQA.restoreFinancialReceipt());
+    await cloudContext.setOffline(false);
+    cloudVisual.coordinatorRecovery = await cloudPage.evaluate(() => globalThis.financialQA.recoverCloudWithCoordinator());
+    await cloudPage.waitForFunction(async id => (await globalThis.financialQA.cloudEvidence()).sales.some(sale => sale.id === id), orderA.id);
+    cloudVisual.afterRecoveryBState = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    const afterB = cloudVisual.afterRecoveryBState.activeOrders.find(order => order.id === orderB.id);
+    assert.deepEqual(businessSnapshot(afterB), cloudVisual.beforeRecoveryB);
+    assert.equal(cloudVisual.afterRecoveryBState.currentOrderId, orderB.id);
+    assert.equal(cloudVisual.afterRecoveryBState.checkoutUi?.paymentModalVisible, true);
+    assert.equal(cloudVisual.afterRecoveryBState.sales.length, 1);
+    assert.equal(cloudVisual.afterRecoveryBState.intents.find(intent => intent.saleId === orderA.id)?.projectionStatus, 'APPLIED');
+    await cloudPage.screenshot({ path: join(output, 'cloud-b-payment-after-a-recovery.png') });
+
+    cloudVisual.repeatedRecovery = await cloudPage.evaluate(() => globalThis.financialQA.recoverCloudWithCoordinator());
+    cloudVisual.afterRepeatedRecovery = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    assert.equal(cloudVisual.afterRepeatedRecovery.transport.dispatches.length, 1);
+    assert.deepEqual(businessSnapshot(cloudVisual.afterRepeatedRecovery.activeOrders.find(order => order.id === orderB.id)), cloudVisual.beforeRecoveryB);
+    await cloudPage.getByRole('button', { name: 'Confirmar Pago' }).click();
+    await cloudPage.getByText('SALE_CONFIRMED', { exact: true }).waitFor();
+    cloudVisual.final = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    assert.equal(cloudVisual.final.sales.length, 2);
+    assert.equal(cloudVisual.final.transport.dispatches.length, 2);
+    assert.equal(new Set(cloudVisual.final.transport.dispatches.map(dispatch => dispatch.idempotencyKey)).size, 2);
+    assert.equal(new Set(cloudVisual.final.sales.map(sale => sale.id)).size, 2);
+    assert.equal(new Set(cloudVisual.final.sales.map(sale => sale.posFolio || sale.folio || sale.cloudFolio)).size, 2);
+    assert.ok(cloudVisual.final.transport.dispatches.every(dispatch => dispatch.request.items.length > 0 && dispatch.request.payments.length > 0));
+    cloudVisual.status = 'PASS';
+    await cloudPage.screenshot({ path: join(output, 'cloud-visual-recovery-complete.png') });
+  } catch (error) {
+    cloudVisual.status = 'FAIL';
+    cloudVisual.error = String(error.stack || error);
+    cloudVisual.failureState = await cloudPage.evaluate(async () => ({
+      output: document.querySelector('output[aria-label="Resultado QA"]')?.textContent || null,
+      evidence: await globalThis.financialQA?.cloudEvidence?.(),
+      decision: await globalThis.financialQA?.cloudDecision?.()
+    })).catch(() => null);
+    scenarioFailures.push('FIN01 visual: ' + String(error.message || error));
+    await cloudPage.screenshot({ path: join(output, 'cloud-visual-recovery-failure.png') }).catch(() => {});
+    await cloudContext.tracing.stop({ path: join(output, 'cloud-visual-recovery-trace.zip') }).catch(() => {});
+  } finally {
+    await cloudContext.close();
+  }
+
+  const shadowContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await shadowContext.route(url => url.origin !== origin, route => route.abort());
+  await shadowContext.tracing.start({ screenshots: true, snapshots: true });
+  const shadowPage = await shadowContext.newPage();
+  try {
+    await shadowPage.goto(origin + '/?scenario=shadow');
+    await shadowPage.waitForFunction(() => globalThis.financialQA || globalThis.financialQAError);
+    assert.equal(await shadowPage.evaluate(() => globalThis.financialQAError), undefined);
+    await shadowContext.setOffline(true);
+    await shadowPage.getByRole('button', { name: 'Agregar producto QA' }).click();
+    await shadowPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    await shadowPage.evaluate(() => { globalThis.qaArmLocalResponseLoss = true; });
+    await shadowPage.getByRole('button', { name: 'Confirmar Pago' }).click();
+    await shadowPage.getByText('LOCAL_COMMIT_UNCERTAIN', { exact: true }).waitFor();
+    shadowRetry.saleAAfterLostResponse = await shadowPage.evaluate(async () => {
+      const snapshot = await globalThis.financialQA.snapshot();
+      const sale = snapshot.sales.at(-1);
+      return { sale, details: await globalThis.financialQA.shadowDetails(sale.id) };
+    });
+    assert.equal(shadowRetry.saleAAfterLostResponse.details.sale.cloudSalesSyncStatus, 'pending');
+    assert.equal(shadowRetry.saleAAfterLostResponse.details.outbox.length, 0);
+    await shadowPage.getByRole('button', { name: 'Verificar estado del cobro' }).click();
+    await shadowPage.getByText('CHECKOUT_RECOVERED_COMMITTED', { exact: true }).waitFor();
+    shadowRetry.saleAAfterVisualRecovery = await shadowPage.evaluate(async id => ({
+      snapshot: await globalThis.financialQA.snapshot(), details: await globalThis.financialQA.shadowDetails(id)
+    }), shadowRetry.saleAAfterLostResponse.sale.id);
+    assert.equal(shadowRetry.saleAAfterVisualRecovery.details.sale.id, shadowRetry.saleAAfterLostResponse.sale.id);
+
+    await shadowPage.getByRole('button', { name: 'Agregar producto QA' }).click();
+    await shadowPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    await shadowPage.getByRole('button', { name: 'Confirmar Pago' }).click();
+    await shadowPage.getByText('SALE_CONFIRMED', { exact: true }).waitFor();
+    shadowRetry.saleBBeforeReconnect = await shadowPage.evaluate(async () => {
+      const snapshot = await globalThis.financialQA.snapshot();
+      const sale = snapshot.sales.at(-1);
+      return { sale, details: await globalThis.financialQA.shadowDetails(sale.id), snapshot };
+    });
+    assert.notEqual(shadowRetry.saleBBeforeReconnect.sale.id, shadowRetry.saleAAfterLostResponse.sale.id);
+    assert.equal(shadowRetry.saleBBeforeReconnect.details.sale.cloudSalesSyncStatus, 'pending');
+    assert.equal(shadowRetry.saleBBeforeReconnect.details.outbox.length, 1);
+    assert.equal(shadowRetry.saleBBeforeReconnect.details.outbox[0].status, 'pending');
+    assert.equal(shadowRetry.saleBBeforeReconnect.details.outbox[0].originActorKey, 'admin:qa');
+    shadowRetry.localBeforeReconnect = shadowRetry.saleBBeforeReconnect.snapshot;
+    await shadowPage.screenshot({ path: join(output, 'shadow-pending-before-reconnect.png') });
+
+    await shadowContext.setOffline(false);
+    shadowRetry.coordinatorStart = await shadowPage.evaluate(() => globalThis.financialQA.startShadowCoordinator());
+    assert.equal(shadowRetry.coordinatorStart.started.started, true);
+    shadowRetry.directPendingRetry = await shadowPage.evaluate(() => globalThis.financialQA.retryPendingShadowSales());
+    shadowRetry.afterDirectRetryA = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleAAfterLostResponse.sale.id);
+    shadowRetry.afterDirectRetryB = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleBBeforeReconnect.sale.id);
+    assert.equal(shadowRetry.directPendingRetry.failed, 2);
+    assert.equal(shadowRetry.afterDirectRetryA.outbox.length, 1);
+    assert.equal(shadowRetry.afterDirectRetryA.outbox[0].actorOwnershipStatus, 'bound', 'Recovered A must retain its original durable actor before Outbox dispatch');
+    assert.equal(shadowRetry.afterDirectRetryA.outbox[0].originActorKey, 'admin:qa');
+    assert.equal(shadowRetry.afterDirectRetryB.outbox[0].originActorKey, 'admin:qa');
+    shadowRetry.outboxProcessing = await shadowPage.evaluate(() => globalThis.financialQA.processShadowOutbox());
+    shadowRetry.afterOutboxA = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleAAfterLostResponse.sale.id);
+    shadowRetry.afterOutboxB = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleBBeforeReconnect.sale.id);
+    assert.equal(shadowRetry.outboxProcessing.processed, 2);
+    for (const state of [shadowRetry.afterOutboxA, shadowRetry.afterOutboxB]) {
+      assert.equal(state.sale.cloudSalesSyncStatus, 'synced');
+      assert.equal(state.outbox.length, 1);
+      assert.equal(state.outbox[0].status, 'synced');
+      assert.equal(state.outbox[0].actorOwnershipStatus, 'bound');
+      assert.equal(state.outbox[0].originActorKey, 'admin:qa');
+    }
+    shadowRetry.reconnectedSnapshot = await shadowPage.evaluate(() => globalThis.financialQA.snapshot());
+    assert.equal(shadowRetry.reconnectedSnapshot.sales.length, 2);
+    assert.equal(shadowRetry.reconnectedSnapshot.stock, shadowRetry.localBeforeReconnect.stock);
+    assert.equal(shadowRetry.reconnectedSnapshot.cash, shadowRetry.localBeforeReconnect.cash);
+    assert.equal(shadowRetry.reconnectedSnapshot.theoreticalCash, shadowRetry.localBeforeReconnect.theoreticalCash);
+    shadowRetry.transport = shadowRetry.afterOutboxA.transport;
+    assert.equal(new Set(shadowRetry.transport.shadowRemoteKeys).size, 2);
+    assert.ok(Object.values(shadowRetry.transport.shadowAttempts).every(attempts => attempts === 2));
+    shadowRetry.repeatedReconnect = await shadowPage.evaluate(async () => {
+      await globalThis.financialQA.processShadowOutbox();
+      return globalThis.financialQA.shadowDetails((await globalThis.financialQA.snapshot()).sales[0].id);
+    });
+    shadowRetry.afterRepeatedReconnect = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleAAfterLostResponse.sale.id);
+    assert.equal(shadowRetry.afterRepeatedReconnect.sale.cloudSalesSyncStatus, 'synced');
+    assert.equal(shadowRetry.afterRepeatedReconnect.transport.shadowAttempts[shadowRetry.afterRepeatedReconnect.outbox[0].idempotencyKey], 2);
+    shadowRetry.status = 'PASS';
+    await shadowPage.screenshot({ path: join(output, 'shadow-retry-complete.png') });
+  } catch (error) {
+    shadowRetry.status = 'FAIL';
+    shadowRetry.error = String(error.stack || error);
+    scenarioFailures.push('Shadow retry: ' + String(error.message || error));
+    await shadowPage.screenshot({ path: join(output, 'shadow-retry-failure.png') }).catch(() => {});
+    await shadowContext.tracing.stop({ path: join(output, 'shadow-retry-trace.zip') }).catch(() => {});
+  } finally {
+    await shadowPage.evaluate(() => globalThis.financialQA?.stopShadowCoordinator?.()).catch(() => {});
+    await shadowContext.close();
+  }
+
+  if (scenarioFailures.length) throw new AggregateError(scenarioFailures.map(message => new Error(message)), scenarioFailures.join('; '));
 } finally {
   await writeFile(join(output, 'offline-browser-evidence.json'), JSON.stringify(evidence, null, 2));
   await writeFile(join(output, 'local-uncertain-checkout-evidence.json'), JSON.stringify(recovery, null, 2));
   await writeFile(join(output, 'checkout-react-fixture-evidence.json'), JSON.stringify(visual, null, 2));
   await writeFile(join(output, 'local-visual-recovery-evidence.json'), JSON.stringify(localVisual, null, 2));
+  await writeFile(join(output, 'fin01-visual-recovery-evidence.json'), JSON.stringify(cloudVisual, null, 2));
+  await writeFile(join(output, 'shadow-retry-evidence.json'), JSON.stringify(shadowRetry, null, 2));
   await browser?.close();
   server.close();
 }

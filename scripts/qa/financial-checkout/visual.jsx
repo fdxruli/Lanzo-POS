@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import OrderSummary from '../../../src/components/pos/OrderSummary';
@@ -6,11 +6,12 @@ import PaymentModal from '../../../src/components/common/PaymentModal';
 import GlobalToaster from '../../../src/components/layout/GlobalToaster';
 import { usePosCheckout } from '../../../src/hooks/pos/usePosCheckout';
 import { useActiveOrders } from '../../../src/hooks/pos/useActiveOrders';
+import { withOrderTotals } from '../../../src/services/sales/orderTotals';
 
 const noop = () => {};
 const permit = async () => true;
 
-function Checkout({ session, product }) {
+function Checkout({ session, product, scenario = 'local' }) {
   const order = useActiveOrders(state => state.activeOrders.get(state.currentOrderId));
   const [activeModal, setModal] = useState(null);
   const [result, setResult] = useState('');
@@ -26,12 +27,38 @@ function Checkout({ session, product }) {
     features: { hasTables: false, hasLabFields: false },
     fetchActiveTablesCount: noop
   });
+  useEffect(() => {
+    globalThis.qaCheckoutUi = {
+      activeModal,
+      currentOrderId: useActiveOrders.getState().currentOrderId,
+      paymentModalVisible: activeModal === 'payment'
+    };
+  }, [activeModal, order?.id]);
   return <>
     <button type="button" onClick={async () => {
       const state = useActiveOrders.getState();
       const id = state.currentOrderId || state.createOrder();
       await state.addItemToOrder(id, product);
     }}>Agregar producto QA</button>
+    {scenario === 'cloud' && <button type="button" onClick={async () => {
+      const state = useActiveOrders.getState();
+      const id = state.createOrder('qa-customer');
+      if (!id) throw new Error('No se pudo crear el pedido B mediante el store real.');
+      const first = await state.addItemToOrder(id, product);
+      const second = await state.addItemToOrder(id, product);
+      if (!first?.success || !second?.success) throw new Error('No se pudieron agregar productos al pedido B.');
+      const order = state.activeOrders.get(id);
+      const updated = withOrderTotals({
+        ...order,
+        saleDiscount: { type: 'percent', value: 10, amount: 20, reason: 'Descuento QA' }
+      });
+      state.updateOrder(id, {
+        ...updated,
+        customerId: 'qa-customer',
+        customer: { id: 'qa-customer', name: 'Cliente QA' }
+      });
+      setResult('ORDER_B_READY');
+    }}>Crear pedido B QA</button>}
     <OrderSummary onOpenPayment={async () => {
       const response = await checkout.handleInitiateCheckout();
       setResult(response?.code || '');
@@ -47,8 +74,8 @@ function Checkout({ session, product }) {
   </>;
 }
 
-export function mountVisualCheckout({ session, product }) {
+export function mountVisualCheckout({ session, product, scenario = 'local' }) {
   const container = document.createElement('div');
   document.body.append(container);
-  createRoot(container).render(<MemoryRouter><Checkout session={session} product={product} /></MemoryRouter>);
+  createRoot(container).render(<MemoryRouter><Checkout session={session} product={product} scenario={scenario} /></MemoryRouter>);
 }
