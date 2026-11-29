@@ -1774,10 +1774,10 @@ describe('customerRepository IndexedDB integration', () => {
 
   it('SV-10 rejects invalid remote server versions before applying Cloud data', async () => {
     setCloudMode();
-    mocks.cloud.upsertCustomer.mockResolvedValue({
+    mocks.cloud.upsertCustomer.mockImplementationOnce(async ({ customer }) => ({
       success: true,
-      customer: remoteCustomer('invalid-version', { server_version: 0 })
-    });
+      customer: remoteCustomer(customer.id, { server_version: 0 })
+    }));
 
     const result = await customerRepository.saveCustomer({
       name: 'Cliente inválido', phone: '5556667777', creditLimit: 0
