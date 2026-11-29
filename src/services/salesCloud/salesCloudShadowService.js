@@ -13,6 +13,10 @@ import { salesCloudRepository } from './salesCloudRepository';
 import { salesCloudLocalRepository } from './salesCloudLocalRepository';
 
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+const getDurableOriginActor = (payload) => payload?.sale?.origin_actor_key ? {
+  actorKey: payload.sale.origin_actor_key,
+  actorGeneration: payload.sale.origin_actor_generation
+} : null;
 
 const getContext = async () => {
   const state = useAppStore.getState();
@@ -33,7 +37,8 @@ const enqueueShadow = async ({
   saleId,
   payload,
   reason,
-  captureCurrentActor
+  captureCurrentActor,
+  originActor = null
 }) => {
   if (!licenseKey || !saleId) return null;
 
@@ -46,6 +51,7 @@ const enqueueShadow = async ({
     idempotencyKey: payload.idempotencyKey,
     actorSensitive: true,
     captureCurrentActor: captureCurrentActor === true,
+    originActor,
     metadata: {
       phase: 'fase6a_sales_cloud_base',
       sourceMode: 'shadow',
@@ -78,7 +84,8 @@ export const salesCloudShadowService = {
         saleId: localSale.id,
         payload,
         reason: 'offline',
-        captureCurrentActor
+        captureCurrentActor,
+        originActor: captureCurrentActor ? null : getDurableOriginActor(payload)
       }).catch((error) => Logger.warn('[SalesCloud/Shadow] No se pudo encolar venta offline:', error));
 
       return { success: false, pending: true, reason: 'offline' };
@@ -105,7 +112,8 @@ export const salesCloudShadowService = {
         saleId: localSale.id,
         payload,
         reason: 'cloud_error',
-        captureCurrentActor
+        captureCurrentActor,
+        originActor: captureCurrentActor ? null : getDurableOriginActor(payload)
       }).catch((queueError) => Logger.warn('[SalesCloud/Shadow] No se pudo encolar reintento:', queueError));
 
       return { success: false, pending: true, error };
