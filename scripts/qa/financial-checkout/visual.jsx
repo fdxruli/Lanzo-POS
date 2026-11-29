@@ -41,13 +41,16 @@ function Checkout({ session, product, scenario = 'local' }) {
       await state.addItemToOrder(id, product);
     }}>Agregar producto QA</button>
     {scenario === 'cloud' && <button type="button" onClick={async () => {
-      const state = useActiveOrders.getState();
-      const id = state.createOrder('qa-customer');
+      const id = useActiveOrders.getState().createOrder('qa-customer');
       if (!id) throw new Error('No se pudo crear el pedido B mediante el store real.');
-      const first = await state.addItemToOrder(id, product);
-      const second = await state.addItemToOrder(id, product);
+      const first = await useActiveOrders.getState().addItemToOrder(id, product);
+      const second = await useActiveOrders.getState().addItemToOrder(id, product);
       if (!first?.success || !second?.success) throw new Error('No se pudieron agregar productos al pedido B.');
+      const state = useActiveOrders.getState();
       const order = state.activeOrders.get(id);
+      if (!order || state.currentOrderId !== id || order.items.length !== 2) {
+        throw new Error('El pedido B no conservó el estado actualizado del store.');
+      }
       const updated = withOrderTotals({
         ...order,
         saleDiscount: { type: 'percent', value: 10, amount: 20, reason: 'Descuento QA' }
@@ -57,6 +60,11 @@ function Checkout({ session, product, scenario = 'local' }) {
         customerId: 'qa-customer',
         customer: { id: 'qa-customer', name: 'Cliente QA' }
       });
+      const finalOrder = useActiveOrders.getState().activeOrders.get(id);
+      if (finalOrder?.items.length !== 2 || Number(finalOrder.total) !== 180
+          || finalOrder.customerId !== 'qa-customer') {
+        throw new Error('El pedido B no conservó artículos, total y cliente tras aplicar el descuento.');
+      }
       setResult('ORDER_B_READY');
     }}>Crear pedido B QA</button>}
     <OrderSummary onOpenPayment={async () => {
