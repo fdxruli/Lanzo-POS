@@ -264,6 +264,13 @@ try {
     await cloudPage.getByRole('button', { name: 'Crear pedido B QA' }).click();
     await cloudPage.getByText('ORDER_B_READY', { exact: true }).waitFor();
     await cloudPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    await cloudPage.getByRole('button', { name: 'Confirmar Pago' }).waitFor({ state: 'visible', timeout: 10000 });
+    await cloudPage.waitForFunction(async () => {
+      const state = await globalThis.financialQA.cloudEvidence();
+      const order = state.activeOrders.find(row => row.id === state.currentOrderId);
+      return state.checkoutUi?.paymentModalVisible === true
+        && order?.checkoutAttemptId && order.isLockedForCheckout === true;
+    }, undefined, { timeout: 10000 });
     const businessSnapshot = state => ({
       id: state.id,
       items: state.items,
