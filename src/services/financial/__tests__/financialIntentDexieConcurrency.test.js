@@ -20,7 +20,7 @@ const runtime = vi.hoisted(() => {
 });
 
 vi.mock('../../db/dexie', () => ({
-  STORES: { FINANCIAL_INTENTS: 'financial_intents' },
+  STORES: { FINANCIAL_INTENTS: 'financial_intents', SALES: 'sales' },
   db: runtime.db
 }));
 
@@ -103,7 +103,9 @@ import {
   createFinancialIntent,
   createOrGetCustomerPaymentIntent,
   executeNewFinancialIntent,
+  executePreparedFinancialIntentForRecovery,
   getFinancialIntent,
+  releaseUnsentCheckoutFinancialIntent,
   releaseFinancialIntentRecoveryClaim,
   updateFinancialIntentForRecovery
 } from '../financialIntentLedger';
@@ -157,7 +159,7 @@ beforeEach(async () => {
   const name = `lanzo-financial-concurrency-${crypto.randomUUID()}`;
   names.push(name);
   const database = new Dexie(name);
-  database.version(1).stores({ financial_intents: 'id, &idempotencyKey, operationType' });
+  database.version(1).stores({ financial_intents: 'id, &idempotencyKey, operationType', sales: 'id, status' });
   await database.open();
   runtime.database = database;
   runtime.handle = makeHandle();
@@ -169,6 +171,39 @@ beforeEach(async () => {
   runtime.execute.mockResolvedValue({ success: true, sale: { id: 'cloud-sale-race-1' } });
 });
 
+const createLinkedUnsentCheckout = async (idempotencyKey = 'checkout-unsent-k') => {
+  const orderId = 'checkout-order-a';
+  const attemptId = 'checkout-attempt-a';
+  const intent = await createFinancialIntent({
+    operationType: SALE_OPERATION,
+    request: {
+      ...saleRequest(),
+      sale: { ...saleRequest().sale, id: orderId, local_sale_id: orderId }
+    },
+    licenseKey: 'fixture-license',
+    idempotencyKey,
+    cashSessionId: 'session-a',
+    actorHandle: runtime.handle,
+    projectionRequired: false
+  });
+  await runtime.database.table('sales').add({
+    id: orderId,
+    status: 'open',
+    checkoutDraft: true,
+    isLockedForCheckout: true,
+    checkoutRecoveryVersion: 1,
+    checkoutAttemptId: attemptId,
+    checkoutActorKey: runtime.handle.actorKey,
+    checkoutDeviceRef: runtime.handle.deviceRef,
+    checkoutTenantOpaqueId: runtime.handle.tenant.opaqueId,
+    checkoutTenantDatabaseName: runtime.handle.tenant.databaseName,
+    checkoutFinancialIntentId: intent.id,
+    checkoutFinancialIdempotencyKey: intent.idempotencyKey,
+    items: [{ id: 'product-a', quantity: 1 }]
+  });
+  return { intent, orderId, attemptId };
+};
+
 afterEach(async () => {
   if (runtime.database?.isOpen()) runtime.database.close();
   runtime.database = null;
@@ -176,6 +211,103 @@ afterEach(async () => {
 });
 
 describe('financial intent real Dexie fencing', () => {
+  it('atomically releases only a precisely linked checkout whose intent never dispatched', async () => {
+    const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
+
+    await expect(releaseUnsentCheckoutFinancialIntent({
+      intentId: intent.id,
+      orderId,
+      attemptId,
+      actorHandle: runtime.handle
+    })).resolves.toEqual({ outcome: 'released' });
+
+    expect(await runtime.database.table('sales').get(orderId)).toMatchObject({
+      isLockedForCheckout: false,
+      checkoutAttemptId: null,
+      checkoutFinancialIntentId: null
+    });
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.ABORTED,
+      dispatchAttemptCount: 0,
+      lastReceiptStatus: 'NOT_DISPATCHED',
+      lastProtocolCode: 'CHECKOUT_ABORTED_BEFORE_DISPATCH',
+      idempotencyKey: intent.idempotencyKey,
+      requestHash: intent.requestHash
+    });
+    await expect(executePreparedFinancialIntentForRecovery({
+      intentId: intent.id,
+      licenseKey: 'fixture-license',
+      actorHandle: runtime.handle
+    })).rejects.toThrow('FINANCIAL_RECOVERY_INCONSISTENT_PREPARED_STATE');
+    expect(runtime.rpcCalls.some(({ name }) => name === 'pos_execute_financial_operation_v2')).toBe(false);
+  });
+
+  it('keeps a dispatched or ambiguous linked checkout protected', async () => {
+    const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('checkout-attempted-k');
+    const claim = await claimFinancialIntentRecovery({ intentId: intent.id, actorHandle: runtime.handle });
+    await updateFinancialIntentForRecovery(intent.id, {
+      status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+      dispatchAttemptCount: 1,
+      firstDispatchAt: new Date().toISOString(),
+      lastDispatchAt: new Date().toISOString()
+    }, runtime.handle, { recoveryLeaseId: claim.recoveryLeaseId });
+    await releaseFinancialIntentRecoveryClaim({ intentId: intent.id, leaseId: claim.recoveryLeaseId, actorHandle: runtime.handle });
+
+    await expect(releaseUnsentCheckoutFinancialIntent({
+      intentId: intent.id,
+      orderId,
+      attemptId,
+      actorHandle: runtime.handle
+    })).resolves.toEqual({ outcome: 'pending' });
+    expect(await runtime.database.table('sales').get(orderId)).toMatchObject({ isLockedForCheckout: true });
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+      dispatchAttemptCount: 1
+    });
+  });
+
+  it('keeps legacy prepared evidence with missing dispatch markers protected', async () => {
+    const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('checkout-legacy-k');
+    const intents = runtime.database.table('financial_intents');
+    const legacy = await intents.get(intent.id);
+    delete legacy.dispatchAttemptCount;
+    delete legacy.firstDispatchAt;
+    delete legacy.lastDispatchAt;
+    await intents.put(legacy);
+
+    await expect(releaseUnsentCheckoutFinancialIntent({
+      intentId: intent.id,
+      orderId,
+      attemptId,
+      actorHandle: runtime.handle
+    })).resolves.toEqual({ outcome: 'pending' });
+    expect(await runtime.database.table('sales').get(orderId)).toMatchObject({ isLockedForCheckout: true });
+    expect((await getFinancialIntent(intent.id)).status).toBe(FINANCIAL_INTENT_STATUS.PREPARED);
+  });
+
+  it('serializes release against first dispatch so only one outcome can win', async () => {
+    const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('checkout-race-k');
+    const [release, dispatch] = await Promise.allSettled([
+      releaseUnsentCheckoutFinancialIntent({ intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle }),
+      executePreparedFinancialIntentForRecovery({ intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle })
+    ]);
+    const durable = await getFinancialIntent(intent.id);
+    const order = await runtime.database.table('sales').get(orderId);
+
+    if (release.status === 'fulfilled' && release.value.outcome === 'released') {
+      expect(dispatch.status).toBe('rejected');
+      expect(durable.status).toBe(FINANCIAL_INTENT_STATUS.ABORTED);
+      expect(order.isLockedForCheckout).toBe(false);
+      expect(runtime.rpcCalls.some(({ name }) => name === 'pos_execute_financial_operation_v2')).toBe(false);
+    } else {
+      expect(release).toMatchObject({ status: 'fulfilled', value: { outcome: 'pending' } });
+      expect(dispatch.status).toBe('fulfilled');
+      expect(durable.dispatchAttemptCount).toBe(1);
+      expect(order.isLockedForCheckout).toBe(true);
+      expect(runtime.rpcCalls.filter(({ name }) => name === 'pos_execute_financial_operation_v2')).toHaveLength(1);
+    }
+  });
+
   it('allocates one pending customer-payment identity across concurrent IndexedDB callers', async () => {
     const request = {
       customer_id: 'customer-1', amount: '10.00', payment_method: 'efectivo',

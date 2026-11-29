@@ -213,6 +213,45 @@ const getCloudActionState = (sale = {}, isCloudFinal = false) => {
 
 const getItems = (sale = {}) => (Array.isArray(sale.items) ? sale.items : []);
 
+const getItemTechnicalReference = (item = {}) => {
+  const explicitReference = readFirst(
+    item.lineId,
+    item.line_id,
+    item.cartLineId,
+    item.cart_line_id,
+    item.orderItemId,
+    item.order_item_id,
+    item.localLineId,
+    item.local_line_id,
+    item.sourceLineId,
+    item.source_line_id,
+    item.metadata?.lineId,
+    item.metadata?.cartLineId,
+    item.metadata?.localLineId,
+    item.metadata?.sourceLineId
+  );
+  if (explicitReference) return explicitReference;
+
+  const itemId = readFirst(item.id);
+  const productId = readFirst(item.productId, item.product_id, item.parentId);
+  return itemId && itemId !== productId ? itemId : '';
+};
+
+const getItemRecordedAmount = (item = {}) => readFirst(
+  item.lineTotal,
+  item.line_total,
+  item.exactTotal,
+  item.exact_total
+);
+
+const getSaleTechnicalReference = (sale = {}) => readFirst(
+  sale.financialIntentId,
+  sale.financial_intent_id,
+  sale.cloudSaleId,
+  sale.cloud_sale_id,
+  sale.id
+);
+
 export default function SalesHistory({
   sales,
   onDeleteSale,
@@ -566,6 +605,7 @@ export default function SalesHistory({
             const actionState = getCloudActionState(sale, effectiveIsCloudFinal);
             const badges = buildCloudBadges(sale, effectiveIsCloudFinal);
             const items = getItems(sale);
+            const technicalSaleReference = getSaleTechnicalReference(sale);
             const itemsCount = Number(sale.itemsCount || sale.items_count || items.length || 0);
             const itemsQuantity = Number(sale.itemsQuantity || sale.items_quantity || 0);
             const initialAmounts = getSaleInitialFinancialAmounts(sale);
@@ -636,6 +676,29 @@ export default function SalesHistory({
                           );
                         })}
                       </ul>
+                    )}
+
+                    {(technicalSaleReference || items.some((item) => getItemTechnicalReference(item) || getItemRecordedAmount(item) !== '')) && (
+                      <details className="sales-history-reconciliation-details">
+                        <summary>Referencias para conciliación</summary>
+                        <div className="sales-history-reconciliation-body">
+                          {technicalSaleReference && (
+                            <p>Operación/venta: <code>{technicalSaleReference}</code></p>
+                          )}
+                          {items.map((item, index) => {
+                            const lineReference = getItemTechnicalReference(item);
+                            const recordedAmount = getItemRecordedAmount(item);
+                            if (!lineReference && recordedAmount === '') return null;
+                            return (
+                              <p key={`${lineReference || 'partida'}-${index}`}>
+                                {lineReference && <>Partida <code>{lineReference}</code></>}
+                                {lineReference && recordedAmount !== '' && ' · '}
+                                {recordedAmount !== '' && <>Importe registrado: {formatCurrencyMXN(recordedAmount)}</>}
+                              </p>
+                            );
+                          })}
+                        </div>
+                      </details>
                     )}
 
                     <div className="card-mini-stats sales-history-mini-stats sales-history-mini-stats--nested">

@@ -163,6 +163,34 @@ describe('useActiveOrders checkout lock persistence', () => {
     expect(useActiveOrders.getState().isCurrentOrderLocked).toBe(true);
   });
 
+  it('rejects item additions and edits on a protected order without changing another order', async () => {
+    const lockedOrder = {
+      ...useActiveOrders.getState().activeOrders.get('order-a'),
+      isLockedForCheckout: true,
+      checkoutAttemptId: 'attempt-a',
+      checkoutFinancialIntentId: 'intent-a',
+      checkoutFinancialIdempotencyKey: 'key-a'
+    };
+    useActiveOrders.setState({
+      activeOrders: new Map([
+        ['order-a', lockedOrder],
+        ['order-c', useActiveOrders.getState().activeOrders.get('order-c')]
+      ])
+    });
+
+    const addResult = await useActiveOrders.getState().addItemToOrder('order-a', {
+      id: 'product-new', name: 'Nuevo producto', price: 10, quantity: 1
+    });
+    const editResult = useActiveOrders.getState().updateOrderItems('order-a', (items) => [
+      ...items, { id: 'product-new', name: 'Nuevo producto', price: 10, quantity: 1 }
+    ]);
+
+    expect(addResult).toMatchObject({ success: false, code: 'ORDER_CHECKOUT_LOCKED' });
+    expect(editResult).toMatchObject({ success: false, code: 'ORDER_CHECKOUT_LOCKED' });
+    expect(useActiveOrders.getState().activeOrders.get('order-a')).toEqual(lockedOrder);
+    expect(useActiveOrders.getState().activeOrders.get('order-c')).toEqual(makeOrder('order-c'));
+  });
+
   it('unlocks A in memory and Dexie without changing currentOrderId C', async () => {
     await useActiveOrders.getState().lockOrderForCheckout('order-a');
     useActiveOrders.setState({ currentOrderId: 'order-c', isCurrentOrderLocked: false });

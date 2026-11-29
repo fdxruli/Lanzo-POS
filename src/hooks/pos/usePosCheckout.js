@@ -10,6 +10,7 @@ import { db, STORES } from '../../services/db/dexie';
 import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, isCheckoutSaleIntent, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { useActiveOrders } from './useActiveOrders';
+import { describeCheckoutRecoveryState } from './checkoutRecoveryStatus';
 import { validateCartCheckoutPriority } from '../../services/sales/localCartPriority';
 import { handlePosActorAuthorityError, runPosActorUiOperation } from './posActorAuthorityUi';
 import { Money } from '../../utils/moneyMath';
@@ -982,6 +983,35 @@ export function usePosCheckout({
             const intents = await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), orderId);
             actorHandle.assertCurrent('pos');
             const intent = intents.length === 1 ? intents[0] : null;
+            let recoveryIntent = intent;
+            let recoveryOutcome = null;
+            if (intent
+                && durableOrder?.checkoutFinancialIntentId === intent.id
+                && durableOrder.checkoutFinancialIdempotencyKey === intent.idempotencyKey
+                && intent.status === 'PREPARED'
+                && Number(intent.dispatchAttemptCount || 0) === 0
+                && !intent.firstDispatchAt
+                && !intent.lastDispatchAt) {
+                const { releaseUnsentCheckoutFinancialIntent } = await import('../../services/financial/financialIntentLedger');
+                const unsent = await releaseUnsentCheckoutFinancialIntent({
+                    intentId: intent.id,
+                    orderId,
+                    attemptId: durableOrder.checkoutAttemptId,
+                    actorHandle
+                });
+                if (unsent.outcome === 'released') {
+                    actorHandle.assertCurrent('pos');
+                    await refreshOwnership();
+                    if (checkoutSnapshotRef.current?.orderId === orderId) checkoutSnapshotRef.current = null;
+                    await useActiveOrders.getState().loadOrdersFromDB();
+                    showMessageModal('El intento preparado no llegó a enviarse. Se liberó el pedido; verifica el medio de pago antes de iniciar un nuevo cobro.', null, { type: 'success' });
+                    return { success: true, code: 'CHECKOUT_RECOVERED_UNSENT' };
+                }
+                if (unsent.reason === 'lease_held') {
+                    showMessageModal('El intento todavía está bajo revisión en esta terminal. El pedido sigue protegido; verifica de nuevo cuando termine.', null, { type: 'warning' });
+                    return { success: false, code: 'CHECKOUT_PROCESSING' };
+                }
+            }
             if (intent && (!durableOrder?.checkoutFinancialIntentId || durableOrder.checkoutFinancialIntentId === intent.id)) {
                 const { assertFinancialIntentRecoveryAuthority, getFinancialIntent } = await import('../../services/financial/financialIntentLedger');
                 assertFinancialIntentRecoveryAuthority(intent, actorHandle);
@@ -994,6 +1024,8 @@ export function usePosCheckout({
                     if (mode.cloudEnabled && mode.licenseKey) {
                         const recovery = await recoverFinancialIntent({ intentId: intent.id, licenseKey: mode.licenseKey, actorHandle });
                         const current = await getFinancialIntent(intent.id);
+                        recoveryIntent = current || intent;
+                        recoveryOutcome = recovery.outcome || null;
                         const sale = await db.table(STORES.SALES).get(orderId);
                         actorHandle.assertCurrent('pos');
                         if (current?.status === 'COMPLETED' && current.projectionStatus === 'APPLIED'
@@ -1008,6 +1040,16 @@ export function usePosCheckout({
                         }
                     }
                 }
+            }
+            const recoveryState = describeCheckoutRecoveryState(recoveryIntent, recoveryOutcome);
+            if (recoveryState) {
+                showMessageModal(recoveryState.message, null, { type: 'warning' });
+                return {
+                    success: false,
+                    code: recoveryState.code,
+                    financialStatus: recoveryIntent?.status || null,
+                    projectionStatus: recoveryIntent?.projectionStatus || null
+                };
             }
         } catch (error) {
             if (String(error?.code || '').startsWith('ACTOR_')) throw error;

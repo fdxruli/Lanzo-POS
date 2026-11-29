@@ -9,7 +9,7 @@ const handle = {
 
 vi.mock('../../auth/actorRuntimeController', () => ({ actorRuntimeController: { capture: () => handle } }));
 vi.mock('../financialIntentLedger', () => {
-  const STATUS = { PREPARED: 'PREPARED', DISPATCHING: 'DISPATCHING', PENDING_RECEIPT: 'PENDING_RECEIPT', COMPLETED: 'COMPLETED', CONFLICT: 'CONFLICT', BLOCKED: 'BLOCKED' };
+  const STATUS = { PREPARED: 'PREPARED', DISPATCHING: 'DISPATCHING', PENDING_RECEIPT: 'PENDING_RECEIPT', COMPLETED: 'COMPLETED', CONFLICT: 'CONFLICT', BLOCKED: 'BLOCKED', ABORTED: 'ABORTED' };
   const owned = (row, current) => row?.originActorKey === current.actorKey && row.originActorType === current.actorType && row.originActorId === current.actorId && row.originTenantOpaqueId === current.tenant.opaqueId && row.originTenantDatabaseName === current.tenant.databaseName && (!row.originDeviceRef || row.originDeviceRef === current.deviceRef);
   return {
     FINANCIAL_INTENT_STATUS: STATUS,
@@ -35,6 +35,14 @@ beforeEach(() => {
 });
 
 describe('manual financial receipt reconciliation', () => {
+  it('does not look up a receipt for a locally proven never-dispatched abort', async () => {
+    runtime.rows.set('intent-1', row({ status: 'ABORTED', dispatchAttemptCount: 0 }));
+    await expect(refreshFinancialIntentReceipt({ intentId: 'intent-1', licenseKey: 'transient', actorHandle: handle }))
+      .resolves.toMatchObject({ outcome: 'terminal_skipped' });
+    expect(runtime.receipt).not.toHaveBeenCalled();
+    expect(runtime.execute).not.toHaveBeenCalled();
+  });
+
   it('persists a completed authoritative receipt without any execute edge or immutable rewrite', async () => {
     runtime.rows.set('intent-1', row());
     runtime.receipt.mockResolvedValue({ status: 'COMPLETED', result: { success: true, receipt: 'server' } });

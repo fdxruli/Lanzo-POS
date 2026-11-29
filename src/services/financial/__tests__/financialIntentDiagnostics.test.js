@@ -39,7 +39,8 @@ describe('financial intent diagnostics', () => {
     ['DISPATCHING', 'PENDING', FINANCIAL_DIAGNOSTIC_HEALTH.RECEIPT_PENDING],
     ['PENDING_RECEIPT', 'PENDING', FINANCIAL_DIAGNOSTIC_HEALTH.RECEIPT_PENDING],
     ['CONFLICT', 'PENDING', FINANCIAL_DIAGNOSTIC_HEALTH.CONFLICT],
-    ['BLOCKED', 'PENDING', FINANCIAL_DIAGNOSTIC_HEALTH.BLOCKED]
+    ['BLOCKED', 'PENDING', FINANCIAL_DIAGNOSTIC_HEALTH.BLOCKED],
+    ['ABORTED', 'NOT_REQUIRED', FINANCIAL_DIAGNOSTIC_HEALTH.HEALTHY]
   ])('classifies %s / %s as %s without mutation', (status, projectionStatus, expected) => {
     const source = row({
       status,
@@ -58,6 +59,13 @@ describe('financial intent diagnostics', () => {
     const pending = row({ status: 'PENDING_RECEIPT', createdAt: new Date(NOW - FINANCIAL_DIAGNOSTIC_PENDING_THRESHOLD_MS - 1).toISOString() });
     expect(classifyFinancialIntentHealth(pending, { currentTime: NOW })).toBe(FINANCIAL_DIAGNOSTIC_HEALTH.RECEIPT_PENDING_PROLONGED);
     expect(pending.status).toBe('PENDING_RECEIPT');
+  });
+
+  it('keeps a locally aborted, never-dispatched intent visible without receipt actions', () => {
+    const diagnostic = toFinancialIntentDiagnostic(row({ status: 'ABORTED', dispatchAttemptCount: 0 }));
+    expect(diagnostic.financialStatus).toBe('ABORTED');
+    expect(diagnostic.healthStatus).toBe(FINANCIAL_DIAGNOSTIC_HEALTH.HEALTHY);
+    expect(diagnostic.actionCandidates.refreshReceipt).toBe(false);
   });
 
   it('only exposes its allowlisted DTO and masks K/H without changing durable values', () => {

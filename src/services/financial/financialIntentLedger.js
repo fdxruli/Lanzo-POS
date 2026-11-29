@@ -1,6 +1,11 @@
 import { db, STORES } from '../db/dexie';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
-import { bindCheckoutFinancialIntent } from './checkoutAttemptRecovery';
+import {
+  bindCheckoutFinancialIntent,
+  clearedCheckoutAttempt,
+  isCheckoutSaleIntent,
+  ownsDurableCheckout
+} from './checkoutAttemptRecovery';
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
 import { callCloudSyncRpc } from '../sync/cloudSyncProtocolV2';
@@ -22,7 +27,8 @@ export const FINANCIAL_INTENT_STATUS = Object.freeze({
   PENDING_RECEIPT: 'PENDING_RECEIPT',
   COMPLETED: 'COMPLETED',
   CONFLICT: 'CONFLICT',
-  BLOCKED: 'BLOCKED'
+  BLOCKED: 'BLOCKED',
+  ABORTED: 'ABORTED'
 });
 
 export const FINANCIAL_PROJECTION_STATUS = Object.freeze({
@@ -469,6 +475,9 @@ export const claimFinancialIntentRecovery = async ({ intentId, actorHandle, leas
     actorHandle?.assertCurrent?.();
     const row = await table.get(intentId);
     if (!row) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+    if (row.status === FINANCIAL_INTENT_STATUS.ABORTED) {
+      throw new Error('FINANCIAL_INTENT_TERMINAL');
+    }
     assertFinancialIntentRecoveryAuthority(row, actorHandle, {
       allowLegacyNullDevice: isProjectionOnlyIntent(row)
     });
@@ -520,6 +529,90 @@ export const releaseFinancialIntentRecoveryClaim = async ({ intentId, leaseId, a
     });
     if (released === 0) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
   });
+};
+
+/**
+ * Atomically releases a checkout only when its bound FIN01 intent proves that
+ * no financial request crossed the durable dispatch boundary. The intent is
+ * retained as terminal evidence; timeout or receipt absence is not sufficient.
+ */
+export const releaseUnsentCheckoutFinancialIntent = async ({
+  intentId,
+  orderId,
+  attemptId,
+  actorHandle = null
+} = {}) => {
+  const handle = actorHandle || actorRuntimeController.capture();
+  handle.assertCurrent('pos');
+  if (!intentId || !orderId || !attemptId) return { outcome: 'unresolved' };
+
+  let claim;
+  try {
+    claim = await claimFinancialIntentRecovery({ intentId, actorHandle: handle });
+  } catch (error) {
+    if (error?.code === 'FINANCIAL_RECOVERY_LEASE_HELD' || error?.message === 'FINANCIAL_RECOVERY_LEASE_HELD') {
+      return { outcome: 'pending', reason: 'lease_held' };
+    }
+    throw error;
+  }
+
+  const sales = db.table(STORES.SALES);
+  const intents = db.table(STORES.FINANCIAL_INTENTS);
+  try {
+    return await db.transaction('rw', sales, intents, async () => {
+      handle.assertCurrent('pos');
+      const [order, intent] = await Promise.all([sales.get(orderId), intents.get(intentId)]);
+      if (!order || !intent || !ownsDurableCheckout(order, attemptId, handle)
+          || order.checkoutFinancialIntentId !== intent.id
+          || order.checkoutFinancialIdempotencyKey !== intent.idempotencyKey) {
+        return { outcome: 'unresolved' };
+      }
+
+      assertFinancialIntentRecoveryAuthority(intent, handle);
+      if (!isCheckoutSaleIntent(intent)
+          || intent.requestPayload?.sale?.local_sale_id !== orderId) {
+        return { outcome: 'unresolved' };
+      }
+
+      const hasNeverDispatched = intent.status === FINANCIAL_INTENT_STATUS.PREPARED
+        && Object.hasOwn(intent, 'dispatchAttemptCount')
+        && intent.dispatchAttemptCount === 0
+        && Object.hasOwn(intent, 'firstDispatchAt')
+        && intent.firstDispatchAt === null
+        && Object.hasOwn(intent, 'lastDispatchAt')
+        && intent.lastDispatchAt === null;
+      if (!hasNeverDispatched
+          || intent.recoveryLeaseId !== claim.recoveryLeaseId
+          || leaseExpired(intent, Date.now())) {
+        return { outcome: 'pending' };
+      }
+
+      handle.assertCurrent('pos');
+      const updatedIntent = await intents.update(intentId, {
+        status: FINANCIAL_INTENT_STATUS.ABORTED,
+        recoveryLeaseId: null,
+        recoveryLeaseUntil: null,
+        lastReceiptStatus: 'NOT_DISPATCHED',
+        lastProtocolCode: 'CHECKOUT_ABORTED_BEFORE_DISPATCH',
+        lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_UNSENT',
+        updatedAt: now()
+      });
+      if (updatedIntent === 0) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+      await sales.update(orderId, clearedCheckoutAttempt);
+      handle.assertCurrent('pos');
+      return { outcome: 'released' };
+    });
+  } finally {
+    try {
+      await releaseFinancialIntentRecoveryClaim({
+        intentId,
+        leaseId: claim.recoveryLeaseId,
+        actorHandle: handle
+      });
+    } catch {
+      // A terminal abort clears its lease in the same transaction.
+    }
+  }
 };
 
 const projectionStatusNeedsWork = (intent) => (

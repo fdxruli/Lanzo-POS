@@ -471,6 +471,41 @@
   gap: 8px;
 }
 
+.sales-history-reconciliation-details {
+  margin: 10px 0 4px;
+  border-top: 1px solid var(--ui-border-color, var(--border-color));
+  padding-top: 8px;
+  color: var(--text-light);
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+
+.sales-history-reconciliation-details summary {
+  width: fit-content;
+  color: var(--text-dark);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sales-history-reconciliation-body {
+  display: grid;
+  gap: 4px;
+  margin: 7px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.sales-history-reconciliation-body p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sales-history-reconciliation-body code {
+  color: var(--text-dark);
+  font-size: 0.73rem;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
 @media (max-width: 900px) {
   .history-filters {
     grid-template-columns: 1fr 1fr;

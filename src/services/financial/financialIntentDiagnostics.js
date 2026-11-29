@@ -26,7 +26,7 @@ export const FINANCIAL_OPERATION_LABELS = Object.freeze({
 });
 
 const SUPPORT_FINANCIAL_STATUSES = new Set([
-  'PREPARED', 'DISPATCHING', 'PENDING_RECEIPT', 'COMPLETED', 'CONFLICT', 'BLOCKED'
+  'PREPARED', 'DISPATCHING', 'PENDING_RECEIPT', 'COMPLETED', 'CONFLICT', 'BLOCKED', 'ABORTED'
 ]);
 const SUPPORT_PROJECTION_STATUSES = new Set(['NOT_REQUIRED', 'PENDING', 'APPLIED', 'FAILED']);
 const SAFE_FINANCIAL_CORRELATION_ID = /^financial:v1:[a-f0-9]{40}$/i;
@@ -48,6 +48,8 @@ const SUPPORT_OPERATIONAL_CODES = new Set([
   'FINANCIAL_RECOVERY_LOCAL_PROJECTION_FAILED',
   'FINANCIAL_RECOVERY_BLOCKED_REDISPATCH',
   'FINANCIAL_RECOVERY_INCONSISTENT_PREPARED_STATE',
+  'FINANCIAL_CHECKOUT_RELEASED_UNSENT',
+  'CHECKOUT_ABORTED_BEFORE_DISPATCH',
   'IDEMPOTENCY_CONFLICT',
   'IDEMPOTENCY_PROCESSING',
   'IDEMPOTENCY_NOT_FOUND',
@@ -139,6 +141,7 @@ export const classifyFinancialIntentHealth = (row, {
   }
   if (status === 'CONFLICT') return FINANCIAL_DIAGNOSTIC_HEALTH.CONFLICT;
   if (status === 'BLOCKED') return FINANCIAL_DIAGNOSTIC_HEALTH.BLOCKED;
+  if (status === 'ABORTED') return FINANCIAL_DIAGNOSTIC_HEALTH.HEALTHY;
   if (status === 'PREPARED' && Number(row?.dispatchAttemptCount || 0) === 0) {
     return FINANCIAL_DIAGNOSTIC_HEALTH.PREPARED_NOT_DISPATCHED;
   }
@@ -157,7 +160,7 @@ const leaseState = (row, currentTime) => {
 };
 
 const diagnosticCandidates = (row, recoveryLeaseState) => ({
-  refreshReceipt: recoveryLeaseState !== 'ACTIVE' && !['CONFLICT', 'BLOCKED'].includes(String(row?.status || '').toUpperCase()),
+  refreshReceipt: recoveryLeaseState !== 'ACTIVE' && !['ABORTED', 'CONFLICT', 'BLOCKED'].includes(String(row?.status || '').toUpperCase()),
   retryProjection: recoveryLeaseState !== 'ACTIVE'
     && String(row?.status || '').toUpperCase() === 'COMPLETED'
     && ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase()),

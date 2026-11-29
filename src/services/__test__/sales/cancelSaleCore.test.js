@@ -95,6 +95,30 @@ const makeSale = (overrides = {}) => ({
 });
 
 describe('cancelSaleCore', () => {
+  it.each(['pending', 'synced', 'failed'])('does not locally cancel a Shadow sale with %s replication state', async (cloudSalesSyncStatus) => {
+    const sale = makeSale({ cloudSalesSyncStatus, sourceMode: 'shadow', total: '20' });
+    const db = makeDb([sale]);
+
+    const result = await cancelSaleCore({ saleId: sale.id, currentSales: [sale] }, makeDeps(db));
+
+    expect(result).toMatchObject({ success: false, code: 'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION' });
+    expect(db.maps[STORES.SALES].get(sale.id)).toMatchObject({ status: 'closed', cloudSalesSyncStatus });
+    expect(db.maps[STORES.TRANSACTION_LOG].size).toBe(0);
+    expect(db.maps[STORES.MOVIMIENTOS_CAJA].size).toBe(0);
+  });
+
+  it('fails closed for a Shadow sale whose replication marker is missing', async () => {
+    const sale = makeSale({ sourceMode: 'shadow', total: '20' });
+    const db = makeDb([sale]);
+
+    const result = await cancelSaleCore({ saleId: sale.id, currentSales: [sale] }, makeDeps(db));
+
+    expect(result).toMatchObject({ success: false, code: 'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION' });
+    expect(db.maps[STORES.SALES].get(sale.id)).toMatchObject({ status: 'closed', sourceMode: 'shadow' });
+    expect(db.maps[STORES.TRANSACTION_LOG].size).toBe(0);
+    expect(db.maps[STORES.MOVIMIENTOS_CAJA].size).toBe(0);
+  });
+
   it('falla cerrado cuando se invoca sin una asercion de actor', async () => {
     const sale = makeSale();
     const db = makeDb([sale]);

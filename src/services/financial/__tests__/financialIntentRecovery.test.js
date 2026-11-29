@@ -15,7 +15,7 @@ const handle = {
 };
 
 vi.mock('../financialIntentLedger', () => {
-  const STATUS = { PREPARED: 'PREPARED', DISPATCHING: 'DISPATCHING', PENDING_RECEIPT: 'PENDING_RECEIPT', COMPLETED: 'COMPLETED', CONFLICT: 'CONFLICT', BLOCKED: 'BLOCKED' };
+  const STATUS = { PREPARED: 'PREPARED', DISPATCHING: 'DISPATCHING', PENDING_RECEIPT: 'PENDING_RECEIPT', COMPLETED: 'COMPLETED', CONFLICT: 'CONFLICT', BLOCKED: 'BLOCKED', ABORTED: 'ABORTED' };
   const PROJECTION = { NOT_REQUIRED: 'NOT_REQUIRED', PENDING: 'PENDING', APPLIED: 'APPLIED', FAILED: 'FAILED' };
   const owned = (row, current) => row.originActorKey === current.actorKey && row.originActorType === current.actorType && row.originActorId === current.actorId && row.originTenantOpaqueId === current.tenant.opaqueId && row.originTenantDatabaseName === current.tenant.databaseName && (!row.originDeviceRef || !current.deviceRef || row.originDeviceRef === current.deviceRef);
   return {
@@ -59,6 +59,15 @@ beforeEach(() => {
 });
 
 describe('financial receipt-first recovery', () => {
+  it('treats a retained never-dispatched checkout abort as terminal evidence', async () => {
+    runtime.rows.set('intent-1', row({ status: 'ABORTED', dispatchAttemptCount: 0 }));
+    await expect(recoverFinancialIntent({ intentId: 'intent-1', licenseKey: 'transient', actorHandle: handle }))
+      .resolves.toMatchObject({ outcome: 'terminal_skipped' });
+    expect(runtime.receipt).not.toHaveBeenCalled();
+    expect(runtime.execute).not.toHaveBeenCalled();
+    expect(runtime.claimed.size).toBe(0);
+  });
+
   it('recovers a same actor new session from a completed receipt without execute or origin rewrite', async () => {
     runtime.rows.set('intent-1', row());
     runtime.receipt.mockResolvedValue({ status: 'COMPLETED', result: { success: true, receipt: 'authoritative' } });

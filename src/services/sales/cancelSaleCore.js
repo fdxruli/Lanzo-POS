@@ -186,6 +186,14 @@ export const cancelSaleCore = async (
         );
       }
 
+      if (String(saleFound.sourceMode || '').toLowerCase() === 'shadow'
+          || ['pending', 'synced', 'failed', 'conflict'].includes(String(saleFound.cloudSalesSyncStatus || '').toLowerCase())) {
+        throw new CancellationError(
+          'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION',
+          'Esta venta tiene una réplica Cloud Shadow pendiente o confirmada. No se aplicó la cancelación local porque aún no existe un contrato seguro de compensación y orden de eventos.'
+        );
+      }
+
       if (saleFound.status === 'cancelled') {
         if (saleFound.cancellationFinancials?.version === 1) {
           transactionResult = {

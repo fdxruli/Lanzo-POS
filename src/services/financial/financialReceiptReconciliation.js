@@ -24,7 +24,7 @@ export const refreshFinancialIntentReceipt = async ({ intentId, licenseKey, acto
   if (!intent) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
   if (!FINANCIAL_OPERATION_LABELS[intent.operationType]) throw new Error('FINANCIAL_RECEIPT_RECONCILIATION_OPERATION_UNSUPPORTED');
   assertFinancialIntentRecoveryAuthority(intent, handle);
-  if ([FINANCIAL_INTENT_STATUS.CONFLICT, FINANCIAL_INTENT_STATUS.BLOCKED].includes(intent.status)) {
+  if ([FINANCIAL_INTENT_STATUS.ABORTED, FINANCIAL_INTENT_STATUS.CONFLICT, FINANCIAL_INTENT_STATUS.BLOCKED].includes(intent.status)) {
     return { intentId, outcome: 'terminal_skipped' };
   }
 

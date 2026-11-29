@@ -217,4 +217,35 @@ describe('remote table review closure', () => {
     expect(props.onOpenPayment).toHaveBeenCalledOnce();
     expect(props.onOpenSplit).not.toHaveBeenCalled();
   });
+
+  it.each([['desktop', false], ['mobile', true]])(
+    'keeps checkout verification visible for an empty protected order on %s',
+    (_viewport, isMobileModal) => {
+      const protectedOrder = {
+        id: 'protected-order-1',
+        checkoutDraft: true,
+        isSaved: false,
+        isLockedForCheckout: true,
+        checkoutAttemptId: 'attempt-reference-1',
+        checkoutFinancialIntentId: 'financial-intent-reference-1',
+        checkoutFinancialIdempotencyKey: 'private-idempotency-key',
+        items: []
+      };
+      mocks.state = {
+        ...mocks.state,
+        currentOrderId: protectedOrder.id,
+        activeOrders: new Map([[protectedOrder.id, protectedOrder]])
+      };
+      const onOpenPayment = vi.fn();
+
+      render(<OrderSummary {...props} isMobileModal={isMobileModal} onOpenPayment={onOpenPayment} />);
+
+      expect(screen.getByRole('status')).toHaveTextContent('Pedido protegido');
+      expect(screen.getByText('financial-intent-reference-1')).toBeInTheDocument();
+      expect(screen.getByText(/Las partidas no están disponibles en esta vista local/)).toBeInTheDocument();
+      expect(screen.queryByText('Total')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Verificar estado del cobro' }));
+      expect(onOpenPayment).toHaveBeenCalledOnce();
+    }
+  );
 });
