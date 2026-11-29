@@ -48,7 +48,8 @@ function Checkout({ session, product, scenario = 'local' }) {
       if (!first?.success || !second?.success) throw new Error('No se pudieron agregar productos al pedido B.');
       const state = useActiveOrders.getState();
       const order = state.activeOrders.get(id);
-      if (!order || state.currentOrderId !== id || order.items.length !== 2) {
+      const itemQuantity = (order?.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+      if (!order || state.currentOrderId !== id || itemQuantity !== 2) {
         throw new Error('El pedido B no conservó el estado actualizado del store.');
       }
       const updated = withOrderTotals({
@@ -61,7 +62,8 @@ function Checkout({ session, product, scenario = 'local' }) {
         customer: { id: 'qa-customer', name: 'Cliente QA' }
       });
       const finalOrder = useActiveOrders.getState().activeOrders.get(id);
-      if (finalOrder?.items.length !== 2 || Number(finalOrder.total) !== 180
+      const finalItemQuantity = (finalOrder?.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+      if (finalItemQuantity !== 2 || Number(finalOrder.total) !== 180
           || finalOrder.customerId !== 'qa-customer') {
         throw new Error('El pedido B no conservó artículos, total y cliente tras aplicar el descuento.');
       }
