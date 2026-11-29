@@ -1,6 +1,8 @@
 import Logger from '../Logger';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
+import { hasCommittedCheckoutReceipt } from '../auth/committedCheckoutLockReconciliation';
 import { getStableDeviceId } from '../supabase';
+import { db, STORES } from '../db/dexie';
 import { useAppStore } from '../../store/useAppStore';
 import { syncOutboxService } from '../sync/syncOutboxService';
 import {
@@ -34,6 +36,8 @@ const isValidDurableShadowOperation = (operation, saleId, licenseKey) => Boolean
   && operation?.entityId === saleId
   && operation?.id === operation?.idempotencyKey
   && operation?.payload?.sale?.id === saleId
+  && typeof operation?.payload?.sale?.metadata?.originDeviceRef === 'string'
+  && operation.payload.sale.metadata.originDeviceRef.trim().length > 0
   && operation?.payload?.idempotencyKey === operation?.idempotencyKey
   && Array.isArray(operation?.payload?.items)
   && Array.isArray(operation?.payload?.payments)
@@ -86,6 +90,92 @@ const enqueueShadow = async ({
 };
 
 export const salesCloudShadowService = {
+  async persistShadowMessageForCommittedLocalSale(localSale) {
+    if (!localSale?.id) return { success: false, blocked: true, reason: 'sale_id_missing' };
+
+    const context = await getContext();
+    if (!context.enabled) return { skipped: true, reason: 'cloud_sales_sync_base_disabled' };
+    if (localSale.cloudShadowMessageContractVersion !== 1
+        || !localSale.cloudShadowIdempotencyKey
+        || !localSale.cloudShadowOriginDeviceRef) {
+      return { success: false, blocked: true, reason: 'shadow_message_recovery_marker_missing' };
+    }
+
+    let actorHandle;
+    try {
+      actorHandle = actorRuntimeController.capture('pos');
+      actorHandle.assertCurrent('pos');
+    } catch (error) {
+      return { success: false, blocked: true, reason: error?.code || 'shadow_origin_actor_unavailable' };
+    }
+
+    const persistedSale = await salesCloudLocalRepository.getSaleById(localSale.id);
+    if (!persistedSale
+        || persistedSale.cloudShadowMessageContractVersion !== 1
+        || persistedSale.cloudShadowIdempotencyKey !== localSale.cloudShadowIdempotencyKey
+        || persistedSale.status !== 'closed') {
+      return { success: false, blocked: true, reason: 'shadow_committed_sale_changed' };
+    }
+
+    const originActorKey = persistedSale.cashOriginActorKey || persistedSale.originActorKey || null;
+    const originDeviceRef = persistedSale.cloudShadowOriginDeviceRef;
+    if (!originActorKey
+        || originActorKey !== actorHandle.actorKey
+        || originDeviceRef !== actorHandle.deviceRef
+        || persistedSale.localCommitBinding?.actorKey !== originActorKey
+        || persistedSale.localCommitBinding?.deviceRef !== originDeviceRef
+        || persistedSale.checkoutActorKey !== originActorKey
+        || !persistedSale.checkoutAttemptId
+        || persistedSale.checkoutAttemptId !== persistedSale.localCheckoutAttemptId) {
+      return { success: false, blocked: true, reason: 'SHADOW_ORIGIN_REQUIRES_ORIGINAL_ACTOR_AND_DEVICE' };
+    }
+
+    const logs = await db.table(STORES.TRANSACTION_LOG)
+      .filter((row) => row?.saleId === persistedSale.id)
+      .toArray();
+    if (!hasCommittedCheckoutReceipt({ ...persistedSale, isLockedForCheckout: true }, logs)) {
+      return { success: false, blocked: true, reason: 'SHADOW_LOCAL_COMMIT_RECEIPT_MISSING' };
+    }
+
+    const candidatePayload = localSaleToCloudShadowPayload(persistedSale, {
+      deviceId: context.deviceId,
+      reason: 'local_commit_recovery'
+    });
+    if (candidatePayload.idempotencyKey !== persistedSale.cloudShadowIdempotencyKey
+        || candidatePayload.sale?.metadata?.originDeviceRef !== originDeviceRef
+        || candidatePayload.sale?.origin_actor_key !== originActorKey) {
+      return { success: false, blocked: true, reason: 'SHADOW_COMMITTED_MESSAGE_IDENTITY_MISMATCH' };
+    }
+
+    const operation = await enqueueShadow({
+      licenseKey: context.licenseKey,
+      saleId: persistedSale.id,
+      payload: candidatePayload,
+      reason: 'local_commit_recovery',
+      captureCurrentActor: false,
+      originActor: {
+        actorKey: originActorKey,
+        actorGeneration: persistedSale.cashOriginActorGeneration ?? persistedSale.originActorGeneration ?? null
+      }
+    });
+    actorHandle.assertCurrent('pos');
+
+    if (!isValidDurableShadowOperation(operation, persistedSale.id, context.licenseKey)
+        || stableJson(operation.payload) !== stableJson(candidatePayload)
+        || operation.actorOwnershipStatus !== 'bound'
+        || operation.originActorKey !== originActorKey) {
+      if (operation?.id && operation.status !== OUTBOX_STATUS.SYNCED) {
+        await syncOutboxService.markConflict(operation.id, {
+          code: 'SHADOW_IDEMPOTENCY_PAYLOAD_CONFLICT',
+          idempotencyKey: operation.idempotencyKey
+        }, { licenseKey: context.licenseKey });
+      }
+      return { success: false, blocked: true, reason: 'SHADOW_IDEMPOTENCY_PAYLOAD_CONFLICT' };
+    }
+
+    return { success: true, operation, persisted: true };
+  },
+
   async syncSaleShadowAfterLocalCommit(localSale, options = {}) {
     if (!localSale?.id) return { skipped: true, reason: 'sale_id_missing' };
 
@@ -161,8 +251,13 @@ export const salesCloudShadowService = {
 
     if (operation.actorOwnershipStatus !== 'bound'
         || !operation.originActorKey
-        || operation.originActorKey !== actorHandle.actorKey) {
+        || operation.originActorKey !== actorHandle.actorKey
+        || operation.payload?.sale?.origin_actor_key !== operation.originActorKey) {
       return { success: false, pending: true, blocked: true, reason: 'SHADOW_ORIGIN_ACTOR_REQUIRES_RECONCILIATION' };
+    }
+    const originDeviceRef = operation.payload?.sale?.metadata?.originDeviceRef;
+    if (!originDeviceRef || originDeviceRef !== actorHandle.deviceRef) {
+      return { success: false, pending: true, blocked: true, reason: 'SHADOW_ORIGIN_DEVICE_REQUIRES_RECONCILIATION' };
     }
 
     const payload = operation.payload;
@@ -293,10 +388,22 @@ export const salesCloudShadowService = {
         entityType: SYNC_ENTITY_TYPES.SALE,
         entityId: sale.id
       });
-      const messages = operations.filter((operation) => (
+      let messages = operations.filter((operation) => (
         operation?.operation === SYNC_OPERATIONS.UPSERT_SHADOW
         && isValidDurableShadowOperation(operation, sale.id, context.licenseKey)
       ));
+      if (messages.length === 0 && sale.cloudShadowMessageContractVersion === 1) {
+        const recovery = await this.persistShadowMessageForCommittedLocalSale(sale);
+        if (!recovery?.success || !recovery.operation) {
+          blocked += 1;
+          Logger.warn('[SalesCloud/Shadow] Commit local actual sin mensaje recuperable; requiere revisión.', {
+            saleId: sale.id,
+            reason: recovery?.reason || 'shadow_message_recovery_failed'
+          });
+          continue;
+        }
+        messages = [recovery.operation];
+      }
       if (messages.length !== 1) {
         blocked += 1;
         Logger.warn('[SalesCloud/Shadow] Venta pendiente sin mensaje inmutable único; requiere conciliación.', {

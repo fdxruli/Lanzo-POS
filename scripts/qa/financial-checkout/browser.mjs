@@ -364,6 +364,9 @@ try {
       snapshot: await globalThis.financialQA.snapshot(), details: await globalThis.financialQA.shadowDetails(id)
     }), shadowRetry.saleAAfterLostResponse.sale.id);
     assert.equal(shadowRetry.saleAAfterVisualRecovery.details.sale.id, shadowRetry.saleAAfterLostResponse.sale.id);
+    assert.equal(shadowRetry.saleAAfterVisualRecovery.details.outbox.length, 1);
+    assert.equal(shadowRetry.saleAAfterVisualRecovery.details.outbox[0].status, 'pending');
+    assert.equal(shadowRetry.saleAAfterVisualRecovery.details.outbox[0].originActorKey, 'admin:qa');
 
     await shadowPage.getByRole('button', { name: 'Agregar producto QA' }).click();
     await shadowPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
@@ -383,8 +386,6 @@ try {
     await shadowPage.screenshot({ path: join(output, 'shadow-pending-before-reconnect.png') });
 
     await shadowContext.setOffline(false);
-    shadowRetry.coordinatorStart = await shadowPage.evaluate(() => globalThis.financialQA.startShadowCoordinator());
-    assert.equal(shadowRetry.coordinatorStart.started.started, true);
     shadowRetry.directPendingRetry = await shadowPage.evaluate(() => globalThis.financialQA.retryPendingShadowSales());
     shadowRetry.afterDirectRetryA = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleAAfterLostResponse.sale.id);
     shadowRetry.afterDirectRetryB = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleBBeforeReconnect.sale.id);
@@ -393,10 +394,16 @@ try {
     assert.equal(shadowRetry.afterDirectRetryA.outbox[0].actorOwnershipStatus, 'bound', 'Recovered A must retain its original durable actor before Outbox dispatch');
     assert.equal(shadowRetry.afterDirectRetryA.outbox[0].originActorKey, 'admin:qa');
     assert.equal(shadowRetry.afterDirectRetryB.outbox[0].originActorKey, 'admin:qa');
+    shadowRetry.retryScheduleReleased = await shadowPage.evaluate(() => globalThis.financialQA.makeShadowRetriesDue());
+    assert.equal(shadowRetry.retryScheduleReleased, 2);
+    shadowRetry.secondPendingRetry = await shadowPage.evaluate(() => globalThis.financialQA.retryPendingShadowSales());
+    assert.deepEqual(shadowRetry.secondPendingRetry, { success: true, synced: 2, failed: 0, blocked: 0 });
+    shadowRetry.coordinatorStart = await shadowPage.evaluate(() => globalThis.financialQA.startShadowCoordinator());
+    assert.equal(shadowRetry.coordinatorStart.started.started, true);
     shadowRetry.outboxProcessing = await shadowPage.evaluate(() => globalThis.financialQA.processShadowOutbox());
     shadowRetry.afterOutboxA = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleAAfterLostResponse.sale.id);
     shadowRetry.afterOutboxB = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleBBeforeReconnect.sale.id);
-    assert.equal(shadowRetry.outboxProcessing.processed, 2);
+    assert.equal(shadowRetry.outboxProcessing.processed, 0);
     for (const state of [shadowRetry.afterOutboxA, shadowRetry.afterOutboxB]) {
       assert.equal(state.sale.cloudSalesSyncStatus, 'synced');
       assert.equal(state.outbox.length, 1);

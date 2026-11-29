@@ -9,6 +9,7 @@ import { showConfirmModal, showMessageModal } from '../../services/utils';
 import { db, STORES } from '../../services/db/dexie';
 import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, isCheckoutSaleIntent, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
+import { salesCloudShadowService } from '../../services/salesCloud/salesCloudShadowService';
 import { useActiveOrders } from './useActiveOrders';
 import { describeCheckoutRecoveryState } from './checkoutRecoveryStatus';
 import { validateCartCheckoutPriority } from '../../services/sales/localCartPriority';
@@ -948,6 +949,16 @@ export function usePosCheckout({
             actorHandle.assertCurrent('pos');
             const logs = await db.table(STORES.TRANSACTION_LOG).filter(log => log?.saleId === orderId).toArray();
             if (!hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)) return null;
+            if (sale.cloudShadowMessageContractVersion === 1) {
+                try {
+                    const shadowMessage = await salesCloudShadowService.persistShadowMessageForCommittedLocalSale(sale);
+                    if (!shadowMessage?.success && !shadowMessage?.skipped) {
+                        console.warn('[Checkout recovery] La venta Local quedó confirmada; su mensaje Shadow requiere revisión.', shadowMessage?.reason || 'unknown');
+                    }
+                } catch (error) {
+                    console.warn('[Checkout recovery] Venta Local confirmada; no se pudo conservar el mensaje Shadow.', error?.code || error?.message);
+                }
+            }
             await reconcileCommittedCheckoutLocks({ db, saleId: orderId, assertCurrent: () => actorHandle.assertCurrent('pos') });
             await refreshOwnership();
             actorHandle.assertCurrent('pos');

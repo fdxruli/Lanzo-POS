@@ -128,6 +128,7 @@ const mapItem = (item = {}, index = 0) => {
 
 const buildShadowMetadata = (sale = {}, options = {}) => compactObject({
   origin: 'local_device',
+  originDeviceRef: sale.cloudShadowOriginDeviceRef || null,
   sourceMode: 'shadow',
   effectsStatus: 'local_applied',
   orderType: sale.orderType || options.orderType || null,
@@ -251,7 +252,8 @@ export const localSaleToCloudShadowPayload = (localSale = {}, options = {}) => {
 
   const items = (Array.isArray(localSale.items) ? localSale.items : []).map(mapItem);
   const payments = extractPayments(localSale, options);
-  const idempotencyKey = `sales.shadow_upsert:${localSale.id}:${options.deviceId || 'device'}`;
+  const idempotencyKey = localSale.cloudShadowIdempotencyKey
+    || `sales.shadow_upsert:${localSale.id}:${options.deviceId || 'device'}`;
 
   return {
     sale,

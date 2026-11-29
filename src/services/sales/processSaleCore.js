@@ -22,6 +22,7 @@ import { evaluator } from '../BackupRiskEvaluator';
 import { dispatchTickerInventoryAlert } from '../tickerAlertEvents';
 import { salesCloudShadowService } from '../salesCloud/salesCloudShadowService';
 import { salesCloudCashierService } from '../salesCloud/salesCloudCashierService';
+import { getStableDeviceId } from '../supabase';
 import { calculateDiscountedTotals } from './discounts';
 import { buildSalePaymentSnapshot } from './saleRefunds';
 import {
@@ -882,6 +883,10 @@ export const processSaleCore = async ({
             // Commit the recovery marker with the sale. Posting or enqueueing
             // Shadow can be interrupted after the Local transaction succeeds.
             sale.cloudSalesSyncStatus = 'pending';
+            sale.cloudShadowMessageContractVersion = 1;
+            sale.cloudShadowOriginDeviceRef = actorContext?.deviceRef || null;
+            const shadowDeviceId = await getStableDeviceId().catch(() => 'device');
+            sale.cloudShadowIdempotencyKey = `sales.shadow_upsert:${sale.id}:${shadowDeviceId || 'device'}`;
         }
         let transactionResult;
         forgetPrepaymentCheckout(sale.id, attemptId);
@@ -898,7 +903,17 @@ export const processSaleCore = async ({
             let persisted;
             try { persisted = await loadData(STORES.SALES, sale.id); }
             catch { return uncertainLocalCommit(sale.id); }
-            if (sameLocalCommit(persisted, localBinding, attemptId)) return localCommitResult(persisted);
+            if (sameLocalCommit(persisted, localBinding, attemptId)) {
+                try {
+                    const shadowMessage = await salesCloudShadowService.persistShadowMessageForCommittedLocalSale(persisted);
+                    if (!shadowMessage?.success && !shadowMessage?.skipped) {
+                        Logger.warn('[SalesCloud/Shadow] Mensaje de un commit local confirmado pendiente de recuperación:', shadowMessage?.reason || 'unknown');
+                    }
+                } catch (shadowError) {
+                    Logger.warn('[SalesCloud/Shadow] No se pudo conservar el mensaje tras recuperar el commit local:', shadowError?.code || shadowError?.message);
+                }
+                return localCommitResult(persisted);
+            }
             restoreCancellationIfAborted(persisted);
             throw error;
         }
@@ -906,7 +921,17 @@ export const processSaleCore = async ({
             let persisted;
             try { persisted = await loadData(STORES.SALES, sale.id); }
             catch { return uncertainLocalCommit(sale.id); }
-            if (sameLocalCommit(persisted, localBinding, attemptId)) return localCommitResult(persisted);
+            if (sameLocalCommit(persisted, localBinding, attemptId)) {
+                try {
+                    const shadowMessage = await salesCloudShadowService.persistShadowMessageForCommittedLocalSale(persisted);
+                    if (!shadowMessage?.success && !shadowMessage?.skipped) {
+                        Logger.warn('[SalesCloud/Shadow] Mensaje de un commit local confirmado pendiente de recuperación:', shadowMessage?.reason || 'unknown');
+                    }
+                } catch (shadowError) {
+                    Logger.warn('[SalesCloud/Shadow] No se pudo conservar el mensaje tras recuperar el commit local:', shadowError?.code || shadowError?.message);
+                }
+                return localCommitResult(persisted);
+            }
             restoreCancellationIfAborted(persisted);
         }
         if (transactionResult.success && actorContext) {

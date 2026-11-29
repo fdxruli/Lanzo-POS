@@ -102,7 +102,7 @@ beforeEach(() => {
   mocks.operation = null;
   mocks.currentSale = sale();
   mocks.actorHandle = {
-    actorKey: 'admin:actor-a', actorType: 'admin', actorId: 'actor-a', generation: 1,
+    actorKey: 'admin:actor-a', actorType: 'admin', actorId: 'actor-a', generation: 1, deviceRef: 'device-a',
     assertCurrent: vi.fn()
   };
   mocks.appState = { licenseDetails: { license_key: 'license-a' } };
@@ -120,7 +120,7 @@ beforeEach(() => {
 describe('immutable Shadow messages', () => {
   it('persists the first payload before dispatch and reuses it after a lost response', async () => {
     const original = {
-      sale: { id: 'sale-a', status: 'closed', total: 100 },
+      sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
       items: [{ id: 'line-original', quantity: 1 }],
       payments: [{ id: 'payment-original', amount: 100 }],
       idempotencyKey: 'shadow-key-a'
@@ -164,7 +164,7 @@ describe('immutable Shadow messages', () => {
 
   it('holds a durable message whose origin actor cannot be proven', async () => {
     const original = {
-      sale: { id: 'sale-a', status: 'closed', total: 100 },
+      sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
       items: [{ id: 'line-original', quantity: 1 }],
       payments: [{ id: 'payment-original', amount: 100 }],
       idempotencyKey: 'shadow-key-a'
@@ -180,9 +180,28 @@ describe('immutable Shadow messages', () => {
     expect(mocks.upsertSaleShadow).not.toHaveBeenCalled();
   });
 
+  it('holds an immutable message when the original device does not match', async () => {
+    const original = {
+      sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
+      items: [{ id: 'line-original', quantity: 1 }],
+      payments: [{ id: 'payment-original', amount: 100 }],
+      idempotencyKey: 'shadow-key-a'
+    };
+    setOperation(original);
+    mocks.mapShadowPayload.mockReturnValue(original);
+    mocks.actorHandle.deviceRef = 'device-b';
+
+    const result = await salesCloudShadowService.syncSaleShadowAfterLocalCommit(sale(), {
+      retry: true, outboxOperation: mocks.operation
+    });
+
+    expect(result).toMatchObject({ blocked: true, reason: 'SHADOW_ORIGIN_DEVICE_REQUIRES_RECONCILIATION' });
+    expect(mocks.upsertSaleShadow).not.toHaveBeenCalled();
+  });
+
   it('does not assign the current actor to a legacy sale without durable origin identity', async () => {
     const payload = {
-      sale: { id: 'sale-a', status: 'closed', total: 100 },
+      sale: { id: 'sale-a', status: 'closed', total: 100, metadata: { originDeviceRef: 'device-a' } },
       items: [{ id: 'line-original', quantity: 1 }],
       payments: [{ id: 'payment-original', amount: 100 }],
       idempotencyKey: 'shadow-key-a'
@@ -204,7 +223,7 @@ describe('immutable Shadow messages', () => {
 
   it('does not race an operation already claimed by the shared outbox drain', async () => {
     const original = {
-      sale: { id: 'sale-a', status: 'closed', total: 100 },
+      sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
       items: [{ id: 'line-original', quantity: 1 }],
       payments: [{ id: 'payment-original', amount: 100 }],
       idempotencyKey: 'shadow-key-a'
@@ -221,7 +240,7 @@ describe('immutable Shadow messages', () => {
 
   it('blocks a changed payload under an existing idempotency key', async () => {
     const stored = {
-      sale: { id: 'sale-a', status: 'closed', total: 100 },
+      sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
       items: [{ id: 'line-original', quantity: 1 }],
       payments: [{ id: 'payment-original', amount: 100 }],
       idempotencyKey: 'shadow-key-a'
@@ -241,7 +260,7 @@ describe('immutable Shadow messages', () => {
 
   it('does not replay a completed message over a different payload under the same key', async () => {
     const stored = {
-      sale: { id: 'sale-a', status: 'closed', total: 100 },
+      sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
       items: [{ id: 'line-original', quantity: 1 }],
       payments: [{ id: 'payment-original', amount: 100 }],
       idempotencyKey: 'shadow-key-a'
@@ -263,7 +282,7 @@ describe('immutable Shadow messages', () => {
 
   it('turns a remote idempotency hash conflict into a held conflict, not a retry', async () => {
     const original = {
-      sale: { id: 'sale-a', status: 'closed', total: 100 },
+      sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
       items: [{ id: 'line-original', quantity: 1 }],
       payments: [{ id: 'payment-original', amount: 100 }],
       idempotencyKey: 'shadow-key-a'
@@ -283,7 +302,7 @@ describe('immutable Shadow messages', () => {
 
   it('does not send an old pending sale snapshot after a local cancellation', async () => {
     const original = {
-      sale: { id: 'sale-a', status: 'closed', total: 100 },
+      sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
       items: [{ id: 'line-original', quantity: 1 }],
       payments: [{ id: 'payment-original', amount: 100 }],
       idempotencyKey: 'shadow-key-a'
@@ -300,7 +319,7 @@ describe('immutable Shadow messages', () => {
 
   it('does not bypass the outbox retry limit for a failed message', async () => {
     const original = {
-      sale: { id: 'sale-a', status: 'closed', total: 100 },
+      sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
       items: [{ id: 'line-original', quantity: 1 }],
       payments: [{ id: 'payment-original', amount: 100 }],
       idempotencyKey: 'shadow-key-a'
