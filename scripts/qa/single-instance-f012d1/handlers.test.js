@@ -8,8 +8,12 @@ import { customerCreditLocalRepository } from '../../../src/services/customerCre
 import { cashLocalRepository } from '../../../src/services/cash/cashLocalRepository';
 import { actorRuntimeController } from '../../../src/services/auth/actorRuntimeController';
 import { localTenantAccessController } from '../../../src/services/tenant/localTenantPolicy';
+import { resolveActiveTenantIdentity } from '../../../src/services/tenant/localTenantGuard';
 import { getActiveTenantRuntime } from '../../../src/services/db/tenantRuntimeRouter';
 import { createSyncExecutionScope } from '../../../src/services/sync/syncExecutionScope';
+import { POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../../src/services/sync/syncConstants';
+import { syncOutboxService } from '../../../src/services/sync/syncOutboxService';
+import { salesCloudLocalRepository } from '../../../src/services/salesCloud/salesCloudLocalRepository';
 import * as supabase from '../../../src/services/supabase';
 
 const m = vi.hoisted(() => ({ snapshot: vi.fn(), changes: vi.fn(), register: vi.fn(),
@@ -42,6 +46,7 @@ import { customerCreditSyncHandler } from '../../../src/services/customerCredit/
 import { customerCreditMigrationService } from '../../../src/services/customerCredit/customerCreditMigrationService';
 import { customerSyncHandler } from '../../../src/services/customers/customerSyncHandler';
 import { salesCloudSyncHandler } from '../../../src/services/salesCloud/salesCloudSyncHandler';
+import { cancelSaleCore } from '../../../src/services/sales/cancelSaleCore';
 
 const deferred = () => {
   let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; });
@@ -66,13 +71,9 @@ const creditPayload = () => snapshotPage({
   ledger_entries: [], cash_movements: [], cash_sessions: [], latest_change_seq: 37,
   customer_id: null, ledger_reconciliation_complete: true
 });
-const testTenantIdentity = {
-  aliases: ['license-key-sha256:test-tenant-runtime-a'],
-  primary: 'license-key-sha256:test-tenant-runtime-a',
-  authority: 'license_key_sha256'
-};
 beforeEach(async () => {
-  await openTestTenantRuntime();
+  const testTenantIdentity = await resolveActiveTenantIdentity({ license_key: 'synthetic-T' });
+  await openTestTenantRuntime(testTenantIdentity);
   localTenantAccessController.enable('sync_handler_test_setup');
   localTenantAccessController.grant(testTenantIdentity, 'sync_handler_test_setup');
   actorRuntimeController.lock('test_setup');
@@ -170,8 +171,36 @@ it('real credit local write which never settles keeps the handler and local drai
 });
 
 it('real sales snapshot awaits shadow RPC and actual local writes before snapshot pull', async () => {
-  await db.table(STORES.SALES).put({ id: 'synthetic-sale', status: 'completed',
-    cloudSalesSyncStatus: 'pending', sourceMode: 'shadow', total: 10, items: [], payments: [] });
+  const actorHandle = actorRuntimeController.capture('pos');
+  const idempotencyKey = 'synthetic-shadow-sale';
+  const sale = {
+    id: 'synthetic-sale', status: 'completed', cloudSalesSyncStatus: 'pending', sourceMode: 'shadow',
+    cloudShadowMessageContractVersion: 1, cloudShadowIdempotencyKey: idempotencyKey,
+    cloudShadowOriginDeviceRef: actorHandle.deviceRef, total: 10, items: [], payments: [],
+    cashOriginActorKey: actorHandle.actorKey
+  };
+  const payload = {
+    sale: {
+      id: sale.id, status: sale.status, total: sale.total,
+      origin_actor_key: actorHandle.actorKey,
+      metadata: { originDeviceRef: actorHandle.deviceRef }
+    },
+    items: [], payments: [], idempotencyKey
+  };
+  await db.table(STORES.SALES).put(sale);
+  await syncOutboxService.enqueueOperation({
+    licenseKey: 'synthetic-T', entityType: SYNC_ENTITY_TYPES.SALE,
+    operation: SYNC_OPERATIONS.UPSERT_SHADOW, entityId: sale.id, payload, idempotencyKey,
+    actorSensitive: true,
+    originActor: {
+      actorType: actorHandle.actorType, actorId: actorHandle.actorId,
+      actorKey: actorHandle.actorKey, actorGeneration: actorHandle.generation
+    },
+    metadata: {
+      phase: 'fase6a_sales_cloud_base', sourceMode: 'shadow',
+      effectsStatus: 'local_applied', reason: 'initial_dispatch'
+    }
+  });
   const started = deferred(), gate = deferred();
   m.shadow.mockImplementation(() => { started.resolve(); return gate.promise; });
   const scope = createSyncExecutionScope();
@@ -191,6 +220,84 @@ it('real sales snapshot awaits shadow RPC and actual local writes before snapsho
     snapshotProtocol: SNAPSHOT_PROTOCOL, snapshotReferenceChangeSeq: null, pageCursor: null
   }));
   expect(await db.table(STORES.SALES).get('synthetic-sale')).toMatchObject({ cloudSalesSyncStatus: 'synced' });
+  expect(await db.table(POS_SYNC_STORES.OUTBOX).get(idempotencyKey)).toMatchObject({ status: 'synced' });
+});
+
+it('linearizes Shadow cancellation and outbox claim on their shared durable row', async () => {
+  const actorHandle = actorRuntimeController.capture('pos');
+  const licenseKey = 'synthetic-T';
+  const makeShadow = (id) => {
+    const idempotencyKey = `shadow-${id}`;
+    const sale = {
+      id, status: 'closed', sourceMode: 'shadow', cloudSalesSyncStatus: 'pending',
+      cloudShadowMessageContractVersion: 1, cloudShadowIdempotencyKey: idempotencyKey,
+      cloudShadowOriginDeviceRef: actorHandle.deviceRef,
+      cashOriginActorKey: actorHandle.actorKey, total: 10, items: [], payments: []
+    };
+    const payload = {
+      sale: {
+        id, status: 'closed', origin_actor_key: actorHandle.actorKey,
+        metadata: { originDeviceRef: actorHandle.deviceRef }
+      },
+      items: [], payments: [], idempotencyKey
+    };
+    return { sale, payload, idempotencyKey };
+  };
+  const deps = {
+    db, STORES, licenseKey, assertActorCurrent: () => actorHandle.assertCurrent('pos'),
+    generateId: () => 'synthetic-cancel-log', Logger: { error: vi.fn() },
+    restoreStockFromCancellation: async () => ({ restored: [], warnings: [], restoredInventoryValue: 0 })
+  };
+  const enqueue = async ({ sale, payload, idempotencyKey }) => syncOutboxService.enqueueOperation({
+    licenseKey, entityType: SYNC_ENTITY_TYPES.SALE,
+    operation: SYNC_OPERATIONS.UPSERT_SHADOW, entityId: sale.id, payload, idempotencyKey,
+    actorSensitive: true,
+    originActor: {
+      actorType: actorHandle.actorType, actorId: actorHandle.actorId,
+      actorKey: actorHandle.actorKey, actorGeneration: actorHandle.generation
+    },
+    metadata: {
+      phase: 'fase6a_sales_cloud_base', sourceMode: 'shadow',
+      effectsStatus: 'local_applied', reason: 'offline'
+    }
+  });
+
+  const cancelFirst = makeShadow('synthetic-cancel-first');
+  await db.table(STORES.SALES).put(cancelFirst.sale);
+  const cancelFirstOperation = await enqueue(cancelFirst);
+  const cancelled = await cancelSaleCore({
+    saleId: cancelFirst.sale.id, licenseKey
+  }, deps);
+  expect(cancelled).toMatchObject({ success: true, code: 'CANCELLED' });
+  expect(await db.table(POS_SYNC_STORES.OUTBOX).get(cancelFirst.idempotencyKey)).toMatchObject({
+    status: 'cancelled_before_dispatch', payload: cancelFirstOperation.payload
+  });
+  await expect(salesCloudLocalRepository.markShadowPending(cancelFirst.sale.id))
+    .resolves.toBeNull();
+  expect(await db.table(STORES.SALES).get(cancelFirst.sale.id)).toMatchObject({
+    status: 'cancelled', cloudSalesSyncStatus: 'cancelled_before_dispatch'
+  });
+  await expect(syncOutboxService.claimPendingOperation(cancelFirstOperation, {
+    licenseKey, isCurrent: () => true
+  })).resolves.toBeNull();
+
+  const dispatcherFirst = makeShadow('synthetic-dispatcher-first');
+  await db.table(STORES.SALES).put(dispatcherFirst.sale);
+  const dispatcherFirstOperation = await enqueue(dispatcherFirst);
+  const claimed = await syncOutboxService.claimPendingOperation(dispatcherFirstOperation, {
+    licenseKey, isCurrent: () => true
+  });
+  expect(claimed).not.toBeNull();
+  expect(await db.table(POS_SYNC_STORES.OUTBOX).get(dispatcherFirst.idempotencyKey))
+    .toMatchObject({ status: 'processing' });
+  const blocked = await cancelSaleCore({
+    saleId: dispatcherFirst.sale.id, licenseKey
+  }, deps);
+  expect(blocked).toMatchObject({
+    success: false, code: 'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION'
+  });
+  expect(await db.table(STORES.SALES).get(dispatcherFirst.sale.id)).toMatchObject({ status: 'closed' });
+  expect(await db.table(POS_SYNC_STORES.OUTBOX).get(dispatcherFirst.idempotencyKey)).toMatchObject({ status: 'processing' });
 });
 
 it('real customer onStart retains initial migration and snapshot, including durable migrated flag', async () => {

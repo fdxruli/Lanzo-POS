@@ -59,6 +59,46 @@ describe('Historial de ventas mobile-first', () => {
     expect(screen.getByText(/1x Leche/)).toBeInTheDocument();
   });
 
+  it('reveals operation and recorded line references only inside reconciliation details', () => {
+    const { container } = render(
+      <SalesHistory sales={[{
+        id: 'sale-operation-003',
+        folio: 'V-003',
+        timestamp: '2026-06-14T10:00:00.000Z',
+        status: 'closed',
+        total: '240.00',
+        items: [{ id: 'sale-line-003', productId: 'product-4', name: 'Producto', quantity: 2, lineTotal: '240.00' }]
+      }]} />
+    );
+    const saleRow = container.querySelector('details.sale-item');
+    fireEvent.click(saleRow.querySelector('summary'));
+    const reconciliation = saleRow.querySelector('.sales-history-reconciliation-details');
+
+    expect(reconciliation).not.toHaveAttribute('open');
+    fireEvent.click(reconciliation.querySelector('summary'));
+    expect(reconciliation).toHaveAttribute('open');
+    expect(screen.getByText('sale-operation-003')).toBeVisible();
+    expect(screen.getByText('sale-line-003')).toBeVisible();
+    expect(screen.getByText(/Importe registrado: \$240\.00/)).toBeVisible();
+  });
+
+  it('does not present a product identifier as a sale-line reference', () => {
+    const { container } = render(<SalesHistory sales={[{
+      id: 'sale-with-product-id',
+      timestamp: '2026-06-14T10:00:00.000Z',
+      status: 'closed',
+      total: '20.00',
+      items: [{ id: 'product-1', productId: 'product-1', name: 'Producto', quantity: 1, lineTotal: '20.00' }]
+    }]} />);
+    const saleRow = container.querySelector('details.sale-item');
+    fireEvent.click(saleRow.querySelector('summary'));
+    const reconciliation = saleRow.querySelector('.sales-history-reconciliation-details');
+    fireEvent.click(reconciliation.querySelector('summary'));
+
+    expect(reconciliation).not.toHaveTextContent('Partida product-1');
+    expect(reconciliation).toHaveTextContent('Importe registrado: $20.00');
+  });
+
   it('oculta inicialmente los filtros secundarios pero permite utilizarlos', () => {
     render(<SalesHistory sales={sampleSales} />);
     expect(screen.queryByLabelText('Fecha inicial')).not.toBeInTheDocument();

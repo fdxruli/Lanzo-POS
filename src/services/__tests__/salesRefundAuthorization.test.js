@@ -5,7 +5,9 @@ const mocks = vi.hoisted(() => ({
   table: vi.fn(),
   transaction: vi.fn(),
   adjustInventoryValue: vi.fn(),
-  rebuildFinancialStats: vi.fn()
+  rebuildFinancialStats: vi.fn(),
+  cancelCloudSale: vi.fn(),
+  isCloudCommittedSale: vi.fn(() => false)
 }));
 
 vi.mock('../database', () => ({
@@ -43,10 +45,10 @@ vi.mock('../sales/processSaleCore', () => ({ processSaleCore: vi.fn() }));
 vi.mock('../sales/splitOrderService', () => ({ splitOpenTableOrderCore: vi.fn() }));
 vi.mock('../sales/receiptWhatsApp', () => ({ sendReceiptWhatsApp: vi.fn() }));
 vi.mock('../salesCloud/salesCloudCancellationService', () => ({
-  salesCloudCancellationService: { cancelCloudSale: vi.fn() }
+  salesCloudCancellationService: { cancelCloudSale: mocks.cancelCloudSale }
 }));
 vi.mock('../salesCloud/salesCloudCancellationMapper', () => ({
-  isCloudCommittedSale: vi.fn(() => false)
+  isCloudCommittedSale: mocks.isCloudCommittedSale
 }));
 vi.mock('../../store/useStatsStore', () => ({
   useStatsStore: {
@@ -77,6 +79,8 @@ describe('sales cancellation authorization', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.cancelSaleCore.mockResolvedValue({ success: true, sale, restoreStock: false });
+    mocks.cancelCloudSale.mockResolvedValue({ success: true, sourceMode: 'cloud_committed' });
+    mocks.isCloudCommittedSale.mockImplementation((candidate) => candidate?.sourceMode === 'cloud_committed');
   });
 
   it('denies direct service invocation before cancellation core for a non-refunds actor', async () => {
@@ -126,6 +130,25 @@ describe('sales cancellation authorization', () => {
       currentSales: [sale],
       actorHandle
     })).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(mocks.cancelSaleCore).not.toHaveBeenCalled();
+  });
+
+  it('routes Cloud committed cancellations through the Cloud authority, not the local core', async () => {
+    const actorHandle = {
+      actorKey: 'staff:refunds',
+      assertCurrent: vi.fn(() => ({ actorKey: 'staff:refunds' }))
+    };
+    const cloudSale = { ...sale, sourceMode: 'cloud_committed', cloudSalesSyncStatus: 'synced' };
+
+    await expect(cancelSale({
+      saleId: cloudSale.id,
+      currentSales: [cloudSale],
+      actorHandle
+    })).resolves.toMatchObject({ success: true, sourceMode: 'cloud_committed' });
+
+    expect(mocks.cancelCloudSale).toHaveBeenCalledWith(expect.objectContaining({
+      sale: cloudSale, saleId: cloudSale.id, actorHandle
+    }));
     expect(mocks.cancelSaleCore).not.toHaveBeenCalled();
   });
 });

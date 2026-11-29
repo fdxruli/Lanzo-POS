@@ -73,7 +73,8 @@ export const recoverFinancialIntent = async ({
     assertFinancialIntentRetryEquivalence(intent, candidateIntent, actorHandle);
   }
 
-  if (intent.status === FINANCIAL_INTENT_STATUS.CONFLICT || (
+  if (intent.status === FINANCIAL_INTENT_STATUS.ABORTED
+      || intent.status === FINANCIAL_INTENT_STATUS.CONFLICT || (
     intent.status === FINANCIAL_INTENT_STATUS.BLOCKED && !explicitRetry
   )) {
     return { intentId, outcome: 'terminal_skipped' };
@@ -99,7 +100,8 @@ export const recoverFinancialIntent = async ({
     if (intent.status === FINANCIAL_INTENT_STATUS.COMPLETED) {
       return await recoverProjectionOnly({ intent, actorHandle, project, recoveryLeaseId: claim.recoveryLeaseId });
     }
-    if (intent.status === FINANCIAL_INTENT_STATUS.CONFLICT || (
+    if (intent.status === FINANCIAL_INTENT_STATUS.ABORTED
+        || intent.status === FINANCIAL_INTENT_STATUS.CONFLICT || (
       intent.status === FINANCIAL_INTENT_STATUS.BLOCKED && !explicitRetry
     )) {
       return { intentId, outcome: 'terminal_skipped' };

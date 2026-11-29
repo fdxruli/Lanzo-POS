@@ -6,8 +6,8 @@ const TEST_IDENTITY = Object.freeze({
   authority: 'license_key_sha256'
 });
 
-export const openTestTenantRuntime = async () => {
-  await openTenantRuntime(TEST_IDENTITY);
+export const openTestTenantRuntime = async (identity = TEST_IDENTITY) => {
+  await openTenantRuntime(identity);
   const database = getActiveTenantDatabase();
   await Promise.all(database.tables.map((table) => table.clear()));
   return database;

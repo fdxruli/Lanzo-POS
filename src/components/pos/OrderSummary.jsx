@@ -165,6 +165,9 @@ export default function OrderSummary({
   const isEcommerceDraft = currentOrder?.origin === 'ecommerce';
   const isRemoteTableReview = isRestaurantCloudTableShadow(currentOrder);
   const isCheckoutLocked = currentOrder?.isLockedForCheckout === true;
+  const checkoutRecoveryReference = currentOrder?.checkoutFinancialIntentId
+    || currentOrder?.checkoutAttemptId
+    || currentOrderId;
   const isOriginTable = isOriginRestaurantTable(currentOrder);
   const tableActionPending = useRef(false);
   const [isTableActionPending, setIsTableActionPending] = useState(false);
@@ -542,6 +545,20 @@ export default function OrderSummary({
         </div>
       )}
 
+      {isCheckoutLocked && (
+        <aside className="checkout-protected-notice" role="status" aria-live="polite">
+          <strong>Pedido protegido; verifica el cobro antes de continuar</strong>
+          <p>No agregues productos ni vuelvas a cobrar este pedido. Usa «Verificar estado del cobro» para consultar el resultado original.</p>
+          {checkoutRecoveryReference && (
+            <p className="checkout-protected-reference">
+              Referencia de verificación: <code>{checkoutRecoveryReference}</code>
+            </p>
+          )}
+          {order.length === 0 && (
+            <p className="checkout-protected-missing-lines">Las partidas no están disponibles en esta vista local. El pedido sigue protegido.</p>
+          )}
+        </aside>
+      )}
 
       {order.length === 0 ? (
         <p className="empty-message">No hay productos en el pedido</p>
@@ -790,7 +807,7 @@ export default function OrderSummary({
         </div>
       )}
 
-      {(order.length > 0 || isRemoteTableReview || isOriginTable) && (
+      {(order.length > 0 || isCheckoutLocked || isRemoteTableReview || isOriginTable) && (
           <footer className="order-checkout">
             {!isEcommerceDraft && !isRemoteTableReview && !isCheckoutLocked && order.length > 0 && (
               <div className="order-discount-trigger-row">
@@ -802,15 +819,17 @@ export default function OrderSummary({
                 />
               </div>
             )}
-            <div className="order-total">
-              <div className="order-total-copy">
-                <span>Total</span>
+            {order.length > 0 && (
+              <div className="order-total">
+                <div className="order-total-copy">
+                  <span>Total</span>
+                </div>
+                <span className="total-price">${total.toFixed(2)}</span>
               </div>
-              <span className="total-price">${total.toFixed(2)}</span>
-            </div>
+            )}
 
             <div className={`order-actions${showRestaurantActions ? ' order-actions--restaurant' : ''}`}>
-              {order.length > 0 && (
+              {(order.length > 0 || isCheckoutLocked) && (
               <button
                 type="button"
                 className="order-action-btn order-action-btn--primary"

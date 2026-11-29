@@ -411,6 +411,14 @@ async function boot() {
     async processShadowOutbox() {
       return posSyncOrchestrator.processOutbox('qa-reconnect');
     },
+    async makeShadowRetriesDue() {
+      const table = db.table('sync_outbox');
+      const pending = await table.filter(row => row.licenseKey === licenseKey
+        && row.entityType === 'sale' && row.operation === 'upsert_shadow' && row.status === 'pending'
+        && row.nextRetryAt).toArray();
+      for (const row of pending) await table.update(row.id, { nextRetryAt: null });
+      return pending.length;
+    },
     async stopShadowCoordinator() { return posSyncOrchestrator.stop({ preserveStatus: true }); },
     async snapshot() {
       const sales = (await db.table(STORES.SALES).toArray()).filter(row => row.status === 'closed')

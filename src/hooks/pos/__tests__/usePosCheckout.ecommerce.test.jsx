@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   reconcile: vi.fn(),
   closeCloud: vi.fn(),
   retryCloudCloses: vi.fn(),
+  persistShadowMessageForCommittedLocalSale: vi.fn(),
   processSale: vi.fn(),
   cloudCashierEnabled: false,
   cloudCreditEnabled: false,
@@ -112,6 +113,12 @@ vi.mock('../../../services/sync/syncConstants', async (importOriginal) => {
 
 vi.mock('../../../services/salesService', () => ({
   processSale: mocks.processSale
+}));
+
+vi.mock('../../../services/salesCloud/salesCloudShadowService', () => ({
+  salesCloudShadowService: {
+    persistShadowMessageForCommittedLocalSale: mocks.persistShadowMessageForCommittedLocalSale
+  }
 }));
 
 import { usePosCheckout } from '../usePosCheckout';
@@ -336,6 +343,7 @@ beforeEach(() => {
   mocks.closeCloud.mockResolvedValue({ success: true, skipped: true });
   mocks.retryCloudCloses.mockResolvedValue({ success: true, skipped: true });
   mocks.processSale.mockResolvedValue({ success: true, saleId: 'sale-1' });
+  mocks.persistShadowMessageForCommittedLocalSale.mockResolvedValue({ success: true, persisted: true });
   mocks.cloudCashierEnabled = false;
   mocks.cloudCreditEnabled = false;
 });
@@ -1171,7 +1179,7 @@ it('verifies the original Local sale after an unavailable read without executing
     mocks.sales.set('order-a', {
       ...mocks.sales.get('order-a'), status: 'closed', isLockedForCheckout: false,
       checkoutActorKey: actorKey, checkoutAttemptId, localCheckoutAttemptId: checkoutAttemptId,
-      localCommitBinding: { actorKey }, folio: 'F-1'
+      localCommitBinding: { actorKey }, folio: 'F-1', cloudShadowMessageContractVersion: 1
     });
     mocks.logs = [{ saleId: 'order-a', status: 'COMPLETED', type: 'SALE' }];
     mocks.salesUnavailable = true;
@@ -1187,5 +1195,8 @@ it('verifies the original Local sale after an unavailable read without executing
     success: true, code: 'CHECKOUT_RECOVERED_COMMITTED', saleId: 'order-a', folio: 'F-1'
   });
   expect(mocks.processSale).toHaveBeenCalledTimes(1);
+  expect(mocks.persistShadowMessageForCommittedLocalSale).toHaveBeenCalledWith(expect.objectContaining({
+    id: 'order-a', cloudShadowMessageContractVersion: 1
+  }));
   expect(mocks.activeState.removeOrder).toHaveBeenCalledWith('order-a');
 });

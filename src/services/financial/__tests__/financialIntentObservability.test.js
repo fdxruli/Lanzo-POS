@@ -100,6 +100,17 @@ describe('financial intent observability authority and bounded reads', () => {
     expect(runtime.writes).toBe(0);
   });
 
+  it('keeps terminal unsent aborts queryable for audit without offering receipt refresh', async () => {
+    runtime.rows = [row('aborted', { status: 'ABORTED', dispatchAttemptCount: 0 })];
+    const diagnostics = await listFinancialIntentDiagnostics({ scope: 'all' });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      financialStatus: 'ABORTED',
+      healthStatus: 'HEALTHY',
+      allowedActions: { refreshReceipt: false }
+    });
+  });
+
   it('shows active leases without enabling competing action and does not mutate expired leases while reading', async () => {
     runtime.rows = [
       row('active', { recoveryLeaseId: 'lease-a', recoveryLeaseUntil: new Date(Date.now() + 60000).toISOString() }),
