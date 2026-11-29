@@ -7,6 +7,7 @@ BASE `21de9d4cc761161ad7e2961298da92c4371f80d3`. GitHub confirma el merge y el H
 - La lectura de catálogo productivo confirma `20261127054627` como última migración y RLS activa en clientes y ventas. Hay 54 ventas Cloud identificadas, todas con una fila de cliente del mismo negocio al momento de la consulta. La consulta fue agregada y omitió datos personales.
 - La migración del candidato protege la escritura ordinaria de contado Cloud sin cambiar el contrato del recibo ni las tablas. El error PostgreSQL explícito permite recuperar el pedido vinculado tras una primera transacción rechazada. Un estado indeterminado conserva su protección.
 - El borrador encolado y su outbox se persisten de forma atómica. Los ACK del drain deben confirmar el ID pedido. Una versión que el pull ya aplicó o conservó sigue disponible cuando llega un ACK anterior. Las operaciones Cloud de archivado llevan el contexto capturado a la confirmación local.
+- El directorio muestra un error recuperable si falla la lectura y conserva una lista parcial visible si falla la paginación.
 - El runbook de LOY-00.1 y los diagnósticos FIN01 siguen siendo el punto de entrada de soporte. D05 y cliente B requieren una lectura redactada en sus terminales originales. No se hicieron lecturas puntuales adicionales de las ventas candidatas ni se recreó el cliente.
 
 ## Validación y despliegue

@@ -234,6 +234,17 @@ describe('CustomersPage navigation', () => {
     expect(screen.queryByText('Directorio, crédito y mensajería en un solo lugar.')).not.toBeInTheDocument();
   });
 
+  it('shows a retryable directory error without presenting the failed read as an empty list', async () => {
+    customerRepository.listCustomersPage.mockRejectedValueOnce(new Error('IndexedDB unavailable'));
+    renderPage('/clientes');
+
+    expect(await screen.findByText('No se pudo cargar el directorio de clientes.')).toBeInTheDocument();
+    expect(screen.queryByTestId('customer-list')).not.toBeInTheDocument();
+    expect(screen.queryByText('Clientes excedidos')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Volver a cargar' }));
+    expect(await screen.findByTestId('customer-list')).toBeInTheDocument();
+  });
+
   it('refreshes the phone in the open list when synchronization commits customer changes', async () => {
     customerRepository.listCustomersPage.mockResolvedValueOnce({
       data: [{ id: 'phone-sync', name: 'Cliente', phone: '5551112222', debt: 0, creditLimit: 0 }], hasMore: false

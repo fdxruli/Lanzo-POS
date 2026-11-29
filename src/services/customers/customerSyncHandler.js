@@ -71,6 +71,7 @@ const savePushConflict = async ({ operation, response, actorHandle, baseline = n
     conflictType,
     localPayload: operation?.payload || operation || null,
     serverPayload: current || response?.customer || response || null,
+    assertCurrent: () => assertCustomerReadContext(operation.licenseKey, actorHandle),
     metadata: {
       source: 'customerSyncHandler.pushOperation',
       directoryFieldsOnly: true,
@@ -252,8 +253,7 @@ export const customerSyncHandler = {
     return { applied, latestChangeSeq: sinceChangeSeq, syncDeferred };
   },
 
-  canPushOperation: (operation) => canSyncCustomers()
-    && operation?.actorSensitivity !== 'legacy_unresolved',
+  canPushOperation: canSyncCustomers,
 
   async pushOperation(operation) {
     const licenseKey = operation?.licenseKey;

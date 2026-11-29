@@ -182,7 +182,7 @@ const getResponseCustomer = async ({ response, licenseKey, customerId, actorHand
   }
 };
 
-const saveCustomerConflict = async ({ baseline, proposed, current, conflicts, source, reason = 'VERSION_CONFLICT' }) => {
+const saveCustomerConflict = async ({ baseline, proposed, current, conflicts, source, actorHandle, assertCloudContext, reason = 'VERSION_CONFLICT' }) => {
   const fieldConflicts = conflicts?.length
     ? conflicts
     : buildCustomerRetryLimitConflicts({ baseline, local: proposed, cloud: current });
@@ -197,13 +197,15 @@ const saveCustomerConflict = async ({ baseline, proposed, current, conflicts, so
       expectedVersion: normalizeCustomerServerVersion(baseline?.serverVersion ?? baseline?.server_version)
     },
     serverPayload: current || null,
+    assertCurrent: assertCloudContext,
     metadata: { source, directoryFieldsOnly: true }
   });
 
   await customerLocalRepository.markConflict(proposed, reason, {
     serverCustomer: current,
     baselineCustomer: baseline,
-    conflicts: fieldConflicts
+    conflicts: fieldConflicts,
+    actorHandle
   });
 
   return {
@@ -216,11 +218,12 @@ const saveCustomerConflict = async ({ baseline, proposed, current, conflicts, so
   };
 };
 
-const makeDeletedCustomerResult = async ({ baseline, proposed, current, source }) => {
+const makeDeletedCustomerResult = async ({ baseline, proposed, current, source, actorHandle, assertCloudContext }) => {
   await customerLocalRepository.markConflict(proposed, 'CUSTOMER_DELETED', {
     serverCustomer: current,
     baselineCustomer: baseline,
-    conflicts: []
+    conflicts: [],
+    actorHandle
   });
   await syncConflictService.saveConflict({
     entityType: SYNC_ENTITY_TYPES.CUSTOMER,
@@ -228,6 +231,7 @@ const makeDeletedCustomerResult = async ({ baseline, proposed, current, source }
     conflictType: 'CUSTOMER_DELETED',
     localPayload: { customer: localCustomerToCloudPayload(proposed) },
     serverPayload: current || null,
+    assertCurrent: assertCloudContext,
     metadata: { source, directoryFieldsOnly: true }
   });
   return {
@@ -462,6 +466,8 @@ export const customerRepository = {
         const merged = reconcileCustomerDirectoryEdit({ baseline, local: candidate, cloud: latestLocal });
         if (!merged.ok) {
           return saveCustomerConflict({
+            actorHandle,
+            assertCloudContext,
             baseline,
             proposed: candidate,
             current: latestLocal,
@@ -500,6 +506,8 @@ export const customerRepository = {
         }
         if (snapshot.customer.deletedAt || snapshot.customer.deletedTimestamp) {
           return makeDeletedCustomerResult({
+            actorHandle,
+            assertCloudContext,
             baseline,
             proposed: candidate,
             current: snapshot.customer,
@@ -509,6 +517,8 @@ export const customerRepository = {
         const merged = reconcileCustomerDirectoryEdit({ baseline, local: candidate, cloud: snapshot.customer });
         if (!merged.ok) {
           return saveCustomerConflict({
+            actorHandle,
+            assertCloudContext,
             baseline,
             proposed: candidate,
             current: snapshot.customer,
@@ -624,6 +634,8 @@ export const customerRepository = {
       if (response?.success === false && response.code === 'CUSTOMER_DELETED') {
         const deleted = response.customer ? cloudCustomerToLocal(response.customer) : null;
         return makeDeletedCustomerResult({
+          actorHandle,
+          assertCloudContext,
           baseline: attempt.baseline,
           proposed: attempt.candidate,
           current: deleted,
@@ -642,6 +654,8 @@ export const customerRepository = {
         }
         if (current.deletedAt || current.deletedTimestamp) {
           return makeDeletedCustomerResult({
+            actorHandle,
+            assertCloudContext,
             baseline: attempt.baseline,
             proposed: attempt.candidate,
             current,
@@ -652,6 +666,8 @@ export const customerRepository = {
         const merged = reconcileCustomerDirectoryEdit({ baseline: attempt.baseline, local: attempt.candidate, cloud: current });
         if (!merged.ok) {
           return saveCustomerConflict({
+            actorHandle,
+            assertCloudContext,
             baseline: attempt.baseline,
             proposed: attempt.candidate,
             current,
@@ -708,7 +724,7 @@ export const customerRepository = {
         if (response?.success === false && response.code === 'VERSION_CONFLICT') {
           const newest = await getResponseCustomer({ response, licenseKey: mode.licenseKey, customerId: id, actorHandle });
           if (newest?.deletedAt || newest?.deletedTimestamp) {
-            return makeDeletedCustomerResult({ baseline: attempt.baseline, proposed: attempt.candidate, current: newest, source: 'customerRepository.retry_conflict' });
+            return makeDeletedCustomerResult({ actorHandle, assertCloudContext, baseline: attempt.baseline, proposed: attempt.candidate, current: newest, source: 'customerRepository.retry_conflict' });
           }
           const secondMerge = newest
             ? reconcileCustomerDirectoryEdit({ baseline: attempt.baseline, local: attempt.candidate, cloud: newest })
@@ -717,6 +733,8 @@ export const customerRepository = {
             ? secondMerge.conflicts
             : buildCustomerRetryLimitConflicts({ baseline: attempt.baseline, local: attempt.candidate, cloud: newest || {} });
           return saveCustomerConflict({
+            actorHandle,
+            assertCloudContext,
             baseline: attempt.baseline,
             proposed: attempt.candidate,
             current: newest,
@@ -728,7 +746,7 @@ export const customerRepository = {
       }
 
       if (response?.success === false) return normalizeCloudFailure(response);
-      if (!response?.customer) {
+      if (response?.success !== true || response.customer?.id !== id) {
         return {
           success: false,
           code: 'CUSTOMER_SAVE_UNCONFIRMED',
