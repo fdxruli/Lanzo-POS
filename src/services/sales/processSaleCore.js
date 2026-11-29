@@ -22,7 +22,6 @@ import { evaluator } from '../BackupRiskEvaluator';
 import { dispatchTickerInventoryAlert } from '../tickerAlertEvents';
 import { salesCloudShadowService } from '../salesCloud/salesCloudShadowService';
 import { salesCloudCashierService } from '../salesCloud/salesCloudCashierService';
-import { getStableDeviceId } from '../supabase';
 import { calculateDiscountedTotals } from './discounts';
 import { buildSalePaymentSnapshot } from './saleRefunds';
 import {
@@ -885,8 +884,7 @@ export const processSaleCore = async ({
             sale.cloudSalesSyncStatus = 'pending';
             sale.cloudShadowMessageContractVersion = 1;
             sale.cloudShadowOriginDeviceRef = actorContext?.deviceRef || null;
-            const shadowDeviceId = await getStableDeviceId().catch(() => 'device');
-            sale.cloudShadowIdempotencyKey = `sales.shadow_upsert:${sale.id}:${shadowDeviceId || 'device'}`;
+            sale.cloudShadowIdempotencyKey = `sales.shadow_upsert:${sale.id}:${actorContext?.deviceRef || 'device'}`;
         }
         let transactionResult;
         forgetPrepaymentCheckout(sale.id, attemptId);
