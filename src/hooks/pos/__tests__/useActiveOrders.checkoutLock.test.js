@@ -223,6 +223,7 @@ it('retains a pending direct checkout while allowing only one commercial cart ac
   await useActiveOrders.getState().loadOrdersFromDB();
   const orderB = useActiveOrders.getState().createOrder();
   expect(orderB).toBe('sal-generated');
+  expect(useActiveOrders.getState().activeOrders.get(orderB)).toMatchObject({ isSaved: false, items: [] });
   expect(useActiveOrders.getState().createOrder()).toBeNull();
 
   const draftB = { ...useActiveOrders.getState().activeOrders.get(orderB), customer: { id: 'buyer-b' }, saleDiscount: { amount: 2 } };

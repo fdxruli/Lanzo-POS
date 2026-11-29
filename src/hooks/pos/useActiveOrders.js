@@ -353,6 +353,7 @@ export const useActiveOrders = create(
         revision: 0,
         deviceId: getOrderDeviceId(),
         actorKey: actorRuntimeController.getState().actorKey || null,
+        isSaved: false,
         total: 0,
         folio: null
       };
