@@ -241,7 +241,11 @@ const persistCustomerMutation = async (mutation) => {
   });
   if (!queued) return localResult;
 
-  return dispatchCustomerMutation(queued, localResult?.data || customer, actorHandle);
+  return dispatchCustomerMutation(queued, {
+    ...(localResult?.data || customer),
+    syncStatus: CUSTOMER_SYNC_STATUS.PENDING,
+    pendingOperationId: queued.id
+  }, actorHandle);
 };
 
 const dispatchCustomerMutation = async (queued, customer, actorHandle) => {
