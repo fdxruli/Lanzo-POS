@@ -101,6 +101,10 @@ export const customerLocalRepository = {
     return db.transaction('rw', historyTables(), async () => {
       existingCustomer = await db.table(STORES.CUSTOMERS).get(customerData.id) || existingCustomer;
       if (syncStatus !== CUSTOMER_SYNC_STATUS.LOCAL) {
+        if (existingCustomer?.syncStatus === CUSTOMER_SYNC_STATUS.PENDING
+            && existingCustomer.pendingOperationId !== pendingOperationId) {
+          return { success: false, code: 'CUSTOMER_SYNC_PENDING', message: 'Este cliente tiene cambios pendientes.' };
+        }
         const history = await protectHistoryInTransaction(existingCustomer);
         if (history.blocked) return {
           success: false, code: HISTORY_BLOCKED, data: history.customer,
@@ -140,23 +144,6 @@ export const customerLocalRepository = {
   async markCustomerPending(customerData, { existingCustomer = null, operationId = null, operation = 'upsert' } = {}) {
     const pendingCustomer = buildPendingCustomer(customerData, existingCustomer, { operationId, operation });
     return saveDataSafe(STORES.CUSTOMERS, pendingCustomer);
-  },
-
-  async markCustomerDeletedPending(customer, { operationId = null } = {}) {
-    if (!customer?.id) {
-      return { success: false, message: 'Cliente invalido para eliminar.' };
-    }
-
-    await ensureOpen();
-    const pendingCustomer = buildPendingCustomer(customer, customer, { operationId, operation: 'delete' });
-    pendingCustomer.isActive = false;
-    pendingCustomer.deletedAt = pendingCustomer.deletedAt || nowIso();
-    pendingCustomer.deletedTimestamp = pendingCustomer.deletedAt;
-    pendingCustomer.phoneKey = null;
-    delete pendingCustomer.phoneKey;
-
-    await db.table(STORES.CUSTOMERS).put(pendingCustomer);
-    return { success: true, data: pendingCustomer };
   },
 
   async applyCloudCustomer(cloudCustomer, options = {}) {

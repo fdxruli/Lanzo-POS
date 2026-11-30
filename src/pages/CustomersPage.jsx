@@ -790,7 +790,7 @@ export default function CustomersPage() {
         if (result.success) {
           await loadInitialCustomers();
           showMessageModal(result.pending
-            ? 'Cliente eliminado localmente. Sincronizacion pendiente.'
+            ? 'Archivado pendiente de confirmación en Cloud.'
             : 'Cliente enviado a la papelera.');
         } else {
           showMessageModal(`No se pudo eliminar: ${result.message || 'Error desconocido'}`);

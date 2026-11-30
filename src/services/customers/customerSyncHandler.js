@@ -1,3 +1,4 @@
+import { db } from '../db/dexie';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import Logger from '../Logger';
 import { useAppStore } from '../../store/useAppStore';
@@ -7,6 +8,8 @@ import { syncOutboxService } from '../sync/syncOutboxService';
 import { syncMetaService } from '../sync/syncMetaService';
 import {
   getLicenseKeyFromDetails,
+  OUTBOX_STATUS,
+  POS_SYNC_STORES,
   shouldDeferPosBootstrapStartHook,
   SYNC_ENTITY_TYPES,
   SYNC_LIMITS,
@@ -61,37 +64,63 @@ const getExpectedVersion = (operation = {}) => {
   return normalizeCustomerServerVersion(value);
 };
 
+// Fence late responses by claim and commit the projection and terminal state
+// together. If either write fails the original key remains replayable.
+const completeClaim = async ({ operation, actorHandle, status, response, apply }) => {
+  const assertCurrent = () => assertCustomerReadContext(operation.licenseKey, actorHandle);
+  if (!operation.claimToken) return apply();
+  const table = db.table(POS_SYNC_STORES.OUTBOX);
+  return db.transaction('rw', [table, ...customerLocalRepository.pendingWriteTables()], async () => {
+    const current = await table.get(operation.id);
+    assertCurrent();
+    if (current?.status !== OUTBOX_STATUS.PROCESSING || current.licenseKey !== operation.licenseKey
+        || current.claimToken !== operation.claimToken || current.idempotencyKey !== operation.idempotencyKey) {
+      throw new Error('CUSTOMER_OUTBOX_CLAIM_CHANGED');
+    }
+    const applied = await apply();
+    assertCurrent();
+    await table.update(operation.id, status === OUTBOX_STATUS.SYNCED
+      ? { status, result: response, lastError: null, syncedAt: new Date().toISOString() }
+      : { status, conflictPayload: response, lastError: response.code, updatedAt: new Date().toISOString() });
+    return applied;
+  });
+};
+
 const savePushConflict = async ({ operation, response, actorHandle, baseline = null, proposed = null, current = null, conflicts = [] }) => {
   assertCustomerReadContext(operation.licenseKey, actorHandle);
   const conflictType = response?.code || 'CUSTOMER_SYNC_CONFLICT';
 
-  await syncConflictService.saveConflict({
-    entityType: SYNC_ENTITY_TYPES.CUSTOMER,
-    entityId: operation?.entityId || response?.customer?.id || 'unknown',
-    conflictType,
-    localPayload: operation?.payload || operation || null,
-    serverPayload: current || response?.customer || response || null,
-    assertCurrent: () => assertCustomerReadContext(operation.licenseKey, actorHandle),
-    metadata: {
-      source: 'customerSyncHandler.pushOperation',
-      directoryFieldsOnly: true,
-      outboxId: operation?.id || null
-    }
-  });
+  const conflict = { ...response, fieldConflicts: conflicts, currentCustomer: current };
+  await completeClaim({ operation, actorHandle, status: OUTBOX_STATUS.CONFLICT, response: conflict, apply: async () => {
+    await syncConflictService.saveConflict({
+      entityType: SYNC_ENTITY_TYPES.CUSTOMER,
+      entityId: operation?.entityId || response?.customer?.id || 'unknown',
+      conflictType,
+      localPayload: operation?.payload || operation || null,
+      serverPayload: current || response?.customer || response || null,
+      assertCurrent: () => assertCustomerReadContext(operation.licenseKey, actorHandle),
+      metadata: {
+        source: 'customerSyncHandler.pushOperation',
+        directoryFieldsOnly: true,
+        outboxId: operation?.id || null
+      }
+    });
 
-  if (operation?.entityId && (proposed || response?.customer || current)) {
-    const local = proposed || await customerLocalRepository.getCustomerById(operation.entityId);
-    if (local) {
-      await customerLocalRepository.markConflict(local, conflictType, {
-        serverCustomer: current || response?.customer || null,
-        baselineCustomer: baseline,
-        conflicts,
-        preservePendingOperation: false,
-        expectedPendingOperationId: operation.id,
-        actorHandle
-      });
+    if (operation?.entityId && (proposed || response?.customer || current)) {
+      const local = proposed || await customerLocalRepository.getCustomerById(operation.entityId);
+      if (local) {
+        await customerLocalRepository.markConflict(local, conflictType, {
+          serverCustomer: current || response?.customer || null,
+          baselineCustomer: baseline,
+          conflicts,
+          preservePendingOperation: false,
+          expectedPendingOperationId: operation.id,
+          actorHandle
+        });
+      }
     }
-  }
+  } });
+  return conflict;
 };
 
 const getConflictCustomer = async ({ response, licenseKey, customerId, actorHandle }) => {
@@ -254,8 +283,9 @@ export const customerSyncHandler = {
   },
 
   canPushOperation: canSyncCustomers,
+  completesClaim: true,
 
-  async pushOperation(operation) {
+  async pushOperation(operation, { actorHandle = actorRuntimeController.capture('customers') } = {}) {
     const licenseKey = operation?.licenseKey;
     if (!licenseKey) {
       throw new Error('CUSTOMER_OUTBOX_LICENSE_REQUIRED');
@@ -264,7 +294,6 @@ export const customerSyncHandler = {
       throw new Error('CUSTOMER_PERMISSION_REQUIRED');
     }
 
-    const actorHandle = actorRuntimeController.capture('customers');
     assertCustomerReadContext(licenseKey, actorHandle);
     if (operation.actorSensitivity === 'actor_bound' && operation.originActorKey !== actorHandle.actorKey) {
       throw Object.assign(new Error('CUSTOMER_OUTBOX_ACTOR_MISMATCH'), { retryable: false });
@@ -374,13 +403,17 @@ export const customerSyncHandler = {
                 const rebased = await syncOutboxService.rebaseProcessingCustomerOperation(currentOperation.id, {
                   licenseKey,
                   expectedIdempotencyKey: idempotencyKey,
+                  claimToken: currentOperation.claimToken,
                   idempotencyKey: rebasedKey,
                   payload: rebasedPayload,
-                  metadata: { reconciliationAttempts: 1 }
+                  metadata: { reconciliationAttempts: 1, previousAttempt: {
+                    idempotencyKey, payload: currentOperation.payload, code: response.code
+                  } }
                 });
                 currentOperation = rebased;
                 expectedVersion = currentVersion;
                 idempotencyKey = rebasedKey;
+                assertCustomerReadContext(licenseKey, actorHandle);
 
                 response = await customerCloudRepository.upsertCustomer({
                   licenseKey,
@@ -395,7 +428,7 @@ export const customerSyncHandler = {
                   const retryConflicts = newest
                     ? reconcileCustomerDirectoryEdit({ baseline: current, local: validation.customer, cloud: newest }).conflicts
                     : [];
-                  await savePushConflict({
+                  const conflict = await savePushConflict({
                     operation: currentOperation,
                     actorHandle,
                     response: { ...response, code: 'CUSTOMER_RETRY_LIMIT_REACHED' },
@@ -405,7 +438,7 @@ export const customerSyncHandler = {
                     conflicts: retryConflicts.length ? retryConflicts : buildCustomerRetryLimitConflicts({ baseline: current, local: validation.customer, cloud: newest || {} })
                   });
                   notifyCustomersChanged();
-                  return { conflict: response };
+                  return { conflict };
                 }
               } else {
                 await savePushConflict({
@@ -420,17 +453,17 @@ export const customerSyncHandler = {
                 return { conflict: { code: 'INVALID_CUSTOMER_DIRECTORY_FIELDS', fieldErrors: validation.fieldErrors } };
               }
             } else {
-              await savePushConflict({ operation: currentOperation, actorHandle, response, baseline, proposed: local, current, conflicts: merged.conflicts });
+              const conflict = await savePushConflict({ operation: currentOperation, actorHandle, response, baseline, proposed: local, current, conflicts: merged.conflicts });
               notifyCustomersChanged();
-              return { conflict: response };
+              return { conflict };
             }
           } else {
             const conflicts = current && baseline
               ? buildCustomerRetryLimitConflicts({ baseline, local, cloud: current })
               : [];
-            await savePushConflict({ operation: currentOperation, actorHandle, response, baseline, proposed: local, current, conflicts });
+            const conflict = await savePushConflict({ operation: currentOperation, actorHandle, response, baseline, proposed: local, current, conflicts });
             notifyCustomersChanged();
-            return { conflict: response };
+            return { conflict };
           }
         } else {
           const current = response.customer?.id ? cloudCustomerToLocal(response.customer) : null;
@@ -451,20 +484,28 @@ export const customerSyncHandler = {
         return { conflict: response };
       }
 
-      throw new Error(response.message || response.code || 'CUSTOMER_PUSH_FAILED');
+      if (response?.success === false && response.code && response.code !== 'IDEMPOTENCY_PROCESSING' && response.retryable !== true) {
+        const conflict = await savePushConflict({ operation: currentOperation, actorHandle, response,
+          proposed: currentOperation.payload.baseCustomer && directoryPayloadToCustomer(currentOperation.payload.baseCustomer, expectedVersion) });
+        notifyCustomersChanged();
+        return { conflict };
+      }
+      if (response?.success === false) throw new Error(response.message || response.code || 'CUSTOMER_PUSH_FAILED');
     }
 
     assertCustomerReadContext(licenseKey, actorHandle);
-    if (response?.success !== true || response.customer?.id !== currentOperation.entityId) {
+    if (response?.success !== true || response.customer?.id !== currentOperation.entityId
+        || (op === SYNC_OPERATIONS.DELETE && !(response.customer.deleted_at || response.customer.deletedAt))) {
       throw Object.assign(new Error('CUSTOMER_MUTATION_ACK_UNCONFIRMED'), {
         code: 'CUSTOMER_MUTATION_ACK_UNCONFIRMED',
         retryable: true
       });
     }
-    await customerLocalRepository.applyCloudCustomer(response.customer, {
-      actorHandle,
-      source: 'mutation_ack',
-      operationId: currentOperation.id
+    await completeClaim({
+      operation: currentOperation, actorHandle, status: OUTBOX_STATUS.SYNCED, response,
+      apply: () => customerLocalRepository.applyCloudCustomer(response.customer, {
+        actorHandle, source: 'mutation_ack', operationId: currentOperation.id
+      })
     });
 
     // A write ACK confirms this mutation only; onEvents owns the customer read cursor.

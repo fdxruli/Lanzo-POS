@@ -12,11 +12,30 @@ BASE `21de9d4cc761161ad7e2961298da92c4371f80d3`. GitHub confirma el merge y el H
 
 ## Validación y despliegue
 
-Las suites locales distinguen transporte simulado, integración sobre Dexie con IndexedDB de prueba y ejecución SQL aislada del fixture PR338. El fixture SQL cubre invitado, cliente válido y rechazos de cliente inexistente, archivado o de otra licencia. Comprueba rollback, idempotencia tras archivado y aplicación única de venta, pago, caja e inventario. La aceptación de GitHub reutiliza el servicio PostgreSQL existente. Las consultas productivas de catálogo y conteos son de solo lectura.
+El HEAD anterior `c18a410e84ac9986722ef73a702f6d486c8f3941` conserva las 521 pruebas focalizadas y las seis ejecuciones verdes del PR. El cierre agrega pruebas Dexie que leen la fila y el claim antes del RPC de alta, edición, archivado y reconciliación. Cubren fallo de persistencia, reanudación con la misma clave y rechazo de un ACK que llega después de expirar el claim.
 
-Orden de activación elegido: publicar primero el build capaz de interpretar el nuevo código y verificar su cobertura en terminales, luego aplicar la migración con lock timeout operativo y verificar OID, grants, definición y recuperación de recibos. Los builds anteriores mantienen sus rutas y recibos, pero un nuevo rechazo de identidad en esas terminales puede requerir actualización para la recuperación guiada. Mantener una copia autorizada de `pg_get_functiondef` antes del cambio permite restaurar la definición previa con `CREATE OR REPLACE`. La restauración debe quedar registrada como migración correctiva. No se aplicó DDL productivo desde el candidato.
+El fixture PR338 ejecuta el dispatcher FIN01 v2 real, incluidos el contrato, la admisión de la licencia sintética, el motor de contado y el envoltorio del recibo. Exporta el SQLSTATE, mensaje y detalle capturados para que Vitest pruebe el adaptador Cloud y el ledger Dexie con esa respuesta. Se verifica venta invitada, cliente activo, rechazo de inexistente, archivado o de otra licencia, y el recibo original tras archivar. El transporte al navegador se simula con el error emitido por PostgreSQL. Las lecturas productivas fueron de catálogo.
 
-Free y las ventas Local conservan la autoridad de IndexedDB. Pro Cloud aplica las nuevas garantías de directorio y contado. Shadow sigue usando el escritor de réplica y sus protecciones del PR #611. El trabajo pendiente incluye proteger la ventana anterior a la persistencia de las mutaciones de directorio realizadas online, confirmar la cobertura de escritores Cloud especiales y validar el rechazo con el dispatcher v2 en un entorno autorizado.
+### Escritores Cloud
+
+| Escritor | Identidad y cobertura |
+| --- | --- |
+| Contado ordinario FIN01 v1 y v2, con o sin inventario | El dispatcher alcanza `pos_create_cloud_sale_cashier_legacy_r2b`. La migración protege al cliente identificado bajo lock de fila. El invitado sigue con ID nulo. |
+| Crédito FIN01 v1 y v2 | El contrato existente valida el cliente activo por licencia bajo `FOR UPDATE` y establece la relación con el ledger de crédito. |
+| División Cloud | Los hijos de contado usan los wrappers del motor protegido. El padre tiene su propia reconciliación y queda excluido de una futura acreditación hasta validar la identidad y el recibo por hijo. |
+| Conversión ecommerce | Cuando finaliza por el contado ordinario hereda su guard. El contacto ecommerce queda excluido hasta una vinculación canónica explícita. |
+| Entrega de apartado | Los escritores especiales consumen la identidad histórica del apartado y producen su propio recibo. Quedan excluidos hasta definir el contrato de elegibilidad correspondiente. |
+| Shadow, Free y Local | Shadow sigue el contrato de réplica del PR #611. Free y Local conservan la autoridad IndexedDB. |
+
+### Activación
+
+1. Completar los checks del HEAD y obtener autorización para el merge.
+2. Desplegar el frontend compatible. Verificar el SHA activo y que las terminales que pueden despachar Cloud hayan cargado ese build. La previsualización de Vercel acredita el artefacto, mientras la cobertura de terminales se acredita por separado.
+3. Antes de aplicar, guardar en el destino autorizado la salida de `pg_get_functiondef` y el catálogo del objeto. En la lectura del cierre, el escritor tenía OID `111339`, owner `postgres`, `SECURITY DEFINER`, `search_path` vacío, EXECUTE para `postgres` y `service_role`, y hash normalizado `cfe622050f457697e93f1dbb3c415360`. La última migración productiva seguía siendo `20261127054627`.
+4. Aplicar únicamente `20261129143225`. El ancla y el hash impiden reemplazar una definición distinta. El lock timeout acota la espera de DDL a cinco segundos. El `FOR SHARE` del cliente serializa la validación y un archivado concurrente.
+5. Confirmar OID, owner, grants, RLS, posición del guard, detalle del rechazo y registro de migración. Conservar los recibos existentes. Si se necesita revertir, usar una migración correctiva que restaure la definición respaldada mediante `CREATE OR REPLACE` y comprobar de nuevo el catálogo.
+
+La activación productiva está pendiente de esta secuencia. Si un build antiguo recibe el rechazo, puede conservar el pedido protegido sin ofrecer recuperación guiada. Ese comportamiento exige esperar la cobertura del build compatible. Las mutaciones del directorio que agoten el presupuesto automático de reintentos conservan su mensaje, clave y propuesta a disposición de soporte.
 
 ## Aceptación final de Muse
 

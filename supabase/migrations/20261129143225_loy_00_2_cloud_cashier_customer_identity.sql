@@ -16,13 +16,14 @@ declare
       and c.deleted_at is null
     for share;
     if not found then
-      raise exception 'CASHIER_CUSTOMER_UNAVAILABLE' using errcode = 'P0001';
+      raise exception 'CASHIER_CUSTOMER_UNAVAILABLE' using errcode = 'P0001', detail = 'LOY_CASHIER_CUSTOMER_PRE_EFFECT_ROLLBACK_V1';
     end if;
   end if;
 
 $guard$;
 begin
-  if cardinality(string_to_array(v_definition, v_anchor)) is distinct from 2
+  if md5(replace(v_definition, chr(13), '')) <> 'cfe622050f457697e93f1dbb3c415360'
+    or cardinality(string_to_array(v_definition, v_anchor)) is distinct from 2
     or strpos(v_definition, 'return v_idem.response_payload;') = 0
     or strpos(v_definition, 'return v_idem.response_payload;') >= strpos(v_definition, v_anchor)
     or strpos(v_definition, 'insert into public.pos_sales') <= strpos(v_definition, v_anchor)
@@ -31,6 +32,7 @@ begin
   end if;
 
   -- Replace in place to preserve the function OID, ownership and grants.
+  perform set_config('lock_timeout', '5s', true);
   execute replace(v_definition, v_anchor, v_guard || v_anchor);
 end;
 $migration$;

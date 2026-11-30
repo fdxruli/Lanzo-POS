@@ -252,8 +252,9 @@ export const syncOutboxService = {
         || row.updatedAt !== operation.updatedAt || row.idempotencyKey !== operation.idempotencyKey) return null;
 
       const updatedAt = nowIso();
-      await table.update(row.id, { status: OUTBOX_STATUS.PROCESSING, updatedAt });
-      return { ...row, updatedAt };
+      const claimToken = generateIdempotencyKey({ prefix: 'claim', entityType: row.entityType, entityId: row.id });
+      await table.update(row.id, { status: OUTBOX_STATUS.PROCESSING, updatedAt, claimToken });
+      return { ...row, updatedAt, claimToken };
     });
   },
 
@@ -261,8 +262,8 @@ export const syncOutboxService = {
     await assertLocalTenantSyncAccess({ license_key: licenseKey }, { reason: 'outbox_release_unsent' });
     return db.table(POS_SYNC_STORES.OUTBOX).where('id').equals(operation.id)
       .and((row) => row.licenseKey === licenseKey && row.status === OUTBOX_STATUS.PROCESSING
-        && row.updatedAt === operation.updatedAt)
-      .modify({ status: OUTBOX_STATUS.PENDING });
+        && (operation.claimToken ? row.claimToken === operation.claimToken : row.updatedAt === operation.updatedAt))
+      .modify({ status: OUTBOX_STATUS.PENDING, claimToken: null });
   },
 
   observeChanges(onChange) {
@@ -287,7 +288,7 @@ export const syncOutboxService = {
     });
   },
 
-  async markFailed(id, error, { retry = true, licenseKey = null, onlyProcessing = false } = {}) {
+  async markFailed(id, error, { retry = true, licenseKey = null, onlyProcessing = false, claimToken = null } = {}) {
     await ensureOpen();
     const table = db.table(POS_SYNC_STORES.OUTBOX);
     const row = await assertOperationOwnership(id, licenseKey);
@@ -297,7 +298,8 @@ export const syncOutboxService = {
     const nextRetryAt = shouldRetry ? computeRetryAt(attempts) : null;
     const updated = await table.where('id').equals(id)
       .and((current) => current.licenseKey === licenseKey
-        && (!onlyProcessing || current.status === OUTBOX_STATUS.PROCESSING))
+        && (!onlyProcessing || current.status === OUTBOX_STATUS.PROCESSING)
+        && (!claimToken || current.claimToken === claimToken))
       .modify({
         status: shouldRetry ? OUTBOX_STATUS.PENDING : OUTBOX_STATUS.FAILED,
         attempts,
@@ -419,6 +421,7 @@ export const syncOutboxService = {
   async rebaseProcessingCustomerOperation(id, {
     licenseKey = null,
     expectedIdempotencyKey,
+    claimToken,
     idempotencyKey,
     payload,
     metadata = {}
@@ -441,6 +444,7 @@ export const syncOutboxService = {
             throw new Error('CUSTOMER_OUTBOX_REBASE_ENTITY_MISMATCH');
           }
           if (row.status !== OUTBOX_STATUS.PROCESSING
+            || (claimToken && row.claimToken !== claimToken)
             || row.idempotencyKey !== expectedIdempotencyKey
             || !idempotencyKey
             || idempotencyKey === expectedIdempotencyKey) {

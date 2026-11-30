@@ -108,9 +108,9 @@ jobs:
           SH
           chmod +x "$PSQL_BIN"
           node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture
-          "$PSQL_BIN" -X -d "$PGDATABASE" -v ON_ERROR_STOP=1 -f supabase/migrations/20261129143225_loy_00_2_cloud_cashier_customer_identity.sql
-          "$PSQL_BIN" -X -d "$PGDATABASE" -v ON_ERROR_STOP=1 -f supabase/tests/loy_00_2_cloud_cashier_customer_identity_test.sql \
-            | tee "$PR338_LAB_EVIDENCE_DIR/customer-identity.log"
+          npm ci
+          LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
+            npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -245,7 +246,10 @@ describe('financial intent real Dexie fencing', () => {
 
   it.each(['P0001', 'NETWORK_ERROR'])('releases a rejected checkout only with exact server rollback evidence (%s)', async (code) => {
     const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
-    runtime.execute.mockRejectedValueOnce({ code, message: 'CASHIER_CUSTOMER_UNAVAILABLE' });
+    const rejection = process.env.LOY_FIN01_SQL_REJECTION
+      ? JSON.parse(readFileSync(process.env.LOY_FIN01_SQL_REJECTION, 'utf8'))
+      : { code: 'P0001', message: 'CASHIER_CUSTOMER_UNAVAILABLE', details: 'LOY_CASHIER_CUSTOMER_PRE_EFFECT_ROLLBACK_V1' };
+    runtime.execute.mockRejectedValueOnce(code === 'P0001' ? rejection : { ...rejection, code });
     await expect(executePreparedFinancialIntentForRecovery({
       intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle
     })).rejects.toMatchObject({ code });

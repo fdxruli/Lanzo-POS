@@ -1541,7 +1541,8 @@ const executeDurableFinancialIntentForRecovery = async ({
     const customerRollback = sent && !error?.isFinancialOperationAmbiguous
       && expectedStatus === FINANCIAL_INTENT_STATUS.PREPARED && dispatchAttemptCount === 1
       && ['sale.cashier', 'sale.cashier_inventory'].includes(durableIntent.operationType)
-      && error?.code === 'P0001' && error?.message === 'CASHIER_CUSTOMER_UNAVAILABLE';
+      && error?.code === 'P0001' && error?.message === 'CASHIER_CUSTOMER_UNAVAILABLE'
+      && error?.details === 'LOY_CASHIER_CUSTOMER_PRE_EFFECT_ROLLBACK_V1';
     try {
       await updateFinancialIntentForRecovery(intentId, {
         status,
