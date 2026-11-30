@@ -7,11 +7,11 @@ import { syncOutboxService } from '../sync/syncOutboxService';
 import {
   getLicenseKeyFromDetails,
   isCloudPosSyncEnabled,
+  OUTBOX_STATUS,
   SYNC_ENTITY_TYPES,
   SYNC_OPERATIONS
 } from '../sync/syncConstants';
 import { posSyncOrchestrator } from '../sync/posSyncOrchestrator';
-import { customerSyncHandler } from './customerSyncHandler';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { assertCustomerReadContext, readCloudCustomerById } from './customerSnapshotReader';
 import { customerLocalRepository } from './customerLocalRepository';
@@ -241,9 +241,15 @@ const persistCustomerMutation = async (mutation) => {
   });
   if (!queued) return localResult;
 
+  return dispatchCustomerMutation(queued, localResult?.data || customer, actorHandle);
+};
+
+const dispatchCustomerMutation = async (queued, customer, actorHandle) => {
+  const { licenseKey } = queued;
+  const assertCurrent = () => assertCustomerReadContext(licenseKey, actorHandle);
   const pending = {
     success: true, pending: true,
-    data: localResult?.data || customer,
+    data: customer,
     message: 'Cambios guardados en este dispositivo. Sincronización pendiente.'
   };
   if (!isOnline()) return pending;
@@ -256,6 +262,8 @@ const persistCustomerMutation = async (mutation) => {
     try {
       claim = await syncOutboxService.claimPendingOperation(queued, { licenseKey, isCurrent });
       if (!claim || !isCurrent()) return pending;
+      const { customerSyncHandler } = await import('./customerSyncHandler');
+      assertCurrent();
       const response = await customerSyncHandler.pushOperation(claim, { actorHandle });
       assertCurrent();
       if (response.conflict) {
@@ -579,6 +587,38 @@ export const customerRepository = {
       actorHandle,
       existingCustomer: latestLocal || baseline
     });
+  },
+
+  async retryCustomerMutation(customerId) {
+    const { licenseKey, cloudEnabled } = getMode();
+    if (!cloudEnabled || !isOnline()) {
+      return { success: false, message: 'Conéctate a Cloud para volver a sincronizar.' };
+    }
+    const actorHandle = actorRuntimeController.capture('customers');
+    const assertCurrent = () => assertCustomerReadContext(licenseKey, actorHandle);
+    const isCurrent = () => {
+      try { assertCurrent(); return true; } catch { return false; }
+    };
+    assertCurrent();
+    const customer = await customerLocalRepository.getCustomerById(customerId);
+    assertCurrent();
+    if (customer?.syncStatus !== CUSTOMER_SYNC_STATUS.PENDING || !customer.pendingOperationId) {
+      return { success: false, message: 'No se encontró un cambio pendiente para este cliente.' };
+    }
+    let queued = await syncOutboxService.getOperation(customer.pendingOperationId, { licenseKey });
+    assertCurrent();
+    if (queued?.entityType !== SYNC_ENTITY_TYPES.CUSTOMER || queued.entityId !== customerId || queued.originActorKey !== actorHandle.actorKey) {
+      return { success: false, message: 'El operador de origen debe sincronizar este cambio.' };
+    }
+    if (queued.status === OUTBOX_STATUS.FAILED) {
+      queued = await syncOutboxService.resumeFailedCustomerOperation(queued.id, {
+        licenseKey, customerId, actorKey: actorHandle.actorKey, isCurrent
+      });
+    }
+    if (!queued || ![OUTBOX_STATUS.PENDING, OUTBOX_STATUS.PROCESSING].includes(queued.status)) {
+      return { success: false, message: 'El estado de la operación cambió. Actualiza el directorio.' };
+    }
+    return dispatchCustomerMutation(queued, customer, actorHandle);
   },
 
   async deleteCustomer(customerId) {

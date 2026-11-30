@@ -35,7 +35,7 @@ El fixture PR338 ejecuta el dispatcher FIN01 v2 real, incluidos el contrato, la 
 4. Aplicar únicamente `20261129143225`. El ancla y el hash impiden reemplazar una definición distinta. El lock timeout acota la espera de DDL a cinco segundos. El `FOR SHARE` del cliente serializa la validación y un archivado concurrente.
 5. Confirmar OID, owner, grants, RLS, posición del guard, detalle del rechazo y registro de migración. Conservar los recibos existentes. Si se necesita revertir, usar una migración correctiva que restaure la definición respaldada mediante `CREATE OR REPLACE` y comprobar de nuevo el catálogo.
 
-La activación productiva está pendiente de esta secuencia. Si un build antiguo recibe el rechazo, puede conservar el pedido protegido sin ofrecer recuperación guiada. Ese comportamiento exige esperar la cobertura del build compatible. Las mutaciones del directorio que agoten el presupuesto automático de reintentos conservan su mensaje, clave y propuesta a disposición de soporte.
+La activación productiva está pendiente de esta secuencia. Si un build antiguo recibe el rechazo, puede conservar el pedido protegido sin ofrecer recuperación guiada. Ese comportamiento exige esperar la cobertura del build compatible. Las mutaciones del directorio que agoten el presupuesto automático de reintentos conservan su mensaje, clave y propuesta para que el operador de origen pueda reanudar la misma operación desde el directorio.
 
 ## Aceptación final de Muse
 

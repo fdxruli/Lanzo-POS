@@ -465,6 +465,20 @@ export const syncOutboxService = {
     );
   },
 
+  async resumeFailedCustomerOperation(id, { licenseKey, customerId, actorKey, isCurrent }) {
+    await assertLocalTenantSyncAccess({ license_key: licenseKey }, { reason: 'outbox_customer_resume' });
+    await ensureOpen();
+    const table = db.table(POS_SYNC_STORES.OUTBOX);
+    return db.transaction('rw', table, async () => {
+      const row = await table.get(id);
+      if (!isCurrent() || row?.status !== OUTBOX_STATUS.FAILED || row.entityType !== SYNC_ENTITY_TYPES.CUSTOMER
+          || row.licenseKey !== licenseKey || row.entityId !== customerId || row.originActorKey !== actorKey) return null;
+      const next = { ...row, status: OUTBOX_STATUS.PENDING, attempts: 0, nextRetryAt: null, claimToken: null, updatedAt: nowIso() };
+      await table.put(next);
+      return next;
+    });
+  },
+
   async scheduleRetry(id, error = null, { licenseKey = null } = {}) {
     return this.markFailed(id, error || new Error('Retry programado'), { retry: true, licenseKey });
   },

@@ -26,6 +26,7 @@ const CustomerCard = memo(({
     isWhatsAppLoading,
     onEdit,
     onDelete,
+    onRetryMutation,
     onViewHistory,
     onAbonar,
     canRegisterAbonos = true,
@@ -178,6 +179,13 @@ const CustomerCard = memo(({
                 />
 
                 <div className="actions-secondary">
+                    {customer.syncStatus === 'pending' && customer.pendingOperationId && onRetryMutation && (
+                        <button type="button" className="ui-button ui-button--ghost ui-button--sm"
+                            onClick={() => onRetryMutation(customer.id)}>
+                            Reintentar sincronización
+                        </button>
+                    )}
+
                     <button
                         type="button"
                         className="ui-button ui-button--ghost ui-button--sm btn-icon-text"

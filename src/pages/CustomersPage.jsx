@@ -769,6 +769,18 @@ export default function CustomersPage() {
     setSearchParams({ tab: 'add' });
   };
 
+  const handleRetryCustomerMutation = async (customerId) => {
+    try {
+      const result = await customerRepository.retryCustomerMutation(customerId);
+      await loadInitialCustomers();
+      showMessageModal(result.success
+        ? (result.pending ? 'El cambio sigue pendiente de confirmación en Cloud.' : 'Cambio confirmado en Cloud.')
+        : result.message);
+    } catch {
+      showMessageModal('No se pudo reanudar la sincronización del cliente.');
+    }
+  };
+
   const handleDeleteCustomer = async (customerId) => {
     if (await showConfirmModal('¿Seguro que quieres eliminar este cliente?', {
       title: 'Eliminar cliente',
@@ -1267,6 +1279,7 @@ export default function CustomersPage() {
                 onRefreshList={loadInitialCustomers}
                 onEdit={handleEditCustomer}
                 onDelete={handleDeleteCustomer}
+                onRetryMutation={handleRetryCustomerMutation}
                 onViewHistory={handleViewHistory}
                 onAbonar={handleOpenAbono}
                 canRegisterAbonos={canRegisterAbonos}

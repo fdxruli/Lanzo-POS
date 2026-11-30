@@ -1737,6 +1737,27 @@ describe('customerRepository IndexedDB integration', () => {
     expect(mocks.cloud.upsertCustomer.mock.calls[1][0].customer.id).toBe(pending.data.id);
   });
 
+  it('lets the originating operator resume an exhausted online mutation with the same identity', async () => {
+    setCloudMode();
+    mocks.cloud.upsertCustomer.mockRejectedValueOnce(new TypeError('Lost response after commit'));
+    const { data } = await customerRepository.saveCustomer({ name: 'Conservar', phone: '5557778888', creditLimit: 0 });
+    const [initial] = mocks.cloud.upsertCustomer.mock.calls[0];
+    await syncOutboxService.markFailed(initial.idempotencyKey, new Error('Retry budget exhausted'), {
+      licenseKey: TEST_LICENSE_KEY, retry: false
+    });
+    mocks.cloud.upsertCustomer.mockResolvedValueOnce({
+      success: true, customer: remoteCustomer(data.id, { name: 'Conservar', server_version: 1 })
+    });
+
+    await expect(customerRepository.retryCustomerMutation(data.id)).resolves.toMatchObject({
+      success: true, data: { id: data.id, syncStatus: 'synced' }
+    });
+    expect(mocks.cloud.upsertCustomer.mock.calls[1][0]).toMatchObject({
+      idempotencyKey: initial.idempotencyKey, expectedVersion: initial.expectedVersion, customer: initial.customer
+    });
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toMatchObject([{ id: initial.idempotencyKey, status: 'synced' }]);
+  });
+
   it('SV-09 reads historical records without sync metadata and cleans version zero only on a controlled save', async () => {
     const historic = {
       id: 'historic-zero', name: 'Histórico', phone: '5554445555', phoneKey: '5554445555',
