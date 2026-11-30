@@ -52,10 +52,19 @@ describe('ECOM.PUBLIC.CUTOVER.1 architecture', () => {
     expect(source).not.toContain('href="/?welcome=1"');
   });
 
-  it('preserves the legacy public router in the administrative entry', async () => {
+  it('loads the public router only in the public navigation branch', async () => {
     const source = await readProjectFile('src/main.jsx');
-    expect(source).toContain("from './router/publicStoreRoutes'");
-    expect(source).toContain('if (isPublicStorePath(window.location.pathname))');
+    const publicBranchStart = source.indexOf('if (isPublicStorePath(window.location.pathname))');
+    const adminBranchStart = source.indexOf('} else {', publicBranchStart);
+    const publicBranch = source.slice(publicBranchStart, adminBranchStart);
+
+    expect(publicBranchStart).toBeGreaterThanOrEqual(0);
+    expect(adminBranchStart).toBeGreaterThan(publicBranchStart);
+    expect(source).toContain("const { publicStoreRoutes } = await import('./router/publicStoreRoutes')");
+    expect(source).not.toMatch(/import\s+\{\s*publicStoreRoutes\s*\}\s+from\s+['"]\.\/router\/publicStoreRoutes['"]/);
+    expect(publicBranch).toContain('renderPublicStore().catch');
+    expect(publicBranch).toContain('updateExistingAdminWorkerOnPublicRoute()');
+    expect(publicBranch).not.toMatch(/installAdminPwaDocument\(|startAdminInstallPromptCapture\(|startAdminServiceWorker\(/);
   });
 
   it('preserves all public route registrations', async () => {
