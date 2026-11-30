@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({
   cloud: { upsertCustomer: vi.fn(), deleteCustomer: vi.fn(), migrateLocalCustomers: vi.fn(), pullCustomerSnapshot: vi.fn(), pullCustomerChanges: vi.fn(), negotiateSnapshotProtocol: vi.fn() },
   creditCloud: { pullCreditChanges: vi.fn(), migrateLocalCredit: vi.fn() },
   orchestrator: { registerEntitySyncHandler: vi.fn(), pullIncremental: vi.fn() },
-  actorPermission: { allowed: true, actorType: 'admin' }
+  actorPermission: { allowed: true, actorType: 'admin' },
+  denyImmediateLease: false
 }));
 
 vi.mock('../customerCloudRepository', () => ({ customerCloudRepository: mocks.cloud }));
@@ -25,7 +26,12 @@ vi.mock('../../auth/actorRuntimeController', async (importOriginal) => {
 });
 vi.mock('../../tenant/localTenantGuard', () => ({
   assertLocalTenantSyncAccess: vi.fn(async () => ({ status: 'pass' })),
-  runWithLocalTenantSyncLease: async (_source, _options, operation) => operation(),
+  runWithLocalTenantSyncLease: async (_source, options, operation) => {
+    if (mocks.denyImmediateLease && options.reason === 'customer_immediate_dispatch') {
+      throw new Error('Tenant context changed before claim');
+    }
+    return operation();
+  },
   isLocalTenantAccessError: (error) => String(error?.code || '').startsWith('LOCAL_TENANT_')
 }));
 vi.mock('../../../hooks/useDismissibleHistoryLayer', () => ({
@@ -283,6 +289,7 @@ beforeEach(async () => {
   mocks.creditCloud.migrateLocalCredit.mockReset();
   mocks.orchestrator.registerEntitySyncHandler.mockClear();
   mocks.orchestrator.pullIncremental.mockReset().mockResolvedValue(undefined);
+  mocks.denyImmediateLease = false;
   mocks.actorPermission.allowed = true;
   mocks.actorPermission.actorType = 'admin';
 });
@@ -1603,6 +1610,17 @@ describe('customerRepository IndexedDB integration', () => {
     expect(result).toMatchObject({ success: true, data: { syncStatus: 'synced' } });
     expect(remote).toHaveBeenCalledOnce();
     expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toMatchObject([{ status: 'synced' }]);
+  });
+
+  it('keeps a saved online mutation pending when the tenant lease closes before claim', async () => {
+    setCloudMode();
+    mocks.denyImmediateLease = true;
+    const result = await customerRepository.saveCustomer({ name: 'Antes del claim', phone: '5552223333', creditLimit: 0 });
+    expect(result).toMatchObject({ success: true, pending: true, data: { syncStatus: 'pending' } });
+    expect(mocks.cloud.upsertCustomer).not.toHaveBeenCalled();
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toMatchObject([
+      { status: 'pending', entityId: result.data.id, idempotencyKey: result.data.pendingOperationId }
+    ]);
   });
 
   it('reclaims an expired online claim without applying its late ACK or changing the key', async () => {

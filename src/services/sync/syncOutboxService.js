@@ -573,9 +573,10 @@ export const syncOutboxService = {
       const updated = await Promise.all(rows.map((row) => db.table(POS_SYNC_STORES.OUTBOX)
         .where('id').equals(row.id)
         .and((current) => current.licenseKey === licenseKey && current.status === OUTBOX_STATUS.PROCESSING
-          && current.updatedAt === row.updatedAt)
+          && current.updatedAt === row.updatedAt && current.claimToken === row.claimToken)
         .modify({
           status: OUTBOX_STATUS.PENDING,
+          claimToken: null,
           updatedAt: nowIso(),
           lastError: 'Operación regresada a pending por timeout local.'
         })));

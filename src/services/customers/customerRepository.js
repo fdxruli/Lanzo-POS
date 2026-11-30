@@ -257,6 +257,7 @@ const dispatchCustomerMutation = async (queued, customer, actorHandle) => {
   const isCurrent = () => {
     try { assertCurrent(); return true; } catch { return false; }
   };
+  // The command is already durable even if local tenant access changes before claim.
   return runWithLocalTenantSyncLease({ license_key: licenseKey }, { reason: 'customer_immediate_dispatch' }, async () => {
     let claim;
     try {
@@ -286,7 +287,7 @@ const dispatchCustomerMutation = async (queued, customer, actorHandle) => {
       // Requeue the same message after an ambiguous response. A crash leaves the claim for expiry.
       return pending;
     }
-  });
+  }).catch(() => pending);
 };
 
 export const customerRepository = {
