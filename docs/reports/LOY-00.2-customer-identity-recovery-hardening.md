@@ -52,3 +52,17 @@ La activación productiva está pendiente de esta secuencia. Si un build antiguo
 5. Cambiar de actor o dispositivo con un resultado indeterminado y comprobar que la nueva sesión no se atribuya la operación ni pueda modificar el pedido protegido.
 
 [Roadmap](../loyalty/ROADMAP.md) · [Hallazgos](../loyalty/FINDINGS-REGISTER.md) · [Contratos](../loyalty/TRANSACTIONAL-CONTRACTS.md)
+
+## Cierre de presupuesto PWA y regresión diferencial · PR #612
+
+La comparación reproducible con Node 24, el lockfile del PR y configuración Supabase sintética separa el problema previo del cambio del PR. La BASE `21de9d4cc761161ad7e2961298da92c4371f80d3` precargaba 6 915 518 bytes; el HEAD previo `117a466f4bedf915cc686498923fd86124308d87` precargaba 6 919 225 bytes. Ambos superaban el tope vigente de 6 510 000; el delta del PR era de 3 707 bytes. El fallo de presupuesto ya existía en BASE.
+
+La causa principal era el arranque administrativo: `main.jsx` importaba las rutas públicas de forma estática, aunque sus solicitudes usan `NetworkOnly`. Eso arrastraba código y estilos de tienda al precache POS. El lector de cámara también importaba el barrel raíz de ZXing, que mantenía las familias de decodificadores no solicitadas por los escáneres productivos.
+
+La corrección carga `publicStoreRoutes` solo en la rama pública y conserva una alerta accesible cuando no puede cargar esa ruta. El lector del POS toma de ZXing solo UPC/EAN, Code 39, Code 128, ITF, RSS-14 y QR; conserva el modo `TRY_HARDER` y la lectura offline. La auditoría de arranque identificó tres chunks compartidos necesarios (`big`, `businessType`, `ecommerceWholesalePricing`), que quedaron en el cierre estático precacheado.
+
+El build administrativo precarga 43 recursos (32 JavaScript) por **6 311 477 bytes**, con **198 523 bytes** bajo el límite. La reducción respecto al HEAD previo del PR es de 607 748 bytes. El build, la auditoría de 31 recursos de arranque y la auditoría de dependencias offline del bot pasan. También pasan el build de tienda y 102 pruebas focalizadas (ocho archivos). ESLint no encontró errores; conserva dos warnings `no-unused-vars` preexistentes en `ScannerModal.jsx`.
+
+El comparador Shared Terminal `46513351203` tuvo un timeout aislado de 15 segundos en el test de ciclo de vida del modal de producto ecommerce, archivo y componentes no modificados por el PR. La repetición completa siguiente del candidato pasó; las dos repeticiones de BASE y 350 repeticiones enfocadas del candidato también pasaron. No se cambió el timeout ni el test. La validación de workflows para el nuevo HEAD del PR queda pendiente de la ejecución disparada por el push.
+
+No se tocaron migraciones ni la base de datos, no se desplegó y el PR permanece abierto en borrador. QA manual de Muse pendiente: arranque POS instalado sin red y rutas Local, acceso público con el worker administrativo ya activo y lectura de EAN-13/QR con el paquete offline.

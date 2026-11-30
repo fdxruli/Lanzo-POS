@@ -308,6 +308,7 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
 
     expect(joined).not.toMatch(/EcommerceOrdersPage|CommercialAIAgentsPage|EcommercePortalPage/);
     expect(joined).not.toMatch(/ScannerModal/);
+    expect(joined).not.toMatch(/PublicStorePage|PublicStoreHomePage|PublicLanzoLandingPage|PublicOrderTrackingPage/);
     expect(inventory.uniqueUrls).not.toContain('build-info.json');
     const botWorkers = inventory.uniqueUrls.filter(url => /bot\.worker-.*\.js$/.test(url));
     expect(botWorkers).toHaveLength(1);
@@ -315,6 +316,22 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     expect(joined).toMatch(/AssistantBot/); // optional execution, intentional offline availability
     const botWorker = await readProjectFile(`dist/${botWorkers[0]}`);
     expect(botWorker).not.toMatch(/tenantRuntimeRouter|LanzoTenantDirectory|supabaseClient/);
+  });
+
+  itWithAdminBuild('keeps public storefront routes outside the administrative precache', async () => {
+    const [inventory, main] = await Promise.all([
+      precacheInventory(),
+      readProjectFile('src/main.jsx'),
+    ]);
+    const precachedSource = inventory.uniqueUrls
+      .filter((url) => /\.(?:js|css)$/.test(url))
+      .map((url) => readFile(path.join(projectRoot, 'dist', url), 'utf8'));
+    const joined = (await Promise.all(precachedSource)).join('\n');
+
+    expect(main).toContain("const { publicStoreRoutes } = await import('./router/publicStoreRoutes')");
+    expect(main).not.toMatch(/import\s+\{\s*publicStoreRoutes\s*\}\s+from\s+['"]\.\/router\/publicStoreRoutes['"]/);
+    expect(inventory.uniqueUrls.join('\n')).not.toMatch(/publicStoreRoutes|PublicStore(?:HomePage|Page)|PublicLanzoLandingPage|PublicOrderTrackingPage/);
+    expect(joined).not.toMatch(/Enlace de tienda no válido|No pudimos identificar la tienda/);
   });
 
   it('defines bounded versioned runtime caches and status-200-only writes', async () => {
