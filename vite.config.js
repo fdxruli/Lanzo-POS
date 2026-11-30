@@ -54,6 +54,7 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/salesCloudShadowService-*.js',
   'assets/index.esm-*.js',
   'assets/posSyncBootstrapAutoCoordinator-*.js',
+  'assets/customerSyncHandler-*.js',
   'assets/customerCreditSyncHandler-*.js',
   'assets/cashSyncHandler-*.js',
   'assets/productStoreRecoveryGuard-*.js',

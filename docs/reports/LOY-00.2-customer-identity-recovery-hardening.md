@@ -27,6 +27,12 @@ El fixture PR338 ejecuta el dispatcher FIN01 v2 real, incluidos el contrato, la 
 | Entrega de apartado | Los escritores especiales consumen la identidad histórica del apartado y producen su propio recibo. Quedan excluidos hasta definir el contrato de elegibilidad correspondiente. |
 | Shadow, Free y Local | Shadow sigue el contrato de réplica del PR #611. Free y Local conservan la autoridad IndexedDB. |
 
+### Precache del arranque administrativo
+
+El Preview de Vercel para `424eac79` emitió `assets/customerSyncHandler-TTdSDmI4.js` como recurso independiente requerido por el arranque. El patrón de precache cubría `posSyncBootstrapAutoCoordinator`, que registra el handler durante el arranque, pero omitía el nombre independiente. El Preview local anterior agrupó el handler dentro de ese coordinador, por lo que su manifiesto sí cubrió la dependencia. El log remoto establece la diferencia de agrupación. El factor ambiental que llevó a Rollup a elegir esa agrupación sigue sin aislarse.
+
+`vite.config.js` incluye el patrón específico `assets/customerSyncHandler-*.js` para cubrir ambas formas de salida. Los límites de caché y las comprobaciones del Service Worker conservan sus valores. [Build de Vercel que detectó la omisión](https://vercel.com/fdxrulis-projects/lanzo-pos/AcmeNJCM8bR6hqzH8NHgdBzWqY8S)
+
 ### Activación
 
 1. Completar los checks del HEAD y obtener autorización para el merge.
