@@ -27,3 +27,18 @@
 El candidato contiene cero migraciones nuevas. El conjunto liberable permanece indefinido hasta validar un contrato Shadow compatible, incluyendo la vinculación venta-cliente-abono-asignación, exclusividad de asignación, límite por evidencia, hash, orden causal y ausencia de efectos Cloud. Ampliar directamente el límite actual permitiría justificar devoluciones con montos cuya procedencia PostgreSQL carece de datos para comprobar.
 
 Una vez acreditado el conjunto exacto de cambios, comparar el ledger efectivo y el catálogo con el overlay candidato. El paquete `loy_stabilization_614` documenta la liberación histórica y su conjunto ya está aplicado. La autorización de liberación deberá preceder al DRY_RUN exacto, la aplicación canónica de las versiones aprobadas, la verificación de ledger y permisos, el merge y la confirmación de POS y Store. El orden entre backend y frontend se determina con el contrato Shadow validado. [Procedimiento canónico](../SUPABASE_CANONICAL_PRODUCTION_MIGRATIONS.md)
+
+## Validaciones ejecutadas
+
+| Validación | Resultado |
+| --- | --- |
+| Suites focalizadas de respaldo, crédito, Cloud, FIN01 y ventas | **PASS** · 701 pruebas en 52 archivos |
+| ESLint de archivos JavaScript modificados | **PASS** · 0 errores y 3 advertencias preexistentes por `console` |
+| Builds locales POS con configuración sintética del gate y Store | **PASS** |
+| Arquitectura PWA sobre los artefactos generados | **PASS** · 23 pruebas. Precache sintético de 6,345,282 bytes y 32 archivos JS. Mayor archivo de 2,613,916 bytes. Límites respectivos de 6,510,000 bytes, 48 JS y 3 MiB. |
+| Pruebas de recibos WhatsApp y comercio electrónico | **FAIL** · 6 fallos reproducidos en el candidato y en BASE |
+| Fixture PostgreSQL Shadow local | **BLOCKED** · conexión rechazada a `127.0.0.1:55847`. Validación de un contrato nuevo **NOT RUN**. |
+| Workflows de GitHub y preview Vercel | En ejecución al publicar el borrador. [PR #618](https://github.com/fdxruli/Lanzo-POS/pull/618) |
+| QA manual Muse y prueba de actualización en navegador local | **NOT RUN** |
+
+Código y artefactos verificados en `9a174b88c1b96d2832573f492ddd9d1cd35d3909`. El commit posterior solo registra esta evidencia.
