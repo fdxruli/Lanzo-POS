@@ -62,6 +62,26 @@ describe('buildAgentPayload deterministic coverage', () => {
     expect(payload.salesStats.totalRevenue).toBeGreaterThan(0);
   });
 
+  it('keeps profitability unknown when a sale has no recorded total or demonstrable line allocation', async () => {
+    const payload = await buildFinancialPayload(start, end, [{
+      id: 'legacy-unknown-total',
+      timestamp: inRange,
+      status: 'completed',
+      items: [{ id: 'product-1', name: 'Producto', quantity: 1, lineTotal: 100, cost: 40 }]
+    }]);
+
+    expect(payload.salesStats).toMatchObject({
+      totalRevenue: 0,
+      totalDiscounts: null,
+      grossProfit: null,
+      grossMarginPct: null,
+      avgTicket: null,
+      projectedMonthly: null,
+      hasUnknownSaleRevenue: true,
+      hasUnknownSaleDiscountEvidence: true
+    });
+  });
+
   it('anonimiza clientes para el proveedor y conserva nombres sólo en localDetails', async () => {
     const customers = Array.from({ length: 12 }, (_, index) => ({
       id: `customer-${index}`,

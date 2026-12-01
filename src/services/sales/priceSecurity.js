@@ -1,10 +1,8 @@
-import {
-    PRICE_DRIFT_TOLERANCE,
-    TOTAL_DRIFT_TOLERANCE
-} from './constants';
+import { PRICE_DRIFT_TOLERANCE } from './constants';
 import { getCartLineId } from '../../utils/cartLineIdentity';
 import { calculateDiscountedTotals } from './discounts';
 import { isCommercialVariantProduct } from '../products/commercialVariants';
+import { Money } from '../../utils/moneyMath';
 
 const toNumber = (value) => {
     const parsed = Number(value);
@@ -160,6 +158,7 @@ export const normalizeAndValidatePricing = async ({
     itemsToProcess,
     total,
     saleDiscount = null,
+    validateProductAvailability = true,
     loadData,
     queryBatchesByProductIdAndActive,
     STORES,
@@ -197,6 +196,16 @@ export const normalizeAndValidatePricing = async ({
         if (!dbProduct) {
             throw new Error(`SEGURIDAD: El producto "${item.name}" (ID: ${realId}) no existe en la BD.`);
         }
+        if (validateProductAvailability && (
+            dbProduct.isActive === false
+            || dbProduct.is_active === false
+            || dbProduct.deletedAt
+            || dbProduct.deleted_at
+            || dbProduct.deletedTimestamp
+            || dbProduct.deleted_timestamp
+        )) {
+            throw new Error(`El producto "${item.name}" ya no está disponible para la venta.`);
+        }
 
         const pricing = resolveAuthoritativePricing(dbProduct, item, calculatePricingDetails);
         const authoritativeModifiers = resolveAuthoritativeModifiers(dbProduct, item);
@@ -231,9 +240,9 @@ export const normalizeAndValidatePricing = async ({
 
     const discountedTotals = calculateDiscountedTotals(authoritativeItems, saleDiscount);
     const expectedFinancialTotal = discountedTotals.total;
-    const totalDifference = Math.abs(expectedFinancialTotal - toNumber(total));
+    const totalsMatchAtCurrencyPrecision = Money.toCents(expectedFinancialTotal) === Money.toCents(total);
 
-    if (securityViolation || totalDifference > TOTAL_DRIFT_TOLERANCE) {
+    if (securityViolation || !totalsMatchAtCurrencyPrecision) {
         throw new Error(`ALERTA DE SEGURIDAD CRITICA\n\nSe detecto una inconsistencia en los precios o descuentos.\n\nSubtotal Real: $${calculatedGrossTotal.toFixed(2)}\nTotal Esperado: $${expectedFinancialTotal.toFixed(2)}\nTotal Recibido: $${toNumber(total).toFixed(2)}\n\nLa venta ha sido bloqueada por seguridad. Por favor recarga el carrito.`);
     }
 

@@ -1,7 +1,6 @@
 import { db, STORES } from './db/dexie';
-import { isFinanciallyClosedSale } from './sales/financialStats';
-import { Money } from '../utils/moneyMath';
-import { getFinancialQuality, getLineRevenue, isMissingUnitCost, normalizeFinancialNumber } from './sales/financialPolicy';
+import { buildDailyStatsFromSales, isFinanciallyClosedSale } from './sales/financialStats';
+import { getLineCostSnapshot, normalizeFinancialNumber } from './sales/financialPolicy';
 
 const DEFAULT_REBUILD_WINDOW_DAYS = 30;
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
@@ -91,80 +90,21 @@ const loadSalesForRebuild = async ({ fullHistory, startIso, endIso }) => {
 };
 
 const buildDailyStatsFromTicketHistory = (sales = []) => {
-  const dailyMap = new Map();
-  let processedOrders = 0;
-  let anomaliesFound = 0;
-
-  (sales || []).forEach((sale) => {
-    if (!isFinanciallyClosedSale(sale)) return;
-    if (!sale?.timestamp || Number.isNaN(Date.parse(sale.timestamp))) return;
-
-    processedOrders += 1;
-
-    const dateKey = toIsoDateKey(sale.timestamp);
-    if (!dailyMap.has(dateKey)) {
-      dailyMap.set(dateKey, {
-        id: dateKey,
-        date: dateKey,
-        revenue: Money.init(0),
-        validRevenue: Money.init(0),
-        unconfirmedRevenue: Money.init(0),
-        unreliableProfitDueToMissingCosts: Money.init(0),
-        profit: Money.init(0),
-        orders: 0,
-        itemsSold: Money.init(0),
-        hasMissingCosts: false
-      });
-    }
-
-    const dayStat = dailyMap.get(dateKey);
-    dayStat.revenue = Money.add(dayStat.revenue, normalizeFinancialNumber(sale.total || 0));
-    dayStat.orders += 1;
-
-    if (!Array.isArray(sale.items)) return;
-
-    sale.items.forEach((item) => {
-      const qty = Money.init(item?.quantity || 0);
-      const qtyNumber = Number(qty.round(3).toString());
-      const lineRevenue = getLineRevenue(item);
-      const rawCost = item?.cost;
-      const unitCost = normalizeFinancialNumber(rawCost);
-
-      dayStat.itemsSold = Money.add(dayStat.itemsSold, qty);
-
-      if (isMissingUnitCost(rawCost)) {
-        dayStat.hasMissingCosts = true;
-        dayStat.unconfirmedRevenue = Money.add(dayStat.unconfirmedRevenue, lineRevenue);
-        dayStat.unreliableProfitDueToMissingCosts = Money.add(
-          dayStat.unreliableProfitDueToMissingCosts,
-          lineRevenue
-        );
-        anomaliesFound += qtyNumber > 0 ? qtyNumber : 0;
-        return;
-      }
-
-      const lineCost = Money.multiply(unitCost, qty);
-      dayStat.validRevenue = Money.add(dayStat.validRevenue, lineRevenue);
-      dayStat.profit = Money.add(dayStat.profit, Money.subtract(lineRevenue, lineCost));
-    });
-  });
-
+  const eligibleSales = (sales || []).filter((sale) => (
+    isFinanciallyClosedSale(sale)
+    && sale?.timestamp
+    && !Number.isNaN(Date.parse(sale.timestamp))
+  ));
+  const anomaliesFound = eligibleSales.reduce((sum, sale) => sum + (Array.isArray(sale.items)
+    ? sale.items.reduce((itemSum, item) => {
+      if (getLineCostSnapshot(item || {}).isKnown) return itemSum;
+      return itemSum + Math.max(0, normalizeFinancialNumber(item?.quantity ?? item?.qty ?? 0));
+    }, 0)
+    : 0), 0);
   return {
-    processedOrders,
+    processedOrders: eligibleSales.length,
     anomaliesFound,
-    dailyStats: Array.from(dailyMap.values()).map((stat) => ({
-      ...stat,
-      revenue: Money.toNumber(stat.revenue),
-      validRevenue: Money.toNumber(stat.validRevenue),
-      unconfirmedRevenue: Money.toNumber(stat.unconfirmedRevenue),
-      unreliableProfitDueToMissingCosts: Money.toNumber(stat.unreliableProfitDueToMissingCosts),
-      profit: Money.toNumber(stat.profit),
-      itemsSold: Number(stat.itemsSold.round(3).toString()),
-      ...getFinancialQuality(
-        Money.toNumber(stat.validRevenue),
-        Money.toNumber(stat.unconfirmedRevenue)
-      )
-    }))
+    dailyStats: buildDailyStatsFromSales(eligibleSales)
   };
 };
 

@@ -30,7 +30,11 @@ import {
     restaurantCloudTableTerminalBlockedResult
 } from '../restaurant/restaurantCloudTableGuards';
 import { normalizeStableSaleTimestamp } from './stableSaleTimestamp';
-import { normalizeRestaurantSplitPaymentMethod } from './paymentMethodContract';
+import {
+    getExplicitSalePaymentRows,
+    getExplicitSalePaymentSource,
+    normalizeRestaurantSplitPaymentMethod
+} from './paymentMethodContract';
 import { getPharmacyClassification, isSpecialPharmacyProduct } from '../../utils/pharmacyClassification';
 import {
   createFinancialNotificationResult,
@@ -156,44 +160,47 @@ const resolveStableSaleTimestamp = async ({
 };
 
 const deriveLocalPaymentStatus = ({ total, amountPaid, balanceDue, paymentMethod, payments = [] } = {}) => {
-    const totalAmount = Money.toNumber(Money.init(total));
-    const paidAmount = Money.toNumber(Money.init(amountPaid));
-    const creditAmount = Money.toNumber(Money.init(balanceDue));
+    const totalAmount = Money.init(total);
+    const paidAmount = Money.init(amountPaid);
+    const creditAmount = Money.init(balanceDue);
+    const totalCents = Money.toCents(totalAmount);
+    const paidCents = Money.toCents(paidAmount);
+    const creditCents = Money.toCents(creditAmount);
     const method = normalizeRestaurantSplitPaymentMethod(paymentMethod);
-    if (Math.abs(totalAmount - paidAmount - creditAmount) > 0.01) return null;
+    if (Money.toCents(Money.add(paidAmount, creditAmount)) !== totalCents) return null;
 
     if (Array.isArray(payments) && payments.length > 0) {
-        let paymentTotal = 0;
-        let paidTenderTotal = 0;
+        let paymentTotal = Money.init(0);
+        let paidTenderTotal = Money.init(0);
         let hasCredit = false;
         let hasPaidTender = false;
         for (const payment of payments) {
             const paymentMethodCanonical = normalizeRestaurantSplitPaymentMethod(payment?.method);
-            const amount = Number(payment?.amount);
-            if (!paymentMethodCanonical || !Number.isFinite(amount) || amount <= 0) return null;
-            paymentTotal += amount;
+            let amount;
+            try { amount = Money.init(payment?.amount); } catch { return null; }
+            if (!paymentMethodCanonical || amount.lte(0)) return null;
+            paymentTotal = Money.add(paymentTotal, amount);
             if (paymentMethodCanonical === 'credit') {
                 hasCredit = true;
             } else if (['cash', 'card', 'transfer'].includes(paymentMethodCanonical)) {
                 hasPaidTender = true;
-                paidTenderTotal += amount;
+                paidTenderTotal = Money.add(paidTenderTotal, amount);
             }
             else return null;
         }
-        if (Math.abs(paidTenderTotal - paidAmount) > 0.01) return null;
-        if (hasCredit && Math.abs(paymentTotal - totalAmount) > 0.01) return null;
-        if (!hasCredit && Math.abs(paymentTotal - paidAmount) > 0.01) return null;
-        if (!hasCredit && Math.abs(creditAmount) <= 0.01
-            && Math.abs(paidAmount - totalAmount) <= 0.01) return 'paid';
-        if (hasCredit && !hasPaidTender && paidAmount <= 0.01) return 'credit_pending';
-        if ((hasCredit || (method === 'credit' && creditAmount > 0.01)) && hasPaidTender) return 'partial';
+        if (Money.toCents(paidTenderTotal) !== paidCents) return null;
+        if (hasCredit && Money.toCents(paymentTotal) !== totalCents) return null;
+        if (!hasCredit && Money.toCents(paymentTotal) !== paidCents) return null;
+        if (!hasCredit && creditCents === 0 && paidCents === totalCents) return 'paid';
+        if (hasCredit && !hasPaidTender && paidCents === 0) return 'credit_pending';
+        if ((hasCredit || (method === 'credit' && creditCents > 0)) && hasPaidTender) return 'partial';
         return null;
     }
 
-    if (Math.abs(creditAmount) <= 0.01 && Math.abs(paidAmount - totalAmount) <= 0.01
+    if (creditCents === 0 && paidCents === totalCents
         && ['cash', 'card', 'transfer'].includes(method)) return 'paid';
-    if (creditAmount > 0.01 && method === 'credit') {
-        return paidAmount > 0.01 ? 'partial' : 'credit_pending';
+    if (creditCents > 0 && method === 'credit') {
+        return paidCents > 0 ? 'partial' : 'credit_pending';
     }
     return null;
 };
@@ -546,6 +553,10 @@ export const processSaleCore = async ({
                 itemsToProcess,
                 total,
                 saleDiscount,
+                // Local/Free trusts the refreshed local catalog status. Cloud
+                // checks availability in its PostgreSQL writer, not a possibly
+                // stale local directory snapshot.
+                validateProductAvailability: !cloudCashierDecision?.useCloud,
                 loadData,
                 queryBatchesByProductIdAndActive,
                 STORES,
@@ -567,8 +578,7 @@ export const processSaleCore = async ({
                 throw new Error('El total de la venta no puede ser negativo.');
             }
 
-            const totalDiff = Math.abs(Number(Money.subtract(totalFrontendNum, totalNum)));
-            if (totalDiff > 0.05) {
+            if (Money.toCents(totalFrontendNum) !== Money.toCents(totalNum)) {
                 throw new Error(`El total final no cuadra con los descuentos aplicados. Total esperado: $${Money.toNumber(totalNum).toFixed(2)}.`);
             }
         } catch (e) {
@@ -589,8 +599,7 @@ export const processSaleCore = async ({
                 throw new Error('Los valores financieros no pueden ser negativos.');
             }
 
-            const balanceDiff = Math.abs(Number(Money.add(abonoSeguro, saldoSeguro)) - Number(totalNum));
-            if (balanceDiff > 0.05) {
+            if (Money.toCents(Money.add(abonoSeguro, saldoSeguro)) !== Money.toCents(totalNum)) {
                 throw new Error(`Inconsistencia financiera: El abono y el saldo no cuadran con el total exacto de la venta ($${Number(totalNum).toFixed(2)}).`);
             }
             saldoSeguro = Money.sub(totalNum, abonoSeguro);
@@ -678,6 +687,15 @@ export const processSaleCore = async ({
             initialPaid: Money.toExactString(abonoSeguro),
             saleId
         });
+        if (!cloudCashierDecision?.useCloud) {
+            const explicitSource = getExplicitSalePaymentSource(safePaymentData);
+            const explicitRows = getExplicitSalePaymentRows(safePaymentData);
+            if (explicitSource !== null && explicitRows?.length !== explicitSource.length) {
+                const error = new Error('Una o más partidas del pago son inválidas. No se registró la venta.');
+                error.code = 'INVALID_PAYMENT_BREAKDOWN';
+                throw error;
+            }
+        }
         const localPaymentStatus = deriveLocalPaymentStatus({
             total: totalNum,
             amountPaid: abonoSeguro,
@@ -685,6 +703,22 @@ export const processSaleCore = async ({
             paymentMethod: safePaymentData.paymentMethod,
             payments: localPaymentSnapshot || []
         });
+        const legacyFullyPaidCreditWithoutTender = !localPaymentSnapshot?.length
+            && normalizeRestaurantSplitPaymentMethod(safePaymentData.paymentMethod) === 'credit'
+            && Money.toCents(abonoSeguro) === Money.toCents(totalNum)
+            && Money.toCents(saldoSeguro) === 0;
+        if (!cloudCashierDecision?.useCloud && !localPaymentStatus && !legacyFullyPaidCreditWithoutTender) {
+            const error = new Error('Los pagos registrados no cuadran con el total y el saldo pendiente. No se registró la venta.');
+            error.code = 'PAYMENT_BREAKDOWN_MISMATCH';
+            throw error;
+        }
+        const localTenderTotals = (localPaymentSnapshot || []).reduce((totals, payment) => {
+            if (normalizeRestaurantSplitPaymentMethod(payment.method) === 'credit') return totals;
+            return {
+                received: Money.add(totals.received, payment.received_amount ?? payment.amount ?? 0),
+                change: Money.add(totals.change, payment.change_amount ?? 0)
+            };
+        }, { received: Money.init(0), change: Money.init(0) });
 
         const sale = {
             id: saleId,
@@ -708,6 +742,8 @@ export const processSaleCore = async ({
                     || safePaymentData.partialPaymentMethod
                     || null,
                 payments: localPaymentSnapshot,
+                receivedAmount: legacyFullyPaidCreditWithoutTender ? null : Money.toExactString(localTenderTotals.received),
+                changeAmount: legacyFullyPaidCreditWithoutTender ? null : Money.toExactString(localTenderTotals.change),
                 ...(localPaymentStatus ? { paymentStatus: localPaymentStatus } : {})
             }),
             cash_session_id: safePaymentData.cashSessionId || safePaymentData.cash_session_id || null,

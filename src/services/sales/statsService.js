@@ -4,70 +4,47 @@ import {
     initDB
 } from '../database';
 import { roundCurrency } from '../utils';
-import { isFinanciallyClosedSale } from './financialStats';
-import { getFinancialQuality, getLineRevenue, isMissingUnitCost, normalizeFinancialNumber } from './financialPolicy';
+import { buildDailyStatsFromSales } from './financialStats';
+import { getFinancialQuality } from './financialPolicy';
 
 export const updateDailyStats = async (sale) => {
-    if (!isFinanciallyClosedSale(sale)) return;
+    const [saleDayStat] = buildDailyStatsFromSales([sale]);
+    if (!saleDayStat) return;
 
-    const dateKey = new Date(sale.timestamp).toISOString().split('T')[0];
+    const dateKey = saleDayStat.id;
     const db = await initDB();
-    const saleTotal = normalizeFinancialNumber(sale.total || 0);
-
-    let saleProfit = 0;
-    let validRevenue = 0;
-    let unconfirmedRevenue = 0;
-    let unreliableProfitDueToMissingCosts = 0;
-    let hasMissingCosts = false;
-
-    sale.items.forEach(item => {
-        const itemRevenue = Number(getLineRevenue(item).round(2).toString());
-
-        if (isMissingUnitCost(item.cost)) {
-            hasMissingCosts = true;
-            unconfirmedRevenue += itemRevenue;
-            unreliableProfitDueToMissingCosts += itemRevenue;
-            return;
-        }
-
-        validRevenue += itemRevenue;
-        const itemCost = roundCurrency(normalizeFinancialNumber(item.cost) * normalizeFinancialNumber(item.quantity || 0));
-        const profitUnitario = roundCurrency(itemRevenue - itemCost);
-        saleProfit += profitUnitario;
-    });
-
-    const itemsCount = sale.items.reduce((acc, i) => acc + i.quantity, 0);
 
     await db.transaction('rw', STORES.DAILY_STATS, async () => {
         const existing = await db.table(STORES.DAILY_STATS).get(dateKey);
 
         if (existing) {
             await db.table(STORES.DAILY_STATS).where('id').equals(dateKey).modify(stat => {
-                stat.revenue = roundCurrency(stat.revenue + saleTotal);
-                stat.profit = roundCurrency(stat.profit + saleProfit);
-                stat.validRevenue = roundCurrency((stat.validRevenue || 0) + validRevenue);
-                stat.unconfirmedRevenue = roundCurrency((stat.unconfirmedRevenue || 0) + unconfirmedRevenue);
+                stat.revenue = roundCurrency(stat.revenue + saleDayStat.revenue);
+                stat.profit = roundCurrency(stat.profit + saleDayStat.profit);
+                stat.validRevenue = roundCurrency((stat.validRevenue || 0) + saleDayStat.validRevenue);
+                stat.unconfirmedRevenue = roundCurrency((stat.unconfirmedRevenue || 0) + saleDayStat.unconfirmedRevenue);
                 stat.unreliableProfitDueToMissingCosts = roundCurrency(
-                    (stat.unreliableProfitDueToMissingCosts || 0) + unreliableProfitDueToMissingCosts
+                    (stat.unreliableProfitDueToMissingCosts || 0) + saleDayStat.unreliableProfitDueToMissingCosts
                 );
                 stat.orders += 1;
-                stat.itemsSold += itemsCount;
-                if (hasMissingCosts) stat.hasMissingCosts = true;
+                stat.itemsSold = Number((stat.itemsSold + saleDayStat.itemsSold).toFixed(3));
+                stat.hasMissingCosts = Boolean(stat.hasMissingCosts || saleDayStat.hasMissingCosts);
+                stat.hasUnknownRevenueAttribution = Boolean(
+                    stat.hasUnknownRevenueAttribution || saleDayStat.hasUnknownRevenueAttribution
+                );
+                stat.unknownRevenueAttributionSales = (stat.unknownRevenueAttributionSales || 0)
+                    + saleDayStat.unknownRevenueAttributionSales;
+                stat.hasUnknownSaleRevenue = Boolean(stat.hasUnknownSaleRevenue || saleDayStat.hasUnknownSaleRevenue);
+                stat.unknownSaleRevenueSales = (stat.unknownSaleRevenueSales || 0)
+                    + saleDayStat.unknownSaleRevenueSales;
                 Object.assign(stat, getFinancialQuality(stat.validRevenue || 0, stat.unconfirmedRevenue || 0));
             });
         } else {
             await db.table(STORES.DAILY_STATS).add({
                 id: dateKey,
                 date: dateKey,
-                revenue: saleTotal,
-                validRevenue,
-                unconfirmedRevenue,
-                unreliableProfitDueToMissingCosts,
-                profit: saleProfit,
-                orders: 1,
-                itemsSold: itemsCount,
-                hasMissingCosts,
-                ...getFinancialQuality(validRevenue, unconfirmedRevenue)
+                ...saleDayStat,
+                ...getFinancialQuality(saleDayStat.validRevenue, saleDayStat.unconfirmedRevenue)
             });
         }
     });
@@ -85,7 +62,9 @@ export const getFastDashboardStats = async () => {
             acc.totalUnreliableProfitDueToMissingCosts + (day.unreliableProfitDueToMissingCosts || 0),
         totalOrders: acc.totalOrders + day.orders,
         totalItemsSold: acc.totalItemsSold + day.itemsSold,
-        hasMissingCosts: acc.hasMissingCosts || day.hasMissingCosts
+        hasMissingCosts: acc.hasMissingCosts || day.hasMissingCosts,
+        hasUnknownRevenueAttribution: acc.hasUnknownRevenueAttribution || day.hasUnknownRevenueAttribution,
+        hasUnknownSaleRevenue: acc.hasUnknownSaleRevenue || day.hasUnknownSaleRevenue
     }), {
         totalRevenue: 0,
         totalNetProfit: 0,
@@ -94,6 +73,8 @@ export const getFastDashboardStats = async () => {
         totalUnreliableProfitDueToMissingCosts: 0,
         totalOrders: 0,
         totalItemsSold: 0,
-        hasMissingCosts: false
+        hasMissingCosts: false,
+        hasUnknownRevenueAttribution: false,
+        hasUnknownSaleRevenue: false
     });
 };

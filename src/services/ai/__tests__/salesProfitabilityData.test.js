@@ -140,6 +140,81 @@ describe('sales profitability data', () => {
     });
   });
 
+  it('keeps captured cost known while line profit is incomplete from unknown discount attribution', () => {
+    const line = normalizeSalesProfitLine({
+      sale_id: 'sale-unknown-discount',
+      product_id: 'product-a',
+      quantity: 1,
+      line_total: 60,
+      attributed_line_total: null,
+      sale_discount_allocated: null,
+      discount_allocation_status: 'unknown',
+      movement_cost: 30,
+      cogs: 30,
+      cost_source: 'inventory_movement',
+      profit_status: 'incomplete'
+    });
+
+    expect(line).toMatchObject({
+      lineTotal: null,
+      recordedLineTotal: 60,
+      allocationStatus: 'unknown',
+      allocationUnknown: true,
+      lineCost: 30,
+      costKnown: true,
+      costStatus: 'definitive',
+      profitStatus: 'incomplete'
+    });
+  });
+
+  it('reports discount attribution coverage independently from cost coverage', () => {
+    const dataset = buildSalesProfitabilityDataset({
+      history: {
+        rows: [{
+          sale_id: 'sale-unknown-discount', status: 'closed', total: 90,
+          items_count: 1, items_quantity: 1
+        }],
+        paginationComplete: true,
+        sourceComplete: true,
+        sourceMode: 'cloud_final',
+        warnings: []
+      },
+      profit: {
+        rows: [{
+          sale_id: 'sale-unknown-discount', product_id: 'product-a', product_name: 'A',
+          quantity: 1, line_total: 60, attributed_line_total: null,
+          discount_allocation_status: 'unknown', movement_cost: 30, cogs: 30,
+          cost_source: 'inventory_movement', profit_status: 'incomplete'
+        }],
+        paginationComplete: true,
+        sourceComplete: true,
+        sourceMode: 'cloud_final',
+        warnings: []
+      },
+      queryRange: {}
+    });
+
+    expect(dataset.metadata).toMatchObject({
+      detailComplete: true,
+      costComplete: true,
+      costStatus: 'definitive',
+      costCoverage: null,
+      unknownRevenueAttributionLines: 1,
+      revenueAttributionComplete: false,
+      profitabilityComplete: false
+    });
+    expect(dataset.metadata.products[0]).toMatchObject({
+      netSales: null,
+      knownNetSales: 0,
+      knownCost: 30,
+      knownSales: 0,
+      missingCostLines: 0,
+      unknownRevenueAttributionLines: 1,
+      hasUnknownRevenueAttribution: true
+    });
+    expect(dataset.metadata).toMatchObject({ detailedSales: null, knownDetailedSales: 0 });
+  });
+
   it('never treats cogs zero as real cost when cost source is missing', () => {
     expect(normalizeSalesProfitLine({
       quantity: 2,

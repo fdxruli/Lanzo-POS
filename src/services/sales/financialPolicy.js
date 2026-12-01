@@ -1,4 +1,5 @@
 import { Money } from '../../utils/moneyMath';
+import Big from 'big.js';
 
 export const FINANCIAL_QUALITY_THRESHOLDS = Object.freeze({
   WARNING_MISSING_REVENUE_PCT: 10,
@@ -44,7 +45,33 @@ export const isMissingUnitCost = (cost) => {
   if (cost === null || cost === undefined || cost === '') return true;
 
   const numericCost = normalizeFinancialNumber(cost, Number.NaN);
+  // Keep the generic analytics contract fail-closed: zero is only known when
+  // the sale or movement explicitly records that it was captured.
   return !Number.isFinite(numericCost) || numericCost <= 0;
+};
+
+const hasCapturedZeroCost = (item = {}) => {
+  if (item.costCapturedAtSale === true || item.cost_captured_at_sale === true) return true;
+  const source = item.costSource ?? item.cost_source;
+  return ['receipt', 'catalog_at_receipt', 'catalog_at_sale', 'lot_at_sale']
+    .includes(String(source || '').toLowerCase());
+};
+
+export const getLineCostSnapshot = (item = {}) => {
+  const hasCapturedTotal = Object.hasOwn(item, 'inventoryCostTotal') || Object.hasOwn(item, 'inventory_cost_total');
+  const rawValue = hasCapturedTotal
+    ? (Object.hasOwn(item, 'inventoryCostTotal') ? item.inventoryCostTotal : item.inventory_cost_total)
+    : (item.cost ?? item.unitCost ?? item.unit_cost ?? item.cost_snapshot ?? item.costPrice ?? item.cost_price);
+  const amount = normalizeFinancialNumber(rawValue, Number.NaN);
+  const hasExplicitTotal = hasCapturedTotal && rawValue !== null && rawValue !== undefined && rawValue !== '';
+  return {
+    rawValue,
+    amount,
+    isTotal: hasCapturedTotal,
+    isKnown: Number.isFinite(amount) && amount >= 0 && (
+      amount > 0 || hasExplicitTotal || (!hasCapturedTotal && hasCapturedZeroCost(item))
+    )
+  };
 };
 
 const isClosedSale = (sale = {}) => sale.status === SALE_STATUS.CLOSED || sale.status === 'completed';
@@ -53,8 +80,13 @@ const isCancelledSale = (sale = {}) => sale.status === SALE_STATUS.CANCELLED;
 const getLineSubtotal = (item = {}) => {
   if (item.exactTotal !== undefined && item.exactTotal !== null) return Money.init(normalizeFinancialNumber(item.exactTotal));
   if (item.lineSubtotal !== undefined && item.lineSubtotal !== null) return Money.init(normalizeFinancialNumber(item.lineSubtotal));
+  if (item.exact_total !== undefined && item.exact_total !== null) return Money.init(normalizeFinancialNumber(item.exact_total));
+  if (item.line_subtotal !== undefined && item.line_subtotal !== null) return Money.init(normalizeFinancialNumber(item.line_subtotal));
   if (item.subtotal !== undefined && item.subtotal !== null) return Money.init(normalizeFinancialNumber(item.subtotal));
-  return Money.multiply(normalizeFinancialNumber(item.price || 0), normalizeFinancialNumber(item.quantity || 0));
+  return Money.multiply(
+    normalizeFinancialNumber(item.price ?? item.unitPrice ?? item.unit_price ?? 0),
+    normalizeFinancialNumber(item.quantity ?? item.qty ?? 0)
+  );
 };
 
 const getLineDiscount = (item = {}) => {
@@ -65,11 +97,208 @@ const getLineDiscount = (item = {}) => {
 export const getLineRevenue = (item = {}) => {
   if (item.lineTotal !== undefined && item.lineTotal !== null) return Money.init(normalizeFinancialNumber(item.lineTotal));
   if (item.line_total !== undefined && item.line_total !== null) return Money.init(normalizeFinancialNumber(item.line_total));
+  if (item.total !== undefined && item.total !== null) return Money.init(normalizeFinancialNumber(item.total));
 
   const subtotal = getLineSubtotal(item);
   const discount = getLineDiscount(item);
   const net = Money.subtract(subtotal, discount);
   return net.lt(0) ? Money.init(0) : net;
+};
+
+const hasValue = (value) => value !== undefined && value !== null && value !== '';
+
+const getExplicitDiscountAmount = (value) => {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return hasValue(value.amount) ? value.amount : undefined;
+  }
+  return hasValue(value) ? value : undefined;
+};
+
+const getSaleLevelDiscountSnapshot = (sale = {}) => {
+  const explicitGlobalDiscount = [
+    sale.saleDiscount?.amount,
+    sale.sale_discount?.amount,
+    sale.discount?.amount,
+    sale.saleDiscountAmount,
+    sale.sale_discount_amount,
+    sale.metadata?.discount?.amount,
+    sale.metadata?.saleDiscount?.amount,
+    sale.metadata?.sale_discount?.amount
+  ].find(hasValue);
+
+  if (hasValue(explicitGlobalDiscount)) {
+    const amount = normalizeFinancialNumber(explicitGlobalDiscount, Number.NaN);
+    if (!Number.isFinite(amount) || amount < 0) return { known: false, amountCents: null };
+
+    const totalDiscountRaw = sale.discountTotal ?? sale.discount_total;
+    const lineDiscountRaw = [
+      sale.lineDiscountTotal,
+      sale.line_discount_total,
+      sale.metadata?.lineDiscountTotal,
+      sale.metadata?.line_discount_total
+    ].find(hasValue);
+    if (hasValue(totalDiscountRaw) && hasValue(lineDiscountRaw)) {
+      const totalValue = normalizeFinancialNumber(totalDiscountRaw, Number.NaN);
+      const lineValue = normalizeFinancialNumber(lineDiscountRaw, Number.NaN);
+      if (!Number.isFinite(totalValue) || totalValue < 0 || !Number.isFinite(lineValue) || lineValue < 0) {
+        return { known: false, amountCents: null };
+      }
+      const totalCents = Money.toCents(totalValue);
+      const lineCents = Money.toCents(lineValue);
+      if (totalCents !== Money.toCents(amount) + lineCents) return { known: false, amountCents: null };
+    }
+    return { known: true, amountCents: Money.toCents(amount) };
+  }
+
+  const totalDiscountRaw = sale.discountTotal ?? sale.discount_total ?? getExplicitDiscountAmount(sale.discount);
+  // An absent discount field is not proof that a historical sale had no
+  // sale-wide discount. Current writers persist discountTotal (including 0);
+  // legacy records without that evidence stay unattributed.
+  if (!hasValue(totalDiscountRaw)) return { known: false, amountCents: null };
+
+  const totalDiscount = normalizeFinancialNumber(totalDiscountRaw, Number.NaN);
+  if (!Number.isFinite(totalDiscount) || totalDiscount < 0) return { known: false, amountCents: null };
+  const totalDiscountCents = Money.toCents(totalDiscount);
+  if (totalDiscountCents === 0) return { known: true, amountCents: 0 };
+
+  const explicitLineDiscountTotal = [
+    sale.lineDiscountTotal,
+    sale.line_discount_total,
+    sale.metadata?.lineDiscountTotal,
+    sale.metadata?.line_discount_total
+  ].find(hasValue);
+  let lineDiscountCents;
+
+  if (hasValue(explicitLineDiscountTotal)) {
+    const parsedLineDiscount = normalizeFinancialNumber(explicitLineDiscountTotal, Number.NaN);
+    if (!Number.isFinite(parsedLineDiscount) || parsedLineDiscount < 0) return { known: false, amountCents: null };
+    lineDiscountCents = Money.toCents(parsedLineDiscount);
+  } else {
+    const items = Array.isArray(sale.items) ? sale.items : [];
+    let sum = 0;
+    for (const item of items) {
+      const explicitItemDiscount = [item.discountAmount, item.discount_amount]
+        .find(hasValue) ?? getExplicitDiscountAmount(item.discount);
+      if (hasValue(explicitItemDiscount)) {
+        const parsed = normalizeFinancialNumber(explicitItemDiscount, Number.NaN);
+        if (!Number.isFinite(parsed) || parsed < 0) return { known: false, amountCents: null };
+        sum += Money.toCents(parsed);
+        continue;
+      }
+
+      const hasRecordedPreDiscount = [item.exactTotal, item.lineSubtotal, item.line_subtotal, item.subtotal]
+        .some(hasValue);
+      const hasRecordedPostDiscount = hasValue(item.lineTotal) || hasValue(item.line_total);
+      if (!hasRecordedPreDiscount || !hasRecordedPostDiscount) return { known: false, amountCents: null };
+
+      const gross = Money.toCents(getLineSubtotal(item));
+      const net = Money.toCents(getLineRevenue(item));
+      if (net > gross) return { known: false, amountCents: null };
+      sum += gross - net;
+    }
+    lineDiscountCents = sum;
+  }
+
+  const globalDiscountCents = totalDiscountCents - lineDiscountCents;
+  return globalDiscountCents >= 0
+    ? { known: true, amountCents: globalDiscountCents }
+    : { known: false, amountCents: null };
+};
+
+/**
+ * Attribute a recorded sale-wide discount to its sale-line snapshots for
+ * product revenue and margin reports. The proportional allocation uses integer
+ * cents and largest remainders; ties use the persisted line identity and then
+ * the original item position. This is a reporting derivation, not a new price
+ * authority or a change to the sale receipt.
+ */
+export const getSaleLineRevenueAllocations = (sale = {}) => {
+  const items = Array.isArray(sale.items) ? sale.items : [];
+  const baseCents = items.map((item) => Math.max(Money.toCents(getLineRevenue(item)), 0));
+  const discount = getSaleLevelDiscountSnapshot(sale);
+
+  if (!discount.known) {
+    // A line's stored total may still be before a sale-wide discount. Do not
+    // expose it through the attributed amounts channel when allocation cannot
+    // be proven; consumers can preserve the sale-level total independently.
+    return { amounts: items.map(() => null), status: 'unknown', unallocatedDiscountCents: null };
+  }
+
+  const discountCents = discount.amountCents;
+  const totalBaseCents = baseCents.reduce((sum, cents) => sum + cents, 0);
+  if (discountCents === 0) {
+    return { amounts: baseCents.map((cents) => Money.fromCents(cents)), status: 'none', unallocatedDiscountCents: 0 };
+  }
+  if (totalBaseCents <= 0 || discountCents > totalBaseCents) {
+    return { amounts: baseCents.map((cents) => Money.fromCents(cents)), status: 'unknown', unallocatedDiscountCents: discountCents };
+  }
+
+  const shares = baseCents.map((weight) => {
+    const exactShare = new Big(discountCents).times(weight).div(totalBaseCents);
+    const floorShare = Number(exactShare.round(0, Big.roundDown).toString());
+    return { floor: floorShare, remainder: exactShare.minus(floorShare) };
+  });
+  let centsLeft = discountCents - shares.reduce((sum, share) => sum + share.floor, 0);
+  const stableKey = (item, index) => String(
+    item.saleItemId ?? item.sale_item_id ?? item.lineId ?? item.line_id ?? item.cartLineId ?? item.id ?? index
+  );
+  const remainderOrder = shares.map((share, index) => ({ ...share, index, key: stableKey(items[index] || {}, index) }))
+    .sort((a, b) => b.remainder.cmp(a.remainder) || a.key.localeCompare(b.key) || a.index - b.index);
+
+  for (const share of remainderOrder) {
+    if (centsLeft <= 0) break;
+    shares[share.index].floor += 1;
+    centsLeft -= 1;
+  }
+
+  return {
+    amounts: baseCents.map((cents, index) => Money.fromCents(cents - shares[index].floor)),
+    status: 'allocated',
+    unallocatedDiscountCents: 0
+  };
+};
+
+/**
+ * Shared evidence for sale-level profitability and line-level attribution.
+ * Sale revenue and captured costs can establish global profit even when a
+ * historical sale-wide discount cannot be allocated to individual lines.
+ */
+export const getSaleFinancialSnapshot = (sale = {}) => {
+  const items = Array.isArray(sale.items) ? sale.items : [];
+  const revenueAllocations = getSaleLineRevenueAllocations(sale);
+  const recordedSaleTotal = hasValue(sale.total)
+    ? normalizeFinancialNumber(sale.total, Number.NaN)
+    : Number.NaN;
+  const allocatedLineTotal = revenueAllocations.status === 'unknown'
+    ? Number.NaN
+    : revenueAllocations.amounts.reduce((sum, amount) => Money.toNumber(Money.add(sum, amount)), 0);
+  const revenue = Number.isFinite(recordedSaleTotal) && recordedSaleTotal >= 0
+    ? Money.toNumber(Money.init(recordedSaleTotal))
+    : Number.isFinite(allocatedLineTotal) ? allocatedLineTotal : null;
+  const lineCosts = items.map((item) => getLineCostSnapshot(item));
+  const hasMissingCosts = lineCosts.some((cost) => !cost.isKnown);
+  const allCostsKnown = items.length > 0 && !hasMissingCosts;
+  const totalCost = allCostsKnown
+    ? lineCosts.reduce((sum, cost, index) => {
+      const quantity = normalizeFinancialNumber(items[index]?.quantity ?? items[index]?.qty ?? 0);
+      const amount = cost.isTotal ? cost.amount : Money.toNumber(Money.multiply(cost.amount, quantity));
+      return Money.toNumber(Money.add(sum, amount));
+    }, 0)
+    : null;
+
+  return {
+    revenue,
+    revenueAllocations,
+    allocationStatus: revenueAllocations.status,
+    lineCosts,
+    hasMissingCosts,
+    hasUnknownSaleRevenue: revenue === null,
+    allCostsKnown,
+    totalCost,
+    globalProfit: revenue !== null && allCostsKnown
+      ? Money.toNumber(Money.subtract(revenue, totalCost))
+      : null
+  };
 };
 
 export const getFinancialQuality = (confirmedRevenue, unconfirmedRevenue) => {
@@ -106,12 +335,16 @@ export const getFinancialQuality = (confirmedRevenue, unconfirmedRevenue) => {
   };
 };
 
-const getSaleDiscount = (sale = {}) => normalizeFinancialNumber(
-  sale.discountTotal ?? sale.discount_total ?? sale.discount,
-  0
-);
+const getSaleDiscountSnapshot = (sale = {}) => {
+  const rawDiscount = sale.discountTotal ?? sale.discount_total ?? getExplicitDiscountAmount(sale.discount);
+  if (!hasValue(rawDiscount)) return { known: false, amount: null };
+  const amount = normalizeFinancialNumber(rawDiscount, Number.NaN);
+  return Number.isFinite(amount) && amount >= 0
+    ? { known: true, amount }
+    : { known: false, amount: null };
+};
 
-export const createFinancialSalesAccumulator = (productCostMap = new Map()) => {
+export const createFinancialSalesAccumulator = (_productCostMap = new Map()) => {
   const totals = {
     totalSales: 0,
     totalRevenue: Money.init(0),
@@ -125,7 +358,10 @@ export const createFinancialSalesAccumulator = (productCostMap = new Map()) => {
     confirmedProfit: Money.init(0),
     unreliableProfitDueToMissingCosts: Money.init(0),
     itemsSold: Money.init(0),
-    missingCostItems: Money.init(0)
+    missingCostItems: Money.init(0),
+    unknownRevenueAttributionSales: 0,
+    unknownSaleRevenueSales: 0,
+    unknownSaleDiscountSales: 0
   };
 
   const add = (sales) => {
@@ -137,27 +373,69 @@ export const createFinancialSalesAccumulator = (productCostMap = new Map()) => {
       const saleGross = sale.subtotal !== undefined && sale.subtotal !== null
         ? Money.init(normalizeFinancialNumber(sale.subtotal))
         : items.reduce((sum, item) => Money.add(sum, getLineSubtotal(item)), Money.init(0));
-      const saleNet = Money.init(normalizeFinancialNumber(
-        sale.total,
-        items.reduce((sum, item) => Money.toNumber(Money.add(sum, getLineRevenue(item))), 0)
-      ));
-      const saleDiscount = Money.init(getSaleDiscount(sale));
+      const financialSnapshot = getSaleFinancialSnapshot(sale);
+      const saleNet = financialSnapshot.revenue === null ? null : Money.init(financialSnapshot.revenue);
+      const discountSnapshot = getSaleDiscountSnapshot(sale);
 
-      totals.totalRevenue = Money.add(totals.totalRevenue, saleNet);
+      if (saleNet === null) {
+        totals.unknownSaleRevenueSales += 1;
+      } else {
+        totals.totalRevenue = Money.add(totals.totalRevenue, saleNet);
+      }
       totals.grossRevenue = Money.add(totals.grossRevenue, saleGross);
-      totals.totalDiscounts = Money.add(totals.totalDiscounts, saleDiscount);
+      if (discountSnapshot.known) {
+        totals.totalDiscounts = Money.add(totals.totalDiscounts, discountSnapshot.amount);
+      } else {
+        totals.unknownSaleDiscountSales += 1;
+      }
 
-      items.forEach((item = {}) => {
-        const qty = Money.init(normalizeFinancialNumber(item.quantity || 0));
-        const lineRevenue = getLineRevenue(item);
-        const realId = item.parentId || item.id;
-        const capturedInventoryCost = Object.hasOwn(item, 'inventoryCostTotal');
-        const rawCost = capturedInventoryCost ? item.inventoryCostTotal : item.cost ?? productCostMap.get(realId);
-        const unitCost = normalizeFinancialNumber(rawCost, 0);
+      const lineRevenueAllocations = financialSnapshot.revenueAllocations;
+      if (lineRevenueAllocations.status === 'unknown') {
+        totals.unknownRevenueAttributionSales += 1;
+        if (financialSnapshot.allCostsKnown) {
+          totals.confirmedCost = Money.add(totals.confirmedCost, financialSnapshot.totalCost);
+          totals.totalCost = Money.add(totals.totalCost, financialSnapshot.totalCost);
+          if (financialSnapshot.globalProfit !== null && saleNet !== null) {
+            totals.confirmedRevenue = Money.add(totals.confirmedRevenue, saleNet);
+            totals.confirmedProfit = Money.add(totals.confirmedProfit, financialSnapshot.globalProfit);
+          }
+        } else if (financialSnapshot.hasMissingCosts && saleNet !== null) {
+          // With unknown allocation, the captured sale total is the only safe
+          // revenue basis for a sale whose costs are incomplete. Count only
+          // actually missing line costs as missingCostItems.
+          totals.unconfirmedRevenue = Money.add(totals.unconfirmedRevenue, saleNet);
+          totals.unreliableProfitDueToMissingCosts = Money.add(
+            totals.unreliableProfitDueToMissingCosts,
+            saleNet
+          );
+          items.forEach((item, index) => {
+            if (!financialSnapshot.lineCosts[index]?.isKnown) {
+              totals.missingCostItems = Money.add(
+                totals.missingCostItems,
+                normalizeFinancialNumber(item.quantity ?? item.qty ?? 0)
+              );
+            }
+          });
+        }
+        items.forEach((item) => {
+          totals.itemsSold = Money.add(
+            totals.itemsSold,
+            normalizeFinancialNumber(item.quantity ?? item.qty ?? 0)
+          );
+        });
+        return;
+      }
+      items.forEach((item = {}, index) => {
+        const qty = Money.init(normalizeFinancialNumber(item.quantity ?? item.qty ?? 0));
+        const lineRevenue = lineRevenueAllocations.amounts[index] ?? getLineRevenue(item);
+        const costSnapshot = getLineCostSnapshot(item);
+        // Historical margin uses only the cost captured on the sale or its
+        // inventory movement. The current catalog cannot fill an old gap.
+        const unitCost = costSnapshot.amount;
 
         totals.itemsSold = Money.add(totals.itemsSold, qty);
 
-        if (isMissingUnitCost(rawCost)) {
+        if (!costSnapshot.isKnown) {
           totals.unconfirmedRevenue = Money.add(totals.unconfirmedRevenue, lineRevenue);
           totals.unreliableProfitDueToMissingCosts = Money.add(
             totals.unreliableProfitDueToMissingCosts,
@@ -167,7 +445,7 @@ export const createFinancialSalesAccumulator = (productCostMap = new Map()) => {
           return;
         }
 
-        const lineCost = capturedInventoryCost ? Money.init(unitCost) : Money.multiply(unitCost, qty);
+        const lineCost = costSnapshot.isTotal ? Money.init(unitCost) : Money.multiply(unitCost, qty);
         totals.confirmedRevenue = Money.add(totals.confirmedRevenue, lineRevenue);
         totals.confirmedCost = Money.add(totals.confirmedCost, lineCost);
         totals.confirmedProfit = Money.add(totals.confirmedProfit, Money.subtract(lineRevenue, lineCost));
@@ -181,7 +459,9 @@ export const createFinancialSalesAccumulator = (productCostMap = new Map()) => {
     const quality = getFinancialQuality(confirmedRevenue, unconfirmedRevenue);
     const totalRevenue = Money.toNumber(totals.totalRevenue);
     const totalCost = Money.toNumber(totals.totalCost);
-    const confirmedMarginPct = confirmedRevenue > 0
+    const confirmedMarginPct = totals.unknownSaleRevenueSales > 0
+      ? null
+      : confirmedRevenue > 0
       ? (Money.toNumber(totals.confirmedProfit) / confirmedRevenue) * 100
       : 0;
 
@@ -189,9 +469,14 @@ export const createFinancialSalesAccumulator = (productCostMap = new Map()) => {
       totalSales: totals.totalSales,
       totalRevenue,
       grossRevenue: Money.toNumber(totals.grossRevenue),
-      totalDiscounts: Money.toNumber(totals.totalDiscounts),
+      totalDiscounts: totals.unknownSaleDiscountSales > 0 ? null : Money.toNumber(totals.totalDiscounts),
+      knownDiscountTotal: Money.toNumber(totals.totalDiscounts),
+      unknownSaleDiscountSales: totals.unknownSaleDiscountSales,
+      hasUnknownSaleDiscountEvidence: totals.unknownSaleDiscountSales > 0,
       totalCost,
-      grossProfit: Money.toNumber(Money.subtract(totalRevenue, totalCost)),
+      grossProfit: totals.unknownSaleRevenueSales > 0
+        ? null
+        : Money.toNumber(Money.subtract(totalRevenue, totalCost)),
       confirmedRevenue,
       unconfirmedRevenue,
       confirmedCost: Money.toNumber(totals.confirmedCost),
@@ -200,6 +485,10 @@ export const createFinancialSalesAccumulator = (productCostMap = new Map()) => {
       confirmedMarginPct,
       itemsSold: Number(totals.itemsSold.round(3).toString()),
       missingCostItems: Number(totals.missingCostItems.round(3).toString()),
+      unknownRevenueAttributionSales: totals.unknownRevenueAttributionSales,
+      hasUnknownRevenueAttribution: totals.unknownRevenueAttributionSales > 0,
+      unknownSaleRevenueSales: totals.unknownSaleRevenueSales,
+      hasUnknownSaleRevenue: totals.unknownSaleRevenueSales > 0,
       ...quality
     };
   };
@@ -217,7 +506,10 @@ export default {
   PAYMENT_METHODS,
   SALE_STATUS,
   getFinancialQuality,
+  getLineCostSnapshot,
   getLineRevenue,
+  getSaleFinancialSnapshot,
+  getSaleLineRevenueAllocations,
   isMissingUnitCost,
   normalizeFinancialNumber,
   summarizeFinancialSales

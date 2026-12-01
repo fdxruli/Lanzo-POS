@@ -574,12 +574,15 @@ export default function StatsGrid({
     const financialSummary = summarizeFinancialSales(filteredSales);
     const revenue = financialSummary.totalRevenue;
     const unreliableProfit = financialSummary.unreliableProfitDueToMissingCosts;
+    const hasUnknownSaleRevenue = financialSummary.hasUnknownSaleRevenue;
     const pharmacyReport = activeRubros.includes('farmacia');
     const incompletePharmacyCosts = pharmacyReport && (
       financialSummary.missingCostItems > 0 || filteredSales.some((sale) => !sale.items?.length)
     );
-    const profitConfirmed = pharmacyReport && !incompletePharmacyCosts
-      ? financialSummary.grossProfit : financialSummary.confirmedProfit;
+    const profitConfirmed = hasUnknownSaleRevenue
+      ? null
+      : pharmacyReport && !incompletePharmacyCosts
+        ? financialSummary.grossProfit : financialSummary.confirmedProfit;
     const confirmedRevenue = financialSummary.confirmedRevenue;
     const unconfirmedRevenue = financialSummary.unconfirmedRevenue;
     const localCustomerDebt = summarizeLocalCustomerDebt(financeEvents.customers, {
@@ -609,10 +612,13 @@ export default function StatsGrid({
     const totalWaste = summarizeWaste(filteredWasteLogs);
     const totalProfit = profitConfirmed;
     const avgTicket = orders > 0 ? revenue / orders : 0;
-    const marginPercent = pharmacyReport && !incompletePharmacyCosts && revenue > 0
-      ? (profitConfirmed / revenue) * 100 : financialSummary.confirmedMarginPct;
+    const marginPercent = hasUnknownSaleRevenue
+      ? null
+      : pharmacyReport && !incompletePharmacyCosts && revenue > 0
+        ? (profitConfirmed / revenue) * 100 : financialSummary.confirmedMarginPct;
     const selectedMetricKey = customerId && selectedMetric === 'waste' ? 'revenue' : selectedMetric;
     const selectedMetricConfig = METRIC_OPTIONS[selectedMetricKey];
+    const metricDependsOnSaleRevenue = ['revenue', 'profit', 'avgTicket', 'margin'].includes(selectedMetricKey);
     const currentSummary = {
       revenue,
       financialDataStatus: effectiveReportStatus,
@@ -635,20 +641,22 @@ export default function StatsGrid({
     };
     const selectedMetricValue = getMetricValue(currentSummary, selectedMetricKey);
     const previousMetricValue = getMetricValue(prevSummary, selectedMetricKey);
-    const metricTrend = period.days === Infinity
+    const metricTrend = period.days === Infinity || (metricDependsOnSaleRevenue && (hasUnknownSaleRevenue || prevFinancialSummary.hasUnknownSaleRevenue))
       ? null
       : getTrendPercent(selectedMetricValue, previousMetricValue);
-    const revenueTrend = period.days === Infinity
+    const revenueTrend = period.days === Infinity || hasUnknownSaleRevenue || prevFinancialSummary.hasUnknownSaleRevenue
       ? null
       : getTrendPercent(revenue, prevRevenue);
-    const metricDailyData = buildDailyMetricData({
-      sales: filteredSales,
-      wasteLogs: filteredWasteLogs,
-      period,
-      now,
-      metricKey: selectedMetricKey,
-      businessTimezone
-    });
+    const metricDailyData = hasUnknownSaleRevenue && metricDependsOnSaleRevenue
+      ? []
+      : buildDailyMetricData({
+        sales: filteredSales,
+        wasteLogs: filteredWasteLogs,
+        period,
+        now,
+        metricKey: selectedMetricKey,
+        businessTimezone
+      });
 
     const cloudInventoryMetric = reportContext.metrics.inventoryValueApprox;
     const useCloudInventory = Boolean(reportContext.isProReport && cloudInventoryMetric?.has);
@@ -680,17 +688,18 @@ export default function StatsGrid({
       coveragePercent: financialSummary.reportReliabilityPct,
       missingCostRevenuePct: financialSummary.missingCostRevenuePct,
       qualityStatus: financialSummary.qualityStatus,
-      shouldWarnFinancialQuality: incompletePharmacyCosts || financialSummary.shouldWarn,
+      shouldWarnFinancialQuality: incompletePharmacyCosts || hasUnknownSaleRevenue || financialSummary.shouldWarn,
       incompletePharmacyCosts,
       pharmacyCostOfSales: pharmacyReport ? financialSummary.totalCost : null,
-      shouldBlockProfitAnalysis: financialSummary.shouldBlockProfitAnalysis,
+      shouldBlockProfitAnalysis: hasUnknownSaleRevenue || financialSummary.shouldBlockProfitAnalysis,
       inventory: useCloudInventory ? cloudInventoryMetric.value : localInventoryValue,
       inventorySource: useCloudInventory ? 'cloud' : 'local',
       inventoryBadges: useCloudInventory ? reportContext.cloudMetricBadges : reportContext.localMetricBadges,
       hasMissingCosts,
+      hasUnknownSaleRevenue,
       revenueTrend: trendAttributionIncomplete ? null : revenueTrend,
       metricTrend: trendAttributionIncomplete ? null : metricTrend,
-      selectedMetricValue: salesAttributionIncomplete ? null : selectedMetricValue,
+      selectedMetricValue: salesAttributionIncomplete || (hasUnknownSaleRevenue && metricDependsOnSaleRevenue) ? null : selectedMetricValue,
       selectedMetricLabel: selectedMetricConfig.label,
       selectedMetricColor: selectedMetricConfig.color,
       selectedMetricFormatter: selectedMetricConfig.formatter,
@@ -799,11 +808,13 @@ export default function StatsGrid({
           <div className="card-content">
             <span className="card-label">Ventas netas</span>
             <h2 className="card-value-main">{metrics.financialDataStatus === 'ready'
-              ? (metrics.salesAttributionIncomplete ? 'Incompleto' : formatCurrency(metrics.revenue || 0))
+              ? (metrics.salesAttributionIncomplete || metrics.hasUnknownSaleRevenue ? 'Incompleto' : formatCurrency(metrics.revenue || 0))
               : metrics.financialDataStatus === 'loading' ? 'Cargando' : 'No disponible'}</h2>
-            <small className="text-muted">{metrics.salesAttributionIncomplete
-              ? 'Hay ventas sin una relación de cliente confirmada en este periodo.'
-              : 'Ventas válidas y cerradas del periodo.'}</small>
+            <small className="text-muted">{metrics.hasUnknownSaleRevenue
+              ? 'Hay ventas sin un total neto verificable; el agregado es parcial.'
+              : metrics.salesAttributionIncomplete
+                ? 'Hay ventas sin una relación de cliente confirmada en este periodo.'
+                : 'Ventas válidas y cerradas del periodo.'}</small>
             {metrics.financialDataStatus === 'ready' && metrics.revenueTrend !== null && (
               <div className={`card-trend ${metrics.revenueTrend >= 0 ? 'positive' : 'negative'}`}>
                 {metrics.revenueTrend >= 0 ? <TrendingUp size={14} /> : <TrendingDown size={14} />}
@@ -896,10 +907,12 @@ export default function StatsGrid({
           <div className="card-content">
             <span className="card-label">Ganancia bruta confirmada</span>
             <h2 className="card-value-main">{metrics.financialDataStatus === 'ready'
-              ? ((metrics.salesAttributionIncomplete || metrics.incompletePharmacyCosts) ? 'Incompleto' : formatCurrency(metrics.profitConfirmed))
+              ? ((metrics.salesAttributionIncomplete || metrics.incompletePharmacyCosts || metrics.hasUnknownSaleRevenue) ? 'Incompleto' : formatCurrency(metrics.profitConfirmed))
               : metrics.financialDataStatus === 'loading' ? 'Cargando' : 'No disponible'}</h2>
 
-            {metrics.salesAttributionIncomplete ? (
+            {metrics.hasUnknownSaleRevenue ? (
+              <div className="financial-quality-warning"><AlertTriangle size={14} /><span>Falta el total neto verificable de una o más ventas.</span></div>
+            ) : metrics.salesAttributionIncomplete ? (
               <div className="financial-quality-warning"><AlertTriangle size={14} /><span>Hay ventas sin una relación de cliente confirmada.</span></div>
             ) : metrics.incompletePharmacyCosts ? (
               <div className="financial-quality-warning"><AlertTriangle size={14} /><span>Faltan costos verificables de unidades vendidas.</span></div>
@@ -920,7 +933,11 @@ export default function StatsGrid({
               </div>
             )}
             <small className="financial-quality-text">
-              {metrics.salesAttributionIncomplete ? 'No se puede verificar el alcance completo del cliente.' : `Calidad del reporte financiero: ${metrics.coveragePercent.toFixed(1)}% confiable`}
+              {metrics.hasUnknownSaleRevenue
+                ? 'No se puede verificar el total neto de todas las ventas del periodo.'
+                : metrics.salesAttributionIncomplete
+                  ? 'No se puede verificar el alcance completo del cliente.'
+                  : `Calidad del reporte financiero: ${metrics.coveragePercent.toFixed(1)}% confiable`}
             </small>
             {renderSourceBadges(reportContext.salesBadges)}
           </div>
@@ -937,13 +954,13 @@ export default function StatsGrid({
         )}
 
         {/* TARJETA 3: UTILIDAD NO CONFIABLE */}
-        <div className={`stat-card-modern small-card ${metrics.hasMissingCosts ? 'card-warning-state' : ''}`}>
+          <div className={`stat-card-modern small-card ${metrics.hasMissingCosts || metrics.hasUnknownSaleRevenue ? 'card-warning-state' : ''}`}>
           <div className="card-header-small">
             <span className="card-label">Utilidad no confiable</span>
             <AlertTriangle size={18} className="icon-muted" />
           </div>
           <div className="card-value-small">{metrics.financialDataStatus === 'ready'
-            ? (metrics.salesAttributionIncomplete ? 'Incompleto' : formatCurrency(metrics.unreliableProfit))
+            ? (metrics.salesAttributionIncomplete || metrics.hasUnknownSaleRevenue ? 'Incompleto' : formatCurrency(metrics.unreliableProfit))
             : 'No disponible'}</div>
           <small className="text-muted">
             {`${metrics.missingCostRevenuePct.toFixed(1)}% de ventas sin costo`}
@@ -952,22 +969,24 @@ export default function StatsGrid({
         </div>
 
         {/* TARJETA 4: CONFIABILIDAD */}
-        <div className={`stat-card-modern small-card ${metrics.shouldWarnFinancialQuality ? 'card-warning-state' : ''}`}>
+          <div className={`stat-card-modern small-card ${metrics.shouldWarnFinancialQuality || metrics.hasUnknownSaleRevenue ? 'card-warning-state' : ''}`}>
           <div className="card-header-small">
             <span className="card-label">Confiabilidad financiera</span>
             <Activity size={18} className="icon-muted" />
           </div>
-          <div className="card-value-small">{metrics.salesAttributionIncomplete ? 'Incompleto' : `${metrics.coveragePercent.toFixed(1)}%`}</div>
+          <div className="card-value-small">{metrics.salesAttributionIncomplete || metrics.hasUnknownSaleRevenue ? 'Incompleto' : `${metrics.coveragePercent.toFixed(1)}%`}</div>
           <div className="reliability-meter" aria-hidden="true">
             <div
               className={`reliability-meter-fill ${metrics.qualityStatus}`}
-                style={{ width: `${metrics.salesAttributionIncomplete ? 0 : Math.max(0, Math.min(100, metrics.coveragePercent))}%` }}
+                style={{ width: `${metrics.salesAttributionIncomplete || metrics.hasUnknownSaleRevenue ? 0 : Math.max(0, Math.min(100, metrics.coveragePercent))}%` }}
             />
           </div>
           <small className="text-muted">
-            {metrics.hasMissingCosts
-              ? `${formatCurrency(metrics.unconfirmedRevenue)} sin costo`
-              : 'Costos completos en el periodo'}
+            {metrics.hasUnknownSaleRevenue
+              ? 'Cobertura de venta parcial: falta total neto verificable.'
+              : metrics.hasMissingCosts
+                ? `${formatCurrency(metrics.unconfirmedRevenue)} sin costo`
+                : 'Costos completos en el periodo'}
           </small>
           {renderSourceBadges(reportContext.salesBadges)}
         </div>

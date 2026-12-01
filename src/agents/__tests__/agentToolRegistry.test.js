@@ -42,4 +42,35 @@ describe('agentToolRegistry business type routing', () => {
       message: 'synthetic tool failure'
     });
   });
+
+  it('does not expose a zero total or profit when sale revenue evidence is incomplete', async () => {
+    const toolRun = await runAgentTools({
+      agentType: 'financialAnalyst',
+      businessTypes: ['pharmacy'],
+      rawData: { sales: [], menu: [], customers: [], wasteLogs: [] },
+      aggregatedPayload: {
+        salesStats: {
+          totalRevenue: 0,
+          totalTransactions: 1,
+          avgTicket: 0,
+          grossProfit: 0,
+          hasUnknownSaleRevenue: true
+        }
+      }
+    });
+    const pulse = toolRun.results.find((result) => result.id === 'finance.salesPulse');
+
+    expect(pulse).toMatchObject({
+      severity: 'warning',
+      metrics: {
+        totalRevenue: null,
+        knownRevenueWithRecordedTotal: 0,
+        grossProfit: null,
+        grossMarginPct: null,
+        avgTicket: null,
+        hasUnknownSaleRevenue: true
+      }
+    });
+    expect(pulse.summary).toContain('Datos parciales');
+  });
 });

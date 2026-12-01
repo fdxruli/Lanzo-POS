@@ -31,7 +31,8 @@ const readOwnedNumber = (record, keys) => {
 const saleTotal = (sale = {}) => {
   const explicitTotal = normalizeFinancialNumber(sale.total, Number.NaN);
   if (Number.isFinite(explicitTotal)) return explicitTotal;
-  return summarizeFinancialSales([sale]).totalRevenue;
+  const summary = summarizeFinancialSales([sale]);
+  return summary.hasUnknownSaleRevenue ? Number.NaN : summary.totalRevenue;
 };
 
 const resolveInitialPaidAmount = (sale = {}) => {
@@ -87,35 +88,39 @@ const resolveInitialPaidAmount = (sale = {}) => {
     }
 
     const paidAmount = Money.toNumber(paid);
-    const breakdownAmount = Money.toNumber(breakdownTotal);
-    if (paidAmount > total + 0.01 || (hasCreditRow && Math.abs(breakdownAmount - total) > 0.01)) {
+    const totalCents = Money.toCents(total);
+    const paidCents = Money.toCents(paid);
+    const breakdownCents = Money.toCents(breakdownTotal);
+    if (paidCents > totalCents || (hasCreditRow && breakdownCents !== totalCents)) {
       return unavailable('payment_breakdown_does_not_match_sale');
     }
-    const creditAmount = Math.max(total - paidAmount, 0);
+    const creditCents = Math.max(totalCents - paidCents, 0);
+    const creditAmount = Money.toNumber(Money.fromCents(creditCents));
     const saleMethod = normalizeRestaurantSplitPaymentMethod(
       sale.paymentMethod || sale.payment_method || ''
     );
     return {
       paymentComplete: true,
-      creditComplete: creditAmount <= 0.01 || hasCreditRow || saleMethod === 'credit',
+      creditComplete: creditCents === 0 || hasCreditRow || saleMethod === 'credit',
       amount: paidAmount,
       creditAmount
     };
   }
 
   const paid = readOwnedNumber(sale, ['abono', 'amountPaid', 'amount_paid']);
-  if (!Number.isFinite(paid) || paid < 0 || paid > total + 0.01) {
+  if (!Number.isFinite(paid) || paid < 0 || Money.toCents(paid) > Money.toCents(total)) {
     return unavailable('initial_payment_not_recorded');
   }
 
   const amount = Math.min(paid, total);
-  const creditAmount = Math.max(total - amount, 0);
+  const creditCents = Math.max(Money.toCents(total) - Money.toCents(amount), 0);
+  const creditAmount = Money.toNumber(Money.fromCents(creditCents));
   const saleMethod = normalizeRestaurantSplitPaymentMethod(
     sale.paymentMethod || sale.payment_method || ''
   );
   return {
     paymentComplete: true,
-    creditComplete: creditAmount <= 0.01 || saleMethod === 'credit',
+    creditComplete: creditCents === 0 || saleMethod === 'credit',
     amount,
     creditAmount
   };

@@ -233,9 +233,12 @@ const salesPulseTool = {
     const grossMarginPct = Number(stats.grossMarginPct || 0);
     const missingCostRevenuePct = Number(stats.missingCostRevenuePct || 0);
     const reportReliabilityPct = Number(stats.reportReliabilityPct ?? 100);
+    const hasUnknownSaleRevenue = stats.hasUnknownSaleRevenue === true;
     const qualityBlocked = stats.shouldBlockProfitAnalysis === true;
     const qualityWarning = stats.shouldWarnFinancialQuality === true;
-    const severity = qualityBlocked
+    const severity = hasUnknownSaleRevenue
+      ? TOOL_SEVERITY.WARNING
+      : qualityBlocked
       ? TOOL_SEVERITY.DANGER
       : qualityWarning
         ? TOOL_SEVERITY.WARNING
@@ -249,20 +252,25 @@ const salesPulseTool = {
       id: salesPulseTool.id,
       title: 'Pulso financiero',
       severity,
-      summary: `Ingreso $${Number(stats.totalRevenue || 0).toFixed(2)}, utilidad confirmada $${Number(stats.grossProfit || 0).toFixed(2)}, margen confirmado ${grossMarginPct.toFixed(1)}% y reporte ${reportReliabilityPct.toFixed(1)}% confiable.`,
+      summary: hasUnknownSaleRevenue
+        ? `Datos parciales: falta el total neto verificable de una o más ventas. Ingreso con total registrado $${Number(stats.totalRevenue || 0).toFixed(2)}; no se calcula utilidad ni margen global.`
+        : `Ingreso $${Number(stats.totalRevenue || 0).toFixed(2)}, utilidad confirmada $${Number(stats.grossProfit || 0).toFixed(2)}, margen confirmado ${grossMarginPct.toFixed(1)}% y reporte ${reportReliabilityPct.toFixed(1)}% confiable.`,
       metrics: {
-        totalRevenue: stats.totalRevenue || 0,
-        grossProfit: stats.grossProfit || 0,
-        grossMarginPct,
+        totalRevenue: hasUnknownSaleRevenue ? null : (stats.totalRevenue || 0),
+        knownRevenueWithRecordedTotal: hasUnknownSaleRevenue ? (stats.totalRevenue || 0) : null,
+        grossProfit: hasUnknownSaleRevenue ? null : (stats.grossProfit || 0),
+        grossMarginPct: hasUnknownSaleRevenue ? null : grossMarginPct,
+        hasUnknownSaleRevenue,
         reportReliabilityPct,
         missingCostRevenue: stats.missingCostRevenue || 0,
         missingCostRevenuePct,
         unreliableProfitDueToMissingCosts: stats.unreliableProfitDueToMissingCosts || 0,
-        avgTicket: stats.avgTicket || 0,
+        avgTicket: hasUnknownSaleRevenue ? null : (stats.avgTicket || 0),
         totalTransactions: stats.totalTransactions || 0,
         projectedMonthly: stats.projectedMonthly
       },
       actions: [
+        hasUnknownSaleRevenue ? 'No presentar totales ni utilidad global hasta verificar los importes faltantes.' : null,
         qualityBlocked ? 'Bloquear decisiones de utilidad hasta capturar costos faltantes: mas del 15% del ingreso no tiene costo.' : null,
         !qualityBlocked && qualityWarning ? 'Advertir que la utilidad es preliminar: mas del 10% del ingreso no tiene costo.' : null,
         grossMarginPct < 20 ? 'Revisar precios/costos de los productos principales porque el margen está bajo.' : null,

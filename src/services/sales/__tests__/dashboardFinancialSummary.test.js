@@ -50,6 +50,24 @@ describe('summarizeLocalDashboardFinance', () => {
     expect(result.currentDebt).toMatchObject({ value: 20, status: 'complete' });
   });
 
+  it('does not treat an unverified legacy sale total as a zero-value paid sale', () => {
+    const result = summarizeLocalDashboardFinance({
+      sales: [{
+        id: 'legacy-total-unknown',
+        status: 'closed',
+        timestamp: '2026-11-08T10:00:00.000Z',
+        subtotal: 100,
+        items: [{ id: 'line-a', quantity: 1, lineTotal: 100, cost: 40 }]
+      }],
+      range
+    });
+
+    expect(result.totalSales).toBe(0);
+    expect(result.collected).toMatchObject({ value: null, status: 'incomplete', reason: 'payment_evidence_incomplete' });
+    expect(result.creditGenerated).toMatchObject({ value: null, status: 'incomplete' });
+    expect(result.hasIncompleteSalePayment).toBe(true);
+  });
+
   it('attributes a later customer payment to its own period without adding a sale', () => {
     const result = summarizeLocalDashboardFinance({
       sales: [],
@@ -123,6 +141,21 @@ describe('summarizeLocalDashboardFinance', () => {
     });
 
     expect(result.collected).toMatchObject({ value: 10, status: 'complete' });
+    expect(result.creditGenerated).toMatchObject({ value: null, status: 'incomplete' });
+  });
+
+  it('does not treat a one-cent overpayment row as a complete payment breakdown', () => {
+    const result = summarizeLocalDashboardFinance({
+      sales: [sale({
+        total: '10.00',
+        abono: '10.00',
+        paymentMethod: 'efectivo',
+        payments: [{ method: 'cash', amount: '10.01' }]
+      })],
+      range
+    });
+
+    expect(result.collected).toMatchObject({ value: null, status: 'incomplete' });
     expect(result.creditGenerated).toMatchObject({ value: null, status: 'incomplete' });
   });
 

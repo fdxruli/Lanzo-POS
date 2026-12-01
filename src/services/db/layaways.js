@@ -865,7 +865,15 @@ export const layawayRepository = {
                     profit: Money.toNumber(Money.add(existingDay.profit || 0, saleDayStat.profit || 0)),
                     orders: Number(existingDay.orders || 0) + Number(saleDayStat.orders || 0),
                     itemsSold: Money.toNumber(Money.add(existingDay.itemsSold || 0, saleDayStat.itemsSold || 0)),
-                    hasMissingCosts: Boolean(existingDay.hasMissingCosts || saleDayStat.hasMissingCosts)
+                    hasMissingCosts: Boolean(existingDay.hasMissingCosts || saleDayStat.hasMissingCosts),
+                    hasUnknownRevenueAttribution: Boolean(
+                        existingDay.hasUnknownRevenueAttribution || saleDayStat.hasUnknownRevenueAttribution
+                    ),
+                    unknownRevenueAttributionSales: (existingDay.unknownRevenueAttributionSales || 0)
+                        + (saleDayStat.unknownRevenueAttributionSales || 0),
+                    hasUnknownSaleRevenue: Boolean(existingDay.hasUnknownSaleRevenue || saleDayStat.hasUnknownSaleRevenue),
+                    unknownSaleRevenueSales: (existingDay.unknownSaleRevenueSales || 0)
+                        + (saleDayStat.unknownSaleRevenueSales || 0)
                 } : saleDayStat;
                 Object.assign(mergedDay, getFinancialQuality(mergedDay.validRevenue || 0, mergedDay.unconfirmedRevenue || 0));
                 await db.table(STORES.DAILY_STATS).put(mergedDay);

@@ -132,18 +132,34 @@ export const buildSalePaymentSnapshot = ({ paymentData = {}, paymentMethod, tota
     paymentDetails: paymentData.paymentDetails
   });
   if (explicit !== null) {
-    return explicit.map((row, index) => ({
-      id: row.id || row.paymentId || `${saleId || 'sale'}:payment:${index}`,
-      method: normalizeRestaurantSplitPaymentMethod(row.method || row.paymentMethod || row.payment_method),
-      amount: Money.toExactString(row.amount ?? row.total)
-    }));
+    return explicit.map((row, index) => {
+      const method = normalizeRestaurantSplitPaymentMethod(row.method || row.paymentMethod || row.payment_method);
+      const amount = Money.fromCents(Money.toCents(row.amount ?? row.total));
+      const snapshot = {
+        id: row.id || row.paymentId || row.payment_id || `${saleId || 'sale'}:payment:${index}`,
+        method,
+        amount: Money.toExactString(amount)
+      };
+      if (method !== 'credit') {
+        Object.assign(snapshot, normalizeTenderAmounts(row, method, amount));
+      }
+      return snapshot;
+    });
   }
 
   const method = normalizeRestaurantSplitPaymentMethod(paymentMethod);
   if (REFUNDABLE_PAYMENT_METHODS.includes(method)) {
-    const amount = Money.init(total || 0);
+    const amount = Money.fromCents(Money.toCents(total || 0));
     return amount.gt(0)
-      ? [{ id: `${saleId || 'sale'}:payment:0`, method, amount: Money.toExactString(amount) }]
+      ? [{
+        id: `${saleId || 'sale'}:payment:0`,
+        method,
+        amount: Money.toExactString(amount),
+        ...normalizeTenderAmounts({
+          receivedAmount: paymentData.receivedAmount ?? paymentData.received_amount ?? paymentData.amountPaid,
+          changeAmount: paymentData.changeAmount ?? paymentData.change_amount
+        }, method, amount)
+      }]
       : [];
   }
 
@@ -155,14 +171,55 @@ export const buildSalePaymentSnapshot = ({ paymentData = {}, paymentMethod, tota
         || paymentData.partialPaymentMethod
     );
     if (REFUNDABLE_PAYMENT_METHODS.includes(initialMethod)) {
+      const amount = Money.fromCents(Money.toCents(initialPaid));
       return [{
         id: `${saleId || 'sale'}:initial-payment`,
         method: initialMethod,
-        amount: Money.toExactString(initialPaid)
+        amount: Money.toExactString(amount),
+        ...normalizeTenderAmounts({
+          receivedAmount: paymentData.receivedAmount ?? paymentData.received_amount ?? amount,
+          changeAmount: paymentData.changeAmount ?? paymentData.change_amount
+        }, initialMethod, amount)
       }];
     }
   }
   return [];
+};
+
+const hasMoneyValue = (value) => value !== null && value !== undefined && value !== '';
+
+const normalizeTenderAmounts = (row = {}, method, appliedAmount) => {
+  const rawChange = row.change_amount ?? row.changeAmount;
+  const rawReceived = row.received_amount ?? row.receivedAmount;
+  const changeWasSupplied = hasMoneyValue(rawChange);
+  const receivedWasSupplied = hasMoneyValue(rawReceived);
+  const change = changeWasSupplied
+    ? Money.fromCents(Money.toCents(rawChange))
+    : Money.init(0);
+  const received = receivedWasSupplied
+    ? Money.fromCents(Money.toCents(rawReceived))
+    : (method === 'cash' && changeWasSupplied
+      ? Money.add(appliedAmount, change)
+      : Money.init(appliedAmount));
+  const normalizedChange = changeWasSupplied
+    ? change
+    : (method === 'cash' ? Money.subtract(received, appliedAmount) : Money.init(0));
+
+  if (
+    received.lt(appliedAmount)
+    || normalizedChange.lt(0)
+    || Money.toCents(received) !== Money.toCents(Money.add(appliedAmount, normalizedChange))
+    || (method !== 'cash' && Money.toCents(normalizedChange) !== 0)
+  ) {
+    const error = new Error('El importe recibido, aplicado y el cambio no coinciden.');
+    error.code = 'INVALID_PAYMENT_TENDER';
+    throw error;
+  }
+
+  return {
+    received_amount: Money.toExactString(received),
+    change_amount: Money.toExactString(normalizedChange)
+  };
 };
 
 export const allocateSaleRefunds = (sale, refunds) => {

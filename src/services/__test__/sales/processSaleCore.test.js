@@ -113,6 +113,43 @@ describe('processSaleCore', () => {
         expect(result.notificationResult).toMatchObject({ status: 'opened' });
     });
 
+    it('rechaza un total de checkout que difiere un centavo del importe autoritativo', async () => {
+        const deps = makeDeps();
+        const result = await processSaleCore(makeParams({ total: 10.01 }), deps);
+
+        expect(result.success).toBe(false);
+        expect(deps.executeSaleTransactionSafe).not.toHaveBeenCalled();
+    });
+
+    it('rechaza abono y saldo que no cuadran exactamente con el total', async () => {
+        const deps = makeDeps();
+        const result = await processSaleCore(makeParams({
+            paymentData: {
+                customerId: 'cust-1', paymentMethod: 'efectivo',
+                amountPaid: '9.99', saldoPendiente: '0', sendReceipt: false
+            }
+        }), deps);
+
+        expect(result.success).toBe(false);
+        expect(deps.executeSaleTransactionSafe).not.toHaveBeenCalled();
+    });
+
+    it('conserva lo recibido y el cambio separados del importe aplicado', async () => {
+        const deps = makeDeps();
+        const result = await processSaleCore(makeParams({
+            paymentData: {
+                customerId: 'cust-1', paymentMethod: 'efectivo', amountPaid: '15',
+                receivedAmount: '15', changeAmount: '5', saldoPendiente: '0', sendReceipt: false
+            }
+        }), deps);
+
+        expect(result.success).toBe(true);
+        expect(deps.executeSaleTransactionSafe.mock.calls[0][0]).toMatchObject({
+            total: '10', abono: '10', receivedAmount: '15', changeAmount: '5',
+            payments: [{ method: 'cash', amount: '10', received_amount: '15', change_amount: '5' }]
+        });
+    });
+
     it.each([
         {
             label: 'cash',

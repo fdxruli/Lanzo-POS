@@ -145,3 +145,50 @@ describe('reportsMapper sales final history', () => {
     });
   });
 });
+
+describe('reportsMapper Cloud profitability allocation', () => {
+  it('keeps recorded line totals while making derived profit unknown for indeterminate discounts', () => {
+    const mapped = reportsMapper.normalizeReportPayload({
+      rows: [{
+        line_total: 60,
+        sale_discount_allocated: null,
+        attributed_line_total: 60,
+        discount_allocation_status: 'unknown',
+        gross_profit: 30,
+        gross_margin_percent: 50,
+        profit_status: 'estimated'
+      }]
+    });
+
+    expect(mapped.rows[0]).toMatchObject({
+      line_total: 60,
+      sale_discount_allocated: null,
+      attributed_line_total: null,
+      discount_allocation_status: 'unknown',
+      gross_profit: null,
+      gross_margin_percent: null,
+      profit_status: 'incomplete'
+    });
+  });
+
+  it('preserves known allocations and does not turn null additive amounts into zero', () => {
+    const mapped = reportsMapper.normalizeReportPayload({
+      rows: [{
+        line_total: 60,
+        sale_discount_allocated: 6,
+        attributed_line_total: 54,
+        discount_allocation_status: 'allocated',
+        gross_profit: 24,
+        profit_status: 'estimated'
+      }]
+    });
+
+    expect(mapped.rows[0]).toMatchObject({
+      line_total: 60,
+      sale_discount_allocated: 6,
+      attributed_line_total: 54,
+      discount_allocation_status: 'allocated',
+      gross_profit: 24
+    });
+  });
+});
