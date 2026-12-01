@@ -17,6 +17,10 @@ import { salesCloudRepository } from './salesCloudRepository';
 import { hasConfirmedShadowSale } from './salesShadowEvents';
 import { salesCloudLocalRepository } from './salesCloudLocalRepository';
 
+const LEGACY_SHADOW_RECEIPT_STATUS = Object.freeze({
+  completed: 'closed', complete: 'closed', paid: 'closed', canceled: 'cancelled'
+});
+
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 const getDurableOriginActor = (payload) => payload?.sale?.origin_actor_key ? {
   actorKey: payload.sale.origin_actor_key,
@@ -136,8 +140,12 @@ export const dispatchShadowClaim = async (operation, actorHandle) => {
       code: response?.code, retryable: response?.retryable
     });
   }
+  // The v1 writer normalizes historical completion labels in its receipt.
+  const originalStatus = String(payload.sale?.status || '').trim().toLowerCase();
+  const expectedStatus = compensation ? 'cancelled'
+    : (LEGACY_SHADOW_RECEIPT_STATUS[originalStatus] || originalStatus);
   if (response.sale?.id !== operation.entityId || response.sale.source_mode !== 'shadow'
-    || response.sale.status !== (compensation ? 'cancelled' : payload.sale.status)
+    || response.sale.status !== expectedStatus
     || (compensation ? response.event_key !== operation.id
       : response.idempotency_key !== operation.id && response.sale.idempotency_key !== operation.id)) {
     throw Object.assign(new Error('SHADOW_ACK_IDENTITY_CONFLICT'), { retryable: false });

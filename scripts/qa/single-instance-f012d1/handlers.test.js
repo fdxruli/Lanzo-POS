@@ -213,13 +213,20 @@ it('real sales snapshot awaits shadow RPC and actual local writes before snapsho
   scope.quiesce();
   expect(scope.getSnapshot().pending).toBe(1);
   // Snapshot negotiation and pull must both wait for the pending shadow write.
-  gate.resolve({ success: true }); await result; await scope.drain();
+  gate.resolve({
+    success: true,
+    idempotency_key: idempotencyKey,
+    sale: { id: sale.id, status: 'closed', source_mode: 'shadow', server_version: 1 }
+  });
+  await result; await scope.drain();
   expect(m.shadow).toHaveBeenCalledTimes(1); expect(m.salesSnapshot).toHaveBeenCalledTimes(1);
   expect(m.salesProtocol).toHaveBeenCalledTimes(1);
   expect(m.salesSnapshot).toHaveBeenCalledWith(expect.objectContaining({
     snapshotProtocol: SNAPSHOT_PROTOCOL, snapshotReferenceChangeSeq: null, pageCursor: null
   }));
-  expect(await db.table(STORES.SALES).get('synthetic-sale')).toMatchObject({ cloudSalesSyncStatus: 'synced' });
+  expect(await db.table(STORES.SALES).get('synthetic-sale')).toMatchObject({
+    status: 'completed', cloudSalesSyncStatus: 'synced'
+  });
   expect(await db.table(POS_SYNC_STORES.OUTBOX).get(idempotencyKey)).toMatchObject({ status: 'synced' });
 });
 

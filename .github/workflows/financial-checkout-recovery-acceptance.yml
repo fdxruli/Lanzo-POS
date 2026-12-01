@@ -66,6 +66,8 @@ jobs:
             src/services/cash/cashLocalRepository.test.js \
             src/services/sales/__tests__/localCommitBoundary.test.js \
             src/services/__test__/sales/cancelSaleCore.test.js \
+            src/services/__tests__/salesRefundAuthorization.test.js \
+            scripts/qa/single-instance-f012d1/handlers.test.js \
             src/services/salesCloud/__tests__/salesCloudLocalRepository.integration.test.js \
             src/services/salesCloud/__tests__/salesCloudShadowService.immutable.test.js \
             src/services/salesCloud/__tests__/salesCloudSyncHandler.shadow.test.js \

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   cancelSaleCore: vi.fn(),
   table: vi.fn(),
+  readSale: vi.fn(),
   transaction: vi.fn(),
   adjustInventoryValue: vi.fn(),
   rebuildFinancialStats: vi.fn(),
@@ -78,6 +79,8 @@ const sale = {
 describe('sales cancellation authorization', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.table.mockReturnValue({ get: mocks.readSale });
+    mocks.readSale.mockResolvedValue(sale);
     mocks.cancelSaleCore.mockResolvedValue({ success: true, sale, restoreStock: false });
     mocks.cancelCloudSale.mockResolvedValue({ success: true, sourceMode: 'cloud_committed' });
     mocks.isCloudCommittedSale.mockImplementation((candidate) => candidate?.sourceMode === 'cloud_committed');
@@ -139,10 +142,11 @@ describe('sales cancellation authorization', () => {
       assertCurrent: vi.fn(() => ({ actorKey: 'staff:refunds' }))
     };
     const cloudSale = { ...sale, sourceMode: 'cloud_committed', cloudSalesSyncStatus: 'synced' };
+    mocks.readSale.mockResolvedValue(cloudSale);
 
     await expect(cancelSale({
       saleId: cloudSale.id,
-      currentSales: [cloudSale],
+      currentSales: [sale],
       actorHandle
     })).resolves.toMatchObject({ success: true, sourceMode: 'cloud_committed' });
 

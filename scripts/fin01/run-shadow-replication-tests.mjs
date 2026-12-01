@@ -101,6 +101,7 @@ const sale = saleEvent('synthetic-shadow-v2');
 const legacySale = saleEvent('synthetic-shadow-v1', 'device-c', 'admin:30000000-0000-0000-0000-000000000003');
 delete legacySale.sale.metadata.replicationContractVersion;
 delete legacySale.sale.metadata.localReceiptId;
+legacySale.sale.status = 'completed';
 const replicate = async (event, auth = a, contract = syncContract) => JSON.parse(await q(
   `set role anon; select public.pos_replicate_local_sale_v2(${auth},${json(contract)},${json(event)});`
 ));
@@ -133,6 +134,7 @@ const cancel = {
 await check('SH-01 legacy protocol v1 and original ACK', async () => {
   const result = await legacyCall(legacySale, b);
   assert.equal(result.sale.source_mode, 'shadow');
+  assert.equal(result.sale.status, 'closed');
   assert.deepEqual(await legacyCall(legacySale, b), result);
   const proof = await replicate({
     version: 2, kind: 'inspect', sale_id: legacySale.sale_id, original_key: legacySale.event_key,

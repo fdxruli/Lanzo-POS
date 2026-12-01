@@ -272,7 +272,7 @@ export const salesCloudLocalRepository = {
       const sale = await sales.get(operation.entityId);
       const compensation = operation.operation === SYNC_OPERATIONS.CANCEL_SHADOW;
       if (!sale || sale.sourceMode === 'cloud_committed'
-        || (compensation ? sale.cloudShadowCancellationEventKey !== operation.id : sale.status !== response.sale.status)) {
+        || (compensation ? sale.cloudShadowCancellationEventKey !== operation.id : sale.status !== row.payload?.sale?.status)) {
         throw Object.assign(new Error('SHADOW_REQUIRES_RECONCILIATION'), { retryable: false });
       }
       await upsertCloudSaleCache({
