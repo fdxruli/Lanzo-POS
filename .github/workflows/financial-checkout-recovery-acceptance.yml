@@ -26,6 +26,7 @@ on:
       - 'src/utils/buildAgentPayload.js'
       - 'src/utils/__tests__/buildAgentPayload.test.js'
       - 'src/services/salesCloud/**'
+      - 'scripts/fin01/run-shadow-replication-tests.mjs'
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
       - 'supabase/tests/fixtures/pr338-real-financial/**'
       - 'scripts/supabase/pharmacy_stage3_deferred_pg_regression.py'
@@ -64,6 +65,13 @@ jobs:
             src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
             src/services/cash/cashLocalRepository.test.js \
             src/services/sales/__tests__/localCommitBoundary.test.js \
+            src/services/__test__/sales/cancelSaleCore.test.js \
+            src/services/__tests__/salesRefundAuthorization.test.js \
+            scripts/qa/single-instance-f012d1/handlers.test.js \
+            src/services/salesCloud/__tests__/salesCloudLocalRepository.integration.test.js \
+            src/services/salesCloud/__tests__/salesCloudShadowService.immutable.test.js \
+            src/services/salesCloud/__tests__/salesCloudSyncHandler.shadow.test.js \
+            src/workers/__tests__/backup.portability.test.js \
             src/services/salesCloud/__tests__/salesCloudFinancialRetry.integration.test.js \
             src/services/financial/__tests__
       - name: Verify discount attribution and profitability consumers
@@ -99,6 +107,8 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: pr338_integrated_fixture
           POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:55847:5432
         options: >-
           --health-cmd pg_isready --health-interval 5s
           --health-timeout 5s --health-retries 10
@@ -147,6 +157,12 @@ jobs:
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - name: Verify Shadow admission, compensation and causal replay in PostgreSQL 17
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres fin01_cert_shadow
+          node scripts/fin01/run-shadow-replication-tests.mjs --isolated-fixture | tee "$RUNNER_TEMP/checkout-postgres/shadow-acceptance.log"
       - name: Execute LOY-00.3 reporting RPC in isolated PostgreSQL 17
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}

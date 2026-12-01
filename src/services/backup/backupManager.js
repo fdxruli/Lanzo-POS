@@ -15,7 +15,7 @@ import {
   savePersistedBackupKey,
   saveBackupSettings
 } from './backupConfigDb';
-import { getBackupTableScope } from './backupScope';
+import { assertBackupRestoreCoverage, getBackupTableScope } from './backupScope';
 import {
   getBackupTenantKey,
   readBackupMutationRevision
@@ -642,6 +642,7 @@ class BackupManager {
     if (!isActiveTenantWorkerContext(tenantContext)) {
       throw new Error('BACKUP_TENANT_CONTEXT_STALE');
     }
+    assertBackupRestoreCoverage(inspected.coverage);
     if (Object.values(inspected.destinationPendingOperationCounts || {}).some((count) => Number(count) > 0)) {
       throw new Error('BACKUP_RESTORE_PENDING_OPERATIONS');
     }

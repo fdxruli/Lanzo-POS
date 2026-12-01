@@ -13,6 +13,8 @@ import {
   SYNC_OPERATIONS
 } from '../sync/syncConstants';
 
+import { buildShadowCancellationRecord, hasConfirmedShadowSale } from '../salesCloud/salesShadowEvents';
+
 export const CANCELLATION_ACTIONS = Object.freeze({
   RESTOCK: 'restock',
   NO_RETURN: 'no_return',
@@ -45,7 +47,7 @@ const isProvablyUnsentShadowOperation = (operation, sale, licenseKey) => {
   const payloadSale = operation?.payload?.sale;
   return Boolean(
     licenseKey
-    && sale?.cloudShadowMessageContractVersion === 1
+    && [1, 2].includes(sale?.cloudShadowMessageContractVersion)
     && sale?.cloudSalesSyncStatus === OUTBOX_STATUS.PENDING
     && sale?.cloudShadowIdempotencyKey
     && sale?.cloudShadowIdempotencyKey === operation?.id
@@ -60,6 +62,8 @@ const isProvablyUnsentShadowOperation = (operation, sale, licenseKey) => {
     && Number(operation?.attempts) === 0
     && operation?.createdAt
     && operation?.updatedAt === operation?.createdAt
+    && !operation?.claimedAt
+    && !operation?.claimToken
     && !operation?.lastError
     && !operation?.nextRetryAt
     && !operation?.result
@@ -67,7 +71,7 @@ const isProvablyUnsentShadowOperation = (operation, sale, licenseKey) => {
     && operation?.originActorKey === originActorKey
     && operation?.metadata?.phase === 'fase6a_sales_cloud_base'
     && operation?.metadata?.sourceMode === 'shadow'
-    && ['initial_dispatch', 'offline', 'local_commit_recovery'].includes(operation?.metadata?.reason)
+    && ['initial_dispatch', 'offline', 'local_commit_recovery', 'local_commit'].includes(operation?.metadata?.reason)
     && payloadSale?.id === sale?.id
     && payloadSale?.status === sale?.status
     && payloadSale?.origin_actor_key === originActorKey
@@ -160,7 +164,9 @@ export const cancelSaleCore = async (
     refunds = [],
     cashSession = null,
     cashActorContext = null,
-    licenseKey = null
+    licenseKey = null,
+    shadowDependency = null,
+    cancellationActor = null
   },
   deps
 ) => {
@@ -253,7 +259,7 @@ export const cancelSaleCore = async (
         throw new CancellationError('ALREADY_CANCELLED', 'La venta ya fue cancelada.');
       }
 
-      const sourceMode = String(saleFound.sourceMode || '').toLowerCase();
+      const sourceMode = String(saleFound.sourceMode || saleFound.source_mode || '').toLowerCase();
       const cloudSalesSyncStatus = String(saleFound.cloudSalesSyncStatus || '').toLowerCase();
       if (sourceMode === 'cloud_committed') {
         throw new CancellationError(
@@ -263,7 +269,8 @@ export const cancelSaleCore = async (
       }
 
       let shadowOutboxOperation = null;
-      if (sourceMode === 'shadow'
+      let replicateCancellation = false;
+      if (sourceMode === 'shadow' || saleFound.cloudShadowIdempotencyKey
           || ['pending', 'synced', 'failed', 'conflict'].includes(cloudSalesSyncStatus)) {
         const shadowMessageId = saleFound.cloudShadowIdempotencyKey;
         const saleOutboxRows = licenseKey
@@ -281,13 +288,20 @@ export const cancelSaleCore = async (
           && relatedShadowMessages[0]?.id === shadowMessageId
           ? relatedShadowMessages[0]
           : null;
-        if (!isProvablyUnsentShadowOperation(candidate, saleFound, licenseKey)) {
+        if (isProvablyUnsentShadowOperation(candidate, saleFound, licenseKey)) {
+          shadowOutboxOperation = candidate;
+        } else if (hasConfirmedShadowSale(candidate, saleFound, licenseKey)
+          && shadowDependency?.sale_id === saleFound.id
+          && shadowDependency.original_key === candidate.id
+          && /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(shadowDependency.original_hash)
+          && cancellationActor?.actorKey && cancellationActor?.deviceRef) {
+          replicateCancellation = true;
+        } else {
           throw new CancellationError(
             'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION',
             'La réplica Shadow pudo haberse enviado o no conserva prueba suficiente de que sigue sin enviarse. La cancelación local no se aplicó; concilia la referencia antes de continuar.'
           );
         }
-        shadowOutboxOperation = candidate;
       }
 
       const cancelledAt = now();
@@ -488,7 +502,7 @@ export const cancelSaleCore = async (
         fulfillmentStatus: 'cancelled',
         cancelledAt,
         cancelledBy,
-        cancelReason: reason || 'manual_cancellation',
+        cancelReason: String(reason || '').trim() || 'manual_cancellation',
         cancellationId,
         ...(creditChargeReversal ? { saldoPendiente: 0, creditStatus: 'CANCELLED' } : {}),
         cancellationFinancials: {
@@ -530,6 +544,15 @@ export const cancelSaleCore = async (
             'El mensaje Shadow cambió durante la cancelación. La transacción local no se aplicó.'
           );
         }
+      }
+
+      if (replicateCancellation) {
+        const event = buildShadowCancellationRecord(cancelledSale, {
+          dependency: shadowDependency, licenseKey, actor: cancellationActor
+        });
+        await db.table(POS_SYNC_STORES.OUTBOX).add(event);
+        cancelledSale.cloudShadowCancellationEventKey = event.id;
+        cancelledSale.cloudShadowCancellationStatus = OUTBOX_STATUS.PENDING;
       }
 
       await db.table(STORES.SALES).put(cancelledSale);

@@ -14,7 +14,7 @@ import {
 import { salesCloudRepository } from './salesCloudRepository';
 import { salesCloudLocalRepository } from './salesCloudLocalRepository';
 import { isLocalTenantAccessError } from '../tenant/localTenantGuard';
-import { salesCloudShadowService } from './salesCloudShadowService';
+import { dispatchShadowClaim, isShadowIdempotencyConflict, salesCloudShadowService } from './salesCloudShadowService';
 import { hasCurrentActorPermission } from '../sync/actorPermission';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { durableSnapshotService, buildSnapshotContextId } from '../sync/durableSnapshotService';
@@ -27,10 +27,6 @@ let registered = false;
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 const getRuntimeLicenseKey = () => getLicenseKeyFromDetails(useAppStore.getState()?.licenseDetails);
 const getRuntimeLicenseDetails = () => useAppStore.getState()?.licenseDetails || null;
-const isShadowIdempotencyConflict = (error) => /(?:IDEMPOTENCY_CONFLICT|PAYLOAD_HASH_MISMATCH)/i.test(
-  `${error?.code || ''} ${error?.message || ''}`
-);
-
 const notifySalesCloudChanged = () => {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent('lanzo:sales-cloud-sync-updated'));
@@ -289,78 +285,33 @@ export const salesCloudSyncHandler = {
     return { applied, latestChangeSeq: sinceChangeSeq, syncDeferred };
   },
 
-  async pushOperation(operation = {}, { actorHandle } = {}) {
-    if (operation.operation !== SYNC_OPERATIONS.UPSERT_SHADOW) {
-      throw new Error('SALES_CLOUD_OPERATION_NOT_ALLOWED_IN_6A');
+  completesClaim: true,
+  retainClaimOnActorChange: true,
+
+  canPushOperation(operation) {
+    return isCloudSalesBaseSyncEnabled(getRuntimeLicenseDetails())
+      && hasCurrentActorPermission(operation.operation === SYNC_OPERATIONS.CANCEL_SHADOW ? 'refunds' : 'pos');
+  },
+
+  async pushOperation(operation, { actorHandle } = {}) {
+    if (![SYNC_OPERATIONS.UPSERT_SHADOW, SYNC_OPERATIONS.CANCEL_SHADOW].includes(operation.operation)) {
+      throw Object.assign(new Error('SALES_CLOUD_OPERATION_NOT_ALLOWED_IN_6A'), { retryable: false });
     }
-
-    const licenseKey = operation.licenseKey || getRuntimeLicenseKey();
-    if (!licenseKey) throw new Error('SALES_CLOUD_OUTBOX_LICENSE_REQUIRED');
-
-    const payload = operation.payload || {};
-    const localSale = operation.entityId
-      ? await salesCloudLocalRepository.getSaleById(operation.entityId)
-      : null;
-    if (!localSale?.id || payload.sale?.id !== operation.entityId
-        || payload.idempotencyKey !== operation.idempotencyKey) {
-      throw new Error('SALES_CLOUD_OUTBOX_SALE_REQUIRED');
-    }
-
-    if (String(localSale.status || '') !== String(payload.sale.status || '')) {
-      const conflict = {
-        code: 'SHADOW_REQUIRES_RECONCILIATION',
-        reason: 'local_sale_status_changed'
-      };
-      await syncOutboxService.markConflict(operation.id, conflict, { licenseKey });
-      await salesCloudLocalRepository.markShadowFailed(
-        operation.entityId,
-        new Error(conflict.code)
-      );
-      const error = new Error(conflict.code);
-      error.code = conflict.code;
-      error.retryable = false;
-      throw error;
-    }
-
-    let response;
     try {
-      response = await salesCloudRepository.upsertSaleShadow({
-        licenseKey,
-        sale: payload.sale,
-        items: payload.items || [],
-        payments: payload.payments || [],
-        idempotencyKey: operation.idempotencyKey || payload.idempotencyKey,
-        actorHandle
-      });
+      const response = await dispatchShadowClaim(operation, actorHandle);
+      if (response) notifySalesCloudChanged();
+      return response;
     } catch (error) {
-      if (isShadowIdempotencyConflict(error)) {
-        await syncOutboxService.markConflict(operation.id, {
-          code: 'SHADOW_REMOTE_IDEMPOTENCY_CONFLICT',
-          serverCode: error?.code || null
-        }, { licenseKey });
-        await salesCloudLocalRepository.markShadowFailed(operation.entityId, error);
-      }
-      throw error;
+      if (!isShadowIdempotencyConflict(error)) throw error;
+      actorHandle.assertCurrent(operation.operation === SYNC_OPERATIONS.CANCEL_SHADOW ? 'refunds' : 'pos');
+      await syncOutboxService.markConflict(operation.id, {
+        code: 'SHADOW_REMOTE_IDEMPOTENCY_CONFLICT',
+        serverCode: error?.code || null
+      }, { licenseKey: operation.licenseKey, claimToken: operation.claimToken });
+      return { conflict: true };
     }
-
-    if (response?.success === false) {
-      const error = new Error(response.message || response.code || 'SALES_CLOUD_OUTBOX_PUSH_FAILED');
-      error.code = response.code || null;
-      if (isShadowIdempotencyConflict(error)) {
-        await syncOutboxService.markConflict(operation.id, {
-          code: 'SHADOW_REMOTE_IDEMPOTENCY_CONFLICT',
-          serverCode: error?.code || null
-        }, { licenseKey });
-        await salesCloudLocalRepository.markShadowFailed(operation.entityId, error);
-      }
-      throw error;
-    }
-
-    await salesCloudLocalRepository.applyCloudSalesPayload(response);
-    await salesCloudLocalRepository.markShadowSynced(operation.entityId || payload.sale?.id, response);
-    notifySalesCloudChanged();
-    return response;
   }
+
 };
 
 export const registerSalesCloudSyncHandler = () => {

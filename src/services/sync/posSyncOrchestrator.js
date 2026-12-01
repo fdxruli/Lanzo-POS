@@ -1754,7 +1754,7 @@ export const posSyncOrchestrator = {
               } catch (error) {
                 if (isLocalTenantAccessError(error) || !isOutboxRuntimeCurrent()) throw error;
                 if (isActorRuntimeError(error) && !isCurrent()) {
-                  await syncOutboxService.releaseUnsentOperation(claimed, { licenseKey });
+                  if (!handler.retainClaimOnActorChange) await syncOutboxService.releaseUnsentOperation(claimed, { licenseKey });
                   return;
                 }
                 Logger.warn('[PosSync] Enviar pendientes falló:', error, { diagnosticOperation: 'sync.outbox' });

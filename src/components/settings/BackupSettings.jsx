@@ -374,6 +374,8 @@ function LocalBackupSettings({
           ? 'El respaldo está dañado o no es compatible. Selecciona otra copia y vuelve a revisarla.'
         : actionError.message === 'BACKUP_RESTORE_REVIEW_REQUIRED' || actionError.message === 'BACKUP_TENANT_CONTEXT_STALE'
           ? 'La sesión, la licencia o el archivo cambió. Vuelve a seleccionar y revisar el respaldo.'
+        : actionError.message === 'BACKUP_RESTORE_SOURCE_PENDING_OPERATIONS'
+          ? 'Este respaldo dejó operaciones pendientes en la terminal de origen. Concilia esas operaciones y crea un respaldo nuevo antes de restaurar.'
         : actionError.message === 'BACKUP_RESTORE_PENDING_OPERATIONS'
           ? 'No se restauró: el negocio destino tiene operaciones de sincronización o financieras pendientes. Sincronízalas y resuelve recibos inciertos antes de volver a revisar el archivo.'
         : actionError.message;

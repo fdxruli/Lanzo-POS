@@ -253,7 +253,7 @@ export const syncOutboxService = {
 
       const updatedAt = nowIso();
       const claimToken = generateIdempotencyKey({ prefix: 'claim', entityType: row.entityType, entityId: row.id });
-      await table.update(row.id, { status: OUTBOX_STATUS.PROCESSING, updatedAt, claimToken });
+      await table.update(row.id, { status: OUTBOX_STATUS.PROCESSING, updatedAt, claimToken, claimedAt: updatedAt });
       return { ...row, updatedAt, claimToken };
     });
   },
@@ -382,14 +382,13 @@ export const syncOutboxService = {
     return Array.from(counts, ([family, count]) => ({ family, count }));
   },
 
-  async markConflict(id, conflictPayload = null, { licenseKey = null } = {}) {
+  async markConflict(id, conflictPayload = null, { licenseKey = null, claimToken = null } = {}) {
     await ensureOpen();
     await assertOperationOwnership(id, licenseKey);
-    await db.table(POS_SYNC_STORES.OUTBOX).update(id, {
-      status: OUTBOX_STATUS.CONFLICT,
-      conflictPayload,
-      updatedAt: nowIso()
-    });
+    await db.table(POS_SYNC_STORES.OUTBOX).where('id').equals(id)
+      .and((row) => row.licenseKey === licenseKey
+        && (!claimToken || (row.status === OUTBOX_STATUS.PROCESSING && row.claimToken === claimToken)))
+      .modify({ status: OUTBOX_STATUS.CONFLICT, conflictPayload, updatedAt: nowIso() });
   },
 
   async getOperation(id, { licenseKey = null } = {}) {
@@ -570,16 +569,20 @@ export const syncOutboxService = {
         ))
         .toArray();
 
-      const updated = await Promise.all(rows.map((row) => db.table(POS_SYNC_STORES.OUTBOX)
-        .where('id').equals(row.id)
-        .and((current) => current.licenseKey === licenseKey && current.status === OUTBOX_STATUS.PROCESSING
-          && current.updatedAt === row.updatedAt && current.claimToken === row.claimToken)
-        .modify({
-          status: OUTBOX_STATUS.PENDING,
-          claimToken: null,
-          updatedAt: nowIso(),
-          lastError: 'Operación regresada a pending por timeout local.'
-        })));
+      const updated = await Promise.all(rows.map((row) => {
+        const isShadow = [SYNC_OPERATIONS.UPSERT_SHADOW, SYNC_OPERATIONS.CANCEL_SHADOW].includes(row.operation);
+        const attempts = Number(row.attempts || 0) + 1;
+        return db.table(POS_SYNC_STORES.OUTBOX).where('id').equals(row.id)
+          .and((current) => current.licenseKey === licenseKey && current.status === OUTBOX_STATUS.PROCESSING
+            && current.updatedAt === row.updatedAt && current.claimToken === row.claimToken)
+          .modify({
+            status: isShadow && attempts >= RETRY_CONFIG.MAX_ATTEMPTS ? OUTBOX_STATUS.FAILED : OUTBOX_STATUS.PENDING,
+            ...(isShadow ? { attempts } : {}),
+            claimToken: null,
+            updatedAt: nowIso(),
+            lastError: isShadow ? 'SHADOW_DISPATCH_LEASE_EXPIRED' : 'Operación regresada a pending por timeout local.'
+          });
+      }));
 
       return updated.reduce((total, count) => total + count, 0);
     } catch (error) {

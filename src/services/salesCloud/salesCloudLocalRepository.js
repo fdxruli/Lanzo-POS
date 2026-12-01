@@ -5,6 +5,8 @@ import { getTableReservationProductQuantities } from '../sales/inventoryFlow';
 import { isRestaurantCloudTableShadow } from '../restaurant/restaurantCloudTableGuards';
 import { cloudSalePaymentSnapshot, normalizeCloudSalePaymentRows } from './salesCloudPaymentSnapshot';
 
+import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_OPERATIONS } from '../sync/syncConstants';
+
 const CLOUD_SALE_CACHE_PREFIX = 'cloud_sale:';
 const nowIso = () => new Date().toISOString();
 
@@ -137,6 +139,9 @@ const reconcileLocalTableReservations = async ({ items = [], settledAt }) => {
 
 const getLocalSaleId = (cloudSale = {}) => cloudSale.local_sale_id || cloudSale.localSaleId || cloudSale.id || null;
 const isCloudCommitted = (sale = {}) => (sale.source_mode || sale.sourceMode) === 'cloud_committed';
+const isTerminalLocalSale = (sale) => sale && !isCloudCommitted(sale)
+  && ['closed', 'cancelled'].includes(sale.status);
+
 const isCreditApplied = (sale = {}) => (sale.credit_effect_status || sale.creditEffectStatus) === 'applied';
 
 const isCancelledCloudSale = (sale = {}) => (
@@ -169,12 +174,15 @@ const upsertCloudSaleCache = async ({ sale, items = [], payments = [], actorHand
   const key = `${CLOUD_SALE_CACHE_PREFIX}${sale.id}`;
   const existing = await db.table(STORES.SYNC_CACHE).get(key);
 
-  if (Number(existing?.value?.sale?.server_version || 0) > Number(sale.server_version || 0)) return null;
+  const previous = existing?.value?.sale;
+  if (previous && ((previous.source_mode && sale.source_mode && previous.source_mode !== sale.source_mode)
+    || Number(previous.server_version || 0) > Number(sale.server_version || 0)
+    || (isCancelledCloudSale(previous) && !isCancelledCloudSale(sale)))) return null;
   const row = {
     key,
     value: {
-      sale,
-      items,
+      sale: previous?.server_version === sale.server_version ? { ...previous, ...sale } : sale,
+      items: items.length > 0 ? items : (existing?.value?.items || []),
       payments: payments.length > 0 ? payments : normalizeCloudSalePaymentRows(existing?.value?.payments || []),
       cachedAt: nowIso(),
       phase: isCancelledCloudSale(sale)
@@ -252,13 +260,51 @@ const buildLocalCloudCommittedSale = ({ localSale = {}, cloudSale = {}, items = 
 });
 
 export const salesCloudLocalRepository = {
+  async completeShadowClaim(operation, response, { actorHandle, permission }) {
+    await ensureOpen();
+    const outbox = db.table(POS_SYNC_STORES.OUTBOX);
+    const sales = db.table(STORES.SALES);
+    return db.transaction('rw', [outbox, sales, db.table(STORES.SYNC_CACHE)], async () => {
+      actorHandle.assertCurrent(permission);
+      const row = await outbox.get(operation.id);
+      if (row?.status !== OUTBOX_STATUS.PROCESSING || !operation.claimToken
+        || row.claimToken !== operation.claimToken || row.licenseKey !== operation.licenseKey) return false;
+      const sale = await sales.get(operation.entityId);
+      const compensation = operation.operation === SYNC_OPERATIONS.CANCEL_SHADOW;
+      if (!sale || sale.sourceMode === 'cloud_committed'
+        || (compensation ? sale.cloudShadowCancellationEventKey !== operation.id : sale.status !== row.payload?.sale?.status)) {
+        throw Object.assign(new Error('SHADOW_REQUIRES_RECONCILIATION'), { retryable: false });
+      }
+      await upsertCloudSaleCache({
+        sale: response.sale, items: response.items || [],
+        payments: normalizeCloudSalePaymentRows(response.payments || [], { saleId: sale.id }), actorHandle
+      });
+      const acknowledgedAt = nowIso();
+      await sales.update(sale.id, {
+        cloudSaleId: response.sale.id,
+        cloudServerVersion: Math.max(Number(sale.cloudServerVersion || 0), Number(response.sale.server_version || 0)),
+        cloudSalesSyncStatus: OUTBOX_STATUS.SYNCED,
+        cloudSalesLastSyncAt: acknowledgedAt,
+        cloudSalesSyncError: null,
+        ...(compensation ? { cloudShadowCancellationStatus: OUTBOX_STATUS.SYNCED } : {})
+      });
+      await outbox.update(operation.id, {
+        status: OUTBOX_STATUS.SYNCED, result: response, claimToken: null,
+        lastError: null, updatedAt: acknowledgedAt, syncedAt: acknowledgedAt
+      });
+      actorHandle.assertCurrent(permission);
+      return true;
+    });
+  },
+
   async markShadowPending(saleId, { reason = 'pending_shadow_sync' } = {}) {
     if (!saleId) return null;
     await ensureOpen();
     return db.transaction('rw', db.table(STORES.SALES), async () => {
       const table = db.table(STORES.SALES);
       const existing = await table.get(saleId);
-      if (!existing || existing.sourceMode === 'cloud_committed' || existing.status === 'cancelled') return null;
+      if (!existing || existing.sourceMode === 'cloud_committed' || existing.status === 'cancelled'
+        || existing.cloudSalesSyncStatus === OUTBOX_STATUS.SYNCED) return null;
 
       const patch = {
         cloudSalesSyncStatus: 'pending',
@@ -277,7 +323,8 @@ export const salesCloudLocalRepository = {
     if (!saleId) return null;
     await ensureOpen();
     const existing = await db.table(STORES.SALES).get(saleId);
-    if (!existing || existing.sourceMode === 'cloud_committed') return null;
+    if (!existing || existing.sourceMode === 'cloud_committed' || existing.status === 'cancelled'
+      || existing.cloudSalesSyncStatus === OUTBOX_STATUS.SYNCED) return null;
 
     const patch = {
       cloudSalesSyncStatus: 'failed',
@@ -288,17 +335,6 @@ export const salesCloudLocalRepository = {
     };
 
     await db.table(STORES.SALES).update(saleId, patch);
-    return { ...existing, ...patch };
-  },
-
-  async markShadowSynced(localSaleId, response = {}) {
-    if (!localSaleId) return null;
-    await ensureOpen();
-    const existing = await db.table(STORES.SALES).get(localSaleId);
-    if (!existing || existing.sourceMode === 'cloud_committed') return null;
-
-    const patch = cloudSaleToLocalSyncPatch(response.sale || {}, response);
-    await db.table(STORES.SALES).update(localSaleId, patch);
     return { ...existing, ...patch };
   },
 
@@ -324,6 +360,9 @@ export const salesCloudLocalRepository = {
         actorHandle?.assertCurrent();
         const existing = await db.table(STORES.SALES).get(saleId);
         actorHandle?.assertCurrent();
+        if (isTerminalLocalSale(existing) || existing?.sourceMode === 'shadow' || existing?.cloudShadowIdempotencyKey) {
+          throw new Error('CLOUD_SALE_LOCAL_AUTHORITY_CONFLICT');
+        }
         if (recoveryRead) {
           const alreadyMapped = await db.table(STORES.SALES).where('cloudSaleId').equals(cloudSale.id).toArray();
           actorHandle?.assertCurrent();
@@ -507,6 +546,11 @@ export const salesCloudLocalRepository = {
 
       const localSale = await db.table(STORES.SALES).get(localSaleId);
       if (!localSale) continue;
+      // Shadow cache is a projection. A pull (including an older snapshot)
+      // never amends the Local sale, its tender, or its compensation receipt.
+      if (sale.source_mode === 'shadow' || localSale.sourceMode === 'shadow'
+        || localSale.cloudShadowIdempotencyKey || isTerminalLocalSale(localSale)) continue;
+      if (localSale.status === 'cancelled' && !isCancelledCloudSale(sale)) continue;
 
       if (Number(localSale.cloudServerVersion || 0) > Number(sale.server_version || 0)) continue;
       if (localSale.sourceMode !== 'cloud_committed'

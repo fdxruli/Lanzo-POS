@@ -21,3 +21,7 @@ En una copia nueva del repositorio, extraer primero `docs/reports/fin01-r22/raw-
 `build-isolated-fixture.mjs` reconstruye el esquema base a partir de los catálogos capturados, sin conexiones remotas. Los archivos extra de cancelación complementan ese esquema; no reemplazan funciones de autoridad o finanzas por mocks. Para reproducir el defecto anterior, aplicar primero solo esquema/dependencias/seed y ejecutar una venta sintética antes de la nueva migración; `baseline-reproduction.json` conserva el caso 800 + 300 > límite 1000.
 
 Los filtros `--only=<regex>` sirven para diagnóstico. No ejecutar aislados los casos que reutilizan la autorización creada por el escenario anterior. Una repetición focal no se suma como casos nuevos. Los errores de fixture, timeouts e interrupciones permanecen en los logs originales y no se convierten en PASS por omisión.
+
+## LOY-00.4 · réplica y compensación Shadow
+
+En un cluster PostgreSQL 17 desechable configurado como arriba, crear una base vacía `fin01_cert_shadow`. Desde la raíz, ejecutar `node scripts/fin01/run-shadow-replication-tests.mjs --isolated-fixture`. El runner extrae los esquemas existentes, instala las funciones y triggers de Git y aplica la migración candidata. Ejecuta solo en loopback con datos sintéticos y termina con error si falla alguna comprobación.

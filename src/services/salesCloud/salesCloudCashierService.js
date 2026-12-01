@@ -688,17 +688,19 @@ export const salesCloudCashierService = {
   },
 
   async shouldUseCloudCashierSale({ paymentData = {}, cart = [], licenseDetails = null } = {}) {
-    const context = await getRuntimeContext();
-    const details = licenseDetails || context.licenseDetails;
+    const activeLicense = useAppStore.getState()?.licenseDetails;
+    const details = licenseDetails || activeLicense;
     const creditLike = isCreditLikePaymentMethod(paymentData.paymentMethod || paymentData.method);
 
-    if (!context.experimentalEnabled) return { useCloud: false, reason: 'experimental_flag_disabled' };
-    if (!context.licenseKey || !isCloudSalesCashierEnabled(details)) return { useCloud: false, reason: 'feature_disabled' };
+    if (!isExperimentalFlagEnabled()) return { useCloud: false, reason: 'experimental_flag_disabled' };
+    if (!getLicenseKeyFromDetails(activeLicense) || !isCloudSalesCashierEnabled(details)) return { useCloud: false, reason: 'feature_disabled' };
     if (!Array.isArray(cart) || cart.length === 0) return { useCloud: false, reason: 'empty_cart' };
+    if (creditLike && !isCloudSalesCreditEnabled(details)) return { useCloud: false, reason: 'cloud_credit_feature_disabled' };
+    if (!creditLike && !isCloudCashierCompatiblePayment(paymentData)) return { useCloud: false, reason: 'payment_not_compatible' };
 
+    // A Local decision needs no Cloud device or transport prerequisites.
+    const context = await getRuntimeContext();
     if (creditLike) {
-      if (!isCloudSalesCreditEnabled(details)) return { useCloud: false, reason: 'cloud_credit_feature_disabled' };
-
       return {
         useCloud: true,
         reason: context.online ? 'cloud_sales_credit_enabled' : 'cloud_sales_credit_offline_block',
@@ -706,9 +708,6 @@ export const salesCloudCashierService = {
         context
       };
     }
-
-    const cashierCompatible = isCloudCashierCompatiblePayment(paymentData);
-    if (!cashierCompatible) return { useCloud: false, reason: 'payment_not_compatible' };
 
     if (!context.online) {
       return {

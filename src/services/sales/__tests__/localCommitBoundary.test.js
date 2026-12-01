@@ -6,7 +6,7 @@ vi.mock('../../db/dexie', async () => {
     TRANSACTION_LOG: 'transaction_log', INVENTORY_EVENTS: 'inventory_events', SEQUENCES: 'sequences', COMPANY: 'company' };
   const db = new Dexie('local-commit-boundary');
   db.version(1).stores({ sales: 'id,status', menu: 'id', product_batches: 'id,productId',
-    transaction_log: 'id', inventory_events: 'id,[saleId+productId]', sequences: 'id', company: 'id' });
+    transaction_log: 'id', inventory_events: 'id,[saleId+productId]', sequences: 'id', company: 'id', sync_outbox: 'id' });
   return { db, STORES };
 });
 vi.mock('../../../store/useSalesStore', () => ({ useSalesStore: { getState: () => ({ loadRecentSales: async () => {} }) } }));
@@ -16,6 +16,7 @@ vi.mock('../../salesCloud/salesCloudShadowService', () => ({ salesCloudShadowSer
 
 import { db, STORES } from '../../db/dexie';
 import { executeSaleTransactionSafe } from '../../db/index';
+import { useAppStore } from '../../../store/useAppStore';
 import { processSaleCore } from '../processSaleCore';
 import { actorRuntimeController, createActorRuntimeController } from '../../auth/actorRuntimeController';
 import { runCheckoutActorOperation } from '../../auth/actorOperationalHandoff';
@@ -206,4 +207,41 @@ it('preserves both local sale identities and deducts stock once when A loses its
   expect(sales.reduce((sum, sale) => sum + Number(sale.total), 0)).toBe(50);
   expect((await db.table('menu').get('p')).stock).toBe(5);
   expect(await db.table('transaction_log').count()).toBe(2);
+});
+
+
+it.each([false, true])('commits the Shadow event in the receipt transaction (outbox fails: %s)', async fail => {
+  const originalState = useAppStore.getState;
+  vi.spyOn(useAppStore, 'getState').mockImplementation(() => ({
+    ...originalState(),
+    licenseDetails: { license_key: 'synthetic-tenant', features: { cloud_pos_sync: true, cloud_sales_sync_base: true } }
+  }));
+  if (fail) await db.table('sync_outbox').add({ id: 'sales.shadow_upsert:order-a:d' });
+  const result = await run(execute);
+  expect(result.success).toBe(!fail);
+  const receipt = await db.table('transaction_log').toCollection().first();
+  const sale = await db.table('sales').get('order-a');
+  if (fail) {
+    expect(receipt).toBeUndefined();
+    expect((await db.table('menu').get('p')).stock).toBe(10);
+    expect(sale.status).toBe('open');
+  } else {
+    expect(sale).toMatchObject({ sourceMode: 'shadow', localReceiptId: receipt.id });
+    const message = await db.table('sync_outbox').get(sale.cloudShadowIdempotencyKey);
+    expect(message).toMatchObject({
+      status: 'pending', originActorKey: handle.actorKey,
+      payload: { sale: { metadata: { localReceiptId: receipt.id, originDeviceRef: 'd' } } }
+    });
+  }
+});
+
+
+it('preserves a pending Cloud checkout after the mode switches to Local', async () => {
+  await db.table('sales').update('order-a', {
+    checkoutFinancialIntentId: 'cloud-intent-pending', checkoutFinancialIdempotencyKey: 'cloud-original'
+  });
+  expect(await run(execute)).toMatchObject({ success: false, code: 'CHECKOUT_FINANCIAL_PENDING' });
+  expect((await db.table('sales').get('order-a')).checkoutFinancialIntentId).toBe('cloud-intent-pending');
+  expect(await db.table('transaction_log').count()).toBe(0);
+  expect((await db.table('menu').get('p')).stock).toBe(10);
 });

@@ -14,7 +14,12 @@ import {
 } from '../sync/syncConstants';
 import { localSaleToCloudShadowPayload } from './salesCloudMapper';
 import { salesCloudRepository } from './salesCloudRepository';
+import { hasConfirmedShadowSale } from './salesShadowEvents';
 import { salesCloudLocalRepository } from './salesCloudLocalRepository';
+
+const LEGACY_SHADOW_RECEIPT_STATUS = Object.freeze({
+  completed: 'closed', complete: 'closed', paid: 'closed', canceled: 'cancelled'
+});
 
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 const getDurableOriginActor = (payload) => payload?.sale?.origin_actor_key ? {
@@ -42,7 +47,7 @@ const isValidDurableShadowOperation = (operation, saleId, licenseKey) => Boolean
   && Array.isArray(operation?.payload?.items)
   && Array.isArray(operation?.payload?.payments)
 );
-const isShadowIdempotencyConflict = (error) => /(?:IDEMPOTENCY_CONFLICT|PAYLOAD_HASH_MISMATCH)/i.test(
+export const isShadowIdempotencyConflict = (error) => /IDEMPOTENCY_CONFLICT|PAYLOAD_HASH_MISMATCH|SHADOW_(?:SALE_IDENTITY|DEPENDENCY|ACK_IDENTITY)_CONFLICT/i.test(
   `${error?.code || ''} ${error?.message || ''}`
 );
 
@@ -89,12 +94,106 @@ const enqueueShadow = async ({
   });
 };
 
+// Both the immediate path and the outbox drain must use the same frozen request
+// and complete the current claim before acknowledging a server result.
+export const dispatchShadowClaim = async (operation, actorHandle) => {
+  const compensation = operation.operation === SYNC_OPERATIONS.CANCEL_SHADOW;
+  const versionedSale = operation.metadata?.contractVersion === 2 && !compensation;
+  const permission = compensation ? 'refunds' : 'pos';
+  actorHandle.assertCurrent(permission);
+  const payload = operation.payload;
+  const deviceRef = compensation ? payload?.device_ref : payload?.sale?.metadata?.originDeviceRef;
+  if (operation.actorOwnershipStatus !== 'bound'
+    || operation.originActorKey !== actorHandle.actorKey
+    || (compensation ? payload?.actor_key : payload?.sale?.origin_actor_key) !== actorHandle.actorKey
+    || !deviceRef || deviceRef !== actorHandle.deviceRef) {
+    throw Object.assign(new Error('SHADOW_ORIGIN_REQUIRES_ORIGINAL_ACTOR_AND_DEVICE'), { retryable: false });
+  }
+
+  const localSale = await salesCloudLocalRepository.getSaleById(operation.entityId);
+  actorHandle.assertCurrent(permission);
+  if (compensation
+    ? localSale?.status !== 'cancelled' || localSale.cloudShadowCancellationEventKey !== operation.id
+      || payload.sale_id !== operation.entityId || payload.event_key !== operation.id
+      || payload.receipt?.id !== localSale.cancellationFinancials?.cancellationId
+      || payload.original_key !== localSale.cloudShadowIdempotencyKey
+    : !isValidDurableShadowOperation(operation, operation.entityId, operation.licenseKey)
+      || !localSale || localSale.sourceMode === 'cloud_committed' || localSale.status !== payload.sale.status
+      || (versionedSale && (!localSale.localReceiptId || localSale.localReceiptId !== payload.sale.metadata.localReceiptId))) {
+    throw Object.assign(new Error('SHADOW_REQUIRES_RECONCILIATION'), { code: 'SHADOW_REQUIRES_RECONCILIATION', retryable: false });
+  }
+
+  const args = { licenseKey: operation.licenseKey, actorHandle };
+  const response = await (compensation || versionedSale
+    ? salesCloudRepository.replicateLocalSale({
+      ...args,
+      event: compensation ? payload : {
+        version: 2, kind: 'sale', sale_id: operation.entityId, event_key: operation.id,
+        sale: payload.sale, items: payload.items, payments: payload.payments
+      }
+    })
+    : salesCloudRepository.upsertSaleShadow({ ...args, ...payload }));
+  actorHandle.assertCurrent(permission);
+
+  if (response?.success !== true) {
+    throw Object.assign(new Error(response?.code || 'SHADOW_ACK_UNAVAILABLE'), {
+      code: response?.code, retryable: response?.retryable
+    });
+  }
+  // The v1 writer normalizes historical completion labels in its receipt.
+  const originalStatus = String(payload.sale?.status || '').trim().toLowerCase();
+  const expectedStatus = compensation ? 'cancelled'
+    : (LEGACY_SHADOW_RECEIPT_STATUS[originalStatus] || originalStatus);
+  if (response.sale?.id !== operation.entityId || response.sale.source_mode !== 'shadow'
+    || response.sale.status !== expectedStatus
+    || (compensation ? response.event_key !== operation.id
+      : response.idempotency_key !== operation.id && response.sale.idempotency_key !== operation.id)) {
+    throw Object.assign(new Error('SHADOW_ACK_IDENTITY_CONFLICT'), { retryable: false });
+  }
+
+  const accepted = await salesCloudLocalRepository.completeShadowClaim(operation, response, { actorHandle, permission });
+  return accepted ? response : null;
+};
+
 export const salesCloudShadowService = {
+  async inspectCancellationDependency(sale, { licenseKey, actorHandle }) {
+    if (!licenseKey || !sale?.cloudShadowIdempotencyKey || sale.status !== 'closed' || !isOnline()) return null;
+    actorHandle.assertCurrent('refunds');
+    const operations = await syncOutboxService.listOperationsForEntity({
+      licenseKey, entityType: SYNC_ENTITY_TYPES.SALE, entityId: sale.id
+    });
+    const operation = operations.find(row => row.id === sale.cloudShadowIdempotencyKey);
+    actorHandle.assertCurrent('refunds');
+    if (!hasConfirmedShadowSale(operation, sale, licenseKey)) return null;
+    const { payload } = operation;
+    try {
+      const result = await salesCloudRepository.replicateLocalSale({
+        licenseKey,
+        actorHandle,
+        event: {
+          version: 2, kind: 'inspect', sale_id: sale.id, original_key: operation.id,
+          sale: payload.sale, items: payload.items, payments: payload.payments
+        }
+      });
+      return result?.success === true ? result : null;
+    } catch (error) {
+      actorHandle.assertCurrent('refunds');
+      Logger.warn('[SalesCloud/Shadow] No se pudo confirmar la dependencia de cancelación:', error?.code || error?.message);
+      return null;
+    }
+  },
+
   async persistShadowMessageForCommittedLocalSale(localSale) {
     if (!localSale?.id) return { success: false, blocked: true, reason: 'sale_id_missing' };
 
     const context = await getContext();
     if (!context.enabled) return { skipped: true, reason: 'cloud_sales_sync_base_disabled' };
+    if (localSale.cloudShadowMessageContractVersion === 2) {
+      const operation = await syncOutboxService.getOperation(localSale.cloudShadowIdempotencyKey, { licenseKey: context.licenseKey });
+      return isValidDurableShadowOperation(operation, localSale.id, context.licenseKey)
+        ? { success: true, operation, persisted: true }
+        : { success: false, blocked: true, reason: 'immutable_shadow_message_missing' };
+    }
     if (localSale.cloudShadowMessageContractVersion !== 1
         || !localSale.cloudShadowIdempotencyKey
         || !localSale.cloudShadowOriginDeviceRef) {
@@ -190,6 +289,10 @@ export const salesCloudShadowService = {
     }
 
     let operation = options.outboxOperation || null;
+    if (!operation && localSale.cloudShadowMessageContractVersion === 2) {
+      operation = await syncOutboxService.getOperation(localSale.cloudShadowIdempotencyKey, { licenseKey: context.licenseKey });
+      if (!operation) return { success: false, blocked: true, reason: 'immutable_shadow_message_missing' };
+    }
 
     await salesCloudLocalRepository.markShadowPending(localSale.id, {
       reason: isOnline() ? 'sync_attempt_started' : 'offline_shadow_pending'
@@ -261,18 +364,9 @@ export const salesCloudShadowService = {
     }
 
     const payload = operation.payload;
-    const applyCompletedShadow = async completedOperation => {
-      const latestLocalSale = await salesCloudLocalRepository.getSaleById(localSale.id);
-      if (!latestLocalSale
-          || String(latestLocalSale.status || '') !== String(completedOperation.payload?.sale?.status || '')) {
-        const error = new Error('SHADOW_REQUIRES_RECONCILIATION');
-        await salesCloudLocalRepository.markShadowFailed(localSale.id, error);
-        return { success: false, pending: true, blocked: true, reason: error.message };
-      }
-      await salesCloudLocalRepository.applyCloudSalesPayload(completedOperation.result);
-      await salesCloudLocalRepository.markShadowSynced(localSale.id, completedOperation.result);
-      return { success: true, response: completedOperation.result, recoveredFromOutbox: true };
-    };
+    const applyCompletedShadow = completedOperation => ({
+      success: true, response: completedOperation.result, recoveredFromOutbox: true
+    });
 
     if (String(localSale.status || '') !== String(payload.sale.status || '')) {
       if (operation.status === OUTBOX_STATUS.SYNCED && operation.result) {
@@ -336,36 +430,24 @@ export const salesCloudShadowService = {
     operation = claimed;
 
     try {
-      const response = await salesCloudRepository.upsertSaleShadow({
-        licenseKey: context.licenseKey,
-        ...payload,
-        actorHandle
-      });
-
-      if (response?.success === false) {
-        const error = new Error(response.message || response.code || 'SALE_SHADOW_SYNC_FAILED');
-        error.code = response.code || null;
-        error.retryable = response.retryable;
-        throw error;
-      }
-
-      await salesCloudLocalRepository.applyCloudSalesPayload(response);
-      await salesCloudLocalRepository.markShadowSynced(localSale.id, response);
-      await syncOutboxService.markSynced(operation.id, response, { licenseKey: context.licenseKey });
-      return { success: true, response };
+      const response = await dispatchShadowClaim(operation, actorHandle);
+      return response ? { success: true, response } : { success: false, pending: true, reason: 'shadow_claim_changed' };
     } catch (error) {
       Logger.warn('[SalesCloud/Shadow] Sync shadow fallo sin revertir venta local:', error);
-      await salesCloudLocalRepository.markShadowFailed(localSale.id, error);
+      try { actorHandle.assertCurrent('pos'); }
+      catch { return { success: false, pending: true, error }; }
       if (isShadowIdempotencyConflict(error)) {
         await syncOutboxService.markConflict(operation.id, {
           code: 'SHADOW_REMOTE_IDEMPOTENCY_CONFLICT',
           serverCode: error?.code || null
-        }, { licenseKey: context.licenseKey });
+        }, { licenseKey: context.licenseKey, claimToken: operation.claimToken });
         return { success: false, pending: true, blocked: true, reason: 'SHADOW_REMOTE_IDEMPOTENCY_CONFLICT' };
       }
       await syncOutboxService.markFailed(operation.id, error, {
-        retry: true,
+        retry: error?.retryable !== false && error?.code !== '23505'
+          && !/SHADOW_(?:AUTHORITY|SALE_PAYLOAD|EVENT|CANCELLATION|REFUND)_INVALID/.test(error?.message || ''),
         onlyProcessing: true,
+        claimToken: operation.claimToken,
         licenseKey: context.licenseKey
       }).catch((queueError) => Logger.warn('[SalesCloud/Shadow] No se pudo actualizar el reintento:', queueError));
 

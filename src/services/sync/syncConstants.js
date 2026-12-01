@@ -63,6 +63,7 @@ export const SYNC_OPERATIONS = Object.freeze({
   RESTORE: 'restore',
   UPSERT: 'upsert',
   UPSERT_SHADOW: 'upsert_shadow',
+  CANCEL_SHADOW: 'cancel_shadow',
   CLOUD_COMMIT: 'cloud_commit',
   CANCEL: 'cancel',
   PULL_SNAPSHOT: 'pull_snapshot',

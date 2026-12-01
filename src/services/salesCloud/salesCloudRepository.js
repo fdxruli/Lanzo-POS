@@ -21,7 +21,7 @@ import {
 } from '../sync/syncConstants';
 import { executeNewFinancialIntent } from '../financial/financialIntentLedger';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
-import { callCloudSnapshotRpc, negotiateCloudSnapshotContract, requireCloudSnapshotContract } from '../sync/cloudSyncProtocolV2';
+import { CLOUD_SYNC_CAPABILITIES, callCloudSnapshotRpc, negotiateCloudSnapshotContract, requireCloudSnapshotContract } from '../sync/cloudSyncProtocolV2';
 
 const parseRpcPayload = (data) => {
   if (typeof data === 'string') return JSON.parse(data);
@@ -137,6 +137,22 @@ export const salesCloudRepository = {
 
     if (error) throw error;
     return invalidateAfterSaleSuccess(licenseKey, parseRpcPayload(data));
+  },
+
+  async replicateLocalSale({ licenseKey, event, actorHandle }) {
+    assertSupabase();
+    const baseArgs = await buildBaseRpcArgs(licenseKey);
+    const permission = event.kind === 'sale' ? 'pos' : 'refunds';
+    actorHandle.assertCurrent(permission);
+    const { data, error } = await supabaseClient.rpc('pos_replicate_local_sale_v2', {
+      ...baseArgs,
+      p_sync_contract: { contract_version: 2, capabilities: CLOUD_SYNC_CAPABILITIES },
+      p_event: event
+    });
+    actorHandle.assertCurrent(permission);
+    if (error) throw error;
+    const response = parseRpcPayload(data);
+    return event.kind === 'inspect' ? response : invalidateAfterSaleSuccess(licenseKey, response);
   },
 
   async createCloudCashierSale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
