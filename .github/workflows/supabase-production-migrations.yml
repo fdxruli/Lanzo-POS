@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_package:
-        description: canonical preserves the normal guard; restaurant_backend_v1 and pos_sync_593 use their reviewed private historical overlays.
+        description: canonical preserves the normal guard; reviewed release packages use private historical overlays.
         type: choice
-        options: [canonical, restaurant_backend_v1, pos_sync_593]
+        options: [canonical, restaurant_backend_v1, pos_sync_593, loy_stabilization_614]
         default: canonical
         required: true
       mode:
@@ -20,7 +20,7 @@ on:
         type: string
         required: true
       expected_versions:
-        description: Exact comma-separated pending versions. Backend package requires archive then bridge; NONE is canonical DRY_RUN only.
+        description: Exact comma-separated pending versions. LOY requires 20261129143225,20261201110000,20261201145040; NONE is canonical DRY_RUN only.
         type: string
         required: true
       apply_confirmation:
@@ -91,6 +91,9 @@ jobs:
             pos_sync_593)
               release_root="$(mktemp -d "${RUNNER_TEMP}/pos-sync-593.XXXXXX")"
               ;;
+            loy_stabilization_614)
+              release_root="$(mktemp -d "${RUNNER_TEMP}/loy-stabilization-614.XXXXXX")"
+              ;;
             *) exit 1 ;;
           esac
           echo "RELEASE_ROOT=${release_root}" >> "${GITHUB_ENV}"
@@ -113,10 +116,18 @@ jobs:
             node "${GITHUB_WORKSPACE}/scripts/supabase/pos-sync-593-overlay.mjs" prepare \
               "${release_root}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
               "${release_root}/snapshot.private.json" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = loy_stabilization_614 ]; then
+            # Historical SQL and snapshots stay in this private temporary directory.
+            node --test "${GITHUB_WORKSPACE}/scripts/supabase/loy-release-614-overlay.test.mjs"
+            supabase migration fetch --linked > "${release_root}/fetch.private.log" 2>&1
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-release-614-overlay.mjs" prepare \
+              "${release_root}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
+              "${release_root}/snapshot.private.json" "${EXPECTED_VERSIONS}"
           fi
       - name: Validate exact pending set and dry-run
         shell: bash
         env:
+          RELEASE_PACKAGE: ${{ inputs.release_package }}
           EXPECTED_VERSIONS: ${{ inputs.expected_versions }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_PRODUCTION_DB_PASSWORD }}
@@ -127,7 +138,14 @@ jobs:
           supabase migration list --linked > "${RUNNER_TEMP}/migration-list.before.txt"
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.before.txt"
-          supabase db push --dry-run --linked | tee "${RUNNER_TEMP}/db-push-dry-run.txt"
+          if [ "${RELEASE_PACKAGE}" = loy_stabilization_614 ]; then
+            dry_run_output="${RELEASE_ROOT}/db-push-dry-run.private.txt"
+            supabase db push --dry-run --linked | tee "${dry_run_output}"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-release-614-overlay.mjs" verify-dry-run \
+              "${dry_run_output}" "${EXPECTED_VERSIONS}"
+          else
+            supabase db push --dry-run --linked | tee "${RUNNER_TEMP}/db-push-dry-run.txt"
+          fi
           if [ "${EXPECTED_VERSIONS}" = NONE ] && ! grep -Eqi 'no.*migration|nothing to apply|up to date' "${RUNNER_TEMP}/db-push-dry-run.txt"; then
             echo "DRY_RUN NONE did not prove zero migrations to apply" >&2
             exit 1
@@ -152,13 +170,24 @@ jobs:
             node scripts/supabase/pos-sync-593-overlay.mjs verify \
               "${RELEASE_ROOT}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
               "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = loy_stabilization_614 ]; then
+            node scripts/supabase/loy-release-614-overlay.mjs verify \
+              "${RELEASE_ROOT}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
+              "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_VERSIONS}"
           fi
           cd "${RELEASE_ROOT}"
           test "$(cat supabase/.temp/project-ref)" = "${SUPABASE_PROJECT_REF}"
           supabase migration list --linked > "${RUNNER_TEMP}/migration-list.apply.txt"
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.apply.txt"
-          supabase db push --dry-run --linked
+          if [ "${RELEASE_PACKAGE}" = loy_stabilization_614 ]; then
+            dry_run_output="${RELEASE_ROOT}/db-push-apply-dry-run.private.txt"
+            supabase db push --dry-run --linked | tee "${dry_run_output}"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-release-614-overlay.mjs" verify-dry-run \
+              "${dry_run_output}" "${EXPECTED_VERSIONS}"
+          else
+            supabase db push --dry-run --linked
+          fi
           supabase migration list --linked > "${RUNNER_TEMP}/migration-list.apply-confirm.txt"
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.apply-confirm.txt"
@@ -181,7 +210,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pr352-backend."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pos-sync-593."* ]]; then
+          if [[ "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pr352-backend."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pos-sync-593."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-stabilization-614."* ]]; then
             test ! -L "${RELEASE_ROOT}"
             rm -rf -- "${RELEASE_ROOT}"
           fi

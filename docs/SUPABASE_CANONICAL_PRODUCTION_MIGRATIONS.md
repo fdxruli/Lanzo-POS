@@ -50,3 +50,28 @@ It then re-runs `supabase migration list --linked`; every version applied by the
 invocation must match a committed `supabase/migrations/<14-digit-version>_<name>.sql`
 prefix. No repair, reset, direct ledger mutation, or connector SQL application
 is permitted.
+
+## LOY stabilization 614 overlay
+
+`loy_stabilization_614` is a narrowly pinned private overlay for LOY-00.2,
+LOY-00.3, and LOY-00.4 only. Its initial remote baseline is 372 versions ending
+at `20261127054627`; the ordered version hash, exact remote-only version/name
+set, three historical local exclusions, and candidate SQL hashes are fixed in
+`scripts/supabase/loy-release-614-overlay.mjs`. The remote-only set is compared
+member by member with the existing `pos_sync_593` overlay; matching its count
+alone is not accepted.
+
+The package fetches remote migrations into a private runner directory, changes
+no canonical files, verifies the exact three excluded Git blobs and candidate
+bytes, and copies only the three LOY candidates into the fetched history. A
+private snapshot covers every fetched/overlaid filename and SQL hash and is
+checked again before APPLY. The CLI 2.79.0 dry-run output must list exactly the
+three expected filenames in order; a successful exit code without that list is
+not sufficient. The runner deletes the private directory on every exit path.
+
+Run only from `main` with its current exact SHA and
+`expected_versions=20261129143225,20261201110000,20261201145040`. Use
+`DRY_RUN` first, inspect its exact output, then use `APPLY` with the literal
+`APPLY 20261129143225,20261201110000,20261201145040`. This overlay does not
+change or broaden the canonical guard, and it does not authorize other
+migrations, ledger repair, `--include-all`, or direct SQL application.
