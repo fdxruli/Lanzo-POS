@@ -350,7 +350,7 @@ describe('inventoryEntryService FREE/local authority', () => {
     expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(0);
   });
 
-  it('preserves incomplete cost for a single sale allocated across known and unknown lots', async () => {
+  it('preserves an explicitly captured zero lot cost in the sale snapshot', async () => {
     const product = {
       ...strictProduct(), id: 'general-mixed-cost',
       metadata: { pharmacy: { kind: 'other' } }
@@ -360,14 +360,14 @@ describe('inventoryEntryService FREE/local authority', () => {
       operationId: 'known-local-lot', productId: product.id, quantity: 1, baseQuantity: 1,
       manufacturerBatchId: 'KNOWN', expiryDate: '2027-01-31'
     });
-    const unknown = await addInventoryEntry({
+    const zeroCost = await addInventoryEntry({
       operationId: 'unknown-local-lot', productId: product.id, quantity: 2, baseQuantity: 2,
       unitCost: 0, manufacturerBatchId: 'UNKNOWN', expiryDate: '2028-01-31'
     });
     const allocation = buildProcessedItemsAndDeductions({
       itemsToProcess: [{ id: product.id, productId: product.id, quantity: 2, price: 25 }],
       allProducts: [await db.table(STORES.MENU).get(product.id)],
-      batchesMap: new Map([[product.id, await db.table(STORES.PRODUCT_BATCHES).bulkGet([known.batch.id, unknown.batch.id])]]),
+      batchesMap: new Map([[product.id, await db.table(STORES.PRODUCT_BATCHES).bulkGet([known.batch.id, zeroCost.batch.id])]]),
       roundCurrency: (value) => Math.round(value * 100) / 100,
       now: new Date('2026-11-18T12:00:00.000Z')
     });
@@ -378,10 +378,10 @@ describe('inventoryEntryService FREE/local authority', () => {
     };
     expect((await salesRepository.executeSaleTransaction(sale, allocation.batchesToDeduct)).success).toBe(true);
     const persisted = await db.table(STORES.SALES).get(sale.id);
-    expect(persisted.items[0]).toMatchObject({ cost: null, inventoryCostTotal: null,
-      batchesUsed: [{ cost: 10, costSource: 'lot_at_sale' }, { cost: 0, costSource: null }] });
+    expect(persisted.items[0]).toMatchObject({ cost: 5, inventoryCostTotal: 10, costCapturedAtSale: true,
+      batchesUsed: [{ cost: 10, costSource: 'lot_at_sale' }, { cost: 0, costSource: 'lot_at_sale' }] });
     expect(summarizeFinancialSales([persisted], new Map([[product.id, 10]]))).toMatchObject({
-      totalRevenue: 50, hasMissingCosts: true, missingCostItems: 2
+      totalRevenue: 50, hasMissingCosts: false, missingCostItems: 0, confirmedCost: 10
     });
   });
 

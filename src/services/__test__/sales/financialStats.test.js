@@ -68,7 +68,7 @@ describe('financialStats', () => {
         status: SALE_STATUS.CLOSED,
         timestamp: '2026-03-12T12:00:00.000Z',
         total: 20,
-        items: [{ id: 'prod-1', quantity: 2, price: 10, lineTotal: 20, cost: 0 }]
+        items: [{ id: 'prod-1', quantity: 2, price: 10, lineTotal: 20, cost: 0, costCapturedAtSale: true }]
       }],
       new Map([['prod-1', 4]])
     );

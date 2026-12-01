@@ -45,16 +45,16 @@ const createFakeDb = ({ products = [], batches = [] } = {}) => {
 };
 
 describe('inventoryFlow committed stock', () => {
-  it('preserves zero lot cost as known and keeps a missing lot cost unknown', () => {
+  it('preserves explicitly captured zero lot cost and keeps unverified zero unknown', () => {
     const product = {
       id: 'medicine', name: 'Medicamento', trackStock: true, cost: null,
       metadata: { pharmacy: { kind: 'medicine', fraction: 'VI', status: 'confirmed' } },
       batchManagement: { enabled: true, selectionStrategy: 'fifo' }
     };
     const itemsToProcess = [{ id: 'medicine', quantity: 1 }];
-    const batch = (cost) => ({
+    const batch = (cost, costSource = null) => ({
       id: 'batch-1', productId: 'medicine', stock: 2, committedStock: 0,
-      isActive: true, status: 'active', cost
+      isActive: true, status: 'active', cost, costSource
     });
     const options = {
       itemsToProcess,
@@ -63,6 +63,9 @@ describe('inventoryFlow committed stock', () => {
     };
 
     const known = buildProcessedItemsAndDeductions({
+      ...options, batchesMap: new Map([['medicine', [batch(0, 'receipt')] ]])
+    }).processedItems[0];
+    const legacyZero = buildProcessedItemsAndDeductions({
       ...options, batchesMap: new Map([['medicine', [batch(0)] ]])
     }).processedItems[0];
     const unknown = buildProcessedItemsAndDeductions({
@@ -70,6 +73,7 @@ describe('inventoryFlow committed stock', () => {
     }).processedItems[0];
 
     expect(known).toMatchObject({ cost: 0, inventoryCostTotal: 0, batchesUsed: [{ cost: 0, costSource: 'lot_at_sale' }] });
+    expect(legacyZero).toMatchObject({ cost: null, inventoryCostTotal: null, batchesUsed: [{ cost: null, costSource: null }] });
     expect(unknown).toMatchObject({ cost: null, inventoryCostTotal: null, batchesUsed: [{ cost: null, costSource: null }] });
   });
 
@@ -155,7 +159,7 @@ describe('inventoryFlow committed stock', () => {
     );
 
     expect(reservedItem.inventoryReservation.committedBatches).toEqual([
-      { batchId: 'b-1', ingredientId: 'milk', quantity: 4, cost: 10, expiryDate: null, batchSku: null }
+      { batchId: 'b-1', ingredientId: 'milk', quantity: 4, cost: 10, costSource: null, expiryDate: null, batchSku: null }
     ]);
     expect(db.__batches.get('b-1').committedStock).toBe(5);
     expect(db.__menu.get('milk').committedStock).toBe(5);

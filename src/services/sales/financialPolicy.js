@@ -45,21 +45,32 @@ export const isMissingUnitCost = (cost) => {
   if (cost === null || cost === undefined || cost === '') return true;
 
   const numericCost = normalizeFinancialNumber(cost, Number.NaN);
-  // Zero is a valid captured cost (for example, a no-cost item). Only an
-  // absent, invalid, or negative snapshot is unknown for margin reporting.
-  return !Number.isFinite(numericCost) || numericCost < 0;
+  // Keep the generic analytics contract fail-closed: zero is only known when
+  // the sale or movement explicitly records that it was captured.
+  return !Number.isFinite(numericCost) || numericCost <= 0;
+};
+
+const hasCapturedZeroCost = (item = {}) => {
+  if (item.costCapturedAtSale === true || item.cost_captured_at_sale === true) return true;
+  const source = item.costSource ?? item.cost_source;
+  return ['receipt', 'catalog_at_receipt', 'catalog_at_sale', 'lot_at_sale', 'inventory_movement']
+    .includes(String(source || '').toLowerCase());
 };
 
 export const getLineCostSnapshot = (item = {}) => {
   const hasCapturedTotal = Object.hasOwn(item, 'inventoryCostTotal') || Object.hasOwn(item, 'inventory_cost_total');
   const rawValue = hasCapturedTotal
     ? (Object.hasOwn(item, 'inventoryCostTotal') ? item.inventoryCostTotal : item.inventory_cost_total)
-    : (item.cost ?? item.unitCost ?? item.unit_cost ?? item.cost_snapshot);
+    : (item.cost ?? item.unitCost ?? item.unit_cost ?? item.cost_snapshot ?? item.costPrice ?? item.cost_price);
+  const amount = normalizeFinancialNumber(rawValue, Number.NaN);
+  const hasExplicitTotal = hasCapturedTotal && rawValue !== null && rawValue !== undefined && rawValue !== '';
   return {
     rawValue,
-    amount: normalizeFinancialNumber(rawValue, Number.NaN),
+    amount,
     isTotal: hasCapturedTotal,
-    isKnown: !isMissingUnitCost(rawValue)
+    isKnown: Number.isFinite(amount) && amount >= 0 && (
+      amount > 0 || hasExplicitTotal || (!hasCapturedTotal && hasCapturedZeroCost(item))
+    )
   };
 };
 
@@ -323,12 +334,11 @@ export const createFinancialSalesAccumulator = (_productCostMap = new Map()) => 
         const costSnapshot = getLineCostSnapshot(item);
         // Historical margin uses only the cost captured on the sale or its
         // inventory movement. The current catalog cannot fill an old gap.
-        const rawCost = costSnapshot.rawValue;
         const unitCost = costSnapshot.amount;
 
         totals.itemsSold = Money.add(totals.itemsSold, qty);
 
-        if (isMissingUnitCost(rawCost)) {
+        if (!costSnapshot.isKnown) {
           totals.unconfirmedRevenue = Money.add(totals.unconfirmedRevenue, lineRevenue);
           totals.unreliableProfitDueToMissingCosts = Money.add(
             totals.unreliableProfitDueToMissingCosts,

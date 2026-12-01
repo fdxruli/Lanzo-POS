@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { getSaleLineRevenueAllocations, isMissingUnitCost, summarizeFinancialSales } from '../../sales/financialPolicy';
+import { getLineCostSnapshot, getSaleLineRevenueAllocations, isMissingUnitCost, summarizeFinancialSales } from '../../sales/financialPolicy';
 
 describe('financialPolicy cost snapshots', () => {
-  it('accepts zero as a known captured cost', () => {
-    expect(isMissingUnitCost(0)).toBe(false);
-    expect(isMissingUnitCost('0.00')).toBe(false);
+  it('requires capture evidence before treating zero cost as known', () => {
+    expect(isMissingUnitCost(0)).toBe(true);
+    expect(isMissingUnitCost('0.00')).toBe(true);
+    expect(getLineCostSnapshot({ cost: 0 }).isKnown).toBe(false);
+    expect(getLineCostSnapshot({ cost: 0, costCapturedAtSale: true })).toMatchObject({ amount: 0, isKnown: true });
+    expect(getLineCostSnapshot({ inventoryCostTotal: 0 }).isKnown).toBe(true);
   });
 
   it('does not replace a missing sale-time cost with the current product cost', () => {
@@ -33,7 +36,7 @@ describe('financialPolicy cost snapshots', () => {
       status: 'closed',
       subtotal: 10,
       total: 10,
-      items: [{ id: 'product-1', quantity: 1, price: 10, lineTotal: 10, cost: 0 }]
+      items: [{ id: 'product-1', quantity: 1, price: 10, lineTotal: 10, cost: 0, costCapturedAtSale: true }]
     }]);
 
     expect(result).toMatchObject({

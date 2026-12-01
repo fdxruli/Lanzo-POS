@@ -13,7 +13,7 @@ import { reportsLocalRepository } from './reportsLocalRepository';
 import { reportsMapper } from './reportsMapper';
 import { reportsCacheService } from './reportsCacheService';
 import { REPORT_SOURCE_MODES, buildReportSource } from './reportSourceBadges';
-import { getSaleLineRevenueAllocations, isMissingUnitCost } from '../sales/financialPolicy';
+import { getLineCostSnapshot, getSaleLineRevenueAllocations } from '../sales/financialPolicy';
 
 export const REPORT_SYNC_UPDATED_EVENT = 'lanzo:reports-sync-updated';
 
@@ -350,12 +350,10 @@ const buildLocalSalesProfitFallback = async (filters = {}, warnings = []) => {
       const lineTotal = lineRevenueAttributionKnown
         ? Number(lineRevenueAllocations.amounts[index]?.round(2).toString() ?? recordedLineTotal)
         : null;
-      const unitCost = numberOrNull(item.cost ?? item.unit_cost ?? item.cost_snapshot ?? item.costPrice);
-      const capturedInventoryCost = Object.hasOwn(item, 'inventoryCostTotal') || Object.hasOwn(item, 'inventory_cost_total');
-      const capturedCostValue = Object.hasOwn(item, 'inventoryCostTotal') ? item.inventoryCostTotal : item.inventory_cost_total;
-      const reportedCost = capturedInventoryCost ? numberOrNull(capturedCostValue) : unitCost;
-      const costKnown = !isMissingUnitCost(reportedCost);
-      const cogs = costKnown ? (capturedInventoryCost ? reportedCost : unitCost * quantity) : null;
+      const costSnapshot = getLineCostSnapshot(item);
+      const unitCost = costSnapshot.amount;
+      const costKnown = costSnapshot.isKnown;
+      const cogs = costKnown ? (costSnapshot.isTotal ? unitCost : unitCost * quantity) : null;
       const grossProfit = costKnown && lineTotal !== null ? lineTotal - cogs : null;
 
       allRows.push({
