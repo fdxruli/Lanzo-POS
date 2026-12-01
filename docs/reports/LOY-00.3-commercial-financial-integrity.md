@@ -2,10 +2,10 @@
 
 ## Estado de esta intervención
 
-- **Dictamen:** CONDITIONAL READY FOR MERGE — BLOCK 02, sujeto a los gates del PR y a la activación ordenada de las migraciones.
+- **Dictamen:** CONDITIONAL READY FOR MERGE — BLOCK 02, sujeto a que pasen los gates requeridos del PR. La activación LOY-00.2 permanece pendiente por la condición operativa documentada.
 - **BASE:** `919fa1b0544484b47d21e34e10a6676a2738479a` (`origin/main`, merge de PR #612).
-- **HEAD:** se fija en el commit de cierre de esta rama `loy-00.3-block-02`.
-- **PR:** se añadirá al crearlo; esta intervención conserva un solo PR y no lo fusiona.
+- **HEAD de implementación:** `d6ef2af24fd3b1356f8b96623732704cf03e7976` (el informe y roadmap se consolidan en un commit documental posterior de este mismo PR).
+- **PR:** #613, abierto contra `main`; la rama incluye el cierre documental y permanece sin fusionar.
 - **PR #612:** merged; su HEAD aprobado fue `9e01557dc71e8cea438e97946e97eca21fd6c10b`.
 - **LOY-00.2:** `20261129143225` no aparece aplicada en el ledger productivo consultado. ACTIVATION PENDING: no se obtuvo evidencia de que todas las terminales que pueden despachar operaciones Cloud hayan cargado el frontend compatible ni evidencia local de D05/cliente B. No se aplicó esa migración ni ninguna migración posterior durante esta intervención.
 - **Migración LOY-00.3:** `20261201110000_loy_00_3_sale_discount_reporting_allocation.sql` preparada y cubierta por contrato estático; no aplicada. Modifica únicamente la definición del RPC de reporte bajo hash/anchors; no modifica filas, permisos ni datos históricos.
@@ -17,15 +17,17 @@ No se encontró AUD-PROD-01 en los destinos revisados. Las referencias de este i
 
 1. El total autorizado y `abono + saldo` en checkout se cotejan por centavos, sin tolerancias monetarias de varios centavos. Los pagos Local inválidos o que no concuerdan se rechazan antes del commit. Se conserva la tolerancia existente para pequeñas variaciones de precio unitario; no se altera el precio comercial.
 2. Las filas Local conservan el importe aplicado, el efectivo recibido y el cambio como valores separados. El cambio solo puede acompañar efectivo y debe cumplir `recibido = aplicado + cambio`. Una fila electrónica no crea cambio ni efectivo físico.
-3. Costo cero se considera snapshot válido. `inventoryCostTotal` es el costo total de la partida capturado del movimiento; no se multiplica otra vez por cantidad. Falta de costo queda desconocida, incluso si el catálogo actual muestra otro valor. `inventoryFlow` ya no convierte falta de evidencia en costo cero.
-4. Los descuentos globales se atribuyen por partida para estadísticas y margen con aritmética de centavos, prorrateo proporcional al importe de partida después del descuento individual, mayores restos y desempate estable por ID de línea. La suma coincide con el descuento global cuando el snapshot concilia. No se distribuyen impuestos, envío ni cargos ajenos al importe de mercancía.
-5. El reporte de utilidad Local no presenta utilidad por partida cuando el historial no permite separar el descuento global. El RPC Cloud preparado conserva `line_total` original y agrega `sale_discount_allocated`, `attributed_line_total` y `discount_allocation_status`; el estado de utilidad se vuelve incompleto ante evidencia insuficiente.
-6. No se cambió el motor de recuperaciones FIN01 ni se creó una segunda autoridad, bus, ledger de recompensas o fallback Local. Cloud continúa dependiendo del recibo original e idempotencia PostgreSQL; Local/Free de Dexie; Shadow replica hechos Local confirmados.
+3. Local/Free comprueba el estado activo y no archivado en el snapshot local recién leído, incluso si el producto no controla stock. Un producto activo sin control de stock no se rechaza solo por estar en cero; las líneas con inventario controlado respetan su validación existente. Cloud deja esta comprobación al escritor PostgreSQL y no usa un estado Local posiblemente desactualizado como autoridad.
+4. Costo cero se considera snapshot válido. `inventoryCostTotal` es el costo total de la partida capturado del movimiento; no se multiplica otra vez por cantidad. Falta de costo queda desconocida, incluso si el catálogo actual muestra otro valor. `inventoryFlow` ya no convierte falta de evidencia en costo cero.
+5. Los descuentos globales se atribuyen por partida para estadísticas y margen con aritmética de centavos, prorrateo proporcional al importe de partida después del descuento individual, mayores restos y desempate estable por ID de línea. La suma coincide con el descuento global cuando el snapshot concilia. No se distribuyen impuestos, envío ni cargos ajenos al importe de mercancía.
+6. El reporte de utilidad Local no presenta utilidad por partida cuando el historial no permite separar el descuento global. El RPC Cloud preparado conserva `line_total` original y agrega `sale_discount_allocated`, `attributed_line_total` y `discount_allocation_status`; el estado de utilidad se vuelve incompleto ante evidencia insuficiente.
+7. No se cambió el motor de recuperaciones FIN01 ni se creó una segunda autoridad, bus, ledger de recompensas o fallback Local. Cloud continúa dependiendo del recibo original e idempotencia PostgreSQL; Local/Free de Dexie; Shadow replica hechos Local confirmados.
 
 ## Defectos demostrados y causa raíz
 
 | Hallazgo | Causa raíz | Corrección | Evidencia y riesgo residual |
 | --- | --- | --- | --- |
+| Una línea obsoleta podía vender un producto inactivo sin control de stock | El checkout revalidaba precio desde el registro Local, pero no `isActive`/archivado; la validación de stock solo comprobaba estado para productos con requisitos de inventario. | La validación de precio Local rechaza un producto inactivo o archivado con independencia del seguimiento de stock. Cloud omite ese filtro local y conserva la validación autoritativa PostgreSQL. | Casos activos/inactivos/archivados y excepción Cloud en `priceSecurity.test.js`; productos activos no controlados conservan su configuración de venta. El writer Cloud mantiene su propia validación; no se probó una transacción remota. |
 | Descuadre de total dentro de cinco a diez centavos | `priceSecurity` y `processSaleCore` tenían tolerancias de total distintas; un checkout desactualizado podía pasar hasta el commit Local. | Comparación exacta de centavos, manteniendo la regla vigente de precio unitario. | Pruebas `priceSecurity.test.js` y `processSaleCore.test.js`. Cloud mantiene el recálculo autoritativo SQL; no se cobró remotamente en esta intervención. |
 | Breakdown de pago incompleto y cambio no trazable uniformemente | Validación Local no comprobaba que todas las filas explícitas fueran válidas y el snapshot no conservaba tender recibido/cambio en todas las rutas. | Rechazo antes del commit si la fuente explícita pierde filas o si aplicado/recibido/cambio no concuerdan; campos separados en el snapshot Local. | `processSaleCore.test.js`, `paymentMethodContract.test.js`, `cashLocalRepository.test.js`; dashboard rechaza diferencias por centavos. |
 | Un centavo extra podía aparecer como pago completo en el dashboard | Resumen financiero permitía desviación `0.01` al conciliar una fila contra la venta. | Comparación entera por centavos y métrica incompleta ante discrepancia. | `dashboardFinancialSummary.test.js`. |
@@ -65,14 +67,14 @@ No se ejecutaron cargos, ventas, cambios de saldo, inventario, cancelaciones, ca
 
 ## Pruebas y gates
 
-- **Vitest focalizado:** 155 pruebas aprobadas en 13 archivos para checkout, forma de pagos, costo/snapshots, stock/lotes, reporte local, reintentos Cloud simulados, caja Dexie e idempotencia/cancelación. No representa un RPC real de producción.
+- **Vitest focalizado:** 150 pruebas aprobadas en 13 archivos para checkout, estado de producto, pagos, costo/snapshots, stock/lotes, reporte local, reintentos Cloud simulados, caja Dexie e idempotencia/cancelación. No representa un RPC real de producción.
 - **Contrato SQL de migración:** 3 pruebas Node aprobadas; verifican hash/anchors, ausencia de DML histórico, mayor resto y campos aditivos.
 - **Postgres:** consulta sintética read-only probó reparto `1¢` con empate por ID y reparto proporcional `60¢/40¢`; no ejecutó el RPC alterado.
 - **ESLint:** `npm run lint` global falla con 165 errores en archivos no modificados; targeted ESLint de todos los archivos fuente y tests de esta rama pasa sin errores.
-- **Build POS:** `npm run build` pasa. Workbox declara 48 entradas precacheadas (3520.34 KiB); el presupuesto permanece en 6,510,000 bytes. Las auditorías postbuild verifican 29 recursos de arranque y 5 assets más 27 dependencias del Bot offline.
+- **Build POS:** `npm run build` pasa. Workbox declara 48 entradas precacheadas (3520.34 KiB), incluidas 37 JavaScript; el presupuesto permanece en 6,510,000 bytes. Las auditorías postbuild verifican 29 recursos de arranque y 5 assets más 27 dependencias del Bot offline.
 - **Build Store:** `npm run build:store` pasa.
 - **Git:** `git diff --check` pasa; `package.json` parsea correctamente.
-- **CI remoto:** pendiente del PR. Esperados los workflows del brief (Financial Checkout Recovery, HOTFIX Dexie, FREE/Local, Customer Messaging, PR127, Shared Terminal Actor Runtime/Scoped Storage, Incident Recovery, PWA Update, ESLint, POS/Store y Vercel). No se reducirá ni omitirá ningún gate.
+- **CI remoto:** PR #613 ejecuta Financial Checkout Recovery, HOTFIX Dexie, Customer Messaging, PR127 Global Comparison, Store Git Runtime, Ecommerce Public Phase 4 y Vercel; el estado del HEAD vigente se verifica directamente en [PR #613](https://github.com/fdxruli/Lanzo-POS/pull/613). Los workflows FREE/Local Product Authority, Shared Terminal Actor Runtime/Scoped Storage, Incident Recovery y PWA Update tienen filtros de rutas; sus rutas no cambiaron en esta rama, por lo que no se activaron ni se forzaron suites adicionales. No se modificaron filtros ni comparadores.
 
 El build muestra avisos de dependencias/chunks de Rollup y globs Workbox sin coincidencia. Los gates locales de build y precache pasaron; no se cambió configuración ni presupuesto para silenciarlos.
 
@@ -99,7 +101,7 @@ El build muestra avisos de dependencias/chunks de Rollup y globs Workbox sin coi
 
 ## PWA e impacto por modalidad
 
-Los cambios de reportes/estadísticas reutilizan `financialPolicy` y no agregan dependencias ni recursos estáticos nuevos. POS precache 48 entradas/3520.34 KiB, bajo 6,510,000 bytes; JS permanece bajo el límite de 48 archivos y no se aumentó el límite individual Workbox. Free/Local, Bot offline, escáner, rutas públicas, IndexedDB y actualizaciones no se tocaron. El build Store pasó.
+Los cambios de reportes/estadísticas reutilizan `financialPolicy` y no agregan dependencias ni recursos estáticos nuevos. POS precache 48 entradas/3520.34 KiB (37 JavaScript), bajo 6,510,000 bytes y el límite de 48 archivos JS; no se aumentó el límite individual Workbox. Free/Local, Bot offline, escáner, rutas públicas, IndexedDB y actualizaciones no se tocaron. El build Store pasó.
 
 Local/Free ganan validación estricta de importes y tender, costo snapshot confiable y atribución de descuento en reportes. Cloud conserva autoridad PostgreSQL; el nuevo dato de atribución solo aparece tras aplicar el RPC después del merge. Shadow sigue como réplica Local y se mantiene excluido de compensación Cloud.
 
