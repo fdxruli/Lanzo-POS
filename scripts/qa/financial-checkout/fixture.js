@@ -136,11 +136,14 @@ const createFinancialQaTransport = () => {
           : { status };
         return { data: envelope(name, args, payload, 'sale.cashier'), error: null };
       }
-      if (name === 'pos_upsert_sale_shadow') {
-        const key = args.p_idempotency_key;
-        const payload = {
-          sale: args.p_sale || {}, items: args.p_items || [], payments: args.p_payments || []
-        };
+      if (name === 'pos_replicate_local_sale_v2') {
+        const event = args.p_event;
+        if (args.p_sync_contract?.contract_version !== 2 || event?.version !== 2 || event?.kind !== 'sale'
+          || event.sale_id !== event.sale?.id || !event.sale?.metadata?.localReceiptId) {
+          return { data: null, error: new Error('QA_SHADOW_CONTRACT_INVALID') };
+        }
+        const key = event.event_key;
+        const payload = event;
         const attempt = (shadowAttempts.get(key) || 0) + 1;
         shadowAttempts.set(key, attempt);
         const prior = remoteShadow.get(key);
@@ -152,7 +155,8 @@ const createFinancialQaTransport = () => {
         const localSaleId = payload.sale.local_sale_id || payload.sale.id;
         const shadowSale = {
           ...payload.sale,
-          id: `shadow-${localSaleId}`,
+          id: localSaleId,
+          idempotency_key: key,
           local_sale_id: localSaleId,
           status: 'closed',
           source_mode: 'shadow',
@@ -162,8 +166,9 @@ const createFinancialQaTransport = () => {
         };
         return { data: {
           success: true, sale: shadowSale,
-          items: payload.items.map((item, index) => ({ ...item, id: `shadow-${localSaleId}-item-${index + 1}`, sale_id: shadowSale.id })),
-          payments: payload.payments.map((payment, index) => ({ ...payment, id: `shadow-${localSaleId}-payment-${index + 1}`, sale_id: shadowSale.id }))
+          idempotency_key: key,
+          items: payload.items.map(item => ({ ...item, sale_id: shadowSale.id })),
+          payments: payload.payments.map(payment => ({ ...payment, sale_id: shadowSale.id }))
         }, error: null };
       }
       if (name === 'pos_snapshot_sync_contract_v1') return { data: null, error: Object.assign(
@@ -264,8 +269,10 @@ async function boot() {
       const outbox = await syncOutboxService.listOperationsForEntity({
         licenseKey, entityType: 'sale', entityId: id
       });
-      return { recoverable: sales.some(sale => sale.id === id), outbox: outbox.map(row => ({
-        id: row.id, idempotencyKey: row.idempotencyKey, origin: row.payload?.sale?.origin_actor_key
+      const sale = sales.find(sale => sale.id === id);
+      return { recoverable: Boolean(sale), localReceiptId: sale?.localReceiptId || null, outbox: outbox.map(row => ({
+        id: row.id, idempotencyKey: row.idempotencyKey, origin: row.originActorKey,
+        status: row.status, payload: row.payload
       })) };
     },
     async sell(quantity, { loseCommitResponse = false } = {}) {

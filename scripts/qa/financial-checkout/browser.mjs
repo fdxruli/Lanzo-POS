@@ -81,7 +81,7 @@ const recovery = { sha, scope: "Production Local transaction, receipt and hydrat
 const visual = { sha, scope: "Production OrderSummary, PaymentModal, usePosCheckout and Local sale services", status: "NOT RUN" };
 const localVisual = { sha, status: "NOT RUN" };
 const cloudVisual = { sha, level: 'L3', status: 'NOT RUN', transport: 'Simulated FIN01 RPC only; checkout, hook, store, ledger, IndexedDB coordinator and projection are real.' };
-const shadowRetry = { sha, level: 'L2 + simulated remote transport', status: 'NOT RUN', transport: 'Simulated pos_upsert_sale_shadow only; local sales, Outbox, IndexedDB and coordinator are real.' };
+const shadowRetry = { sha, level: 'L2 + simulated remote transport', status: 'NOT RUN', transport: 'Simulated pos_replicate_local_sale_v2 only; local sales, Outbox, IndexedDB and coordinator are real.' };
 const scenarioFailures = [];
 let browser;
 try {
@@ -131,7 +131,17 @@ try {
       const uncertain = await page.evaluate(() => globalThis.financialQA.sell(1, { loseCommitResponse: true }));
       const recoveryProfile = recovery.profiles[profile] = { uncertain };
       recoveryProfile.shadowAfterCommit = await page.evaluate(id => globalThis.financialQA.shadowState(id), uncertain.id);
-      assert.deepEqual(recoveryProfile.shadowAfterCommit, { recoverable: true, outbox: [] });
+      const committedShadow = recoveryProfile.shadowAfterCommit;
+      assert.equal(committedShadow.recoverable, true);
+      assert.equal(committedShadow.outbox.length, 1);
+      assert.ok(committedShadow.localReceiptId);
+      const [message] = committedShadow.outbox;
+      assert.equal(message.status, 'pending');
+      assert.equal(message.origin, 'admin:qa');
+      assert.equal(message.payload.sale.id, uncertain.id);
+      assert.equal(message.payload.sale.metadata.localReceiptId, committedShadow.localReceiptId);
+      assert.equal(message.payload.sale.metadata.replicationContractVersion, 2);
+      assert.equal(message.id, message.idempotencyKey);
       assert.equal(uncertain.code, 'LOCAL_COMMIT_UNCERTAIN');
       assert.equal(uncertain.protectedInStore, true);
       recoveryProfile.afterCommit = await snapshot();
@@ -146,6 +156,8 @@ try {
       assert.equal(recoveryProfile.receipt.completedLogs, 1);
       assert.equal(recoveryProfile.receipt.folio, recoveryProfile.afterCommit.sales.find(row => row.id === uncertain.id)?.folio);
       assert.deepEqual(await verify(), recoveryProfile.receipt);
+      assert.deepEqual(await page.evaluate(id => globalThis.financialQA.shadowState(id), uncertain.id),
+        recoveryProfile.shadowAfterCommit);
       await page.evaluate(() => globalThis.financialQA.enableShadow());
       recoveryProfile.next = await page.evaluate(() => globalThis.financialQA.sell(1));
       await page.waitForFunction(async id => (await globalThis.financialQA.shadowState(id)).outbox.length === 1,
@@ -357,7 +369,9 @@ try {
       return { sale, details: await globalThis.financialQA.shadowDetails(sale.id) };
     });
     assert.equal(shadowRetry.saleAAfterLostResponse.details.sale.cloudSalesSyncStatus, 'pending');
-    assert.equal(shadowRetry.saleAAfterLostResponse.details.outbox.length, 0);
+    assert.equal(shadowRetry.saleAAfterLostResponse.details.outbox.length, 1);
+    assert.equal(shadowRetry.saleAAfterLostResponse.details.outbox[0].status, 'pending');
+    assert.ok(shadowRetry.saleAAfterLostResponse.details.outbox[0].payload.sale.metadata.localReceiptId);
     await shadowPage.getByRole('button', { name: 'Verificar estado del cobro' }).click();
     await shadowPage.getByText('CHECKOUT_RECOVERED_COMMITTED', { exact: true }).waitFor();
     shadowRetry.saleAAfterVisualRecovery = await shadowPage.evaluate(async id => ({
@@ -367,6 +381,7 @@ try {
     assert.equal(shadowRetry.saleAAfterVisualRecovery.details.outbox.length, 1);
     assert.equal(shadowRetry.saleAAfterVisualRecovery.details.outbox[0].status, 'pending');
     assert.equal(shadowRetry.saleAAfterVisualRecovery.details.outbox[0].originActorKey, 'admin:qa');
+    assert.deepEqual(shadowRetry.saleAAfterVisualRecovery.details.outbox, shadowRetry.saleAAfterLostResponse.details.outbox);
 
     await shadowPage.getByRole('button', { name: 'Agregar producto QA' }).click();
     await shadowPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
