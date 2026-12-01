@@ -75,3 +75,41 @@ Run only from `main` with its current exact SHA and
 `APPLY 20261129143225,20261201110000,20261201145040`. This overlay does not
 change or broaden the canonical guard, and it does not authorize other
 migrations, ledger repair, `--include-all`, or direct SQL application.
+
+### LOY-00 activation record · 2026-12-01
+
+- Release PR #615 merged as `2f47a7db280c12bedbecddcfa6550f779d079fe0`.
+  Corrective PR #616 fixed complete stdout/stderr capture and the observed CLI
+  2.79.0 output order; it merged as `2e34e6db7ffabbcc372539ebbfed79178b486f87`.
+  Its fixture records the failed run's output shape. Both changes leave the
+  pinned overlay specification and SQL contracts unchanged.
+- The first DRY_RUN, `46760353954`, stopped at parser validation and performed
+  no DDL. The final DRY_RUN, `46761991422`, proved the pinned 372-version
+  baseline (`20261127054627`, ordered-version SHA-256
+  `7f8df6861cabce3ab74538a5f40aa91590fe2199ed063533a301d119b05c72a4`), the
+  exact 14 remote-only entries, a 375-file private overlay, and only the three
+  authorized pending migrations. The CLI output parser confirmed those exact
+  filenames and no additional rows.
+- APPLY `46762156628` ran on main SHA
+  `2e34e6db7ffabbcc372539ebbfed79178b486f87` with the exact confirmation.
+  All three migrations applied in order. The workflow's post-apply ledger guard
+  reported `pending=[]` and `remoteOnly=[]`. A read-only catalog check found
+  375 versions, latest `20261201145040`, exactly the three LOY additions, no
+  unexpected versions after the baseline, and no removed history.
+- Catalog verification confirmed the LOY-00.2 pre-effect customer guard,
+  LOY-00.3 report allocation fields, unchanged shadow v1 function definition,
+  and `pos_replicate_local_sale_v2`. Owners, `search_path`, function ACLs,
+  RLS on POS/FIN01 tables, and enabled FIN01 write-guard triggers were read
+  after application. No financial test writes or historical-data edits were
+  performed.
+- PR #614 merged its approved HEAD
+  `525ebdd48e102002f6f389efce675560752803e9` as
+  `d835665917492380b7cc089078b6698f3d69305a`. POS and Store Production
+  deployments for that commit reached `READY`; both production aliases returned
+  HTTP 200.
+- Use remains exclusively QA. Unverified historical terminal builds are an
+  accepted temporary operational risk, not proof of compatibility. D05 and
+  client B remain **HISTORICAL — EVIDENCE UNAVAILABLE**, individually
+  unresolved. Before commercial activation, assess version negotiation or
+  capability admission that preserves receipts, pending operations, and outbox.
+  Do not transfer the QA risk acceptance to real businesses.
