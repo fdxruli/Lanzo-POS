@@ -1,5 +1,6 @@
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
-import { isPharmacyCloudAuthorityRequired } from '../sync/syncConstants';
+import { isPharmacyCloudAuthorityRequired, POS_SYNC_STORES } from '../sync/syncConstants';
+import { buildShadowSaleRecord } from '../salesCloud/salesShadowEvents';
 import { db, STORES } from './dexie';
 import { validateLocalPharmacyDispensations } from '../pharmacy/pharmacyDispensation';
 import {
@@ -435,9 +436,14 @@ const persistSaleAndLog = async ({ sale, tables, logType = 'SALE', extraLogField
         postEffectsCompleted: true
     };
 
-    await tables.sales.put(saleToSave);
-
     const transactionId = generateID('txn');
+    if (sale.cloudShadowMessageContractVersion === 2) {
+        saleToSave.localReceiptId = transactionId;
+        await db.table(POS_SYNC_STORES.OUTBOX).add(
+            buildShadowSaleRecord(saleToSave, tables.shadowLicenseKey, transactionId)
+        );
+    }
+    await tables.sales.put(saleToSave);
     await tables.transactionLog.add({
         id: transactionId,
         type: logType,
@@ -847,6 +853,7 @@ const resolveRequiredStoreNames = (salesPayloads = []) => {
     const sales = Array.isArray(salesPayloads) ? salesPayloads : [salesPayloads];
 
     for (const sale of sales) {
+        if (sale?.cloudShadowMessageContractVersion === 2) stores.add(POS_SYNC_STORES.OUTBOX);
         if (sale?.customerId) {
             stores.add(STORES.CUSTOMERS);
             stores.add(STORES.CUSTOMER_LEDGER);
@@ -876,7 +883,7 @@ const buildTransactionTables = (lockedStores = []) => {
 
 export const salesRepository = {
 
-    async executeSaleTransaction(sale, deductions, { assertAuthorized = null, subscribeAuthority = null } = {}) {
+    async executeSaleTransaction(sale, deductions, { assertAuthorized = null, subscribeAuthority = null, shadowLicenseKey = null } = {}) {
         try {
             const { useAppStore } = await import('../../store/useAppStore');
             const pharmacyCloudAuthority = isPharmacyCloudAuthorityRequired(useAppStore.getState().licenseDetails);
@@ -886,6 +893,7 @@ export const salesRepository = {
             // TRANSACCIÓN ATÓMICA: Venta + Deltas en sync_outbox + Proyección local
             return await db.transaction('rw', dexieTablesToLock, async (transaction) => {
                 const tables = buildTransactionTables(lockedStoreNames);
+                tables.shadowLicenseKey = shadowLicenseKey;
                 assertAuthorized?.();
                 const unsubscribe = subscribeAuthority?.(() => {
                     try { assertAuthorized(); }
@@ -897,6 +905,9 @@ export const salesRepository = {
                     transaction.on('error', unsubscribe);
                 }
                 const existing = await tables.sales.get(sale.id);
+                if (existing?.checkoutFinancialIntentId || existing?.checkoutFinancialIdempotencyKey) {
+                    throw new Error('CHECKOUT_FINANCIAL_PENDING');
+                }
                 if (sale.localCommitBinding && existing?.checkoutActorKey &&
                     existing.checkoutActorKey !== sale.localCommitBinding.actorKey) {
                     throw new Error('LOCAL_CHECKOUT_OWNER_MISMATCH');

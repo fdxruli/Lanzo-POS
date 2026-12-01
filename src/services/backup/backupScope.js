@@ -64,3 +64,27 @@ export const getBackupTableScope = (database, { allowMissing = false } = {}) => 
     excludedTableNames
   };
 };
+
+// A reviewed archive may be valid yet omit replay evidence held on its source.
+export const assertBackupRestoreCoverage = (coverage) => {
+  if (Object.values(coverage?.pendingOperationCounts || {}).some(count => Number(count) > 0)
+    || coverage?.partialReasons?.some(reason => [
+      'pending_operations_require_reconciliation', 'pending_browser_operations_excluded'
+    ].includes(reason))) {
+    throw new Error('BACKUP_RESTORE_SOURCE_PENDING_OPERATIONS');
+  }
+};
+
+export const isPendingBackupOperation = (tableName, row) => {
+  const status = String(row?.status || '').toLowerCase();
+  if (tableName === 'sync_outbox') return !['synced', 'completed', 'done', 'cancelled_before_dispatch'].includes(status);
+  if (tableName === 'sync_conflicts') return ['pending', 'open', 'unresolved'].includes(status);
+  if (tableName === 'financial_intents') {
+    return String(row?.status || '').toUpperCase() !== 'COMPLETED'
+      || ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase());
+  }
+  if (tableName === 'transaction_log') {
+    return !['committed', 'completed', 'done', 'success', 'succeeded'].includes(status);
+  }
+  return false;
+};

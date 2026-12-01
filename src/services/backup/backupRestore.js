@@ -5,7 +5,8 @@ import { assertPortableV2Restore } from './backupRestoreIdentity';
 import {
   BACKUP_TABLE_NAMES,
   BACKUP_MONITORED_TABLE_NAMES,
-  getBackupTableScope
+  getBackupTableScope,
+  isPendingBackupOperation
 } from './backupScope';
 import { normalizePharmacyComposition } from '../pharmacy/pharmacyComposition';
 
@@ -14,20 +15,6 @@ export const LEGACY_BACKUP_TABLE_NAMES = Object.freeze([
   'sales',
   'customers'
 ]);
-
-const isPendingRestoreOperation = (tableName, row) => {
-  const status = String(row?.status || '').toLowerCase();
-  if (tableName === 'sync_outbox') return !['synced', 'completed', 'done'].includes(status);
-  if (tableName === 'sync_conflicts') return ['pending', 'open', 'unresolved'].includes(status);
-  if (tableName === 'financial_intents') {
-    return String(row?.status || '').toUpperCase() !== 'COMPLETED'
-      || ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase());
-  }
-  if (tableName === 'transaction_log') {
-    return !['committed', 'completed', 'done', 'success', 'succeeded'].includes(status);
-  }
-  return false;
-};
 
 const getStructuredComposition = (product) => product?.metadata?.pharmacy?.composition
   ?? product?.pharmacy?.composition;
@@ -56,7 +43,7 @@ const hasStructuredComposition = (products = []) => products.some((product) => {
 export const countPendingRestoreOperations = (rowsByTable = {}) => Object.fromEntries(
   BACKUP_MONITORED_TABLE_NAMES.map((tableName) => [
     tableName,
-    (rowsByTable[tableName] || []).filter((row) => isPendingRestoreOperation(tableName, row)).length
+    (rowsByTable[tableName] || []).filter((row) => isPendingBackupOperation(tableName, row)).length
   ])
 );
 

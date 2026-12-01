@@ -3,9 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   registerEntitySyncHandler: vi.fn(),
   getSaleById: vi.fn(),
-  markShadowFailed: vi.fn(),
-  applyCloudSalesPayload: vi.fn(),
-  markShadowSynced: vi.fn(),
+  completeShadowClaim: vi.fn(),
   markConflict: vi.fn(),
   upsertSaleShadow: vi.fn()
 }));
@@ -23,19 +21,16 @@ vi.mock('../../sync/syncConstants', () => ({
   shouldDeferPosBootstrapStartHook: () => false,
   SYNC_ENTITY_TYPES: { SALE: 'sale', SALE_ITEM: 'sale_item', SALE_PAYMENT: 'sale_payment', SALE_CANCELLATION: 'sale_cancellation' },
   SYNC_LIMITS: {},
-  SYNC_OPERATIONS: { UPSERT_SHADOW: 'upsert_shadow' }
+  SYNC_OPERATIONS: { UPSERT_SHADOW: 'upsert_shadow', CANCEL_SHADOW: 'cancel_shadow' }
 }));
 vi.mock('../salesCloudRepository', () => ({ salesCloudRepository: { upsertSaleShadow: mocks.upsertSaleShadow } }));
 vi.mock('../salesCloudLocalRepository', () => ({
   salesCloudLocalRepository: {
     getSaleById: mocks.getSaleById,
-    markShadowFailed: mocks.markShadowFailed,
-    applyCloudSalesPayload: mocks.applyCloudSalesPayload,
-    markShadowSynced: mocks.markShadowSynced
+    completeShadowClaim: mocks.completeShadowClaim
   }
 }));
 vi.mock('../../tenant/localTenantGuard', () => ({ isLocalTenantAccessError: () => false }));
-vi.mock('./salesCloudShadowService', () => ({ salesCloudShadowService: {} }));
 vi.mock('../../sync/actorPermission', () => ({ hasCurrentActorPermission: () => true }));
 vi.mock('../../auth/actorRuntimeController', () => ({
   actorRuntimeController: {
@@ -53,7 +48,7 @@ vi.mock('../../sync/cloudSyncProtocolV2', () => ({ requireCloudSnapshotContract:
 import { salesCloudSyncHandler } from '../salesCloudSyncHandler';
 
 const payload = {
-  sale: { id: 'sale-a', status: 'closed', total: 100 },
+  sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },
   items: [{ id: 'sale-a:item:line-a:1', quantity: 1 }],
   payments: [{ id: 'payment-a', amount: 100 }],
   idempotencyKey: 'shadow-key-a'
@@ -63,21 +58,23 @@ const operation = (changes = {}) => ({
   id: 'shadow-key-a',
   idempotencyKey: 'shadow-key-a',
   licenseKey: 'license-a',
+  entityType: 'sale',
   entityId: 'sale-a',
+  claimToken: 'claim-a',
+  actorOwnershipStatus: 'bound',
+  originActorKey: 'admin:actor-a',
   operation: 'upsert_shadow',
   payload,
   ...changes
 });
 
-const actorHandle = { actorKey: 'admin:actor-a', assertCurrent: vi.fn() };
+const actorHandle = { actorKey: 'admin:actor-a', deviceRef: 'device-a', assertCurrent: vi.fn() };
 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getSaleById.mockResolvedValue({ id: 'sale-a', status: 'closed' });
-  mocks.upsertSaleShadow.mockResolvedValue({ success: true, sale: { id: 'sale-a', status: 'closed' } });
-  mocks.applyCloudSalesPayload.mockResolvedValue({ success: true });
-  mocks.markShadowFailed.mockResolvedValue(null);
-  mocks.markShadowSynced.mockResolvedValue(null);
+  mocks.upsertSaleShadow.mockResolvedValue({ success: true, idempotency_key: 'shadow-key-a', sale: { id: 'sale-a', status: 'closed', source_mode: 'shadow' } });
+  mocks.completeShadowClaim.mockResolvedValue(true);
   mocks.markConflict.mockResolvedValue(null);
 });
 
@@ -94,8 +91,7 @@ describe('salesCloudSyncHandler Shadow dispatch', () => {
       idempotencyKey: 'shadow-key-a',
       actorHandle
     });
-    expect(mocks.applyCloudSalesPayload).toHaveBeenCalledWith(response);
-    expect(mocks.markShadowSynced).toHaveBeenCalledWith('sale-a', response);
+    expect(mocks.completeShadowClaim).toHaveBeenCalledWith(operation(), response, { actorHandle, permission: 'pos' });
   });
 
   it('holds a changed local sale state for reconciliation before remote dispatch', async () => {
@@ -104,15 +100,21 @@ describe('salesCloudSyncHandler Shadow dispatch', () => {
     await expect(salesCloudSyncHandler.pushOperation(operation(), { actorHandle }))
       .rejects.toMatchObject({ code: 'SHADOW_REQUIRES_RECONCILIATION', retryable: false });
 
-    expect(mocks.markConflict).toHaveBeenCalledOnce();
-    expect(mocks.markShadowFailed).toHaveBeenCalledOnce();
+    expect(mocks.completeShadowClaim).not.toHaveBeenCalled();
     expect(mocks.upsertSaleShadow).not.toHaveBeenCalled();
   });
 
   it('rejects a mismatched payload key before remote dispatch', async () => {
     await expect(salesCloudSyncHandler.pushOperation(operation({ payload: { ...payload, idempotencyKey: 'other-key' } }), { actorHandle }))
-      .rejects.toThrow('SALES_CLOUD_OUTBOX_SALE_REQUIRED');
+      .rejects.toThrow('SHADOW_REQUIRES_RECONCILIATION');
 
+    expect(mocks.upsertSaleShadow).not.toHaveBeenCalled();
+  });
+
+  it('holds a retry from another device without calling Cloud', async () => {
+    await expect(salesCloudSyncHandler.pushOperation(operation(), {
+      actorHandle: { ...actorHandle, deviceRef: 'other-device' }
+    })).rejects.toThrow('SHADOW_ORIGIN_REQUIRES_ORIGINAL_ACTOR_AND_DEVICE');
     expect(mocks.upsertSaleShadow).not.toHaveBeenCalled();
   });
 
@@ -120,11 +122,11 @@ describe('salesCloudSyncHandler Shadow dispatch', () => {
     const error = Object.assign(new Error('PAYLOAD_HASH_MISMATCH'), { code: 'PAYLOAD_HASH_MISMATCH' });
     mocks.upsertSaleShadow.mockRejectedValue(error);
 
-    await expect(salesCloudSyncHandler.pushOperation(operation(), { actorHandle })).rejects.toBe(error);
+    await expect(salesCloudSyncHandler.pushOperation(operation(), { actorHandle })).resolves.toEqual({ conflict: true });
 
     expect(mocks.markConflict).toHaveBeenCalledWith('shadow-key-a', expect.objectContaining({
       code: 'SHADOW_REMOTE_IDEMPOTENCY_CONFLICT', serverCode: 'PAYLOAD_HASH_MISMATCH'
-    }), { licenseKey: 'license-a' });
-    expect(mocks.markShadowFailed).toHaveBeenCalledWith('sale-a', error);
+    }), { licenseKey: 'license-a', claimToken: 'claim-a' });
+    expect(mocks.completeShadowClaim).not.toHaveBeenCalled();
   });
 });

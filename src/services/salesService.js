@@ -26,6 +26,7 @@ import { splitOpenTableOrderCore } from './sales/splitOrderService';
 import { sendReceiptWhatsApp as sendReceiptWhatsAppBase } from './sales/receiptWhatsApp';
 import { cancelSaleCore } from './sales/cancelSaleCore';
 import { restoreDeletedSaleCore } from './sales/restoreDeletedSaleCore';
+import { salesCloudShadowService } from './salesCloud/salesCloudShadowService';
 import { salesCloudCancellationService } from './salesCloud/salesCloudCancellationService';
 import { isCloudCommittedSale } from './salesCloud/salesCloudCancellationMapper';
 import { cashRepository } from './cash/cashRepository';
@@ -314,15 +315,9 @@ const findSaleForCancellation = async ({ saleId, timestamp, currentSales = [] })
         (timestamp && sale.timestamp === timestamp)
     ));
 
-    if (fromMemory) return fromMemory;
-    if (!saleId) return null;
-
-    try {
-        return await db.table(STORES.SALES).get(saleId);
-    } catch (error) {
-        Logger.warn('No se pudo leer la venta local para decidir flujo de cancelacion:', error);
-        return null;
-    }
+    const id = fromMemory?.id || saleId;
+    if (!id) return null;
+    return (await db.table(STORES.SALES).get(id)) || fromMemory || null;
 };
 
 export const cancelSale = async ({
@@ -414,6 +409,11 @@ export const cancelSale = async ({
         };
     }
 
+    const licenseKey = getLicenseKeyFromDetails(useAppStore.getState().licenseDetails);
+    const shadowDependency = await salesCloudShadowService.inspectCancellationDependency(
+        saleForCancellation, { licenseKey, actorHandle: handle }
+    );
+    assertCurrent();
     const result = await cancelSaleCore(
         {
             saleId,
@@ -427,7 +427,9 @@ export const cancelSale = async ({
             refunds: normalizedRefunds,
             cashSession,
             cashActorContext,
-            licenseKey: getLicenseKeyFromDetails(useAppStore.getState().licenseDetails)
+            licenseKey,
+            shadowDependency,
+            cancellationActor: handle
         },
         {
             STORES,
@@ -502,6 +504,12 @@ export const moveCancelledSaleToTrash = async (saleId, { actorHandle = null } = 
                 if (sale.status !== 'cancelled') {
                     const error = new Error('Solo las ventas canceladas pueden moverse a papelera.');
                     error.code = 'NOT_CANCELLED';
+                    throw error;
+                }
+
+                if (sale.cloudShadowCancellationEventKey && sale.cloudShadowCancellationStatus !== 'synced') {
+                    const error = new Error('La cancelación Shadow aún requiere sincronización.');
+                    error.code = 'SHADOW_CANCELLATION_PENDING';
                     throw error;
                 }
 

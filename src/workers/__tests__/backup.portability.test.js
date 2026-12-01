@@ -100,7 +100,7 @@ async function databaseFor(ctx) {
   return database;
 }
 
-async function fixture(aliases = [keyAlias], excludedBrowserState = null) {
+async function fixture(aliases = [keyAlias], excludedBrowserState = null, outbox = null) {
   const source = context(aliases);
   const database = await databaseFor(source);
   const rows = {
@@ -108,13 +108,14 @@ async function fixture(aliases = [keyAlias], excludedBrowserState = null) {
     menu: { id: 'product', category_id: 'category', stock: 7 },
     product_batches: { id: 'batch', product_id: 'product', stock: 7 },
     customers: { id: 'customer', name: 'Sintético' },
-    sales: { id: 'sale', customer_id: 'customer', caja_id: 'cash', total: 125 },
+    sales: { id: 'sale', customer_id: 'customer', caja_id: 'cash', total: 125, localReceiptId: 'receipt-original' },
     customer_ledger: { id: 'payment', customer_id: 'customer', sale_id: 'sale', amount: 25 },
     cajas: { id: 'cash', estado: 'cerrada', deviceId: 'origin-secret' },
     movimientos_caja: { id: 'movement', caja_id: 'cash', cash_session_id: 'cash', sale_id: 'sale' },
     sequences: { id: 'sale_folio', value: 12 }
   };
   for (const [name, row] of Object.entries(rows)) await database.table(name).put(row);
+  if (outbox) await database.table('sync_outbox').add(outbox);
   await database.table('company').put({ id: 'excluded-source' });
   await command('unlock', { pin, salt: bytesToBase64(new Uint8Array(16).fill(3)), iterations: 1000 });
   const backup = await command('backup', { context: source, excludedBrowserState });
@@ -387,6 +388,21 @@ describe('V2 worker portability with real encryption and Dexie', () => {
     await expect(command('restore', { file, pin, context: target })).rejects.toThrow('BACKUP_RESTORE_PENDING_OPERATIONS');
     expect(await database.table('sales').count()).toBe(0);
     expect(await database.table('financial_intents').count()).toBe(1);
+  });
+
+  it('preserves a pending source compensation and blocks restoring its incomplete archive', async () => {
+    const pending = { id: 'compensation', status: 'pending', operation: 'cancel_shadow', payload: { receipt: 'original' } };
+    const { file, header, source } = await fixture([keyAlias], null, pending);
+    expect(header.coverage.pendingOperationCounts.sync_outbox).toBe(1);
+    const target = context();
+    const destination = await databaseFor(target);
+    await destination.table('menu').put({ id: 'existing' });
+    await expect(command('restore', { file, pin, context: target, expectedDestinationHasBusinessData: true }))
+      .rejects.toThrow('BACKUP_RESTORE_SOURCE_PENDING_OPERATIONS');
+    expect(await destination.table('menu').get('existing')).toEqual({ id: 'existing' });
+    expect(await destination.table('sync_outbox').count()).toBe(0);
+    const sourceDb = openDatabases.find(database => database.name === source.databaseName);
+    expect(await sourceDb.table('sync_outbox').get(pending.id)).toEqual(pending);
   });
 
   it('keeps the destination intact and cleans staging when an authenticated archive fails import', async () => {

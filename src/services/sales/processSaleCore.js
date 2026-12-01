@@ -372,6 +372,12 @@ export const processSaleCore = async ({
         if (persistedOrder?.localCommitBinding && persistedOrder.status === SALE_STATUS.CLOSED) {
             throw new Error('LOCAL_COMMIT_ORIGIN_MISMATCH');
         }
+        if (persistedOrder && [SALE_STATUS.CLOSED, SALE_STATUS.CANCELLED].includes(persistedOrder.status)) {
+            return withFinancialFailure({
+                success: false, code: 'CHECKOUT_SALE_ALREADY_FINAL',
+                message: 'La venta ya tiene un estado final. Consulta su comprobante en el historial.'
+            });
+        }
         actorContext?.assertCurrent?.('pos');
         const itemsToProcess = order.filter(item => item.quantity && item.quantity > 0);
         // Preserve the exact checkout lines before pricing/stock enrichment.
@@ -408,9 +414,25 @@ export const processSaleCore = async ({
             paymentData: safePaymentData,
             cart: itemsToProcess
         }).catch((decisionError) => {
-            Logger.warn('Cloud cashier decision failed; usando flujo local + shadow:', decisionError);
+            Logger.warn('No se pudo determinar la autoridad de checkout:', decisionError);
             return { useCloud: false, reason: 'decision_error' };
         });
+
+        if (cloudCashierDecision?.reason === 'decision_error') {
+            return withFinancialFailure({
+                success: false,
+                code: 'CHECKOUT_AUTHORITY_UNAVAILABLE',
+                message: 'No se pudo determinar la autoridad del cobro. Conserva el pedido e inténtalo nuevamente.'
+            });
+        }
+
+        if (!cloudCashierDecision?.useCloud
+            && (persistedOrder?.checkoutFinancialIntentId || persistedOrder?.checkoutFinancialIdempotencyKey)) {
+            return withFinancialFailure({
+                success: false, code: 'CHECKOUT_FINANCIAL_PENDING',
+                message: 'Verifica el intento Cloud pendiente antes de continuar con este pedido.'
+            });
+        }
 
         if (pharmacyRequiresRx && !cloudCashierDecision?.useCloud
             && await salesCloudCashierService.requiresCloudPharmacyAuthority()) {
@@ -914,11 +936,13 @@ export const processSaleCore = async ({
             }
         };
         const shadowLicense = useAppStore.getState().licenseDetails;
-        if (getLicenseKeyFromDetails(shadowLicense) && isCloudSalesBaseSyncEnabled(shadowLicense)) {
-            // Commit the recovery marker with the sale. Posting or enqueueing
-            // Shadow can be interrupted after the Local transaction succeeds.
+        const shadowLicenseKey = getLicenseKeyFromDetails(shadowLicense);
+        if (shadowLicenseKey && isCloudSalesBaseSyncEnabled(shadowLicense)) {
             sale.cloudSalesSyncStatus = 'pending';
-            sale.cloudShadowMessageContractVersion = 1;
+            sale.cloudShadowMessageContractVersion = localBinding && actorContext?.deviceRef ? 2 : 1;
+            if (sale.cloudShadowMessageContractVersion === 2) {
+                sale.sourceMode = 'shadow';
+            }
             sale.cloudShadowOriginDeviceRef = actorContext?.deviceRef || null;
             sale.cloudShadowIdempotencyKey = `sales.shadow_upsert:${sale.id}:${actorContext?.deviceRef || 'device'}`;
         }
@@ -928,7 +952,8 @@ export const processSaleCore = async ({
             transactionResult = actorContext
                 ? await executeSaleTransactionSafe(sale, batchesToDeduct, {
                     assertAuthorized: () => assertSaleAuthority(actorContext, createsNewDebt),
-                    subscribeAuthority: actorRuntimeController.subscribe
+                    subscribeAuthority: actorRuntimeController.subscribe,
+                    shadowLicenseKey
                 })
                 : await executeSaleTransactionSafe(sale, batchesToDeduct);
         } catch (error) {
@@ -1039,7 +1064,7 @@ export const processSaleCore = async ({
             );
         }
 
-        salesCloudShadowService.syncSaleShadowAfterLocalCommit(sale, {
+        if (sale.cloudShadowMessageContractVersion) salesCloudShadowService.syncSaleShadowAfterLocalCommit(sale, {
             processedItems,
             paymentData: safePaymentData,
             postEffectsFailed,

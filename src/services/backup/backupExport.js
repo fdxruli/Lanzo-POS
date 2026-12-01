@@ -1,6 +1,6 @@
 import { exportDB } from 'dexie-export-import';
 import { createBackupCashIdentitySanitizer } from './backupCashIdentity';
-import { getBackupTableScope } from './backupScope';
+import { getBackupTableScope, isPendingBackupOperation } from './backupScope';
 
 export async function exportWhitelistedDatabase(database, options = {}) {
   const {
@@ -26,19 +26,7 @@ export async function exportWhitelistedDatabase(database, options = {}) {
       [table.name, await table.count()]
     ))));
     const pendingCounts = Object.fromEntries(await Promise.all(monitoredTables.map(async (table) => {
-      const pendingCount = await table.toCollection().filter((row) => {
-        const status = String(row?.status || '').toLowerCase();
-        if (table.name === 'sync_outbox') return !['synced', 'completed', 'done'].includes(status);
-        if (table.name === 'sync_conflicts') return ['pending', 'open', 'unresolved'].includes(status);
-        if (table.name === 'financial_intents') {
-          return String(row?.status || '').toUpperCase() !== 'COMPLETED'
-            || ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase());
-        }
-        if (table.name === 'transaction_log') {
-          return !['committed', 'completed', 'done', 'success', 'succeeded'].includes(status);
-        }
-        return false;
-      }).count();
+      const pendingCount = await table.toCollection().filter(row => isPendingBackupOperation(table.name, row)).count();
       return [table.name, pendingCount];
     })));
     const cajaTable = includedTables.find((table) => table.name === 'cajas');

@@ -78,7 +78,8 @@ beforeEach(async () => {
   runtime.database.version(1).stores({
     sales: 'id, status, timestamp, cash_session_id, cloudSaleId', menu: 'id', product_batches: 'id, productId',
     transaction_log: 'id', sync_cache: 'key', movimientos_caja: 'id, cash_session_id',
-    deleted_sales: 'id, deletedAt', waste_logs: 'id, timestamp', layaways: 'id', customer_ledger: 'id'
+    deleted_sales: 'id, deletedAt', waste_logs: 'id, timestamp', layaways: 'id', customer_ledger: 'id',
+    sync_outbox: 'id, entityType', inventory_events: 'id', customers: 'id', cajas: 'id'
   });
   await runtime.database.open();
   await runtime.database.table(STORES.SALES).put({ id: 'parent-3b', status: 'open', items: [] });
@@ -437,5 +438,86 @@ describe('Cloud allocated credit balance projection', () => {
       source_mode:'cloud_committed',credit_effect_status:'applied',balance_due:20,
       current_balance_due:null,credit_allocation_status:'historical_unallocated',server_version:2}]});
     expect(await runtime.database.table(STORES.SALES).get('unknown-local')).toMatchObject({total:'20',saldoPendiente:null,creditAllocationStatus:'historical_unallocated'});
+  });
+});
+
+describe('Shadow compensation and claim boundary', () => {
+  const licenseKey = 'synthetic-tenant';
+  const saleId = 'shadow-local-sale';
+  const originalKey = 'sales.shadow_upsert:shadow-local-sale:device-a';
+  const eventKey = 'sales.shadow_cancel:shadow-local-sale';
+  const actorHandle = { actorKey: 'staff:refunds', deviceRef: 'device-b', generation: 3, assertCurrent: vi.fn() };
+  const original = {
+    id: originalKey, idempotencyKey: originalKey, licenseKey, entityType: 'sale', operation: 'upsert_shadow',
+    entityId: saleId, actorOwnershipStatus: 'bound', originActorKey: 'staff:seller', status: 'synced',
+    payload: { idempotencyKey: originalKey, sale: {
+      id: saleId, origin_actor_key: 'staff:seller', metadata: { originDeviceRef: 'device-a' }
+    } },
+    result: { success: true, sale: { id: saleId, source_mode: 'shadow', status: 'closed' } }
+  };
+  const projected = version => ({
+    id: saleId, local_sale_id: saleId, source_mode: 'shadow',
+    status: version === 1 ? 'closed' : 'cancelled', server_version: version
+  });
+
+  beforeEach(async () => {
+    await runtime.database.table('sales').put({
+      id: saleId, status: 'closed', sourceMode: 'shadow', cloudShadowIdempotencyKey: originalKey,
+      cloudShadowOriginDeviceRef: 'device-a', cashOriginActorKey: 'staff:seller', total: '10.00',
+      paymentMethod: 'card', items: [{ id: 'product-a', lineId: 'line-a', quantity: 1 }]
+    });
+    await runtime.database.table('sync_outbox').add(original);
+  });
+
+  const cancel = async () => {
+    const { cancelSaleCore } = await import('../../sales/cancelSaleCore');
+    return cancelSaleCore({
+      saleId, licenseKey, cancellationActor: actorHandle, reason: 'Synthetic cancellation', restoreStock: true,
+      shadowDependency: { sale_id: saleId, original_key: originalKey, original_hash: 'a'.repeat(32) }
+    }, {
+      db: runtime.database, STORES: { ...STORES, INVENTORY_EVENTS: 'inventory_events', CUSTOMERS: 'customers',
+        CUSTOMER_LEDGER: 'customer_ledger', CAJAS: 'cajas' },
+      generateId: () => 'cancel-txn', assertActorCurrent: actorHandle.assertCurrent,
+      restoreStockFromCancellation: async () => {
+        await runtime.database.table('menu').put({ id: 'product-a', stock: 1 });
+        return { restored: [{ id: 'product-a', type: 'product', restoredQuantity: 1 }] };
+      },
+      Logger: { error: vi.fn() }
+    });
+  };
+
+  it('persists Local compensation atomically and fences stale ACKs and snapshots', async () => {
+    expect(await cancel()).toMatchObject({ success: true, code: 'CANCELLED' });
+    expect(await cancel()).toMatchObject({ success: true, code: 'ALREADY_CANCELLED' });
+    const outbox = runtime.database.table('sync_outbox');
+    const event = await outbox.get(eventKey);
+    expect(event).toMatchObject({ status: 'pending', originActorKey: 'staff:refunds', originActorGeneration: 3,
+      payload: { original_key: originalKey, device_ref: 'device-b', receipt: { id: `cancel:${saleId}` } } });
+    expect(await runtime.database.table('inventory_events').count()).toBe(1);
+    const receipt = { success: true, event_key: eventKey, sale: projected(2) };
+    const context = { actorHandle, permission: 'refunds' };
+    await outbox.update(eventKey, { status: 'processing', claimToken: 'new-claim' });
+    expect(await salesCloudLocalRepository.completeShadowClaim({ ...event, claimToken: 'old-claim' }, receipt, context)).toBe(false);
+    await salesCloudLocalRepository.applyCloudSalesPayload({ sale: projected(1) }, { actorHandle });
+    expect(await runtime.database.table('sales').get(saleId)).toMatchObject({
+      status: 'cancelled', cloudShadowCancellationStatus: 'pending', cancellationId: `cancel:${saleId}`
+    });
+    expect(await salesCloudLocalRepository.completeShadowClaim({ ...event, claimToken: 'new-claim' }, receipt, context)).toBe(true);
+    await salesCloudLocalRepository.applyCloudSalesPayload({ sale: projected(1) }, { actorHandle });
+    expect((await runtime.database.table('sync_cache').get(`cloud_sale:${saleId}`)).value.sale.status).toBe('cancelled');
+    expect(await outbox.get(eventKey)).toMatchObject({ status: 'synced', result: receipt, payload: event.payload });
+  });
+
+  it('holds an indeterminate original and rolls back stock when the compensation cannot be saved', async () => {
+    const outbox = runtime.database.table('sync_outbox');
+    await outbox.update(originalKey, { status: 'processing', claimToken: 'claim-a', result: null });
+    expect(await cancel()).toMatchObject({ success: false, code: 'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION' });
+    await outbox.put(original);
+    await outbox.add({ id: eventKey });
+    expect(await cancel()).toMatchObject({ success: false });
+    expect((await runtime.database.table('sales').get(saleId)).status).toBe('closed');
+    expect(await runtime.database.table('inventory_events').count()).toBe(0);
+    expect(await runtime.database.table('transaction_log').count()).toBe(0);
+    expect(await runtime.database.table('menu').get('product-a')).toBeUndefined();
   });
 });

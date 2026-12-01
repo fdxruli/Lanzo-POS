@@ -21,7 +21,8 @@ import {
 } from '../services/backup/backupRestore.js';
 import {
   BACKUP_DATA_CATEGORIES,
-  BACKUP_MONITORED_TABLE_NAMES
+  BACKUP_MONITORED_TABLE_NAMES,
+  assertBackupRestoreCoverage
 } from '../services/backup/backupScope.js';
 import { countPendingRestoreOperations } from '../services/backup/backupRestore.js';
 import { authorizePortableV2Restore, validateV2RestoreIdentity } from '../services/backup/backupRestoreIdentity.js';
@@ -385,6 +386,7 @@ async function inspectBackup(file, pin, context = null, assertAuthority) {
 async function restoreBackup(file, pin, context = null, expectedDestinationHasBusinessData = false, assertAuthority) {
   await assertAuthority();
   const decrypted = await decryptBackupBlob(file, pin);
+  assertBackupRestoreCoverage(decrypted.header.coverage);
   const archiveVersion = decrypted.header.archiveVersion || decrypted.header.version;
   const database = await openSourceDb(context);
   try {

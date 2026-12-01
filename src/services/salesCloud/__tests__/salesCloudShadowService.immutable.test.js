@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   claimPendingOperation: vi.fn(),
   getOperation: vi.fn(),
   markProcessing: vi.fn(),
-  markSynced: vi.fn(),
+  completeShadowClaim: vi.fn(),
   markFailed: vi.fn(),
   markConflict: vi.fn(),
   mapShadowPayload: vi.fn(),
@@ -37,7 +37,6 @@ vi.mock('../../sync/syncOutboxService', () => ({
     claimPendingOperation: mocks.claimPendingOperation,
     getOperation: mocks.getOperation,
     markProcessing: mocks.markProcessing,
-    markSynced: mocks.markSynced,
     markFailed: mocks.markFailed,
     markConflict: mocks.markConflict
   }
@@ -60,6 +59,7 @@ vi.mock('../salesCloudLocalRepository', () => ({
     markShadowFailed: mocks.markShadowFailed,
     markShadowSynced: mocks.markShadowSynced,
     applyCloudSalesPayload: mocks.applyCloudSalesPayload,
+    completeShadowClaim: mocks.completeShadowClaim,
     getSaleById: mocks.getSaleById,
     getPendingShadowSales: mocks.getPendingShadowSales
   }
@@ -91,9 +91,10 @@ const setOperation = (payload, status = 'pending') => {
   mocks.getOperation.mockImplementation(async () => mocks.operation);
   mocks.markProcessing.mockImplementation(async () => { mocks.operation.status = 'processing'; });
   mocks.markFailed.mockImplementation(async () => { mocks.operation.status = 'pending'; });
-  mocks.markSynced.mockImplementation(async (_id, result) => {
+  mocks.completeShadowClaim.mockImplementation(async (_operation, result) => {
     mocks.operation.status = 'synced';
     mocks.operation.result = result;
+    return true;
   });
 };
 
@@ -130,7 +131,7 @@ describe('immutable Shadow messages', () => {
     setOperation(original);
     mocks.upsertSaleShadow
       .mockRejectedValueOnce(new Error('response lost after server commit'))
-      .mockResolvedValueOnce({ success: true, sale: { id: 'sale-a', status: 'closed' } });
+      .mockResolvedValueOnce({ success: true, idempotency_key: 'shadow-key-a', sale: { id: 'sale-a', status: 'closed', source_mode: 'shadow' } });
     mocks.getPendingShadowSales.mockResolvedValue([local]);
 
     const first = await salesCloudShadowService.syncSaleShadowAfterLocalCommit(local);
@@ -148,7 +149,7 @@ describe('immutable Shadow messages', () => {
     expect(mocks.upsertSaleShadow).toHaveBeenCalledTimes(2);
     expect(mocks.upsertSaleShadow.mock.calls[0][0]).toMatchObject(original);
     expect(mocks.upsertSaleShadow.mock.calls[1][0]).toMatchObject(original);
-    expect(mocks.markSynced).toHaveBeenCalledOnce();
+    expect(mocks.completeShadowClaim).toHaveBeenCalledOnce();
   });
 
   it('holds a legacy pending Shadow sale when no immutable request is available', async () => {
