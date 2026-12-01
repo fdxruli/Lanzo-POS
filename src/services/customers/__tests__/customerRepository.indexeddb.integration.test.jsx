@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({
   cloud: { upsertCustomer: vi.fn(), deleteCustomer: vi.fn(), migrateLocalCustomers: vi.fn(), pullCustomerSnapshot: vi.fn(), pullCustomerChanges: vi.fn(), negotiateSnapshotProtocol: vi.fn() },
   creditCloud: { pullCreditChanges: vi.fn(), migrateLocalCredit: vi.fn() },
   orchestrator: { registerEntitySyncHandler: vi.fn(), pullIncremental: vi.fn() },
-  actorPermission: { allowed: true, actorType: 'admin' }
+  actorPermission: { allowed: true, actorType: 'admin' },
+  denyImmediateLease: false
 }));
 
 vi.mock('../customerCloudRepository', () => ({ customerCloudRepository: mocks.cloud }));
@@ -25,7 +26,12 @@ vi.mock('../../auth/actorRuntimeController', async (importOriginal) => {
 });
 vi.mock('../../tenant/localTenantGuard', () => ({
   assertLocalTenantSyncAccess: vi.fn(async () => ({ status: 'pass' })),
-  runWithLocalTenantSyncLease: async (_source, _options, operation) => operation(),
+  runWithLocalTenantSyncLease: async (_source, options, operation) => {
+    if (mocks.denyImmediateLease && options.reason === 'customer_immediate_dispatch') {
+      throw new Error('Tenant context changed before claim');
+    }
+    return operation();
+  },
   isLocalTenantAccessError: (error) => String(error?.code || '').startsWith('LOCAL_TENANT_')
 }));
 vi.mock('../../../hooks/useDismissibleHistoryLayer', () => ({
@@ -283,6 +289,7 @@ beforeEach(async () => {
   mocks.creditCloud.migrateLocalCredit.mockReset();
   mocks.orchestrator.registerEntitySyncHandler.mockClear();
   mocks.orchestrator.pullIncremental.mockReset().mockResolvedValue(undefined);
+  mocks.denyImmediateLease = false;
   mocks.actorPermission.allowed = true;
   mocks.actorPermission.actorType = 'admin';
 });
@@ -318,12 +325,11 @@ describe('customerRepository IndexedDB integration', () => {
     expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(0);
   });
 
-  it('does not queue or recreate an identity after an incomplete V3 conflict read', async () => {
+  it('keeps the original queued identity after an incomplete V3 conflict read', async () => {
     setCloudMode();
     const id = 'v3-conflict-incomplete';
     await customerLocalRepository.applyCloudCustomer(remoteCustomer(id, { name: 'Base', server_version: 5 }));
     const existing = await customerRepository.getCustomerById(id);
-    const outbox = await db.table(POS_SYNC_STORES.OUTBOX).toArray();
     mocks.cloud.upsertCustomer.mockResolvedValueOnce({ success: false, code: 'VERSION_CONFLICT' });
     mocks.cloud.negotiateSnapshotProtocol.mockResolvedValue({ supported: true });
     mocks.cloud.pullCustomerSnapshot.mockResolvedValue({
@@ -332,10 +338,13 @@ describe('customerRepository IndexedDB integration', () => {
       customers: [], has_more: false, snapshot_complete: true, next_page_cursor: null
     });
     const result = await customerRepository.saveCustomer({ ...existing, name: 'Edited' }, { existingCustomer: existing });
-    expect(result).toMatchObject({ success: false, code: 'CUSTOMER_VERSION_UNAVAILABLE' });
+    expect(result).toMatchObject({ success: true, pending: true });
     expect(mocks.cloud.upsertCustomer).toHaveBeenCalledOnce();
-    expect(await customerRepository.getCustomerById(id)).toEqual(existing);
-    expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toEqual(outbox);
+    const [{ idempotencyKey }] = mocks.cloud.upsertCustomer.mock.calls[0];
+    expect(await customerRepository.getCustomerById(id)).toMatchObject({ id, name: 'Edited', pendingOperationId: idempotencyKey });
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toMatchObject([
+      { idempotencyKey, entityId: id, status: 'pending', payload: { expectedVersion: 5 } }
+    ]);
   });
 
   it('applies V2 keyset pages, retains one reference, then recovers the delta into Dexie', async () => {
@@ -485,6 +494,53 @@ describe('customerRepository IndexedDB integration', () => {
       latestCloudSnapshot: { name: 'Versión remota', serverVersion: 2 }
     });
     expect(await syncMetaService.getMeta('customers_last_change_seq', 0, { licenseKey: TEST_LICENSE_KEY })).toBe(41);
+  });
+
+  it('preserves a newer pulled customer when the matching write ACK arrives late', async () => {
+    setCloudMode();
+    const pending = pendingDirectoryCustomer('customer-late-own-ack', 'Edición pendiente');
+    await db.table(STORES.CUSTOMERS).put(pending);
+    await customerLocalRepository.applyCloudCustomer(remoteCustomer(pending.id, {
+      name: 'Versión posterior', server_version: 3
+    }));
+    mocks.cloud.upsertCustomer.mockResolvedValueOnce({
+      success: true,
+      customer: remoteCustomer(pending.id, { name: 'Versión confirmada', server_version: 2 })
+    });
+
+    await customerSyncHandler.pushOperation(customerUpsertOperation(pending.id, pending.name));
+    expect(await customerLocalRepository.getCustomerById(pending.id)).toMatchObject({
+      name: 'Versión posterior', serverVersion: 3, syncStatus: 'synced', pendingOperationId: null
+    });
+  });
+
+  it.each([null, { id: 'different-customer' }])('keeps a queued customer pending when its ACK is missing or unrelated', async (customer) => {
+    setCloudMode();
+    const pending = pendingDirectoryCustomer('customer-unconfirmed-ack', 'Edición pendiente');
+    await db.table(STORES.CUSTOMERS).put(pending);
+    mocks.cloud.upsertCustomer.mockResolvedValueOnce({ success: true, customer });
+
+    await expect(customerSyncHandler.pushOperation(customerUpsertOperation(pending.id, pending.name)))
+      .rejects.toMatchObject({ code: 'CUSTOMER_MUTATION_ACK_UNCONFIRMED', retryable: true });
+    expect(await customerLocalRepository.getCustomerById(pending.id)).toMatchObject({
+      syncStatus: 'pending', pendingOperationId: pending.id
+    });
+  });
+
+  it('rolls back a pending Local customer if the corresponding outbox insert fails', async () => {
+    setCloudMode();
+    const outbox = db.table(POS_SYNC_STORES.OUTBOX);
+    const failOutboxWrite = () => { throw new Error('outbox write failed'); };
+    outbox.hook('creating', failOutboxWrite);
+    try {
+      await expect(customerRepository.saveCustomer({ name: 'Cliente pendiente', phone: '5552223333', creditLimit: 0 }))
+        .rejects.toThrow('outbox write failed');
+      expect(await db.table(STORES.CUSTOMERS).count()).toBe(0);
+      expect(await outbox.count()).toBe(0);
+      expect(mocks.cloud.upsertCustomer).not.toHaveBeenCalled();
+    } finally {
+      outbox.hook('creating').unsubscribe(failOutboxWrite);
+    }
   });
 
   it('rejects a late customer ACK after the actor session changes without touching either license cursor', async () => {
@@ -1094,12 +1150,20 @@ describe('customerRepository IndexedDB integration', () => {
           credit_limit: 100, server_version: 6
         })
       })
-      .mockResolvedValueOnce({
-        success: true,
-        customer: remoteCustomer(existing.id, {
-          name: 'Nombre local', address: 'Dirección Cloud', debt: 22, debt_cents: 2200,
-          credit_limit: 100, server_version: 7
-        })
+      .mockImplementationOnce(async ({ idempotencyKey, customer }) => {
+        const [row] = await db.table(POS_SYNC_STORES.OUTBOX).toArray();
+        expect(row).toMatchObject({ idempotencyKey, status: 'processing',
+          payload: { customer, expectedVersion: 6 },
+          metadata: { previousAttempt: { code: 'VERSION_CONFLICT',
+            idempotencyKey: mocks.cloud.upsertCustomer.mock.calls[0][0].idempotencyKey } }
+        });
+        return {
+          success: true,
+          customer: remoteCustomer(existing.id, {
+            name: 'Nombre local', address: 'Dirección Cloud', debt: 22, debt_cents: 2200,
+            credit_limit: 100, server_version: 7
+          })
+        };
       });
 
     const result = await customerRepository.saveCustomer({
@@ -1335,7 +1399,11 @@ describe('customerRepository IndexedDB integration', () => {
     expect(result).toMatchObject({ success: false, code: 'DUPLICATE_PHONE' });
     expect(result.fieldErrors.phone).toMatch(/tel[eé]fono/i);
     expect(result.message).not.toMatch(/otro dispositivo/i);
-    expect(await db.table(STORES.CUSTOMERS).count()).toBe(0);
+    const [proposal] = await db.table(STORES.CUSTOMERS).toArray();
+    expect(proposal).toMatchObject({ name: 'Duplicado', syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE' });
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toMatchObject([
+      { entityId: proposal.id, status: 'conflict', payload: { customer: { name: 'Duplicado' } } }
+    ]);
   });
 
   it('lets the owner correct a phone after an outbox duplicate without reusing the failed Cloud mutation', async () => {
@@ -1482,7 +1550,7 @@ describe('customerRepository IndexedDB integration', () => {
     const result = await customerSyncHandler.pushOperation(queued[0]);
     await syncOutboxService.markConflict(queued[0].id, result.conflict, { licenseKey: TEST_LICENSE_KEY });
 
-    expect(result.conflict.code).toBe('VERSION_CONFLICT');
+    expect(result.conflict.code).toBe('CUSTOMER_RETRY_LIMIT_REACHED');
     expect(mocks.cloud.upsertCustomer).toHaveBeenCalledTimes(2);
     expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(1);
     expect((await db.table(POS_SYNC_STORES.OUTBOX).get(queued[0].id)).status).toBe('conflict');
@@ -1514,8 +1582,71 @@ describe('customerRepository IndexedDB integration', () => {
     expect(mocks.cloud.upsertCustomer.mock.calls[0][0].customer).not.toHaveProperty('debt');
     expect(mocks.cloud.upsertCustomer.mock.calls[0][0].customer).not.toHaveProperty('debt_cents');
     expect(await customerLocalRepository.getCustomerById(existing.id)).toMatchObject({
-      id: existing.id, creditLimit: 100, debt: 80, debtCents: 8000, serverVersion: 5, syncStatus: 'synced', financialSource: 'cloud', lastCloudDebtCents: 8000
+      id: existing.id, creditLimit: 100, debt: 80, debtCents: 8000, serverVersion: 5, syncStatus: 'conflict', financialSource: 'cloud', lastCloudDebtCents: 8000
     });
+  });
+
+  it.each(['create', 'edit', 'archive'])('persists an online %s and wins the shared claim before dispatch', async (operation) => {
+    setCloudMode();
+    const existing = { id: 'durable-online', name: 'Inicial', phone: '5552223333', creditLimit: 0, serverVersion: 4 };
+    if (operation !== 'create') await db.table(STORES.CUSTOMERS).put({ ...existing, syncStatus: 'synced' });
+    const remote = operation === 'archive' ? mocks.cloud.deleteCustomer : mocks.cloud.upsertCustomer;
+    remote.mockImplementationOnce(async ({ customer, customerId, idempotencyKey, expectedVersion }) => {
+      const id = customerId || customer.id;
+      const row = await db.table(POS_SYNC_STORES.OUTBOX).get(idempotencyKey);
+      expect(row).toMatchObject({ status: 'processing', entityId: id, idempotencyKey,
+        actorSensitivity: 'actor_bound', payload: { customer: customer || { id }, expectedVersion } });
+      expect(row.claimToken).toBeTruthy();
+      expect(await customerLocalRepository.getCustomerById(id)).toMatchObject({ syncStatus: 'pending', pendingOperationId: row.id });
+      await expect(syncOutboxService.claimPendingOperation(row, { licenseKey: TEST_LICENSE_KEY, isCurrent: () => true }))
+        .resolves.toBeNull();
+      return { success: true, customer: remoteCustomer(id, { name: 'Confirmado', server_version: 5,
+        ...(operation === 'archive' ? { deleted_at: new Date().toISOString() } : {}) }) };
+    });
+    const result = operation === 'archive'
+      ? await customerRepository.deleteCustomer(existing.id)
+      : await customerRepository.saveCustomer({ ...existing, name: 'Propuesta' },
+        operation === 'edit' ? { existingCustomer: existing } : {});
+    expect(result).toMatchObject({ success: true, data: { syncStatus: 'synced' } });
+    expect(remote).toHaveBeenCalledOnce();
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toMatchObject([{ status: 'synced' }]);
+  });
+
+  it('keeps a saved online mutation pending when the tenant lease closes before claim', async () => {
+    setCloudMode();
+    mocks.denyImmediateLease = true;
+    const result = await customerRepository.saveCustomer({ name: 'Antes del claim', phone: '5552223333', creditLimit: 0 });
+    expect(result).toMatchObject({ success: true, pending: true, data: { syncStatus: 'pending' } });
+    expect(mocks.cloud.upsertCustomer).not.toHaveBeenCalled();
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toMatchObject([
+      { status: 'pending', entityId: result.data.id, idempotencyKey: result.data.pendingOperationId }
+    ]);
+  });
+
+  it('reclaims an expired online claim without applying its late ACK or changing the key', async () => {
+    setCloudMode();
+    let finish;
+    let firstArgs;
+    mocks.cloud.upsertCustomer.mockImplementationOnce(args => {
+      firstArgs = args;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const original = customerRepository.saveCustomer({ name: 'Pendiente', phone: '5552223333', creditLimit: 0 });
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    const table = db.table(POS_SYNC_STORES.OUTBOX);
+    await table.update(firstArgs.idempotencyKey, { updatedAt: '2000-01-01T00:00:00Z' });
+    await syncOutboxService.resetStuckProcessing(1, { licenseKey: TEST_LICENSE_KEY });
+    const pending = await table.get(firstArgs.idempotencyKey);
+    const claim = await syncOutboxService.claimPendingOperation(pending, { licenseKey: TEST_LICENSE_KEY, isCurrent: () => true });
+    expect(claim.payload.customer).toEqual(firstArgs.customer);
+    finish({ success: true, customer: remoteCustomer(firstArgs.customer.id, { name: 'ACK viejo', server_version: 2 }) });
+    expect(await original).toMatchObject({ pending: true });
+    expect(await table.get(pending.id)).toMatchObject({ status: 'processing', claimToken: claim.claimToken });
+    mocks.cloud.upsertCustomer.mockResolvedValueOnce({ success: true,
+      customer: remoteCustomer(firstArgs.customer.id, { name: 'Confirmado', server_version: 2 }) });
+    await customerSyncHandler.pushOperation(claim);
+    expect(mocks.cloud.upsertCustomer.mock.calls[1][0]).toMatchObject({ customer: firstArgs.customer, idempotencyKey: firstArgs.idempotencyKey });
+    expect(await customerLocalRepository.getCustomerById(firstArgs.customer.id)).toMatchObject({ name: 'Confirmado', syncStatus: 'synced' });
   });
 
   it('SV-06/SV-07 queues a PRO offline customer without version zero and reapplies recovery idempotently', async () => {
@@ -1608,13 +1739,41 @@ describe('customerRepository IndexedDB integration', () => {
       server_version: 1,
       change_seq: 19
     });
-    await customerSyncHandler.pushOperation(queued[0]);
+    const claim = await syncOutboxService.claimPendingOperation(queued[0], {
+      licenseKey: TEST_LICENSE_KEY, isCurrent: () => true
+    });
+    await customerSyncHandler.pushOperation(claim);
+    expect(mocks.cloud.upsertCustomer.mock.calls[1][0]).toMatchObject({
+      idempotencyKey: mocks.cloud.upsertCustomer.mock.calls[0][0].idempotencyKey,
+      customer: mocks.cloud.upsertCustomer.mock.calls[0][0].customer
+    });
 
     expect(await customerLocalRepository.getCustomerById(pending.data.id)).toMatchObject({
       id: pending.data.id, syncStatus: 'synced', serverVersion: 1
     });
     expect(await db.table(STORES.CUSTOMERS).count()).toBe(1);
     expect(mocks.cloud.upsertCustomer.mock.calls[1][0].customer.id).toBe(pending.data.id);
+  });
+
+  it('lets the originating operator resume an exhausted online mutation with the same identity', async () => {
+    setCloudMode();
+    mocks.cloud.upsertCustomer.mockRejectedValueOnce(new TypeError('Lost response after commit'));
+    const { data } = await customerRepository.saveCustomer({ name: 'Conservar', phone: '5557778888', creditLimit: 0 });
+    const [initial] = mocks.cloud.upsertCustomer.mock.calls[0];
+    await syncOutboxService.markFailed(initial.idempotencyKey, new Error('Retry budget exhausted'), {
+      licenseKey: TEST_LICENSE_KEY, retry: false
+    });
+    mocks.cloud.upsertCustomer.mockResolvedValueOnce({
+      success: true, customer: remoteCustomer(data.id, { name: 'Conservar', server_version: 1 })
+    });
+
+    await expect(customerRepository.retryCustomerMutation(data.id)).resolves.toMatchObject({
+      success: true, data: { id: data.id, syncStatus: 'synced' }
+    });
+    expect(mocks.cloud.upsertCustomer.mock.calls[1][0]).toMatchObject({
+      idempotencyKey: initial.idempotencyKey, expectedVersion: initial.expectedVersion, customer: initial.customer
+    });
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toMatchObject([{ id: initial.idempotencyKey, status: 'synced' }]);
   });
 
   it('SV-09 reads historical records without sync metadata and cleans version zero only on a controlled save', async () => {
@@ -1727,19 +1886,19 @@ describe('customerRepository IndexedDB integration', () => {
 
   it('SV-10 rejects invalid remote server versions before applying Cloud data', async () => {
     setCloudMode();
-    mocks.cloud.upsertCustomer.mockResolvedValue({
+    mocks.cloud.upsertCustomer.mockImplementationOnce(async ({ customer }) => ({
       success: true,
-      customer: remoteCustomer('invalid-version', { server_version: 0 })
-    });
+      customer: remoteCustomer(customer.id, { server_version: 0 })
+    }));
 
     const result = await customerRepository.saveCustomer({
       name: 'Cliente inválido', phone: '5556667777', creditLimit: 0
     });
     expect(result).toMatchObject({
-      success: false,
-      error: { code: 'INVALID_CUSTOMER_SERVER_VERSION' }
+      success: true,
+      pending: true
     });
-    expect(await db.table(STORES.CUSTOMERS).count()).toBe(0);
-    expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(0);
+    expect(await db.table(STORES.CUSTOMERS).toArray()).toMatchObject([{ syncStatus: 'pending', serverVersion: null }]);
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).toArray()).toMatchObject([{ status: 'pending' }]);
   });
 });

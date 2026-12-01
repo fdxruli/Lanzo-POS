@@ -131,6 +131,7 @@ export default function CustomersPage() {
   const [editingCustomer, setEditingCustomer] = useState(null);
   const [latestEditingCustomer, setLatestEditingCustomer] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [directoryReadError, setDirectoryReadError] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [offset, setOffset] = useState(0);
   const [snapshotAt, setSnapshotAt] = useState(null);
@@ -351,6 +352,7 @@ export default function CustomersPage() {
   } = {}) => {
     const requestVersion = ++requestVersionRef.current;
     requestInFlightRef.current = true;
+    setDirectoryReadError(false);
 
     if (replace) {
       setLoading(true);
@@ -394,6 +396,7 @@ export default function CustomersPage() {
         setSnapshotAt(null);
       }
 
+      setDirectoryReadError(true);
       setHasMore(false);
     } finally {
       if (requestVersionRef.current === requestVersion) {
@@ -766,6 +769,18 @@ export default function CustomersPage() {
     setSearchParams({ tab: 'add' });
   };
 
+  const handleRetryCustomerMutation = async (customerId) => {
+    try {
+      const result = await customerRepository.retryCustomerMutation(customerId);
+      await loadInitialCustomers();
+      showMessageModal(result.success
+        ? (result.pending ? 'El cambio sigue pendiente de confirmación en Cloud.' : 'Cambio confirmado en Cloud.')
+        : result.message);
+    } catch {
+      showMessageModal('No se pudo reanudar la sincronización del cliente.');
+    }
+  };
+
   const handleDeleteCustomer = async (customerId) => {
     if (await showConfirmModal('¿Seguro que quieres eliminar este cliente?', {
       title: 'Eliminar cliente',
@@ -787,7 +802,7 @@ export default function CustomersPage() {
         if (result.success) {
           await loadInitialCustomers();
           showMessageModal(result.pending
-            ? 'Cliente eliminado localmente. Sincronizacion pendiente.'
+            ? 'Archivado pendiente de confirmación en Cloud.'
             : 'Cliente enviado a la papelera.');
         } else {
           showMessageModal(`No se pudo eliminar: ${result.message || 'Error desconocido'}`);
@@ -1223,7 +1238,7 @@ export default function CustomersPage() {
           {activeTab === 'list' && (
             <>
             {actorRuntime?.actorType === 'admin' && <HistoricalCreditImport key={`${actorRuntime.actorKey}:${actorRuntime.generation}`} />}
-            <section className="ui-section customers-overview" aria-label="Resumen de crédito">
+            {!directoryReadError && (!loading || customers.length > 0) && <section className="ui-section customers-overview" aria-label="Resumen de crédito">
               <article className="ui-card customers-metric">
                 <span>Fiado total</span>
                 <strong>{formatMoneyValue(customerPortfolio.totalDebt)}</strong>
@@ -1240,12 +1255,22 @@ export default function CustomersPage() {
                   )}
                 </div>
               </article>
-            </section>
+            </section>}
 
             <section
               className="ui-section customers-page__content"
             >
-              <CustomerList
+              {directoryReadError && (
+                <div className="ui-alert ui-alert--warning" role="alert">
+                  {customers.length > 0
+                    ? 'El directorio está incompleto. Conservamos los clientes cargados.'
+                    : 'No se pudo cargar el directorio de clientes.'}
+                  <button type="button" className="ui-button ui-button--secondary" onClick={loadInitialCustomers}>
+                    Volver a cargar
+                  </button>
+                </div>
+              )}
+              {(!directoryReadError || customers.length > 0) && <CustomerList
                 customers={customers}
                 isLoading={loading && customers.length === 0}
                 isLoadingMore={isLoadingMore}
@@ -1254,6 +1279,7 @@ export default function CustomersPage() {
                 onRefreshList={loadInitialCustomers}
                 onEdit={handleEditCustomer}
                 onDelete={handleDeleteCustomer}
+                onRetryMutation={handleRetryCustomerMutation}
                 onViewHistory={handleViewHistory}
                 onAbonar={handleOpenAbono}
                 canRegisterAbonos={canRegisterAbonos}
@@ -1270,7 +1296,7 @@ export default function CustomersPage() {
                 onScheduleReminder={handleScheduleReminder}
                 onCancelReminder={handleCancelReminder}
                 onRescheduleReminder={handleRescheduleReminder}
-              />
+              />}
             </section>
             </>
           )}

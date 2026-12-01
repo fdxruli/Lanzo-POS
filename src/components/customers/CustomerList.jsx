@@ -83,6 +83,7 @@ export default function CustomerList({
     onRefreshList,
     onEdit,
     onDelete,
+    onRetryMutation,
     onViewHistory,
     onAbonar,
     canRegisterAbonos = true,
@@ -235,6 +236,7 @@ export default function CustomerList({
                         isWhatsAppLoading={onWhatsAppLoading === customer.id}
                         onEdit={onEdit}
                         onDelete={onDelete}
+                        onRetryMutation={onRetryMutation}
                         onViewHistory={onViewHistory}
                         onAbonar={onAbonar}
                         canRegisterAbonos={canRegisterAbonos}

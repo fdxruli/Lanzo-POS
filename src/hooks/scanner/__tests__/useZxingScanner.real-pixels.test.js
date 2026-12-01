@@ -1,13 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import {
-  BarcodeFormat,
-  BrowserMultiFormatReader,
-  ChecksumException,
-  DecodeHintType,
-  FormatException,
-  NotFoundException,
-} from '@zxing/library';
+import BarcodeFormat from '@zxing/library/esm/core/BarcodeFormat.js';
+import ChecksumException from '@zxing/library/esm/core/ChecksumException.js';
+import DecodeHintType from '@zxing/library/esm/core/DecodeHintType.js';
+import FormatException from '@zxing/library/esm/core/FormatException.js';
+import NotFoundException from '@zxing/library/esm/core/NotFoundException.js';
+import { SupportedBrowserMultiFormatReader } from '../SupportedBrowserMultiFormatReader';
 import {
   createBinaryBitmapFromCanvas,
   isRecoverableDecodeError,
@@ -129,7 +127,7 @@ const createBlankCanvas = ({ width = 315, height = 120 } = {}) => {
   };
 };
 
-const createReader = () => new BrowserMultiFormatReader(new Map([
+const createReader = () => new SupportedBrowserMultiFormatReader(new Map([
   [DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13]],
 ]));
 
@@ -159,7 +157,7 @@ describe('useZxingScanner real pixel decode path', () => {
     const canvas = createBarcodeCanvas();
     const bitmap = createBinaryBitmapFromCanvas(canvas);
     const normalReader = createReader();
-    const hardReader = new BrowserMultiFormatReader(new Map([
+    const hardReader = new SupportedBrowserMultiFormatReader(new Map([
       [DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13]],
       [DecodeHintType.TRY_HARDER, true],
     ]));

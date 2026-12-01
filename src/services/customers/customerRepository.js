@@ -1,4 +1,3 @@
-import Logger from '../Logger';
 import { generateID, showMessageModal } from '../utils';
 import { useAppStore } from '../../store/useAppStore';
 import { DB_ERROR_CODES } from '../db/utils';
@@ -8,11 +7,11 @@ import { syncOutboxService } from '../sync/syncOutboxService';
 import {
   getLicenseKeyFromDetails,
   isCloudPosSyncEnabled,
+  OUTBOX_STATUS,
   SYNC_ENTITY_TYPES,
   SYNC_OPERATIONS
 } from '../sync/syncConstants';
 import { posSyncOrchestrator } from '../sync/posSyncOrchestrator';
-import { customerCloudRepository } from './customerCloudRepository';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { assertCustomerReadContext, readCloudCustomerById } from './customerSnapshotReader';
 import { customerLocalRepository } from './customerLocalRepository';
@@ -21,6 +20,7 @@ import { normalizeCustomerDebtCents } from '../db/customerDebtIndex';
 import { getCustomerPhoneValidationError, toIndexedPhoneKey } from '../db/customerPhoneUtils';
 import { validateCustomerCreditLimitMoney, validateDirectoryCreditLimitEdit, validateQuickAddCreditLimit } from './customerCreditLimit';
 import { hasCurrentActorPermission } from '../sync/actorPermission';
+import { runWithLocalTenantSyncLease } from '../tenant/localTenantGuard';
 import {
   CUSTOMER_SYNC_STATUS,
   cloudCustomerToLocal,
@@ -34,54 +34,6 @@ import {
 } from './customerDirectoryReconciliation';
 
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
-
-const stringifyCloudError = (error) => {
-  const values = [
-    error?.message,
-    error?.details,
-    error?.hint,
-    error?.code,
-    error?.status,
-    error?.statusCode,
-    error?.name,
-    error?.error_description,
-    error?.error
-  ].filter((value) => value !== null && value !== undefined);
-
-  return values.map((value) => {
-    if (typeof value === 'string') return value;
-    try {
-      return JSON.stringify(value);
-    } catch {
-      return String(value);
-    }
-  }).join(' ').toLowerCase();
-};
-
-const isRetryableCloudError = (error) => {
-  if (!isOnline()) return true;
-  if (error?.name === 'TypeError') return true;
-
-  const code = String(error?.code || '').toLowerCase();
-  const message = stringifyCloudError(error);
-
-  return (
-    code === '57014' ||
-    code.startsWith('08') ||
-    code.startsWith('53') ||
-    message.includes('failed to fetch') ||
-    message.includes('networkerror') ||
-    message.includes('network request failed') ||
-    message.includes('canceling statement due to statement timeout') ||
-    message.includes('statement timeout') ||
-    message.includes('query timeout') ||
-    message.includes('timeout') ||
-    message.includes('temporarily unavailable') ||
-    message.includes('502') ||
-    message.includes('503') ||
-    message.includes('504')
-  );
-};
 
 const buildPhoneFieldError = (message = 'El telefono ya esta registrado para otro cliente.') => ({
   success: false,
@@ -167,22 +119,7 @@ const getCloudCustomerById = async ({ licenseKey, customerId, actorHandle }) => 
   return { customer: found ? cloudCustomerToLocal(found) : null, complete: true };
 };
 
-const getResponseCustomer = async ({ response, licenseKey, customerId, actorHandle }) => {
-  assertCustomerReadContext(licenseKey, actorHandle);
-  if (response?.customer?.id === customerId) return cloudCustomerToLocal(response.customer);
-  if (response?.customer?.id) throw Object.assign(new Error('CUSTOMER_SNAPSHOT_IDENTITY_MISMATCH'), { code: 'CUSTOMER_SNAPSHOT_IDENTITY_MISMATCH' });
-  // An uncertain conflict read must not turn into an offline write/retry.
-  try {
-    const snapshot = await getCloudCustomerById({ licenseKey, customerId, actorHandle });
-    return snapshot.customer;
-  } catch (cause) {
-    throw Object.assign(new Error('No se pudo confirmar la identidad Cloud del cliente. Conserva tu edición.'), {
-      code: 'CUSTOMER_VERSION_UNAVAILABLE', cause
-    });
-  }
-};
-
-const saveCustomerConflict = async ({ baseline, proposed, current, conflicts, source, reason = 'VERSION_CONFLICT' }) => {
+const saveCustomerConflict = async ({ baseline, proposed, current, conflicts, source, actorHandle, assertCloudContext, reason = 'VERSION_CONFLICT' }) => {
   const fieldConflicts = conflicts?.length
     ? conflicts
     : buildCustomerRetryLimitConflicts({ baseline, local: proposed, cloud: current });
@@ -197,13 +134,15 @@ const saveCustomerConflict = async ({ baseline, proposed, current, conflicts, so
       expectedVersion: normalizeCustomerServerVersion(baseline?.serverVersion ?? baseline?.server_version)
     },
     serverPayload: current || null,
+    assertCurrent: assertCloudContext,
     metadata: { source, directoryFieldsOnly: true }
   });
 
   await customerLocalRepository.markConflict(proposed, reason, {
     serverCustomer: current,
     baselineCustomer: baseline,
-    conflicts: fieldConflicts
+    conflicts: fieldConflicts,
+    actorHandle
   });
 
   return {
@@ -216,11 +155,12 @@ const saveCustomerConflict = async ({ baseline, proposed, current, conflicts, so
   };
 };
 
-const makeDeletedCustomerResult = async ({ baseline, proposed, current, source }) => {
+const makeDeletedCustomerResult = async ({ baseline, proposed, current, source, actorHandle, assertCloudContext }) => {
   await customerLocalRepository.markConflict(proposed, 'CUSTOMER_DELETED', {
     serverCustomer: current,
     baselineCustomer: baseline,
-    conflicts: []
+    conflicts: [],
+    actorHandle
   });
   await syncConflictService.saveConflict({
     entityType: SYNC_ENTITY_TYPES.CUSTOMER,
@@ -228,6 +168,7 @@ const makeDeletedCustomerResult = async ({ baseline, proposed, current, source }
     conflictType: 'CUSTOMER_DELETED',
     localPayload: { customer: localCustomerToCloudPayload(proposed) },
     serverPayload: current || null,
+    assertCurrent: assertCloudContext,
     metadata: { source, directoryFieldsOnly: true }
   });
   return {
@@ -247,7 +188,9 @@ const enqueueCustomerOperation = async ({
   expectedVersion = null,
   creditLimitContext = 'directory',
   minimumCreditLimit = 0,
-  reconciliationAttempts = 0
+  reconciliationAttempts = 0,
+  actorHandle,
+  localWrite
 }) => syncOutboxService.enqueueOperation({
   licenseKey,
   entityType: SYNC_ENTITY_TYPES.CUSTOMER,
@@ -259,6 +202,14 @@ const enqueueCustomerOperation = async ({
     expectedVersion
   },
   idempotencyKey,
+  actorSensitive: true,
+  originActor: {
+    actorType: actorHandle.actorType,
+    actorId: actorHandle.actorId,
+    actorKey: actorHandle.actorKey,
+    actorGeneration: actorHandle.generation
+  },
+  localWrite,
   metadata: {
     phase: 'fase1_customers_directory',
     creditLimitContext,
@@ -267,6 +218,81 @@ const enqueueCustomerOperation = async ({
     queuedAt: new Date().toISOString()
   }
 });
+
+const persistCustomerMutation = async (mutation) => {
+  const { licenseKey, actorHandle, customer, existingCustomer, idempotencyKey } = mutation;
+  const assertCurrent = () => assertCustomerReadContext(licenseKey, actorHandle);
+  let localResult;
+  const queued = await enqueueCustomerOperation({
+    ...mutation,
+    localWrite: {
+      tables: customerLocalRepository.pendingWriteTables(),
+      apply: async () => {
+        assertCurrent();
+        localResult = await customerLocalRepository.saveCustomerLocal(customer, {
+          existingCustomer,
+          syncStatus: CUSTOMER_SYNC_STATUS.PENDING,
+          pendingOperationId: idempotencyKey
+        });
+        assertCurrent();
+        return localResult.success;
+      }
+    }
+  });
+  if (!queued) return localResult;
+
+  return dispatchCustomerMutation(queued, {
+    ...(localResult?.data || customer),
+    syncStatus: CUSTOMER_SYNC_STATUS.PENDING,
+    pendingOperationId: queued.id
+  }, actorHandle);
+};
+
+const dispatchCustomerMutation = async (queued, customer, actorHandle) => {
+  const { licenseKey } = queued;
+  const assertCurrent = () => assertCustomerReadContext(licenseKey, actorHandle);
+  const pending = {
+    success: true, pending: true,
+    data: customer,
+    message: 'Cambios guardados en este dispositivo. Sincronización pendiente.'
+  };
+  if (!isOnline()) return pending;
+
+  const isCurrent = () => {
+    try { assertCurrent(); return true; } catch { return false; }
+  };
+  // The command is already durable even if local tenant access changes before claim.
+  return runWithLocalTenantSyncLease({ license_key: licenseKey }, { reason: 'customer_immediate_dispatch' }, async () => {
+    let claim;
+    try {
+      claim = await syncOutboxService.claimPendingOperation(queued, { licenseKey, isCurrent });
+      if (!claim || !isCurrent()) return pending;
+      const { customerSyncHandler } = await import('./customerSyncHandler');
+      assertCurrent();
+      const response = await customerSyncHandler.pushOperation(claim, { actorHandle });
+      assertCurrent();
+      if (response.conflict) {
+        const conflict = response.conflict;
+        if (conflict.fieldConflicts?.length && !['CUSTOMER_DELETED', 'DUPLICATE_PHONE'].includes(conflict.code)) {
+          return {
+            success: false, code: 'CUSTOMER_FIELDS_CONFLICT',
+            message: 'Este cliente tiene cambios recientes. Revisa los campos indicados antes de guardar.',
+            fieldConflicts: conflict.fieldConflicts, currentCustomer: conflict.currentCustomer
+          };
+        }
+        return { ...normalizeCloudFailure(conflict), ...(conflict.fieldErrors ? { fieldErrors: conflict.fieldErrors } : {}) };
+      }
+      const data = await customerLocalRepository.getCustomerById(customer.id);
+      assertCurrent();
+      posSyncOrchestrator.pullIncremental('customer_mutation').catch(() => {});
+      return { success: true, data, response };
+    } catch {
+      if (claim && isCurrent()) await syncOutboxService.releaseUnsentOperation(claim, { licenseKey });
+      // Requeue the same message after an ambiguous response. A crash leaves the claim for expiry.
+      return pending;
+    }
+  }).catch(() => pending);
+};
 
 export const customerRepository = {
   async listCustomersPage(options = {}) {
@@ -452,6 +478,8 @@ export const customerRepository = {
         const merged = reconcileCustomerDirectoryEdit({ baseline, local: candidate, cloud: latestLocal });
         if (!merged.ok) {
           return saveCustomerConflict({
+            actorHandle,
+            assertCloudContext,
             baseline,
             proposed: candidate,
             current: latestLocal,
@@ -490,6 +518,8 @@ export const customerRepository = {
         }
         if (snapshot.customer.deletedAt || snapshot.customer.deletedTimestamp) {
           return makeDeletedCustomerResult({
+            actorHandle,
+            assertCloudContext,
             baseline,
             proposed: candidate,
             current: snapshot.customer,
@@ -499,6 +529,8 @@ export const customerRepository = {
         const merged = reconcileCustomerDirectoryEdit({ baseline, local: candidate, cloud: snapshot.customer });
         if (!merged.ok) {
           return saveCustomerConflict({
+            actorHandle,
+            assertCloudContext,
             baseline,
             proposed: candidate,
             current: snapshot.customer,
@@ -537,218 +569,71 @@ export const customerRepository = {
     }
     candidate = validatedCandidate.customer;
 
-    let attempt = {
-      baseline,
-      candidate,
+    const idempotencyKey = generateIdempotencyKey({
+      entityType: SYNC_ENTITY_TYPES.CUSTOMER,
+      operation: isUpdate ? SYNC_OPERATIONS.UPDATE : SYNC_OPERATIONS.CREATE,
+      entityId: id,
+      prefix: 'customer'
+    });
+    if (isUpdate && expectedVersion === null) {
+      return { success: false, code: 'CUSTOMER_VERSION_REQUIRED', message: 'No se pudo confirmar la versión Cloud del cliente.' };
+    }
+
+    return persistCustomerMutation({
+      licenseKey: mode.licenseKey,
+      operation: SYNC_OPERATIONS.UPSERT,
+      customer: candidate,
+      baseCustomer: baseline,
+      cloudPayload: localCustomerToCloudPayload(candidate),
+      idempotencyKey,
       expectedVersion,
-      idempotencyKey: generateIdempotencyKey({
-        entityType: SYNC_ENTITY_TYPES.CUSTOMER,
-        operation: isUpdate ? SYNC_OPERATIONS.UPDATE : SYNC_OPERATIONS.CREATE,
-        entityId: id,
-        prefix: 'customer'
-      }),
-      reconciliationAttempts: 0
-    };
+      creditLimitContext,
+      minimumCreditLimit,
+      actorHandle,
+      existingCustomer: latestLocal || baseline
+    });
+  },
 
-    const queueAttempt = async (currentAttempt, message) => {
-      assertCloudContext();
-      const payload = localCustomerToCloudPayload(currentAttempt.candidate);
-      const localResult = await customerLocalRepository.saveCustomerLocal(currentAttempt.candidate, {
-        existingCustomer: latestLocal || currentAttempt.baseline,
-        syncStatus: CUSTOMER_SYNC_STATUS.PENDING,
-        pendingOperationId: currentAttempt.idempotencyKey
-      });
-      if (!localResult.success) return localResult;
-
-      await enqueueCustomerOperation({
-        licenseKey: mode.licenseKey,
-        operation: SYNC_OPERATIONS.UPSERT,
-        customer: currentAttempt.candidate,
-        baseCustomer: currentAttempt.baseline,
-        cloudPayload: payload,
-        idempotencyKey: currentAttempt.idempotencyKey,
-        expectedVersion: currentAttempt.expectedVersion,
-        creditLimitContext,
-        minimumCreditLimit,
-        reconciliationAttempts: currentAttempt.reconciliationAttempts
-      });
-      return {
-        success: true,
-        pending: true,
-        data: currentAttempt.candidate,
-        message
-      };
-    };
-
-    if (!isOnline()) {
-      if (isUpdate && attempt.expectedVersion === null) {
-        return {
-          success: false,
-          code: 'CUSTOMER_VERSION_REQUIRED',
-          message: 'No se puede guardar esta edición sin una versión Cloud confirmada.'
-        };
-      }
-      return queueAttempt(attempt, 'Cambios guardados en este dispositivo. Sincronización pendiente.');
+  async retryCustomerMutation(customerId) {
+    const { licenseKey, cloudEnabled } = getMode();
+    if (!cloudEnabled || !isOnline()) {
+      return { success: false, message: 'Conéctate a Cloud para volver a sincronizar.' };
     }
-
-    try {
-      assertCloudContext();
-      let response = await customerCloudRepository.upsertCustomer({
-        actorHandle,
-        licenseKey: mode.licenseKey,
-        customer: localCustomerToCloudPayload(attempt.candidate),
-        expectedVersion: attempt.expectedVersion,
-        idempotencyKey: attempt.idempotencyKey
-      });
-
-      assertCloudContext();
-      if (response?.success === false && response.code === 'CUSTOMER_DELETED') {
-        const deleted = response.customer ? cloudCustomerToLocal(response.customer) : null;
-        return makeDeletedCustomerResult({
-          baseline: attempt.baseline,
-          proposed: attempt.candidate,
-          current: deleted,
-          source: 'customerRepository.upsert'
-        });
-      }
-
-      if (response?.success === false && response.code === 'VERSION_CONFLICT' && isUpdate) {
-        const current = await getResponseCustomer({ response, licenseKey: mode.licenseKey, customerId: id, actorHandle });
-        if (!current) {
-          return {
-            success: false,
-            code: 'CUSTOMER_VERSION_UNAVAILABLE',
-            message: 'No se pudo confirmar la versión actual del cliente. Conserva tu edición e inténtalo de nuevo.'
-          };
-        }
-        if (current.deletedAt || current.deletedTimestamp) {
-          return makeDeletedCustomerResult({
-            baseline: attempt.baseline,
-            proposed: attempt.candidate,
-            current,
-            source: 'customerRepository.version_conflict'
-          });
-        }
-
-        const merged = reconcileCustomerDirectoryEdit({ baseline: attempt.baseline, local: attempt.candidate, cloud: current });
-        if (!merged.ok) {
-          return saveCustomerConflict({
-            baseline: attempt.baseline,
-            proposed: attempt.candidate,
-            current,
-            conflicts: merged.conflicts,
-            source: 'customerRepository.version_conflict'
-          });
-        }
-
-        const validatedMerge = validateCustomerDirectoryResult(merged.customer, { creditLimitContext, minimumCreditLimit, referenceCustomer: current });
-        if (!validatedMerge.valid) {
-          return {
-            success: false,
-            code: 'INVALID_CUSTOMER_DIRECTORY_FIELDS',
-            fieldErrors: validatedMerge.fieldErrors,
-            message: Object.values(validatedMerge.fieldErrors)[0],
-            currentCustomer: current
-          };
-        }
-
-        const currentVersion = normalizeCustomerServerVersion(current.serverVersion ?? current.server_version);
-        if (currentVersion === null) {
-          return {
-            success: false,
-            code: 'CUSTOMER_VERSION_REQUIRED',
-            message: 'No se recibió una versión Cloud válida. La edición no se guardó.'
-          };
-        }
-        attempt = {
-          baseline: current,
-          candidate: normalizeCustomerForLocal({
-            ...validatedMerge.customer,
-            debt: current.debt,
-            debtCents: current.debtCents
-          }, current, { syncStatus: CUSTOMER_SYNC_STATUS.PENDING }),
-          expectedVersion: currentVersion,
-          idempotencyKey: generateIdempotencyKey({
-            entityType: SYNC_ENTITY_TYPES.CUSTOMER,
-            operation: SYNC_OPERATIONS.UPDATE,
-            entityId: id,
-            prefix: 'customer-rebase'
-          }),
-          reconciliationAttempts: 1
-        };
-
-        assertCloudContext();
-        response = await customerCloudRepository.upsertCustomer({
-          actorHandle,
-          licenseKey: mode.licenseKey,
-          customer: localCustomerToCloudPayload(attempt.candidate),
-          expectedVersion: attempt.expectedVersion,
-          idempotencyKey: attempt.idempotencyKey
-        });
-
-        if (response?.success === false && response.code === 'VERSION_CONFLICT') {
-          const newest = await getResponseCustomer({ response, licenseKey: mode.licenseKey, customerId: id, actorHandle });
-          if (newest?.deletedAt || newest?.deletedTimestamp) {
-            return makeDeletedCustomerResult({ baseline: attempt.baseline, proposed: attempt.candidate, current: newest, source: 'customerRepository.retry_conflict' });
-          }
-          const secondMerge = newest
-            ? reconcileCustomerDirectoryEdit({ baseline: attempt.baseline, local: attempt.candidate, cloud: newest })
-            : null;
-          const secondConflicts = secondMerge?.conflicts?.length
-            ? secondMerge.conflicts
-            : buildCustomerRetryLimitConflicts({ baseline: attempt.baseline, local: attempt.candidate, cloud: newest || {} });
-          return saveCustomerConflict({
-            baseline: attempt.baseline,
-            proposed: attempt.candidate,
-            current: newest,
-            conflicts: secondConflicts,
-            source: 'customerRepository.retry_limit',
-            reason: 'CUSTOMER_RETRY_LIMIT_REACHED'
-          });
-        }
-      }
-
-      if (response?.success === false) return normalizeCloudFailure(response);
-      if (!response?.customer) {
-        return {
-          success: false,
-          code: 'CUSTOMER_SAVE_UNCONFIRMED',
-          message: 'El servidor no confirmó la actualización. Conserva tus cambios e inténtalo de nuevo.'
-        };
-      }
-
-      assertCloudContext();
-      const saved = await customerLocalRepository.applyCloudCustomer(response.customer, {
-        actorHandle,
-        source: 'mutation_ack',
-        operationId: 'customer_repository_direct_ack'
-      });
-      posSyncOrchestrator.pullIncremental('customer_save').catch(() => {});
-      return { success: true, data: saved, response };
-    } catch (error) {
-      Logger.warn('[Customers] Upsert cloud fallo:', error);
-      if (error?.code !== 'CUSTOMER_VERSION_UNAVAILABLE' && isRetryableCloudError(error)) {
-        try { assertCloudContext(); } catch (cause) {
-          return { success: false, code: cause?.code || 'CUSTOMER_SNAPSHOT_CONTEXT_CHANGED', message: cause.message, error: cause };
-        }
-        return queueAttempt(
-          attempt,
-          'Cambios guardados en este dispositivo. Sincronización pendiente.'
-        );
-      }
-      return {
-        success: false,
-        code: error?.code || 'CUSTOMER_SAVE_FAILED',
-        message: error?.message || 'No se pudo guardar el cliente.',
-        error
-      };
+    const actorHandle = actorRuntimeController.capture('customers');
+    const assertCurrent = () => assertCustomerReadContext(licenseKey, actorHandle);
+    const isCurrent = () => {
+      try { assertCurrent(); return true; } catch { return false; }
+    };
+    assertCurrent();
+    const customer = await customerLocalRepository.getCustomerById(customerId);
+    assertCurrent();
+    if (customer?.syncStatus !== CUSTOMER_SYNC_STATUS.PENDING || !customer.pendingOperationId) {
+      return { success: false, message: 'No se encontró un cambio pendiente para este cliente.' };
     }
+    let queued = await syncOutboxService.getOperation(customer.pendingOperationId, { licenseKey });
+    assertCurrent();
+    if (queued?.entityType !== SYNC_ENTITY_TYPES.CUSTOMER || queued.entityId !== customerId || queued.originActorKey !== actorHandle.actorKey) {
+      return { success: false, message: 'El operador de origen debe sincronizar este cambio.' };
+    }
+    if (queued.status === OUTBOX_STATUS.FAILED) {
+      queued = await syncOutboxService.resumeFailedCustomerOperation(queued.id, {
+        licenseKey, customerId, actorKey: actorHandle.actorKey, isCurrent
+      });
+    }
+    if (!queued || ![OUTBOX_STATUS.PENDING, OUTBOX_STATUS.PROCESSING].includes(queued.status)) {
+      return { success: false, message: 'El estado de la operación cambió. Actualiza el directorio.' };
+    }
+    return dispatchCustomerMutation(queued, customer, actorHandle);
   },
 
   async deleteCustomer(customerId) {
     const mode = getMode();
+    const actorHandle = mode.cloudEnabled ? actorRuntimeController.capture('customers') : null;
+    const assertCloudContext = () => assertCustomerReadContext(mode.licenseKey, actorHandle);
+    if (actorHandle) assertCloudContext();
     const existingCustomer = await customerLocalRepository.getCustomerById(customerId);
 
+    if (actorHandle) assertCloudContext();
     if (!existingCustomer) {
       return { success: false, message: 'El cliente ya no existe.' };
     }
@@ -769,73 +654,20 @@ export const customerRepository = {
     });
     const expectedVersion = normalizeCustomerServerVersion(existingCustomer.serverVersion ?? existingCustomer.server_version);
 
-    if (!isOnline()) {
-      const localResult = await customerLocalRepository.markCustomerDeletedPending(existingCustomer, { operationId: idempotencyKey });
-      if (!localResult.success) return localResult;
-
-      await enqueueCustomerOperation({
-        licenseKey: mode.licenseKey,
-        operation: SYNC_OPERATIONS.DELETE,
-        customer: existingCustomer,
-        cloudPayload: { id: customerId },
-        idempotencyKey,
-        expectedVersion
-      });
-
-      return {
-        success: true,
-        pending: true,
-        message: 'Cliente eliminado localmente. Se sincronizara cuando vuelva internet.'
-      };
+    if (expectedVersion === null) {
+      return { success: false, code: 'CUSTOMER_VERSION_REQUIRED', message: 'Confirma la versión Cloud antes de archivar.' };
     }
-
-    try {
-      const response = await customerCloudRepository.deleteCustomer({
-        licenseKey: mode.licenseKey,
-        customerId,
-        expectedVersion,
-        idempotencyKey
-      });
-
-      if (response?.success === false) {
-        if (response.code === 'VERSION_CONFLICT') {
-          if (response.customer?.id) await customerLocalRepository.applyCloudCustomer(response.customer);
-        }
-        return normalizeCloudFailure(response);
-      }
-
-      await customerLocalRepository.applyCloudCustomer(response.customer);
-      posSyncOrchestrator.pullIncremental('customer_delete').catch(() => {});
-      return { success: true, response };
-    } catch (error) {
-      Logger.warn('[Customers] Delete cloud fallo:', error);
-
-      if (isRetryableCloudError(error)) {
-        const localResult = await customerLocalRepository.markCustomerDeletedPending(existingCustomer, { operationId: idempotencyKey });
-        if (!localResult.success) return localResult;
-
-        await enqueueCustomerOperation({
-          licenseKey: mode.licenseKey,
-          operation: SYNC_OPERATIONS.DELETE,
-          customer: existingCustomer,
-          cloudPayload: { id: customerId },
-          idempotencyKey,
-          expectedVersion
-        });
-
-        return {
-          success: true,
-          pending: true,
-          message: 'Cliente eliminado localmente. La sincronizacion quedo pendiente y se reintentara automaticamente.'
-        };
-      }
-
-      return {
-        success: false,
-        message: error?.message || 'Error al eliminar cliente cloud.',
-        error
-      };
-    }
+    return persistCustomerMutation({
+      licenseKey: mode.licenseKey,
+      operation: SYNC_OPERATIONS.DELETE,
+      customer: existingCustomer,
+      baseCustomer: existingCustomer,
+      cloudPayload: { id: customerId },
+      idempotencyKey,
+      expectedVersion,
+      actorHandle,
+      existingCustomer
+    });
   },
 
   showAbonosCloudNoticeIfNeeded() {

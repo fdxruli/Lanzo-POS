@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  BinaryBitmap,
-  BrowserMultiFormatReader,
-  ChecksumException,
-  DecodeHintType,
-  FormatException,
-  HTMLCanvasElementLuminanceSource,
-  HybridBinarizer,
-  NotFoundException,
-} from '@zxing/library';
+import BinaryBitmap from '@zxing/library/esm/core/BinaryBitmap.js';
+import ChecksumException from '@zxing/library/esm/core/ChecksumException.js';
+import DecodeHintType from '@zxing/library/esm/core/DecodeHintType.js';
+import FormatException from '@zxing/library/esm/core/FormatException.js';
+import { HTMLCanvasElementLuminanceSource } from '@zxing/library/esm/browser/HTMLCanvasElementLuminanceSource.js';
+import HybridBinarizer from '@zxing/library/esm/core/common/HybridBinarizer.js';
+import NotFoundException from '@zxing/library/esm/core/NotFoundException.js';
+import { SupportedBrowserMultiFormatReader } from './SupportedBrowserMultiFormatReader';
 import { mapNormalizedRegionToSource } from '../../components/scanner/scannerGeometry';
 
 const DEFAULT_CONSTRAINTS = {
@@ -156,9 +154,8 @@ export const isRecoverableDecodeError = (error) => {
 const createSyntheticNotFoundError = () => NotFoundException.getNotFoundInstance();
 
 /**
- * Build the public ZXing bitmap surface from a reusable canvas. Decoding still
- * goes through BrowserMultiFormatReader.decodeBitmap; no private reader APIs
- * are required here.
+ * Build the public ZXing bitmap surface from a reusable canvas. Decoding uses
+ * the selected browser reader's public decodeBitmap method.
  */
 export const createBinaryBitmapFromCanvas = (canvas) => {
   if (!canvas) {
@@ -482,8 +479,8 @@ export function useZxingScanner({
       pipelineInFlight: false,
       completeMissCount: 0,
       readers: {
-        normalReader: new BrowserMultiFormatReader(hints),
-        hardReader: new BrowserMultiFormatReader(getHardHints(hints)),
+        normalReader: new SupportedBrowserMultiFormatReader(hints),
+        hardReader: new SupportedBrowserMultiFormatReader(getHardHints(hints)),
       },
       canvasRefs: { roi: null, full: null },
       errorReported: false,

@@ -4,6 +4,7 @@ import {
   getFinancialIntent,
   getFinancialIntentByIdempotencyKey
 } from '../financial/financialIntentLedger';
+import { isReleasedCheckoutIntent } from '../financial/checkoutAttemptRecovery';
 import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
 import Logger from '../Logger';
 import { getStableDeviceId } from '../supabase';
@@ -373,6 +374,7 @@ const friendlyCloudCashierError = (error) => {
     CREDIT_SALE_BALANCE_MISMATCH: 'El abono y el saldo pendiente no cuadran con el total de la venta.',
     CREDIT_SALE_CUSTOMER_REQUIRED: 'Para vender fiado en cloud necesitas seleccionar un cliente sincronizado.',
     CUSTOMER_NOT_FOUND: 'No se encontró el cliente en la nube. Sincroniza el cliente antes de vender fiado.',
+    CASHIER_CUSTOMER_UNAVAILABLE: 'El cliente seleccionado no está disponible en Cloud. Verifica el estado del pedido para poder corregir la selección.',
     CUSTOMER_DELETED: 'Este cliente ya no está activo en la nube. No se registró la venta para evitar deuda incorrecta.',
     CUSTOMER_DEBT_RECALC_MISMATCH: 'No se pudo registrar la deuda del cliente. La venta no fue confirmada para evitar duplicados.',
     IDEMPOTENCY_PROCESSING: 'La venta ya está en proceso. Evita presionar cobrar otra vez.',
@@ -1232,7 +1234,7 @@ export const salesCloudCashierService = {
       ? mapLocalCreditCheckoutToCloudSale({ sale, processedItems, paymentData, total, inventoryEnabled, productCatalog, batchCatalog })
       : mapLocalCheckoutToCloudSale({ sale, processedItems, paymentData, total, inventoryEnabled, productCatalog, batchCatalog });
 
-    const idempotencyKey = buildCloudSaleIdempotencyKey({
+    let idempotencyKey = buildCloudSaleIdempotencyKey({
       sale,
       payload,
       deviceId: context.deviceId
@@ -1287,6 +1289,12 @@ export const salesCloudCashierService = {
         ? salesCloudRepository.createCloudCreditSale
         : (inventoryEnabled ? salesCloudRepository.createCloudCashierInventorySale : salesCloudRepository.createCloudCashierSale);
 
+      if (checkoutBinding?.attemptId && !getEcommerceBusinessIdempotencyKey(sale)) {
+        const previous = await getFinancialIntentByIdempotencyKey({ idempotencyKey, actorHandle });
+        if (isReleasedCheckoutIntent(previous) && previous.requestPayload?.sale?.local_sale_id === checkoutBinding.orderId) {
+          idempotencyKey = `${idempotencyKey}:attempt:${checkoutBinding.attemptId}`;
+        }
+      }
       actorHandle.assertCurrent('pos');
       if (createsNewDebt) assertCreditSalesPermission(actorHandle);
       checkoutAttemptId = markCheckoutFinancialDispatch({ orderId: sale.id, handle: actorHandle });

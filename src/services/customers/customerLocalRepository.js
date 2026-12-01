@@ -69,6 +69,7 @@ const matchesSearch = (customer, normalizedTerm) => {
 };
 
 export const customerLocalRepository = {
+  pendingWriteTables: historyTables,
   async protectHistoricalCustomer(customerId) {
     await ensureOpen();
     return db.transaction('rw', historyTables(), async () => (
@@ -100,6 +101,10 @@ export const customerLocalRepository = {
     return db.transaction('rw', historyTables(), async () => {
       existingCustomer = await db.table(STORES.CUSTOMERS).get(customerData.id) || existingCustomer;
       if (syncStatus !== CUSTOMER_SYNC_STATUS.LOCAL) {
+        if (existingCustomer?.syncStatus === CUSTOMER_SYNC_STATUS.PENDING
+            && existingCustomer.pendingOperationId !== pendingOperationId) {
+          return { success: false, code: 'CUSTOMER_SYNC_PENDING', message: 'Este cliente tiene cambios pendientes.' };
+        }
         const history = await protectHistoryInTransaction(existingCustomer);
         if (history.blocked) return {
           success: false, code: HISTORY_BLOCKED, data: history.customer,
@@ -141,23 +146,6 @@ export const customerLocalRepository = {
     return saveDataSafe(STORES.CUSTOMERS, pendingCustomer);
   },
 
-  async markCustomerDeletedPending(customer, { operationId = null } = {}) {
-    if (!customer?.id) {
-      return { success: false, message: 'Cliente invalido para eliminar.' };
-    }
-
-    await ensureOpen();
-    const pendingCustomer = buildPendingCustomer(customer, customer, { operationId, operation: 'delete' });
-    pendingCustomer.isActive = false;
-    pendingCustomer.deletedAt = pendingCustomer.deletedAt || nowIso();
-    pendingCustomer.deletedTimestamp = pendingCustomer.deletedAt;
-    pendingCustomer.phoneKey = null;
-    delete pendingCustomer.phoneKey;
-
-    await db.table(STORES.CUSTOMERS).put(pendingCustomer);
-    return { success: true, data: pendingCustomer };
-  },
-
   async applyCloudCustomer(cloudCustomer, options = {}) {
     if (!cloudCustomer?.id) return null;
     await ensureOpen();
@@ -184,7 +172,16 @@ export const customerLocalRepository = {
       actorHandle?.assertCurrent?.();
       return history.customer || null;
     }
-    const incoming = cloudCustomerToLocal(cloudCustomer, existing);
+    const acknowledgesOwnPending = source === 'mutation_ack'
+      && Boolean(existing?.pendingOperationId && operationId === existing.pendingOperationId);
+    let incoming = cloudCustomerToLocal(cloudCustomer, existing);
+    // An out-of-order ACK confirms the queued write, but a pull may already
+    // have observed a newer version that the durable cursor will not replay.
+    if (acknowledgesOwnPending
+        && existing.latestCloudSnapshot?.id === incoming.id
+        && existing.latestCloudSnapshot.serverVersion > incoming.serverVersion) {
+      incoming = cloudCustomerToLocal(existing.latestCloudSnapshot, existing);
+    }
     const history = await protectHistoryInTransaction(existing, incoming);
     if (history.blocked) return history.customer;
     if (source === 'mutation_ack' && existing) {
@@ -211,7 +208,7 @@ export const customerLocalRepository = {
       }
       : {};
     const acknowledgedPendingOperation = source === 'mutation_ack' && (
-      (existing?.pendingOperationId && operationId === existing.pendingOperationId)
+      acknowledgesOwnPending
       || (existing?.syncStatus === CUSTOMER_SYNC_STATUS.CONFLICT && operationId === 'customer_repository_direct_ack')
     );
     const confirmedHistoricalProjection = source === 'credit_projection'
@@ -307,6 +304,8 @@ export const customerLocalRepository = {
       delete localCustomer.phoneKey;
     }
 
+    localCustomer.pendingOperationId = null;
+    localCustomer.conflictReason = null;
     delete localCustomer.latestCloudSnapshot;
     delete localCustomer.conflictCloudSnapshot;
     delete localCustomer.conflictBaseSnapshot;
@@ -346,12 +345,17 @@ export const customerLocalRepository = {
     serverCustomer = null,
     baselineCustomer = null,
     conflicts = [],
-    preservePendingOperation = false
+    preservePendingOperation = false,
+    expectedPendingOperationId = null,
+    actorHandle = null
   } = {}) {
     if (!customer?.id) return null;
     await ensureOpen();
     return db.transaction('rw', historyTables(), async () => {
       const existing = await db.table(STORES.CUSTOMERS).get(customer.id);
+      actorHandle?.assertCurrent();
+      if (expectedPendingOperationId && existing?.pendingOperationId
+          && existing.pendingOperationId !== expectedPendingOperationId) return existing;
       const history = await protectHistoryInTransaction(existing, serverCustomer);
       if (history.blocked) return history.customer;
       const cloud = serverCustomer
@@ -375,7 +379,9 @@ export const customerLocalRepository = {
         pendingOperationId: preservePendingOperation ? existing?.pendingOperationId || null : null,
         conflictReason: reason
       });
+      actorHandle?.assertCurrent();
       await db.table(STORES.CUSTOMERS).put(conflictCustomer);
+      actorHandle?.assertCurrent();
       return conflictCustomer;
     });
   },

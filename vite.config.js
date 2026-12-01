@@ -43,6 +43,7 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/IncidentRecoveryPanel-*.{js,css}',
   'assets/IncidentReportForm-*.{js,css}',
   'assets/telegramContact-*.js',
+  'assets/{big,businessType,ecommerceWholesalePricing}-*.js',
   'assets/IncidentErrorBoundary-*.{js,css}',
   // Shared shell dependencies emitted by Vite's independent QA HTML entry.
   // No laboratory entry, fixture or adapter is precached by the POS worker.
@@ -54,6 +55,7 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/salesCloudShadowService-*.js',
   'assets/index.esm-*.js',
   'assets/posSyncBootstrapAutoCoordinator-*.js',
+  'assets/customerSyncHandler-*.js',
   'assets/customerCreditSyncHandler-*.js',
   'assets/cashSyncHandler-*.js',
   'assets/productStoreRecoveryGuard-*.js',

@@ -57,9 +57,19 @@ export const ownsDurableCheckout = (order, attemptId, handle) => Boolean(
   && isDirectCheckoutDraft(order)
 );
 
+// Aborted rows retain their original key as evidence. Only terminal rows
+// produced by the atomic checkout release can be ignored for a later attempt.
+export const isReleasedCheckoutIntent = intent => intent?.status === 'ABORTED' && (
+  (intent.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_UNSENT'
+    && intent.lastReceiptStatus === 'NOT_DISPATCHED' && intent.dispatchAttemptCount === 0)
+  || (intent.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_REJECTED'
+    && intent.lastReceiptStatus === 'SERVER_ROLLBACK'
+    && intent.lastProtocolCode === 'CASHIER_CUSTOMER_UNAVAILABLE' && intent.dispatchAttemptCount === 1)
+);
+
 export const checkoutIntentsForOrder = (table, orderId) => table
   .where('operationType').anyOf(saleTypes)
-  .filter(intent => intent.requestPayload?.sale?.local_sale_id === orderId)
+  .filter(intent => intent.requestPayload?.sale?.local_sale_id === orderId && !isReleasedCheckoutIntent(intent))
   .toArray();
 
 // Same SALES + FINANCIAL_INTENTS transaction as the allocator. If this

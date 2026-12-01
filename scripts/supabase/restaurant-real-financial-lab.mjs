@@ -177,5 +177,22 @@ await runFile(join(fixture,'cancel-credit-3.sql'),'cancel-credit-replay');
 await runFile(join(fixture,'cancel-replay-assert.sql'),'cancel-replay-assert');
 assert.equal(await query("SELECT debt||'|'||(SELECT stock FROM public.pos_products WHERE id='lab-credit-product-3')||'|'||(SELECT count(*) FROM public.pos_customer_ledger WHERE customer_id='lab-customer-3')||'|'||(SELECT count(*) FROM public.pos_sale_cancellations WHERE sale_id='lab-credit-3') FROM public.pos_customers WHERE id='lab-customer-3'"),'0.00|20|4|1');
 await runSql("DO $$ DECLARE r jsonb; BEGIN r:=public.pos_cancel_cloud_sale('lab-license-a','lab-device-b','lab-device-token-b','lab-staff-session','lab-race-24','Synthetic denied','lab-denied-cancel-24'); IF r->>'code'<>'POS_PERMISSION_DENIED:refunds' THEN RAISE EXCEPTION 'wrong denial: %',r; END IF; IF (SELECT status FROM public.pos_sales WHERE id='lab-race-24')<>'closed' OR (SELECT stock FROM public.pos_products WHERE id='lab-race-24-product')<>18 THEN RAISE EXCEPTION 'denied cancellation effects'; END IF; END $$;\n",'denied-cancellation');
+// Load the unmodified runtime statements from the shipped protocol migration.
+// The fixture uses a catalog snapshot and therefore cannot replay its historical deployment ledger guard.
+const protocolMigration = await readFile(resolve(root, 'supabase/migrations/20261023033028_fin01_cloud_sync_protocol_v2_r1.sql'), 'utf8');
+const runtimeStatements = (start, end) => {
+  const from = protocolMigration.indexOf(start);
+  const to = protocolMigration.indexOf(end, from + start.length);
+  assert.ok(from >= 0 && to > from, 'FIN01 v2 fixture source anchors must exist');
+  return protocolMigration.slice(from, to);
+};
+await runSql('SET check_function_bodies = off;\n' +
+  runtimeStatements('create table private.pos_fin01_qa_pilots_v2', 'create or replace function public.pos_fin01_sync_contract_v1(') +
+  runtimeStatements('do $dispatcher$', 'alter function private.pos_fin01_validate_sync_contract_v2'), 'fin01-v2-fixture-runtime');
+await runFile(resolve(root, 'supabase/migrations/20261129143225_loy_00_2_cloud_cashier_customer_identity.sql'), 'loy-cashier-identity-migration');
+const identityResult = await runFile(resolve(root, 'supabase/tests/loy_00_2_cloud_cashier_customer_identity_test.sql'), 'loy-fin01-v2-identity');
+const rejection = identityResult.split('\n').find(line => line.trim().startsWith('{'));
+assert.ok(rejection, 'FIN01 v2 must emit the PostgreSQL rejection');
+await writeFile(join(evidence, 'loy-v2-rejection.json'), JSON.stringify(JSON.parse(rejection)));
 await writeFile(join(evidence,'result.json'),JSON.stringify({endpoint,normal:'18|1|1|1|1|paid|delivered|true',split:'18|2|2|2|2|paid|delivered|true',simultaneous,partial_credit:'20-5=15; reversed to 0',status:'PASS_FOR_EXECUTED_CASES'},null,2));
 process.stdout.write('PR338 real financial lab: executed assertions passed; see evidence directory.\n');

@@ -21,7 +21,8 @@ export const syncConflictService = {
     localPayload = null,
     serverPayload = null,
     status = CONFLICT_STATUS.PENDING,
-    metadata = null
+    metadata = null,
+    assertCurrent = null
   }) {
     await ensureOpen();
 
@@ -38,6 +39,7 @@ export const syncConflictService = {
       resolvedAt: null
     };
 
+    assertCurrent?.();
     await db.table(POS_SYNC_STORES.CONFLICTS).put(conflict);
     return conflict;
   },

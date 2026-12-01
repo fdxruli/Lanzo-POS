@@ -157,7 +157,8 @@ export const syncOutboxService = {
     metadata = null,
     actorSensitive = false,
     captureCurrentActor = false,
-    originActor = null
+    originActor = null,
+    localWrite = null
   }) {
     if (!licenseKey) {
       throw new LocalTenantAccessError(LOCAL_TENANT_ERROR_CODES.SYNC_BLOCKED, {
@@ -191,34 +192,40 @@ export const syncOutboxService = {
         const createdAt = nowIso();
         const resolvedIdempotencyKey = idempotencyKey || generateIdempotencyKey({ entityType, operation, entityId });
         const table = db.table(POS_SYNC_STORES.OUTBOX);
-        const existing = await table.get(resolvedIdempotencyKey);
+        const persist = async () => {
+          const existing = await table.get(resolvedIdempotencyKey);
 
-        if (existing) {
-          if (existing.licenseKey !== licenseKey) {
-            throw new LocalTenantAccessError(LOCAL_TENANT_ERROR_CODES.SYNC_BLOCKED, {
-              reason: existing.licenseKey ? 'outbox_tenant_mismatch' : 'outbox_tenant_missing'
-            });
+          if (existing) {
+            if (existing.licenseKey !== licenseKey) {
+              throw new LocalTenantAccessError(LOCAL_TENANT_ERROR_CODES.SYNC_BLOCKED, {
+                reason: existing.licenseKey ? 'outbox_tenant_mismatch' : 'outbox_tenant_missing'
+              });
+            }
+            // Idempotency never rewrites the origin actor of an existing row.
+            return existing;
           }
-          // Idempotency never rewrites the origin actor of an existing row.
-          return existing;
-        }
 
-        capturedHandle?.assertCurrent();
-        const row = buildSyncOutboxRecord({
-          licenseKey,
-          entityType,
-          operation,
-          entityId,
-          payload,
-          idempotencyKey: resolvedIdempotencyKey,
-          metadata,
-          actorSensitive,
-          originActor: resolvedOriginActor,
-          createdAt
-        });
+          capturedHandle?.assertCurrent();
+          const row = buildSyncOutboxRecord({
+            licenseKey,
+            entityType,
+            operation,
+            entityId,
+            payload,
+            idempotencyKey: resolvedIdempotencyKey,
+            metadata,
+            actorSensitive,
+            originActor: resolvedOriginActor,
+            createdAt
+          });
 
-        await table.put(row);
-        return row;
+          if (localWrite && !await localWrite.apply()) return null;
+          await table.put(row);
+          return row;
+        };
+        // The customer's pending projection and its message must survive
+        // or roll back together, even when IndexedDB fails mid-write.
+        return localWrite ? db.transaction('rw', [table, ...localWrite.tables], persist) : persist();
       }
     );
   },
@@ -245,8 +252,9 @@ export const syncOutboxService = {
         || row.updatedAt !== operation.updatedAt || row.idempotencyKey !== operation.idempotencyKey) return null;
 
       const updatedAt = nowIso();
-      await table.update(row.id, { status: OUTBOX_STATUS.PROCESSING, updatedAt });
-      return { ...row, updatedAt };
+      const claimToken = generateIdempotencyKey({ prefix: 'claim', entityType: row.entityType, entityId: row.id });
+      await table.update(row.id, { status: OUTBOX_STATUS.PROCESSING, updatedAt, claimToken });
+      return { ...row, updatedAt, claimToken };
     });
   },
 
@@ -254,8 +262,8 @@ export const syncOutboxService = {
     await assertLocalTenantSyncAccess({ license_key: licenseKey }, { reason: 'outbox_release_unsent' });
     return db.table(POS_SYNC_STORES.OUTBOX).where('id').equals(operation.id)
       .and((row) => row.licenseKey === licenseKey && row.status === OUTBOX_STATUS.PROCESSING
-        && row.updatedAt === operation.updatedAt)
-      .modify({ status: OUTBOX_STATUS.PENDING });
+        && (operation.claimToken ? row.claimToken === operation.claimToken : row.updatedAt === operation.updatedAt))
+      .modify({ status: OUTBOX_STATUS.PENDING, claimToken: null });
   },
 
   observeChanges(onChange) {
@@ -280,7 +288,7 @@ export const syncOutboxService = {
     });
   },
 
-  async markFailed(id, error, { retry = true, licenseKey = null, onlyProcessing = false } = {}) {
+  async markFailed(id, error, { retry = true, licenseKey = null, onlyProcessing = false, claimToken = null } = {}) {
     await ensureOpen();
     const table = db.table(POS_SYNC_STORES.OUTBOX);
     const row = await assertOperationOwnership(id, licenseKey);
@@ -290,7 +298,8 @@ export const syncOutboxService = {
     const nextRetryAt = shouldRetry ? computeRetryAt(attempts) : null;
     const updated = await table.where('id').equals(id)
       .and((current) => current.licenseKey === licenseKey
-        && (!onlyProcessing || current.status === OUTBOX_STATUS.PROCESSING))
+        && (!onlyProcessing || current.status === OUTBOX_STATUS.PROCESSING)
+        && (!claimToken || current.claimToken === claimToken))
       .modify({
         status: shouldRetry ? OUTBOX_STATUS.PENDING : OUTBOX_STATUS.FAILED,
         attempts,
@@ -412,6 +421,7 @@ export const syncOutboxService = {
   async rebaseProcessingCustomerOperation(id, {
     licenseKey = null,
     expectedIdempotencyKey,
+    claimToken,
     idempotencyKey,
     payload,
     metadata = {}
@@ -434,6 +444,7 @@ export const syncOutboxService = {
             throw new Error('CUSTOMER_OUTBOX_REBASE_ENTITY_MISMATCH');
           }
           if (row.status !== OUTBOX_STATUS.PROCESSING
+            || (claimToken && row.claimToken !== claimToken)
             || row.idempotencyKey !== expectedIdempotencyKey
             || !idempotencyKey
             || idempotencyKey === expectedIdempotencyKey) {
@@ -452,6 +463,20 @@ export const syncOutboxService = {
         });
       }
     );
+  },
+
+  async resumeFailedCustomerOperation(id, { licenseKey, customerId, actorKey, isCurrent }) {
+    await assertLocalTenantSyncAccess({ license_key: licenseKey }, { reason: 'outbox_customer_resume' });
+    await ensureOpen();
+    const table = db.table(POS_SYNC_STORES.OUTBOX);
+    return db.transaction('rw', table, async () => {
+      const row = await table.get(id);
+      if (!isCurrent() || row?.status !== OUTBOX_STATUS.FAILED || row.entityType !== SYNC_ENTITY_TYPES.CUSTOMER
+          || row.licenseKey !== licenseKey || row.entityId !== customerId || row.originActorKey !== actorKey) return null;
+      const next = { ...row, status: OUTBOX_STATUS.PENDING, attempts: 0, nextRetryAt: null, claimToken: null, updatedAt: nowIso() };
+      await table.put(next);
+      return next;
+    });
   },
 
   async scheduleRetry(id, error = null, { licenseKey = null } = {}) {
@@ -548,9 +573,10 @@ export const syncOutboxService = {
       const updated = await Promise.all(rows.map((row) => db.table(POS_SYNC_STORES.OUTBOX)
         .where('id').equals(row.id)
         .and((current) => current.licenseKey === licenseKey && current.status === OUTBOX_STATUS.PROCESSING
-          && current.updatedAt === row.updatedAt)
+          && current.updatedAt === row.updatedAt && current.claimToken === row.claimToken)
         .modify({
           status: OUTBOX_STATUS.PENDING,
+          claimToken: null,
           updatedAt: nowIso(),
           lastError: 'Operación regresada a pending por timeout local.'
         })));

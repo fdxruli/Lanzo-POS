@@ -33,5 +33,10 @@
     "slug": "ecommerce-stale-load-more-loading",
     "file": "src/components/ecommerce/__tests__/EcommercePortalSettings.productModalLifecycle.test.jsx",
     "testName": "releases stale load-more loading after a newer search wins the catalog race"
+  },
+  {
+    "slug": "ecommerce-router-navigation-preserves-rejected-draft",
+    "file": "src/components/ecommerce/__tests__/EcommercePortalSettings.productModalLifecycle.test.jsx",
+    "testName": "guards a modified catalog product during React Router navigation, preserving the rejected draft"
   }
 ]

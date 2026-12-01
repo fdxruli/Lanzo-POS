@@ -1767,6 +1767,7 @@ export const posSyncOrchestrator = {
                     retry: !classifyActorAuthorityError(error) && !isCloudClientUpdateRequired(error)
                       && error?.retryable !== false && error?.response?.retryable !== false,
                     onlyProcessing: true,
+                    claimToken: claimed.claimToken,
                     licenseKey
                   });
                   if (retryAt) nextRetryAt = Math.min(nextRetryAt, Date.parse(retryAt));
@@ -1776,6 +1777,10 @@ export const posSyncOrchestrator = {
 
               // A quiesced runtime leaves an in-flight claim for recovery.
               if (!isOutboxRuntimeCurrent()) return;
+              if (handler.completesClaim) {
+                processed += 1;
+                return;
+              }
               if (result?.conflict) {
                 await syncOutboxService.markConflict(operation.id, result.conflict, { licenseKey });
               } else {

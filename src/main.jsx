@@ -3,7 +3,6 @@ import ReactDOM from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import AdminStartupRecoveryScreen from './components/common/AdminStartupRecoveryScreen';
 import SingleInstanceGate from './components/common/SingleInstanceGate';
-import { publicStoreRoutes } from './router/publicStoreRoutes';
 import { isPublicStorePath } from './router/isPublicStorePath';
 import { preparePublicStoreDocument } from './router/preparePublicStoreDocument';
 import { installAdminPwaDocument } from './pwa/adminPwaDocument';
@@ -29,7 +28,8 @@ import './styles/ui-tabs.css';
 const rootElement = document.getElementById('root');
 let startupRecoveryRoot = null;
 
-function renderPublicStore() {
+async function renderPublicStore() {
+  const { publicStoreRoutes } = await import('./router/publicStoreRoutes');
   const router = createBrowserRouter(publicStoreRoutes);
   ReactDOM.createRoot(rootElement).render(
     <React.StrictMode>
@@ -103,7 +103,14 @@ async function handlePosStartupFailure(error) {
 if (isPublicStorePath(window.location.pathname)) {
   preparePublicStoreDocument();
   updateExistingAdminWorkerOnPublicRoute();
-  renderPublicStore();
+  renderPublicStore().catch((error) => {
+    console.error('No se pudo cargar la tienda pública.', error);
+    rootElement.textContent = '';
+    const message = document.createElement('main');
+    message.setAttribute('role', 'alert');
+    message.textContent = 'No se pudo cargar la tienda. Verifica tu conexión e inténtalo de nuevo.';
+    rootElement.append(message);
+  });
 } else {
   if (!import.meta.env.DEV) {
     installAdminPwaDocument();

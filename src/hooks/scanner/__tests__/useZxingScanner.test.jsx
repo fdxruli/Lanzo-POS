@@ -2,13 +2,11 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { act, useCallback, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  BrowserMultiFormatReader,
-  ChecksumException,
-  DecodeHintType,
-  FormatException,
-  NotFoundException,
-} from '@zxing/library';
+import ChecksumException from '@zxing/library/esm/core/ChecksumException.js';
+import DecodeHintType from '@zxing/library/esm/core/DecodeHintType.js';
+import FormatException from '@zxing/library/esm/core/FormatException.js';
+import NotFoundException from '@zxing/library/esm/core/NotFoundException.js';
+import { SupportedBrowserMultiFormatReader } from '../SupportedBrowserMultiFormatReader';
 import { isRecoverableDecodeError, useZxingScanner } from '../useZxingScanner';
 import {
   expandNormalizedRoi,
@@ -25,33 +23,28 @@ const zxing = vi.hoisted(() => ({
   contexts: [],
 }));
 
-vi.mock('@zxing/library', async () => {
-  const actual = await vi.importActual('@zxing/library');
+vi.mock('../SupportedBrowserMultiFormatReader', () => ({
+  SupportedBrowserMultiFormatReader: vi.fn(function MockSupportedBrowserMultiFormatReader(hints) {
+    const hard = hints?.get?.(DecodeHintType.TRY_HARDER) === true;
+    const reader = {
+      hard,
+      reset: vi.fn(),
+      decodeBitmap: vi.fn(() => {
+        const queue = zxing.queues[hard ? 'hard' : 'normal'];
+        const next = queue.length > 0
+          ? queue.shift()
+          : NotFoundException.getNotFoundInstance();
 
-  return {
-    ...actual,
-    BrowserMultiFormatReader: vi.fn(function MockBrowserMultiFormatReader(hints) {
-      const hard = hints?.get?.(actual.DecodeHintType.TRY_HARDER) === true;
-      const reader = {
-        hard,
-        reset: vi.fn(),
-        decodeBitmap: vi.fn(() => {
-          const queue = zxing.queues[hard ? 'hard' : 'normal'];
-          const next = queue.length > 0
-            ? queue.shift()
-            : actual.NotFoundException.getNotFoundInstance();
+        if (typeof next === 'function') return next();
+        if (next?.type === 'result') return next.value;
+        throw next;
+      }),
+    };
 
-          if (typeof next === 'function') return next();
-          if (next?.type === 'result') return next.value;
-          throw next;
-        }),
-      };
-
-      Object.assign(this, reader);
-      zxing.instances.push(this);
-    }),
-  };
-});
+    Object.assign(this, reader);
+    zxing.instances.push(this);
+  }),
+}));
 
 const ScannerHarness = (props) => {
   const { ref, torch, toggleTorch } = useZxingScanner(props);
@@ -232,7 +225,7 @@ beforeEach(() => {
   zxing.queues.normal.length = 0;
   zxing.queues.hard.length = 0;
   zxing.contexts.length = 0;
-  BrowserMultiFormatReader.mockClear();
+  SupportedBrowserMultiFormatReader.mockClear();
 
   vi.useRealTimers();
   Object.defineProperty(navigator, 'mediaDevices', {
@@ -554,8 +547,8 @@ describe('useZxingScanner camera enhancement', () => {
     await renderScanner({ track, hints });
 
     expect(zxing.instances).toHaveLength(2);
-    const normalHints = BrowserMultiFormatReader.mock.calls[0][0];
-    const hardHints = BrowserMultiFormatReader.mock.calls[1][0];
+    const normalHints = SupportedBrowserMultiFormatReader.mock.calls[0][0];
+    const hardHints = SupportedBrowserMultiFormatReader.mock.calls[1][0];
     expect(normalHints).toBe(hints);
     expect(hardHints).not.toBe(hints);
     expect(hardHints.get(DecodeHintType.POSSIBLE_FORMATS))
@@ -569,7 +562,7 @@ describe('useZxingScanner camera enhancement', () => {
     const track = createTrack();
     await renderScanner({ track, hints });
 
-    const hardHints = BrowserMultiFormatReader.mock.calls[1][0];
+    const hardHints = SupportedBrowserMultiFormatReader.mock.calls[1][0];
     expect(hardHints.get(DecodeHintType.POSSIBLE_FORMATS)).toEqual(['EAN_13']);
     expect(hardHints.get(DecodeHintType.POSSIBLE_FORMATS)).not.toContain('QR_CODE');
   });

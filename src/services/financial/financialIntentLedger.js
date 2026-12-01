@@ -531,9 +531,19 @@ export const releaseFinancialIntentRecoveryClaim = async ({ intentId, leaseId, a
   });
 };
 
+export const hasCashierCustomerRollback = (intent) => (
+  intent?.status === FINANCIAL_INTENT_STATUS.BLOCKED
+    && ['sale.cashier', 'sale.cashier_inventory'].includes(intent.operationType)
+    && intent.lastProtocolCode === 'CASHIER_CUSTOMER_UNAVAILABLE'
+    && intent.lastReceiptStatus === 'SERVER_ROLLBACK'
+    && intent.dispatchAttemptCount === 1
+    && Boolean(intent.firstDispatchAt && intent.lastDispatchAt)
+    && !intent.responsePayload
+);
+
 /**
- * Atomically releases a checkout only when its bound FIN01 intent proves that
- * no financial request crossed the durable dispatch boundary. The intent is
+ * Atomically releases a checkout only when its bound FIN01 intent proves
+ * either zero dispatches or an explicit rollback before sale effects. The intent is
  * retained as terminal evidence; timeout or receipt absence is not sufficient.
  */
 export const releaseUnsentCheckoutFinancialIntent = async ({
@@ -581,7 +591,8 @@ export const releaseUnsentCheckoutFinancialIntent = async ({
         && intent.firstDispatchAt === null
         && Object.hasOwn(intent, 'lastDispatchAt')
         && intent.lastDispatchAt === null;
-      if (!hasNeverDispatched
+      const serverRolledBack = hasCashierCustomerRollback(intent);
+      if ((!hasNeverDispatched && !serverRolledBack)
           || intent.recoveryLeaseId !== claim.recoveryLeaseId
           || leaseExpired(intent, Date.now())) {
         return { outcome: 'pending' };
@@ -592,15 +603,15 @@ export const releaseUnsentCheckoutFinancialIntent = async ({
         status: FINANCIAL_INTENT_STATUS.ABORTED,
         recoveryLeaseId: null,
         recoveryLeaseUntil: null,
-        lastReceiptStatus: 'NOT_DISPATCHED',
-        lastProtocolCode: 'CHECKOUT_ABORTED_BEFORE_DISPATCH',
-        lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_UNSENT',
+        lastReceiptStatus: serverRolledBack ? 'SERVER_ROLLBACK' : 'NOT_DISPATCHED',
+        lastProtocolCode: serverRolledBack ? intent.lastProtocolCode : 'CHECKOUT_ABORTED_BEFORE_DISPATCH',
+        lastRecoveryCode: serverRolledBack ? 'FINANCIAL_CHECKOUT_RELEASED_REJECTED' : 'FINANCIAL_CHECKOUT_RELEASED_UNSENT',
         updatedAt: now()
       });
       if (updatedIntent === 0) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
       await sales.update(orderId, clearedCheckoutAttempt);
       handle.assertCurrent('pos');
-      return { outcome: 'released' };
+      return serverRolledBack ? { outcome: 'released', reason: 'customer_rollback' } : { outcome: 'released' };
     });
   } finally {
     try {
@@ -1525,11 +1536,18 @@ const executeDurableFinancialIntentForRecovery = async ({
       || (error?.isFinancialOperationAmbiguous === true || uncertainLayawayPayment
         ? { code: null, status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT }
         : classifyDispatchFailure(error));
+    // Only this new, exact PostgreSQL rejection proves rollback for a first
+    // cashier dispatch. A later rejection cannot resolve an earlier attempt.
+    const customerRollback = sent && !error?.isFinancialOperationAmbiguous
+      && expectedStatus === FINANCIAL_INTENT_STATUS.PREPARED && dispatchAttemptCount === 1
+      && ['sale.cashier', 'sale.cashier_inventory'].includes(durableIntent.operationType)
+      && error?.code === 'P0001' && error?.message === 'CASHIER_CUSTOMER_UNAVAILABLE'
+      && error?.details === 'LOY_CASHIER_CUSTOMER_PRE_EFFECT_ROLLBACK_V1';
     try {
       await updateFinancialIntentForRecovery(intentId, {
         status,
-        lastReceiptStatus: status,
-        lastProtocolCode: code
+        lastReceiptStatus: customerRollback ? 'SERVER_ROLLBACK' : status,
+        lastProtocolCode: customerRollback ? 'CASHIER_CUSTOMER_UNAVAILABLE' : code
       }, handle, { recoveryLeaseId, expectedStatus: FINANCIAL_INTENT_STATUS.DISPATCHING });
     } catch (persistenceError) {
       if ((!checkoutSale && !layawayPayment && !customerPayment) || !sent) throw persistenceError;
