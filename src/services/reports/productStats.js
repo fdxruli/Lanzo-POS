@@ -1,4 +1,4 @@
-import { getLineRevenue, isMissingUnitCost, normalizeFinancialNumber } from '../sales/financialPolicy';
+import { getLineCostSnapshot, getLineRevenue, getSaleLineRevenueAllocations, normalizeFinancialNumber } from '../sales/financialPolicy';
 
 const isCancelledSale = (sale = {}) => {
   const status = String(sale.status || '').toLowerCase();
@@ -12,13 +12,14 @@ export const accumulateProductStats = (sales, productMap) => {
     sales.forEach(sale => {
       if (isCancelledSale(sale) || !Array.isArray(sale.items)) return;
 
-      sale.items.forEach(item => {
+      const lineRevenueAllocations = getSaleLineRevenueAllocations(sale);
+      sale.items.forEach((item, index) => {
         const id = item.parentId || item.id;
         const quantity = normalizeFinancialNumber(item.quantity || 0);
-        const lineRevenue = Number(getLineRevenue(item).round(2).toString());
-        const rawCost = item.cost;
-        const hasMissingCost = isMissingUnitCost(rawCost);
-        const unitCost = normalizeFinancialNumber(rawCost);
+        const lineRevenue = Number((lineRevenueAllocations.amounts[index] ?? getLineRevenue(item)).round(2).toString());
+        const costSnapshot = getLineCostSnapshot(item);
+        const hasMissingCost = !costSnapshot.isKnown;
+        const unitCost = costSnapshot.amount;
         const existing = productMap.get(id) || {
           id,
           name: item.name,
@@ -37,7 +38,7 @@ export const accumulateProductStats = (sales, productMap) => {
           existing.missingRevenue += lineRevenue;
         } else {
           existing.confirmedRevenue += lineRevenue;
-          existing.confirmedProfit += lineRevenue - (unitCost * quantity);
+          existing.confirmedProfit += lineRevenue - (costSnapshot.isTotal ? unitCost : unitCost * quantity);
         }
 
         productMap.set(id, existing);

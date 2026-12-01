@@ -45,6 +45,34 @@ const createFakeDb = ({ products = [], batches = [] } = {}) => {
 };
 
 describe('inventoryFlow committed stock', () => {
+  it('preserves zero lot cost as known and keeps a missing lot cost unknown', () => {
+    const product = {
+      id: 'medicine', name: 'Medicamento', trackStock: true, cost: null,
+      metadata: { pharmacy: { kind: 'medicine', fraction: 'VI', status: 'confirmed' } },
+      batchManagement: { enabled: true, selectionStrategy: 'fifo' }
+    };
+    const itemsToProcess = [{ id: 'medicine', quantity: 1 }];
+    const batch = (cost) => ({
+      id: 'batch-1', productId: 'medicine', stock: 2, committedStock: 0,
+      isActive: true, status: 'active', cost
+    });
+    const options = {
+      itemsToProcess,
+      allProducts: [product],
+      roundCurrency: (value) => Math.round(value * 100) / 100
+    };
+
+    const known = buildProcessedItemsAndDeductions({
+      ...options, batchesMap: new Map([['medicine', [batch(0)] ]])
+    }).processedItems[0];
+    const unknown = buildProcessedItemsAndDeductions({
+      ...options, batchesMap: new Map([['medicine', [batch(undefined)] ]])
+    }).processedItems[0];
+
+    expect(known).toMatchObject({ cost: 0, inventoryCostTotal: 0, batchesUsed: [{ cost: 0, costSource: 'lot_at_sale' }] });
+    expect(unknown).toMatchObject({ cost: null, inventoryCostTotal: null, batchesUsed: [{ cost: null, costSource: null }] });
+  });
+
   it('rejects a sale when the only batch is a zero-stock identity', () => {
     const product = {
       id: 'tea', name: 'Té', trackStock: true, stock: 0, committedStock: 0,

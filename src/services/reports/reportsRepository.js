@@ -13,7 +13,7 @@ import { reportsLocalRepository } from './reportsLocalRepository';
 import { reportsMapper } from './reportsMapper';
 import { reportsCacheService } from './reportsCacheService';
 import { REPORT_SOURCE_MODES, buildReportSource } from './reportSourceBadges';
-import { isMissingUnitCost } from '../sales/financialPolicy';
+import { getSaleLineRevenueAllocations, isMissingUnitCost } from '../sales/financialPolicy';
 
 export const REPORT_SYNC_UPDATED_EVENT = 'lanzo:reports-sync-updated';
 
@@ -324,6 +324,7 @@ const buildLocalSalesProfitFallback = async (filters = {}, warnings = []) => {
   const productFilter = filters.productId ? String(filters.productId) : null;
   const categoryFilter = filters.categoryId ? String(filters.categoryId) : null;
   const allRows = [];
+  let hasUnknownDiscountAllocation = false;
 
   allSales.forEach((sale = {}) => {
     const saleId = sale.id ?? sale.sale_id ?? sale.cloudSaleId ?? sale.cloud_sale_id ?? null;
@@ -331,8 +332,10 @@ const buildLocalSalesProfitFallback = async (filters = {}, warnings = []) => {
     const items = Array.isArray(sale.items)
       ? sale.items
       : (Array.isArray(sale.sale_items) ? sale.sale_items : []);
+    const lineRevenueAllocations = getSaleLineRevenueAllocations({ ...sale, items });
+    const lineRevenueAttributionKnown = lineRevenueAllocations.status !== 'unknown';
 
-    items.forEach((item = {}) => {
+    items.forEach((item = {}, index) => {
       const productId = item.productId ?? item.product_id ?? item.id ?? null;
       const categoryId = item.categoryId ?? item.category_id ?? null;
       if (productFilter && String(productId ?? '') !== productFilter) return;
@@ -340,15 +343,20 @@ const buildLocalSalesProfitFallback = async (filters = {}, warnings = []) => {
 
       const quantity = numberOrNull(item.quantity ?? item.qty) ?? 0;
       if (quantity <= 0) return;
+      if (!lineRevenueAttributionKnown) hasUnknownDiscountAllocation = true;
       const unitPrice = numberOrNull(item.unitPrice ?? item.unit_price ?? item.price ?? item.sale_price);
-      const lineTotal = numberOrNull(item.total ?? item.line_total ?? item.subtotal ?? item.net_total)
+      const recordedLineTotal = numberOrNull(item.total ?? item.line_total ?? item.lineTotal ?? item.subtotal ?? item.net_total)
         ?? (unitPrice !== null ? unitPrice * quantity : 0);
+      const lineTotal = lineRevenueAttributionKnown
+        ? Number(lineRevenueAllocations.amounts[index]?.round(2).toString() ?? recordedLineTotal)
+        : null;
       const unitCost = numberOrNull(item.cost ?? item.unit_cost ?? item.cost_snapshot ?? item.costPrice);
-      const capturedInventoryCost = Object.hasOwn(item, 'inventoryCostTotal');
-      const reportedCost = capturedInventoryCost ? numberOrNull(item.inventoryCostTotal) : unitCost;
+      const capturedInventoryCost = Object.hasOwn(item, 'inventoryCostTotal') || Object.hasOwn(item, 'inventory_cost_total');
+      const capturedCostValue = Object.hasOwn(item, 'inventoryCostTotal') ? item.inventoryCostTotal : item.inventory_cost_total;
+      const reportedCost = capturedInventoryCost ? numberOrNull(capturedCostValue) : unitCost;
       const costKnown = !isMissingUnitCost(reportedCost);
       const cogs = costKnown ? (capturedInventoryCost ? reportedCost : unitCost * quantity) : null;
-      const grossProfit = costKnown ? lineTotal - cogs : null;
+      const grossProfit = costKnown && lineTotal !== null ? lineTotal - cogs : null;
 
       allRows.push({
         sale_id: saleId,
@@ -362,9 +370,10 @@ const buildLocalSalesProfitFallback = async (filters = {}, warnings = []) => {
         movement_cost: null,
         cogs,
         gross_profit: grossProfit,
-        gross_margin_percent: costKnown && lineTotal > 0 ? (grossProfit / lineTotal) * 100 : null,
+        gross_margin_percent: costKnown && lineTotal !== null && lineTotal > 0 ? (grossProfit / lineTotal) * 100 : null,
         cost_source: costKnown ? 'sale_item_snapshot' : 'missing',
-        profit_status: costKnown ? 'estimated' : 'incomplete'
+        profit_status: costKnown && lineTotal !== null ? 'estimated' : 'incomplete',
+        discount_allocation_status: lineRevenueAllocations.status
       });
     });
   });
@@ -380,7 +389,9 @@ const buildLocalSalesProfitFallback = async (filters = {}, warnings = []) => {
     limit,
     offset,
     has_more: offset + rows.length < allRows.length,
-    warnings,
+    warnings: hasUnknownDiscountAllocation
+      ? [...warnings, 'Hay ventas con descuentos globales sin desglose suficiente; su rentabilidad por producto se muestra como incompleta.']
+      : warnings,
     source: {
       mode: REPORT_SOURCE_MODES.LOCAL,
       official: [],

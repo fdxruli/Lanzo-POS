@@ -13,7 +13,7 @@ describe('financialStats', () => {
     expect(getLegacyFinancialSaleStatus({})).toBe(SALE_STATUS.CLOSED);
   });
 
-  it('solo agrega ventas con status closed en daily stats', () => {
+  it('conserva como desconocido el costo histórico ausente aunque el catálogo tenga costo actual', () => {
     const logger = { warn: vi.fn() };
     const stats = buildDailyStatsFromSales(
       [
@@ -43,19 +43,72 @@ describe('financialStats', () => {
       logger
     );
 
-    expect(stats).toEqual([
-      {
-        id: '2026-03-12',
-        date: '2026-03-12',
-        revenue: 20,
-        validRevenue: 20,
-        profit: 12,
-        orders: 1,
-        itemsSold: 2,
-        hasMissingCosts: false
-      }
-    ]);
+    expect(stats).toHaveLength(1);
+    expect(stats[0]).toMatchObject({
+      id: '2026-03-12',
+      date: '2026-03-12',
+      revenue: 20,
+      validRevenue: 0,
+      unconfirmedRevenue: 20,
+      unreliableProfitDueToMissingCosts: 20,
+      profit: 0,
+      orders: 1,
+      itemsSold: 2,
+      hasMissingCosts: true,
+      qualityStatus: 'blocked',
+      shouldBlockProfitAnalysis: true
+    });
     expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('trata costo cero capturado como costo válido y no usa el costo actual del catálogo', () => {
+    const [stats] = buildDailyStatsFromSales(
+      [{
+        id: 'sale-zero-cost',
+        status: SALE_STATUS.CLOSED,
+        timestamp: '2026-03-12T12:00:00.000Z',
+        total: 20,
+        items: [{ id: 'prod-1', quantity: 2, price: 10, lineTotal: 20, cost: 0 }]
+      }],
+      new Map([['prod-1', 4]])
+    );
+
+    expect(stats).toMatchObject({
+      revenue: 20,
+      validRevenue: 20,
+      unconfirmedRevenue: 0,
+      profit: 20,
+      hasMissingCosts: false,
+      qualityStatus: 'ok'
+    });
+  });
+
+  it('applies the recorded sale-wide discount to line margin before producing daily totals', () => {
+    const [stats] = buildDailyStatsFromSales([{
+      id: 'sale-wide-discount',
+      status: SALE_STATUS.CLOSED,
+      timestamp: '2026-03-12T12:00:00.000Z',
+      total: 90,
+      discountTotal: 10,
+      saleDiscount: { amount: 10 },
+      items: [
+        { id: 'prod-1', quantity: 1, lineSubtotal: 100, lineTotal: 100, cost: 40 }
+      ]
+    }]);
+
+    expect(stats).toMatchObject({ revenue: 90, validRevenue: 90, profit: 50 });
+  });
+
+  it('uses the captured inventory movement cost total in daily margin', () => {
+    const [stats] = buildDailyStatsFromSales([{
+      id: 'sale-movement-cost',
+      status: SALE_STATUS.CLOSED,
+      timestamp: '2026-03-12T12:00:00.000Z',
+      total: 10,
+      items: [{ id: 'prod-1', quantity: 2, lineTotal: 10, cost: 3, inventoryCostTotal: 8 }]
+    }]);
+
+    expect(stats).toMatchObject({ revenue: 10, validRevenue: 10, profit: 2 });
   });
 
   it('isFinanciallyClosedSale solo acepta closed estricto', () => {

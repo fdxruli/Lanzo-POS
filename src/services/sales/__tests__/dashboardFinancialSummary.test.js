@@ -126,6 +126,21 @@ describe('summarizeLocalDashboardFinance', () => {
     expect(result.creditGenerated).toMatchObject({ value: null, status: 'incomplete' });
   });
 
+  it('does not treat a one-cent overpayment row as a complete payment breakdown', () => {
+    const result = summarizeLocalDashboardFinance({
+      sales: [sale({
+        total: '10.00',
+        abono: '10.00',
+        paymentMethod: 'efectivo',
+        payments: [{ method: 'cash', amount: '10.01' }]
+      })],
+      range
+    });
+
+    expect(result.collected).toMatchObject({ value: null, status: 'incomplete' });
+    expect(result.creditGenerated).toMatchObject({ value: null, status: 'incomplete' });
+  });
+
   it('excludes open and incomplete sales, and marks legacy payments without evidence unavailable', () => {
     const open = summarizeLocalDashboardFinance({
       sales: [sale({ status: 'open' })],

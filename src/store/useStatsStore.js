@@ -6,7 +6,6 @@ import Logger from '../services/Logger';
 import { Money } from '../utils/moneyMath';
 import {
   buildDailyStatsFromSales,
-  buildProductCostMap,
   isFinanciallyClosedSale,
   rebuildDailyStatsCacheFromSales
 } from '../services/sales/financialStats';
@@ -33,11 +32,10 @@ const createEmptyStats = () => ({
 const activeStatsWorkers = new Set();
 
 async function getInventoryValueOptimized(db) {
-  const productCostMap = await buildProductCostMap(db, STORES);
   const cached = await loadData(STORES.STATS, 'inventory_summary');
 
   if (cached && typeof cached.value === 'number') {
-    return { value: cached.value, productCostMap };
+    return { value: cached.value };
   }
 
   Logger.log('Calculando valor de inventario desde cero...');
@@ -62,11 +60,11 @@ async function getInventoryValueOptimized(db) {
 
   const finalValueNum = calculatedValue.round(2).toNumber();
   await saveData(STORES.STATS, { id: 'inventory_summary', value: finalValueNum });
-  return { value: finalValueNum, productCostMap };
+  return { value: finalValueNum };
 }
 
-async function persistDailyStatsForSale(sale, productCostMap) {
-  const [saleDayStat] = buildDailyStatsFromSales([sale], productCostMap, Logger);
+async function persistDailyStatsForSale(sale) {
+  const [saleDayStat] = buildDailyStatsFromSales([sale], undefined, Logger);
 
   if (!saleDayStat) {
     return null;
@@ -118,8 +116,7 @@ export const useStatsStore = create((unsafeSet, get) => {
   rebuildFinancialStats: async () => {
     try {
       const db = await initDB();
-      const productCostMap = await buildProductCostMap(db, STORES);
-      const dailyStats = await rebuildDailyStatsCacheFromSales(db, STORES, productCostMap, Logger);
+      const dailyStats = await rebuildDailyStatsCacheFromSales(db, STORES, undefined, Logger);
       let totalRevenue = Money.init(0);
       let totalNetProfit = Money.init(0);
       let totalItemsSold = Money.init(0);
@@ -200,8 +197,8 @@ export const useStatsStore = create((unsafeSet, get) => {
       const hasDailyStats = Array.isArray(dailyStats) && dailyStats.length > 0;
 
       if (forceRebuild || !hasDailyStats) {
-        const { productCostMap } = await getInventoryValueOptimized(db);
-        dailyStats = await rebuildDailyStatsCacheFromSales(db, STORES, productCostMap, Logger);
+        await getInventoryValueOptimized(db);
+        dailyStats = await rebuildDailyStatsCacheFromSales(db, STORES, undefined, Logger);
       }
 
       let totalRevenue = Money.init(0);
@@ -265,9 +262,7 @@ export const useStatsStore = create((unsafeSet, get) => {
     }
 
     try {
-      const db = await initDB();
-      const productCostMap = await buildProductCostMap(db, STORES);
-      const saleDayStat = await persistDailyStatsForSale(sale, productCostMap);
+      const saleDayStat = await persistDailyStatsForSale(sale);
 
       if (!saleDayStat) {
         return;

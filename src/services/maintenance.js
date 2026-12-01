@@ -1,7 +1,7 @@
 import { db, STORES } from './db/dexie';
 import { isFinanciallyClosedSale } from './sales/financialStats';
 import { Money } from '../utils/moneyMath';
-import { getFinancialQuality, getLineRevenue, isMissingUnitCost, normalizeFinancialNumber } from './sales/financialPolicy';
+import { getFinancialQuality, getLineCostSnapshot, getLineRevenue, getSaleLineRevenueAllocations, normalizeFinancialNumber } from './sales/financialPolicy';
 
 const DEFAULT_REBUILD_WINDOW_DAYS = 30;
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
@@ -123,16 +123,17 @@ const buildDailyStatsFromTicketHistory = (sales = []) => {
 
     if (!Array.isArray(sale.items)) return;
 
-    sale.items.forEach((item) => {
+    const lineRevenueAllocations = getSaleLineRevenueAllocations(sale);
+    sale.items.forEach((item, index) => {
       const qty = Money.init(item?.quantity || 0);
       const qtyNumber = Number(qty.round(3).toString());
-      const lineRevenue = getLineRevenue(item);
-      const rawCost = item?.cost;
-      const unitCost = normalizeFinancialNumber(rawCost);
+      const lineRevenue = lineRevenueAllocations.amounts[index] ?? getLineRevenue(item);
+      const costSnapshot = getLineCostSnapshot(item || {});
+      const unitCost = costSnapshot.amount;
 
       dayStat.itemsSold = Money.add(dayStat.itemsSold, qty);
 
-      if (isMissingUnitCost(rawCost)) {
+      if (!costSnapshot.isKnown) {
         dayStat.hasMissingCosts = true;
         dayStat.unconfirmedRevenue = Money.add(dayStat.unconfirmedRevenue, lineRevenue);
         dayStat.unreliableProfitDueToMissingCosts = Money.add(
@@ -143,7 +144,7 @@ const buildDailyStatsFromTicketHistory = (sales = []) => {
         return;
       }
 
-      const lineCost = Money.multiply(unitCost, qty);
+      const lineCost = costSnapshot.isTotal ? Money.init(unitCost) : Money.multiply(unitCost, qty);
       dayStat.validRevenue = Money.add(dayStat.validRevenue, lineRevenue);
       dayStat.profit = Money.add(dayStat.profit, Money.subtract(lineRevenue, lineCost));
     });

@@ -1,5 +1,5 @@
 import { Money } from '../../utils/moneyMath';
-import { getFinancialQuality, getLineRevenue, isMissingUnitCost, normalizeFinancialNumber } from './financialPolicy';
+import { getFinancialQuality, getLineCostSnapshot, getLineRevenue, getSaleLineRevenueAllocations, normalizeFinancialNumber } from './financialPolicy';
 
 export const SALE_STATUS = Object.freeze({
   OPEN: 'open',
@@ -20,13 +20,13 @@ export async function buildProductCostMap(db, stores) {
   const productCostMap = new Map();
 
   await db.table(stores.MENU).each((product) => {
-    productCostMap.set(product.id, product.cost || 0);
+    productCostMap.set(product.id, product.cost ?? null);
   });
 
   return productCostMap;
 }
 
-export function buildDailyStatsFromSales(sales, productCostMap = new Map(), _logger = console) {
+export function buildDailyStatsFromSales(sales, _productCostMap = new Map(), _logger = console) {
   const dailyMap = new Map();
 
   (sales || []).forEach((sale) => {
@@ -55,16 +55,17 @@ export function buildDailyStatsFromSales(sales, productCostMap = new Map(), _log
 
     if (!Array.isArray(sale.items)) return;
 
-    sale.items.forEach((item) => {
-      const qty = Money.init(item.quantity || 0);
+    const lineRevenueAllocations = getSaleLineRevenueAllocations(sale);
+    sale.items.forEach((item, index) => {
+      const qty = Money.init(item.quantity ?? item.qty ?? 0);
       dayStat.itemsSold = Money.add(dayStat.itemsSold, qty);
 
-      const lineRevenue = getLineRevenue(item);
-      const realId = item.parentId || item.id;
-      const rawCost = item.cost ?? productCostMap.get(realId);
-      const unitCost = normalizeFinancialNumber(rawCost);
+      const lineRevenue = lineRevenueAllocations.amounts[index] ?? getLineRevenue(item);
+      // A current product cost is not evidence of the cost at sale time.
+      const costSnapshot = getLineCostSnapshot(item);
+      const unitCost = costSnapshot.amount;
 
-      if (isMissingUnitCost(rawCost)) {
+      if (!costSnapshot.isKnown) {
         dayStat.hasMissingCosts = true;
         dayStat.unconfirmedRevenue = Money.add(dayStat.unconfirmedRevenue, lineRevenue);
         dayStat.unreliableProfitDueToMissingCosts = Money.add(
@@ -75,7 +76,7 @@ export function buildDailyStatsFromSales(sales, productCostMap = new Map(), _log
       }
 
       dayStat.validRevenue = Money.add(dayStat.validRevenue, lineRevenue);
-      const lineCost = Money.multiply(unitCost, qty);
+      const lineCost = costSnapshot.isTotal ? Money.init(unitCost) : Money.multiply(unitCost, qty);
       const lineProfit = Money.subtract(lineRevenue, lineCost);
       dayStat.profit = Money.add(dayStat.profit, lineProfit);
     });

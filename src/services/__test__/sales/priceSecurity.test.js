@@ -45,6 +45,13 @@ describe('normalizeAndValidatePricing', () => {
         expect(deps.Logger.warn).toHaveBeenCalledOnce();
     });
 
+    it('rechaza cualquier diferencia del total confirmado a precisión de centavos', async () => {
+        const items = [{ id: 'prod-1', name: 'Producto 1', quantity: 1, price: 80 }];
+        const deps = depsFor({ id: 'prod-1', price: 80, cost: 4, batchManagement: { enabled: false } }, { unitPrice: 80, exactTotal: 80 });
+
+        await expect(run(items, 80.01, deps)).rejects.toThrow();
+    });
+
     it('usa product.price y conserva batch.cost para un lote fisico', async () => {
         const items = [{ id: 'med-1', name: 'Medicamento', quantity: 1, price: 20, batchId: 'batch-1' }];
         const product = {

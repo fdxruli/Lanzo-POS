@@ -5,7 +5,7 @@ import {
 } from '../database';
 import { roundCurrency } from '../utils';
 import { isFinanciallyClosedSale } from './financialStats';
-import { getFinancialQuality, getLineRevenue, isMissingUnitCost, normalizeFinancialNumber } from './financialPolicy';
+import { getFinancialQuality, getLineCostSnapshot, getLineRevenue, getSaleLineRevenueAllocations, normalizeFinancialNumber } from './financialPolicy';
 
 export const updateDailyStats = async (sale) => {
     if (!isFinanciallyClosedSale(sale)) return;
@@ -20,10 +20,12 @@ export const updateDailyStats = async (sale) => {
     let unreliableProfitDueToMissingCosts = 0;
     let hasMissingCosts = false;
 
-    sale.items.forEach(item => {
-        const itemRevenue = Number(getLineRevenue(item).round(2).toString());
+    const lineRevenueAllocations = getSaleLineRevenueAllocations(sale);
+    sale.items.forEach((item, index) => {
+        const itemRevenue = Number((lineRevenueAllocations.amounts[index] ?? getLineRevenue(item)).round(2).toString());
 
-        if (isMissingUnitCost(item.cost)) {
+        const costSnapshot = getLineCostSnapshot(item);
+        if (!costSnapshot.isKnown) {
             hasMissingCosts = true;
             unconfirmedRevenue += itemRevenue;
             unreliableProfitDueToMissingCosts += itemRevenue;
@@ -31,7 +33,9 @@ export const updateDailyStats = async (sale) => {
         }
 
         validRevenue += itemRevenue;
-        const itemCost = roundCurrency(normalizeFinancialNumber(item.cost) * normalizeFinancialNumber(item.quantity || 0));
+        const itemCost = roundCurrency(costSnapshot.isTotal
+            ? costSnapshot.amount
+            : costSnapshot.amount * normalizeFinancialNumber(item.quantity ?? item.qty ?? 0));
         const profitUnitario = roundCurrency(itemRevenue - itemCost);
         saleProfit += profitUnitario;
     });

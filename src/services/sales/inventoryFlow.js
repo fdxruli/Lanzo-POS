@@ -9,6 +9,13 @@ import { isCommercialVariantLine } from '../products/commercialVariants';
 const TABLE_RESERVATION_SOURCE = 'table';
 const EPSILON = 0.00001;
 
+const normalizeRecordedCost = (value) => {
+    // Zero is a recorded cost; missing, invalid, or negative evidence stays unknown.
+    if (value === null || value === undefined || value === '') return null;
+    const numeric = Number(value);
+    return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
+};
+
 const getRealProductId = (item) => item?.parentId || item?.id;
 const hasRecipe = (product) => Array.isArray(product?.recipe) && product.recipe.length > 0;
 const shouldTrackInventory = (product) => Boolean(product?.trackStock) || hasRecipe(product);
@@ -368,13 +375,14 @@ export const buildProcessedItemsAndDeductions = ({
         assertProductExists(product, orderItem);
 
         const { quantityToDeduct, requirements } = buildIngredientRequirements(orderItem, product);
+        const pharmacyCost = getPharmacyClassification(product).recorded || orderItem.automaticPharmacyBatch === true;
 
         if (allowDirectPartial) {
             if (isTableReservation(orderItem)) throw new Error('DIRECT_PARTIAL_TABLE_FORBIDDEN');
             const recipeIds = new Set((product.recipe || []).map(getRecipeIngredientId));
             processedItems.push({
                 ...orderItem, image: null, base64: null,
-                cost: parseFloat(product.cost) || 0,
+                cost: normalizeRecordedCost(product.cost),
                 batchesUsed: [], nonBatchIngredientsUsed: [], stockDeducted: 0,
                 directPartialRequirements: requirements.map(({ targetId, neededQty }) => ({
                     ingredientId: targetId,
@@ -394,7 +402,7 @@ export const buildProcessedItemsAndDeductions = ({
                 ...orderItem,
                 image: null,
                 base64: null,
-                cost: parseFloat(product.cost) || 0,
+                cost: normalizeRecordedCost(product.cost),
                 batchesUsed: [],
                 stockDeducted: 0
             });
@@ -413,6 +421,7 @@ export const buildProcessedItemsAndDeductions = ({
                 fromCommittedStock: true
             }));
             let itemTotalCost = 0;
+            let missingInventoryCost = false;
 
             for (const batchUsage of committedBatches) {
                 const targetProduct = productMap.get(batchUsage.ingredientId) || product;
@@ -443,14 +452,18 @@ export const buildProcessedItemsAndDeductions = ({
                     batchSku: batchUsage.batchSku || null
                 });
 
-                itemTotalCost += roundCurrency((Number(batchUsage.cost) || 0) * normalizedQty);
+                const unitCost = normalizeRecordedCost(batchUsage.cost);
+                if (unitCost === null) missingInventoryCost = true;
+                else itemTotalCost += roundCurrency(unitCost * normalizedQty);
             }
 
             // A committed table can use both batches and simple-stock ingredients.
             // Cost only the recorded physical component allocations.
             for (const usage of nonBatchIngredientsUsed) {
                 const component = productMap.get(usage.ingredientId);
-                itemTotalCost += roundCurrency((Number(component?.cost) || 0) * Number(usage.quantity || 0));
+                const unitCost = normalizeRecordedCost(component?.cost);
+                if (unitCost === null) missingInventoryCost = true;
+                else itemTotalCost += roundCurrency(unitCost * Number(usage.quantity || 0));
             }
 
             const calculatedAvgCost = orderItem.quantity > 0
@@ -461,7 +474,8 @@ export const buildProcessedItemsAndDeductions = ({
                 ...orderItem,
                 image: null,
                 base64: null,
-                cost: calculatedAvgCost,
+                cost: missingInventoryCost ? null : calculatedAvgCost,
+                ...(pharmacyCost ? { inventoryCostTotal: missingInventoryCost ? null : itemTotalCost } : {}),
                 batchesUsed: itemBatchesUsed,
                 nonBatchIngredientsUsed,
                 stockDeducted: normalizeStock(committedReservation?.committedQuantity ?? quantityToDeduct)
@@ -471,7 +485,6 @@ export const buildProcessedItemsAndDeductions = ({
 
         let itemTotalCost = 0;
         let missingInventoryCost = false;
-        const pharmacyCost = getPharmacyClassification(product).recorded || orderItem.automaticPharmacyBatch === true;
         const itemBatchesUsed = [];
         const nonBatchIngredientsUsed = [];
 
@@ -516,20 +529,21 @@ export const buildProcessedItemsAndDeductions = ({
                 virtualConsumptionTracker.set(batch.id, normalizeStock(alreadyConsumed + toDeduct));
 
                 const cost = pharmacyCost ? batch.cost ?? targetProduct?.cost : batch.cost;
-                if (pharmacyCost && !(Number(cost) > 0)) missingInventoryCost = true;
+                const recordedCost = normalizeRecordedCost(cost);
+                if (recordedCost === null) missingInventoryCost = true;
 
                 itemBatchesUsed.push({
                     batchId: batch.id,
                     ingredientId: targetId,
                     quantity: toDeduct,
-                    cost,
-                    ...(pharmacyCost ? { costSource: Number(cost) > 0
-                        ? ((batch.cost ?? null) === null ? 'catalog_at_sale' : 'lot_at_sale') : null } : {}),
+                    cost: recordedCost,
+                    ...(pharmacyCost ? { costSource: recordedCost === null
+                        ? null : ((batch.cost ?? null) === null ? 'catalog_at_sale' : 'lot_at_sale') } : {}),
                     expiryDate: batch.expiryDate || null,
                     batchSku: batch.sku || null
                 });
 
-                itemTotalCost += roundCurrency((Number(cost) || 0) * toDeduct);
+                if (recordedCost !== null) itemTotalCost += roundCurrency(recordedCost * toDeduct);
                 requiredQty = normalizeStock(requiredQty - toDeduct);
             }
 
@@ -543,8 +557,9 @@ export const buildProcessedItemsAndDeductions = ({
                     fromCommittedStock: false
                 });
                 // Account for the simple-stock ingredient just like a batch.
-                if (pharmacyCost && !(Number(targetProduct.cost) > 0)) missingInventoryCost = true;
-                itemTotalCost += roundCurrency((Number(targetProduct.cost) || 0) * requiredStart);
+                const recordedCost = normalizeRecordedCost(targetProduct.cost);
+                if (recordedCost === null) missingInventoryCost = true;
+                else itemTotalCost += roundCurrency(recordedCost * requiredStart);
                 requiredQty = 0; // La transacción verifica y descuenta el stock físico vigente.
             }
             if (!targetProduct.batchManagement?.enabled && targetProduct.trackStock === false) {
