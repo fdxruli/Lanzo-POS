@@ -9,9 +9,27 @@ on:
       - 'src/services/financial/**'
       - 'src/services/cash/**'
       - 'src/services/sales/**'
+      - 'src/services/reports/productStats.js'
+      - 'src/services/reports/reportsRepository.js'
+      - 'src/services/reports/reportsMapper.js'
+      - 'src/services/reports/__tests__/reportsRepository.revenueAllocation.test.js'
+      - 'src/services/ai/salesProfitabilityData.js'
+      - 'src/services/db/layaways.js'
+      - 'src/services/maintenance.js'
+      - 'src/services/diagnostics/diagnosticCalculations.js'
+      - 'src/services/diagnostics/__tests__/diagnosticCalculations.test.js'
+      - 'src/services/botReadService.js'
+      - 'src/agents/agentToolRegistry.js'
+      - 'src/components/dashboard/StatsGrid.jsx'
+      - 'src/components/dashboard/TopProducts.jsx'
+      - 'src/store/useStatsStore.js'
+      - 'src/utils/buildAgentPayload.js'
+      - 'src/utils/__tests__/buildAgentPayload.test.js'
       - 'src/services/salesCloud/**'
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
       - 'supabase/tests/fixtures/pr338-real-financial/**'
+      - 'scripts/supabase/pharmacy_stage3_deferred_pg_regression.py'
+      - 'supabase/tests/fixtures/pharmacy-stage3-current-financial/**'
       - 'supabase/tests/loy_00_2_cloud_cashier_customer_identity_test.sql'
       - 'supabase/migrations/**'
   workflow_dispatch:
@@ -48,6 +66,23 @@ jobs:
             src/services/sales/__tests__/localCommitBoundary.test.js \
             src/services/salesCloud/__tests__/salesCloudFinancialRetry.integration.test.js \
             src/services/financial/__tests__
+      - name: Verify discount attribution and profitability consumers
+        run: |
+          npm exec -- vitest run --reporter=json --outputFile=acceptance/revenue-attribution.json \
+            src/services/__test__/sales/financialPolicy.test.js \
+            src/services/__test__/sales/financialStats.test.js \
+            src/services/__test__/sales/statsService.test.js \
+            src/services/sales/__tests__/dashboardFinancialSummary.test.js \
+            src/services/reports/__tests__/productStats.test.js \
+            src/services/reports/__tests__/reportsMapper.salesFinalHistory.test.js \
+            src/services/reports/__tests__/reportsRepositoryFallback.test.js \
+            src/services/reports/__tests__/reportsRepository.revenueAllocation.test.js \
+            src/services/ai/__tests__/salesProfitabilityData.test.js \
+            src/services/__tests__/botFinancialAccumulator.test.js \
+            src/services/__tests__/botReadService.test.js \
+            src/agents/__tests__/agentToolRegistry.test.js \
+            src/utils/__tests__/buildAgentPayload.test.js \
+            src/services/diagnostics/__tests__/diagnosticCalculations.test.js
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -112,11 +147,20 @@ jobs:
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - name: Execute LOY-00.3 reporting RPC in isolated PostgreSQL 17
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          python3 scripts/supabase/pharmacy_stage3_deferred_pg_regression.py \
+            --isolated-fixture --current-financial --far-001-reports --loy-00-3-only
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: checkout-postgres-fixture
-          path: ${{ runner.temp }}/checkout-postgres/
+          path: |
+            ${{ runner.temp }}/checkout-postgres/
+            work/pharmacy-loy-00-3-report-results.json
 
   browser-offline-acceptance:
     runs-on: ubuntu-24.04

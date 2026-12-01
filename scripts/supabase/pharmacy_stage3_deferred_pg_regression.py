@@ -9,7 +9,8 @@ Evidence: work/pharmacy-stage3[-current]-results.json. Container removed on exit
 import subprocess, json, datetime, sys, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-FINANCIAL_REPORTS = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports']
+LOY_00_3_ONLY = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports', '--loy-00-3-only']
+FINANCIAL_REPORTS = LOY_00_3_ONLY or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports']
 FAR_001 = FINANCIAL_REPORTS or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001']
 CURRENT_FINANCIAL = FAR_001 or sys.argv[1:] == ['--isolated-fixture', '--current-financial']
 if sys.argv[1:] != ['--isolated-fixture'] and not CURRENT_FINANCIAL:
@@ -36,6 +37,9 @@ try:
         bootstrap_sql((fixture/file).read_text())
     for file in ['20261111190000_pharmacy_stage1_catalog_and_sale_guard.sql','20261111230000_pharmacy_stage2_inventory_authority.sql','20261112040000_pharmacy_stage3_atomic_dispensations.sql']:
         bootstrap_sql(Path('supabase/migrations',file).read_text())
+    # Match the current pharmacy trigger contract in this disposable fixture;
+    # the guard handles SQL NULL classification flags without weakening checks.
+    bootstrap_sql(Path('supabase/migrations/20261114055610_pharmacy_stage3_deferred_batch_security.sql').read_text())
     if CURRENT_FINANCIAL:
         current_fixture = Path('supabase/tests/fixtures/pharmacy-stage3-current-financial')
         bootstrap_sql((current_fixture/'tables.sql').read_text())
@@ -82,6 +86,11 @@ try:
      sql("INSERT INTO public.pos_products(id,license_id,name,name_key,price,cost,stock,track_stock,metadata,requires_prescription,prescription_type,is_active,batch_management) VALUES ("+','.join([lit(pid),lit(L),lit(pid),lit(pid),'10','4','20','true',lit(json.dumps(meta)),str(required).lower(),'NULL' if typ is None else lit(typ),str(fraction not in ['I','II','III']).lower(),lit(json.dumps({'enabled':batch}))])+') ON CONFLICT DO NOTHING;')
      if batch:sql("INSERT INTO public.pos_product_batches(id,license_id,product_id,stock,cost,price,manufacturer_batch_id,expiry_date) VALUES ("+','.join([lit(pid+'-batch'),lit(L),lit(pid),'20','4','10',lit('SYNTHETIC'),"'2099-01-01'"])+') ON CONFLICT DO NOTHING;')
     for args in [('service',),('unbatched_iv','IV'),('null_flags',),('common',),('batch',None,False,True),('other',),('otc','VI'),('ab','IV',True,True),('iv','IV',False,True),('I','I',False,True),('II','II',False,True),('III','III',False,True)]:seed(*args)
+    if LOY_00_3_ONLY:
+     # Isolated report fixtures use namespaced products so they cannot inherit
+     # pharmacy classifications from products already present in the base fixture.
+     for pid in ['loy003-service','loy003-common','loy003-other','loy003-otc']:
+      seed(pid)
 
     if CURRENT_FINANCIAL:
      sql("UPDATE public.pos_products SET track_stock=false WHERE id IN ('service','unbatched_iv');")
@@ -119,12 +128,130 @@ try:
      cases=[(label,'service' if label=='ordinary_6b' else ('unbatched_iv' if label=='missing_batch' else pid),pharmacy,kind,batch,error) for label,pid,pharmacy,kind,batch,error in cases]
      cases += [('legacy_stock_guard','common',False,None,None,'CLOUD_LEGACY_INVENTORY_UPDATE_REQUIRED'),('pharmacy_credit','iv',True,'valid','iv-batch',None)]
     results=[]
-    if FAR_001:
+    if LOY_00_3_ONLY:
+     result_path = Path('work/pharmacy-loy-00-3-report-results.json')
+    elif FAR_001:
      sql("INSERT INTO public.pos_products(id,license_id,name,name_key,price,cost,stock,track_stock,metadata,is_active,batch_management,expiration_mode,requires_prescription,prescription_type) VALUES ('far001-vi',"+lit(L)+",'FAR001 VI','far001 vi',10,4,0,true,'{\"pharmacy\":{\"kind\":\"medicine\",\"status\":\"confirmed\",\"fraction\":\"VI\"}}',true,'{\"enabled\":true}','STRICT',false,'otc');")
      result_path = Path('work/pharmacy-far001-financial-reports-results.json' if FINANCIAL_REPORTS
                         else 'work/pharmacy-far001-current-financial-results.json')
     else:
      result_path = Path('work/pharmacy-stage3-current-results.json' if CURRENT_FINANCIAL else 'work/pharmacy-stage3-results.json')
+
+    if LOY_00_3_ONLY:
+     report_fixture = current_fixture/'far001-report-rpcs.sql'
+     sql(report_fixture.read_text())
+     sql("UPDATE public.plans SET features=features || '{\"cloud_reports_sync\": true, \"cloud_sales_reports_final\": true}';")
+     sql("UPDATE public.business_profiles SET business_type=ARRAY['farmacia'::public.business_category] WHERE license_id="+lit(L))
+     far001_migration = next(Path('supabase/migrations').glob('*_far_001_pharmacy_financial_reports.sql'))
+     sql(far001_migration.read_text())
+     sale_report_migration = next(Path('supabase/migrations').glob('*_loy_00_3_sale_discount_reporting_allocation.sql'))
+     rpc_signature = 'public.pos_get_sales_profit_report_unlimited(text,text,text,text,timestamp with time zone,timestamp with time zone,text,uuid,text,text,integer,integer)'
+     before_definition = scalar("SELECT md5(replace(pg_get_functiondef('"+rpc_signature+"'::regprocedure),chr(13),''))")
+     before_rows = scalar("SELECT md5(coalesce(string_agg(to_jsonb(i)::text,'' ORDER BY i.license_id,i.sale_id,i.id),'')) FROM public.pos_sale_items i")
+     before_sales = scalar("SELECT md5(coalesce(string_agg(to_jsonb(s)::text,'' ORDER BY s.license_id,s.id),'')) FROM public.pos_sales s")
+     before_owner_acl = scalar("SELECT jsonb_build_object('owner',pg_get_userbyid(p.proowner),'acl',coalesce(p.proacl,acldefault('f',p.proowner))::text)::text FROM pg_proc p WHERE p.oid='"+rpc_signature+"'::regprocedure")
+     before_effective_access = {
+      role: scalar("SELECT has_function_privilege('"+role+"','"+rpc_signature+"','EXECUTE')")
+      for role in ['anon','authenticated','service_role']
+     }
+     sql(sale_report_migration.read_text())
+     after_owner_acl = scalar("SELECT jsonb_build_object('owner',pg_get_userbyid(p.proowner),'acl',coalesce(p.proacl,acldefault('f',p.proowner))::text)::text FROM pg_proc p WHERE p.oid='"+rpc_signature+"'::regprocedure")
+     after_effective_access = {
+      role: scalar("SELECT has_function_privilege('"+role+"','"+rpc_signature+"','EXECUTE')")
+      for role in ['anon','authenticated','service_role']
+     }
+     assert before_owner_acl == after_owner_acl, (before_owner_acl, after_owner_acl)
+     assert before_effective_access == after_effective_access, (before_effective_access, after_effective_access)
+     assert scalar("SELECT pg_get_function_result('"+rpc_signature+"'::regprocedure)") == 'jsonb'
+     assert scalar("SELECT md5(replace(pg_get_functiondef('"+rpc_signature+"'::regprocedure),chr(13),''))") != before_definition
+     assert scalar("SELECT position('sale_discount_attributed as (' in pg_get_functiondef('"+rpc_signature+"'::regprocedure)) > 0") == 't'
+     assert scalar("SELECT md5(coalesce(string_agg(to_jsonb(i)::text,'' ORDER BY i.license_id,i.sale_id,i.id),'')) FROM public.pos_sale_items i") == before_rows
+     assert scalar("SELECT md5(coalesce(string_agg(to_jsonb(s)::text,'' ORDER BY s.license_id,s.id),'')) FROM public.pos_sales s") == before_sales
+
+     qa_sales = [
+      ('loy003-known', 100, 10, 90),
+      ('loy003-residual', 2, 0.01, 1.99),
+      ('loy003-unknown', 100, 10, 90),
+      ('loy003-no-discount', 12, 0, 12),
+      ('loy003-missing-cost', 100, 10, 90)
+     ]
+     for sale_id, subtotal, discount, total in qa_sales:
+      sql("INSERT INTO public.pos_sales(id,license_id,source_mode,status,subtotal,discount_total,total,sold_at) VALUES ("
+          +','.join([lit(sale_id),lit(L),"'cloud_committed'","'closed'",str(subtotal),str(discount),str(total),"'2026-12-01T12:00:00Z'"]) + ");")
+
+     qa_items = [
+      ('known-line-a','loy003-known','loy003-service','loy003-category-a',1,60,0,30),
+      ('known-line-b','loy003-known','loy003-common','loy003-category-b',1,40,0,10),
+      ('tie-line-a','loy003-residual','loy003-other','loy003-category-c',1,1,0,0.5),
+      ('tie-line-b','loy003-residual','loy003-otc','loy003-category-d',1,1,0,0.5),
+      ('unknown-line-a','loy003-unknown','loy003-service','loy003-category-e',1,50,6,5),
+      ('unknown-line-b','loy003-unknown','loy003-common','loy003-category-f',1,50,6,5),
+      ('no-discount-line','loy003-no-discount','loy003-common','loy003-category-g',1,12,0,2),
+      ('missing-cost-line-a','loy003-missing-cost','loy003-common','loy003-category-h',1,60,0,None),
+      ('missing-cost-line-b','loy003-missing-cost','loy003-other','loy003-category-i',1,40,0,None)
+     ]
+     for line_id,sale_id,product_id,category_id,quantity,line_total,line_discount,unit_cost in qa_items:
+      try:
+       sql("INSERT INTO public.pos_sale_items(id,license_id,sale_id,product_id,product_name,category_id,quantity,unit_price,unit_cost,discount_amount,line_total) VALUES ("
+           +','.join([lit(line_id),lit(L),lit(sale_id),lit(product_id),lit(product_id),lit(category_id),str(quantity),str(line_total),('NULL' if unit_cost is None else str(unit_cost)),str(line_discount),str(line_total)]) + ");")
+      except RuntimeError:
+       print('Failed synthetic report item:', line_id, product_id, scalar("SELECT jsonb_build_object('id',id,'requires_prescription',requires_prescription,'prescription_type',prescription_type,'metadata',metadata)::text FROM public.pos_products WHERE id="+lit(product_id)+" AND license_id="+lit(L)))
+       raise
+
+     endpoints = "'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session'"
+     def profit_report(*, product_id=None, category_id=None, limit=100, offset=0, actor=endpoints):
+      args = actor+",p_date_from=>'2026-12-01T00:00:00Z',p_date_to=>'2026-12-02T00:00:00Z',p_scope=>'license',p_product_id=>"+(lit(product_id) if product_id else 'NULL')+",p_category_id=>"+(lit(category_id) if category_id else 'NULL')+",p_limit=>"+str(limit)+",p_offset=>"+str(offset)
+      response = sql("SET ROLE anon; SELECT public.pos_get_sales_profit_report("+args+");",user='authenticator')
+      payload = json.loads(response.stdout.strip().splitlines()[-1])
+      assert payload.get('success') is True, payload
+      return payload
+
+     full = profit_report(limit=500)
+     row_map = {row['sale_item_id']: row for row in full['rows']}
+     known_a = row_map['known-line-a']
+     known_b = row_map['known-line-b']
+     assert (known_a['line_total'],known_a['sale_discount_allocated'],known_a['attributed_line_total'],known_a['discount_allocation_status']) == (60,6,54,'allocated'), known_a
+     assert (known_b['line_total'],known_b['sale_discount_allocated'],known_b['attributed_line_total'],known_b['discount_allocation_status']) == (40,4,36,'allocated'), known_b
+     assert known_a['gross_profit'] == 24 and known_b['gross_profit'] == 26, (known_a,known_b)
+     tie_rows = [row_map['tie-line-a'],row_map['tie-line-b']]
+     assert [(row['sale_discount_allocated'],row['attributed_line_total']) for row in tie_rows] == [(0.01,0.99),(0,1)], tie_rows
+     unknown_rows = [row_map['unknown-line-a'],row_map['unknown-line-b']]
+     assert all(row['line_total'] == 50 and row['sale_discount_allocated'] is None
+                and row['attributed_line_total'] is None and row['discount_allocation_status'] == 'unknown'
+                and row['gross_profit'] is None and row['gross_margin_percent'] is None
+                and row['profit_status'] == 'incomplete' for row in unknown_rows), unknown_rows
+     assert row_map['no-discount-line']['discount_allocation_status'] == 'none'
+     assert row_map['no-discount-line']['attributed_line_total'] == 12
+     missing_cost_rows = [row_map['missing-cost-line-a'],row_map['missing-cost-line-b']]
+     assert all(row['discount_allocation_status'] == 'allocated'
+                and row['attributed_line_total'] in (54,36)
+                and row['profit_status'] == 'incomplete' for row in missing_cost_rows), missing_cost_rows
+
+     product_filter = profit_report(product_id='loy003-service')
+     category_filter = profit_report(category_id='loy003-category-a')
+     product_known = next(row for row in product_filter['rows'] if row['sale_item_id'] == 'known-line-a')
+     assert product_filter['total_count'] == 2 and category_filter['total_count'] == 1
+     assert product_known['attributed_line_total'] == category_filter['rows'][0]['attributed_line_total'] == 54
+     for index,row in enumerate(full['rows']):
+      page = profit_report(limit=1,offset=index)
+      assert page['rows'] == [row], (index,row,page['rows'])
+
+     staff_actor = "'lab-license-a','lab-device-b','lab-device-token-b','lab-staff-session'"
+     denied = sql("SET ROLE anon; SELECT public.pos_get_sales_profit_report("+staff_actor+",p_date_from=>'2026-12-01T00:00:00Z',p_date_to=>'2026-12-02T00:00:00Z',p_scope=>'license');",check=False,user='authenticator')
+     assert denied.returncode != 0 or 'REPORTS_PERMISSION_DENIED' in denied.stdout or 'REPORT_SCOPE_DENIED' in denied.stdout or '"success": false' in denied.stdout, denied.stdout
+     foreign = sql("SET ROLE anon; SELECT public.pos_get_sales_profit_report('lab-license-b','lab-device-a','lab-device-token-a','lab-admin-session',p_date_from=>'2026-12-01T00:00:00Z',p_date_to=>'2026-12-02T00:00:00Z',p_scope=>'license');",check=False,user='authenticator')
+     assert foreign.returncode != 0 or 'false' in foreign.stdout or '"rows": []' in foreign.stdout, foreign.stdout
+     assert scalar("SELECT md5(coalesce(string_agg(to_jsonb(i)::text,'' ORDER BY i.license_id,i.sale_id,i.id),'')) FROM public.pos_sale_items i WHERE sale_id NOT LIKE 'loy003-%'") == before_rows
+     assert scalar("SELECT md5(coalesce(string_agg(to_jsonb(s)::text,'' ORDER BY s.license_id,s.id),'')) FROM public.pos_sales s WHERE id NOT LIKE 'loy003-%'") == before_sales
+     result_path.parent.mkdir(exist_ok=True)
+     result_path.write_text(json.dumps({'passed':True,'candidate_migration':sale_report_migration.name,
+       'base_function_md5':before_definition,'candidate_function_md5':scalar("SELECT md5(replace(pg_get_functiondef('"+rpc_signature+"'::regprocedure),chr(13),''))"),
+       'owner_acl_preserved':True,'effective_access_before_after':before_effective_access,'signature':'jsonb','report_rows':full['total_count'],
+       'known_allocation':[known_a,known_b],'tie_allocation':tie_rows,'unknown_allocation':unknown_rows,
+       'product_and_category_filters_preserved':True,'pagination_preserved':True,
+       'tenant_denied':True,'permission_denied':True,'historical_rows_unchanged':True},indent=2))
+     print('PASS executable LOY-00.3 report RPC; candidate applied only to disposable PG; allocation, filters, pages, tenant, grants and historical rows verified')
+     sys.exit(0)
 
     for phase in (['after'] if FAR_001 else ['before','after']):
      if phase=='after':

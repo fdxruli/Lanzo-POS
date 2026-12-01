@@ -18,6 +18,15 @@ on:
       - 'src/components/common/StaffLoginModal.jsx'
       - 'src/store/slices/license/licenseAdminActions.js'
       - 'src/services/supabase.js'
+      - 'src/services/sales/financialPolicy.js'
+      - 'src/services/sales/financialStats.js'
+      - 'src/services/sales/statsService.js'
+      - 'src/services/reports/productStats.js'
+      - 'src/services/reports/reportsMapper.js'
+      - 'src/services/ai/salesProfitabilityData.js'
+      - 'src/utils/buildAgentPayload.js'
+      - 'src/components/dashboard/StatsGrid.jsx'
+      - 'src/components/dashboard/TopProducts.jsx'
 permissions:
   contents: read
 jobs:

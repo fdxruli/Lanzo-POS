@@ -63,6 +63,14 @@ describe('Bot authorized business reads', () => {
     mocks.overview.mockResolvedValue({ success: true, source: { mode: 'cloud_final' }, overview: {} });
     expect((await readBotBusinessData('sales_report', timeframe)).title).toBe('Datos no confirmados');
   });
+  it('does not report zero sales when the historical total and line attribution are both unknown', async () => {
+    const saleWithoutNetEvidence = { ...sale, total: undefined, discountTotal: undefined, discount: undefined };
+    mocks.overview.mockResolvedValue(local([saleWithoutNetEvidence]));
+    const answer = await readBotBusinessData('sales_report', timeframe);
+    expect(answer.title).toBe('Datos no confirmados');
+    expect(answer.message).toContain('total neto verificable');
+    expect(answer.message).not.toMatch(/\$0(?:\.00)?/);
+  });
   it('explains an empty local dataset and missing costs without claiming profit', async () => {
     mocks.overview.mockResolvedValueOnce(local());
     expect((await readBotBusinessData('sales_report', timeframe)).title).toContain('Sin ventas');

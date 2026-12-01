@@ -31,7 +31,8 @@ const readOwnedNumber = (record, keys) => {
 const saleTotal = (sale = {}) => {
   const explicitTotal = normalizeFinancialNumber(sale.total, Number.NaN);
   if (Number.isFinite(explicitTotal)) return explicitTotal;
-  return summarizeFinancialSales([sale]).totalRevenue;
+  const summary = summarizeFinancialSales([sale]);
+  return summary.hasUnknownSaleRevenue ? Number.NaN : summary.totalRevenue;
 };
 
 const resolveInitialPaidAmount = (sale = {}) => {

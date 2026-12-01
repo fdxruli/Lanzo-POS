@@ -1,5 +1,6 @@
 import {
   getLineRevenue,
+  getSaleLineRevenueAllocations,
   normalizeFinancialNumber,
   summarizeFinancialSales
 } from '../sales/financialPolicy';
@@ -541,13 +542,26 @@ const buildSalesBreakdown = (sales, timezone) => {
       });
     });
 
-    (sale.items || []).forEach((item) => {
+    const revenueAllocations = getSaleLineRevenueAllocations(sale);
+    (sale.items || []).forEach((item, index) => {
       const id = getProductId(item) || getProductName(item);
-      const current = products.get(id) || { id, name: getProductName(item), quantity: 0, revenue: 0 };
+      const current = products.get(id) || {
+        id,
+        name: getProductName(item),
+        quantity: 0,
+        revenue: 0,
+        unattributedLines: 0,
+        hasUnknownRevenueAttribution: false
+      };
+      const allocationKnown = revenueAllocations.status !== 'unknown';
       products.set(id, {
         ...current,
         quantity: current.quantity + normalizeFinancialNumber(item.quantity, 0),
-        revenue: current.revenue + normalizeFinancialNumber(getLineRevenue(item), 0)
+        revenue: current.revenue + (allocationKnown
+          ? normalizeFinancialNumber(revenueAllocations.amounts[index] ?? getLineRevenue(item), 0)
+          : 0),
+        unattributedLines: current.unattributedLines + (allocationKnown ? 0 : 1),
+        hasUnknownRevenueAttribution: current.hasUnknownRevenueAttribution || !allocationKnown
       });
     });
   });
@@ -563,7 +577,14 @@ const buildSalesBreakdown = (sales, timezone) => {
     byHour: Object.fromEntries(Array.from(byHour.entries()).sort(([a], [b]) => Number(a) - Number(b))),
     byChannel: Array.from(byChannel.entries()).map(([channel, data]) => ({ channel, ...data })).sort((a, b) => b.revenue - a.revenue),
     paymentMethods,
-    topProducts: Array.from(products.values()).sort((a, b) => b.revenue - a.revenue).slice(0, 10)
+    topProducts: Array.from(products.values())
+      .map((product) => ({
+        ...product,
+        revenue: product.hasUnknownRevenueAttribution ? null : product.revenue,
+        revenueAttributionStatus: product.hasUnknownRevenueAttribution ? 'incomplete' : 'complete'
+      }))
+      .sort((a, b) => (b.revenue ?? 0) - (a.revenue ?? 0))
+      .slice(0, 10)
   };
 };
 
@@ -574,6 +595,9 @@ const buildFinancialDiagnostic = ({ period, timezone, sales = [] }) => {
   const breakdown = buildSalesBreakdown(normalizedSales, timezone);
   const missingCostRevenue = summary.unconfirmedRevenue;
   const hasMissingCosts = summary.hasMissingCosts;
+  const hasUnknownRevenueAttribution = summary.hasUnknownRevenueAttribution;
+  const hasUnknownSaleRevenue = summary.hasUnknownSaleRevenue;
+  const hasUnknownSaleDiscountEvidence = summary.hasUnknownSaleDiscountEvidence;
   const missingFields = hasMissingCosts ? ['pos_sale_items.unit_cost'] : [];
   const findings = [];
 
@@ -597,6 +621,36 @@ const buildFinancialDiagnostic = ({ period, timezone, sales = [] }) => {
     actionLabel: 'Revisar productos',
     actionRoute: '/productos'
   }));
+  if (hasUnknownRevenueAttribution) findings.push(finding({
+    id: 'financial-unknown-revenue-allocation',
+    severity: 'warning',
+    title: 'Ingresos por producto incompletos',
+    description: 'El total de venta se conserva, pero hay descuentos históricos que no pueden distribuirse con evidencia suficiente entre sus partidas.',
+    evidence: [{ sales: summary.unknownRevenueAttributionSales }],
+    formula: 'importe por partida = sólo importes netos con asignación documentada',
+    actionLabel: 'Ver reportes',
+    actionRoute: '/reportes'
+  }));
+  if (hasUnknownSaleDiscountEvidence) findings.push(finding({
+    id: 'financial-unknown-discount-total',
+    severity: 'warning',
+    title: 'Descuentos históricos incompletos',
+    description: 'Hay ventas sin evidencia suficiente del descuento total; no se interpreta como cero.',
+    evidence: [{ sales: summary.unknownSaleDiscountSales }],
+    formula: 'descuento informado = solo valores registrados explícitamente',
+    actionLabel: 'Revisar historial',
+    actionRoute: '/ventas'
+  }));
+  if (hasUnknownSaleRevenue) findings.push(finding({
+    id: 'financial-unknown-sale-total',
+    severity: 'warning',
+    title: 'Venta sin total neto verificable',
+    description: 'No se encontró un total neto registrado ni una asignación por partida demostrable; el importe se deja desconocido.',
+    evidence: [{ sales: summary.unknownSaleRevenueSales }],
+    formula: 'venta neta = total registrado o suma de partidas con asignación conocida',
+    actionLabel: 'Revisar historial',
+    actionRoute: '/ventas'
+  }));
   if (breakdown.topProducts.length > 0) findings.push(finding({
     id: 'financial-top-contributors',
     severity: 'info',
@@ -614,13 +668,21 @@ const buildFinancialDiagnostic = ({ period, timezone, sales = [] }) => {
       salesCount: summary.totalSales,
       averageTicket: summary.totalSales > 0 ? summary.totalRevenue / summary.totalSales : 0,
       costOfSales: summary.confirmedCost,
-      grossProfit: hasMissingCosts ? null : summary.confirmedProfit,
-      grossMargin: hasMissingCosts ? null : summary.confirmedMarginPct,
-      confirmedGrossProfit: summary.confirmedProfit,
-      discounts: filteredSales.reduce((sum, sale) => sum + getDiscount(sale), 0),
+      grossProfit: hasMissingCosts || hasUnknownSaleRevenue ? null : summary.confirmedProfit,
+      grossMargin: hasMissingCosts || hasUnknownSaleRevenue ? null : summary.confirmedMarginPct,
+      confirmedGrossProfit: hasUnknownSaleRevenue ? null : summary.confirmedProfit,
+      discounts: hasUnknownSaleDiscountEvidence
+        ? null
+        : filteredSales.reduce((sum, sale) => sum + getDiscount(sale), 0),
+      hasUnknownSaleDiscountEvidence,
+      unknownSaleDiscountSales: summary.unknownSaleDiscountSales,
       missingCostRevenue,
       missingCostItems: summary.missingCostItems,
-      costCoverage: summary.totalRevenue > 0 ? (summary.confirmedRevenue / summary.totalRevenue) * 100 : 100,
+      hasUnknownRevenueAttribution,
+      unknownRevenueAttributionSales: summary.unknownRevenueAttributionSales,
+      hasUnknownSaleRevenue,
+      unknownSaleRevenueSales: summary.unknownSaleRevenueSales,
+      costCoverage: hasUnknownSaleRevenue ? null : (summary.totalRevenue > 0 ? (summary.confirmedRevenue / summary.totalRevenue) * 100 : 100),
       itemsSold: summary.itemsSold,
       paymentMethods: breakdown.paymentMethods,
       byDay: breakdown.byDay,
@@ -630,9 +692,12 @@ const buildFinancialDiagnostic = ({ period, timezone, sales = [] }) => {
     },
     coverage: buildCoverage({ sales: filteredSales, missingFields }),
     findings,
-    warnings: hasMissingCosts
-      ? ['La utilidad y el margen no se presentan como completos porque faltan costos unitarios.']
-      : []
+    warnings: [
+      ...(hasMissingCosts ? ['La utilidad y el margen no se presentan como completos porque faltan costos unitarios.'] : []),
+      ...(hasUnknownRevenueAttribution ? ['El ingreso por producto es parcial cuando la asignación del descuento global no tiene evidencia suficiente.'] : []),
+      ...(hasUnknownSaleDiscountEvidence ? ['El total de descuento es parcial porque faltan datos históricos explícitos.'] : []),
+      ...(hasUnknownSaleRevenue ? ['Hay ventas cuyo total neto no puede verificarse; el total agregado es parcial.'] : [])
+    ]
   };
 };
 

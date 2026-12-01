@@ -19,6 +19,7 @@ const sale = (overrides = {}) => ({
   timestamp: '2026-09-10T12:00:00.000Z',
   status: 'closed',
   total: 100,
+  discountTotal: 0,
   items: [{ id: 'p-1', name: 'Producto', quantity: 1, price: 100, unit_cost: 40 }],
   ...overrides
 });
@@ -93,6 +94,41 @@ describe('diagnosticCalculations', () => {
     expect(result.metrics.paymentMethods.map((row) => row.method)).toEqual(expect.arrayContaining(['cash', 'card']));
     expect(result.warnings).toHaveLength(1);
     expect(result.findings.some((item) => item.id === 'financial-missing-costs')).toBe(true);
+  });
+
+  it('keeps global profit while withholding product profit when historical discount allocation is unknown', () => {
+    const result = buildDiagnosticResult({
+      diagnosticType: DIAGNOSTIC_TYPES.FINANCIAL,
+      period,
+      source: 'local',
+      sales: [sale({
+        id: 'unknown-discount-allocation',
+        total: 90,
+        subtotal: 100,
+        discountTotal: undefined,
+        items: [
+          { id: 'line-a', name: 'A', quantity: 1, lineSubtotal: 60, lineTotal: 60, unit_cost: 30 },
+          { id: 'line-b', name: 'B', quantity: 1, lineSubtotal: 40, lineTotal: 40, unit_cost: 10 }
+        ]
+      })]
+    });
+
+    expect(result.metrics).toMatchObject({
+      netSales: 90,
+      grossProfit: 50,
+      hasUnknownRevenueAttribution: true,
+      hasUnknownSaleDiscountEvidence: true,
+      discounts: null,
+      costOfSales: 40,
+      missingCostRevenue: 0
+    });
+    expect(result.metrics.topProducts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ hasUnknownRevenueAttribution: true, unattributedLines: 1, revenue: null })
+    ]));
+    expect(result.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining('ingreso por producto'),
+      expect.stringContaining('total de descuento')
+    ]));
   });
 
   it('calculates customer activity, recurrence, anonymous sales and debt', () => {

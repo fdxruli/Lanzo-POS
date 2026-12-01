@@ -99,6 +99,54 @@ describe('financialStats', () => {
     expect(stats).toMatchObject({ revenue: 90, validRevenue: 90, profit: 50 });
   });
 
+  it('keeps sale-level margin reconciled while marking product allocation incomplete', () => {
+    const [stats] = buildDailyStatsFromSales([{
+      id: 'sale-unknown-line-allocation',
+      status: SALE_STATUS.CLOSED,
+      timestamp: '2026-03-12T12:00:00.000Z',
+      subtotal: 100,
+      discountTotal: 10,
+      total: 90,
+      items: [
+        { id: 'line-a', productId: 'product-a', quantity: 1, lineTotal: 60, cost: 30 },
+        { id: 'line-b', productId: 'product-b', quantity: 1, lineTotal: 40, cost: 10 }
+      ]
+    }]);
+
+    expect(stats).toMatchObject({
+      revenue: 90,
+      validRevenue: 90,
+      unconfirmedRevenue: 0,
+      profit: 50,
+      hasMissingCosts: false,
+      hasUnknownRevenueAttribution: true,
+      unknownRevenueAttributionSales: 1,
+      qualityStatus: 'ok'
+    });
+  });
+
+  it('marks the daily sale total unknown when neither the receipt nor line allocation proves it', () => {
+    const [stats] = buildDailyStatsFromSales([{
+      id: 'sale-missing-net-total',
+      status: SALE_STATUS.CLOSED,
+      timestamp: '2026-03-12T12:00:00.000Z',
+      items: [
+        { id: 'line-a', quantity: 1, lineTotal: 60, cost: 30 },
+        { id: 'line-b', quantity: 1, lineTotal: 40, cost: 10 }
+      ]
+    }]);
+
+    expect(stats).toMatchObject({
+      revenue: 0,
+      validRevenue: 0,
+      profit: 0,
+      hasMissingCosts: false,
+      hasUnknownRevenueAttribution: true,
+      hasUnknownSaleRevenue: true,
+      unknownSaleRevenueSales: 1
+    });
+  });
+
   it('uses the captured inventory movement cost total in daily margin', () => {
     const [stats] = buildDailyStatsFromSales([{
       id: 'sale-movement-cost',

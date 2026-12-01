@@ -6,6 +6,7 @@
  */
 
 import { summarizeFinancialSales } from '../services/sales/financialPolicy';
+import { aggregateProductStats } from '../services/reports/productStats';
 
 // ============================================================
 // 1. CONFIGURACIÓN Y CONSTANTES
@@ -353,15 +354,18 @@ export const buildFinancialPayload = async (start, end, sales = []) => {
   const totalRevenue = financialSummary.totalRevenue;
   const totalCost = financialSummary.confirmedCost;
   const totalDiscounts = financialSummary.totalDiscounts;
-  const grossProfit = financialSummary.confirmedProfit;
-  const grossMargin = financialSummary.confirmedMarginPct;
+  const hasUnknownSaleRevenue = financialSummary.hasUnknownSaleRevenue;
+  const grossProfit = hasUnknownSaleRevenue ? null : financialSummary.confirmedProfit;
+  const grossMargin = hasUnknownSaleRevenue ? null : financialSummary.confirmedMarginPct;
 
   const totalTransactions = filteredSales.length;
-  const avgTicket = totalTransactions > 0 ? totalRevenue / totalTransactions : 0;
+  const avgTicket = hasUnknownSaleRevenue
+    ? null
+    : (totalTransactions > 0 ? totalRevenue / totalTransactions : 0);
 
   // Corrección: Evitar proyecciones irreales en rangos cortos
   const daysInRange = Math.max(1, (end - start) / (1000 * 60 * 60 * 24));
-  const projectedMonthly = daysInRange >= 7 ? (totalRevenue / daysInRange) * 30 : null;
+  const projectedMonthly = !hasUnknownSaleRevenue && daysInRange >= 7 ? (totalRevenue / daysInRange) * 30 : null;
   const allPaymentMethods = aggregatePaymentMethods(filteredSales);
   const paymentCollection = createFactCollection(
     allPaymentMethods,
@@ -383,7 +387,7 @@ export const buildFinancialPayload = async (start, end, sales = []) => {
       totalRevenue,
       totalCost,          // Costo confirmado; costos faltantes no se asumen como 0
       grossProfit,        // Utilidad confirmada
-      grossMarginPct: Number(grossMargin.toFixed(2)),
+      grossMarginPct: grossMargin === null ? null : Number(grossMargin.toFixed(2)),
       confirmedRevenue: financialSummary.confirmedRevenue,
       missingCostRevenue: financialSummary.unconfirmedRevenue,
       unreliableProfitDueToMissingCosts: financialSummary.unreliableProfitDueToMissingCosts,
@@ -391,6 +395,13 @@ export const buildFinancialPayload = async (start, end, sales = []) => {
       reportReliabilityPct: Number(financialSummary.reportReliabilityPct.toFixed(2)),
       financialQualityStatus: financialSummary.qualityStatus,
       hasMissingCosts: financialSummary.hasMissingCosts,
+      hasUnknownRevenueAttribution: financialSummary.hasUnknownRevenueAttribution,
+      unknownRevenueAttributionSales: financialSummary.unknownRevenueAttributionSales,
+      hasUnknownSaleRevenue: financialSummary.hasUnknownSaleRevenue,
+      unknownSaleRevenueSales: financialSummary.unknownSaleRevenueSales,
+      hasUnknownSaleDiscountEvidence: financialSummary.hasUnknownSaleDiscountEvidence,
+      unknownSaleDiscountSales: financialSummary.unknownSaleDiscountSales,
+      knownDiscountTotal: financialSummary.knownDiscountTotal,
       shouldWarnFinancialQuality: financialSummary.shouldWarn,
       shouldBlockProfitAnalysis: financialSummary.shouldBlockProfitAnalysis,
       totalDiscounts,
@@ -551,31 +562,16 @@ const calculateDynamicRecurrence = (sales) => {
 // ============================================================
 
 const aggregateTopProducts = (filteredSales, limit = Infinity) => {
-  const productMap = new Map();
-
-  filteredSales.forEach(sale => {
-    sale.items?.forEach(item => {
-      const id = item.parentId || item.id;
-      const current = productMap.get(id) || {
-        id,
-        name: item.name,
-        quantity: 0,
-        revenue: 0
-      };
-
-      // Casteo estricto para evitar concatenaciones de texto
-      const qty = Number(item.quantity || 0);
-      const price = Number(item.price || 0);
-
-      productMap.set(id, {
-        ...current,
-        quantity: current.quantity + qty,
-        revenue: current.revenue + (price * qty)
-      });
-    });
-  });
-
-  const sorted = Array.from(productMap.values()).sort((a, b) => b.revenue - a.revenue);
+  const sorted = aggregateProductStats(filteredSales)
+    .map((product) => ({
+      id: product.id,
+      name: product.name,
+      quantity: product.quantity,
+      revenue: product.hasUnknownRevenueAttribution ? null : product.revenue,
+      revenueAttributionStatus: product.revenueAttributionStatus,
+      hasUnknownRevenueAttribution: product.hasUnknownRevenueAttribution
+    }))
+    .sort((a, b) => (b.revenue || 0) - (a.revenue || 0));
   return Number.isFinite(limit) ? sorted.slice(0, limit) : sorted;
 };
 

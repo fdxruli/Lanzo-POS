@@ -42,7 +42,7 @@ export default function TopProducts({ sales = [], limit = 5 }) {
   const topProducts = useMemo(() => {
     if (activeView === 'profit') {
       return productStats.slice()
-        .filter(product => product.confirmedProfit > 0)
+        .filter(product => product.confirmedProfit > 0 && !product.hasUnknownRevenueAttribution)
         .sort((a, b) => b.confirmedProfit - a.confirmedProfit)
         .slice(0, limit);
     }
@@ -65,6 +65,7 @@ export default function TopProducts({ sales = [], limit = 5 }) {
   const getPrimaryValue = (product) => {
     if (activeView === 'profit') return formatCurrency(product.confirmedProfit);
     if (activeView === 'lowMargin') return `${product.marginPct.toFixed(1)}%`;
+    if (product.hasUnknownRevenueAttribution || product.revenue === null) return 'No disponible';
     return formatCurrency(product.revenue);
   };
 
@@ -137,8 +138,11 @@ export default function TopProducts({ sales = [], limit = 5 }) {
               <div className="top-product-info">
                 <span className="top-product-name">{product.name}</span>
                 <span className="top-product-qty">{getSecondaryValue(product)}</span>
-                {product.missingRevenue > 0 && (
+                {product.missingCostItems > 0 && (
                   <span className="top-product-warning">Tiene ventas sin costo</span>
+                )}
+                {product.hasUnknownRevenueAttribution && (
+                  <span className="top-product-warning">Ingreso parcial: descuento sin asignación verificable</span>
                 )}
               </div>
 

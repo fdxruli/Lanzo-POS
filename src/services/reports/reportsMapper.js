@@ -42,6 +42,23 @@ const pick = (row = {}, keys = [], fallback = null) => {
 
 const normalizeArray = (value) => (Array.isArray(value) ? value : []);
 
+const normalizeSalesProfitRows = (rows = []) => normalizeArray(rows).map((row = {}) => {
+  if (!Object.hasOwn(row, 'discount_allocation_status')) return row;
+  const allocationUnknown = String(row.discount_allocation_status || '').toLowerCase() === 'unknown';
+  if (!allocationUnknown) return row;
+
+  // Keep the stored receipt amount unchanged. Only the derived amount and its
+  // dependent profitability fields are unknown when the discount cannot be
+  // assigned to this product line.
+  return {
+    ...row,
+    attributed_line_total: null,
+    gross_profit: null,
+    gross_margin_percent: null,
+    profit_status: 'incomplete'
+  };
+});
+
 const normalizeSource = (payload = {}, modeOverride = null, { stale = false } = {}) => {
   const rawSource = payload.source || payload.data_sources || {};
   const mode = modeOverride || rawSource.mode || REPORT_SOURCE_MODES.LOCAL;
@@ -198,6 +215,7 @@ export const reportsMapper = {
     const data = parsePayload(payload);
     return {
       ...data,
+      ...(Array.isArray(data.rows) ? { rows: normalizeSalesProfitRows(data.rows) } : {}),
       success: data.success !== false,
       generatedAt: data.generated_at || data.generatedAt || null,
       source: normalizeSource(data, mode, { stale })

@@ -86,6 +86,7 @@ export const readBotBusinessData = async (intent, timeframe, { signal, compute }
       if (!compute) throw new Error('BOT_COMPUTATION_REQUIRED');
       const summary = await read(() => compute('financial', report.sales, check));
       if (!report.sales.length) return { title: `Sin ventas · ${timeframe.label}`, message: 'No hay ventas cerradas en el período consultado en este dispositivo.', tips, actions };
+      if (summary.hasUnknownSaleRevenue) return { ...unavailable('Hay ventas sin un total neto verificable. No presentaré el importe agregado como total del período; revisa el historial.'), tips, actions };
       if (intent === 'profit_report' && (summary.hasMissingCosts || summary.hasIncompleteItems)) return { ...unavailable('Faltan costos o detalles de artículos. No puedo confirmar una ganancia total para este período. Revisa costos y calidad de datos en Reportes.'), tips, actions };
       value = intent === 'profit_report' ? summary.confirmedProfit : summary.totalRevenue;
       profitStatus = 'estimated';

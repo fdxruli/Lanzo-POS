@@ -259,30 +259,43 @@ const reportedUnits = (sale = {}) => Math.max(
 export const normalizeSalesProfitLine = (row = {}) => {
   const source = asRecord(row);
   const quantity = positiveNumber(source.quantity ?? source.qty);
-  const lineTotal = finiteNumber(source.line_total ?? source.lineTotal ?? source.total ?? source.net_total);
+  const recordedLineTotal = finiteNumber(source.line_total ?? source.lineTotal ?? source.total ?? source.net_total);
+  const allocationStatus = textOrNull(
+    source.discount_allocation_status ?? source.discountAllocationStatus,
+    60
+  )?.toLowerCase() || null;
+  const hasAttributedLineAmount = Object.hasOwn(source, 'attributed_line_total')
+    || Object.hasOwn(source, 'attributedLineTotal');
+  const attributedLineTotal = finiteNumber(source.attributed_line_total ?? source.attributedLineTotal);
+  const allocationUnknown = allocationStatus === 'unknown'
+    || (hasAttributedLineAmount && attributedLineTotal === null);
+  const lineTotal = allocationUnknown
+    ? null
+    : (hasAttributedLineAmount ? attributedLineTotal : recordedLineTotal);
   const costSource = textOrNull(source.cost_source ?? source.costSource, 60)?.toLowerCase() || 'missing';
-  const profitStatus = textOrNull(source.profit_status ?? source.profitStatus, 60)?.toLowerCase() || 'incomplete';
+  const reportedProfitStatus = textOrNull(source.profit_status ?? source.profitStatus, 60)?.toLowerCase() || 'incomplete';
   const unitCost = finiteNumber(source.unit_cost ?? source.unitCost);
   const movementCost = finiteNumber(source.movement_cost ?? source.movementCost);
-  const invalidEvidence = quantity === null || quantity <= 0 || profitStatus === 'incomplete';
+  const validCostEvidence = quantity !== null && quantity > 0;
 
   let lineCost = null;
   let costStatus = 'incomplete';
-  if (!invalidEvidence && costSource === 'inventory_movement' && !isMissingUnitCost(movementCost)) {
+  if (validCostEvidence && costSource === 'inventory_movement' && !isMissingUnitCost(movementCost)) {
     lineCost = movementCost;
     costStatus = 'definitive';
-  } else if (!invalidEvidence && costSource === 'inventory_receipt' && profitStatus === 'estimated') {
+  } else if (validCostEvidence && costSource === 'inventory_receipt' && reportedProfitStatus === 'estimated') {
     const receiptCost = positiveNumber(source.cogs);
     if (receiptCost !== null) {
       lineCost = receiptCost;
       costStatus = 'estimated';
     }
-  } else if (!invalidEvidence && costSource === 'sale_item_snapshot' && !isMissingUnitCost(unitCost)) {
+  } else if (validCostEvidence && costSource === 'sale_item_snapshot' && !isMissingUnitCost(unitCost)) {
     lineCost = unitCost * quantity;
     costStatus = 'estimated';
   }
 
-  const normalizedProfitStatus = lineCost === null ? 'incomplete' : costStatus;
+  const normalizedProfitStatus = lineCost === null || lineTotal === null
+    || reportedProfitStatus === 'incomplete' ? 'incomplete' : costStatus;
 
   return {
     saleKey: profitSaleKey(source),
@@ -290,6 +303,9 @@ export const normalizeSalesProfitLine = (row = {}) => {
     productName: textOrNull(source.product_name ?? source.productName ?? source.name, 180) || 'Producto sin nombre',
     quantity: quantity ?? 0,
     lineTotal,
+    recordedLineTotal,
+    allocationStatus,
+    allocationUnknown,
     unitPrice: quantity && lineTotal !== null ? lineTotal / quantity : null,
     lineCost,
     unitCost: quantity && lineCost !== null ? lineCost / quantity : null,
@@ -311,21 +327,30 @@ const buildProductEvidence = (lines) => {
       name: line.productName,
       quantity: 0,
       netSales: 0,
+      knownNetSales: 0,
       knownCost: 0,
       knownSales: 0,
       detailLines: 0,
       missingCostLines: 0,
+      unknownRevenueAttributionLines: 0,
+      hasUnknownRevenueAttribution: false,
       statuses: new Set(),
       sources: new Set()
     };
     product.quantity += line.quantity;
-    product.netSales += line.lineTotal ?? 0;
+    if (line.lineTotal !== null) {
+      product.knownNetSales += line.lineTotal;
+    }
     product.detailLines += 1;
     product.statuses.add(line.costStatus);
     product.sources.add(line.costSource);
+    if (line.allocationUnknown) {
+      product.unknownRevenueAttributionLines += 1;
+      product.hasUnknownRevenueAttribution = true;
+    }
     if (line.costKnown) {
       product.knownCost += line.lineCost;
-      product.knownSales += line.lineTotal ?? 0;
+      if (line.lineTotal !== null) product.knownSales += line.lineTotal;
     } else {
       product.missingCostLines += 1;
     }
@@ -351,17 +376,20 @@ const buildProductEvidence = (lines) => {
         productId: product.productId,
         name: product.name,
         quantity: product.quantity,
-        netSales: product.netSales,
+        netSales: product.hasUnknownRevenueAttribution ? null : product.knownNetSales,
+        knownNetSales: product.knownNetSales,
         knownCost: product.knownCost,
         knownSales: product.knownSales,
         detailLines: product.detailLines,
         missingCostLines: product.missingCostLines,
+        unknownRevenueAttributionLines: product.unknownRevenueAttributionLines,
+        hasUnknownRevenueAttribution: product.hasUnknownRevenueAttribution,
         costStatus,
         costSource,
         costKnown: product.missingCostLines === 0
       };
     })
-    .sort((a, b) => b.netSales - a.netSales || a.name.localeCompare(b.name, 'es')
+    .sort((a, b) => b.knownNetSales - a.knownNetSales || a.name.localeCompare(b.name, 'es')
       || String(a.identityKey).localeCompare(String(b.identityKey)));
 };
 
@@ -392,6 +420,7 @@ const mergeProfitLinesIntoHistory = ({ historyRows, profitRows }) => {
       name: line.productName,
       quantity: line.quantity,
       total: line.lineTotal,
+      recordedLineTotal: line.recordedLineTotal,
       unitPrice: line.unitPrice,
       cost: line.unitCost,
       unit_cost: line.unitCost,
@@ -457,12 +486,16 @@ export const buildSalesProfitabilityDataset = ({
   });
   const knownCost = merged.lines.reduce((sum, line) => sum + (line.lineCost ?? 0), 0);
   const knownSales = merged.lines.reduce((sum, line) => sum + (line.costKnown ? (line.lineTotal ?? 0) : 0), 0);
-  const detailedSales = merged.lines.reduce((sum, line) => sum + (line.lineTotal ?? 0), 0);
+  const knownDetailedSales = merged.lines.reduce((sum, line) => sum + (line.lineTotal ?? 0), 0);
+  const unknownRevenueAttributionLines = merged.lines.filter((line) => line.allocationUnknown).length;
+  const detailedSales = unknownRevenueAttributionLines > 0 ? null : knownDetailedSales;
   const costLinesComplete = merged.lines.length > 0 && merged.lines.every((line) => line.costKnown);
   const paginationComplete = history?.paginationComplete === true && profit?.paginationComplete === true;
   const sourcesComplete = history?.sourceComplete === true && profit?.sourceComplete === true;
   const coverageComplete = merged.detailComplete && costLinesComplete && paginationComplete && sourcesComplete;
-  const costCoverage = detailedSales > 0 ? Math.min(knownSales / detailedSales, 1) : 0;
+  const costCoverage = unknownRevenueAttributionLines > 0
+    ? null
+    : (detailedSales > 0 ? Math.min(knownSales / detailedSales, 1) : 0);
 
   return {
     history: { rows: merged.sales, source: { mode: history?.sourceMode || 'mixed' } },
@@ -480,8 +513,12 @@ export const buildSalesProfitabilityDataset = ({
       knownCost,
       knownSales,
       detailedSales,
+      knownDetailedSales,
       costCoverage,
       costComplete: coverageComplete,
+      unknownRevenueAttributionLines,
+      revenueAttributionComplete: unknownRevenueAttributionLines === 0,
+      profitabilityComplete: coverageComplete && unknownRevenueAttributionLines === 0,
       costStatus: overallCostStatus(merged.lines, coverageComplete),
       paginationComplete,
       sourceComplete: sourcesComplete,
@@ -490,7 +527,10 @@ export const buildSalesProfitabilityDataset = ({
       sourceMode: history?.sourceMode === profit?.sourceMode ? history?.sourceMode : 'mixed',
       warnings: Array.from(new Set([
         ...(history?.warnings || []),
-        ...(profit?.warnings || [])
+        ...(profit?.warnings || []),
+        ...(unknownRevenueAttributionLines > 0
+          ? ['El total de venta se conserva, pero el ingreso neto por producto no está confirmado para partidas con asignación de descuento desconocida.']
+          : [])
       ])),
       products: merged.products
     }

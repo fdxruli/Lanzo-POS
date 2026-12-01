@@ -1,5 +1,5 @@
 import { Money } from '../../utils/moneyMath';
-import { getFinancialQuality, getLineCostSnapshot, getLineRevenue, getSaleLineRevenueAllocations, normalizeFinancialNumber } from './financialPolicy';
+import { getFinancialQuality, getLineCostSnapshot, getLineRevenue, getSaleFinancialSnapshot } from './financialPolicy';
 
 export const SALE_STATUS = Object.freeze({
   OPEN: 'open',
@@ -45,17 +45,49 @@ export function buildDailyStatsFromSales(sales, _productCostMap = new Map(), _lo
         profit: Money.init(0),
         orders: 0,
         itemsSold: Money.init(0),
-        hasMissingCosts: false
+        hasMissingCosts: false,
+        hasUnknownRevenueAttribution: false,
+        unknownRevenueAttributionSales: 0,
+        hasUnknownSaleRevenue: false,
+        unknownSaleRevenueSales: 0
       });
     }
 
     const dayStat = dailyMap.get(dateKey);
-    dayStat.revenue = Money.add(dayStat.revenue, normalizeFinancialNumber(sale.total || 0));
+    const financialSnapshot = getSaleFinancialSnapshot(sale);
+    if (financialSnapshot.revenue === null) {
+      dayStat.hasUnknownSaleRevenue = true;
+      dayStat.unknownSaleRevenueSales += 1;
+    } else {
+      dayStat.revenue = Money.add(dayStat.revenue, financialSnapshot.revenue);
+    }
     dayStat.orders += 1;
 
     if (!Array.isArray(sale.items)) return;
 
-    const lineRevenueAllocations = getSaleLineRevenueAllocations(sale);
+    const lineRevenueAllocations = financialSnapshot.revenueAllocations;
+    if (lineRevenueAllocations.status === 'unknown') {
+      dayStat.hasUnknownRevenueAttribution = true;
+      dayStat.unknownRevenueAttributionSales += 1;
+      sale.items.forEach((item) => {
+        dayStat.itemsSold = Money.add(dayStat.itemsSold, item.quantity ?? item.qty ?? 0);
+      });
+
+      if (financialSnapshot.allCostsKnown && financialSnapshot.globalProfit !== null && financialSnapshot.revenue !== null) {
+        dayStat.validRevenue = Money.add(dayStat.validRevenue, financialSnapshot.revenue);
+        dayStat.profit = Money.add(dayStat.profit, financialSnapshot.globalProfit);
+      } else if (financialSnapshot.hasMissingCosts) {
+        dayStat.hasMissingCosts = true;
+        if (financialSnapshot.revenue !== null) {
+          dayStat.unconfirmedRevenue = Money.add(dayStat.unconfirmedRevenue, financialSnapshot.revenue);
+          dayStat.unreliableProfitDueToMissingCosts = Money.add(
+            dayStat.unreliableProfitDueToMissingCosts,
+            financialSnapshot.revenue
+          );
+        }
+      }
+      return;
+    }
     sale.items.forEach((item, index) => {
       const qty = Money.init(item.quantity ?? item.qty ?? 0);
       dayStat.itemsSold = Money.add(dayStat.itemsSold, qty);
@@ -94,6 +126,10 @@ export function buildDailyStatsFromSales(sales, _productCostMap = new Map(), _lo
       unreliableProfitDueToMissingCosts: Money.toNumber(stat.unreliableProfitDueToMissingCosts),
       profit: Money.toNumber(stat.profit),
       itemsSold: Number(stat.itemsSold.round(3).toString()),
+      hasUnknownRevenueAttribution: Boolean(stat.hasUnknownRevenueAttribution),
+      unknownRevenueAttributionSales: stat.unknownRevenueAttributionSales || 0,
+      hasUnknownSaleRevenue: Boolean(stat.hasUnknownSaleRevenue),
+      unknownSaleRevenueSales: stat.unknownSaleRevenueSales || 0,
       ...getFinancialQuality(validRevenue, unconfirmedRevenue)
     };
   });

@@ -13,7 +13,8 @@ import { reportsLocalRepository } from './reportsLocalRepository';
 import { reportsMapper } from './reportsMapper';
 import { reportsCacheService } from './reportsCacheService';
 import { REPORT_SOURCE_MODES, buildReportSource } from './reportSourceBadges';
-import { getLineCostSnapshot, getSaleLineRevenueAllocations } from '../sales/financialPolicy';
+import { getLineCostSnapshot, getLineRevenue, getSaleLineRevenueAllocations } from '../sales/financialPolicy';
+import { Money } from '../../utils/moneyMath';
 
 export const REPORT_SYNC_UPDATED_EVENT = 'lanzo:reports-sync-updated';
 
@@ -344,17 +345,18 @@ const buildLocalSalesProfitFallback = async (filters = {}, warnings = []) => {
       const quantity = numberOrNull(item.quantity ?? item.qty) ?? 0;
       if (quantity <= 0) return;
       if (!lineRevenueAttributionKnown) hasUnknownDiscountAllocation = true;
-      const unitPrice = numberOrNull(item.unitPrice ?? item.unit_price ?? item.price ?? item.sale_price);
-      const recordedLineTotal = numberOrNull(item.total ?? item.line_total ?? item.lineTotal ?? item.subtotal ?? item.net_total)
-        ?? (unitPrice !== null ? unitPrice * quantity : 0);
-      const lineTotal = lineRevenueAttributionKnown
-        ? Number(lineRevenueAllocations.amounts[index]?.round(2).toString() ?? recordedLineTotal)
+      const recordedLineTotal = numberOrNull(item.total ?? item.line_total ?? item.lineTotal ?? item.net_total);
+      const attributedLineTotal = lineRevenueAttributionKnown
+        ? numberOrNull(lineRevenueAllocations.amounts[index]?.round(2).toString())
         : null;
+      const saleDiscountAllocated = attributedLineTotal === null
+        ? null
+        : Math.max(0, Money.toNumber(Money.subtract(getLineRevenue(item), attributedLineTotal)));
       const costSnapshot = getLineCostSnapshot(item);
       const unitCost = costSnapshot.amount;
       const costKnown = costSnapshot.isKnown;
       const cogs = costKnown ? (costSnapshot.isTotal ? unitCost : unitCost * quantity) : null;
-      const grossProfit = costKnown && lineTotal !== null ? lineTotal - cogs : null;
+      const grossProfit = costKnown && attributedLineTotal !== null ? attributedLineTotal - cogs : null;
 
       allRows.push({
         sale_id: saleId,
@@ -363,14 +365,16 @@ const buildLocalSalesProfitFallback = async (filters = {}, warnings = []) => {
         product_id: productId,
         product_name: item.name ?? item.product_name ?? item.productName ?? item.description ?? 'Producto',
         quantity,
-        line_total: lineTotal,
+        line_total: recordedLineTotal,
+        attributed_line_total: attributedLineTotal,
+        sale_discount_allocated: saleDiscountAllocated,
         unit_cost: costKnown ? cogs / quantity : null,
         movement_cost: null,
         cogs,
         gross_profit: grossProfit,
-        gross_margin_percent: costKnown && lineTotal !== null && lineTotal > 0 ? (grossProfit / lineTotal) * 100 : null,
+        gross_margin_percent: costKnown && attributedLineTotal !== null && attributedLineTotal > 0 ? (grossProfit / attributedLineTotal) * 100 : null,
         cost_source: costKnown ? 'sale_item_snapshot' : 'missing',
-        profit_status: costKnown && lineTotal !== null ? 'estimated' : 'incomplete',
+        profit_status: costKnown && attributedLineTotal !== null ? 'estimated' : 'incomplete',
         discount_allocation_status: lineRevenueAllocations.status
       });
     });

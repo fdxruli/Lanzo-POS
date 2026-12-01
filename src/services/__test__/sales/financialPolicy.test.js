@@ -94,6 +94,132 @@ describe('financialPolicy cost snapshots', () => {
     });
   });
 
+  it('treats an explicitly recorded zero sale discount as no global allocation', () => {
+    const allocation = getSaleLineRevenueAllocations({
+      discountTotal: 0,
+      items: [{ id: 'line-1', lineTotal: 12.34, quantity: 1 }]
+    });
+    expect(allocation).toMatchObject({ status: 'none', unallocatedDiscountCents: 0 });
+    expect(allocation.amounts.map((amount) => Number(amount.toString()))).toEqual([12.34]);
+  });
+
+  it('does not infer no discount from missing historical discount evidence', () => {
+    const allocation = getSaleLineRevenueAllocations({
+      total: 90,
+      items: [{ id: 'line-1', lineTotal: 90, quantity: 1 }]
+    });
+    expect(allocation).toMatchObject({ status: 'unknown', unallocatedDiscountCents: null });
+    expect(allocation.amounts).toEqual([null]);
+  });
+
+  it('keeps global profit confirmed when the sale total and all captured costs are known but line allocation is not', () => {
+    const summary = summarizeFinancialSales([{
+      id: 'sale-unknown-allocation-known-cost',
+      status: 'closed',
+      subtotal: 100,
+      discountTotal: 10,
+      total: 90,
+      items: [
+        { id: 'line-a', quantity: 1, lineTotal: 60, cost: 30 },
+        { id: 'line-b', quantity: 1, lineTotal: 40, cost: 10 }
+      ]
+    }]);
+
+    expect(summary).toMatchObject({
+      totalRevenue: 90,
+      totalDiscounts: 10,
+      hasUnknownSaleDiscountEvidence: false,
+      totalCost: 40,
+      grossProfit: 50,
+      confirmedRevenue: 90,
+      confirmedCost: 40,
+      confirmedProfit: 50,
+      unconfirmedRevenue: 0,
+      missingCostItems: 0,
+      hasMissingCosts: false,
+      hasUnknownRevenueAttribution: true,
+      unknownRevenueAttributionSales: 1
+    });
+  });
+
+  it('keeps cost uncertainty independent from a known discount allocation', () => {
+    const summary = summarizeFinancialSales([{
+      status: 'closed',
+      subtotal: 100,
+      discountTotal: 5,
+      lineDiscountTotal: 0,
+      saleDiscount: { amount: 5 },
+      total: 95,
+      items: [{ id: 'line-a', quantity: 1, lineSubtotal: 100, lineTotal: 100, cost: null }]
+    }]);
+
+    expect(summary).toMatchObject({
+      totalRevenue: 95,
+      unconfirmedRevenue: 95,
+      missingCostItems: 1,
+      hasMissingCosts: true,
+      hasUnknownRevenueAttribution: false
+    });
+  });
+
+  it('records the known sale total and actual missing-cost quantity when both evidence dimensions are incomplete', () => {
+    const summary = summarizeFinancialSales([{
+      status: 'closed',
+      total: 90,
+      discountTotal: 10,
+      items: [
+        { id: 'line-a', quantity: 1, lineTotal: 60, cost: 30 },
+        { id: 'line-b', quantity: 2, lineTotal: 40, cost: null }
+      ]
+    }]);
+
+    expect(summary).toMatchObject({
+      totalRevenue: 90,
+      unconfirmedRevenue: 90,
+      missingCostItems: 2,
+      hasMissingCosts: true,
+      hasUnknownRevenueAttribution: true,
+      unknownRevenueAttributionSales: 1
+    });
+  });
+
+  it('keeps a missing recorded sale total unknown while retaining independently known costs', () => {
+    const summary = summarizeFinancialSales([
+      {
+        status: 'closed',
+        items: [
+          { id: 'legacy-a', quantity: 1, lineTotal: 60, cost: 30 },
+          { id: 'legacy-b', quantity: 1, lineTotal: 40, cost: 10 }
+        ]
+      },
+      {
+        status: 'closed',
+        total: 25,
+        discountTotal: 0,
+        items: [{ id: 'known-line', quantity: 1, lineTotal: 25, cost: 5 }]
+      }
+    ]);
+
+    expect(summary).toMatchObject({
+      totalRevenue: 25,
+      totalCost: 45,
+      confirmedCost: 45,
+      confirmedRevenue: 25,
+      confirmedProfit: 20,
+      hasMissingCosts: false,
+      hasUnknownRevenueAttribution: true,
+      unknownRevenueAttributionSales: 1,
+      hasUnknownSaleRevenue: true,
+      unknownSaleRevenueSales: 1,
+      grossProfit: null,
+      confirmedMarginPct: null,
+      hasUnknownSaleDiscountEvidence: true,
+      unknownSaleDiscountSales: 1,
+      totalDiscounts: null,
+      knownDiscountTotal: 0
+    });
+  });
+
   it('uses stable line identities to distribute residual cents', () => {
     const sale = {
       discountTotal: 0.01,

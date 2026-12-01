@@ -26,7 +26,9 @@ const createEmptyStats = () => ({
   totalNetProfit: 0,
   totalOrders: 0,
   inventoryValue: null,
-  hasMissingCosts: false
+  hasMissingCosts: false,
+  hasUnknownRevenueAttribution: false,
+  hasUnknownSaleRevenue: false
 });
 
 const activeStatsWorkers = new Set();
@@ -90,7 +92,15 @@ async function persistDailyStatsForSale(sale) {
     profit: Money.toNumber(Money.add(existingDay.profit || 0, saleDayStat.profit || 0)),
     orders: (existingDay.orders || 0) + (saleDayStat.orders || 0),
     itemsSold: Number(Money.add(existingDay.itemsSold || 0, saleDayStat.itemsSold || 0).round(3).toString()),
-    hasMissingCosts: Boolean(existingDay.hasMissingCosts || saleDayStat.hasMissingCosts)
+    hasMissingCosts: Boolean(existingDay.hasMissingCosts || saleDayStat.hasMissingCosts),
+    hasUnknownRevenueAttribution: Boolean(
+      existingDay.hasUnknownRevenueAttribution || saleDayStat.hasUnknownRevenueAttribution
+    ),
+    unknownRevenueAttributionSales: (existingDay.unknownRevenueAttributionSales || 0)
+      + (saleDayStat.unknownRevenueAttributionSales || 0),
+    hasUnknownSaleRevenue: Boolean(existingDay.hasUnknownSaleRevenue || saleDayStat.hasUnknownSaleRevenue),
+    unknownSaleRevenueSales: (existingDay.unknownSaleRevenueSales || 0)
+      + (saleDayStat.unknownSaleRevenueSales || 0)
   };
   Object.assign(mergedDay, getFinancialQuality(mergedDay.validRevenue || 0, mergedDay.unconfirmedRevenue || 0));
 
@@ -122,6 +132,8 @@ export const useStatsStore = create((unsafeSet, get) => {
       let totalItemsSold = Money.init(0);
       let totalOrders = 0;
       let hasMissingCosts = false;
+      let hasUnknownRevenueAttribution = false;
+      let hasUnknownSaleRevenue = false;
 
       dailyStats.forEach((day) => {
         totalRevenue = Money.add(totalRevenue, day.revenue || 0);
@@ -129,6 +141,8 @@ export const useStatsStore = create((unsafeSet, get) => {
         totalItemsSold = Money.add(totalItemsSold, day.itemsSold || 0);
         totalOrders += day.orders || 0;
         hasMissingCosts = hasMissingCosts || Boolean(day.hasMissingCosts);
+        hasUnknownRevenueAttribution = hasUnknownRevenueAttribution || Boolean(day.hasUnknownRevenueAttribution);
+        hasUnknownSaleRevenue = hasUnknownSaleRevenue || Boolean(day.hasUnknownSaleRevenue);
       });
 
       set((state) => ({
@@ -138,7 +152,9 @@ export const useStatsStore = create((unsafeSet, get) => {
           totalNetProfit: totalNetProfit.round(2).toNumber(),
           totalOrders,
           totalItemsSold: Number(totalItemsSold.round(3).toString()),
-          hasMissingCosts
+          hasMissingCosts,
+          hasUnknownRevenueAttribution,
+          hasUnknownSaleRevenue
         }
       }));
     } catch (error) {
@@ -206,6 +222,8 @@ export const useStatsStore = create((unsafeSet, get) => {
       let totalItemsSold = Money.init(0);
       let totalOrders = 0;
       let hasMissingCosts = false;
+      let hasUnknownRevenueAttribution = false;
+      let hasUnknownSaleRevenue = false;
 
       (dailyStats || []).forEach((day) => {
         totalRevenue = Money.add(totalRevenue, day.revenue || 0);
@@ -213,6 +231,8 @@ export const useStatsStore = create((unsafeSet, get) => {
         totalItemsSold = Money.add(totalItemsSold, day.itemsSold || 0);
         totalOrders += (day.orders || 0);
         hasMissingCosts = hasMissingCosts || Boolean(day.hasMissingCosts);
+        hasUnknownRevenueAttribution = hasUnknownRevenueAttribution || Boolean(day.hasUnknownRevenueAttribution);
+        hasUnknownSaleRevenue = hasUnknownSaleRevenue || Boolean(day.hasUnknownSaleRevenue);
       });
 
       const inventoryValue = await workerPromise;
@@ -224,7 +244,9 @@ export const useStatsStore = create((unsafeSet, get) => {
           totalOrders,
           totalItemsSold: totalItemsSold.round(3).toNumber(),
           inventoryValue,
-          hasMissingCosts
+          hasMissingCosts,
+          hasUnknownRevenueAttribution,
+          hasUnknownSaleRevenue
         },
         isLoading: false
       });
@@ -283,7 +305,11 @@ export const useStatsStore = create((unsafeSet, get) => {
         totalOrders: currentStats.totalOrders + (saleDayStat.orders || 0),
         totalItemsSold: Number(Money.add(currentStats.totalItemsSold, saleDayStat.itemsSold).round(3).toString()),
         inventoryValue: newInventoryValue,
-        hasMissingCosts: Boolean(currentStats.hasMissingCosts || saleDayStat.hasMissingCosts)
+        hasMissingCosts: Boolean(currentStats.hasMissingCosts || saleDayStat.hasMissingCosts),
+        hasUnknownRevenueAttribution: Boolean(
+          currentStats.hasUnknownRevenueAttribution || saleDayStat.hasUnknownRevenueAttribution
+        ),
+        hasUnknownSaleRevenue: Boolean(currentStats.hasUnknownSaleRevenue || saleDayStat.hasUnknownSaleRevenue)
       };
 
       set({ stats: newStats });
