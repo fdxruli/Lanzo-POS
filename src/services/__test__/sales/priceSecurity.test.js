@@ -8,9 +8,10 @@ const depsFor = (product, pricing = { unitPrice: 80, exactTotal: 80 }) => ({
     Logger: { warn: vi.fn() }
 });
 
-const run = (itemsToProcess, total, deps) => normalizeAndValidatePricing({
+const run = (itemsToProcess, total, deps, options = {}) => normalizeAndValidatePricing({
     itemsToProcess,
     total,
+    ...options,
     loadData: deps.loadData,
     queryBatchesByProductIdAndActive: deps.queryBatchesByProductIdAndActive,
     STORES: { MENU: 'menu' },
@@ -50,6 +51,32 @@ describe('normalizeAndValidatePricing', () => {
         const deps = depsFor({ id: 'prod-1', price: 80, cost: 4, batchManagement: { enabled: false } }, { unitPrice: 80, exactTotal: 80 });
 
         await expect(run(items, 80.01, deps)).rejects.toThrow();
+    });
+
+    it.each([
+        ['inactivo', { isActive: false }],
+        ['archivado', { deletedAt: '2026-11-30T00:00:00.000Z' }],
+        ['inactivo con campo Cloud', { is_active: false }]
+    ])('rechaza el producto %s aunque no controle inventario', async (_label, state) => {
+        const items = [{ id: 'prod-1', name: 'Producto 1', quantity: 1, price: 80 }];
+        const deps = depsFor({
+            id: 'prod-1', price: 80, cost: 4, trackStock: false,
+            batchManagement: { enabled: false }, ...state
+        }, { unitPrice: 80, exactTotal: 80 });
+
+        await expect(run(items, 80, deps)).rejects.toThrow('ya no está disponible');
+    });
+
+    it('deja que Cloud valide el estado del producto en el escritor PostgreSQL', async () => {
+        const items = [{ id: 'prod-1', name: 'Producto 1', quantity: 1, price: 80 }];
+        const deps = depsFor({
+            id: 'prod-1', price: 80, cost: 4, isActive: false,
+            batchManagement: { enabled: false }
+        }, { unitPrice: 80, exactTotal: 80 });
+
+        await run(items, 80, deps, { validateProductAvailability: false });
+
+        expect(items[0].price).toBe(80);
     });
 
     it('usa product.price y conserva batch.cost para un lote fisico', async () => {

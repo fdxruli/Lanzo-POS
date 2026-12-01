@@ -158,6 +158,7 @@ export const normalizeAndValidatePricing = async ({
     itemsToProcess,
     total,
     saleDiscount = null,
+    validateProductAvailability = true,
     loadData,
     queryBatchesByProductIdAndActive,
     STORES,
@@ -194,6 +195,16 @@ export const normalizeAndValidatePricing = async ({
 
         if (!dbProduct) {
             throw new Error(`SEGURIDAD: El producto "${item.name}" (ID: ${realId}) no existe en la BD.`);
+        }
+        if (validateProductAvailability && (
+            dbProduct.isActive === false
+            || dbProduct.is_active === false
+            || dbProduct.deletedAt
+            || dbProduct.deleted_at
+            || dbProduct.deletedTimestamp
+            || dbProduct.deleted_timestamp
+        )) {
+            throw new Error(`El producto "${item.name}" ya no está disponible para la venta.`);
         }
 
         const pricing = resolveAuthoritativePricing(dbProduct, item, calculatePricingDetails);

@@ -553,6 +553,10 @@ export const processSaleCore = async ({
                 itemsToProcess,
                 total,
                 saleDiscount,
+                // Local/Free trusts the refreshed local catalog status. Cloud
+                // checks availability in its PostgreSQL writer, not a possibly
+                // stale local directory snapshot.
+                validateProductAvailability: !cloudCashierDecision?.useCloud,
                 loadData,
                 queryBatchesByProductIdAndActive,
                 STORES,
