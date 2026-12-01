@@ -9,7 +9,7 @@ import { isCommercialVariantLine } from '../products/commercialVariants';
 const TABLE_RESERVATION_SOURCE = 'table';
 const EPSILON = 0.00001;
 const CAPTURED_ZERO_COST_SOURCES = new Set([
-    'receipt', 'catalog_at_receipt', 'catalog_at_sale', 'lot_at_sale', 'inventory_movement'
+    'receipt', 'catalog_at_receipt', 'catalog_at_sale', 'lot_at_sale'
 ]);
 
 const normalizeRecordedCost = (value, costSource = null) => {

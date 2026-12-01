@@ -53,7 +53,7 @@ export const isMissingUnitCost = (cost) => {
 const hasCapturedZeroCost = (item = {}) => {
   if (item.costCapturedAtSale === true || item.cost_captured_at_sale === true) return true;
   const source = item.costSource ?? item.cost_source;
-  return ['receipt', 'catalog_at_receipt', 'catalog_at_sale', 'lot_at_sale', 'inventory_movement']
+  return ['receipt', 'catalog_at_receipt', 'catalog_at_sale', 'lot_at_sale']
     .includes(String(source || '').toLowerCase());
 };
 

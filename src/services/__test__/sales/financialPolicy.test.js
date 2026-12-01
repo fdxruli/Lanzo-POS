@@ -6,6 +6,7 @@ describe('financialPolicy cost snapshots', () => {
     expect(isMissingUnitCost(0)).toBe(true);
     expect(isMissingUnitCost('0.00')).toBe(true);
     expect(getLineCostSnapshot({ cost: 0 }).isKnown).toBe(false);
+    expect(getLineCostSnapshot({ cost: 0, costSource: 'inventory_movement' }).isKnown).toBe(false);
     expect(getLineCostSnapshot({ cost: 0, costCapturedAtSale: true })).toMatchObject({ amount: 0, isKnown: true });
     expect(getLineCostSnapshot({ inventoryCostTotal: 0 }).isKnown).toBe(true);
   });
