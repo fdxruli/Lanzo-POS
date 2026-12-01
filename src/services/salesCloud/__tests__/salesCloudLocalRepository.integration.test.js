@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const runtime = vi.hoisted(() => ({ database: null }));
+const runtime = vi.hoisted(() => ({ database: null, open: null, actorListeners: new Set() }));
 vi.mock('../../db/dexie', () => ({
   STORES: {
     SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches',
@@ -14,7 +14,7 @@ vi.mock('../../db/dexie', () => ({
     table: (name) => runtime.database.table(name),
     transaction: (...args) => runtime.database.transaction(...args),
     isOpen: () => runtime.database.isOpen(),
-    open: () => runtime.database.open()
+    open: () => runtime.open ? runtime.open() : runtime.database.open()
   }
 }));
 vi.mock('../../supabase', () => ({ getStableDeviceId: vi.fn() }));
@@ -23,7 +23,10 @@ vi.mock('../../products/productSyncHandler', () => ({ pullCatalogChanges: vi.fn(
 vi.mock('../salesCloudRepository', () => ({ salesCloudRepository: {} }));
 vi.mock('../../auth/actorRuntimeController', () => ({ actorRuntimeController: {
   getState: () => ({ status: 'locked', reason: 'test' }),
-  subscribe: () => () => {}
+  subscribe: (listener) => {
+    runtime.actorListeners.add(listener);
+    return () => runtime.actorListeners.delete(listener);
+  }
 } }));
 vi.mock('../../cash/cashRepository', () => ({ cashRepository: {} }));
 vi.mock('../../db/layaways', () => ({ layawayRepository: {} }));
@@ -76,7 +79,7 @@ const qa10Payments = [
 beforeEach(async () => {
   runtime.database = new Dexie(`sales-cloud-3b-${crypto.randomUUID()}`);
   runtime.database.version(1).stores({
-    sales: 'id, status, timestamp, cash_session_id, cloudSaleId', menu: 'id', product_batches: 'id, productId',
+    sales: 'id, status, timestamp, cash_session_id, cloudSaleId, customerId', menu: 'id', product_batches: 'id, productId',
     transaction_log: 'id', sync_cache: 'key', movimientos_caja: 'id, cash_session_id',
     deleted_sales: 'id, deletedAt', waste_logs: 'id, timestamp', layaways: 'id', customer_ledger: 'id',
     sync_outbox: 'id, entityType', inventory_events: 'id', customers: 'id', cajas: 'id'
@@ -90,6 +93,72 @@ afterEach(async () => {
 });
 
 describe('Confirmed Cloud checkout projection', () => {
+  it('abandona una apertura tardía sin escribir en el negocio sustituto', async () => {
+    const original = runtime.database;
+    const replacement = new Dexie(`sales-cloud-replacement-${crypto.randomUUID()}`);
+    replacement.version(1).stores({ sales: 'id', transaction_log: 'id' });
+    await replacement.open();
+    await replacement.table('sales').put({ id: 'sentinel' });
+    original.close();
+    let releaseOpen;
+    runtime.open = () => new Promise(resolve => { releaseOpen = resolve; });
+    const actorHandle = { assertCurrent: () => {
+      if (runtime.database !== original) throw new Error('ACTOR_CONTEXT_STALE');
+    } };
+    try {
+      const { responsePayload } = makeFixture({ payments: qa10Payments });
+      const projection = salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+        response: responsePayload.children[0], actorHandle
+      });
+      runtime.database = replacement;
+      releaseOpen();
+      await expect(projection).rejects.toThrow('ACTOR_CONTEXT_STALE');
+      expect(await replacement.table('sales').toArray()).toEqual([{ id: 'sentinel' }]);
+      expect(await replacement.table('transaction_log').count()).toBe(0);
+    } finally {
+      runtime.open = null;
+      runtime.database = original;
+      await replacement.delete();
+    }
+  });
+
+  it('aborta la escritura Dexie al invalidarse el actor durante la transacción', async () => {
+    const initialListenerCount = runtime.actorListeners.size;
+    let sameActor = true;
+    const actorHandle = { assertCurrent: () => {
+      if (!sameActor) throw new Error('ACTOR_CONTEXT_STALE');
+    } };
+    runtime.database.table('sales').hook('creating', () => {
+      sameActor = false;
+      for (const listener of runtime.actorListeners) listener();
+    });
+    const { responsePayload } = makeFixture({ payments: qa10Payments });
+    await expect(salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+      response: responsePayload.children[0], actorHandle
+    })).rejects.toThrow();
+    expect(await runtime.database.table('sales').get('local-sale-3b')).toBeUndefined();
+    expect(await runtime.database.table('transaction_log').count()).toBe(0);
+    expect(runtime.actorListeners.size).toBe(initialListenerCount);
+  });
+
+  it('proyecta el cliente y la partida confirmados, incluido el índice local', async () => {
+    const { responsePayload } = makeFixture({ payments: qa10Payments, balance: '10' });
+    const response = {
+      ...responsePayload.children[0],
+      items: [{ id: 'line-confirmed', product_id: 'confirmed', quantity: 2, unit_price: '35', unit_cost: '7', batch_id: null }]
+    };
+    const saved = await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+      localSale: { customerId: 'draft-customer', customerName: 'Otro cliente', items: [{ id: 'draft-product' }] },
+      response
+    });
+    expect(saved).toMatchObject({
+      customerId: 'customer-3b', customerName: null,
+      items: [{ productId: 'confirmed', quantity: 2, price: '35', cost: '7', batchId: null }]
+    });
+    expect(await runtime.database.table('sales').where('customerId').equals('customer-3b').primaryKeys())
+      .toEqual(['local-sale-3b']);
+  });
+
   it('recovery of a committed sale twice stores one transaction and never changes stock, lots or cash', async () => {
     const inventory = { id: 'pizza', stock: 7 };
     const batch = { id: 'b1', productId: 'pizza', quantity: 7 };

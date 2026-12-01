@@ -1,5 +1,8 @@
 # LOY-00.3 · Integridad comercial y financiera
 
+**Cierre de activación del 1 de diciembre de 2026.** Los PR #614 a #617 completaron la activación de las migraciones `20261129143225`, `20261201110000` y `20261201145040`. El ledger productivo registró 375 versiones. El dictamen histórico de este informe describe el estado observado en su fecha de emisión. El cierre está documentado en [Migraciones canónicas de producción](../SUPABASE_CANONICAL_PRODUCTION_MIGRATIONS.md).
+
+
 ## Estado de esta intervención
 
 - **Dictamen:** CONDITIONAL READY FOR MERGE — BLOCK 02. Los checks focalizados y los workflows aplicables pasaron; PR127 y el diferencial repetido de BASE/candidato no encontraron regresiones nuevas. La activación LOY-00.2 permanece pendiente por la condición operativa documentada.

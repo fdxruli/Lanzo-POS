@@ -1,3 +1,4 @@
+import { bindActorTransaction } from '../auth/bindActorTransaction';
 import { generateID } from '../utils';
 import { db, STORES } from './dexie';
 import { DatabaseError, DB_ERROR_CODES } from './utils';
@@ -18,6 +19,11 @@ const isCashPaymentMethod = (paymentMethod) => (
     ['efectivo', 'cash'].includes(String(paymentMethod || '').trim().toLowerCase())
 );
 
+const isLocalCreditNote = (sale) => sale?.paymentMethod === 'fiado'
+    && [undefined, 'closed'].includes(sale.status)
+    && (!sale.cloudSaleId || sale.sourceMode === 'shadow')
+    && !['cloud', 'cloud_committed'].includes(sale.sourceMode || sale.source_mode);
+
 export const customerCreditRepository = {
     /**
      * Registra un abono de forma atómica.
@@ -29,7 +35,7 @@ export const customerCreditRepository = {
         const amountSafe = Money.init(amount);
         const isCashPayment = isCashPaymentMethod(paymentMethod);
 
-        if (amountSafe.lte(0)) {
+        if (amountSafe.lte(0) || !amountSafe.eq(amountSafe.round(2))) {
             throw new Error("El monto del abono debe ser estrictamente mayor a 0.");
         }
 
@@ -40,6 +46,7 @@ export const customerCreditRepository = {
             );
         }
 
+        actorHandle?.assertCurrent('customer_payments');
         return await db.transaction('rw', [
             db.table(STORES.CUSTOMERS),
             db.table(STORES.CUSTOMER_LEDGER),
@@ -47,10 +54,15 @@ export const customerCreditRepository = {
             db.table(STORES.MOVIMIENTOS_CAJA),
             db.table(STORES.SALES)
         ], async (tx) => {
+            bindActorTransaction(tx, actorHandle);
             actorHandle?.assertCurrent('customer_payments');
-            const customer = await db.table(STORES.CUSTOMERS).get(customerId);
+            const customer = await tx.table(STORES.CUSTOMERS).get(customerId);
             if (!customer) {
                 throw new DatabaseError(DB_ERROR_CODES.NOT_FOUND, `Cliente ${customerId} no existe.`);
+            }
+
+            if (customer.financialSource === 'cloud') {
+                throw new Error('CUSTOMER_PAYMENT_CLOUD_AUTHORITY');
             }
 
             let cashMutationContext = {};
@@ -92,45 +104,41 @@ export const customerCreditRepository = {
             // Resolve and persist the sale allocation so a future cancellation
             // can identify which tender was collected against each Fiado sale.
             const resolvedAllocations = [];
-            if (allocations && allocations.length > 0) {
-                let totalAllocated = Money.init(0);
-                for (const alloc of allocations) {
-                    totalAllocated = Money.add(totalAllocated, alloc.amountApplied);
-                }
+            const customerSales = await tx.table(STORES.SALES).where('customerId').equals(customerId).sortBy('timestamp');
+            const pendingSales = customerSales.filter(sale => isLocalCreditNote(sale) && Money.init(sale.saldoPendiente).gt(0));
+            const noteBalance = pendingSales.reduce((sum, sale) => Money.add(sum, sale.saldoPendiente), Money.init(0));
+            let remainingAmount = amountSafe;
 
-                // Prevenir que la suma de asignaciones exceda el abono reportado
-                if (totalAllocated.gt(amountSafe)) {
-                    throw new Error("La suma de las asignaciones excede el abono total.");
-                }
-
-                for (const alloc of allocations) {
-                    const sale = await db.table(STORES.SALES).get(alloc.saleId);
-                    if (sale && sale.saldoPendiente > 0) {
-                        const amountToApply = Money.init(alloc.amountApplied);
-                        const currentSaldo = Money.init(sale.saldoPendiente);
-                        const finalAmountToApply = amountToApply.gt(currentSaldo) ? currentSaldo : amountToApply;
-                        if (finalAmountToApply.gt(0)) {
-                            resolvedAllocations.push({ saleId: sale.id, amountApplied: Money.toExactString(finalAmountToApply) });
-                        }
+            if (allocations?.length > 0) {
+                const salesById = new Map(pendingSales.map(sale => [sale.id, sale]));
+                for (const allocation of allocations) {
+                    const sale = salesById.get(allocation.saleId);
+                    const applied = Money.init(allocation.amountApplied);
+                    if (!sale || applied.lte(0) || !applied.eq(applied.round(2))
+                        || applied.gt(Money.init(sale.saldoPendiente)) || applied.gt(remainingAmount)) {
+                        throw new Error('CUSTOMER_PAYMENT_INVALID_ALLOCATION');
                     }
+                    salesById.delete(sale.id);
+                    remainingAmount = remainingAmount.minus(applied);
+                    resolvedAllocations.push({ saleId: sale.id, amountApplied: Money.toExactString(applied) });
                 }
             } else {
-                let remainingAmount = amountSafe;
-                const pendingSales = await db.table(STORES.SALES)
-                    .where('customerId').equals(customerId)
-                    .and(s => s.paymentMethod === 'fiado' && s.saldoPendiente > 0)
-                    .sortBy('timestamp'); // Ascendente
-
                 for (const sale of pendingSales) {
                     if (remainingAmount.lte(0)) break;
+                    const balance = Money.init(sale.saldoPendiente);
+                    const applied = remainingAmount.lt(balance) ? remainingAmount : balance;
+                    if (!applied.eq(applied.round(2))) throw new Error('CUSTOMER_PAYMENT_INVALID_ALLOCATION');
+                    remainingAmount = remainingAmount.minus(applied);
+                    resolvedAllocations.push({ saleId: sale.id, amountApplied: Money.toExactString(applied) });
+                }
+            }
 
-                    const currentSaldo = Money.init(sale.saldoPendiente);
-                    const amountToApply = remainingAmount.gte(currentSaldo) ? currentSaldo : remainingAmount;
-                    if (amountToApply.gt(0)) {
-                        resolvedAllocations.push({ saleId: sale.id, amountApplied: Money.toExactString(amountToApply) });
-                    }
-
-                    remainingAmount = Money.subtract(remainingAmount, amountToApply);
+            if (remainingAmount.gt(0)) {
+                const cloudBalance = customerSales
+                    .filter(sale => sale.sourceMode === 'cloud_committed' || sale.source_mode === 'cloud_committed')
+                    .reduce((sum, sale) => Money.add(sum, sale.saldoPendiente), Money.init(0));
+                if (remainingAmount.gt(currentDebtSafe.minus(noteBalance).minus(cloudBalance))) {
+                    throw new Error('CUSTOMER_PAYMENT_UNRECONCILED_ALLOCATION');
                 }
             }
 
@@ -161,7 +169,7 @@ export const customerCreditRepository = {
             // 3. Insertar el movimiento inmutable del ledger con la asignación
             // y el vínculo de caja disponibles para auditoría futura.
             actorHandle?.assertCurrent('customer_payments');
-            await db.table(STORES.CUSTOMER_LEDGER).add({
+            await tx.table(STORES.CUSTOMER_LEDGER).add({
                 id: ledgerId,
                 customerId,
                 type: 'PAYMENT',
@@ -170,6 +178,7 @@ export const customerCreditRepository = {
                 note,
                 timestamp,
                 allocations: resolvedAllocations,
+                ...(remainingAmount.gt(0) ? { historicalUnallocatedAmount: Money.toExactString(remainingAmount) } : {}),
                 cashSessionId: cashMovement ? cajaId : null,
                 cashMovementId: cashMovement?.id || null
             });
@@ -177,7 +186,7 @@ export const customerCreditRepository = {
             // 4. Actualizar deuda del cliente y los saldos/tenders de cada nota
             const newDebtSafe = Money.subtract(currentDebtSafe, amountSafe);
             actorHandle?.assertCurrent('customer_payments');
-            await db.table(STORES.CUSTOMERS).update(customerId, {
+            await tx.table(STORES.CUSTOMERS).update(customerId, {
                 debt: Money.toExactString(newDebtSafe),
                 financialSource: 'local',
                 debtCents: normalizeCustomerDebtCents(newDebtSafe),
@@ -185,8 +194,8 @@ export const customerCreditRepository = {
             });
 
             for (const allocation of resolvedAllocations) {
-                const sale = await db.table(STORES.SALES).get(allocation.saleId);
-                if (!sale) continue;
+                const sale = await tx.table(STORES.SALES).get(allocation.saleId);
+                if (!sale) throw new Error('CUSTOMER_PAYMENT_INVALID_ALLOCATION');
                 const currentSaldo = Money.init(sale.saldoPendiente || 0);
                 const applied = Money.init(allocation.amountApplied);
                 const newSaldo = Money.subtract(currentSaldo, applied);
@@ -200,7 +209,7 @@ export const customerCreditRepository = {
                     cashMovementId: cashMovement?.id || null
                 };
                 actorHandle?.assertCurrent('customer_payments');
-                await db.table(STORES.SALES).put({
+                await tx.table(STORES.SALES).put({
                     ...sale,
                     saldoPendiente: Money.toNumber(newSaldo),
                     creditStatus: newSaldo.lte(0) ? 'PAGADO' : 'PARCIAL',

@@ -1,3 +1,4 @@
+import { bindActorTransaction } from '../auth/bindActorTransaction';
 import { db, STORES } from '../db/dexie';
 import { getCommittedStock, normalizeStock } from '../db/utils';
 import { cloudSaleToLocalSyncPatch, cloudSaleCreditBalancePatch } from './salesCloudMapper';
@@ -168,11 +169,11 @@ const cloudCancellationToLocalPatch = (cloudSale = {}, response = {}) => ({
   syncStatus: 'SYNCED'
 });
 
-const upsertCloudSaleCache = async ({ sale, items = [], payments = [], actorHandle = null }) => {
+const upsertCloudSaleCache = async ({ sale, items = [], payments = [], actorHandle = null, database = db }) => {
   if (!sale?.id) return null;
   actorHandle?.assertCurrent?.();
   const key = `${CLOUD_SALE_CACHE_PREFIX}${sale.id}`;
-  const existing = await db.table(STORES.SYNC_CACHE).get(key);
+  const existing = await database.table(STORES.SYNC_CACHE).get(key);
 
   const previous = existing?.value?.sale;
   if (previous && ((previous.source_mode && sale.source_mode && previous.source_mode !== sale.source_mode)
@@ -195,17 +196,45 @@ const upsertCloudSaleCache = async ({ sale, items = [], payments = [], actorHand
   };
 
   actorHandle?.assertCurrent?.();
-  await db.table(STORES.SYNC_CACHE).put(row);
+  await database.table(STORES.SYNC_CACHE).put(row);
   actorHandle?.assertCurrent?.();
   return row;
 };
 
+const projectFields = (row, fields) => Object.fromEntries(
+  Object.entries(fields).filter(([key]) => Object.hasOwn(row, key)).map(([key, target]) => [target, row[key]])
+);
+
+const projectCommittedItems = (items, localItems = []) => items.length === 0 ? localItems : items.map(item => {
+  const lineId = item.metadata?.lineId || item.id;
+  const localLine = lineId && localItems.find(line => (line.lineId || line.id) === lineId);
+  return {
+    ...localLine,
+    ...item,
+    ...projectFields(item, {
+      product_id: 'productId', product_name: 'name', unit_price: 'price', unit_cost: 'cost',
+      line_total: 'lineTotal', discount_amount: 'discountAmount', tax_amount: 'taxAmount',
+      batch_id: 'batchId', batch_sku: 'batchSku', batch_expiry_date: 'batchExpiryDate'
+    }),
+    ...(lineId ? { lineId } : {})
+  };
+});
+
 const buildLocalCloudCommittedSale = ({ localSale = {}, cloudSale = {}, items = [], response = {} }) => ({
   ...localSale,
+  ...projectFields(cloudSale, {
+    customer_id: 'customerId', customer_name: 'customerName', customer_phone: 'customerPhone',
+    subtotal: 'subtotal', discount_total: 'discountTotal', tax_total: 'taxTotal'
+  }),
+  ...(Object.hasOwn(cloudSale, 'customer_id') && cloudSale.customer_id !== localSale.customerId
+    ? {
+        customerName: cloudSale.customer_name ?? null,
+        customerPhone: cloudSale.customer_phone ?? null
+      } : {}),
   id: localSale.id || cloudSale.local_sale_id || cloudSale.id,
   timestamp: cloudSale.sold_at || cloudSale.soldAt || localSale.timestamp || nowIso(),
   soldAt: cloudSale.sold_at || cloudSale.soldAt || localSale.soldAt || null,
-  items: Array.isArray(localSale.items) && localSale.items.length > 0 ? localSale.items : items,
+  items: projectCommittedItems(items, localSale.items ?? []),
   total: String(cloudSale.total ?? localSale.total ?? 0),
   payments: cloudSalePaymentSnapshot({ response, cloudSale, localSale }),
   paymentMethod: cloudSale.payment_method || localSale.paymentMethod,
@@ -339,8 +368,8 @@ export const salesCloudLocalRepository = {
   },
 
   async saveCloudCommittedSaleSnapshot({ localSale = {}, response = {}, actorHandle = null, recoveryRead = false } = {}) {
+    actorHandle?.assertCurrent();
     await ensureOpen();
-
     actorHandle?.assertCurrent();
     const cloudSale = response.sale || {};
     const saleId = localSale.id || cloudSale.local_sale_id || cloudSale.id;
@@ -356,59 +385,37 @@ export const salesCloudLocalRepository = {
     await db.transaction(
       'rw',
       [db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG)],
-      async () => {
-        actorHandle?.assertCurrent();
-        const existing = await db.table(STORES.SALES).get(saleId);
+      async (transaction) => {
+        bindActorTransaction(transaction, actorHandle);
+        const existing = await transaction.table(STORES.SALES).get(saleId);
         actorHandle?.assertCurrent();
         if (isTerminalLocalSale(existing) || existing?.sourceMode === 'shadow' || existing?.cloudShadowIdempotencyKey) {
           throw new Error('CLOUD_SALE_LOCAL_AUTHORITY_CONFLICT');
         }
-        if (recoveryRead) {
-          const alreadyMapped = await db.table(STORES.SALES).where('cloudSaleId').equals(cloudSale.id).toArray();
+        {
+          const alreadyMapped = await transaction.table(STORES.SALES).where('cloudSaleId').equals(cloudSale.id).toArray();
           actorHandle?.assertCurrent();
           const existingKey = existing?.metadata?.ecommerceConversionKey || existing?.metadata?.idempotencyKey;
           const incomingKey = localSale.metadata?.ecommerceConversionKey || localSale.metadata?.idempotencyKey;
-          if (alreadyMapped.some(row => row.id !== saleId)
+          if ((cloudSale.local_sale_id && cloudSale.local_sale_id !== saleId)
+            || alreadyMapped.some(row => row.id !== saleId)
             || (existing?.cloudSaleId && existing.cloudSaleId !== cloudSale.id)
             || (existingKey && incomingKey && existingKey !== incomingKey)) throw new Error('CLOUD_SALE_RECOVERY_IDENTITY_CONFLICT');
         }
         if (existing?.sourceMode === 'cloud_committed'
-            && Number(existing.cloudServerVersion || 0) > Number(cloudSale.server_version || 0)) {
+            && ((isCancelledCloudSale(existing) && !isCancelledCloudSale(cloudSale))
+              || Number(existing.cloudServerVersion || 0) > Number(cloudSale.server_version || response.server_version || 0))) {
           if (recoveryRead) throw new Error('CLOUD_SALE_RECOVERY_LOCAL_VERSION_NEWER');
           localSnapshot = existing;
           return;
         }
         localSnapshot = buildLocalCloudCommittedSale({
-          localSale: {
-            ...existing, ...localSale,
-            ...(recoveryRead ? {
-              customerId: cloudSale.customer_id ?? null,
-              customerName: cloudSale.customer_name ?? null,
-              customerPhone: cloudSale.customer_phone ?? null,
-              subtotal: (cloudSale.subtotal === null || cloudSale.subtotal === undefined) ? undefined : String(cloudSale.subtotal),
-              discountTotal: (cloudSale.discount_total === null || cloudSale.discount_total === undefined) ? undefined : String(cloudSale.discount_total),
-              taxTotal: (cloudSale.tax_total === null || cloudSale.tax_total === undefined) ? undefined : String(cloudSale.tax_total),
-              items: items.map(item => ({
-                ...item,
-                productId: item.product_id,
-                name: item.product_name,
-                price: item.unit_price,
-                cost: item.unit_cost,
-                lineId: item.metadata?.lineId || item.id,
-                lineTotal: item.line_total,
-                discountAmount: item.discount_amount,
-                taxAmount: item.tax_amount,
-                batchId: item.batch_id,
-                batchSku: item.batch_sku,
-                batchExpiryDate: item.batch_expiry_date
-              }))
-            } : {})
-          }, cloudSale, items, response
+          localSale: { ...existing, ...localSale }, cloudSale, items, response
         });
         actorHandle?.assertCurrent();
-        await db.table(STORES.SALES).put(localSnapshot);
+        await transaction.table(STORES.SALES).put(localSnapshot);
 
-        const existingLog = await db.table(STORES.TRANSACTION_LOG)
+        const existingLog = await transaction.table(STORES.TRANSACTION_LOG)
           .filter((log) => (
             log?.type === 'CLOUD_SALE' &&
             (
@@ -420,7 +427,7 @@ export const salesCloudLocalRepository = {
           .first();
 
         actorHandle?.assertCurrent();
-        await db.table(STORES.TRANSACTION_LOG).put({
+        await transaction.table(STORES.TRANSACTION_LOG).put({
           id: existingLog?.id || deterministicLogId,
           type: 'CLOUD_SALE',
           status: 'COMPLETED',
@@ -443,15 +450,18 @@ export const salesCloudLocalRepository = {
     return localSnapshot;
   },
 
-  async markLocalSplitParentSettled({ parentOrderId, splitGroupId = null, childSaleIds = [] } = {}) {
+  async markLocalSplitParentSettled({ parentOrderId, splitGroupId = null, childSaleIds = [], actorHandle = null } = {}) {
     if (!parentOrderId) throw new Error('SPLIT_PARENT_ID_REQUIRED');
+    actorHandle?.assertCurrent();
     await ensureOpen();
+    actorHandle?.assertCurrent();
 
     return db.transaction(
       'rw',
       [db.table(STORES.SALES), db.table(STORES.MENU), db.table(STORES.PRODUCT_BATCHES)],
-      async () => {
-        const existing = await db.table(STORES.SALES).get(parentOrderId);
+      async (transaction) => {
+        bindActorTransaction(transaction, actorHandle);
+        const existing = await transaction.table(STORES.SALES).get(parentOrderId);
         if (!existing) throw new Error('SPLIT_PARENT_LOCAL_NOT_FOUND');
 
         if (existing.splitSettlementSource === 'cloud_committed' && existing.splitReservationReconciledAt) {
@@ -489,7 +499,9 @@ export const salesCloudLocalRepository = {
           syncStatus: 'SYNCED'
         };
 
-        await db.table(STORES.SALES).update(parentOrderId, patch);
+        actorHandle?.assertCurrent();
+        await transaction.table(STORES.SALES).update(parentOrderId, patch);
+        actorHandle?.assertCurrent();
         return { ...existing, ...patch };
       }
     );
@@ -522,12 +534,14 @@ export const salesCloudLocalRepository = {
   },
 
   async applyCloudSalesPayload(response = {}, { actorHandle = null } = {}) {
+    actorHandle?.assertCurrent();
     await ensureOpen();
     const sales = Array.isArray(response.sales) ? response.sales : (response.sale ? [response.sale] : []);
     const items = Array.isArray(response.items) ? response.items : [];
     const payments = Array.isArray(response.payments) ? response.payments : [];
     actorHandle?.assertCurrent?.();
-    return db.transaction('rw', [STORES.SYNC_CACHE, STORES.SALES], async () => {
+    return db.transaction('rw', [STORES.SYNC_CACHE, STORES.SALES], async (transaction) => {
+      bindActorTransaction(transaction, actorHandle);
       let cached = 0;
       let patchedLocal = 0;
       actorHandle?.assertCurrent?.();
@@ -539,12 +553,12 @@ export const salesCloudLocalRepository = {
         payment?.sale_id === sale.id || payment?.saleId === sale.id
         || (!(payment?.sale_id || payment?.saleId) && sales.length === 1 && response.sale?.id === sale.id)
       )), { saleId: sale.id });
-      if (await upsertCloudSaleCache({ sale, items: saleItems, payments: salePayments, actorHandle })) cached += 1;
+      if (await upsertCloudSaleCache({ sale, items: saleItems, payments: salePayments, actorHandle, database: transaction })) cached += 1;
 
       const localSaleId = getLocalSaleId(sale);
       if (!localSaleId) continue;
 
-      const localSale = await db.table(STORES.SALES).get(localSaleId);
+      const localSale = await transaction.table(STORES.SALES).get(localSaleId);
       if (!localSale) continue;
       // Shadow cache is a projection. A pull (including an older snapshot)
       // never amends the Local sale, its tender, or its compensation receipt.
@@ -565,7 +579,7 @@ export const salesCloudLocalRepository = {
       if (localSale.sourceMode === 'cloud_committed' && isCloudCommitted(sale) && !saleIsCancelled) {
         if (salePayments.length > 0 || Object.hasOwn(sale, 'current_balance_due')) {
           actorHandle?.assertCurrent?.();
-          await db.table(STORES.SALES).update(localSaleId, {
+          await transaction.table(STORES.SALES).update(localSaleId, {
             ...(Object.hasOwn(sale, 'current_balance_due') ? cloudSaleCreditBalancePatch(sale) : {}),
             cloudServerVersion: Number(sale.server_version || 0),
             ...(salePayments.length > 0 ? { payments: salePayments } : {}),
@@ -583,7 +597,7 @@ export const salesCloudLocalRepository = {
       if (salePayments.length > 0) patch.payments = salePayments;
 
       actorHandle?.assertCurrent?.();
-      await db.table(STORES.SALES).update(localSaleId, patch);
+      await transaction.table(STORES.SALES).update(localSaleId, patch);
       actorHandle?.assertCurrent?.();
       patchedLocal += 1;
       }

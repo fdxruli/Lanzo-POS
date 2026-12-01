@@ -1,3 +1,4 @@
+import { isCustomerVisible } from '../customers/customerMapper';
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
 import { isPharmacyCloudAuthorityRequired, POS_SYNC_STORES } from '../sync/syncConstants';
 import { buildShadowSaleRecord } from '../salesCloud/salesShadowEvents';
@@ -203,7 +204,7 @@ const loadBatchesCacheByProduct = async (affectedProductIds, tableBatches) => {
     return batchesCacheMap;
 };
 
-const applyBatchDeductions = async ({ deductions = [], batchesCacheMap, tableBatches }) => {
+const applyBatchDeductions = async ({ deductions = [], batchesCacheMap, tableBatches, tableMenu }) => {
     for (const deduction of deductions || []) {
         const quantity = normalizeStock(deduction?.quantity);
         if (quantity <= 0) continue;
@@ -219,6 +220,12 @@ const applyBatchDeductions = async ({ deductions = [], batchesCacheMap, tableBat
             throw buildInventoryError(
                 `CRITICAL_BATCH_NOT_FOUND: El lote ${deduction.batchId} no existe.`
             );
+        }
+
+        const product = await tableMenu.get(deduction.productId);
+        if (batch.productId !== deduction.productId || batch.isActive === false
+            || batch.status === 'inactive' || isBatchExpiredForSale(batch, product)) {
+            throw buildInventoryError('BATCH_UNAVAILABLE:' + batch.id);
         }
 
         if (normalizeStock(batch.stock) < quantity) {
@@ -660,9 +667,16 @@ const processSaleWithinTransaction = async ({
         }
     }
 
+    if (sale.customerId && !isCustomerVisible(await tables.customers.get(sale.customerId))) {
+        throw new DatabaseError(DB_ERROR_CODES.VALIDATION_ERROR, 'CUSTOMER_UNAVAILABLE');
+    }
+    const ids = [...new Set((sale.items || []).map(getRealProductId).filter(Boolean))];
+    const products = await tables.menu.bulkGet(ids);
+    if (products.some(product => !product || product.isActive === false || product.is_active === false
+        || product.deletedAt || product.deleted_at || product.deletedTimestamp || product.deleted_timestamp)) {
+        throw buildInventoryError('SALE_PRODUCT_UNAVAILABLE');
+    }
     if (pharmacyCloudAuthority) {
-        const ids = (sale.items || []).map(item => item.parentId || item.productId || item.product_id || item.id);
-        const products = await tables.menu.bulkGet(ids.filter(Boolean));
         if (products.some(product => {
             const classification = getPharmacyClassification(product);
             return classification.recorded && classification.kind === 'medicine';
@@ -776,7 +790,8 @@ const processSaleWithinTransaction = async ({
     await applyBatchDeductions({
         deductions: authoritativeDeductions,
         batchesCacheMap,
-        tableBatches: tables.batches
+        tableBatches: tables.batches,
+        tableMenu: tables.menu
     });
 
     // ─ NUEVA LÓGICA: Registrar deltas en lugar de solo actualizar stock

@@ -169,6 +169,30 @@ describe('customerCreditRepository.processPayment', () => {
     expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(0);
   });
 
+  it.each([
+    ['saldo obsoleto', [{ saleId: 'sale-1', amountApplied: '11' }]],
+    ['nota repetida', [{ saleId: 'sale-1', amountApplied: '5' }, { saleId: 'sale-1', amountApplied: '5' }]],
+    ['otro cliente', [{ saleId: 'sale-2', amountApplied: '10' }]],
+    ['nota cancelada', [{ saleId: 'sale-3', amountApplied: '10' }]],
+    ['nota Cloud', [{ saleId: 'sale-4', amountApplied: '10' }]],
+    ['precisión inválida', [{ saleId: 'sale-1', amountApplied: '1.005' }]]
+  ])('rechaza %s antes de registrar efectos', async (_case, allocations) => {
+    await db.table(STORES.CUSTOMERS).add({ id: 'cust-1', debt: '20' });
+    const note = { customerId: 'cust-1', paymentMethod: 'fiado', saldoPendiente: 10, status: 'closed' };
+    await db.table(STORES.SALES).bulkAdd([
+      { ...note, id: 'sale-1' },
+      { ...note, id: 'sale-2', customerId: 'cust-2' },
+      { ...note, id: 'sale-3', status: 'cancelled' },
+      { ...note, id: 'sale-4', sourceMode: 'cloud_committed' }
+    ]);
+    await expect(customerCreditRepository.processPayment('cust-1', 15, 'tarjeta', null, '', allocations))
+      .rejects.toThrow('CUSTOMER_PAYMENT_INVALID_ALLOCATION');
+    expect((await db.table(STORES.CUSTOMERS).get('cust-1')).debt).toBe('20');
+    expect((await db.table(STORES.SALES).get('sale-1')).saldoPendiente).toBe(10);
+    expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(0);
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(0);
+  });
+
   it('no reabre el saldo de una venta fiada cancelada al reparar deudas', async () => {
     await db.table(STORES.CUSTOMERS).put({ id: 'cust-1', name: 'Cliente Test', debt: '5', debtCents: 500 });
     await db.table(STORES.SALES).bulkPut([

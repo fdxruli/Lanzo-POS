@@ -25,7 +25,7 @@ import { processSaleCore } from './sales/processSaleCore';
 import { splitOpenTableOrderCore } from './sales/splitOrderService';
 import { sendReceiptWhatsApp as sendReceiptWhatsAppBase } from './sales/receiptWhatsApp';
 import { cancelSaleCore } from './sales/cancelSaleCore';
-import { restoreDeletedSaleCore } from './sales/restoreDeletedSaleCore';
+import { hasTerminalCancellationEvidence, restoreDeletedSaleCore } from './sales/restoreDeletedSaleCore';
 import { salesCloudShadowService } from './salesCloud/salesCloudShadowService';
 import { salesCloudCancellationService } from './salesCloud/salesCloudCancellationService';
 import { isCloudCommittedSale } from './salesCloud/salesCloudCancellationMapper';
@@ -547,7 +547,7 @@ export const permanentlyDeleteCancelledSales = async (saleIds, { actorHandle = n
         await db.transaction('rw', [STORES.DELETED_SALES], async () => {
             assertCurrent();
             const deletedSales = await db.table(STORES.DELETED_SALES).bulkGet(normalizedIds);
-            if (deletedSales.some((sale) => sale?.cancellationFinancials?.version === 1)) {
+            if (deletedSales.some(hasTerminalCancellationEvidence)) {
                 const error = new Error('No se puede eliminar definitivamente una cancelación con movimientos financieros trazables.');
                 error.code = 'FINANCIAL_AUDIT_RETENTION';
                 throw error;

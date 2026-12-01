@@ -270,6 +270,7 @@ export const cancelSaleCore = async (
 
       let shadowOutboxOperation = null;
       let replicateCancellation = false;
+      let shadowInitialAmountPaid = null;
       if (sourceMode === 'shadow' || saleFound.cloudShadowIdempotencyKey
           || ['pending', 'synced', 'failed', 'conflict'].includes(cloudSalesSyncStatus)) {
         const shadowMessageId = saleFound.cloudShadowIdempotencyKey;
@@ -296,6 +297,7 @@ export const cancelSaleCore = async (
           && /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(shadowDependency.original_hash)
           && cancellationActor?.actorKey && cancellationActor?.deviceRef) {
           replicateCancellation = true;
+          shadowInitialAmountPaid = candidate.result.sale.amount_paid;
         } else {
           throw new CancellationError(
             'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION',
@@ -320,6 +322,14 @@ export const cancelSaleCore = async (
             `La devolución en ${refund.method} supera el importe cobrado y trazable en ese medio.`
           );
         }
+      }
+      if (replicateCancellation && normalizedRefunds.length > 0
+        && ([null, undefined].includes(shadowInitialAmountPaid) || normalizedRefunds
+          .reduce((sum, refund) => Money.add(sum, refund.amount), Money.init(0)).gt(shadowInitialAmountPaid))) {
+        throw new CancellationError(
+          'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION',
+          'La réplica Shadow no admite este importe de devolución con el recibo original. Concilia los abonos antes de cancelar.'
+        );
       }
       const refundsWithSources = allocateSaleRefunds(saleFound, normalizedRefunds);
       const cashRefund = refundsWithSources.find((refund) => refund.method === 'cash') || null;

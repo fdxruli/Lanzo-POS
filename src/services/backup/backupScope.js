@@ -75,13 +75,29 @@ export const assertBackupRestoreCoverage = (coverage) => {
   }
 };
 
+// These fields are committed together with the checkout unlock.
+const isReleasedCheckoutIntent = (row) => {
+  if (row?.status !== 'ABORTED' || row.recoveryLeaseId !== null || row.recoveryLeaseUntil !== null
+    || row.responsePayload || !['sale.cashier', 'sale.cashier_inventory', 'sale.credit'].includes(row.operationType)) return false;
+  if (row.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_UNSENT') {
+    return row.lastReceiptStatus === 'NOT_DISPATCHED'
+      && row.lastProtocolCode === 'CHECKOUT_ABORTED_BEFORE_DISPATCH'
+      && row.dispatchAttemptCount === 0 && row.firstDispatchAt === null && row.lastDispatchAt === null;
+  }
+  return row.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_REJECTED'
+    && row.lastReceiptStatus === 'SERVER_ROLLBACK'
+    && row.lastProtocolCode === 'CASHIER_CUSTOMER_UNAVAILABLE'
+    && ['sale.cashier', 'sale.cashier_inventory'].includes(row.operationType)
+    && row.dispatchAttemptCount === 1 && Boolean(row.firstDispatchAt && row.lastDispatchAt);
+};
+
 export const isPendingBackupOperation = (tableName, row) => {
   const status = String(row?.status || '').toLowerCase();
   if (tableName === 'sync_outbox') return !['synced', 'completed', 'done', 'cancelled_before_dispatch'].includes(status);
   if (tableName === 'sync_conflicts') return ['pending', 'open', 'unresolved'].includes(status);
   if (tableName === 'financial_intents') {
-    return String(row?.status || '').toUpperCase() !== 'COMPLETED'
-      || ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase());
+    return ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase())
+      || (status !== 'completed' && !isReleasedCheckoutIntent(row));
   }
   if (tableName === 'transaction_log') {
     return !['committed', 'completed', 'done', 'success', 'succeeded'].includes(status);

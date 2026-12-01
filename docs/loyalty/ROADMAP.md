@@ -14,3 +14,5 @@
 [Contratos](TRANSACTIONAL-CONTRACTS.md) · [Registro de hallazgos](FINDINGS-REGISTER.md)
 
 [Informe y matriz para aceptación final](../reports/LOY-00.4-local-cloud-shadow-consolidation.md)
+
+**LOY-FIX-FINAL** está en revisión técnica parcial. La aceptación integral queda bloqueada mientras el contrato Shadow para abonos posteriores y las composiciones pendientes sigan sin acreditar. Muse conserva su posición posterior a la liberación autorizada. [Matriz de aceptación](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)

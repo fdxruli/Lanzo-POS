@@ -92,3 +92,7 @@ Los reportes se concilian solo con igual negocio, modalidad, autoridad, periodo/
 La preparación técnica no aprueba elegibilidad de productos, base gravable, porcentajes, puntos por abonos, expiración, campañas, canje ni reglas de cliente invitado. Esas decisiones quedan para LOY-01.
 
 D05 y cliente B permanecen individualmente sin resolver y se clasifican **HISTORICAL — EVIDENCE UNAVAILABLE**; conservar hallazgos y evidencia original, sin recrear registros ni modificar operaciones históricas. La aceptación de versiones no acreditadas y cualquier recuperación asistida se limitan a QA.
+
+## Candidato LOY-FIX-FINAL
+
+La réplica compensatoria Shadow debe mantener el importe inicial del recibo original y justificar cualquier ampliación del importe reversible con evidencia vinculada a la venta, cliente y asignación. El contrato activo sigue limitado al importe inicial. La protección Local del candidato conserva la venta original cuando ese límite se supera. [Evidencia y estado de activación](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
