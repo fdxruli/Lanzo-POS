@@ -441,6 +441,17 @@ describe('Cloud allocated credit balance projection', () => {
   });
 });
 
+it('keeps a historical Local sale under its original authority when Cloud projects the same ID', async () => {
+  const local = { id: 'legacy-local', status: 'closed', total: '15.00' };
+  const remote = { id: local.id, local_sale_id: local.id, status: 'cancelled',
+    source_mode: 'cloud_committed', server_version: 9 };
+  await runtime.database.table('sales').add(local);
+  await salesCloudLocalRepository.applyCloudSalesPayload({ sale: remote });
+  await expect(salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({ response: { sale: remote } }))
+    .rejects.toThrow('CLOUD_SALE_LOCAL_AUTHORITY_CONFLICT');
+  expect(await runtime.database.table('sales').get(local.id)).toEqual(local);
+});
+
 describe('Shadow compensation and claim boundary', () => {
   const licenseKey = 'synthetic-tenant';
   const saleId = 'shadow-local-sale';

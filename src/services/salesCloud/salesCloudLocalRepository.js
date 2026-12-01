@@ -139,6 +139,9 @@ const reconcileLocalTableReservations = async ({ items = [], settledAt }) => {
 
 const getLocalSaleId = (cloudSale = {}) => cloudSale.local_sale_id || cloudSale.localSaleId || cloudSale.id || null;
 const isCloudCommitted = (sale = {}) => (sale.source_mode || sale.sourceMode) === 'cloud_committed';
+const isTerminalLocalSale = (sale) => sale && !isCloudCommitted(sale)
+  && ['closed', 'cancelled'].includes(sale.status);
+
 const isCreditApplied = (sale = {}) => (sale.credit_effect_status || sale.creditEffectStatus) === 'applied';
 
 const isCancelledCloudSale = (sale = {}) => (
@@ -357,8 +360,7 @@ export const salesCloudLocalRepository = {
         actorHandle?.assertCurrent();
         const existing = await db.table(STORES.SALES).get(saleId);
         actorHandle?.assertCurrent();
-        if (existing && (existing.sourceMode === 'shadow' || existing.cloudShadowIdempotencyKey
-          || (existing.status === 'closed' && existing.localCommitBinding))) {
+        if (isTerminalLocalSale(existing) || existing?.sourceMode === 'shadow' || existing?.cloudShadowIdempotencyKey) {
           throw new Error('CLOUD_SALE_LOCAL_AUTHORITY_CONFLICT');
         }
         if (recoveryRead) {
@@ -547,7 +549,7 @@ export const salesCloudLocalRepository = {
       // Shadow cache is a projection. A pull (including an older snapshot)
       // never amends the Local sale, its tender, or its compensation receipt.
       if (sale.source_mode === 'shadow' || localSale.sourceMode === 'shadow'
-        || localSale.cloudShadowIdempotencyKey) continue;
+        || localSale.cloudShadowIdempotencyKey || isTerminalLocalSale(localSale)) continue;
       if (localSale.status === 'cancelled' && !isCancelledCloudSale(sale)) continue;
 
       if (Number(localSale.cloudServerVersion || 0) > Number(sale.server_version || 0)) continue;
