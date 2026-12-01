@@ -140,7 +140,7 @@ jobs:
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.before.txt"
           if [ "${RELEASE_PACKAGE}" = loy_stabilization_614 ]; then
             dry_run_output="${RELEASE_ROOT}/db-push-dry-run.private.txt"
-            supabase db push --dry-run --linked | tee "${dry_run_output}"
+            supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-release-614-overlay.mjs" verify-dry-run \
               "${dry_run_output}" "${EXPECTED_VERSIONS}"
           else
@@ -182,7 +182,7 @@ jobs:
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.apply.txt"
           if [ "${RELEASE_PACKAGE}" = loy_stabilization_614 ]; then
             dry_run_output="${RELEASE_ROOT}/db-push-apply-dry-run.private.txt"
-            supabase db push --dry-run --linked | tee "${dry_run_output}"
+            supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-release-614-overlay.mjs" verify-dry-run \
               "${dry_run_output}" "${EXPECTED_VERSIONS}"
           else

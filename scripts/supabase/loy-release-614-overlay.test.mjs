@@ -70,15 +70,18 @@ function writeFixtureFiles(paths) {
   fs.writeFileSync(path.join(paths.canonical, candidateName), candidateSql);
 }
 
+// Merged stdout/stderr fixture captured from the failed production DRY_RUN
+// (CLI 2.79.0); Finished precedes the migration rows in the observed output.
 const validDryRun = spec => {
   const filenames = Object.keys(spec.candidates).sort((a, b) => a.localeCompare(b));
   return [
     'DRY RUN: migrations will *not* be pushed to the database.',
     'Connecting to remote database...',
     'Would push these migrations:',
+    'Finished supabase db push.',
     ...filenames.map(filename => ` • ${filename}`),
-    'A new version of Supabase CLI is available: v3.4.0 (currently installed v2.79.0)',
-    'Finished supabase db push.'
+    'A new version of Supabase CLI is available: v3.5.0 (currently installed v2.79.0)',
+    'We recommend updating regularly for new features and bug fixes: https://supabase.com/docs/guides/cli/getting-started#updating-the-supabase-cli'
   ].join('\n');
 };
 
@@ -229,6 +232,7 @@ test('workflow keeps the LOY overlay private and runs dry-run verification in bo
   assert.match(workflow, /loy-release-614-overlay\.mjs[\s\S]*?prepare/);
   assert.match(workflow, /loy-release-614-overlay\.mjs[\s\S]*?verify/);
   assert.equal((workflow.match(/verify-dry-run/g) || []).length, 2);
+  assert.equal((workflow.match(/supabase db push --dry-run --linked 2>&1 \| tee/g) || []).length, 2);
   assert.match(workflow, /node --test [^\n]*loy-release-614-overlay\.test\.mjs/);
   assert.match(workflow, /node "\$\{GITHUB_WORKSPACE\}\/scripts\/supabase\/loy-release-614-overlay\.mjs" verify-dry-run/);
   assert.match(workflow, /if:\s*always\(\)/);

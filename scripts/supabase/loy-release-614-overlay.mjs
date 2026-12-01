@@ -224,18 +224,20 @@ export function parseDryRunOutput(output, expected = EXPECTED_VERSIONS, spec = S
   if (markerIndexes[0] >= headingIndexes[0]) fail('CLI dry-run output order is ambiguous');
 
   const actual = [];
-  let started = false;
   for (const line of lines.slice(headingIndexes[0] + 1)) {
     if (!line) continue;
     if (line.startsWith('•')) {
       const match = line.match(/^•\s+(\d{14}_[A-Za-z0-9][A-Za-z0-9_-]*\.sql)$/);
       if (!match) fail(`unparseable CLI migration row: ${line}`);
       actual.push(match[1]);
-      started = true;
       continue;
     }
-    if (started) break;
-    fail(`unexpected CLI output before migration rows: ${line}`);
+    // CLI 2.79.0 writes some progress lines on stderr and the migration rows
+    // on stdout. After merging both streams, `Finished` can precede the rows.
+    if (line === 'Finished supabase db push.'
+        || line.startsWith('A new version of Supabase CLI is available:')
+        || line.startsWith('We recommend updating regularly for new features and bug fixes:')) continue;
+    fail(`unexpected CLI output around migration rows: ${line}`);
   }
 
   const candidates = expectedCandidateNames(spec);
