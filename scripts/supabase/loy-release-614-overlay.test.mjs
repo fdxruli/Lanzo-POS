@@ -234,7 +234,9 @@ test('workflow keeps the LOY overlay private and runs dry-run verification in bo
   assert.equal((workflow.match(/verify-dry-run/g) || []).length, 2);
   assert.equal((workflow.match(/supabase db push --dry-run --linked 2>&1 \| tee/g) || []).length, 2);
   assert.match(workflow, /node --test [^\n]*loy-release-614-overlay\.test\.mjs/);
-  assert.match(workflow, /node "\$\{GITHUB_WORKSPACE\}\/scripts\/supabase\/loy-release-614-overlay\.mjs" verify-dry-run/);
+  assert.match(workflow, /overlay_script=loy-release-614-overlay\.mjs/);
+  assert.match(workflow, /loy_final_shadow.*overlay_script=loy-final-shadow-overlay\.mjs/);
+  assert.match(workflow, /node "\$\{GITHUB_WORKSPACE\}\/scripts\/supabase\/\$\{LOY_OVERLAY_SCRIPT\}" verify-dry-run/);
   assert.match(workflow, /if:\s*always\(\)/);
   assert.match(workflow, /loy-stabilization-614\./);
   assert.match(workflow, /rm -rf -- "\$\{RELEASE_ROOT\}"/);

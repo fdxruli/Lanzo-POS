@@ -168,6 +168,49 @@ describe('backupRestore', () => {
     destination.close();
   });
 
+  it.each([
+    ['never dispatched', {
+      lastReceiptStatus: 'NOT_DISPATCHED', lastProtocolCode: 'CHECKOUT_ABORTED_BEFORE_DISPATCH',
+      lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_UNSENT', dispatchAttemptCount: 0,
+      firstDispatchAt: null, lastDispatchAt: null
+    }],
+    ['authoritative rollback', {
+      lastReceiptStatus: 'SERVER_ROLLBACK', lastProtocolCode: 'CASHIER_CUSTOMER_UNAVAILABLE',
+      lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_REJECTED', dispatchAttemptCount: 1,
+      firstDispatchAt: '2026-12-01T00:00:00Z', lastDispatchAt: '2026-12-01T00:00:00Z'
+    }]
+  ])('preserves released intent evidence on restore after %s', async (_scenario, evidence) => {
+    const databaseName = `backup-restore-released-${crypto.randomUUID()}`;
+    databases.add(databaseName);
+    const archive = await openLegacyArchive(databaseName);
+    const destination = await openDestination(databaseName);
+    const intent = { id: 'released', status: 'ABORTED', operationType: 'sale.cashier',
+      recoveryLeaseId: null, recoveryLeaseUntil: null, ...evidence };
+    await destination.table('financial_intents').add(intent);
+    await restoreWhitelistedDatabase(destination, archive, { expectedDatabaseName: databaseName, formatVersion: 1 });
+    expect(await destination.table('financial_intents').get(intent.id)).toEqual(intent);
+    destination.close();
+  });
+
+  it.each([
+    { status: 'ABORTED' },
+    { status: 'PENDING_RECEIPT' },
+    { status: 'COMPLETED', projectionStatus: 'FAILED' },
+    { status: 'CONFLICT' }
+  ])('blocks restore with unresolved financial evidence %j', async (evidence) => {
+    const databaseName = `backup-restore-unresolved-${crypto.randomUUID()}`;
+    databases.add(databaseName);
+    const archive = await openLegacyArchive(databaseName);
+    const destination = await openDestination(databaseName);
+    const intent = { id: 'unresolved', ...evidence };
+    await destination.table('financial_intents').add(intent);
+    await expect(restoreWhitelistedDatabase(destination, archive, {
+      expectedDatabaseName: databaseName, formatVersion: 1
+    })).rejects.toThrow('BACKUP_RESTORE_PENDING_OPERATIONS');
+    expect(await destination.table('financial_intents').get(intent.id)).toEqual(intent);
+    destination.close();
+  });
+
   it('restores only sale_folio and leaves other destination sequences untouched', async () => {
     const databaseName = `backup-restore-sequences-${crypto.randomUUID()}`;
     databases.add(databaseName);

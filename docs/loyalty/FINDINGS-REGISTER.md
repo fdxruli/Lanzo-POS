@@ -21,3 +21,7 @@ Los identificadores COD se citan desde LOY-00.1. El informe original AUD-PROD-01
 | cliente B · evidencia LOY-00.1 | Visibilidad histórica de un cliente pendiente, seguido de ausencia en el directorio. Severidad original de Muse no verificada. P1 revisada. | **HISTORICAL — EVIDENCE UNAVAILABLE; INDIVIDUALMENTE SIN RESOLVER** | Se conservan hallazgos y evidencia disponibles; no se recreó cliente ni se modificaron operaciones históricas. La causa raíz individual sigue sin demostrarse. | Reabrir si aparece nueva evidencia. La inaccesibilidad no bloqueó la activación QA. |
 
 [Informe LOY-00.4 y evidencia ejecutable](../reports/LOY-00.4-local-cloud-shadow-consolidation.md)
+
+## LOY-FIX-FINAL
+
+La continuación de #618 incorpora la compensación Shadow v3 y la acredita con el fixture PostgreSQL 17.6 aislado. La revisión integrada y la activación permanecen pendientes. La matriz de los nueve hallazgos conserva evidencia, alcance de las correcciones y validación pendiente. [Informe LOY-FIX-FINAL](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)

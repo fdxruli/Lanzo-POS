@@ -49,18 +49,18 @@ beforeEach(async () => { scopes = []; await openTestTenantRuntime(); m.read.mock
 afterEach(async () => { cleanup(); for (const s of scopes) s.quiesce(); await flush(); vi.useRealTimers(); vi.restoreAllMocks(); await closeTestTenantRuntime(); });
 
 describe('F012D2 actual cancellation projection -> DOM -> useCaja', () => {
-  it('publishes the same events/order/detail after the real Dexie transaction, with unchanged actor checks and durable key', async () => {
+  it('publishes the same events/order/detail after the real Dexie transaction, with authority checks before publication and a durable key', async () => {
     const names = ['sales', 'cash', 'products', 'customer-credit', 'reports'].map(x => `lanzo:${x}-sync-updated`);
+    const actorHandle = { assertCurrent: vi.fn() };
     const seen = [], listeners = names.map(name => {
-      const listener = event => { seen.push({ name: event.type, detail: event.detail }); };
+      const listener = event => { seen.push({ name: event.type, detail: event.detail, authorityChecked: actorHandle.assertCurrent.mock.calls.length > 0 }); };
       window.addEventListener(name, listener); return listener;
     });
-    const actorHandle = { assertCurrent: vi.fn() };
     try {
       const result = await applySaleCancellationFinancialProjection({ responsePayload: { sale: { id: 'synthetic-sale', status: 'cancelled' } }, actorHandle });
       expect(result).toMatchObject({ id: 'synthetic-sale', status: 'cancelled' });
-      expect(actorHandle.assertCurrent).toHaveBeenCalledTimes(2);
-      expect(seen).toEqual(names.map(name => ({ name, detail: null })));
+      expect(actorHandle.assertCurrent.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(seen).toEqual(names.map(name => ({ name, detail: null, authorityChecked: true })));
       expect(await db.table(STORES.SALES).get('synthetic-sale')).toMatchObject({ status: 'cancelled' });
       expect(await db.table(STORES.TRANSACTION_LOG).get('txn_cloud_sale_cancel_synthetic-sale')).toMatchObject({ type: 'CLOUD_SALE_CANCELLED', status: 'COMPLETED' });
     } finally { names.forEach((name, i) => window.removeEventListener(name, listeners[i])); }

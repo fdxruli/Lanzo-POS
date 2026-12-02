@@ -86,6 +86,7 @@ export default function CustomerList({
     onRetryMutation,
     onViewHistory,
     onAbonar,
+    localPendingCustomerIds = [],
     canRegisterAbonos = true,
     onViewLayaways,
     onWhatsApp,
@@ -239,6 +240,7 @@ export default function CustomerList({
                         onRetryMutation={onRetryMutation}
                         onViewHistory={onViewHistory}
                         onAbonar={onAbonar}
+                        hasPendingLocalPayment={localPendingCustomerIds.includes(customer.id)}
                         canRegisterAbonos={canRegisterAbonos}
                         onViewLayaways={onViewLayaways}
                         onWhatsApp={onWhatsApp}

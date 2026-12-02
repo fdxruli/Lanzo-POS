@@ -11,6 +11,7 @@ const sharedTabsStyles = readSource('../../styles/ui-tabs.css');
 
 const state = vi.hoisted(() => ({
   paymentTest: false,
+  localPayment: false,
   cashSession: { id: 'cash-controlled', estado: 'abierta' },
   cloud: true,
   cloudEligible: true,
@@ -37,7 +38,7 @@ vi.mock('../../components/customers/CustomerForm', () => ({
 }));
 
 vi.mock('../../components/customers/CustomerList', () => ({
-  default: ({ customers, onAbonar }) => <div data-testid="customer-list">Directorio de clientes {customers.map(customer => <span key={customer.id}>{customer.phone}</span>)}{state.paymentTest && customers[0] && <button onClick={() => onAbonar(customers[0])}>Abonar controlado</button>}</div>
+  default: ({ customers, onAbonar, localPendingCustomerIds }) => <div data-testid="customer-list">Directorio de clientes {customers.map(customer => <span key={customer.id}>{customer.phone}</span>)}{state.paymentTest && customers[0] && <button onClick={() => onAbonar(customers[0])}>{localPendingCustomerIds.includes(customers[0].id) ? 'Verificar abono controlado' : 'Abonar controlado'}</button>}</div>
 }));
 
 vi.mock('../../components/settings/CustomerMessageTemplatesSettings', () => ({
@@ -56,12 +57,13 @@ vi.mock('../../components/settings/CustomerMessageAutomationSettings', () => ({
 
 vi.mock('../../components/customers/PurchaseHistoryModal', () => ({ default: () => null }));
 vi.mock('../../components/customers/AbonoModal', () => ({
-  default: ({ show, cloudAllocationStatus, authoritativePendingSales, customer, onReloadPendingSales, onConfirmAbono }) => state.paymentTest && show ? (
+  default: ({ show, cloudAllocationStatus, authoritativePendingSales, customer, onReloadPendingSales, onConfirmAbono, pendingCloudPayment, onRecoverPending }) => state.paymentTest && show ? (
     <div data-testid="abono-read-state">
       <output data-testid="abono-allocation-status">{cloudAllocationStatus}</output>
       <output data-testid="abono-verified-notes">{JSON.stringify(authoritativePendingSales)}</output>
       <output data-testid="abono-debt">{customer.debt}</output>
       <button onClick={onReloadPendingSales}>Reconsultar notas controladas</button>
+      {pendingCloudPayment?.local && <button onClick={() => onRecoverPending(pendingCloudPayment.intentId)}>Recuperar abono local</button>}
       {state.confirmPayment && <button onClick={() => onConfirmAbono(customer, '50', false, null, state.paymentMethod)}>Confirmar abono de prueba</button>}
     </div>
   ) : null
@@ -123,7 +125,14 @@ vi.mock('../../services/customers/customerRepository', () => ({
 vi.mock('../../services/customerCredit/customerCreditRepository', () => ({
   CUSTOMER_CREDIT_CLOUD_OFFLINE_MESSAGE: 'Caja cloud sin conexión.',
   customerCreditRepository: {
-    getMode: () => ({ cloudEnabled: state.paymentTest }),
+    getMode: () => ({ cloudEnabled: state.paymentTest && !state.localPayment }),
+    captureLocalPaymentScope: vi.fn().mockResolvedValue({ assertCurrent() {} }),
+    localPaymentConfirmation: {
+      listLocalPaymentConfirmations: vi.fn().mockResolvedValue([]),
+      getLocalPaymentConfirmation: vi.fn().mockResolvedValue(null),
+      recoverLocalPayment: vi.fn(),
+      acknowledgeLocalPayment: vi.fn()
+    },
     getPendingCloudPayment: vi.fn().mockResolvedValue(null),
     getCustomerCreditSummary: vi.fn(),
     processPayment: vi.fn()
@@ -201,6 +210,7 @@ describe('CustomersPage navigation', () => {
 
   beforeEach(() => {
     state.paymentTest = false;
+    state.localPayment = false;
     state.cloud = true;
     state.cloudEligible = true;
     state.actorAuthorized = true;
@@ -490,6 +500,54 @@ describe('CustomersPage navigation', () => {
     expect(customerCreditRepository.getCustomerCreditSummary).toHaveBeenLastCalledWith('ruly', { force: true });
     expect(db.table).not.toHaveBeenCalled();
     expect(customerCreditRepository.processPayment).not.toHaveBeenCalled();
+  });
+
+  it('offers recovery after remount and clears the original Local request only after acknowledgement', async () => {
+    state.localPayment = true;
+    state.paymentTest = true;
+    state.confirmPayment = true;
+    const scope = { assertCurrent: vi.fn() };
+    const confirmations = customerCreditRepository.localPaymentConfirmation;
+    customerCreditRepository.captureLocalPaymentScope.mockResolvedValue(scope);
+    customerCreditRepository.getCustomerCreditSummary.mockResolvedValueOnce({ success: true });
+    db.table.mockReturnValueOnce({ where: () => ({ equals: () => ({ toArray: async () => [] }) }) });
+    customerCreditRepository.processPayment.mockResolvedValueOnce({
+      success: true, requestId: 'original-request', ledgerId: 'original-ledger', newDebt: '75'
+    });
+    const first = renderPage('/clientes');
+    fireEvent.click(await screen.findByRole('button', { name: 'Abonar controlado' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirmar abono de prueba' }));
+    await waitFor(() => expect(showMessageModal).toHaveBeenCalledWith(
+      expect.stringContaining('Abono confirmado'), expect.any(Function), expect.any(Object)
+    ));
+    expect(customerCreditRepository.processPayment).toHaveBeenCalledWith(
+      'ruly', '50', 'tarjeta', 'cash-controlled', 'Abono de cliente: Ruly', null, { scope }
+    );
+    expect(confirmations.acknowledgeLocalPayment).not.toHaveBeenCalled();
+    first.unmount();
+
+    state.confirmPayment = false;
+    state.cashSession = null;
+    confirmations.listLocalPaymentConfirmations.mockResolvedValueOnce(['ruly']);
+    confirmations.getLocalPaymentConfirmation.mockResolvedValueOnce({
+      local: true, intentId: 'original-request', amount: '50', canRecover: true
+    });
+    confirmations.recoverLocalPayment.mockResolvedValueOnce({ success: true, applied: true });
+    renderPage('/clientes');
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: 'Verificar abono controlado' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Recuperar abono local' }));
+      await waitFor(() => expect(showMessageModal).toHaveBeenLastCalledWith(
+        expect.stringContaining('resultado original'), expect.any(Function), expect.any(Object)
+      ));
+      expect(confirmations.recoverLocalPayment).toHaveBeenCalledWith(scope, 'ruly', 'original-request');
+      expect(customerCreditRepository.processPayment).toHaveBeenCalledTimes(1);
+      expect(confirmations.acknowledgeLocalPayment).not.toHaveBeenCalled();
+      await showMessageModal.mock.lastCall[1]();
+      expect(confirmations.acknowledgeLocalPayment).toHaveBeenCalledWith(scope, 'ruly', 'original-request');
+    } finally {
+      state.cashSession = { id: 'cash-controlled', estado: 'abierta' };
+    }
   });
 
   it.each([

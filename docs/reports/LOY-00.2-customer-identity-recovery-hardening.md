@@ -1,5 +1,8 @@
 # LOY-00.2 · Bloque 01
 
+**Cierre de activación del 1 de diciembre de 2026.** Los PR #614 a #617 completaron la activación de las migraciones `20261129143225`, `20261201110000` y `20261201145040`. El ledger productivo registró 375 versiones. El dictamen histórico de este informe describe el estado observado en su fecha de emisión. El cierre está documentado en [Migraciones canónicas de producción](../SUPABASE_CANONICAL_PRODUCTION_MIGRATIONS.md).
+
+
 **Actualización 2026-12-01:** PR #612 fue fusionado en `main` mediante el merge commit `919fa1b0544484b47d21e34e10a6676a2738479a`; su HEAD aprobado fue `9e01557dc71e8cea438e97946e97eca21fd6c10b`. La migración `20261129143225` no figura en el ledger productivo consultado. Permanece **ACTIVATION PENDING** porque no hay evidencia de cobertura del build compatible en todas las terminales habilitadas para despacho Cloud ni evidencia local de D05/cliente B. No se aplicó la migración durante LOY-00.3.
 
 BASE `21de9d4cc761161ad7e2961298da92c4371f80d3`. GitHub confirma el merge y el HEAD funcional del PR #611, `6b120f9251581d17a97c9f2ee73b97f15510bccf`. Las ejecuciones 46266849654 y 46266849950 figuran exitosas. Los checks de Vercel para Lanzo POS y Lanzo Store en `main` también figuran exitosos. Dependencias instaladas con `npm ci` a partir del lockfile.

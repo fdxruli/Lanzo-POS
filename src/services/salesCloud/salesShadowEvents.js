@@ -48,7 +48,8 @@ export const hasConfirmedShadowSale = (operation, sale, licenseKey) => Boolean(
   && operation.payload.sale?.metadata?.originDeviceRef === sale.cloudShadowOriginDeviceRef
 );
 
-export const buildShadowCancellationRecord = (sale, { dependency, licenseKey, actor }) => {
+export const buildShadowCancellationRecord = (sale, { dependency, licenseKey, actor, collectionEvidence = [] }) => {
+  const version = collectionEvidence.length > 0 ? 3 : 2;
   const eventKey = `sales.shadow_cancel:${sale.id}`;
   return buildSyncOutboxRecord({
     licenseKey,
@@ -59,9 +60,9 @@ export const buildShadowCancellationRecord = (sale, { dependency, licenseKey, ac
     actorSensitive: true,
     originActor: actor,
     createdAt: sale.cancelledAt,
-    metadata: { sourceMode: 'shadow', contractVersion: 2, dependsOn: dependency.original_key },
+    metadata: { sourceMode: 'shadow', contractVersion: version, dependsOn: dependency.original_key },
     payload: {
-      version: 2,
+      version,
       kind: 'cancel',
       sale_id: sale.id,
       event_key: eventKey,
@@ -70,6 +71,7 @@ export const buildShadowCancellationRecord = (sale, { dependency, licenseKey, ac
       actor_key: actor.actorKey,
       device_ref: actor.deviceRef,
       receipt: {
+        ...(version === 3 ? { collections: collectionEvidence } : {}),
         id: sale.cancellationId,
         cancelled_at: sale.cancelledAt,
         reason: sale.cancelReason,

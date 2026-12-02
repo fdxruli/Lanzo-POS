@@ -184,12 +184,12 @@ const getCloudActionState = (sale = {}, isCloudFinal = false) => {
     };
   }
 
-  if (status === 'cancelled') {
+  if (status === 'cancelled' && sourceMode === 'cloud_committed') {
     return {
-      disabled: true,
-      action: 'none',
-      label: 'Ya cancelada',
-      title: 'Esta venta cloud ya fue cancelada y no puede cancelarse otra vez.'
+      disabled: false,
+      action: 'recover',
+      label: 'Consultar cancelación',
+      title: 'Consulta el recibo de una cancelación anterior.'
     };
   }
 
@@ -746,7 +746,7 @@ export default function SalesHistory({
                         disabled={actionState.disabled}
                         onClick={() => {
                           if (actionState.action === 'archive') onArchiveSale?.(sale);
-                          if (actionState.action === 'cancel') onDeleteSale?.(sale);
+                          if (['cancel', 'recover'].includes(actionState.action)) onDeleteSale?.(sale);
                         }}
                       >
                         {actionState.label}

@@ -1,6 +1,7 @@
+import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
 import Logger from '../Logger';
 import { getStableDeviceId } from '../supabase';
-import { db, STORES } from '../db/dexie';
+import { saveCloudSaleCancellationPatch } from '../financial/financialCancellationProjection';
 import { useAppStore } from '../../store/useAppStore';
 import {
   ENABLE_CLOUD_SALE_CANCELLATIONS,
@@ -8,7 +9,7 @@ import {
   isCloudSalesCancellationEnabled
 } from '../sync/syncConstants';
 import { salesCloudRepository } from './salesCloudRepository';
-import { markFinancialIntentProjectionApplied, markFinancialIntentProjectionFailed } from '../financial/financialIntentLedger';
+import { FINANCIAL_INTENT_STATUS, getFinancialIntentByIdempotencyKey, getFinancialIntent, markFinancialIntentProjectionApplied, markFinancialIntentProjectionFailed } from '../financial/financialIntentLedger';
 import { captureRefundsActorHandle, runRefundsActorOperation } from '../auth/refundsActorAuthorization';
 import {
   buildCancellationIdempotencyKey,
@@ -29,50 +30,6 @@ const dispatchCancellationEvents = () => {
     'lanzo:customer-credit-sync-updated',
     'lanzo:reports-sync-updated'
   ].forEach((eventName) => window.dispatchEvent(new CustomEvent(eventName)));
-};
-
-const ensureOpen = async () => {
-  if (!db.isOpen()) await db.open();
-};
-
-const saveCancellationPatch = async ({ localSale = {}, response = {}, patch = {} }) => {
-  await ensureOpen();
-  const cloudSale = response.sale || {};
-  const localSaleId = localSale.id || cloudSale.local_sale_id || cloudSale.id || localSale.cloudSaleId;
-  if (!localSaleId) return { ...localSale, ...patch };
-
-  const now = new Date().toISOString();
-  const deterministicLogId = `txn_cloud_sale_cancel_${localSaleId}`;
-  let patchedSale = { ...localSale, ...patch };
-
-  await db.transaction('rw', [db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG)], async () => {
-    const existing = await db.table(STORES.SALES).get(localSaleId);
-    patchedSale = {
-      ...(existing || localSale),
-      ...patch,
-      id: localSaleId,
-      updatedAt: now
-    };
-
-    await db.table(STORES.SALES).put(patchedSale);
-    await db.table(STORES.TRANSACTION_LOG).put({
-      id: deterministicLogId,
-      type: 'CLOUD_SALE_CANCELLED',
-      status: 'COMPLETED',
-      timestamp: patch.cancelledAt || now,
-      updatedAt: now,
-      saleId: localSaleId,
-      cloudSaleId: cloudSale.id || localSale.cloudSaleId || null,
-      cancellationId: patch.cancellationId || response.cancellation?.id || null,
-      folio: patchedSale.folio || patchedSale.cloudFolio || cloudSale.cloud_folio || null,
-      cashReversalStatus: patch.cashReversalStatus || null,
-      inventoryReversalStatus: patch.inventoryReversalStatus || null,
-      creditReversalStatus: patch.creditReversalStatus || null,
-      integrityStatus: response.integrity?.is_valid === false ? 'ISSUES_FOUND' : 'OK'
-    });
-  });
-
-  return patchedSale;
 };
 
 const getRuntimeContext = async () => {
@@ -106,6 +63,7 @@ const friendlyCloudCancellationError = (error) => {
   const messages = {
     OFFLINE: 'Esta venta fue registrada en la nube. Para cancelarla se necesita conexión.',
     CLOUD_SALES_CANCELLATIONS_DISABLED: 'Las cancelaciones cloud aun no estan activas para esta licencia.',
+    SALE_CANCEL_RESULT_PENDING: 'El resultado de la cancelación sigue pendiente de confirmación. Revisa su estado antes de continuar.',
     CLOUD_SALE_CANCELLATIONS_RUNTIME_DISABLED: 'Las cancelaciones cloud estan apagadas temporalmente. Solo puedes revisar el preview.',
     CLOUD_SALE_CANCELLATION_REASON_REQUIRED: 'Indica el motivo de cancelacion para dejar auditoria.',
     CLOUD_SALE_CANCELLATION_PREVIEW_REQUIRED: 'No se pudo validar la cancelacion antes de aplicarla. No se modifico nada.',
@@ -130,6 +88,7 @@ const friendlyCloudCancellationError = (error) => {
   mapped.originalCode = code;
   mapped.originalError = error;
   mapped.response = error?.response || error?.originalError?.response || null;
+  if (error?.recovery) mapped.recovery = error.recovery;
   return mapped;
 };
 
@@ -203,7 +162,7 @@ export const salesCloudCancellationService = {
     });
   },
 
-  async cancelCloudSale({ sale = {}, saleId = null, reason = '', actorHandle = null } = {}) {
+  async cancelCloudSale({ sale = {}, saleId = null, reason = '', actorHandle = null, recoveryOnly = false } = {}) {
     return runRefundsActorOperation({
       actorHandle,
       label: 'sales.cloudCancellationExecute',
@@ -213,14 +172,33 @@ export const salesCloudCancellationService = {
     const trimmedReason = String(reason || '').trim();
 
     if (!isCloudCommittedSale(sale)) throw friendlyCloudCancellationError(new Error('SALE_NOT_CLOUD_COMMITTED'));
-    if (isCloudSaleCancelled(sale)) throw friendlyCloudCancellationError(new Error('SALE_ALREADY_CANCELLED'));
-    if (!context.online) throw friendlyCloudCancellationError(new Error('OFFLINE'));
-    if (!context.licenseKey || !context.featureEnabled) throw friendlyCloudCancellationError(new Error('CLOUD_SALES_CANCELLATIONS_DISABLED'));
-    if (!trimmedReason) throw friendlyCloudCancellationError(new Error('CLOUD_SALE_CANCELLATION_REASON_REQUIRED'));
     if (!cloudSaleId) throw friendlyCloudCancellationError(new Error('SALE_NOT_FOUND'));
 
     const idempotencyKey = buildCancellationIdempotencyKey({ saleId: cloudSaleId, deviceId: context.deviceId });
     try {
+      assertCurrent();
+      const existing = await getFinancialIntentByIdempotencyKey({ idempotencyKey, actorHandle: handle });
+      if (existing?.operationType === 'sale.cancel' && existing.requestPayload?.sale_id === cloudSaleId
+        && existing.originActorKey === handle.actorKey
+        && (existing.dispatchAttemptCount > 0 || existing.status === FINANCIAL_INTENT_STATUS.COMPLETED)) {
+        const recovery = await recoverFinancialIntent({ intentId: existing.id, licenseKey: context.licenseKey, actorHandle: handle });
+        assertCurrent();
+        const recovered = await getFinancialIntent(existing.id);
+        assertCurrent();
+        if (recovered?.status === FINANCIAL_INTENT_STATUS.COMPLETED && recovered.responsePayload) {
+          const response = recovered.responsePayload;
+          return {
+            success: true, code: 'CLOUD_CANCELLED', response, idempotencyKey, recovery,
+            sale: recovery.result || { ...sale, ...mapCancellationResponseToLocalPatch(response) }
+          };
+        }
+        throw Object.assign(new Error('SALE_CANCEL_RESULT_PENDING'), { code: 'SALE_CANCEL_RESULT_PENDING', recovery });
+      }
+      if (recoveryOnly) return { success: false, code: 'SALE_CANCEL_RECOVERY_NOT_FOUND' };
+      if (isCloudSaleCancelled(sale)) throw new Error('SALE_ALREADY_CANCELLED');
+      if (!context.online) throw new Error('OFFLINE');
+      if (!context.licenseKey || !context.featureEnabled) throw new Error('CLOUD_SALES_CANCELLATIONS_DISABLED');
+      if (!trimmedReason) throw new Error('CLOUD_SALE_CANCELLATION_REASON_REQUIRED');
       const preview = await salesCloudRepository.previewCloudSaleCancellation({
         licenseKey: context.licenseKey,
         saleId: cloudSaleId,
@@ -276,7 +254,7 @@ export const salesCloudCancellationService = {
         assertCurrent();
         const responseWithIntegrity = integrity ? { ...response, integrity } : response;
         const patch = mapCancellationResponseToLocalPatch(responseWithIntegrity);
-        const localSale = await saveCancellationPatch({ localSale: sale, response: responseWithIntegrity, patch });
+        const localSale = await saveCloudSaleCancellationPatch({ localSale: sale, response: responseWithIntegrity, patch, actorHandle: handle });
         if (response.financialIntentId) await markFinancialIntentProjectionApplied({ intentId: response.financialIntentId, actorHandle: handle });
         dispatchCancellationEvents();
         return { success: true, code: 'CLOUD_CANCELLED', sale: localSale || { ...sale, ...patch }, response: responseWithIntegrity, preview, integrity, idempotencyKey };

@@ -147,6 +147,42 @@ const queryByTimestampRange = async (storeName, { startIso, endIso }, timestampI
   return table.toArray();
 };
 
+const cloudIdentity = sale => {
+  const id = sale.cloudSaleId || sale.cloud_sale_id;
+  const authority = sale.sourceMode || sale.source_mode;
+  return id && authority ? JSON.stringify([authority, id]) : null;
+};
+
+const readReportSales = range => db.transaction('r', [STORES.SALES, STORES.DELETED_SALES], async () => {
+  const live = db.table(STORES.SALES);
+  const [dated, cancelled, archived] = await Promise.all([
+    queryByTimestampRange(STORES.SALES, range),
+    live.filter(isCancelledSale).toArray(),
+    db.table(STORES.DELETED_SALES).filter(isCancelledSale).toArray()
+  ]);
+  const byId = new Map([...dated, ...cancelled].map(sale => [sale.id, sale]));
+  const byCloud = new Map([...byId.values()]
+    .filter(sale => cloudIdentity(sale))
+    .map(sale => [cloudIdentity(sale), sale]));
+  for (const sale of archived) {
+    const identity = cloudIdentity(sale);
+    const existing = byId.get(sale.id) || byCloud.get(identity);
+    if (existing) {
+      const sameAuthority = (existing.sourceMode || existing.source_mode)
+        === (sale.sourceMode || sale.source_mode);
+      if (!sameAuthority || (identity && cloudIdentity(existing) !== identity)
+        || Number(existing.cloudServerVersion || 0) > Number(sale.cloudServerVersion || 0)
+        || (isCancelledSale(existing)
+          && Number(existing.cloudServerVersion || 0) === Number(sale.cloudServerVersion || 0))) continue;
+      byId.delete(existing.id);
+    }
+    byId.set(sale.id, sale);
+    if (identity) byCloud.set(identity, sale);
+  }
+  const rows = [...byId.values()];
+  return [rows.filter(sale => isTimestampInRange(sale.timestamp, range)), rows.filter(isCancelledSale)];
+});
+
 const sortNewestFirst = (rows = [], field = 'timestamp') => (
   [...rows].sort((a, b) => Date.parse(b?.[field] || 0) - Date.parse(a?.[field] || 0))
 );
@@ -166,15 +202,14 @@ export const reportingService = {
       const range = normalizeDateRange(rangoFechas);
       const normalizedRubros = normalizeRubros(rubros);
 
-      const [rawSales, rawWasteLogs, menu, customers, layaways, rawCashMovements, rawCustomerLedger, allCancelledSales] = await Promise.all([
-        queryByTimestampRange(STORES.SALES, range),
+      const [[rawSales, allCancelledSales], rawWasteLogs, menu, customers, layaways, rawCashMovements, rawCustomerLedger] = await Promise.all([
+        readReportSales(range),
         incluirMermas ? queryByTimestampRange(STORES.WASTE, range) : Promise.resolve([]),
         incluirProductos ? db.table(STORES.MENU).toArray() : Promise.resolve([]),
         incluirClientes ? db.table(STORES.CUSTOMERS).toArray() : Promise.resolve([]),
         db.table(STORES.LAYAWAYS).filter((layaway) => !layaway.cloudDeleted).toArray().catch(() => []),
         db.table(STORES.MOVIMIENTOS_CAJA).toArray(),
-        db.table(STORES.CUSTOMER_LEDGER).toArray(),
-        db.table(STORES.SALES).filter(isCancelledSale).toArray()
+        db.table(STORES.CUSTOMER_LEDGER).toArray()
       ]);
 
       const sales = rawSales.filter((sale) => (

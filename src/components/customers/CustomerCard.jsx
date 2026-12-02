@@ -29,6 +29,7 @@ const CustomerCard = memo(({
     onRetryMutation,
     onViewHistory,
     onAbonar,
+    hasPendingLocalPayment = false,
     canRegisterAbonos = true,
     onWhatsApp,
     onViewLayaways,
@@ -122,7 +123,7 @@ const CustomerCard = memo(({
 
             <div className="customer-actions-container">
                 <div className="actions-primary">
-                    {hasDebt && (
+                    {(hasDebt || hasPendingLocalPayment) && (
                         <button
                             type="button"
                             className="ui-button ui-button--primary btn btn-abono"
@@ -132,7 +133,7 @@ const CustomerCard = memo(({
                             title={!canRegisterAbonos ? 'Sin autorización para registrar abonos' : undefined}
                         >
                             <Wallet size={18} aria-hidden="true" />
-                            <span>Abonar</span>
+                            <span>{hasPendingLocalPayment ? 'Verificar abono' : 'Abonar'}</span>
                         </button>
                     )}
                     {hasDebt && !canRegisterAbonos && (

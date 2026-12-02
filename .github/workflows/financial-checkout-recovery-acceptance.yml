@@ -161,6 +161,7 @@ jobs:
         env:
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}
         run: |
+          set -euo pipefail
           docker exec "$POSTGRES_SERVICE" createdb -U postgres fin01_cert_shadow
           node scripts/fin01/run-shadow-replication-tests.mjs --isolated-fixture | tee "$RUNNER_TEMP/checkout-postgres/shadow-acceptance.log"
       - name: Execute LOY-00.3 reporting RPC in isolated PostgreSQL 17

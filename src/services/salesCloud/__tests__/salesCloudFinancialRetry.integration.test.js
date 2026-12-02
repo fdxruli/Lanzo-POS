@@ -12,6 +12,8 @@ const runtime = vi.hoisted(() => ({
   payloadCalls: 0,
   receiptResult: { status: 'NOT_FOUND' },
   projectionFailure: false,
+  projectActual: false,
+  actorListeners: new Set(),
   partialContractEnabled: false,
   layawayPayments: [],
   loseLayawayResponse: false,
@@ -181,6 +183,8 @@ vi.mock('../../sync/syncConstants', () => ({
   isCloudSalesCashierEnabled: vi.fn(() => true),
   isCloudSalesCreditEnabled: vi.fn(() => true),
   isCloudSalesInventoryEnabled: vi.fn(() => false),
+  isCloudSalesCancellationEnabled: () => false,
+  ENABLE_CLOUD_SALE_CANCELLATIONS: false,
   isCloudLayawaysEnabled: vi.fn(() => false),
   SYNC_ENTITY_TYPES: {
     CUSTOMER: 'customer',
@@ -255,7 +259,10 @@ vi.mock('../../auth/actorRuntimeController', () => ({
   actorRuntimeController: {
     capture: () => runtime.actorHandle,
     getState: () => runtime.actorHandle,
-    subscribe: () => () => {}
+    subscribe: listener => {
+      runtime.actorListeners.add(listener);
+      return () => runtime.actorListeners.delete(listener);
+    }
   }
 }));
 vi.mock('../salesCloudLocalRepository', async (importOriginal) => {
@@ -263,9 +270,10 @@ vi.mock('../salesCloudLocalRepository', async (importOriginal) => {
   return {
     salesCloudLocalRepository: {
       ...actual,
-      saveCloudCommittedSaleSnapshot: vi.fn(async ({ localSale, response }) => {
+      saveCloudCommittedSaleSnapshot: vi.fn(async ({ localSale, response, actorHandle }) => {
         runtime.snapshotCalls += 1;
         if (runtime.projectionFailure) throw Object.assign(new Error('LOCAL_PROJECTION_FAILED'), { code: 'LOCAL_PROJECTION_FAILED' });
+        if (runtime.projectActual) return actual.saveCloudCommittedSaleSnapshot({ localSale, response, actorHandle });
         if (runtime.recoveryScenario || localSale.splitGroupId) return actual.saveCloudCommittedSaleSnapshot({ localSale, response });
         return { ...localSale, status: 'closed' };
       }),
@@ -334,6 +342,7 @@ beforeEach(async () => {
   runtime.payloadCalls = 0;
   runtime.receiptResult = { status: 'NOT_FOUND' };
   runtime.projectionFailure = false;
+  runtime.projectActual = false;
   runtime.partialContractEnabled = false;
   runtime.layawayPayments = [];
   runtime.loseLayawayResponse = false;
@@ -685,6 +694,72 @@ describe('active-order cloud retry transport', () => {
     });
   });
 
+  it.each(['actor', 'tenant'])('retains the confirmed receipt across a %s handoff during the actual projection', async handoff => {
+    const { retryFinancialIntentProjection } = await import('../../financial/financialProjectionRepair');
+    runtime.failNextExecute = false;
+    runtime.projectActual = true;
+    const original = runtime.database;
+    const origin = runtime.actorHandle;
+    const replacement = handoff === 'tenant' ? new Dexie(`lanzo-handoff-${crypto.randomUUID()}`) : original;
+    if (replacement !== original) {
+      replacement.version(1).stores({ sales: 'id', financial_intents: 'id', transaction_log: 'id' });
+      await replacement.open();
+      await replacement.table('sales').put({ id: 'replacement-sentinel' });
+    }
+    let acting = origin;
+    origin.assertCurrent.mockImplementation(() => {
+      if (acting !== origin) throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
+    });
+    const other = {
+      ...origin, actorKey: 'admin:actor-b', actorId: 'actor-b', generation: 2,
+      tenant: handoff === 'tenant' ? { opaqueId: 'tenant-b', databaseName: replacement.name, generation: 2 } : origin.tenant,
+      assertCurrent() {}
+    };
+    const switchContext = () => {
+      acting = other;
+      runtime.database = replacement;
+      for (const listener of runtime.actorListeners) listener();
+    };
+    const table = original.table('sales');
+    table.hook('creating').subscribe(switchContext);
+    table.hook('updating').subscribe(switchContext);
+    try {
+      const transport = checkoutTransport();
+      await salesCloudCashierService.processCloudCashierSale(transport).catch(() => null);
+      expect(acting).toBe(other);
+      const [intent] = await original.table('financial_intents').toArray();
+      expect(intent).toMatchObject({
+        status: 'COMPLETED', requestPayload: { sale: { id: orderId } },
+        responsePayload: { success: true, sale: { id: 'cloud-sale-1' } }
+      });
+      expect(await original.table('transaction_log').count()).toBe(0);
+      expect(await original.table('sales').where('cloudSaleId').equals('cloud-sale-1').count()).toBe(0);
+      await expect(retryFinancialIntentProjection({ intentId: intent.id, actorHandle: other })).rejects.toThrow();
+      if (replacement !== original) {
+        expect(await replacement.table('sales').toArray()).toEqual([{ id: 'replacement-sentinel' }]);
+        expect(await replacement.table('financial_intents').count()).toBe(0);
+        expect(await replacement.table('transaction_log').count()).toBe(0);
+      }
+      table.hook('creating').unsubscribe(switchContext);
+      table.hook('updating').unsubscribe(switchContext);
+      runtime.database = original;
+      acting = origin;
+      vi.setSystemTime(new Date(Date.parse(intent.recoveryLeaseUntil) + 1));
+      await expect(retryFinancialIntentProjection({ intentId: intent.id, actorHandle: origin }))
+        .resolves.toMatchObject({ outcome: 'projection_applied' });
+      expect(await original.table('transaction_log').count()).toBe(1);
+      expect(await getFinancialIntent(intent.id)).toMatchObject({ projectionStatus: 'APPLIED' });
+      expect(runtime.executeCalls).toBe(1);
+    } finally {
+      table.hook('creating').unsubscribe(switchContext);
+      table.hook('updating').unsubscribe(switchContext);
+      runtime.database = original;
+      vi.useRealTimers();
+      origin.assertCurrent.mockReset();
+      if (replacement !== original) await replacement.delete();
+    }
+  });
+
   it('keeps financial completion when projection fails and lets background repair retry it', async () => {
     runtime.failNextExecute = false;
     runtime.projectionFailure = true;
@@ -795,4 +870,47 @@ it.each(['event', 'hydration'])('recovers a lost V1 Cloud response and finalizes
     });
   }
   expect(await runtime.database.table('transaction_log').count()).toBe(2);
+});
+
+it('recovers a dispatched cancellation from history without preview, redispatch or adopting another actor', async () => {
+  const { salesCloudCancellationService } = await import('../salesCloudCancellationService');
+  const { buildCancellationIdempotencyKey } = await import('../salesCloudCancellationMapper');
+  const { createFinancialIntent } = await import('../../financial/financialIntentLedger');
+  const { supabaseClient } = await import('../../supabase');
+  const start = supabaseClient.rpc.mock.calls.length;
+  const cloudSaleId = 'cloud-cancel-test';
+  const sale = { id: 'local-cancel-test', cloudSaleId, sourceMode: 'cloud_committed', status: 'cancelled' };
+  await runtime.database.table('sales').put({ ...sale, status: 'closed' });
+  const key = buildCancellationIdempotencyKey({ saleId: cloudSaleId, deviceId: 'device-a' });
+  const intent = await createFinancialIntent({
+    operationType: 'sale.cancel', licenseKey: 'fixture-license', idempotencyKey: key,
+    request: { sale_id: cloudSaleId, reason: 'Original' }, actorHandle: runtime.actorHandle
+  });
+  const dispatchedAt = '2026-12-01T00:00:00Z';
+  await runtime.database.table('financial_intents').update(intent.id, {
+    status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, firstDispatchAt: dispatchedAt, lastDispatchAt: dispatchedAt
+  });
+  runtime.database.close();
+  await runtime.database.open();
+
+  const other = { ...runtime.actorHandle, actorKey: 'admin:actor-b', actorId: 'actor-b', generation: 2 };
+  await expect(salesCloudCancellationService.cancelCloudSale({ sale, reason: 'Otro', actorHandle: other }))
+    .rejects.toMatchObject({ code: 'ALREADY_CANCELLED' });
+  await expect(salesCloudCancellationService.cancelCloudSale({ sale, actorHandle: other, recoveryOnly: true }))
+    .resolves.toMatchObject({ success: false, code: 'SALE_CANCEL_RECOVERY_NOT_FOUND' });
+  runtime.receiptResult = { status: 'COMPLETED', operation_type: 'sale.cancel', result: {
+    success: true, sale: { id: cloudSaleId, local_sale_id: sale.id, status: 'cancelled',
+      source_mode: 'cloud_committed', server_version: 2, cancellation_id: 'cancel-original', cancel_reason: 'Original' }
+  } };
+  await expect(salesCloudCancellationService.cancelCloudSale({ sale, reason: 'Editado', actorHandle: runtime.actorHandle, recoveryOnly: true }))
+    .resolves.toMatchObject({ success: true, recovery: { outcome: 'projection_applied' } });
+  expect(await getFinancialIntent(intent.id)).toMatchObject({
+    requestPayload: { sale_id: cloudSaleId, reason: 'Original' }, status: 'COMPLETED', projectionStatus: 'APPLIED'
+  });
+  expect(await runtime.database.table('sales').get(sale.id)).toMatchObject({
+    status: 'cancelled', cancellationId: 'cancel-original', cancelReason: 'Original'
+  });
+  expect(await runtime.database.table('transaction_log').count()).toBe(1);
+  expect(supabaseClient.rpc.mock.calls.slice(start).map(([name]) => name)).not.toContain('pos_preview_cloud_sale_cancellation');
+  expect(runtime.executeCalls).toBe(0);
 });

@@ -567,15 +567,15 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
     fireEvent.change(screen.getByLabelText('Nombre público *'), {
       target: { value: 'Nombre pendiente' }
     });
-    fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' }));
-    expect(await screen.findByText('¿Salir sin guardar?')).toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' })); });
+    expect(screen.getByText('¿Salir sin guardar?')).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/portal-online');
-    fireEvent.click(screen.getByRole('button', { name: 'Continuar editando' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continuar editando' })); });
     expect(screen.getByLabelText('Nombre público *').value).toBe('Nombre pendiente');
     expect(router.state.location.pathname).toBe('/portal-online');
-    fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Salir sin guardar' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/productos'));
+    await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Salir sin guardar' })); });
+    expect(router.state.location.pathname).toBe('/productos');
   });
 
   it('allows React Router navigation with an unchanged catalog editor', async () => {
@@ -633,10 +633,10 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
     fireEvent.change(screen.getByLabelText('Nombre público *'), {
       target: { value: 'Cambio guardado' }
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Editar producto' })).toBeNull());
-    fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/productos'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' })); });
+    expect(screen.queryByRole('dialog', { name: 'Editar producto' })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' })); });
+    expect(router.state.location.pathname).toBe('/productos');
     expect(screen.queryByText('¿Salir sin guardar?')).toBeNull();
     expect(savePublishedProduct).toHaveBeenCalledTimes(1);
   });

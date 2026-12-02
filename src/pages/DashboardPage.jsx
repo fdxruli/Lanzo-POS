@@ -49,6 +49,8 @@ import { buildCloudStatsRange } from '../services/reports/dashboardPeriodRange';
 import { hasSalesActorPermission, canAuditSalesReports } from '../services/auth/salesPermissionPolicy';
 import { customerMigrationService } from '../services/customers/customerMigrationService';
 import { isCustomerVisible } from '../services/customers/customerMapper';
+import { salesCloudCancellationService } from '../services/salesCloud/salesCloudCancellationService';
+import { isCloudCommittedSale, isCloudSaleCancelled } from '../services/salesCloud/salesCloudCancellationMapper';
 
 const SALES_HISTORY_PAGE_SIZE = 50;
 
@@ -538,19 +540,32 @@ export default function DashboardPage() {
     }
   };
 
-  const handleDeleteSale = (sale) => {
+  const handleDeleteSale = async (sale) => {
     if (!canManageRefunds || !salesActorIdentity) return;
     try {
-      setSaleToCancel({
-        sale,
-        actorHandle: captureRefundsActorHandle(),
-        actorIdentity: salesActorIdentity
-      });
+      const actorHandle = captureRefundsActorHandle();
+      if (isCloudCommittedSale(sale)) {
+        const recovery = await salesCloudCancellationService.cancelCloudSale({ sale, actorHandle, recoveryOnly: true });
+        actorHandle.assertCurrent('refunds');
+        if (recovery.success) {
+          setVisibleHistoryRefresh(current => current + 1);
+          await Promise.allSettled([loadRecentSales(), loadDashboardReporting()]);
+          actorHandle.assertCurrent('refunds');
+          const pending = !['projection_applied', 'projection_not_required'].includes(recovery.recovery?.outcome);
+          showMessageModal(pending ? 'Cancelación confirmada. Sigue pendiente actualizar el historial local.' : 'Cancelación confirmada y recuperada.');
+          return;
+        }
+        if (isCloudSaleCancelled(sale)) {
+          showMessageModal('La venta ya estaba cancelada.');
+          return;
+        }
+      }
+      setSaleToCancel({ sale, actorHandle, actorIdentity: salesActorIdentity });
     } catch (error) {
       const authorityFailure = classifyActorAuthorityError(error, actorRuntime);
       showMessageModal(
         authorityFailure?.message
-          || 'No se pudo confirmar la autorización para cancelar la venta. La venta no se canceló; verifica tu acceso.',
+          || error?.message || 'No se pudo confirmar la autorización para cancelar la venta.',
         null,
         { type: authorityFailure?.kind === 'permission_denied' ? 'error' : 'warning' }
       );

@@ -204,7 +204,7 @@ beforeEach(async () => {
   runtime.appState = { enableMultipleOrders: true, companyProfile: { name: 'Lanzo' },
     verifySessionIntegrity: async () => true, licenseDetails: { valid: true, license_key: 'fixture-license' } };
   const database = new Dexie(`split-reservations-${crypto.randomUUID()}`);
-  database.version(1).stores({ sales: 'id,status', menu: 'id', categories: 'id', product_batches: 'id,productId',
+  database.version(1).stores({ sales: 'id,status,cloudSaleId', menu: 'id', categories: 'id', product_batches: 'id,productId',
     active_ingredients: 'id, &[businessKey+nameKey], nameKey, businessKey, isActive, syncStatus, updatedAt',
     customers: 'id', sync_cache: 'key', transaction_log: 'id',
     inventory_events: 'id,[saleId+productId]', sequences: 'id', company: 'id',

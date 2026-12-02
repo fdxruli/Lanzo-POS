@@ -11,6 +11,7 @@ import {
   permanentlyDeleteCancelledSales,
   restoreDeletedSale
 } from '../services/salesService';
+import { hasTerminalCancellationEvidence } from '../services/sales/terminalCancellationEvidence';
 import { showMessageModal } from '../services/utils';
 
 const RECYCLE_BIN_LIMIT = 50;
@@ -236,7 +237,7 @@ export const useRecycleBinStore = create((set, get) => ({
             itemsByStore[STORES.DELETED_CATEGORIES].push(item.id);
             break;
           case 'Pedido':
-            itemsByStore[STORES.DELETED_SALES].push(item.id || item.timestamp);
+            if (!hasTerminalCancellationEvidence(item)) itemsByStore[STORES.DELETED_SALES].push(item.id || item.timestamp);
             break;
           default:
             break;
@@ -254,9 +255,9 @@ export const useRecycleBinStore = create((set, get) => ({
 
       await Promise.all(deletePromises);
 
-      const remainingItems = includeSales
-        ? []
-        : allDeletedItems.filter((item) => item.type === 'Pedido');
+      const remainingItems = allDeletedItems.filter((item) => (
+        item.type === 'Pedido' && (!includeSales || hasTerminalCancellationEvidence(item))
+      ));
       set({
         allDeletedItems: remainingItems,
         ...paginateItems(remainingItems, 0)

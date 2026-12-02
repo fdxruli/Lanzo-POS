@@ -132,6 +132,23 @@ describe('restoreDeletedSaleCore', () => {
     expect(db.maps[STORES.DELETED_SALES].has(sale.id)).toBe(false);
   });
 
+  it.each([
+    { sourceMode: 'cloud_committed', cancellationId: 'cloud-cancelled' },
+    { source_mode: 'shadow', cancellationId: 'shadow-cancelled' },
+    { cancellationFinancials: { version: 0 } }
+  ])('restaura documentalmente la evidencia terminal %j', async evidence => {
+    const sale = makeSale(evidence);
+    const db = makeDb(sale);
+    const reapply = vi.fn();
+    const args = { saleId: sale.id };
+    const deps = makeDeps(db, reapply);
+    const result = await restoreDeletedSaleCore(args, deps);
+    expect(result.sale).toMatchObject({ ...evidence, status: 'cancelled' });
+    expect(reapply).not.toHaveBeenCalled();
+    expect(db.maps[STORES.INVENTORY_EVENTS].size).toBe(0);
+    expect((await restoreDeletedSaleCore(args, deps)).success).toBe(false);
+  });
+
   it('no modifica inventario para una venta que nunca fue devuelta a stock', async () => {
     const sale = makeSale({
       cancellationDisposition: [{
