@@ -181,6 +181,8 @@ vi.mock('../../sync/syncConstants', () => ({
   isCloudSalesCashierEnabled: vi.fn(() => true),
   isCloudSalesCreditEnabled: vi.fn(() => true),
   isCloudSalesInventoryEnabled: vi.fn(() => false),
+  isCloudSalesCancellationEnabled: () => false,
+  ENABLE_CLOUD_SALE_CANCELLATIONS: false,
   isCloudLayawaysEnabled: vi.fn(() => false),
   SYNC_ENTITY_TYPES: {
     CUSTOMER: 'customer',
@@ -795,4 +797,45 @@ it.each(['event', 'hydration'])('recovers a lost V1 Cloud response and finalizes
     });
   }
   expect(await runtime.database.table('transaction_log').count()).toBe(2);
+});
+
+it('recovers a dispatched cancellation from history without preview, redispatch or adopting another actor', async () => {
+  const { salesCloudCancellationService } = await import('../salesCloudCancellationService');
+  const { buildCancellationIdempotencyKey } = await import('../salesCloudCancellationMapper');
+  const { createFinancialIntent } = await import('../../financial/financialIntentLedger');
+  const { supabaseClient } = await import('../../supabase');
+  const start = supabaseClient.rpc.mock.calls.length;
+  const cloudSaleId = 'cloud-cancel-test';
+  const sale = { id: 'local-cancel-test', cloudSaleId, sourceMode: 'cloud_committed', status: 'cancelled' };
+  await runtime.database.table('sales').put({ ...sale, status: 'closed' });
+  const key = buildCancellationIdempotencyKey({ saleId: cloudSaleId, deviceId: 'device-a' });
+  const intent = await createFinancialIntent({
+    operationType: 'sale.cancel', licenseKey: 'fixture-license', idempotencyKey: key,
+    request: { sale_id: cloudSaleId, reason: 'Original' }, actorHandle: runtime.actorHandle
+  });
+  const dispatchedAt = '2026-12-01T00:00:00Z';
+  await runtime.database.table('financial_intents').update(intent.id, {
+    status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, firstDispatchAt: dispatchedAt, lastDispatchAt: dispatchedAt
+  });
+  runtime.database.close();
+  await runtime.database.open();
+
+  const other = { ...runtime.actorHandle, actorKey: 'admin:actor-b', actorId: 'actor-b', generation: 2 };
+  await expect(salesCloudCancellationService.cancelCloudSale({ sale, reason: 'Otro', actorHandle: other }))
+    .rejects.toMatchObject({ code: 'ALREADY_CANCELLED' });
+  runtime.receiptResult = { status: 'COMPLETED', operation_type: 'sale.cancel', result: {
+    success: true, sale: { id: cloudSaleId, local_sale_id: sale.id, status: 'cancelled',
+      source_mode: 'cloud_committed', server_version: 2, cancellation_id: 'cancel-original', cancel_reason: 'Original' }
+  } };
+  await expect(salesCloudCancellationService.cancelCloudSale({ sale, reason: 'Editado', actorHandle: runtime.actorHandle }))
+    .resolves.toMatchObject({ success: true, recovery: { outcome: 'projection_applied' } });
+  expect(await getFinancialIntent(intent.id)).toMatchObject({
+    requestPayload: { sale_id: cloudSaleId, reason: 'Original' }, status: 'COMPLETED', projectionStatus: 'APPLIED'
+  });
+  expect(await runtime.database.table('sales').get(sale.id)).toMatchObject({
+    status: 'cancelled', cancellationId: 'cancel-original', cancelReason: 'Original'
+  });
+  expect(await runtime.database.table('transaction_log').count()).toBe(1);
+  expect(supabaseClient.rpc.mock.calls.slice(start).map(([name]) => name)).not.toContain('pos_preview_cloud_sale_cancellation');
+  expect(runtime.executeCalls).toBe(0);
 });

@@ -62,13 +62,15 @@ begin
       and p.method in ('cash','card','transfer');
   if initial_tender > p_sale.amount_paid or subsequent + p_sale.amount_paid > p_sale.total
     or exists (
-      select 1 from jsonb_array_elements(p_receipt->'refunds') r
-      group by r->>'method'
-      having sum((r->>'amount')::numeric) >
+      select 1 from (
+        select r->>'method' as method, sum((r->>'amount')::numeric) as amount
+        from jsonb_array_elements(p_receipt->'refunds') r group by r->>'method'
+      ) refund
+      where refund.amount >
         (select coalesce(sum(p.amount),0) from public.pos_sale_payments p
-           where p.license_id = p_sale.license_id and p.sale_id = p_sale.id and p.method = r->>'method')
+           where p.license_id = p_sale.license_id and p.sale_id = p_sale.id and p.method = refund.method)
         + (select coalesce(sum((a->>'amount')::numeric),0) from jsonb_array_elements(collections) a
-           where a->>'method' = r->>'method')
+           where a->>'method' = refund.method)
     ) then
     raise exception 'SHADOW_REFUND_INVALID' using errcode = 'P0001';
   end if;

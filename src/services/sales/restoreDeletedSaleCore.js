@@ -1,12 +1,5 @@
 import { CANCELLATION_ACTIONS } from './cancelSaleCore';
-
-export const hasTerminalCancellationEvidence = (sale) => Boolean(
-  sale?.cancellationFinancials || sale?.cancellationId || sale?.cancellation_id
-  || (sale?.status === 'cancelled' && (
-    ['cloud_committed', 'shadow'].includes(sale.sourceMode || sale.source_mode)
-    || sale.cancelledAt || sale.cancelled_at
-  ))
-);
+import { hasTerminalCancellationEvidence } from './terminalCancellationEvidence';
 
 const getLineId = (item, index) =>
   item?.lineId || item?.cartItemId || item?.orderItemId || `${item?.id || 'item'}:${index}`;

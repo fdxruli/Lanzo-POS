@@ -24,4 +24,4 @@ Los identificadores COD se citan desde LOY-00.1. El informe original AUD-PROD-01
 
 ## LOY-FIX-FINAL
 
-La continuación de #618 incorpora la compensación Shadow v3 y una prueba PostgreSQL real aprobada. La revisión integrada y la activación permanecen pendientes. La matriz de los nueve hallazgos conserva evidencia, alcance de las correcciones y validación pendiente. [Informe LOY-FIX-FINAL](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
+La continuación de #618 incorpora la compensación Shadow v3 y la amplía en el fixture PostgreSQL real. La revisión integrada y la activación permanecen pendientes. La matriz de los nueve hallazgos conserva evidencia, alcance de las correcciones y validación pendiente. [Informe LOY-FIX-FINAL](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
