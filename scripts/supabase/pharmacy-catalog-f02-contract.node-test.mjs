@@ -73,3 +73,15 @@ test('F02 migration is additive and guards tenant identity and original product 
   assert.match(migration, /PHARMACY_LABORATORY_ARCHIVED/u);
   assert.doesNotMatch(migration, /disable trigger|drop column|drop table/i);
 });
+
+test('F02 introduces explicit laboratory mutations and opt-in snapshot/delta without dropping F01 endpoints', () => {
+  assert.match(migration, /private\.assert_product_actor_authority\(v_context\)/u);
+  assert.match(migration, /pos_upsert_laboratory_v1/u);
+  assert.match(migration, /PHARMACY_LABORATORY_NAME_CONFLICT/u);
+  assert.match(migration, /pos_pull_product_catalog_snapshot_v4/u);
+  assert.match(migration, /pos_pull_product_catalog_changes_v2/u);
+  assert.match(migration, /pharmacy_laboratory_catalog_v1/u);
+  assert.match(migration, /private\.pos_sync_safe_frontier_v1\(v_license_id\)/u);
+  assert.match(migration, /p_product \? 'laboratory_id'/u);
+  assert.doesNotMatch(migration, /drop function[^;]*pos_pull_product_catalog_snapshot_v[23]/iu);
+});
