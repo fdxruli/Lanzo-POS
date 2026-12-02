@@ -71,7 +71,9 @@ describe('PharmacySanitaryRegister tenant readiness recovery', () => {
     />);
 
     await waitFor(() => expect(mocks.getPage).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole('status')).toHaveTextContent(/verificando de nuevo la sesión y el dispositivo/i);
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/verificando de nuevo la sesión y el dispositivo/i);
+    });
     expect(screen.queryByText('Amoxicilina QA')).not.toBeInTheDocument();
 
     act(() => {
@@ -99,7 +101,9 @@ describe('PharmacySanitaryRegister tenant readiness recovery', () => {
       licenseKey="QA-TENANT-A" cloud actorIdentity="admin:owner-a:owner-a-session" timezone="UTC"
     />);
     await waitFor(() => expect(mocks.getPage).toHaveBeenCalledTimes(1));
-
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/verificando de nuevo la sesión y el dispositivo/i);
+    });
     act(() => {
       tenantState.current = { opaqueId: 'tenant-b', databaseName: 'LanzoDB_t_tenant-b', generation: 2 };
       localTenantAccessController.grant({ primary: 'QA-TENANT-B', aliases: ['QA-TENANT-B'] });
@@ -119,7 +123,9 @@ describe('PharmacySanitaryRegister tenant readiness recovery', () => {
       licenseKey="QA-TENANT-A" cloud actorIdentity="admin:owner-a:owner-a-session" timezone="UTC"
     />);
     await waitFor(() => expect(mocks.getPage).toHaveBeenCalledTimes(1));
-
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/verificando de nuevo la sesión y el dispositivo/i);
+    });
     act(() => {
       mocks.state.licenseDetails = { license_key: 'QA-TENANT-B' };
       tenantState.current = { ...TENANT };
@@ -143,7 +149,9 @@ describe('PharmacySanitaryRegister tenant readiness recovery', () => {
       licenseKey="QA-TENANT-A" cloud actorIdentity="admin:owner-a:owner-a-session" timezone="UTC"
     />);
     await waitFor(() => expect(mocks.getPage).toHaveBeenCalledTimes(1));
-
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/verificando de nuevo la sesión y el dispositivo/i);
+    });
     act(() => {
       tenantState.current = { ...TENANT, generation: 2 };
       localTenantAccessController.grant({ primary: 'QA-TENANT-A', aliases: ['QA-TENANT-A'] });
