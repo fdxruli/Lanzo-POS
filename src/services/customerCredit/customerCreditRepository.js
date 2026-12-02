@@ -1,3 +1,4 @@
+import * as localPaymentConfirmation from './localPaymentConfirmation';
 import Logger from '../Logger';
 import { showMessageModal } from '../utils';
 import { Money } from '../../utils/moneyMath';
@@ -72,7 +73,8 @@ const capturePaymentActor = (mode) => {
   const mustCapture = mode.cloudEnabled
     || mode.currentDeviceRole === 'staff'
     || Boolean(mode.currentStaffUser)
-    || actorState.actorType === 'staff';
+    || actorState.actorType === 'staff'
+    || actorState.status === 'granted';
 
   if (!mustCapture) return { actorHandle: null, failure: null };
 
@@ -190,8 +192,18 @@ const confirmedCloudPaymentResult = async (response, amountSafe, licenseKey) => 
   };
 };
 
+const captureLocalPaymentScope = async () => {
+  const mode = getMode();
+  if (mode.cloudEnabled) throw new Error('CUSTOMER_PAYMENT_LOCAL_AUTHORITY_REQUIRED');
+  const { actorHandle, failure } = capturePaymentActor(mode);
+  if (failure) throw new Error(failure.message);
+  return localPaymentConfirmation.getLocalPaymentScope(actorHandle);
+};
+
 export const customerCreditRepository = {
   getMode,
+  captureLocalPaymentScope,
+  localPaymentConfirmation,
 
   async processPayment(customerId, amount, paymentMethod = 'efectivo', cashSessionId = null, note = '', allocations = null, localRequest = undefined) {
     const mode = getMode();
@@ -199,9 +211,17 @@ export const customerCreditRepository = {
     const { actorHandle, failure } = capturePaymentActor(mode);
 
     if (failure) return failure;
+    if (localRequest?.scope && mode.cloudEnabled) {
+      return fail('Cambió la autoridad del abono. Vuelve a abrir el formulario.', 'CUSTOMER_PAYMENT_RESULT_REQUIRES_REVIEW');
+    }
 
     if (!mode.cloudEnabled) {
       try {
+        if (localRequest?.scope) {
+          return await localPaymentConfirmation.confirmLocalPayment(localRequest.scope, {
+            customerId, amount, paymentMethod, cashSessionId, note, allocations
+          });
+        }
         return await customerCreditLocalRepository.processPayment(
           customerId, amount, paymentMethod, cashSessionId, note, allocations, actorHandle,
           ...(localRequest ? [localRequest] : [])

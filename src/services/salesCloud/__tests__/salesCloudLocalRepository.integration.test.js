@@ -67,7 +67,11 @@ const makeFixture = ({ total = '100', payments, method = 'mixed', balance = '0',
       parent_order_id: 'parent-3b', split_group_id: 'group-3b', split_intent: splitIntent,
       children: [{ sale: { id: cloudSale.local_sale_id }, local_items: items }]
     },
-    responsePayload: { success: true, children: [{ sale: cloudSale, items: [], payments: rows }] }
+    responsePayload: { success: true, children: [{
+      sale: cloudSale,
+      items: [{ id: 'pizza', sale_id: cloudSale.id, product_name: 'Pizza QA', quantity: 1, unit_price: total }],
+      payments: rows
+    }] }
   };
 };
 const qa10Payments = [
@@ -185,6 +189,39 @@ describe('Confirmed Cloud checkout projection', () => {
       { lineId: 'line-1', note: 'Conservar', cost: null },
       { lineId: 'line-2', cost: '8' }
     ]);
+    const tagged = (payload, version) => ({
+      ...payload, sale: { ...payload.sale, server_version: version },
+      items: payload.items.map(item => ({ ...item, sale_id: payload.sale.id }))
+    });
+    await salesCloudLocalRepository.applyCloudSalesPayload(tagged(initial, 1));
+    await salesCloudLocalRepository.applyCloudSalesPayload(tagged(response, 2));
+    const cache = await runtime.database.table('sync_cache').get(`cloud_sale:${response.sale.id}`);
+    expect(cache.value.items).toMatchObject([
+      { id: 'line-1', unit_cost: null }, { id: 'line-2', unit_cost: '8' }
+    ]);
+  });
+
+  it('projects a legacy receipt without certifying draft lines and keeps a later terminal revision', async () => {
+    const { responsePayload } = makeFixture({ payments: qa10Payments });
+    const [{ sale, payments }] = responsePayload.children;
+    const draft = { customerId: 'draft-customer', items: [{ lineId: 'pizza', cost: '99', note: 'Local' }] };
+    const legacy = await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+      localSale: draft, response: { sale: { ...sale, server_version: 1 }, payments }
+    });
+    expect(legacy).toMatchObject({ customerId: null, items: [] });
+    const confirmed = await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+      localSale: draft,
+      response: { sale: { ...sale, server_version: 2 }, items: [{ id: 'pizza' }] }
+    });
+    expect(confirmed.items).toMatchObject([{ lineId: 'pizza', note: 'Local', cost: null }]);
+    const terminal = {
+      ...confirmed, status: 'cancelled', cloudServerVersion: 3, cancellationId: 'cancelled-original'
+    };
+    await runtime.database.table(STORES.SALES).put(terminal);
+    expect(await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+      response: { sale: { ...sale, server_version: 2 }, payments }
+    })).toEqual(terminal);
+    expect(await runtime.database.table(STORES.SALES).get(terminal.id)).toEqual(terminal);
   });
 
   it('recovery of a committed sale twice stores one transaction and never changes stock, lots or cash', async () => {

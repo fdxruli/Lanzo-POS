@@ -169,6 +169,17 @@ const cloudCancellationToLocalPatch = (cloudSale = {}, response = {}) => ({
   syncStatus: 'SYNCED'
 });
 
+const cloudLineId = (line) => line.metadata?.lineId || line.id;
+const mergeCachedSaleItems = (items, previous = []) => {
+  if (items.length === 0) return previous;
+  if (items.length >= previous.length) return items;
+  const updates = new Map(items.map(item => [cloudLineId(item), item]));
+  return previous.map(item => {
+    const update = updates.get(cloudLineId(item));
+    return update ? { ...item, ...update } : item;
+  });
+};
+
 const upsertCloudSaleCache = async ({ sale, items = [], payments = [], actorHandle = null, database = db }) => {
   if (!sale?.id) return null;
   actorHandle?.assertCurrent?.();
@@ -183,7 +194,7 @@ const upsertCloudSaleCache = async ({ sale, items = [], payments = [], actorHand
     key,
     value: {
       sale: previous?.server_version === sale.server_version ? { ...previous, ...sale } : sale,
-      items: items.length > 0 ? items : (existing?.value?.items || []),
+      items: mergeCachedSaleItems(items, existing?.value?.items),
       payments: payments.length > 0 ? payments : normalizeCloudSalePaymentRows(existing?.value?.payments || []),
       cachedAt: nowIso(),
       phase: isCancelledCloudSale(sale)
@@ -206,10 +217,10 @@ const projectFields = (row, fields) => Object.fromEntries(
 );
 
 const localLineId = (line) => line.lineId || line.cartLineId || line.id;
-const cloudLineId = (line) => line.metadata?.lineId || line.id;
 const projectCommittedItems = (items, localItems = [], existing = null) => {
-  if (items.length === 0) return existing?.items?.length ? existing.items : localItems;
-  const originalLines = existing?.items?.length ? existing.items : localItems;
+  const confirmedLines = existing?.sourceMode === 'cloud_committed' ? (existing.items || []) : [];
+  if (items.length === 0) return confirmedLines;
+  const originalLines = confirmedLines.length ? confirmedLines : localItems;
   const confirmedIds = new Set(items.map(cloudLineId));
   if (confirmedIds.has(undefined) || confirmedIds.has(null) || confirmedIds.size !== items.length) {
     throw new Error('CLOUD_SALE_PROJECTION_LINE_IDENTITY_CONFLICT');
@@ -217,7 +228,7 @@ const projectCommittedItems = (items, localItems = [], existing = null) => {
   if (items.length < originalLines.length) {
     // A sparse response can patch an earlier confirmed snapshot. An open
     // draft supplies presentation fields but cannot certify missing lines.
-    if (existing?.sourceMode !== 'cloud_committed'
+    if (confirmedLines.length === 0
       || !items.every(item => originalLines.some(line => localLineId(line) === cloudLineId(item)))) {
       throw new Error('CLOUD_SALE_PROJECTION_PARTIAL_ITEMS');
     }
@@ -227,14 +238,19 @@ const projectCommittedItems = (items, localItems = [], existing = null) => {
       return update ? projectCommittedItem(update, line) : line;
     });
   }
-  return items.map(item => projectCommittedItem(item, originalLines.find(line => localLineId(line) === cloudLineId(item))));
+  return items.map(item => {
+    const matches = line => localLineId(line) === cloudLineId(item);
+    const confirmedLine = confirmedLines.find(matches);
+    return projectCommittedItem(item, confirmedLine || localItems.find(matches), Boolean(confirmedLine));
+  });
 };
 
-const projectCommittedItem = (item, localLine) => {
+const projectCommittedItem = (item, localLine, confirmedLine = true) => {
   const lineId = cloudLineId(item);
   return {
     ...localLine,
     ...item,
+    ...(!confirmedLine && !Object.hasOwn(item, 'unit_cost') ? { cost: null, costCapturedAtSale: false } : {}),
     ...projectFields(item, {
       product_id: 'productId', product_name: 'name', unit_price: 'price', unit_cost: 'cost',
       line_total: 'lineTotal', discount_amount: 'discountAmount', tax_amount: 'taxAmount',

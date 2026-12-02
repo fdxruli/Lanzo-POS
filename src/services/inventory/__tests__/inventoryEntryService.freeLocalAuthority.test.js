@@ -60,7 +60,7 @@ import { productsRepository } from '../../db/products';
 import { cancelSaleCore } from '../../sales/cancelSaleCore';
 import { summarizeLocalDashboardFinance } from '../../sales/dashboardFinancialSummary';
 import { summarizeFinancialSales } from '../../sales/financialPolicy';
-import { buildProcessedItemsAndDeductions } from '../../sales/inventoryFlow';
+import { buildProcessedItemsAndDeductions, commitStock } from '../../sales/inventoryFlow';
 import { addInventoryEntry } from '../inventoryEntryService';
 
 const freeLicense = () => ({
@@ -347,6 +347,43 @@ describe('inventoryEntryService FREE/local authority', () => {
     expect((await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).stock).toBe(0);
     expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(0);
     expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(0);
+  });
+
+  it('converts a valid Local hold on its expiry date and leaves unlimited stock untouched', async () => {
+    const product = { ...strictProduct(), stock: 3, metadata: { pharmacy: { kind: 'other' } } };
+    const unlimited = { id: 'unlimited', name: 'Ilimitado', trackStock: false, stock: 0, price: 25 };
+    const now = new Date();
+    const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'),
+      String(now.getDate()).padStart(2, '0')].join('-');
+    const batch = { id: 'reserved-batch', productId: product.id, stock: 3, committedStock: 0,
+      cost: 10, expiryDate: today, isActive: true };
+    await db.table(STORES.MENU).bulkPut([product, unlimited]);
+    await db.table(STORES.PRODUCT_BATCHES).put(batch);
+    const items = [{ id: product.id, quantity: 2, price: 25 }, { id: unlimited.id, quantity: 1, price: 25 }];
+    const reserved = await commitStock(items, { db, STORES, now });
+    expect(reserved[0].inventoryReservation).toMatchObject({
+      committedQuantity: 2, committedBatches: [expect.objectContaining({ batchId: batch.id, quantity: 2 })]
+    });
+    expect(reserved[1].inventoryReservation).toBeUndefined();
+    const held = await db.table(STORES.PRODUCT_BATCHES).get(batch.id);
+    expect(held).toMatchObject({ stock: 3, committedStock: 2 });
+    const { processedItems, batchesToDeduct } = buildProcessedItemsAndDeductions({
+      itemsToProcess: reserved, allProducts: [product, unlimited],
+      batchesMap: new Map([[product.id, [held]]]), roundCurrency: Number, now
+    });
+    const sale = { id: 'reserved-sale', status: 'closed', paymentMethod: 'tarjeta',
+      timestamp: now.toISOString(), total: 75, abono: 75, items: processedItems };
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { expiryDate: '2000-01-01' });
+    await expect(salesRepository.executeSaleTransaction(sale, batchesToDeduct)).resolves.toMatchObject({ success: false });
+    expect(await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).toMatchObject({ stock: 3, committedStock: 2 });
+    expect(await db.table(STORES.SALES).get(sale.id)).toBeUndefined();
+    expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(0);
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { expiryDate: today });
+    await expect(salesRepository.executeSaleTransaction(sale, batchesToDeduct)).resolves.toMatchObject({ success: true });
+    expect(await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).toMatchObject({ stock: 1, committedStock: 0 });
+    expect(await db.table(STORES.MENU).get(product.id)).toMatchObject({ stock: 1, committedStock: 0 });
+    expect(await db.table(STORES.MENU).get(unlimited.id)).toEqual(expect.objectContaining({ stock: 0, trackStock: false }));
+    expect((await db.table(STORES.INVENTORY_EVENTS).toArray()).map(row => row.productId)).toEqual([product.id]);
   });
 
   it('keeps local credit in the sale period and subsequent collections in the payment period', async () => {

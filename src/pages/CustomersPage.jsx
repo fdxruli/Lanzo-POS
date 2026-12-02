@@ -156,7 +156,8 @@ export default function CustomersPage() {
   const requestVersionRef = useRef(0);
   const requestInFlightRef = useRef(false);
   const abonoNotesRequestRef = useRef(0);
-  const localPaymentConfirmationRef = useRef(null);
+  const [localPendingCustomerIds, setLocalPendingCustomerIds] = useState([]);
+  const abonoLocalScopeRef = useRef(null);
   const customerReminderActionRef = useRef('');
 
   const {
@@ -240,6 +241,17 @@ export default function CustomersPage() {
       { type: 'warning' }
     );
   }, [canRegisterAbonos, isAbonoConfirmationPending, isAbonoModalOpen, pendingCloudPayment]);
+
+  useEffect(() => {
+    setLocalPendingCustomerIds([]);
+    if (isCloudCredit || !canRegisterAbonos) return;
+    let active = true;
+    customerCreditRepository.captureLocalPaymentScope()
+      .then(scope => customerCreditRepository.localPaymentConfirmation.listLocalPaymentConfirmations(scope))
+      .then(ids => { if (active) setLocalPendingCustomerIds(ids); })
+      .catch(error => Logger.warn('[CustomersPage] No se pudieron leer los abonos pendientes:', error));
+    return () => { active = false; };
+  }, [actorRuntime?.generation, canRegisterAbonos, isAbonoConfirmationPending, isCloudCredit]);
 
   const customerPortfolio = useMemo(() => {
     return customers.reduce((summary, customer) => {
@@ -861,26 +873,33 @@ export default function CustomersPage() {
       return;
     }
 
-    if (customerCreditRepository.getMode().cloudEnabled) {
-      try {
-        const pending = await customerCreditRepository.getPendingCloudPayment(customer.id);
-        if (pending) {
-          setPendingCloudPayment(pending);
-          setSelectedCustomer(customer);
-          setAbonoCashSession(pending.cashSessionId ? { id: pending.cashSessionId } : null);
-          setIsAbonoModalOpen(true);
-          return;
-        }
-      } catch {
-        showMessageModal('No se pudo comprobar si hay un abono pendiente. Intenta de nuevo antes de registrar otro pago.', null, { type: 'warning' });
+    let localScope = null;
+    try {
+      if (!isCloudCredit) localScope = await customerCreditRepository.captureLocalPaymentScope();
+      const pending = isCloudCredit
+        ? await customerCreditRepository.getPendingCloudPayment(customer.id)
+        : await customerCreditRepository.localPaymentConfirmation.getLocalPaymentConfirmation(
+          localScope, customer.id
+        );
+      localScope?.assertCurrent();
+      if (pending) {
+        abonoLocalScopeRef.current = localScope;
+        setPendingCloudPayment(pending);
+        setSelectedCustomer(customer);
+        setAbonoCashSession(pending.cashSessionId ? { id: pending.cashSessionId } : null);
+        setIsAbonoModalOpen(true);
         return;
       }
+    } catch {
+      showMessageModal('No se pudo comprobar si hay un abono pendiente. Intenta de nuevo antes de registrar otro pago.', null, { type: 'warning' });
+      return;
     }
 
     let cajaVigente = null;
 
     try {
       cajaVigente = await resolveOpenCaja();
+      localScope?.assertCurrent();
     } catch (error) {
       showMessageModal(error.message || CUSTOMER_CREDIT_CLOUD_OFFLINE_MESSAGE, null, { type: 'error' });
       return;
@@ -901,6 +920,7 @@ export default function CustomersPage() {
       await sincronizarEstadoCaja();
     }
 
+    abonoLocalScopeRef.current = localScope;
     setSelectedCustomer(customer);
     setIsAbonoModalOpen(true);
     loadAbonoPendingNotes(customer);
@@ -912,7 +932,7 @@ export default function CustomersPage() {
   };
 
   const handleCloseModals = () => {
-    localPaymentConfirmationRef.current = null;
+    abonoLocalScopeRef.current = null;
     abonoNotesRequestRef.current += 1;
     setSelectedCustomer(null);
     setAbonoCashSession(null);
@@ -973,16 +993,29 @@ export default function CustomersPage() {
     };
   };
 
+  const presentLocalPaymentResult = (scope, customerId, requestId, message) => {
+    scope.assertCurrent();
+    setLocalPendingCustomerIds(ids => ids.includes(customerId) ? ids : [...ids, customerId]);
+    showMessageModal(message, async () => {
+      try {
+        await customerCreditRepository.localPaymentConfirmation.acknowledgeLocalPayment(scope, customerId, requestId);
+        setLocalPendingCustomerIds(ids => ids.filter(id => id !== customerId));
+      } catch (error) {
+        Logger.warn('[CustomersPage] El resultado del abono sigue disponible para verificar:', error);
+      }
+    }, { title: 'Resultado del abono', confirmButtonText: 'Entendido', showCancel: false });
+  };
+
   const handleConfirmAbono = async (customer, amount, sendReceipt, allocations = null, paymentMethod = 'efectivo') => {
-    if (!isCloudCredit && localPaymentConfirmationRef.current) return;
-    const localRequest = isCloudCredit ? null : { requestId: crypto.randomUUID() };
-    localPaymentConfirmationRef.current = localRequest;
+    const localScope = isCloudCredit ? null : abonoLocalScopeRef.current;
     let result = null;
     setIsAbonoConfirmationPending(true);
 
     // This block owns only the confirmed financial operation. Notification work
     // deliberately starts after it has completed and cannot enter this catch.
     try {
+      if (!isCloudCredit && !localScope) throw new Error('Vuelve a abrir el formulario de abono.');
+      localScope?.assertCurrent();
       const cajaVigente = await resolveOpenCaja();
       setAbonoCashSession(cajaVigente);
 
@@ -1006,13 +1039,15 @@ export default function CustomersPage() {
         cajaVigente.id,
         `Abono de cliente: ${customer.name}`,
         allocations,
-        ...(localRequest ? [localRequest] : [])
+        ...(localScope ? [{ scope: localScope }] : [])
       );
 
+      localScope?.assertCurrent();
       if (!result?.success) {
-        localPaymentConfirmationRef.current = null;
         if (result?.code === 'CUSTOMER_PAYMENT_RESULT_PENDING') {
-          const pending = await customerCreditRepository.getPendingCloudPayment(customer.id).catch(() => null);
+          const pending = await (localScope
+            ? customerCreditRepository.localPaymentConfirmation.getLocalPaymentConfirmation(localScope, customer.id)
+            : customerCreditRepository.getPendingCloudPayment(customer.id)).catch(() => null);
           setPendingCloudPayment(pending || { blocked: true, canRecover: false });
           setIsAbonoConfirmationPending(false);
           showMessageModal(result.message, null, { type: 'warning' });
@@ -1051,9 +1086,14 @@ export default function CustomersPage() {
     const cashEffect = paymentLabel === 'efectivo'
       ? 'El efectivo recibido se registró como ingreso en Caja.'
       : `El pago por ${paymentLabel} no incrementó el efectivo en Caja.`;
-    showMessageModal(unallocated
+    const confirmationMessage = unallocated
       ? `Abono general confirmado. La deuda se redujo; la conciliación por nota no está confirmada. ${cashEffect}`
-      : `Abono confirmado por ${paymentLabel}. ${cashEffect}`);
+      : `Abono confirmado por ${paymentLabel}. ${cashEffect}`;
+    if (localScope && result.requestId) {
+      presentLocalPaymentResult(localScope, customer.id, result.requestId, confirmationMessage);
+    } else {
+      showMessageModal(confirmationMessage);
+    }
     handleCloseModals();
     try {
       await Promise.all([loadInitialCustomers(), sincronizarEstadoCaja()]);
@@ -1107,6 +1147,25 @@ export default function CustomersPage() {
   const handleRecoverPendingAbono = async (intentId) => {
     if (!intentId) return;
     setIsAbonoConfirmationPending(true);
+    if (pendingCloudPayment?.local) {
+      try {
+        const scope = abonoLocalScopeRef.current;
+        if (!scope) throw new Error('Vuelve a abrir el formulario de abono.');
+        const confirmations = customerCreditRepository.localPaymentConfirmation;
+        const result = await confirmations.recoverLocalPayment(scope, selectedCustomer.id, intentId);
+        if (!result.success) throw new Error(result.message);
+        presentLocalPaymentResult(scope, selectedCustomer.id, intentId, result.applied
+          ? 'Abono confirmado. Se recuperó el resultado original.'
+          : 'El intento original no se aplicó. Puedes confirmar un nuevo abono después de cerrar este resultado.');
+        handleCloseModals();
+        await Promise.all([loadInitialCustomers(), sincronizarEstadoCaja()]);
+      } catch (error) {
+        showMessageModal(error.message || 'No se pudo verificar el abono.', null, { type: 'warning' });
+      } finally {
+        setIsAbonoConfirmationPending(false);
+      }
+      return;
+    }
     const result = await customerCreditRepository.recoverCloudPayment(intentId);
     if (!result?.success) {
       if (result?.code === 'CUSTOMER_PAYMENT_RESULT_PENDING') {
@@ -1289,6 +1348,7 @@ export default function CustomersPage() {
                 onRetryMutation={handleRetryCustomerMutation}
                 onViewHistory={handleViewHistory}
                 onAbonar={handleOpenAbono}
+                localPendingCustomerIds={localPendingCustomerIds}
                 canRegisterAbonos={canRegisterAbonos}
                 onViewLayaways={handleOpenLayaways}
                 onWhatsApp={handleShareStatementImage}
