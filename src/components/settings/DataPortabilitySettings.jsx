@@ -48,7 +48,8 @@ function SummaryList({ summary }) {
     ['Productos', summary.products],
     ['Clientes', summary.customers],
     ['Imágenes', summary.images],
-    ['Ingredientes', summary.ingredients]
+    ['Ingredientes', summary.ingredients],
+    ...(summary.laboratories ? [['Laboratorios', summary.laboratories]] : [])
   ];
   return (
     <dl className="data-portability-summary">

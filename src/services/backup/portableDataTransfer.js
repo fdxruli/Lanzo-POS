@@ -1,5 +1,6 @@
 import { BACKUP_DATA_CATEGORIES, BACKUP_TABLE_NAMES } from './backupScope';
-import { laboratoryCsvRow, productWithLaboratoryCsv } from './laboratoryPortability';
+import { laboratoryCsvRow, productWithLaboratoryCsv, planLaboratoryImports, applyImportedLaboratory } from './laboratoryPortability';
+import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
 import { db } from '../db/dexie';
 import { STORES, productsRepository } from '../db';
 import { generalRepository } from '../db/general';
@@ -17,6 +18,8 @@ export const PORTABLE_TRANSFER_TABLES = Object.freeze([
   'images',
   'ingredients'
 ]);
+// Keep the original required v1 table set for legacy packages; F02 adds an optional master table.
+const TRANSFER_TABLES_F02 = Object.freeze([...PORTABLE_TRANSFER_TABLES, 'laboratories']);
 
 const EXCLUDED_FIELDS = new Set([
   'accesstoken', 'refreshtoken', 'authorization', 'password', 'passwordhash',
@@ -106,11 +109,12 @@ const portableTransferRow = (tableName, source) => {
       'id', 'name', 'barcode', 'sku', 'description', 'categoryId', 'price', 'saleType',
       'productType', 'minStock', 'maxStock', 'isActive', 'trackStock', 'batchManagement',
       'recipe', 'modifiers', 'wholesaleTiers', 'prescriptionType', 'activeSubstance',
-      'laboratory', 'sustancia', 'laboratorio', 'requiresPrescription', 'presentation', 'pharmacy',
+      'laboratory', 'laboratoryId', 'sustancia', 'laboratorio', 'requiresPrescription', 'presentation', 'pharmacy',
       'expirationMode', 'shelfLifeValue', 'shelfLifeUnit', 'bulkData', 'conversionFactor',
       'unit', 'unitOfMeasure', 'brand', 'marca', 'talla', 'color', 'genero', 'modelo',
       'preparationTime', 'prepTime', 'alergenos', 'allergens', 'attributes', 'image'
     ],
+    laboratories: ['id', 'name', 'nameKey', 'isActive'],
     customers: ['id', 'name', 'phone', 'address', 'isActive'],
     images: ['id', 'blob', 'type'],
     ingredients: ['id', 'name', 'description', 'unit', 'unitOfMeasure', 'productType', 'saleType', 'isActive']
@@ -168,10 +172,10 @@ export async function createPortableDataBundle({
   assertAuthorized();
   const requestedTableNames = assertValidTableSelection(tableNames);
   const selectedTableNames = transferOnly
-    ? [...new Set([...PORTABLE_TRANSFER_TABLES, 'product_batches'])]
+    ? [...new Set([...TRANSFER_TABLES_F02, 'product_batches'])]
     : requestedTableNames;
   const packageTableNames = transferOnly
-    ? PORTABLE_TRANSFER_TABLES
+    ? TRANSFER_TABLES_F02
     : selectedTableNames;
   await db.open();
   assertCurrentContext(context);
@@ -194,7 +198,8 @@ export async function createPortableDataBundle({
       ? recordsByTable[tableName].filter((row) => row?.id === 'sale_folio')
       : recordsByTable[tableName];
     const projectedRows = transferOnly
-      ? rows.map((row) => portableTransferRow(tableName, row))
+      ? rows.map((row) => portableTransferRow(tableName, tableName === 'menu'
+        ? productWithLaboratoryCsv(row, recordsByTable.laboratories) : row))
       : rows;
     portableTables[tableName] = await serializePortableValue(projectedRows);
   }
@@ -216,8 +221,8 @@ export async function createPortableDataBundle({
     transfer: {
       datasetId: '',
       tables: transferOnly
-        ? [...PORTABLE_TRANSFER_TABLES]
-        : selectedTableNames.filter((name) => PORTABLE_TRANSFER_TABLES.includes(name)),
+        ? [...TRANSFER_TABLES_F02]
+        : selectedTableNames.filter((name) => TRANSFER_TABLES_F02.includes(name)),
       catalogVariants: buildTransferCatalogVariants(recordsByTable.product_batches),
       rules: {
         inventory: 'Excluded from catalog transfer; new businesses start with zero stock.',
@@ -341,7 +346,10 @@ const stableHash = async (value) => {
   return Array.from(digest.slice(0, 12), (byte) => byte.toString(16).padStart(2, '0')).join('');
 };
 
-const csvDestinationSnapshot = ({ existingProducts = [], existingCategories = [], existingBatches = [] }) => JSON.stringify({
+const laboratoryReviewRows = (rows = []) => rows.map(row => ({ id: row.id, name: row.name, nameKey: row.nameKey, isActive: row.isActive, businessKey: row.businessKey, deletedAt: row.deletedAt, clientIds: row.clientIds, serverVersion: row.serverVersion, pendingOperationId: row.pendingOperationId }))
+  .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+const csvDestinationSnapshot = ({ existingProducts = [], existingCategories = [], existingBatches = [], existingLaboratories = [] }) => JSON.stringify({
+  laboratories: laboratoryReviewRows(existingLaboratories),
   products: existingProducts.map((product) => ({
     id: product.id,
     name: product.name,
@@ -350,7 +358,9 @@ const csvDestinationSnapshot = ({ existingProducts = [], existingCategories = []
     stock: product.stock,
     committedStock: product.committedStock,
     cost: product.cost,
-    hasBatches: product.hasBatches
+    hasBatches: product.hasBatches,
+    laboratoryId: product.laboratoryId || product.laboratory_id,
+    laboratory: product.laboratory ?? product.laboratorio
   })).sort((left, right) => String(left.id).localeCompare(String(right.id))),
   categories: existingCategories.map(({ id, name }) => ({ id, name }))
     .sort((left, right) => String(left.id).localeCompare(String(right.id))),
@@ -434,7 +444,7 @@ const makeProductFromCsv = (entry, id, categoryId, marker) => {
   return product;
 };
 
-async function buildCsvImportPlan(csvContent, { existingProducts, existingCategories, existingBatches = [] }) {
+async function buildCsvImportPlan(csvContent, { existingProducts, existingCategories, existingBatches = [], existingLaboratories = [], businessKey = '' }) {
   const entries = readCsvRows(csvContent);
   const errors = [];
   const existingByMarker = new Map(existingProducts
@@ -535,10 +545,25 @@ async function buildCsvImportPlan(csvContent, { existingProducts, existingCatego
     }
     accepted.push({ entry, id, categoryId, marker, batchId });
   }
+  const laboratoryPlan = await planLaboratoryImports({
+    existingRows: existingLaboratories, businessKey,
+    idFactory: async key => 'transfer-lab-' + await stableHash(`${businessKey}:laboratory:${key}`),
+    products: [...accepted, ...updates].map(item => ({ key: item.marker, source: {
+      laboratory: item.entry.source.laboratory || item.entry.source.laboratorio || '',
+      // CSV IDs are not trusted across businesses; a name is mandatory if present.
+      ...(item.entry.source.laboratoryid || item.entry.source.laboratory_id ? { csvLaboratoryId: true } : {})
+    } }))
+  });
+  for (const issue of laboratoryPlan.conflicts) {
+    const item = [...accepted, ...updates].find(candidate => candidate.marker === issue.key);
+    conflicts.push(item?.entry || { rowNumber: null });
+    errors.push(`Laboratorio: ${issue.code}${item ? ` (fila ${item.entry.rowNumber})` : ''}`);
+  }
   return {
     accepted,
     updates,
     duplicates,
+    laboratoryPlan,
     conflicts,
     rejected,
     errors,
@@ -552,20 +577,27 @@ async function buildCsvImportPlan(csvContent, { existingProducts, existingCatego
       conflicts: conflicts.length,
       rejected: rejected.length,
       initialInventoryProducts: accepted.filter(({ entry }) => entry.stock > 0).length,
-      categoriesCreated: categoryCreates.size
+      categoriesCreated: categoryCreates.size,
+      laboratoriesCreated: laboratoryPlan.creates.length
     }
   };
 }
+
+const readImportLaboratories = () => laboratoryRepository.list({ includeArchived: true });
+const csvImportTables = () => [db.table(STORES.MENU), db.table(STORES.CATEGORIES), db.table(STORES.PRODUCT_BATCHES), db.table(STORES.LABORATORIES)];
+const loadCsvDestination = async () => ({
+  existingProducts: await db.table(STORES.MENU).toArray(),
+  existingCategories: await db.table(STORES.CATEGORIES).toArray(),
+  existingBatches: await db.table(STORES.PRODUCT_BATCHES).toArray(),
+  existingLaboratories: await readImportLaboratories(),
+  businessKey: db.name
+});
 
 export async function previewProductCsvImport(csvContent, { assertAuthorized = () => {} } = {}) {
   const context = getContext();
   assertAuthorized();
   await db.open();
-  const snapshot = await db.transaction('r', [db.table(STORES.MENU), db.table(STORES.CATEGORIES), db.table(STORES.PRODUCT_BATCHES)], async () => ({
-    existingProducts: await db.table(STORES.MENU).toArray(),
-    existingCategories: await db.table(STORES.CATEGORIES).toArray(),
-    existingBatches: await db.table(STORES.PRODUCT_BATCHES).toArray()
-  }));
+  const snapshot = await db.transaction('r', csvImportTables(), loadCsvDestination);
   assertAuthorized();
   assertCurrentContext(context);
   return buildCsvImportPlan(csvContent, snapshot);
@@ -576,38 +608,30 @@ export async function importProductCsv(csvContent, { assertAuthorized = () => {}
   assertAuthorized();
   await db.open();
   assertCurrentContext(context);
-  const snapshot = await db.transaction('r', [
-    db.table(STORES.MENU), db.table(STORES.CATEGORIES), db.table(STORES.PRODUCT_BATCHES)
-  ], async () => ({
-    existingProducts: await db.table(STORES.MENU).toArray(),
-    existingCategories: await db.table(STORES.CATEGORIES).toArray(),
-    existingBatches: await db.table(STORES.PRODUCT_BATCHES).toArray()
-  }));
+  const snapshot = await db.transaction('r', csvImportTables(), loadCsvDestination);
   assertAuthorized();
   assertCurrentContext(context);
   const plan = await buildCsvImportPlan(csvContent, snapshot);
   if (plan.conflicts.length > 0) throw new Error('DATA_TRANSFER_CONFLICTS_REVIEW');
   let result;
-  await db.transaction('rw', [
-    db.table(STORES.MENU), db.table(STORES.CATEGORIES), db.table(STORES.PRODUCT_BATCHES)
-  ], async () => {
+  await db.transaction('rw', csvImportTables(), async () => {
     assertAuthorized();
     assertCurrentContext(context);
-    const currentSnapshot = {
-      existingProducts: await db.table(STORES.MENU).toArray(),
-      existingCategories: await db.table(STORES.CATEGORIES).toArray(),
-      existingBatches: await db.table(STORES.PRODUCT_BATCHES).toArray()
-    };
+    const currentSnapshot = await loadCsvDestination();
     if (csvDestinationSnapshot(currentSnapshot) !== csvDestinationSnapshot(snapshot)) {
       throw new Error('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
     }
     const currentProductsById = new Map(currentSnapshot.existingProducts.map((product) => [product.id, product]));
+    for (const laboratory of plan.laboratoryPlan.creates) {
+      assertAuthorized();
+      await db.table(STORES.LABORATORIES).add(laboratory);
+    }
     for (const category of plan.categoryCreates) {
       assertAuthorized();
       await db.table(STORES.CATEGORIES).put(category);
     }
     for (const { entry, id, categoryId, marker, batchId } of plan.accepted) {
-      const product = makeProductFromCsv(entry, id, categoryId, marker);
+      const product = applyImportedLaboratory(makeProductFromCsv(entry, id, categoryId, marker), plan.laboratoryPlan.assignments.get(marker));
       const batches = entry.stock > 0 ? [{
         id: batchId,
         productId: id,
@@ -639,7 +663,7 @@ export async function importProductCsv(csvContent, { assertAuthorized = () => {}
         updatedAt: new Date().toISOString()
       };
       assertAuthorized();
-      await generalRepository.save(STORES.MENU, updated);
+      await generalRepository.save(STORES.MENU, applyImportedLaboratory(updated, plan.laboratoryPlan.assignments.get(marker)));
       assertCurrentContext(context);
     }
     result = {
@@ -681,7 +705,7 @@ const getPortableTables = (bundle) => {
   if (PORTABLE_TRANSFER_TABLES.some((name) => !bundle.transfer.tables.includes(name) || !Array.isArray(tables[name]))) {
     throw new Error('El paquete no contiene todas las tablas necesarias para transferir el catálogo.');
   }
-  if (bundle.transfer.tables.some((name) => !PORTABLE_TRANSFER_TABLES.includes(name))) {
+  if (bundle.transfer.tables.some((name) => !TRANSFER_TABLES_F02.includes(name) || !Array.isArray(tables[name]))) {
     throw new Error('El paquete solicita importar una tabla no admitida como catálogo.');
   }
   for (const name of bundle.transfer.tables) {
@@ -692,7 +716,7 @@ const getPortableTables = (bundle) => {
   if ((tables.menu || []).some(hasStructuredPharmacyComposition)) {
     throw new Error('DATA_TRANSFER_PHARMACY_COMPOSITION_REMAP_REQUIRED');
   }
-  return Object.fromEntries(PORTABLE_TRANSFER_TABLES.map((name) => [name, Array.isArray(tables[name]) ? tables[name] : []]));
+  return Object.fromEntries(TRANSFER_TABLES_F02.map((name) => [name, bundle.transfer.tables.includes(name) && Array.isArray(tables[name]) ? tables[name] : []]));
 };
 
 // Legacy categories without an activity flag remain usable; deletion markers always win.
@@ -703,12 +727,13 @@ const isUsableTransferCategory = (category) => Boolean(category?.id)
   && !category.deletionPending;
 
 const catalogDestinationReviewSnapshot = (existing) => ({
+  laboratories: laboratoryReviewRows(existing.laboratories),
   categories: existing.categories.map(({ id, name, color, sortOrder, isActive, deletedAt, deleted_at, deletedTimestamp, deleted_timestamp, deletionPending }) => ({
     id, name, color, sortOrder, isActive, deletedAt, deleted_at, deletedTimestamp, deleted_timestamp, deletionPending
   }))
     .sort((left, right) => String(left.id).localeCompare(String(right.id))),
-  products: existing.products.map(({ id, name, barcode, categoryId, price, updatedAt, stock, committedStock, transferSourceKey }) => ({
-    id, name, barcode, categoryId, price, updatedAt, stock, committedStock, transferSourceKey
+  products: existing.products.map(({ id, name, barcode, categoryId, price, updatedAt, stock, committedStock, transferSourceKey, laboratoryId, laboratory_id, laboratory, laboratorio }) => ({
+    id, name, barcode, categoryId, price, updatedAt, stock, committedStock, transferSourceKey, laboratoryId, laboratory_id, laboratory, laboratorio
   })).sort((left, right) => String(left.id).localeCompare(String(right.id))),
   customers: existing.customers.map(({ id, name, phone, updatedAt, metadata }) => ({
     id, name, phone, updatedAt, portabilitySourceKey: metadata?.portabilitySourceKey || ''
@@ -1027,12 +1052,19 @@ async function buildCatalogTransferPlan(bundle, existing) {
     });
   }
 
+  const laboratoryPlan = await planLaboratoryImports({
+    sourceRows: source.laboratories, existingRows: existing.laboratories || [],
+    businessKey: existing.businessKey || '',
+    idFactory: async key => 'transfer-lab-' + await stableHash(`${existing.businessKey || ''}:laboratory:${key}`),
+    products: [...newProducts, ...productUpdates].map(item => ({ key: item.source.id, source: item.source }))
+  });
+  for (const issue of laboratoryPlan.conflicts) conflicts.push(`Laboratorio: ${issue.code}${issue.key ? ' (' + issue.key + ')' : ''}`);
   const reviewSnapshot = catalogDestinationReviewSnapshot(existing);
   const reviewSnapshotJson = JSON.stringify(reviewSnapshot);
   const reviewToken = await stableHash(JSON.stringify({ datasetId, reviewSnapshot }));
 
   const excludedTableCounts = Object.fromEntries(Object.keys(bundle.tableCounts || {})
-    .filter((tableName) => !PORTABLE_TRANSFER_TABLES.includes(tableName))
+    .filter((tableName) => !TRANSFER_TABLES_F02.includes(tableName))
     .map((tableName) => [tableName, Number(bundle.tableCounts?.[tableName]) || 0]));
   return {
     source,
@@ -1042,6 +1074,7 @@ async function buildCatalogTransferPlan(bundle, existing) {
     productIdMap,
     ingredientIdMap,
     imageIdMap,
+    laboratoryPlan,
     newProducts,
     productUpdates,
     productDuplicates,
@@ -1063,6 +1096,7 @@ async function buildCatalogTransferPlan(bundle, existing) {
       customers: { create: customerCreates.length, duplicates: customerDuplicates.length, conflicts: customerConflicts.length },
       images: { create: imageCreates.length, duplicates: imageDuplicates.length },
       ingredients: { create: ingredientCreates.length, duplicates: ingredientDuplicates.length },
+      laboratories: { create: laboratoryPlan.creates.length, reuse: laboratoryPlan.reused, conflicts: laboratoryPlan.conflicts.length },
       rejected: errors.length,
       excludedTableCounts
     }
@@ -1075,7 +1109,9 @@ const loadCatalogDestination = async () => ({
   customers: await db.table(STORES.CUSTOMERS).toArray(),
   images: await db.table(STORES.IMAGES).toArray(),
   ingredients: await db.table(STORES.INGREDIENTS).toArray(),
-  productBatches: await db.table(STORES.PRODUCT_BATCHES).toArray()
+  productBatches: await db.table(STORES.PRODUCT_BATCHES).toArray(),
+  laboratories: await readImportLaboratories(),
+  businessKey: db.name
 });
 
 export async function previewCatalogTransfer(bundle, { assertAuthorized = () => {} } = {}) {
@@ -1083,7 +1119,7 @@ export async function previewCatalogTransfer(bundle, { assertAuthorized = () => 
   assertAuthorized();
   getPortableTables(bundle);
   await db.open();
-  const tables = [db.table(STORES.CATEGORIES), db.table(STORES.MENU), db.table(STORES.CUSTOMERS), db.table(STORES.IMAGES), db.table(STORES.INGREDIENTS), db.table(STORES.PRODUCT_BATCHES)];
+  const tables = [db.table(STORES.CATEGORIES), db.table(STORES.MENU), db.table(STORES.CUSTOMERS), db.table(STORES.IMAGES), db.table(STORES.INGREDIENTS), db.table(STORES.PRODUCT_BATCHES), db.table(STORES.LABORATORIES)];
   const snapshot = await db.transaction('r', tables, loadCatalogDestination);
   const plan = await buildCatalogTransferPlan(bundle, snapshot);
   assertAuthorized();
@@ -1151,7 +1187,7 @@ export async function importCatalogTransfer(bundle, expectedPreview = null, { as
   let result;
   const tables = [
     db.table(STORES.CATEGORIES), db.table(STORES.MENU), db.table(STORES.CUSTOMERS),
-    db.table(STORES.IMAGES), db.table(STORES.INGREDIENTS), db.table(STORES.PRODUCT_BATCHES)
+    db.table(STORES.IMAGES), db.table(STORES.INGREDIENTS), db.table(STORES.PRODUCT_BATCHES), db.table(STORES.LABORATORIES)
   ];
   const snapshot = await db.transaction('r', tables, loadCatalogDestination);
   const plan = await buildCatalogTransferPlan(bundle, snapshot);
@@ -1174,6 +1210,10 @@ export async function importCatalogTransfer(bundle, expectedPreview = null, { as
     for (const category of plan.categoryCreates) {
       assertAuthorized();
       await db.table(STORES.CATEGORIES).put(category);
+    }
+    for (const laboratory of plan.laboratoryPlan.creates) {
+      assertAuthorized();
+      await db.table(STORES.LABORATORIES).add(laboratory);
     }
     for (const image of plan.imageCreates) {
       const decoded = decodePortableValue(image.source);
@@ -1204,7 +1244,7 @@ export async function importCatalogTransfer(bundle, expectedPreview = null, { as
         plan.ingredientIdMap,
         item.variants
       );
-      await productsRepository.createProductWithInitialInventory(product, item.variantBatches);
+      await productsRepository.createProductWithInitialInventory(applyImportedLaboratory(product, plan.laboratoryPlan.assignments.get(item.source.id)), item.variantBatches);
       assertCurrentContext(context);
     }
     for (const item of plan.productUpdates) {
@@ -1233,7 +1273,7 @@ export async function importCatalogTransfer(bundle, expectedPreview = null, { as
         updatedAt: new Date().toISOString()
       };
       assertAuthorized();
-      await generalRepository.save(STORES.MENU, updated);
+      await generalRepository.save(STORES.MENU, applyImportedLaboratory(updated, plan.laboratoryPlan.assignments.get(item.source.id)));
       assertCurrentContext(context);
     }
     for (const item of plan.customerCreates) {
@@ -1260,7 +1300,8 @@ export async function importCatalogTransfer(bundle, expectedPreview = null, { as
         productsUpdated: plan.productUpdates.length,
         customers: plan.customerCreates.length,
         images: plan.imageCreates.length,
-        ingredients: plan.ingredientCreates.length
+        ingredients: plan.ingredientCreates.length,
+        laboratories: plan.laboratoryPlan.creates.length
       },
       skippedDuplicates: {
         products: plan.productDuplicates.length,

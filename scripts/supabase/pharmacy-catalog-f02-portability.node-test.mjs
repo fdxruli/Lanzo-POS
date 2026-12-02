@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { prepareRestoredLaboratories, laboratoryCsvRow, productWithLaboratoryCsv } from '../../src/services/backup/laboratoryPortability.js';
+import { prepareRestoredLaboratories, laboratoryCsvRow, productWithLaboratoryCsv, planLaboratoryImports, applyImportedLaboratory } from '../../src/services/backup/laboratoryPortability.js';
 
 test('legacy restore links active and deleted products without changing original names', () => {
   const result = prepareRestoredLaboratories({
@@ -43,4 +43,42 @@ test('CSV preserves current name and does not expose catalog tenant keys', () =>
   assert.equal(productWithLaboratoryCsv({ id: 'p', laboratorio: 'Legacy' }).laboratory, 'Legacy');
   assert.equal(laboratoryCsvRow(row).businessKey, undefined);
   assert.equal(laboratoryCsvRow(row).pendingOperationId, undefined);
+});
+
+test('transfer remaps source laboratory IDs by destination identity, without carrying authority', async () => {
+  const result = await planLaboratoryImports({
+    sourceRows: [{ id: 'origin', name: 'LAB. Pisa', nameKey: 'pisa', businessKey: 'source', serverVersion: 5 }],
+    existingRows: [{ id: 'dest', name: 'Pisa', nameKey: 'pisa', businessKey: 'destination', isActive: true }],
+    products: [{ key: 'p', source: { laboratoryId: 'origin', laboratory: 'Nombre previo' } }],
+    businessKey: 'destination', idFactory: async key => 'new-' + key
+  });
+  assert.equal(result.conflicts.length, 0);
+  assert.equal(result.creates.length, 0);
+  assert.deepEqual(result.assignments.get('p'), { laboratoryId: 'dest', laboratory: 'Pisa' });
+});
+
+test('CSV creates one destination-scoped identity for equivalent names', async () => {
+  const result = await planLaboratoryImports({
+    products: [{ key: 'p1', source: { laboratory: 'Laboratorio Pisa' } }, { key: 'p2', source: { laboratory: 'PISA' } }],
+    businessKey: 'dest', idFactory: async key => 'dest-' + key
+  });
+  assert.equal(result.conflicts.length, 0);
+  assert.equal(result.creates.length, 1);
+  assert.equal(result.creates[0].businessKey, 'dest');
+  assert.equal(result.creates[0].syncStatus, 'local');
+  assert.equal(result.assignments.get('p1').laboratoryId, result.assignments.get('p2').laboratoryId);
+  assert.equal(applyImportedLaboratory({ id: 'p', laboratory_id: 'old' }, result.assignments.get('p1')).laboratory_id, 'dest-pisa');
+});
+
+test('transfer and CSV fail closed on unknown source IDs and archived destination', async () => {
+  const result = await planLaboratoryImports({
+    products: [{ key: 'p1', source: { laboratoryId: 'unknown', laboratory: 'Pisa' } },
+      { key: 'p2', source: { csvLaboratoryId: true } }, { key: 'p3', source: { laboratory: 'Pisa' } }],
+    existingRows: [{ id: 'dest', name: 'Pisa', isActive: false }],
+    businessKey: 'dest', idFactory: async key => 'dest-' + key
+  });
+  assert.deepEqual(result.conflicts.map(row => row.code), [
+    'SOURCE_LABORATORY_REFERENCE_MISSING', 'CSV_LABORATORY_NAME_REQUIRED', 'DESTINATION_LABORATORY_ARCHIVED'
+  ]);
+  assert.equal(result.assignments.size, 0);
 });

@@ -73,3 +73,99 @@ export function productWithLaboratoryCsv(product, laboratories = []) {
   const row = id ? laboratories.find(item => item.id === id || item.clientIds?.includes(id)) : null;
   return { ...product, laboratory: row?.name ?? textOf(product), laboratoryId: row?.id ?? id };
 }
+
+/**
+ * Transfer only master identities. Never reuse an origin identifier or its
+ * businessKey, sync version, aliases or pending operations in the destination.
+ * A CSV without an origin catalog resolves by its recorded name.
+ */
+export async function planLaboratoryImports({
+  sourceRows = [], products = [], existingRows = [], businessKey,
+  idFactory
+}) {
+  const creates = [];
+  const conflicts = [];
+  const assignments = new Map();
+  const sourceById = new Map();
+  const targetByKey = new Map();
+  const occupied = new Set();
+  const reusedIds = new Set();
+  for (const row of existingRows) {
+    if (!row?.id) continue;
+    occupied.add(row.id);
+    const key = normalizeLaboratoryNameKey(row.name);
+    const matches = targetByKey.get(key) || [];
+    matches.push(row);
+    targetByKey.set(key, matches);
+  }
+  const resolve = async (name, isActive, keyForIssue) => {
+    const key = normalizeLaboratoryNameKey(name);
+    if (!key || String(name).length > 160) {
+      conflicts.push({ key: keyForIssue, code: 'NAME_INVALID' });
+      return null;
+    }
+    const matches = targetByKey.get(key) || [];
+    if (matches.length > 1) {
+      conflicts.push({ key: keyForIssue, code: 'DESTINATION_NAME_AMBIGUOUS' });
+      return null;
+    }
+    if (matches.length === 1) {
+      const row = matches[0];
+      if ((row.isActive === false || row.deletedAt) && isActive !== false) {
+        conflicts.push({ key: keyForIssue, code: 'DESTINATION_LABORATORY_ARCHIVED' });
+        return null;
+      }
+      if (!creates.includes(row)) reusedIds.add(row.id);
+      return row;
+    }
+    if (!businessKey || typeof idFactory !== 'function') {
+      conflicts.push({ key: keyForIssue, code: 'DESTINATION_IDENTITY_REQUIRED' });
+      return null;
+    }
+    const id = await idFactory(key);
+    if (!id || occupied.has(id)) {
+      conflicts.push({ key: keyForIssue, code: 'DESTINATION_ID_COLLISION' });
+      return null;
+    }
+    const now = new Date().toISOString();
+    const row = { id, businessKey, name: String(name).trim(), nameKey: key, isActive: isActive !== false,
+      createdAt: now, updatedAt: now, syncStatus: 'local' };
+    occupied.add(id);
+    targetByKey.set(key, [row]);
+    creates.push(row);
+    return row;
+  };
+  for (const row of sourceRows) {
+    const key = normalizeLaboratoryNameKey(row?.name);
+    if (!row?.id || sourceById.has(row.id) || !key || (row.nameKey && row.nameKey !== key)) {
+      conflicts.push({ key: row?.id || null, code: 'SOURCE_LABORATORY_INVALID' });
+      continue;
+    }
+    sourceById.set(row.id, { source: row, target: await resolve(row.name, row.isActive, row.id) });
+  }
+  for (const { key, source } of products) {
+    const sourceId = idOf(source);
+    const text = textOf(source);
+    let target;
+    if (sourceId) {
+      const origin = sourceById.get(sourceId);
+      if (!origin?.target) {
+        conflicts.push({ key, code: 'SOURCE_LABORATORY_REFERENCE_MISSING' });
+        continue;
+      }
+      target = origin.target;
+    } else if (normalizeLaboratoryNameKey(text)) {
+      target = await resolve(text, true, key);
+    } else {
+      if (source.csvLaboratoryId) conflicts.push({ key, code: 'CSV_LABORATORY_NAME_REQUIRED' });
+      continue;
+    }
+    if (target) assignments.set(key, { laboratoryId: target.id, laboratory: target.name });
+  }
+  return { creates, conflicts, assignments, reused: reusedIds.size };
+}
+
+export function applyImportedLaboratory(product, assignment) {
+  if (!assignment) return product;
+  return { ...product, ...assignment, ...(Object.hasOwn(product, 'laboratory_id') ? { laboratory_id: assignment.laboratoryId } : {}) };
+}
