@@ -381,6 +381,27 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     ))).toBe(true);
   });
 
+  it('returns from history and trash when persisted tab state cannot be updated', async () => {
+    window.sessionStorage.setItem('lanzo_ai_report_ui_v1', JSON.stringify({ activeTab: 'history' }));
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage unavailable');
+    });
+    try {
+      renderDashboard({ status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] });
+      fireEvent.click(screen.getByRole('button', { name: 'Historial y Papelera' }));
+      expect(await screen.findByTestId('sales-history')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Papelera' }));
+      expect(screen.getByRole('button', { name: 'Papelera' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: 'Estadisticas Clave' }));
+      expect(await screen.findByTestId('stats-period')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Historial y Papelera' }));
+      expect(screen.getByRole('button', { name: 'Papelera' })).toHaveAttribute('aria-pressed', 'true');
+    } finally {
+      write.mockRestore();
+      window.sessionStorage.removeItem('lanzo_ai_report_ui_v1');
+    }
+  });
+
   it('does not reuse a history snapshot when no actor session is granted', async () => {
     renderDashboard({ status: 'locked', actorId: null, sessionId: null, permissions: [], generation: 2 });
 
