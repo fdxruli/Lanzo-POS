@@ -693,6 +693,13 @@ describe('Cloud notification authority and recovery UX', () => {
     expect(screen.queryByRole('button', { name: /Abrir centro/ })).not.toBeInTheDocument();
   });
 
+  it('renders one Cloud drawer with both responsive controls open', () => {
+    store.state = { ...createState(), licenseDetails: cloudLicense(), isNotificationCenterOpen: true };
+    renderBell();
+    renderBell({ renderCloudDrawer: false });
+    expect(document.querySelectorAll('#notification-center-drawer')).toHaveLength(1);
+  });
+
   it('renders a permanent server rejection with close and no retry', () => {
     store.state = { ...createState(), licenseDetails: cloudLicense(), isNotificationCenterOpen: true, notificationsAccessDenied: true };
     renderBell();

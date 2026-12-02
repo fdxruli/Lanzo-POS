@@ -13,6 +13,7 @@ declare
   detail text;
   expected numeric;
   expected_cash numeric;
+  operation text;
   tenant constant uuid := '00000000-0000-0000-0000-000000000001';
   contract constant jsonb := '{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1"]}';
 begin
@@ -21,14 +22,15 @@ begin
     ref := request #>> '{sale,id}';
     expected := (row->>'total')::numeric;
     expected_cash := (row->>'cash')::numeric;
+    operation := row->>'operation';
     insert into public.pos_products(id,license_id,name,name_key,price,cost,stock,track_stock)
       values(ref || '-product',tenant,'Synthetic product',ref,(row->>'price')::numeric,60,20,true);
-    digest := private.financial_operation_hash('sale.cashier_inventory',
-      private.canonical_financial_request_v1('sale.cashier_inventory',request),
+    digest := private.financial_operation_hash(operation,
+      private.canonical_financial_request_v1(operation,request),
       'admin:00000000-0000-0000-0000-0000000000aa','lab-cash-a','lab-station-a');
     begin
       response := public.pos_execute_financial_operation_v2('lab-license-a','lab-device-a','lab-device-token-a',
-        'lab-admin-session',ref || '-key',digest,'sale.cashier_inventory',request,contract)->'payload';
+        'lab-admin-session',ref || '-key',digest,operation,request,contract)->'payload';
       if ref='loy-rejected' then raise exception 'Expected discount rejection'; end if;
     exception when sqlstate 'P0001' then
       get stacked diagnostics detail = pg_exception_detail;
@@ -49,13 +51,13 @@ begin
       'lab-admin-session', ref || '-key',digest,contract) #> '{payload,result}';
     if receipt is distinct from response then raise exception 'Receipt mismatch: %', ref; end if;
     if public.pos_execute_financial_operation_v2('lab-license-a','lab-device-a','lab-device-token-a',
-        'lab-admin-session',ref || '-key',digest,'sale.cashier_inventory',request,contract)->'payload' is distinct from response
+        'lab-admin-session',ref || '-key',digest,operation,request,contract)->'payload' is distinct from response
       then raise exception 'Replay mismatch: %', ref; end if;
     if not exists(select 1 from public.pos_sales where id=ref and total=expected and balance_due=0
       and discount_total=(row->>'price')::numeric-expected)
-      or (select stock from public.pos_products where id=ref||'-product') is distinct from 19::numeric
+      or (select stock from public.pos_products where id=ref||'-product') is distinct from (case when operation='sale.cashier' then 20 else 19 end)::numeric
       or (select count(*) from public.pos_cash_movements where sale_id=ref and amount=expected_cash) <> 1
-      or (select count(*) from public.pos_inventory_movements where sale_id=ref) <> 1
+      or (select count(*) from public.pos_inventory_movements where sale_id=ref) <> (case when operation='sale.cashier' then 0 else 1 end)
       or (select sum(amount) from public.pos_sale_payments where sale_id=ref) is distinct from expected
       or (select count(*) from public.pos_sale_payments where sale_id=ref) <> (case when ref='loy-mixed' then 2 else 1 end)
       then raise exception 'Financial effect mismatch: %',ref; end if;
