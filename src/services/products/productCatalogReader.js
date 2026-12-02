@@ -1,6 +1,7 @@
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import {
   CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY,
+  CLOUD_PHARMACY_LABORATORY_CAPABILITY,
   requireCloudSnapshotContract
 } from '../sync/cloudSyncProtocolV2';
 
@@ -24,10 +25,12 @@ export const readProductCatalog = async ({
   );
   await assertCurrent();
   const supportsActiveIngredients = snapshotProtocol.capabilities?.includes(CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY) === true;
-  const collections = supportsActiveIngredients
-    ? ['categories', 'active_ingredients', 'products', 'batches']
-    : ['categories', 'products', 'batches'];
-  const result = { categories: [], active_ingredients: [], products: [], batches: [], snapshotReferenceChangeSeq: null };
+  const supportsLaboratories = snapshotProtocol.capabilities?.includes(CLOUD_PHARMACY_LABORATORY_CAPABILITY) === true;
+  const collections = supportsLaboratories
+    ? ['categories', 'active_ingredients', 'laboratories', 'products', 'batches']
+    : (supportsActiveIngredients ? ['categories', 'active_ingredients', 'products', 'batches']
+      : ['categories', 'products', 'batches']);
+  const result = { categories: [], active_ingredients: [], ...(supportsLaboratories ? { laboratories: [] } : {}), products: [], batches: [], snapshotReferenceChangeSeq: null };
   const seen = collections.map(() => new Set());
   const cursors = new Set();
   let pageCursor = null;

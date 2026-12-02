@@ -273,7 +273,8 @@ begin
   if found and v_existing.license_id<>v_license_id then
     v_response := jsonb_build_object('success',false,'code','PHARMACY_LABORATORY_ID_COLLISION');
   elsif v_existing.id is not null then
-    if v_existing.name is not distinct from v_name and v_existing.is_active is not distinct from v_active then
+    if (p_expected_version is null and v_existing.name_key = v_key)
+      or (v_existing.name is not distinct from v_name and v_existing.is_active is not distinct from v_active) then
       v_saved := v_existing;
     elsif p_expected_version is null or p_expected_version<>v_existing.server_version then
       v_response := jsonb_build_object('success',false,
