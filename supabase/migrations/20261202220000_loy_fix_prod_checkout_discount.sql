@@ -1,5 +1,9 @@
 do $migration$
 declare
+  v_normalizer text := pg_get_functiondef('private.r2b_normalize_discount_v1(jsonb,numeric,text)'::regprocedure);
+  v_missing_reason text := $old$raise exception 'DISCOUNT_REASON_REQUIRED' using errcode = 'P0001';$old$;
+  v_reason_rollback text := $new$raise exception 'DISCOUNT_REASON_REQUIRED'
+      using errcode = 'P0001', detail = 'LOY_CHECKOUT_DISCOUNT_PRE_EFFECT_ROLLBACK_V1';$new$;
   v_definition text := pg_get_functiondef(
     'private.r2b_authorize_sale_financial_request_v1(text,text,text,text,text,jsonb,jsonb,jsonb,text,text,text)'::regprocedure
   );
@@ -17,6 +21,16 @@ begin
     raise exception 'LOY_FIX_PROD_CHECKOUT_DISCOUNT_DEFINITION_DRIFT';
   end if;
 
+  if md5(v_normalizer) <> 'a9f1b18031e1c44efa86271834ac0a3c'
+     or cardinality(string_to_array(v_normalizer, v_missing_reason)) is distinct from 2 then
+    raise exception 'LOY_FIX_PROD_DISCOUNT_NORMALIZER_DEFINITION_DRIFT';
+  end if;
+
+  -- The normalization rejection aborts the FIN01 RPC transaction, including
+  -- its reservation. Completed attempts return their receipt before entering
+  -- this writer. The client may accept this only for the first dispatch.
+  perform set_config('lock_timeout', '5s', true);
+  execute replace(v_normalizer, v_missing_reason, v_reason_rollback);
   execute replace(v_definition, v_legacy_fallback, v_line_aware_fallback);
 end;
 $migration$;

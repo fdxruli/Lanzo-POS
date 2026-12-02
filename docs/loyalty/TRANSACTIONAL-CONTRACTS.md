@@ -96,3 +96,7 @@ D05 y cliente B permanecen individualmente sin resolver y se clasifican **HISTOR
 ## Candidato LOY-FIX-FINAL
 
 La réplica compensatoria Shadow debe mantener el importe inicial del recibo original y justificar cualquier ampliación del importe reversible con evidencia vinculada a la venta, cliente y asignación. El contrato activo sigue limitado al importe inicial. El candidato v3 conserva la protección anterior ante un servidor sin capacidad v3, y exige evidencia durable de la asignación bajo el contrato nuevo. PostgreSQL valida el cobro inicial y usa la evidencia Local para comprobar identidad, unicidad, coherencia y montos sin producir efectos financieros Cloud. [Evidencia y estado de activación](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
+
+## LOY-FIX-PROD
+
+El candidato de checkout conserva el descuento acumulado como control aritmético y reconoce únicamente el rechazo explícito de motivo en el primer despacho. El snapshot protegido se lee de la intención vinculada. [Matriz de aceptación](../reports/LOY-FIX-PROD-production-acceptance-remediation.md)

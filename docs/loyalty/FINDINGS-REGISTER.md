@@ -25,3 +25,7 @@ Los identificadores COD se citan desde LOY-00.1. El informe original AUD-PROD-01
 ## LOY-FIX-FINAL
 
 La continuación de #618 incorpora la compensación Shadow v3 y la acredita con el fixture PostgreSQL 17.6 aislado. La revisión integrada y la activación permanecen pendientes. La matriz de los nueve hallazgos conserva evidencia, alcance de las correcciones y validación pendiente. [Informe LOY-FIX-FINAL](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
+
+## LOY-FIX-PROD
+
+La matriz LOY-FIX-PROD conserva los doce IDs de Muse. El incidente original requiere evidencia de la terminal o un resultado autoritativo vinculado. [Matriz de aceptación](../reports/LOY-FIX-PROD-production-acceptance-remediation.md)

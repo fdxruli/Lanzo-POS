@@ -1,3 +1,5 @@
+import { isCashierRollbackCode } from '../financial/checkoutRollbackEvidence';
+
 export const BACKUP_TABLE_NAMES = Object.freeze([
   'menu',
   'categories',
@@ -86,7 +88,7 @@ const isReleasedCheckoutIntent = (row) => {
   }
   return row.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_REJECTED'
     && row.lastReceiptStatus === 'SERVER_ROLLBACK'
-    && row.lastProtocolCode === 'CASHIER_CUSTOMER_UNAVAILABLE'
+    && isCashierRollbackCode(row.lastProtocolCode)
     && ['sale.cashier', 'sale.cashier_inventory'].includes(row.operationType)
     && row.dispatchAttemptCount === 1 && Boolean(row.firstDispatchAt && row.lastDispatchAt);
 };
