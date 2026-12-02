@@ -17,6 +17,7 @@ const getMode = () => {
     cloudEnabled: Boolean(licenseKey && isCloudProductsSyncEnabled(details)) };
 };
 const belongsTo = (row, mode) => row?.businessKey === mode.businessKey
+  || (row?.businessKey === mode.localBusinessKey && !mode.cloudEnabled)
   || (mode.cloudEnabled && row?.businessKey === mode.localBusinessKey
     && row?.syncStatus !== PRODUCT_SYNC_STATUS.SYNCED);
 const ensureOpen = async () => { if (!db.isOpen()) await db.open(); };
