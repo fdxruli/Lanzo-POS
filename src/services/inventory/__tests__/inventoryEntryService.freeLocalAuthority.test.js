@@ -313,6 +313,42 @@ describe('inventoryEntryService FREE/local authority', () => {
     expect(summarizeFinancialSales(report.sales)).toMatchObject({ totalRevenue: 0, totalCost: 0, grossProfit: 0 });
   });
 
+  it('revalidates customer and batch state at commit and serializes the last unit', async () => {
+    const product = { ...strictProduct(), stock: 1, expirationMode: 'NONE', metadata: { pharmacy: { kind: 'other' } } };
+    const customer = { id: 'checkout-customer', isActive: true, debt: '0' };
+    const batch = { id: 'checkout-batch', productId: product.id, stock: 1, cost: 10, isActive: true };
+    await db.table(STORES.MENU).put(product);
+    await db.table(STORES.CUSTOMERS).put(customer);
+    await db.table(STORES.PRODUCT_BATCHES).put(batch);
+    const createSale = id => ({
+      id, status: 'closed', timestamp: '2026-12-01T10:00:00Z', customerId: customer.id,
+      paymentMethod: 'tarjeta', total: 25, abono: 25,
+      items: [{ id: product.id, quantity: 1, price: 25, cost: 10, batchesUsed: [{ batchId: batch.id, quantity: 1 }] }]
+    });
+    const deductions = [{ productId: product.id, batchId: batch.id, quantity: 1 }];
+    const commit = id => salesRepository.executeSaleTransaction(createSale(id), deductions);
+    await db.table(STORES.CUSTOMERS).update(customer.id, { isActive: false });
+    await expect(commit('archived-customer')).rejects.toThrow('CUSTOMER_UNAVAILABLE');
+    await db.table(STORES.CUSTOMERS).update(customer.id, { isActive: true });
+    await db.table(STORES.MENU).update(product.id, { isActive: false });
+    await expect(commit('disabled-product')).resolves.toMatchObject({ success: false });
+    await db.table(STORES.MENU).update(product.id, { isActive: true });
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { isActive: false });
+    await expect(commit('disabled-batch')).resolves.toMatchObject({ success: false });
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { isActive: true, productId: 'other-product' });
+    await expect(commit('wrong-batch')).resolves.toMatchObject({ success: false });
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { productId: product.id });
+    expect(await db.table(STORES.SALES).count()).toBe(0);
+    expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(0);
+    expect((await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).stock).toBe(1);
+    const results = await Promise.all([commit('first'), commit('second')]);
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(await db.table(STORES.SALES).count()).toBe(1);
+    expect((await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).stock).toBe(0);
+    expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(0);
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(0);
+  });
+
   it('keeps local credit in the sale period and subsequent collections in the payment period', async () => {
     const customerId = 'free-financial-customer';
     await db.table(STORES.CUSTOMERS).put({ id: customerId, debt: '0', debtCents: 0 });
