@@ -6,7 +6,7 @@ on:
       release_package:
         description: canonical preserves the normal guard; reviewed release packages use private historical overlays.
         type: choice
-        options: [canonical, restaurant_backend_v1, pos_sync_593, loy_stabilization_614, loy_final_shadow]
+        options: [canonical, restaurant_backend_v1, pos_sync_593, loy_stabilization_614, loy_final_shadow, loy_fix_prod]
         default: canonical
         required: true
       mode:
@@ -97,6 +97,9 @@ jobs:
             loy_final_shadow)
               release_root="$(mktemp -d "${RUNNER_TEMP}/loy-final-shadow.XXXXXX")"
               ;;
+            loy_fix_prod)
+              release_root="$(mktemp -d "${RUNNER_TEMP}/loy-fix-prod.XXXXXX")"
+              ;;
             *) exit 1 ;;
           esac
           echo "RELEASE_ROOT=${release_root}" >> "${GITHUB_ENV}"
@@ -119,12 +122,13 @@ jobs:
             node "${GITHUB_WORKSPACE}/scripts/supabase/pos-sync-593-overlay.mjs" prepare \
               "${release_root}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
               "${release_root}/snapshot.private.json" "${EXPECTED_VERSIONS}"
-          elif [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow ]]; then
+          elif [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow || "${RELEASE_PACKAGE}" = loy_fix_prod ]]; then
             # Historical SQL and snapshots stay in this private temporary directory.
             node --test "${GITHUB_WORKSPACE}/scripts/supabase/loy-release-614-overlay.test.mjs"
             supabase migration fetch --linked > "${release_root}/fetch.private.log" 2>&1
             overlay_script=loy-release-614-overlay.mjs
             if [ "${RELEASE_PACKAGE}" = loy_final_shadow ]; then overlay_script=loy-final-shadow-overlay.mjs; fi
+            if [ "${RELEASE_PACKAGE}" = loy_fix_prod ]; then overlay_script=loy-fix-prod-overlay.mjs; fi
             echo "LOY_OVERLAY_SCRIPT=${overlay_script}" >> "${GITHUB_ENV}"
             node "${GITHUB_WORKSPACE}/scripts/supabase/${overlay_script}" prepare \
               "${release_root}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
@@ -144,7 +148,7 @@ jobs:
           supabase migration list --linked > "${RUNNER_TEMP}/migration-list.before.txt"
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.before.txt"
-          if [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow ]]; then
+          if [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow || "${RELEASE_PACKAGE}" = loy_fix_prod ]]; then
             dry_run_output="${RELEASE_ROOT}/db-push-dry-run.private.txt"
             supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
             node "${GITHUB_WORKSPACE}/scripts/supabase/${LOY_OVERLAY_SCRIPT}" verify-dry-run \
@@ -176,7 +180,7 @@ jobs:
             node scripts/supabase/pos-sync-593-overlay.mjs verify \
               "${RELEASE_ROOT}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
               "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_VERSIONS}"
-          elif [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow ]]; then
+          elif [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow || "${RELEASE_PACKAGE}" = loy_fix_prod ]]; then
             node "${GITHUB_WORKSPACE}/scripts/supabase/${LOY_OVERLAY_SCRIPT}" verify \
               "${RELEASE_ROOT}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
               "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_VERSIONS}"
@@ -186,7 +190,7 @@ jobs:
           supabase migration list --linked > "${RUNNER_TEMP}/migration-list.apply.txt"
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.apply.txt"
-          if [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow ]]; then
+          if [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow || "${RELEASE_PACKAGE}" = loy_fix_prod ]]; then
             dry_run_output="${RELEASE_ROOT}/db-push-apply-dry-run.private.txt"
             supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
             node "${GITHUB_WORKSPACE}/scripts/supabase/${LOY_OVERLAY_SCRIPT}" verify-dry-run \
@@ -216,7 +220,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pr352-backend."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pos-sync-593."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-stabilization-614."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-final-shadow."* ]]; then
+          if [[ "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pr352-backend."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pos-sync-593."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-stabilization-614."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-final-shadow."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-prod."* ]]; then
             test ! -L "${RELEASE_ROOT}"
             rm -rf -- "${RELEASE_ROOT}"
           fi

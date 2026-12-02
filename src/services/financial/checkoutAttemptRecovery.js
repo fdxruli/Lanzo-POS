@@ -1,3 +1,5 @@
+import { isCashierRollbackCode } from './checkoutRollbackEvidence';
+
 // Checkout recovery coordinates the existing local order and FIN01 stores.
 export const CHECKOUT_RECOVERY_VERSION = 1;
 export const CHECKOUT_PROJECTION_APPLIED_EVENT = 'lanzo:checkout-projection-applied';
@@ -64,7 +66,7 @@ export const isReleasedCheckoutIntent = intent => intent?.status === 'ABORTED' &
     && intent.lastReceiptStatus === 'NOT_DISPATCHED' && intent.dispatchAttemptCount === 0)
   || (intent.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_REJECTED'
     && intent.lastReceiptStatus === 'SERVER_ROLLBACK'
-    && intent.lastProtocolCode === 'CASHIER_CUSTOMER_UNAVAILABLE' && intent.dispatchAttemptCount === 1)
+    && isCashierRollbackCode(intent.lastProtocolCode) && intent.dispatchAttemptCount === 1)
 );
 
 export const checkoutIntentsForOrder = (table, orderId) => table

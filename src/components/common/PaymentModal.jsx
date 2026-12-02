@@ -9,11 +9,15 @@ import { orderTotals } from '../../services/sales/orderTotals';
 import { isCreditPaymentMethod, isOverdueCreditNote } from '../../services/customerMessaging';
 import { isMoneyInputDraft, normalizeMoneyInputDraft, parseMoneyInputDraft } from '../../utils/moneyInputDraft';
 
+const MIXED_METHODS = [['cash', 'Efectivo aplicado'], ['card', 'Tarjeta'], ['transfer', 'Transferencia']];
+const EMPTY_MIXED_AMOUNTS = { cash: '', card: '', transfer: '', received: '' };
+
 const CASH_DENOMINATIONS = [20, 50, 100, 200, 500, 1000];
 const selectCurrentOrder = (state) => (state.currentOrderId ? state.activeOrders.get(state.currentOrderId) || null : null);
 
-export default function PaymentModal({ show, onClose, onConfirm, total }) {
+export default function PaymentModal({ show, onClose, onConfirm, total, allowMixed = false }) {
   const currentOrder = useActiveOrders(selectCurrentOrder);
+  const [mixedAmounts, setMixedAmounts] = useState(EMPTY_MIXED_AMOUNTS);
   const [amountPaid, setAmountPaid] = useState('');
   const [customers, setCustomers] = useState([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);
@@ -36,6 +40,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
       else setAmountPaid('');
     } else {
       setAmountPaid('');
+      setMixedAmounts(EMPTY_MIXED_AMOUNTS);
       setSelectedCustomerId(null);
       setCustomerSearch('');
       setFilteredCustomers([]);
@@ -68,6 +73,20 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
   }, [show, paymentMethod, selectedCustomerId]);
 
   const safeTotal = Money.init(effectiveTotal);
+  const canUseMixed = allowMixed && currentOrder?.origin !== 'ecommerce' && !currentOrder?.ecommerceOrderId;
+  const isMixed = paymentMethod === 'mixed';
+  const mixedDrafts = MIXED_METHODS.map(([method]) => ({
+    method, ...parseMoneyInputDraft(mixedAmounts[method], { allowEmpty: true })
+  }));
+  const mixedApplied = mixedDrafts.reduce((sum, draft) => sum + (draft.cents ?? 0), 0);
+  const mixedCash = mixedDrafts[0].cents ?? 0;
+  const mixedReceivedDraft = parseMoneyInputDraft(mixedAmounts.received, { allowEmpty: true });
+  const mixedReceived = mixedAmounts.received.trim() ? mixedReceivedDraft.cents : mixedCash;
+  const mixedChange = mixedCash > 0 && mixedReceived !== null ? Math.max(0, mixedReceived - mixedCash) : 0;
+  const validMixed = canUseMixed && mixedApplied === Money.toCents(safeTotal)
+    && mixedDrafts.every(draft => draft.status === 'valid')
+    && mixedDrafts.filter(draft => draft.cents > 0).length >= 2
+    && (mixedCash === 0 || (mixedReceivedDraft.status === 'valid' && mixedReceived !== null && mixedReceived >= mixedCash));
   const isEfectivo = paymentMethod === 'efectivo';
   const isFiado = isCreditPaymentMethod(paymentMethod);
   const isTarjeta = paymentMethod === 'tarjeta';
@@ -89,7 +108,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
   const todayStr = new Date().toISOString().split('T')[0];
   const requiresDueDate = isFiado && saldoPendiente.gt(0);
   const isDueDateValid = !requiresDueDate || Boolean(dueDate && dueDate >= todayStr);
-  const canConfirm = isAmountValid && (
+  const canConfirm = isMixed ? validMixed : isAmountValid && (
     isEfectivo
       ? safePaid.gte(safeTotal)
       : isDirectNonCash
@@ -113,11 +132,19 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
     setIsSubmitting(true);
 
     try {
-      const amountToRecord = isDirectNonCash ? safeTotal : safePaid;
+      const amountToRecord = isDirectNonCash || isMixed ? safeTotal : safePaid;
+      const asAmount = cents => Money.toExactString(Money.fromCents(cents));
+      const mixedPayments = isMixed ? mixedDrafts.filter(draft => draft.cents > 0).map(({ method, cents }) => ({
+        method,
+        amount: asAmount(cents),
+        receivedAmount: asAmount(method === 'cash' ? mixedReceived : cents),
+        changeAmount: asAmount(method === 'cash' ? mixedChange : 0)
+      })) : null;
       await onConfirm({
         amountPaid: Money.toExactString(amountToRecord),
         receivedAmount: isEfectivo || (hasInitialCreditPayment && initialPaymentMethod === 'efectivo') ? Money.toExactString(safePaid) : null,
-        changeAmount: isEfectivo ? Money.toExactString(safeChange) : '0',
+        changeAmount: isMixed ? asAmount(mixedChange) : isEfectivo ? Money.toExactString(safeChange) : '0',
+        ...(mixedPayments ? { payments: mixedPayments, ordinaryCloudMixed: true } : {}),
         customerId: selectedCustomerId,
         paymentMethod: isFiado && saldoPendiente.eq(0) ? initialPaymentMethod : paymentMethod,
         initialPaymentMethod: hasInitialCreditPayment && saldoPendiente.gt(0) ? initialPaymentMethod : null,
@@ -162,6 +189,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
 
   const handlePaymentMethodChange = (method) => {
     setPaymentMethod(method);
+    if (method !== 'mixed') setMixedAmounts(EMPTY_MIXED_AMOUNTS);
     setInitialPaymentMethod('efectivo');
     if (method === 'fiado') {
       setAmountPaid('');
@@ -194,6 +222,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
                     <div id="payment-method-label" className="form-label">Método de Pago:</div>
                     <div className="payment-method-selector" role="group" aria-labelledby="payment-method-label">
                       <button type="button" className={`btn-method ${isEfectivo ? 'active' : ''}`} aria-pressed={isEfectivo} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('efectivo')}>Efectivo</button>
+                      {canUseMixed && <button type="button" className={`btn-method ${isMixed ? 'active' : ''}`} aria-pressed={isMixed} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('mixed')}>Mixto</button>}
                       <button type="button" className={`btn-method ${isTarjeta ? 'active' : ''}`} aria-pressed={isTarjeta} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('tarjeta')}>Tarjeta</button>
                       <button type="button" className={`btn-method ${isTransferencia ? 'active' : ''}`} aria-pressed={isTransferencia} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('transferencia')}>Transferencia</button>
                       <button type="button" className={`btn-method ${isFiado ? 'active' : ''}`} aria-pressed={isFiado} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('fiado')}>Fiado</button>
@@ -231,7 +260,28 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
                   </div>
                 )}
                 <div className="payment-details">
-                  {!isDirectNonCash && <>
+                  {isMixed && (
+                    <fieldset disabled={isSubmitting}>
+                      <legend>Importes por medio de pago</legend>
+                      {MIXED_METHODS.map(([method, label]) => (
+                        <label key={method} className="payment-input-label">
+                          {label}
+                          <input className="payment-input" inputMode="decimal" value={mixedAmounts[method]}
+                            onChange={event => setMixedAmounts(previous => ({ ...previous, [method]: event.target.value }))} />
+                        </label>
+                      ))}
+                      {mixedCash > 0 && (
+                        <label className="payment-input-label">
+                          Efectivo recibido
+                          <input className="payment-input" inputMode="decimal" value={mixedAmounts.received}
+                            onChange={event => setMixedAmounts(previous => ({ ...previous, received: event.target.value }))} />
+                        </label>
+                      )}
+                      <p>Aplica el total en dos o más medios. Confirma los pagos electrónicos recibidos.</p>
+                      <p>Aplicado: ${Money.toExactString(Money.fromCents(mixedApplied))} · Cambio: ${Money.toExactString(Money.fromCents(mixedChange))}</p>
+                    </fieldset>
+                  )}
+                  {!isMixed && !isDirectNonCash && <>
                     <label className="payment-input-label" htmlFor="payment-amount">{isEfectivo ? 'Monto Recibido:' : 'Abono (Opcional):'}</label>
                     <input className="payment-input" id="payment-amount" type="text" inputMode="decimal" value={amountPaid} onChange={handleAmountChange} onBlur={() => { const normalized = normalizeMoneyInputDraft(amountPaid, { allowEmpty: isFiado }); if (normalized !== null) setAmountPaid(normalized); }} onFocus={(event) => event.target.select()} required={isEfectivo} autoFocus={isEfectivo} aria-invalid={(amountPaid !== '' && !isAmountValid) || (isFiado && safePaid.gt(safeTotal))} aria-describedby={amountPaid !== '' && !isAmountValid ? 'payment-amount-error' : isFiado && safePaid.gt(safeTotal) ? 'payment-advance-error' : undefined} />
                     {amountPaid !== '' && !isAmountValid && <p id="payment-amount-error" className="ui-inline-error payment-inline-message" role="alert">Escribe un monto válido con hasta dos decimales.</p>}
@@ -241,7 +291,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
 
                   {isEfectivo && <div className="quick-cash-options">{CASH_DENOMINATIONS.map((amount) => <button key={amount} type="button" className="btn-cash-option" onClick={() => handleDenominationClick(amount)}>${amount}</button>)}<button type="button" className="btn-cash-option btn-cash-option-exact" onClick={() => setAmountPaid(Money.toNumber(safeTotal).toFixed(2).toString())}>Exacto (${Money.toNumber(safeTotal).toFixed(2)})</button></div>}
 
-                  {isEfectivo ? <><p className="payment-label">Cambio:</p><p id="payment-change" className="payment-change">${Money.toNumber(safeChange).toFixed(2)}</p></> : <><p className="payment-label">Saldo Pendiente:</p><p id="payment-change" className="payment-saldo">${Money.toNumber(saldoPendiente).toFixed(2)}</p>{isFiado && currentCustomer && <div className={`ui-alert ${isOverLimit ? 'ui-alert--danger' : 'ui-alert--success'} payment-alert ${!isOverLimit ? 'payment-credit-available' : ''}`}>{isOverLimit ? <><span>Crédito insuficiente</span><p className="ui-alert__text">{limitMessage}</p></> : saldoPendiente.eq(0) ? <span>Pago completo: no genera deuda nueva.</span> : <><span>Crédito disponible:</span><strong>${Money.toNumber(Money.subtract(limit, projectedDebt)).toFixed(2)}</strong></>}</div>}{isFiado && safePaid.gt(safeTotal) && <p id="payment-advance-error" className="ui-inline-error payment-inline-message">El abono inicial no puede ser mayor al total.</p>}</>}
+                  {isMixed ? null : isEfectivo ? <><p className="payment-label">Cambio:</p><p id="payment-change" className="payment-change">${Money.toNumber(safeChange).toFixed(2)}</p></> : <><p className="payment-label">Saldo Pendiente:</p><p id="payment-change" className="payment-saldo">${Money.toNumber(saldoPendiente).toFixed(2)}</p>{isFiado && currentCustomer && <div className={`ui-alert ${isOverLimit ? 'ui-alert--danger' : 'ui-alert--success'} payment-alert ${!isOverLimit ? 'payment-credit-available' : ''}`}>{isOverLimit ? <><span>Crédito insuficiente</span><p className="ui-alert__text">{limitMessage}</p></> : saldoPendiente.eq(0) ? <span>Pago completo: no genera deuda nueva.</span> : <><span>Crédito disponible:</span><strong>${Money.toNumber(Money.subtract(limit, projectedDebt)).toFixed(2)}</strong></>}</div>}{isFiado && safePaid.gt(safeTotal) && <p id="payment-advance-error" className="ui-inline-error payment-inline-message">El abono inicial no puede ser mayor al total.</p>}</>}
                 </div>
 
                 <div className="payment-actions">

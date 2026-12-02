@@ -332,6 +332,39 @@ try {
     assert.equal(new Set(cloudVisual.final.sales.map(sale => sale.id)).size, 2);
     assert.equal(new Set(cloudVisual.final.sales.map(sale => sale.posFolio || sale.folio || sale.cloudFolio)).size, 2);
     assert.ok(cloudVisual.final.transport.dispatches.every(dispatch => dispatch.request.items.length > 0 && dispatch.request.payments.length > 0));
+    await cloudPage.getByRole('button', { name: 'Agregar producto QA' }).click();
+    await cloudPage.evaluate(() => globalThis.financialQA.setQaDiscount(true));
+    await cloudPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    await cloudPage.evaluate(() => globalThis.financialQA.armDiscountRejection());
+    await cloudPage.getByRole('button', { name: 'Confirmar Pago' }).click();
+    await cloudPage.getByLabel('Resultado QA').filter({ hasText: /^DISCOUNT_REASON_REQUIRED$/ }).waitFor({ timeout: 10000 });
+    cloudVisual.discountRejected = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    const rejected = cloudVisual.discountRejected.intents.find(intent => intent.status === 'BLOCKED');
+    assert.equal(rejected.dispatchAttemptCount, 1);
+    assert.equal(cloudVisual.discountRejected.sales.length, 2);
+    assert.equal(cloudVisual.discountRejected.transport.dispatches.length, 3);
+
+    await cloudPage.reload();
+    await cloudPage.waitForFunction(() => globalThis.financialQA || globalThis.financialQAError);
+    assert.equal(await cloudPage.evaluate(() => globalThis.financialQAError), undefined);
+    await cloudPage.evaluate(id => globalThis.financialQA.loadProtectedOrder(id), rejected.saleId);
+    await cloudPage.getByText('Total protegido').waitFor();
+    assert.match(await cloudPage.getByText('Total protegido').textContent(), /90/);
+    await cloudPage.getByRole('button', { name: 'Verificar estado del cobro' }).click();
+    await cloudPage.getByLabel('Resultado QA').filter({ hasText: /^CHECKOUT_RECOVERED_DISCOUNT_REJECTED$/ }).waitFor();
+    cloudVisual.discountReleased = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    assert.equal(cloudVisual.discountReleased.intents.find(intent => intent.id === rejected.id).status, 'ABORTED');
+    assert.equal(cloudVisual.discountReleased.transport.dispatches.length, 0);
+    assert.equal(cloudVisual.discountReleased.sales.length, 2);
+
+    await cloudPage.evaluate(() => globalThis.financialQA.setQaDiscount(false));
+    await cloudPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    await cloudPage.getByRole('button', { name: 'Confirmar Pago' }).click();
+    await cloudPage.getByText('SALE_CONFIRMED', { exact: true }).waitFor();
+    cloudVisual.discountConfirmed = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    assert.equal(cloudVisual.discountConfirmed.sales.length, 3);
+    assert.equal(cloudVisual.discountConfirmed.transport.dispatches.length, 1);
+    assert.notEqual(cloudVisual.discountConfirmed.transport.dispatches[0].idempotencyKey, rejected.idempotencyKey);
     cloudVisual.status = 'PASS';
     await cloudPage.screenshot({ path: join(output, 'cloud-visual-recovery-complete.png') });
   } catch (error) {

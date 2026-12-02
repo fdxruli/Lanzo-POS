@@ -494,7 +494,7 @@ function Navbar({ isSuppressed = false } = {}) {
         </div>
 
         <div className="drawer-notification-slot">
-          <NotificationBell className="notification-bell--mobile-menu" showLabel onOpen={closeMenu} />
+          <NotificationBell className="notification-bell--mobile-menu" showLabel onOpen={closeMenu} renderCloudDrawer={false} />
         </div>
 
         <div className="drawer-links">

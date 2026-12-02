@@ -194,5 +194,42 @@ const identityResult = await runFile(resolve(root, 'supabase/tests/loy_00_2_clou
 const rejection = identityResult.split('\n').find(line => line.trim().startsWith('{'));
 assert.ok(rejection, 'FIN01 v2 must emit the PostgreSQL rejection');
 await writeFile(join(evidence, 'loy-v2-rejection.json'), JSON.stringify(JSON.parse(rejection)));
+if (process.argv.includes('--loy-fix-prod')) {
+  const bridge = await readFile(resolve(root, 'supabase/migrations/20261102065554_restaurant_cloud_transition_bridge_v1.sql'), 'utf8');
+  const credit = await readFile(resolve(root, 'supabase/migrations/20261108051235_lanzo_staff_credit_sales_permission_stage_5a.sql'), 'utf8');
+  const candidate = await readFile(resolve(root, 'supabase/migrations/20261202220000_loy_fix_prod_checkout_discount.sql'), 'utf8');
+  const slice = (source, start, end) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from + start.length);
+    assert.ok(from >= 0 && to > from, 'Missing LOY-FIX-PROD fixture source boundary');
+    return source.slice(from, to);
+  };
+  const authorizer = functionSources.find(source =>
+    source.startsWith('CREATE OR REPLACE FUNCTION private.r2b_authorize_sale_financial_request_v1(')
+  );
+  assert.ok(authorizer);
+  const bridgeAdmission = "perform private.enter_restaurant_financial_transition_write_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,jsonb_build_object('sale',p_sale));";
+  const productionAuthorizer = authorizer.replace('\nbegin\n', `\nbegin\n  ${bridgeAdmission}\n`);
+  await runSql('SET check_function_bodies = off;\n'
+    + slice(bridge, 'create table private.restaurant_cloud_contract_state', 'create table private.restaurant_admin_activation')
+    + slice(bridge, 'create function private.enter_restaurant_financial_transition_write_v1', 'create function private.pr352_r6_outer_begin_position_v1')
+    + productionAuthorizer + ';\n'
+    + slice(credit, 'do $financial_authorizer$', 'commit;')
+    + slice(protocolMigration, 'create or replace function private.pos_fin01_cancel_sale_rate_limited_v2', 'do $dispatcher$')
+    + slice(candidate, 'do $migration$', 'do $history$'), 'loy-fix-prod-checkout-migration');
+
+  const mapperBundle = join(evidence, 'loy-fix-prod-mapper.mjs');
+  const { build } = await import('esbuild');
+  await build({
+    entryPoints: [resolve(root, 'scripts/qa/financial-checkout/loy-fix-prod-mapper.mjs')],
+    bundle: true, format: 'esm', platform: 'node', outfile: mapperBundle
+  });
+  const { stdout } = await exec(process.execPath, [mapperBundle]);
+  const mappedPayloads = JSON.stringify(JSON.parse(stdout));
+  assert.ok(!mappedPayloads.includes('$payload$'));
+  const writerTest = await readFile(resolve(root, 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'), 'utf8');
+  const writerResult = await runSql(writerTest.replace('@@MAPPED_CHECKOUTS@@', () => mappedPayloads), 'loy-fix-prod-checkout-writer');
+  assert.match(writerResult, /ROLLBACK/);
+}
 await writeFile(join(evidence,'result.json'),JSON.stringify({endpoint,normal:'18|1|1|1|1|paid|delivered|true',split:'18|2|2|2|2|paid|delivered|true',simultaneous,partial_credit:'20-5=15; reversed to 0',status:'PASS_FOR_EXECUTED_CASES'},null,2));
 process.stdout.write('PR338 real financial lab: executed assertions passed; see evidence directory.\n');
