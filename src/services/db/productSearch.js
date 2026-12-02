@@ -89,7 +89,20 @@ export const searchProductsInTable = async (
   } = {}
 ) => {
   const normalizedTerm = normalizeProductSearchValue(searchTerm);
-  const hasPharmacyFilters = pharmacySearch && hasPharmacySearchFilters(pharmacyFilters);
+  let effectivePharmacyFilters = pharmacyFilters;
+  if (pharmacySearch && pharmacyFilters?.laboratoryId) {
+    // Resolve current aliases and the legacy name at query time, not when the
+    // filter was selected. Never fall back to a name for an identified product.
+    let laboratoryRecord = null;
+    try {
+      const { laboratoryRepository } = await import('../pharmacy/laboratoryRepository');
+      laboratoryRecord = await laboratoryRepository.getById(pharmacyFilters.laboratoryId);
+    } catch {
+      // Exact ID filtering remains available when the catalog is unavailable.
+    }
+    effectivePharmacyFilters = { ...pharmacyFilters, laboratoryRecord };
+  }
+  const hasPharmacyFilters = pharmacySearch && hasPharmacySearchFilters(effectivePharmacyFilters);
   if ((!normalizedTerm && !hasPharmacyFilters) || limit <= 0) return [];
 
   const matchesBase = (product) => product
@@ -99,9 +112,9 @@ export const searchProductsInTable = async (
   const visited = new Set();
   let pharmacySearchContext = { queryTokens: [], ingredientGroups: [] };
   const matchesProductFilters = (product) => matchesBase(product)
-    && (!pharmacySearch || matchesPharmacySearchFilters(product, pharmacyFilters));
+    && (!pharmacySearch || matchesPharmacySearchFilters(product, effectivePharmacyFilters));
   const matchesCandidate = (product, exactCode = false) => {
-    if (exactCode) return matchesBase(product);
+    if (exactCode) return effectivePharmacyFilters?.laboratoryId && pharmacySearch ? matchesProductFilters(product) : matchesBase(product);
     if (!matchesProductFilters(product)) return false;
     return !pharmacySearch || !normalizedTerm
       || matchesPharmacySearchQuery(product, pharmacySearchContext);

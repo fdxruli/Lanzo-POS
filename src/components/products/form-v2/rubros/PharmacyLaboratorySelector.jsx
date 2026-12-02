@@ -65,9 +65,13 @@ export default function PharmacyLaboratorySelector({ values, onFieldChange }) {
       <input id="product-v2-laboratory-name" maxLength={160} value={name} onChange={event => setName(event.target.value)} />
       <button type="button" disabled={busy || !normalizeLaboratoryNameKey(name) || Boolean(editingId && duplicate && duplicate.id !== editingId)}
         onClick={() => mutate(async () => {
-          const row = editingId ? await laboratoryRepository.update(editingId, { name }) : await laboratoryRepository.create(name);
-          if (!row.isActive) { setError('El laboratorio está inactivo. Reactívalo antes de seleccionarlo.'); return; }
-          if (mounted.current) { choose(row); setName(''); setEditingId(null); }
+          const isEditing = Boolean(editingId);
+          const row = isEditing ? await laboratoryRepository.update(editingId, { name }) : await laboratoryRepository.create(name);
+          if (!mounted.current) return;
+          if (!isEditing && !row.isActive) { setError('El laboratorio está inactivo. Reactívalo antes de seleccionarlo.'); return; }
+          if (!isEditing) choose(row);
+          setName('');
+          setEditingId(null);
         })}>{editingId ? 'Guardar nombre' : duplicate ? 'Usar existente' : 'Crear laboratorio'}</button>
       {editingId && <button type="button" onClick={() => { setEditingId(null); setName(''); }}>Cancelar edición</button>}
       {rows.map(row => <div key={row.id}>

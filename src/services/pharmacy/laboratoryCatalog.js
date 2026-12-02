@@ -4,3 +4,19 @@ export function normalizeLaboratoryNameKey(value) {
   const normalized = value.replace(/\s+/gu, ' ').trim().toLowerCase();
   return normalized.replace(/^(?:laboratorios|laboratorio|lab\.?) (.+)$/u, '$1');
 }
+
+// Product identity is authoritative even when its compatibility text is old.
+// Name matching is only for legacy products without an ID, using a currently
+// resolved tenant-scoped catalog record.
+export function matchesLaboratoryIdentity(product, selectedId, laboratoryRecord = null) {
+  if (!selectedId) return true;
+  const ids = new Set([selectedId]);
+  if (laboratoryRecord && (laboratoryRecord.id === selectedId || laboratoryRecord.clientIds?.includes(selectedId))) {
+    ids.add(laboratoryRecord.id);
+    for (const alias of laboratoryRecord.clientIds || []) ids.add(alias);
+  }
+  const productId = product?.laboratoryId || product?.laboratory_id;
+  if (productId) return ids.has(productId);
+  const key = normalizeLaboratoryNameKey(laboratoryRecord?.name);
+  return Boolean(key && normalizeLaboratoryNameKey(product?.laboratory || product?.laboratorio) === key);
+}

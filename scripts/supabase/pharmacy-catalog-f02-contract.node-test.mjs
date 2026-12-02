@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { normalizeLaboratoryNameKey } from '../../src/services/pharmacy/laboratoryCatalog.js';
+import { normalizeLaboratoryNameKey, matchesLaboratoryIdentity } from '../../src/services/pharmacy/laboratoryCatalog.js';
 
 const fixtures = [
   [
@@ -84,4 +84,15 @@ test('F02 introduces explicit laboratory mutations and opt-in snapshot/delta wit
   assert.match(migration, /private\.pos_sync_safe_frontier_v1\(v_license_id\)/u);
   assert.match(migration, /p_product \? 'laboratory_id'/u);
   assert.doesNotMatch(migration, /drop function[^;]*pos_pull_product_catalog_snapshot_v[23]/iu);
+});
+
+test('F02 filters by canonical identity across renames and alias resolution', () => {
+  const lab = { id: 'lab-1', name: 'Nuevo nombre', clientIds: ['local-1'] };
+  assert.equal(matchesLaboratoryIdentity({ laboratoryId: 'lab-1', laboratory: 'Nombre anterior' }, 'lab-1', lab), true);
+  assert.equal(matchesLaboratoryIdentity({ laboratoryId: 'lab-2', laboratory: 'Nuevo nombre' }, 'lab-1', lab), false);
+  assert.equal(matchesLaboratoryIdentity({ laboratoryId: 'local-1' }, 'lab-1', lab), true);
+  assert.equal(matchesLaboratoryIdentity({ laboratory_id: 'lab-1' }, 'local-1', lab), true);
+  assert.equal(matchesLaboratoryIdentity({ laboratory: 'LAB. Nuevo nombre' }, 'lab-1', lab), true);
+  assert.equal(matchesLaboratoryIdentity({ laboratory: 'Nombre anterior' }, 'lab-1', lab), false);
+  assert.equal(matchesLaboratoryIdentity({ laboratory: 'Nuevo nombre' }, 'lab-1', null), false);
 });

@@ -5,18 +5,47 @@ import {
   EMPTY_PHARMACY_SEARCH_FILTERS,
   hasPharmacySearchFilters
 } from '../../services/pharmacy/pharmacyProductSearch';
+import { PRODUCT_SYNC_EVENT } from '../../services/products/productConstants';
+import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnapshot';
 import './PharmacySearchFilters.css';
 
 const copyFilters = (filters = EMPTY_PHARMACY_SEARCH_FILTERS) => ({
   dosageFormCode: filters.dosageFormCode || '',
   concentration: filters.concentration || '',
   presentation: filters.presentation || '',
-  laboratory: filters.laboratory || ''
+  laboratoryId: filters.laboratoryId || ''
 });
 
 export default function PharmacySearchFilters({ value, onChange, className = '' }) {
   const id = useId();
   const [draft, setDraft] = useState(() => copyFilters(value));
+  const actor = useActorRuntimeSnapshot();
+  const actorIdentity = JSON.stringify([actor.status, actor.actorKey, actor.sessionId, actor.generation]);
+  const [catalog, setCatalog] = useState({ identity: null, rows: [], error: false });
+  const laboratories = catalog.identity === actorIdentity ? catalog.rows : [];
+  const selectedLaboratory = laboratories.find(row => row.id === draft.laboratoryId || row.clientIds?.includes(draft.laboratoryId));
+  useEffect(() => {
+    let current = true;
+    let revision = 0;
+    const refresh = async () => {
+      const request = ++revision;
+      try {
+        const { laboratoryRepository } = await import('../../services/pharmacy/laboratoryRepository');
+        const rows = await laboratoryRepository.list({ includeArchived: true });
+        if (current && request === revision) setCatalog({ identity: actorIdentity, rows, error: false });
+      } catch {
+        if (current && request === revision) setCatalog({ identity: actorIdentity, rows: [], error: true });
+      }
+    };
+    void refresh();
+    globalThis.addEventListener?.(PRODUCT_SYNC_EVENT, refresh);
+    globalThis.addEventListener?.('focus', refresh);
+    return () => {
+      current = false;
+      globalThis.removeEventListener?.(PRODUCT_SYNC_EVENT, refresh);
+      globalThis.removeEventListener?.('focus', refresh);
+    };
+  }, [actorIdentity]);
   const appliedCount = Object.values(copyFilters(value)).filter(Boolean).length;
   const draftHasFilters = hasPharmacySearchFilters(draft);
 
@@ -30,7 +59,7 @@ export default function PharmacySearchFilters({ value, onChange, className = '' 
 
   const applyFilters = (event) => {
     event.preventDefault();
-    onChange?.(copyFilters(draft));
+    onChange?.(copyFilters({ ...draft, laboratoryId: selectedLaboratory?.id || draft.laboratoryId }));
   };
 
   const clearFilters = () => {
@@ -82,8 +111,13 @@ export default function PharmacySearchFilters({ value, onChange, className = '' 
         </label>
         <label className="pharmacy-search-filters__field" htmlFor={`${id}-laboratory`}>
           <span>Laboratorio</span>
-          <input id={`${id}-laboratory`} type="search" value={draft.laboratory}
-            placeholder="Nombre del laboratorio" onChange={event => updateDraft('laboratory', event.target.value)} />
+          <select id={`${id}-laboratory`} value={selectedLaboratory?.id || draft.laboratoryId}
+            onChange={event => updateDraft('laboratoryId', event.target.value)}>
+            <option value="">Cualquier laboratorio</option>
+            {draft.laboratoryId && !selectedLaboratory && <option value={draft.laboratoryId}>Laboratorio seleccionado (no disponible)</option>}
+            {laboratories.map(row => <option key={row.id} value={row.id}>{row.name}{row.isActive === false ? ' (inactivo)' : ''}</option>)}
+          </select>
+          {catalog.identity === actorIdentity && catalog.error && <small role="status">No se pudo cargar el catálogo de laboratorios.</small>}
         </label>
         <div className="pharmacy-search-filters__actions">
           <button type="submit" className="pharmacy-search-filters__apply">Aplicar filtros</button>
