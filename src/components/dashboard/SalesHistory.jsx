@@ -717,9 +717,9 @@ export default function SalesHistory({
                           return (
                             <li key={payment.id || index}>
                               {getPaymentLabel({ paymentMethod: payment.method ?? payment.paymentMethod }) || 'Medio sin especificar'}
-                              {payment.amount != null && <> · Aplicado {formatCurrencyMXN(payment.amount)}</>}
-                              {received != null && <> · Recibido {formatCurrencyMXN(received)}</>}
-                              {change != null && <> · Cambio {formatCurrencyMXN(change)}</>}
+                              {payment.amount !== null && payment.amount !== undefined && <> · Aplicado {formatCurrencyMXN(payment.amount)}</>}
+                              {received !== null && received !== undefined && <> · Recibido {formatCurrencyMXN(received)}</>}
+                              {change !== null && change !== undefined && <> · Cambio {formatCurrencyMXN(change)}</>}
                             </li>
                           );
                         })}

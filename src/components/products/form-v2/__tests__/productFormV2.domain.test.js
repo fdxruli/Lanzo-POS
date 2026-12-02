@@ -3,6 +3,7 @@ import { getProductFormDefaults } from '../config/productFormDefaults';
 import { buildProductFormPayload } from '../domain/buildProductFormPayload';
 import { validateProductForm } from '../domain/validateProductForm';
 import { calculateFractionedUnitCost, calculateSaleMargin } from '../domain/fractionedPricing';
+import { cloudProductToLocal, productToCloudPayload } from '../../../../services/products/productMapper';
 import { validateWholesaleCondition } from '../../../../services/pricingLogic';
 import { BULK_SALE_UNITS, PRODUCE_WEIGHT_SALE_UNITS } from '../../../../utils/productUnitConfiguration';
 
@@ -159,6 +160,14 @@ describe('Product Form V2 validation', () => {
 });
 
 describe('Product Form V2 payload', () => {
+  it.each([['', false, ''], ['0', true, 0]])('persists catalog cost provenance for %j', (cost, recorded, reopened) => {
+    const payload = buildProductFormPayload(base({ cost }), { activeRubro: 'farmacia' });
+    const cloud = productToCloudPayload(payload);
+    expect(cloud).toMatchObject({ cost: 0, metadata: { catalog_cost_recorded: recorded } });
+    const productToEdit = cloudProductToLocal(cloud);
+    expect(getProductFormDefaults({ activeRubro: 'farmacia', productToEdit }).cost).toBe(reopened);
+  });
+
   it('does not create initial stock or expiration data without inventory', () => {
     const payload = buildProductFormPayload(base({ trackStock: false, stock: 8, expirationMode: 'STRICT', expiryDate: '2026-11-01' }), { activeRubro: 'abarrotes' });
     expect(payload).toMatchObject({ trackStock: false, stock: 0, expirationMode: 'NONE', expiryDate: null });

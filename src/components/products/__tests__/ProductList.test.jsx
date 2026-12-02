@@ -151,8 +151,8 @@ describe('ProductList batch-backed grocery details', () => {
 
   it('distinguishes explicit zero cost from unavailable cost', () => {
     render(<ProductList products={[
-      { id: 'zero', name: 'Costo cero', price: 20, cost: 0, isActive: true },
-      { id: 'unknown', name: 'Costo desconocido', price: 20, cost: null, isActive: true }
+      { id: 'zero', name: 'Costo cero', price: 20, cost: 0, isActive: true, metadata: { catalog_cost_recorded: true } },
+      { id: 'unknown', name: 'Costo desconocido', price: 20, cost: 0, isActive: true }
     ]} />);
     expect(screen.getByText('100.0%')).toBeInTheDocument();
     expect(screen.getByText('Sin dato')).toBeInTheDocument();
