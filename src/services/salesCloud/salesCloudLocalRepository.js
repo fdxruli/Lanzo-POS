@@ -205,9 +205,33 @@ const projectFields = (row, fields) => Object.fromEntries(
   Object.entries(fields).filter(([key]) => Object.hasOwn(row, key)).map(([key, target]) => [target, row[key]])
 );
 
-const projectCommittedItems = (items, localItems = []) => items.length === 0 ? localItems : items.map(item => {
-  const lineId = item.metadata?.lineId || item.id;
-  const localLine = lineId && localItems.find(line => (line.lineId || line.id) === lineId);
+const localLineId = (line) => line.lineId || line.cartLineId || line.id;
+const cloudLineId = (line) => line.metadata?.lineId || line.id;
+const projectCommittedItems = (items, localItems = [], existing = null) => {
+  if (items.length === 0) return existing?.items?.length ? existing.items : localItems;
+  const originalLines = existing?.items?.length ? existing.items : localItems;
+  const confirmedIds = new Set(items.map(cloudLineId));
+  if (confirmedIds.has(undefined) || confirmedIds.has(null) || confirmedIds.size !== items.length) {
+    throw new Error('CLOUD_SALE_PROJECTION_LINE_IDENTITY_CONFLICT');
+  }
+  if (items.length < originalLines.length) {
+    // A sparse response can patch an earlier confirmed snapshot. An open
+    // draft supplies presentation fields but cannot certify missing lines.
+    if (existing?.sourceMode !== 'cloud_committed'
+      || !items.every(item => originalLines.some(line => localLineId(line) === cloudLineId(item)))) {
+      throw new Error('CLOUD_SALE_PROJECTION_PARTIAL_ITEMS');
+    }
+    const updates = new Map(items.map(item => [cloudLineId(item), item]));
+    return originalLines.map(line => {
+      const update = updates.get(localLineId(line));
+      return update ? projectCommittedItem(update, line) : line;
+    });
+  }
+  return items.map(item => projectCommittedItem(item, originalLines.find(line => localLineId(line) === cloudLineId(item))));
+};
+
+const projectCommittedItem = (item, localLine) => {
+  const lineId = cloudLineId(item);
   return {
     ...localLine,
     ...item,
@@ -218,9 +242,9 @@ const projectCommittedItems = (items, localItems = []) => items.length === 0 ? l
     }),
     ...(lineId ? { lineId } : {})
   };
-});
+};
 
-const buildLocalCloudCommittedSale = ({ localSale = {}, cloudSale = {}, items = [], response = {} }) => ({
+const buildLocalCloudCommittedSale = ({ localSale = {}, existing = null, cloudSale = {}, items = [], response = {} }) => ({
   ...localSale,
   ...projectFields(cloudSale, {
     customer_id: 'customerId', customer_name: 'customerName', customer_phone: 'customerPhone',
@@ -234,7 +258,7 @@ const buildLocalCloudCommittedSale = ({ localSale = {}, cloudSale = {}, items = 
   id: localSale.id || cloudSale.local_sale_id || cloudSale.id,
   timestamp: cloudSale.sold_at || cloudSale.soldAt || localSale.timestamp || nowIso(),
   soldAt: cloudSale.sold_at || cloudSale.soldAt || localSale.soldAt || null,
-  items: projectCommittedItems(items, localSale.items ?? []),
+  items: projectCommittedItems(items, localSale.items ?? [], existing),
   total: String(cloudSale.total ?? localSale.total ?? 0),
   payments: cloudSalePaymentSnapshot({ response, cloudSale, localSale }),
   paymentMethod: cloudSale.payment_method || localSale.paymentMethod,
@@ -410,7 +434,7 @@ export const salesCloudLocalRepository = {
           return;
         }
         localSnapshot = buildLocalCloudCommittedSale({
-          localSale: { ...existing, ...localSale }, cloudSale, items, response
+          localSale: { ...existing, ...localSale }, existing, cloudSale, items, response
         });
         actorHandle?.assertCurrent();
         await transaction.table(STORES.SALES).put(localSnapshot);

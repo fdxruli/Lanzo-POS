@@ -193,7 +193,7 @@ const confirmedCloudPaymentResult = async (response, amountSafe, licenseKey) => 
 export const customerCreditRepository = {
   getMode,
 
-  async processPayment(customerId, amount, paymentMethod = 'efectivo', cashSessionId = null, note = '', allocations = null) {
+  async processPayment(customerId, amount, paymentMethod = 'efectivo', cashSessionId = null, note = '', allocations = null, localRequest = undefined) {
     const mode = getMode();
     const amountSafe = Money.toExactString(Money.init(amount || 0));
     const { actorHandle, failure } = capturePaymentActor(mode);
@@ -203,7 +203,8 @@ export const customerCreditRepository = {
     if (!mode.cloudEnabled) {
       try {
         return await customerCreditLocalRepository.processPayment(
-          customerId, amount, paymentMethod, cashSessionId, note, allocations, actorHandle
+          customerId, amount, paymentMethod, cashSessionId, note, allocations, actorHandle,
+          ...(localRequest ? [localRequest] : [])
         );
       } catch (error) {
         if (error?.code === 'ACTOR_PERMISSION_DENIED') {

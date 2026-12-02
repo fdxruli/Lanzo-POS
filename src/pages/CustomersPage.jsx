@@ -156,6 +156,7 @@ export default function CustomersPage() {
   const requestVersionRef = useRef(0);
   const requestInFlightRef = useRef(false);
   const abonoNotesRequestRef = useRef(0);
+  const localPaymentConfirmationRef = useRef(null);
   const customerReminderActionRef = useRef('');
 
   const {
@@ -911,6 +912,7 @@ export default function CustomersPage() {
   };
 
   const handleCloseModals = () => {
+    localPaymentConfirmationRef.current = null;
     abonoNotesRequestRef.current += 1;
     setSelectedCustomer(null);
     setAbonoCashSession(null);
@@ -972,6 +974,9 @@ export default function CustomersPage() {
   };
 
   const handleConfirmAbono = async (customer, amount, sendReceipt, allocations = null, paymentMethod = 'efectivo') => {
+    if (!isCloudCredit && localPaymentConfirmationRef.current) return;
+    const localRequest = isCloudCredit ? null : { requestId: crypto.randomUUID() };
+    localPaymentConfirmationRef.current = localRequest;
     let result = null;
     setIsAbonoConfirmationPending(true);
 
@@ -1000,10 +1005,12 @@ export default function CustomersPage() {
         paymentMethod,
         cajaVigente.id,
         `Abono de cliente: ${customer.name}`,
-        allocations
+        allocations,
+        ...(localRequest ? [localRequest] : [])
       );
 
       if (!result?.success) {
+        localPaymentConfirmationRef.current = null;
         if (result?.code === 'CUSTOMER_PAYMENT_RESULT_PENDING') {
           const pending = await customerCreditRepository.getPendingCloudPayment(customer.id).catch(() => null);
           setPendingCloudPayment(pending || { blocked: true, canRecover: false });

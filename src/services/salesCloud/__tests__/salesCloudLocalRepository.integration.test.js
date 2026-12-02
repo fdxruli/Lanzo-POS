@@ -159,6 +159,34 @@ describe('Confirmed Cloud checkout projection', () => {
       .toEqual(['local-sale-3b']);
   });
 
+  it('preserva líneas confirmadas en una respuesta parcial y difiere cuando solo tiene borrador', async () => {
+    const { responsePayload } = makeFixture({ payments: qa10Payments });
+    const response = { ...responsePayload.children[0], items: [
+      { id: 'line-1', product_id: 'confirmed', quantity: 2, unit_cost: null }
+    ] };
+    const draft = [{ lineId: 'line-1', note: 'Conservar' }, { lineId: 'line-2', productId: 'another' }];
+    await expect(salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+      localSale: { items: draft }, response
+    })).rejects.toThrow('CLOUD_SALE_PROJECTION_PARTIAL_ITEMS');
+    expect(await runtime.database.table('transaction_log').count()).toBe(0);
+    const initial = {
+      ...response,
+      sale: { ...response.sale, server_version: 1 },
+      items: [
+        { ...response.items[0], unit_cost: '4' },
+        { id: 'line-2', product_id: 'another', quantity: 1, unit_cost: '8' }
+      ]
+    };
+    await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({ localSale: { items: draft }, response: initial });
+    const projected = await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+      response: { ...response, sale: { ...response.sale, server_version: 2 } }
+    });
+    expect(projected.items).toMatchObject([
+      { lineId: 'line-1', note: 'Conservar', cost: null },
+      { lineId: 'line-2', cost: '8' }
+    ]);
+  });
+
   it('recovery of a committed sale twice stores one transaction and never changes stock, lots or cash', async () => {
     const inventory = { id: 'pizza', stock: 7 };
     const batch = { id: 'b1', productId: 'pizza', quantity: 7 };

@@ -2,6 +2,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { customerCreditRepository } from '../customerCreditRepository';
 import { db, STORES } from '../dexie';
+import { cancelSaleCore } from '../../sales/cancelSaleCore';
+import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../sync/syncConstants';
 import { closeTestTenantRuntime, openTestTenantRuntime } from '../../../test/tenantRuntimeTestHarness';
 
 describe('customerCreditRepository.processPayment', () => {
@@ -191,6 +193,78 @@ describe('customerCreditRepository.processPayment', () => {
     expect((await db.table(STORES.SALES).get('sale-1')).saldoPendiente).toBe(10);
     expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(0);
     expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(0);
+  });
+
+  it('reutiliza el recibo del mismo abono Local y rechaza cambios bajo su identidad', async () => {
+    await db.table(STORES.CUSTOMERS).add({ id: 'cust-1', debt: '50' });
+    await db.table(STORES.SALES).add({
+      id: 'note-1', customerId: 'cust-1', paymentMethod: 'fiado', saldoPendiente: 50, status: 'closed'
+    });
+    const request = { requestId: 'synthetic-payment-request' };
+    const pay = amount => customerCreditRepository.processPayment('cust-1', amount, 'tarjeta', null, '', null, null, request);
+    const first = await pay(10);
+    expect(await pay(10)).toEqual({ ...first, duplicate: true });
+    await expect(pay(20)).rejects.toThrow('CUSTOMER_PAYMENT_REQUEST_CONFLICT');
+    expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(1);
+    expect((await db.table(STORES.SALES).get('note-1')).saldoPendiente).toBe(40);
+  });
+
+  it('acredita la deuda histórica sin nota mediante el saldo inicial durable', async () => {
+    await db.table(STORES.CUSTOMERS).add({ id: 'cust-1', debt: '30' });
+    await expect(customerCreditRepository.processPayment('cust-1', 20, 'tarjeta'))
+      .rejects.toThrow('CUSTOMER_PAYMENT_UNRECONCILED_ALLOCATION');
+    await db.table(STORES.CUSTOMER_LEDGER).add({
+      id: 'migration-1', customerId: 'cust-1', type: 'INITIAL_BALANCE', reference: 'MIGRATION', amount: '30'
+    });
+    const first = await customerCreditRepository.processPayment('cust-1', 20, 'tarjeta');
+    expect(await db.table(STORES.CUSTOMER_LEDGER).get(first.ledgerId))
+      .toMatchObject({ amount: '-20', historicalUnallocatedAmount: '20', allocations: [] });
+    expect((await customerCreditRepository.processPayment('cust-1', 10, 'tarjeta')).newDebt).toBe('0');
+  });
+
+  it('compone abono Local, cancelación y evidencia inmutable Shadow en Dexie', async () => {
+    const sale = {
+      id: 'shadow-credit', customerId: 'cust-1', status: 'closed', paymentMethod: 'fiado', saldoPendiente: 70,
+      sourceMode: 'shadow', total: '80', cashOriginActorKey: 'admin:test',
+      cloudShadowIdempotencyKey: 'shadow-original', cloudShadowOriginDeviceRef: 'device-a',
+      payments: [{ id: 'initial', method: 'card', amount: '10' }], items: []
+    };
+    await db.table(STORES.CUSTOMERS).add({ id: 'cust-1', debt: '70' });
+    await db.table(STORES.SALES).add(sale);
+    await db.table(POS_SYNC_STORES.OUTBOX).add({
+      id: 'shadow-original', idempotencyKey: 'shadow-original', licenseKey: 'qa-license',
+      entityId: sale.id, operation: SYNC_OPERATIONS.UPSERT_SHADOW, entityType: SYNC_ENTITY_TYPES.SALE,
+      actorOwnershipStatus: 'bound', originActorKey: 'admin:test', status: OUTBOX_STATUS.SYNCED,
+      payload: {
+        idempotencyKey: 'shadow-original', payments: sale.payments,
+        sale: { customer_id: sale.customerId, origin_actor_key: 'admin:test', metadata: { originDeviceRef: 'device-a' } }
+      },
+      result: { success: true, sale: { id: sale.id, source_mode: 'shadow', status: 'closed', amount_paid: 10, total: 80 } }
+    });
+    const payment = await customerCreditRepository.processPayment('cust-1', 50, 'transferencia');
+    const options = {
+      saleId: sale.id, reason: 'Synthetic', licenseKey: 'qa-license',
+      cancellationActor: { actorKey: 'admin:test', deviceRef: 'device-a' },
+      shadowDependency: { sale_id: sale.id, original_key: 'shadow-original', original_hash: 'a'.repeat(64) },
+      refunds: [{ method: 'transfer', amount: '50' }]
+    };
+    const cancel = params => cancelSaleCore(params, { db, STORES, assertActorCurrent() {}, generateId: () => 'test-log', Logger: {} });
+    expect(await cancel(options)).toMatchObject({ success: false, code: 'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION' });
+    expect((await db.table(STORES.SALES).get(sale.id)).status).toBe('closed');
+    expect((await db.table(STORES.CUSTOMERS).get('cust-1')).debt).toBe('20');
+    const supported = { ...options, shadowDependency: { ...options.shadowDependency, collection_evidence_version: 1 } };
+    const results = await Promise.all([cancel(supported), cancel(supported)]);
+    expect(results.every(result => result.success)).toBe(true);
+    const event = await db.table(POS_SYNC_STORES.OUTBOX).get('sales.shadow_cancel:shadow-credit');
+    expect(event.payload).toMatchObject({ version: 3, receipt: { collections: [{
+      assignment_id: `${payment.ledgerId}:shadow-credit`, payment_id: payment.ledgerId, customer_id: 'cust-1',
+      sale_id: sale.id, method: 'transfer', amount: '50', payment_total: '50'
+    }] } });
+    expect((await db.table(STORES.SALES).get(sale.id)).status).toBe('cancelled');
+    expect((await db.table(STORES.CUSTOMERS).get('cust-1')).debt).toBe('0');
+    expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(2);
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(0);
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(2);
   });
 
   it('no reabre el saldo de una venta fiada cancelada al reparar deudas', async () => {

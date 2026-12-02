@@ -19,10 +19,28 @@ const isCashPaymentMethod = (paymentMethod) => (
     ['efectivo', 'cash'].includes(String(paymentMethod || '').trim().toLowerCase())
 );
 
-const isLocalCreditNote = (sale) => sale?.paymentMethod === 'fiado'
-    && [undefined, 'closed'].includes(sale.status)
-    && (!sale.cloudSaleId || sale.sourceMode === 'shadow')
-    && !['cloud', 'cloud_committed'].includes(sale.sourceMode || sale.source_mode);
+const authorityModes = (row) => [row.sourceMode, row.source_mode, row.financialSource];
+const isCloudCredit = (row) => authorityModes(row).some(mode => (
+    ['cloud', 'cloud_committed'].includes(String(mode || '').toLowerCase())
+));
+
+const isLocalCreditNote = (sale) => (sale?.paymentMethod || sale?.payment_method) === 'fiado'
+    && (sale.status === undefined || sale.status === 'closed')
+    && !isCloudCredit(sale)
+    && (!(sale.cloudSaleId || sale.cloud_sale_id) || authorityModes(sale).includes('shadow'));
+
+const availableHistoricalDebt = (entries) => entries.reduce((balance, entry) => {
+    if (isCloudCredit(entry) || entry.syncStatus === 'synced' || entry.reversedAt) return balance;
+    if (entry.type === 'INITIAL_BALANCE' && entry.reference === 'MIGRATION') {
+        return balance.plus(entry.amount);
+    }
+    if (entry.type === 'PAYMENT') {
+        const assigned = (entry.allocations || []).reduce((sum, allocation) => sum.plus(allocation.amountApplied), Money.init(0));
+        const unassigned = Money.init(entry.amount).neg().minus(assigned);
+        return unassigned.gt(0) ? balance.minus(unassigned) : balance;
+    }
+    return balance;
+}, Money.init(0));
 
 export const customerCreditRepository = {
     /**
@@ -30,7 +48,7 @@ export const customerCreditRepository = {
      * La validación de la deuda ocurre DENTRO del candado transaccional, 
      * no confiando en el estado del cliente que viene del Frontend.
      */
-    async processPayment(customerId, amount, paymentMethod = 'efectivo', cajaId, note = '', allocations = null, actorHandle = null) {
+    async processPayment(customerId, amount, paymentMethod = 'efectivo', cajaId, note = '', allocations = null, actorHandle = null, { requestId = null } = {}) {
         // 1. Defensa y sanitización inicial
         const amountSafe = Money.init(amount);
         const isCashPayment = isCashPaymentMethod(paymentMethod);
@@ -46,6 +64,22 @@ export const customerCreditRepository = {
             );
         }
 
+        if (requestId !== null && (typeof requestId !== 'string' || !/^[a-z0-9-]{16,128}$/i.test(requestId))) {
+            throw new Error('CUSTOMER_PAYMENT_INVALID_REQUEST_ID');
+        }
+        const ledgerId = requestId ? `ldg:local-payment:${requestId}` : generateID('ldg');
+        const request = requestId ? {
+            actorKey: actorHandle?.actorKey || null,
+            customerId,
+            amount: Money.toExactString(amountSafe),
+            paymentMethod,
+            cajaId: isCashPayment ? cajaId : null,
+            note,
+            allocations: (allocations || []).map(allocation => [
+                allocation.saleId, Money.toExactString(allocation.amountApplied)
+            ])
+        } : null;
+
         actorHandle?.assertCurrent('customer_payments');
         return await db.transaction('rw', [
             db.table(STORES.CUSTOMERS),
@@ -56,12 +90,22 @@ export const customerCreditRepository = {
         ], async (tx) => {
             bindActorTransaction(tx, actorHandle);
             actorHandle?.assertCurrent('customer_payments');
+            if (request) {
+                const existing = await tx.table(STORES.CUSTOMER_LEDGER).get(ledgerId);
+                actorHandle?.assertCurrent('customer_payments');
+                if (existing) {
+                    if (JSON.stringify(existing.localPaymentRequest) !== JSON.stringify(request)) {
+                        throw new Error('CUSTOMER_PAYMENT_REQUEST_CONFLICT');
+                    }
+                    return { success: true, newDebt: existing.localPaymentDebtAfter, ledgerId, duplicate: true };
+                }
+            }
             const customer = await tx.table(STORES.CUSTOMERS).get(customerId);
             if (!customer) {
                 throw new DatabaseError(DB_ERROR_CODES.NOT_FOUND, `Cliente ${customerId} no existe.`);
             }
 
-            if (customer.financialSource === 'cloud') {
+            if (isCloudCredit(customer)) {
                 throw new Error('CUSTOMER_PAYMENT_CLOUD_AUTHORITY');
             }
 
@@ -99,7 +143,7 @@ export const customerCreditRepository = {
             }
 
             const timestamp = new Date().toISOString();
-            const ledgerId = generateID('ldg');
+            const newDebtSafe = Money.subtract(currentDebtSafe, amountSafe);
 
             // Resolve and persist the sale allocation so a future cancellation
             // can identify which tender was collected against each Fiado sale.
@@ -134,10 +178,11 @@ export const customerCreditRepository = {
             }
 
             if (remainingAmount.gt(0)) {
-                const cloudBalance = customerSales
-                    .filter(sale => sale.sourceMode === 'cloud_committed' || sale.source_mode === 'cloud_committed')
+                const cloudBalance = customerSales.filter(isCloudCredit)
                     .reduce((sum, sale) => Money.add(sum, sale.saldoPendiente), Money.init(0));
-                if (remainingAmount.gt(currentDebtSafe.minus(noteBalance).minus(cloudBalance))) {
+                const ledger = await tx.table(STORES.CUSTOMER_LEDGER).where('customerId').equals(customerId).toArray();
+                if (remainingAmount.gt(currentDebtSafe.minus(noteBalance).minus(cloudBalance))
+                    || remainingAmount.gt(availableHistoricalDebt(ledger))) {
                     throw new Error('CUSTOMER_PAYMENT_UNRECONCILED_ALLOCATION');
                 }
             }
@@ -178,13 +223,13 @@ export const customerCreditRepository = {
                 note,
                 timestamp,
                 allocations: resolvedAllocations,
+                ...(request ? { localPaymentRequest: request, localPaymentDebtAfter: Money.toExactString(newDebtSafe) } : {}),
                 ...(remainingAmount.gt(0) ? { historicalUnallocatedAmount: Money.toExactString(remainingAmount) } : {}),
                 cashSessionId: cashMovement ? cajaId : null,
                 cashMovementId: cashMovement?.id || null
             });
 
             // 4. Actualizar deuda del cliente y los saldos/tenders de cada nota
-            const newDebtSafe = Money.subtract(currentDebtSafe, amountSafe);
             actorHandle?.assertCurrent('customer_payments');
             await tx.table(STORES.CUSTOMERS).update(customerId, {
                 debt: Money.toExactString(newDebtSafe),

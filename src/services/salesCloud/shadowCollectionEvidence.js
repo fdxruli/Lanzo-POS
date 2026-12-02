@@ -30,6 +30,7 @@ export const buildShadowCollectionEvidence = async ({
     || sale.cancellationFinancials || initialAmount === null || initialAmount === undefined
     || !Array.isArray(original.payload.payments)) throw invalid();
 
+  if (ids.size > 500) throw invalid();
   const evidence = [];
   for (const assignmentId of [...ids].sort()) {
     const matches = (sale.paymentCollections || []).filter(row => row.id === assignmentId);
@@ -38,8 +39,8 @@ export const buildShadowCollectionEvidence = async ({
 
     const entry = await ledger.get(collection.paymentId);
     const method = normalizeRestaurantSplitPaymentMethod(collection.method);
-    if (!entry || entry.type !== 'PAYMENT' || entry.customerId !== sale.customerId
-      || entry.sourceMode === 'cloud_committed' || entry.financialSource === 'cloud'
+    if (!entry || entry.id !== collection.paymentId || entry.type !== 'PAYMENT' || entry.customerId !== sale.customerId
+      || [entry.sourceMode, entry.source_mode, entry.financialSource].some(mode => ['cloud', 'cloud_committed'].includes(mode))
       || entry.reversedAt || entry.reversedBy || entry.status === 'reversed'
       || !Array.isArray(entry.allocations) || !['cash', 'card', 'transfer'].includes(method)
       || method !== normalizeRestaurantSplitPaymentMethod(entry.paymentMethod)
@@ -82,7 +83,7 @@ export const buildShadowCollectionEvidence = async ({
 
   const initialByMethod = new Map();
   for (const payment of original.payload.payments) {
-    const method = normalizeRestaurantSplitPaymentMethod(payment.method);
+    const { method } = payment;
     if (['cash', 'card', 'transfer'].includes(method)) {
       initialByMethod.set(method, Money.add(initialByMethod.get(method) || 0, payment.amount));
     }
