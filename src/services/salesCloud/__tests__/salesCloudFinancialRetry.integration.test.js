@@ -823,11 +823,13 @@ it('recovers a dispatched cancellation from history without preview, redispatch 
   const other = { ...runtime.actorHandle, actorKey: 'admin:actor-b', actorId: 'actor-b', generation: 2 };
   await expect(salesCloudCancellationService.cancelCloudSale({ sale, reason: 'Otro', actorHandle: other }))
     .rejects.toMatchObject({ code: 'ALREADY_CANCELLED' });
+  await expect(salesCloudCancellationService.cancelCloudSale({ sale, actorHandle: other, recoveryOnly: true }))
+    .resolves.toMatchObject({ success: false, code: 'SALE_CANCEL_RECOVERY_NOT_FOUND' });
   runtime.receiptResult = { status: 'COMPLETED', operation_type: 'sale.cancel', result: {
     success: true, sale: { id: cloudSaleId, local_sale_id: sale.id, status: 'cancelled',
       source_mode: 'cloud_committed', server_version: 2, cancellation_id: 'cancel-original', cancel_reason: 'Original' }
   } };
-  await expect(salesCloudCancellationService.cancelCloudSale({ sale, reason: 'Editado', actorHandle: runtime.actorHandle }))
+  await expect(salesCloudCancellationService.cancelCloudSale({ sale, reason: 'Editado', actorHandle: runtime.actorHandle, recoveryOnly: true }))
     .resolves.toMatchObject({ success: true, recovery: { outcome: 'projection_applied' } });
   expect(await getFinancialIntent(intent.id)).toMatchObject({
     requestPayload: { sale_id: cloudSaleId, reason: 'Original' }, status: 'COMPLETED', projectionStatus: 'APPLIED'

@@ -162,7 +162,7 @@ export const salesCloudCancellationService = {
     });
   },
 
-  async cancelCloudSale({ sale = {}, saleId = null, reason = '', actorHandle = null } = {}) {
+  async cancelCloudSale({ sale = {}, saleId = null, reason = '', actorHandle = null, recoveryOnly = false } = {}) {
     return runRefundsActorOperation({
       actorHandle,
       label: 'sales.cloudCancellationExecute',
@@ -194,6 +194,7 @@ export const salesCloudCancellationService = {
         }
         throw Object.assign(new Error('SALE_CANCEL_RESULT_PENDING'), { code: 'SALE_CANCEL_RESULT_PENDING', recovery });
       }
+      if (recoveryOnly) return { success: false, code: 'SALE_CANCEL_RECOVERY_NOT_FOUND' };
       if (isCloudSaleCancelled(sale)) throw new Error('SALE_ALREADY_CANCELLED');
       if (!context.online) throw new Error('OFFLINE');
       if (!context.licenseKey || !context.featureEnabled) throw new Error('CLOUD_SALES_CANCELLATIONS_DISABLED');

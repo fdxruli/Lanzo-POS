@@ -15,4 +15,4 @@
 
 [Informe y matriz para aceptación final](../reports/LOY-00.4-local-cloud-shadow-consolidation.md)
 
-**LOY-FIX-FINAL** está en revisión técnica parcial. El contrato Shadow para abonos posteriores se valida en el fixture aislado de PostgreSQL. Quedan pendientes la aceptación integrada, los gates del HEAD final y la activación autorizada. Muse conserva su posición posterior a la liberación autorizada. [Matriz de aceptación](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
+**LOY-FIX-FINAL** está en revisión técnica parcial. El contrato Shadow para abonos posteriores pasó el fixture aislado de PostgreSQL 17.6. Quedan pendientes la aceptación integrada, los gates del HEAD final y la activación autorizada. Muse conserva su posición posterior a la liberación autorizada. [Matriz de aceptación](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
