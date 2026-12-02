@@ -39,7 +39,7 @@ El reconocimiento original de `SERVER_ROLLBACK` requiere el código y detalle ex
 - **PASS**. Con PGlite aislado, la rama SQL extraída de la definición efectiva reproduce `DISCOUNT_REASON_REQUIRED` con subtotal sintético $100, descuento individual $10 con motivo libre y descuento global nulo. Tras la migración, la misma rama calcula $90.
 - **PASS**. Casos focalizados sin descuento, individual porcentual, global porcentual, combinación, fallback global legacy con motivo, motivo vacío, porcentaje inválido, permiso denegado y rechazo ante drift. La prueba ejecutó la normalización efectiva y la rama SQL de descuentos. El fixture PostgreSQL 17.6 con el mapper real reconcilió los escritores de contado con inventario y la cancelación mixta.
 - **PASS**. El fixture del escritor FIN01 ejecutó los casos de línea, combinación, rechazo y pago mixto, con recibos y ausencia de segundos efectos. El recorrido FIN01 en Chromium también aprobó. La validación manual de Store y reportes en producción sigue pendiente.
-- **PASS focalizado**. Se preparó el paquete privado `loy_fix_prod` con el hash del conjunto real de 376 versiones y el hash de la única migración candidata. Pasaron las 16 pruebas del overlay compartido. El DRY_RUN canónico, APPLY y la verificación posterior permanecen **NOT RUN**.
+- **PASS focalizado**. Se preparó el paquete privado `loy_fix_prod` con el hash del conjunto real de 376 versiones y el hash de la única migración candidata. Pasaron las 16 pruebas del overlay compartido. Con metadatos de las 376 versiones reales, la preparación y verificación local seleccionaron una sola migración candidata. También aprobó el parser con la salida CLI simulada. El DRY_RUN canónico, APPLY y la verificación posterior permanecen **NOT RUN**.
 
 La revisión y autorización del propietario preceden al merge y a cualquier activación. La secuencia de liberación pendiente incluye DRY_RUN sobre el ledger efectivo, APPLY exacto, controles de catálogo y permisos, y comprobación de los despliegues POS y Store. La matriz conserva los PASS anteriores ajenos al cambio. Muse no fue iniciado.
 
@@ -58,6 +58,8 @@ La revisión y autorización del propietario preceden al merge y a cualquier act
 
 ## Presupuesto PWA
 
-**PASS**. El build sintético equivalente a CI midió 6,363,685 bytes de precache, 32 JavaScript y un máximo por recurso de 2,629,599 bytes. Los builds de POS y Store y 23 pruebas de arquitectura PWA pasaron.
+**PASS**. El build sintético equivalente a CI midió 6,363,665 bytes de precache, 32 JavaScript y un máximo por recurso de 2,629,579 bytes. Los builds de POS y Store y 23 pruebas de arquitectura PWA pasaron.
 
 Financial Checkout Recovery Acceptance aprobó PostgreSQL, integración y Chromium en el commit `84cebdd5`. El delta posterior de costo y lint se validó con pruebas focalizadas y un nuevo build sintético. El lint puntual conserva dos errores reproducibles sobre BASE en ProductList y EcommerceBusinessInformationPanel. [Ejecución de GitHub Actions](https://github.com/fdxruli/Lanzo-POS/actions/runs/46934903024)
+
+El formulario de pago mixto cubre tarjeta más transferencia y rechaza montos que exceden el total. D05 y cliente B conservan su estado histórico de evidencia no disponible.

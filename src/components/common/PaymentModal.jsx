@@ -86,7 +86,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, allowMix
   const validMixed = canUseMixed && mixedApplied === Money.toCents(safeTotal)
     && mixedDrafts.every(draft => draft.status === 'valid')
     && mixedDrafts.filter(draft => draft.cents > 0).length >= 2
-    && (mixedCash > 0 ? mixedReceivedDraft.status === 'valid' && mixedReceived !== null && mixedReceived >= mixedCash : mixedAmounts.received.trim() === '');
+    && (mixedCash === 0 || (mixedReceivedDraft.status === 'valid' && mixedReceived !== null && mixedReceived >= mixedCash));
   const isEfectivo = paymentMethod === 'efectivo';
   const isFiado = isCreditPaymentMethod(paymentMethod);
   const isTarjeta = paymentMethod === 'tarjeta';

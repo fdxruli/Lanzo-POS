@@ -607,4 +607,31 @@ describe('ordinary Cloud mixed payment', () => {
       { id: 'mixed-fixture:payment:2', method: 'card', amount: 100, received_amount: 100, change_amount: 0 }
     ]);
   });
+
+  it('allows card and transfer after removing the cash portion', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    mocks.loadData.mockResolvedValue([]);
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={150} />);
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    const cash = screen.getByLabelText('Efectivo aplicado');
+    await user.type(cash, '50');
+    await user.type(screen.getByLabelText('Efectivo recibido'), '60');
+    await user.clear(cash);
+    await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '100');
+    const transfer = screen.getByLabelText('Transferencia', { selector: 'input' });
+    await user.type(transfer, '51');
+    const confirm = screen.getByRole('button', { name: 'Confirmar Pago' });
+    expect(confirm).toBeDisabled();
+    await user.clear(transfer);
+    await user.type(transfer, '50');
+    await user.click(confirm);
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      changeAmount: '0',
+      payments: [
+        { method: 'card', amount: '100', receivedAmount: '100', changeAmount: '0' },
+        { method: 'transfer', amount: '50', receivedAmount: '50', changeAmount: '0' }
+      ]
+    }));
+  });
 });
