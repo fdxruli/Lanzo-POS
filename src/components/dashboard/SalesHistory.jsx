@@ -664,6 +664,13 @@ export default function SalesHistory({
                                 {item.quantity}x {item.name}
                               </span>
 
+                              {getItemRecordedAmount(item) !== '' && (
+                                <span> · Importe {formatCurrencyMXN(getItemRecordedAmount(item))}</span>
+                              )}
+                              {Number(item.discount_amount ?? item.discountAmount) > 0 && (
+                                <span> · Descuento {formatCurrencyMXN(item.discount_amount ?? item.discountAmount)}</span>
+                              )}
+
                               {item.requiresPrescription && (
                                 <span className="prescription-tag">(Controlado)</span>
                               )}
@@ -700,6 +707,23 @@ export default function SalesHistory({
                           })}
                         </div>
                       </details>
+                    )}
+
+                    {Array.isArray(sale.payments) && sale.payments.length > 0 && (
+                      <ul aria-label="Pagos registrados">
+                        {sale.payments.map((payment, index) => {
+                          const received = payment.received_amount ?? payment.receivedAmount;
+                          const change = payment.change_amount ?? payment.changeAmount;
+                          return (
+                            <li key={payment.id || index}>
+                              {getPaymentLabel({ paymentMethod: payment.method ?? payment.paymentMethod }) || 'Medio sin especificar'}
+                              {payment.amount != null && <> · Aplicado {formatCurrencyMXN(payment.amount)}</>}
+                              {received != null && <> · Recibido {formatCurrencyMXN(received)}</>}
+                              {change != null && <> · Cambio {formatCurrencyMXN(change)}</>}
+                            </li>
+                          );
+                        })}
+                      </ul>
                     )}
 
                     <div className="card-mini-stats sales-history-mini-stats sales-history-mini-stats--nested">

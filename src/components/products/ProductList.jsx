@@ -252,7 +252,8 @@ export default function ProductList({ products, categories = [], isLoading, onEd
   };
 
   const calculateMargin = (price, cost) => {
-    if (!cost || cost <= 0 || !price) return null;
+    if (cost == null || cost === '' || !Number.isFinite(Number(cost)) || Number(cost) < 0
+        || !Number.isFinite(Number(price)) || Number(price) <= 0) return null;
     const margin = ((price - cost) / price) * 100;
     return margin.toFixed(1);
   };
@@ -591,7 +592,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                   <div className="stat-block">
                     <span className="stat-label">Margen</span>
                     <span className={`stat-value ${margin > 30 ? 'text-success' : 'text-muted'}`}>
-                      {margin ? `${margin}%` : '--'}
+                      {margin === null ? 'Sin dato' : `${margin}%`}
                     </span>
                   </div>
                 </div>

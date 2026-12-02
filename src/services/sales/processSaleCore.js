@@ -426,6 +426,15 @@ export const processSaleCore = async ({
             });
         }
 
+        if (safePaymentData.ordinaryCloudMixed === true
+            && (isEcommerceSale || !cloudCashierDecision?.useCloud || cloudCashierDecision.mode !== 'cloud_cashier_inventory')) {
+            return withFinancialFailure({
+                success: false,
+                code: 'MIXED_PAYMENT_CLOUD_AUTHORITY_REQUIRED',
+                message: 'El pago mixto requiere una caja Cloud con inventario. El cobro no se registró.'
+            });
+        }
+
         if (!cloudCashierDecision?.useCloud
             && (persistedOrder?.checkoutFinancialIntentId || persistedOrder?.checkoutFinancialIdempotencyKey)) {
             return withFinancialFailure({

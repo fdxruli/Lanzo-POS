@@ -32,6 +32,7 @@ on:
       - 'scripts/supabase/pharmacy_stage3_deferred_pg_regression.py'
       - 'supabase/tests/fixtures/pharmacy-stage3-current-financial/**'
       - 'supabase/tests/loy_00_2_cloud_cashier_customer_identity_test.sql'
+      - 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'
       - 'supabase/migrations/**'
   workflow_dispatch:
 
@@ -152,8 +153,8 @@ jobs:
           exec docker exec -i "$POSTGRES_SERVICE" psql -U postgres "${args[@]}"
           SH
           chmod +x "$PSQL_BIN"
-          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture
           npm ci
+          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"

@@ -7,7 +7,7 @@ const spec = {
   remoteOnly: historical.remoteOnly,
   excluded: historical.excluded,
   candidates: {
-    '20261202220000_loy_fix_prod_checkout_discount.sql': '218d4fc6bcda45ec8ed1d2cf77c09bf1a5776b1194a832c989a714caa84d78a2'
+    '20261202220000_loy_fix_prod_checkout_discount.sql': '60c2f49682fc587a56a40427c911ad0e000fb2d20df056837cae5aed2d1f1d66'
   }
 };
 

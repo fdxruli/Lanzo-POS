@@ -8,6 +8,8 @@ import PaymentModal from '../common/PaymentModal';
 import QuickCajaModal from '../common/QuickCajaModal';
 import PrescriptionModal from './PrescriptionModal';
 import LayawayModal from './LayawayModal';
+import { useAppStore } from '../../store/useAppStore';
+import { isCloudSalesCancellationEnabled, isCloudSalesInventoryEnabled } from '../../services/sync/syncConstants';
 import { useDismissibleHistoryLayer } from '../../hooks/useDismissibleHistoryLayer';
 
 export default function PosModals({
@@ -67,6 +69,12 @@ export default function PosModals({
         layerId: `pos-${activeModal || 'modal'}`
     });
 
+    const licenseDetails = useAppStore(state => state.licenseDetails);
+    const allowMixed = features?.activeRubros?.includes('farmacia')
+        && import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES === 'true'
+        && isCloudSalesCancellationEnabled(licenseDetails)
+        && isCloudSalesInventoryEnabled(licenseDetails)
+        && globalThis.navigator?.onLine !== false;
     const quickCajaResponsibleName = cashActor?.responsibleName || cashActor?.displayName || '';
     const lockQuickCajaResponsible = Boolean(cashActor?.isStaff && quickCajaResponsibleName);
 
@@ -94,6 +102,7 @@ export default function PosModals({
                 onClose={dismissActiveModal}
                 onConfirm={handleProcessOrder}
                 total={total}
+                allowMixed={Boolean(allowMixed && !tableName)}
             />
 
             <SplitBillModal

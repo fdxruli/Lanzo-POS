@@ -43,6 +43,7 @@ vi.mock('../../../hooks/useDismissibleHistoryLayer', () => ({
 }));
 
 import PaymentModal from '../PaymentModal';
+import { mapLocalCheckoutToCloudSale } from '../../../services/salesCloud/salesCloudCashierMapper';
 
 afterEach(() => {
   cleanup();
@@ -569,5 +570,41 @@ it('routes a fully paid Fiado as paid sale even with historical debt and zero li
       resolveCheckout({ success: true });
       await pendingCheckout;
     });
+  });
+});
+
+describe('ordinary Cloud mixed payment', () => {
+  it('records applied cash and card in a single confirmation with cash-only change', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    mocks.loadData.mockResolvedValue([]);
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={150} />);
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    const confirm = screen.getByRole('button', { name: 'Confirmar Pago' });
+    await user.type(screen.getByLabelText('Efectivo aplicado'), '50');
+    await user.type(screen.getByLabelText('Efectivo recibido'), '60');
+    expect(confirm).toBeDisabled();
+    await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '100');
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      paymentMethod: 'mixed',
+      ordinaryCloudMixed: true,
+      amountPaid: '150',
+      saldoPendiente: '0',
+      changeAmount: '10',
+      payments: [
+        { method: 'cash', amount: '50', receivedAmount: '60', changeAmount: '10' },
+        { method: 'card', amount: '100', receivedAmount: '100', changeAmount: '0' }
+      ]
+    }));
+    const paymentData = onConfirm.mock.calls[0][0];
+    const sale = { id: 'mixed-fixture', subtotal: 150, total: 150 };
+    const request = mapLocalCheckoutToCloudSale({ sale, paymentData, inventoryEnabled: true });
+    expect(request.sale).toMatchObject({ total: 150, balance_due: 0, payment_method: 'mixed', change_amount: 10 });
+    expect(request.payments).toMatchObject([
+      { id: 'mixed-fixture:payment:1', method: 'cash', amount: 50, received_amount: 60, change_amount: 10 },
+      { id: 'mixed-fixture:payment:2', method: 'card', amount: 100, received_amount: 100, change_amount: 0 }
+    ]);
   });
 });

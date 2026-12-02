@@ -12,6 +12,7 @@ import {
   getCloudFinalDashboardMetrics,
   isCloudFinalSource
 } from '../../services/reports/cloudFinalDashboardMetrics';
+import { Money } from '../../utils/moneyMath';
 import DashboardCustomerFilter from './DashboardCustomerFilter';
 
 const currencyFormatter = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
@@ -132,6 +133,15 @@ export default function CloudFinalStatsGrid({
     customerId,
     expectedContextKey: statsCustomerContextKey
   });
+  const initialTender = [
+    ['Efectivo', readMetric(finalOverview, ['cash_sales_total', 'cashSalesTotal'])],
+    ['Tarjeta', readMetric(finalOverview, ['card_sales_total', 'cardSalesTotal'])],
+    ['Transferencia', readMetric(finalOverview, ['transfer_sales_total', 'transferSalesTotal'])]
+  ];
+  const initialTenderReconciles = metrics.initialCollected?.status === 'complete'
+    && initialTender.every(([, metric]) => metric.has && metric.value >= 0)
+    && initialTender.reduce((cents, [, metric]) => cents + Money.toCents(metric.value), 0)
+      === Money.toCents(metrics.initialCollected.value);
   const grossSales = readOptionalMoney(finalOverview, ['gross_sales_total', 'grossSalesTotal']);
   const cancelledSales = readOptionalMoney(finalOverview, ['cancelled_sales_total', 'cancelledSalesTotal']);
   const cogs = readOptionalMoney(finalOverview, ['cogs_total', 'cogsTotal']);
@@ -235,6 +245,11 @@ export default function CloudFinalStatsGrid({
             <span className="card-label">Cobrado</span>
             <h2 className="card-value-main">{isLoading ? 'Cargando' : metricDisplay(metrics.collected, formatCurrency)}</h2>
             <small className="text-muted">{getCollectedNote(metrics.collected)}</small>
+            {initialTenderReconciles && (
+              <ul className="text-muted" aria-label="Cobro inicial por medio">
+                {initialTender.map(([label, metric]) => <li key={label}>{label} {formatCurrency(metric.value)}</li>)}
+              </ul>
+            )}
             {metrics.initialCollected && (
               <small className="text-muted">
                 Inicial {metricDisplay(metrics.initialCollected, formatCurrency)} ·

@@ -1550,7 +1550,9 @@ export function usePosCheckout({
         );
 
         const hasInitialCreditPayment = paymentMethod === 'credit' && Money.init(paymentData.amountPaid || 0).gt(0);
-        const hasCashComponent = paymentMethod === 'cash' || (hasInitialCreditPayment && initialPaymentMethod === 'cash');
+        const hasMixedCash = paymentMethod === 'mixed' && Array.isArray(paymentData.payments)
+            && paymentData.payments.some(payment => normalizePaymentMethod(payment?.method) === 'cash');
+        const hasCashComponent = paymentMethod === 'cash' || hasMixedCash || (hasInitialCreditPayment && initialPaymentMethod === 'cash');
 
         const cloudSalesTurnRequired = shouldRequireOpenCashSessionForCloudSale(licenseDetails);
         if (
