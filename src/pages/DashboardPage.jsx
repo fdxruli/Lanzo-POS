@@ -533,11 +533,11 @@ export default function DashboardPage() {
 
   const handleTabChange = (tabKey) => {
     writeAIReportUiState({ activeTab: tabKey });
-    if (tabKey === 'stats') {
-      setSearchParams({});
-    } else {
-      setSearchParams({ tab: tabKey });
-    }
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      next.set('tab', tabKey);
+      return next;
+    });
   };
 
   const handleDeleteSale = async (sale) => {

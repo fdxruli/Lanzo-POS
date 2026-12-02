@@ -15,6 +15,7 @@ import { resolveWithCacheResult } from '../../services/barcodeCache';
 import { playBeep, playErrorBeep } from '../../services/audioBeep';
 import { useCallback, useRef, useState, useEffect } from 'react';
 import { useAppStore } from '../../store/useAppStore';
+import { isCloudSalesCancellationEnabled, isCloudSalesInventoryEnabled } from '../../services/sync/syncConstants';
 import { showMessageModal } from '../../services/utils';
 import { clearRestaurantSplitDraft } from '../../services/sales/restaurantSplitDraft';
 import { isRestaurantCloudTableShadow } from '../../services/restaurant/restaurantCloudTableGuards';
@@ -94,6 +95,12 @@ const ActiveOrderControls = ({ directRecoveryOnly }) => {
 };
 
 const PosPageContent = ({ data, ui, actions, features }) => {
+    const licenseDetails = useAppStore(state => state.licenseDetails);
+    const allowMixed = features?.activeRubros?.includes('farmacia')
+        && import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES === 'true'
+        && isCloudSalesCancellationEnabled(licenseDetails)
+        && isCloudSalesInventoryEnabled(licenseDetails)
+        && globalThis.navigator?.onLine !== false;
     const createOrder = useActiveOrders((state) => state.createOrder);
     const loadOrdersFromDB = useActiveOrders((state) => state.loadOrdersFromDB);
     const addMultipleScannedProducts = useActiveOrders((state) => state.addMultipleScannedProducts);
@@ -340,6 +347,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                 }}
                 data={{
                     order: data.order,
+                    allowMixed,
                     total: data.total,
                     saleDiscount: data.saleDiscount,
                     customer: data.customer,

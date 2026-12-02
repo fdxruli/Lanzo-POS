@@ -251,8 +251,10 @@ export default function ProductList({ products, categories = [], isLoading, onEd
     await refreshData();
   };
 
-  const calculateMargin = (price, cost) => {
-    if (!cost || cost <= 0 || !price) return null;
+  const calculateMargin = (price, cost, costRecorded) => {
+    if (cost === null || cost === undefined || cost === '' || !Number.isFinite(Number(cost)) || Number(cost) < 0
+        || (Number(cost) === 0 && costRecorded !== true)
+        || !Number.isFinite(Number(price)) || Number(price) <= 0) return null;
     const margin = ((price - cost) / price) * 100;
     return margin.toFixed(1);
   };
@@ -469,7 +471,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
             // Unidad de medida
             const unitLabel = resolveProductSaleUnit(item);
 
-            const margin = calculateMargin(item.price, item.cost);
+            const margin = calculateMargin(item.price, item.cost, item.metadata?.catalog_cost_recorded);
 
             // Banderas de visualización
             const showLocation = item.location && item.location.trim() !== '';
@@ -591,7 +593,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                   <div className="stat-block">
                     <span className="stat-label">Margen</span>
                     <span className={`stat-value ${margin > 30 ? 'text-success' : 'text-muted'}`}>
-                      {margin ? `${margin}%` : '--'}
+                      {margin === null ? 'Sin dato' : `${margin}%`}
                     </span>
                   </div>
                 </div>

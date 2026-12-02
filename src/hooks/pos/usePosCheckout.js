@@ -1012,6 +1012,10 @@ export function usePosCheckout({
                     await refreshOwnership();
                     if (checkoutSnapshotRef.current?.orderId === orderId) checkoutSnapshotRef.current = null;
                     await useActiveOrders.getState().loadOrdersFromDB();
+                    if (unsent.reason === 'discount_rollback') {
+                        showMessageModal('Cloud rechazó el motivo del descuento y no confirmó la venta. Corrige el descuento antes de confirmar un nuevo cobro. Verifica cualquier pago externo.', null, { type: 'warning' });
+                        return { success: true, code: 'CHECKOUT_RECOVERED_DISCOUNT_REJECTED' };
+                    }
                     if (unsent.reason === 'customer_rollback') {
                         showMessageModal('Cloud rechazó al cliente seleccionado y no confirmó la venta. Actualiza el directorio o selecciona otro cliente. Verifica cualquier pago externo antes de continuar.', null, { type: 'warning' });
                         return { success: true, code: 'CHECKOUT_RECOVERED_CUSTOMER_REJECTED' };
@@ -1546,7 +1550,9 @@ export function usePosCheckout({
         );
 
         const hasInitialCreditPayment = paymentMethod === 'credit' && Money.init(paymentData.amountPaid || 0).gt(0);
-        const hasCashComponent = paymentMethod === 'cash' || (hasInitialCreditPayment && initialPaymentMethod === 'cash');
+        const hasMixedCash = paymentMethod === 'mixed' && Array.isArray(paymentData.payments)
+            && paymentData.payments.some(payment => normalizePaymentMethod(payment?.method) === 'cash');
+        const hasCashComponent = paymentMethod === 'cash' || hasMixedCash || (hasInitialCreditPayment && initialPaymentMethod === 'cash');
 
         const cloudSalesTurnRequired = shouldRequireOpenCashSessionForCloudSale(licenseDetails);
         if (

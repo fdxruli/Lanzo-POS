@@ -16,3 +16,7 @@
 [Informe y matriz para aceptación final](../reports/LOY-00.4-local-cloud-shadow-consolidation.md)
 
 **LOY-FIX-FINAL** está activado y fusionado. La aceptación focalizada, los gates del HEAD definitivo, la migración canónica y el despliegue de POS y Store están registrados en el [informe de cierre](../reports/LOY-FIX-FINAL-residual-defect-remediation.md). QA manual de Muse sigue pendiente por instrucción; D05 y cliente B permanecen **HISTORICAL — EVIDENCE UNAVAILABLE**, individualmente sin resolver. LOY-01 continúa pendiente y no se inició.
+
+## LOY-FIX-PROD
+
+PR #621 está fusionado en `e3293158da65e9b8a3924247dea86b172e0911a2`; DRY_RUN y APPLY canónicos aprobaron la única versión `20261202220000`. El ledger terminó en 377 versiones, sin pérdidas, versiones adicionales ni pendientes en el overlay. POS y Store están `READY` en el SHA de merge. La QA diferencial manual de Muse sigue pendiente y no se inició; el incidente original conserva evidencia pendiente. LOY-01 permanece separado y no se inició. [Matriz de aceptación](../reports/LOY-FIX-PROD-production-acceptance-remediation.md)
