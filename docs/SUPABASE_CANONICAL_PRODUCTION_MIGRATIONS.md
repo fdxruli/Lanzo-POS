@@ -107,9 +107,19 @@ migrations, ledger repair, `--include-all`, or direct SQL application.
   `d835665917492380b7cc089078b6698f3d69305a`. POS and Store Production
   deployments for that commit reached `READY`; both production aliases returned
   HTTP 200.
-- Use remains exclusively QA. Unverified historical terminal builds are an
-  accepted temporary operational risk, not proof of compatibility. D05 and
-  client B remain **HISTORICAL — EVIDENCE UNAVAILABLE**, individually
-  unresolved. Before commercial activation, assess version negotiation or
-  capability admission that preserves receipts, pending operations, and outbox.
-  Do not transfer the QA risk acceptance to real businesses.
+- At the 2026-12-01 LOY-00 closeout, use remained limited to QA. Historical terminal
+  builds were not verified and that closeout did not prove universal compatibility.
+  D05 and client B remain **HISTORICAL — EVIDENCE UNAVAILABLE**, individually
+  unresolved. The 2026-12-02 LOY-FIX-FINAL record below documents the later authorized
+  production activation and its capability negotiation. LOY-01 and commercial loyalty
+  rules remain out of scope pending separate acceptance.
+
+### LOY-FIX-FINAL activation record · 2026-12-02
+
+- PR #618's approved HEAD `5a96aa15db523ac057ca5a91ac3a22bcedacf76b` was merged to `main` as `45c047c5952d7c0787b77884f890495c44a85839`. The release used the existing package `loy_final_shadow` and the single migration `20261202120000_loy_final_shadow_collections.sql`; SQL and pinned overlay SHA-256: `f99f2bde64ffdd50e4208dad5b9feb385a39c97ffaaba1f4c669f291022d4e87`.
+- The canonical workflow is [#338116427](https://github.com/fdxruli/Lanzo-POS/actions/workflows/supabase-production-migrations.yml). [DRY_RUN #46901175159](https://github.com/fdxruli/Lanzo-POS/actions/runs/46901175159) succeeded on the exact merge SHA and enumerated only `20261202120000`. [APPLY #46901363384](https://github.com/fdxruli/Lanzo-POS/actions/runs/46901363384) succeeded on that same SHA with `release_package=loy_final_shadow`, `mode=APPLY`, `expected_versions=20261202120000`, and confirmation `APPLY 20261202120000`.
+- The read-only post-APPLY catalog check found 376 ledger versions, latest `20261202120000`, exactly one target version, no pending versions, no remote-only rows, and no removed baseline versions. The ledger therefore advanced from 375 to 376 without another migration. The installed RPC definition changed as expected under the approved migration (post-apply RPC catalog fingerprint `1c5f3eaff7e73add783bf1b8ee26ab14`).
+- RPC inspection confirmed owner `postgres`, `SECURITY DEFINER`, `collection_evidence_version` and helper `pos_record_shadow_collection_evidence`, the v2 compatibility guard and v3 cancel-only guard. RPC grants were present for `postgres`, `anon`, and `authenticated`, and absent for `service_role`. The evidence table is owned by `postgres`, has RLS enabled, no policies and no SELECT grants for `anon`, `authenticated`, or `service_role`; `FORCE ROW LEVEL SECURITY` is not enabled. All added constraints were validated. Existing FIN01 write-guard and operational-folio/traceability triggers remained enabled.
+- Capability was verified from the live catalog and RPC definition. Runtime `kind=inspect` was **NOT RUN** against a production sale because no nonfinancial test artifact was available; no production sale or abono was created. This does not change the migration, catalog, ACL, or CI evidence.
+- Vercel POS deployment `dpl_9ukdaDHoffMtCDp75g411psXqKyy` and Store deployment `dpl_5DX5z1pWWE4HvZgsJwz4B4Pytibp` reached `READY` for the merge SHA. Production aliases `lanzo-pos.vercel.app` and `lanzo-store.vercel.app` returned HTTP 200.
+- No financial production writes or historical rewrites were performed. Manual Muse QA remains pending and was not started; LOY-01 was not started. D05 and client B remain **HISTORICAL — EVIDENCE UNAVAILABLE**, individually unresolved.
