@@ -1,4 +1,5 @@
 import Dexie from 'dexie';
+import { normalizePublicPharmacyDetails } from './ecommercePublicPharmacyDetails';
 import { normalizeEcommerceSiteDocument } from '../../utils/ecommerceSiteDocument';
 
 export const ECOMMERCE_PUBLIC_CACHE_DB_NAME = 'lanzo-public-store-cache';
@@ -178,6 +179,7 @@ const sanitizePublicProduct = (raw) => {
     currency: (trimText(product.currency, 8) || 'MXN').toUpperCase(), imageUrl: trimText(product.imageUrl, 2000),
     isAvailable: product.isAvailable === true, displayOrder: asInteger(product.displayOrder, 0),
     configuration: sanitizeConfiguration(product.configuration),
+    pharmacy: normalizePublicPharmacyDetails(product.pharmacy),
     wholesaleEnabled: product.wholesaleEnabled === true,
     wholesaleTiers: sanitizeWholesaleTiers(product.wholesaleTiers),
     stock: {

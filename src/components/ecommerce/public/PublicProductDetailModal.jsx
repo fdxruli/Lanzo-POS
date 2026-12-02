@@ -3,6 +3,7 @@ import { Minus, Plus, X } from 'lucide-react';
 import { getPublicProductMaxQuantity, getPublicProductStockLabel, isPublicProductAvailable } from '../../../services/ecommerce/ecommercePublicProductRules';
 import { lockPublicDocumentScroll, unlockPublicDocumentScroll } from '../../../utils/publicDocumentScroll';
 import PublicSafeImage from './PublicSafeImage';
+import { normalizePublicPharmacyDetails, PUBLIC_PHARMACY_DETAIL_LABELS } from '../../../services/ecommerce/ecommercePublicPharmacyDetails';
 import './PublicProductDetailModal.css';
 
 const formatCurrency = (value, currency = 'MXN') => new Intl.NumberFormat('es-MX', {
@@ -156,6 +157,14 @@ function PublicProductDetailModal({
           <div className="public-product-detail__content">
             {product.categoryName ? <p className="public-product-detail__category">{product.categoryName}</p> : null}
             {product.description ? <p className="public-product-detail__description">{product.description}</p> : null}
+            {normalizePublicPharmacyDetails(product.pharmacy) ? (
+              <dl className="public-product-detail__pharmacy" aria-label="Información farmacéutica">
+                {PUBLIC_PHARMACY_DETAIL_LABELS.map(([key, label]) => {
+                  const value = normalizePublicPharmacyDetails(product.pharmacy)?.[key];
+                  return value ? <div key={key}><dt>{label}</dt><dd>{value}</dd></div> : null;
+                })}
+              </dl>
+            ) : null}
 
             <div className="public-product-detail__price-block">
               <strong>{formatCurrency(product.price, product.currency)}</strong>
