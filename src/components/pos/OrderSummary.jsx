@@ -194,7 +194,6 @@ export default function OrderSummary({
     && protectedIntent?.idempotencyKey === checkoutKey && actorRuntime?.status === 'granted'
     ? protectedIntent?.requestPayload : null;
   const protectedSale = protectedRequest?.sale;
-  const awaitingProtectedSnapshot = isCheckoutLocked && Boolean(checkoutIntentId) && !protectedSale;
   const isOriginTable = isOriginRestaurantTable(currentOrder);
   const tableActionPending = useRef(false);
   const [isTableActionPending, setIsTableActionPending] = useState(false);
@@ -601,8 +600,7 @@ export default function OrderSummary({
               </ul>
             </div>
           )}
-          {awaitingProtectedSnapshot && <p>El detalle de la operación vinculada aún no está disponible.</p>}
-          {!checkoutIntentId && order.length === 0 && (
+          {!protectedSale && (checkoutIntentId || order.length === 0) && (
             <p className="checkout-protected-missing-lines">Las partidas no están disponibles en esta vista local. El pedido sigue protegido.</p>
           )}
         </aside>
