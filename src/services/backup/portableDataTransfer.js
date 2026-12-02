@@ -1,4 +1,5 @@
 import { BACKUP_DATA_CATEGORIES, BACKUP_TABLE_NAMES } from './backupScope';
+import { laboratoryCsvRow, productWithLaboratoryCsv } from './laboratoryPortability';
 import { db } from '../db/dexie';
 import { STORES, productsRepository } from '../db';
 import { generalRepository } from '../db/general';
@@ -255,7 +256,17 @@ export async function downloadPortableTableCsv(tableName, { assertAuthorized = (
   assertAuthorized();
   await db.open();
   assertCurrentContext(context);
-  const rows = await db.transaction('r', [db.table(tableName)], () => db.table(tableName).toArray());
+  const tables = [db.table(tableName)];
+  if (tableName === 'menu' && STORES.LABORATORIES) tables.push(db.table(STORES.LABORATORIES));
+  const rows = await db.transaction('r', tables, async () => {
+    const records = await db.table(tableName).toArray();
+    if (tableName === 'laboratories') return records.map(laboratoryCsvRow);
+    if (tableName === 'menu' && STORES.LABORATORIES) {
+      const labs = await db.table(STORES.LABORATORIES).toArray();
+      return records.map(product => productWithLaboratoryCsv(product, labs));
+    }
+    return records;
+  });
   assertAuthorized();
   assertCurrentContext(context);
   const portableRows = tableName === 'sequences'
@@ -263,7 +274,9 @@ export async function downloadPortableTableCsv(tableName, { assertAuthorized = (
     : rows;
   const sanitized = await serializePortableValue(portableRows);
   assertAuthorized();
-  const columns = [...new Set(sanitized.flatMap((row) => Object.keys(row || {})))];
+  assertCurrentContext(context);
+  const requiredColumns = tableName === 'laboratories' ? ['id', 'name', 'nameKey', 'isActive'] : tableName === 'menu' ? ['laboratory', 'laboratoryId'] : [];
+  const columns = [...new Set([...sanitized.flatMap((row) => Object.keys(row || {})), ...requiredColumns])];
   const csv = [columns.map(formulaSafeCell).join(','), ...sanitized.map((row) => (
     columns.map((column) => formulaSafeCell(row?.[column])).join(',')
   ))].join('\r\n');
