@@ -23,7 +23,7 @@ it('actual Local cash repository/projection/Dexie: next initial load reads the c
   const opened = new Date(Date.now() - 60000).toISOString();
   await db.table(STORES.CAJAS).put({ id: 'synthetic-cash', estado: 'abierta', actorKey: 'admin:synthetic',
     localStationKey: 'local:device:synthetic-device', fecha_apertura: opened, monto_inicial: '100' });
-  await db.table(STORES.SALES).put({ id: 'synthetic-sale', status: 'closed', cash_session_id: 'synthetic-cash',
+  await db.table(STORES.SALES).put({ id: 'synthetic-sale', status: 'closed', sourceMode: 'cloud_committed', cash_session_id: 'synthetic-cash',
     timestamp: new Date().toISOString(), paymentMethod: 'efectivo', total: 10, items: [] });
   const read = vi.spyOn(cashRepository, 'getCurrentCashSession');
   const scheduled = [], a = createSyncExecutionScope({ timerApi: { setTimeout: fn => { scheduled.push(fn); return scheduled.length; }, clearTimeout() {} } });
