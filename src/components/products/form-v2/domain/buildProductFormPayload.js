@@ -175,6 +175,7 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
         ? formatCompositionActiveSubstance(composition)
         : String(values.activeSubstance || '').trim()),
       laboratory: String(values.laboratory || '').trim(),
+      ...(values.laboratoryId !== undefined ? { laboratoryId: values.laboratoryId || null } : {}),
       presentation: values.pharmacyKind === 'medicine'
         ? payload.presentation
         : String(values.presentation || '').trim(),

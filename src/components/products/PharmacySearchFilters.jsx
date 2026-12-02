@@ -10,7 +10,8 @@ import './PharmacySearchFilters.css';
 const copyFilters = (filters = EMPTY_PHARMACY_SEARCH_FILTERS) => ({
   dosageFormCode: filters.dosageFormCode || '',
   concentration: filters.concentration || '',
-  presentation: filters.presentation || ''
+  presentation: filters.presentation || '',
+  laboratory: filters.laboratory || ''
 });
 
 export default function PharmacySearchFilters({ value, onChange, className = '' }) {
@@ -78,6 +79,11 @@ export default function PharmacySearchFilters({ value, onChange, className = '' 
             value={draft.presentation}
             onChange={(event) => updateDraft('presentation', event.target.value)}
           />
+        </label>
+        <label className="pharmacy-search-filters__field" htmlFor={`${id}-laboratory`}>
+          <span>Laboratorio</span>
+          <input id={`${id}-laboratory`} type="search" value={draft.laboratory}
+            placeholder="Nombre del laboratorio" onChange={event => updateDraft('laboratory', event.target.value)} />
         </label>
         <div className="pharmacy-search-filters__actions">
           <button type="submit" className="pharmacy-search-filters__apply">Aplicar filtros</button>

@@ -1,4 +1,5 @@
 import { normalizeProductSearchValue } from '../db/productSearchIndex';
+import { normalizeLaboratoryNameKey } from './laboratoryCatalog';
 import {
   formatCompositionActiveSubstance,
   formatCompositionConcentration,
@@ -13,7 +14,8 @@ import {
 export const EMPTY_PHARMACY_SEARCH_FILTERS = Object.freeze({
   dosageFormCode: '',
   concentration: '',
-  presentation: ''
+  presentation: '',
+  laboratory: ''
 });
 
 const QUERY_STOPWORDS = new Set(['and', 'con', 'de', 'del', 'el', 'la', 'las', 'los', 'por', 'y']);
@@ -243,6 +245,7 @@ export const hasPharmacySearchFilters = (filters = EMPTY_PHARMACY_SEARCH_FILTERS
   Boolean(String(filters?.dosageFormCode || '').trim())
   || Boolean(String(filters?.concentration || '').trim())
   || Boolean(String(filters?.presentation || '').trim())
+  || Boolean(String(filters?.laboratory || '').trim())
 );
 
 export const matchesPharmacySearchFilters = (product, filters = EMPTY_PHARMACY_SEARCH_FILTERS) => {
@@ -262,6 +265,7 @@ export const matchesPharmacySearchFilters = (product, filters = EMPTY_PHARMACY_S
     }
   }
 
+  if (filters.laboratory && normalizeLaboratoryNameKey(product?.laboratory || product?.laboratorio) !== normalizeLaboratoryNameKey(filters.laboratory)) return false;
   if (!includesFilter(getConcentrationValues(product), filters.concentration)) return false;
   if (!includesFilter(getPresentationValues(product), filters.presentation)) return false;
   return true;
