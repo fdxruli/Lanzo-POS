@@ -86,8 +86,9 @@ as $stock$
       and b.deleted_at is null and b.is_active is true
       and b.status = 'active' and b.track_stock is true
       and b.stock > b.committed_stock
-      and isfinite(coalesce(b.expiry_date, b.alert_target_date))
-      and (coalesce(b.expiry_date, b.alert_target_date) at time zone 'UTC')::date >= current_date
+      -- Match Farmacia sale authority; an alert target is not an expiry date.
+      and isfinite(b.expiry_date)
+      and (b.expiry_date at time zone 'UTC')::date >= current_date
   ) end
   from public.pos_products p
   where p.license_id = p_product.license_id
