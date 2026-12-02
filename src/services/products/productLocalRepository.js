@@ -950,11 +950,12 @@ export const productLocalRepository = {
 
   async getLocalCatalogForMigration({ includeInactive = false } = {}) {
     await ensureOpen();
-    const [categories, products, batches, activeIngredients] = await Promise.all([
+    const [categories, products, batches, activeIngredients, laboratories] = await Promise.all([
       db.table(STORES.CATEGORIES).toArray(),
       db.table(STORES.MENU).toArray(),
       db.table(STORES.PRODUCT_BATCHES).toArray(),
-      activeIngredientRepository.list({ includeArchived: includeInactive })
+      activeIngredientRepository.list({ includeArchived: includeInactive }),
+      STORES.LABORATORIES ? laboratoryRepository.list({ includeArchived: includeInactive }) : []
     ]);
 
     const includeRecord = includeInactive ? (row) => row.id && !isDeletedCatalogRecord(row) : isActiveCatalogRecord;
@@ -962,7 +963,8 @@ export const productLocalRepository = {
       categories: categories.filter(includeRecord),
       products: products.filter(includeRecord),
       batches: batches.filter(includeRecord),
-      activeIngredients: activeIngredients.filter(includeRecord)
+      activeIngredients: activeIngredients.filter(includeRecord),
+      laboratories: laboratories.filter(includeRecord)
     };
   },
 
@@ -998,13 +1000,14 @@ export const productLocalRepository = {
 
   async listUnsyncedLocalCatalogForCloud() {
     await ensureOpen();
-    const [categories, products, batches, deletedCategories, deletedProducts, activeIngredients] = await Promise.all([
+    const [categories, products, batches, deletedCategories, deletedProducts, activeIngredients, laboratories] = await Promise.all([
       db.table(STORES.CATEGORIES).toArray(),
       db.table(STORES.MENU).toArray(),
       db.table(STORES.PRODUCT_BATCHES).toArray(),
       db.table(STORES.DELETED_CATEGORIES).toArray(),
       db.table(STORES.DELETED_MENU).toArray(),
-      activeIngredientRepository.list({ includeArchived: true })
+      activeIngredientRepository.list({ includeArchived: true }),
+      STORES.LABORATORIES ? laboratoryRepository.list({ includeArchived: true }) : []
     ]);
 
     return {
@@ -1012,6 +1015,7 @@ export const productLocalRepository = {
       products: products.filter(isUnsyncedCatalogRecord),
       batches: batches.filter(isUnsyncedCatalogRecord),
       activeIngredients: activeIngredients.filter(isUnsyncedCatalogRecord),
+      laboratories: laboratories.filter(isUnsyncedCatalogRecord),
       deletes: {
         categories: deletedCategories.filter((record) => record?.id && record.deletionPending !== false),
         products: deletedProducts.filter((record) => record?.id && record.deletionPending !== false),

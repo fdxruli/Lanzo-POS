@@ -33,12 +33,13 @@ const findDuplicateGroups = (records, keyFn) => {
     .map(([key, group]) => ({ key, ids: group.map((record) => record.id), names: group.map((record) => record.name || record.sku || record.id) }));
 };
 
-export const validateLocalCatalogForMigration = ({ categories = [], products = [], batches = [], activeIngredients = [] } = {}) => {
+export const validateLocalCatalogForMigration = ({ categories = [], products = [], batches = [], activeIngredients = [], laboratories = [] } = {}) => {
   const issues = [];
   const categoryIds = new Set(categories.map((category) => category.id));
   const productIds = new Set(products.map((product) => product.id));
   const productsById = new Map(products.map((product) => [product.id, product]));
   const activeIngredientIds = new Set(activeIngredients.map((row) => row.id));
+  const laboratoryIds = new Set(laboratories.flatMap(row => [row.id, ...(row.clientIds || [])]));
 
   for (const category of categories) {
     if (!category?.id) pushIssue(issues, 'CATEGORY_MISSING_ID', category, 'Categoria sin ID.');
@@ -59,6 +60,10 @@ export const validateLocalCatalogForMigration = ({ categories = [], products = [
       pushIssue(issues, 'PRODUCT_CATEGORY_MISSING', product, 'Producto apunta a una categoria local inexistente.', {
         categoryId: product.categoryId
       });
+    }
+    const laboratoryId = product.laboratoryId || product.laboratory_id;
+    if (laboratoryId && !laboratoryIds.has(laboratoryId)) {
+      pushIssue(issues, 'PHARMACY_LABORATORY_MISSING', product, 'El producto apunta a un laboratorio local ausente.');
     }
     const pharmacy = product.metadata?.pharmacy || product.pharmacy || {};
     if (pharmacy.composition !== undefined && pharmacy.composition !== null) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { normalizeLaboratoryNameKey, matchesLaboratoryIdentity } from '../../src/services/pharmacy/laboratoryCatalog.js';
+import { normalizeLaboratoryNameKey, matchesLaboratoryIdentity, canRewriteLaboratoryDependency } from '../../src/services/pharmacy/laboratoryCatalog.js';
 
 const fixtures = [
   [
@@ -95,4 +95,15 @@ test('F02 filters by canonical identity across renames and alias resolution', ()
   assert.equal(matchesLaboratoryIdentity({ laboratory: 'LAB. Nuevo nombre' }, 'lab-1', lab), true);
   assert.equal(matchesLaboratoryIdentity({ laboratory: 'Nombre anterior' }, 'lab-1', lab), false);
   assert.equal(matchesLaboratoryIdentity({ laboratory: 'Nuevo nombre' }, 'lab-1', null), false);
+});
+
+test('F02 only rewrites never-claimed laboratory dependencies', () => {
+  const row = { status: 'pending', attempts: 0 };
+  assert.equal(canRewriteLaboratoryDependency(row), true);
+  assert.equal(canRewriteLaboratoryDependency({ ...row, claimedAt: '2026-12-02T00:00:00Z' }), false);
+  assert.equal(canRewriteLaboratoryDependency({ ...row, claimToken: 'claim' }), false);
+  assert.equal(canRewriteLaboratoryDependency({ ...row, attempts: 1 }), false);
+  assert.equal(canRewriteLaboratoryDependency({ ...row, status: 'processing' }), false);
+  assert.equal(canRewriteLaboratoryDependency({ ...row, status: 'failed' }), false);
+  assert.equal(canRewriteLaboratoryDependency({ ...row, attempts: undefined }), false);
 });

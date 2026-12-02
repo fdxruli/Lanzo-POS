@@ -552,7 +552,12 @@ export const productSyncHandler = {
           error.retryable = true;
           throw error;
         }
-        payload.product = { ...payload.product, laboratory_id: lab.id };
+        // A claimed operation cannot be rewritten with a different payload
+        // under the same idempotency key. Only the repository's atomic
+        // unclaimed-outbox remap may change this dependency.
+        if (payload.product.laboratory_id !== lab.id) {
+          throw asError({ code: 'PHARMACY_LABORATORY_OUTBOX_REMAP_REQUIRED' }, 'PRODUCT_PUSH_FAILED');
+        }
       }
       const compositionValue = payload.product?.metadata?.pharmacy?.composition
         ?? payload.product?.pharmacy?.composition;

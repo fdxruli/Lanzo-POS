@@ -6,7 +6,7 @@ import { syncOutboxService } from '../sync/syncOutboxService';
 import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled, POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../sync/syncConstants';
 import { PRODUCT_SYNC_STATUS } from '../products/productConstants';
 import { captureProductInventoryMutation, assertProductInventoryMutationCurrent, actorOriginFromHandle } from '../auth/productInventoryAuthority';
-import { normalizeLaboratoryNameKey } from './laboratoryCatalog';
+import { normalizeLaboratoryNameKey, canRewriteLaboratoryDependency } from './laboratoryCatalog';
 
 const nowIso = () => new Date().toISOString();
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
@@ -155,7 +155,7 @@ export const laboratoryRepository = {
       if (!saved) fail('PHARMACY_LABORATORY_LOCAL_CHANGED');
     }
   },
-  async applyCloudRecord(cloudRow, { localId = null, actorHandle = null } = {}) {
+  async applyCloudRecord(cloudRow, { localId = null, actorHandle = null, expectedLocal = null } = {}) {
     const mode = getMode();
     await ensureOpen();
     actorHandle?.assertCurrent?.();
@@ -168,6 +168,7 @@ export const laboratoryRepository = {
       const table = db.table(STORES.LABORATORIES);
       const original = await table.get(originalId);
       const existing = await table.get(id);
+      if (expectedLocal && JSON.stringify(original || null) !== JSON.stringify(expectedLocal)) fail('PHARMACY_LABORATORY_LOCAL_CHANGED');
       if ((original && !belongsTo(original, mode)) || (existing && !belongsTo(existing, mode))) fail('PHARMACY_LABORATORY_TENANT_MISMATCH');
       const canonical = cloudLaboratoryToLocal(cloudRow, existing || original, { businessKey: mode.businessKey });
       if (existing && Number(existing.serverVersion || 0) > canonical.serverVersion) return existing;
@@ -182,12 +183,12 @@ export const laboratoryRepository = {
           }
         }
         const pending = await db.table(POS_SYNC_STORES.OUTBOX).where('entityType').equals(SYNC_ENTITY_TYPES.PRODUCT)
-          .filter(row => row.licenseKey === mode.licenseKey && !['synced','completed'].includes(row.status)).toArray();
+          .filter(row => row.licenseKey === mode.licenseKey && canRewriteLaboratoryDependency(row)).toArray();
         for (const operation of pending) {
           const payload = operation.payload || {};
           const product = rewriteProduct(payload.product, originalId, id);
           const dependencies = payload.laboratoryDependencies?.map(value => value === originalId ? id : value);
-          if (product !== payload.product || dependencies?.includes(id)) {
+          if (product !== payload.product || payload.laboratoryDependencies?.includes(originalId)) {
             await db.table(POS_SYNC_STORES.OUTBOX).update(operation.id, {
               payload: { ...payload, product, ...(dependencies ? { laboratoryDependencies: dependencies } : {}) }, updatedAt: nowIso()
             });

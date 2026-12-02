@@ -20,3 +20,10 @@ export function matchesLaboratoryIdentity(product, selectedId, laboratoryRecord 
   const key = normalizeLaboratoryNameKey(laboratoryRecord?.name);
   return Boolean(key && normalizeLaboratoryNameKey(product?.laboratory || product?.laboratorio) === key);
 }
+
+// Claim evidence is durable even when an operation has returned to pending.
+// Only a never-attempted, never-claimed message may be remapped in place.
+export function canRewriteLaboratoryDependency(operation) {
+  return operation?.status === 'pending' && operation.attempts === 0
+    && !operation.claimedAt && !operation.claimToken && !operation.lastError;
+}
