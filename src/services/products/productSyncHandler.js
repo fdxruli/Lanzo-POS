@@ -1,6 +1,7 @@
 import Logger from '../Logger';
 import { useAppStore } from '../../store/useAppStore';
 import { posSyncOrchestrator } from '../sync/posSyncOrchestrator';
+import { syncOutboxService } from '../sync/syncOutboxService';
 import { syncMetaService } from '../sync/syncMetaService';
 import {
   getLicenseKeyFromDetails,
@@ -21,6 +22,8 @@ import { productConflictService } from './productConflictService';
 import {
   PRODUCT_CATALOG_ENTITY_TYPES,
   PRODUCT_CATALOG_LAST_SEQ_KEY,
+  PRODUCT_CATALOG_LABORATORY_LAST_SEQ_KEY,
+  PRODUCTS_LABORATORY_LAST_SNAPSHOT_AT_META_KEY,
   PRODUCT_SYNC_STATUS
 } from './productConstants';
 import { notifyProductsChanged } from './productEvents';
@@ -31,6 +34,8 @@ import { hasCurrentActorPermission } from '../sync/actorPermission';
 import { isLocalTenantAccessError } from '../tenant/localTenantGuard';
 import { durableSnapshotService, buildSnapshotContextId } from '../sync/durableSnapshotService';
 import { activeIngredientRepository } from '../pharmacy/activeIngredientRepository';
+import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
+import { CLOUD_PHARMACY_LABORATORY_CAPABILITY } from '../sync/cloudSyncProtocolV2';
 import { normalizePharmacyComposition } from '../pharmacy/pharmacyComposition';
 import {
   assertProductInventoryMutationCurrent,
@@ -74,6 +79,7 @@ const getExpectedVersion = (operation = {}) => {
 const isCatalogOperation = (operation = {}) => (
   operation.entityType === SYNC_ENTITY_TYPES.CATEGORY
   || operation.entityType === SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT
+  || operation.entityType === SYNC_ENTITY_TYPES.LABORATORY
   || operation.entityType === SYNC_ENTITY_TYPES.PRODUCT
   || operation.entityType === SYNC_ENTITY_TYPES.PRODUCT_BATCH
 );
@@ -157,10 +163,21 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
   const licenseKey = licenseKeyOverride || getRuntimeLicenseKey();
   if (!licenseKey || !isOnline()) return { skipped: true };
 
+  const snapshotProtocol = typeof productCloudRepository.negotiateSnapshotProtocol === 'function'
+    ? await productCloudRepository.negotiateSnapshotProtocol({ licenseKey, actorHandle }) : null;
+  actorHandle?.assertCurrent?.();
+  const f02 = snapshotProtocol?.capabilities?.includes(CLOUD_PHARMACY_LABORATORY_CAPABILITY);
+  const cursorKey = f02 ? PRODUCT_CATALOG_LABORATORY_LAST_SEQ_KEY : PRODUCT_CATALOG_LAST_SEQ_KEY;
+  if (f02 && !await syncMetaService.getMeta(PRODUCTS_LABORATORY_LAST_SNAPSHOT_AT_META_KEY, null, { licenseKey })) {
+    const permission = getProductCatalogReadPermission();
+    if (!permission) return { applied: 0, skipped: true, reason: 'actor_permission_missing' };
+    const handle = actorHandle || actorRuntimeController.capture(permission);
+    return productMigrationService.pullFullSnapshot({ licenseKey, actorHandle: handle, snapshotProtocol });
+  }
   const snapshotContextId = buildSnapshotContextId({
     licenseKey,
     streamKey: 'product_catalog',
-    scope: { entities: ['category', 'active_ingredient', 'product', 'product_batch'], includeDeleted: true },
+    scope: { entities: ['category', 'active_ingredient', ...(f02 ? ['laboratory'] : []), 'product', 'product_batch'], includeDeleted: true },
     actorHandle
   });
   if (await durableSnapshotService.isActive({ licenseKey, streamKey: 'product_catalog', contextId: snapshotContextId })) {
@@ -170,13 +187,13 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
         skipped: true,
         reason: 'snapshot_in_progress',
         syncDeferred: true,
-        latestChangeSeq: Number(await syncMetaService.getMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, 0, { licenseKey })) || 0
+        latestChangeSeq: Number(await syncMetaService.getMeta(cursorKey, 0, { licenseKey })) || 0
       };
     }
     const permission = getProductCatalogReadPermission();
     if (!permission) return { applied: 0, skipped: true, reason: 'actor_permission_missing' };
     const resumeHandle = actorHandle || actorRuntimeController.capture(permission);
-    const resumed = await productMigrationService.pullFullSnapshot({ licenseKey, actorHandle: resumeHandle });
+    const resumed = await productMigrationService.pullFullSnapshot({ licenseKey, actorHandle: resumeHandle, ...(snapshotProtocol ? { snapshotProtocol } : {}) });
     resumeHandle.assertCurrent();
     if (resumed?.success !== true) {
       return { applied: 0, skipped: true, reason: 'snapshot_resume_pending', syncDeferred: true };
@@ -188,7 +205,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     licenseKey,
     streamKey: 'product_catalog',
     contextId: snapshotContextId,
-    cursorKey: PRODUCT_CATALOG_LAST_SEQ_KEY,
+    cursorKey: cursorKey,
     fallback: 0
   });
   let hasMore = true;
@@ -202,7 +219,8 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     const response = await productCloudRepository.pullCatalogChanges({
       licenseKey,
       sinceChangeSeq: pageSinceChangeSeq,
-      limit: SYNC_LIMITS.DEFAULT_PULL_LIMIT
+      limit: SYNC_LIMITS.DEFAULT_PULL_LIMIT,
+      ...(snapshotProtocol ? { snapshotProtocol } : {})
     });
     actorHandle?.assertCurrent();
 
@@ -225,7 +243,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
       error.catalogSyncContext = { phase: 'inventory_receipt_pending', licenseKey, retryable: true };
       throw error;
     }
-    applied += counts.categories + counts.activeIngredients + counts.products + counts.batches;
+    applied += counts.categories + counts.activeIngredients + (counts.laboratories || 0) + counts.products + counts.batches;
     for (const product of [...(response.products || []), ...(response.product ? [response.product] : [])]) {
       if (product?.id) changedProductIds.add(product.id);
     }
@@ -247,7 +265,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
 
     const latestChangeSeq = normalizeChangeSeq(response, pageSinceChangeSeq);
     if (latestChangeSeq > pageSinceChangeSeq) {
-      const advanced = await syncMetaService.advanceMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, latestChangeSeq, { licenseKey });
+      const advanced = await syncMetaService.advanceMeta(cursorKey, latestChangeSeq, { licenseKey });
       if (!Number.isSafeInteger(advanced) || advanced < latestChangeSeq) {
         throw asError({ code: 'POS_SYNC_CURSOR_PERSIST_FAILED' });
       }
@@ -277,7 +295,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     licenseKey,
     streamKey: 'product_catalog',
     contextId: snapshotContextId,
-    cursorKey: PRODUCT_CATALOG_LAST_SEQ_KEY,
+    cursorKey: cursorKey,
     latestChangeSeq: sinceChangeSeq,
     hasMore,
     syncDeferred
@@ -395,7 +413,28 @@ export const productSyncHandler = {
     let response;
     let verifyLegacyPharmacyReceipt = false;
 
-    if (operation.entityType === SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT) {
+    if (operation.entityType === SYNC_ENTITY_TYPES.LABORATORY) {
+      response = await productCloudRepository.upsertLaboratory({
+        actorHandle,
+        licenseKey,
+        laboratory: payload.laboratory,
+        expectedVersion,
+        idempotencyKey
+      });
+      if (response?.success === true) {
+        if (response.idempotency_key !== idempotencyKey || !response.laboratory?.id) {
+          throw asError({ code: 'PHARMACY_LABORATORY_CONFIRMATION_MISSING' }, 'PRODUCT_PUSH_FAILED');
+        }
+        if (await hasNewerLocalMutation(operation)) {
+          const staleResponse = createStaleConflictResponse(operation, response, 'post_rpc');
+          await saveStaleConflict(operation, staleResponse, 'post_rpc');
+          return { conflict: staleResponse, success: false };
+        }
+        await laboratoryRepository.applyCloudRecord(response.laboratory, { localId: operation.entityId, actorHandle });
+        notifyProductsChanged({ source: 'productSyncHandler.laboratory', operation: 'synced', timestamp: Date.now() });
+        return response;
+      }
+    } else if (operation.entityType === SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT) {
       response = await productCloudRepository.upsertActiveIngredient({
         actorHandle,
         licenseKey,
@@ -506,6 +545,43 @@ export const productSyncHandler = {
         idempotencyKey
       });
     } else {
+      if (payload.product?.laboratory_id) {
+        const lab = await laboratoryRepository.getById(payload.product.laboratory_id);
+        if (!lab) throw asError({ code: 'PHARMACY_LABORATORY_REFERENCE_MISSING' }, 'PRODUCT_PUSH_FAILED');
+        if (lab.syncStatus !== PRODUCT_SYNC_STATUS.SYNCED || !lab.serverVersion) {
+          const error = asError({ code: 'PRODUCT_LABORATORY_DEPENDENCY_PENDING', retryable: true }, 'PRODUCT_PUSH_FAILED');
+          error.retryable = true;
+          throw error;
+        }
+        // A claimed operation cannot be rewritten with a different payload
+        // under the same idempotency key. Only the repository's atomic
+        // unclaimed-outbox remap may change this dependency.
+        if (payload.product.laboratory_id !== lab.id) {
+          const conflict = {
+            success: false,
+            code: 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED',
+            entityType: operation.entityType,
+            entityId: operation.entityId,
+            originalIdempotencyKey: operation.idempotencyKey || operation.id,
+            previousLaboratoryId: payload.product.laboratory_id,
+            canonicalLaboratoryId: lab.id,
+            canonicalLaboratoryName: lab.name,
+            attempts: Number(operation.attempts || 0),
+            requiresCloudReconciliation: true
+          };
+          await syncOutboxService.markConflict(operation.id, conflict, {
+            licenseKey,
+            claimToken: operation.claimToken || null
+          });
+          await productConflictService.saveConflict({
+            operation,
+            response: conflict,
+            source: 'productSyncHandler.laboratoryRemap'
+          });
+          notifyProductsChanged({ source: 'productSyncHandler.laboratoryRemap.conflict', productId: operation.entityId });
+          return { conflict, success: false };
+        }
+      }
       const compositionValue = payload.product?.metadata?.pharmacy?.composition
         ?? payload.product?.pharmacy?.composition;
       if (compositionValue !== undefined && compositionValue !== null) {
@@ -616,6 +692,7 @@ export const registerProductSyncHandler = () => {
 
   posSyncOrchestrator.registerEntitySyncHandler(SYNC_ENTITY_TYPES.CATEGORY, productSyncHandler);
   posSyncOrchestrator.registerEntitySyncHandler(SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT, productSyncHandler);
+  posSyncOrchestrator.registerEntitySyncHandler(SYNC_ENTITY_TYPES.LABORATORY, productSyncHandler);
   posSyncOrchestrator.registerEntitySyncHandler(SYNC_ENTITY_TYPES.PRODUCT, productSyncHandler);
   posSyncOrchestrator.registerEntitySyncHandler(SYNC_ENTITY_TYPES.PRODUCT_BATCH, productSyncHandler);
   posSyncOrchestrator.registerEntitySyncHandler(SYNC_ENTITY_TYPES.INVENTORY_ENTRY, productSyncHandler);

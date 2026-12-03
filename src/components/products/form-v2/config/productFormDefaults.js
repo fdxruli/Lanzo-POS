@@ -56,7 +56,7 @@ export function getProductFormDefaults({ activeRubro, capabilities = {}, product
     expirationMode, shelfLifeValue: source.shelfLifeValue ?? '', shelfLifeUnit: source.shelfLifeUnit || 'days',
     expiryDate: asDateInput(source.expiryDate), manufacturerBatchId: source.manufacturerBatchId || '',
     hasVariants: Boolean(source.hasVariants || source.quickVariants?.length), quickVariants: source.quickVariants || [],
-    activeSubstance: source.activeSubstance || '', laboratory: source.laboratory || '', presentation: source.presentation || '',
+    activeSubstance: source.activeSubstance || '', laboratory: source.laboratory || '', laboratoryId: source.laboratoryId ?? source.laboratory_id, presentation: source.presentation || '',
     pharmacyKind: pharmacy.recorded || productToEdit ? pharmacy.kind : '',
     sanitaryFraction: pharmacy.fraction, isAntibiotic: pharmacy.antibiotic,
     concentration: pharmacy.concentration, dosageForm: pharmacy.dosageForm,

@@ -171,6 +171,74 @@ describe('sales history export helpers', () => {
     expect(csv).toContain('Solo página 1: 25 de 50');
   });
 
+  it('groups mixed laboratory line snapshots into one sale row without duplicating the sale total', () => {
+    const sale = {
+      id: 'sale-multi-lab', folio: 'F-120', status: 'closed', total: 120,
+      items: [
+        { name: 'Producto A', quantity: 1, laboratory_id_snapshot: 'lab-a', laboratory_name_snapshot: 'Lab A' },
+        { name: 'Producto B', quantity: 2, laboratory_id_snapshot: 'lab-b', laboratory_name_snapshot: 'Lab B' }
+      ]
+    };
+    const csv = buildSalesHistoryCsv([sale], { isPharmacyBusiness: true });
+    const html = buildSalesHistoryPrintHtml([sale], { isPharmacyBusiness: true });
+
+    expect(csv.match(/"sale-multi-lab"/g)).toHaveLength(1);
+    expect(csv).toContain('Lab A: 1 × Producto A');
+    expect(csv).toContain('Lab B: 2 × Producto B');
+    expect(csv.split('\r\n')).toHaveLength(2);
+    expect(html).toContain('Lab A: 1 × Producto A');
+    expect(html).toContain('Lab B: 2 × Producto B');
+    expect(html.match(/F-120/g)).toHaveLength(1);
+  });
+
+  it.each([true, false, undefined])('scopes CSV and print columns and product labels (pharmacy=%s)', (isPharmacyBusiness) => {
+    const sale = {
+      id: 'scope-sale', folio: 'F-SCOPE', status: 'closed', total: 120,
+      payment_status: 'paid', payment_method: 'cash', amount_paid: 120,
+      items: [
+        { name: 'Producto A', quantity: 1, laboratoryIdSnapshot: 'lab-a', laboratoryNameSnapshot: 'Lab A' },
+        { name: 'Producto B', quantity: 2, laboratoryNameSnapshot: 'Lab legacy' },
+        { name: 'Producto C' }
+      ]
+    };
+    const metadata = { isPharmacyBusiness, pageIndex: 1, pageLoadedCount: 3, totalCount: 10 };
+    const csv = buildSalesHistoryCsv([sale], metadata);
+    const [header, row] = csv.split('\r\n');
+    const headers = header.split(',').map((value) => value.slice(1, -1));
+    const values = row.split(',').map((value) => value.slice(1, -1));
+    const record = Object.fromEntries(headers.map((key, index) => [key, values[index]]));
+    const html = buildSalesHistoryPrintHtml([sale], metadata);
+    const pharmacy = isPharmacyBusiness === true;
+
+    expect(headers).toHaveLength(pharmacy ? 26 : 25);
+    expect(values).toHaveLength(headers.length);
+    expect(record).toMatchObject({
+      venta_id: 'scope-sale', metodo_pago: 'cash', estado_pago: 'Pagada',
+      pagina: '2', registros_cargados_en_pagina: '3', registros_exportados: '1',
+      total_disponible_en_consulta: '10'
+    });
+    expect(record.total_comercial_mxn).toContain('120.00');
+    expect(record.pagado_inicialmente_mxn).toContain('120.00');
+    expect(html.match(/<th>/g)).toHaveLength(pharmacy ? 11 : 10);
+    expect(html.match(/<td>/g)).toHaveLength(pharmacy ? 11 : 10);
+    expect(html).toContain('Solo página 2');
+    expect(html).toContain('Pagado inicialmente:');
+    if (pharmacy) {
+      expect(record.laboratorios_históricos).toBe('Lab A; Sin identidad verificada · Lab legacy; Laboratorio no verificable');
+      expect(record.productos).toBe('Lab A: 1 × Producto A; Sin identidad verificada · Lab legacy: 2 × Producto B; Laboratorio no verificable: Producto C');
+      expect(html).toContain('<th>Laboratorios históricos</th><th>Productos por laboratorio</th>');
+      expect(html).toContain(`<td>${record.laboratorios_históricos}</td><td>${record.productos}</td>`);
+    } else {
+      expect(headers).not.toContain('laboratorios_históricos');
+      expect(record.productos).toBe('1 × Producto A; 2 × Producto B; Producto C');
+      expect(html).toContain('<th>Productos (si están disponibles)</th>');
+      expect(html).toContain(`<td>${record.productos}</td>`);
+      for (const output of [csv, html]) {
+        expect(output).not.toMatch(/laboratorios_históricos|Laboratorios históricos|Productos por laboratorio|Lab A|Lab legacy|Sin identidad verificada|Laboratorio no verificable/);
+      }
+    }
+  });
+
   it('escapes untrusted HTML in the printable report and labels it as the visible page', () => {
     const html = buildSalesHistoryPrintHtml([{
       id: 'sale-print',

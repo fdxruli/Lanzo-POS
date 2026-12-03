@@ -11,6 +11,7 @@ import {
 } from '../../../../services/pharmacy/pharmacyCatalog';
 import { formatCompositionConcentration } from '../../../../services/pharmacy/pharmacyComposition';
 import PharmacyCompositionEditor from './PharmacyCompositionEditor';
+import PharmacyLaboratorySelector from './PharmacyLaboratorySelector';
 
 const prescriptionSummary = (values) => {
   if (values.pharmacyKind === 'other') return 'No aplica a este producto de farmacia.';
@@ -110,7 +111,7 @@ export default function PharmacyProductFields({
           {errors.dosageFormCode && <small className="product-form-v2__error">{errors.dosageFormCode}</small>}
         </div>}
         {values.pharmacyKind !== 'medicine' && field('presentation', 'Presentación', 'Descripción anterior o comercial')}
-        {field('laboratory', 'Laboratorio')}
+        <PharmacyLaboratorySelector values={values} onFieldChange={onFieldChange} />
         {values.pharmacyKind === 'medicine' && field('sanitaryRegistration', 'Registro sanitario (opcional)')}
       </div>
       {legacyFields.length > 0 && <details className="pharmacy-legacy-data">

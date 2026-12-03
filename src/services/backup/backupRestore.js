@@ -9,6 +9,7 @@ import {
   isPendingBackupOperation
 } from './backupScope';
 import { normalizePharmacyComposition } from '../pharmacy/pharmacyComposition';
+import { prepareRestoredLaboratories } from './laboratoryPortability';
 
 export const LEGACY_BACKUP_TABLE_NAMES = Object.freeze([
   'menu',
@@ -77,7 +78,7 @@ const validateSourceTables = (metadata, formatVersion) => {
 
   if (formatVersion !== 1) {
     const missingTableNames = BACKUP_TABLE_NAMES.filter((name) => (
-      name !== 'active_ingredients' && !sourceTableNames.includes(name)
+      !['active_ingredients', 'laboratories'].includes(name) && !sourceTableNames.includes(name)
     ));
     if (missingTableNames.length > 0) {
       throw new Error(`BACKUP_REQUIRED_TABLES_MISSING:${missingTableNames.join(',')}`);
@@ -168,6 +169,7 @@ export async function restoreWhitelistedDatabase(database, exportedBlob, {
     await Dexie.delete(stagingName);
   }
 
+  let wroteLaboratories = false;
   await database.transaction('rw', database.tables, async () => {
     if (revalidateBeforeWrite) await Dexie.waitFor(revalidateBeforeWrite('before'));
     const pendingOperationCounts = countPendingRestoreOperations(await readPendingOperationRows(database));
@@ -175,7 +177,30 @@ export async function restoreWhitelistedDatabase(database, exportedBlob, {
       throw new Error('BACKUP_RESTORE_PENDING_OPERATIONS');
     }
 
+    // Old archives predate the Dexie v35 catalog. Rebuild their references
+    // inside the same guarded write transaction, not in a subsequent upgrade.
+    const hasLaboratoryStore = includedTableNames.includes('laboratories');
+    if (safeSourceNames.includes('menu') || safeSourceNames.includes('deleted_menu') || safeSourceNames.includes('laboratories')) {
+      const existingRows = formatVersion === 1 && hasLaboratoryStore
+        ? await database.table('laboratories').toArray() : [];
+      const prepared = prepareRestoredLaboratories({
+        rows: restoredRows.laboratories || existingRows,
+        products: restoredRows.menu || [],
+        deletedProducts: restoredRows.deleted_menu || [],
+        sourceDatabaseName: metadata.data.databaseName,
+        targetDatabaseName: expectedDatabaseName
+      });
+      if (!hasLaboratoryStore && prepared.rows.length) throw new Error('BACKUP_TARGET_TABLES_MISSING:laboratories');
+      if (safeSourceNames.includes('menu')) restoredRows.menu = prepared.products;
+      if (safeSourceNames.includes('deleted_menu')) restoredRows.deleted_menu = prepared.deletedProducts;
+      if (hasLaboratoryStore && (formatVersion !== 1 || prepared.created > 0)) {
+        if (formatVersion !== 1) await database.table('laboratories').clear();
+        if (prepared.rows.length) await database.table('laboratories').bulkPut(prepared.rows);
+        wroteLaboratories = true;
+      }
+    }
     for (const tableName of safeSourceNames) {
+      if (tableName === 'laboratories') continue;
       if (tableName === 'sequences') {
         await database.table(tableName).delete('sale_folio');
       } else {
@@ -195,7 +220,7 @@ export async function restoreWhitelistedDatabase(database, exportedBlob, {
 
   return {
     ...metadata,
-    restoredTables: [...safeSourceNames],
-    partial: formatVersion === 1 || safeSourceNames.length < BACKUP_TABLE_NAMES.length - 1
+    restoredTables: [...new Set([...safeSourceNames, ...(wroteLaboratories ? ['laboratories'] : [])])],
+    partial: formatVersion === 1 || BACKUP_TABLE_NAMES.some(name => !['active_ingredients', 'laboratories'].includes(name) && !safeSourceNames.includes(name))
   };
 }

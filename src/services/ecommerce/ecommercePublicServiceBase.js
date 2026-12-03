@@ -17,6 +17,7 @@ import {
 } from '../../utils/ecommerceDeliveryAddress';
 import { normalizeEcommerceSiteDocument } from '../../utils/ecommerceSiteDocument';
 import { normalizePausedWhatsappPhone } from '../../utils/pausedWhatsappContact';
+import { normalizePublicPharmacyDetails } from './ecommercePublicPharmacyDetails';
 
 const PUBLIC_RPC_TIMEOUT_MS = 12_000;
 const PUBLIC_READ_MAX_ATTEMPTS = 2;
@@ -552,6 +553,7 @@ function normalizeCatalogResult(data, expectedRevision = null) {
       id: asText(item.id),
       name: asText(item.name, 'Producto'),
       description: asText(item.description),
+      pharmacy: normalizePublicPharmacyDetails(item.pharmacy),
       categoryName: asText(item.categoryName),
       price: Math.max(0, asNumber(item.price, 0)),
       pricingValid: isValidPublicMoney(item.price)

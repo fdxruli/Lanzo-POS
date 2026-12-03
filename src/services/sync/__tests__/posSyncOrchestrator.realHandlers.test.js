@@ -312,6 +312,9 @@ beforeEach(async ({ task }) => {
         endpoints: ['pos_pull_customer_changes_v2']
       }, error: null };
     }
+    if (rpcName === 'pos_snapshot_sync_contract_v1') {
+      return { data: null, error: { code: 'PGRST202', message: 'Function pos_snapshot_sync_contract_v1 was not found.' } };
+    }
     if (rpcName === 'pos_pull_customer_changes_v2') {
       return mocks.customerResponses.shift() || customerEnvelope({ seq: args.p_since_change_seq });
     }

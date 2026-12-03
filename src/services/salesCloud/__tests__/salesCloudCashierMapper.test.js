@@ -4,6 +4,7 @@ import {
   mapLocalCreditCheckoutToCloudSale
 } from '../salesCloudCashierMapper';
 import { localSaleToCloudShadowPayload, cloudSaleToLocalSyncPatch } from '../salesCloudMapper';
+import { canonicalFinancialRequestV1 } from '../../financial/financialCanonicalV1';
 
 describe('explicit payment source priority in Cloud mappers', () => {
   const sale = { id: 'explicit-sale', total: '100', paymentMethod: 'cash' };
@@ -69,6 +70,49 @@ describe('sales cloud cost snapshot nullability', () => {
 
     expect(cashier.items[0].unit_cost).toBe(expected);
     expect(shadow.items[0].unit_cost).toBe(expected);
+  });
+});
+
+describe('F02 laboratory snapshots and financial intent payload', () => {
+  it('keeps laboratory history fields out of a prepared Cloud sale request', () => {
+    const sale = {
+      id: 'sale-laboratory-intent', timestamp: '2026-12-03T12:00:00.000Z', total: 20,
+      subtotal: 20, paymentMethod: 'cash'
+    };
+    const item = {
+      id: 'product-laboratory-intent', productId: 'product-laboratory-intent', lineId: 'line-1',
+      name: 'Producto', price: 20, quantity: 1, cost: 5, exactTotal: 20, lineTotal: 20
+    };
+    const base = mapLocalCheckoutToCloudSale({
+      sale: { ...sale, items: [item] }, processedItems: [item],
+      paymentData: { paymentMethod: 'cash', amountPaid: 20 }, total: 20
+    });
+    const withLaboratorySnapshot = {
+      ...item,
+      laboratoryIdSnapshot: 'lab-canonical',
+      laboratoryNameSnapshot: 'Laboratorio actual',
+      laboratorySnapshotSource: 'canonical_catalog'
+    };
+    const enriched = mapLocalCheckoutToCloudSale({
+      sale: { ...sale, items: [withLaboratorySnapshot] }, processedItems: [withLaboratorySnapshot],
+      paymentData: { paymentMethod: 'cash', amountPaid: 20 }, total: 20
+    });
+
+    expect(enriched).toEqual(base);
+    expect(enriched.items[0]).not.toHaveProperty('laboratory_id_snapshot');
+    expect(canonicalFinancialRequestV1('sale.cashier_inventory', {
+      sale: enriched.sale,
+      items: enriched.items,
+      payments: enriched.payments,
+      cash_session_id: null,
+      customer_id: null
+    })).toEqual(canonicalFinancialRequestV1('sale.cashier_inventory', {
+      sale: base.sale,
+      items: base.items,
+      payments: base.payments,
+      cash_session_id: null,
+      customer_id: null
+    }));
   });
 });
 

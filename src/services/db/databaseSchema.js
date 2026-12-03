@@ -1,5 +1,6 @@
 import { POS_SYNC_STORES } from '../sync/syncConstants';
 import { LOCAL_TENANT_BINDING_STORE } from '../tenant/localTenantPolicy';
+import { normalizeLaboratoryNameKey } from '../pharmacy/laboratoryCatalog';
 
 const isLocalStationKey = (value) => (
   typeof value === 'string' && value.trim().startsWith('local:device:')
@@ -17,8 +18,9 @@ export const CASH_FINANCIAL_DEXIE_VERSION = 32;
 export const FINANCIAL_INTENT_DEXIE_VERSION = 33;
 // Pharmacy active ingredients are a distinct catalog from recipe supplies.
 export const PHARMACY_CATALOG_DEXIE_VERSION = 34;
+export const PHARMACY_LABORATORY_DEXIE_VERSION = 35;
 export const CURRENT_NATIVE_DATABASE_VERSION =
-  PHARMACY_CATALOG_DEXIE_VERSION * DEXIE_NATIVE_VERSION_MULTIPLIER;
+  PHARMACY_LABORATORY_DEXIE_VERSION * DEXIE_NATIVE_VERSION_MULTIPLIER;
 
 export const RECOVERY_STORES = Object.freeze({
   SALES_BACKUP: '__lanzo_sales_backup_v30',
@@ -219,6 +221,40 @@ export const registerCanonicalDexieExtensions = (db, stores) => {
   if (stores.ACTIVE_INGREDIENTS) {
     db.version(PHARMACY_CATALOG_DEXIE_VERSION).stores({
       [stores.ACTIVE_INGREDIENTS]: 'id, &[businessKey+nameKey], nameKey, businessKey, isActive, syncStatus, updatedAt'
+    });
+  }
+
+  if (stores.LABORATORIES) {
+    db.version(PHARMACY_LABORATORY_DEXIE_VERSION).stores({
+      [stores.LABORATORIES]: 'id, &[businessKey+nameKey], nameKey, businessKey, isActive, syncStatus, updatedAt'
+    }).upgrade(async (tx) => {
+      const laboratoryTable = tx.table(stores.LABORATORIES);
+      const businessKey = db.name;
+      const byKey = new Map();
+      for (const store of [stores.MENU, stores.DELETED_MENU].filter(Boolean)) {
+        const table = tx.table(store);
+        const products = await table.toArray();
+        products.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+          || String(a.id).localeCompare(String(b.id)));
+        for (const product of products) {
+          const name = product.laboratory ?? product.laboratorio;
+          const key = normalizeLaboratoryNameKey(name);
+          if (!key || product.laboratoryId) continue;
+          let laboratory = byKey.get(key);
+          if (!laboratory) {
+            laboratory = await laboratoryTable.where('[businessKey+nameKey]').equals([businessKey, key]).first();
+            if (!laboratory) {
+              const now = new Date().toISOString();
+              laboratory = { id: 'lab-local-' + crypto.randomUUID(), businessKey, name, nameKey: key,
+                isActive: true, createdAt: product.createdAt || now, updatedAt: now, syncStatus: 'local' };
+              await laboratoryTable.add(laboratory);
+            }
+            byKey.set(key, laboratory);
+          }
+          // Only associate the local identity; do not rewrite the product's legacy text.
+          await table.update(product.id, { laboratoryId: laboratory.id });
+        }
+      }
     });
   }
 

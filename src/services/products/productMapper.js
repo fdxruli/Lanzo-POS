@@ -172,6 +172,7 @@ export const productToCloudPayload = (product = {}) => {
     prescription_type: optionalText(compatible.prescriptionType),
     active_substance: optionalText(product.activeSubstance ?? product.active_substance ?? product.sustancia),
     laboratory: optionalText(product.laboratory ?? product.laboratorio),
+    ...(product.laboratoryId !== undefined ? { laboratory_id: product.laboratoryId || null } : {}),
     requires_prescription: compatible.requiresPrescription,
     presentation: optionalText(product.presentation),
     expiration_mode: product.expirationMode || product.expiration_mode || 'NONE',
@@ -262,6 +263,9 @@ export const cloudProductToLocal = (product = {}, existing = null, overrides = {
     prescriptionType: compatible.prescriptionType,
     activeSubstance: product.active_substance ?? product.activeSubstance ?? undefined,
     laboratory: product.laboratory ?? undefined,
+    laboratoryId: Object.hasOwn(product, 'laboratory_id') ? product.laboratory_id
+      : (Object.hasOwn(product, 'laboratoryId') ? product.laboratoryId
+        : (product.laboratory === existing?.laboratory ? existing?.laboratoryId : undefined)),
     requiresPrescription: compatible.requiresPrescription,
     presentation: product.presentation ?? null,
     expirationMode: product.expiration_mode || product.expirationMode || 'NONE',

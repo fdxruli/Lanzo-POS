@@ -18,6 +18,8 @@ export const PRODUCT_CLOUD_SYNC_BADGE_STATUS = Object.freeze({
 export const PRODUCT_SYNC_EVENT = 'lanzo:products-sync-updated';
 
 export const PRODUCT_CATALOG_LAST_SEQ_KEY = 'products_catalog_last_change_seq';
+export const PRODUCT_CATALOG_LABORATORY_LAST_SEQ_KEY = 'products_catalog_f02_last_change_seq';
+export const PRODUCTS_LABORATORY_LAST_SNAPSHOT_AT_META_KEY = 'products_f02_last_snapshot_at';
 export const PRODUCTS_MIGRATED_META_PREFIX = 'products_cloud_migrated_for_license';
 export const PRODUCTS_MIGRATED_AT_META_KEY = 'products_cloud_migrated_at';
 export const PRODUCTS_MIGRATION_WARNING_META_KEY = 'products_cloud_migration_warning';
@@ -28,6 +30,7 @@ export const PRODUCTS_UNSYNCED_RESCUE_META_KEY = 'products_unsynced_rescue_warni
 export const PRODUCT_CATALOG_ENTITY_TYPES = new Set([
   SYNC_ENTITY_TYPES.CATEGORY,
   SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT,
+  SYNC_ENTITY_TYPES.LABORATORY,
   SYNC_ENTITY_TYPES.PRODUCT,
   SYNC_ENTITY_TYPES.PRODUCT_BATCH,
   SYNC_ENTITY_TYPES.INVENTORY_MOVEMENT

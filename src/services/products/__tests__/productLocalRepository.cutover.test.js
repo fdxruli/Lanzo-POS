@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const rows = vi.hoisted(() => ({
   categories: [],
   active_ingredients: [],
+  laboratories: [],
   menu: [],
   productBatches: [],
   deletedCategories: [],
@@ -58,6 +59,7 @@ vi.mock('../../db/dexie', () => ({
   STORES: {
     CATEGORIES: 'categories',
     ACTIVE_INGREDIENTS: 'active_ingredients',
+    LABORATORIES: 'laboratories',
     MENU: 'menu',
     PRODUCT_BATCHES: 'productBatches',
     DELETED_CATEGORIES: 'deletedCategories',
@@ -198,6 +200,7 @@ describe('product local catalog cutover intent', () => {
     await expect(productLocalRepository.listUnsyncedLocalCatalogForCloud()).resolves.toEqual({
       categories: [],
       activeIngredients: [],
+      laboratories: [],
       products: [
         expect.objectContaining({ id: 'updated-product' }),
         expect.objectContaining({ id: 'deactivated-product', isActive: false })

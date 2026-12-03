@@ -92,7 +92,7 @@ describe('pharmacy sanitary register', () => {
     });
     mocks.rpc.mockResolvedValue({ data: { success: true, rows: [row], hasMore: false }, error: null });
     const rows = await collectSanitaryExport({ licenseKey: 'QA', cloud: true, actorIdentity, filters: day, timezone });
-    expect(mocks.rpc).toHaveBeenCalledWith('pos_get_pharmacy_sanitary_register_v1', expect.objectContaining({
+    expect(mocks.rpc).toHaveBeenCalledWith('pos_get_pharmacy_sanitary_register_v2', expect.objectContaining({
       p_date_from: '2026-11-18T06:00:00.000Z', p_date_to: '2026-11-19T06:00:00.000Z'
     }));
     expect(rows[0]).toMatchObject({ id: row.id, unit: null, unitSource: 'cloud_not_returned', traceStatus: 'complete' });
@@ -127,13 +127,13 @@ describe('pharmacy sanitary register', () => {
     expect(second.hasMore).toBe(false);
   });
 
-  it('keeps the sale movement filter invalid until the Cloud contract advertises version 2', async () => {
+  it('keeps the sale movement filter invalid until the Cloud contract advertises version 3', async () => {
     mocks.rpc.mockResolvedValue({ data: { success: true, rows: [], hasMore: false }, error: null });
     const legacy = await getSanitaryRegisterPage({ cloud: true, licenseKey: 'QA', actorIdentity, filters });
     expect(legacy.supportedMovementTypes).not.toContain('sale');
 
     mocks.rpc.mockResolvedValue({ data: {
-      success: true, rows: [], hasMore: false, contractVersion: 2,
+      success: true, rows: [], hasMore: false, contractVersion: 3,
       supportedMovementTypes: ['receipt', 'dispensation', 'sale', 'waste', 'return', 'adjustment', 'other']
     }, error: null });
     const current = await getSanitaryRegisterPage({ cloud: true, licenseKey: 'QA', actorIdentity, filters });
@@ -248,7 +248,7 @@ describe('pharmacy sanitary register', () => {
       cloud: true, licenseKey: 'QA', actorIdentity, filters: filtersForStatus
     });
 
-    expect(mocks.rpc).toHaveBeenCalledWith('pos_get_pharmacy_sanitary_register_v1', expect.objectContaining({
+    expect(mocks.rpc).toHaveBeenCalledWith('pos_get_pharmacy_sanitary_register_v2', expect.objectContaining({
       p_trace_status: traceStatus
     }));
     expect(page.rows[0]).toMatchObject({

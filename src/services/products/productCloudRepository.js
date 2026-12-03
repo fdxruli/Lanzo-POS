@@ -8,10 +8,12 @@ import { SYNC_LIMITS } from '../sync/syncConstants';
 import {
   callCloudSnapshotRpc,
   CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY,
+  CLOUD_PHARMACY_LABORATORY_CAPABILITY,
   negotiateCloudSnapshotContract,
   requireCloudSnapshotContract
 } from '../sync/cloudSyncProtocolV2';
 import { normalizeNameKey } from './productMapper';
+import { normalizeLaboratoryNameKey } from '../pharmacy/laboratoryCatalog';
 
 const parseRpcPayload = (data) => {
   if (typeof data === 'string') return JSON.parse(data);
@@ -63,7 +65,7 @@ const callRpc = async (name, args) => {
 // IMPORTANTE: las mutaciones/migraciones de catálogo son críticas y NO deben pasar por CloudRequestManager.
 const getMutationRequirementsForRpc = (rpcName, args = {}) => {
   if (rpcName === 'pos_upsert_category' || rpcName === 'pos_delete_category' || rpcName === 'pos_toggle_product_status'
-    || rpcName === 'pos_upsert_active_ingredient_v1') {
+    || rpcName === 'pos_upsert_active_ingredient_v1' || rpcName === 'pos_upsert_laboratory_v1') {
     return { products: true };
   }
   if (rpcName === 'pos_upsert_product') {
@@ -117,6 +119,18 @@ const callCatalogMutationRpc = async (rpcName, licenseKey, args, actorHandle = n
 };
 
 export const productCloudRepository = {
+  async inspectProductIdempotency({ licenseKey, productId, idempotencyKey, actorHandle = null }) {
+    const handle = actorHandle || captureProductInventoryMutation({ products: true });
+    assertProductInventoryMutationCurrent(handle, { products: true });
+    const response = await callRpc('pos_inspect_product_idempotency_v1', {
+      ...(await buildBaseRpcArgs(licenseKey)),
+      p_product_id: productId,
+      p_idempotency_key: idempotencyKey
+    });
+    assertProductInventoryMutationCurrent(handle, { products: true });
+    return response;
+  },
+
   async upsertActiveIngredient({ licenseKey, activeIngredient, expectedVersion = null, idempotencyKey, actorHandle = null }) {
     const contract = await this.negotiateSnapshotProtocol({ licenseKey, actorHandle });
     if (!contract?.capabilities?.includes(CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY)) {
@@ -137,6 +151,19 @@ export const productCloudRepository = {
       },
       p_expected_version: expectedVersion,
       p_idempotency_key: idempotencyKey
+    }, actorHandle);
+  },
+
+  async upsertLaboratory({ licenseKey, laboratory, expectedVersion = null, idempotencyKey, actorHandle = null }) {
+    const contract = await this.negotiateSnapshotProtocol({ licenseKey, actorHandle });
+    if (!contract?.capabilities?.includes(CLOUD_PHARMACY_LABORATORY_CAPABILITY)) {
+      return { success: false, code: 'CLOUD_PHARMACY_LABORATORY_CAPABILITY_REQUIRED' };
+    }
+    return callCatalogMutationRpc('pos_upsert_laboratory_v1', licenseKey, {
+      ...(await buildBaseRpcArgs(licenseKey)),
+      p_laboratory: { id: laboratory.id, name: laboratory.name,
+        name_key: normalizeLaboratoryNameKey(laboratory.name), is_active: laboratory.isActive !== false },
+      p_expected_version: expectedVersion, p_idempotency_key: idempotencyKey
     }, actorHandle);
   },
 
@@ -265,9 +292,11 @@ export const productCloudRepository = {
     actorHandle.assertCurrent();
     const baseArgs = await buildBaseRpcArgs(licenseKey);
     actorHandle.assertCurrent();
-    const rpcName = protocol.capabilities?.includes(CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY)
-      ? 'pos_pull_product_catalog_snapshot_v3'
-      : 'pos_pull_product_catalog_snapshot_v2';
+    const rpcName = protocol.capabilities?.includes(CLOUD_PHARMACY_LABORATORY_CAPABILITY)
+      ? 'pos_pull_product_catalog_snapshot_v4'
+      : (protocol.capabilities?.includes(CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY)
+        ? 'pos_pull_product_catalog_snapshot_v3'
+        : 'pos_pull_product_catalog_snapshot_v2');
     return callCloudSnapshotRpc({
       client: supabaseClient,
       rpcName,
@@ -291,8 +320,10 @@ export const productCloudRepository = {
     });
   },
 
-  async pullCatalogChanges({ licenseKey, sinceChangeSeq = 0, limit = SYNC_LIMITS.DEFAULT_PULL_LIMIT }) {
-    return callRpc('pos_pull_product_catalog_changes', {
+  async pullCatalogChanges({ licenseKey, sinceChangeSeq = 0, limit = SYNC_LIMITS.DEFAULT_PULL_LIMIT, snapshotProtocol = null }) {
+    const rpcName = snapshotProtocol?.capabilities?.includes(CLOUD_PHARMACY_LABORATORY_CAPABILITY)
+      ? 'pos_pull_product_catalog_changes_v2' : 'pos_pull_product_catalog_changes';
+    return callRpc(rpcName, {
       ...(await buildBaseRpcArgs(licenseKey)),
       p_since_change_seq: Math.max(Number(sinceChangeSeq) || 0, 0),
       p_limit: normalizeLimit(limit)

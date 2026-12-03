@@ -15,6 +15,14 @@
       "handler": "productSyncHandler"
     },
     {
+      "entity": "active_ingredient",
+      "handler": "productSyncHandler"
+    },
+    {
+      "entity": "laboratory",
+      "handler": "productSyncHandler"
+    },
+    {
       "entity": "product",
       "handler": "productSyncHandler"
     },
@@ -79,6 +87,8 @@
     "cash_session": "cashSyncHandler",
     "cash_movement": "cashSyncHandler",
     "category": "productSyncHandler",
+    "active_ingredient": "productSyncHandler",
+    "laboratory": "productSyncHandler",
     "product": "productSyncHandler",
     "product_batch": "productSyncHandler",
     "inventory_entry": "productSyncHandler",

@@ -19,6 +19,10 @@ vi.mock('../../../services/reports/pharmacySanitaryRegister', () => ({
   buildSanitaryCsv: vi.fn(() => ''),
   collectSanitaryExport: vi.fn(async () => []),
   getSanitaryRegisterPage: mocks.getPage,
+  groupSanitaryRowsByLaboratory: vi.fn((rows = []) => [{
+    key: 'unknown', label: 'Sin laboratorio documentado', rows
+  }]),
+  sanitaryLaboratoryLabel: vi.fn(() => 'Sin laboratorio documentado'),
   sanitaryIncidences: vi.fn(() => []),
   sanitaryMissingUnitLabel: vi.fn(() => 'unidad no registrada'),
   sanitaryUnitSourceLabel: vi.fn(() => 'Registro de operación')
