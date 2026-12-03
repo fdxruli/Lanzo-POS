@@ -351,6 +351,20 @@ $after$);
   definition := replace(definition, $before$      if v_cash_original.type = 'abono_cliente' then$before$, $after$      if v_versioned_credit_cancel then
         v_cash_session := private.recalculate_pos_cash_session_totals(v_license_id, v_cash_session.id, true);
       elsif v_cash_original.type = 'abono_cliente' then$after$);
+  if cardinality(string_to_array(definition, $before$coalesce(v_payment.metadata, '{}'::jsonb) || jsonb_build_object($before$)) <> 2
+    or cardinality(string_to_array(definition, $before$coalesce(v_charge.metadata, '{}'::jsonb) || jsonb_build_object($before$)) <> 2 then
+    raise exception 'LOY_CREDIT_REFUND_ANCHOR_DRIFT: %', target;
+  end if;
+  definition := replace(definition,
+    $before$coalesce(v_payment.metadata, '{}'::jsonb) || jsonb_build_object($before$,
+    $after$coalesce(v_payment.metadata, '{}'::jsonb)
+      || case when v_versioned_credit_cancel then '{"credit_cancel_refund_version":1}'::jsonb else '{}'::jsonb end
+      || jsonb_build_object($after$);
+  definition := replace(definition,
+    $before$coalesce(v_charge.metadata, '{}'::jsonb) || jsonb_build_object($before$,
+    $after$coalesce(v_charge.metadata, '{}'::jsonb)
+      || case when v_versioned_credit_cancel then '{"credit_cancel_refund_version":1}'::jsonb else '{}'::jsonb end
+      || jsonb_build_object($after$);
   execute definition;
 end;
 $patch$;
@@ -414,11 +428,16 @@ declare
   definition text := pg_get_functiondef(target);
   old_totals text := $before$select coalesce(sum(case when amount < 0 then abs(amount) else 0 end), 0),
          coalesce(sum(case when amount > 0 then amount else 0 end), 0)$before$;
-  new_totals text := $after$select coalesce(sum(case when amount < 0 then abs(amount)
-           when reference_type = 'credit_allocation_refund_v1' and type = 'CANCEL_PAYMENT' then -amount else 0 end), 0),
-         coalesce(sum(case when amount > 0 and
-           (reference_type is distinct from 'credit_allocation_refund_v1' or type is distinct from 'CANCEL_PAYMENT')
-           then amount else 0 end), 0)$after$;
+  new_totals text := $after$select coalesce(sum(case
+           when type = 'CANCEL_CHARGE' and metadata->>'credit_cancel_refund_version' = '1' then 0
+           when type = 'CANCEL_PAYMENT' and (reference_type = 'credit_allocation_refund_v1'
+             or metadata->>'credit_cancel_refund_version' = '1') then -amount
+           when amount < 0 then abs(amount) else 0 end), 0),
+         coalesce(sum(case
+           when type = 'CANCEL_CHARGE' and metadata->>'credit_cancel_refund_version' = '1' then amount
+           when type = 'CANCEL_PAYMENT' and (reference_type = 'credit_allocation_refund_v1'
+             or metadata->>'credit_cancel_refund_version' = '1') then 0
+           when amount > 0 then amount else 0 end), 0)$after$;
 begin
   if (select md5(prosrc) from pg_proc where oid = target) is distinct from 'a0cecd39275c5bb3ef993bfae5c6c6f5'
     or cardinality(string_to_array(definition, old_totals)) <> 2 then

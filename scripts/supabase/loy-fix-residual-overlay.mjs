@@ -8,7 +8,7 @@ const spec = {
   excluded: historical.excluded,
   candidates: {
     '20261203041351_loy_fix_residual_ecommerce_reservation_sync.sql': '13334fe48351834aca25351894b08f03fa2c7d5401367184fe31892446056fcd',
-    '20261203055210_loy_credit_allocation_reversal_v1.sql': '5ca17d8c60e4967c820e44650e2ef5bc94b20b610098e50026a613ce12293486'
+    '20261203055210_loy_credit_allocation_reversal_v1.sql': '7c9c773f46a87ae21e8360f84a8543faf27f549ce80b2b468beabaeb0718f234'
   }
 };
 

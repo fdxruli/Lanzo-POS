@@ -141,6 +141,10 @@ begin
   assert cancelled #>> '{sale,status}' = 'cancelled', cancelled::text;
   assert (cancelled #>> '{sale,current_balance_due}')::numeric = 0;
   assert (select debt=60 from pos_customers where id='refund-customer');
+  response := public.pos_get_customer_credit_summary_unlimited(
+    'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session','refund-customer');
+  assert (response->>'total_paid')::numeric = 40, response::text;
+  assert (response->>'total_charged')::numeric = 100, response::text;
   assert (select stock=9 from pos_products where id='refund-product');
   assert (select expected_cash_total=50 from pos_cash_sessions where id='refund-cash');
   assert (select to_jsonb(s)=old_cash from pos_cash_sessions s where id='lab-cash-a');
