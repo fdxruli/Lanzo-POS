@@ -490,8 +490,14 @@ try {
   evidence.steps.push({ name: 'lost allocation refund response and receipt recovery', status: 'PASS', committed: refundCommitted, recovered: refundIntent });
 
   const distributedRefundReason = 'QA refund of distributed sixty peso allocation';
+  const distributedPayment = psqlJson(`select jsonb_build_object('id', id)::text
+    from public.pos_customer_ledger
+    where license_id='00000000-0000-0000-0000-000000000001'
+      and idempotency_key='browser-refund-distributed-payment'
+      and type='PAYMENT' and deleted_at is null`);
+  assert.ok(distributedPayment.id, 'The seeded distributed payment must resolve by its idempotency key');
   await control({ action: 'armHold', name: 'pos_execute_financial_operation_v1', saleId: 'browser-refund-sale', operationType: 'customer.allocation_refund', mode: 'deliver' });
-  await fillAllocationReasonAndClick('browser-refund-sale', 'browser-refund-distributed-payment', distributedRefundReason, 'Confirmar devolución de $60.00');
+  await fillAllocationReasonAndClick('browser-refund-sale', distributedPayment.id, distributedRefundReason, 'Confirmar devolución de $60.00');
   const distributedDispatch = await waitForHeld({ name: 'pos_execute_financial_operation_v1', saleId: 'browser-refund-sale', operationType: 'customer.allocation_refund' });
   const distributedIntent = (await read()).intents.find((intent) => intent.idempotencyKey === distributedDispatch.idempotencyKey);
   const distributedHashEvidence = assertHashEvidence(distributedDispatch, distributedIntent);
