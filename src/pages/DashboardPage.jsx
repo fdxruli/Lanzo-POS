@@ -33,7 +33,6 @@ import {
 import { showConfirmModal, showMessageModal } from '../services/utils';
 import { useFeatureConfig } from '../hooks/useFeatureConfig';
 import './DashboardPage.css';
-import { BarChart3, Trash2 } from 'lucide-react';
 import { CANCELLATION_ACTIONS } from '../services/sales/cancelSaleCore';
 import {
   canPerformRefunds,
@@ -51,6 +50,7 @@ import { customerMigrationService } from '../services/customers/customerMigratio
 import { isCustomerVisible } from '../services/customers/customerMapper';
 import { salesCloudCancellationService } from '../services/salesCloud/salesCloudCancellationService';
 import { isCloudCommittedSale, isCloudSaleCancelled } from '../services/salesCloud/salesCloudCancellationMapper';
+import { laboratoryRepository } from '../services/pharmacy/laboratoryRepository';
 
 const SALES_HISTORY_PAGE_SIZE = 50;
 
@@ -106,6 +106,8 @@ export default function DashboardPage() {
   const [visibleHistoryRefresh, setVisibleHistoryRefresh] = useState(0);
   const [saleToCancel, setSaleToCancel] = useState(null);
   const [salesFinalHistoryPageIndex, setSalesFinalHistoryPageIndex] = useState(0);
+  const [salesHistoryLaboratoryId, setSalesHistoryLaboratoryId] = useState('');
+  const [salesHistoryLaboratories, setSalesHistoryLaboratories] = useState([]);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const features = useFeatureConfig();
@@ -125,7 +127,18 @@ export default function DashboardPage() {
     actorRuntime?.generation ?? null
   ]);
   const salesHistoryCacheContextKey = salesActorIdentity ? salesHistoryContextKey : null;
+  const salesHistoryRequestContextKey = JSON.stringify([salesHistoryContextKey, salesHistoryLaboratoryId || null]);
   const dashboardReportMode = useMemo(() => reportsRepository.getReportMode(licenseDetails), [licenseDetails]);
+  useEffect(() => {
+    let active = true;
+    laboratoryRepository.list({ includeArchived: true }).then((rows) => {
+      if (active) setSalesHistoryLaboratories(Array.isArray(rows) ? rows : []);
+    }).catch((error) => {
+      Logger.warn('No se pudo cargar el catálogo local de laboratorios para el historial:', error);
+      if (active) setSalesHistoryLaboratories([]);
+    });
+    return () => { active = false; };
+  }, [licenseKey, salesHistoryContextKey]);
   useEffect(() => {
     const updateOnlineStatus = () => setIsBrowserOnline(typeof navigator === 'undefined' || navigator.onLine !== false);
     window.addEventListener('online', updateOnlineStatus);
@@ -171,7 +184,7 @@ export default function DashboardPage() {
   const visibleHistoryRange = useMemo(() => {
     const dateTo = new Date();
     return { dateFrom: new Date(dateTo.getTime() - 30 * 86400000).toISOString(), dateTo: dateTo.toISOString() };
-  }, [salesHistoryContextKey]);
+  }, []);
 
   // 1. ESTADISTICAS
   const stats = useStatsStore((state) => state.stats);
@@ -386,7 +399,7 @@ export default function DashboardPage() {
   }, [companyProfile?.timezone, dashboardReportMode, cloudStatsPeriod, features.activeRubros, salesActorIdentity, salesHistoryCacheContextKey, salesHistoryContextKey, selectedStatsCustomerId]);
 
   useEffect(() => {
-    if (!dashboardReportMode.cloudSalesFinal) return undefined;
+    if (!dashboardReportMode.cloudSalesFinal && !salesHistoryLaboratoryId) return undefined;
 
     let isActive = true;
     const { dateFrom, dateTo } = visibleHistoryRange;
@@ -412,7 +425,7 @@ export default function DashboardPage() {
           || salesHistoryReport?.date_range
           || (dateFrom && dateTo ? { dateFrom, dateTo } : null),
         salesHistoryScope: salesHistoryReport?.scope || salesFinalHistoryScope,
-        salesHistoryContextKey,
+        salesHistoryContextKey: salesHistoryRequestContextKey,
         salesHistoryError: null,
         usesRepositorySalesHistory: true,
         salesHistoryIsLoading: false
@@ -421,9 +434,9 @@ export default function DashboardPage() {
 
     setReportingData((current) => ({
       ...current,
-      salesHistory: current.salesHistoryContextKey === salesHistoryContextKey ? current.salesHistory : [],
-      salesHistoryTotalCount: current.salesHistoryContextKey === salesHistoryContextKey ? current.salesHistoryTotalCount : null,
-      salesHistoryHasMore: current.salesHistoryContextKey === salesHistoryContextKey ? current.salesHistoryHasMore : false,
+      salesHistory: current.salesHistoryContextKey === salesHistoryRequestContextKey ? current.salesHistory : [],
+      salesHistoryTotalCount: current.salesHistoryContextKey === salesHistoryRequestContextKey ? current.salesHistoryTotalCount : null,
+      salesHistoryHasMore: current.salesHistoryContextKey === salesHistoryRequestContextKey ? current.salesHistoryHasMore : false,
       salesHistoryIsLoading: true,
       salesHistoryError: null
     }));
@@ -431,6 +444,7 @@ export default function DashboardPage() {
       scope: salesFinalHistoryScope,
       limit: SALES_HISTORY_PAGE_SIZE,
       offset,
+      ...(salesHistoryLaboratoryId ? { laboratoryId: salesHistoryLaboratoryId } : {}),
       ...(dateFrom && dateTo ? { dateFrom, dateTo } : {})
     }, { cacheContextKey: salesHistoryCacheContextKey }).then((salesHistoryReport) => {
       if (isActive) applySalesHistory(salesHistoryReport);
@@ -444,7 +458,7 @@ export default function DashboardPage() {
         salesHistoryTotalCount: null,
         salesHistoryDateRange: null,
         salesHistoryScope: salesFinalHistoryScope,
-        salesHistoryContextKey,
+        salesHistoryContextKey: salesHistoryRequestContextKey,
         salesHistoryError: 'No se pudo cargar este historial. Intenta actualizar la página.',
         usesRepositorySalesHistory: true,
         salesHistoryHasMore: false,
@@ -460,7 +474,9 @@ export default function DashboardPage() {
     salesFinalHistoryPageIndex,
     salesFinalHistoryScope,
     salesHistoryCacheContextKey,
-    salesHistoryContextKey
+    salesHistoryContextKey,
+    salesHistoryRequestContextKey,
+    salesHistoryLaboratoryId
   ]);
 
   useLayoutEffect(() => {
@@ -666,7 +682,7 @@ export default function DashboardPage() {
   }, [canManageRefunds, salesActorIdentity]);
 
   const handleSalesHistoryNext = () => {
-    if (reportingData.usesRepositorySalesHistory) {
+    if (dashboardReportMode.cloudSalesFinal || salesHistoryLaboratoryId) {
       if (!reportingData.salesHistoryHasMore || reportingData.salesHistoryIsLoading) return;
       setReportingData((current) => ({ ...current, salesHistoryIsLoading: true, salesHistoryError: null }));
       setSalesFinalHistoryPageIndex((current) => current + 1);
@@ -677,7 +693,7 @@ export default function DashboardPage() {
   };
 
   const handleSalesHistoryPrev = () => {
-    if (reportingData.usesRepositorySalesHistory) {
+    if (dashboardReportMode.cloudSalesFinal || salesHistoryLaboratoryId) {
       if (salesFinalHistoryPageIndex === 0 || reportingData.salesHistoryIsLoading) return;
       setReportingData((current) => ({ ...current, salesHistoryIsLoading: true, salesHistoryError: null }));
       setSalesFinalHistoryPageIndex((current) => Math.max(0, current - 1));
@@ -717,7 +733,7 @@ export default function DashboardPage() {
     )
   );
   const cloudStatsIsLoading = reportingData.isLoading || !cloudStatsRequestMatchesCurrent;
-  const historyContextMatches = reportingData.salesHistoryContextKey === salesHistoryContextKey;
+  const historyContextMatches = reportingData.salesHistoryContextKey === salesHistoryRequestContextKey;
   const historySource = dashboardReportMode.cloudSalesFinal
     ? (historyContextMatches ? reportingData.salesHistorySource : null)
     : (reportingData.salesHistorySource || {
@@ -726,7 +742,7 @@ export default function DashboardPage() {
       warnings: ['Ventas cargadas desde este dispositivo.']
     });
   const historyIsCloudFinal = isCloudFinalReportSource(historySource);
-  const historyUsesRepository = dashboardReportMode.cloudSalesFinal;
+  const historyUsesRepository = dashboardReportMode.cloudSalesFinal || Boolean(salesHistoryLaboratoryId);
   const historyRows = historyUsesRepository
     ? (historyContextMatches ? reportingData.salesHistory : [])
     : sales;
@@ -864,6 +880,12 @@ export default function DashboardPage() {
               businessName={companyProfile?.name || companyProfile?.business_name || ''}
               businessTimezone={companyProfile?.timezone || null}
               canManageRefunds={canManageRefunds}
+              laboratories={salesHistoryLaboratories}
+              laboratoryId={salesHistoryLaboratoryId}
+              onLaboratoryChange={(value) => {
+                setSalesHistoryLaboratoryId(value);
+                setSalesFinalHistoryPageIndex(0);
+              }}
             />
           ) : (
             <RecycleBin canManageSaleRefunds={canManageRefunds} />

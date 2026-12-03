@@ -1,6 +1,7 @@
 import Logger from '../Logger';
 import { useAppStore } from '../../store/useAppStore';
 import { posSyncOrchestrator } from '../sync/posSyncOrchestrator';
+import { syncOutboxService } from '../sync/syncOutboxService';
 import { syncMetaService } from '../sync/syncMetaService';
 import {
   getLicenseKeyFromDetails,
@@ -556,7 +557,29 @@ export const productSyncHandler = {
         // under the same idempotency key. Only the repository's atomic
         // unclaimed-outbox remap may change this dependency.
         if (payload.product.laboratory_id !== lab.id) {
-          throw asError({ code: 'PHARMACY_LABORATORY_OUTBOX_REMAP_REQUIRED' }, 'PRODUCT_PUSH_FAILED');
+          const conflict = {
+            success: false,
+            code: 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED',
+            entityType: operation.entityType,
+            entityId: operation.entityId,
+            originalIdempotencyKey: operation.idempotencyKey || operation.id,
+            previousLaboratoryId: payload.product.laboratory_id,
+            canonicalLaboratoryId: lab.id,
+            canonicalLaboratoryName: lab.name,
+            attempts: Number(operation.attempts || 0),
+            requiresCloudReconciliation: true
+          };
+          await syncOutboxService.markConflict(operation.id, conflict, {
+            licenseKey,
+            claimToken: operation.claimToken || null
+          });
+          await productConflictService.saveConflict({
+            operation,
+            response: conflict,
+            source: 'productSyncHandler.laboratoryRemap'
+          });
+          notifyProductsChanged({ source: 'productSyncHandler.laboratoryRemap.conflict', productId: operation.entityId });
+          return { conflict, success: false };
         }
       }
       const compositionValue = payload.product?.metadata?.pharmacy?.composition

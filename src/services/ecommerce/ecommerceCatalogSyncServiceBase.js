@@ -21,6 +21,8 @@ import {
 } from '../../utils/ecommerceProductConfigurationSync';
 import { resolveEcommerceBusinessPolicy } from '../../utils/businessCapabilities';
 import { normalizeEcommerceWholesaleTiers } from '../../utils/ecommerceWholesalePricing';
+import { buildPublicPharmacyDetails } from './ecommercePublicPharmacyDetails';
+import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
 
 export const ECOMMERCE_CATALOG_SYNC_STATUS_EVENT = 'lanzo:ecommerce-catalog-sync-status';
 export const ECOMMERCE_CATALOG_SYNC_REQUEST_EVENT = 'lanzo:ecommerce-catalog-sync-request';
@@ -223,7 +225,8 @@ const buildProjection = ({
   sourceRevision = null,
   evaluation,
   profile,
-  businessTypes
+  businessTypes,
+  laboratoryRecord = null
 }) => {
   const fields = {};
 
@@ -268,6 +271,12 @@ const buildProjection = ({
   const configurationSourceRevision = localProduct
     ? sourceRevision || getEcommerceConfigurationSourceRevision(localProduct) || null
     : null;
+  const pharmacyDetails = localProduct
+    ? buildPublicPharmacyDetails(localProduct, {
+        laboratoryRecord,
+        businessTypes: businessTypes ?? profile?.business_type
+      })
+    : null;
 
   return {
     publishedProductId: asText(publishedProduct.id),
@@ -277,6 +286,7 @@ const buildProjection = ({
     sourceAvailable: statusToSourceAvailability(evaluation.status),
     stockSnapshot: hasConfirmedStock ? Math.max(0, Number(stockValue)) : null,
     fields,
+    pharmacyDetails,
     configuration,
     configurationSourceRevision,
     businessCapabilityStatus: businessPolicy?.status ?? null,
@@ -339,6 +349,7 @@ const normalizeProjectionForSignature = (projection = {}) => {
       ? null
       : Number(projection.stockSnapshot),
     fields: normalizedFields,
+    pharmacyDetails: normalizeSignatureValue(projection.pharmacyDetails),
     configuration: normalizeSignatureValue(projection.configuration),
     configurationSourceRevision: projection.configurationSourceRevision === null
       ? null
@@ -651,6 +662,26 @@ export const createEcommerceCatalogSyncService = ({
     }
 
     const categoryIds = uniqueRefs(Array.from(localProductsById.values()).map(getCategoryId));
+    const laboratoryIds = uniqueRefs(Array.from(localProductsById.values()).map((product) => (
+      product?.laboratoryId || product?.laboratory_id
+    )));
+    const laboratoriesById = new Map();
+    if (laboratoryIds.length > 0) {
+      try {
+        const laboratories = await laboratoryRepository.list({ includeArchived: true });
+        for (const laboratory of laboratories) {
+          for (const id of [laboratory.id, ...(laboratory.clientIds || [])]) {
+            if (id) laboratoriesById.set(String(id), laboratory);
+          }
+        }
+      } catch (error) {
+        const readError = new Error('No se pudo verificar el catálogo de laboratorios.');
+        readError.code = 'ECOMMERCE_CATALOG_LOCAL_LABORATORIES_READ_FAILED';
+        readError.retryable = true;
+        readError.cause = error;
+        throw readError;
+      }
+    }
     let categoriesById = new Map();
     let categoryReadFailed = false;
     if (categoryIds.length > 0) {
@@ -691,7 +722,10 @@ export const createEcommerceCatalogSyncService = ({
         now
       });
       const sourceRevision = localProduct
-        ? normalizeSourceRevision(localProduct, batchManaged ? productBatches : [])
+        ? normalizeSourceRevision(localProduct, [
+            ...(batchManaged ? productBatches : []),
+            laboratoriesById.get(String(localProduct.laboratoryId || localProduct.laboratory_id || ''))
+          ])
         : null;
       return buildProjection({
         publishedProduct,
@@ -700,7 +734,8 @@ export const createEcommerceCatalogSyncService = ({
         categoryEvaluated: !categoryReadFailed,
         sourceRevision,
         evaluation,
-        profile
+        profile,
+        laboratoryRecord: laboratoriesById.get(String(localProduct?.laboratoryId || localProduct?.laboratory_id || ''))
       });
     }));
   };

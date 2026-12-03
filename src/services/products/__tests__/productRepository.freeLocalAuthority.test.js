@@ -130,6 +130,9 @@ vi.mock('../productSyncHandler', () => ({ pullCatalogChanges: vi.fn() }));
 vi.mock('../../pharmacy/activeIngredientRepository', () => ({
   activeIngredientRepository: { ensureQueued: vi.fn(), hasPending: vi.fn(async () => false) }
 }));
+vi.mock('../../pharmacy/laboratoryRepository', () => ({
+  laboratoryRepository: { ensureQueued: vi.fn(), hasPending: vi.fn(async () => false) }
+}));
 vi.mock('../productEvents', () => ({ notifyProductsChanged: mocks.notify }));
 
 import { productRepository } from '../productRepository';

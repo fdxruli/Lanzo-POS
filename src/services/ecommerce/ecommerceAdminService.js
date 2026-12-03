@@ -17,6 +17,8 @@ import {
   normalizeEcommerceWholesaleTiers
 } from '../../utils/ecommerceWholesalePricing';
 import { ecommercePublishedStockLocalSource } from './ecommercePublishedStockLocalSource';
+import { buildPublicPharmacyDetails } from './ecommercePublicPharmacyDetails';
+import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
 import {
   decorateProductWithEcommerceApparelProjection,
   getEcommerceApparelProjectionState,
@@ -154,7 +156,8 @@ const buildPublishedProductProjection = (
     publicConfigurationMode,
     wholesaleEnabled = false,
     profile,
-    businessTypes
+    businessTypes,
+    laboratoryRecord = null
   } = {}
 ) => {
   const policy = resolveEcommerceBusinessPolicy({
@@ -182,6 +185,10 @@ const buildPublishedProductProjection = (
       replacementCost: localProduct.cost
     }
   );
+  const pharmacyDetails = buildPublicPharmacyDetails(localProduct, {
+    laboratoryRecord,
+    businessTypes: businessTypes ?? profile?.business_type
+  });
 
   return {
     configuration,
@@ -194,7 +201,8 @@ const buildPublishedProductProjection = (
       && policy.capabilities.supportsWholesalePricing
       && wholesale.valid,
     wholesaleTiers: wholesale.tiers,
-    wholesaleWarnings: wholesale.warnings
+    wholesaleWarnings: wholesale.warnings,
+    pharmacyDetails
   };
 };
 
@@ -224,7 +232,13 @@ const preparePublishedProductPayload = (payload = {}, context = {}) => {
         publicConfigurationMode,
         wholesaleEnabled: wholesaleEnabled === true,
         wholesaleTiers: publishedPayload.wholesaleTiers || [],
-        wholesaleWarnings: []
+        wholesaleWarnings: [],
+        pharmacyDetails: localProduct
+          ? buildPublicPharmacyDetails(localProduct, {
+              laboratoryRecord: context.laboratoryRecord,
+              businessTypes: context.businessTypes ?? context.profile?.business_type
+            })
+          : null
       }
     : buildPublishedProductProjection(localProduct, {
         publicConfigurationMode,
@@ -278,17 +292,23 @@ const preparePublishedProductPayloadAsync = async (
     businessTypes
   } = {}
 ) => {
-  if (!payload?.localProduct || payload?.configuration) {
+  if (!payload?.localProduct) {
     return preparePublishedProductPayload(payload, { profile, businessTypes });
   }
-  const localProduct = await hydrateLocalProductApparelVariants({
-    localProduct: payload.localProduct,
-    localSource,
-    now
-  });
+  const localProduct = payload.configuration
+    ? payload.localProduct
+    : await hydrateLocalProductApparelVariants({
+        localProduct: payload.localProduct,
+        localSource,
+        now
+      });
+  const laboratoryId = localProduct.laboratoryId || localProduct.laboratory_id;
+  const laboratoryRecord = laboratoryId
+    ? await laboratoryRepository.getById(laboratoryId)
+    : null;
   return preparePublishedProductPayload(
     { ...payload, localProduct },
-    { profile, businessTypes }
+    { profile, businessTypes, laboratoryRecord }
   );
 };
 

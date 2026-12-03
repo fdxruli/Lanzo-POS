@@ -14,6 +14,7 @@ import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { productLocalRepository } from './productLocalRepository';
 import { activeIngredientRepository } from '../pharmacy/activeIngredientRepository';
 import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
+import { laboratoryOutboxReconciliation } from '../pharmacy/laboratoryOutboxReconciliation';
 import { normalizeLaboratoryNameKey } from '../pharmacy/laboratoryCatalog';
 import { validateLocalCatalogForMigration } from './productMigrationValidation';
 import {
@@ -46,6 +47,9 @@ const numericFieldsValid = (row) => [row.stock, row.committedStock ?? row.commit
 const pendingCount = (catalog) => catalog.categories.length + (catalog.activeIngredients?.length || 0)
   + (catalog.laboratories?.length || 0) + catalog.products.length + catalog.batches.length
   + Object.values(catalog.deletes || {}).reduce((sum, records) => sum + records.length, 0);
+const isResolvedOutboxOperation = (row) => [
+  OUTBOX_STATUS.SYNCED, OUTBOX_STATUS.CANCELLED_BEFORE_DISPATCH
+].includes(row?.status);
 
 const saveWarning = async (licenseKey, issues) => {
   const conflict = await syncConflictService.saveConflict({
@@ -139,7 +143,7 @@ const reconcileCategory = async ({ licenseKey, category, cloud, outbox, actorHan
 
 const findInventoryIssue = (productId, batches, rows, localOnlyEvents) => {
   const ids = new Set([productId, ...batches.map(({ id }) => id)]);
-  const unresolved = rows.find((row) => row.status !== OUTBOX_STATUS.SYNCED && [
+  const unresolved = rows.find((row) => !isResolvedOutboxOperation(row) && [
     row.entityId, row.payload?.entry?.productId, row.payload?.entry?.batchId
   ].some((id) => ids.has(id)));
   if (unresolved) return 'PRODUCT_RECOVERY_ORIGINAL_INVENTORY_OPERATION_PENDING';
@@ -172,7 +176,7 @@ const recoverProduct = async ({ licenseKey, product, categoryBlocked, validation
     [SYNC_ENTITY_TYPES.PRODUCT, product.id],
     ...batches.map((batch) => [SYNC_ENTITY_TYPES.PRODUCT_BATCH, batch.id])
   ].map(([entityType, entityId]) => syncOutboxService.listOperationsForEntity({ licenseKey, entityType, entityId })));
-  if (operations.some((group) => group.some((row) => row.status !== OUTBOX_STATUS.SYNCED))) {
+  if (operations.some((group) => group.some((row) => !isResolvedOutboxOperation(row)))) {
     throw errorWithCode('PRODUCT_RECOVERY_OUTBOX_PENDING');
   }
   const inventoryIssue = findInventoryIssue(product.id, localBatches, rows, localOnlyEvents);
@@ -222,6 +226,10 @@ export const productLocalCatalogRecovery = {
   },
 
   async runUnsyncedCatalogRecoveryWithoutLock({ licenseKey } = {}) {
+    const remapReconciliation = await laboratoryOutboxReconciliation.reconcile({ licenseKey });
+    if (remapReconciliation.diagnostics?.length) {
+      Logger.warn('[Products/Recovery] Remapeos de laboratorio requieren revisión Cloud.', remapReconciliation.diagnostics);
+    }
     const catalog = await productLocalRepository.listUnsyncedLocalCatalogForCloud();
     const unsynced = pendingCount(catalog);
     if (!unsynced) {
@@ -254,6 +262,11 @@ export const productLocalCatalogRecovery = {
       [SYNC_ENTITY_TYPES.PRODUCT_BATCH, catalog.batches]
     ].map(([entityType, items]) => [entityType, new Map(items.map((item) => [item.id, item]))]));
     const issues = [];
+    for (const diagnostic of remapReconciliation.diagnostics || []) {
+      if (diagnostic.code !== 'PHARMACY_LABORATORY_RECONCILIATION_WAITING') {
+        issues.push(issueFor(SYNC_ENTITY_TYPES.PRODUCT, diagnostic.entityId, diagnostic.code));
+      }
+    }
     let recovered = 0;
     const run = async (entityType, id, operation) => {
       try {
@@ -288,7 +301,7 @@ export const productLocalCatalogRecovery = {
         const operations = await syncOutboxService.listOperationsForEntity({
           licenseKey, entityType: SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT, entityId: activeIngredient.id
         });
-        if (operations.some((row) => row.status !== OUTBOX_STATUS.SYNCED)) {
+        if (operations.some((row) => !isResolvedOutboxOperation(row))) {
           throw errorWithCode('PHARMACY_ACTIVE_INGREDIENT_OUTBOX_PENDING');
         }
         const actorHandle = actorRuntimeController.capture('products');
@@ -323,7 +336,7 @@ export const productLocalCatalogRecovery = {
         const operations = await syncOutboxService.listOperationsForEntity({
           licenseKey, entityType: SYNC_ENTITY_TYPES.LABORATORY, entityId: laboratory.id
         });
-        if (laboratory.pendingOperationId || operations.some(row => row.status !== OUTBOX_STATUS.SYNCED)) {
+        if (laboratory.pendingOperationId || operations.some(row => !isResolvedOutboxOperation(row))) {
           throw errorWithCode('PHARMACY_LABORATORY_OUTBOX_PENDING');
         }
         const actorHandle = actorRuntimeController.capture('products');
@@ -364,7 +377,7 @@ export const productLocalCatalogRecovery = {
         });
         await reconcileCategory({
           licenseKey, category, cloud: (await cloudCategories).get(category.id), actorHandle: categoryActor,
-          outbox: operations.some((row) => row.status !== OUTBOX_STATUS.SYNCED)
+          outbox: operations.some((row) => !isResolvedOutboxOperation(row))
         });
       });
       if (!confirmed) blockedCategories.add(category.id);

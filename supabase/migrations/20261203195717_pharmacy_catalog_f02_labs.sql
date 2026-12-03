@@ -136,7 +136,6 @@ begin
     if v_key <> '' and v_key <> v_lab.name_key then
       raise exception 'PHARMACY_LABORATORY_NAME_MISMATCH' using errcode = 'P0001';
     end if;
-    new.laboratory := v_lab.name;
     return new;
   end if;
 
@@ -1163,5 +1162,313 @@ grant execute on function public.pos_pull_product_catalog_snapshot_v4(text,text,
 alter function public.pos_pull_product_catalog_changes_v2(text,text,text,text,bigint,integer) owner to postgres;
 revoke all on function public.pos_pull_product_catalog_changes_v2(text,text,text,text,bigint,integer) from public;
 grant execute on function public.pos_pull_product_catalog_changes_v2(text,text,text,text,bigint,integer) to anon, authenticated, service_role;
+
+-- Preserve historical snapshots only for operations written after F02.  No
+-- existing sale or inventory row is backfilled from today's product catalog.
+alter table public.pos_sale_items
+  add column laboratory_id_snapshot text,
+  add column laboratory_name_snapshot text,
+  add column laboratory_snapshot_source text;
+alter table public.pos_inventory_movements
+  add column laboratory_id_snapshot text,
+  add column laboratory_name_snapshot text,
+  add column laboratory_snapshot_source text;
+
+create function private.capture_pos_laboratory_snapshot_v1()
+returns trigger language plpgsql security definer set search_path = ''
+as $function$
+declare
+  v_row jsonb := to_jsonb(new);
+  v_license_id uuid;
+  v_product_id text;
+  v_sale_item_id text;
+  v_lab_id text;
+  v_lab_name text;
+  v_legacy_name text;
+  v_item record;
+  v_lab record;
+begin
+  v_license_id := nullif(v_row->>'license_id', '')::uuid;
+  v_product_id := nullif(v_row->>'product_id', '');
+  v_sale_item_id := nullif(v_row->>'sale_item_id', '');
+
+  if tg_table_name = 'pos_inventory_movements' and v_sale_item_id is not null then
+    select i.laboratory_id_snapshot, i.laboratory_name_snapshot,
+           i.laboratory_snapshot_source
+      into v_item
+    from public.pos_sale_items i
+    where i.license_id = v_license_id and i.id = v_sale_item_id;
+    if found and v_item.laboratory_snapshot_source is not null then
+      new.laboratory_id_snapshot := v_item.laboratory_id_snapshot;
+      new.laboratory_name_snapshot := v_item.laboratory_name_snapshot;
+      new.laboratory_snapshot_source := v_item.laboratory_snapshot_source;
+      return new;
+    end if;
+  end if;
+
+  select p.laboratory_id, p.laboratory
+    into v_lab_id, v_legacy_name
+  from public.pos_products p
+  where p.license_id = v_license_id and p.id = v_product_id;
+  if v_lab_id is not null then
+    select l.name into v_lab_name
+    from public.pos_laboratories l
+    where l.license_id = v_license_id and l.id = v_lab_id;
+  end if;
+  new.laboratory_id_snapshot := v_lab_id;
+  new.laboratory_name_snapshot := coalesce(v_lab_name, case when v_lab_id is null then nullif(btrim(v_legacy_name),'') end);
+  new.laboratory_snapshot_source := case
+    when v_lab_name is not null then 'canonical_catalog'
+    when v_lab_id is not null then 'catalog_identity_name_unresolved'
+    when nullif(btrim(v_legacy_name),'') is not null then 'legacy_text'
+    else 'unknown'
+  end;
+  return new;
+end;
+$function$;
+revoke all on function private.capture_pos_laboratory_snapshot_v1()
+  from public, anon, authenticated, service_role;
+create trigger pos_sale_items_laboratory_snapshot_v1
+  before insert on public.pos_sale_items
+  for each row execute function private.capture_pos_laboratory_snapshot_v1();
+create trigger pos_inventory_movements_laboratory_snapshot_v1
+  before insert on public.pos_inventory_movements
+  for each row execute function private.capture_pos_laboratory_snapshot_v1();
+
+-- Exact, bounded allowlist for the consumer-facing pharmacy projection.
+alter table public.ecommerce_published_products
+  add column pharmacy_details jsonb;
+create function private.ecommerce_sanitize_pharmacy_details_v1(p_details jsonb)
+returns jsonb language sql immutable set search_path = ''
+as $function$
+  select case when jsonb_typeof(p_details) <> 'object' then null else
+    nullif(jsonb_strip_nulls(jsonb_build_object(
+      'laboratory', case when jsonb_typeof(p_details->'laboratory') = 'string'
+        then nullif(left(btrim(p_details->>'laboratory'),160),'') end,
+      'activeSubstance', case when jsonb_typeof(p_details->'activeSubstance') = 'string'
+        then nullif(left(btrim(p_details->>'activeSubstance'),500),'') end,
+      'concentration', case when jsonb_typeof(p_details->'concentration') = 'string'
+        then nullif(left(btrim(p_details->>'concentration'),160),'') end,
+      'dosageForm', case when jsonb_typeof(p_details->'dosageForm') = 'string'
+        then nullif(left(btrim(p_details->>'dosageForm'),120),'') end,
+      'presentation', case when jsonb_typeof(p_details->'presentation') = 'string'
+        then nullif(left(btrim(p_details->>'presentation'),160),'') end
+    )), '{}'::jsonb)
+  end;
+$function$;
+revoke all on function private.ecommerce_sanitize_pharmacy_details_v1(jsonb)
+  from public, anon, authenticated, service_role;
+
+do $ecommerce_public_projection$
+declare
+  v_definition text;
+  v_anchor text;
+  v_replacement text;
+begin
+  v_definition := pg_catalog.pg_get_functiondef(
+    'private.ecommerce_product_public_jsonb(public.ecommerce_published_products,boolean)'::regprocedure
+  );
+  v_anchor := '''options'', p_product.options';
+  if pg_catalog.length(v_definition) - pg_catalog.length(pg_catalog.replace(v_definition,v_anchor,''))
+      <> pg_catalog.length(v_anchor) then
+    raise exception 'PHARMACY_F02_ECOMMERCE_PUBLIC_JSON_ANCHOR_INVALID';
+  end if;
+  v_definition := pg_catalog.replace(v_definition, v_anchor,
+    '''pharmacy'', p_product.pharmacy_details, ' || v_anchor);
+  execute v_definition;
+
+  v_definition := pg_catalog.pg_get_functiondef(
+    'public.ecommerce_admin_upsert_published_product_v3(text,text,text,text,jsonb)'::regprocedure
+  );
+  v_anchor := '  v_product_id := (v_result#>>''{product,id}'')::uuid;';
+  if pg_catalog.strpos(v_definition, v_anchor) = 0 then
+    raise exception 'PHARMACY_F02_ECOMMERCE_ADMIN_UPSERT_ANCHOR_MISSING';
+  end if;
+  v_replacement := v_anchor || E'\n' ||
+    '  if p_payload ? ''pharmacyDetails'' then' || E'\n' ||
+    '    update public.ecommerce_published_products pp' || E'\n' ||
+    '    set pharmacy_details = case when exists (' || E'\n' ||
+    '      select 1 from public.business_profiles bp where bp.license_id = pp.license_id' || E'\n' ||
+    '        and ''farmacia''::public.business_category = any(bp.business_type)' || E'\n' ||
+    '    ) then private.ecommerce_sanitize_pharmacy_details_v1(p_payload->''pharmacyDetails'') else null end' || E'\n' ||
+    '    where pp.id = v_product_id and pp.license_id = v_license_id;' || E'\n' ||
+    '  end if;';
+  v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
+  execute v_definition;
+
+  v_definition := pg_catalog.pg_get_functiondef(
+    'public.ecommerce_admin_sync_published_catalog_v3(text,text,text,text,jsonb,text,bigint)'::regprocedure
+  );
+  v_anchor := '    perform private.ecommerce_reconcile_published_product_capability(v_product_id);';
+  if pg_catalog.strpos(v_definition, v_anchor) = 0 then
+    raise exception 'PHARMACY_F02_ECOMMERCE_CATALOG_SYNC_ANCHOR_MISSING';
+  end if;
+  v_replacement := v_anchor || E'\n' ||
+    '    if v_projection ? ''pharmacyDetails'' then' || E'\n' ||
+    '      update public.ecommerce_published_products pp' || E'\n' ||
+    '      set pharmacy_details = case when exists (' || E'\n' ||
+    '        select 1 from public.business_profiles bp where bp.license_id = pp.license_id' || E'\n' ||
+    '          and ''farmacia''::public.business_category = any(bp.business_type)' || E'\n' ||
+    '      ) then private.ecommerce_sanitize_pharmacy_details_v1(v_projection->''pharmacyDetails'') else null end' || E'\n' ||
+    '      where pp.id = v_product_id;' || E'\n' ||
+    '    end if;';
+  v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
+  execute v_definition;
+end;
+$ecommerce_public_projection$;
+
+-- Reuse the installed, permission-checked report implementations, adding only
+-- the laboratory predicate before pagination and historical snapshot fields.
+do $report_v2$
+declare
+  v_definition text;
+  v_header text;
+  v_anchor text;
+  v_replacement text;
+begin
+  v_definition := pg_catalog.pg_get_functiondef(
+    'public.pos_get_sales_final_history_unlimited(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,text,text,text,integer,integer)'::regprocedure
+  );
+  v_definition := pg_catalog.replace(v_definition,
+    'public.pos_get_sales_final_history_unlimited(', 'public.pos_get_sales_final_history_unlimited_v2(');
+  v_definition := pg_catalog.replace(v_definition,
+    'p_offset integer DEFAULT 0)',
+    'p_offset integer DEFAULT 0, p_laboratory_id text DEFAULT NULL::text)');
+  v_anchor := E'      and (\n        p_product_id is null';
+  if pg_catalog.strpos(v_definition, v_anchor) = 0 then
+    raise exception 'PHARMACY_F02_SALES_FILTER_ANCHOR_MISSING';
+  end if;
+  v_replacement := E'      and (p_laboratory_id is null or exists (\n' ||
+    '        select 1 from public.pos_sale_items i' || E'\n' ||
+    '        where i.license_id = s.license_id and i.sale_id = s.id' || E'\n' ||
+    '          and ((p_laboratory_id = ''__unknown__'' and i.laboratory_id_snapshot is null)' || E'\n' ||
+    '            or (p_laboratory_id <> ''__unknown__'' and i.laboratory_id_snapshot = p_laboratory_id))' || E'\n' ||
+    '      ))' || E'\n' || v_anchor;
+  v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
+  v_anchor := '''discount_amount'', i.discount_amount';
+  if pg_catalog.strpos(v_definition, v_anchor) = 0 then
+    raise exception 'PHARMACY_F02_SALES_ITEM_SNAPSHOT_ANCHOR_MISSING';
+  end if;
+  v_definition := pg_catalog.replace(v_definition, v_anchor,
+    v_anchor || E',\n              ''laboratory_id_snapshot'', i.laboratory_id_snapshot,' || E'\n' ||
+    '              ''laboratory_name_snapshot'', i.laboratory_name_snapshot,' || E'\n' ||
+    '              ''laboratory_snapshot_source'', i.laboratory_snapshot_source');
+  execute v_definition;
+
+  v_definition := pg_catalog.pg_get_functiondef(
+    'public.pos_get_sales_final_history(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,text,text,text,integer,integer)'::regprocedure
+  );
+  v_definition := pg_catalog.replace(v_definition,
+    'public.pos_get_sales_final_history(', 'public.pos_get_sales_final_history_v2(');
+  v_definition := pg_catalog.replace(v_definition,
+    'p_offset integer DEFAULT 0)',
+    'p_offset integer DEFAULT 0, p_laboratory_id text DEFAULT NULL::text)');
+  v_anchor := '    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18';
+  if pg_catalog.strpos(v_definition, v_anchor) = 0 then
+    raise exception 'PHARMACY_F02_SALES_HISTORY_WRAPPER_ANCHOR_MISSING';
+  end if;
+  v_definition := pg_catalog.replace(v_definition, v_anchor, v_anchor || ', $19');
+  v_definition := pg_catalog.replace(v_definition,
+    'public.pos_get_sales_final_history_unlimited(',
+    'public.pos_get_sales_final_history_unlimited_v2(');
+  execute v_definition;
+
+  v_definition := pg_catalog.pg_get_functiondef(
+    'public.pos_get_pharmacy_sanitary_register_v1(text,text,text,text,timestamptz,timestamptz,text,text,text,text,integer,timestamptz,text)'::regprocedure
+  );
+  v_definition := pg_catalog.replace(v_definition,
+    'public.pos_get_pharmacy_sanitary_register_v1(', 'public.pos_get_pharmacy_sanitary_register_v2(');
+  v_definition := pg_catalog.replace(v_definition,
+    'p_before_id text DEFAULT NULL::text)',
+    'p_before_id text DEFAULT NULL::text, p_laboratory_id text DEFAULT NULL::text)');
+  v_anchor := '''productName'', p.name,';
+  if pg_catalog.strpos(v_definition, v_anchor) = 0 then
+    raise exception 'PHARMACY_F02_SANITARY_INVENTORY_SNAPSHOT_ANCHOR_MISSING';
+  end if;
+  v_definition := pg_catalog.replace(v_definition, v_anchor,
+    v_anchor || E'\n        ''laboratoryId'', m.laboratory_id_snapshot,' || E'\n' ||
+    '        ''laboratoryName'', m.laboratory_name_snapshot,' || E'\n' ||
+    '        ''laboratorySnapshotSource'', m.laboratory_snapshot_source,');
+  v_anchor := '''productName'', si.product_name,';
+  if pg_catalog.strpos(v_definition, v_anchor) = 0 then
+    raise exception 'PHARMACY_F02_SANITARY_DISPENSATION_SNAPSHOT_ANCHOR_MISSING';
+  end if;
+  v_definition := pg_catalog.replace(v_definition, v_anchor,
+    v_anchor || E'\n        ''laboratoryId'', si.laboratory_id_snapshot,' || E'\n' ||
+    '        ''laboratoryName'', si.laboratory_name_snapshot,' || E'\n' ||
+    '        ''laboratorySnapshotSource'', si.laboratory_snapshot_source,');
+  v_anchor := '      and (p_trace_status is null or row_data->>''traceStatus'' = p_trace_status)';
+  if pg_catalog.strpos(v_definition, v_anchor) = 0 then
+    raise exception 'PHARMACY_F02_SANITARY_FILTER_ANCHOR_MISSING';
+  end if;
+  v_replacement := v_anchor || E'\n' ||
+    '      and (p_laboratory_id is null' || E'\n' ||
+    '        or (p_laboratory_id = ''__unknown__'' and row_data->>''laboratoryId'' is null)' || E'\n' ||
+    '        or (p_laboratory_id <> ''__unknown__'' and row_data->>''laboratoryId'' = p_laboratory_id))';
+  v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
+  v_definition := pg_catalog.replace(v_definition, '''contractVersion'', 2', '''contractVersion'', 3');
+  execute v_definition;
+end;
+$report_v2$;
+
+alter function public.pos_get_sales_final_history_unlimited_v2(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,text,text,text,integer,integer,text) owner to postgres;
+revoke all on function public.pos_get_sales_final_history_unlimited_v2(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,text,text,text,integer,integer,text) from public;
+grant execute on function public.pos_get_sales_final_history_unlimited_v2(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,text,text,text,integer,integer,text) to anon, authenticated, service_role;
+alter function public.pos_get_sales_final_history_v2(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,text,text,text,integer,integer,text) owner to postgres;
+revoke all on function public.pos_get_sales_final_history_v2(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,text,text,text,integer,integer,text) from public;
+grant execute on function public.pos_get_sales_final_history_v2(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,text,text,text,integer,integer,text) to anon, authenticated, service_role;
+alter function public.pos_get_pharmacy_sanitary_register_v2(text,text,text,text,timestamptz,timestamptz,text,text,text,text,integer,timestamptz,text,text) owner to postgres;
+revoke all on function public.pos_get_pharmacy_sanitary_register_v2(text,text,text,text,timestamptz,timestamptz,text,text,text,text,integer,timestamptz,text,text) from public;
+grant execute on function public.pos_get_pharmacy_sanitary_register_v2(text,text,text,text,timestamptz,timestamptz,text,text,text,text,integer,timestamptz,text,text) to anon, authenticated, service_role;
+
+-- Read only receipt inspection for the rare remap race in a product outbox.
+-- The function never returns request/response payloads or crosses a tenant.
+create function public.pos_inspect_product_idempotency_v1(
+  p_license_key text,
+  p_device_fingerprint text,
+  p_security_token text,
+  p_staff_session_token text default null,
+  p_product_id text default null,
+  p_idempotency_key text default null
+)
+returns jsonb language plpgsql volatile security definer set search_path = ''
+as $function$
+declare
+  v_context jsonb;
+  v_license_id uuid;
+  v_receipt public.pos_idempotency_keys;
+  v_product public.pos_products;
+begin
+  v_context := private.validate_product_inventory_actor(
+    p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token
+  );
+  perform private.assert_cloud_products_sync_enabled(v_context);
+  perform private.assert_product_actor_authority(v_context);
+  perform private.assert_pos_permission(v_context, 'products');
+  v_license_id := (v_context->>'license_id')::uuid;
+  if nullif(p_product_id,'') is null or nullif(p_idempotency_key,'') is null
+     or pg_catalog.length(p_product_id) > 160 or pg_catalog.length(p_idempotency_key) > 200 then
+    raise exception 'PRODUCT_IDEMPOTENCY_INSPECTION_INVALID' using errcode = 'P0001';
+  end if;
+  select * into v_receipt from public.pos_idempotency_keys
+    where license_id = v_license_id and idempotency_key = p_idempotency_key;
+  select * into v_product from public.pos_products
+    where license_id = v_license_id and id = p_product_id;
+  return jsonb_build_object(
+    'success', true,
+    'operation', case when v_receipt.id is null then null else jsonb_build_object(
+      'found', true, 'status', v_receipt.status, 'operation_type', v_receipt.operation_type,
+      'entity_type', v_receipt.entity_type, 'entity_id', v_receipt.entity_id,
+      'idempotency_key', v_receipt.idempotency_key,
+      'response_success', coalesce((v_receipt.response_payload->>'success')::boolean,false),
+      'response_code', v_receipt.response_payload->>'code'
+    ) end,
+    'product', case when v_product.id is null then null else private.pos_product_to_jsonb(v_product) end
+  );
+end;
+$function$;
+alter function public.pos_inspect_product_idempotency_v1(text,text,text,text,text,text) owner to postgres;
+revoke all on function public.pos_inspect_product_idempotency_v1(text,text,text,text,text,text) from public;
+grant execute on function public.pos_inspect_product_idempotency_v1(text,text,text,text,text,text) to anon, authenticated, service_role;
 
 commit;

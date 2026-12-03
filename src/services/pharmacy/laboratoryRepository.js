@@ -3,10 +3,11 @@ import { useAppStore } from '../../store/useAppStore';
 import { generateID } from '../utils';
 import { generateIdempotencyKey } from '../sync/idempotency';
 import { syncOutboxService } from '../sync/syncOutboxService';
-import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled, POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../sync/syncConstants';
+import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled, OUTBOX_STATUS, POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../sync/syncConstants';
 import { PRODUCT_SYNC_STATUS } from '../products/productConstants';
 import { captureProductInventoryMutation, assertProductInventoryMutationCurrent, actorOriginFromHandle } from '../auth/productInventoryAuthority';
 import { normalizeLaboratoryNameKey, canRewriteLaboratoryDependency } from './laboratoryCatalog';
+import { notifyProductsChanged } from '../products/productEvents';
 
 const nowIso = () => new Date().toISOString();
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
@@ -33,6 +34,13 @@ const rewriteProduct = (product, fromId, toId) => {
   return { ...product,
     ...(Object.hasOwn(product, 'laboratoryId') ? { laboratoryId: toId } : {}),
     ...(Object.hasOwn(product, 'laboratory_id') ? { laboratory_id: toId } : {}) };
+};
+const remapProductOperation = (operation, fromId, toId) => {
+  const payload = operation.payload || {};
+  const product = rewriteProduct(payload.product, fromId, toId);
+  const dependencies = payload.laboratoryDependencies?.map(value => value === fromId ? toId : value);
+  if (product === payload.product && !payload.laboratoryDependencies?.includes(fromId)) return null;
+  return { ...payload, product, ...(dependencies ? { laboratoryDependencies: dependencies } : {}) };
 };
 
 export const cloudLaboratoryToLocal = (row, existing = null, overrides = {}) => {
@@ -118,7 +126,10 @@ export const laboratoryRepository = {
     const record = { id: generateID('lab'), businessKey: mode.businessKey, name, nameKey,
       isActive: true, createdAt: now, updatedAt: now, deletedAt: null };
     const saved = await persist(record, null, mode, handle);
-    if (saved) return saved;
+    if (saved) {
+      notifyProductsChanged({ source: 'laboratoryRepository.create', operation: 'laboratory-changed' });
+      return saved;
+    }
     const concurrent = await this.getByNameKey(nameKey);
     if (concurrent) return concurrent;
     fail('PHARMACY_LABORATORY_LOCAL_CHANGED');
@@ -138,6 +149,7 @@ export const laboratoryRepository = {
       isActive: patch.isActive ?? previous.isActive, deletedAt: null, updatedAt: nowIso() };
     const saved = await persist(next, previous, mode, handle);
     if (!saved) fail('PHARMACY_LABORATORY_LOCAL_CHANGED');
+    notifyProductsChanged({ source: 'laboratoryRepository.update', operation: 'laboratory-changed' });
     return saved;
   },
   async hasPending(ids = []) {
@@ -182,16 +194,91 @@ export const laboratoryRepository = {
             if (next !== product) await db.table(store).put(next);
           }
         }
-        const pending = await db.table(POS_SYNC_STORES.OUTBOX).where('entityType').equals(SYNC_ENTITY_TYPES.PRODUCT)
-          .filter(row => row.licenseKey === mode.licenseKey && canRewriteLaboratoryDependency(row)).toArray();
-        for (const operation of pending) {
-          const payload = operation.payload || {};
-          const product = rewriteProduct(payload.product, originalId, id);
-          const dependencies = payload.laboratoryDependencies?.map(value => value === originalId ? id : value);
-          if (product !== payload.product || payload.laboratoryDependencies?.includes(originalId)) {
-            await db.table(POS_SYNC_STORES.OUTBOX).update(operation.id, {
-              payload: { ...payload, product, ...(dependencies ? { laboratoryDependencies: dependencies } : {}) }, updatedAt: nowIso()
-            });
+        const outbox = db.table(POS_SYNC_STORES.OUTBOX);
+        const operations = await outbox.where('entityType').equals(SYNC_ENTITY_TYPES.PRODUCT)
+          .filter(row => row.licenseKey === mode.licenseKey && row.status !== OUTBOX_STATUS.SYNCED)
+          .toArray();
+        for (const operation of operations) {
+          const payload = remapProductOperation(operation, originalId, id);
+          if (!payload) continue;
+
+          if (canRewriteLaboratoryDependency(operation)) {
+            let nextId;
+            do {
+              nextId = generateIdempotencyKey({
+                entityType: operation.entityType,
+                operation: operation.operation,
+                entityId: operation.entityId,
+                prefix: 'pharmacy-lab-remap'
+              });
+            } while (await outbox.get(nextId));
+            const nextOperation = {
+              ...operation,
+              id: nextId,
+              idempotencyKey: nextId,
+              payload,
+              metadata: {
+                ...(operation.metadata || {}),
+                laboratoryDependencyRemap: {
+                  fromId: originalId,
+                  toId: id,
+                  idempotencyKeyRotated: true,
+                  outcome: 'never_attempted'
+                }
+              },
+              updatedAt: nowIso()
+            };
+            await outbox.delete(operation.id);
+            await outbox.add(nextOperation);
+            for (const store of [STORES.MENU, STORES.DELETED_MENU]) {
+              const product = await db.table(store).get(operation.entityId);
+              if (!product) continue;
+              const matchesOldOperation = product.localMutationId === operation.idempotencyKey
+                || product.pendingOperationId === operation.id
+                || product.pendingOperationId === operation.idempotencyKey;
+              if (matchesOldOperation) {
+                await db.table(store).update(operation.entityId, {
+                  localMutationId: nextId,
+                  pendingOperationId: nextId
+                });
+              }
+            }
+            continue;
+          }
+
+          if (operation.status === OUTBOX_STATUS.CONFLICT
+            && operation.conflictPayload?.code === 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED') continue;
+          const diagnostic = {
+            code: 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED',
+            entityId: operation.entityId,
+            previousLaboratoryId: originalId,
+            canonicalLaboratoryId: id,
+            canonicalLaboratoryName: canonical.name,
+            originalIdempotencyKey: operation.idempotencyKey || operation.id,
+            attempts: Number(operation.attempts || 0),
+            claimed: Boolean(operation.claimedAt || operation.claimToken || operation.status === OUTBOX_STATUS.PROCESSING),
+            requiresCloudReconciliation: true
+          };
+          await outbox.update(operation.id, {
+            status: OUTBOX_STATUS.CONFLICT,
+            conflictPayload: diagnostic,
+            lastError: diagnostic.code,
+            nextRetryAt: null,
+            claimToken: null,
+            updatedAt: nowIso()
+          });
+          for (const store of [STORES.MENU, STORES.DELETED_MENU]) {
+            const product = await db.table(store).get(operation.entityId);
+            if (!product) continue;
+            const matchesOperation = product.localMutationId === operation.idempotencyKey
+              || product.pendingOperationId === operation.id
+              || product.pendingOperationId === operation.idempotencyKey;
+            if (matchesOperation) {
+              await db.table(store).update(operation.entityId, {
+                syncStatus: PRODUCT_SYNC_STATUS.CONFLICT,
+                conflictReason: diagnostic.code
+              });
+            }
           }
         }
       }

@@ -40,6 +40,8 @@ import {
   createFinancialNotificationResult,
   notificationNotRequested
 } from '../customerMessaging/index.js';
+import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
+import { snapshotSaleItemsWithLaboratory } from './laboratorySaleSnapshot';
 
 const withFinancialFailure = (result = {}) => ({
     ...result,
@@ -659,8 +661,19 @@ export const processSaleCore = async ({
             enforceExpiryStrict: !isCloudInventorySale,
             allowDirectPartial: directPartialApproved
         });
+        let laboratorySnapshotRows = [];
+        try {
+            laboratorySnapshotRows = await laboratoryRepository.list({ includeArchived: true });
+        } catch {
+            // Snapshot metadata must never block or change a sale's financial or inventory commit.
+        }
+        const saleItemsWithLaboratorySnapshots = snapshotSaleItemsWithLaboratory(
+            stockProcessedItems,
+            productMap,
+            laboratorySnapshotRows
+        );
         const processedItems = attachPharmacyDispensations(
-            stockProcessedItems, productMap, tempPrescriptionData, features
+            saleItemsWithLaboratorySnapshots, productMap, tempPrescriptionData, features
         );
 
         const stableSaleTimestamp = await resolveStableSaleTimestamp({

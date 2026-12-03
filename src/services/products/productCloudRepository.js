@@ -119,6 +119,18 @@ const callCatalogMutationRpc = async (rpcName, licenseKey, args, actorHandle = n
 };
 
 export const productCloudRepository = {
+  async inspectProductIdempotency({ licenseKey, productId, idempotencyKey, actorHandle = null }) {
+    const handle = actorHandle || captureProductInventoryMutation({ products: true });
+    assertProductInventoryMutationCurrent(handle, { products: true });
+    const response = await callRpc('pos_inspect_product_idempotency_v1', {
+      ...(await buildBaseRpcArgs(licenseKey)),
+      p_product_id: productId,
+      p_idempotency_key: idempotencyKey
+    });
+    assertProductInventoryMutationCurrent(handle, { products: true });
+    return response;
+  },
+
   async upsertActiveIngredient({ licenseKey, activeIngredient, expectedVersion = null, idempotencyKey, actorHandle = null }) {
     const contract = await this.negotiateSnapshotProtocol({ licenseKey, actorHandle });
     if (!contract?.capabilities?.includes(CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY)) {

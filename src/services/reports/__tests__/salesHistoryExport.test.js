@@ -171,6 +171,26 @@ describe('sales history export helpers', () => {
     expect(csv).toContain('Solo página 1: 25 de 50');
   });
 
+  it('groups mixed laboratory line snapshots into one sale row without duplicating the sale total', () => {
+    const sale = {
+      id: 'sale-multi-lab', folio: 'F-120', status: 'closed', total: 120,
+      items: [
+        { name: 'Producto A', quantity: 1, laboratory_id_snapshot: 'lab-a', laboratory_name_snapshot: 'Lab A' },
+        { name: 'Producto B', quantity: 2, laboratory_id_snapshot: 'lab-b', laboratory_name_snapshot: 'Lab B' }
+      ]
+    };
+    const csv = buildSalesHistoryCsv([sale]);
+    const html = buildSalesHistoryPrintHtml([sale]);
+
+    expect(csv.match(/"sale-multi-lab"/g)).toHaveLength(1);
+    expect(csv).toContain('Lab A: 1 × Producto A');
+    expect(csv).toContain('Lab B: 2 × Producto B');
+    expect(csv.split('\r\n')).toHaveLength(2);
+    expect(html).toContain('Lab A: 1 × Producto A');
+    expect(html).toContain('Lab B: 2 × Producto B');
+    expect(html.match(/F-120/g)).toHaveLength(1);
+  });
+
   it('escapes untrusted HTML in the printable report and labels it as the visible page', () => {
     const html = buildSalesHistoryPrintHtml([{
       id: 'sale-print',

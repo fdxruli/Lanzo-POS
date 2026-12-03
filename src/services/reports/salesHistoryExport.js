@@ -218,8 +218,23 @@ const getProductSummary = (sale = {}) => {
     const name = firstValue(item, ['name', 'productName', 'product_name', 'description']);
     if (!name) return null;
     const quantity = firstValue(item, ['quantity', 'qty']);
-    return quantity === null ? String(name) : `${quantity} × ${name}`;
+    const labId = firstValue(item, ['laboratoryIdSnapshot', 'laboratory_id_snapshot', 'laboratoryId', 'laboratory_id']);
+    const labName = firstValue(item, ['laboratoryNameSnapshot', 'laboratory_name_snapshot', 'laboratoryName', 'laboratory_name']);
+    const labLabel = labId ? (labName || 'Laboratorio con identidad histórica')
+      : (labName ? `Sin identidad verificada · ${labName}` : 'Laboratorio no verificable');
+    return `${labLabel}: ${quantity === null ? String(name) : `${quantity} × ${name}`}`;
   }).filter(Boolean).join('; ');
+};
+
+const getLaboratorySummary = (sale = {}) => {
+  const items = Array.isArray(sale.items) ? sale.items : (Array.isArray(sale.sale_items) ? sale.sale_items : []);
+  const labels = new Set(items.map((item = {}) => {
+    const id = firstValue(item, ['laboratoryIdSnapshot', 'laboratory_id_snapshot', 'laboratoryId', 'laboratory_id']);
+    const name = firstValue(item, ['laboratoryNameSnapshot', 'laboratory_name_snapshot', 'laboratoryName', 'laboratory_name']);
+    return id ? (name || 'Laboratorio con identidad histórica')
+      : (name ? `Sin identidad verificada · ${name}` : 'Laboratorio no verificable');
+  }));
+  return Array.from(labels).join('; ');
 };
 
 const getInitialAmountLabel = (value) => (
@@ -239,6 +254,7 @@ const CSV_COLUMNS = Object.freeze([
   'canal',
   'fecha',
   'cliente',
+  'laboratorios_históricos',
   'productos',
   'total_comercial_mxn',
   'metodo_pago',
@@ -273,6 +289,7 @@ const saleRowValues = (sale = {}, metadata = {}) => {
     getSaleOriginLabel(sale) || '',
     formatSaleDate(getSaleValue(sale, ['timestamp', 'soldAt', 'sold_at', 'createdAt', 'created_at']), metadata.businessTimezone),
     getSaleValue(sale, ['customerName', 'customer_name']) || sale.customer?.name || sale.customerSnapshot?.name || '',
+    getLaboratorySummary(sale),
     getProductSummary(sale),
     getSaleTotal(sale),
     getSaleValue(sale, ['paymentMethod', 'payment_method']) || '',
@@ -318,6 +335,7 @@ const printRow = (sale = {}, metadata = {}) => {
     getSaleFinancialFolio(sale) || getSaleOperationalFolio(sale) || getSaleValue(sale, ['id']) || '',
     formatSaleDate(getSaleValue(sale, ['timestamp', 'soldAt', 'sold_at', 'createdAt', 'created_at']), metadata.businessTimezone),
     getSaleValue(sale, ['customerName', 'customer_name']) || sale.customer?.name || sale.customerSnapshot?.name || '',
+    getLaboratorySummary(sale),
     getProductSummary(sale),
     getSaleTotal(sale),
     getSaleValue(sale, ['paymentMethod', 'payment_method']) || '',
@@ -355,12 +373,13 @@ export const buildSalesHistoryPrintHtml = (sales = [], metadata = {}) => {
       th { background: #edf0f4; }
       th:nth-child(1) { width: 8%; }
       th:nth-child(2) { width: 11%; }
-      th:nth-child(3) { width: 12%; }
-      th:nth-child(4) { width: 19%; }
-      th:nth-child(5) { width: 9%; }
+      th:nth-child(3) { width: 11%; }
+      th:nth-child(4) { width: 14%; }
+      th:nth-child(5) { width: 14%; }
       th:nth-child(6) { width: 8%; }
-      th:nth-child(7) { width: 9%; }
-      th:nth-child(8), th:nth-child(9), th:nth-child(10) { width: 8%; }
+      th:nth-child(7) { width: 7%; }
+      th:nth-child(8) { width: 8%; }
+      th:nth-child(9), th:nth-child(10), th:nth-child(11) { width: 7%; }
       .money { text-align: right; white-space: normal; }
       tr { break-inside: avoid; }
       thead { display: table-header-group; }
@@ -374,7 +393,7 @@ export const buildSalesHistoryPrintHtml = (sales = [], metadata = {}) => {
     <p class="meta"><strong>Origen de datos:</strong> ${escapeHtml(metadata.sourceLabel || 'Origen no informado')}</p>
     <p class="notice">${escapeHtml(coverage)}. Este documento contiene únicamente la página visible; no representa todo el historial.</p>
     <table>
-      <thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Productos (si están disponibles)</th><th>Total comercial</th><th>Método</th><th>Estado de pago</th><th>Estado de venta</th><th>Pagado inicialmente</th><th>Crédito inicial (histórico)</th></tr></thead>
+      <thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Laboratorios históricos</th><th>Productos por laboratorio</th><th>Total comercial</th><th>Método</th><th>Estado de pago</th><th>Estado de venta</th><th>Pagado inicialmente</th><th>Crédito inicial (histórico)</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   </body>

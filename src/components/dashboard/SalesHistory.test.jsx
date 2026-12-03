@@ -115,7 +115,7 @@ describe('SalesHistory visible-page export', () => {
     );
 
     expect(screen.getByText(/6 de 6 registros cargados visibles en página 1 · 60 disponibles/)).toBeInTheDocument();
-    expect(screen.getByText(/aplican solo a los registros cargados de esta página/)).toBeInTheDocument();
+    expect(screen.getByText(/el laboratorio se aplica antes de paginar; los demás filtros se aplican a los registros de esta página/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole('combobox', { name: 'Filtrar por estado de pago' }), { target: { value: 'paid' } });
     expect(screen.getByText(/CSV e impresión incluirán solo 3 venta\(s\) filtradas de las 6 cargadas/)).toBeInTheDocument();
@@ -134,7 +134,7 @@ describe('SalesHistory visible-page export', () => {
     expect(exportedRows[0]).toMatchObject({
       alcance: 'Negocio, según permisos actuales',
       origen_datos: 'Cloud oficial final',
-      cobertura: 'Solo página 1: 3 de 6 registro(s) cargado(s) tras los filtros locales',
+      cobertura: 'Solo página 1: 3 de 6 registro(s) cargado(s) tras los filtros de consulta y locales',
       registros_cargados_en_pagina: '6',
       registros_exportados: '3',
       total_disponible_en_consulta: '60'
@@ -190,7 +190,7 @@ describe('SalesHistory visible-page export', () => {
     expect(exportedRows.map((row) => row.venta_id)).toEqual(['local-sale-1']);
     expect(exportedRows[0]).toMatchObject({
       origen_datos: 'Local',
-      cobertura: 'Solo página 1: 1 de 1 registro(s) cargado(s) tras los filtros locales'
+      cobertura: 'Solo página 1: 1 de 1 registro(s) cargado(s) tras los filtros de consulta y locales'
     });
   });
 

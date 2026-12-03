@@ -214,6 +214,30 @@ const getCloudActionState = (sale = {}, isCloudFinal = false) => {
 
 const getItems = (sale = {}) => (Array.isArray(sale.items) ? sale.items : []);
 
+const getLaboratoryIdentity = (item = {}) => {
+  const id = String(item.laboratoryIdSnapshot ?? item.laboratory_id_snapshot
+    ?? item.laboratoryId ?? item.laboratory_id ?? '').trim();
+  const name = String(item.laboratoryNameSnapshot ?? item.laboratory_name_snapshot
+    ?? item.laboratoryName ?? item.laboratory_name ?? '').trim();
+  const source = String(item.laboratorySnapshotSource ?? item.laboratory_snapshot_source
+    ?? item.laboratorySource ?? item.laboratory_source ?? '').trim();
+  const label = name
+    ? (id ? name : `Sin identidad verificada · ${name}`)
+    : 'Laboratorio no verificable';
+  return { id, name, source: source || (id || name ? 'operation_snapshot' : 'unknown'), label };
+};
+
+const groupSaleItemsByLaboratory = (items = []) => {
+  const groups = new Map();
+  items.forEach((item, index) => {
+    const identity = getLaboratoryIdentity(item);
+    const key = identity.id ? `id:${identity.id}` : `unknown:${identity.label}:${identity.source}`;
+    if (!groups.has(key)) groups.set(key, { key, label: identity.label, items: [] });
+    groups.get(key).items.push({ item, index });
+  });
+  return Array.from(groups.values());
+};
+
 const getItemTechnicalReference = (item = {}) => {
   const explicitReference = readFirst(
     item.lineId,
@@ -271,7 +295,10 @@ export default function SalesHistory({
   dateRange = null,
   error = null,
   businessName = '',
-  businessTimezone = null
+  businessTimezone = null,
+  laboratories = [],
+  laboratoryId = '',
+  onLaboratoryChange = null
 }) {
   const [expandedSplits, setExpandedSplits] = useState({});
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
@@ -316,6 +343,7 @@ export default function SalesHistory({
       const saleTime = Date.parse(getSaleTimestamp(sale));
       const splitParent = isSplitParentSale(sale);
       const status = getSaleStatus(sale);
+      const items = getItems(sale);
       const haystack = [
         sale.id,
         sale.cloudSaleId,
@@ -337,10 +365,14 @@ export default function SalesHistory({
       if (filters.status !== 'all' && status !== filters.status) return false;
       if (filters.split === 'split' && !splitParent) return false;
       if (filters.split === 'regular' && splitParent) return false;
+      if (laboratoryId && !items.some((item) => {
+        const identity = getLaboratoryIdentity(item);
+        return laboratoryId === '__unknown__' ? !identity.id : identity.id === String(laboratoryId);
+      })) return false;
 
       return true;
     });
-  }, [businessTimezone, filters, mainSales]);
+  }, [businessTimezone, filters, laboratoryId, mainSales]);
 
   const activeFilters = useMemo(() => {
     const active = [];
@@ -352,8 +384,14 @@ export default function SalesHistory({
     if (filters.status !== 'all') active.push(`Venta: ${getSaleOperationalStatusLabel(filters.status)}`);
     if (filters.split === 'split') active.push('Ventas divididas');
     if (filters.split === 'regular') active.push('Ventas sin dividir');
+    if (laboratoryId) {
+      const name = laboratoryId === '__unknown__'
+        ? 'Sin identidad histórica verificable'
+        : laboratories.find((row) => String(row.id) === String(laboratoryId))?.name || 'Laboratorio';
+      active.push(`Laboratorio: ${name}`);
+    }
     return active;
-  }, [filters]);
+  }, [filters, laboratories, laboratoryId]);
 
   const normalizedTotalCount = totalCount !== null && totalCount !== undefined && totalCount !== ''
     && Number.isFinite(Number(totalCount)) && Number(totalCount) >= 0
@@ -369,7 +407,7 @@ export default function SalesHistory({
     : (isLoading ? 'Esperando consulta' : 'Origen no informado');
   const pageNumber = currentPageIndex + 1;
   const periodLabel = formatSalesHistoryDateRange(dateRange, businessTimezone);
-  const coverageLabel = `Solo página ${pageNumber}: ${filteredSales.length} de ${mainSales.length} registro(s) cargado(s) tras los filtros locales`;
+  const coverageLabel = `Solo página ${pageNumber}: ${filteredSales.length} de ${mainSales.length} registro(s) cargado(s) tras los filtros de consulta y locales`;
   const exportMetadata = {
     pageIndex: currentPageIndex,
     pageLoadedCount: mainSales.length,
@@ -524,6 +562,19 @@ export default function SalesHistory({
           <option value="cancelled">Canceladas</option>
           <option value="unknown">Estado desconocido</option>
         </select>
+        <select
+          value={laboratoryId || 'all'}
+          aria-label="Filtrar por laboratorio histórico"
+          onChange={(event) => onLaboratoryChange?.(event.target.value === 'all' ? '' : event.target.value)}
+        >
+          <option value="all">Todos los laboratorios</option>
+          {laboratories.map((laboratory) => (
+            <option key={laboratory.id} value={laboratory.id}>
+              {laboratory.name}{laboratory.isActive === false || laboratory.deletedAt ? ' · Inactivo' : ''}
+            </option>
+          ))}
+          <option value="__unknown__">Sin identidad histórica verificable</option>
+        </select>
         <button
           type="button"
           className="history-secondary-btn history-filter-toggle"
@@ -586,8 +637,8 @@ export default function SalesHistory({
       )}
 
       <p className="history-filter-summary">
-        <strong>Filtros locales:</strong> {activeFilters.length ? activeFilters.join(' · ') : 'Sin filtros locales'}
-        {' '}<span>(aplican solo a los registros cargados de esta página)</span>
+        <strong>Filtros aplicados:</strong> {activeFilters.length ? activeFilters.join(' · ') : 'Sin filtros'}
+        {' '}<span>(el laboratorio se aplica antes de paginar; los demás filtros se aplican a los registros de esta página)</span>
       </p>
 
       {isLoading && mainSales.length === 0 ? (
@@ -655,28 +706,33 @@ export default function SalesHistory({
                           : 'Sin detalle de productos'}
                       </p>
                     ) : (
-                      <ul>
-                        {items.map((item) => {
-                          const costMissing = isCostMissing(item.cost);
-                          return (
-                            <li key={item.lineId || item.cartLineId || item.id || `${item.name}-${item.quantity}`} className="sales-history-item-row">
-                              <span className={isSplitParent ? 'text-muted-strike' : ''}>
-                                {item.quantity}x {item.name}
-                              </span>
+                      groupSaleItemsByLaboratory(items).map((group) => (
+                          <section className="sales-history-laboratory-group" key={group.key}>
+                            <h4>{group.label}</h4>
+                            <ul>
+                              {group.items.map(({ item, index }) => {
+                                const costMissing = isCostMissing(item.cost);
+                                return (
+                                  <li key={item.lineId || item.cartLineId || item.id || `${item.name}-${item.quantity}-${index}`} className="sales-history-item-row">
+                                    <span className={isSplitParent ? 'text-muted-strike' : ''}>
+                                      {item.quantity}x {item.name}
+                                    </span>
 
-                              {item.requiresPrescription && (
-                                <span className="prescription-tag">(Controlado)</span>
-                              )}
+                                    {item.requiresPrescription && (
+                                      <span className="prescription-tag">(Controlado)</span>
+                                    )}
 
-                              {costMissing && !isSplitParent && !effectiveIsCloudFinal && (
-                                <span className="warning-cost-tag" title="Vendido sin costo de compra registrado.">
-                                  Sin Costo
-                                </span>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
+                                    {costMissing && !isSplitParent && !effectiveIsCloudFinal && (
+                                      <span className="warning-cost-tag" title="Vendido sin costo de compra registrado.">
+                                        Sin Costo
+                                      </span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </section>
+                      ))
                     )}
 
                     {(technicalSaleReference || items.some((item) => getItemTechnicalReference(item) || getItemRecordedAmount(item) !== '')) && (

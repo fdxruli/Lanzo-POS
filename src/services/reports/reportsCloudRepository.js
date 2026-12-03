@@ -192,26 +192,27 @@ export const reportsCloudRepository = {
     });
   },
 
-  async getSalesFinalHistory({ licenseKey, status = null, paymentMethod = null, search = null, limit = 100, offset = 0, force = false, ...filters } = {}) {
+  async getSalesFinalHistory({ licenseKey, status = null, paymentMethod = null, search = null, laboratoryId = null, limit = 100, offset = 0, force = false, ...filters } = {}) {
     assertSupabase();
     const baseArgs = await buildBaseRpcArgs(licenseKey);
     const params = {
       p_status: status,
       p_payment_method: paymentMethod,
       p_search: search,
+      p_laboratory_id: laboratoryId,
       p_limit: normalizeLimit(limit),
       p_offset: Math.max(Number(offset) || 0, 0),
       ...buildFinalFilters(filters)
     };
     return cachedReportRpc({
-      rpcName: 'pos_get_sales_final_history',
+      rpcName: 'pos_get_sales_final_history_v2',
       licenseKey,
       baseArgs,
       params,
       tags: [CLOUD_REQUEST_TAGS.SALES],
       ttlMs: CLOUD_REQUEST_TTL.MEDIUM,
       force,
-      fn: () => callRpc('pos_get_sales_final_history', { ...baseArgs, ...params })
+      fn: () => callRpc('pos_get_sales_final_history_v2', { ...baseArgs, ...params })
     });
   },
 

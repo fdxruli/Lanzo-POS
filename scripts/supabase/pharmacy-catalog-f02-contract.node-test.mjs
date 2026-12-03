@@ -62,7 +62,11 @@ test('F02 normalizes only equivalent complete laboratory prefixes, whitespace an
   assert.notEqual(normalizeLaboratoryNameKey('Pisa A'), normalizeLaboratoryNameKey('Pisa B'));
 });
 
-const migration = await readFile(new URL('../../supabase/migrations/20261202172800_pharmacy_catalog_f02_laboratories.sql', import.meta.url), 'utf8');
+const migration = await readFile(new URL('../../supabase/migrations/20261203195717_pharmacy_catalog_f02_labs.sql', import.meta.url), 'utf8');
+const productCloud = await readFile(new URL('../../src/services/products/productCloudRepository.js', import.meta.url), 'utf8');
+const outbox = await readFile(new URL('../../src/services/sync/syncOutboxService.js', import.meta.url), 'utf8');
+const reportsCloud = await readFile(new URL('../../src/services/reports/reportsCloudRepository.js', import.meta.url), 'utf8');
+const ecommerceProjection = await readFile(new URL('../../src/services/ecommerce/ecommercePublicPharmacyDetails.js', import.meta.url), 'utf8');
 test('F02 migration is additive and guards tenant identity and original product data', () => {
   assert.match(migration, /unique \(license_id, name_key\)/u);
   assert.match(migration, /foreign key \(license_id, laboratory_id\)/u);
@@ -106,4 +110,40 @@ test('F02 only rewrites never-claimed laboratory dependencies', () => {
   assert.equal(canRewriteLaboratoryDependency({ ...row, status: 'processing' }), false);
   assert.equal(canRewriteLaboratoryDependency({ ...row, status: 'failed' }), false);
   assert.equal(canRewriteLaboratoryDependency({ ...row, attempts: undefined }), false);
+});
+
+test('F02 reconciles claimed product idempotency without replaying changed payloads under the old key', () => {
+  assert.match(migration, /pos_inspect_product_idempotency_v1/u);
+  assert.match(migration, /private\.validate_product_inventory_actor/u);
+  assert.match(migration, /private\.assert_pos_permission\(v_context, 'products'\)/u);
+  assert.match(productCloud, /inspectProductIdempotency/u);
+  assert.match(outbox, /confirmLaboratoryRemapProductSynced/u);
+  assert.match(outbox, /requeueLaboratoryRemapProductOperation/u);
+  assert.match(outbox, /PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED/u);
+});
+
+test('F02 snapshots new operations and filters Cloud reports before pagination', () => {
+  assert.match(migration, /pos_sale_items_laboratory_snapshot_v1/u);
+  assert.match(migration, /pos_inventory_movements_laboratory_snapshot_v1/u);
+  assert.match(migration, /laboratory_snapshot_source/u);
+  assert.match(migration, /pos_get_sales_final_history_unlimited_v2/u);
+  assert.match(migration, /pos_get_sales_final_history_v2/u);
+  assert.match(migration, /pos_get_pharmacy_sanitary_register_v2/u);
+  assert.match(migration, /p_laboratory_id is null or exists/u);
+  assert.match(reportsCloud, /pos_get_sales_final_history_v2/u);
+  assert.match(reportsCloud, /p_laboratory_id: laboratoryId/u);
+  assert.match(migration, /before insert on public\.pos_sale_items/u);
+  assert.match(migration, /before insert on public\.pos_inventory_movements/u);
+});
+
+test('F02 publishes only bounded pharmacy fields through the public catalog projection', () => {
+  for (const field of ['laboratory', 'activeSubstance', 'concentration', 'dosageForm', 'presentation']) {
+    assert.ok(ecommerceProjection.includes(`${field}:`));
+    assert.ok(migration.includes(`'${field}'`));
+  }
+  assert.match(migration, /pharmacy_details jsonb/u);
+  assert.match(migration, /''pharmacy'', p_product\.pharmacy_details/u);
+  assert.match(migration, /p_payload \? ''pharmacyDetails''/u);
+  assert.match(migration, /v_projection \? ''pharmacyDetails''/u);
+  assert.match(migration, /farmacia/u);
 });
