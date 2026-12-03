@@ -241,6 +241,16 @@ if (process.argv.includes('--loy-credit-refund')) {
   await runSql(runtimeStatements('create or replace function public.pos_record_customer_payment_v2(', 'create or replace function private.pos_fin01_create_credit_rate_limited_v2('), 'loy-refund-payment-v2');
   await runFile(resolve(root, 'supabase/tests/fixtures/loy-credit-reversal/effective-writers.sql'), 'loy-refund-effective-writers');
   await runFile(resolve(root, 'supabase/migrations/20261203055210_loy_credit_allocation_reversal_v1.sql'), 'loy-refund-migration');
+  if (process.argv.includes('--loy-fix-r2')) {
+    const legacyDispatcher = await readFile(resolve(root, 'supabase/migrations/20261113185604_p0_layaway_cancel_requires_refunds.sql'), 'utf8');
+    const dispatcherStart = legacyDispatcher.indexOf('CREATE OR REPLACE FUNCTION public.pos_execute_financial_operation_v1(');
+    const dispatcherRevoke = legacyDispatcher.indexOf('REVOKE ALL ON FUNCTION public.pos_execute_financial_operation_v1(', dispatcherStart);
+    assert.ok(dispatcherStart >= 0 && dispatcherRevoke > dispatcherStart,
+      'R2 must seed the exact effective production v1 dispatcher source');
+    await runSql('SET check_function_bodies = off;\n' + legacyDispatcher.slice(dispatcherStart, dispatcherRevoke),
+      'loy-fix-r2-effective-v1-dispatcher-fixture');
+    await runFile(resolve(root, 'supabase/migrations/20261203213000_loy_fix_r2_financial_legacy_compat.sql'), 'loy-fix-r2-financial-legacy-migration');
+  }
   await runFile(resolve(root, 'supabase/tests/loy_credit_allocation_reversal_test.sql'), 'loy-credit-refund');
 }
 if (process.argv.includes('--loy-reservation-conversion')) {
