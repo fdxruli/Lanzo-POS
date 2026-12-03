@@ -790,10 +790,10 @@ export function useEcommercePosCheckoutGate({ checkout }) {
     return { ...saleResult, ecommerceConversionCompleted: true };
   }, [checkout]);
 
-  const closeEcommerceCheckoutSafely = useCallback(async ({ closeCanonical, reason }) => {
+  const closeEcommerceCheckoutSafely = useCallback(async ({ closeCanonical, closeArgs = [], reason }) => {
     const order = getCurrentOrder();
     if (!isEcommerceOrder(order) || order.ecommerceConvertedSaleId) {
-      return closeCanonical();
+      return closeCanonical(...closeArgs);
     }
 
     const orderId = order.id;
@@ -817,9 +817,10 @@ export function useEcommercePosCheckoutGate({ checkout }) {
     if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult();
 
     const result = await closeCanonical({
+      ...(closeArgs[0] && typeof closeArgs[0] === 'object' ? closeArgs[0] : {}),
       expectedOrderId: orderId,
       expectedCheckoutAttemptId
-    });
+    }, ...closeArgs.slice(1));
     if (result?.staleAttempt) return buildStaleAttemptResult(result);
     if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult(result);
 
@@ -847,13 +848,15 @@ export function useEcommercePosCheckoutGate({ checkout }) {
     return result;
   }, []);
 
-  const handlePaymentModalClose = useCallback(() => closeEcommerceCheckoutSafely({
+  const handlePaymentModalClose = useCallback((...closeArgs) => closeEcommerceCheckoutSafely({
     closeCanonical: checkout.handlePaymentModalClose,
+    closeArgs,
     reason: 'payment_cancelled'
   }), [checkout.handlePaymentModalClose, closeEcommerceCheckoutSafely]);
 
-  const handleQuickCajaClose = useCallback(() => closeEcommerceCheckoutSafely({
+  const handleQuickCajaClose = useCallback((...closeArgs) => closeEcommerceCheckoutSafely({
     closeCanonical: checkout.handleQuickCajaClose,
+    closeArgs,
     reason: 'quick_cash_cancelled'
   }), [checkout.handleQuickCajaClose, closeEcommerceCheckoutSafely]);
 

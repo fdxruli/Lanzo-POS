@@ -114,7 +114,10 @@ export function usePos() {
             handleProcessOrder: (...args) => canonicalCheckout.isCurrentPaymentAttempt()
                 ? checkout.handleProcessOrder(...args)
                 : buildStaleCheckoutAttemptResult(),
-            handlePaymentModalClose: (...args) => canonicalCheckout.isCurrentPaymentAttempt()
+            handlePaymentModalClose: (...args) => (
+                canonicalCheckout.isCurrentPaymentAttempt()
+                || canonicalCheckout.isCurrentPrescriptionAttempt()
+            )
                 ? checkout.handlePaymentModalClose(...args)
                 : buildStaleCheckoutAttemptResult(),
             handleQuickCajaSubmit: checkout.handleQuickCajaSubmit,

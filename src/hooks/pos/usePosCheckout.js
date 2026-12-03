@@ -1991,9 +1991,22 @@ export function usePosCheckout({
 
     const paymentSnapshot = modal.activeModal === 'payment' ? checkoutSnapshotRef.current : null;
     const isCurrentPaymentAttempt = () => Boolean(paymentSnapshot && checkoutSnapshotRef.current === paymentSnapshot);
+    const isCurrentPrescriptionAttempt = () => {
+        const snapshot = checkoutSnapshotRef.current;
+        const current = modal.activeModal === 'prescription'
+            && Boolean(snapshot)
+            && snapshot.lockOwnedByCheckout === true
+            && snapshot.lockReleased !== true
+            && snapshot.consumed !== true
+            && snapshot.localCommitUncertain !== true
+            && !processInFlightRef.current
+            && currentSnapshotIsOwned(snapshot);
+        return current;
+    };
 
     return {
         isCurrentPaymentAttempt,
+        isCurrentPrescriptionAttempt,
         handleInitiateCheckout: safeInitiateCheckout,
         handleProcessOrder: safeHandleProcessOrder,
         handlePaymentModalClose: safePaymentModalClose,
