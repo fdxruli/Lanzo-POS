@@ -3,6 +3,7 @@ const handlers = new Map();
 export const FINANCIAL_RECOVERY_OPERATIONS = Object.freeze([
   'cash.open', 'cash.movement', 'cash.adjust_initial_fund', 'cash.close', 'cash.admin_close',
   'sale.cashier', 'sale.cashier_inventory', 'sale.credit', 'sale.split', 'sale.layaway_complete', 'sale.cancel',
+  'customer.allocation_refund', 'sale.credit_cancel_refunded',
   'layaway.create', 'layaway.payment', 'layaway.cancel'
 ]);
 

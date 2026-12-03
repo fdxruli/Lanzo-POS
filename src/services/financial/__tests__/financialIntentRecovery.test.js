@@ -129,6 +129,40 @@ describe('financial receipt-first recovery', () => {
     expect(runtime.rows.get('intent-1')).toMatchObject({ status: 'COMPLETED', dispatchAttemptCount: 1, idempotencyKey: 'K-original', requestHash: 'H-original' });
   });
 
+  it.each(['customer.allocation_refund', 'sale.credit_cancel_refunded'])(
+    'requires matching explicit confirmation before first dispatch of %s', async (operationType) => {
+      const request = { sale_id: 'note', payment_id: 'payment', cash_session_id: 'cash-new', reason: 'Requested' };
+      runtime.rows.set('intent-1', row({ operationType, status: 'PREPARED', dispatchAttemptCount: 0, requestPayload: request }));
+      runtime.receipt.mockResolvedValue({ status: 'NOT_FOUND' });
+      runtime.execute.mockResolvedValue({ success: true });
+      const options = { intentId: 'intent-1', licenseKey: 'transient', actorHandle: handle };
+      await expect(recoverFinancialIntent(options)).resolves.toMatchObject({ outcome: 'awaiting_refund_confirmation' });
+      await expect(recoverFinancialIntent({ ...options, confirmedCreditRefundRequest: { ...request, cash_session_id: 'wrong' } }))
+        .resolves.toMatchObject({ outcome: 'awaiting_refund_confirmation' });
+      expect(runtime.execute).not.toHaveBeenCalled();
+      await expect(recoverFinancialIntent({ ...options, confirmedCreditRefundRequest: request }))
+        .resolves.toMatchObject({ outcome: 'first_dispatch' });
+      expect(runtime.execute).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('recovers a refund receipt on the original actor and blocks a different actor', async () => {
+    runtime.rows.set('intent-1', row({ operationType: 'customer.allocation_refund', projectionStatus: 'PENDING' }));
+    const receipt = { success: true, refund: { id: 'refund-receipt' } };
+    runtime.receipt.mockResolvedValue({ status: 'COMPLETED', result: receipt });
+    const project = vi.fn();
+    const options = { intentId: 'intent-1', licenseKey: 'transient', project };
+    await expect(recoverFinancialIntent({ ...options, actorHandle: { ...handle, actorKey: 'admin:b' } }))
+      .rejects.toThrow('FINANCIAL_RECOVERY_ORIGIN_MISMATCH');
+    await expect(recoverFinancialIntent({ ...options, actorHandle: handle }))
+      .resolves.toMatchObject({ outcome: 'projection_applied' });
+    expect(runtime.rows.get('intent-1')).toMatchObject({ status: 'COMPLETED', responsePayload: receipt });
+    expect(runtime.execute).not.toHaveBeenCalled();
+    expect(project).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      intent: expect.objectContaining({ responsePayload: receipt })
+    }));
+  });
+
   it('does not execute PREPARED when receipt transport is ambiguous', async () => {
     runtime.rows.set('intent-1', row({ status: 'PREPARED', dispatchAttemptCount: 0 }));
     runtime.receipt.mockRejectedValue(new TypeError('Failed to fetch'));

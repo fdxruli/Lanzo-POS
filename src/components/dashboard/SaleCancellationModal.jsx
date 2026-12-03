@@ -13,6 +13,7 @@ import {
   getSaleEcommerceOrderCode,
   isEcommerceSale
 } from '../../services/sales/saleReference';
+import CreditAllocationRefund from './CreditAllocationRefund';
 import './SaleCancellationModal.css';
 
 const getLineId = (item, index) =>
@@ -468,6 +469,12 @@ export default function SaleCancellationModal({
           <div className="sale-cancellation-error" role="alert">
             {currentResult?.error || error || 'No hay una sesión autorizada para cancelar esta venta.'}
           </div>
+        )}
+
+        {isCloudSale && !offlineCloud && actorHandle && cloudPreviewBlocked && !cloudRuntimeDisabled
+          && cloudPreview?.blockReasons?.some(({ code }) => code === 'SALE_HAS_SUBSEQUENT_CUSTOMER_PAYMENTS') && (
+          <CreditAllocationRefund key={getCloudSaleId(sale)} saleId={getCloudSaleId(sale)}
+            actorHandle={actorHandle} onCancelled={onClose} />
         )}
 
         <footer className="sale-cancellation-actions">

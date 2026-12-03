@@ -41,6 +41,8 @@ const CajaStatusCard = ({
     : null;
 
   // En cloud, Supabase es la fuente oficial de totales de caja.
+  const cashAwaitingVerification = cashAmounts?.source === 'cloud_fallback';
+  const cachedCloudCash = cashAmounts?.source === 'cloud_aggregate' && isReadOnly;
   const totalEnCajaSafe = Money.init(cashAmounts?.totalTeorico || 0);
   const entradasTotalesSafe = Money.init(cashAmounts?.entradasEfectivo || 0);
   const ventasTurnoSafe = Money.init(cashAmounts?.ventasContado || 0);
@@ -82,7 +84,7 @@ const CajaStatusCard = ({
                 Solo consulta
               </span>
             )}
-            {excesoLiquidez && (
+            {!cashAwaitingVerification && excesoLiquidez && (
               <span
                 className="ui-badge ui-badge--danger status-badge danger"
                 title={`Excede el límite sugerido de $${maxCashThreshold.toLocaleString()}`}
@@ -91,7 +93,7 @@ const CajaStatusCard = ({
                 Exceso de liquidez
               </span>
             )}
-            {!excesoLiquidez && porcentajeLiquidez >= 70 && (
+            {!cashAwaitingVerification && !excesoLiquidez && porcentajeLiquidez >= 70 && (
               <span
                 className="ui-badge ui-badge--warning status-badge warning"
                 title={`Alcanzaste el ${porcentajeLiquidez.toFixed(0)}% del límite sugerido`}
@@ -181,38 +183,41 @@ const CajaStatusCard = ({
           </span>
           <div>
             <p className="cash-hero-eyebrow">Mi caja · disponible en este turno</p>
-            <h2 id="cash-total-title">Efectivo teórico de mi caja</h2>
+            <h2 id="cash-total-title">{cachedCloudCash ? 'Último saldo Cloud disponible' : 'Efectivo teórico de mi caja'}</h2>
           </div>
         </div>
 
-        <strong className="cash-hero-amount">
-          ${Money.toNumber(totalEnCajaSafe).toFixed(2)}
-        </strong>
-
-        <div className="liquidity-progress">
-          <div className="liquidity-header">
-            <span>Liquidez acumulada</span>
-            <strong className={`liquidity-value ${liquidityLevel}`}>
-              {porcentajeLiquidez.toFixed(1)}%
-            </strong>
-          </div>
-          <div
-            className="liquidity-bar"
-            role="progressbar"
-            aria-label="Porcentaje del límite de efectivo"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            aria-valuenow={Math.min(Math.round(porcentajeLiquidez), 100)}
-          >
-            <div
-              className={`liquidity-fill ${liquidityLevel}`}
-              style={{ '--liquidity-width': `${Math.min(porcentajeLiquidez, 100)}%` }}
-            />
-          </div>
-          <p className="liquidity-limit">
-            Límite sugerido: ${maxCashThreshold.toLocaleString()}
-          </p>
-        </div>
+        {cashAwaitingVerification ? (
+          <p role="status">Saldo pendiente de verificación en Cloud.</p>
+        ) : (
+          <>
+            <strong className="cash-hero-amount">${Money.toNumber(totalEnCajaSafe).toFixed(2)}</strong>
+            <div className="liquidity-progress">
+              <div className="liquidity-header">
+                <span>Liquidez acumulada</span>
+                <strong className={`liquidity-value ${liquidityLevel}`}>
+                  {porcentajeLiquidez.toFixed(1)}%
+                </strong>
+              </div>
+              <div
+                className="liquidity-bar"
+                role="progressbar"
+                aria-label="Porcentaje del límite de efectivo"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow={Math.min(Math.round(porcentajeLiquidez), 100)}
+              >
+                <div
+                  className={`liquidity-fill ${liquidityLevel}`}
+                  style={{ '--liquidity-width': `${Math.min(porcentajeLiquidez, 100)}%` }}
+                />
+              </div>
+              <p className="liquidity-limit">
+                Límite sugerido: ${maxCashThreshold.toLocaleString()}
+              </p>
+            </div>
+          </>
+        )}
       </div>
 
       {hasIntegrityWarning && (

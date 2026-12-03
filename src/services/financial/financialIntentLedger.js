@@ -6,7 +6,7 @@ import {
   isCheckoutSaleIntent,
   ownsDurableCheckout
 } from './checkoutAttemptRecovery';
-import { isCashierRollbackCode, readCashierRollbackCode } from './checkoutRollbackEvidence';
+import { isCashierRollbackCode, readCashierRollbackCode, readCreditRefundRollbackCode } from './checkoutRollbackEvidence';
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
 import { callCloudSyncRpc } from '../sync/cloudSyncProtocolV2';
@@ -1438,6 +1438,7 @@ const executeDurableFinancialIntentForRecovery = async ({
   const checkoutSale = CLOUD_CHECKOUT_SALE_TYPES.has(durableIntent.operationType);
   const layawayPayment = durableIntent.operationType === 'layaway.payment';
   const customerPayment = durableIntent.operationType === CUSTOMER_PAYMENT_OPERATION_TYPE;
+  const creditRefund = ['customer.allocation_refund', 'sale.credit_cancel_refunded'].includes(durableIntent.operationType);
   if (checkoutSale) {
     handle.assertCurrent('pos');
     assertFinancialIntentExecutionAuthority(durableIntent, handle);
@@ -1502,8 +1503,8 @@ const executeDurableFinancialIntentForRecovery = async ({
           ...(checkoutSale ? {
             beforeFinancialDispatch: () => { handle.assertCurrent('pos'); sent = true; },
             onValidatedFinancialResponse: response => { if (response?.success === true) validatedResponse = response; }
-          } : layawayPayment ? {
-            beforeFinancialDispatch: () => { handle.assertCurrent(); sent = true; }
+          } : layawayPayment || creditRefund ? {
+            beforeFinancialDispatch: () => { handle.assertCurrent(creditRefund ? 'refunds' : null); sent = true; }
           } : {})
         });
       },
@@ -1539,11 +1540,12 @@ const executeDurableFinancialIntentForRecovery = async ({
       || (error?.isFinancialOperationAmbiguous === true || uncertainLayawayPayment
         ? { code: null, status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT }
         : classifyDispatchFailure(error));
-    // An exact PostgreSQL rejection can only resolve the initial cashier dispatch.
+    // Only exact PostgreSQL rejections can certify rollback of a first dispatch.
     const rollbackCode = sent && !error?.isFinancialOperationAmbiguous
       && expectedStatus === FINANCIAL_INTENT_STATUS.PREPARED && dispatchAttemptCount === 1
-      && ['sale.cashier', 'sale.cashier_inventory'].includes(durableIntent.operationType)
-      && readCashierRollbackCode(error);
+      && (creditRefund ? readCreditRefundRollbackCode(error)
+        : ['sale.cashier', 'sale.cashier_inventory'].includes(durableIntent.operationType)
+          && readCashierRollbackCode(error));
     try {
       await updateFinancialIntentForRecovery(intentId, {
         status,
@@ -1551,7 +1553,7 @@ const executeDurableFinancialIntentForRecovery = async ({
         lastProtocolCode: rollbackCode || code
       }, handle, { recoveryLeaseId, expectedStatus: FINANCIAL_INTENT_STATUS.DISPATCHING });
     } catch (persistenceError) {
-      if ((!checkoutSale && !layawayPayment && !customerPayment) || !sent) throw persistenceError;
+      if ((!checkoutSale && !layawayPayment && !customerPayment && !creditRefund) || !sent) throw persistenceError;
       // The old context cannot persist into a replacement session/tenant.
       // DISPATCHING remains durable and receipt-required, never redispatched.
       throw Object.assign(surfacedError, { isFinancialOperationAmbiguous: true,
