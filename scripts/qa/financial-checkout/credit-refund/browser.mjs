@@ -234,8 +234,18 @@ const waitForRpcCount = async (filters, minimum, timeoutMs = 15_000) => {
   }
   throw new Error(`QA_RPC_COUNT_TIMEOUT:${JSON.stringify(filters)}:${minimum}`);
 };
+const waitForBrowserRequestFailure = async (idempotencyKey, timeoutMs = 10_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const failed = browserNetworkEvents.some((event) => event.kind === 'requestfailed'
+      && event.rpc?.idempotencyKey === idempotencyKey);
+    if (failed) return;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+  }
+  throw new Error(`QA_BROWSER_TRANSPORT_FAILURE_NOT_OBSERVED:${idempotencyKey}`);
+};
 const psqlJson = (sql) => JSON.parse(pgQuery(sql));
-const evidence = { candidate: sha, transport: 'Production RPC wrappers and PostgreSQL writers over loopback; the bridge injects HTTP 502 / ECONNRESET only after the SQL statement commits.', status: 'NOT RUN', steps: [] };
+const evidence = { candidate: sha, transport: 'Production RPC wrappers and PostgreSQL writers over loopback; after commit, Playwright aborts the bridge response before the browser receives it.', status: 'NOT RUN', steps: [] };
 let browser;
 let browserNetworkEvents = [];
 try {
@@ -244,6 +254,14 @@ try {
   const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
   await context.route((url) => url.origin !== origin, (route) => route.abort());
   const page = await context.newPage();
+  await page.route('**/qa-rpc', async (route) => {
+    const response = await route.fetch();
+    if (response.status() === 502) {
+      await route.abort('failed');
+      return;
+    }
+    await route.fulfill({ response });
+  });
   page.on('requestfailed', (request) => {
     const body = request.url().endsWith('/qa-rpc') ? request.postDataJSON() : null;
     browserNetworkEvents.push({ kind: 'requestfailed', error: request.failure()?.errorText,
@@ -345,6 +363,7 @@ try {
       && failures.some((item) => item.name === 'pos_get_financial_operation_receipt_v2'
         && item.idempotencyKey === expectedKey);
   }, 10_000, refundDispatch.idempotencyKey);
+  await waitForBrowserRequestFailure(refundDispatch.idempotencyKey);
   const lostRefundState = await read();
   const pendingRefundIntent = lostRefundState.intents.find((intent) => intent.operationType === 'customer.allocation_refund' && intent.saleId === 'browser-refund-sale');
   assert.equal(pendingRefundIntent.status, 'PENDING_RECEIPT');
@@ -393,6 +412,7 @@ try {
       && failures.some((item) => item.name === 'pos_get_financial_operation_receipt_v2'
         && item.idempotencyKey === expectedKey);
   }, 10_000, cancelDispatch.idempotencyKey);
+  await waitForBrowserRequestFailure(cancelDispatch.idempotencyKey);
   const lostCancelState = await read();
   const pendingCancelIntent = lostCancelState.intents.find((intent) => intent.operationType === 'sale.credit_cancel_refunded' && intent.saleId === 'browser-refund-sale');
   assert.equal(pendingCancelIntent.status, 'PENDING_RECEIPT');
@@ -481,6 +501,9 @@ try {
   assert.equal(finalDatabase.target_financial_operations, 2);
   assert.equal(finalDatabase.handoff_financial_operations, 1);
   evidence.steps.push({ name: 'late response fenced across actor handoff', status: 'PASS', committed: handoffCommitted, underB: handoffIntentB, bAdoption: forbiddenAdoption, recoveredByA: handoffIntentA });
+  evidence.browserTransportFailures = browserNetworkEvents
+    .filter((event) => event.kind === 'requestfailed')
+    .map(({ error, rpc }) => ({ error, rpc }));
   evidence.database = finalDatabase;
   evidence.calls = allCalls;
   evidence.status = 'PASS';
