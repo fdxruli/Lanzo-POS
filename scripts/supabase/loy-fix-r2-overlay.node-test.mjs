@@ -24,5 +24,5 @@ test('registers only the R2 overlay release path and its focused baseline check'
   const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/supabase-production-migrations.yml'), 'utf8');
   assert.match(workflow, /loy_fix_r2/);
   assert.match(workflow, /loy-fix-r2-overlay\.mjs/);
-  assert.match(workflow, /loy-fix-r2-overlay\.test\.mjs/);
+  assert.match(workflow, /loy-fix-r2-overlay\.node-test\.mjs/);
 });
