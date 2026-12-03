@@ -253,7 +253,19 @@ const getSaleTechnicalReference = (sale = {}) => readFirst(
   sale.id
 );
 
+const DEFAULT_FILTERS = {
+  query: '',
+  dateFrom: '',
+  dateTo: '',
+  paymentMethod: 'all',
+  paymentStatus: 'all',
+  status: 'all',
+  split: 'all'
+};
+
 export default function SalesHistory({
+  savedFilters,
+  onFiltersChange,
   sales,
   onDeleteSale,
   onArchiveSale,
@@ -277,15 +289,9 @@ export default function SalesHistory({
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [exportError, setExportError] = useState('');
   const [exportNotice, setExportNotice] = useState('');
-  const [filters, setFilters] = useState({
-    query: '',
-    dateFrom: '',
-    dateTo: '',
-    paymentMethod: 'all',
-    paymentStatus: 'all',
-    status: 'all',
-    split: 'all'
-  });
+  const [localFilters, setLocalFilters] = useState(DEFAULT_FILTERS);
+  const filters = savedFilters ?? localFilters;
+  const setFilters = onFiltersChange ?? setLocalFilters;
 
   const effectiveSource = source || reportSource || {};
   const effectiveIsCloudFinal = Boolean(isCloudFinal || effectiveSource.final === true || effectiveSource.mode === REPORT_SOURCE_MODES.CLOUD_FINAL);
@@ -386,7 +392,7 @@ export default function SalesHistory({
   };
 
   const updateFilter = (key, value) => {
-    setFilters((current) => ({ ...current, [key]: value }));
+    setFilters((current = DEFAULT_FILTERS) => ({ ...current, [key]: value }));
   };
 
   const toggleSplitView = async (sale) => {
@@ -585,6 +591,11 @@ export default function SalesHistory({
         </div>
       )}
 
+      {activeFilters.length > 0 && (
+        <button type="button" className="history-secondary-btn" onClick={() => setFilters(() => DEFAULT_FILTERS)}>
+          Limpiar filtros
+        </button>
+      )}
       <p className="history-filter-summary">
         <strong>Filtros locales:</strong> {activeFilters.length ? activeFilters.join(' · ') : 'Sin filtros locales'}
         {' '}<span>(aplican solo a los registros cargados de esta página)</span>

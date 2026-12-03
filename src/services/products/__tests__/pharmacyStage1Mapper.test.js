@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildProductFormPayload } from '../../../components/products/form-v2/domain/buildProductFormPayload';
 import { getProductFormDefaults } from '../../../components/products/form-v2/config/productFormDefaults';
-import { cloudProductToLocal, productToCloudPayload } from '../productMapper';
+import { cloudBatchToLocal, cloudProductToLocal, productToCloudPayload } from '../productMapper';
 
 const newMedication = () => ({
   ...getProductFormDefaults({ activeRubro: 'farmacia' }),
@@ -98,5 +98,25 @@ describe('Farmacia - payload a Cloud y de regreso', () => {
     const values = { ...newMedication(), pharmacyKind: 'other', sanitaryFraction: '', isAntibiotic: false };
     const saved = buildProductFormPayload(values, { activeRubro: 'farmacia' });
     expect(saved.metadata.pharmacy).toMatchObject({ kind: 'other', fraction: null, antibiotic: false });
+  });
+});
+
+describe.each([cloudProductToLocal, cloudBatchToLocal])('Cloud reservation projection (%s)', (map) => {
+  const row = { id: 'fixture', product_id: 'fixture-product', stock: 17, committed_stock: 0, server_version: 1 };
+  it('updates available stock for existing and new terminals through reservation and release', () => {
+    const firstTerminal = map(row);
+    const reserved = { ...row, committed_stock: 1, server_version: 2 };
+    const release = { ...row, server_version: 3 };
+    for (const local of [map(reserved, firstTerminal), map(reserved)]) {
+      expect(local).toMatchObject({ stock: 17, committedStock: 1, serverVersion: 2 });
+      expect(local.stock - local.committedStock).toBe(16);
+      expect(map(release, local)).toMatchObject({ stock: 17, committedStock: 0, serverVersion: 3 });
+    }
+  });
+
+  it('preserves existing device holds when the incoming Cloud commitment reaches the same value', () => {
+    const local = { ...map(row), committedStock: 1 };
+    const reserved = map({ ...row, committed_stock: 1, server_version: 2 }, local);
+    expect(map({ ...row, server_version: 3 }, reserved).committedStock).toBe(1);
   });
 });

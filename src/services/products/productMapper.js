@@ -185,6 +185,24 @@ export const productToCloudPayload = (product = {}) => {
   };
 };
 
+const projectCommittedStock = (record, existing) => {
+  const incoming = record.committed_stock ?? record.committedStock;
+  const local = toNumber(existing?.committedStock);
+  const incomingVersion = Number(record.server_version ?? record.serverVersion ?? 0);
+  if (incoming == null || incomingVersion < Number(existing?.serverVersion ?? 0)) {
+    return { committedStock: local };
+  }
+
+  const cloud = toNumber(incoming);
+  // Keep unclassified legacy holds and any local change since the last pull.
+  // An unchanged Cloud projection can follow a release back down to zero.
+  const canReplace = local === 0 || local === existing?.cloudCommittedStock;
+  return {
+    committedStock: canReplace ? cloud : Math.max(local, cloud),
+    cloudCommittedStock: canReplace ? cloud : null
+  };
+};
+
 export const cloudProductToLocal = (product = {}, existing = null, overrides = {}) => {
   const deletedAt = pick(product, 'deleted_at', 'deletedAt', existing?.deletedAt || null);
   const name = product.name || existing?.name || '';
@@ -230,9 +248,7 @@ export const cloudProductToLocal = (product = {}, existing = null, overrides = {
     price: toNumber(product.price),
     cost: toNumber(product.cost),
     stock: toNumber(product.stock),
-    // Cloud owns physical stock. A catalog pull cannot erase device holds,
-    // including a commitStock operation not yet persisted as an open table.
-    committedStock: Math.max(toNumber(existing?.committedStock), toNumber(product.committed_stock ?? product.committedStock)),
+    ...projectCommittedStock(product, existing),
     minStock: product.min_stock ?? product.minStock ?? null,
     maxStock: product.max_stock ?? product.maxStock ?? null,
     trackStock: product.track_stock ?? product.trackStock ?? true,
@@ -306,7 +322,7 @@ export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) =
     sku: batch.sku || '',
     skuKey: batch.sku_key || batch.skuKey || '',
     stock: toNumber(batch.stock),
-    committedStock: Math.max(toNumber(existing?.committedStock), toNumber(batch.committed_stock ?? batch.committedStock)),
+    ...projectCommittedStock(batch, existing),
     cost: toNumber(batch.cost),
     price: toNumber(batch.price),
     trackStock: batch.track_stock ?? batch.trackStock ?? true,

@@ -24,8 +24,24 @@ Los identificadores COD se citan desde LOY-00.1. El informe original AUD-PROD-01
 
 ## LOY-FIX-FINAL
 
-La continuación de #618 incorpora la compensación Shadow v3 y la acredita con el fixture PostgreSQL 17.6 aislado. La revisión integrada y la activación permanecen pendientes. La matriz de los nueve hallazgos conserva evidencia, alcance de las correcciones y validación pendiente. [Informe LOY-FIX-FINAL](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
+El PR #618 fusionó la compensación Shadow v3, acreditada con el fixture PostgreSQL 17.6 aislado. La matriz de los nueve hallazgos conserva evidencia, alcance de las correcciones y validación pendiente. [Informe LOY-FIX-FINAL](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
 
 ## LOY-FIX-PROD
 
 La matriz LOY-FIX-PROD conserva los doce IDs de Muse. El incidente original requiere evidencia de la terminal o un resultado autoritativo vinculado. [Matriz de aceptación](../reports/LOY-FIX-PROD-production-acceptance-remediation.md)
+
+
+## LOY-FIX-RESIDUAL-R1
+
+| Identificador | Estado |
+| --- | --- |
+| MUSE-FINAL-P1-001 | En candidata. Composición real POS acreditada en fixture y efectos del escritor respaldados por #621. |
+| R1-CRE-07 | Abierto. Regla de devolución y caja pendiente; guarda preventiva vigente. |
+| R1-STO-06 | En candidata. Falta de eventos de catálogo POS confirmada; pruebas de proyección y convergencia focalizadas pendientes. |
+| MUSE-FINAL-P2-002 | En candidata. Persistencia contextual acreditada por recorrido de Dashboard. |
+| R1-CAJ-04 | Histórico pendiente. Presentación de fallback Cloud como pendiente de verificación en candidata. |
+| MUSE-FINAL-P0-001 | ACTIVE INCIDENT — AUTHORITATIVE EVIDENCE PENDING. |
+| R1-REP-05 | Descartado por conciliación. |
+| R1-DES-07 | Contrato vigente preservado; snapshot elegible pertenece a LOY-01. |
+
+AUD-FINAL-PROD y R1 se ejecutaron en infraestructura productiva usada exclusivamente para QA. La compatibilidad universal de builds sigue siendo requisito precomercial. [Informe y validación focalizada pendiente](../reports/LOY-FIX-RESIDUAL-R1.md)

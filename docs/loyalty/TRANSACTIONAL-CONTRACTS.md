@@ -100,3 +100,12 @@ La réplica compensatoria Shadow debe mantener el importe inicial del recibo ori
 ## LOY-FIX-PROD
 
 El candidato de checkout conserva el descuento acumulado como control aritmético y reconoce únicamente el rechazo explícito de motivo en el primer despacho. El snapshot protegido se lee de la intención vinculada. [Matriz de aceptación](../reports/LOY-FIX-PROD-production-acceptance-remediation.md)
+
+
+## LOY-FIX-RESIDUAL-R1
+
+- Mixto ordinario de Farmacia requiere autoridad Cloud de ventas e inventario, caja Cloud operable y capacidad de cancelación activa. POS vuelve a comprobar disponibilidad con cambios de conexión o autoridad. Las guardas de despacho y permisos existentes siguen aplicando.
+- Las transiciones de compromiso de ecommerce publican cambios de producto/lote con la versión escrita mediante el cursor transaccional de catálogo POS. El stock físico cambia en sus escritores existentes. Una proyección Cloud de compromiso conocida puede disminuir al liberar o consumir una reserva; los compromisos de origen incierto permanecen conservados.
+- La caja Cloud sin agregado autoritativo informa verificación pendiente. El agregado disponible en solo consulta se identifica como último saldo Cloud disponible.
+- El abono posterior conserva identidad y asignaciones propias. La guarda de cancelación permanece activa mientras falte la devolución autoritativa de la asignación y su política de caja. El incidente FIN01 individual conserva la exigencia de evidencia vinculada.
+- Los resultados de AUD-FINAL-PROD y R1 se obtuvieron en infraestructura productiva dedicada a QA. La validación focalizada sigue pendiente y la compatibilidad universal de builds es requisito precomercial. [Evidencia y matriz](../reports/LOY-FIX-RESIDUAL-R1.md)

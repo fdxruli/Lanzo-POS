@@ -98,6 +98,7 @@ export default function DashboardPage() {
   });
   const [activeTab, setActiveTab] = useState(() => readAIReportUiState().activeTab || 'stats');
   const [historyView, setHistoryView] = useState('sales');
+  const [savedHistoryFilters, setSavedHistoryFilters] = useState(null);
   usePublishBotScreen('/ventas', activeTab);
   const [hasCompletedInitialStatsLoad, setHasCompletedInitialStatsLoad] = useState(false);
   const [cloudStatsPeriod, setCloudStatsPeriod] = useState('today');
@@ -467,6 +468,10 @@ export default function DashboardPage() {
     setSalesFinalHistoryPageIndex(0);
     if (typeof setWasteContext === 'function') setWasteContext(salesHistoryContextKey);
   }, [salesHistoryContextKey, setWasteContext]);
+
+  useLayoutEffect(() => {
+    setSavedHistoryFilters(null);
+  }, [salesHistoryContextKey]);
 
   useEffect(() => {
     Logger.log('Actualizando Dashboard...');
@@ -846,6 +851,11 @@ export default function DashboardPage() {
           {historyView === 'sales' ? (
             <SalesHistory
               key={salesHistoryContextKey}
+              savedFilters={savedHistoryFilters?.contextKey === salesHistoryContextKey ? savedHistoryFilters.filters : undefined}
+              onFiltersChange={(update) => setSavedHistoryFilters((current) => ({
+                contextKey: salesHistoryContextKey,
+                filters: update(current?.contextKey === salesHistoryContextKey ? current.filters : undefined)
+              }))}
               sales={historyRows}
               onDeleteSale={handleDeleteSale}
               onArchiveSale={handleArchiveCancelledSale}

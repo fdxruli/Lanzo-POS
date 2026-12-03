@@ -33,6 +33,8 @@ on:
       - 'supabase/tests/fixtures/pharmacy-stage3-current-financial/**'
       - 'supabase/tests/loy_00_2_cloud_cashier_customer_identity_test.sql'
       - 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'
+      - 'supabase/tests/loy_residual_ecommerce_reservation_sync.sql'
+      - 'scripts/supabase/loy-residual-reservation-pg.py'
       - 'supabase/migrations/**'
   workflow_dispatch:
 
@@ -172,6 +174,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           python3 scripts/supabase/pharmacy_stage3_deferred_pg_regression.py \
             --isolated-fixture --current-financial --far-001-reports --loy-00-3-only
+      - name: Verify ecommerce reservation catalog events in isolated PostgreSQL 17
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres loy_residual_reservation
+          python3 scripts/supabase/loy-residual-reservation-pg.py docker exec -i "$POSTGRES_SERVICE" psql -U postgres -d loy_residual_reservation | tee "$RUNNER_TEMP/checkout-postgres/reservation-catalog-sync.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

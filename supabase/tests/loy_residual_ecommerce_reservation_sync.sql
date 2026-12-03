@@ -1,0 +1,131 @@
+-- Deliberately minimal schema. The two inventory writer bodies come from migrations.
+create schema private;
+create table ecommerce_orders (
+  id uuid primary key, license_id uuid, portal_id uuid,
+  stock_reservation_status text, stock_reservation_phase text,
+  stock_reservation_expires_at timestamptz, fulfillment_hold_expires_at timestamptz,
+  updated_at timestamptz
+);
+create table ecommerce_order_items (
+  id uuid primary key, order_id uuid, license_id uuid, portal_id uuid,
+  published_product_id uuid, source_product_id text, options jsonb, quantity numeric
+);
+create table ecommerce_published_products (
+  id uuid primary key, portal_id uuid, license_id uuid, deleted_at timestamptz, is_published boolean
+);
+create table pos_products (
+  id text primary key, license_id uuid, is_active boolean, track_stock boolean,
+  uses_batches boolean, stock numeric, committed_stock numeric, server_version integer,
+  deleted_at timestamptz, updated_at timestamptz, last_idempotency_key text
+);
+create table pos_product_batches (
+  id text primary key, product_id text, license_id uuid, is_active boolean, status text,
+  track_stock boolean, stock numeric, committed_stock numeric, server_version integer,
+  expiry_date date, created_at timestamptz default now(), deleted_at timestamptz,
+  updated_at timestamptz, last_idempotency_key text
+);
+create table ecommerce_order_inventory_reservations (
+  id uuid primary key default gen_random_uuid(), order_id uuid, order_item_id uuid,
+  portal_id uuid, license_id uuid, published_product_id uuid, published_variant_id uuid,
+  source_product_id text, batch_id text, quantity numeric, status text, reservation_phase text,
+  stock_before numeric, stock_after numeric, committed_before numeric, committed_after numeric,
+  idempotency_key text unique, expires_at timestamptz, released_at timestamptz,
+  consumed_at timestamptz, updated_at timestamptz, metadata jsonb
+);
+create table catalog_events (
+  event_seq bigint generated always as identity, entity_type text, entity_id text,
+  server_version integer, transition text
+);
+create function private.ecommerce_reservation_feature_enabled(uuid) returns boolean
+language sql as 'select true';
+create function private.ecommerce_reservation_variant_id(jsonb) returns uuid
+language sql as 'select null::uuid';
+create function private.product_uses_batches(public.pos_products) returns boolean
+language sql as 'select $1.uses_batches';
+create function private.ecommerce_record_reservation_event(public.ecommerce_order_inventory_reservations, text, text)
+returns void language plpgsql as 'begin return; end';
+create function private.record_pos_sync_event(uuid, text, text, text, uuid, uuid, text, jsonb, integer)
+returns void language sql as $$
+  insert into public.catalog_events (entity_type, entity_id, server_version, transition)
+  values ($2, $3, $9, $8->>'transition');
+$$;
+-- INSTALL WRITERS HERE
+do $test$
+declare
+  tenant uuid := gen_random_uuid();
+  portal uuid := gen_random_uuid();
+  publication uuid := gen_random_uuid();
+  order_id uuid := gen_random_uuid();
+  item_id uuid := gen_random_uuid();
+  second_order uuid := gen_random_uuid();
+  second_item uuid := gen_random_uuid();
+  consume_order uuid := gen_random_uuid();
+  consume_item uuid := gen_random_uuid();
+  unlimited_order uuid := gen_random_uuid();
+  unlimited_item uuid := gen_random_uuid();
+begin
+  insert into ecommerce_orders (id, license_id, portal_id)
+    values (order_id, tenant, portal), (second_order, tenant, portal);
+  insert into ecommerce_published_products values (publication, portal, tenant, null, true);
+  insert into pos_products (id, license_id, is_active, track_stock, uses_batches, stock, committed_stock, server_version)
+    values ('fixture', tenant, true, true, true, 1, 0, 1);
+  insert into pos_product_batches (id, product_id, license_id, is_active, status, track_stock, stock, committed_stock, server_version, expiry_date)
+    values ('eligible', 'fixture', tenant, true, 'active', true, 1, 0, 1, current_date + 1),
+           ('expired', 'fixture', tenant, true, 'active', true, 1, 0, 1, current_date - 1);
+  insert into ecommerce_order_items values
+    (item_id, order_id, tenant, portal, publication, 'fixture', '{}', 1),
+    (second_item, second_order, tenant, portal, publication, 'fixture', '{}', 1);
+
+  perform private.ecommerce_reserve_order_item_stock(item_id);
+  assert (select stock = 1 and committed_stock = 1 and server_version = 2 from pos_products where id = 'fixture');
+  assert (select stock = 1 and committed_stock = 1 and server_version = 2 from pos_product_batches where id = 'eligible');
+  assert (select committed_stock = 0 from pos_product_batches where id = 'expired');
+  assert (select count(*) = 2 from catalog_events where server_version = 2 and transition = 'reserved');
+
+  begin
+    perform private.ecommerce_reserve_order_item_stock(second_item);
+    raise exception 'overcommit accepted';
+  exception when raise_exception then
+    if sqlerrm <> 'ECOMMERCE_INSUFFICIENT_STOCK' then raise; end if;
+  end;
+  assert (select count(*) = 2 from catalog_events);
+
+  perform private.ecommerce_finalize_order_stock_reservations(order_id, tenant, 'expired', 'fixture-expiry');
+  perform private.ecommerce_finalize_order_stock_reservations(order_id, tenant, 'expired', 'fixture-expiry');
+  assert (select stock = 1 and committed_stock = 0 and server_version = 3 from pos_products where id = 'fixture');
+  assert (select stock = 1 and committed_stock = 0 and server_version = 3 from pos_product_batches where id = 'eligible');
+  assert (select count(*) = 2 from catalog_events where server_version = 3 and transition = 'expired');
+  assert (select count(*) = 4 from catalog_events);
+
+  -- Non-batch reserve and release publish only the product, with no physical delta.
+  update pos_products set uses_batches = false where id = 'fixture';
+  perform private.ecommerce_reserve_order_item_stock(second_item);
+  assert (select stock = 1 and committed_stock = 1 and server_version = 4 from pos_products where id = 'fixture');
+  perform private.ecommerce_finalize_order_stock_reservations(second_order, tenant, 'released', 'fixture-release');
+  assert (select stock = 1 and committed_stock = 0 and server_version = 5 from pos_products where id = 'fixture');
+  assert (select array_agg(server_version order by event_seq) = array[2,3,4,5] from catalog_events where entity_type = 'product');
+  assert (select count(*) = 6 from catalog_events);
+
+  insert into ecommerce_orders (id, license_id, portal_id)
+    values (consume_order, tenant, portal), (unlimited_order, tenant, portal);
+  insert into pos_products (id, license_id, is_active, track_stock, uses_batches, stock, committed_stock, server_version)
+    values ('unlimited', tenant, true, false, false, 0, 0, 1);
+  insert into ecommerce_order_items values
+    (consume_item, consume_order, tenant, portal, publication, 'fixture', '{}', 1),
+    (unlimited_item, unlimited_order, tenant, portal, publication, 'unlimited', '{}', 1);
+  perform private.ecommerce_reserve_order_item_stock(unlimited_item);
+  assert (select count(*) = 6 from catalog_events);
+  assert not exists (select 1 from ecommerce_order_inventory_reservations where order_item_id = unlimited_item);
+
+  perform private.ecommerce_reserve_order_item_stock(consume_item);
+  -- The separate conversion writer owns the physical decrement. Exercise only
+  -- the reservation finalizer here, preserving that decrement exactly once.
+  update ecommerce_order_inventory_reservations set reservation_phase = 'fulfillment' where order_item_id = consume_item;
+  update pos_products set stock = stock - 1, server_version = server_version + 1 where id = 'fixture';
+  perform private.ecommerce_finalize_order_stock_reservations(consume_order, tenant, 'consumed', 'fixture-consume');
+  perform private.ecommerce_finalize_order_stock_reservations(consume_order, tenant, 'consumed', 'fixture-consume');
+  assert (select stock = 0 and committed_stock = 0 and server_version = 8 from pos_products where id = 'fixture');
+  assert (select count(*) = 1 from catalog_events where transition = 'consumed' and server_version = 8);
+  assert (select count(*) = 8 from catalog_events);
+end;
+$test$;
