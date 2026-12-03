@@ -107,11 +107,12 @@ export default function DashboardPage() {
   const [visibleHistoryRefresh, setVisibleHistoryRefresh] = useState(0);
   const [saleToCancel, setSaleToCancel] = useState(null);
   const [salesFinalHistoryPageIndex, setSalesFinalHistoryPageIndex] = useState(0);
-  const [salesHistoryLaboratoryId, setSalesHistoryLaboratoryId] = useState('');
-  const [salesHistoryLaboratories, setSalesHistoryLaboratories] = useState([]);
+  const [salesHistoryLaboratorySelection, setSalesHistoryLaboratorySelection] = useState({ contextKey: null, id: '' });
+  const [salesHistoryLaboratoryCatalog, setSalesHistoryLaboratoryCatalog] = useState({ contextKey: null, rows: [] });
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const features = useFeatureConfig();
+  const isPharmacyBusiness = features.activeRubros.includes('farmacia');
   const actorRuntime = useActorRuntimeSnapshot();
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const companyProfile = useAppStore((state) => state.companyProfile);
@@ -128,18 +129,33 @@ export default function DashboardPage() {
     actorRuntime?.generation ?? null
   ]);
   const salesHistoryCacheContextKey = salesActorIdentity ? salesHistoryContextKey : null;
+  const salesHistoryLaboratoryId = isPharmacyBusiness
+    && salesHistoryLaboratorySelection.contextKey === salesHistoryContextKey
+    ? salesHistoryLaboratorySelection.id
+    : '';
+  const salesHistoryLaboratories = isPharmacyBusiness
+    && salesHistoryLaboratoryCatalog.contextKey === salesHistoryContextKey
+    ? salesHistoryLaboratoryCatalog.rows
+    : [];
   const salesHistoryRequestContextKey = JSON.stringify([salesHistoryContextKey, salesHistoryLaboratoryId || null]);
   const dashboardReportMode = useMemo(() => reportsRepository.getReportMode(licenseDetails), [licenseDetails]);
   useEffect(() => {
+    const contextKey = salesHistoryContextKey;
+    if (!isPharmacyBusiness) {
+      setSalesHistoryLaboratoryCatalog({ contextKey, rows: [] });
+      return undefined;
+    }
+
     let active = true;
+    setSalesHistoryLaboratoryCatalog({ contextKey, rows: [] });
     laboratoryRepository.list({ includeArchived: true }).then((rows) => {
-      if (active) setSalesHistoryLaboratories(Array.isArray(rows) ? rows : []);
+      if (active) setSalesHistoryLaboratoryCatalog({ contextKey, rows: Array.isArray(rows) ? rows : [] });
     }).catch((error) => {
       Logger.warn('No se pudo cargar el catálogo local de laboratorios para el historial:', error);
-      if (active) setSalesHistoryLaboratories([]);
+      if (active) setSalesHistoryLaboratoryCatalog({ contextKey, rows: [] });
     });
     return () => { active = false; };
-  }, [licenseKey, salesHistoryContextKey]);
+  }, [isPharmacyBusiness, salesHistoryContextKey]);
   useEffect(() => {
     const updateOnlineStatus = () => setIsBrowserOnline(typeof navigator === 'undefined' || navigator.onLine !== false);
     window.addEventListener('online', updateOnlineStatus);
@@ -482,9 +498,9 @@ export default function DashboardPage() {
 
   useLayoutEffect(() => {
     setSalesFinalHistoryPageIndex(0);
-    setSalesHistoryLaboratoryId('');
+    setSalesHistoryLaboratorySelection({ contextKey: salesHistoryContextKey, id: '' });
     if (typeof setWasteContext === 'function') setWasteContext(salesHistoryContextKey);
-  }, [salesHistoryContextKey, setWasteContext]);
+  }, [isPharmacyBusiness, salesHistoryContextKey, setWasteContext]);
 
   useLayoutEffect(() => {
     setSavedHistoryFilters(null);
@@ -891,10 +907,16 @@ export default function DashboardPage() {
               businessName={companyProfile?.name || companyProfile?.business_name || ''}
               businessTimezone={companyProfile?.timezone || null}
               canManageRefunds={canManageRefunds}
+              isPharmacyBusiness={isPharmacyBusiness}
               laboratories={salesHistoryLaboratories}
               laboratoryId={salesHistoryLaboratoryId}
               onLaboratoryChange={(value) => {
-                setSalesHistoryLaboratoryId(value);
+                if (!isPharmacyBusiness) return;
+                const nextId = value === '__unknown__'
+                  || salesHistoryLaboratories.some((laboratory) => String(laboratory.id) === String(value))
+                  ? value
+                  : '';
+                setSalesHistoryLaboratorySelection({ contextKey: salesHistoryContextKey, id: nextId });
                 setSalesFinalHistoryPageIndex(0);
               }}
             />

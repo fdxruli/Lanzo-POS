@@ -308,6 +308,7 @@ export default function SalesHistory({
   error = null,
   businessName = '',
   businessTimezone = null,
+  isPharmacyBusiness = false,
   laboratories = [],
   laboratoryId = '',
   onLaboratoryChange = null
@@ -319,6 +320,7 @@ export default function SalesHistory({
   const [localFilters, setLocalFilters] = useState(DEFAULT_FILTERS);
   const filters = savedFilters ?? localFilters;
   const setFilters = onFiltersChange ?? setLocalFilters;
+  const activeLaboratoryId = isPharmacyBusiness ? laboratoryId : '';
 
   const effectiveSource = source || reportSource || {};
   const effectiveIsCloudFinal = Boolean(isCloudFinal || effectiveSource.final === true || effectiveSource.mode === REPORT_SOURCE_MODES.CLOUD_FINAL);
@@ -371,14 +373,14 @@ export default function SalesHistory({
       if (filters.status !== 'all' && status !== filters.status) return false;
       if (filters.split === 'split' && !splitParent) return false;
       if (filters.split === 'regular' && splitParent) return false;
-      if (laboratoryId && !items.some((item) => {
+      if (activeLaboratoryId && !items.some((item) => {
         const identity = getLaboratoryIdentity(item);
-        return laboratoryId === '__unknown__' ? !identity.id : identity.id === String(laboratoryId);
+        return activeLaboratoryId === '__unknown__' ? !identity.id : identity.id === String(activeLaboratoryId);
       })) return false;
 
       return true;
     });
-  }, [businessTimezone, filters, laboratoryId, mainSales]);
+  }, [activeLaboratoryId, businessTimezone, filters, mainSales]);
 
   const activeFilters = useMemo(() => {
     const active = [];
@@ -390,14 +392,14 @@ export default function SalesHistory({
     if (filters.status !== 'all') active.push(`Venta: ${getSaleOperationalStatusLabel(filters.status)}`);
     if (filters.split === 'split') active.push('Ventas divididas');
     if (filters.split === 'regular') active.push('Ventas sin dividir');
-    if (laboratoryId) {
-      const name = laboratoryId === '__unknown__'
+    if (activeLaboratoryId) {
+      const name = activeLaboratoryId === '__unknown__'
         ? 'Sin identidad histórica verificable'
-        : laboratories.find((row) => String(row.id) === String(laboratoryId))?.name || 'Laboratorio';
+        : laboratories.find((row) => String(row.id) === String(activeLaboratoryId))?.name || 'Laboratorio';
       active.push(`Laboratorio: ${name}`);
     }
     return active;
-  }, [filters, laboratories, laboratoryId]);
+  }, [activeLaboratoryId, filters, laboratories]);
 
   const normalizedTotalCount = totalCount !== null && totalCount !== undefined && totalCount !== ''
     && Number.isFinite(Number(totalCount)) && Number(totalCount) >= 0
@@ -568,19 +570,21 @@ export default function SalesHistory({
           <option value="cancelled">Canceladas</option>
           <option value="unknown">Estado desconocido</option>
         </select>
-        <select
-          value={laboratoryId || 'all'}
-          aria-label="Filtrar por laboratorio histórico"
-          onChange={(event) => onLaboratoryChange?.(event.target.value === 'all' ? '' : event.target.value)}
-        >
-          <option value="all">Todos los laboratorios</option>
-          {laboratories.map((laboratory) => (
-            <option key={laboratory.id} value={laboratory.id}>
-              {laboratory.name}{laboratory.isActive === false || laboratory.deletedAt ? ' · Inactivo' : ''}
-            </option>
-          ))}
-          <option value="__unknown__">Sin identidad histórica verificable</option>
-        </select>
+        {isPharmacyBusiness && (
+          <select
+            value={activeLaboratoryId || 'all'}
+            aria-label="Filtrar por laboratorio histórico"
+            onChange={(event) => onLaboratoryChange?.(event.target.value === 'all' ? '' : event.target.value)}
+          >
+            <option value="all">Todos los laboratorios</option>
+            {laboratories.map((laboratory) => (
+              <option key={laboratory.id} value={laboratory.id}>
+                {laboratory.name}{laboratory.isActive === false || laboratory.deletedAt ? ' · Inactivo' : ''}
+              </option>
+            ))}
+            <option value="__unknown__">Sin identidad histórica verificable</option>
+          </select>
+        )}
         <button
           type="button"
           className="history-secondary-btn history-filter-toggle"
@@ -645,14 +649,16 @@ export default function SalesHistory({
       {activeFilters.length > 0 && (
         <button type="button" className="history-secondary-btn" onClick={() => {
           setFilters(() => DEFAULT_FILTERS);
-          onLaboratoryChange?.('');
+          if (isPharmacyBusiness) onLaboratoryChange?.('');
         }}>
           Limpiar filtros
         </button>
       )}
       <p className="history-filter-summary">
-        <strong>Filtros aplicados:</strong> {activeFilters.length ? activeFilters.join(' · ') : 'Sin filtros'}
-        {' '}<span>(el laboratorio se aplica antes de paginar; los demás filtros se aplican a los registros de esta página)</span>
+        <strong>{isPharmacyBusiness ? 'Filtros aplicados:' : 'Filtros locales:'}</strong> {activeFilters.length ? activeFilters.join(' · ') : isPharmacyBusiness ? 'Sin filtros' : 'Sin filtros locales'}
+        {' '}<span>{isPharmacyBusiness
+          ? '(el laboratorio se aplica antes de paginar; los demás filtros se aplican a los registros de esta página)'
+          : '(aplican solo a los registros cargados de esta página)'}</span>
       </p>
 
       {isLoading && mainSales.length === 0 ? (
@@ -677,6 +683,35 @@ export default function SalesHistory({
             const initialAmounts = getSaleInitialFinancialAmounts(sale);
             const paymentStatusLabel = getSalePaymentStatusLabel(sale);
             const ecommerce = isEcommerceSale(sale);
+            const renderSaleItem = (item, index) => {
+              const costMissing = isCostMissing(item.cost);
+              const fallbackKey = isPharmacyBusiness
+                ? `${item.name}-${item.quantity}-${index}`
+                : `${item.name}-${item.quantity}`;
+              return (
+                <li key={item.lineId || item.cartLineId || item.id || fallbackKey} className="sales-history-item-row">
+                  <span className={isSplitParent ? 'text-muted-strike' : ''}>
+                    {item.quantity}x {item.name}
+                  </span>
+
+                  {getItemRecordedAmount(item) !== '' && (
+                    <span> · Importe {formatCurrencyMXN(getItemRecordedAmount(item))}</span>
+                  )}
+                  {Number(item.discount_amount ?? item.discountAmount) > 0 && (
+                    <span> · Descuento {formatCurrencyMXN(item.discount_amount ?? item.discountAmount)}</span>
+                  )}
+                  {item.requiresPrescription && (
+                    <span className="prescription-tag">(Controlado)</span>
+                  )}
+
+                  {costMissing && !isSplitParent && !effectiveIsCloudFinal && (
+                    <span className="warning-cost-tag" title="Vendido sin costo de compra registrado.">
+                      Sin Costo
+                    </span>
+                  )}
+                </li>
+              );
+            };
 
             return (
               <div key={getSaleKey(sale, saleIndex)} className={`sale-card-wrapper ${isSplitParent ? 'split-parent-card' : ''}`}>
@@ -720,39 +755,18 @@ export default function SalesHistory({
                           : 'Sin detalle de productos'}
                       </p>
                     ) : (
-                      groupSaleItemsByLaboratory(items).map((group) => (
+                      isPharmacyBusiness ? groupSaleItemsByLaboratory(items).map((group) => (
                           <section className="sales-history-laboratory-group" key={group.key}>
                             <h4>{group.label}</h4>
                             <ul>
-                              {group.items.map(({ item, index }) => {
-                                const costMissing = isCostMissing(item.cost);
-                                return (
-                                  <li key={item.lineId || item.cartLineId || item.id || `${item.name}-${item.quantity}-${index}`} className="sales-history-item-row">
-                                    <span className={isSplitParent ? 'text-muted-strike' : ''}>
-                                      {item.quantity}x {item.name}
-                                    </span>
-
-                                    {getItemRecordedAmount(item) !== '' && (
-                                      <span> · Importe {formatCurrencyMXN(getItemRecordedAmount(item))}</span>
-                                    )}
-                                    {Number(item.discount_amount ?? item.discountAmount) > 0 && (
-                                      <span> · Descuento {formatCurrencyMXN(item.discount_amount ?? item.discountAmount)}</span>
-                                    )}
-                                    {item.requiresPrescription && (
-                                      <span className="prescription-tag">(Controlado)</span>
-                                    )}
-
-                                    {costMissing && !isSplitParent && !effectiveIsCloudFinal && (
-                                      <span className="warning-cost-tag" title="Vendido sin costo de compra registrado.">
-                                        Sin Costo
-                                      </span>
-                                    )}
-                                  </li>
-                                );
-                              })}
+                              {group.items.map(({ item, index }) => renderSaleItem(item, index))}
                             </ul>
                           </section>
-                      ))
+                      )) : (
+                        <ul>
+                          {items.map(renderSaleItem)}
+                        </ul>
+                      )
                     )}
 
                     {(technicalSaleReference || items.some((item) => getItemTechnicalReference(item) || getItemRecordedAmount(item) !== '')) && (
