@@ -34,6 +34,7 @@ on:
       - 'supabase/tests/loy_00_2_cloud_cashier_customer_identity_test.sql'
       - 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'
       - 'supabase/tests/loy_residual_ecommerce_reservation_sync.sql'
+      - 'supabase/tests/loy_residual_reservation_race.sql'
       - 'scripts/supabase/loy-residual-reservation-pg.py'
       - 'supabase/migrations/**'
   workflow_dispatch:
@@ -180,7 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           docker exec "$POSTGRES_SERVICE" createdb -U postgres loy_residual_reservation
-          python3 scripts/supabase/loy-residual-reservation-pg.py docker exec -i "$POSTGRES_SERVICE" psql -U postgres -d loy_residual_reservation | tee "$RUNNER_TEMP/checkout-postgres/reservation-catalog-sync.log"
+          python3 scripts/supabase/loy-residual-reservation-pg.py --race docker exec -i "$POSTGRES_SERVICE" psql -U postgres -d loy_residual_reservation | tee "$RUNNER_TEMP/checkout-postgres/reservation-catalog-sync.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -19,4 +19,4 @@
 
 **LOY-FIX-PROD** se fusionó en #621 y está activo en la infraestructura productiva de QA. [Matriz de aceptación](../reports/LOY-FIX-PROD-production-acceptance-remediation.md)
 
-**LOY-FIX-RESIDUAL-R1** continúa con la candidata parcial y validación focalizada pendiente. [Informe y matriz](../reports/LOY-FIX-RESIDUAL-R1.md)
+**LOY-FIX-RESIDUAL-R1** continúa en el PR #623 con pruebas focalizadas de reservas. La política de devolución por asignación y caja del actor está aprobada; la implementación del escritor FIN01 y su cancelación siguen pendientes. [Informe y matriz](../reports/LOY-FIX-RESIDUAL-R1.md)

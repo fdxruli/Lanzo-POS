@@ -36,7 +36,7 @@ La matriz LOY-FIX-PROD conserva los doce IDs de Muse. El incidente original requ
 | Identificador | Estado |
 | --- | --- |
 | MUSE-FINAL-P1-001 | En candidata. Composición real POS acreditada en fixture y efectos del escritor respaldados por #621. |
-| R1-CRE-07 | Abierto. Regla de devolución y caja pendiente; guarda preventiva vigente. |
+| R1-CRE-07 | Abierto. Política de devolución aprobada; falta implementar y validar el escritor FIN01 y la cancelación con caja de devolución explícita. Guarda preventiva vigente. |
 | R1-STO-06 | En candidata. Falta de eventos de catálogo POS confirmada; pruebas de proyección y convergencia focalizadas pendientes. |
 | MUSE-FINAL-P2-002 | En candidata. Persistencia contextual acreditada por recorrido de Dashboard. |
 | R1-CAJ-04 | Histórico pendiente. Presentación de fallback Cloud como pendiente de verificación en candidata. |

@@ -4,7 +4,15 @@ create table ecommerce_orders (
   id uuid primary key, license_id uuid, portal_id uuid,
   stock_reservation_status text, stock_reservation_phase text,
   stock_reservation_expires_at timestamptz, fulfillment_hold_expires_at timestamptz,
-  updated_at timestamptz
+  updated_at timestamptz, status text, fulfillment_status text,
+  converted_sale_id text, converted_at timestamptz, pos_conversion_status text,
+  pos_conversion_key text, pos_draft_status text, pos_draft_id text,
+  pos_conversion_actor_ref text, pos_conversion_attempt_id text,
+  pos_conversion_sale_id text, pos_claim_token uuid, pos_visibility_status text
+);
+create table ecommerce_order_events (
+  order_id uuid, portal_id uuid, license_id uuid, event_type text, actor_type text,
+  actor_ref text, message text, payload jsonb
 );
 create table ecommerce_order_items (
   id uuid primary key, order_id uuid, license_id uuid, portal_id uuid,
@@ -49,6 +57,16 @@ returns void language sql as $$
   insert into public.catalog_events (entity_type, entity_id, server_version, transition)
   values ($2, $3, $9, $8->>'transition');
 $$;
+-- Dependencies outside the finalization path are synthetic. The conversion
+-- completion writer and inventory lifecycle triggers are installed from migrations.
+create function private.ecommerce_order_fulfillment_terminal_v1(text) returns boolean
+language sql as $$select $1 in ('completed','cancelled')$$;
+create function private.ecommerce_orders_error_v1(text, text default null, jsonb default '{}') returns jsonb
+language sql as $$select jsonb_build_object('success', false, 'code', $1, 'message', $2) || $3$$;
+create function private.ecommerce_ensure_pos_preparing_fulfillment_v1(public.ecommerce_orders, text, text, text) returns jsonb
+language sql as $$select '{}'::jsonb$$;
+create function private.broadcast_ecommerce_order_change_v1(uuid, uuid, text, text) returns void
+language plpgsql as $$begin return; end;$$;
 -- INSTALL WRITERS HERE
 do $test$
 declare
@@ -63,6 +81,10 @@ declare
   consume_item uuid := gen_random_uuid();
   unlimited_order uuid := gen_random_uuid();
   unlimited_item uuid := gen_random_uuid();
+  claim_token uuid := gen_random_uuid();
+  device_id uuid := gen_random_uuid();
+  actor_context jsonb;
+  result jsonb;
 begin
   insert into ecommerce_orders (id, license_id, portal_id)
     values (order_id, tenant, portal), (second_order, tenant, portal);
@@ -121,9 +143,23 @@ begin
   -- The separate conversion writer owns the physical decrement. Exercise only
   -- the reservation finalizer here, preserving that decrement exactly once.
   update ecommerce_order_inventory_reservations set reservation_phase = 'fulfillment' where order_item_id = consume_item;
+  update ecommerce_orders set status = 'accepted', stock_reservation_phase = 'fulfillment',
+    fulfillment_hold_expires_at = now() + interval '1 hour', pos_draft_status = 'prepared',
+    pos_draft_id = 'fixture-draft', pos_conversion_status = 'reserved',
+    pos_conversion_actor_ref = device_id::text, pos_conversion_attempt_id = 'fixture-attempt',
+    pos_conversion_sale_id = 'fixture-sale', pos_conversion_key = 'fixture-conversion',
+    pos_claim_token = claim_token
+  where id = consume_order;
   update pos_products set stock = stock - 1, server_version = server_version + 1 where id = 'fixture';
-  perform private.ecommerce_finalize_order_stock_reservations(consume_order, tenant, 'consumed', 'fixture-consume');
-  perform private.ecommerce_finalize_order_stock_reservations(consume_order, tenant, 'consumed', 'fixture-consume');
+  actor_context := jsonb_build_object('success', true, 'license_id', tenant, 'device_id', device_id, 'actor_type', 'admin');
+  result := private.ecommerce_complete_pos_conversion_authorized_v1(
+    actor_context, consume_order, claim_token, 'fixture-draft', 'fixture-attempt', 'fixture-sale', 'fixture-conversion');
+  assert result @> '{"success": true, "changed": true, "idempotent": false}', result::text;
+  result := private.ecommerce_complete_pos_conversion_authorized_v1(
+    actor_context, consume_order, claim_token, 'fixture-draft', 'fixture-attempt', 'fixture-sale', 'fixture-conversion');
+  assert result @> '{"success": true, "changed": false, "idempotent": true}', result::text;
+  assert (select count(*) = 1 from ecommerce_order_events where event_type = 'order_converted_to_pos_sale');
+  assert (select status = 'consumed' from ecommerce_order_inventory_reservations where order_item_id = consume_item);
   assert (select stock = 0 and committed_stock = 0 and server_version = 8 from pos_products where id = 'fixture');
   assert (select count(*) = 1 from catalog_events where transition = 'consumed' and server_version = 8);
   assert (select count(*) = 8 from catalog_events);
