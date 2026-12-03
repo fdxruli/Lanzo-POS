@@ -244,10 +244,10 @@ if (process.argv.includes('--loy-credit-refund')) {
   if (process.argv.includes('--loy-fix-r2')) {
     const legacyDispatcher = await readFile(resolve(root, 'supabase/migrations/20261113185604_p0_layaway_cancel_requires_refunds.sql'), 'utf8');
     const dispatcherStart = legacyDispatcher.indexOf('CREATE OR REPLACE FUNCTION public.pos_execute_financial_operation_v1(');
-    const dispatcherRevoke = legacyDispatcher.indexOf('REVOKE ALL ON FUNCTION public.pos_execute_financial_operation_v1(', dispatcherStart);
-    assert.ok(dispatcherStart >= 0 && dispatcherRevoke > dispatcherStart,
+    const dispatcherEnd = legacyDispatcher.indexOf('\nCREATE OR REPLACE FUNCTION ', dispatcherStart);
+    assert.ok(dispatcherStart >= 0 && dispatcherEnd > dispatcherStart,
       'R2 must seed the exact effective production v1 dispatcher source');
-    await runSql('SET check_function_bodies = off;\n' + legacyDispatcher.slice(dispatcherStart, dispatcherRevoke),
+    await runSql('SET check_function_bodies = off;\n' + legacyDispatcher.slice(dispatcherStart, dispatcherEnd),
       'loy-fix-r2-effective-v1-dispatcher-fixture');
     await runFile(resolve(root, 'supabase/migrations/20261203213000_loy_fix_r2_financial_legacy_compat.sql'), 'loy-fix-r2-financial-legacy-migration');
   }
