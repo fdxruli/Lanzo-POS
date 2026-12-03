@@ -417,6 +417,7 @@ export default function SalesHistory({
   const periodLabel = formatSalesHistoryDateRange(dateRange, businessTimezone);
   const coverageLabel = `Solo página ${pageNumber}: ${filteredSales.length} de ${mainSales.length} registro(s) cargado(s) tras los filtros de consulta y locales`;
   const exportMetadata = {
+    isPharmacyBusiness,
     pageIndex: currentPageIndex,
     pageLoadedCount: mainSales.length,
     exportedCount: filteredSales.length,

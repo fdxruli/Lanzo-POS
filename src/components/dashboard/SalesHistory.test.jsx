@@ -55,6 +55,18 @@ class CapturedBlob {
 
 let createdBlob;
 
+const capturePrintHtml = () => {
+  const printWindow = {
+    document: { open: vi.fn(), write: vi.fn(), close: vi.fn() },
+    focus: vi.fn(),
+    print: vi.fn()
+  };
+  vi.spyOn(window, 'open').mockReturnValue(printWindow);
+  fireEvent.click(screen.getByRole('button', { name: 'Imprimir · página' }));
+  expect(printWindow.print).toHaveBeenCalledTimes(1);
+  return printWindow.document.write.mock.calls[0][0];
+};
+
 beforeEach(() => {
   createdBlob = null;
   vi.stubGlobal('Blob', CapturedBlob);
@@ -293,6 +305,12 @@ describe('SalesHistory filter clearing', () => {
     const exportedRows = parseCsv(createdBlob.content);
     expect(exportedRows.map((row) => row.venta_id)).toEqual(['sale-lab-a']);
     expect(exportedRows[0].filtros_aplicados).toContain('Laboratorio: Laboratorio A');
+    expect(exportedRows[0].laboratorios_históricos).toBe('Laboratorio A');
+    expect(exportedRows[0].productos).toBe('Laboratorio A: 1 × Producto A');
+    const html = capturePrintHtml();
+    expect(html).toContain('<th>Laboratorios históricos</th><th>Productos por laboratorio</th>');
+    expect(html).toContain('<td>Laboratorio A</td><td>Laboratorio A: 1 × Producto A</td>');
+    expect(html).not.toContain('Producto B');
   });
 
   it('keeps non-pharmacy sale details flat and ignores laboratory filters in page exports', () => {
@@ -333,5 +351,13 @@ describe('SalesHistory filter clearing', () => {
     const exportedRows = parseCsv(createdBlob.content);
     expect(exportedRows.map((row) => row.venta_id)).toEqual(['sale-lab-a', 'sale-lab-b']);
     expect(exportedRows[0].filtros_aplicados).not.toContain('Laboratorio');
+    expect(exportedRows.map((row) => row.productos)).toEqual(['1 × Producto A', '2 × Producto B']);
+    expect(exportedRows[0]).not.toHaveProperty('laboratorios_históricos');
+    expect(createdBlob.content).not.toMatch(/Laboratorio A|Laboratorio B|Laboratorio no verificable/);
+    const html = capturePrintHtml();
+    expect(html).toContain('<th>Productos (si están disponibles)</th>');
+    expect(html).toContain('<td>1 × Producto A</td>');
+    expect(html).toContain('<td>2 × Producto B</td>');
+    expect(html).not.toMatch(/Laboratorios históricos|Productos por laboratorio|Laboratorio A|Laboratorio B|Laboratorio no verificable/);
   });
 });
