@@ -32,6 +32,7 @@ writers = "\n".join([
     definition("ecommerce_reserve_order_item_stock"),
     definition("ecommerce_finalize_order_stock_reservations"),
     CANDIDATE.read_text(),
+    (ROOT / "supabase/tests/fixtures/loy-residual/ecommerce-create-order-effective.sql").read_text(),
     definition("ecommerce_order_reservation_lifecycle_trigger"),
     definition("ecommerce_require_fulfillment_reservation_trigger"),
     re.search(

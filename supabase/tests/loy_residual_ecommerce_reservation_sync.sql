@@ -1,5 +1,7 @@
 -- Deliberately minimal schema. The two inventory writer bodies come from migrations.
 create schema private;
+create schema extensions;
+create extension pgcrypto with schema extensions;
 create table ecommerce_orders (
   id uuid primary key, license_id uuid, portal_id uuid,
   stock_reservation_status text, stock_reservation_phase text,
@@ -8,7 +10,8 @@ create table ecommerce_orders (
   converted_sale_id text, converted_at timestamptz, pos_conversion_status text,
   pos_conversion_key text, pos_draft_status text, pos_draft_id text,
   pos_conversion_actor_ref text, pos_conversion_attempt_id text,
-  pos_conversion_sale_id text, pos_claim_token uuid, pos_visibility_status text
+  pos_conversion_sale_id text, pos_claim_token uuid, pos_visibility_status text,
+  idempotency_key text, metadata jsonb, whatsapp_phone text, whatsapp_message text
 );
 create table ecommerce_order_events (
   order_id uuid, portal_id uuid, license_id uuid, event_type text, actor_type text,
@@ -67,6 +70,20 @@ create function private.ecommerce_ensure_pos_preparing_fulfillment_v1(public.eco
 language sql as $$select '{}'::jsonb$$;
 create function private.broadcast_ecommerce_order_change_v1(uuid, uuid, text, text) returns void
 language plpgsql as $$begin return; end;$$;
+-- The public create-order replay branch uses a seeded portal and order.
+-- The unexecuted creation branch requires row types for configuration records.
+create table ecommerce_portals (id uuid primary key, license_id uuid, slug text);
+create table ecommerce_published_product_variants (id uuid primary key);
+create table ecommerce_published_option_groups (id uuid primary key);
+create table ecommerce_published_options (id uuid primary key);
+create function private.ecommerce_get_public_portal_by_slug(text) returns public.ecommerce_portals
+language sql as $$select p from public.ecommerce_portals p where p.slug = $1$$;
+create function private.ecommerce_public_error(text) returns jsonb
+language sql as $$select jsonb_build_object('success', false, 'errorCode', $1)$$;
+create function private.ecommerce_order_public_jsonb(public.ecommerce_orders) returns jsonb
+language sql as $$select jsonb_build_object('id', $1.id)$$;
+create function private.ecommerce_build_whatsapp_url(text, text) returns text
+language sql as $$select null::text$$;
 -- INSTALL WRITERS HERE
 do $test$
 declare
@@ -85,6 +102,9 @@ declare
   device_id uuid := gen_random_uuid();
   actor_context jsonb;
   result jsonb;
+  customer_payload jsonb := '{"name":"Reserva QA","phone":"9610000000","fulfillmentMethod":"pickup"}';
+  items_payload jsonb;
+  request_hash text;
 begin
   insert into ecommerce_orders (id, license_id, portal_id)
     values (order_id, tenant, portal), (second_order, tenant, portal);
@@ -103,6 +123,21 @@ begin
   assert (select stock = 1 and committed_stock = 1 and server_version = 2 from pos_product_batches where id = 'eligible');
   assert (select committed_stock = 0 from pos_product_batches where id = 'expired');
   assert (select count(*) = 2 from catalog_events where server_version = 2 and transition = 'reserved');
+
+  insert into ecommerce_portals values (portal, tenant, 'reserva-fixture');
+  items_payload := jsonb_build_array(jsonb_build_object('productId', publication, 'quantity', 1));
+  request_hash := encode(extensions.digest(
+    jsonb_build_object('customer', customer_payload, 'items', items_payload)::text, 'sha256'
+  ), 'hex');
+  update ecommerce_orders
+  set idempotency_key = 'public-replay', metadata = jsonb_build_object('priceAcceptanceHash', request_hash)
+  where id = order_id;
+  result := public.ecommerce_create_order('reserva-fixture', customer_payload, items_payload, 'public-replay');
+  assert result @> '{"success":true,"idempotent":true}' and result #>> '{order,id}' = order_id::text, result::text;
+  result := public.ecommerce_create_order('reserva-fixture', customer_payload || '{"name":"Different"}', items_payload, 'public-replay');
+  assert result @> '{"success":false,"errorCode":"ECOMMERCE_IDEMPOTENCY_CONFLICT"}', result::text;
+  assert (select count(*) = 1 from ecommerce_order_inventory_reservations where order_item_id = item_id);
+  assert (select count(*) = 2 from catalog_events);
 
   begin
     perform private.ecommerce_reserve_order_item_stock(second_item);

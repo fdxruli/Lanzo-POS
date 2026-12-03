@@ -35,6 +35,7 @@ on:
       - 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'
       - 'supabase/tests/loy_residual_ecommerce_reservation_sync.sql'
       - 'supabase/tests/loy_residual_reservation_race.sql'
+      - 'supabase/tests/fixtures/loy-residual/**'
       - 'scripts/supabase/loy-residual-reservation-pg.py'
       - 'supabase/migrations/**'
   workflow_dispatch:
