@@ -277,7 +277,19 @@ const getSaleTechnicalReference = (sale = {}) => readFirst(
   sale.id
 );
 
+const DEFAULT_FILTERS = {
+  query: '',
+  dateFrom: '',
+  dateTo: '',
+  paymentMethod: 'all',
+  paymentStatus: 'all',
+  status: 'all',
+  split: 'all'
+};
+
 export default function SalesHistory({
+  savedFilters,
+  onFiltersChange,
   sales,
   onDeleteSale,
   onArchiveSale,
@@ -304,15 +316,9 @@ export default function SalesHistory({
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [exportError, setExportError] = useState('');
   const [exportNotice, setExportNotice] = useState('');
-  const [filters, setFilters] = useState({
-    query: '',
-    dateFrom: '',
-    dateTo: '',
-    paymentMethod: 'all',
-    paymentStatus: 'all',
-    status: 'all',
-    split: 'all'
-  });
+  const [localFilters, setLocalFilters] = useState(DEFAULT_FILTERS);
+  const filters = savedFilters ?? localFilters;
+  const setFilters = onFiltersChange ?? setLocalFilters;
 
   const effectiveSource = source || reportSource || {};
   const effectiveIsCloudFinal = Boolean(isCloudFinal || effectiveSource.final === true || effectiveSource.mode === REPORT_SOURCE_MODES.CLOUD_FINAL);
@@ -424,7 +430,7 @@ export default function SalesHistory({
   };
 
   const updateFilter = (key, value) => {
-    setFilters((current) => ({ ...current, [key]: value }));
+    setFilters((current = DEFAULT_FILTERS) => ({ ...current, [key]: value }));
   };
 
   const toggleSplitView = async (sale) => {
@@ -636,6 +642,14 @@ export default function SalesHistory({
         </div>
       )}
 
+      {activeFilters.length > 0 && (
+        <button type="button" className="history-secondary-btn" onClick={() => {
+          setFilters(() => DEFAULT_FILTERS);
+          onLaboratoryChange?.('');
+        }}>
+          Limpiar filtros
+        </button>
+      )}
       <p className="history-filter-summary">
         <strong>Filtros aplicados:</strong> {activeFilters.length ? activeFilters.join(' · ') : 'Sin filtros'}
         {' '}<span>(el laboratorio se aplica antes de paginar; los demás filtros se aplican a los registros de esta página)</span>
@@ -718,6 +732,12 @@ export default function SalesHistory({
                                       {item.quantity}x {item.name}
                                     </span>
 
+                                    {getItemRecordedAmount(item) !== '' && (
+                                      <span> · Importe {formatCurrencyMXN(getItemRecordedAmount(item))}</span>
+                                    )}
+                                    {Number(item.discount_amount ?? item.discountAmount) > 0 && (
+                                      <span> · Descuento {formatCurrencyMXN(item.discount_amount ?? item.discountAmount)}</span>
+                                    )}
                                     {item.requiresPrescription && (
                                       <span className="prescription-tag">(Controlado)</span>
                                     )}
@@ -756,6 +776,23 @@ export default function SalesHistory({
                           })}
                         </div>
                       </details>
+                    )}
+
+                    {Array.isArray(sale.payments) && sale.payments.length > 0 && (
+                      <ul aria-label="Pagos registrados">
+                        {sale.payments.map((payment, index) => {
+                          const received = payment.received_amount ?? payment.receivedAmount;
+                          const change = payment.change_amount ?? payment.changeAmount;
+                          return (
+                            <li key={payment.id || index}>
+                              {getPaymentLabel({ paymentMethod: payment.method ?? payment.paymentMethod }) || 'Medio sin especificar'}
+                              {payment.amount !== null && payment.amount !== undefined && <> · Aplicado {formatCurrencyMXN(payment.amount)}</>}
+                              {received !== null && received !== undefined && <> · Recibido {formatCurrencyMXN(received)}</>}
+                              {change !== null && change !== undefined && <> · Cambio {formatCurrencyMXN(change)}</>}
+                            </li>
+                          );
+                        })}
+                      </ul>
                     )}
 
                     <div className="card-mini-stats sales-history-mini-stats sales-history-mini-stats--nested">

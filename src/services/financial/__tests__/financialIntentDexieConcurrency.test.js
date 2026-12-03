@@ -244,9 +244,17 @@ describe('financial intent real Dexie fencing', () => {
     expect(runtime.rpcCalls.some(({ name }) => name === 'pos_execute_financial_operation_v2')).toBe(false);
   });
 
-  it.each(['P0001', 'NETWORK_ERROR'])('releases a rejected checkout only with exact server rollback evidence (%s)', async (code) => {
+  it.each([
+    ['P0001', 'customer_rollback'],
+    ['NETWORK_ERROR', null],
+    ['P0001', 'discount_rollback'],
+    ['P0001', null]
+  ])('verifies exact server rollback evidence (%s, %s)', async (code, reason) => {
     const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
-    const rejection = process.env.LOY_FIN01_SQL_REJECTION
+    const discountRejection = code === 'P0001' && reason !== 'customer_rollback';
+    const rejection = discountRejection
+      ? { code, message: 'DISCOUNT_REASON_REQUIRED', details: reason ? 'LOY_CHECKOUT_DISCOUNT_PRE_EFFECT_ROLLBACK_V1' : null }
+      : process.env.LOY_FIN01_SQL_REJECTION
       ? JSON.parse(readFileSync(process.env.LOY_FIN01_SQL_REJECTION, 'utf8'))
       : { code: 'P0001', message: 'CASHIER_CUSTOMER_UNAVAILABLE', details: 'LOY_CASHIER_CUSTOMER_PRE_EFFECT_ROLLBACK_V1' };
     runtime.execute.mockRejectedValueOnce(code === 'P0001' ? rejection : { ...rejection, code });
@@ -260,8 +268,8 @@ describe('financial intent real Dexie fencing', () => {
     const storedOrder = await runtime.database.table('sales').get(orderId);
     const storedIntent = await getFinancialIntent(intent.id);
     const activeIntents = await checkoutIntentsForOrder(runtime.database.table('financial_intents'), orderId);
-    if (code === 'P0001') {
-      expect(release).toEqual({ outcome: 'released', reason: 'customer_rollback' });
+    if (reason) {
+      expect(release).toEqual({ outcome: 'released', reason });
       expect(storedOrder.isLockedForCheckout).toBe(false);
       expect(storedIntent).toMatchObject({ status: 'ABORTED', lastReceiptStatus: 'SERVER_ROLLBACK', idempotencyKey: intent.idempotencyKey });
       expect(activeIntents).toEqual([]);

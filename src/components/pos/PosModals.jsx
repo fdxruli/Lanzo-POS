@@ -32,6 +32,7 @@ export default function PosModals({
 
     const {
         order,
+        allowMixed = false,
         total,
         saleDiscount,
         customer,
@@ -94,6 +95,7 @@ export default function PosModals({
                 onClose={dismissActiveModal}
                 onConfirm={handleProcessOrder}
                 total={total}
+                allowMixed={Boolean(allowMixed && !tableName)}
             />
 
             <SplitBillModal

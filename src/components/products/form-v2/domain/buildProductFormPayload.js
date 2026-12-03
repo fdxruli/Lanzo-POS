@@ -59,6 +59,9 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
   const unitCost = saleMode === 'fractioned'
     ? calculateFractionedUnitCost({ purchaseCost: conversionFactor.purchaseCost, factor: conversionFactor.factor })
     : toNumber(values.cost);
+  const enteredCost = saleMode === 'fractioned' ? values.conversionFactor?.purchaseCost : values.cost;
+  metadata.catalog_cost_recorded = enteredCost !== null && enteredCost !== undefined && String(enteredCost).trim() !== ''
+    && Number.isFinite(Number(enteredCost));
   const trackStock = Boolean(values.trackStock) && !(activeRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE && values.restaurantType === 'dish');
   const expiration = trackStock ? normalizeExpirationFields(values) : normalizeExpirationFields({ expirationMode: 'NONE' });
   const stock = isEditing ? (productToEdit.stock ?? 0) : (trackStock && !hasVariants ? toNumber(values.stock) : 0);

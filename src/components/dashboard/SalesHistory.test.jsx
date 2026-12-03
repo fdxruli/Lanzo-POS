@@ -211,3 +211,53 @@ describe('SalesHistory visible-page export', () => {
     expect(createdBlob.content).toContain('America/Merida');
   });
 });
+
+describe('SalesHistory filter clearing', () => {
+  it('clears the laboratory query together with saved local filters', () => {
+    const onFiltersChange = vi.fn();
+    const onLaboratoryChange = vi.fn();
+    render(
+      <SalesHistory
+        sales={[]}
+        source={{ mode: 'local', local: ['sales'] }}
+        laboratories={[{ id: 'lab-a', name: 'Laboratorio A', isActive: false }]}
+        laboratoryId="lab-a"
+        savedFilters={{ query: 'F-001', dateFrom: '', dateTo: '', paymentMethod: 'all', paymentStatus: 'all', status: 'all', split: 'all' }}
+        onFiltersChange={onFiltersChange}
+        onLaboratoryChange={onLaboratoryChange}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Limpiar filtros' }));
+
+    expect(onLaboratoryChange).toHaveBeenCalledWith('');
+    const update = onFiltersChange.mock.calls[0][0];
+    expect(update({ query: 'F-001', dateFrom: '', dateTo: '', paymentMethod: 'all', paymentStatus: 'all', status: 'all', split: 'all' }))
+      .toEqual({ query: '', dateFrom: '', dateTo: '', paymentMethod: 'all', paymentStatus: 'all', status: 'all', split: 'all' });
+  });
+
+  it('groups a multi-laboratory ticket by lines without repeating its sale total', () => {
+    const { container } = render(
+      <SalesHistory
+        sales={[{
+          id: 'multi-lab-sale', folio: 'F-MULTI', timestamp: '2026-11-07T10:00:00.000Z',
+          status: 'closed', total: 30,
+          items: [
+            { id: 'line-a', lineId: 'line-a', name: 'Producto A', quantity: 1, price: 10, exactTotal: 10,
+              laboratoryIdSnapshot: 'lab-a', laboratoryNameSnapshot: 'Laboratorio A', laboratorySnapshotSource: 'operation_snapshot' },
+            { id: 'line-b', lineId: 'line-b', name: 'Producto B', quantity: 1, price: 20, exactTotal: 20,
+              laboratoryIdSnapshot: 'lab-b', laboratoryNameSnapshot: 'Laboratorio B', laboratorySnapshotSource: 'operation_snapshot' }
+          ]
+        }]}
+        source={{ mode: 'local', local: ['sales'] }}
+        laboratories={[{ id: 'lab-a', name: 'Laboratorio A' }, { id: 'lab-b', name: 'Laboratorio B' }]}
+      />
+    );
+
+    const laboratoryGroups = container.querySelectorAll('.sales-history-laboratory-group');
+    expect(laboratoryGroups).toHaveLength(2);
+    expect(laboratoryGroups[0]).toHaveTextContent('Laboratorio A');
+    expect(laboratoryGroups[1]).toHaveTextContent('Laboratorio B');
+    expect(container.querySelectorAll('.sale-total-label')).toHaveLength(1);
+  });
+});

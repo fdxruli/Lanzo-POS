@@ -194,5 +194,155 @@ const identityResult = await runFile(resolve(root, 'supabase/tests/loy_00_2_clou
 const rejection = identityResult.split('\n').find(line => line.trim().startsWith('{'));
 assert.ok(rejection, 'FIN01 v2 must emit the PostgreSQL rejection');
 await writeFile(join(evidence, 'loy-v2-rejection.json'), JSON.stringify(JSON.parse(rejection)));
+if (process.argv.includes('--loy-fix-prod')) {
+  const bridge = await readFile(resolve(root, 'supabase/migrations/20261102065554_restaurant_cloud_transition_bridge_v1.sql'), 'utf8');
+  const credit = await readFile(resolve(root, 'supabase/migrations/20261108051235_lanzo_staff_credit_sales_permission_stage_5a.sql'), 'utf8');
+  const candidate = await readFile(resolve(root, 'supabase/migrations/20261202220000_loy_fix_prod_checkout_discount.sql'), 'utf8');
+  const slice = (source, start, end) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from + start.length);
+    assert.ok(from >= 0 && to > from, 'Missing LOY-FIX-PROD fixture source boundary');
+    return source.slice(from, to);
+  };
+  const authorizer = functionSources.find(source =>
+    source.startsWith('CREATE OR REPLACE FUNCTION private.r2b_authorize_sale_financial_request_v1(')
+  );
+  assert.ok(authorizer);
+  const bridgeAdmission = "perform private.enter_restaurant_financial_transition_write_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,jsonb_build_object('sale',p_sale));";
+  const productionAuthorizer = authorizer.replace('\nbegin\n', `\nbegin\n  ${bridgeAdmission}\n`);
+  await runSql('SET check_function_bodies = off;\n'
+    + slice(bridge, 'create table private.restaurant_cloud_contract_state', 'create table private.restaurant_admin_activation')
+    + slice(bridge, 'create function private.enter_restaurant_financial_transition_write_v1', 'create function private.pr352_r6_outer_begin_position_v1')
+    + productionAuthorizer + ';\n'
+    + slice(credit, 'create or replace function private.assert_pos_credit_sale_permission', 'do $financial_authorizer$')
+    + slice(credit, 'do $financial_authorizer$', 'commit;')
+    + slice(protocolMigration, 'create or replace function private.pos_fin01_create_credit_rate_limited_v2', 'do $dispatcher$')
+    + slice(candidate, 'do $migration$', 'do $history$'), 'loy-fix-prod-checkout-migration');
+
+  const mapperBundle = join(evidence, 'loy-fix-prod-mapper.mjs');
+  const { build } = await import('esbuild');
+  await build({
+    entryPoints: [resolve(root, 'scripts/qa/financial-checkout/loy-fix-prod-mapper.mjs')],
+    bundle: true, format: 'esm', platform: 'node', outfile: mapperBundle
+  });
+  const { stdout } = await exec(process.execPath, [mapperBundle]);
+  const mappedPayloads = JSON.stringify(JSON.parse(stdout));
+  assert.ok(!mappedPayloads.includes('$payload$'));
+  const writerTest = await readFile(resolve(root, 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'), 'utf8');
+  const writerResult = await runSql(writerTest.replace('@@MAPPED_CHECKOUTS@@', () => mappedPayloads), 'loy-fix-prod-checkout-writer');
+  assert.match(writerResult, /ROLLBACK/);
+}
+if (process.argv.includes('--loy-credit-refund')) {
+  const historical = await readFile(resolve(root, 'supabase/migrations/20261022135915_fin01_historical_credit_owner_authorization.sql'), 'utf8');
+  await runSql(historical.slice(historical.indexOf('create table private.pos_historical_credit_authorizations'), historical.indexOf('create function private.canonical_historical_credit_manifest_v1')), 'loy-refund-historical-tables');
+  const paymentPermission = await readFile(resolve(root, 'supabase/migrations/20261108074334_lanzo_staff_customer_payments_permission_stage_5b.sql'), 'utf8');
+  const start = paymentPermission.indexOf('create or replace function private.assert_customer_payment_permission');
+  await runSql(paymentPermission.slice(start, paymentPermission.indexOf('alter function private.assert_customer_payment_permission', start)), 'loy-refund-payment-permission');
+  await runSql(runtimeStatements('create or replace function public.pos_record_customer_payment_v2(', 'create or replace function private.pos_fin01_create_credit_rate_limited_v2('), 'loy-refund-payment-v2');
+  await runFile(resolve(root, 'supabase/tests/fixtures/loy-credit-reversal/effective-writers.sql'), 'loy-refund-effective-writers');
+  await runFile(resolve(root, 'supabase/migrations/20261203055210_loy_credit_allocation_reversal_v1.sql'), 'loy-refund-migration');
+  await runFile(resolve(root, 'supabase/tests/loy_credit_allocation_reversal_test.sql'), 'loy-credit-refund');
+}
+if (process.argv.includes('--loy-reservation-conversion')) {
+  const migrations = resolve(root, 'supabase/migrations');
+  const first = await readFile(join(migrations, '20260910030440_ecommerce_phase3_stock_reservations.sql'), 'utf8');
+  const model = await readFile(join(migrations, '20260715190958_ecom_products_model_1.sql'), 'utf8');
+  const foundation = await readFile(join(migrations, '20260710023642_ecom_db_1_portal_foundation.sql'), 'utf8');
+  const orderEvents = foundation.indexOf('create table if not exists public.ecommerce_order_events');
+  const tracking = await readFile(join(migrations, '20260712235439_ecom_orders_2_tracking_schema.sql'), 'utf8');
+  const wholesale = await readFile(join(migrations, '20260725081822_ecom_business_capabilities_wholesale_1.sql'), 'utf8');
+  const tiers = wholesale.indexOf('create table if not exists public.ecommerce_published_wholesale_tiers');
+  const variants = model.indexOf('create table if not exists public.ecommerce_published_product_variants');
+  const holds = await readFile(join(migrations, '20260910075733_ecommerce_phase3_fulfillment_reservation_hold_r1.sql'), 'utf8');
+  const conversion = await readFile(join(migrations, '20260713061218_ecom_orders_2_3_pos_preparation_fulfillment_sync.sql'), 'utf8');
+  const errors = await readFile(join(migrations, '20260713011641_ecom_orders_2_1_terminal_fulfillment_policy.sql'), 'utf8');
+  const notifications = await readFile(join(migrations, '20260710174725_ecom_rpc_2_order_management.sql'), 'utf8');
+  const definition = (source, name) => {
+    const start = source.indexOf('create or replace function private.' + name + '(');
+    assert.ok(start >= 0, name);
+    const body = source.slice(start);
+    const delimiter = body.match(/\bas (\$\w*\$)/i)[1];
+    return body.slice(0, body.indexOf(delimiter + ';') + delimiter.length + 1);
+  };
+  await runSql([
+    'begin;',
+    foundation.slice(orderEvents, foundation.indexOf('\n);', orderEvents) + 3),
+    ...['tracking_keys','tracking_tokens','fulfillment_events'].map(name => {
+      const index = tracking.indexOf('create table if not exists private.ecommerce_order_' + name);
+      return tracking.slice(index, tracking.indexOf('\n);', index) + 3);
+    }),
+    wholesale.slice(tiers, wholesale.indexOf('\n);', tiers) + 3),
+    model.slice(variants, model.indexOf('\n);', variants) + 3),
+    first.slice(first.indexOf('create table if not exists public.ecommerce_order_inventory_reservations'),
+      first.indexOf('\n);', first.indexOf('create table if not exists public.ecommerce_order_inventory_reservation_events')) + 3),
+    "alter table public.ecommerce_order_inventory_reservations add column reservation_phase text, add column fulfillment_hold_expires_at timestamptz;",
+    ...['ecommerce_reservation_feature_enabled', 'ecommerce_record_reservation_event'].map(name => definition(first,name)),
+    ...['ecommerce_reserve_order_item_stock', 'ecommerce_finalize_order_stock_reservations'].map(name => definition(holds,name)),
+    definition(conversion,'ecommerce_ensure_pos_preparing_fulfillment_v1'),
+    definition(conversion,'ecommerce_complete_pos_conversion_authorized_v1'),
+    definition(errors,'ecommerce_orders_error_v1'),
+    definition(notifications,'broadcast_ecommerce_order_change_v1'),
+    'commit;'
+  ].join('\n'), 'loy-reservation-conversion-base');
+  await runFile(join(migrations, '20261203041351_loy_fix_residual_ecommerce_reservation_sync.sql'), 'loy-reservation-sync-migration');
+  await runFile(resolve(root, 'supabase/tests/loy_residual_reservation_sale_test.sql'), 'loy-reservation-sale');
+}
+if (process.argv.includes('--loy-credit-refund')) {
+  // The preceding tests roll back. Seed the same isolated data for two real connections.
+  const refundFixture = await readFile(resolve(root, 'supabase/tests/loy_credit_allocation_reversal_test.sql'), 'utf8');
+  const seedEnd = refundFixture.indexOf("  begin\n    perform pg_temp.loy_fin01('customer.allocation_refund','refund-test-closed'");
+  const helperStart = refundFixture.indexOf('create function pg_temp.loy_fin01');
+  const helperEnd = refundFixture.indexOf('do $test$');
+  assert.ok(seedEnd > helperEnd && helperEnd > helperStart && helperStart > 0);
+  await runSql(refundFixture.slice(0, seedEnd) + 'end;\n$test$;\ncommit;', 'loy-refund-concurrency-seed');
+  const helper = refundFixture.slice(helperStart, helperEnd);
+  const refundRequest = (saleId) => `jsonb_build_object('sale_id','${saleId}', 'payment_id',
+    (select id from pos_customer_ledger where idempotency_key='refund-test-payment'),
+    'reason','Concurrent test','cash_session_id','refund-cash')`;
+  const refundCall = (key, saleId) => `select pg_temp.loy_fin01('customer.allocation_refund','${key}',${refundRequest(saleId)});`;
+  const overlap = async (label, winner, competitor, rejection = null) => {
+    const winnerFile = join(evidence, label + '-winner.sql');
+    const otherFile = join(evidence, label + '-competitor.sql');
+    const app = (role) => `loy-${label}-${role}`;
+    const sql = (role, action, hold) => [
+      'begin;', `set application_name='${app(role)}';`, helper, action, hold ? 'select pg_sleep(6);' : '', 'commit;'
+    ].join('\n');
+    await writeFile(winnerFile, sql('winner', winner, true));
+    await writeFile(otherFile, sql('competitor', competitor, false));
+    const first = start(winnerFile);
+    assert.ok(await waitFor(`select count(*) from pg_stat_activity where application_name='${app('winner')}' and wait_event='PgSleep'`, '1'), label + ' did not hold the writer lock');
+    const second = start(otherFile);
+    assert.ok(await waitFor(`select count(*) from pg_stat_activity where application_name='${app('competitor')}' and wait_event_type='Lock'`, '1'), label + ' did not overlap');
+    const [committed, candidate] = await Promise.all([first, second]);
+    assert.equal(committed.code, 0, committed.err);
+    if (rejection) {
+      assert.notEqual(candidate.code, 0);
+      assert.match(candidate.err, rejection);
+    } else {
+      assert.equal(candidate.code, 0, candidate.err);
+    }
+    await writeFile(join(evidence, label + '.json'), JSON.stringify({ committed, candidate }, null, 2));
+  };
+  await overlap('allocation-replay', refundCall('race-allocation','refund-sale'), refundCall('race-allocation','refund-sale'));
+  assert.equal(await query("select count(*) from pos_customer_ledger where sale_id='refund-sale' and reference_type='credit_allocation_refund_v1'"), '1');
+  assert.equal(await query("select expected_cash_total from pos_cash_sessions where id='refund-cash'"), '70');
+  const incoming = `select public.pos_record_customer_payment_v2('lab-license-a','lab-device-a','lab-device-token-a',
+    'lab-admin-session','refund-customer',5,'tarjeta',null,'Concurrent payment',
+    '[{"sale_id":"refund-sale","amount_applied":5}]','race-new-abono',
+    '{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1"]}');`;
+  await overlap('payment-vs-cancel', incoming,
+    `select pg_temp.loy_fin01('sale.credit_cancel_refunded','race-cancel',
+      '{"sale_id":"refund-sale","reason":"Concurrent cancellation","cash_session_id":"refund-cash"}');`,
+    /SALE_HAS_SUBSEQUENT_CUSTOMER_PAYMENTS/);
+  assert.equal(await query("select status from pos_sales where id='refund-sale'"), 'closed');
+  assert.equal(await query("select count(*) from pos_financial_operations where idempotency_key='race-cancel'"), '0');
+  await overlap('close-vs-refund',
+    `select pg_temp.loy_fin01('cash.close','race-close-till',jsonb_build_object(
+      'cash_session_id','refund-cash','closing_counted_amount',70,'next_shift_fund',0,
+      'expected_version',(select server_version from pos_cash_sessions where id='refund-cash')));`,
+    refundCall('race-closed','refund-sister'), /CREDIT_REFUND_CASH_NOT_AUTHORIZED/);
+  assert.equal(await query("select status from pos_cash_sessions where id='refund-cash'"), 'closed');
+  assert.equal(await query("select count(*) from pos_customer_ledger where sale_id='refund-sister' and reference_type='credit_allocation_refund_v1'"), '0');
+}
 await writeFile(join(evidence,'result.json'),JSON.stringify({endpoint,normal:'18|1|1|1|1|paid|delivered|true',split:'18|2|2|2|2|paid|delivered|true',simultaneous,partial_credit:'20-5=15; reversed to 0',status:'PASS_FOR_EXECUTED_CASES'},null,2));
 process.stdout.write('PR338 real financial lab: executed assertions passed; see evidence directory.\n');

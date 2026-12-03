@@ -14,6 +14,7 @@ import { executeSaleTransactionSafe, loadData, loadMultipleData, queryBatchesByP
 import { calculatePricingDetails } from '../../../src/services/pricingLogic';
 import { roundCurrency } from '../../../src/services/utils';
 import { useAppStore } from '../../../src/store/useAppStore';
+import { withOrderTotals } from '../../../src/services/sales/orderTotals';
 import { useActiveOrders } from '../../../src/hooks/pos/useActiveOrders';
 import { supabaseClient } from '../../../src/services/supabase';
 import { posSyncOrchestrator } from '../../../src/services/sync/posSyncOrchestrator';
@@ -39,6 +40,7 @@ const createFinancialQaTransport = () => {
   const shadowAttempts = new Map();
   const remoteShadow = new Map();
   let loseNextCloudResponse = false;
+  let rejectNextDiscount = false;
   let financialReceiptAvailable = false;
   const envelope = (name, args, payload, operationType = null) => ({
     contract_version: 2,
@@ -66,6 +68,21 @@ const createFinancialQaTransport = () => {
         success: false, code: 'IDEMPOTENCY_CONFLICT'
       }, args.p_operation_type), error: null };
     }
+    dispatches.push({
+      saleId: localSaleId,
+      idempotencyKey: args.p_idempotency_key,
+      requestHash: args.p_request_hash,
+      operationType: args.p_operation_type,
+      request: structuredClone(request)
+    });
+    if (!prior && rejectNextDiscount) {
+      rejectNextDiscount = false;
+      return { data: null, error: {
+        code: 'P0001',
+        message: 'DISCOUNT_REASON_REQUIRED',
+        details: 'LOY_CHECKOUT_DISCOUNT_PRE_EFFECT_ROLLBACK_V1'
+      } };
+    }
     const result = prior?.result || (() => {
       const remoteId = `remote-${localSaleId}`;
       const sale = {
@@ -89,13 +106,6 @@ const createFinancialQaTransport = () => {
       return { success: true, sale, items, payments };
     })();
     remoteFinancial.set(args.p_idempotency_key, { hash: args.p_request_hash, result });
-    dispatches.push({
-      saleId: localSaleId,
-      idempotencyKey: args.p_idempotency_key,
-      requestHash: args.p_request_hash,
-      operationType: args.p_operation_type,
-      request: structuredClone(request)
-    });
     if (loseNextCloudResponse) {
       loseNextCloudResponse = false;
       return { data: null, error: new TypeError('Failed to fetch') };
@@ -187,6 +197,7 @@ const createFinancialQaTransport = () => {
   };
   return {
     rpc,
+    armDiscountRejection: () => { rejectNextDiscount = true; },
     armCloudResponseLoss: () => { loseNextCloudResponse = true; },
     setFinancialReceiptAvailable: (value) => { financialReceiptAvailable = Boolean(value); },
     snapshot: () => ({
@@ -343,6 +354,21 @@ async function boot() {
       if (!first?.success || !second?.success) return { success: false, code: 'ORDER_B_ITEM_ADD_FAILED' };
       state().updateOrder(id, { customerId: 'qa-customer', customer: { id: 'qa-customer', name: 'Cliente QA' } });
       return { success: true, id };
+    },
+    armDiscountRejection() { transport?.armDiscountRejection(); },
+    setQaDiscount(enabled) {
+      const id = state().currentOrderId;
+      const order = state().activeOrders.get(id);
+      if (!order || order.isLockedForCheckout) throw new Error('QA discount needs a writable order');
+      state().updateOrder(id, withOrderTotals({
+        ...order,
+        saleDiscount: enabled ? { type: 'amount', value: 10, amount: 10, reason: 'Motivo QA' } : null
+      }));
+    },
+    async loadProtectedOrder(id) {
+      await state().loadOrdersFromDB();
+      const loaded = await state().loadOpenOrder(id);
+      if (!loaded?.success) throw new Error('Protected order did not hydrate');
     },
     armCloudResponseLoss() { transport?.armCloudResponseLoss(); },
     restoreFinancialReceipt() { transport?.setFinancialReceiptAvailable(true); },

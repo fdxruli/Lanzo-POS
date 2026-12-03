@@ -35,7 +35,8 @@ export default function NotificationBell({
   className = '',
   showLabel = false,
   onOpen,
-  localOnly = false
+  localOnly = false,
+  renderCloudDrawer = true
 }) {
   const navigate = useNavigate();
   const actorAccess = useActorAccess();
@@ -300,6 +301,7 @@ export default function NotificationBell({
 
   if (localOnly) return null;
   if (!cloudEnabled || notificationsAccessDenied) {
+    if (!renderCloudDrawer) return null;
     const restrictedDrawer = <NotificationCenterDrawer isOpen={isOpen} onClose={closeNotificationCenter} />;
     return typeof document === 'undefined' ? restrictedDrawer : createPortal(restrictedDrawer, document.body);
   }
@@ -390,7 +392,7 @@ export default function NotificationBell({
         )}
       </button>
 
-      {typeof document === 'undefined' ? drawer : createPortal(drawer, document.body)}
+      {renderCloudDrawer && (typeof document === 'undefined' ? drawer : createPortal(drawer, document.body))}
     </>
   );
 }
