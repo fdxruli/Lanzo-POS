@@ -58,10 +58,10 @@ begin
   if cash.id is null or cash.status is distinct from 'open'
     or cash.actor_key is distinct from private.resolve_cash_actor_key(p_context)
     or cash.cash_station_id is distinct from station then
-    raise exception 'CREDIT_REFUND_CASH_NOT_AUTHORIZED';
+    raise exception 'CREDIT_REFUND_CASH_NOT_AUTHORIZED' using errcode = 'P0001', detail = 'LOY_CREDIT_REFUND_PRE_EFFECT_ROLLBACK_V1';
   end if;
   if cash.expected_cash_total is null or cash.expected_cash_total < p_amount then
-    raise exception 'CREDIT_REFUND_CASH_INSUFFICIENT';
+    raise exception 'CREDIT_REFUND_CASH_INSUFFICIENT' using errcode = 'P0001', detail = 'LOY_CREDIT_REFUND_PRE_EFFECT_ROLLBACK_V1';
   end if;
   return cash;
 end;

@@ -287,5 +287,62 @@ if (process.argv.includes('--loy-reservation-conversion')) {
   await runFile(join(migrations, '20261203041351_loy_fix_residual_ecommerce_reservation_sync.sql'), 'loy-reservation-sync-migration');
   await runFile(resolve(root, 'supabase/tests/loy_residual_reservation_sale_test.sql'), 'loy-reservation-sale');
 }
+if (process.argv.includes('--loy-credit-refund')) {
+  // The preceding tests roll back. Seed the same isolated data for two real connections.
+  const refundFixture = await readFile(resolve(root, 'supabase/tests/loy_credit_allocation_reversal_test.sql'), 'utf8');
+  const seedEnd = refundFixture.indexOf("  begin\n    perform pg_temp.loy_fin01('customer.allocation_refund','refund-test-closed'");
+  const helperStart = refundFixture.indexOf('create function pg_temp.loy_fin01');
+  const helperEnd = refundFixture.indexOf('do $test$');
+  assert.ok(seedEnd > helperEnd && helperEnd > helperStart && helperStart > 0);
+  await runSql(refundFixture.slice(0, seedEnd) + 'end;\n$test$;\ncommit;', 'loy-refund-concurrency-seed');
+  const helper = refundFixture.slice(helperStart, helperEnd);
+  const refundRequest = (saleId) => `jsonb_build_object('sale_id','${saleId}', 'payment_id',
+    (select id from pos_customer_ledger where idempotency_key='refund-test-payment'),
+    'reason','Concurrent test','cash_session_id','refund-cash')`;
+  const refundCall = (key, saleId) => `select pg_temp.loy_fin01('customer.allocation_refund','${key}',${refundRequest(saleId)});`;
+  const overlap = async (label, winner, competitor, rejection = null) => {
+    const winnerFile = join(evidence, label + '-winner.sql');
+    const otherFile = join(evidence, label + '-competitor.sql');
+    const app = (role) => `loy-${label}-${role}`;
+    const sql = (role, action, hold) => [
+      'begin;', `set application_name='${app(role)}';`, helper, action, hold ? 'select pg_sleep(6);' : '', 'commit;'
+    ].join('\n');
+    await writeFile(winnerFile, sql('winner', winner, true));
+    await writeFile(otherFile, sql('competitor', competitor, false));
+    const first = start(winnerFile);
+    assert.ok(await waitFor(`select count(*) from pg_stat_activity where application_name='${app('winner')}' and wait_event='PgSleep'`, '1'), label + ' did not hold the writer lock');
+    const second = start(otherFile);
+    assert.ok(await waitFor(`select count(*) from pg_stat_activity where application_name='${app('competitor')}' and wait_event_type='Lock'`, '1'), label + ' did not overlap');
+    const [committed, candidate] = await Promise.all([first, second]);
+    assert.equal(committed.code, 0, committed.err);
+    if (rejection) {
+      assert.notEqual(candidate.code, 0);
+      assert.match(candidate.err, rejection);
+    } else {
+      assert.equal(candidate.code, 0, candidate.err);
+    }
+    await writeFile(join(evidence, label + '.json'), JSON.stringify({ committed, candidate }, null, 2));
+  };
+  await overlap('allocation-replay', refundCall('race-allocation','refund-sale'), refundCall('race-allocation','refund-sale'));
+  assert.equal(await query("select count(*) from pos_customer_ledger where sale_id='refund-sale' and reference_type='credit_allocation_refund_v1'"), '1');
+  assert.equal(await query("select expected_cash_total from pos_cash_sessions where id='refund-cash'"), '70');
+  const incoming = `select public.pos_record_customer_payment_v2('lab-license-a','lab-device-a','lab-device-token-a',
+    'lab-admin-session','refund-customer',5,'tarjeta',null,'Concurrent payment',
+    '[{"sale_id":"refund-sale","amount_applied":5}]','race-new-abono',
+    '{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1"]}');`;
+  await overlap('payment-vs-cancel', incoming,
+    `select pg_temp.loy_fin01('sale.credit_cancel_refunded','race-cancel',
+      '{"sale_id":"refund-sale","reason":"Concurrent cancellation","cash_session_id":"refund-cash"}');`,
+    /SALE_HAS_SUBSEQUENT_CUSTOMER_PAYMENTS/);
+  assert.equal(await query("select status from pos_sales where id='refund-sale'"), 'closed');
+  assert.equal(await query("select count(*) from pos_financial_operations where idempotency_key='race-cancel'"), '0');
+  await overlap('close-vs-refund',
+    `select pg_temp.loy_fin01('cash.close','race-close-till',jsonb_build_object(
+      'cash_session_id','refund-cash','closing_counted_amount',70,'next_shift_fund',0,
+      'expected_version',(select server_version from pos_cash_sessions where id='refund-cash')));`,
+    refundCall('race-closed','refund-sister'), /CREDIT_REFUND_CASH_NOT_AUTHORIZED/);
+  assert.equal(await query("select status from pos_cash_sessions where id='refund-cash'"), 'closed');
+  assert.equal(await query("select count(*) from pos_customer_ledger where sale_id='refund-sister' and reference_type='credit_allocation_refund_v1'"), '0');
+}
 await writeFile(join(evidence,'result.json'),JSON.stringify({endpoint,normal:'18|1|1|1|1|paid|delivered|true',split:'18|2|2|2|2|paid|delivered|true',simultaneous,partial_credit:'20-5=15; reversed to 0',status:'PASS_FOR_EXECUTED_CASES'},null,2));
 process.stdout.write('PR338 real financial lab: executed assertions passed; see evidence directory.\n');

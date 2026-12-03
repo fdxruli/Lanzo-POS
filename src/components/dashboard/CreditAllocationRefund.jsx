@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { salesCloudRepository } from '../../services/salesCloud/salesCloudRepository';
 import { getLicenseKeyFromDetails } from '../../services/sync/syncConstants';
+import { showMessageModal } from '../../services/utils';
 import { useAppStore } from '../../store/useAppStore';
 
 const money = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
@@ -50,15 +51,26 @@ export default function CreditAllocationRefund({ saleId, actorHandle, onCancelle
       actorHandle.assertCurrent('refunds');
       if (!active.current) return;
       if (result.response?.success === true) {
-        setReceipt(result.response.refund?.id || result.response.cancellation?.id || result.intentId);
-        if (!allocation) onCancelled();
+        const receiptId = result.response.refund?.id || result.response.cancellation?.id || result.intentId;
+        if (allocation) {
+          setReceipt(receiptId);
+        } else {
+          onCancelled();
+          showMessageModal(`Cancelación de crédito confirmada. Recibo ${receiptId}.`);
+        }
       } else {
         setMessage(result.outcome === 'awaiting_refund_confirmation'
           ? 'Hay una operación preparada. Confirma con el mismo motivo y caja para continuar.'
           : 'Resultado pendiente. Vuelve a verificar el recibo de esta operación.');
       }
     } catch (error) {
-      if (active.current) setMessage(error?.message || 'No se pudo confirmar la operación.');
+      if (active.current) {
+        const cashMessage = {
+          CREDIT_REFUND_CASH_NOT_AUTHORIZED: 'Abre una caja propia antes de volver a confirmar.',
+          CREDIT_REFUND_CASH_INSUFFICIENT: 'La caja actual no tiene efectivo suficiente para esta devolución.'
+        }[error?.message];
+        setMessage(cashMessage || error?.message || 'No se pudo confirmar la operación.');
+      }
     } finally {
       busy.current = false;
       if (active.current) {

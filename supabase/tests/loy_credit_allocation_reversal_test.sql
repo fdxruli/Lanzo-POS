@@ -30,6 +30,7 @@ declare
   old_cash jsonb;
   response jsonb;
   bad_digest text;
+  rejection_detail text;
   contract constant jsonb := '{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1"]}';
 begin
   insert into business_profiles(license_id,business_name,business_type) values (tenant,'Synthetic Pharmacy',array['farmacia']::business_category[])
@@ -56,6 +57,25 @@ begin
   select id into strict payment_id from pos_customer_ledger where license_id=tenant and customer_id='refund-customer'
     and idempotency_key='refund-test-payment';
   assert (select debt = 110 from pos_customers where id='refund-customer');
+  begin
+    -- The explicitly selected original session is valid while still open.
+    response := pg_temp.loy_fin01('customer.allocation_refund','refund-test-original-open',
+      jsonb_build_object('sale_id','refund-sale','payment_id',payment_id,'cash_session_id','lab-cash-a','reason','Fixture original till'));
+    assert response #>> '{refund,cash_session_id}' = 'lab-cash-a';
+    raise exception 'FIXTURE_ROLLBACK_ORIGINAL_TILL';
+  exception when raise_exception then
+    if sqlerrm <> 'FIXTURE_ROLLBACK_ORIGINAL_TILL' then raise; end if;
+  end;
+  begin
+    insert into private.pos_fin01_admissions_v2 values (pg_current_xact_id(),tenant,1);
+    update pos_customer_ledger set metadata = '{}'::jsonb where id=payment_id;
+    delete from private.pos_fin01_admissions_v2 where transaction_id=pg_current_xact_id() and license_id=tenant;
+    perform pg_temp.loy_fin01('customer.allocation_refund','refund-test-uncertain',
+      jsonb_build_object('sale_id','refund-sale','payment_id',payment_id,'cash_session_id','lab-cash-a','reason','Historical fixture'));
+    raise exception 'Unverified historical credit accepted';
+  exception when raise_exception then
+    if sqlerrm not in ('CREDIT_REFUND_SALE_INVALID','CREDIT_REFUND_ALLOCATION_INVALID') then raise; end if;
+  end;
   insert into private.pos_fin01_admissions_v2 values (pg_current_xact_id(),tenant,1);
   update pos_cash_sessions set status='closed',closed_at=now() where id='lab-cash-a';
   select to_jsonb(s) into old_cash from pos_cash_sessions s where id='lab-cash-a';
@@ -77,7 +97,9 @@ begin
     perform pg_temp.loy_fin01('customer.allocation_refund','refund-test-low-cash',request);
     raise exception 'Refund without funds accepted';
   exception when raise_exception then
-    if sqlerrm <> 'CREDIT_REFUND_CASH_INSUFFICIENT' then raise; end if;
+    get stacked diagnostics rejection_detail = pg_exception_detail;
+    if sqlstate <> 'P0001' or sqlerrm <> 'CREDIT_REFUND_CASH_INSUFFICIENT'
+      or rejection_detail is distinct from 'LOY_CREDIT_REFUND_PRE_EFFECT_ROLLBACK_V1' then raise; end if;
   end;
   begin
     perform pg_temp.loy_fin01('customer.allocation_refund','refund-test-no-till',request || '{"cash_session_id":null}');
