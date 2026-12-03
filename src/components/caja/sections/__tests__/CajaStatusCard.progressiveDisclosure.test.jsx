@@ -3,8 +3,10 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../../services/cajaProjection', () => ({
-  resolveCashSessionAmounts: () => ({
+vi.mock('../../../../services/cajaProjection', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { resolveCashSessionAmounts: (session, totals, options) => options.isCloudCash
+    ? actual.resolveCashSessionAmounts(session, totals, options) : ({
     fondoInicial: '100', ventasContado: '50', abonosFiado: '10',
     entradasEfectivo: '5', salidasEfectivo: '2', totalTeorico: '163',
     reconciliation: {
@@ -20,8 +22,8 @@ vi.mock('../../../../services/cajaProjection', () => ({
       layawayPendingAdvances: '0', layawayCompletedGrossProfit: '0',
       unclassifiedDifference: '0'
     }
-  })
-}));
+  }) };
+});
 vi.mock('../../../../services/layawayFinancialProjection', () => ({
   hasHistoricalIntegrityWarning: () => true
 }));
@@ -59,4 +61,25 @@ describe('CajaStatusCard progressive disclosure', () => {
     fireEvent.click(screen.getByText('Más herramientas'));
     expect(screen.getByRole('button', { name: 'Respaldo' })).toBeVisible();
   });
+});
+
+it('waits for an authoritative Cloud balance and follows the current session', () => {
+  const totals = { ventasContado: '340', abonosFiado: '0' };
+  const open = { id: 'turno-a', monto_inicial: '845' };
+  const card = (session, isReadOnly = false) => (
+    <CajaStatusCard cajaActual={session} totalesTurno={totals} porcentajeLiquidez={0}
+      isCloudCash isReadOnly={isReadOnly} />
+  );
+  const view = render(card(open));
+  expect(screen.getByRole('status')).toHaveTextContent('Saldo pendiente');
+  expect(screen.queryByText('$1185.00')).toBeNull();
+  for (const total of ['845', '935', '965', '965', '875']) {
+    view.rerender(card({ ...open, total_teorico_cloud: total }));
+    expect(screen.getByText(`$${total}.00`, { selector: ".cash-hero-amount" })).toBeVisible();
+  }
+  view.rerender(card({ ...open, total_teorico_cloud: '875' }, true));
+  expect(screen.getByRole('heading', { name: 'Último saldo Cloud disponible' })).toBeVisible();
+  view.rerender(card({ id: 'turno-b', monto_inicial: '50' }));
+  expect(screen.getByRole('status')).toHaveTextContent('Saldo pendiente');
+  expect(screen.queryByText('$875.00')).toBeNull();
 });

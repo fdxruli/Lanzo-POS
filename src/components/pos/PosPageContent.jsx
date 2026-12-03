@@ -13,9 +13,9 @@ import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { usePhysicalBarcodeScanner } from '../../hooks/scanner/usePhysicalBarcodeScanner';
 import { resolveWithCacheResult } from '../../services/barcodeCache';
 import { playBeep, playErrorBeep } from '../../services/audioBeep';
-import { useCallback, useRef, useState, useEffect } from 'react';
+import { useCallback, useRef, useState, useEffect, useSyncExternalStore } from 'react';
 import { useAppStore } from '../../store/useAppStore';
-import { isCloudSalesCancellationEnabled, isCloudSalesInventoryEnabled } from '../../services/sync/syncConstants';
+import { ENABLE_CLOUD_SALE_CANCELLATIONS, getLicenseKeyFromDetails, isCloudSalesCancellationEnabled, isCloudSalesInventoryEnabled } from '../../services/sync/syncConstants';
 import { showMessageModal } from '../../services/utils';
 import { clearRestaurantSplitDraft } from '../../services/sales/restaurantSplitDraft';
 import { isRestaurantCloudTableShadow } from '../../services/restaurant/restaurantCloudTableGuards';
@@ -94,13 +94,19 @@ const ActiveOrderControls = ({ directRecoveryOnly }) => {
     );
 };
 
+const getOnlineStatus = () => globalThis.navigator?.onLine !== false;
+const subscribeToConnectivity = (notify) => {
+    window.addEventListener('online', notify);
+    window.addEventListener('offline', notify);
+    return () => {
+        window.removeEventListener('online', notify);
+        window.removeEventListener('offline', notify);
+    };
+};
+
 const PosPageContent = ({ data, ui, actions, features }) => {
     const licenseDetails = useAppStore(state => state.licenseDetails);
-    const allowMixed = features?.activeRubros?.includes('farmacia')
-        && import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES === 'true'
-        && isCloudSalesCancellationEnabled(licenseDetails)
-        && isCloudSalesInventoryEnabled(licenseDetails)
-        && globalThis.navigator?.onLine !== false;
+    const online = useSyncExternalStore(subscribeToConnectivity, getOnlineStatus, getOnlineStatus);
     const createOrder = useActiveOrders((state) => state.createOrder);
     const loadOrdersFromDB = useActiveOrders((state) => state.loadOrdersFromDB);
     const addMultipleScannedProducts = useActiveOrders((state) => state.addMultipleScannedProducts);
@@ -113,6 +119,17 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     const [isInitializing, setIsInitializing] = useState(true);
     const isEcommerceDraft = currentOrder?.origin === 'ecommerce';
     const isRemoteTableReview = isRestaurantCloudTableShadow(currentOrder);
+    const allowMixed = features?.isPharmacyBusiness
+        && import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES === 'true'
+        && currentOrder?.orderType !== 'table'
+        && !isRemoteTableReview
+        && data.isCloudCash
+        && !data.isCloudCashReadOnly
+        && getLicenseKeyFromDetails(licenseDetails)
+        && ENABLE_CLOUD_SALE_CANCELLATIONS
+        && isCloudSalesCancellationEnabled(licenseDetails)
+        && isCloudSalesInventoryEnabled(licenseDetails)
+        && online;
     const physicalScannerEnabled = Boolean(
         !isInitializing
         && currentOrder

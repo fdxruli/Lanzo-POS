@@ -94,3 +94,15 @@ export const applySaleCancellationFinancialProjection = async ({ responsePayload
 };
 
 registerFinancialProjectionHandler('sale.cancel', applySaleCancellationFinancialProjection);
+
+registerFinancialProjectionHandler('sale.credit_cancel_refunded', applySaleCancellationFinancialProjection);
+registerFinancialProjectionHandler('customer.allocation_refund', ({ responsePayload, actorHandle, executionScope }) => {
+  actorHandle?.assertCurrent('refunds');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('lanzo:sales-sync-updated'));
+    window.dispatchEvent(new CustomEvent('lanzo:customer-credit-sync-updated'));
+    window.dispatchEvent(new CustomEvent('lanzo:reports-sync-updated'));
+    publishCancellationCashUpdate(executionScope);
+  }
+  return responsePayload.refund;
+});

@@ -12,7 +12,8 @@ const sharedTabsStyles = readSource('../../styles/ui-tabs.css');
 const state = vi.hoisted(() => ({
   paymentTest: false,
   localPayment: false,
-  cashSession: { id: 'cash-controlled', estado: 'abierta' },
+  cashSession: null,
+  syncCashSession: vi.fn(),
   cloud: true,
   cloudEligible: true,
   actorAuthorized: true,
@@ -73,7 +74,7 @@ vi.mock('../../components/customers/LayawayModal', () => ({ default: () => null 
 vi.mock('../../hooks/useCaja', () => ({
   useCaja: () => ({
     cajaActual: state.paymentTest ? state.cashSession : null,
-    sincronizarEstadoCaja: vi.fn(),
+    sincronizarEstadoCaja: state.syncCashSession,
     isCloudCash: false,
     cashActor: null,
     cashMode: { online: state.online }
@@ -205,10 +206,27 @@ const renderPage = (entry, { history = false } = {}) => render(
   </MemoryRouter>
 );
 
+const clickPaymentControl = async (name) => {
+  const control = await screen.findByRole('button', { name });
+  fireEvent.click(control);
+};
+
 describe('CustomersPage navigation', () => {
   afterEach(cleanup);
 
   beforeEach(() => {
+    vi.clearAllMocks();
+    customerCreditRepository.getCustomerCreditSummary.mockReset();
+    customerCreditRepository.processPayment.mockReset();
+    customerCreditRepository.localPaymentConfirmation.recoverLocalPayment.mockReset();
+    customerCreditRepository.localPaymentConfirmation.acknowledgeLocalPayment.mockReset();
+    db.table.mockReset();
+    selectCreditNotes.mockReset();
+    state.cashSession = { id: 'cash-controlled', estado: 'abierta' };
+    customerCreditRepository.captureLocalPaymentScope.mockReset().mockResolvedValue({ assertCurrent() {} });
+    customerCreditRepository.localPaymentConfirmation.listLocalPaymentConfirmations.mockReset().mockResolvedValue([]);
+    customerCreditRepository.localPaymentConfirmation.getLocalPaymentConfirmation.mockReset().mockResolvedValue(null);
+    customerCreditRepository.getPendingCloudPayment.mockReset().mockResolvedValue(null);
     state.paymentTest = false;
     state.localPayment = false;
     state.cloud = true;
@@ -229,7 +247,7 @@ describe('CustomersPage navigation', () => {
     state.automationMounts = 0;
     state.confirmPayment = false;
     state.paymentMethod = 'tarjeta';
-    vi.clearAllMocks();
+
   });
 
   it('defaults to the customer list and keeps metrics compact without the legacy hero', async () => {
@@ -482,7 +500,7 @@ describe('CustomersPage navigation', () => {
     let rejectSummary;
     customerCreditRepository.getCustomerCreditSummary.mockReturnValueOnce(new Promise((_, reject) => { rejectSummary = reject; }));
     renderPage('/clientes');
-    fireEvent.click(await screen.findByRole('button', { name: 'Abonar controlado' }));
+    await clickPaymentControl('Abonar controlado');
     expect(await screen.findByTestId('abono-allocation-status')).toHaveTextContent('loading');
     rejectSummary(new Error('Controlled server error'));
     await waitFor(() => expect(screen.getByTestId('abono-allocation-status')).toHaveTextContent('error'));
@@ -515,8 +533,8 @@ describe('CustomersPage navigation', () => {
       success: true, requestId: 'original-request', ledgerId: 'original-ledger', newDebt: '75'
     });
     const first = renderPage('/clientes');
-    fireEvent.click(await screen.findByRole('button', { name: 'Abonar controlado' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirmar abono de prueba' }));
+    await clickPaymentControl('Abonar controlado');
+    await clickPaymentControl('Confirmar abono de prueba');
     await waitFor(() => expect(showMessageModal).toHaveBeenCalledWith(
       expect.stringContaining('Abono confirmado'), expect.any(Function), expect.any(Object)
     ));
@@ -535,8 +553,8 @@ describe('CustomersPage navigation', () => {
     confirmations.recoverLocalPayment.mockResolvedValueOnce({ success: true, applied: true });
     renderPage('/clientes');
     try {
-      fireEvent.click(await screen.findByRole('button', { name: 'Verificar abono controlado' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Recuperar abono local' }));
+      await clickPaymentControl('Verificar abono controlado');
+      await clickPaymentControl('Recuperar abono local');
       await waitFor(() => expect(showMessageModal).toHaveBeenLastCalledWith(
         expect.stringContaining('resultado original'), expect.any(Function), expect.any(Object)
       ));
@@ -571,13 +589,13 @@ describe('CustomersPage navigation', () => {
       success: true, allocationStatus: 'applied', newDebt: '75'
     });
     renderPage('/clientes');
-    fireEvent.click(await screen.findByRole('button', { name: 'Abonar controlado' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirmar abono de prueba' }));
+    await clickPaymentControl('Abonar controlado');
+    await clickPaymentControl('Confirmar abono de prueba');
 
     await waitFor(() => expect(customerCreditRepository.processPayment).toHaveBeenCalledWith(
       'ruly', '50', method, 'cash-controlled', 'Abono de cliente: Ruly', null
     ));
-    expect(showMessageModal).toHaveBeenCalledWith(expect.stringMatching(message));
+    await waitFor(() => expect(showMessageModal).toHaveBeenCalledWith(expect.stringMatching(message)));
   });
 
   it.each([
@@ -603,8 +621,8 @@ describe('CustomersPage navigation', () => {
         .mockResolvedValueOnce({ intentId: 'payment-intent-1', canRecover: true, amount: '50' });
     }
     renderPage('/clientes');
-    fireEvent.click(await screen.findByRole('button', { name: 'Abonar controlado' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirmar abono de prueba' }));
+    await clickPaymentControl('Abonar controlado');
+    await clickPaymentControl('Confirmar abono de prueba');
 
     await waitFor(() => expect(showMessageModal).toHaveBeenCalledWith(result.message, null, expect.any(Object)));
     const shownMessages = showMessageModal.mock.calls.map(([message]) => String(message));
@@ -623,7 +641,7 @@ describe('CustomersPage navigation', () => {
       sale_balances_authoritative: authoritative, sale_allocation_status: status, pending_credit_sales: []
     });
     renderPage('/clientes');
-    fireEvent.click(await screen.findByRole('button', { name: 'Abonar controlado' }));
+    await clickPaymentControl('Abonar controlado');
     await waitFor(() => expect(screen.getByTestId('abono-allocation-status')).toHaveTextContent(expected));
     expect(screen.getByTestId('abono-verified-notes')).toHaveTextContent('[]');
     expect(db.table).not.toHaveBeenCalled();

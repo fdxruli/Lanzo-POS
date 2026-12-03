@@ -19,7 +19,10 @@ import {
   isCloudLayawaysEnabled,
   SYNC_LIMITS
 } from '../sync/syncConstants';
-import { executeNewFinancialIntent } from '../financial/financialIntentLedger';
+import { applyFinancialProjection } from '../financial/financialProjectionRegistry';
+import { isCreditRefundRollbackCode } from '../financial/checkoutRollbackEvidence';
+import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
+import { executeNewFinancialIntent, FINANCIAL_INTENT_STATUS, getFinancialIntent, getFinancialIntentByIdempotencyKey } from '../financial/financialIntentLedger';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { CLOUD_SYNC_CAPABILITIES, callCloudSnapshotRpc, negotiateCloudSnapshotContract, requireCloudSnapshotContract } from '../sync/cloudSyncProtocolV2';
 
@@ -309,6 +312,47 @@ export const salesCloudRepository = {
       project
     });
     return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };
+  },
+
+  async previewCreditAllocationRefund({ licenseKey, saleId, actorHandle }) {
+    const auth = await buildBaseRpcArgs(licenseKey);
+    actorHandle.assertCurrent('refunds');
+    const { data, error } = await supabaseClient.rpc('pos_preview_credit_allocation_refund_v1', {
+      ...auth, p_sale_id: saleId
+    });
+    actorHandle.assertCurrent('refunds');
+    if (error) throw error;
+    return parseRpcPayload(data);
+  },
+
+  async executeCreditAllocationChange({ licenseKey, saleId, paymentId, reason, cashSessionId, actorHandle }) {
+    actorHandle.assertCurrent('refunds');
+    const operationType = paymentId ? 'customer.allocation_refund' : 'sale.credit_cancel_refunded';
+    const identity = [operationType, saleId, paymentId || null];
+    let idempotencyKey = JSON.stringify(identity);
+    const request = { sale_id: saleId, payment_id: paymentId || null, reason, cash_session_id: cashSessionId };
+    let previous = await getFinancialIntentByIdempotencyKey({ idempotencyKey, actorHandle });
+    while (previous?.operationType === operationType && previous.status === FINANCIAL_INTENT_STATUS.BLOCKED
+      && previous.lastReceiptStatus === 'SERVER_ROLLBACK' && isCreditRefundRollbackCode(previous.lastProtocolCode)) {
+      // A closed or depleted drawer can be corrected. A lost receipt cannot.
+      idempotencyKey = JSON.stringify([...identity, previous.id]);
+      previous = await getFinancialIntentByIdempotencyKey({ idempotencyKey, actorHandle });
+    }
+    actorHandle.assertCurrent('refunds');
+    if (previous) {
+      const recovered = await recoverFinancialIntent({
+        intentId: previous.id, licenseKey, actorHandle, confirmedCreditRefundRequest: request
+      });
+      const durableIntent = await getFinancialIntent(previous.id);
+      actorHandle.assertCurrent('refunds');
+      const response = durableIntent?.responsePayload;
+      return { ...recovered, response: response ? invalidateAfterSaleSuccess(licenseKey, response) : undefined };
+    }
+    const result = await executeNewFinancialIntent({
+      operationType, idempotencyKey, cashSessionId, licenseKey, actorHandle,
+      request, project: applyFinancialProjection
+    });
+    return { ...result, response: invalidateAfterSaleSuccess(licenseKey, result.response) };
   },
 
   async previewCloudSaleCancellation({ licenseKey, saleId, reason = null }) {

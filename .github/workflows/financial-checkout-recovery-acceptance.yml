@@ -33,6 +33,13 @@ on:
       - 'supabase/tests/fixtures/pharmacy-stage3-current-financial/**'
       - 'supabase/tests/loy_00_2_cloud_cashier_customer_identity_test.sql'
       - 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'
+      - 'supabase/tests/loy_credit_allocation_reversal_test.sql'
+      - 'supabase/tests/loy_residual_reservation_sale_test.sql'
+      - 'supabase/tests/fixtures/loy-credit-reversal/**'
+      - 'supabase/tests/loy_residual_ecommerce_reservation_sync.sql'
+      - 'supabase/tests/loy_residual_reservation_race.sql'
+      - 'supabase/tests/fixtures/loy-residual/**'
+      - 'scripts/supabase/loy-residual-reservation-pg.py'
       - 'supabase/migrations/**'
   workflow_dispatch:
 
@@ -154,10 +161,32 @@ jobs:
           SH
           chmod +x "$PSQL_BIN"
           npm ci
-          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod
+          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod --loy-credit-refund --loy-reservation-conversion
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - name: Install Chromium for integrated credit refund acceptance
+        env:
+          FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
+        run: |
+          npm install --prefix "$RUNNER_TEMP/financial-playwright" playwright@1.56.1
+          "$RUNNER_TEMP/financial-playwright/node_modules/.bin/playwright" install --with-deps chromium
+          export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
+          echo "FINANCIAL_QA_PLAYWRIGHT=$FINANCIAL_QA_PLAYWRIGHT" >> "$GITHUB_ENV"
+          echo "FINANCIAL_QA_CHROMIUM=$FINANCIAL_QA_CHROMIUM" >> "$GITHUB_ENV"
+      - name: Recover committed credit refunds through the real browser and PostgreSQL receipt
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pr338_integrated_fixture
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          CREDIT_REFUND_QA_OUTPUT: ${{ runner.temp }}/checkout-postgres/credit-refund-browser
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          mkdir -p "$CREDIT_REFUND_QA_OUTPUT"
+          node scripts/qa/financial-checkout/credit-refund/browser.mjs
       - name: Verify Shadow admission, compensation and causal replay in PostgreSQL 17
         env:
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}
@@ -172,6 +201,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           python3 scripts/supabase/pharmacy_stage3_deferred_pg_regression.py \
             --isolated-fixture --current-financial --far-001-reports --loy-00-3-only
+      - name: Verify ecommerce reservation catalog events in isolated PostgreSQL 17
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres loy_residual_reservation
+          python3 scripts/supabase/loy-residual-reservation-pg.py --race docker exec -i "$POSTGRES_SERVICE" psql -U postgres -d loy_residual_reservation | tee "$RUNNER_TEMP/checkout-postgres/reservation-catalog-sync.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

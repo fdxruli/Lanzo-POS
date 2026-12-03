@@ -83,14 +83,22 @@ vi.mock('../../components/dashboard/CloudFinalStatsGrid', () => ({
     </div>
   )
 }));
-vi.mock('../../components/dashboard/SalesHistory', () => ({
-  default: ({ onNext, hasMore, currentPageIndex }) => (
+vi.mock('../../components/dashboard/SalesHistory', async (importOriginal) => {
+  const { default: SalesHistory } = await importOriginal();
+  return {
+    default: (props) => harness.useRealHistory
+      ? <SalesHistory {...props} />
+      : <MockHistory {...props} />
+  };
+});
+function MockHistory({ onNext, hasMore, currentPageIndex }) {
+  return (
     <div data-testid="sales-history">
       <output data-testid="history-page">{currentPageIndex}</output>
       <button type="button" onClick={onNext} disabled={!hasMore}>Siguiente página</button>
     </div>
-  )
-}));
+  );
+}
 vi.mock('../../components/dashboard/RecycleBin', () => ({ default: () => null }));
 vi.mock('../../components/dashboard/RestockSuggestion', () => ({ default: () => null }));
 vi.mock('../../components/dashboard/OperationalDiagnostics', () => ({ default: () => null }));
@@ -379,6 +387,34 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     expect(harness.getSalesFinalHistory.mock.calls.every(([filters]) => (
       filters.scope === 'mine' && filters.offset === 0
     ))).toBe(true);
+  });
+
+  it('preserves the real cancelled sales filter and its query scope across navigation', async () => {
+    harness.useRealHistory = true;
+    try {
+      renderDashboard({ status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] });
+      fireEvent.click(screen.getByRole('button', { name: 'Historial y Papelera' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Más filtros' }));
+      fireEvent.change(screen.getByLabelText('Estado de venta'), { target: { value: 'cancelled' } });
+      expect(await screen.findByText('No hay ventas que coincidan en esta página.')).toBeVisible();
+      const initialRequest = harness.historyRequests.find((request) => request.scope === 'license');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Estadisticas Clave' }));
+      expect(await screen.findByTestId('stats-period')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Historial y Papelera' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Más filtros' }));
+      expect(screen.getByLabelText('Estado de venta')).toHaveValue('cancelled');
+      expect(await screen.findByText('No hay ventas que coincidan en esta página.')).toBeVisible();
+      expect(initialRequest).toMatchObject({ scope: 'license', offset: 0 });
+      expect(harness.historyRequests.filter((request) => request.scope === 'license').every(
+        (request) => request.dateFrom === initialRequest.dateFrom && request.dateTo === initialRequest.dateTo && request.offset === 0
+      )).toBe(true);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Limpiar filtros' }));
+      expect(screen.getByLabelText('Estado de venta')).toHaveValue('all');
+    } finally {
+      harness.useRealHistory = false;
+    }
   });
 
   it('returns from history and trash when persisted tab state cannot be updated', async () => {
