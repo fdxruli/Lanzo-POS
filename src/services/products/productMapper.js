@@ -189,7 +189,7 @@ const projectCommittedStock = (record, existing) => {
   const incoming = record.committed_stock ?? record.committedStock;
   const local = toNumber(existing?.committedStock);
   const incomingVersion = Number(record.server_version ?? record.serverVersion ?? 0);
-  if (incoming == null || incomingVersion < Number(existing?.serverVersion ?? 0)) {
+  if (incoming === undefined || incoming === null || incomingVersion < Number(existing?.serverVersion ?? 0)) {
     return { committedStock: local };
   }
 
