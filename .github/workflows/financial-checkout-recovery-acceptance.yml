@@ -33,6 +33,9 @@ on:
       - 'supabase/tests/fixtures/pharmacy-stage3-current-financial/**'
       - 'supabase/tests/loy_00_2_cloud_cashier_customer_identity_test.sql'
       - 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'
+      - 'supabase/tests/loy_credit_allocation_reversal_test.sql'
+      - 'supabase/tests/loy_residual_reservation_sale_test.sql'
+      - 'supabase/tests/fixtures/loy-credit-reversal/**'
       - 'supabase/tests/loy_residual_ecommerce_reservation_sync.sql'
       - 'supabase/tests/loy_residual_reservation_race.sql'
       - 'supabase/tests/fixtures/loy-residual/**'
@@ -158,7 +161,7 @@ jobs:
           SH
           chmod +x "$PSQL_BIN"
           npm ci
-          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod
+          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod --loy-credit-refund --loy-reservation-conversion
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"

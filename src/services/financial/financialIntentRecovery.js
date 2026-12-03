@@ -56,6 +56,7 @@ export const recoverFinancialIntent = async ({
   leaseMs,
   explicitRetry = false,
   allowLayawayPaymentDispatch = false,
+  confirmedCreditRefundRequest = null,
   candidateIntent = null,
   executionScope = null
 } = {}) => {
@@ -141,6 +142,12 @@ export const recoverFinancialIntent = async ({
         if (intent.status === FINANCIAL_INTENT_STATUS.PREPARED && Number(intent.dispatchAttemptCount || 0) === 0) {
           if (intent.operationType === 'layaway.payment' && !allowLayawayPaymentDispatch) {
             return { intentId, outcome: 'awaiting_payment_confirmation' };
+          }
+          if (['customer.allocation_refund', 'sale.credit_cancel_refunded'].includes(intent.operationType)
+            && (!confirmedCreditRefundRequest || ['sale_id', 'payment_id', 'cash_session_id', 'reason'].some(
+              (field) => confirmedCreditRefundRequest[field] !== intent.requestPayload[field]
+            ))) {
+            return { intentId, outcome: 'awaiting_refund_confirmation' };
           }
           const execution = await executePreparedFinancialIntentForRecovery({ intentId, licenseKey, actorHandle, recoveryLeaseId: claim.recoveryLeaseId, executionScope });
           const completed = await getFinancialIntent(intentId);

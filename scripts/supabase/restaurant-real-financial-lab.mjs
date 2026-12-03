@@ -214,8 +214,9 @@ if (process.argv.includes('--loy-fix-prod')) {
     + slice(bridge, 'create table private.restaurant_cloud_contract_state', 'create table private.restaurant_admin_activation')
     + slice(bridge, 'create function private.enter_restaurant_financial_transition_write_v1', 'create function private.pr352_r6_outer_begin_position_v1')
     + productionAuthorizer + ';\n'
+    + slice(credit, 'create or replace function private.assert_pos_credit_sale_permission', 'do $financial_authorizer$')
     + slice(credit, 'do $financial_authorizer$', 'commit;')
-    + slice(protocolMigration, 'create or replace function private.pos_fin01_cancel_sale_rate_limited_v2', 'do $dispatcher$')
+    + slice(protocolMigration, 'create or replace function private.pos_fin01_create_credit_rate_limited_v2', 'do $dispatcher$')
     + slice(candidate, 'do $migration$', 'do $history$'), 'loy-fix-prod-checkout-migration');
 
   const mapperBundle = join(evidence, 'loy-fix-prod-mapper.mjs');
@@ -230,6 +231,61 @@ if (process.argv.includes('--loy-fix-prod')) {
   const writerTest = await readFile(resolve(root, 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'), 'utf8');
   const writerResult = await runSql(writerTest.replace('@@MAPPED_CHECKOUTS@@', () => mappedPayloads), 'loy-fix-prod-checkout-writer');
   assert.match(writerResult, /ROLLBACK/);
+}
+if (process.argv.includes('--loy-credit-refund')) {
+  const historical = await readFile(resolve(root, 'supabase/migrations/20261022135915_fin01_historical_credit_owner_authorization.sql'), 'utf8');
+  await runSql(historical.slice(historical.indexOf('create table private.pos_historical_credit_authorizations'), historical.indexOf('create function private.canonical_historical_credit_manifest_v1')), 'loy-refund-historical-tables');
+  const paymentPermission = await readFile(resolve(root, 'supabase/migrations/20261108074334_lanzo_staff_customer_payments_permission_stage_5b.sql'), 'utf8');
+  const start = paymentPermission.indexOf('create or replace function private.assert_customer_payment_permission');
+  await runSql(paymentPermission.slice(start, paymentPermission.indexOf('alter function private.assert_customer_payment_permission', start)), 'loy-refund-payment-permission');
+  await runSql(runtimeStatements('create or replace function public.pos_record_customer_payment_v2(', 'create or replace function private.pos_fin01_create_credit_rate_limited_v2('), 'loy-refund-payment-v2');
+  await runFile(resolve(root, 'supabase/tests/fixtures/loy-credit-reversal/effective-writers.sql'), 'loy-refund-effective-writers');
+  await runFile(resolve(root, 'supabase/migrations/20261203055210_loy_credit_allocation_reversal_v1.sql'), 'loy-refund-migration');
+  await runFile(resolve(root, 'supabase/tests/loy_credit_allocation_reversal_test.sql'), 'loy-credit-refund');
+}
+if (process.argv.includes('--loy-reservation-conversion')) {
+  const migrations = resolve(root, 'supabase/migrations');
+  const first = await readFile(join(migrations, '20260910030440_ecommerce_phase3_stock_reservations.sql'), 'utf8');
+  const model = await readFile(join(migrations, '20260715190958_ecom_products_model_1.sql'), 'utf8');
+  const foundation = await readFile(join(migrations, '20260710023642_ecom_db_1_portal_foundation.sql'), 'utf8');
+  const orderEvents = foundation.indexOf('create table if not exists public.ecommerce_order_events');
+  const tracking = await readFile(join(migrations, '20260712235439_ecom_orders_2_tracking_schema.sql'), 'utf8');
+  const wholesale = await readFile(join(migrations, '20260725081822_ecom_business_capabilities_wholesale_1.sql'), 'utf8');
+  const tiers = wholesale.indexOf('create table if not exists public.ecommerce_published_wholesale_tiers');
+  const variants = model.indexOf('create table if not exists public.ecommerce_published_product_variants');
+  const holds = await readFile(join(migrations, '20260910075733_ecommerce_phase3_fulfillment_reservation_hold_r1.sql'), 'utf8');
+  const conversion = await readFile(join(migrations, '20260713061218_ecom_orders_2_3_pos_preparation_fulfillment_sync.sql'), 'utf8');
+  const errors = await readFile(join(migrations, '20260713011641_ecom_orders_2_1_terminal_fulfillment_policy.sql'), 'utf8');
+  const notifications = await readFile(join(migrations, '20260710174725_ecom_rpc_2_order_management.sql'), 'utf8');
+  const definition = (source, name) => {
+    const start = source.indexOf('create or replace function private.' + name + '(');
+    assert.ok(start >= 0, name);
+    const body = source.slice(start);
+    const delimiter = body.match(/\bas (\$\w*\$)/i)[1];
+    return body.slice(0, body.indexOf(delimiter + ';') + delimiter.length + 1);
+  };
+  await runSql([
+    'begin;',
+    foundation.slice(orderEvents, foundation.indexOf('\n);', orderEvents) + 3),
+    ...['tracking_keys','tracking_tokens','fulfillment_events'].map(name => {
+      const index = tracking.indexOf('create table if not exists private.ecommerce_order_' + name);
+      return tracking.slice(index, tracking.indexOf('\n);', index) + 3);
+    }),
+    wholesale.slice(tiers, wholesale.indexOf('\n);', tiers) + 3),
+    model.slice(variants, model.indexOf('\n);', variants) + 3),
+    first.slice(first.indexOf('create table if not exists public.ecommerce_order_inventory_reservations'),
+      first.indexOf('\n);', first.indexOf('create table if not exists public.ecommerce_order_inventory_reservation_events')) + 3),
+    "alter table public.ecommerce_order_inventory_reservations add column reservation_phase text, add column fulfillment_hold_expires_at timestamptz;",
+    ...['ecommerce_reservation_feature_enabled', 'ecommerce_record_reservation_event'].map(name => definition(first,name)),
+    ...['ecommerce_reserve_order_item_stock', 'ecommerce_finalize_order_stock_reservations'].map(name => definition(holds,name)),
+    definition(conversion,'ecommerce_ensure_pos_preparing_fulfillment_v1'),
+    definition(conversion,'ecommerce_complete_pos_conversion_authorized_v1'),
+    definition(errors,'ecommerce_orders_error_v1'),
+    definition(notifications,'broadcast_ecommerce_order_change_v1'),
+    'commit;'
+  ].join('\n'), 'loy-reservation-conversion-base');
+  await runFile(join(migrations, '20261203041351_loy_fix_residual_ecommerce_reservation_sync.sql'), 'loy-reservation-sync-migration');
+  await runFile(resolve(root, 'supabase/tests/loy_residual_reservation_sale_test.sql'), 'loy-reservation-sale');
 }
 await writeFile(join(evidence,'result.json'),JSON.stringify({endpoint,normal:'18|1|1|1|1|paid|delivered|true',split:'18|2|2|2|2|paid|delivered|true',simultaneous,partial_credit:'20-5=15; reversed to 0',status:'PASS_FOR_EXECUTED_CASES'},null,2));
 process.stdout.write('PR338 real financial lab: executed assertions passed; see evidence directory.\n');
