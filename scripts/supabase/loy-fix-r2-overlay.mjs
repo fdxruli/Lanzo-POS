@@ -10,7 +10,7 @@ export const SPEC = Object.freeze({
   ],
   excluded: historical.excluded,
   candidates: {
-    '20261203213000_loy_fix_r2_financial_legacy_compat.sql': '28e9e4fbc7d92ca2d5a92a110545ddb3cdd3e9b8eb89e755eba3e698eef8f26e'
+    '20261203213000_loy_fix_r2_financial_legacy_compat.sql': 'b7bc54cb4b0f354cafe371a5f7ad541a7428b02fcebd273579d15ad505bb423a'
   }
 });
 
