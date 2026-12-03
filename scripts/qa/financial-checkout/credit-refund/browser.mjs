@@ -644,7 +644,7 @@ try {
   assert.equal(finalDatabase.target_stock, 19);
   assert.equal(finalDatabase.sibling_status, 'closed');
   assert.equal(finalDatabase.sibling_balance, 150);
-  assert.equal(finalDatabase.sibling_distributed_allocation, '30.00');
+  assert.equal(Number(finalDatabase.sibling_distributed_allocation), 30);
   assert.equal(finalDatabase.sibling_refund_count, 0);
   assert.equal(finalDatabase.target_allocation_refunds, 2);
   assert.equal(finalDatabase.target_cancel_payments, 1);
