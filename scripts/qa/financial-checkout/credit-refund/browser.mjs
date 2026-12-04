@@ -525,7 +525,6 @@ try {
   assert.equal(distributedRefundIntent.dispatchAttemptCount, 1);
   await page.locator('[data-qa-sale="browser-refund-sale"]')
     .getByText(new RegExp(`Recibo .* · Abono ${distributedRefundIntent.paymentId} · \\$60\\.00`)).waitFor();
-  await page.locator('[data-qa-sale="browser-refund-sale"] button').filter({ hasText: 'Confirmar cancelación de crédito' }).waitFor();
   evidence.steps.push({ name: 'distributed sixty peso allocation refunded without touching sibling', status: 'PASS', committed: distributedCommitted, recovered: distributedRefundIntent, hash: distributedHashEvidence });
 
   const electronicAllocation = psqlJson(`select jsonb_build_object(
@@ -590,6 +589,7 @@ try {
   assert.equal(electronicRefundIntent.lastReceiptStatus, 'COMPLETED');
   await page.locator('[data-qa-sale="browser-refund-sale"]')
     .getByText(new RegExp(`Recibo .* · Abono ${electronicRefundIntent.paymentId} · \\$20\\.00`)).waitFor();
+  await page.locator('[data-qa-sale="browser-refund-sale"] button').filter({ hasText: 'Confirmar cancelación de crédito' }).waitFor();
   evidence.steps.push({ name: 'electronic twenty peso allocation refund preserves method and produces no cash movement', status: 'PASS', committed: electronicCommitted, recovered: electronicRefundIntent, hash: electronicHashEvidence });
 
   const cancelReason = 'QA cancel after recovered allocation refund';
