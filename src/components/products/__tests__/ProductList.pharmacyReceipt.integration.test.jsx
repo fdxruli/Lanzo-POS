@@ -45,7 +45,20 @@ vi.mock('../../../services/db/tenantRuntimeRouter', async (importOriginal) => {
   };
 });
 vi.mock('../../../hooks/useFeatureConfig', () => ({
-  useFeatureConfig: () => ({ hasBulk: true, hasExpiry: true, hasMinMax: false, hasLabFields: true, hasSKU: false, hasWholesale: false, hasWaste: false, hasDailyPricing: false })
+  useFeatureConfig: () => ({
+    activeRubros: ['farmacia'],
+    hasBulk: false,
+    hasExpiry: true,
+    hasMinMax: false,
+    hasLabFields: true,
+    hasSKU: false,
+    hasWholesale: false,
+    hasWaste: false,
+    hasDailyPricing: false,
+    getFeaturesForRubro: (rubro) => rubro === 'farmacia'
+      ? { hasExpiry: true, hasLabFields: true }
+      : {}
+  })
 }));
 vi.mock('../../../store/useInventoryCatalogStore', () => ({
   useInventoryCatalogStore: (selector) => selector(mocks.catalogState)

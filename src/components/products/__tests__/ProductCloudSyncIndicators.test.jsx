@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { resolveProductImageCloudSyncBadge } from '../ProductCloudSyncIndicators';
+import ProductCloudSyncIndicators, { resolveProductImageCloudSyncBadge } from '../ProductCloudSyncIndicators';
 import { resolveProductCloudSyncBadge } from '../../../services/products/productConstants';
 
 const syncedProduct = {
@@ -75,5 +76,17 @@ describe('product cloud sync indicators', () => {
       status: 'error',
       label: 'Imagen: Error'
     });
+  });
+
+  it('renders compact product and image states as separate accessible text', () => {
+    render(<ProductCloudSyncIndicators product={{
+      ...syncedProduct,
+      imageUrl: 'https://images.example.com/product.png'
+    }} />);
+
+    const group = screen.getByRole('group', { name: 'Estado de producto e imagen en Cloud' });
+    expect(group).toHaveTextContent('Producto: Sincronizado');
+    expect(group).toHaveTextContent('Imagen: Externa');
+    expect(group.querySelectorAll('.product-cloud-sync-badge')).toHaveLength(2);
   });
 });

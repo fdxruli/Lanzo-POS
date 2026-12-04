@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProductList from '../ProductList';
@@ -37,7 +37,31 @@ vi.mock('../../../services/db/databaseRuntime', async (importOriginal) => ({
 }));
 
 vi.mock('../../../hooks/useFeatureConfig', () => ({
-  useFeatureConfig: () => ({ activeRubros: mocks.activeRubros, hasBulk: true, hasExpiry: true, hasMinMax: false, hasLabFields: false, hasSKU: false, hasWholesale: false, hasWaste: false, hasDailyPricing: false })
+  useFeatureConfig: () => ({
+    activeRubros: mocks.activeRubros,
+    hasBulk: true,
+    hasExpiry: true,
+    hasMinMax: false,
+    hasLabFields: false,
+    hasSKU: false,
+    hasWholesale: false,
+    hasWaste: false,
+    hasDailyPricing: false,
+    getFeaturesForRubro: (rubro) => {
+      if (!mocks.activeRubros.includes(rubro)) return {};
+      return {
+        hasBulk: ['abarrotes', 'hardware', 'verduleria/fruteria', 'food_service'].includes(rubro),
+        hasExpiry: rubro !== 'apparel',
+        hasMinMax: ['abarrotes', 'hardware'].includes(rubro),
+        hasWaste: ['verduleria/fruteria', 'food_service'].includes(rubro),
+        hasSKU: ['apparel', 'hardware'].includes(rubro),
+        hasWholesale: ['abarrotes', 'hardware'].includes(rubro),
+        hasVariants: rubro === 'apparel',
+        hasRecipes: rubro === 'food_service',
+        hasLabFields: rubro === 'farmacia'
+      };
+    }
+  })
 }));
 vi.mock('../../../hooks/usePharmacyLaboratoryCatalog', () => ({
   default: () => ({ rows: laboratoryCatalog.rows, identity: laboratoryCatalog.identity, loading: false, error: false, refresh: vi.fn() })
@@ -131,7 +155,7 @@ describe('ProductList batch-backed grocery details', () => {
       { id: 'legacy', name: 'Legacy QA', isActive: true, price: 10, stock: 1, laboratory: 'Texto antiguo' }
     ]} categories={[]} isLoading={false} />);
 
-    expect(screen.getByTitle('Nombre actual del catálogo de laboratorios')).toHaveTextContent('Pisa Renombrado');
+    expect(screen.getByText('Pisa Renombrado')).toBeInTheDocument();
     expect(screen.queryByText('Pisa · No verificado')).not.toBeInTheDocument();
     expect(screen.getByText('Fracción VI')).toBeInTheDocument();
     expect(screen.getByText('Texto antiguo · No verificado')).toBeInTheDocument();
@@ -202,6 +226,7 @@ describe('ProductList batch-backed grocery details', () => {
   });
 
   it('uses sale units and the nearest active batch expiry on cards', async () => {
+    mocks.activeRubros = ['abarrotes'];
     const nearestExpiryDate = new Date(Date.now() + (2 * 24 * 60 * 60 * 1000)).toISOString().slice(0, 10);
     const laterExpiryDate = new Date(Date.now() + (10 * 24 * 60 * 60 * 1000)).toISOString().slice(0, 10);
     const [year, month, day] = nearestExpiryDate.split('-');
@@ -216,10 +241,10 @@ describe('ProductList batch-backed grocery details', () => {
     }]} categories={[]} isLoading={false} onEdit={vi.fn()} onDelete={vi.fn()} onToggleStatus={vi.fn()} onManageBatches={vi.fn()} />);
 
     await waitFor(() => expect(mocks.queryBatchesByProductIdsAndActive).toHaveBeenCalledWith(['rice']));
-    await waitFor(() => expect(screen.getByText('Próxima caducidad:')).toBeInTheDocument());
-    expect(screen.getAllByText(formattedNearestExpiryDate)).toHaveLength(2);
+    await waitFor(() => expect(screen.getByText('Próxima caducidad')).toBeInTheDocument());
+    expect(screen.getAllByText(formattedNearestExpiryDate)).toHaveLength(1);
     expect(screen.getByText(/Caduca en \d+ días/)).toBeInTheDocument();
-    expect(screen.getByText('Vida útil para nuevas entradas:')).toBeInTheDocument();
+    expect(screen.getByText('Vida útil')).toBeInTheDocument();
     expect(screen.getByText('4 semanas')).toBeInTheDocument();
     expect(screen.getByText('kg')).toBeInTheDocument();
   });
@@ -465,6 +490,108 @@ describe('ProductList batch-backed grocery details', () => {
     expect(screen.getByText('Producto paginado')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cargar más productos' }));
     expect(mocks.catalogState.fetchPage).toHaveBeenCalledWith('next');
+  });
+});
+
+describe('ProductList contextual cards', () => {
+  it('drops residual pharmacy presentation when the business changes rubro', () => {
+    const product = {
+      id: 'context-switch',
+      name: 'Producto con historial farmacéutico',
+      rubroContext: 'farmacia',
+      isActive: true,
+      trackStock: true,
+      stock: 2,
+      unit: 'pza',
+      saleType: 'unit',
+      barcode: '7500000000111',
+      metadata: { pharmacy: { kind: 'medicine', concentration: '500 mg', status: 'confirmed', fraction: 'VI' } },
+      activeSubstance: 'Paracetamol'
+    };
+    mocks.activeRubros = ['farmacia'];
+    const view = render(<ProductList products={[product]} categories={[]} isLoading={false} />);
+    const card = () => screen.getByRole('article');
+    expect(within(card()).getByText('Concentración')).toBeInTheDocument();
+    expect(within(card()).getByText('Paracetamol')).toBeInTheDocument();
+
+    mocks.activeRubros = ['abarrotes'];
+    view.rerender(<ProductList products={[product]} categories={[]} isLoading={false} />);
+    expect(within(card()).queryByText('Concentración')).not.toBeInTheDocument();
+    expect(within(card()).queryByText('Paracetamol')).not.toBeInTheDocument();
+    expect(within(card()).getByText('Código de barras')).toBeInTheDocument();
+  });
+
+  it('distinguishes unknown, zero, committed and untracked inventory', () => {
+    render(<ProductList products={[
+      { id: 'unknown-stock', name: 'Stock desconocido', trackStock: true, unit: 'pza', isActive: true },
+      { id: 'zero-stock', name: 'Stock cero', trackStock: true, unit: 'pza', stock: 0, committedStock: 0, isActive: true },
+      { id: 'committed-stock', name: 'Stock comprometido', trackStock: true, unit: 'pza', stock: 4, committedStock: 4, isActive: true },
+      { id: 'untracked-stock', name: 'Sin control', trackStock: false, stock: 0, isActive: true }
+    ]} categories={[]} isLoading={false} />);
+
+    const cards = screen.getAllByRole('article');
+    expect(within(cards[0]).getByText('Disponible').nextElementSibling).toHaveTextContent('Sin dato');
+    expect(within(cards[1]).getByText('Disponible').nextElementSibling).toHaveTextContent('0 pza');
+    expect(within(cards[1]).getByText('Agotado')).toBeInTheDocument();
+    expect(within(cards[2]).getByText('Disponible').nextElementSibling).toHaveTextContent('0 pza');
+    expect(within(cards[2]).getByText('Sin existencia disponible · todo comprometido')).toBeInTheDocument();
+    expect(within(cards[2]).queryByText('Agotado')).not.toBeInTheDocument();
+    expect(within(cards[3]).getByText('Disponible').nextElementSibling).toHaveTextContent('Sin seguimiento');
+    expect(within(cards[3]).queryByText('Agotado')).not.toBeInTheDocument();
+  });
+
+  it('uses the batched variant summary and keeps a single direct variant action', async () => {
+    const onManageBatches = vi.fn();
+    mocks.activeRubros = ['apparel'];
+    mocks.queryBatchesByProductIdsAndActive.mockResolvedValue([
+      { id: 'variant-a', productId: 'shirt', isActive: true, attributes: { talla: 'M', color: 'Azul' } },
+      { id: 'variant-b', productId: 'shirt', isActive: true, attributes: { talla: 'S', color: 'Rojo' } }
+    ]);
+    render(<ProductList products={[{
+      id: 'shirt', name: 'Camisa', rubroContext: 'apparel', hasVariants: true, trackStock: true,
+      stock: 3, isActive: true, sku: 'CAM-01'
+    }]} categories={[]} isLoading={false} canManageInventory onManageBatches={onManageBatches} />);
+
+    await waitFor(() => expect(mocks.queryBatchesByProductIdsAndActive).toHaveBeenCalledWith(['shirt']));
+    expect(await screen.findByText('M, S')).toBeInTheDocument();
+    expect(screen.getByText('Azul, Rojo')).toBeInTheDocument();
+    expect(screen.getByText('Combinaciones registradas')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Ver variantes' }));
+    expect(onManageBatches).toHaveBeenCalledWith('shirt');
+    expect(screen.queryByRole('button', { name: 'Lotes e historial' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '＋ Agregar existencia' })).toBeInTheDocument();
+  });
+
+  it('keeps destructive and status actions in an accessible menu with Escape and focus restoration', () => {
+    const onDelete = vi.fn();
+    const onToggleStatus = vi.fn();
+    render(<ProductList
+      products={[{ id: 'menu-item', name: 'Producto con menú', trackStock: false, isActive: true }]}
+      categories={[]}
+      isLoading={false}
+      canManageProducts
+      canDeleteProducts
+      onDelete={onDelete}
+      onToggleStatus={onToggleStatus}
+    />);
+
+    const summary = screen.getByRole('button', { name: 'Más acciones para Producto con menú' });
+    expect(summary.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(summary);
+    const statusAction = screen.getByRole('button', { name: 'Desactivar producto' });
+    expect(screen.getByRole('button', { name: 'Eliminar producto' })).toBeEnabled();
+    fireEvent.keyDown(statusAction, { key: 'Escape' });
+    expect(summary.closest('details')).not.toHaveAttribute('open');
+    expect(summary).toHaveFocus();
+
+    fireEvent.click(summary);
+    fireEvent.click(screen.getByRole('button', { name: 'Desactivar producto' }));
+    expect(onToggleStatus).toHaveBeenCalled();
+    expect(summary).toHaveFocus();
+
+    fireEvent.click(summary);
+    fireEvent.click(screen.getByRole('button', { name: 'Eliminar producto' }));
+    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: 'menu-item' }));
   });
 });
 
