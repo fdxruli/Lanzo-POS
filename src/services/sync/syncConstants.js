@@ -35,6 +35,7 @@ export const SYNC_ENTITY_TYPES = Object.freeze({
   CUSTOMER_PAYMENT: 'customer_payment',
   CATEGORY: 'category',
   ACTIVE_INGREDIENT: 'active_ingredient',
+  LABORATORY: 'laboratory',
   PRODUCT: 'product',
   PRODUCT_BATCH: 'product_batch',
   INVENTORY_ENTRY: 'inventory_entry',

@@ -174,7 +174,8 @@ export const addInventoryEntry = async ({
   if (!db.isOpen()) await db.open();
 
   return db.transaction('rw', [
-    db.table(STORES.MENU), db.table(STORES.PRODUCT_BATCHES), db.table(STORES.INVENTORY_EVENTS), db.table(POS_SYNC_STORES.OUTBOX)
+    db.table(STORES.MENU), db.table(STORES.PRODUCT_BATCHES), db.table(STORES.LABORATORIES),
+    db.table(STORES.INVENTORY_EVENTS), db.table(POS_SYNC_STORES.OUTBOX)
   ], async () => {
     assertInventoryMutationCurrent(actorHandle);
     const licenseDetails = useAppStore.getState()?.licenseDetails;
@@ -373,12 +374,30 @@ export const addInventoryEntry = async ({
     };
     assertInventoryMutationCurrent(actorHandle);
     assertCloudReceiptContextCurrent();
+    const laboratoryId = product.laboratoryId || product.laboratory_id || null;
+    let laboratoryRecord = null;
+    if (laboratoryId) {
+      laboratoryRecord = await db.table(STORES.LABORATORIES).get(laboratoryId).catch(() => null);
+      if (!laboratoryRecord) {
+        laboratoryRecord = (await db.table(STORES.LABORATORIES).toArray().catch(() => []))
+          .find((row) => row.clientIds?.includes(laboratoryId)) || null;
+      }
+    }
+    const laboratoryNameSnapshot = laboratoryRecord?.name
+      || (!laboratoryId ? (product.laboratory || product.laboratorio || null) : null);
+    const laboratorySnapshotSource = laboratoryRecord?.name
+      ? 'canonical_catalog'
+      : (laboratoryId ? 'catalog_identity_name_unresolved'
+        : (laboratoryNameSnapshot ? 'legacy_text' : 'unknown'));
     await eventTable.put({
       id: eventId, type: 'INVENTORY_ENTRY', operationId: resolvedOperationId, productId: product.id,
       batchId: entry.batchId, delta: normalizedBaseQuantity, previousStock, newStock: result.newStock,
       timestamp, occurredAt: entry.occurredAt, entryKind, metadata: entry.metadata,
       supplier: entry.supplier, manufacturerBatchId: target?.manufacturerBatchId || null,
       expiryDate: target?.expiryDate || null, licenseKey: resolvedLicenseKey,
+      laboratoryIdSnapshot: laboratoryId,
+      laboratoryNameSnapshot,
+      laboratorySnapshotSource,
       originActor: localOnly ? null : actorOriginFromHandle(actorHandle),
       requestHash,
       synced: localOnly,

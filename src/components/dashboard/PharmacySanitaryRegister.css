@@ -15,6 +15,8 @@
 .sanitary-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; padding: .7rem 0; border-block: 1px solid var(--border-color, #ddd); }
 .sanitary-summary span { display: flex; flex-direction: column; gap: .2rem; font-size: .8rem; }
 .sanitary-summary strong { font-size: 1.2rem; }
+.sanitary-laboratory-group { margin: .8rem 0 1.2rem; }
+.sanitary-laboratory-group h3 { margin: .5rem 0 .25rem; font-size: .95rem; }
 .sanitary-item { border-bottom: 1px solid var(--border-color, #ddd); }
 .sanitary-item summary { display: flex; gap: .8rem; justify-content: space-between; align-items: center; cursor: pointer; padding: .85rem 0; }
 .sanitary-item-main, .sanitary-item-end { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }

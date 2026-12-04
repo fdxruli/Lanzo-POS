@@ -13,9 +13,14 @@ import { readProductCatalog } from './productCatalogReader';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { productLocalRepository } from './productLocalRepository';
 import { activeIngredientRepository } from '../pharmacy/activeIngredientRepository';
+import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
+import { laboratoryOutboxReconciliation } from '../pharmacy/laboratoryOutboxReconciliation';
+import { normalizeLaboratoryNameKey } from '../pharmacy/laboratoryCatalog';
 import { validateLocalCatalogForMigration } from './productMigrationValidation';
 import {
   buildIndividualRecoveryIdempotencyKey,
+  fingerprint,
+  stableStringify,
   checkCompleteBatchPayload,
   checkCompleteCategoryPayload,
   checkCompleteProductPayload,
@@ -40,8 +45,11 @@ const numericFieldsValid = (row) => [row.stock, row.committedStock ?? row.commit
   .every((value) => (value ?? null) === null || (typeof value === 'number' || typeof value === 'string' && value.trim())
     && Number.isFinite(Number(value)) && Number(value) >= 0);
 const pendingCount = (catalog) => catalog.categories.length + (catalog.activeIngredients?.length || 0)
-  + catalog.products.length + catalog.batches.length
+  + (catalog.laboratories?.length || 0) + catalog.products.length + catalog.batches.length
   + Object.values(catalog.deletes || {}).reduce((sum, records) => sum + records.length, 0);
+const isResolvedOutboxOperation = (row) => [
+  OUTBOX_STATUS.SYNCED, OUTBOX_STATUS.CANCELLED_BEFORE_DISPATCH
+].includes(row?.status);
 
 const saveWarning = async (licenseKey, issues) => {
   const conflict = await syncConflictService.saveConflict({
@@ -77,6 +85,7 @@ const checkGroupConfirmation = ({ response, product, batches, productPayload, id
     || confirmed?.id !== product.id || versionOf(confirmed) < 1 || isDeleted(confirmed)
     || !['existing', 'created'].includes(response.outcome)
     || (confirmed.category_id ?? null) !== productPayload.category_id
+    || (productPayload.laboratory_id !== undefined && (confirmed.laboratory_id ?? null) !== productPayload.laboratory_id)
     || Number(confirmed.stock) !== productPayload.stock
     || Number(confirmed.committed_stock) !== productPayload.committed_stock
     || !Array.isArray(response.batches) || response.batches.length !== batches.length
@@ -134,7 +143,7 @@ const reconcileCategory = async ({ licenseKey, category, cloud, outbox, actorHan
 
 const findInventoryIssue = (productId, batches, rows, localOnlyEvents) => {
   const ids = new Set([productId, ...batches.map(({ id }) => id)]);
-  const unresolved = rows.find((row) => row.status !== OUTBOX_STATUS.SYNCED && [
+  const unresolved = rows.find((row) => !isResolvedOutboxOperation(row) && [
     row.entityId, row.payload?.entry?.productId, row.payload?.entry?.batchId
   ].some((id) => ids.has(id)));
   if (unresolved) return 'PRODUCT_RECOVERY_ORIGINAL_INVENTORY_OPERATION_PENDING';
@@ -167,7 +176,7 @@ const recoverProduct = async ({ licenseKey, product, categoryBlocked, validation
     [SYNC_ENTITY_TYPES.PRODUCT, product.id],
     ...batches.map((batch) => [SYNC_ENTITY_TYPES.PRODUCT_BATCH, batch.id])
   ].map(([entityType, entityId]) => syncOutboxService.listOperationsForEntity({ licenseKey, entityType, entityId })));
-  if (operations.some((group) => group.some((row) => row.status !== OUTBOX_STATUS.SYNCED))) {
+  if (operations.some((group) => group.some((row) => !isResolvedOutboxOperation(row)))) {
     throw errorWithCode('PRODUCT_RECOVERY_OUTBOX_PENDING');
   }
   const inventoryIssue = findInventoryIssue(product.id, localBatches, rows, localOnlyEvents);
@@ -217,6 +226,10 @@ export const productLocalCatalogRecovery = {
   },
 
   async runUnsyncedCatalogRecoveryWithoutLock({ licenseKey } = {}) {
+    const remapReconciliation = await laboratoryOutboxReconciliation.reconcile({ licenseKey });
+    if (remapReconciliation.diagnostics?.length) {
+      Logger.warn('[Products/Recovery] Remapeos de laboratorio requieren revisión Cloud.', remapReconciliation.diagnostics);
+    }
     const catalog = await productLocalRepository.listUnsyncedLocalCatalogForCloud();
     const unsynced = pendingCount(catalog);
     if (!unsynced) {
@@ -244,10 +257,16 @@ export const productLocalCatalogRecovery = {
     const records = new Map([
       [SYNC_ENTITY_TYPES.CATEGORY, catalog.categories],
       [SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT, catalog.activeIngredients || []],
+      [SYNC_ENTITY_TYPES.LABORATORY, catalog.laboratories || []],
       [SYNC_ENTITY_TYPES.PRODUCT, catalog.products],
       [SYNC_ENTITY_TYPES.PRODUCT_BATCH, catalog.batches]
     ].map(([entityType, items]) => [entityType, new Map(items.map((item) => [item.id, item]))]));
     const issues = [];
+    for (const diagnostic of remapReconciliation.diagnostics || []) {
+      if (diagnostic.code !== 'PHARMACY_LABORATORY_RECONCILIATION_WAITING') {
+        issues.push(issueFor(SYNC_ENTITY_TYPES.PRODUCT, diagnostic.entityId, diagnostic.code));
+      }
+    }
     let recovered = 0;
     const run = async (entityType, id, operation) => {
       try {
@@ -282,7 +301,7 @@ export const productLocalCatalogRecovery = {
         const operations = await syncOutboxService.listOperationsForEntity({
           licenseKey, entityType: SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT, entityId: activeIngredient.id
         });
-        if (operations.some((row) => row.status !== OUTBOX_STATUS.SYNCED)) {
+        if (operations.some((row) => !isResolvedOutboxOperation(row))) {
           throw errorWithCode('PHARMACY_ACTIVE_INGREDIENT_OUTBOX_PENDING');
         }
         const actorHandle = actorRuntimeController.capture('products');
@@ -311,6 +330,38 @@ export const productLocalCatalogRecovery = {
       });
       if (!confirmed) blockedActiveIngredients.add(activeIngredient.id);
     }
+    const blockedLaboratories = new Set();
+    for (const laboratory of catalog.laboratories || []) {
+      const confirmed = await run(SYNC_ENTITY_TYPES.LABORATORY, laboratory.id, async () => {
+        const operations = await syncOutboxService.listOperationsForEntity({
+          licenseKey, entityType: SYNC_ENTITY_TYPES.LABORATORY, entityId: laboratory.id
+        });
+        if (laboratory.pendingOperationId || operations.some(row => !isResolvedOutboxOperation(row))) {
+          throw errorWithCode('PHARMACY_LABORATORY_OUTBOX_PENDING');
+        }
+        const actorHandle = actorRuntimeController.capture('products');
+        const expectedVersion = versionOf(laboratory) || null;
+        const key = normalizeLaboratoryNameKey(laboratory.name);
+        if (!key || key !== laboratory.nameKey || hasExplicitTenantMismatch(laboratory, licenseKey)) {
+          throw errorWithCode('PHARMACY_LABORATORY_RECOVERY_IDENTITY_INVALID');
+        }
+        const idempotencyKey = 'laboratory-recovery:v1:' + fingerprint(stableStringify({
+          licenseKey, id: laboratory.id, name: laboratory.name, active: laboratory.isActive !== false, expectedVersion
+        }));
+        const response = await productCloudRepository.upsertLaboratory({
+          licenseKey, laboratory, expectedVersion, idempotencyKey, actorHandle
+        });
+        if (response?.success !== true || response.idempotency_key !== idempotencyKey
+          || !response.laboratory?.id || versionOf(response.laboratory) < 1
+          || response.laboratory.name_key !== key
+          || (response.laboratory.is_active !== false) !== (laboratory.isActive !== false)) {
+          throw errorWithCode(response?.code || 'PHARMACY_LABORATORY_RECOVERY_CONFIRMATION_INVALID');
+        }
+        actorHandle.assertCurrent('products');
+        await laboratoryRepository.applyCloudRecord(response.laboratory, { localId: laboratory.id, actorHandle, expectedLocal: laboratory });
+      });
+      if (!confirmed) blockedLaboratories.add(laboratory.id);
+    }
     let cloudCategories;
     let categoryActor;
     for (const category of catalog.categories) {
@@ -326,7 +377,7 @@ export const productLocalCatalogRecovery = {
         });
         await reconcileCategory({
           licenseKey, category, cloud: (await cloudCategories).get(category.id), actorHandle: categoryActor,
-          outbox: operations.some((row) => row.status !== OUTBOX_STATUS.SYNCED)
+          outbox: operations.some((row) => !isResolvedOutboxOperation(row))
         });
       });
       if (!confirmed) blockedCategories.add(category.id);
@@ -348,6 +399,10 @@ export const productLocalCatalogRecovery = {
           throw errorWithCode('PHARMACY_ACTIVE_INGREDIENT_RECOVERY_PENDING');
         }
         const currentProduct = await productLocalRepository.getProductById(id) || product;
+        const labId = currentProduct.laboratoryId || currentProduct.laboratory_id;
+        if (labId && (blockedLaboratories.has(labId) || await laboratoryRepository.hasPending([labId]))) {
+          throw errorWithCode('PHARMACY_LABORATORY_RECOVERY_PENDING');
+        }
         return recoverProduct({
           licenseKey, product: currentProduct, categoryBlocked: blockedCategories.has(product.categoryId),
           validationIssues, rows, localOnlyEvents, reservedIds
@@ -368,7 +423,8 @@ export const productLocalCatalogRecovery = {
       const remaining = await productLocalRepository.listUnsyncedLocalCatalogForCloud();
       for (const [entityType, records] of [
         [SYNC_ENTITY_TYPES.CATEGORY, remaining.categories],
-        [SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT, remaining.activeIngredients],
+        [SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT, remaining.activeIngredients || []],
+        [SYNC_ENTITY_TYPES.LABORATORY, remaining.laboratories || []],
         [SYNC_ENTITY_TYPES.PRODUCT, remaining.products],
         [SYNC_ENTITY_TYPES.PRODUCT_BATCH, remaining.batches]
       ]) {

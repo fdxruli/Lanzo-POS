@@ -597,6 +597,8 @@
 .sales-history-container .sale-item-info ul { padding: 0; }
 .sales-history-container .sale-item-info li { padding: 4px 0; overflow-wrap: anywhere; }
 .sales-history-effect-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+.sales-history-laboratory-group { border-left: 2px solid var(--ui-border-color, var(--border-color)); margin: 8px 0 4px; padding: 2px 0 2px 10px; }
+.sales-history-laboratory-group h4 { color: var(--text-light); font-size: 0.78rem; font-weight: 700; margin: 0 0 3px; overflow-wrap: anywhere; }
 .sales-history-container .sale-actions { padding: 10px 2px 16px; margin: 0; gap: 8px; flex-wrap: wrap; }
 .sales-history-container .sale-actions button { min-height: 40px; }
 .sales-history-container .sale-item-info .mini-stat-pill { white-space: normal; overflow-wrap: anywhere; }
@@ -614,12 +616,15 @@
   outline-offset: 2px;
 }
 @media (min-width: 600px) {
-  .history-primary-filters { grid-template-columns: minmax(0,1fr) minmax(150px,210px) auto; align-items: center; }
+  .history-primary-filters { grid-template-columns: minmax(0,1fr) minmax(150px,210px); align-items: center; }
   .history-filters { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .sales-history-container .sale-date { flex-direction: row; align-items: center; gap: 8px 14px; }
   .sales-history-container .sale-header { padding: 17px 12px; }
   .sales-history-container .sale-item-info,
   .sales-history-container .sale-actions { padding-left: 12px; padding-right: 12px; }
+}
+@media (min-width: 950px) {
+  .history-primary-filters { grid-template-columns: minmax(0,1fr) minmax(150px,210px) minmax(190px,250px) auto; }
 }
 @media (min-width: 950px) {
   .history-filters { grid-template-columns: repeat(5, minmax(0,1fr)); }

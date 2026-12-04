@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
   actor: null,
   customers: [],
+  laboratoryRows: [],
+  listLaboratories: vi.fn(async () => harness.laboratoryRows),
   cloudCustomerSnapshotComplete: true,
   historyRequests: [],
   getOverviewReport: vi.fn(),
@@ -34,6 +36,9 @@ vi.mock('../../services/customers/customerMigrationService', () => ({
   customerMigrationService: {
     hasCompleteCloudDirectorySnapshot: vi.fn(async () => harness.cloudCustomerSnapshotComplete)
   }
+}));
+vi.mock('../../services/pharmacy/laboratoryRepository', () => ({
+  laboratoryRepository: { list: harness.listLaboratories }
 }));
 vi.mock('../../store/useAppStore', () => ({
   useAppStore: (selector) => selector({ licenseDetails: { license_key: 'license-test' }, companyProfile: {} })
@@ -91,10 +96,14 @@ vi.mock('../../components/dashboard/SalesHistory', async (importOriginal) => {
       : <MockHistory {...props} />
   };
 });
-function MockHistory({ onNext, hasMore, currentPageIndex }) {
+function MockHistory({ onNext, hasMore, currentPageIndex, isPharmacyBusiness, laboratories, laboratoryId, onLaboratoryChange }) {
   return (
     <div data-testid="sales-history">
       <output data-testid="history-page">{currentPageIndex}</output>
+      <output data-testid="history-pharmacy">{String(isPharmacyBusiness)}</output>
+      <output data-testid="history-laboratories">{laboratories.map((row) => row.id).join(',')}</output>
+      <output data-testid="history-laboratory">{laboratoryId || ''}</output>
+      <button type="button" onClick={() => onLaboratoryChange?.(laboratories[0]?.id || 'lab-from-current-business')}>Seleccionar laboratorio de prueba</button>
       <button type="button" onClick={onNext} disabled={!hasMore}>Siguiente página</button>
     </div>
   );
@@ -121,7 +130,7 @@ const cloudOverview = {
   overview: { net_sales_total: 20, net_sales_count: 1 }
 };
 
-const renderDashboard = (actor) => {
+const renderDashboard = (actor, initialEntry = '/ventas?tab=stats') => {
   harness.actor = actor;
   harness.getOverviewReport.mockResolvedValue(cloudOverview);
   harness.getSalesFinalHistory.mockImplementation(async (filters) => {
@@ -139,7 +148,7 @@ const renderDashboard = (actor) => {
   });
 
   return render(
-    <MemoryRouter initialEntries={['/ventas?tab=stats']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <DashboardPage />
     </MemoryRouter>
   );
@@ -151,10 +160,13 @@ const expectExactReportRange = (request) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  harness.useRealHistory = false;
   harness.customers = [
     { id: 'customer-a', name: 'Cliente A' },
     { id: 'customer-b', name: 'Cliente B' }
   ];
+  harness.laboratoryRows = [];
+  harness.listLaboratories.mockImplementation(async () => harness.laboratoryRows);
   harness.cloudCustomerSnapshotComplete = true;
   harness.historyRequests = [];
   harness.reportMode = { cloudSalesFinal: true, cloudReports: true, online: true };
@@ -181,13 +193,116 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Dashboard Cloud final scope and history pagination', () => {
+  it('clears the laboratory filter when the actor and tenant context changes', async () => {
+    window.sessionStorage.removeItem('lanzo_ai_report_ui_v1');
+    harness.features = { activeRubros: ['farmacia'], hasWaste: false };
+    harness.laboratoryRows = [{ id: 'lab-a', name: 'Laboratorio A' }];
+    let resolveCurrentCatalog;
+    harness.listLaboratories.mockImplementation(() => (
+      harness.actor?.actorId === 'admin-a'
+        ? Promise.resolve([{ id: 'lab-a', name: 'Laboratorio A' }])
+        : new Promise((resolve) => { resolveCurrentCatalog = resolve; })
+    ));
+    const view = renderDashboard({
+      status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a',
+      permissions: ['*'], tenant: { opaqueId: 'tenant-a' }, deviceRef: 'device-a', generation: 1
+    }, '/ventas?tab=history');
+
+    await screen.findByTestId('sales-history');
+    fireEvent.click(screen.getByRole('button', { name: 'Seleccionar laboratorio de prueba' }));
+    expect(screen.getByTestId('history-laboratory')).toHaveTextContent('lab-a');
+    await waitFor(() => expect(harness.historyRequests.at(-1)).toHaveProperty('laboratoryId', 'lab-a'));
+
+    harness.actor = {
+      status: 'granted', actorType: 'admin', actorId: 'admin-b', sessionId: 'session-b',
+      permissions: ['*'], tenant: { opaqueId: 'tenant-b' }, deviceRef: 'device-b', generation: 2
+    };
+    view.rerender(
+      <MemoryRouter initialEntries={['/ventas?tab=history']}>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByTestId('history-laboratory')).toBeEmptyDOMElement();
+    expect(screen.getByTestId('history-laboratories')).toBeEmptyDOMElement();
+    await waitFor(() => expect(harness.historyRequests.at(-1)).not.toHaveProperty('laboratoryId'));
+    await act(async () => {
+      resolveCurrentCatalog([{ id: 'lab-b', name: 'Laboratorio B' }]);
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('history-laboratories')).toHaveTextContent('lab-b');
+  });
+
+  it.each([
+    ['non-pharmacy business', ['food_service'], false],
+    ['multi-rubro business with pharmacy active', ['farmacia', 'food_service'], true]
+  ])('scopes laboratory catalog and history controls for a %s', async (_label, activeRubros, expectedPharmacy) => {
+    harness.features = { activeRubros, hasWaste: false };
+    harness.laboratoryRows = [{ id: 'lab-current', name: 'Laboratorio actual' }];
+    renderDashboard({
+      status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a',
+      permissions: ['*'], tenant: { opaqueId: 'tenant-a' }, deviceRef: 'device-a', generation: 1
+    }, '/ventas?tab=history');
+
+    expect(await screen.findByTestId('history-pharmacy')).toHaveTextContent(String(expectedPharmacy));
+    await waitFor(() => expect(harness.historyRequests.length).toBeGreaterThan(0));
+    expect(harness.historyRequests.every((request) => !Object.hasOwn(request, 'laboratoryId'))).toBe(true);
+
+    if (expectedPharmacy) {
+      await waitFor(() => expect(harness.listLaboratories).toHaveBeenCalledTimes(1));
+      expect(screen.getByTestId('history-laboratories')).toHaveTextContent('lab-current');
+    } else {
+      expect(harness.listLaboratories).not.toHaveBeenCalled();
+      expect(screen.getByTestId('history-laboratories')).toBeEmptyDOMElement();
+      expect(screen.getByTestId('history-laboratory')).toBeEmptyDOMElement();
+    }
+  });
+
+  it('ignores a late laboratory catalog response from a previous actor and tenant', async () => {
+    harness.features = { activeRubros: ['farmacia'], hasWaste: false };
+    let resolvePreviousCatalog;
+    harness.listLaboratories.mockImplementation(() => (
+      harness.actor?.actorId === 'admin-a'
+        ? new Promise((resolve) => { resolvePreviousCatalog = resolve; })
+        : Promise.resolve([{ id: 'lab-b', name: 'Laboratorio B' }])
+    ));
+    const view = renderDashboard({
+      status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a',
+      permissions: ['*'], tenant: { opaqueId: 'tenant-a' }, deviceRef: 'device-a', generation: 1
+    }, '/ventas?tab=history');
+
+    await screen.findByTestId('sales-history');
+    await waitFor(() => expect(harness.listLaboratories).toHaveBeenCalledTimes(1));
+
+    harness.actor = {
+      status: 'granted', actorType: 'admin', actorId: 'admin-b', sessionId: 'session-b',
+      permissions: ['*'], tenant: { opaqueId: 'tenant-b' }, deviceRef: 'device-b', generation: 2
+    };
+    view.rerender(
+      <MemoryRouter initialEntries={['/ventas?tab=history']}>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(harness.listLaboratories).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('history-laboratories')).toHaveTextContent('lab-b'));
+    await act(async () => {
+      resolvePreviousCatalog([{ id: 'lab-a', name: 'Laboratorio A' }]);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('history-laboratories')).toHaveTextContent('lab-b');
+    expect(screen.getByTestId('history-laboratories')).not.toHaveTextContent('lab-a');
+    expect(screen.getByTestId('history-laboratory')).toBeEmptyDOMElement();
+  });
+
   it.each([
     ['Admin', { status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] }, 'license'],
     ['Staff with audit permission', { status: 'granted', actorType: 'staff', actorId: 'staff-audit', sessionId: 'session-a', permissions: ['reports', 'reports_global'] }, 'license']
   ])('%s keeps the authorized license history while credit uses mine across pagination', async (_label, actor, visibleScope) => {
     renderDashboard(actor);
 
-    expect(await screen.findByTestId('credit-scope')).toHaveTextContent('mine');
+    await waitFor(() => expect(screen.getByTestId('credit-scope')).toHaveTextContent('mine'));
     fireEvent.click(screen.getByRole('button', { name: 'Historial y Papelera' }));
     expect(await screen.findByTestId('sales-history')).toBeVisible();
     await waitFor(() => expect(harness.historyRequests).toHaveLength(2));

@@ -13,7 +13,8 @@ const snapshotPage = (rows = {}) => ({
 const mocks = vi.hoisted(() => ({
   recover: vi.fn(), contract: vi.fn(), snapshot: vi.fn(), category: vi.fn(), negotiateSnapshotProtocol: vi.fn(),
   getMeta: vi.fn(), setMeta: vi.fn(), advanceMeta: vi.fn(),
-  tenantLease: vi.fn(), readInventory: vi.fn(), saveConflict: vi.fn()
+  tenantLease: vi.fn(), readInventory: vi.fn(), saveConflict: vi.fn(),
+  listLaboratoryRemapConflicts: vi.fn()
 }));
 
 vi.mock('../../db/dexie', async () => {
@@ -57,6 +58,7 @@ vi.mock('../../inventory/inventoryEntryService', () => ({
 }));
 vi.mock('../../sync/syncOutboxService', () => ({ syncOutboxService: {
   listInventoryEntriesForRecovery: mocks.readInventory,
+  listLaboratoryRemapConflicts: mocks.listLaboratoryRemapConflicts,
   listOperationsForEntity: vi.fn(async () => [])
 } }));
 vi.mock('../../sync/syncMetaService', () => ({ syncMetaService: {
@@ -114,6 +116,7 @@ describe('atomic catalog recovery and local confirmation', () => {
       return operation();
     });
     mocks.readInventory.mockResolvedValue([]);
+    mocks.listLaboratoryRemapConflicts.mockResolvedValue([]);
     mocks.contract.mockResolvedValue({ success: true, contract_version: 1 });
     mocks.getMeta.mockResolvedValue(true);
     mocks.setMeta.mockResolvedValue(true);

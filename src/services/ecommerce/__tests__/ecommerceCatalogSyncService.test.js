@@ -533,6 +533,19 @@ describe('catalog sync idempotency signature', () => {
     expect(second).not.toBe(first);
   });
 
+  it('changes the key when the public laboratory snapshot changes', async () => {
+    const first = await ecommerceCatalogSyncServiceInternals.buildBatchIdempotencyKey({
+      portalId: 'portal-1',
+      projections: [projection({ pharmacyDetails: { laboratory: 'Pisa' } })]
+    });
+    const second = await ecommerceCatalogSyncServiceInternals.buildBatchIdempotencyKey({
+      portalId: 'portal-1',
+      projections: [projection({ pharmacyDetails: { laboratory: 'Laboratorio Pisa' } })]
+    });
+
+    expect(second).not.toBe(first);
+  });
+
   it('keeps the same key for semantically identical objects with different property order', async () => {
     const reordered = {
       fields: {

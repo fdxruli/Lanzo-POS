@@ -7,6 +7,8 @@ import { productLocalCatalogRecovery } from './productLocalCatalogRecovery';
 import {
   buildProductsMigratedMetaKey,
   PRODUCT_CATALOG_LAST_SEQ_KEY,
+  PRODUCT_CATALOG_LABORATORY_LAST_SEQ_KEY,
+  PRODUCTS_LABORATORY_LAST_SNAPSHOT_AT_META_KEY,
   PRODUCTS_LAST_SNAPSHOT_AT_META_KEY,
   PRODUCTS_MIGRATED_AT_META_KEY,
   PRODUCTS_MIGRATION_BATCH_ROOT_META_KEY,
@@ -15,7 +17,7 @@ import {
 import { notifyProductsChanged } from './productEvents';
 import { createProductCatalogSyncError } from './productCatalogSyncDiagnostics';
 import { durableSnapshotService, buildSnapshotContextId } from '../sync/durableSnapshotService';
-import { requireCloudSnapshotContract } from '../sync/cloudSyncProtocolV2';
+import { requireCloudSnapshotContract, CLOUD_PHARMACY_LABORATORY_CAPABILITY } from '../sync/cloudSyncProtocolV2';
 
 const nowIso = () => new Date().toISOString();
 const initialMigrationByLicense = new Map();
@@ -36,10 +38,11 @@ export const productMigrationService = {
     requireCloudSnapshotContract(snapshotProtocol);
 
     if (snapshotProtocol.supported) {
+      const f02 = snapshotProtocol.capabilities?.includes(CLOUD_PHARMACY_LABORATORY_CAPABILITY);
       const contextId = buildSnapshotContextId({
         licenseKey,
         streamKey: 'product_catalog',
-        scope: { entities: ['category', 'active_ingredient', 'product', 'product_batch'], includeDeleted: true },
+        scope: { entities: ['category', 'active_ingredient', ...(f02 ? ['laboratory'] : []), 'product', 'product_batch'], includeDeleted: true },
         actorHandle
       });
       const snapshot = await durableSnapshotService.runConsistentSnapshot({
@@ -47,7 +50,7 @@ export const productMigrationService = {
         streamKey: 'product_catalog',
         contextId,
         actorHandle,
-        cursorKey: PRODUCT_CATALOG_LAST_SEQ_KEY,
+        cursorKey: f02 ? PRODUCT_CATALOG_LABORATORY_LAST_SEQ_KEY : PRODUCT_CATALOG_LAST_SEQ_KEY,
         fetchPage: ({ referenceChangeSeq, pageCursor }) => productCloudRepository.pullCatalogSnapshot({
           licenseKey,
           limit: Math.min(SYNC_LIMITS.DEFAULT_PULL_LIMIT, 500),
@@ -76,9 +79,10 @@ export const productMigrationService = {
           }
           const rowCount = (response.categories?.length || 0)
             + (response.active_ingredients?.length || 0)
+            + (response.laboratories?.length || 0)
             + (response.products?.length || 0)
             + (response.batches?.length || 0);
-          const pageApplied = counts.categories + counts.activeIngredients + counts.products + counts.batches;
+          const pageApplied = counts.categories + counts.activeIngredients + (counts.laboratories || 0) + counts.products + counts.batches;
           applied += pageApplied;
           if (counts.rejected?.length || counts.deferredCatalog > 0) {
             return {
@@ -94,6 +98,9 @@ export const productMigrationService = {
       });
 
       actorHandle?.assertCurrent?.();
+      if (f02 && snapshot?.success === true && !await syncMetaService.setMeta(PRODUCTS_LABORATORY_LAST_SNAPSHOT_AT_META_KEY, nowIso(), { licenseKey })) {
+        throw new Error('POS_SYNC_SNAPSHOT_CHECKPOINT_FAILED');
+      }
       if (!await syncMetaService.setMeta(PRODUCTS_LAST_SNAPSHOT_AT_META_KEY, nowIso(), { licenseKey })) {
         throw new Error('POS_SYNC_SNAPSHOT_CHECKPOINT_FAILED');
       }

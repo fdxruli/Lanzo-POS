@@ -6,6 +6,8 @@ import ProductFormV2 from '../ProductFormV2';
 import PharmacyCompositionEditor from '../rubros/PharmacyCompositionEditor';
 import { activeIngredientRepository } from '../../../../services/pharmacy/activeIngredientRepository';
 
+const laboratoryCatalog = vi.hoisted(() => ({ rows: [] }));
+
 vi.mock('../../../../services/pharmacy/activeIngredientRepository', () => ({
   activeIngredientRepository: {
     list: vi.fn(async () => [
@@ -15,10 +17,29 @@ vi.mock('../../../../services/pharmacy/activeIngredientRepository', () => ({
     create: vi.fn(async (name) => ({ id: 'ai-created', name: String(name).trim(), isActive: true }))
   }
 }));
+vi.mock('../../../../services/pharmacy/laboratoryRepository', () => ({
+  laboratoryRepository: {
+    list: vi.fn(async () => laboratoryCatalog.rows),
+    create: vi.fn(async (name) => {
+      const row = { id: 'lab-created', name: String(name).trim(), nameKey: String(name).trim().toLowerCase(), isActive: true };
+      laboratoryCatalog.rows = [...laboratoryCatalog.rows, row];
+      return row;
+    }),
+    update: vi.fn(async (id, changes) => {
+      const current = laboratoryCatalog.rows.find(row => row.id === id);
+      const row = { ...current, ...changes };
+      laboratoryCatalog.rows = laboratoryCatalog.rows.map(item => item.id === id ? row : item);
+      return row;
+    })
+  }
+}));
 vi.mock('../../../../services/database', () => ({
   queryBatchesByProductIdAndActive: vi.fn(async () => [])
 }));
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  laboratoryCatalog.rows = [];
+});
 
 const show = (props = {}) => render(<ProductFormV2
   activeRubroContext="farmacia" categories={[]} features={{ hasExpiry: true }}
@@ -302,7 +323,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     expect(onSave.mock.calls[0][0].metadata.pharmacy.concentration).toBe('250 mg por 5 mL');
   });
 
-  it('conserva los datos históricos al editar un campo ajeno', async () => {
+  it('conserva el laboratorio histórico al editar otro campo', async () => {
     const onSave = vi.fn(() => true);
     show({ onSave, productToEdit: {
       id: 'legacy-preserve-fields', rubroContext: 'farmacia', name: 'Medicamento anterior',
@@ -310,15 +331,41 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
       price: 30, cost: 10, stock: 2,
       metadata: { pharmacy: { kind: 'medicine', concentration: '500 mg por 1' } }
     } });
-    fireEvent.change(screen.getByLabelText('Laboratorio'), { target: { value: 'Laboratorio actualizado' } });
+    await waitFor(() => expect(screen.getByLabelText('Laboratorio')).toHaveValue('__legacy__'));
+    fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '35' } });
     fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
 
     expect(onSave.mock.calls[0][0]).toMatchObject({
       activeSubstance: 'Paracetamol',
       presentation: 'Caja histórica',
-      laboratory: 'Laboratorio actualizado',
+      laboratory: 'Laboratorio anterior',
+      price: 35,
       metadata: { pharmacy: { concentration: '500 mg por 1' } }
+    });
+  });
+
+  it('crea y selecciona un laboratorio del catálogo antes de guardar', async () => {
+    const onSave = vi.fn(() => true);
+    show({
+      onSave,
+      productToEdit: {
+        id: 'catalog-lab-product', rubroContext: 'farmacia', name: 'Medicamento existente',
+        price: 30, cost: 10, stock: 2,
+        metadata: { pharmacy: { kind: 'medicine', concentration: '500 mg por 1' } }
+      }
+    });
+    await waitFor(() => expect(screen.getByLabelText('Laboratorio')).toHaveValue(''));
+    fireEvent.click(screen.getByText('Administrar laboratorios'));
+    fireEvent.change(screen.getByLabelText('Nuevo laboratorio'), { target: { value: 'Laboratorio del Norte' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Crear laboratorio' }));
+
+    await waitFor(() => expect(screen.getByLabelText('Laboratorio')).toHaveValue('lab-created'));
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      laboratory: 'Laboratorio del Norte',
+      laboratoryId: 'lab-created'
     });
   });
 

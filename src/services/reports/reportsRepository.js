@@ -222,6 +222,7 @@ const normalizeSalesFinalHistoryFilters = (filters = {}) => ({
   ...normalizeOverviewFilters(filters),
   status: filters.status === 'all' ? null : (filters.status || null),
   paymentMethod: filters.paymentMethod === 'all' ? null : (filters.paymentMethod || filters.payment_method || null),
+  laboratoryId: filters.laboratoryId || filters.laboratory_id || null,
   search: filters.search || filters.query || null,
   limit: Math.max(Number(filters.limit) || 50, 1),
   offset: Math.max(Number(filters.offset) || 0, 0)
@@ -289,8 +290,23 @@ const mapCloudFinalHistoryReport = (payload, options = {}) => reportsMapper.norm
 });
 
 const buildLocalSalesHistoryFallback = async (filters = {}, warnings = []) => {
-  const localReport = await reportsLocalRepository.getOverviewReport(filters);
-  const allSales = Array.isArray(localReport.sales) ? localReport.sales : [];
+  const dateRange = filters.dateRange || ((filters.dateFrom || filters.dateTo) ? {
+    start: filters.dateFrom || null,
+    end: filters.dateTo || null
+  } : null);
+  const localReport = await reportsLocalRepository.getOverviewReport({
+    ...filters,
+    ...(dateRange ? { dateRange } : {})
+  });
+  const sales = Array.isArray(localReport.sales) ? localReport.sales : [];
+  const laboratoryId = filters.laboratoryId ? String(filters.laboratoryId) : null;
+  const allSales = laboratoryId
+    ? sales.filter((sale) => (Array.isArray(sale.items) ? sale.items : []).some((item) => {
+      const id = item.laboratoryIdSnapshot ?? item.laboratory_id_snapshot
+        ?? item.laboratoryId ?? item.laboratory_id ?? null;
+      return laboratoryId === '__unknown__' ? !id : String(id || '') === laboratoryId;
+    }))
+    : sales;
   const offset = Math.max(Number(filters.offset) || 0, 0);
   const limit = Math.max(Number(filters.limit) || 50, 1);
   const rows = allSales.slice(offset, offset + limit);

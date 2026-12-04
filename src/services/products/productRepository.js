@@ -28,6 +28,7 @@ import { productConflictService } from './productConflictService';
 import { productMigrationService } from './productMigrationService';
 import { pullCatalogChanges } from './productSyncHandler';
 import { activeIngredientRepository } from '../pharmacy/activeIngredientRepository';
+import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
 import { PRODUCT_CLOUD_PHASE, PRODUCT_SYNC_STATUS } from './productConstants';
 import { CANONICAL_BUSINESS_TYPES } from '../../utils/businessType';
 import {
@@ -760,7 +761,8 @@ export const productRepository = {
     const activeIngredientIds = Array.isArray(composition?.activeIngredients)
       ? composition.activeIngredients.map((item) => item?.activeIngredientId).filter(Boolean)
       : [];
-    const payload = { ...productMutationPayload, expectedVersion, activeIngredientDependencies: activeIngredientIds };
+    const laboratoryIds = [productMutationPayload.product?.laboratory_id].filter(Boolean);
+    const payload = { ...productMutationPayload, expectedVersion, activeIngredientDependencies: activeIngredientIds, ...(laboratoryIds.length ? { laboratoryDependencies: laboratoryIds } : {}) };
     const savePending = async (message) => {
       assertProductInventoryMutationCurrent(actorHandle, mutationRequirements);
       const result = await productLocalRepository.savePreparedProductLocal(prepared, pendingSync(idempotencyKey));
@@ -786,6 +788,7 @@ export const productRepository = {
     };
 
     if (!isOnline()) {
+      if (laboratoryIds.length) await laboratoryRepository.ensureQueued(laboratoryIds, { licenseKey: mode.licenseKey, actorHandle });
       if (activeIngredientIds.length > 0) {
         await activeIngredientRepository.ensureQueued(activeIngredientIds, {
           licenseKey: mode.licenseKey,
@@ -795,6 +798,10 @@ export const productRepository = {
       return savePending('Producto guardado localmente. Se sincronizara cuando vuelva internet.');
     }
 
+    if (laboratoryIds.length && await laboratoryRepository.hasPending(laboratoryIds)) {
+      await laboratoryRepository.ensureQueued(laboratoryIds, { licenseKey: mode.licenseKey, actorHandle });
+      return savePending('Producto guardado. Primero se sincronizará su laboratorio.');
+    }
     if (activeIngredientIds.length && await activeIngredientRepository.hasPending(activeIngredientIds)) {
       await activeIngredientRepository.ensureQueued(activeIngredientIds, {
         licenseKey: mode.licenseKey,
