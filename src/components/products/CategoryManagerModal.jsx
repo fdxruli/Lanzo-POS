@@ -21,6 +21,7 @@ export default function CategoryManagerModal({
 }) {
   const isSavingRef = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [preservedSaveResult, setPreservedSaveResult] = useState(null);
   const dialogRef = useRef(null);
   const {
     clearEditor,
@@ -39,6 +40,7 @@ export default function CategoryManagerModal({
   }, []);
 
   const handleDismiss = useCallback(() => {
+    setPreservedSaveResult(null);
     clearEditor();
     onClose?.();
   }, [clearEditor, onClose]);
@@ -80,6 +82,15 @@ export default function CategoryManagerModal({
     };
   }, [show, dismissModal]);
 
+  useEffect(() => {
+    if (!show) setPreservedSaveResult(null);
+  }, [show]);
+
+  const handleOpenForm = useCallback((category = null) => {
+    setPreservedSaveResult(null);
+    openForm(category);
+  }, [openForm]);
+
   if (!show) return null;
 
   const handleSaveSuccess = (savedCategory) => {
@@ -89,6 +100,7 @@ export default function CategoryManagerModal({
       && savedCategory?.id
       && savedCategory.success !== false
     );
+    setPreservedSaveResult(savedCategory);
     resetForNextCreate();
     if (shouldSelectCreatedCategory) {
       onCategoryCreated?.(savedCategory);
@@ -121,7 +133,7 @@ export default function CategoryManagerModal({
             aria-expanded={formOpen}
             aria-controls="category-modal-form"
             disabled={isSaving}
-            onClick={() => openForm()}
+            onClick={() => handleOpenForm()}
           >
             <Plus size={17} aria-hidden="true" /> Nueva categoría
           </button>
@@ -144,6 +156,7 @@ export default function CategoryManagerModal({
               <CategoryForm
                 key={editingCategory?.id || 'new-category'}
                 initialData={editingCategory}
+                preservedSaveResult={preservedSaveResult}
                 onSave={onSave}
                 onSaveSuccess={handleSaveSuccess}
                 onSavingChange={handleSavingChange}
@@ -157,7 +170,7 @@ export default function CategoryManagerModal({
                 countContextKey={countContextKey}
                 editingCategoryId={editingCategory?.id || null}
                 actionsDisabled={isSaving}
-                onEdit={openForm}
+                onEdit={handleOpenForm}
                 onDelete={onDelete}
               />
             </section>

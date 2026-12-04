@@ -193,9 +193,9 @@ export default function CategoryList({
           <h3 id="category-list-heading">Listado</h3>
           <p className="category-list-result-count" aria-live="polite">{resultSummary}</p>
         </div>
-        <label className="category-search-field" htmlFor={searchId}>
+        <div className="category-search-field">
           <Search size={17} aria-hidden="true" />
-          <span className="category-visually-hidden">Buscar categoría</span>
+          <label className="category-visually-hidden" htmlFor={searchId}>Buscar categoría</label>
           <input
             id={searchId}
             type="search"
@@ -218,7 +218,7 @@ export default function CategoryList({
               <X size={17} aria-hidden="true" />
             </button>
           )}
-        </label>
+        </div>
       </div>
 
       {safeCategories.length === 0 ? (

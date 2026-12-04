@@ -20,6 +20,11 @@ const deferred = () => {
 };
 
 const category = { id: 'category-1', name: 'Bebidas', color: '#123abc', sortOrder: 3, serverVersion: 4 };
+const saveConfirmations = ['section', 'modal'].flatMap((kind) => [
+  { kind, saveStatus: 'local', title: 'Guardada localmente' },
+  { kind, saveStatus: 'confirmed', title: 'Guardada y confirmada en la nube' },
+  { kind, saveStatus: 'pending', pending: true, title: 'Guardada en este dispositivo', message: 'La sincronización está pendiente.' }
+]);
 
 const createManager = (kind, onSave, onRefresh, categories = [category], onDelete = vi.fn(), countContextKey = '') => {
   if (kind === 'section') {
@@ -85,6 +90,45 @@ describe('category manager save failure consistency', () => {
     }
   });
 
+  it.each(saveConfirmations)('$kind preserves the $saveStatus confirmation after a successful edit', async ({ kind, saveStatus, pending, title, message }) => {
+    const onSave = vi.fn().mockResolvedValue({
+      ...category,
+      name: 'Bebidas actualizadas',
+      saveStatus,
+      pending
+    });
+    renderManager(kind, onSave, vi.fn());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar Bebidas' }));
+    fireEvent.change(screen.getByLabelText('Nombre de la categoria'), { target: { value: 'Bebidas actualizadas' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+
+    expect(await screen.findByRole('button', { name: 'Guardar' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Nueva categoría' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(title);
+    if (message) expect(screen.getByRole('status')).toHaveTextContent(message);
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      id: category.id,
+      serverVersion: category.serverVersion,
+      name: 'Bebidas actualizadas'
+    }));
+  });
+
+  it.each(['section', 'modal'])('%s clears the prior confirmation when another category is opened', async (kind) => {
+    const secondCategory = { id: 'category-2', name: 'Té verde', color: '#00aa44', sortOrder: 4, serverVersion: 2 };
+    const onSave = vi.fn().mockResolvedValue({ ...category, saveStatus: 'local' });
+    renderManager(kind, onSave, vi.fn(), [category, secondCategory]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar Bebidas' }));
+    fireEvent.change(screen.getByLabelText('Nombre de la categoria'), { target: { value: 'Bebidas actualizadas' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+    expect(await screen.findByText('Guardada localmente')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar Té verde' }));
+    expect(screen.getByLabelText('Nombre de la categoria')).toHaveValue('Té verde');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
   it.each(['section', 'modal'])('%s requires cancel and reopen before a refreshed category can be saved', async (kind) => {
     const currentCategory = {
       ...category,
@@ -138,13 +182,19 @@ describe('category manager save failure consistency', () => {
       { id: 'category-2', name: 'Té verde', color: '#00aa44', sortOrder: 4 }
     ];
     renderManager(kind, vi.fn(), vi.fn(), categories);
+    const search = screen.getByRole('searchbox', { name: 'Buscar categoría' });
+    expect(search.closest('label')).toBeNull();
 
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Buscar categoría' }), { target: { value: 'CAFE' } });
+    fireEvent.change(search, { target: { value: 'CAFE' } });
     expect(screen.getByText('Café de olla')).toBeInTheDocument();
     expect(screen.queryByText('Té verde')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Limpiar búsqueda' }));
+    const clear = screen.getByRole('button', { name: 'Limpiar búsqueda' });
+    expect(clear.closest('label')).toBeNull();
+    fireEvent.click(clear);
     expect(screen.getByText('Té verde')).toBeInTheDocument();
+    expect(search).toHaveValue('');
+    expect(search).toHaveFocus();
   });
 
   it.each(['section', 'modal'])('%s shows clear empty states and keeps long names and actions available', async (kind) => {

@@ -10,6 +10,7 @@ const EMPTY_CATEGORIES = [];
 export default function CategoryManager({ categories = EMPTY_CATEGORIES, onSave, countContextKey = '', onDelete }) {
   const isSavingRef = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [preservedSaveResult, setPreservedSaveResult] = useState(null);
   const formId = useId();
   const {
     closeForm,
@@ -26,6 +27,16 @@ export default function CategoryManager({ categories = EMPTY_CATEGORIES, onSave,
     setIsSaving(nextIsSaving);
   }, []);
 
+  const handleOpenForm = useCallback((category = null) => {
+    setPreservedSaveResult(null);
+    openForm(category);
+  }, [openForm]);
+
+  const handleSaveSuccess = useCallback((savedCategory) => {
+    setPreservedSaveResult(savedCategory);
+    resetForNextCreate();
+  }, [resetForNextCreate]);
+
   return (
     <section className="category-manager-container" aria-label="Gestión de categorías">
       <header className="category-manager-header">
@@ -41,7 +52,7 @@ export default function CategoryManager({ categories = EMPTY_CATEGORIES, onSave,
             aria-expanded={formOpen}
             aria-controls={formId}
             disabled={isSaving}
-            onClick={() => openForm()}
+            onClick={() => handleOpenForm()}
           >
             <Plus size={17} aria-hidden="true" /> Nueva categoría
           </button>
@@ -64,8 +75,9 @@ export default function CategoryManager({ categories = EMPTY_CATEGORIES, onSave,
           <CategoryForm
             key={editingCategory?.id || 'new-category'}
             initialData={editingCategory}
+            preservedSaveResult={preservedSaveResult}
             onSave={onSave}
-            onSaveSuccess={resetForNextCreate}
+            onSaveSuccess={handleSaveSuccess}
             onSavingChange={handleSavingChange}
             onCancel={closeForm}
           />
@@ -77,7 +89,7 @@ export default function CategoryManager({ categories = EMPTY_CATEGORIES, onSave,
             countContextKey={countContextKey}
             editingCategoryId={editingCategory?.id || null}
             actionsDisabled={isSaving}
-            onEdit={openForm}
+            onEdit={handleOpenForm}
             onDelete={onDelete}
           />
         </section>

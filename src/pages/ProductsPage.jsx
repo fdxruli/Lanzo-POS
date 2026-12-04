@@ -153,6 +153,8 @@ export default function ProductsPage() {
         companyProfile?.id,
         licenseKey
     ]);
+    const categoryCountContextRef = useRef(categoryCountContextKey);
+    categoryCountContextRef.current = categoryCountContextKey;
     const businessTypes = companyProfile?.business_type;
     const hasRestaurantProductSettings = useMemo(() => (
         normalizeBusinessTypes(businessTypes || []).includes('food_service')
@@ -562,7 +564,34 @@ export default function ProductsPage() {
         setProductFormDraftValues(values);
     }, [editingProduct, productFormDraftScope]);
 
+    const refreshCategoryCatalogAfterPersistence = async (contextKey) => {
+        let refreshError = null;
+        try {
+            const refreshed = await refreshData();
+            if (refreshed !== false) return false;
+        } catch (error) {
+            refreshError = error;
+        }
+
+        if (categoryCountContextRef.current !== contextKey) {
+            return false;
+        }
+
+        try {
+            const categoriesRefreshed = await refreshCategories();
+            if (categoryCountContextRef.current !== contextKey) return false;
+            if (categoriesRefreshed !== false) return false;
+        } catch (error) {
+            refreshError = error;
+        }
+
+        if (categoryCountContextRef.current !== contextKey) return false;
+        Logger.warn('La operación de categoría se persistió, pero la interfaz todavía no pudo actualizar el catálogo.', refreshError);
+        return true;
+    };
+
     const handleSaveCategory = async (categoryData) => {
+        const contextKeyAtSave = categoryCountContextRef.current;
         const isEditing = Boolean(categoryData.id);
         let savedCategory;
 
@@ -615,14 +644,7 @@ export default function ProductsPage() {
             ? 'pending'
             : (cloudProductImagesEnabled ? 'confirmed' : 'local');
 
-        try {
-            const refreshed = await refreshData();
-            if (refreshed === false) {
-                Logger.warn('La categoría se guardó, pero el catálogo no pudo actualizarse en pantalla.');
-            }
-        } catch (refreshError) {
-            Logger.warn('La categoría se guardó, pero no se pudo actualizar el catálogo en pantalla:', refreshError);
-        }
+        const catalogRefreshPending = await refreshCategoryCatalogAfterPersistence(contextKeyAtSave);
 
         try {
             broadcastDBChange({
@@ -635,7 +657,7 @@ export default function ProductsPage() {
             Logger.warn('La categoría se guardó, pero no se pudo notificar el cambio del catálogo:', notificationError);
         }
 
-        return { ...savedCategory, saveStatus };
+        return { ...savedCategory, saveStatus, catalogRefreshPending };
     };
 
     const handleDeleteCategory = async (category, productCount = null) => {
@@ -659,6 +681,8 @@ export default function ProductsPage() {
             cancelButtonText: 'Cancelar'
         }))) return;
 
+        const contextKeyAtDelete = categoryCountContextRef.current;
+
         setIsLoading(true);
         try {
             const result = await productRepository.deleteCategory(categoryId);
@@ -668,14 +692,7 @@ export default function ProductsPage() {
             }
 
             if (filters.categoryId === categoryId) setFilters({ categoryId: null });
-            try {
-                const refreshed = await refreshData();
-                if (refreshed === false) {
-                    Logger.warn('La categoría se eliminó, pero el catálogo no pudo actualizarse en pantalla.');
-                }
-            } catch (refreshError) {
-                Logger.warn('La categoría se eliminó, pero no se pudo actualizar el catálogo en pantalla:', refreshError);
-            }
+            const catalogRefreshPending = await refreshCategoryCatalogAfterPersistence(contextKeyAtDelete);
 
             try {
                 broadcastDBChange({
@@ -688,7 +705,18 @@ export default function ProductsPage() {
                 Logger.warn('La categoría se eliminó, pero no se pudo notificar el cambio del catálogo:', notificationError);
             }
 
-            showMessageModal(result.pending ? 'Categoría eliminada localmente. Se sincronizará al volver internet.' : '✅ Categoría eliminada.');
+            const deletionMessage = result.pending
+                ? 'Categoría eliminada localmente. Se sincronizará al volver internet.'
+                : '✅ Categoría eliminada.';
+            const refreshMessage = catalogRefreshPending
+                ? ' La operación se completó, pero la interfaz aún no pudo actualizar el catálogo.'
+                : '';
+            const completeMessage = `${deletionMessage}${refreshMessage}`;
+            if (catalogRefreshPending) {
+                showMessageModal(completeMessage, null, { type: 'warning' });
+            } else {
+                showMessageModal(completeMessage);
+            }
         } catch (error) {
             if (error.name === 'DatabaseError') handleActionableError({ error });
             else {

@@ -21,36 +21,45 @@ const buildCategoryFormData = (category) => {
 };
 
 const formatSaveStatus = (savedCategory) => {
+  let status;
   if (savedCategory?.saveStatus === 'pending' || savedCategory?.pending) {
-    return {
+    status = {
       kind: 'pending',
       title: 'Guardada en este dispositivo',
       message: 'La sincronización está pendiente.'
     };
-  }
-  if (savedCategory?.saveStatus === 'confirmed') {
-    return {
+  } else if (savedCategory?.saveStatus === 'confirmed') {
+    status = {
       kind: 'confirmed',
       title: 'Guardada y confirmada en la nube',
       message: 'La categoría ya está disponible en el catálogo Cloud.'
     };
-  }
-  if (savedCategory?.saveStatus === 'local') {
-    return {
+  } else if (savedCategory?.saveStatus === 'local') {
+    status = {
       kind: 'local',
       title: 'Guardada localmente',
       message: 'El cambio está disponible en este dispositivo.'
     };
+  } else {
+    status = { kind: 'success', title: 'Categoría guardada', message: '' };
   }
-  return { kind: 'success', title: 'Categoría guardada', message: '' };
+  if (savedCategory?.catalogRefreshPending) {
+    status.message = [status.message, 'El guardado sí se completó, pero la interfaz aún no pudo actualizar el catálogo.']
+      .filter(Boolean)
+      .join(' ');
+  }
+  return status;
 };
 
-export default function CategoryForm({ initialData, onSave, onSaveSuccess, onSavingChange, onCancel }) {
+export default function CategoryForm({ initialData, preservedSaveResult = null, onSave, onSaveSuccess, onSavingChange, onCancel }) {
   const fieldId = useId();
   const [prevInitialData, setPrevInitialData] = useState(initialData);
+  const [prevPreservedSaveResult, setPrevPreservedSaveResult] = useState(preservedSaveResult);
   const [formData, setFormData] = useState(() => buildCategoryFormData(initialData));
   const [error, setError] = useState('');
-  const [status, setStatus] = useState(null);
+  const [status, setStatus] = useState(() => (
+    preservedSaveResult ? formatSaveStatus(preservedSaveResult) : null
+  ));
   const [isSaving, setIsSaving] = useState(false);
   const [hasVersionConflict, setHasVersionConflict] = useState(false);
   const isSavingRef = useRef(false);
@@ -69,6 +78,11 @@ export default function CategoryForm({ initialData, onSave, onSaveSuccess, onSav
     if (error) setError('');
     if (status) setStatus(null);
     setHasVersionConflict(false);
+  }
+
+  if (preservedSaveResult !== prevPreservedSaveResult) {
+    setPrevPreservedSaveResult(preservedSaveResult);
+    setStatus(preservedSaveResult ? formatSaveStatus(preservedSaveResult) : null);
   }
 
   const resetForm = () => {
@@ -93,6 +107,13 @@ export default function CategoryForm({ initialData, onSave, onSaveSuccess, onSav
     if (isSavingRef.current || hasVersionConflict) return;
     setError('');
     setStatus(null);
+
+    const sortOrder = Number(formData.sortOrder);
+    if (
+      !event.currentTarget.checkValidity()
+      || !Number.isFinite(sortOrder)
+      || !Number.isInteger(sortOrder)
+    ) return;
 
     const formIdentity = formIdentityRef.current;
     const normalizedFormData = {
@@ -154,7 +175,7 @@ export default function CategoryForm({ initialData, onSave, onSaveSuccess, onSav
   };
 
   return (
-    <form onSubmit={handleSubmit} className="category-form" aria-busy={isSaving} noValidate>
+    <form onSubmit={handleSubmit} className="category-form" aria-busy={isSaving}>
       {error && <div className="category-form-feedback category-form-feedback--error" role="alert">{error}</div>}
       {status && (
         <div className={`category-form-feedback category-form-feedback--${status.kind}`} role="status" aria-live="polite">
@@ -222,6 +243,7 @@ export default function CategoryForm({ initialData, onSave, onSaveSuccess, onSav
             id={`${fieldId}-sort-order`}
             type="number"
             className="form-input"
+            step="1"
             aria-label="Orden de visualizacion"
             value={formData.sortOrder}
             disabled={isSaving || hasVersionConflict}

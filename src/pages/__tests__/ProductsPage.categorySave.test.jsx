@@ -644,8 +644,25 @@ describe('ProductsPage category save flow', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(shared.repository.saveCategory).toHaveBeenCalledOnce();
     expect(shared.catalog.loadInitialProducts).toHaveBeenCalledOnce();
-    expect(shared.catalog.refreshCategories).not.toHaveBeenCalled();
+    expect(shared.catalog.refreshCategories).toHaveBeenCalledOnce();
     expect(shared.broadcastDBChange).toHaveBeenCalledWith(expect.objectContaining({ action: 'category-created' }));
+  });
+
+  it('keeps persistence successful and exposes a pending UI update when both catalog refreshes fail', async () => {
+    shared.repository.saveCategory.mockResolvedValue({ id: 'category-new', name: 'QA guardada' });
+    renderPage();
+    await waitFor(() => expect(shared.catalog.loadInitialProducts).toHaveBeenCalledOnce());
+    shared.catalog.loadInitialProducts.mockClear().mockResolvedValueOnce(false);
+    shared.catalog.refreshCategories.mockClear().mockResolvedValueOnce(false);
+
+    await beginCreate('QA guardada');
+
+    expect(await screen.findByText('Guardada localmente')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('El guardado sí se completó');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(shared.repository.saveCategory).toHaveBeenCalledOnce();
+    expect(shared.catalog.loadInitialProducts).toHaveBeenCalledOnce();
+    expect(shared.catalog.refreshCategories).toHaveBeenCalledOnce();
   });
 
   it('deletes through one catalog refresh and keeps filter invalidation', async () => {
@@ -654,6 +671,7 @@ describe('ProductsPage category save flow', () => {
     await waitFor(() => expect(shared.catalog.loadInitialProducts).toHaveBeenCalledOnce());
     shared.catalog.loadInitialProducts.mockClear();
     shared.catalog.refreshCategories.mockClear();
+    shared.catalog.loadInitialProducts.mockResolvedValueOnce(false);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Eliminar Bebidas' }));
 
@@ -661,7 +679,7 @@ describe('ProductsPage category save flow', () => {
     await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalledWith('✅ Categoría eliminada.'));
     expect(shared.catalog.setFilters).toHaveBeenCalledWith({ categoryId: null });
     expect(shared.catalog.loadInitialProducts).toHaveBeenCalledOnce();
-    expect(shared.catalog.refreshCategories).not.toHaveBeenCalled();
+    expect(shared.catalog.refreshCategories).toHaveBeenCalledOnce();
     expect(shared.broadcastDBChange).toHaveBeenCalledWith(expect.objectContaining({ action: 'category-deleted' }));
   });
 
@@ -675,8 +693,70 @@ describe('ProductsPage category save flow', () => {
 
     await waitFor(() => expect(shared.repository.deleteCategory).toHaveBeenCalledWith('category-1'));
     await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalledWith('✅ Categoría eliminada.'));
+    expect(shared.catalog.refreshCategories).toHaveBeenCalledOnce();
     expect(shared.broadcastDBChange).toHaveBeenCalledWith(expect.objectContaining({ action: 'category-deleted' }));
     expect(shared.showMessageModal).not.toHaveBeenCalledWith(expect.stringMatching(/^Error:/));
+  });
+
+  it('reports successful deletion separately when the category and product refresh paths remain pending', async () => {
+    renderPage();
+    await waitFor(() => expect(shared.catalog.loadInitialProducts).toHaveBeenCalledOnce());
+    shared.catalog.loadInitialProducts.mockClear().mockResolvedValueOnce(false);
+    shared.catalog.refreshCategories.mockClear().mockResolvedValueOnce(false);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Eliminar Bebidas' }));
+
+    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalledWith(
+      expect.stringContaining('✅ Categoría eliminada.'),
+      null,
+      { type: 'warning' }
+    ));
+    expect(shared.showMessageModal.mock.calls[0][0]).toContain('la interfaz aún no pudo actualizar el catálogo');
+    expect(shared.repository.deleteCategory).toHaveBeenCalledOnce();
+    expect(shared.catalog.refreshCategories).toHaveBeenCalledOnce();
+  });
+
+  it('does not recover categories under a new actor or tenant after the refresh context changes', async () => {
+    const refresh = createDeferred();
+    shared.actorAccess = {
+      runtimeSnapshot: {
+        actorKey: 'admin:admin-a',
+        sessionId: 'session-a',
+        tenant: { opaqueId: 'tenant-a' },
+        generation: 1
+      },
+      canAccessPermission: (permission) => shared.app.canAccess(permission)
+    };
+    shared.repository.saveCategory.mockResolvedValue({ id: 'category-new', name: 'QA contexto' });
+    const view = renderPage();
+    await waitFor(() => expect(shared.catalog.loadInitialProducts).toHaveBeenCalledOnce());
+    shared.catalog.loadInitialProducts.mockClear().mockImplementationOnce(() => refresh.promise);
+    shared.catalog.refreshCategories.mockClear();
+
+    await beginCreate('QA contexto');
+    await waitFor(() => expect(shared.catalog.loadInitialProducts).toHaveBeenCalledOnce());
+
+    shared.actorAccess = {
+      ...shared.actorAccess,
+      runtimeSnapshot: {
+        actorKey: 'admin:admin-b',
+        sessionId: 'session-b',
+        tenant: { opaqueId: 'tenant-b' },
+        generation: 2
+      }
+    };
+    view.rerender(
+      <MemoryRouter initialEntries={['/productos?tab=categories']}>
+        <ProductsPage />
+      </MemoryRouter>
+    );
+
+    await act(async () => { refresh.resolve(false); });
+
+    expect(await screen.findByText('Guardada localmente')).toBeInTheDocument();
+    expect(shared.catalog.refreshCategories).not.toHaveBeenCalled();
+    expect(shared.repository.saveCategory).toHaveBeenCalledOnce();
+    expect(shared.broadcastDBChange).toHaveBeenCalledWith(expect.objectContaining({ action: 'category-created' }));
   });
 
   it('refreshes the Cloud category after a PRO conflict without clearing or saving the stale edit', async () => {

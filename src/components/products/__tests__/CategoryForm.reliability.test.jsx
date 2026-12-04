@@ -41,6 +41,38 @@ describe('CategoryForm reliable saving', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Categoría guardada');
   });
 
+  it.each(['1.5', '-0.5'])('does not submit a sort order rejected by native number validation: %s', (value) => {
+    const onSave = vi.fn();
+    render(<CategoryForm onSave={onSave} />);
+    fireEvent.change(screen.getByLabelText('Nombre de la categoria'), { target: { value: 'Bebidas' } });
+    const sortOrder = screen.getByLabelText('Orden de visualizacion');
+    fireEvent.change(sortOrder, { target: { value } });
+
+    expect(sortOrder).toHaveAttribute('step', '1');
+    fireEvent.submit(sortOrder.closest('form'));
+
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('continues to accept negative whole-number order and normalizes a blank value to zero', async () => {
+    const onSave = vi.fn().mockResolvedValue({ id: 'category-1', name: 'Bebidas' });
+    render(<CategoryForm onSave={onSave} />);
+    const name = screen.getByLabelText('Nombre de la categoria');
+    const sortOrder = screen.getByLabelText('Orden de visualizacion');
+
+    fireEvent.change(name, { target: { value: 'Bebidas' } });
+    fireEvent.change(sortOrder, { target: { value: '-3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenNthCalledWith(1, expect.objectContaining({ sortOrder: -3 }));
+
+    fireEvent.change(name, { target: { value: 'Aguas' } });
+    fireEvent.change(sortOrder, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(onSave).toHaveBeenNthCalledWith(2, expect.objectContaining({ sortOrder: 0 }));
+  });
+
   it('keeps edit values and the original ID after an error, then allows a retry', async () => {
     const onSave = vi.fn()
       .mockRejectedValueOnce(new Error('Ya existe una categoria activa con este nombre.'))
