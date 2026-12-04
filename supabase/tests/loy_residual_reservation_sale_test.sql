@@ -18,7 +18,7 @@ declare
   claim_result jsonb;
   conversion_key text := 'ecommerce:' || order_ref::text;
 begin
-  update licenses set features=features || '{"ecommerce_stock_reservation":true,"ecommerce_max_published_products":10}' where id=tenant;
+  update licenses set features=features || '{"ecommerce_order_inbox":true,"ecommerce_stock_reservation":true,"ecommerce_max_published_products":10}' where id=tenant;
   insert into ecommerce_portals (id,license_id,slug,name,status) values (portal,tenant,'fixture-reserved-sale','Synthetic','draft');
   insert into pos_products(id,license_id,name,name_key,price,cost,stock,track_stock,batch_management)
     values ('reserved-financial-product',tenant,'Synthetic product','reserved financial product',10,2,17,true,'true'::jsonb);
@@ -33,13 +33,13 @@ begin
   if not exists (select 1 from ecommerce_order_inventory_reservations where order_id=order_ref) then
     perform private.ecommerce_reserve_order_item_stock(order_item);
   end if;
-  update ecommerce_order_inventory_reservations set reservation_phase='fulfillment',fulfillment_hold_expires_at=now()+interval '1 hour'
-    where order_id=order_ref;
-  update ecommerce_orders set stock_reservation_phase='fulfillment',fulfillment_hold_expires_at=now()+interval '1 hour'
-    where id=order_ref;
-  update ecommerce_orders set status='accepted',accepted_at=coalesce(accepted_at,now()),
-    fulfillment_status='accepted',pos_visibility_status='visible'
-    where id=order_ref;
+  result := public.ecommerce_admin_accept_order(
+    'lab-license-a','lab-device-a','lab-device-token-a',order_ref,'lab-admin-session'
+  );
+  assert result->>'success'='true', result::text;
+  assert (select status='accepted' and pos_visibility_status='visible'
+    and stock_reservation_status='reserved' and stock_reservation_phase='fulfillment'
+    and fulfillment_status='accepted' from ecommerce_orders where id=order_ref);
   assert (select stock=17 and committed_stock=1 from pos_products where id='reserved-financial-product');
   claim_result := public.ecommerce_admin_claim_pos_draft(
     'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',order_ref,'reserved-claim'
@@ -47,6 +47,8 @@ begin
   assert claim_result->>'success'='true', claim_result::text;
   claim := nullif(claim_result #>> '{order,posDraft,claimToken}','')::uuid;
   assert claim is not null, 'The real Store claim must return an owned token';
+  assert claim_result #>> '{order,items,0,sourceProductId}'='reserved-financial-product';
+  assert claim_result #>> '{order,items,0,publishedProductId}'=publication::text;
   result := public.ecommerce_admin_confirm_pos_draft(
     'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',order_ref,claim,'reserved-fixture-draft'
   );
