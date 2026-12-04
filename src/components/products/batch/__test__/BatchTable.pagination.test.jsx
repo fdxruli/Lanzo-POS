@@ -70,4 +70,25 @@ describe('BatchTable pagination', () => {
     expect(screen.getByTitle('No se puede editar un lote archivado').disabled).toBe(true);
     expect(screen.getByTitle('Este lote ya está archivado').disabled).toBe(true);
   });
+
+  it('omits summary zeros and new-record actions when the initial read failed', () => {
+    render(<BatchTable
+      {...baseProps}
+      productBatches={[]}
+      hasBatchSummary={false}
+      batchLoadError="initial"
+    />);
+
+    expect(screen.queryByLabelText('Resumen de inventario del producto')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('No se pudo consultar el historial');
+    expect(screen.getByRole('button', { name: 'Nuevo ingreso' })).toBeDisabled();
+  });
+
+  it('keeps the last snapshot visible and blocks a new entry after a failed refresh', () => {
+    render(<BatchTable {...baseProps} batchLoadError="refresh" />);
+
+    expect(screen.getAllByText('2')).toHaveLength(2);
+    expect(screen.getByRole('alert')).toHaveTextContent('Se conserva la última consulta disponible');
+    expect(screen.getByRole('button', { name: 'Nuevo ingreso' })).toBeDisabled();
+  });
 });

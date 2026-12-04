@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import BatchFormModal from '../BatchFormModal';
 import { useBatchFormController } from '../hooks/useBatchFormController';
@@ -15,7 +15,7 @@ const values = {
   updateGlobalPrice: false, manufacturerBatchId: '', pao: ''
 };
 
-const renderModal = (product, controller = {}, batchToEdit = null) => {
+const renderModal = (product, controller = {}, batchToEdit = null, options = {}) => {
   const setFieldValue = vi.fn();
   const startProductPriceEditing = vi.fn();
   const cancelProductPriceEditing = vi.fn();
@@ -31,7 +31,15 @@ const renderModal = (product, controller = {}, batchToEdit = null) => {
     handleProcessSave: vi.fn(),
     ...controller
   });
-  render(<BatchFormModal product={product} batchToEdit={batchToEdit} onClose={() => {}} onSave={() => {}} features={{ hasVariants: product.hasVariants === true }} menu={[]} rubroGroup="retail" />);
+  render(<BatchFormModal
+    product={product}
+    batchToEdit={batchToEdit}
+    onClose={() => {}}
+    onSave={() => {}}
+    features={options.features || { hasVariants: product.hasVariants === true }}
+    menu={[]}
+    rubroGroup={options.rubroGroup || 'retail'}
+  />);
   return { setFieldValue, startProductPriceEditing, cancelProductPriceEditing };
 };
 
@@ -108,5 +116,67 @@ describe('BatchFormModal commercial pricing UX', () => {
     expect(screen.getByRole('spinbutton', { name: /Existencia del lote/i })).toBeDisabled();
     expect(screen.getByRole('status')).toHaveTextContent(/solo puede conservarse como identidad histórica con cero unidades/i);
     expect(screen.getByRole('status')).toHaveTextContent(/No estará disponible para venta/i);
+  });
+
+  it('disables incompatible save and close actions while a save is running', async () => {
+    let finishSave;
+    const handleProcessSave = vi.fn(() => new Promise((resolve) => { finishSave = resolve; }));
+    renderModal(
+      { id: 'grocery-1', name: 'Arroz', price: 30, batchManagement: { enabled: true } },
+      { handleProcessSave }
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Guardar y agregar otro/i }));
+    expect(handleProcessSave).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /Guardar y agregar otro/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Guardar y cerrar/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toBeDisabled();
+
+    await act(async () => finishSave(true));
+  });
+
+  it('opens the manual SHELF_LIFE date field for an edited record with a saved date', () => {
+    renderModal(
+      { id: 'produce-1', name: 'Tomate', price: 30, expirationMode: 'SHELF_LIFE', shelfLifeValue: 3,
+        batchManagement: { enabled: true } },
+      { isEditing: true, formValues: { ...values, expiryDate: '2027-12-05T10:30' } },
+      { id: 'batch-1' }
+    );
+
+    expect(screen.getByLabelText(/Fecha de caducidad manual/i)).toHaveValue('2027-12-05T10:30');
+    expect(screen.queryByText(/Caducidad automática/)).not.toBeInTheDocument();
+  });
+
+  it('exposes the cash option as a single labeled checkbox', () => {
+    const { setFieldValue } = renderModal({ id: 'grocery-1', name: 'Arroz', price: 30, batchManagement: { enabled: true } });
+
+    const checkbox = screen.getByRole('checkbox', { name: /Descontar este pago del dinero en Caja/i });
+    fireEvent.click(checkbox);
+    expect(setFieldValue).toHaveBeenCalledWith('pagadoDeCaja', true);
+  });
+
+  it('differentiates non-medicinal pharmacy items and gates PAO by pharmacy features', () => {
+    renderModal({
+      id: 'skin-care-1', name: 'Crema corporal', price: 80, expirationMode: 'NONE',
+      metadata: { pharmacy: { kind: 'other' } }
+    }, {}, null, {
+      rubroGroup: 'pharmacy',
+      features: { hasVariants: false, hasLabFields: true, hasSuppliers: false }
+    });
+
+    expect(screen.getByRole('spinbutton', { name: /Cantidad inicial/i })).toBeEnabled();
+    expect(screen.getByLabelText(/PAO/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Proveedor/i)).not.toBeInTheDocument();
+  });
+
+  it('does not expose pharmacy PAO or supplier fields to a non-pharmacy Free feature set', () => {
+    renderModal({ id: 'hardware-1', name: 'Tornillo', price: 4, expirationMode: 'STRICT' }, {}, null, {
+      rubroGroup: 'retail',
+      features: { hasVariants: false, hasLabFields: false, hasSuppliers: false }
+    });
+
+    expect(screen.getByLabelText(/Lote del fabricante/i)).toBeRequired();
+    expect(screen.queryByLabelText(/PAO/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Proveedor/i)).not.toBeInTheDocument();
   });
 });
