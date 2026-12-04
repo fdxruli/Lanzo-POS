@@ -279,6 +279,11 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     const delimiter = body.match(/\bas (\$\w*\$)/i)[1];
     return body.slice(0, body.indexOf(delimiter + ';') + delimiter.length + 1);
   };
+  const acceptOrderDefinition = definition(holds,'ecommerce_admin_accept_order','public').replace(
+    "when others then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_ACTION_FAILED');",
+    "when others then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_ACTION_FAILED', SQLERRM, jsonb_build_object('state', SQLSTATE));"
+  );
+  assert.notEqual(acceptOrderDefinition, definition(holds,'ecommerce_admin_accept_order','public'), 'Fixture diagnostics must expose the swallowed PostgreSQL error');
   await runSql([
     'begin;',
     foundation.slice(orderEvents, foundation.indexOf('\n);', orderEvents) + 3),
@@ -307,7 +312,7 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     definition(singleAuthorization,'ecommerce_admin_claim_pos_draft_authorized_v1'),
     ...['ecommerce_admin_confirm_pos_draft_authorized_v1', 'ecommerce_begin_pos_conversion_authorized_v1',
       'ecommerce_complete_pos_conversion_authorized_v1'].map(name => definition(conversion,name)),
-    definition(holds,'ecommerce_admin_accept_order','public'),
+    acceptOrderDefinition,
     ...['ecommerce_admin_claim_pos_draft', 'ecommerce_admin_confirm_pos_draft',
       'ecommerce_begin_pos_conversion', 'ecommerce_complete_pos_conversion'].map(name => definition(singleAuthorization,name,'public')),
     'drop trigger if exists ecommerce_orders_initialize_fulfillment on public.ecommerce_orders;',
