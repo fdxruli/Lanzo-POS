@@ -31,7 +31,7 @@ const TABLE_LABELS = {
   product_batches: 'Lotes', customers: 'Clientes', sales: 'Ventas', customer_ledger: 'Fiados y abonos',
   layaways: 'Apartados', cajas: 'Sesiones de caja', movimientos_caja: 'Movimientos de caja',
   waste_logs: 'Mermas', inventory_events: 'Movimientos de inventario', deleted_menu: 'Productos eliminados',
-  deleted_customers: 'Clientes eliminados', deleted_sales: 'Ventas canceladas/eliminadas',
+  deleted_customers: 'Clientes eliminados', deleted_sales: 'Ventas eliminadas',
   deleted_categories: 'Categorías eliminadas', sequences: 'Secuencias'
 };
 
@@ -96,8 +96,9 @@ export default function DataPortabilitySettings({ isAdmin, captureSettingsAction
     } catch (actionError) {
       try {
         actorHandle?.assertCurrent(permission);
-        setError(actionError.message || 'No se pudo completar la operación.');
-        toast.error(actionError.message || 'No se pudo completar la operación.');
+        const message = actionError.userMessage || actionError.message || 'No se pudo completar la operación.';
+        setError(message);
+        toast.error(message);
       } catch {
         // An actor that lost authority cannot report or continue the old action.
       }
@@ -107,16 +108,26 @@ export default function DataPortabilitySettings({ isAdmin, captureSettingsAction
     }
   };
 
-  const exportJson = () => {
+  const exportJson = async () => {
     const tableNames = getSelectedTables(selectedCategories);
     if (tableNames.length === 0) {
       setError('Selecciona al menos una categoría de información.');
       return;
     }
-    runGuarded('settings_data', (assertAuthorized) => downloadPortableDataPackage({
+    const result = await runGuarded('settings_data', (assertAuthorized) => downloadPortableDataPackage({
       tableNames,
       assertAuthorized
-    }), 'Exportación JSON descargada. Este archivo no está cifrado.');
+    }));
+    if (!result) return;
+    if (result.coverage?.status === 'partial') {
+      const excluded = Number(result.coverage?.sales?.excludedLocalSales) || 0;
+      toast(`Exportación JSON descargada con cobertura parcial de ventas.${excluded > 0 ? ` ${excluded} registros locales sin autorización verificable fueron excluidos.` : ' Cloud no autorizó la lectura completa de ventas.'}`, {
+        icon: '⚠️',
+        duration: 7_000
+      });
+      return;
+    }
+    toast.success('Exportación JSON descargada. Este archivo no está cifrado.');
   };
 
   const exportCsv = () => runGuarded('settings_data', (assertAuthorized) => (
