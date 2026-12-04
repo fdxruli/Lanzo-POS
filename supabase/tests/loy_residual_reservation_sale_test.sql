@@ -7,6 +7,7 @@ declare
   publication constant uuid := 'ef000000-0000-4000-8000-000000000002';
   order_ref constant uuid := 'ef000000-0000-4000-8000-000000000003';
   order_item constant uuid := 'ef000000-0000-4000-8000-000000000004';
+  draft_id constant text := 'reserved-fixture-draft';
   claim uuid;
   actor constant text := 'admin:00000000-0000-0000-0000-0000000000aa';
   contract constant jsonb := '{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1"]}';
@@ -50,12 +51,12 @@ begin
   assert claim_result #>> '{order,items,0,sourceProductId}'='reserved-financial-product';
   assert claim_result #>> '{order,items,0,publishedProductId}'=publication::text;
   result := public.ecommerce_admin_confirm_pos_draft(
-    'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',order_ref,claim,'reserved-fixture-draft'
+    'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',order_ref,claim,draft_id
   );
   assert result->>'success'='true', result::text;
   result := public.ecommerce_begin_pos_conversion(
     'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',order_ref,claim,
-    'reserved-fixture-draft','reserved-fixture-attempt','reserved-fixture-sale',conversion_key
+    draft_id,'reserved-fixture-attempt',draft_id,conversion_key
   );
   assert result->>'success'='true', result::text;
   assert (select pos_draft_status='prepared' and pos_conversion_status='reserved'
@@ -63,7 +64,7 @@ begin
   insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at)
     values (tenant,pg_current_xact_id(),2,now());
   request := jsonb_build_object('cash_session_id','lab-cash-a','sale',
-    jsonb_build_object('id','reserved-fixture-sale','sales_channel','ecommerce','ecommerce_order_id',order_ref,
+    jsonb_build_object('id',draft_id,'sales_channel','ecommerce','ecommerce_order_id',order_ref,
       'metadata',jsonb_build_object('ecommerceOrderId',order_ref,'ecommerceConversionKey',conversion_key),
       'subtotal',10,'total',10,'payment_method','cash','amount_paid',10,'balance_due',0,'change_amount',0),
     'items',jsonb_build_array(jsonb_build_object('id','reserved-fixture-line','product_id','reserved-financial-product',
@@ -78,14 +79,14 @@ begin
       'reserved-fixture-key',digest,'sale.cashier_inventory',request,contract);
     result := public.ecommerce_complete_pos_conversion(
       'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',order_ref,
-      gen_random_uuid(),'reserved-fixture-draft','reserved-fixture-attempt','reserved-fixture-sale',conversion_key
+      gen_random_uuid(),draft_id,'reserved-fixture-attempt',draft_id,conversion_key
     );
     assert result->>'code' = 'ECOMMERCE_POS_CONVERSION_RESERVATION_LOST', result::text;
     raise exception 'FIXTURE_ROLLBACK_AFTER_FAILED_FINALIZATION';
   exception when raise_exception then
     if sqlerrm <> 'FIXTURE_ROLLBACK_AFTER_FAILED_FINALIZATION' then raise; end if;
   end;
-  assert not exists (select 1 from pos_sales where id='reserved-fixture-sale');
+  assert not exists (select 1 from pos_sales where id=draft_id);
   assert (select stock=17 and committed_stock=1 from pos_products where id='reserved-financial-product');
 
   response := public.pos_execute_financial_operation_v2('lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
@@ -93,7 +94,7 @@ begin
   assert response->>'success' = 'true', response::text;
   result := public.ecommerce_complete_pos_conversion(
     'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',order_ref,
-    claim,'reserved-fixture-draft','reserved-fixture-attempt','reserved-fixture-sale',conversion_key
+    claim,draft_id,'reserved-fixture-attempt',draft_id,conversion_key
   );
   assert result @> '{"success":true,"changed":true}', result::text;
   retry_response := public.pos_execute_financial_operation_v2('lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
@@ -101,22 +102,22 @@ begin
   assert retry_response=response, 'Retrying the same financial identity must return the original receipt without another sale effect';
   result := public.ecommerce_complete_pos_conversion(
     'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',order_ref,
-    claim,'reserved-fixture-draft','reserved-fixture-attempt','reserved-fixture-sale',conversion_key
+    claim,draft_id,'reserved-fixture-attempt',draft_id,conversion_key
   );
   assert result @> '{"success":true,"idempotent":true}', result::text;
   assert (public.pos_get_financial_operation_receipt_v2('lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
     'reserved-fixture-key',digest,contract) #> '{payload,result}') = response;
-  assert (select status='converted_to_sale' and converted_sale_id='reserved-fixture-sale'
+  assert (select status='converted_to_sale' and converted_sale_id=draft_id
     and pos_conversion_status='completed' and pos_conversion_key=conversion_key
     from ecommerce_orders where id=order_ref);
-  assert (select count(*)=1 from public.pos_sales where id='reserved-fixture-sale'
+  assert (select count(*)=1 from public.pos_sales where id=draft_id
     and to_jsonb(pos_sales)->>'ecommerce_order_id'=order_ref::text);
   assert (select count(*)=1 from public.pos_financial_operations
     where idempotency_key='reserved-fixture-key' and operation_type='sale.cashier_inventory' and status='completed');
   assert (select stock=16 and committed_stock=0 from pos_products where id='reserved-financial-product');
   assert (select stock=16 and committed_stock=0 from pos_product_batches where id='reserved-financial-lot');
   assert (select count(*)=1 from pos_sync_events where entity_id='reserved-financial-lot' and metadata->>'transition'='consumed');
-  assert (select count(*)=1 from pos_inventory_movements where sale_id='reserved-fixture-sale');
+  assert (select count(*)=1 from pos_inventory_movements where sale_id=draft_id);
   assert (select count(*)=1 from ecommerce_order_inventory_reservations where order_id=order_ref and status='consumed');
   assert (select count(*)=1 from pos_sync_events where entity_id='reserved-financial-product'
     and metadata->>'transition'='consumed');
