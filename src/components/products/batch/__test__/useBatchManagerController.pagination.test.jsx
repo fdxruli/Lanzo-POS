@@ -73,7 +73,7 @@ const emptySummary = (totalRecords = 0) => ({
 });
 
 const snapshot = (id, options = {}) => ({
-  items: [{ id, productId: options.productId || 'product-a' }],
+  items: options.items || [{ id, productId: options.productId || 'product-a', ...(options.item || {}) }],
   nextCursor: options.nextCursor ?? null,
   hasMore: options.hasMore ?? false,
   requestedLimit: 50,
@@ -232,7 +232,7 @@ describe('useBatchManagerController pagination', () => {
       }
     });
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
     let saveResult;
     await act(async () => {
@@ -248,7 +248,7 @@ describe('useBatchManagerController pagination', () => {
   it('confirma el registro local de una identidad en cero sin afirmar que cambió el stock', async () => {
     mocks.loadBatchesForManager.mockResolvedValue(snapshot('batch-empty'));
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
     await act(async () => {
       await result.current.handleSaveBatch({
@@ -263,7 +263,7 @@ describe('useBatchManagerController pagination', () => {
     mocks.loadBatchesForManager.mockResolvedValue(snapshot('batch-new'));
     mocks.saveBatch.mockResolvedValue({ success: true, response: { success: true } });
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
     await act(async () => {
       await result.current.handleSaveBatch({
@@ -280,7 +280,7 @@ describe('useBatchManagerController pagination', () => {
     mocks.loadBatchesForManager.mockResolvedValue(snapshot('batch-pending'));
     mocks.saveBatch.mockResolvedValueOnce({ success: true, pending: true });
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
     await act(async () => {
       await result.current.handleSaveBatch({
@@ -326,10 +326,16 @@ describe('useBatchManagerController pagination', () => {
   it('bloquea dos activaciones de archivo mientras espera la nota y conserva el ajuste de merma', async () => {
     const notePrompt = deferred();
     mocks.showInputPromptModal.mockReturnValue(notePrompt.promise);
+    const batch = {
+      id: 'batch-with-stock', productId: 'product-a', stock: 2, cost: 5,
+      notes: 'Original', isActive: true
+    };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [batch] }))
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [{ ...batch, isActive: false, status: 'archived' }] }));
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
-    const batch = { id: 'batch-with-stock', stock: 2, cost: 5, notes: 'Original', isActive: true };
     let first;
     let second;
     act(() => {
@@ -360,17 +366,17 @@ describe('useBatchManagerController pagination', () => {
     ['cero', 0, null, null],
     ['negativo', -2, 'CORRECCIÓN DE DESCUADRE', 10]
   ])('preserva el archivo de stock %s sin cambiar la regla contable', async (_name, stock, expectedNote, adjustment) => {
+    const batch = {
+      id: `batch-${stock}`, productId: 'product-a', stock, cost: 5, notes: '', isActive: true
+    };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [batch] }))
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [{ ...batch, isActive: false, status: 'archived' }] }));
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
     await act(async () => {
-      await result.current.handleDeleteBatch({
-        id: `batch-${stock}`,
-        stock,
-        cost: 5,
-        notes: '',
-        isActive: true
-      });
+      await result.current.handleDeleteBatch(batch);
     });
 
     expect(mocks.deleteBatch).toHaveBeenCalledWith(expect.objectContaining({ stock: 0, status: 'archived' }));
@@ -378,6 +384,97 @@ describe('useBatchManagerController pagination', () => {
     else expect(mocks.deleteBatch.mock.calls[0][0].notes).toBe('');
     if (adjustment === null) expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
     else expect(mocks.adjustInventoryValue).toHaveBeenCalledWith(adjustment);
+  });
+
+  it.each([
+    ['Free/local-only', true, 0],
+    ['PRO/cloud', false, -10]
+  ])('blocks duplicate archive/edit on a stale %s snapshot and restores only after a successful refresh', async (_plan, archivedLocalOnly, expectedAdjustment) => {
+    const batch = {
+      id: 'batch-archived-once', productId: 'product-a', stock: 2, cost: 5,
+      notes: '', isActive: true
+    };
+    mocks.deleteBatch.mockResolvedValue({ success: true, archivedLocalOnly });
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [batch] }))
+      .mockRejectedValueOnce(new Error('refresh after archive failed'));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+
+    await act(async () => { await result.current.handleDeleteBatch(batch); });
+    expect(result.current.isBatchSnapshotStale).toBe(true);
+    expect(mocks.deleteBatch).toHaveBeenCalledTimes(1);
+    if (expectedAdjustment === 0) expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
+    else expect(mocks.adjustInventoryValue).toHaveBeenCalledTimes(1);
+
+    let repeatedArchiveResult;
+    act(() => {
+      repeatedArchiveResult = result.current.handleDeleteBatch(batch);
+      expect(result.current.handleEditBatch(batch)).toBe(false);
+      expect(result.current.openNewBatchModal()).toBe(false);
+    });
+    await expect(repeatedArchiveResult).resolves.toBe(false);
+    expect(mocks.deleteBatch).toHaveBeenCalledTimes(1);
+    expect(mocks.adjustInventoryValue).toHaveBeenCalledTimes(expectedAdjustment === 0 ? 0 : 1);
+    expect(mocks.showInputPromptModal).toHaveBeenCalledTimes(1);
+
+    const authoritativeRefresh = deferred();
+    mocks.loadBatchesForManager.mockReturnValueOnce(authoritativeRefresh.promise);
+    let refreshRequest;
+    act(() => { refreshRequest = result.current.refreshBatches(); });
+    expect(result.current.isBatchSnapshotStale).toBe(true);
+    await act(async () => {
+      await expect(result.current.handleDeleteBatch(batch)).resolves.toBe(false);
+      expect(result.current.handleEditBatch(batch)).toBe(false);
+    });
+
+    const archivedBatch = { ...batch, stock: 0, isActive: false, status: 'archived' };
+    const otherActiveBatch = { id: 'batch-still-active', productId: 'product-a', stock: 1, cost: 2, isActive: true };
+    await act(async () => {
+      authoritativeRefresh.resolve(snapshot(batch.id, {
+        items: [archivedBatch, otherActiveBatch], totalRecords: 2
+      }));
+      await refreshRequest;
+    });
+
+    expect(result.current.isBatchSnapshotStale).toBe(false);
+    expect(result.current.handleEditBatch(batch)).toBe(false);
+    await expect(result.current.handleDeleteBatch(batch)).resolves.toBe(false);
+    expect(result.current.handleEditBatch(otherActiveBatch)).toBe(true);
+    expect(mocks.deleteBatch).toHaveBeenCalledTimes(1);
+    expect(mocks.adjustInventoryValue).toHaveBeenCalledTimes(expectedAdjustment === 0 ? 0 : 1);
+  });
+
+  it('blocks writes over the prior snapshot after a save whose refresh fails', async () => {
+    const priorBatch = { id: 'batch-before', productId: 'product-a', stock: 2, cost: 4, isActive: true };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(priorBatch.id, { items: [priorBatch] }))
+      .mockRejectedValueOnce(new Error('refresh after save failed'));
+    mocks.saveBatch.mockResolvedValue({ success: true });
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+
+    await act(async () => {
+      await result.current.handleSaveBatch({
+        id: 'batch-new', productId: 'product-a', stock: 1, cost: 2, price: 8
+      });
+    });
+
+    expect(result.current.isBatchSnapshotStale).toBe(true);
+    expect(result.current.handleEditBatch(priorBatch)).toBe(false);
+    await expect(result.current.handleDeleteBatch(priorBatch)).resolves.toBe(false);
+    expect(result.current.openNewBatchModal()).toBe(false);
+    expect(mocks.saveBatch).toHaveBeenCalledTimes(1);
+
+    mocks.loadBatchesForManager.mockResolvedValueOnce(snapshot(priorBatch.id, {
+      items: [priorBatch, { id: 'batch-new', productId: 'product-a', stock: 1, cost: 2 }],
+      totalRecords: 2
+    }));
+    await act(async () => { await result.current.refreshBatches(); });
+
+    expect(result.current.isBatchSnapshotStale).toBe(false);
+    expect(result.current.handleEditBatch(priorBatch)).toBe(true);
+    expect(mocks.saveBatch).toHaveBeenCalledTimes(1);
   });
 
   it('preserves loaded rows and summary after a later page fails', async () => {

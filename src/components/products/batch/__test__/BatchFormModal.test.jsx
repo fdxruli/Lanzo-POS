@@ -105,12 +105,12 @@ describe('BatchFormModal commercial pricing UX', () => {
     expect(screen.getByRole('button', { name: /Actualizar/i })).toBeInTheDocument();
   });
 
-  it('keeps new medicine lots at zero and warns that expired identity is unavailable for sale', () => {
+  it('shows zero visually and warns that expired identity is unavailable for sale', () => {
     renderModal({
       id: 'medicine-vi', name: 'Medicamento VI', price: 20, expirationMode: 'STRICT',
       batchManagement: { enabled: true },
       metadata: { pharmacy: { kind: 'medicine', status: 'confirmed', fraction: 'VI' } }
-    }, { formValues: { ...values, stock: '0', expiryDate: '2000-01-01', manufacturerBatchId: 'VI-HIST-001' } });
+    }, { formValues: { ...values, stock: '', expiryDate: '2000-01-01', manufacturerBatchId: 'VI-HIST-001' } });
 
     expect(screen.getByRole('spinbutton', { name: /Existencia del lote/i })).toHaveValue(0);
     expect(screen.getByRole('spinbutton', { name: /Existencia del lote/i })).toBeDisabled();
@@ -155,28 +155,43 @@ describe('BatchFormModal commercial pricing UX', () => {
     expect(setFieldValue).toHaveBeenCalledWith('pagadoDeCaja', true);
   });
 
-  it('differentiates non-medicinal pharmacy items and gates PAO by pharmacy features', () => {
+  it('keeps non-medicinal pharmacy stock editable and restores fields for configured shelf life', () => {
     renderModal({
-      id: 'skin-care-1', name: 'Crema corporal', price: 80, expirationMode: 'NONE',
+      id: 'skin-care-1', name: 'Crema corporal', price: 80, expirationMode: 'SHELF_LIFE',
       metadata: { pharmacy: { kind: 'other' } }
     }, {}, null, {
       rubroGroup: 'pharmacy',
-      features: { hasVariants: false, hasLabFields: true, hasSuppliers: false }
+      features: { hasVariants: false, hasLabFields: false, hasSuppliers: false }
     });
 
     expect(screen.getByRole('spinbutton', { name: /Cantidad inicial/i })).toBeEnabled();
     expect(screen.getByLabelText(/PAO/i)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Proveedor/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Proveedor/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Lote del fabricante/i)).not.toBeInTheDocument();
   });
 
-  it('does not expose pharmacy PAO or supplier fields to a non-pharmacy Free feature set', () => {
+  it('restores BASE PAO and supplier parity without optional feature flags', () => {
     renderModal({ id: 'hardware-1', name: 'Tornillo', price: 4, expirationMode: 'STRICT' }, {}, null, {
       rubroGroup: 'retail',
       features: { hasVariants: false, hasLabFields: false, hasSuppliers: false }
     });
 
     expect(screen.getByLabelText(/Lote del fabricante/i)).toBeRequired();
-    expect(screen.queryByLabelText(/PAO/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/Proveedor/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Fecha de caducidad/i)).toBeRequired();
+    expect(screen.getByLabelText(/PAO/i)).toHaveAttribute('min', '1');
+    expect(screen.getByLabelText(/Proveedor/i)).toBeInTheDocument();
+  });
+
+  it('uses the same native form validity gate for both save actions', () => {
+    const handleProcessSave = vi.fn();
+    const reportValidity = vi.spyOn(HTMLFormElement.prototype, 'reportValidity').mockReturnValue(false);
+    renderModal({ id: 'hardware-2', name: 'Tuerca', price: 4, expirationMode: 'STRICT' }, { handleProcessSave });
+
+    fireEvent.click(screen.getByRole('button', { name: /Guardar y agregar otro/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Guardar y cerrar/i }));
+
+    expect(reportValidity).toHaveBeenCalledTimes(2);
+    expect(handleProcessSave).not.toHaveBeenCalled();
+    reportValidity.mockRestore();
   });
 });

@@ -188,4 +188,23 @@ describe('useBatchFormController reliability', () => {
       concepto: 'Compra Stock: Arroz (x2)'
     }, false);
   });
+
+  it('keeps the form open and releases its save guard when the below-cost confirmation is canceled', async () => {
+    mocks.showConfirmModal.mockResolvedValue(false);
+    const { result } = renderController(product('product-a', { name: 'Arroz' }));
+    await waitFor(() => expect(result.current.formValues.price).toBe(20));
+    act(() => {
+      result.current.startProductPriceEditing();
+      result.current.setFieldValue('price', '4');
+    });
+
+    let saveResult;
+    await act(async () => { saveResult = await result.current.handleProcessSave(true); });
+
+    expect(saveResult).toBe(false);
+    expect(result.current.isSaving).toBe(false);
+    expect(mocks.showConfirmModal).toHaveBeenCalledOnce();
+    expect(mocks.onSave).not.toHaveBeenCalled();
+    expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
+  });
 });

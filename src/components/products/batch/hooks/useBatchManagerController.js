@@ -70,6 +70,9 @@ export function useBatchManagerController({
   const [hydrateRetryVersion, setHydrateRetryVersion] = useState(0);
   const [archivingBatchId, setArchivingBatchId] = useState(null);
   const archiveInFlightRef = useRef(false);
+  const localBatchesRef = useRef([]);
+  const staleBatchRequestVersionByProductRef = useRef(new Map());
+  const [staleBatchProductIds, setStaleBatchProductIds] = useState(() => new Set());
   const adjustInventoryValue = useStatsStore((state) => state.adjustInventoryValue);
   selectedProductIdRef.current = selectedProductId;
 
@@ -204,7 +207,32 @@ export function useBatchManagerController({
     setSearchRetryVersion((version) => version + 1);
   }, []);
 
+  const markBatchSnapshotStale = useCallback((productId) => {
+    const key = String(productId || '');
+    if (!key) return;
+    const staleVersions = staleBatchRequestVersionByProductRef.current;
+    const lastBlockedVersion = staleVersions.get(key);
+    staleVersions.set(key, Math.max(lastBlockedVersion ?? -1, requestVersionRef.current));
+    setStaleBatchProductIds(new Set(staleVersions.keys()));
+  }, []);
+
+  const clearBatchSnapshotStale = useCallback((productId, requestVersion) => {
+    const key = String(productId || '');
+    const staleVersions = staleBatchRequestVersionByProductRef.current;
+    const minimumVersion = staleVersions.get(key);
+    if (minimumVersion === undefined || requestVersion <= minimumVersion) return;
+    staleVersions.delete(key);
+    setStaleBatchProductIds(new Set(staleVersions.keys()));
+  }, []);
+
+  const findCurrentBatch = useCallback((batch) => {
+    if (batch?.id === null || batch?.id === undefined) return null;
+    const id = String(batch.id);
+    return localBatchesRef.current.find((item) => String(item.id) === id) || null;
+  }, []);
+
   const resetBatchView = useCallback(() => {
+    localBatchesRef.current = [];
     setLocalBatches([]);
     setNextCursor(null);
     setHasMore(false);
@@ -253,6 +281,7 @@ export function useBatchManagerController({
           || selectedProductIdRef.current !== productId
         ) return { success: false, stale: true };
 
+        localBatchesRef.current = data.items;
         setLocalBatches(data.items);
         setNextCursor(data.nextCursor);
         setHasMore(data.hasMore);
@@ -261,6 +290,7 @@ export function useBatchManagerController({
         setHasBatchSummary(true);
         setBatchSummaryProductId(productId);
         setBatchLoadError(null);
+        clearBatchSnapshotStale(productId, requestVersion);
         return { success: true };
       } catch (error) {
         if (
@@ -268,6 +298,7 @@ export function useBatchManagerController({
           || selectedProductIdRef.current !== productId
         ) return { success: false, stale: true };
         Logger.error('Error cargando lotes:', error);
+        if (hasBatchSummaryRef.current) markBatchSnapshotStale(productId);
         setBatchLoadError(hasBatchSummaryRef.current ? 'refresh' : 'initial');
         return { success: false, error };
       } finally {
@@ -286,7 +317,7 @@ export function useBatchManagerController({
       if (initialRequestRef.current?.promise === request) initialRequestRef.current = null;
     });
     return request;
-  }, [resetBatchView, selectedProductId]);
+  }, [clearBatchSnapshotStale, markBatchSnapshotStale, resetBatchView, selectedProductId]);
 
   const loadMoreBatches = useCallback(async () => {
     if (!selectedProductId || !hasMore || !nextCursor || nextPageRequestRef.current) {
@@ -310,11 +341,10 @@ export function useBatchManagerController({
           || selectedProductIdRef.current !== productId
         ) return { success: false, stale: true };
 
-        setLocalBatches((current) => {
-          const byId = new Map(current.map((batch) => [String(batch.id), batch]));
-          page.items.forEach((batch) => byId.set(String(batch.id), batch));
-          return Array.from(byId.values());
-        });
+        const byId = new Map(localBatchesRef.current.map((batch) => [String(batch.id), batch]));
+        page.items.forEach((batch) => byId.set(String(batch.id), batch));
+        localBatchesRef.current = Array.from(byId.values());
+        setLocalBatches(localBatchesRef.current);
         setNextCursor(page.nextCursor);
         setHasMore(page.hasMore);
         return { success: true };
@@ -393,6 +423,9 @@ export function useBatchManagerController({
   const totalStock = summaryReady ? batchSummary.totalPhysicalStock : 0;
   const inventoryValue = summaryReady ? batchSummary.inventoryValue : 0;
   const isLoadingBatches = isLoadingInitial || isLoadingNextPage || isRefreshing;
+  const isBatchSnapshotStale = Boolean(
+    selectedProductId && staleBatchProductIds.has(String(selectedProductId))
+  );
 
   const handleSelectProduct = useCallback((product) => {
     searchRequestVersionRef.current += 1;
@@ -406,24 +439,47 @@ export function useBatchManagerController({
   }, [onProductSelect]);
 
   const openNewBatchModal = useCallback(() => {
-    if (!hasBatchSummaryRef.current || archiveInFlightRef.current) return;
+    if (
+      !hasBatchSummaryRef.current
+      || !summaryReady
+      || staleBatchRequestVersionByProductRef.current.has(String(selectedProductId || ''))
+      || archiveInFlightRef.current
+    ) return false;
     setBatchToEdit(null);
     setIsModalOpen(true);
-  }, []);
+    return true;
+  }, [selectedProductId, summaryReady]);
 
   const closeModal = useCallback(() => {
     setIsModalOpen(false);
   }, []);
 
   const handleEditBatch = useCallback((batch) => {
-    if (archiveInFlightRef.current || getBatchManagerStatus(batch) === 'archived') return;
-    setBatchToEdit(batch);
+    const currentBatch = findCurrentBatch(batch);
+    if (
+      !summaryReady
+      || staleBatchRequestVersionByProductRef.current.has(String(selectedProductId || ''))
+      || archiveInFlightRef.current
+      || !currentBatch
+      || getBatchManagerStatus(currentBatch) === 'archived'
+    ) return false;
+    setBatchToEdit(currentBatch);
     setIsModalOpen(true);
-  }, []);
+    return true;
+  }, [findCurrentBatch, selectedProductId, summaryReady]);
 
   const handleSaveBatch = useCallback(async (batchData, paymentInfo = null, isEditing = false) => {
-    if (!resolvedSelectedProduct || !selectedProductId) return false;
-    if (archiveInFlightRef.current) return false;
+    if (!resolvedSelectedProduct || !selectedProductId || !summaryReady) return false;
+    if (
+      archiveInFlightRef.current
+      || staleBatchRequestVersionByProductRef.current.has(String(selectedProductId))
+    ) return false;
+
+    const activeBatchForEdit = isEditing ? findCurrentBatch(batchToEdit || batchData) : null;
+    if (
+      isEditing
+      && (!activeBatchForEdit || getBatchManagerStatus(activeBatchForEdit) === 'archived')
+    ) return false;
 
     let batchPersisted = false;
     let productConfigPersisted = false;
@@ -471,7 +527,7 @@ export function useBatchManagerController({
         saveBatchResult = await executeProductionBatchSafe(batchData, resolvedSelectedProduct.recipe);
       } else {
         saveBatchResult = await productRepository.saveBatch(batchData, {
-          existingBatch: isEditing ? batchToEdit : null
+          existingBatch: isEditing ? activeBatchForEdit : null
         });
       }
 
@@ -479,6 +535,7 @@ export function useBatchManagerController({
         throw saveBatchResult?.error || new Error(saveBatchResult?.message || 'No se pudo guardar el lote.');
       }
       batchPersisted = true;
+      markBatchSnapshotStale(selectedProductId);
       rawMaterialsCost = saveBatchResult.rawMaterialsCost || 0;
 
       const authoritativeProduct = saveBatchResult?.response?.product;
@@ -494,7 +551,7 @@ export function useBatchManagerController({
 
       const refreshed = await refreshAfterMutation();
       const action = isEditing ? 'Lote actualizado' : 'Lote registrado';
-      const previousStock = isEditing ? Number(batchToEdit?.stock) || 0 : 0;
+      const previousStock = isEditing ? Number(activeBatchForEdit?.stock) || 0 : 0;
       const nextStock = Number(batchData.stock) || 0;
       const stockChanged = previousStock !== nextStock;
       const stockSummary = `Existencias ${previousStock} → ${nextStock}.`;
@@ -524,17 +581,21 @@ export function useBatchManagerController({
       showMessageModal(`Error: ${error.message}`);
       return false;
     }
-  }, [batchToEdit, refreshAfterMutation, resolvedSelectedProduct, selectedProductId]);
+  }, [batchToEdit, findCurrentBatch, markBatchSnapshotStale, refreshAfterMutation, resolvedSelectedProduct, selectedProductId, summaryReady]);
 
   const handleDeleteBatch = useCallback(async (batch) => {
+    const archiveBatch = findCurrentBatch(batch);
     if (
-      archiveInFlightRef.current
-      || getBatchManagerStatus(batch) === 'archived'
+      !summaryReady
+      || staleBatchRequestVersionByProductRef.current.has(String(selectedProductId || ''))
+      || archiveInFlightRef.current
+      || !archiveBatch
+      || getBatchManagerStatus(archiveBatch) === 'archived'
     ) return false;
 
     archiveInFlightRef.current = true;
     setArchivingBatchId(String(batch.id));
-    const stockNumber = Number(batch.stock);
+    const stockNumber = Number(archiveBatch.stock);
     const hasStock = stockNumber > 0;
     const hasNegativeStock = stockNumber < 0;
 
@@ -564,15 +625,15 @@ export function useBatchManagerController({
 
       const finalNote = userNote.trim() ? ` - Nota del usuario: ${userNote.trim()}` : '';
       const archivedBatch = {
-        ...batch,
+        ...archiveBatch,
         stock: 0,
         isActive: false,
         isArchived: true,
         status: 'archived',
         deletedAt: new Date().toISOString(),
         notes: (hasStock || hasNegativeStock)
-          ? `[${actionType.toUpperCase()} - ${new Date().toLocaleDateString()}] Stock original antes de archivar: ${stockNumber}. ${batch.notes || ''}${finalNote}`
-          : `${batch.notes || ''}${finalNote}`
+          ? `[${actionType.toUpperCase()} - ${new Date().toLocaleDateString()}] Stock original antes de archivar: ${stockNumber}. ${archiveBatch.notes || ''}${finalNote}`
+          : `${archiveBatch.notes || ''}${finalNote}`
       };
 
       const archiveResult = await productRepository.deleteBatch(archivedBatch);
@@ -580,10 +641,11 @@ export function useBatchManagerController({
         throw archiveResult?.error || new Error(archiveResult?.message || 'No se pudo archivar el lote.');
       }
       archivePersisted = true;
+      markBatchSnapshotStale(selectedProductId);
 
       let inventoryAdjustmentError = null;
       if (stockNumber !== 0 && !archiveResult.archivedLocalOnly) {
-        const valueDifference = -(stockNumber * Number(batch.cost || 0));
+        const valueDifference = -(stockNumber * Number(archiveBatch.cost || 0));
         if (valueDifference !== 0) {
           try {
             await adjustInventoryValue(valueDifference);
@@ -600,7 +662,11 @@ export function useBatchManagerController({
       } else {
         const completionMessage = archiveResult.pending
           ? 'Lote archivado localmente. Se sincronizará al volver internet.'
-          : (archiveResult.archivedLocalOnly || actionType === 'Normal' ? 'Lote archivado correctamente.' : `Lote archivado (${actionType} registrada).`);
+          : archiveResult.archivedLocalOnly || actionType === 'Normal'
+            ? 'Lote archivado correctamente.'
+            : actionType === 'Merma'
+              ? 'Lote archivado; la merma quedó documentada en el historial.'
+              : 'Lote archivado; la corrección del descuadre quedó documentada en el historial.';
         showMessageModal(refreshed
           ? completionMessage
           : `${completionMessage} El lote quedó archivado, pero la pantalla no se pudo actualizar. Pulsa Actualizar; no repitas el archivo.`);
@@ -618,7 +684,7 @@ export function useBatchManagerController({
       archiveInFlightRef.current = false;
       setArchivingBatchId(null);
     }
-  }, [adjustInventoryValue, refreshAfterMutation]);
+  }, [adjustInventoryValue, findCurrentBatch, markBatchSnapshotStale, refreshAfterMutation, selectedProductId, summaryReady]);
 
   return {
     isModalOpen,
@@ -649,6 +715,7 @@ export function useBatchManagerController({
     totalCount: summaryReady ? batchSummary.totalRecords : 0,
     activeCount: summaryReady ? batchSummary.activeRecords : 0,
     archivedCount: summaryReady ? batchSummary.archivedRecords : 0,
+    isBatchSnapshotStale,
     archivingBatchId,
     isArchiving: Boolean(archivingBatchId),
     requestVersion: requestVersionRef.current,

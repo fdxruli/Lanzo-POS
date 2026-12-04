@@ -119,6 +119,7 @@ export default function BatchManager({ selectedProductId, onProductSelect }) {
             inventoryValue={controller.inventoryValue}
             hasBatchSummary={controller.hasBatchSummary}
             batchLoadError={controller.batchLoadError}
+            isBatchSnapshotStale={controller.isBatchSnapshotStale}
             isLoadingBatches={controller.isLoadingBatches}
             isLoadingInitial={controller.isLoadingInitial}
             isLoadingNextPage={controller.isLoadingNextPage}

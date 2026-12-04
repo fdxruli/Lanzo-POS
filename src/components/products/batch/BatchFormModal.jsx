@@ -20,8 +20,6 @@ import { getPharmacyClassification } from '../../../utils/pharmacyClassification
 import { getBatchExpiryStatus } from '../../../utils/dateUtils';
 import './BatchFormModal.css';
 
-const HISTORY_LAYER_KEY = '__lanzoDismissibleLayer';
-
 function getFocusableElements(container) {
   return Array.from(container.querySelectorAll(
     'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -39,21 +37,36 @@ export default function BatchFormModal({
 }) {
   const [showManualExpiry, setShowManualExpiry] = useState(false);
   const [savePending, setSavePending] = useState(false);
+  const [historyLayerOpen, setHistoryLayerOpen] = useState(true);
   const saveInProgressRef = useRef(false);
-  const protectedHistoryTokenRef = useRef(null);
   const allowSaveDismissRef = useRef(false);
+  const rearmHistoryLayerRef = useRef(false);
   const dialogRef = useRef(null);
+  const formRef = useRef(null);
 
   const handleDismiss = useCallback(() => {
-    if (saveInProgressRef.current && !allowSaveDismissRef.current) return;
+    if (saveInProgressRef.current && !allowSaveDismissRef.current) {
+      rearmHistoryLayerRef.current = true;
+      setHistoryLayerOpen(false);
+      return;
+    }
     onClose();
   }, [onClose]);
 
   const dismissModal = useDismissibleHistoryLayer({
-    isOpen: true,
+    isOpen: historyLayerOpen,
     onDismiss: handleDismiss,
     layerId: 'batch-form-modal'
   });
+
+  useEffect(() => {
+    if (historyLayerOpen || !rearmHistoryLayerRef.current) return undefined;
+    const timerId = window.setTimeout(() => {
+      rearmHistoryLayerRef.current = false;
+      setHistoryLayerOpen(true);
+    }, 0);
+    return () => window.clearTimeout(timerId);
+  }, [historyLayerOpen]);
 
   const closeAfterSave = useCallback(() => {
     allowSaveDismissRef.current = true;
@@ -94,9 +107,9 @@ export default function BatchFormModal({
   const isShelfLife = product?.expirationMode === 'SHELF_LIFE';
   const hasRecipe = Array.isArray(product?.recipe) && product.recipe.length > 0;
   const showExpiry = ['STRICT', 'SHELF_LIFE'].includes(product?.expirationMode);
-  const showPao = rubroGroup === 'pharmacy' && features?.hasLabFields;
+  const showPao = showExpiry && ['pharmacy', 'retail'].includes(rubroGroup);
   const requiresManufacturerBatch = product?.expirationMode === 'STRICT';
-  const showManufacturerBatch = requiresManufacturerBatch || rubroGroup === 'pharmacy';
+  const showManufacturerBatch = requiresManufacturerBatch;
   const currentProductPrice = Number(product?.price ?? 0);
   const requestedProductPrice = Number(formValues.price);
   const hasProductPriceChange = isProductPriceEditing
@@ -122,14 +135,13 @@ export default function BatchFormModal({
 
   const runSave = useCallback((shouldClose) => {
     if (saveInProgressRef.current) return false;
+    if (formRef.current && !formRef.current.reportValidity()) return false;
     saveInProgressRef.current = true;
     allowSaveDismissRef.current = false;
-    protectedHistoryTokenRef.current = window.history?.state?.[HISTORY_LAYER_KEY] || null;
     setSavePending(true);
     const result = handleProcessSave(shouldClose);
     Promise.resolve(result).finally(() => {
       saveInProgressRef.current = false;
-      protectedHistoryTokenRef.current = null;
       allowSaveDismissRef.current = false;
       setSavePending(false);
     });
@@ -151,29 +163,10 @@ export default function BatchFormModal({
     if (isShelfLife && formValues.expiryDate) setShowManualExpiry(true);
   }, [batchToEdit?.id, formValues.expiryDate, isShelfLife, product?.id]);
 
-  useEffect(() => {
-    const protectFormHistoryWhileSaving = (event) => {
-      if (!saveInProgressRef.current || allowSaveDismissRef.current) return;
-      const protectedToken = protectedHistoryTokenRef.current;
-      if (!protectedToken || event.state?.[HISTORY_LAYER_KEY] === protectedToken) return;
-
-      const previousState = event.state && typeof event.state === 'object' ? event.state : {};
-      window.history.pushState(
-        { ...previousState, [HISTORY_LAYER_KEY]: protectedToken },
-        document.title,
-        window.location.href
-      );
-      event.stopImmediatePropagation();
-    };
-
-    window.addEventListener('popstate', protectFormHistoryWhileSaving, true);
-    return () => window.removeEventListener('popstate', protectFormHistoryWhileSaving, true);
-  }, []);
-
   const handleDialogKeyDown = (event) => {
     if (event.key === 'Escape') {
+      event.preventDefault();
       if (!isFormBusy) {
-        event.preventDefault();
         dismissModal();
       }
       return;
@@ -233,6 +226,8 @@ export default function BatchFormModal({
         </div>
 
         <form
+          ref={formRef}
+          noValidate
           className="batch-modal-form"
           onSubmit={(event) => {
             event.preventDefault();
@@ -485,19 +480,17 @@ export default function BatchFormModal({
               <fieldset className="batch-form-section" disabled={isFormBusy}>
                 <legend>Proveedor y notas</legend>
                 <div className="batch-form-fields-grid">
-                  {features?.hasSuppliers && (
-                    <div className="form-group field-with-icon batch-form-field--compact">
-                      <label htmlFor={`${idPrefix}-supplier`}><Truck size={16} aria-hidden="true" /> Proveedor / origen</label>
-                      <input
-                        id={`${idPrefix}-supplier`}
-                        type="text"
-                        placeholder="Nombre, RFC o factura"
-                        value={formValues.supplier}
-                        onChange={(event) => setFieldValue('supplier', event.target.value)}
-                        className="form-input"
-                      />
-                    </div>
-                  )}
+                  <div className="form-group field-with-icon batch-form-field--compact">
+                    <label htmlFor={`${idPrefix}-supplier`}><Truck size={16} aria-hidden="true" /> Proveedor / origen</label>
+                    <input
+                      id={`${idPrefix}-supplier`}
+                      type="text"
+                      placeholder="Nombre, RFC o factura"
+                      value={formValues.supplier}
+                      onChange={(event) => setFieldValue('supplier', event.target.value)}
+                      className="form-input"
+                    />
+                  </div>
                   <div className="form-group field-with-icon batch-form-field--compact">
                     <label htmlFor={`${idPrefix}-notes`}><FileText size={16} aria-hidden="true" /> Notas y detalles</label>
                     <textarea

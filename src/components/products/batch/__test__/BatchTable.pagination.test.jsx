@@ -91,4 +91,19 @@ describe('BatchTable pagination', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Se conserva la última consulta disponible');
     expect(screen.getByRole('button', { name: 'Nuevo ingreso' })).toBeDisabled();
   });
+
+  it('blocks writes on an obsolete snapshot while keeping refresh available and restores active actions after refresh', () => {
+    const { rerender } = render(<BatchTable {...baseProps} isBatchSnapshotStale />);
+
+    expect(screen.getByRole('button', { name: 'Actualizar lotes' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Nuevo ingreso' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Editar/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Archivar/ })).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent(/se habilitarán después de una consulta exitosa/i);
+
+    rerender(<BatchTable {...baseProps} isBatchSnapshotStale={false} />);
+    expect(screen.getByRole('button', { name: 'Nuevo ingreso' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Editar/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Archivar/ })).toBeEnabled();
+  });
 });

@@ -11,6 +11,7 @@ import { productLocalRepository } from '../../../../services/products/productLoc
 import { createApparelSkuCandidate, resolveProductRubroContext } from '../../../../services/products/apparelSku';
 import { CANONICAL_BUSINESS_TYPES } from '../../../../utils/businessType';
 import Logger from '../../../../services/Logger';
+import { getPharmacyClassification } from '../../../../utils/pharmacyClassification';
 
 const DEFAULT_FORM_VALUES = {
   cost: '',
@@ -27,6 +28,12 @@ const DEFAULT_FORM_VALUES = {
   updateGlobalPrice: false,
   manufacturerBatchId: '',
   pao: ''
+};
+
+const getInitialStockValue = (product, batchToEdit = null) => {
+  if (batchToEdit) return batchToEdit.stock ?? '';
+  const pharmacy = getPharmacyClassification(product);
+  return pharmacy.recorded && pharmacy.kind === 'medicine' ? '0' : '';
 };
 
 /**
@@ -50,7 +57,10 @@ export function useBatchFormController({
   features,
   menu
 }) {
-  const [formValues, setFormValues] = useState(DEFAULT_FORM_VALUES);
+  const [formValues, setFormValues] = useState(() => ({
+    ...DEFAULT_FORM_VALUES,
+    stock: getInitialStockValue(product, batchToEdit)
+  }));
   const [isProductPriceEditing, setIsProductPriceEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const formDirtyRef = useRef(false);
@@ -107,6 +117,7 @@ export function useBatchFormController({
       ...DEFAULT_FORM_VALUES,
       cost: initialCost,
       price: product?.price ?? '',
+      stock: getInitialStockValue(product),
       expiryDate: showExpiry ? '' : ''
     };
   }, [features, menu, product]);
@@ -196,7 +207,7 @@ export function useBatchFormController({
       formDirtyRef.current = true;
       setFormValues((prev) => ({
         ...prev,
-        stock: '',
+        stock: getInitialStockValue(product),
         attribute1: '',
         sku: ''
       }));

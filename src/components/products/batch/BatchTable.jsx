@@ -92,6 +92,7 @@ export default function BatchTable({
   inventoryValue,
   hasBatchSummary = true,
   batchLoadError = null,
+  isBatchSnapshotStale = false,
   isLoadingBatches,
   isLoadingInitial,
   isLoadingNextPage,
@@ -189,8 +190,8 @@ export default function BatchTable({
             type="button"
             className="ui-button ui-button--primary batch-control-button"
             onClick={onOpenNew}
-            disabled={!summaryReady || isLoadingInitial || isArchiving || batchLoadError === 'refresh'}
-            title={batchLoadError === 'refresh' ? 'Actualiza la consulta antes de registrar otro lote' : undefined}
+            disabled={!summaryReady || isLoadingInitial || isArchiving || batchLoadError === 'refresh' || isBatchSnapshotStale}
+            title={isBatchSnapshotStale || batchLoadError === 'refresh' ? 'Actualiza la consulta antes de registrar otro lote' : undefined}
           >
             <Plus size={17} aria-hidden="true" />
             <span>{newActionLabel}</span>
@@ -218,12 +219,18 @@ export default function BatchTable({
         <div className="batch-query-error" role="alert">
           <div>
             <strong>No se pudo actualizar el historial</strong>
-            <p>Se conserva la última consulta disponible; sus datos pueden estar desactualizados.</p>
+            <p>Se conserva la última consulta disponible; sus datos pueden estar desactualizados. Edición, archivo y nuevos registros se habilitarán después de una consulta exitosa.</p>
           </div>
           <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={onRefresh}>
             Reintentar
           </button>
         </div>
+      )}
+
+      {isBatchSnapshotStale && batchLoadError !== 'refresh' && (
+        <p role="status" className="batch-state-message">
+          La lista puede estar desactualizada. Edición, archivo y nuevos registros se habilitarán después de una consulta exitosa.
+        </p>
       )}
 
       {batchLoadError === 'next' && (
@@ -266,6 +273,7 @@ export default function BatchTable({
               : (batch.supplierName || '');
             const expiry = showExpiry ? getExpiryPresentation(batch, product, pharmacyMedicine) : null;
             const archiving = isArchiving && String(batch.id) === String(archivingBatchId);
+            const writeActionsDisabled = archived || isArchiving || isBatchSnapshotStale;
             const operationalStatus = archived ? 'Archivado' : empty ? 'Sin existencias' : 'Activo';
 
             return (
@@ -323,9 +331,9 @@ export default function BatchTable({
                     type="button"
                     className="ui-button ui-button--ghost ui-button--sm"
                     onClick={() => onEditBatch(batch)}
-                    disabled={archived || isArchiving}
+                    disabled={writeActionsDisabled}
                     aria-label={`Editar ${primaryLabel}`}
-                    title={archived ? 'No se puede editar un lote archivado' : isArchiving ? 'Espera a que termine el archivo actual' : 'Editar información'}
+                    title={archived ? 'No se puede editar un lote archivado' : isBatchSnapshotStale ? 'Actualiza los datos antes de editar' : isArchiving ? 'Espera a que termine el archivo actual' : 'Editar información'}
                   >
                     <Edit2 size={15} aria-hidden="true" /> Editar
                   </button>
@@ -333,10 +341,10 @@ export default function BatchTable({
                     type="button"
                     className="ui-button ui-button--ghost ui-button--sm batch-entry-archive"
                     onClick={() => onDeleteBatch(batch)}
-                    disabled={archived || isArchiving}
+                    disabled={writeActionsDisabled}
                     aria-busy={archiving}
                     aria-label={`Archivar ${primaryLabel}`}
-                    title={archived ? 'Este lote ya está archivado' : isArchiving ? 'Espera a que termine el archivo actual' : 'Archivar'}
+                    title={archived ? 'Este lote ya está archivado' : isBatchSnapshotStale ? 'Actualiza los datos antes de archivar' : isArchiving ? 'Espera a que termine el archivo actual' : 'Archivar'}
                   >
                     <Archive size={15} aria-hidden="true" /> {archiving ? 'Archivando…' : 'Archivar'}
                   </button>
