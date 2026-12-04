@@ -122,11 +122,13 @@
 }
 
 @media (max-width: 1023px) {
-  .app-layout:has(.page-container > .ui-page > .products-workspace--categories) {
+  .app-layout:has(.page-container > .ui-page > .products-workspace--categories),
+  .app-layout:has(.page-container > .ui-page > .products-workspace--batches) {
     min-height: 100dvh;
   }
 
-  .content-wrapper:has(.page-container > .ui-page > .products-workspace--categories) {
+  .content-wrapper:has(.page-container > .ui-page > .products-workspace--categories),
+  .content-wrapper:has(.page-container > .ui-page > .products-workspace--batches) {
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior-y: contain;
@@ -134,12 +136,14 @@
     scroll-padding-bottom: var(--spacing-lg);
   }
 
-  .page-container:has(> .ui-page .products-workspace--categories) {
+  .page-container:has(> .ui-page .products-workspace--categories),
+  .page-container:has(> .ui-page .products-workspace--batches) {
     flex: 1 0 auto;
     padding-bottom: var(--spacing-lg);
   }
 
-  .ui-page:has(> .products-workspace--categories) {
+  .ui-page:has(> .products-workspace--categories),
+  .ui-page:has(> .products-workspace--batches) {
     padding-bottom: var(--spacing-lg);
   }
 }
