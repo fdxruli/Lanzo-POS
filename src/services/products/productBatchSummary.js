@@ -8,6 +8,22 @@ const isUsableExpiry = (value, now) => ['expired', 'expires_today', 'valid'].inc
 
 export const getProductBatchSummary = (batches = [], now = new Date()) => {
   const activeBatches = (Array.isArray(batches) ? batches : []).filter(isBatchActiveForFefo);
+  const variantBatches = activeBatches.filter((batch) => (
+    String(batch?.attributes?.talla ?? '').trim()
+    || String(batch?.attributes?.color ?? '').trim()
+  ));
+  const completeVariantBatches = variantBatches.filter((batch) => (
+    String(batch?.attributes?.talla ?? '').trim()
+    && String(batch?.attributes?.color ?? '').trim()
+  ));
+  const partialVariantBatches = variantBatches.filter((batch) => (
+    Boolean(String(batch?.attributes?.talla ?? '').trim())
+    !== Boolean(String(batch?.attributes?.color ?? '').trim())
+  ));
+  const variantSizes = [...new Set(variantBatches.map((batch) => String(batch.attributes.talla ?? '').trim()).filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right));
+  const variantColors = [...new Set(variantBatches.map((batch) => String(batch.attributes.color ?? '').trim()).filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right));
   const nearestBatch = activeBatches
     .filter((batch) => isUsableExpiry(getBatchExpiryValue(batch), now))
     .sort((left, right) => String(getBatchExpiryValue(left)).localeCompare(String(getBatchExpiryValue(right))))[0] || null;
@@ -15,6 +31,12 @@ export const getProductBatchSummary = (batches = [], now = new Date()) => {
 
   return {
     activeBatchCount: activeBatches.length,
+    variantCount: completeVariantBatches.length,
+    completeVariantCount: completeVariantBatches.length,
+    partialVariantCount: partialVariantBatches.length,
+    variantRecordCount: variantBatches.length,
+    variantSizes,
+    variantColors,
     nearestExpiryDate,
     nextExpiryDate: nearestExpiryDate,
     nearestAlertTargetDate: nearestBatch?.alertTargetDate ?? nearestBatch?.alert_target_date ?? null,

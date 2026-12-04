@@ -63,10 +63,11 @@ export default function ProductCloudSyncIndicators({ product }) {
   const imageBadge = resolveProductImageCloudSyncBadge(product);
 
   return (
-    <div className="product-cloud-sync-indicators" aria-label="Estado de sincronización cloud">
+    <div className="product-cloud-sync-indicators" role="group" aria-label="Estado de producto e imagen en Cloud">
       <span
         className={`product-cloud-sync-badge product-cloud-sync-badge--${productBadge.status}`}
         title={productBadge.title}
+        aria-label={`Producto: ${productBadge.label}`}
       >
         <span className="product-cloud-sync-badge__dot" aria-hidden="true" />
         Producto: {productBadge.label}
@@ -74,6 +75,7 @@ export default function ProductCloudSyncIndicators({ product }) {
       <span
         className={`product-cloud-sync-badge product-cloud-sync-badge--${imageBadge.status}`}
         title={imageBadge.title}
+        aria-label={imageBadge.label}
       >
         <span className="product-cloud-sync-badge__dot" aria-hidden="true" />
         {imageBadge.label}

@@ -1,11 +1,12 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { getImageFromDB } from '../../services/database';
 import Logger from '../../services/Logger';
 
-export default function LazyImage({ src, alt, className = '', style = {}, ...props }) {
+export default function LazyImage({ src, alt, className = '', style = {}, placeholderStyle = {}, ...props }) {
     const [objectUrl, setObjectUrl] = useState(null);
     const [isVisible, setIsVisible] = useState(false); // Nuevo estado
     const containerRef = useRef(null); // Referencia al contenedor
+    const objectUrlRef = useRef(null);
 
     // 1. Observer: Solo permite cargar si el elemento entra en pantalla
     useEffect(() => {
@@ -34,7 +35,10 @@ export default function LazyImage({ src, alt, className = '', style = {}, ...pro
         const loadImage = async () => {
             // Si ya es URL web o base64 directo, úsalo
             if (src.startsWith('http') || src.startsWith('data:') || src.startsWith('blob:')) {
-                if(isActive) setObjectUrl(src);
+                if (isActive) {
+                    objectUrlRef.current = src;
+                    setObjectUrl(src);
+                }
                 return;
             }
 
@@ -43,6 +47,7 @@ export default function LazyImage({ src, alt, className = '', style = {}, ...pro
                 const blob = await getImageFromDB(src);
                 if (blob && isActive) {
                     const url = URL.createObjectURL(blob);
+                    objectUrlRef.current = url;
                     setObjectUrl(url);
                 }
             } catch (e) {
@@ -55,8 +60,9 @@ export default function LazyImage({ src, alt, className = '', style = {}, ...pro
         return () => {
             isActive = false;
             // Limpieza de memoria
-            if (objectUrl && objectUrl.startsWith('blob:')) {
-                URL.revokeObjectURL(objectUrl);
+            if (objectUrlRef.current?.startsWith('blob:')) {
+                URL.revokeObjectURL(objectUrlRef.current);
+                objectUrlRef.current = null;
             }
         };
     }, [src, isVisible]); // Dependencia clave: isVisible
@@ -65,7 +71,8 @@ export default function LazyImage({ src, alt, className = '', style = {}, ...pro
         <div style={{
             width: '100%', height: '100%', background: '#f3f4f6', 
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            color: '#9ca3af', fontSize: '0.8rem', position: 'absolute', top: 0, left: 0
+            color: '#9ca3af', fontSize: '0.8rem', position: 'absolute', top: 0, left: 0,
+            ...placeholderStyle
         }}>
             <span>{alt ? alt.charAt(0).toUpperCase() : 'IMG'}</span>
         </div>

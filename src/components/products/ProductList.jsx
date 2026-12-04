@@ -1,6 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { getProductAlerts } from '../../services/utils';
-import LazyImage from '../common/LazyImage';
 import { useFeatureConfig } from '../../hooks/useFeatureConfig';
 import { useInventoryCatalogStore } from '../../store/useInventoryCatalogStore';
 import { useCatalogReconnect } from '../../hooks/useCatalogReconnect';
@@ -11,22 +10,26 @@ import {
   isInventoryUncategorizedFilter
 } from '../../services/products/productCatalogQueryService';
 import { getAvailableStock, getCommittedStock } from '../../services/db/utils';
+import { getOperationalStockSnapshot } from '../../services/inventoryStock';
 import { extractCalendarDate } from '../../utils/dateUtils';
 import { formatShelfLife, getProductBatchSummaryMap, getProductCardExpiryState } from '../../services/products/productBatchSummary';
-import { resolveProductSaleUnit } from '../../utils/productUnitConfiguration';
 import WasteModal from './WasteModal';
 import InventoryEntryModal from './InventoryEntryModal';
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
-import { canAddInventoryEntry } from '../../services/inventory/inventoryEntryEligibility';
 import PharmacySearchFilters from './PharmacySearchFilters';
 import {
   EMPTY_PHARMACY_SEARCH_FILTERS,
-  getPharmacyProductSearchSummary,
   hasPharmacySearchFilters
 } from '../../services/pharmacy/pharmacyProductSearch';
-import ProductCloudSyncIndicators from './ProductCloudSyncIndicators';
+import ProductInventoryCard from './ProductInventoryCard';
 import IndividualProductRecoveryDialog from './IndividualProductRecoveryDialog';
 import usePharmacyLaboratoryCatalog from '../../hooks/usePharmacyLaboratoryCatalog';
+import {
+  buildProductCardDetailRows,
+  canDisplayOperationalProductExpiry,
+  resolveProductCardPresentation,
+  shouldOfferProductWasteAction
+} from './productCardPresentation';
 import './ProductList.css';
 
 // --- ICONOS SVG REUTILIZABLES ---
@@ -34,20 +37,8 @@ const Icons = {
   Search: () => (
     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
   ),
-  Edit: () => (
-    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
-  ),
-  Delete: () => (
-    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>
-  ),
-  Waste: () => (
-    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline><polyline points="17 18 23 18 23 12"></polyline></svg>
-  ),
   Empty: () => (
     <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#ccc" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
-  ),
-  Layers: () => (
-    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
   ),
   Price: () => (
     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
@@ -472,264 +463,129 @@ export default function ProductList({ products, categories = [], isLoading, onEd
         </div>
       ) : (
         <div className="product-grid">
-          {displayProducts.map(item => {
+          {displayProducts.map((item) => {
             const rawCategoryId = [item.categoryId, item.category_id]
               .find((value) => value !== null && value !== undefined && value !== '') ?? null;
             const categoryName = rawCategoryId === null
               ? 'Sin categoría'
               : (categoryMap.get(String(rawCategoryId)) || 'Categoría no disponible');
             const isActive = item.isActive !== false;
-            const availableStock = getAvailableStock(item);
-            const committedStock = getCommittedStock(item);
-            const productImageSource = item.imageUrl || item.image_url || item.image;
-
-            // Alertas
+            const isTracked = item.trackStock !== false && (
+              item.trackStock === true || item.batchManagement?.enabled === true
+            );
+            const stockSnapshot = getOperationalStockSnapshot(item);
+            const stockIsUsable = stockSnapshot.valid
+              && stockSnapshot.physicalStock >= 0
+              && stockSnapshot.committedStock <= stockSnapshot.physicalStock + 0.00001;
+            const stockState = !isTracked
+              ? 'untracked'
+              : !stockIsUsable
+                ? 'unknown'
+                : stockSnapshot.availableStock > 0
+                  ? 'available'
+                  : stockSnapshot.physicalStock > 0 && stockSnapshot.committedStock > 0
+                    ? 'committed'
+                    : 'empty';
+            const availableStock = stockIsUsable ? getAvailableStock(item) : null;
+            const committedStock = stockIsUsable ? getCommittedStock(item) : null;
             const { isLowStock } = getProductAlerts(item);
             const batchSummary = batchSummaries.get(item.id);
             const expiry = getProductCardExpiryState(item, batchSummary);
             const shelfLife = item.expirationMode === 'SHELF_LIFE'
               ? formatShelfLife(item.shelfLifeValue, item.shelfLifeUnit)
               : null;
-            const isTracked = item.trackStock !== false && (
-              item.trackStock === true || item.batchManagement?.enabled === true
-            );
+            const presentation = {
+              ...resolveProductCardPresentation(item, {
+                activeRubros: features.activeRubros || [],
+                getFeaturesForRubro: features.getFeaturesForRubro
+              }),
+              variantCount: batchSummary?.variantCount || 0,
+              completeVariantCount: batchSummary?.completeVariantCount || 0,
+              partialVariantCount: batchSummary?.partialVariantCount || 0,
+              variantRecordCount: batchSummary?.variantRecordCount || 0
+            };
             const pharmacy = getPharmacyClassification(item);
             const isMedicine = pharmacy.recorded && pharmacy.kind === 'medicine';
             const laboratoryId = item.laboratoryId || item.laboratory_id || '';
             const laboratoryRecord = laboratoryId ? laboratoriesById.get(String(laboratoryId)) : null;
             const storedLaboratoryName = String(item.laboratory || item.laboratorio || '').trim();
-            const laboratoryName = laboratoryRecord?.name || storedLaboratoryName;
-
-            // Unidad de medida
-            const unitLabel = resolveProductSaleUnit(item);
-
             const margin = calculateMargin(item.price, item.cost, item.metadata?.catalog_cost_recorded);
+            const operationalExpiryApplies = canDisplayOperationalProductExpiry(item, expiry, {
+              activeRubros: features.activeRubros || [],
+              getFeaturesForRubro: features.getFeaturesForRubro
+            });
+            const displayExpiryDate = presentation.canDisplayExpiry && operationalExpiryApplies && isTracked;
+            const displayRecommendedDate = presentation.canDisplayExpiry
+              && isTracked && Boolean(batchSummary?.nearestAlertTargetDate);
+            const displayShelfLifePolicy = presentation.canDisplayExpiry && isTracked && Boolean(shelfLife);
+            const expiryAlert = operationalExpiryApplies && isTracked && (expiry.isNearingExpiry || expiry.isExpired);
+            const alerts = [];
 
-            // Banderas de visualización
-            const showLocation = item.location && item.location.trim() !== '';
-            const showMinMax = features.hasMinMax && isTracked;
-            const pharmacySummary = getPharmacyProductSearchSummary(item);
-            const showPharmacyDetails = isPharmacyBusiness && Boolean(
-              pharmacySummary.activeSubstance
-              || pharmacySummary.concentration
-              || pharmacySummary.dosageForm
-              || pharmacySummary.presentation
-              || laboratoryName
-              || laboratoryId
-              || pharmacy.recorded
-            );
-            const showBarcode = item.barcode && item.barcode.trim() !== '';
+            if (expiryAlert) {
+              alerts.push({
+                tone: 'danger',
+                label: expiry.isExpired
+                  ? 'Caducado'
+                  : expiry.daysUntilExpiry === 0
+                    ? 'Caduca hoy'
+                    : `Caduca en ${expiry.daysUntilExpiry} días`
+              });
+            }
+            if (stockState === 'empty') alerts.push({ tone: 'danger', label: 'Agotado' });
+            else if (stockState === 'committed') alerts.push({ tone: 'warning', label: 'Sin existencia disponible · todo comprometido' });
+            else if (stockState === 'available' && isLowStock) alerts.push({ tone: 'warning', label: 'Stock bajo' });
 
-            // Clases dinámicas
-            let borderClass = '';
-            if (features.hasExpiry && (expiry.isNearingExpiry || expiry.isExpired)) borderClass = 'border-critical';
-            else if (isLowStock) borderClass = 'border-warning';
+            const detailRows = buildProductCardDetailRows({
+              product: item,
+              presentation,
+              batchSummary,
+              isTracked,
+              showSaleUnit: !isTracked || !stockIsUsable,
+              expiryDateLabel: displayExpiryDate ? formatDate(expiry.expiryDate) : null,
+              recommendedDateLabel: displayRecommendedDate ? formatDate(batchSummary?.nearestAlertTargetDate) : null,
+              shelfLife: displayShelfLifePolicy ? shelfLife : null,
+              laboratoryRecord,
+              laboratoryName: storedLaboratoryName,
+              laboratoryId
+            });
 
             return (
-              <div key={item.id} className={`ui-card ui-card--interactive product-card-complex ${borderClass} ${!isActive ? 'opacity-dim' : ''}`}>
-
-                {/* 1. Cabecera e Imagen */}
-                <div className="complex-header">
-                  <div className="img-area">
-                    <LazyImage src={productImageSource} alt={item.name} />
-                  </div>
-
-                  <div className="title-area">
-                    <div className="title-top">
-                      <h4 title={item.name}>{item.name}</h4>
-                    </div>
-                    <div className="sub-meta">
-                      <span className="ui-badge ui-badge--neutral category-badge">{categoryName}</span>
-                      {features.hasSKU && item.sku && <span className="ui-badge ui-badge--info sku-badge">SKU: {item.sku}</span>}
-                    </div>
-                    <ProductCloudSyncIndicators product={item} />
-                  </div>
-
-                  <div className="actions-area">
-                    {!reviewOnly && isTracked && canManageInventory && (
-                      <button
-                        className="ui-button ui-button--neutral ui-button--sm btn-action btn-batches"
-                        onClick={() => onManageBatches(item.id)}
-                        title="Consultar lotes, variantes e historial"
-                        disabled={!isActive}
-                      >
-                        <Icons.Layers /> <span>Lotes / historial</span>
-                      </button>
-                    )}
-                    {!reviewOnly && isTracked && canManageInventory && canAddInventoryEntry(item) && (
-                      <button
-                        className="ui-button ui-button--primary ui-button--sm btn-action"
-                        onClick={() => setProductForInventoryEntry(item)}
-                        title={isMedicine ? 'Recibir medicamento con proveedor, comprobante y lote' : 'Agregar existencia'}
-                        disabled={!isActive}
-                      >
-                        <span>＋</span> <span>{isMedicine ? 'Recibir medicamento' : 'Agregar existencia'}</span>
-                      </button>
-                    )}
-                    {!reviewOnly && canManageProducts && isActive && (
-                      item.syncStatus !== 'synced' || !item.serverVersion || !item.lastSyncedAt
-                    ) && (
-                      <button
-                        className="ui-button ui-button--neutral ui-button--sm btn-action btn-product-recovery"
-                        onClick={() => setProductForRecovery(item)}
-                        title="Verificar el producto local y sus lotes sin escribir datos"
-                      >
-                        Verificar Cloud
-                      </button>
-                    )}
-                    {!reviewOnly && canManageProducts && (
-                    <button className="ui-button ui-button--ghost ui-button--sm btn-action btn-edit" onClick={() => onEdit(item)} title="Editar" disabled={!isActive && !isPharmacyBusiness}>
-                      <Icons.Edit /> <span>Editar</span>
-                    </button>
-                    )}
-                    {!reviewOnly && canDeleteProducts && (
-                    <button className="ui-button ui-button--danger ui-button--sm btn-action btn-delete" onClick={() => onDelete(item)} title="Eliminar" disabled={!isActive}>
-                      <Icons.Delete /> <span>Eliminar</span>
-                    </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* 2. Banner de Alertas (Solo si existen) */}
-                {(features.hasExpiry && (expiry.isNearingExpiry || expiry.isExpired)) || (isLowStock && isTracked) ? (
-                  <div className="alert-section-wrapper">
-                    {features.hasExpiry && (expiry.isNearingExpiry || expiry.isExpired) && (
-                      <div className="ui-alert ui-alert--danger alert-banner alert-red">
-                        {expiry.isExpired ? 'Caducado' : (expiry.daysUntilExpiry === 0 ? 'Caduca hoy' : `Caduca en ${expiry.daysUntilExpiry} días`)}
-                      </div>
-                    )}
-                    {isLowStock && isTracked && (
-                      <div className="ui-alert ui-alert--warning alert-banner alert-orange">
-                        ⚠️ Stock Bajo ({availableStock} {showMinMax && item.minStock !== null && item.minStock !== undefined ? `≤ ${item.minStock}` : ''})
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-
-                {/* 3. Métricas Principales (Precio y Stock) */}
-                <div className="main-stats">
-                  <div className="stat-block">
-                    <span className="stat-label">Precio</span>
-                    <span className="stat-value price">${item.price?.toFixed(2)}</span>
-                  </div>
-                  <div className="stat-block">
-                    <span className="stat-label">Disponible</span>
-                    <span className={`stat-value stock ${availableStock <= 0 ? 'text-red' : ''}`}>
-                      {isTracked ? availableStock : '∞'} <small>{unitLabel}</small>
-                    </span>
-                    {isTracked && (
-                      <span className="stock-breakdown">
-                        Total: {item.stock ?? 0} | Comprometido: {committedStock}
-                      </span>
-                    )}
-                  </div>
-                  <div className="stat-block">
-                    <span className="stat-label">Margen</span>
-                    <span className={`stat-value ${margin > 30 ? 'text-success' : 'text-muted'}`}>
-                      {margin === null ? 'Sin dato' : `${margin}%`}
-                    </span>
-                  </div>
-                </div>
-
-                {reviewOnly && (
-                  <div className="product-lia-review-cost" role="note">
-                    <span>{historicalCostReview ? 'Costo registrado actualmente en el catálogo' : 'Costo actual del catálogo'}</span>
-                    <strong>{item.cost !== null && item.cost !== undefined && item.cost !== '' && Number.isFinite(Number(item.cost))
-                      ? `$${Number(item.cost).toFixed(2)}`
-                      : 'No disponible'}</strong>
-                  </div>
+              <ProductInventoryCard
+                key={item.id}
+                product={item}
+                categoryName={categoryName}
+                isActive={isActive}
+                isTracked={isTracked}
+                stockState={stockState}
+                availableStock={availableStock}
+                physicalStock={stockIsUsable ? stockSnapshot.physicalStock : null}
+                committedStock={committedStock}
+                margin={margin}
+                isMedicine={isMedicine}
+                presentation={presentation}
+                detailRows={detailRows}
+                alerts={alerts}
+                canManageProducts={canManageProducts}
+                canManageInventory={canManageInventory}
+                canDeleteProducts={canDeleteProducts}
+                canEditInactive={isPharmacyBusiness}
+                canWaste={shouldOfferProductWasteAction(item, presentation, {
+                  activeRubros: features.activeRubros || [],
+                  getFeaturesForRubro: features.getFeaturesForRubro
+                }) && canManageInventory && isActive}
+                showRecovery={!reviewOnly && isActive && canManageProducts && (
+                  item.syncStatus !== 'synced' || !item.serverVersion || !item.lastSyncedAt
                 )}
-
-                {/* 4. Detalles Específicos por Rubro */}
-                <div className="details-container">
-
-                  {/* CASO: FARMACIA */}
-                  {showPharmacyDetails && (
-                    <div className="rubro-section pharmacy">
-                      {pharmacySummary.activeSubstance && <div className="detail-item full">
-                        <span className="label">Principios activos:</span>
-                        <span className="value">{pharmacySummary.activeSubstance}</span>
-                      </div>}
-                      <div className="detail-row">
-                        {pharmacySummary.concentration && <span className="pill-badge">{pharmacySummary.concentration}</span>}
-                        {pharmacySummary.dosageForm && <span className="pill-badge">{pharmacySummary.dosageForm}</span>}
-                        {pharmacySummary.presentation && <span className="pill-badge">{pharmacySummary.presentation}</span>}
-                        {laboratoryRecord
-                          ? <span className="lab-badge" title="Nombre actual del catálogo de laboratorios">{laboratoryRecord.name}</span>
-                          : laboratoryName
-                            ? <span className="lab-badge" title="Texto conservado sin una identidad de catálogo verificable">{laboratoryName} · No verificado</span>
-                            : laboratoryId
-                              ? <span className="lab-badge" title="No se encontró esta identidad en el catálogo vigente">Laboratorio no resuelto</span>
-                              : null}
-                        {pharmacy.recorded && <span className="pill-badge" aria-label="Clasificación sanitaria">
-                          {pharmacy.status === 'confirmed' && pharmacy.fraction
-                            ? `Fracción ${pharmacy.fraction}`
-                            : 'Clasificación pendiente de confirmar'}
-                        </span>}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* CASO: LOGÍSTICA / FERRETERÍA / ABARROTES */}
-                  {(showLocation || showMinMax || showBarcode) && (
-                    <div className="rubro-section logistics">
-                      {showLocation && (
-                        <div className="detail-item">
-                          <span className="label">Ubicación:</span>
-                          <span className="value">{item.location}</span>
-                        </div>
-                      )}
-                      {showMinMax && (
-                        <div className="detail-item">
-                          <span className="label">Mín/Máx:</span>
-                          <span className="value">{item.minStock ?? '--'} / {item.maxStock ?? '∞'}</span>
-                        </div>
-                      )}
-                      {showBarcode && !showPharmacyDetails && (
-                        <div className="detail-item">
-                          <span className="label">Código:</span>
-                          <span className="value monospace">{item.barcode}</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {expiry.expiryDate && <div className="rubro-section logistics">
-                    <div className="detail-item"><span className="label">Próxima caducidad:</span><span className="value">{formatDate(expiry.expiryDate)}</span></div>
-                    {shelfLife && <div className="detail-item"><span className="label">Vida útil para nuevas entradas:</span><span className="value">{shelfLife}</span></div>}
-                    {shelfLife && batchSummary?.nearestAlertTargetDate && <div className="detail-item"><span className="label">Consumo recomendado:</span><span className="value">{formatDate(batchSummary.nearestAlertTargetDate)}</span></div>}
-                  </div>}
-                  {!expiry.expiryDate && shelfLife && <div className="rubro-section logistics"><div className="detail-item"><span className="label">Vida útil:</span><span className="value">{shelfLife}</span></div></div>}
-                </div>
-
-                {/* 5. Footer con Switch de Estado y Acciones Secundarias */}
-                <div className="complex-footer">
-                  {!reviewOnly && canManageProducts && (
-                  <div className="status-switch-container" onClick={() => onToggleStatus(item)} title={isActive ? "Desactivar" : "Activar"}>
-                    <div className={`switch-track ${isActive ? 'checked' : ''}`}>
-                      <div className="switch-thumb"></div>
-                    </div>
-                    <span className="switch-label">{isActive ? 'Activo' : 'Inactivo'}</span>
-                  </div>
-                  )}
-
-                  {!reviewOnly && <div className="footer-actions">
-                    {/* Badges Informativos */}
-                    {features.hasWholesale && item.wholesaleTiers?.length > 0 && (
-                      <span className="ui-badge ui-badge--info feat-badge purple" title="Tiene precios de mayoreo">Mayoreo</span>
-                    )}
-                    {item.productType === 'ingredient' && (
-                      <span className="ui-badge ui-badge--neutral feat-badge gray">Insumo</span>
-                    )}
-
-                    {/* Botón de Merma (Solo visible si el rubro lo permite y está activo) */}
-                    {features.hasWaste && canManageInventory && isActive && (
-                      <button className="ui-button ui-button--warning ui-button--sm btn-waste-text" onClick={() => handleOpenWaste(item)}>
-                        <Icons.Waste /> Merma
-                      </button>
-                    )}
-                  </div>}
-                </div>
-              </div>
+                reviewOnly={reviewOnly}
+                historicalCostReview={historicalCostReview}
+                onEdit={onEdit}
+                onDelete={onDelete}
+                onToggleStatus={onToggleStatus}
+                onManageBatches={onManageBatches}
+                onOpenWaste={handleOpenWaste}
+                onOpenInventoryEntry={setProductForInventoryEntry}
+                onOpenRecovery={setProductForRecovery}
+              />
             );
           })}
         </div>
