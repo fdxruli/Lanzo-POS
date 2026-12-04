@@ -207,4 +207,31 @@ describe('useBatchFormController reliability', () => {
     expect(mocks.onSave).not.toHaveBeenCalled();
     expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
   });
+
+  it('does not adjust inventory when the manager rejects an edit due to a concurrent change', async () => {
+    const openedBatch = {
+      id: 'batch-edit-conflict', stock: 4, committedStock: 0, cost: 5, price: 20,
+      isActive: true, status: 'active', serverVersion: 5
+    };
+    mocks.onSave.mockResolvedValue(false);
+    const selectedProduct = product('product-a');
+    const onClose = vi.fn();
+    const menu = [];
+    const { result } = renderHook(() => useBatchFormController({
+      product: selectedProduct,
+      batchToEdit: openedBatch,
+      onClose,
+      onSave: mocks.onSave,
+      features,
+      menu
+    }));
+    await waitFor(() => expect(result.current.formValues.stock).toBe(4));
+
+    let saveResult;
+    await act(async () => { saveResult = await result.current.handleProcessSave(true); });
+
+    expect(saveResult).toBe(false);
+    expect(mocks.onSave).toHaveBeenCalledOnce();
+    expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
+  });
 });
