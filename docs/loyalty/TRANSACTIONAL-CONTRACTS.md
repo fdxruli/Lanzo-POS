@@ -20,6 +20,14 @@ El pedido conserva su protección mientras falta un resultado definitivo. Las ex
 
 El runtime ejerce autoridad sobre la apertura y uso de la base del negocio. Las RPC y escrituras asíncronas se cercan por contexto. Para una terminal compartida, una generación posterior puede recuperar un intento únicamente bajo el contrato de identidad original de actor, negocio y dispositivo. El cambio de licencia o sesión obliga a reevaluar autoridad.
 
+## Ciclo ecommerce POS
+
+La reserva de inventario Store, el claim del borrador, el intento remoto de conversión, el lock canónico de checkout y la intención FIN01 son identidades distintas. La UI conserva el dueño inmutable del modal (pedido e intento de checkout); el callback confirma o cancela solo si todavía coincide con el pedido, intento, actor y negocio activos. Un callback obsoleto se presenta al operador y no muta el pedido que tomó su lugar.
+
+El checkout ecommerce persiste junto con la fila durable de venta el snapshot aceptado, precios e importes, identidad de negocio y claim, actor, intento de conversión, clave canónica y estado prepayment. Al hidratar una fila bloqueada, esa fila durable tiene precedencia sobre un borrador localStorage más viejo. Reabrir un modal prepayment exige que snapshot, importe, claim, actor, inventario y reserva remota sigan coincidiendo; no cambia la clave ni el intento.
+
+La cancelación explícita solo libera una reserva de conversión antes de confirmar el pago y cuando no existe intención financiera FIN01. Timeout, claim vencido, respuesta perdida, error después del despacho y recibo ausente no liberan el pedido. Si hay una intención, se consulta el mismo intento y su recibo por clave y hash. Un recibo confirmado con finalización ecommerce pendiente reintenta únicamente el RPC de finalización; no crea otra venta. La identidad y los metadatos de precio permanecen cercados por el actor y tenant originales.
+
 [Arquitectura de aislamiento](../LOCAL-TENANT-ISOLATION.md) · [Recuperación de terminal](../runbooks/LOY-00.1-muse-terminal-recovery.md)
 
 ## Autoridad comercial y financiera

@@ -17,6 +17,7 @@ import {
 export {
   BACKUP_ABORT_REASON,
   BACKUP_WARNING_BLOB_PERF,
+  BACKUP_WARNING_PARTIAL_COVERAGE,
   downloadBackupSmart
 } from './backup/backupManager';
 

@@ -37,18 +37,6 @@ const order = {
   ecommerceConvertedSaleId: null
 };
 
-const expiredRemoteReservation = {
-  success: true,
-  claimOwned: true,
-  claimValid: false,
-  conversionStatus: 'reserved',
-  conversionOwned: true,
-  conversionAttemptId: 'attempt-68',
-  reservedSaleId: 'ecom-order-68',
-  conversionKey: 'ecommerce:order-68',
-  convertedSaleId: null
-};
-
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.state = {
@@ -60,7 +48,7 @@ beforeEach(() => {
     changed: false,
     recoveredStatus: 'idle'
   });
-  mocks.getRemote.mockResolvedValue(expiredRemoteReservation);
+  mocks.getRemote.mockResolvedValue({ success: true, conversionStatus: 'idle' });
   mocks.findSale.mockResolvedValue(null);
   mocks.cancelRemote.mockResolvedValue({ success: true, conversionStatus: 'idle' });
   mocks.updateState.mockImplementation((orderId, status, patch) => {
@@ -74,49 +62,34 @@ beforeEach(() => {
 });
 
 describe('ecommerce expired reservation recovery after reload', () => {
-  it('checks remote state even when the restored local state says idle', async () => {
+  it('delegates to lifecycle recovery without releasing an expired reservation', async () => {
     const result = await recoverEcommercePosConversion({ orderId: order.id });
     const stored = mocks.state.activeOrders.get(order.id);
 
-    expect(mocks.getRemote).toHaveBeenCalledWith({ order: expect.objectContaining({ id: order.id }) });
-    expect(mocks.findSale).toHaveBeenCalledWith({
-      orderId: 'order-68',
-      conversionKey: 'ecommerce:order-68'
-    });
-    expect(mocks.cancelRemote).toHaveBeenCalledWith(expect.objectContaining({
-      attemptId: 'attempt-68',
-      saleId: 'ecom-order-68',
-      conversionKey: 'ecommerce:order-68'
-    }));
-    expect(result).toMatchObject({ success: true, authoritativeRelease: true });
-    expect(stored.ecommerceRemoteConversionStatus).toBe('idle');
-    expect(mocks.state.unlockOrder).toHaveBeenCalledWith(order.id);
-  });
-
-  it('does not cancel a fresh reservation that may still have an active checkout', async () => {
-    mocks.getRemote.mockResolvedValue({
-      ...expiredRemoteReservation,
-      claimValid: true
-    });
-
-    const result = await recoverEcommercePosConversion({ orderId: order.id });
-
-    expect(result).toMatchObject({ success: true, changed: false });
+    expect(mocks.recoverBase).toHaveBeenCalledWith({ orderId: order.id });
+    expect(result).toMatchObject({ success: true, recoveredStatus: 'idle', changed: false });
+    expect(stored.ecommerceConversionStatus).toBe('idle');
+    expect(mocks.getRemote).not.toHaveBeenCalled();
     expect(mocks.findSale).not.toHaveBeenCalled();
     expect(mocks.cancelRemote).not.toHaveBeenCalled();
     expect(mocks.state.unlockOrder).not.toHaveBeenCalled();
   });
 
-  it('does not release a reservation owned by another device', async () => {
-    mocks.getRemote.mockResolvedValue({
-      ...expiredRemoteReservation,
-      conversionOwned: false,
-      conversionAttemptId: null
-    });
+  it('forwards explicit first dispatch only when the operator requests recovery', async () => {
+    await recoverEcommercePosConversion({ orderId: order.id, allowPreparedFirstDispatch: true });
+
+    expect(mocks.recoverBase).toHaveBeenCalledWith({ orderId: order.id, allowPreparedFirstDispatch: true });
+    expect(mocks.cancelRemote).not.toHaveBeenCalled();
+    expect(mocks.state.unlockOrder).not.toHaveBeenCalled();
+  });
+
+  it('preserves a pending lifecycle result from the base recovery service', async () => {
+    const pending = { success: false, code: 'ECOMMERCE_SALE_VERIFICATION_PENDING', saleVerificationPending: true };
+    mocks.recoverBase.mockResolvedValue(pending);
 
     const result = await recoverEcommercePosConversion({ orderId: order.id });
 
-    expect(result).toMatchObject({ success: true, changed: false });
+    expect(result).toEqual(pending);
     expect(mocks.cancelRemote).not.toHaveBeenCalled();
     expect(mocks.state.unlockOrder).not.toHaveBeenCalled();
   });

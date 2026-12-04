@@ -5,6 +5,7 @@ on:
       - '.github/workflows/financial-checkout-recovery-acceptance.yml'
       - 'src/components/pos/**'
       - 'scripts/qa/financial-checkout/**'
+      - 'supabase/tests/fixtures/loy-r3/**'
       - 'src/hooks/pos/**'
       - 'src/services/financial/**'
       - 'src/services/ecommerce/**'
@@ -73,11 +74,19 @@ jobs:
             src/components/pos/__tests__/PosModals.prescriptionCheckoutClose.test.jsx \
             src/components/pos/__tests__/PrescriptionModal.checkoutValidation.test.jsx \
             src/components/pos/__tests__/EcommercePosConversionPanel.test.jsx \
+            src/components/common/__tests__/PaymentModal.test.jsx \
+            src/pages/__tests__/CajaPage.cashCloseRouting.test.jsx \
+            src/components/customers/__tests__/PurchaseHistoryModal.allocations.test.jsx \
             src/hooks/pos/__tests__/useActiveOrders.checkoutLock.test.js \
+            src/hooks/pos/__tests__/useEcommercePosCheckoutGate.singleFlight.test.jsx \
+            src/hooks/pos/__tests__/useEcommercePosCheckoutSingleFlight.test.jsx \
             src/hooks/pos/__tests__/checkoutUnmountRecovery.test.jsx \
             src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
             src/services/ecommerce/__tests__/ecommercePosDraftService.test.js \
             src/services/ecommerce/__tests__/ecommercePosDraftConfigurationDisplay.test.js \
+            src/services/ecommerce/__tests__/ecommercePosConversionService.test.js \
+            src/services/ecommerce/__tests__/ecommercePosConversionRecoveryRelease.test.js \
+            src/services/ecommerce/__tests__/ecommercePosExpiredReservationRecovery.test.js \
             src/services/cash/cashLocalRepository.test.js \
             src/services/sales/__tests__/localCommitBoundary.test.js \
             src/services/__test__/sales/cancelSaleCore.test.js \
@@ -194,6 +203,19 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           mkdir -p "$CREDIT_REFUND_QA_OUTPUT"
           node scripts/qa/financial-checkout/credit-refund/browser.mjs
+      - name: Run the real POS, ecommerce lifecycle and protocol-1 FIN01 against PostgreSQL
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pr338_integrated_fixture
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R3_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/loy-r3-ecommerce-pos
+          FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
       - name: Verify Shadow admission, compensation and causal replay in PostgreSQL 17
         env:
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}

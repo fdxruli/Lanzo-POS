@@ -166,8 +166,8 @@ export default function PurchaseHistoryModal({ show, onClose, customer, isCloudC
               {ledgerEntries.length === 0 ? (
                 <p className="history-ledger-empty">Sin movimientos de ledger registrados.</p>
               ) : (
-                <div className="history-ledger-list">
-                  {ledgerEntries.slice(0, 8).map((entry) => {
+                <div className="history-ledger-list" role="region" aria-label="Movimientos del ledger de crédito" tabIndex={0}>
+                  {ledgerEntries.map((entry) => {
                     const normalizedAmount = normalizeMoney(entry.amount ?? 0);
                     const amountIsNegative = normalizedAmount.ok && normalizedAmount.amount.lt(0);
                     const createdAt = entry.created_at || entry.createdAt || entry.timestamp;
