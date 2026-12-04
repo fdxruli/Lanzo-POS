@@ -619,7 +619,7 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
     fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Editar producto' })).toBeNull());
     expect(await screen.findByRole('button', { name: 'Editar Nombre confirmado' })).toBeInTheDocument();
-    expect(notifySuccess).toHaveBeenCalledWith('Producto actualizado.');
+    expect(notifySuccess).toHaveBeenCalledWith('Publicación guardada. Se solicitó la sincronización del catálogo.');
     expect(savePublishedProduct).toHaveBeenCalledTimes(1);
   });
 

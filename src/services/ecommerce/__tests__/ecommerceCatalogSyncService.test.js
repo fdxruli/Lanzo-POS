@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const laboratoryCatalog = vi.hoisted(() => ({ list: vi.fn().mockResolvedValue([]) }));
+vi.mock('../../pharmacy/laboratoryRepository', () => ({
+  laboratoryRepository: { list: laboratoryCatalog.list }
+}));
+
 import {
   createEcommerceCatalogSyncService,
   ecommerceCatalogSyncServiceInternals
@@ -96,9 +102,41 @@ const waitForCondition = async (predicate) => {
 
 afterEach(() => {
   vi.useRealTimers();
+  laboratoryCatalog.list.mockReset();
+  laboratoryCatalog.list.mockResolvedValue([]);
 });
 
 describe('ecommerceCatalogSyncService', () => {
+  it('reconciles partial public pharmacy details and a renamed laboratory without composition', async () => {
+    const product = local('product-1', {
+      laboratoryId: 'lab-local', laboratory: 'Nombre antiguo',
+      activeSubstance: 'Paracetamol', concentration: '500 mg', presentation: 'Caja con 20 tabletas',
+      metadata: { pharmacy: { kind: 'medicine', status: 'confirmed', fraction: 'VI', dosageForm: 'Tableta' } }
+    });
+    laboratoryCatalog.list.mockResolvedValueOnce([{
+      id: 'lab-cloud', clientIds: ['lab-local'], name: 'Laboratorio actualizado', updatedAt: '2026-12-03T12:00:00.000Z'
+    }]);
+    const syncBatch = vi.fn().mockResolvedValue(successResult());
+    const service = createEcommerceCatalogSyncService({
+      getState: () => ({ ...adminState(), companyProfile: { business_type: ['farmacia'] } }),
+      getPortal: vi.fn().mockResolvedValue(portalResult()),
+      getPublishedProducts: vi.fn().mockResolvedValue({ success: true, products: [published()] }),
+      syncBatch,
+      localSource: localSource(new Map([['product-1', product]])),
+      outbox: outbox()
+    });
+
+    await service.syncNow({ fullReconcile: true });
+
+    expect(laboratoryCatalog.list).toHaveBeenCalledWith({ includeArchived: true });
+    expect(syncBatch.mock.calls[0][0].projections[0].pharmacyDetails).toEqual({
+      laboratory: 'Laboratorio actualizado', activeSubstance: 'Paracetamol',
+      concentration: '500 mg', dosageForm: 'Tableta', presentation: 'Caja con 20 tabletas'
+    });
+    expect(syncBatch.mock.calls[0][0].projections[0].pharmacyDetails).not.toHaveProperty('fraction');
+    expect(syncBatch.mock.calls[0][0].projections[0].pharmacyDetails).not.toHaveProperty('composition');
+  });
+
   it('does not execute cloud autosync for FREE', async () => {
     const syncBatch = vi.fn();
     const service = createEcommerceCatalogSyncService({

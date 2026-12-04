@@ -199,8 +199,11 @@ export default function PharmacyProductFields({
       {!values.sanitaryFraction && <p className="product-form-v2__legacy-notice">
         Clasificación sanitaria pendiente de confirmar. Los datos antiguos de receta se conservan.
       </p>}
+      {!isEditing && !values.sanitaryFraction && <p className="product-form-v2__legacy-notice" role="status">
+        Este medicamento nuevo se guardará inactivo hasta confirmar una clasificación sanitaria válida. Guardarlo no habilita su venta ni dispensación.
+      </p>}
       {['I', 'II', 'III'].includes(values.sanitaryFraction) && <p className="product-form-v2__legacy-notice">
-        Solo registro de catálogo. No habilita dispensación.
+        Este medicamento se guardará inactivo. Solo se registra en el catálogo; no habilita venta genérica ni dispensación.
       </p>}
     </div>}
 

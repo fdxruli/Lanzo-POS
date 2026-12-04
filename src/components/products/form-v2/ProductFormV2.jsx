@@ -18,6 +18,7 @@ import ProductDetailsAccordion from './components/ProductDetailsAccordion';
 import ProductFormAccordion from './components/ProductFormAccordion';
 import ProductFormSummary from './components/ProductFormSummary';
 import ProductFormActions from './components/ProductFormActions';
+import { getPharmacyClassification } from '../../../utils/pharmacyClassification';
 import GroceryProductFields from './rubros/GroceryProductFields';
 import HardwareProductFields from './rubros/HardwareProductFields';
 import ProduceProductFields from './rubros/ProduceProductFields';
@@ -70,6 +71,7 @@ export default function ProductFormV2({ onSave, onCancel, onDirtyChange, product
   const RubroFields = RUBRO_FIELDS[activeRubro] || GeneralProductFields;
   const isEditing = Boolean(productToEdit?.id);
   const isPharmacyMedicine = activeRubro === 'farmacia' && form.values.pharmacyKind !== 'other';
+  const editingPharmacyClassification = isEditing ? getPharmacyClassification(productToEdit) : null;
   const isGrocery = activeRubro === CANONICAL_BUSINESS_TYPES.ABARROTES;
   const supportsSaleSetup = isGrocery || activeRubro === CANONICAL_BUSINESS_TYPES.HARDWARE;
   const isProduce = activeRubro === CANONICAL_BUSINESS_TYPES.VERDULERIA_FRUTERIA;
@@ -131,6 +133,13 @@ export default function ProductFormV2({ onSave, onCancel, onDirtyChange, product
 
   return <form className={`product-form-v2${activeRubro === 'apparel' ? ' product-form-v2--apparel' : ''}`} noValidate onSubmit={(event) => { event.preventDefault(); form.submit(); }}>
     <header className="product-form-v2__header"><div><h2><PackagePlus size={23} aria-hidden="true" /> {isEditing ? 'Editar producto' : 'Nuevo producto'}</h2><p>Completa los datos principales; los ajustes avanzados son opcionales.</p></div></header>
+    {isEditing && productToEdit?.isActive === false && activeRubro === 'farmacia' && <p className="product-form-v2__legacy-notice" role="status">
+      {editingPharmacyClassification?.kind === 'medicine'
+        && editingPharmacyClassification.status === 'confirmed'
+        && ['I', 'II', 'III'].includes(editingPharmacyClassification.fraction)
+        ? `Este medicamento permanece inactivo por su fracción ${editingPharmacyClassification.fraction}; guardar correcciones no habilita su venta ni dispensación.`
+        : 'Este producto está inactivo. Guardar correcciones administrativas o sanitarias conservará ese estado; la activación requiere una acción autorizada independiente.'}
+    </p>}
     {!isEditing && rubros.length > 1 && <div className="product-form-v2__rubros" aria-label="Rubro del producto">{rubros.map((rubro) => <button type="button" key={rubro} className={activeRubro === rubro ? 'is-active' : ''} onClick={() => switchRubro(rubro)}>{getProductRubroConfig(rubro).label}</button>)}</div>}
     {saveAnotherNotice && <p className="product-form-v2__success" role="status">{saveAnotherNotice}</p>}
     {form.saveOutcome && <p className={`product-form-v2__save-feedback product-form-v2__save-feedback--${form.saveOutcome.kind}`} role={form.saveOutcome.kind === 'error' ? 'alert' : 'status'}>{form.saveOutcome.message}</p>}

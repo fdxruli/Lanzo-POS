@@ -51,6 +51,28 @@ const hasStructuredPharmacyComposition = (product) => {
   return composition !== undefined && composition !== null;
 };
 
+const preservePortableSaleSnapshots = (sale) => {
+  if (!Array.isArray(sale?.items)) return sale;
+  return {
+    ...sale,
+    items: sale.items.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+      const projected = { ...item };
+      const aliases = [
+        ['laboratoryIdSnapshot', 'laboratory_id_snapshot'],
+        ['laboratoryNameSnapshot', 'laboratory_name_snapshot'],
+        ['laboratorySnapshotSource', 'laboratory_snapshot_source']
+      ];
+      for (const [portableField, storedField] of aliases) {
+        if (!Object.hasOwn(projected, portableField) && Object.hasOwn(item, storedField)) {
+          projected[portableField] = item[storedField];
+        }
+      }
+      return projected;
+    })
+  };
+};
+
 const assertCurrentContext = (context) => {
   if (!isActiveTenantWorkerContext(context)) throw new Error('DATA_TRANSFER_CONTEXT_CHANGED');
 };
@@ -179,10 +201,19 @@ export async function createPortableDataBundle({
     : selectedTableNames;
   await db.open();
   assertCurrentContext(context);
-  const recordsByTable = await db.transaction('r', selectedTableNames.map((name) => db.table(name)), async () => {
+  const includesProducts = selectedTableNames.some((name) => ['menu', 'deleted_menu'].includes(name));
+  const tablesToRead = includesProducts && !selectedTableNames.includes('laboratories')
+    ? [...selectedTableNames, 'laboratories']
+    : selectedTableNames;
+  const recordsByTable = await db.transaction('r', tablesToRead.map((name) => db.table(name)), async () => {
     const values = {};
     for (const tableName of selectedTableNames) {
-      values[tableName] = await db.table(tableName).toArray();
+      values[tableName] = tableName === 'laboratories'
+        ? await laboratoryRepository.list({ includeArchived: true })
+        : await db.table(tableName).toArray();
+    }
+    if (includesProducts && !selectedTableNames.includes('laboratories')) {
+      values.laboratories = await laboratoryRepository.list({ includeArchived: true });
     }
     return values;
   });
@@ -197,10 +228,15 @@ export async function createPortableDataBundle({
     const rows = tableName === 'sequences'
       ? recordsByTable[tableName].filter((row) => row?.id === 'sale_folio')
       : recordsByTable[tableName];
-    const projectedRows = transferOnly
-      ? rows.map((row) => portableTransferRow(tableName, tableName === 'menu'
-        ? productWithLaboratoryCsv(row, recordsByTable.laboratories) : row))
+    const rowsWithLaboratories = ['menu', 'deleted_menu'].includes(tableName)
+      ? rows.map((row) => productWithLaboratoryCsv(row, recordsByTable.laboratories))
       : rows;
+    const portableRows = ['sales', 'deleted_sales'].includes(tableName)
+      ? rowsWithLaboratories.map(preservePortableSaleSnapshots)
+      : rowsWithLaboratories;
+    const projectedRows = transferOnly
+      ? portableRows.map((row) => portableTransferRow(tableName, row))
+      : portableRows;
     portableTables[tableName] = await serializePortableValue(projectedRows);
   }
   assertAuthorized();
@@ -264,10 +300,12 @@ export async function downloadPortableTableCsv(tableName, { assertAuthorized = (
   const tables = [db.table(tableName)];
   if (tableName === 'menu' && STORES.LABORATORIES) tables.push(db.table(STORES.LABORATORIES));
   const rows = await db.transaction('r', tables, async () => {
-    const records = await db.table(tableName).toArray();
+    const records = tableName === 'laboratories'
+      ? await laboratoryRepository.list({ includeArchived: true })
+      : await db.table(tableName).toArray();
     if (tableName === 'laboratories') return records.map(laboratoryCsvRow);
     if (tableName === 'menu' && STORES.LABORATORIES) {
-      const labs = await db.table(STORES.LABORATORIES).toArray();
+      const labs = await laboratoryRepository.list({ includeArchived: true });
       return records.map(product => productWithLaboratoryCsv(product, labs));
     }
     return records;

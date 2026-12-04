@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
     isLoading: false
   }
 }));
+const laboratoryCatalog = vi.hoisted(() => ({ rows: [], identity: 'tenant-a' }));
 
 const connection = vi.hoisted(() => ({ attempt: null, listeners: new Set() }));
 vi.mock('../../../services/db/databaseRuntime', async (importOriginal) => ({
@@ -37,6 +38,9 @@ vi.mock('../../../services/db/databaseRuntime', async (importOriginal) => ({
 
 vi.mock('../../../hooks/useFeatureConfig', () => ({
   useFeatureConfig: () => ({ activeRubros: mocks.activeRubros, hasBulk: true, hasExpiry: true, hasMinMax: false, hasLabFields: false, hasSKU: false, hasWholesale: false, hasWaste: false, hasDailyPricing: false })
+}));
+vi.mock('../../../hooks/usePharmacyLaboratoryCatalog', () => ({
+  default: () => ({ rows: laboratoryCatalog.rows, identity: laboratoryCatalog.identity, loading: false, error: false, refresh: vi.fn() })
 }));
 vi.mock('../../../store/useInventoryCatalogStore', () => ({
   useInventoryCatalogStore: (selector) => selector(mocks.catalogState)
@@ -91,6 +95,8 @@ beforeEach(() => {
   mocks.catalogState.hasMore = false;
   mocks.catalogState.nextCursor = 'mock-next-cursor';
   mocks.activeRubros = [];
+  laboratoryCatalog.rows = [];
+  laboratoryCatalog.identity = 'tenant-a';
   mocks.catalogState.isLoading = false;
   mocks.catalogState.setFilters.mockReset();
   mocks.catalogState.fetchPage.mockReset();
@@ -110,6 +116,43 @@ const createDeferred = () => {
 };
 
 describe('ProductList batch-backed grocery details', () => {
+  it('shows the canonical laboratory through a valid alias and the shared confirmed classification', () => {
+    mocks.activeRubros = ['farmacia'];
+    laboratoryCatalog.rows = [{
+      id: 'lab-cloud', clientIds: ['lab-local'], name: 'Pisa Renombrado', isActive: false
+    }];
+    render(<ProductList products={[
+      {
+        id: 'medicine', name: 'Pisa D QA', isActive: true, price: 30, stock: 4,
+        laboratoryId: 'lab-local', laboratory: 'Pisa',
+        metadata: { pharmacy: { kind: 'medicine', status: 'confirmed', fraction: 'VI' } },
+        pharmacy: { kind: 'medicine', status: 'confirmed', fraction: 'IV' }
+      },
+      { id: 'legacy', name: 'Legacy QA', isActive: true, price: 10, stock: 1, laboratory: 'Texto antiguo' }
+    ]} categories={[]} isLoading={false} />);
+
+    expect(screen.getByTitle('Nombre actual del catálogo de laboratorios')).toHaveTextContent('Pisa Renombrado');
+    expect(screen.queryByText('Pisa · No verificado')).not.toBeInTheDocument();
+    expect(screen.getByText('Fracción VI')).toBeInTheDocument();
+    expect(screen.getByText('Texto antiguo · No verificado')).toBeInTheDocument();
+  });
+
+  it('allows authorized pharmacy edits for inactive products without enabling other inactive products', () => {
+    const onEdit = vi.fn();
+    mocks.activeRubros = ['farmacia'];
+    const inactiveMedicine = { id: 'inactive-medicine', name: 'Medicamento inactivo', isActive: false, price: 10, stock: 0 };
+    const view = render(<ProductList products={[inactiveMedicine]} categories={[]} isLoading={false} onEdit={onEdit} />);
+    const editButton = screen.getByRole('button', { name: 'Editar' });
+    expect(editButton).toBeEnabled();
+    fireEvent.click(editButton);
+    expect(onEdit).toHaveBeenCalledWith(inactiveMedicine);
+    view.unmount();
+
+    mocks.activeRubros = [];
+    render(<ProductList products={[{ ...inactiveMedicine, id: 'inactive-retail' }]} categories={[]} isLoading={false} onEdit={onEdit} />);
+    expect(screen.getByRole('button', { name: 'Editar' })).toBeDisabled();
+  });
+
   it('keeps a stale inventory hidden while reconnecting and waits for a fresh catalog read', async () => {
     const actor = { generation: 3 };
     vi.spyOn(actorRuntimeController, 'assertCurrent').mockReturnValue(actor);

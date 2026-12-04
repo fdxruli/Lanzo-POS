@@ -186,9 +186,9 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
       requiresPrescription: legacy.requiresPrescription,
       batchManagement: { enabled: trackStock, selectionStrategy: 'fefo' }
     });
-    // No tocar el estado de productos históricos sin clasificación.
     if (!isEditing) payload.isActive = pharmacy.kind === 'other' || (pharmacy.status === 'confirmed' && !isSpecialPharmacyProduct(payload));
-    else if (isSpecialPharmacyProduct(payload)) payload.isActive = false;
+    else if (Object.hasOwn(productToEdit, 'isActive')) payload.isActive = productToEdit.isActive !== false;
+    if (isEditing && isSpecialPharmacyProduct(payload)) payload.isActive = false;
   }
   if (activeRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE) Object.assign(payload, { prepTime: values.prepTime === '' ? null : toNumber(values.prepTime), printStation: values.printStation || 'kitchen' });
   if (isEditing) payload.updatedAt = new Date().toISOString();

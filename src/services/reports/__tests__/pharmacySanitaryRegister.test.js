@@ -42,7 +42,8 @@ vi.mock('../../../utils/pharmacyClassification', () => ({
 import {
   SANITARY_EXPORT_LIMIT, assertSanitaryReader, sanitaryFilters, sanitaryIncidences,
   pageSanitaryRows, buildSanitaryCsv, collectSanitaryExport, getSanitaryRegisterPage,
-  sanitaryMissingUnitLabel, sanitaryUnitSourceLabel
+  sanitaryMissingUnitLabel, sanitaryUnitSourceLabel,
+  sanitaryLaboratorySourceLabel, sanitaryMedicineNameSourceLabel
 } from '../pharmacySanitaryRegister';
 
 import { formatBusinessDateTimeInput, formatBusinessInstant, parseBusinessDateTimeInput } from '../../../utils/businessTime';
@@ -69,6 +70,20 @@ beforeEach(() => {
 });
 
 describe('pharmacy sanitary register', () => {
+  it('separates medication-name origin from the historical laboratory snapshot in CSV', () => {
+    const row = item('sale-provenance', {
+      productName: 'Medicamento del catálogo actual', nameSource: 'current_catalog',
+      laboratoryIdSnapshot: 'lab-biomep', laboratoryNameSnapshot: 'Biomep original',
+      laboratorySnapshotSource: 'canonical_catalog'
+    });
+    const csv = buildSanitaryCsv([row]);
+
+    expect(sanitaryMedicineNameSourceLabel(row)).toBe('Catálogo actual (no histórico)');
+    expect(sanitaryLaboratorySourceLabel(row)).toBe('Snapshot del catálogo al registrar la operación');
+    expect(csv).toContain('"Biomep original","Snapshot del catálogo al registrar la operación","Catálogo actual (no histórico)"');
+    expect(csv).toContain('"Procedencia del laboratorio","Procedencia del nombre del medicamento"');
+  });
+
   it('rejects invalid or excessively wide date ranges before reading', () => {
     expect(() => sanitaryFilters({ from: '2026-01-01', to: '2026-11-12' })).toThrow();
     expect(() => sanitaryFilters({ from: '2026-11-12', to: '2026-11-10' })).toThrow();

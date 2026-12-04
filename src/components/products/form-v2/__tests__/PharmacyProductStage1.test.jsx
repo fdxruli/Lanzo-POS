@@ -33,6 +33,9 @@ vi.mock('../../../../services/pharmacy/laboratoryRepository', () => ({
     })
   }
 }));
+vi.mock('../../../../hooks/usePharmacyLaboratoryCatalog', () => ({
+  default: () => ({ rows: laboratoryCatalog.rows, identity: 'tenant-a', loading: false, error: false, refresh: async () => laboratoryCatalog.rows })
+}));
 vi.mock('../../../../services/database', () => ({
   queryBatchesByProductIdAndActive: vi.fn(async () => [])
 }));
@@ -379,13 +382,44 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     selectStandardPresentation();
     await addIngredient('ai-amoxicilina', '500');
     fireEvent.change(screen.getByLabelText(/Fracción sanitaria/), { target: { value: 'II' } });
-    expect(screen.getByText(/No habilita dispensación/i)).toBeInTheDocument();
+    expect(screen.getByText(/Este medicamento se guardará inactivo.*no habilita venta genérica ni dispensación/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(onSave.mock.calls[0][0]).toMatchObject({
       isActive: false, prescriptionType: 'controlled', requiresPrescription: true
     });
   });
+
+  it('edits an inactive unclassified medicine without reactivating it and explains the saved state', async () => {
+    const onSave = vi.fn(() => true);
+    const product = {
+      id: 'inactive-unclassified', rubroContext: 'farmacia', name: 'Pendiente QA',
+      isActive: false, price: 24, cost: 10, stock: 0,
+      metadata: { pharmacy: { kind: 'medicine', status: 'pending', fraction: null } }
+    };
+    show({ onSave, productToEdit: product });
+
+    expect(screen.getByText(/Guardar correcciones administrativas o sanitarias conservará ese estado/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).toMatchObject({ isActive: false, id: product.id });
+  });
+
+  it('keeps the authorized procedure guard when editing an inactive controlled medicine', async () => {
+    const onSave = vi.fn(() => true);
+    show({ onSave, productToEdit: {
+      id: 'inactive-controlled', rubroContext: 'farmacia', name: 'Controlado QA',
+      isActive: false, price: 24, cost: 10, stock: 0, prescriptionType: 'controlled', requiresPrescription: true,
+      metadata: { pharmacy: { kind: 'medicine', status: 'confirmed', fraction: 'II' } }
+    } });
+    openSanitary();
+    fireEvent.change(screen.getByLabelText(/Fracción sanitaria/), { target: { value: 'VI' } });
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+
+    expect(await screen.findByText(/reclasificación.*procedimiento autorizado/i)).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it('conserva los indicadores históricos al editar sin asignarles fracción automática', async () => {
     const onSave = vi.fn(() => true);
     show({ onSave, productToEdit: {

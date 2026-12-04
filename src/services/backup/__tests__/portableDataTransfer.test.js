@@ -92,6 +92,71 @@ describe('portableDataTransfer', () => {
     return runtime.database;
   };
 
+  it('exports selected products with canonical laboratories and preserves only explicit sale snapshots', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.LABORATORIES).put({
+      id: 'lab-canonical', clientIds: ['lab-local'], businessKey: database.name,
+      name: 'Biomep Renombrado', nameKey: 'biomep renombrado', isActive: false,
+      syncStatus: 'synced', serverVersion: 2
+    });
+    await database.table(STORES.MENU).bulkPut([
+      { id: 'active-product', name: 'Producto activo', isActive: true, laboratoryId: 'lab-local', laboratory: 'Biomep' },
+      { id: 'inactive-product', name: 'Producto inactivo', isActive: false, laboratory_id: 'lab-canonical', laboratorio: 'Biomep Renombrado' }
+    ]);
+    await database.table(STORES.DELETED_MENU).put({
+      id: 'deleted-product', name: 'Producto eliminado', laboratoryId: 'missing-lab', laboratory: 'Laboratorio antiguo'
+    });
+    await database.table(STORES.SALES).put({
+      id: 'sale-with-snapshot', timestamp: '2026-11-11T12:00:00.000Z',
+      items: [
+        {
+          productId: 'inactive-product', laboratory: null, laboratoryId: null,
+          laboratory_id_snapshot: 'historical-lab-id',
+          laboratory_name_snapshot: 'Biomep original',
+          laboratory_snapshot_source: 'canonical_catalog'
+        },
+        { productId: 'unknown-sale-product', laboratory: null, laboratoryId: null }
+      ]
+    });
+    await database.table(STORES.DELETED_SALES).put({
+      id: 'deleted-sale-with-snapshot', deletedAt: '2026-11-12T12:00:00.000Z',
+      items: [{ laboratoryIdSnapshot: 'old-id', laboratoryNameSnapshot: 'Nombre histórico', laboratorySnapshotSource: 'legacy_text' }]
+    });
+
+    const bundle = await createPortableDataBundle({
+      tableNames: ['menu', 'deleted_menu', 'sales', 'deleted_sales']
+    });
+
+    expect(Object.keys(bundle.data.tables).sort()).toEqual(['menu', 'deleted_menu', 'sales', 'deleted_sales'].sort());
+    expect(bundle.data.tables.menu).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'active-product', laboratoryId: 'lab-canonical', laboratory: 'Biomep Renombrado',
+        laboratoryLegacyName: 'Biomep', laboratoryNameSource: 'current_catalog', isActive: true
+      }),
+      expect.objectContaining({
+        id: 'inactive-product', laboratoryId: 'lab-canonical', laboratory: 'Biomep Renombrado',
+        laboratoryNameSource: 'current_catalog', isActive: false
+      })
+    ]));
+    expect(bundle.data.tables.deleted_menu[0]).toMatchObject({
+      id: 'deleted-product', laboratoryId: 'missing-lab', laboratory: 'Laboratorio antiguo',
+      laboratoryLegacyName: 'Laboratorio antiguo', laboratoryNameSource: 'legacy_text'
+    });
+    expect(bundle.data.tables.sales[0].items[0]).toMatchObject({
+      laboratory: null, laboratoryId: null, laboratoryIdSnapshot: 'historical-lab-id',
+      laboratoryNameSnapshot: 'Biomep original', laboratorySnapshotSource: 'canonical_catalog'
+    });
+    expect(bundle.data.tables.sales[0].items[1]).toMatchObject({
+      laboratory: null, laboratoryId: null
+    });
+    expect(bundle.data.tables.sales[0].items[1]).not.toHaveProperty('laboratoryNameSnapshot');
+    expect(bundle.data.tables.deleted_sales[0].items[0]).toMatchObject({
+      laboratoryIdSnapshot: 'old-id', laboratoryNameSnapshot: 'Nombre histórico',
+      laboratorySnapshotSource: 'legacy_text'
+    });
+    expect(bundle.data.tables).not.toHaveProperty('laboratories');
+  });
+
   it('parses quoted commas, accents and newlines in CSV cells', () => {
     expect(parseCsvDocument('nombre,descripción\r\n"Camisa, azul","Línea uno\nLínea dos con acento: á"'))
       .toEqual([
