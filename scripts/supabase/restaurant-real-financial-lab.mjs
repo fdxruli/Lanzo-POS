@@ -281,10 +281,10 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     const delimiter = body.match(/\bas (\$\w*\$)/i)[1];
     return body.slice(0, body.indexOf(delimiter + ';') + delimiter.length + 1);
   };
-  const reservationEventConstraintStart = holds.indexOf('alter table public.ecommerce_order_inventory_reservation_events\n  drop constraint if exists ecommerce_order_inventory_reservation_events_transition_check;');
-  const reservationEventConstraintEnd = holds.indexOf('create or replace function private.ecommerce_fulfillment_hold_minutes(', reservationEventConstraintStart);
-  assert.ok(reservationEventConstraintStart >= 0 && reservationEventConstraintEnd > reservationEventConstraintStart,
-    'Fulfillment reservation event constraint source anchors must exist');
+  const fulfillmentSchemaStart = holds.indexOf('alter table public.ecommerce_orders\n  add column if not exists stock_reservation_phase');
+  const fulfillmentSchemaEnd = holds.indexOf('create or replace function private.ecommerce_fulfillment_hold_minutes(', fulfillmentSchemaStart);
+  assert.ok(fulfillmentSchemaStart >= 0 && fulfillmentSchemaEnd > fulfillmentSchemaStart,
+    'Fulfillment reservation schema source anchors must exist');
   await runSql([
     'begin;',
     foundation.slice(orderEvents, foundation.indexOf('\n);', orderEvents) + 3),
@@ -296,11 +296,13 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     model.slice(variants, model.indexOf('\n);', variants) + 3),
     first.slice(first.indexOf('create table if not exists public.ecommerce_order_inventory_reservations'),
       first.indexOf('\n);', first.indexOf('create table if not exists public.ecommerce_order_inventory_reservation_events')) + 3),
-    "alter table public.ecommerce_order_inventory_reservations add column reservation_phase text, add column fulfillment_hold_expires_at timestamptz;",
-    holds.slice(reservationEventConstraintStart, reservationEventConstraintEnd),
+    holds.slice(fulfillmentSchemaStart, fulfillmentSchemaEnd),
     ...['ecommerce_reservation_feature_enabled', 'ecommerce_record_reservation_event'].map(name => definition(first,name)),
     ...['ecommerce_normalize_whatsapp_phone', 'ecommerce_url_encode_text', 'ecommerce_build_whatsapp_url'].map(name => definition(publicContracts,name)),
-    ...['ecommerce_orders_error_v1', 'ecommerce_orders_authorize_v1', 'ecommerce_order_event_public_payload_v1', 'broadcast_ecommerce_order_change_v1'].map(name => definition(notifications,name)),
+    definition(notifications,'ecommerce_orders_authorize_v1'),
+    definition(lifecycle,'ecommerce_orders_error_v1'),
+    definition(draft,'ecommerce_order_event_public_payload_v1'),
+    definition(notifications,'broadcast_ecommerce_order_change_v1'),
     definition(draft,'ecommerce_pos_draft_authorize_v1'),
     definition(errors,'ecommerce_order_fulfillment_terminal_v1'),
     definition(fulfillmentState,'ecommerce_initialize_order_fulfillment_v1'),
