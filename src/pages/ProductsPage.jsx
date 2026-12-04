@@ -135,6 +135,26 @@ export default function ProductsPage() {
     const cloudProductImagesEnabled = Boolean(
         licenseKey && isCloudProductsSyncEnabled(licenseDetails)
     );
+    const categoryCountContextKey = useMemo(() => JSON.stringify([
+        companyProfile?.id || companyProfile?.business_id || '',
+        actorSnapshot?.tenant?.opaqueId || '',
+        actorSnapshot?.actorKey || '',
+        actorSnapshot?.sessionId || '',
+        actorSnapshot?.generation ?? '',
+        licenseKey || '',
+        cloudProductImagesEnabled
+    ]), [
+        actorSnapshot?.actorKey,
+        actorSnapshot?.generation,
+        actorSnapshot?.sessionId,
+        actorSnapshot?.tenant?.opaqueId,
+        cloudProductImagesEnabled,
+        companyProfile?.business_id,
+        companyProfile?.id,
+        licenseKey
+    ]);
+    const categoryCountContextRef = useRef(categoryCountContextKey);
+    categoryCountContextRef.current = categoryCountContextKey;
     const businessTypes = companyProfile?.business_type;
     const hasRestaurantProductSettings = useMemo(() => (
         normalizeBusinessTypes(businessTypes || []).includes('food_service')
@@ -544,7 +564,34 @@ export default function ProductsPage() {
         setProductFormDraftValues(values);
     }, [editingProduct, productFormDraftScope]);
 
+    const refreshCategoryCatalogAfterPersistence = async (contextKey) => {
+        let refreshError = null;
+        try {
+            const refreshed = await refreshData();
+            if (refreshed !== false) return false;
+        } catch (error) {
+            refreshError = error;
+        }
+
+        if (categoryCountContextRef.current !== contextKey) {
+            return false;
+        }
+
+        try {
+            const categoriesRefreshed = await refreshCategories();
+            if (categoryCountContextRef.current !== contextKey) return false;
+            if (categoriesRefreshed !== false) return false;
+        } catch (error) {
+            refreshError = error;
+        }
+
+        if (categoryCountContextRef.current !== contextKey) return false;
+        Logger.warn('La operación de categoría se persistió, pero la interfaz todavía no pudo actualizar el catálogo.', refreshError);
+        return true;
+    };
+
     const handleSaveCategory = async (categoryData) => {
+        const contextKeyAtSave = categoryCountContextRef.current;
         const isEditing = Boolean(categoryData.id);
         let savedCategory;
 
@@ -597,12 +644,7 @@ export default function ProductsPage() {
             ? 'pending'
             : (cloudProductImagesEnabled ? 'confirmed' : 'local');
 
-        try {
-            await refreshCategories();
-            await refreshData();
-        } catch (refreshError) {
-            Logger.warn('La categoría se guardó, pero no se pudo actualizar el catálogo en pantalla:', refreshError);
-        }
+        const catalogRefreshPending = await refreshCategoryCatalogAfterPersistence(contextKeyAtSave);
 
         try {
             broadcastDBChange({
@@ -615,7 +657,7 @@ export default function ProductsPage() {
             Logger.warn('La categoría se guardó, pero no se pudo notificar el cambio del catálogo:', notificationError);
         }
 
-        return { ...savedCategory, saveStatus };
+        return { ...savedCategory, saveStatus, catalogRefreshPending };
     };
 
     const handleDeleteCategory = async (category, productCount = null) => {
@@ -639,6 +681,8 @@ export default function ProductsPage() {
             cancelButtonText: 'Cancelar'
         }))) return;
 
+        const contextKeyAtDelete = categoryCountContextRef.current;
+
         setIsLoading(true);
         try {
             const result = await productRepository.deleteCategory(categoryId);
@@ -648,17 +692,31 @@ export default function ProductsPage() {
             }
 
             if (filters.categoryId === categoryId) setFilters({ categoryId: null });
-            await refreshCategories();
-            await refreshData();
+            const catalogRefreshPending = await refreshCategoryCatalogAfterPersistence(contextKeyAtDelete);
 
-            broadcastDBChange({
-                action: 'category-deleted',
-                categoryId,
-                cascade: { field: 'categoryId', setTo: '' },
-                timestamp: Date.now()
-            });
+            try {
+                broadcastDBChange({
+                    action: 'category-deleted',
+                    categoryId,
+                    cascade: { field: 'categoryId', setTo: '' },
+                    timestamp: Date.now()
+                });
+            } catch (notificationError) {
+                Logger.warn('La categoría se eliminó, pero no se pudo notificar el cambio del catálogo:', notificationError);
+            }
 
-            showMessageModal(result.pending ? 'Categoría eliminada localmente. Se sincronizará al volver internet.' : '✅ Categoría eliminada.');
+            const deletionMessage = result.pending
+                ? 'Categoría eliminada localmente. Se sincronizará al volver internet.'
+                : '✅ Categoría eliminada.';
+            const refreshMessage = catalogRefreshPending
+                ? ' La operación se completó, pero la interfaz aún no pudo actualizar el catálogo.'
+                : '';
+            const completeMessage = `${deletionMessage}${refreshMessage}`;
+            if (catalogRefreshPending) {
+                showMessageModal(completeMessage, null, { type: 'warning' });
+            } else {
+                showMessageModal(completeMessage);
+            }
         } catch (error) {
             if (error.name === 'DatabaseError') handleActionableError({ error });
             else {
@@ -1094,7 +1152,7 @@ export default function ProductsPage() {
             </div>
             </section>
 
-            <section className="ui-section products-workspace">
+            <section className={`ui-section products-workspace${activeTab === 'categories' ? ' products-workspace--categories' : ''}`}>
             {activeTab === 'add-product' && canManageProducts && (
                 <ProductForm
                     key={`${productFormDraftScope || 'no-actor'}:${editingProduct?.id || 'new-product'}`}
@@ -1142,7 +1200,7 @@ export default function ProductsPage() {
                 <CategoryManager
                     categories={categories}
                     onSave={handleSaveCategory}
-                    onRefresh={refreshCategories}
+                    countContextKey={categoryCountContextKey}
                     onDelete={handleDeleteCategory}
                 />
             )}
@@ -1170,7 +1228,7 @@ export default function ProductsPage() {
                 onClose={handleCloseCategoryManager}
                 categories={categories}
                 onSave={handleSaveCategory}
-                onRefresh={refreshCategories}
+                countContextKey={categoryCountContextKey}
                 onDelete={handleDeleteCategory}
                 selectNewCategoryOnCreate={selectNewCategoryOnCreate}
                 onCategoryCreated={productCategoryCreateRequest?.onCategoryCreated}

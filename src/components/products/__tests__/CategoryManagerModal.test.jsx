@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import CategoryManagerModal from '../CategoryManagerModal';
 
 vi.mock('../../../services/products/productRepository', () => ({
-  productRepository: { getCategoryProductCounts: vi.fn(async () => ({ complete: true, counts: {} })) }
+  productRepository: { getCategoryProductCounts: vi.fn(async () => ({ source: 'local', complete: true, counts: {} })) }
 }));
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  document.querySelectorAll('[data-test-modal-opener]').forEach((element) => element.remove());
+});
 
 describe('CategoryManagerModal product form callback', () => {
   it('returns a successfully created local pending category for automatic selection', async () => {
@@ -23,7 +27,6 @@ describe('CategoryManagerModal product form callback', () => {
       show
       categories={[]}
       onSave={onSave}
-      onRefresh={vi.fn()}
       onCategoryCreated={onCategoryCreated}
       selectNewCategoryOnCreate
     />);
@@ -61,6 +64,7 @@ describe('CategoryManagerModal product form callback', () => {
 
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onCategoryCreated).not.toHaveBeenCalled();
+    await screen.findByRole('button', { name: 'Guardar' });
 
     onSave.mockRejectedValueOnce(new Error('No se pudo guardar.'));
     rerender(<CategoryManagerModal
@@ -76,6 +80,44 @@ describe('CategoryManagerModal product form callback', () => {
     fireEvent.click(screen.getByRole('button', { name: /Guardar/i }));
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('No se pudo guardar.'));
+    expect(onCategoryCreated).not.toHaveBeenCalled();
+  });
+
+  it('restores focus and ignores a create response after the modal closes', async () => {
+    let resolveSave;
+    const onSave = vi.fn(() => new Promise((resolve) => { resolveSave = resolve; }));
+    const onCategoryCreated = vi.fn();
+    const opener = document.createElement('button');
+    opener.textContent = 'Abrir categorías';
+    opener.setAttribute('data-test-modal-opener', 'true');
+    document.body.appendChild(opener);
+    opener.focus();
+
+    function ModalHarness() {
+      const [show, setShow] = useState(true);
+      return <CategoryManagerModal
+        show={show}
+        onClose={() => setShow(false)}
+        categories={[]}
+        onSave={onSave}
+        onCategoryCreated={onCategoryCreated}
+        selectNewCategoryOnCreate
+      />;
+    }
+
+    render(<ModalHarness />);
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Gestionar categorías' })).toHaveFocus());
+    fireEvent.change(screen.getByRole('textbox', { name: /Nombre de la categoria/i }), {
+      target: { value: 'QA tardía' }
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Gestionar categorías' })).not.toBeInTheDocument());
+    expect(opener).toHaveFocus();
+
+    await act(async () => { resolveSave({ id: 'late-category', name: 'QA tardía', success: true }); });
     expect(onCategoryCreated).not.toHaveBeenCalled();
   });
 });

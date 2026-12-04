@@ -1,97 +1,97 @@
-import { useId, useRef, useState } from 'react';
-import { Layers3, Pencil, Plus } from 'lucide-react';
+import { useCallback, useId, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
 import CategoryForm from './CategoryForm';
 import CategoryList from './CategoryList';
+import useCategoryEditor from './useCategoryEditor';
 import './CategoryManager.css';
 
 const EMPTY_CATEGORIES = [];
 
-export default function CategoryManager({ categories = EMPTY_CATEGORIES, onSave, onRefresh, onDelete }) {
-  const [editingCategory, setEditingCategory] = useState(null);
-  const [formOpen, setFormOpen] = useState(false);
+export default function CategoryManager({ categories = EMPTY_CATEGORIES, onSave, countContextKey = '', onDelete }) {
+  const isSavingRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [preservedSaveResult, setPreservedSaveResult] = useState(null);
   const formId = useId();
-  const formRef = useRef(null);
-  const createButtonRef = useRef(null);
-  const returnFocusRef = useRef(null);
+  const {
+    closeForm,
+    createButtonRef,
+    editingCategory,
+    formOpen,
+    formRef,
+    openForm,
+    resetForNextCreate
+  } = useCategoryEditor(isSavingRef);
 
-  const openForm = (category = null) => {
-    returnFocusRef.current = document.activeElement;
-    setEditingCategory(category);
-    setFormOpen(true);
-    requestAnimationFrame(() => formRef.current?.querySelector('input')?.focus());
-  };
+  const handleSavingChange = useCallback((nextIsSaving) => {
+    isSavingRef.current = nextIsSaving;
+    setIsSaving(nextIsSaving);
+  }, []);
 
-  const closeForm = () => {
-    setEditingCategory(null);
-    setFormOpen(false);
-    const target = returnFocusRef.current;
-    if (target?.isConnected && target.getClientRects().length > 0) target.focus();
-    else createButtonRef.current?.focus();
-  };
-  const categoryCount = Array.isArray(categories) ? categories.length : 0;
+  const handleOpenForm = useCallback((category = null) => {
+    setPreservedSaveResult(null);
+    openForm(category);
+  }, [openForm]);
 
-  const handleSaveSuccess = () => {
-    setEditingCategory(null);
-    onRefresh?.();
-  };
+  const handleSaveSuccess = useCallback((savedCategory) => {
+    setPreservedSaveResult(savedCategory);
+    resetForNextCreate();
+  }, [resetForNextCreate]);
 
   return (
     <section className="category-manager-container" aria-label="Gestión de categorías">
       <header className="category-manager-header">
         <div className="category-title-group">
-          <span className="category-kicker">
-            <Layers3 size={15} aria-hidden="true" />
-            Productos
-          </span>
-          <div>
-            <h2>Categorías</h2>
-            <p>Organiza tus productos para encontrarlos más rápido.</p>
-          </div>
+          <h2>Categorías</h2>
+          <p>Define el nombre, el color y el orden que verás al organizar productos.</p>
         </div>
         <div className="category-header-actions">
-          <div className="category-status-pill" aria-label={`${categoryCount} ${categoryCount === 1 ? 'categoría' : 'categorías'}`}>
-            {categoryCount} {categoryCount === 1 ? 'categoría' : 'categorías'}
-          </div>
-          <button type="button" className="category-create-button" ref={createButtonRef}
-            aria-expanded={formOpen} aria-controls={formId} onClick={() => openForm()}>
+          <button
+            type="button"
+            className="category-create-button category-create-button--mobile"
+            ref={createButtonRef}
+            aria-expanded={formOpen}
+            aria-controls={formId}
+            disabled={isSaving}
+            onClick={() => handleOpenForm()}
+          >
             <Plus size={17} aria-hidden="true" /> Nueva categoría
           </button>
         </div>
       </header>
 
       <div className="category-manager-layout">
-        <aside id={formId} ref={formRef} className={`category-form-section${formOpen ? ' category-form-section--open' : ''}`}>
-          <div className="category-section-heading">
-            <span className="category-section-icon" aria-hidden="true">
-              {editingCategory ? <Pencil size={17} /> : <Plus size={17} />}
-            </span>
+        <section
+          id={formId}
+          ref={formRef}
+          className={`category-editor-panel${formOpen ? ' category-editor-panel--open' : ''}`}
+          aria-labelledby={`${formId}-heading`}
+        >
+          <div className="category-editor-heading">
             <div>
-              <h3>{editingCategory ? 'Editar categoría' : 'Nueva categoría'}</h3>
-              {editingCategory && <p>{editingCategory.name}</p>}
+              <h3 id={`${formId}-heading`}>{editingCategory ? 'Editar categoría' : 'Nueva categoría'}</h3>
+              <p>{editingCategory ? `Editando «${editingCategory.name}»` : 'Completa los datos para crear una categoría.'}</p>
             </div>
           </div>
-
           <CategoryForm
+            key={editingCategory?.id || 'new-category'}
             initialData={editingCategory}
+            preservedSaveResult={preservedSaveResult}
             onSave={onSave}
             onSaveSuccess={handleSaveSuccess}
+            onSavingChange={handleSavingChange}
             onCancel={closeForm}
           />
-        </aside>
+        </section>
 
-        <section className="category-list-section" aria-labelledby="category-list-heading">
-          <div className="category-list-header">
-            <div>
-              <h3 id="category-list-heading">Categorías existentes</h3>
-            </div>
-          </div>
-          <div className="category-list-body">
-            <CategoryList
-              categories={categories}
-              onEdit={openForm}
-              onDelete={onDelete}
-            />
-          </div>
+        <section className="category-list-section" aria-label="Listado de categorías">
+          <CategoryList
+            categories={categories}
+            countContextKey={countContextKey}
+            editingCategoryId={editingCategory?.id || null}
+            actionsDisabled={isSaving}
+            onEdit={handleOpenForm}
+            onDelete={onDelete}
+          />
         </section>
       </div>
     </section>

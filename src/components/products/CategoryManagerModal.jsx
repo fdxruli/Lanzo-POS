@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Layers3, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import CategoryForm from './CategoryForm';
 import CategoryList from './CategoryList';
+import useCategoryEditor from './useCategoryEditor';
 import { useDismissibleHistoryLayer } from '../../hooks/useDismissibleHistoryLayer';
 import './CategoryManager.css';
 import './CategoryManagerModal.css';
@@ -12,39 +13,37 @@ export default function CategoryManagerModal({
   show,
   onClose,
   categories = EMPTY_CATEGORIES,
+  countContextKey = '',
   onSave,
-  onRefresh,
   onDelete,
   selectNewCategoryOnCreate = false,
   onCategoryCreated
 }) {
-  const [editingCategory, setEditingCategory] = useState(null);
-  const [formOpen, setFormOpen] = useState(false);
-  const formRef = useRef(null);
+  const isSavingRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [preservedSaveResult, setPreservedSaveResult] = useState(null);
   const dialogRef = useRef(null);
-  const createButtonRef = useRef(null);
-  const returnFocusRef = useRef(null);
+  const {
+    clearEditor,
+    closeForm,
+    createButtonRef,
+    editingCategory,
+    formOpen,
+    formRef,
+    openForm,
+    resetForNextCreate
+  } = useCategoryEditor(isSavingRef);
 
-  const openForm = (category = null) => {
-    returnFocusRef.current = document.activeElement;
-    setEditingCategory(category);
-    setFormOpen(true);
-    requestAnimationFrame(() => formRef.current?.querySelector('input')?.focus());
-  };
-
-  const closeForm = () => {
-    setEditingCategory(null);
-    setFormOpen(false);
-    const target = returnFocusRef.current;
-    if (target?.isConnected && target.getClientRects().length > 0) target.focus();
-    else createButtonRef.current?.focus();
-  };
+  const handleSavingChange = useCallback((nextIsSaving) => {
+    isSavingRef.current = nextIsSaving;
+    setIsSaving(nextIsSaving);
+  }, []);
 
   const handleDismiss = useCallback(() => {
-    setEditingCategory(null);
-    setFormOpen(false);
-    onClose();
-  }, [onClose]);
+    setPreservedSaveResult(null);
+    clearEditor();
+    onClose?.();
+  }, [clearEditor, onClose]);
 
   const dismissModal = useDismissibleHistoryLayer({
     isOpen: show,
@@ -53,7 +52,7 @@ export default function CategoryManagerModal({
   });
 
   useEffect(() => {
-    if (!show) return;
+    if (!show) return undefined;
     const previousFocus = document.activeElement;
     const dialog = dialogRef.current;
     dialog?.focus();
@@ -83,69 +82,103 @@ export default function CategoryManagerModal({
     };
   }, [show, dismissModal]);
 
+  useEffect(() => {
+    if (!show) setPreservedSaveResult(null);
+  }, [show]);
+
+  const handleOpenForm = useCallback((category = null) => {
+    setPreservedSaveResult(null);
+    openForm(category);
+  }, [openForm]);
+
   if (!show) return null;
 
   const handleSaveSuccess = (savedCategory) => {
-    const isNewCategory = !editingCategory;
-    setEditingCategory(null);
-    onRefresh?.();
-    if (
+    const shouldSelectCreatedCategory = Boolean(
       selectNewCategoryOnCreate
-      && isNewCategory
+      && !editingCategory
       && savedCategory?.id
       && savedCategory.success !== false
-    ) {
+    );
+    setPreservedSaveResult(savedCategory);
+    resetForNextCreate();
+    if (shouldSelectCreatedCategory) {
       onCategoryCreated?.(savedCategory);
     }
   };
 
-  const categoryCount = Array.isArray(categories) ? categories.length : 0;
-
   return (
-    <div id="category-modal" className="ui-modal category-modal" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="category-modal-title">
-      <div className="ui-modal__content category-modal__content">
+    <div
+      id="category-modal"
+      className="ui-modal category-modal"
+      ref={dialogRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="category-modal-title"
+    >
+      <div className="ui-modal__content category-modal__content" aria-busy={isSaving}>
         <header className="category-modal__header">
-          <span className="category-modal__icon" aria-hidden="true">
-            <Layers3 size={18} />
-          </span>
           <div>
             <h2 id="category-modal-title" className="modal-title">Gestionar categorías</h2>
-            <p>{editingCategory ? `Editando ${editingCategory.name}` : 'Crea y edita categorías para tus productos.'}</p>
+            <p>{editingCategory ? `Editando «${editingCategory.name}»` : 'Organiza las categorías disponibles para tus productos.'}</p>
           </div>
         </header>
 
         <div className="category-modal__toolbar">
-          <span>{categoryCount} {categoryCount === 1 ? 'categoría' : 'categorías'}</span>
-          <button type="button" className="category-create-button" ref={createButtonRef}
-            aria-expanded={formOpen} aria-controls="category-modal-form" onClick={() => openForm()}>
+          <button
+            type="button"
+            className="category-create-button category-create-button--mobile"
+            ref={createButtonRef}
+            aria-expanded={formOpen}
+            aria-controls="category-modal-form"
+            disabled={isSaving}
+            onClick={() => handleOpenForm()}
+          >
             <Plus size={17} aria-hidden="true" /> Nueva categoría
           </button>
         </div>
-        <div className="category-modal__layout">
-          <div id="category-modal-form" ref={formRef} className={`category-modal__form${formOpen ? ' category-modal__form--open' : ''}`}>
-            <h3>{editingCategory ? 'Editar categoría' : 'Nueva categoría'}</h3>
-            <CategoryForm
-              initialData={editingCategory}
-              onSave={onSave}
-              onSaveSuccess={handleSaveSuccess}
-              onCancel={closeForm}
-            />
-          </div>
 
-          <section className="category-modal__list-section" aria-labelledby="category-modal-list-heading">
-            <div className="category-modal__list-header">
-              <h3 id="category-modal-list-heading">Categorías existentes</h3>
-            </div>
-            <CategoryList
-              categories={categories}
-              onEdit={openForm}
-              onDelete={onDelete}
-            />
-          </section>
+        <div className="category-manager-container">
+          <div className="category-manager-layout category-modal__layout">
+            <section
+              id="category-modal-form"
+              ref={formRef}
+              className={`category-editor-panel${formOpen ? ' category-editor-panel--open' : ''}`}
+              aria-labelledby="category-modal-form-heading"
+            >
+              <div className="category-editor-heading">
+                <div>
+                  <h3 id="category-modal-form-heading">{editingCategory ? 'Editar categoría' : 'Nueva categoría'}</h3>
+                  <p>{editingCategory ? 'Actualiza sus datos y conserva su identificador.' : 'Completa los datos para crear una categoría.'}</p>
+                </div>
+              </div>
+              <CategoryForm
+                key={editingCategory?.id || 'new-category'}
+                initialData={editingCategory}
+                preservedSaveResult={preservedSaveResult}
+                onSave={onSave}
+                onSaveSuccess={handleSaveSuccess}
+                onSavingChange={handleSavingChange}
+                onCancel={closeForm}
+              />
+            </section>
+
+            <section className="category-list-section" aria-label="Listado de categorías">
+              <CategoryList
+                categories={categories}
+                countContextKey={countContextKey}
+                editingCategoryId={editingCategory?.id || null}
+                actionsDisabled={isSaving}
+                onEdit={handleOpenForm}
+                onDelete={onDelete}
+              />
+            </section>
+          </div>
         </div>
 
         <footer className="ui-modal__actions category-modal__actions">
-          <button id="close-category-modal-btn" type="button" className="ui-button ui-button--ghost btn btn-cancel" onClick={dismissModal}>
+          <button type="button" className="ui-button ui-button--ghost btn btn-cancel" onClick={dismissModal}>
             Cerrar
           </button>
         </footer>
