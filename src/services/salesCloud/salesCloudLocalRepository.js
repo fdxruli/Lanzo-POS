@@ -254,7 +254,10 @@ const projectCommittedItem = (item, localLine, confirmedLine = true) => {
     ...projectFields(item, {
       product_id: 'productId', product_name: 'name', unit_price: 'price', unit_cost: 'cost',
       line_total: 'lineTotal', discount_amount: 'discountAmount', tax_amount: 'taxAmount',
-      batch_id: 'batchId', batch_sku: 'batchSku', batch_expiry_date: 'batchExpiryDate'
+      batch_id: 'batchId', batch_sku: 'batchSku', batch_expiry_date: 'batchExpiryDate',
+      laboratory_id_snapshot: 'laboratoryIdSnapshot',
+      laboratory_name_snapshot: 'laboratoryNameSnapshot',
+      laboratory_snapshot_source: 'laboratorySnapshotSource'
     }),
     ...(lineId ? { lineId } : {})
   };

@@ -19,6 +19,7 @@ import {
 import { closeTenantRuntime, openTenantRuntime } from '../../db/tenantRuntimeRouter';
 import { STORES } from '../../db/dexie';
 import { localTenantAccessController } from '../../tenant/localTenantPolicy';
+import { salesCloudLocalRepository } from '../../salesCloud/salesCloudLocalRepository';
 
 const emptyDestination = () => ({
   categories: [],
@@ -155,6 +156,79 @@ describe('portableDataTransfer', () => {
       laboratorySnapshotSource: 'legacy_text'
     });
     expect(bundle.data.tables).not.toHaveProperty('laboratories');
+  });
+
+  it('exports Cloud sale snapshots through the committed-sale mapper without treating legacy fields as history', async () => {
+    const database = await activateTestBusiness();
+    const cloudSaleId = 'cloud-sale-FM-01-000057';
+    const localSaleId = 'local-sale-FM-01-000057';
+    const cloudItem = {
+      id: 'line-FM-01-000057', sale_id: cloudSaleId,
+      product_id: 'muse-postfar-med-iv-a', product_name: 'MUSE-POSTFAR MED IV A',
+      quantity: 1, unit_price: '10.00', line_total: '10.00',
+      laboratory: null, laboratoryId: null,
+      laboratory_id_snapshot: 'lab_mx87wuh2_a9076cda',
+      laboratory_name_snapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratory_snapshot_source: 'canonical_catalog'
+    };
+    const cloudSale = {
+      id: cloudSaleId, local_sale_id: localSaleId,
+      source_mode: 'cloud_committed', status: 'closed', server_version: 1,
+      total: '10.00', amount_paid: '10.00', payment_method: 'cash'
+    };
+
+    await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+      localSale: {
+        id: localSaleId,
+        items: [
+          {
+            lineId: 'line-FM-01-000057', productId: cloudItem.product_id,
+            laboratory: null, laboratoryId: null,
+            laboratoryIdSnapshot: null, laboratoryNameSnapshot: null,
+            laboratorySnapshotSource: 'unknown'
+          },
+          { lineId: 'line-without-snapshot', productId: 'unverified-product', laboratory: null, laboratoryId: null }
+        ]
+      },
+      response: {
+        sale: cloudSale,
+        items: [cloudItem, {
+          id: 'line-without-snapshot', sale_id: cloudSaleId,
+          product_id: 'unverified-product', product_name: 'Producto sin snapshot',
+          quantity: 1, unit_price: '1.00', line_total: '1.00', laboratory: null, laboratoryId: null
+        }],
+        payments: []
+      },
+      recoveryRead: true
+    });
+
+    const persistedSale = await database.table(STORES.SALES).get(localSaleId);
+    expect(persistedSale.items[0]).toMatchObject({
+      laboratory: null, laboratoryId: null,
+      laboratoryIdSnapshot: 'lab_mx87wuh2_a9076cda',
+      laboratoryNameSnapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratorySnapshotSource: 'canonical_catalog',
+      laboratory_id_snapshot: 'lab_mx87wuh2_a9076cda',
+      laboratory_name_snapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratory_snapshot_source: 'canonical_catalog'
+    });
+
+    const bundle = await createPortableDataBundle({ tableNames: ['sales'] });
+    expect(Object.keys(bundle.data.tables)).toEqual(['sales']);
+    expect(bundle.data.tables.sales[0].items[0]).toMatchObject({
+      laboratory: null, laboratoryId: null,
+      laboratoryIdSnapshot: 'lab_mx87wuh2_a9076cda',
+      laboratoryNameSnapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratorySnapshotSource: 'canonical_catalog',
+      laboratory_id_snapshot: 'lab_mx87wuh2_a9076cda',
+      laboratory_name_snapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratory_snapshot_source: 'canonical_catalog'
+    });
+    expect(bundle.data.tables.sales[0].items[1]).toMatchObject({
+      laboratory: null, laboratoryId: null
+    });
+    expect(bundle.data.tables.sales[0].items[1]).not.toHaveProperty('laboratoryIdSnapshot');
+    expect(bundle.data.tables.sales[0].items[1]).not.toHaveProperty('laboratoryNameSnapshot');
   });
 
   it('parses quoted commas, accents and newlines in CSV cells', () => {

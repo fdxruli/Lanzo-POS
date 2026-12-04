@@ -607,7 +607,7 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
   });
 
   it('confirms a saved product after the catalog refresh succeeds', async () => {
-    await preparePublishedEditor();
+    await preparePublishedEditor(proPortalResponse);
     const notifySuccess = vi.spyOn(toast, 'success');
     savePublishedProduct.mockResolvedValue({ success: true });
     listPublishedProducts.mockResolvedValueOnce({
