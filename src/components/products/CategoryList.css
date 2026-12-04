@@ -115,10 +115,14 @@
 .category-admin-row--editing:hover { background: var(--ui-bg-selected); }
 
 .category-admin-name-cell {
+  text-align: left;
+}
+
+.category-admin-name-content {
   display: flex;
   align-items: center;
   gap: 0.65rem;
-  text-align: left;
+  min-width: 0;
 }
 
 .category-admin-color {

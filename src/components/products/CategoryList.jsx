@@ -33,15 +33,17 @@ const CategoryAdminRow = memo(function CategoryAdminRow({
   return (
     <tr className={`category-admin-row${editing ? ' category-admin-row--editing' : ''}`} aria-selected={editing}>
       <th scope="row" className="category-admin-name-cell">
-        <span
-          className="category-admin-color"
-          style={{ backgroundColor: category.color || 'var(--ui-color-primary)' }}
-          aria-hidden="true"
-        />
-        <span className="category-admin-copy">
-          <span className="category-admin-name">{category.name}</span>
-          {editing && <span className="category-editing-badge">En edición</span>}
-        </span>
+        <div className="category-admin-name-content">
+          <span
+            className="category-admin-color"
+            style={{ backgroundColor: category.color || 'var(--ui-color-primary)' }}
+            aria-hidden="true"
+          />
+          <span className="category-admin-copy">
+            <span className="category-admin-name">{category.name}</span>
+            {editing && <span className="category-editing-badge">En edición</span>}
+          </span>
+        </div>
       </th>
       <td className="category-admin-count-cell" data-label="Productos">
         <span className="category-admin-product-count">{countLabel}</span>

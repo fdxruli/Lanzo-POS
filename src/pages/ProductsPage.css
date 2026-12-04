@@ -120,3 +120,26 @@
     .lia-product-review__heading { align-items: stretch; flex-direction: column; }
     .lia-product-review__back { width: 100%; }
 }
+
+@media (max-width: 1023px) {
+  .app-layout:has(.page-container > .ui-page > .products-workspace--categories) {
+    min-height: 100dvh;
+  }
+
+  .content-wrapper:has(.page-container > .ui-page > .products-workspace--categories) {
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    margin-bottom: calc(var(--mobile-bottom-nav-height) + var(--safe-area-bottom));
+    scroll-padding-bottom: var(--spacing-lg);
+  }
+
+  .page-container:has(> .ui-page .products-workspace--categories) {
+    flex: 1 0 auto;
+    padding-bottom: var(--spacing-lg);
+  }
+
+  .ui-page:has(> .products-workspace--categories) {
+    padding-bottom: var(--spacing-lg);
+  }
+}

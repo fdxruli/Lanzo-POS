@@ -1152,7 +1152,7 @@ export default function ProductsPage() {
             </div>
             </section>
 
-            <section className="ui-section products-workspace">
+            <section className={`ui-section products-workspace${activeTab === 'categories' ? ' products-workspace--categories' : ''}`}>
             {activeTab === 'add-product' && canManageProducts && (
                 <ProductForm
                     key={`${productFormDraftScope || 'no-actor'}:${editingProduct?.id || 'new-product'}`}
