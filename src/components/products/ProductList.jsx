@@ -514,7 +514,10 @@ export default function ProductList({ products, categories = [], isLoading, onEd
               activeRubros: features.activeRubros || [],
               getFeaturesForRubro: features.getFeaturesForRubro
             });
-            const displayExpiry = presentation.canDisplayExpiry && operationalExpiryApplies && isTracked;
+            const displayExpiryDate = presentation.canDisplayExpiry && operationalExpiryApplies && isTracked;
+            const displayRecommendedDate = presentation.canDisplayExpiry
+              && isTracked && Boolean(batchSummary?.nearestAlertTargetDate);
+            const displayShelfLifePolicy = presentation.canDisplayExpiry && isTracked && Boolean(shelfLife);
             const expiryAlert = operationalExpiryApplies && isTracked && (expiry.isNearingExpiry || expiry.isExpired);
             const alerts = [];
 
@@ -538,9 +541,9 @@ export default function ProductList({ products, categories = [], isLoading, onEd
               batchSummary,
               isTracked,
               showSaleUnit: !isTracked || !stockIsUsable,
-              expiryDateLabel: displayExpiry ? formatDate(expiry.expiryDate) : null,
-              recommendedDateLabel: displayExpiry ? formatDate(batchSummary?.nearestAlertTargetDate) : null,
-              shelfLife: displayExpiry ? shelfLife : null,
+              expiryDateLabel: displayExpiryDate ? formatDate(expiry.expiryDate) : null,
+              recommendedDateLabel: displayRecommendedDate ? formatDate(batchSummary?.nearestAlertTargetDate) : null,
+              shelfLife: displayShelfLifePolicy ? shelfLife : null,
               laboratoryRecord,
               laboratoryName: storedLaboratoryName,
               laboratoryId

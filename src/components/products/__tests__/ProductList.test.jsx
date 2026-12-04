@@ -546,15 +546,40 @@ describe('ProductList contextual cards', () => {
     expect(within(card()).getByText('Próxima caducidad')).toBeInTheDocument();
   });
 
+  it('shows a configured shelf-life policy without a concrete expiry date or invented alert', async () => {
+    mocks.activeRubros = ['verduleria/fruteria'];
+    render(<ProductList products={[{
+      id: 'produce-shelf-life-policy',
+      name: 'Manzana con vida útil configurada',
+      rubroContext: 'verduleria/fruteria',
+      isActive: true,
+      trackStock: true,
+      stock: 4,
+      expirationMode: 'SHELF_LIFE',
+      shelfLifeValue: 5,
+      shelfLifeUnit: 'days',
+      expiryDate: null
+    }]} categories={[]} isLoading={false} />);
+
+    const card = within(screen.getByRole('article'));
+    expect(await card.findByText('5 días')).toBeInTheDocument();
+    expect(card.getByText('Vida útil')).toBeInTheDocument();
+    expect(card.queryByText('Próxima caducidad')).not.toBeInTheDocument();
+    expect(card.queryByText(/Caducado|Caduca en|Caduca hoy/)).not.toBeInTheDocument();
+    expect(card.queryByText('Consumo recomendado')).not.toBeInTheDocument();
+  });
+
   it('does not show residual expiry dates for apparel without an applicable visual or operational policy', () => {
     const yesterday = new Date(Date.now() - (24 * 60 * 60 * 1000)).toISOString().slice(0, 10);
     mocks.activeRubros = ['apparel'];
     render(<ProductList products={[
       { id: 'apparel-none', name: 'Prenda con fecha residual', rubroContext: 'apparel', isActive: true, trackStock: true, stock: 2, expirationMode: 'NONE', expiryDate: yesterday },
-      { id: 'apparel-strict', name: 'Prenda con política incompatible', rubroContext: 'apparel', isActive: true, trackStock: true, stock: 2, expirationMode: 'STRICT', expiryDate: yesterday }
+      { id: 'apparel-strict', name: 'Prenda con política incompatible', rubroContext: 'apparel', isActive: true, trackStock: true, stock: 2, expirationMode: 'STRICT', expiryDate: yesterday },
+      { id: 'apparel-shelf-life', name: 'Prenda con vida útil residual', rubroContext: 'apparel', isActive: true, trackStock: true, stock: 2, expirationMode: 'SHELF_LIFE', shelfLifeValue: 4, shelfLifeUnit: 'weeks', expiryDate: yesterday }
     ]} categories={[]} isLoading={false} />);
 
     expect(screen.queryByText('Próxima caducidad')).not.toBeInTheDocument();
+    expect(screen.queryByText('Vida útil')).not.toBeInTheDocument();
     expect(screen.queryByText(/Caducado|Caduca en/)).not.toBeInTheDocument();
     expect(screen.queryByText(`${yesterday.slice(8, 10)}/${yesterday.slice(5, 7)}/${yesterday.slice(0, 4)}`)).not.toBeInTheDocument();
   });
