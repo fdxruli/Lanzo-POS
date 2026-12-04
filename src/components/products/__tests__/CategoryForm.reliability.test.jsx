@@ -37,8 +37,8 @@ describe('CategoryForm reliable saving', () => {
       color: '#12ab34',
       sortOrder: 4
     }));
-    expect(screen.getByLabelText('Nombre de la categoria')).toHaveValue('');
-    expect(screen.getByRole('status')).toHaveTextContent('Categoría guardada.');
+    await waitFor(() => expect(screen.getByLabelText('Nombre de la categoria')).toHaveValue(''));
+    expect(screen.getByRole('status')).toHaveTextContent('Categoría guardada');
   });
 
   it('keeps edit values and the original ID after an error, then allows a retry', async () => {
@@ -123,7 +123,42 @@ describe('CategoryForm reliable saving', () => {
     save.resolve({ id: 'category-10', name: 'QA Bebidas', success: true, pending: true });
     await waitFor(() => expect(onSaveSuccess).toHaveBeenCalledOnce());
     expect(screen.getByLabelText('Nombre de la categoria')).toHaveValue('');
-    expect(screen.getByRole('status')).toHaveTextContent('guardada en este dispositivo');
-    expect(screen.getByRole('status')).toHaveTextContent('sincronización está pendiente');
+    expect(screen.getByRole('status')).toHaveTextContent('Guardada en este dispositivo');
+    expect(screen.getByRole('status')).toHaveTextContent('La sincronización está pendiente');
+  });
+
+  it('ignores a late response after the editor switches to another category', async () => {
+    const pendingSave = deferred();
+    const onSave = vi.fn(() => pendingSave.promise);
+    const onSaveSuccess = vi.fn();
+    const first = { id: 'category-a', name: 'A', color: '#112233', sortOrder: 1, serverVersion: 3 };
+    const second = { id: 'category-b', name: 'B', color: '#445566', sortOrder: 2, serverVersion: 7 };
+    const view = render(<CategoryForm initialData={first} onSave={onSave} onSaveSuccess={onSaveSuccess} />);
+
+    fireEvent.change(screen.getByLabelText('Nombre de la categoria'), { target: { value: 'A editada' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+    view.rerender(<CategoryForm initialData={second} onSave={onSave} onSaveSuccess={onSaveSuccess} />);
+    expect(screen.getByLabelText('Nombre de la categoria')).toHaveValue('B');
+
+    pendingSave.resolve({ ...first, name: 'A editada' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Actualizar' })).toBeEnabled());
+
+    expect(screen.getByLabelText('Nombre de la categoria')).toHaveValue('B');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(onSaveSuccess).not.toHaveBeenCalled();
+  });
+
+  it('keeps persistence success when an optional success callback fails', async () => {
+    const onSave = vi.fn().mockResolvedValue({ id: 'category-c', name: 'C' });
+    const onSaveSuccess = vi.fn(() => { throw new Error('Selection callback failed'); });
+    render(<CategoryForm onSave={onSave} onSaveSuccess={onSaveSuccess} />);
+
+    fireEvent.change(screen.getByLabelText('Nombre de la categoria'), { target: { value: 'C' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Categoría guardada');
+    expect(screen.getByRole('status')).toHaveTextContent('No se pudo completar la selección automática');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(onSave).toHaveBeenCalledOnce();
   });
 });

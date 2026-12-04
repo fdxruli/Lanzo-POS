@@ -135,6 +135,24 @@ export default function ProductsPage() {
     const cloudProductImagesEnabled = Boolean(
         licenseKey && isCloudProductsSyncEnabled(licenseDetails)
     );
+    const categoryCountContextKey = useMemo(() => JSON.stringify([
+        companyProfile?.id || companyProfile?.business_id || '',
+        actorSnapshot?.tenant?.opaqueId || '',
+        actorSnapshot?.actorKey || '',
+        actorSnapshot?.sessionId || '',
+        actorSnapshot?.generation ?? '',
+        licenseKey || '',
+        cloudProductImagesEnabled
+    ]), [
+        actorSnapshot?.actorKey,
+        actorSnapshot?.generation,
+        actorSnapshot?.sessionId,
+        actorSnapshot?.tenant?.opaqueId,
+        cloudProductImagesEnabled,
+        companyProfile?.business_id,
+        companyProfile?.id,
+        licenseKey
+    ]);
     const businessTypes = companyProfile?.business_type;
     const hasRestaurantProductSettings = useMemo(() => (
         normalizeBusinessTypes(businessTypes || []).includes('food_service')
@@ -598,8 +616,10 @@ export default function ProductsPage() {
             : (cloudProductImagesEnabled ? 'confirmed' : 'local');
 
         try {
-            await refreshCategories();
-            await refreshData();
+            const refreshed = await refreshData();
+            if (refreshed === false) {
+                Logger.warn('La categoría se guardó, pero el catálogo no pudo actualizarse en pantalla.');
+            }
         } catch (refreshError) {
             Logger.warn('La categoría se guardó, pero no se pudo actualizar el catálogo en pantalla:', refreshError);
         }
@@ -648,15 +668,25 @@ export default function ProductsPage() {
             }
 
             if (filters.categoryId === categoryId) setFilters({ categoryId: null });
-            await refreshCategories();
-            await refreshData();
+            try {
+                const refreshed = await refreshData();
+                if (refreshed === false) {
+                    Logger.warn('La categoría se eliminó, pero el catálogo no pudo actualizarse en pantalla.');
+                }
+            } catch (refreshError) {
+                Logger.warn('La categoría se eliminó, pero no se pudo actualizar el catálogo en pantalla:', refreshError);
+            }
 
-            broadcastDBChange({
-                action: 'category-deleted',
-                categoryId,
-                cascade: { field: 'categoryId', setTo: '' },
-                timestamp: Date.now()
-            });
+            try {
+                broadcastDBChange({
+                    action: 'category-deleted',
+                    categoryId,
+                    cascade: { field: 'categoryId', setTo: '' },
+                    timestamp: Date.now()
+                });
+            } catch (notificationError) {
+                Logger.warn('La categoría se eliminó, pero no se pudo notificar el cambio del catálogo:', notificationError);
+            }
 
             showMessageModal(result.pending ? 'Categoría eliminada localmente. Se sincronizará al volver internet.' : '✅ Categoría eliminada.');
         } catch (error) {
@@ -1142,7 +1172,7 @@ export default function ProductsPage() {
                 <CategoryManager
                     categories={categories}
                     onSave={handleSaveCategory}
-                    onRefresh={refreshCategories}
+                    countContextKey={categoryCountContextKey}
                     onDelete={handleDeleteCategory}
                 />
             )}
@@ -1170,7 +1200,7 @@ export default function ProductsPage() {
                 onClose={handleCloseCategoryManager}
                 categories={categories}
                 onSave={handleSaveCategory}
-                onRefresh={refreshCategories}
+                countContextKey={categoryCountContextKey}
                 onDelete={handleDeleteCategory}
                 selectNewCategoryOnCreate={selectNewCategoryOnCreate}
                 onCategoryCreated={productCategoryCreateRequest?.onCategoryCreated}
