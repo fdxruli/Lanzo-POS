@@ -31,8 +31,10 @@ const DEFAULT_DEBOUNCE_MS = 900;
 const RPC_BATCH_SIZE = 200;
 const SOURCE_FIELDS = Object.freeze(['name', 'description', 'category', 'price', 'image']);
 const RETRY_BACKOFF_MS = Object.freeze([2_000, 5_000, 15_000, 30_000, 60_000]);
+const MAX_AUTOMATIC_RETRIES = RETRY_BACKOFF_MS.length;
 const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
 const RETRYABLE_CODES = new Set([
+  'ECOMMERCE_CATALOG_LABORATORY_NOT_CONFIRMED',
   'ECONNABORTED',
   'ECONNRESET',
   'ETIMEDOUT',
@@ -60,6 +62,9 @@ const RETRYABLE_CODES = new Set([
   '08006',
   '08007',
   '08P01'
+]);
+const PUBLIC_SOURCE_STATES = new Set([
+  'source_missing', 'inactive_source', 'unverified', 'not_tracked', 'in_stock', 'out_of_stock'
 ]);
 const PERMANENT_CONFIGURATION_CODES = new Set([
   'ECOMMERCE_CONFIGURATION_INVALID',
@@ -147,27 +152,50 @@ const compareVersionNumbers = (left, right) => {
 
 const normalizeSourceRevision = (product = {}, relatedRecords = []) => {
   const records = [product, ...relatedRecords].filter(Boolean);
-  const versions = records
-    .map((record) => normalizeVersionNumber(
+  const values = [];
+  let versionCount = 0;
+  let timestampCount = 0;
+  for (const record of records) {
+    const version = normalizeVersionNumber(
       record.serverVersion
       ?? record.server_version
       ?? record.syncVersion
       ?? record.sync_version
-    ))
-    .filter((value) => value !== null)
-    .sort(compareVersionNumbers);
-  if (versions.length > 0) return `version:${versions.at(-1)}`;
-
-  const timestamps = records
-    .map((record) => (
+    );
+    const timestampValue = Date.parse(asText(
       record.updatedAt
       ?? record.updated_at
       ?? record.lastModified
       ?? record.last_modified
-    ))
-    .map((value) => Date.parse(asText(value)))
-    .filter(Number.isFinite);
-  if (timestamps.length > 0) return `timestamp:${Math.max(...timestamps)}`;
+      ?? ''
+    ));
+    const hasTimestamp = Number.isSafeInteger(timestampValue) && timestampValue > 0;
+    if (hasTimestamp) {
+      values.push(String(timestampValue));
+      timestampCount += 1;
+    }
+    if (version !== null && !(hasTimestamp && normalizeVersionNumber(String(timestampValue)) === version)) {
+      values.push(version);
+      versionCount += 1;
+    }
+  }
+  if (values.length > 0) {
+    const scale = Math.max(...values.map((value) => value.split('.')[1]?.length || 0));
+    const total = values.reduce((sum, value) => {
+      const [integerPart, fractionPart = ''] = value.split('.');
+      return sum + BigInt(`${integerPart}${fractionPart.padEnd(scale, '0')}`);
+    }, 0n).toString().padStart(scale + 1, '0');
+    const normalizedTotal = scale === 0
+      ? total
+      : `${total.slice(0, -scale)}.${total.slice(-scale)}`.replace(/\.?0+$/, '');
+    if (records.length === 1 && versionCount === 0 && timestampCount === 1) {
+      return `timestamp:${values[0]}`;
+    }
+    if (records.length === 1 && versionCount === 1 && timestampCount === 0) {
+      return `version:${values[0]}`;
+    }
+    return `version:${normalizedTotal}`;
+  }
 
   const opaque = records
     .map((record) => asText(
@@ -226,7 +254,8 @@ const buildProjection = ({
   evaluation,
   profile,
   businessTypes,
-  laboratoryRecord = null
+  laboratoryRecord = null,
+  pharmacyDetailsOnly = false
 }) => {
   const fields = {};
 
@@ -277,30 +306,65 @@ const buildProjection = ({
         businessTypes: businessTypes ?? profile?.business_type
       })
     : null;
+  const pharmacyOnly = pharmacyDetailsOnly === true;
+  if (pharmacyOnly && (
+    !PUBLIC_SOURCE_STATES.has(asText(publishedProduct.sourceState))
+    || ![true, false, null].includes(publishedProduct.sourceAvailable)
+    || !(publishedProduct.stockSnapshot === null
+      || (Number.isFinite(Number(publishedProduct.stockSnapshot)) && Number(publishedProduct.stockSnapshot) >= 0))
+  )) {
+    const error = new Error('La publicación no contiene una proyección comercial completa para reconciliar farmacia.');
+    error.code = 'ECOMMERCE_CATALOG_PUBLISHED_PROJECTION_INCOMPLETE';
+    throw error;
+  }
+
+  const pharmacyOnlyFields = Object.fromEntries([
+    ['name', 'publicName'],
+    ['description', 'publicDescription'],
+    ['category', 'categoryName'],
+    ['price', 'price'],
+    ['image', 'imageUrl']
+  ].filter(([, publishedField]) => Object.prototype.hasOwnProperty.call(publishedProduct, publishedField))
+    .map(([projectionField, publishedField]) => [projectionField, publishedProduct[publishedField]]));
 
   return {
     publishedProductId: asText(publishedProduct.id),
     localProductRef: asText(publishedProduct.localProductRef),
     sourceRevision: localProduct ? sourceRevision : null,
-    sourceState: evaluation.status,
-    sourceAvailable: statusToSourceAvailability(evaluation.status),
-    stockSnapshot: hasConfirmedStock ? Math.max(0, Number(stockValue)) : null,
-    fields,
+    sourceState: pharmacyOnly ? publishedProduct.sourceState : evaluation.status,
+    sourceAvailable: pharmacyOnly
+      ? publishedProduct.sourceAvailable
+      : statusToSourceAvailability(evaluation.status),
+    stockSnapshot: pharmacyOnly
+      ? publishedProduct.stockSnapshot
+      : (hasConfirmedStock ? Math.max(0, Number(stockValue)) : null),
+    fields: pharmacyOnly ? pharmacyOnlyFields : fields,
     pharmacyDetails,
-    configuration,
-    configurationSourceRevision,
-    businessCapabilityStatus: businessPolicy?.status ?? null,
-    businessCapabilityReason: businessPolicy?.reason ?? null,
+    configuration: pharmacyOnly ? null : configuration,
+    configurationSourceRevision: pharmacyOnly ? null : configurationSourceRevision,
+    businessCapabilityStatus: pharmacyOnly
+      ? (publishedProduct.businessCapabilityStatus ?? null)
+      : (businessPolicy?.status ?? null),
+    businessCapabilityReason: pharmacyOnly
+      ? (publishedProduct.businessCapabilityReason ?? null)
+      : (businessPolicy?.reason ?? null),
     publicConfigurationMode: publishedProduct.publicConfigurationMode
       ?? publishedProduct.public_configuration_mode
       ?? null,
-    wholesaleEnabled: (
+    wholesaleEnabled: pharmacyOnly
+      ? publishedProduct.wholesaleEnabled === true
+      : (
       (publishedProduct.wholesaleEnabled ?? publishedProduct.wholesale_enabled) === true
       && businessPolicy?.capabilities.supportsWholesalePricing === true
       && wholesale.valid
     ),
-    wholesaleTiers: wholesale.tiers,
-    wholesaleWarnings: wholesale.warnings
+    wholesaleTiers: pharmacyOnly
+      ? (Array.isArray(publishedProduct.wholesaleTiers) ? publishedProduct.wholesaleTiers : [])
+      : wholesale.tiers,
+    wholesaleWarnings: pharmacyOnly
+      ? []
+      : wholesale.warnings,
+    ...(pharmacyOnly ? { pharmacyDetailsOnly: true } : {})
   };
 };
 
@@ -350,6 +414,7 @@ const normalizeProjectionForSignature = (projection = {}) => {
       : Number(projection.stockSnapshot),
     fields: normalizedFields,
     pharmacyDetails: normalizeSignatureValue(projection.pharmacyDetails),
+    ...(projection.pharmacyDetailsOnly === true ? { pharmacyDetailsOnly: true } : {}),
     configuration: normalizeSignatureValue(projection.configuration),
     configurationSourceRevision: projection.configurationSourceRevision === null
       ? null
@@ -558,19 +623,24 @@ export const createEcommerceCatalogSyncService = ({
   };
 
   const scheduleRetry = () => {
-    if (!online() || retryTimer) return;
-    const baseDelay = RETRY_BACKOFF_MS[Math.min(retryAttempt, RETRY_BACKOFF_MS.length - 1)];
+    if (!online() || retryTimer || retryAttempt >= MAX_AUTOMATIC_RETRIES) return;
+    const baseDelay = RETRY_BACKOFF_MS[retryAttempt];
     const jitter = 0.8 + (Math.max(0, Math.min(1, Number(random()) || 0)) * 0.4);
     const delay = Math.min(60_000, Math.round(baseDelay * jitter));
-    retryTimer = setTimeoutFn(() => {
+    const markRetryStarted = () => {
       retryTimer = null;
       retryAttempt += 1;
+    };
+    const retryCallback = () => {
+      markRetryStarted();
       void scheduleSync({
         fullReconcile: false,
         reason: 'retry-backoff',
         immediate: true
       });
-    }, delay);
+    };
+    retryCallback.markRetryStarted = markRetryStarted;
+    retryTimer = setTimeoutFn(retryCallback, delay);
   };
 
   const resolvePortalId = async ({ scopeIdentity, contextKey, portalId }) => {
@@ -682,6 +752,24 @@ export const createEcommerceCatalogSyncService = ({
         throw readError;
       }
     }
+    const profile = getState()?.companyProfile || null;
+    const profileBusinessTypes = Array.isArray(profile?.business_type)
+      ? profile.business_type
+      : [profile?.business_type];
+    if (profileBusinessTypes.includes('farmacia')) {
+      for (const product of localProductsById.values()) {
+        const laboratoryId = asText(product?.laboratoryId || product?.laboratory_id);
+        const laboratory = laboratoriesById.get(laboratoryId);
+        if (laboratoryId && laboratory && (
+          laboratory.syncStatus !== 'synced'
+          || !(Number(laboratory.serverVersion || laboratory.server_version) > 0)
+        )) {
+          const error = new Error('El laboratorio todavía no tiene confirmación Cloud.');
+          error.code = 'ECOMMERCE_CATALOG_LABORATORY_NOT_CONFIRMED';
+          throw error;
+        }
+      }
+    }
     let categoriesById = new Map();
     let categoryReadFailed = false;
     if (categoryIds.length > 0) {
@@ -707,7 +795,6 @@ export const createEcommerceCatalogSyncService = ({
     }
 
     const now = new Date();
-    const profile = getState()?.companyProfile || null;
     return sortProjections(selectedProducts.map((publishedProduct) => {
       const localProductRef = asText(publishedProduct.localProductRef);
       const localProduct = localProductsById.get(localProductRef);
@@ -721,8 +808,21 @@ export const createEcommerceCatalogSyncService = ({
         batchReadFailed,
         now
       });
+      const sourceRevisionRecords = localProduct?.__ecommerceSourceRevisionRecords || [localProduct].filter(Boolean);
+      const sourceRevisionProduct = sourceRevisionRecords[0] || localProduct;
+      const laboratoryRecord = laboratoriesById.get(String(localProduct?.laboratoryId || localProduct?.laboratory_id || ''));
+      const pharmacyDetailsOnly = profileBusinessTypes.includes('farmacia')
+        && Boolean(
+          localProduct?.laboratoryId
+          || localProduct?.laboratory_id
+          || buildPublicPharmacyDetails(localProduct, {
+            laboratoryRecord,
+            businessTypes: profileBusinessTypes
+          })
+        );
       const sourceRevision = localProduct
-        ? normalizeSourceRevision(localProduct, [
+        ? normalizeSourceRevision(sourceRevisionProduct, [
+            ...sourceRevisionRecords.slice(1),
             ...(batchManaged ? productBatches : []),
             laboratoriesById.get(String(localProduct.laboratoryId || localProduct.laboratory_id || ''))
           ])
@@ -735,7 +835,8 @@ export const createEcommerceCatalogSyncService = ({
         sourceRevision,
         evaluation,
         profile,
-        laboratoryRecord: laboratoriesById.get(String(localProduct?.laboratoryId || localProduct?.laboratory_id || ''))
+        laboratoryRecord,
+        pharmacyDetailsOnly
       });
     }));
   };
@@ -1098,6 +1199,7 @@ export const createEcommerceCatalogSyncService = ({
     suppressRecoverableConflictLog = false,
     immediate = false
   } = {}) => {
+    if (!String(reason).startsWith('retry-backoff')) clearRetryTimer({ resetAttempt: true });
     rememberPending({
       productRefs: productIds,
       fullReconcile,
@@ -1171,5 +1273,6 @@ export const ecommerceCatalogSyncServiceInternals = Object.freeze({
   isRetryableProjectionError,
   getScopeIdentity,
   RPC_BATCH_SIZE,
-  RETRY_BACKOFF_MS
+  RETRY_BACKOFF_MS,
+  MAX_AUTOMATIC_RETRIES
 });

@@ -10,6 +10,7 @@ import {
   createEcommerceCatalogSyncService,
   ecommerceCatalogSyncServiceInternals
 } from '../ecommerceCatalogSyncService';
+import { createEcommerceAdminService } from '../ecommerceAdminService';
 
 const adminState = () => ({
   licenseDetails: { license_key: 'PRO-LICENSE' },
@@ -26,10 +27,19 @@ const portalResult = (overrides = {}) => ({
   ...overrides
 });
 
-const published = (id = 'product-1') => ({
+const published = (id = 'product-1', overrides = {}) => ({
   id: `published-${id}`,
   localProductRef: id,
   publicName: `Public ${id}`,
+  publicDescription: 'Descripción publicada',
+  categoryName: 'Publicada',
+  price: 25,
+  imageUrl: null,
+  sourceState: 'in_stock',
+  sourceAvailable: true,
+  stockSnapshot: 5,
+  wholesaleEnabled: false,
+  wholesaleTiers: [],
   isPublished: true,
   syncConfig: {
     name: 'source',
@@ -37,7 +47,8 @@ const published = (id = 'product-1') => ({
     category: 'source',
     price: 'source',
     image: 'manual'
-  }
+  },
+  ...overrides
 });
 
 const local = (id = 'product-1', overrides = {}) => ({
@@ -114,7 +125,8 @@ describe('ecommerceCatalogSyncService', () => {
       metadata: { pharmacy: { kind: 'medicine', status: 'confirmed', fraction: 'VI', dosageForm: 'Tableta' } }
     });
     laboratoryCatalog.list.mockResolvedValueOnce([{
-      id: 'lab-cloud', clientIds: ['lab-local'], name: 'Laboratorio actualizado', updatedAt: '2026-12-03T12:00:00.000Z'
+      id: 'lab-cloud', clientIds: ['lab-local'], name: 'Laboratorio actualizado',
+      syncStatus: 'synced', serverVersion: 1, updatedAt: '2026-12-03T12:00:00.000Z'
     }]);
     const syncBatch = vi.fn().mockResolvedValue(successResult());
     const service = createEcommerceCatalogSyncService({
@@ -525,7 +537,251 @@ describe('catalog source revisions', () => {
     expect(ecommerceCatalogSyncServiceInternals.normalizeSourceRevision(
       { serverVersion: '9007199254740993' },
       [{ serverVersion: '9007199254740994' }]
-    )).toBe('version:9007199254740994');
+    )).toBe('version:18014398509481987');
+  });
+
+  it('changes the accepted projection when a laboratory revision advances below product and batch revisions', async () => {
+    const product = local('product-1', {
+      serverVersion: 30,
+      updatedAt: '2026-11-20T12:00:00.000Z',
+      laboratoryId: 'lab-canonical',
+      batchManagement: { enabled: true }
+    });
+    const batch = {
+      id: 'batch-1', productId: 'product-1', serverVersion: 40,
+      updatedAt: '2026-11-20T13:00:00.000Z', stock: 5, isActive: true, status: 'active'
+    };
+    const lab = {
+      id: 'lab-canonical', name: 'Lab MUSE QA', syncStatus: 'synced', serverVersion: 1,
+      updatedAt: '2026-11-20T14:00:00.000Z'
+    };
+    laboratoryCatalog.list.mockResolvedValue([lab]);
+    const source = localSource(new Map([['product-1', product]]));
+    source.getBatchesByProductIds.mockResolvedValue(new Map([['product-1', [batch]]]));
+    const syncBatch = vi.fn().mockResolvedValue(successResult(65));
+    let portalRevision = 64;
+    const legacySourceRevisionOrder = 1_795_124_392_816;
+    const service = createEcommerceCatalogSyncService({
+      getState: () => ({ ...adminState(), companyProfile: { business_type: ['farmacia'] } }),
+      getPortal: vi.fn().mockImplementation(() => portalResult({
+        portal: { id: 'portal-1', catalogRevision: portalRevision }
+      })),
+      getPublishedProducts: vi.fn().mockResolvedValue({ success: true, products: [published('product-1', {
+        sourceRevision: `version:${legacySourceRevisionOrder}`,
+        sourceRevisionOrder: legacySourceRevisionOrder,
+        publicConfigurationMode: 'simple_override',
+        businessCapabilityStatus: 'compatible',
+        businessCapabilityReason: null,
+        wholesaleEnabled: true,
+        wholesaleTiers: [{ sourceTierRef: 'tier-1', minQuantity: 2, unitPrice: 20 }]
+      })] }),
+      syncBatch,
+      localSource: source,
+      outbox: outbox()
+    });
+
+    await service.syncNow({ fullReconcile: true, reason: 'runtime-context-ready' });
+    const first = syncBatch.mock.calls[0][0];
+    expect(first.projections[0]).toMatchObject({
+      sourceRevision: expect.stringMatching(/^version:/),
+      pharmacyDetails: { laboratory: 'Lab MUSE QA' }
+    });
+    const legacyTimestamp = Number(first.projections[0].sourceRevision.slice('version:'.length));
+    expect(legacyTimestamp).toBeGreaterThan(legacySourceRevisionOrder);
+    expect(legacyTimestamp).toBeGreaterThan(Date.parse('2026-11-20T14:00:00.000Z'));
+
+    portalRevision = 65;
+    laboratoryCatalog.list.mockResolvedValueOnce([{
+      ...lab, name: 'Lab MUSE QA Renombrado', serverVersion: 2,
+      updatedAt: '2026-11-21T14:00:00.000Z'
+    }]);
+    await service.syncNow({ fullReconcile: true, reason: 'laboratory-confirmed' });
+    const second = syncBatch.mock.calls[1][0];
+    expect(second.projections[0].sourceRevision).not.toBe(first.projections[0].sourceRevision);
+    expect(second.projections[0].pharmacyDetails.laboratory).toBe('Lab MUSE QA Renombrado');
+    expect(second.expectedCatalogRevision).toBe(65);
+    expect(service.getStatus()).toMatchObject({ state: 'synced', catalogRevision: 65 });
+  });
+
+  it('passes the reconciled pharmacy projection through the real v3 admin RPC contract', async () => {
+    const legacySourceRevisionOrder = 1_795_124_392_816;
+    const product = local('product-1', {
+      serverVersion: 3,
+      updatedAt: '2026-11-20T12:00:00.000Z',
+      laboratoryId: 'lab-canonical',
+      price: 999,
+      stock: 999,
+      activeSubstance: 'Paracetamol',
+      concentration: '500 mg',
+      presentation: 'Caja con 20 tabletas',
+      metadata: { pharmacy: { dosageForm: 'Tableta' } }
+    });
+    laboratoryCatalog.list.mockResolvedValue([{
+      id: 'lab-canonical', name: 'Lab MUSE QA', syncStatus: 'synced', serverVersion: 1,
+      updatedAt: '2026-11-20T13:00:00.000Z'
+    }]);
+    const rpc = vi.fn().mockResolvedValue({
+      data: {
+        success: true,
+        updatedCount: 1,
+        skippedCount: 0,
+        reviewCount: 0,
+        staleCount: 0,
+        conflictCount: 0,
+        catalogRevision: 65,
+        results: [{ status: 'updated', publishedProductId: 'published-product-1' }]
+      },
+      error: null
+    });
+    const adminService = createEcommerceAdminService({
+      rpc,
+      isConfigured: () => true,
+      isOnline: () => true,
+      getLicenseDetails: () => ({ license_key: 'PRO-LICENSE', device_role: 'admin' }),
+      buildAuthContext: vi.fn().mockResolvedValue({
+        licenseKey: 'PRO-LICENSE', deviceFingerprint: 'device-1', securityToken: 'session-secret'
+      })
+    });
+    const service = createEcommerceCatalogSyncService({
+      getState: () => ({ ...adminState(), companyProfile: { business_type: ['farmacia'] } }),
+      getPortal: vi.fn().mockResolvedValue(portalResult()),
+      getPublishedProducts: vi.fn().mockResolvedValue({ success: true, products: [published('product-1', {
+        sourceRevision: `version:${legacySourceRevisionOrder}`,
+        sourceRevisionOrder: legacySourceRevisionOrder,
+        publicConfigurationMode: 'simple_override',
+        businessCapabilityStatus: 'compatible',
+        businessCapabilityReason: null,
+        wholesaleEnabled: true,
+        wholesaleTiers: [{ sourceTierRef: 'tier-1', minQuantity: 2, unitPrice: 20 }]
+      })] }),
+      syncBatch: adminService.syncPublishedCatalog,
+      localSource: localSource(new Map([['product-1', product]])),
+      outbox: outbox()
+    });
+
+    const result = await service.syncNow({ fullReconcile: true, reason: 'runtime-context-ready' });
+
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc.mock.calls[0][0]).toBe('ecommerce_admin_sync_published_catalog_v3');
+    expect(rpc.mock.calls[0][1]).toMatchObject({
+      p_expected_catalog_revision: 4,
+      p_projections: [expect.objectContaining({
+        publishedProductId: 'published-product-1',
+        sourceRevision: expect.stringMatching(/^version:/),
+        pharmacyDetailsOnly: true,
+        pharmacyDetails: {
+          laboratory: 'Lab MUSE QA', activeSubstance: 'Paracetamol',
+          concentration: '500 mg', dosageForm: 'Tableta', presentation: 'Caja con 20 tabletas'
+        },
+        fields: {
+          name: 'Public product-1', description: 'Descripción publicada',
+          category: 'Publicada', price: 25, image: null
+        },
+        stockSnapshot: 5,
+        sourceState: 'in_stock',
+        sourceAvailable: true,
+        configuration: null,
+        configurationSourceRevision: null,
+        publicConfigurationMode: 'simple_override',
+        businessCapabilityStatus: 'compatible',
+        wholesaleEnabled: true,
+        wholesaleTiers: [{ sourceTierRef: 'tier-1', minQuantity: 2, unitPrice: 20 }]
+      })]
+    });
+    expect(Number(rpc.mock.calls[0][1].p_projections[0].sourceRevision.slice('version:'.length)))
+      .toBeGreaterThan(legacySourceRevisionOrder);
+    expect(result).toMatchObject({ state: 'synced', catalogRevision: 65, reviewCount: 0 });
+  });
+
+  it('keeps an unconfirmed pharmacy laboratory pending and publishes only after Cloud confirmation', async () => {
+    const queue = outbox();
+    const product = local('product-1', { laboratoryId: 'lab-local' });
+    laboratoryCatalog.list.mockResolvedValue([{
+      id: 'lab-local', name: 'Nombre nuevo aún local', syncStatus: 'pending', serverVersion: 1,
+      updatedAt: '2026-12-03T12:00:00.000Z'
+    }]);
+    const syncBatch = vi.fn().mockResolvedValue(successResult(66));
+    const service = createEcommerceCatalogSyncService({
+      getState: () => ({ ...adminState(), companyProfile: { business_type: ['farmacia'] } }),
+      getPortal: vi.fn().mockResolvedValue(portalResult()),
+      getPublishedProducts: vi.fn().mockResolvedValue({ success: true, products: [published()] }),
+      syncBatch,
+      localSource: localSource(new Map([['product-1', product]])),
+      outbox: queue,
+      ...noTimer()
+    });
+
+    const pending = await service.syncNow({ fullReconcile: true, reason: 'laboratory-local-edit' });
+    expect(pending).toMatchObject({ state: 'pending', code: 'ECOMMERCE_CATALOG_LABORATORY_NOT_CONFIRMED' });
+    expect(syncBatch).not.toHaveBeenCalled();
+    expect(queue.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      productRefs: [], fullReconcile: true
+    }));
+
+    laboratoryCatalog.list.mockResolvedValueOnce([{
+      id: 'lab-local', name: 'Nombre nuevo confirmado', syncStatus: 'synced', serverVersion: 2,
+      updatedAt: '2026-12-03T12:01:00.000Z'
+    }]);
+    const accepted = await service.syncNow({ fullReconcile: true, reason: 'laboratory-cloud-confirmed' });
+    expect(syncBatch).toHaveBeenCalledTimes(1);
+    expect(syncBatch.mock.calls[0][0].projections[0].pharmacyDetails.laboratory)
+      .toBe('Nombre nuevo confirmado');
+    expect(accepted).toMatchObject({ state: 'synced', catalogRevision: 66 });
+  });
+
+  it('bounds recoverable retries and resumes when the Cloud laboratory confirmation arrives', async () => {
+    const queue = outbox();
+    queue.list.mockResolvedValue({
+      entries: [{ key: 'pending-lab-projection' }],
+      productRefs: ['product-1'],
+      fullReconcile: true
+    });
+    const scheduled = [];
+    const product = local('product-1', { laboratoryId: 'lab-local' });
+    laboratoryCatalog.list.mockResolvedValue([{
+      id: 'lab-local', name: 'Nombre aún local', syncStatus: 'pending', serverVersion: 1,
+      updatedAt: '2026-12-03T12:00:00.000Z'
+    }]);
+    const syncBatch = vi.fn().mockResolvedValue(successResult(67));
+    const service = createEcommerceCatalogSyncService({
+      getState: () => ({ ...adminState(), companyProfile: { business_type: ['farmacia'] } }),
+      getPortal: vi.fn().mockResolvedValue(portalResult()),
+      getPublishedProducts: vi.fn().mockResolvedValue({ success: true, products: [published()] }),
+      syncBatch,
+      localSource: localSource(new Map([['product-1', product]])),
+      outbox: queue,
+      setTimeoutFn: (callback, delay) => {
+        scheduled.push({ callback, delay });
+        return scheduled.length;
+      },
+      clearTimeoutFn: vi.fn(),
+      random: () => 0.5
+    });
+
+    await service.syncNow({ fullReconcile: true, reason: 'laboratory-local-edit' });
+    expect(scheduled.map((timer) => timer.delay)).toEqual([2_000]);
+
+    for (let retry = 0; retry < 5; retry += 1) {
+      scheduled[retry].callback();
+      await waitForCondition(() => queue.enqueue.mock.calls.length === retry + 2);
+    }
+    expect(scheduled.map((timer) => timer.delay)).toEqual([2_000, 5_000, 15_000, 30_000, 60_000]);
+    expect(queue.enqueue).toHaveBeenCalledTimes(6);
+    expect(service.getStatus()).toMatchObject({
+      state: 'pending', code: 'ECOMMERCE_CATALOG_LABORATORY_NOT_CONFIRMED'
+    });
+
+    laboratoryCatalog.list.mockResolvedValueOnce([{
+      id: 'lab-local', name: 'Nombre Cloud confirmado', syncStatus: 'synced', serverVersion: 2,
+      updatedAt: '2026-12-03T12:01:00.000Z'
+    }]);
+    const accepted = await service.scheduleSync({
+      fullReconcile: true, reason: 'laboratory-cloud-confirmed', immediate: true
+    });
+    expect(syncBatch).toHaveBeenCalledTimes(1);
+    expect(accepted).toMatchObject({ state: 'synced', catalogRevision: 67 });
+    expect(syncBatch.mock.calls[0][0].projections[0].pharmacyDetails.laboratory)
+      .toBe('Nombre Cloud confirmado');
   });
 });
 

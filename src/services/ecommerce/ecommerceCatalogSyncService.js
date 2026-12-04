@@ -28,6 +28,7 @@ const OUTBOX_RETRY_SENTINEL = '__lanzo_catalog_outbox_retry__';
 const MIN_RETRY_TIMER_MS = Math.min(...ecommerceCatalogSyncServiceInternals.RETRY_BACKOFF_MS) * 0.8;
 const INGREDIENTS_KEY = ecommercePublishedStockLocalSourceInternals.ENRICHED_INGREDIENTS_KEY;
 const MISSING_BATCH_SNAPSHOT_KEY = '__ecommerceBatchSnapshotMissing';
+const SOURCE_REVISION_RECORDS_KEY = '__ecommerceSourceRevisionRecords';
 
 const defaultSetTimeoutFn = (callback, delay) => globalThis.setTimeout(callback, delay);
 const defaultClearTimeoutFn = (handle) => globalThis.clearTimeout(handle);
@@ -163,6 +164,7 @@ const decorateProductForDependencySync = (product = {}) => {
 
   return {
     ...product,
+    [SOURCE_REVISION_RECORDS_KEY]: [product, ...ingredients],
     ...(dependencyRevision === null ? {} : { serverVersion: dependencyRevision }),
     ...(hasBatchManagedIngredient
       ? {
@@ -182,6 +184,13 @@ const decorateProductWithApparelVariants = ({ product = {}, batches = [] } = {})
 };
 
 const decorateBatchForDependencySync = (batch = {}) => {
+  const existingVersion = asText(
+    batch.serverVersion
+    ?? batch.server_version
+    ?? batch.syncVersion
+    ?? batch.sync_version
+  );
+  if (/^\d+(?:\.\d+)?$/.test(existingVersion)) return batch;
   const dependencyRevision = getRecordRevisionNumber(batch);
   if (dependencyRevision === null) return batch;
   return { ...batch, serverVersion: dependencyRevision };
@@ -317,6 +326,13 @@ const patchConfigurationProjections = (
   configurationsByProduct = new Map()
 ) => (
   asArray(projections).map((projection) => {
+    if (projection?.pharmacyDetailsOnly === true) {
+      return {
+        ...projection,
+        configuration: null,
+        configurationSourceRevision: null
+      };
+    }
     if (hasHiddenPublicConfiguration(projection)) {
       // Review-only publications must not keep sending hidden restaurant
       // modifiers through the automatic configuration writer.
@@ -468,6 +484,8 @@ export const createEcommerceCatalogSyncService = (options = {}) => {
         return;
       }
 
+      callback.markRetryStarted?.();
+
       if (retryMode === 'outbox') {
         void service.scheduleSync({
           productIds: [OUTBOX_RETRY_SENTINEL],
@@ -530,6 +548,7 @@ export const ecommerceCatalogSyncDependencyInternals = Object.freeze({
   getRawAvailableStock,
   markMissingBatchSnapshots,
   decorateProductForDependencySync,
+  SOURCE_REVISION_RECORDS_KEY,
   decorateProductWithApparelVariants,
   decorateBatchForDependencySync,
   createDependencyAwareLocalSource,
