@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CANONICAL_BUSINESS_TYPES } from '../../../utils/businessType';
 import { formatShelfLife } from '../../../services/products/productBatchSummary';
-import { buildProductCardDetailRows, resolveProductCardContext, resolveProductCardPresentation } from '../productCardPresentation';
+import {
+  buildProductCardDetailRows,
+  canDisplayOperationalProductExpiry,
+  resolveProductCardContext,
+  resolveProductCardPresentation,
+  shouldOfferProductWasteAction
+} from '../productCardPresentation';
 
 const RUBROS = Object.values(CANONICAL_BUSINESS_TYPES);
 const featureFlagsFor = (rubro) => ({
@@ -118,9 +124,9 @@ describe('product card presentation context', () => {
     const details = [
       ['farmacia', { rubroContext: 'farmacia', unit: 'pza', metadata: { pharmacy: { kind: 'medicine', fraction: 'VI', status: 'confirmed' } }, activeSubstance: 'Paracetamol' }, ['Principios activos', 'Clasificación sanitaria']],
       ['abarrotes', { rubroContext: 'abarrotes', saleType: 'bulk', unit: 'kg', barcode: '750001', conversionFactor: { enabled: true, purchaseUnit: 'caja', factor: 12 }, minStock: 2, maxStock: 20 }, ['Modo de venta', 'Presentación de compra', 'Conversión', 'Código de barras', 'Existencias mínimas']],
-      ['hardware', { rubroContext: 'hardware', saleType: 'unit', unit: 'mt', sku: 'FER-1', barcode: '750002', location: 'Pasillo 3' }, ['SKU', 'Modo de venta', 'Ubicación']],
+      ['hardware', { rubroContext: 'hardware', saleType: 'unit', unit: 'mt', sku: 'FER-1', barcode: '750002', location: 'Pasillo 3' }, ['Modo de venta', 'Ubicación']],
       ['verduleria/fruteria', { rubroContext: 'verduleria/fruteria', saleType: 'bulk', unit: 'kg', conservation: 'Refrigerar', expirationMode: 'SHELF_LIFE', shelfLifeValue: 4, shelfLifeUnit: 'weeks' }, ['Modo de venta', 'Conservación', 'Vida útil']],
-      ['apparel', { rubroContext: 'apparel', sku: 'CAM-1', hasVariants: true }, ['SKU', 'Tallas', 'Colores', 'Combinaciones registradas']],
+      ['apparel', { rubroContext: 'apparel', sku: 'CAM-1', hasVariants: true }, ['Tallas', 'Colores', 'Combinaciones completas']],
       ['food_service', { rubroContext: 'food_service', restaurantType: 'dish', recipe: [{ ingredientId: 'rice', quantity: 1 }], printStation: 'Cocina', prepTime: 8 }, ['Tipo de producto', 'Estado de receta', 'Estación de preparación', 'Tiempo de preparación']],
       ['otro', { rubroContext: 'otro', unit: 'pza', barcode: '750003' }, ['Unidad de venta', 'Código de barras']]
     ];
@@ -133,6 +139,9 @@ describe('product card presentation context', () => {
       const { rows } = rowsFor(product, activeRubros, batchSummary);
       const actualLabels = rows.map(({ label }) => label);
       labels.forEach((label) => expect(actualLabels, `${rubro}: ${label}`).toContain(label));
+      if (['hardware', 'apparel'].includes(rubro)) {
+        expect(actualLabels, `${rubro}: SKU se presenta únicamente en la cabecera`).not.toContain('SKU');
+      }
       if (rubro === 'hardware') expect(rows.find(({ label }) => label === 'Modo de venta')?.value).toBe('Por medida · m');
       if (rubro !== 'farmacia') expect(actualLabels).not.toContain('Principios activos');
     });
@@ -141,5 +150,56 @@ describe('product card presentation context', () => {
   it('does not infer a restaurant type when the persisted product fields do not identify it', () => {
     const { rows } = rowsFor({ rubroContext: 'food_service', productType: 'sellable' }, ['food_service']);
     expect(rows.map(({ label }) => label)).not.toContain('Tipo de producto');
+  });
+
+  it('keeps usable classified medicine expiry independent from an ambiguous or incompatible visual context', () => {
+    const product = {
+      rubroContext: 'farmacia',
+      expiryDate: '2026-08-20',
+      metadata: { pharmacy: { kind: 'medicine', status: 'pending' } }
+    };
+    const expiryState = { expiryDate: '2026-08-20', status: 'valid' };
+
+    expect(canDisplayOperationalProductExpiry(product, expiryState, {
+      activeRubros: ['farmacia', 'abarrotes'],
+      getFeaturesForRubro: getFeaturesForActiveRubro(['farmacia', 'abarrotes'])
+    })).toBe(true);
+    expect(canDisplayOperationalProductExpiry(product, expiryState, {
+      activeRubros: ['apparel'],
+      getFeaturesForRubro: getFeaturesForActiveRubro(['apparel'])
+    })).toBe(true);
+  });
+
+  it('requires an applicable expiry policy and does not revive residual clothing dates', () => {
+    const expiryState = { expiryDate: '2026-08-20', status: 'expired' };
+    const activeGroceries = {
+      activeRubros: ['abarrotes'],
+      getFeaturesForRubro: getFeaturesForActiveRubro(['abarrotes'])
+    };
+    const activeApparel = {
+      activeRubros: ['apparel'],
+      getFeaturesForRubro: getFeaturesForActiveRubro(['apparel'])
+    };
+
+    expect(canDisplayOperationalProductExpiry({ expirationMode: 'NONE' }, expiryState, activeGroceries)).toBe(false);
+    expect(canDisplayOperationalProductExpiry({ expirationMode: 'STRICT' }, expiryState, activeGroceries)).toBe(true);
+    expect(canDisplayOperationalProductExpiry({ rubroContext: 'apparel', expirationMode: 'STRICT' }, expiryState, activeApparel)).toBe(false);
+    expect(canDisplayOperationalProductExpiry({ rubroContext: 'apparel', expirationMode: 'NONE' }, expiryState, activeApparel)).toBe(false);
+  });
+
+  it('allows waste for an ambiguous recipe-backed restaurant product only with active restaurant capability', () => {
+    const product = { recipe: [{ ingredientId: 'rice', quantity: 1 }] };
+    const activeRubros = ['food_service', 'abarrotes'];
+    const getFeaturesForRubro = getFeaturesForActiveRubro(activeRubros);
+    const presentation = resolveProductCardPresentation(product, { activeRubros, getFeaturesForRubro });
+
+    expect(presentation.isAmbiguous).toBe(true);
+    expect(presentation.canDisplayWaste).toBe(false);
+    expect(shouldOfferProductWasteAction(product, presentation, { activeRubros, getFeaturesForRubro })).toBe(true);
+    expect(shouldOfferProductWasteAction({ ...product, recipe: [] }, presentation, { activeRubros, getFeaturesForRubro })).toBe(false);
+    expect(shouldOfferProductWasteAction(product, presentation, {
+      activeRubros: ['abarrotes', 'apparel'],
+      getFeaturesForRubro: getFeaturesForActiveRubro(['abarrotes', 'apparel'])
+    })).toBe(false);
   });
 });

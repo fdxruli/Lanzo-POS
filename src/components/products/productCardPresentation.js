@@ -4,6 +4,10 @@ import { hasInventoryRecipe } from '../../services/inventory/inventoryEntryEligi
 import { getProductRubroConfig } from './form-v2/config/productRubroConfig';
 import { getProductUnitShortLabel, normalizePurchaseUnit, resolveProductSaleUnit } from '../../utils/productUnitConfiguration';
 import { getPharmacyProductSearchSummary } from '../../services/pharmacy/pharmacyProductSearch';
+import { getProductExpirationMode } from '../../utils/expirationPolicy';
+
+const EXPIRATION_MODES = new Set(['STRICT', 'SHELF_LIFE']);
+const USABLE_EXPIRY_STATUSES = new Set(['expired', 'expires_today', 'valid']);
 
 const RESTAURANT_TYPES = new Set(['dish', 'drink', 'ready', 'ingredient']);
 const RESTAURANT_TYPE_LABELS = {
@@ -65,6 +69,48 @@ export const resolveProductCardContext = (product = {}, activeRubros = []) => {
   return { rubro: null, source: 'common', isAmbiguous: true };
 };
 
+export const canDisplayOperationalProductExpiry = (
+  product = {},
+  expiryState = null,
+  { activeRubros = [], getFeaturesForRubro } = {}
+) => {
+  if (!expiryState?.expiryDate || !USABLE_EXPIRY_STATUSES.has(expiryState.status)) return false;
+
+  const pharmacy = getPharmacyClassification(product);
+  if (pharmacy.recorded && pharmacy.kind === 'medicine') return true;
+
+  const expirationMode = String(getProductExpirationMode(product)).toUpperCase();
+  if (!EXPIRATION_MODES.has(expirationMode)) return false;
+
+  const context = resolveProductCardContext(product, activeRubros);
+  if (context.rubro === CANONICAL_BUSINESS_TYPES.APPAREL) return false;
+
+  return normalizeBusinessTypes(activeRubros, null).some((rubro) => (
+    getProductRubroConfig(rubro)?.supports?.expiry === true
+      && typeof getFeaturesForRubro === 'function'
+      && getFeaturesForRubro(rubro)?.hasExpiry === true
+  ));
+};
+
+export const shouldOfferProductWasteAction = (
+  product = {},
+  presentation = {},
+  { activeRubros = [], getFeaturesForRubro } = {}
+) => {
+  if (presentation.canDisplayWaste) return true;
+
+  const context = resolveProductCardContext(product, activeRubros);
+  if (!context.isAmbiguous || typeof getFeaturesForRubro !== 'function') return false;
+
+  const activeRestaurant = normalizeBusinessTypes(activeRubros, null)
+    .includes(CANONICAL_BUSINESS_TYPES.FOOD_SERVICE);
+  const restaurantFeatures = activeRestaurant
+    ? getFeaturesForRubro(CANONICAL_BUSINESS_TYPES.FOOD_SERVICE)
+    : null;
+
+  return restaurantFeatures?.hasWaste === true && hasInventoryRecipe(product);
+};
+
 export const resolveProductCardPresentation = (
   product = {},
   { activeRubros = [], getFeaturesForRubro } = {}
@@ -124,6 +170,7 @@ export const buildProductCardDetailRows = ({
   presentation = {},
   batchSummary = null,
   isTracked = false,
+  showSaleUnit = true,
   expiryDateLabel = null,
   recommendedDateLabel = null,
   shelfLife = null,
@@ -144,7 +191,7 @@ export const buildProductCardDetailRows = ({
     }
   };
 
-  if (rubro !== CANONICAL_BUSINESS_TYPES.APPAREL && saleUnitLabel) {
+  if (rubro !== CANONICAL_BUSINESS_TYPES.APPAREL && saleUnitLabel && showSaleUnit) {
     add('Unidad de venta', saleUnitLabel, 'commercial');
   }
 
@@ -202,8 +249,6 @@ export const buildProductCardDetailRows = ({
       add('Conversión', `1 ${purchaseUnit} = ${formatCount(conversionFactor)} ${saleUnitLabel}`, 'supply');
     }
 
-    const sku = textValue(product.sku);
-    if (rubro === CANONICAL_BUSINESS_TYPES.HARDWARE && presentation.canDisplaySKU) add('SKU', sku, 'commercial');
     add('Código de barras', textValue(product.barcode || product.barcode_key), 'commercial');
     add('Ubicación', textValue(product.location), 'supply');
 
@@ -232,17 +277,16 @@ export const buildProductCardDetailRows = ({
     add('Conservación', conservation, 'product');
     add('Código de barras', textValue(product.barcode || product.barcode_key), 'commercial');
   } else if (rubro === CANONICAL_BUSINESS_TYPES.APPAREL) {
-    const sku = textValue(product.sku);
-    if (presentation.canDisplaySKU) add('SKU', sku, 'commercial');
-
     if (presentation.canDisplayVariants) {
       const sizes = Array.isArray(batchSummary?.variantSizes) ? batchSummary.variantSizes : [];
       const colors = Array.isArray(batchSummary?.variantColors) ? batchSummary.variantColors : [];
-      const variantCount = Number(batchSummary?.variantCount) || 0;
+      const variantCount = Number(batchSummary?.completeVariantCount ?? batchSummary?.variantCount) || 0;
+      const partialVariantCount = Number(batchSummary?.partialVariantCount) || 0;
       if (sizes.length > 0) add('Tallas', sizes.join(', '), 'variants');
       if (colors.length > 0) add('Colores', colors.join(', '), 'variants');
-      if (variantCount > 0) add('Combinaciones registradas', formatCount(variantCount), 'variants');
-      else if (product.hasVariants === true || product.has_variants === true) {
+      if (variantCount > 0) add('Combinaciones completas', formatCount(variantCount), 'variants');
+      if (partialVariantCount > 0) add('Registros históricos parciales', formatCount(partialVariantCount), 'variants');
+      else if (variantCount === 0 && (product.hasVariants === true || product.has_variants === true)) {
         add('Variantes', 'Configuradas; combinaciones no disponibles en esta lectura', 'variants');
       }
     }

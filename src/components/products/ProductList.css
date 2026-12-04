@@ -604,56 +604,56 @@
 }
 
 @container product-card (max-width: 22rem) {
-  .product-card-header {
+  .product-list-container .product-inventory-card .product-card-header {
     grid-template-columns: 3rem minmax(0, 1fr);
     gap: 8px;
   }
 
-  .product-card-image {
+  .product-list-container .product-inventory-card .product-card-image {
     width: 3rem;
     height: 3rem;
   }
 
-  .product-card-metrics {
+  .product-list-container .product-inventory-card .product-card-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     row-gap: 10px;
   }
 
-  .product-card-metric:nth-child(3) {
+  .product-list-container .product-inventory-card .product-card-metric:nth-child(3) {
     grid-column: 1 / -1;
     padding: 8px 0 0;
     border-top: 1px solid var(--ui-border-color);
     border-left: 0;
   }
 
-  .product-context-details {
+  .product-list-container .product-inventory-card .product-context-details {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .product-card-actions {
+  .product-list-container .product-inventory-card .product-card-actions {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .product-card-primary-action,
-  .product-card-secondary-actions,
-  .product-card-more {
+  .product-list-container .product-inventory-card .product-card-primary-action,
+  .product-list-container .product-inventory-card .product-card-secondary-actions,
+  .product-list-container .product-inventory-card .product-card-more {
     grid-column: 1;
     grid-row: auto;
     width: 100%;
   }
 
-  .product-card-primary-action .product-card-action,
-  .product-card-secondary-actions .product-card-action {
+  .product-list-container .product-inventory-card .product-card-primary-action .product-card-action,
+  .product-list-container .product-inventory-card .product-card-secondary-actions .product-card-action {
     flex: 1 1 100%;
     width: 100%;
   }
 
-  .product-card-more summary {
+  .product-list-container .product-inventory-card .product-card-more summary {
     justify-content: flex-start;
     width: 100%;
   }
 
-  .product-card-more-panel {
+  .product-list-container .product-inventory-card .product-card-more-panel {
     right: 0;
     left: 0;
     width: auto;

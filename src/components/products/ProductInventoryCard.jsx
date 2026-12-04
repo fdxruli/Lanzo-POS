@@ -57,7 +57,8 @@ export default function ProductInventoryCard({
   const canReceive = isTracked && canManageInventory && canAddInventoryEntry(product);
   const hasVariants = presentation.rubro === 'apparel'
     && presentation.canDisplayVariants
-    && (product.hasVariants === true || product.has_variants === true || Number(presentation.variantCount) > 0);
+    && (product.hasVariants === true || product.has_variants === true
+      || Number(presentation.variantRecordCount) > 0 || Number(presentation.variantCount) > 0);
   const canManageVariants = hasVariants && canManageInventory && typeof onManageBatches === 'function';
   const primaryKind = isMedicine && canReceive
     ? 'medicine-receipt'

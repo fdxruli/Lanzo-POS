@@ -24,7 +24,12 @@ import {
 import ProductInventoryCard from './ProductInventoryCard';
 import IndividualProductRecoveryDialog from './IndividualProductRecoveryDialog';
 import usePharmacyLaboratoryCatalog from '../../hooks/usePharmacyLaboratoryCatalog';
-import { buildProductCardDetailRows, resolveProductCardPresentation } from './productCardPresentation';
+import {
+  buildProductCardDetailRows,
+  canDisplayOperationalProductExpiry,
+  resolveProductCardPresentation,
+  shouldOfferProductWasteAction
+} from './productCardPresentation';
 import './ProductList.css';
 
 // --- ICONOS SVG REUTILIZABLES ---
@@ -494,7 +499,10 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                 activeRubros: features.activeRubros || [],
                 getFeaturesForRubro: features.getFeaturesForRubro
               }),
-              variantCount: batchSummary?.variantCount || 0
+              variantCount: batchSummary?.variantCount || 0,
+              completeVariantCount: batchSummary?.completeVariantCount || 0,
+              partialVariantCount: batchSummary?.partialVariantCount || 0,
+              variantRecordCount: batchSummary?.variantRecordCount || 0
             };
             const pharmacy = getPharmacyClassification(item);
             const isMedicine = pharmacy.recorded && pharmacy.kind === 'medicine';
@@ -502,8 +510,12 @@ export default function ProductList({ products, categories = [], isLoading, onEd
             const laboratoryRecord = laboratoryId ? laboratoriesById.get(String(laboratoryId)) : null;
             const storedLaboratoryName = String(item.laboratory || item.laboratorio || '').trim();
             const margin = calculateMargin(item.price, item.cost, item.metadata?.catalog_cost_recorded);
-            const displayExpiry = presentation.canDisplayExpiry && isTracked;
-            const expiryAlert = displayExpiry && (expiry.isNearingExpiry || expiry.isExpired);
+            const operationalExpiryApplies = canDisplayOperationalProductExpiry(item, expiry, {
+              activeRubros: features.activeRubros || [],
+              getFeaturesForRubro: features.getFeaturesForRubro
+            });
+            const displayExpiry = presentation.canDisplayExpiry && operationalExpiryApplies && isTracked;
+            const expiryAlert = operationalExpiryApplies && isTracked && (expiry.isNearingExpiry || expiry.isExpired);
             const alerts = [];
 
             if (expiryAlert) {
@@ -525,6 +537,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
               presentation,
               batchSummary,
               isTracked,
+              showSaleUnit: !isTracked || !stockIsUsable,
               expiryDateLabel: displayExpiry ? formatDate(expiry.expiryDate) : null,
               recommendedDateLabel: displayExpiry ? formatDate(batchSummary?.nearestAlertTargetDate) : null,
               shelfLife: displayExpiry ? shelfLife : null,
@@ -553,7 +566,10 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                 canManageInventory={canManageInventory}
                 canDeleteProducts={canDeleteProducts}
                 canEditInactive={isPharmacyBusiness}
-                canWaste={presentation.canDisplayWaste && canManageInventory && isActive}
+                canWaste={shouldOfferProductWasteAction(item, presentation, {
+                  activeRubros: features.activeRubros || [],
+                  getFeaturesForRubro: features.getFeaturesForRubro
+                }) && canManageInventory && isActive}
                 showRecovery={!reviewOnly && isActive && canManageProducts && (
                   item.syncStatus !== 'synced' || !item.serverVersion || !item.lastSyncedAt
                 )}

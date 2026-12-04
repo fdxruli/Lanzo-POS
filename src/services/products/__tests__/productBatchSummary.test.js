@@ -29,13 +29,17 @@ describe('product batch summaries', () => {
       { id: 'm-blue', isActive: true, attributes: { talla: 'M', color: 'Azul' } },
       { id: 's-red', isActive: true, attributes: { talla: 'S', color: 'Rojo' } },
       { id: 'partial', isActive: true, attributes: { talla: 'L' } },
+      { id: 'partial-color', isActive: true, attributes: { color: 'Negro' } },
       { id: 'inactive', isActive: false, attributes: { talla: 'XL', color: 'Negro' } }
     ], now);
 
     expect(summary).toMatchObject({
       variantCount: 2,
-      variantSizes: ['M', 'S'],
-      variantColors: ['Azul', 'Rojo']
+      completeVariantCount: 2,
+      partialVariantCount: 2,
+      variantRecordCount: 4,
+      variantSizes: ['L', 'M', 'S'],
+      variantColors: ['Azul', 'Negro', 'Rojo']
     });
   });
 

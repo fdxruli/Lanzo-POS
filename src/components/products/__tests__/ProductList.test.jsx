@@ -246,7 +246,8 @@ describe('ProductList batch-backed grocery details', () => {
     expect(screen.getByText(/Caduca en \d+ días/)).toBeInTheDocument();
     expect(screen.getByText('Vida útil')).toBeInTheDocument();
     expect(screen.getByText('4 semanas')).toBeInTheDocument();
-    expect(screen.getByText('kg')).toBeInTheDocument();
+    expect(screen.getByText('12 kg')).toBeInTheDocument();
+    expect(screen.queryByText('Unidad de venta')).not.toBeInTheDocument();
   });
 
   it('filters database search results by category and state at the same time', async () => {
@@ -521,6 +522,43 @@ describe('ProductList contextual cards', () => {
     expect(within(card()).getByText('Código de barras')).toBeInTheDocument();
   });
 
+  it('preserves a legacy medicine expiry alert through ambiguous context and a pharmacy-to-grocery change', () => {
+    const expiryDate = new Date(Date.now() + (24 * 60 * 60 * 1000)).toISOString().slice(0, 10);
+    const product = {
+      id: 'legacy-medicine-expiry',
+      name: 'Medicamento heredado',
+      isActive: true,
+      trackStock: true,
+      stock: 4,
+      expiryDate,
+      metadata: { pharmacy: { kind: 'medicine', status: 'pending' } }
+    };
+    mocks.activeRubros = ['farmacia', 'apparel'];
+    const view = render(<ProductList products={[product]} categories={[]} isLoading={false} />);
+    const card = () => screen.getByRole('article');
+
+    expect(within(card()).getByRole('alert')).toHaveTextContent(/Caduca en \d+ días/);
+    expect(within(card()).queryByText('Próxima caducidad')).not.toBeInTheDocument();
+
+    mocks.activeRubros = ['abarrotes'];
+    view.rerender(<ProductList products={[{ ...product, rubroContext: 'farmacia' }]} categories={[]} isLoading={false} />);
+    expect(within(card()).getByRole('alert')).toHaveTextContent(/Caduca en \d+ días/);
+    expect(within(card()).getByText('Próxima caducidad')).toBeInTheDocument();
+  });
+
+  it('does not show residual expiry dates for apparel without an applicable visual or operational policy', () => {
+    const yesterday = new Date(Date.now() - (24 * 60 * 60 * 1000)).toISOString().slice(0, 10);
+    mocks.activeRubros = ['apparel'];
+    render(<ProductList products={[
+      { id: 'apparel-none', name: 'Prenda con fecha residual', rubroContext: 'apparel', isActive: true, trackStock: true, stock: 2, expirationMode: 'NONE', expiryDate: yesterday },
+      { id: 'apparel-strict', name: 'Prenda con política incompatible', rubroContext: 'apparel', isActive: true, trackStock: true, stock: 2, expirationMode: 'STRICT', expiryDate: yesterday }
+    ]} categories={[]} isLoading={false} />);
+
+    expect(screen.queryByText('Próxima caducidad')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Caducado|Caduca en/)).not.toBeInTheDocument();
+    expect(screen.queryByText(`${yesterday.slice(8, 10)}/${yesterday.slice(5, 7)}/${yesterday.slice(0, 4)}`)).not.toBeInTheDocument();
+  });
+
   it('distinguishes unknown, zero, committed and untracked inventory', () => {
     render(<ProductList products={[
       { id: 'unknown-stock', name: 'Stock desconocido', trackStock: true, unit: 'pza', isActive: true },
@@ -545,7 +583,9 @@ describe('ProductList contextual cards', () => {
     mocks.activeRubros = ['apparel'];
     mocks.queryBatchesByProductIdsAndActive.mockResolvedValue([
       { id: 'variant-a', productId: 'shirt', isActive: true, attributes: { talla: 'M', color: 'Azul' } },
-      { id: 'variant-b', productId: 'shirt', isActive: true, attributes: { talla: 'S', color: 'Rojo' } }
+      { id: 'variant-b', productId: 'shirt', isActive: true, attributes: { talla: 'S', color: 'Rojo' } },
+      { id: 'legacy-size', productId: 'shirt', isActive: true, attributes: { talla: 'L' } },
+      { id: 'legacy-color', productId: 'shirt', isActive: true, attributes: { color: 'Negro' } }
     ]);
     render(<ProductList products={[{
       id: 'shirt', name: 'Camisa', rubroContext: 'apparel', hasVariants: true, trackStock: true,
@@ -553,13 +593,37 @@ describe('ProductList contextual cards', () => {
     }]} categories={[]} isLoading={false} canManageInventory onManageBatches={onManageBatches} />);
 
     await waitFor(() => expect(mocks.queryBatchesByProductIdsAndActive).toHaveBeenCalledWith(['shirt']));
-    expect(await screen.findByText('M, S')).toBeInTheDocument();
-    expect(screen.getByText('Azul, Rojo')).toBeInTheDocument();
-    expect(screen.getByText('Combinaciones registradas')).toBeInTheDocument();
+    const card = screen.getByRole('article');
+    expect(await within(card).findByText('L, M, S')).toBeInTheDocument();
+    expect(within(card).getByText('Azul, Negro, Rojo')).toBeInTheDocument();
+    expect(within(card).getByText('Combinaciones completas')).toBeInTheDocument();
+    expect(within(card).getByText('Registros históricos parciales')).toBeInTheDocument();
+    expect(within(card).getAllByText('SKU: CAM-01')).toHaveLength(1);
+    expect(within(card).queryByText('SKU', { exact: true })).not.toBeInTheDocument();
+    expect(within(card).queryByText('CAM-01', { exact: true })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Ver variantes' }));
     expect(onManageBatches).toHaveBeenCalledWith('shirt');
     expect(screen.queryByRole('button', { name: 'Lotes e historial' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '＋ Agregar existencia' })).toBeInTheDocument();
+  });
+
+  it('keeps authorized waste available to an ambiguous recipe product without bypassing permission or review gates', () => {
+    const recipeProduct = {
+      id: 'legacy-recipe', name: 'Platillo heredado', isActive: true, trackStock: true, stock: 3,
+      recipe: [{ ingredientId: 'rice', quantity: 1 }]
+    };
+    mocks.activeRubros = ['food_service', 'abarrotes'];
+    const view = render(<ProductList products={[recipeProduct]} categories={[]} isLoading={false} canManageInventory />);
+    expect(screen.getByRole('button', { name: 'Merma' })).toBeInTheDocument();
+
+    view.rerender(<ProductList products={[{ ...recipeProduct, isActive: false }]} categories={[]} isLoading={false} canManageInventory />);
+    expect(screen.queryByRole('button', { name: 'Merma' })).not.toBeInTheDocument();
+
+    view.rerender(<ProductList products={[recipeProduct]} categories={[]} isLoading={false} canManageInventory={false} />);
+    expect(screen.queryByRole('button', { name: 'Merma' })).not.toBeInTheDocument();
+
+    view.rerender(<ProductList products={[recipeProduct]} categories={[]} isLoading={false} canManageInventory reviewOnly />);
+    expect(screen.queryByRole('button', { name: 'Merma' })).not.toBeInTheDocument();
   });
 
   it('keeps destructive and status actions in an accessible menu with Escape and focus restoration', () => {
