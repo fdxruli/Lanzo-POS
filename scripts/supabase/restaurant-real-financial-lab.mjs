@@ -265,6 +265,8 @@ if (process.argv.includes('--loy-reservation-conversion')) {
   const variants = model.indexOf('create table if not exists public.ecommerce_published_product_variants');
   const holds = await readFile(join(migrations, '20260910075733_ecommerce_phase3_fulfillment_reservation_hold_r1.sql'), 'utf8');
   const conversion = await readFile(join(migrations, '20260713061218_ecom_orders_2_3_pos_preparation_fulfillment_sync.sql'), 'utf8');
+  const orderStatus = await readFile(join(migrations, '20260713002329_ecom_orders_2_conversion_independence_hardening.sql'), 'utf8');
+  const lifecycle = await readFile(join(migrations, '20260829024753_ecom_order_lifecycle_stabilization_v1.sql'), 'utf8');
   const errors = await readFile(join(migrations, '20260713011641_ecom_orders_2_1_terminal_fulfillment_policy.sql'), 'utf8');
   const notifications = await readFile(join(migrations, '20260710174725_ecom_rpc_2_order_management.sql'), 'utf8');
   const draft = await readFile(join(migrations, '20260711024125_ecom_pos_1_prepare_order_draft.sql'), 'utf8');
@@ -303,6 +305,9 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     definition(errors,'ecommerce_order_fulfillment_terminal_v1'),
     definition(fulfillmentState,'ecommerce_initialize_order_fulfillment_v1'),
     definition(fulfillmentState,'ecommerce_record_initial_fulfillment_v1'),
+    definition(orderStatus,'ecommerce_order_public_status_v1'),
+    definition(lifecycle,'ecommerce_order_payment_registered_v1'),
+    definition(lifecycle,'ecommerce_fulfillment_public_json_v1'),
     definition(holds,'ecommerce_fulfillment_hold_minutes'),
     ...['ecommerce_reserve_order_item_stock', 'ecommerce_hold_order_reservations_for_fulfillment',
       'ecommerce_revalidate_order_stock_for_fulfillment', 'ecommerce_finalize_order_stock_reservations',
