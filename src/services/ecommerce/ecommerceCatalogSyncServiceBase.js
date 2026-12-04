@@ -63,9 +63,6 @@ const RETRYABLE_CODES = new Set([
   '08007',
   '08P01'
 ]);
-const PUBLIC_SOURCE_STATES = new Set([
-  'source_missing', 'inactive_source', 'unverified', 'not_tracked', 'in_stock', 'out_of_stock'
-]);
 const PERMANENT_CONFIGURATION_CODES = new Set([
   'ECOMMERCE_CONFIGURATION_INVALID',
   'ECOMMERCE_CONFIGURATION_OPTION_LIMIT_EXCEEDED',
@@ -150,67 +147,80 @@ const compareVersionNumbers = (left, right) => {
     .localeCompare(rightFraction.padEnd(fractionLength, '0'));
 };
 
-const normalizeSourceRevision = (product = {}, relatedRecords = []) => {
+const normalizeSourceRevision = (
+  product = {},
+  relatedRecords = [],
+  { preferVersions = false } = {}
+) => {
   const records = [product, ...relatedRecords].filter(Boolean);
-  const values = [];
-  let versionCount = 0;
-  let timestampCount = 0;
-  for (const record of records) {
-    const version = normalizeVersionNumber(
+  const versions = records
+    .map((record) => normalizeVersionNumber(
       record.serverVersion
       ?? record.server_version
       ?? record.syncVersion
       ?? record.sync_version
-    );
-    const timestampValue = Date.parse(asText(
+    ))
+    .filter((value) => value !== null)
+    .sort(compareVersionNumbers);
+  const timestamps = records
+    .map((record) => Date.parse(asText(
       record.updatedAt
       ?? record.updated_at
       ?? record.lastModified
       ?? record.last_modified
       ?? ''
-    ));
-    const hasTimestamp = Number.isSafeInteger(timestampValue) && timestampValue > 0;
-    if (hasTimestamp) {
-      values.push(String(timestampValue));
-      timestampCount += 1;
-    }
-    if (version !== null && !(hasTimestamp && normalizeVersionNumber(String(timestampValue)) === version)) {
-      values.push(version);
-      versionCount += 1;
-    }
-  }
-  if (values.length > 0) {
-    const scale = Math.max(...values.map((value) => value.split('.')[1]?.length || 0));
-    const total = values.reduce((sum, value) => {
-      const [integerPart, fractionPart = ''] = value.split('.');
-      return sum + BigInt(`${integerPart}${fractionPart.padEnd(scale, '0')}`);
-    }, 0n).toString().padStart(scale + 1, '0');
-    const normalizedTotal = scale === 0
-      ? total
-      : `${total.slice(0, -scale)}.${total.slice(-scale)}`.replace(/\.?0+$/, '');
-    if (records.length === 1 && versionCount === 0 && timestampCount === 1) {
-      return `timestamp:${values[0]}`;
-    }
-    if (records.length === 1 && versionCount === 1 && timestampCount === 0) {
-      return `version:${values[0]}`;
-    }
-    return `version:${normalizedTotal}`;
-  }
+    )))
+    .filter((value) => Number.isSafeInteger(value) && value > 0);
 
-  const opaque = records
-    .map((record) => asText(
-      record.serverVersion
-      ?? record.server_version
-      ?? record.syncVersion
-      ?? record.sync_version
-      ?? record.updatedAt
-      ?? record.updated_at
-      ?? record.lastModified
-      ?? record.last_modified
-    ))
-    .find(Boolean);
+  // Keep batch/product timestamps live for ordinary commercial projections.
+  // Pharmacy uses the established version-first commercial order, while its
+  // product/laboratory freshness is checked independently by Cloud below.
+  if (preferVersions && versions.length > 0) return `version:${versions.at(-1)}`;
+  if (timestamps.length > 0) {
+    return versions.length > 0
+      ? `version:${Math.max(...timestamps)}`
+      : `timestamp:${Math.max(...timestamps)}`;
+  }
+  if (versions.length > 0) return `version:${versions.at(-1)}`;
+
+  const opaque = asText(
+    product.serverVersion
+    ?? product.server_version
+    ?? product.syncVersion
+    ?? product.sync_version
+    ?? product.updatedAt
+    ?? product.updated_at
+    ?? product.lastModified
+    ?? product.last_modified
+  );
   return opaque ? `opaque:${opaque.slice(0, 140)}` : null;
 };
+
+const normalizeCanonicalRecordRevision = (record = {}) => {
+  const version = normalizeVersionNumber(
+    record.serverVersion
+    ?? record.server_version
+    ?? record.syncVersion
+    ?? record.sync_version
+  );
+  if (version !== null && compareVersionNumbers(version, '0') > 0) return `version:${version}`;
+  const timestamp = Date.parse(asText(
+    record.updatedAt
+    ?? record.updated_at
+    ?? record.lastModified
+    ?? record.last_modified
+    ?? ''
+  ));
+  return Number.isSafeInteger(timestamp) && timestamp > 0
+    ? `timestamp:${timestamp}`
+    : null;
+};
+
+const normalizePharmacySourceRevision = (product = {}, laboratory = null) => ({
+  productRevision: normalizeCanonicalRecordRevision(product),
+  laboratoryId: asText(product.laboratoryId ?? product.laboratory_id) || null,
+  laboratoryRevision: laboratory ? normalizeCanonicalRecordRevision(laboratory) : null
+});
 
 const getPublicImage = (product = {}) => {
   const value = asText(product.imageUrl || product.image_url || product.image);
@@ -255,7 +265,7 @@ const buildProjection = ({
   profile,
   businessTypes,
   laboratoryRecord = null,
-  pharmacyDetailsOnly = false
+  pharmacySourceRevision = undefined
 }) => {
   const fields = {};
 
@@ -306,65 +316,30 @@ const buildProjection = ({
         businessTypes: businessTypes ?? profile?.business_type
       })
     : null;
-  const pharmacyOnly = pharmacyDetailsOnly === true;
-  if (pharmacyOnly && (
-    !PUBLIC_SOURCE_STATES.has(asText(publishedProduct.sourceState))
-    || ![true, false, null].includes(publishedProduct.sourceAvailable)
-    || !(publishedProduct.stockSnapshot === null
-      || (Number.isFinite(Number(publishedProduct.stockSnapshot)) && Number(publishedProduct.stockSnapshot) >= 0))
-  )) {
-    const error = new Error('La publicación no contiene una proyección comercial completa para reconciliar farmacia.');
-    error.code = 'ECOMMERCE_CATALOG_PUBLISHED_PROJECTION_INCOMPLETE';
-    throw error;
-  }
-
-  const pharmacyOnlyFields = Object.fromEntries([
-    ['name', 'publicName'],
-    ['description', 'publicDescription'],
-    ['category', 'categoryName'],
-    ['price', 'price'],
-    ['image', 'imageUrl']
-  ].filter(([, publishedField]) => Object.prototype.hasOwnProperty.call(publishedProduct, publishedField))
-    .map(([projectionField, publishedField]) => [projectionField, publishedProduct[publishedField]]));
-
   return {
     publishedProductId: asText(publishedProduct.id),
     localProductRef: asText(publishedProduct.localProductRef),
     sourceRevision: localProduct ? sourceRevision : null,
-    sourceState: pharmacyOnly ? publishedProduct.sourceState : evaluation.status,
-    sourceAvailable: pharmacyOnly
-      ? publishedProduct.sourceAvailable
-      : statusToSourceAvailability(evaluation.status),
-    stockSnapshot: pharmacyOnly
-      ? publishedProduct.stockSnapshot
-      : (hasConfirmedStock ? Math.max(0, Number(stockValue)) : null),
-    fields: pharmacyOnly ? pharmacyOnlyFields : fields,
+    sourceState: evaluation.status,
+    sourceAvailable: statusToSourceAvailability(evaluation.status),
+    stockSnapshot: hasConfirmedStock ? Math.max(0, Number(stockValue)) : null,
+    fields,
     pharmacyDetails,
-    configuration: pharmacyOnly ? null : configuration,
-    configurationSourceRevision: pharmacyOnly ? null : configurationSourceRevision,
-    businessCapabilityStatus: pharmacyOnly
-      ? (publishedProduct.businessCapabilityStatus ?? null)
-      : (businessPolicy?.status ?? null),
-    businessCapabilityReason: pharmacyOnly
-      ? (publishedProduct.businessCapabilityReason ?? null)
-      : (businessPolicy?.reason ?? null),
+    ...(pharmacySourceRevision === undefined ? {} : { pharmacySourceRevision }),
+    configuration,
+    configurationSourceRevision,
+    businessCapabilityStatus: businessPolicy?.status ?? null,
+    businessCapabilityReason: businessPolicy?.reason ?? null,
     publicConfigurationMode: publishedProduct.publicConfigurationMode
       ?? publishedProduct.public_configuration_mode
       ?? null,
-    wholesaleEnabled: pharmacyOnly
-      ? publishedProduct.wholesaleEnabled === true
-      : (
+    wholesaleEnabled: (
       (publishedProduct.wholesaleEnabled ?? publishedProduct.wholesale_enabled) === true
       && businessPolicy?.capabilities.supportsWholesalePricing === true
       && wholesale.valid
     ),
-    wholesaleTiers: pharmacyOnly
-      ? (Array.isArray(publishedProduct.wholesaleTiers) ? publishedProduct.wholesaleTiers : [])
-      : wholesale.tiers,
-    wholesaleWarnings: pharmacyOnly
-      ? []
-      : wholesale.warnings,
-    ...(pharmacyOnly ? { pharmacyDetailsOnly: true } : {})
+    wholesaleTiers: wholesale.tiers,
+    wholesaleWarnings: wholesale.warnings
   };
 };
 
@@ -414,7 +389,9 @@ const normalizeProjectionForSignature = (projection = {}) => {
       : Number(projection.stockSnapshot),
     fields: normalizedFields,
     pharmacyDetails: normalizeSignatureValue(projection.pharmacyDetails),
-    ...(projection.pharmacyDetailsOnly === true ? { pharmacyDetailsOnly: true } : {}),
+    ...(projection.pharmacySourceRevision === undefined
+      ? {}
+      : { pharmacySourceRevision: normalizeSignatureValue(projection.pharmacySourceRevision) }),
     configuration: normalizeSignatureValue(projection.configuration),
     configurationSourceRevision: projection.configurationSourceRevision === null
       ? null
@@ -809,24 +786,23 @@ export const createEcommerceCatalogSyncService = ({
         now
       });
       const sourceRevisionRecords = localProduct?.__ecommerceSourceRevisionRecords || [localProduct].filter(Boolean);
-      const sourceRevisionProduct = sourceRevisionRecords[0] || localProduct;
+      const rawSourceProduct = sourceRevisionRecords[0] || localProduct;
       const laboratoryRecord = laboratoriesById.get(String(localProduct?.laboratoryId || localProduct?.laboratory_id || ''));
-      const pharmacyDetailsOnly = profileBusinessTypes.includes('farmacia')
-        && Boolean(
-          localProduct?.laboratoryId
-          || localProduct?.laboratory_id
-          || buildPublicPharmacyDetails(localProduct, {
-            laboratoryRecord,
-            businessTypes: profileBusinessTypes
-          })
-        );
+      const pharmacyBusiness = profileBusinessTypes.includes('farmacia');
+      const sourceRevisionProduct = pharmacyBusiness ? rawSourceProduct : localProduct;
+      const sourceRevisionRelatedRecords = [
+        ...(pharmacyBusiness ? sourceRevisionRecords.slice(1) : []),
+        ...(batchManaged ? productBatches : []),
+        laboratoryRecord
+      ];
       const sourceRevision = localProduct
-        ? normalizeSourceRevision(sourceRevisionProduct, [
-            ...sourceRevisionRecords.slice(1),
-            ...(batchManaged ? productBatches : []),
-            laboratoriesById.get(String(localProduct.laboratoryId || localProduct.laboratory_id || ''))
-          ])
+        ? normalizeSourceRevision(sourceRevisionProduct, sourceRevisionRelatedRecords, {
+            preferVersions: pharmacyBusiness
+          })
         : null;
+      const pharmacySourceRevision = pharmacyBusiness && localProduct
+        ? normalizePharmacySourceRevision(rawSourceProduct, laboratoryRecord)
+        : undefined;
       return buildProjection({
         publishedProduct,
         localProduct,
@@ -836,7 +812,7 @@ export const createEcommerceCatalogSyncService = ({
         evaluation,
         profile,
         laboratoryRecord,
-        pharmacyDetailsOnly
+        pharmacySourceRevision
       });
     }));
   };
@@ -1262,6 +1238,8 @@ export const ecommerceCatalogSyncServiceInternals = Object.freeze({
   buildConfigurationAvailability,
   buildProjection,
   normalizeSourceRevision,
+  normalizeCanonicalRecordRevision,
+  normalizePharmacySourceRevision,
   normalizeVersionNumber,
   compareVersionNumbers,
   statusToSourceAvailability,

@@ -72,32 +72,6 @@ const getPublicConfigurationRevision = (product = {}) => {
   }
 };
 
-const getRecordRevisionNumber = (record = {}) => {
-  const timestamp = Date.parse(String(
-    record.updatedAt
-    ?? record.updated_at
-    ?? record.lastModified
-    ?? record.last_modified
-    ?? ''
-  ));
-  if (Number.isFinite(timestamp) && timestamp > 0) return timestamp;
-
-  const version = Number(
-    record.serverVersion
-    ?? record.server_version
-    ?? record.syncVersion
-    ?? record.sync_version
-  );
-  return Number.isFinite(version) && version >= 0 ? version : null;
-};
-
-const getDependencyAwareRevisionNumber = (records = []) => {
-  const revisions = records
-    .map(getRecordRevisionNumber)
-    .filter((value) => value !== null);
-  return revisions.length > 0 ? Math.max(...revisions) : null;
-};
-
 const getRawAvailableStock = (record = {}) => {
   const stockValue = record.stock ?? record.quantity;
   const committedValue = record.committedStock ?? record.committed_stock ?? 0;
@@ -153,11 +127,29 @@ const markMissingBatchSnapshots = (product = {}, batches = []) => {
     : product;
 };
 
+const getRecordRevisionNumber = (record = {}) => {
+  const timestamp = Date.parse(String(
+    record.updatedAt
+    ?? record.updated_at
+    ?? record.lastModified
+    ?? record.last_modified
+    ?? ''
+  ));
+  if (Number.isFinite(timestamp) && timestamp > 0) return timestamp;
+
+  const version = Number(
+    record.serverVersion
+    ?? record.server_version
+    ?? record.syncVersion
+    ?? record.sync_version
+  );
+  return Number.isFinite(version) && version >= 0 ? version : null;
+};
+
 const decorateProductForDependencySync = (product = {}) => {
   const ingredients = asArray(product[INGREDIENTS_KEY]);
   if (ingredients.length === 0) return product;
 
-  const dependencyRevision = getDependencyAwareRevisionNumber([product, ...ingredients]);
   const hasBatchManagedIngredient = ingredients.some(
     ecommercePublishedStockAlertServiceInternals.isBatchManaged
   );
@@ -165,7 +157,6 @@ const decorateProductForDependencySync = (product = {}) => {
   return {
     ...product,
     [SOURCE_REVISION_RECORDS_KEY]: [product, ...ingredients],
-    ...(dependencyRevision === null ? {} : { serverVersion: dependencyRevision }),
     ...(hasBatchManagedIngredient
       ? {
           batchManagement: {
@@ -177,12 +168,6 @@ const decorateProductForDependencySync = (product = {}) => {
   };
 };
 
-const decorateProductWithApparelVariants = ({ product = {}, batches = [] } = {}) => {
-  if (asArray(product.variants).length > 0) return product;
-  const projection = projectProductBatchesToEcommerceVariants({ product, batches });
-  return decorateProductWithEcommerceApparelProjection({ product, projection });
-};
-
 const decorateBatchForDependencySync = (batch = {}) => {
   const existingVersion = asText(
     batch.serverVersion
@@ -192,8 +177,15 @@ const decorateBatchForDependencySync = (batch = {}) => {
   );
   if (/^\d+(?:\.\d+)?$/.test(existingVersion)) return batch;
   const dependencyRevision = getRecordRevisionNumber(batch);
-  if (dependencyRevision === null) return batch;
-  return { ...batch, serverVersion: dependencyRevision };
+  return dependencyRevision === null
+    ? batch
+    : { ...batch, serverVersion: dependencyRevision };
+};
+
+const decorateProductWithApparelVariants = ({ product = {}, batches = [] } = {}) => {
+  if (asArray(product.variants).length > 0) return product;
+  const projection = projectProductBatchesToEcommerceVariants({ product, batches });
+  return decorateProductWithEcommerceApparelProjection({ product, projection });
 };
 
 const createDependencyAwareLocalSource = (
@@ -326,13 +318,6 @@ const patchConfigurationProjections = (
   configurationsByProduct = new Map()
 ) => (
   asArray(projections).map((projection) => {
-    if (projection?.pharmacyDetailsOnly === true) {
-      return {
-        ...projection,
-        configuration: null,
-        configurationSourceRevision: null
-      };
-    }
     if (hasHiddenPublicConfiguration(projection)) {
       // Review-only publications must not keep sending hidden restaurant
       // modifiers through the automatic configuration writer.
@@ -544,7 +529,6 @@ export const ecommerceCatalogSyncDependencyInternals = Object.freeze({
   hasHiddenPublicConfiguration,
   withoutPublicOptionGroups,
   getRecordRevisionNumber,
-  getDependencyAwareRevisionNumber,
   getRawAvailableStock,
   markMissingBatchSnapshots,
   decorateProductForDependencySync,
