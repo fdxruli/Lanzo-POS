@@ -75,6 +75,11 @@ begin
     '[{"sale_id":"browser-refund-sale","amount_applied":30}]','browser-refund-cash-payment',
     '{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1"]}')->'payload';
   assert payment->>'success' = 'true', payment::text;
+  payment := public.pos_record_customer_payment_v2('lab-license-a','lab-device-a','lab-device-token-a',
+    'lab-admin-session','browser-refund-customer',20,'tarjeta',null,'Synthetic electronic allocation',
+    '[{"sale_id":"browser-refund-sale","amount_applied":20}]','browser-refund-electronic-payment',
+    '{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1"]}')->'payload';
+  assert payment->>'success' = 'true', payment::text;
 
   request := '{"cash_session_id":"browser-refund-cash","customer_id":"browser-handoff-customer",
     "sale":{"id":"browser-handoff-sale","subtotal":20,"total":20,"payment_method":"mixed_credit","amount_paid":5,"balance_due":15,"change_amount":0,"customer_id":"browser-handoff-customer","metadata":{"cloudInventoryEffects":true}},

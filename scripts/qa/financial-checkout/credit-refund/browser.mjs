@@ -528,6 +528,70 @@ try {
   await page.locator('[data-qa-sale="browser-refund-sale"] button').filter({ hasText: 'Confirmar cancelación de crédito' }).waitFor();
   evidence.steps.push({ name: 'distributed sixty peso allocation refunded without touching sibling', status: 'PASS', committed: distributedCommitted, recovered: distributedRefundIntent, hash: distributedHashEvidence });
 
+  const electronicAllocation = psqlJson(`select jsonb_build_object(
+    'id',id,'amount',abs(amount),'method',payment_method,'cash_session_id',cash_session_id)::text
+    from public.pos_customer_ledger where idempotency_key='browser-refund-electronic-payment'
+      and type='PAYMENT' and deleted_at is null`);
+  assert.equal(electronicAllocation.amount, 20);
+  assert.equal(electronicAllocation.method, 'tarjeta');
+  assert.equal(electronicAllocation.cash_session_id, null);
+  const electronicBefore = psqlJson(`select jsonb_build_object(
+    'saleDebt',(private.pos_sale_to_jsonb((select s from public.pos_sales s where id='browser-refund-sale'))->>'current_balance_due')::numeric,
+    'cash',(select expected_cash_total from public.pos_cash_sessions where id='browser-refund-cash-rollover'))::text`);
+  const electronicRefundReason = 'QA electronic twenty peso allocation refund';
+  await control({ action: 'armHold', name: 'pos_execute_financial_operation_v1', saleId: 'browser-refund-sale', operationType: 'customer.allocation_refund', mode: 'deliver' });
+  await fillAllocationReasonAndClick('browser-refund-sale', electronicAllocation.id, electronicRefundReason, 'Confirmar devolución de $20.00');
+  const electronicDispatch = await waitForHeld({ name: 'pos_execute_financial_operation_v1', saleId: 'browser-refund-sale', operationType: 'customer.allocation_refund' });
+  const electronicIntent = (await read()).intents.find((intent) => intent.idempotencyKey === electronicDispatch.idempotencyKey);
+  const electronicHashEvidence = assertHashEvidence(electronicDispatch, electronicIntent);
+  assert.equal(electronicDispatch.cashSessionId, null, 'An electronic allocation refund must not carry a physical cash session');
+  const electronicCommitted = psqlJson(`select jsonb_build_object(
+    'operation_count',(select count(*) from public.pos_financial_operations where operation_type='customer.allocation_refund'
+      and canonical_request->>'sale_id'='browser-refund-sale' and canonical_request->>'reason'=${quote(electronicRefundReason)}),
+    'refund_count',(select count(*) from public.pos_customer_ledger r where r.sale_id='browser-refund-sale'
+      and r.reference_type='credit_allocation_refund_v1' and r.type='CANCEL_PAYMENT'
+      and r.reference_id=${quote(electronicAllocation.id)}),
+    'refund_amount',(select amount from public.pos_customer_ledger r where r.sale_id='browser-refund-sale'
+      and r.reference_type='credit_allocation_refund_v1' and r.type='CANCEL_PAYMENT'
+      and r.reference_id=${quote(electronicAllocation.id)}),
+    'refund_method',(select payment_method from public.pos_customer_ledger r where r.sale_id='browser-refund-sale'
+      and r.reference_type='credit_allocation_refund_v1' and r.type='CANCEL_PAYMENT'
+      and r.reference_id=${quote(electronicAllocation.id)}),
+    'refund_cash_session',(select cash_session_id from public.pos_customer_ledger r where r.sale_id='browser-refund-sale'
+      and r.reference_type='credit_allocation_refund_v1' and r.type='CANCEL_PAYMENT'
+      and r.reference_id=${quote(electronicAllocation.id)}),
+    'refund_cash_movement',(select cash_movement_id from public.pos_customer_ledger r where r.sale_id='browser-refund-sale'
+      and r.reference_type='credit_allocation_refund_v1' and r.type='CANCEL_PAYMENT'
+      and r.reference_id=${quote(electronicAllocation.id)}),
+    'physical_refund_movements',(select count(*) from public.pos_cash_movements m join public.pos_customer_ledger r
+      on r.license_id=m.license_id and r.id=m.customer_ledger_id where r.sale_id='browser-refund-sale'
+      and r.reference_type='credit_allocation_refund_v1' and r.type='CANCEL_PAYMENT'
+      and r.reference_id=${quote(electronicAllocation.id)}),
+    'saleDebt',(private.pos_sale_to_jsonb((select s from public.pos_sales s where id='browser-refund-sale'))->>'current_balance_due')::numeric,
+    'cash',(select expected_cash_total from public.pos_cash_sessions where id='browser-refund-cash-rollover'))::text`);
+  assert.equal(electronicCommitted.operation_count, 1);
+  assert.equal(electronicCommitted.refund_count, 1);
+  assert.equal(electronicCommitted.refund_amount, 20);
+  assert.equal(electronicCommitted.refund_method, 'tarjeta');
+  assert.equal(electronicCommitted.refund_cash_session, null);
+  assert.equal(electronicCommitted.refund_cash_movement, null);
+  assert.equal(electronicCommitted.physical_refund_movements, 0);
+  assert.equal(electronicCommitted.saleDebt, electronicBefore.saleDebt + 20);
+  assert.equal(electronicCommitted.cash, electronicBefore.cash);
+  await control({ action: 'release', name: 'pos_execute_financial_operation_v1', saleId: 'browser-refund-sale', operationType: 'customer.allocation_refund', mode: 'deliver' });
+  await waitPage(async (expectedKey) => {
+    const state = await globalThis.creditRefundQA.readEvidence();
+    const row = state.intents.find((intent) => intent.idempotencyKey === expectedKey);
+    return row?.status === 'COMPLETED' && row?.projectionStatus === 'APPLIED' && row?.lastReceiptStatus === 'COMPLETED';
+  }, 15_000, electronicDispatch.idempotencyKey);
+  const afterElectronicRefund = await read();
+  const electronicRefundIntent = afterElectronicRefund.intents.find((intent) => intent.idempotencyKey === electronicDispatch.idempotencyKey);
+  assert.equal(electronicRefundIntent.dispatchAttemptCount, 1);
+  assert.equal(electronicRefundIntent.lastReceiptStatus, 'COMPLETED');
+  await page.locator('[data-qa-sale="browser-refund-sale"]')
+    .getByText(new RegExp(`Recibo .* · Abono ${electronicRefundIntent.paymentId} · \\$20\\.00`)).waitFor();
+  evidence.steps.push({ name: 'electronic twenty peso allocation refund preserves method and produces no cash movement', status: 'PASS', committed: electronicCommitted, recovered: electronicRefundIntent, hash: electronicHashEvidence });
+
   const cancelReason = 'QA cancel after recovered allocation refund';
   await control({ action: 'armHold', name: 'pos_get_financial_operation_receipt', saleId: 'browser-refund-sale', mode: 'drop' });
   await control({ action: 'armHold', name: 'pos_execute_financial_operation_v1', saleId: 'browser-refund-sale', operationType: 'sale.credit_cancel_refunded', mode: 'drop' });
@@ -618,10 +682,11 @@ try {
   assert.equal(handoffIntentA.dispatchAttemptCount, 1);
   const allCalls = (await control({ action: 'calls' })).calls;
   const targetDispatches = allCalls.filter((call) => call.name === 'pos_execute_financial_operation_v1' && call.saleId === 'browser-refund-sale');
-  assert.equal(targetDispatches.length, 3);
-  assert.equal(targetDispatches.filter((call) => call.operationType === 'customer.allocation_refund').length, 2);
+  assert.equal(targetDispatches.length, 4);
+  assert.equal(targetDispatches.filter((call) => call.operationType === 'customer.allocation_refund').length, 3);
   assert.equal(targetDispatches.filter((call) => call.operationType === 'sale.credit_cancel_refunded').length, 1);
-  assert.equal(new Set(targetDispatches.map((call) => call.idempotencyKey)).size, 3);
+  assert.equal(targetDispatches.filter((call) => call.idempotencyKey === electronicDispatch.idempotencyKey).length, 1);
+  assert.equal(new Set(targetDispatches.map((call) => call.idempotencyKey)).size, 4);
   assert.equal(allCalls.filter((call) => call.name === 'pos_execute_financial_operation_v1' && call.saleId === 'browser-handoff-sale').length, 1);
   assert.equal(allCalls.filter((call) => call.name === 'pos_execute_financial_operation_v1' && call.saleId === 'browser-prepared-sale').length, 0);
   assert.equal(allCalls.filter((call) => /pos_execute_financial_operation_v2|pos_get_financial_operation_receipt_v2/.test(call.name)).length, 0);
@@ -646,13 +711,13 @@ try {
   assert.equal(finalDatabase.sibling_balance, 150);
   assert.equal(Number(finalDatabase.sibling_distributed_allocation), 30);
   assert.equal(finalDatabase.sibling_refund_count, 0);
-  assert.equal(finalDatabase.target_allocation_refunds, 2);
+  assert.equal(finalDatabase.target_allocation_refunds, 3);
   assert.equal(finalDatabase.target_cancel_payments, 1);
   assert.deepEqual(finalDatabase.old_cash, historicalCashBefore);
   assert.deepEqual(finalDatabase.closed_browser_cash, closedBrowserCash.value);
   assert.equal(finalDatabase.current_cash, 5);
   assert.equal(finalDatabase.handoff_stock, 9);
-  assert.equal(finalDatabase.target_financial_operations, 3);
+  assert.equal(finalDatabase.target_financial_operations, 4);
   assert.equal(finalDatabase.handoff_financial_operations, 1);
   evidence.steps.push({ name: 'late response fenced across actor handoff', status: 'PASS', committed: handoffCommitted, underB: handoffIntentB, bAdoption: forbiddenAdoption, recoveredByA: handoffIntentA });
   evidence.browserTransportFailures = browserNetworkEvents

@@ -4,10 +4,7 @@ export const SPEC = Object.freeze({
   count: 380,
   last: '20261203195717',
   versionHash: 'bddef9a6ca86eab8b5e9ed6bee392ae7ba4c586a52f83e6b5ec18dba6f35b624',
-  remoteOnly: [
-    ...historical.remoteOnly,
-    { version: '20261203195717', name: 'pharmacy_catalog_f02_labs' }
-  ],
+  remoteOnly: historical.remoteOnly,
   excluded: historical.excluded,
   candidates: {
     '20261203213000_loy_fix_r2_financial_legacy_compat.sql': 'b7bc54cb4b0f354cafe371a5f7ad541a7428b02fcebd273579d15ad505bb423a'
