@@ -1137,7 +1137,9 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
       toast.error('Producto guardado, pero no se pudo solicitar la sincronización del catálogo.');
     }
     if (!refreshFailed && !syncRequestFailed) {
-      toast.success(payload.id ? 'Producto actualizado.' : 'Producto publicado.');
+      toast.success(canSyncCatalog
+        ? 'Publicación guardada. Se solicitó la sincronización del catálogo.'
+        : 'Publicación guardada.');
     }
     return true;
   };

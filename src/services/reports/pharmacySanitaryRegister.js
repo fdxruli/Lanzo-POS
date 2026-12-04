@@ -26,6 +26,22 @@ export const SANITARY_UNIT_SOURCE_LABELS = Object.freeze({
   cloud_not_returned: 'Unidad histórica no devuelta por la consulta Cloud',
   not_recorded: 'Unidad no registrada'
 });
+export const SANITARY_MEDICINE_NAME_SOURCE_LABELS = Object.freeze({
+  sale_snapshot: 'Snapshot de venta',
+  operation_snapshot: 'Snapshot de operación',
+  waste_snapshot: 'Snapshot de merma',
+  current_catalog: 'Catálogo actual (no histórico)',
+  unknown: 'Origen del nombre desconocido'
+});
+export const SANITARY_LABORATORY_SOURCE_LABELS = Object.freeze({
+  canonical_catalog: 'Snapshot del catálogo al registrar la operación',
+  operation_snapshot: 'Snapshot de la operación',
+  legacy_text: 'Texto legacy; identidad no verificada',
+  catalog_identity_name_unresolved: 'Identidad registrada; nombre histórico no resuelto',
+  current_catalog: 'Catálogo actual (no histórico)',
+  cloud_record: 'Registro Cloud',
+  unknown: 'Identidad histórica desconocida'
+});
 const identity = (value) => String(value ?? '').trim();
 const normalizeUnit = (...values) => values
   .map((value) => (typeof value === 'string' ? value.trim() : ''))
@@ -78,6 +94,13 @@ export const sanitaryUnitSourceLabel = (row) => {
     ? (row?.source === 'cloud' ? 'cloud_record' : 'operation_snapshot')
     : 'not_recorded';
   return SANITARY_UNIT_SOURCE_LABELS[row?.unitSource || inferredSource] || 'Fuente no identificada';
+};
+export const sanitaryMedicineNameSourceLabel = (row = {}) => (
+  SANITARY_MEDICINE_NAME_SOURCE_LABELS[row.nameSource] || SANITARY_MEDICINE_NAME_SOURCE_LABELS.unknown
+);
+export const sanitaryLaboratorySourceLabel = (row = {}) => {
+  const source = laboratorySnapshotForReport(row).source;
+  return SANITARY_LABORATORY_SOURCE_LABELS[source] || SANITARY_LABORATORY_SOURCE_LABELS.unknown;
 };
 export const sanitaryMissingUnitLabel = (row) => row?.unitSource === 'cloud_not_returned'
   ? 'unidad no devuelta por Cloud'
@@ -505,8 +528,8 @@ export const getSanitaryRegisterPage = async ({
 };
 
 export const SANITARY_CSV_HEADERS = [
-  'Fecha y hora del registro (ISO 8601)', 'Fecha y hora de recepción declarada (ISO 8601)', 'Movimiento', 'Trazabilidad', 'ID operación', 'Medicamento', 'Laboratorio', 'Fuente identidad laboratorio',
-  'Origen nombre', 'Sustancia activa histórica', 'Clasificación histórica',
+  'Fecha y hora del registro (ISO 8601)', 'Fecha y hora de recepción declarada (ISO 8601)', 'Movimiento', 'Trazabilidad', 'ID operación', 'Medicamento', 'Laboratorio', 'Procedencia del laboratorio',
+  'Procedencia del nombre del medicamento', 'Sustancia activa histórica', 'Clasificación histórica',
   'Cantidad', 'Unidad', 'Fuente unidad', 'Lote ID', 'Lote fabricante', 'Caducidad', 'Fuente caducidad',
   'Comprobante o receta', 'Tipo documento', 'ID receta', 'Venta', 'Línea venta',
   'Estado venta', 'Proveedor', 'Responsable', 'Fuente registro', 'Sincronización',
@@ -524,8 +547,8 @@ export const buildSanitaryCsv = (rows) => {
   const values = rows.map((r) => [
     r.occurredAt, r.receiptAt, r.movementType, r.traceStatus,
     r.operationId || r.movementId || (r.movementType === 'sale' ? '' : r.id), r.productName,
-    sanitaryLaboratoryLabel(r), laboratorySnapshotForReport(r).source,
-    r.nameSource, r.activeSubstance, r.classificationAtOperation, r.quantity,
+    sanitaryLaboratoryLabel(r), sanitaryLaboratorySourceLabel(r),
+    sanitaryMedicineNameSourceLabel(r), r.activeSubstance, r.classificationAtOperation, r.quantity,
     r.unit, sanitaryUnitSourceLabel(r), r.batchId, r.batchNumber, r.expiryDate, r.expirySource,
     r.documentReference, r.documentType, r.prescriptionId, r.saleId, r.saleItemId,
     r.saleStatus, r.supplier, r.actor, r.source, r.syncStatus,

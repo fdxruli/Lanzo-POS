@@ -70,8 +70,19 @@ export function laboratoryCsvRow(row) {
 
 export function productWithLaboratoryCsv(product, laboratories = []) {
   const id = idOf(product);
-  const row = id ? laboratories.find(item => item.id === id || item.clientIds?.includes(id)) : null;
-  return { ...product, laboratory: row?.name ?? textOf(product), laboratoryId: row?.id ?? id };
+  const row = id ? laboratories.find(item => String(item.id) === String(id)
+    || item.clientIds?.some(alias => String(alias) === String(id))) : null;
+  const storedName = String(textOf(product) || '').trim();
+  const currentName = String(row?.name || '').trim();
+  const result = {
+    ...product,
+    laboratory: currentName || storedName,
+    laboratoryId: row?.id ?? id ?? null,
+    laboratoryNameSource: row ? 'current_catalog' : (storedName ? 'legacy_text' : 'unknown')
+  };
+  if (Object.hasOwn(product || {}, 'laboratory_id')) result.laboratory_id = row?.id ?? id ?? null;
+  if (storedName && (!row || storedName !== currentName)) result.laboratoryLegacyName = storedName;
+  return result;
 }
 
 /**

@@ -9,7 +9,9 @@ import {
   getSanitaryRegisterPage,
   groupSanitaryRowsByLaboratory,
   sanitaryLaboratoryLabel,
+  sanitaryLaboratorySourceLabel,
   sanitaryIncidences,
+  sanitaryMedicineNameSourceLabel,
   sanitaryMissingUnitLabel,
   sanitaryUnitSourceLabel
 } from '../../services/reports/pharmacySanitaryRegister';
@@ -459,7 +461,7 @@ export default function PharmacySanitaryRegister({ licenseKey, cloud, actorIdent
                     <div><dt>Unidad</dt><dd>{row.unit || sanitaryMissingUnitLabel(row)}</dd></div>
                     <div><dt>Fuente de unidad</dt><dd>{sanitaryUnitSourceLabel(row)}</dd></div>
                     <div><dt>Laboratorio</dt><dd>{sanitaryLaboratoryLabel(row)}</dd></div>
-                    <div><dt>Fuente del laboratorio</dt><dd>{row.laboratorySnapshotSource || 'Identidad histórica no registrada'}</dd></div>
+                    <div><dt>Procedencia del laboratorio</dt><dd>{sanitaryLaboratorySourceLabel(row)}</dd></div>
                     <div><dt>Caducidad</dt><dd>{shown(row.expiryDate)}</dd></div>
                     {row.batchSku && <div><dt>SKU de lote</dt><dd>{shown(row.batchSku)}</dd></div>}
                     {row.receiptAt && <div><dt>Recepción declarada</dt><dd>{dateLabel(row.receiptAt, timezone)}</dd></div>}
@@ -469,7 +471,7 @@ export default function PharmacySanitaryRegister({ licenseKey, cloud, actorIdent
                     {row.movementType !== 'sale' && <div><dt>Venta</dt><dd>{shown(row.saleId)}</dd></div>}
                     <div><dt>Responsable</dt><dd>{shown(row.actor)}</dd></div>
                     <div><dt>Origen</dt><dd>{shown(row.provenance)} · {shown(row.syncStatus)}</dd></div>
-                    <div><dt>Nombre</dt><dd>{row.nameSource === 'current_catalog' ? 'Catálogo actual (no histórico)' : 'Registro de operación'}</dd></div>
+                    <div><dt>Procedencia del nombre del medicamento</dt><dd>{sanitaryMedicineNameSourceLabel(row)}</dd></div>
                     <div><dt>Incidencias / cobertura</dt>
                       <dd>{incidences.length ? incidences.join(' · ') : 'Sin incidencias detectadas con los datos disponibles'}</dd></div>
                   </dl>

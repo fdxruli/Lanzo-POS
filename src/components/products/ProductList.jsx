@@ -26,6 +26,7 @@ import {
 } from '../../services/pharmacy/pharmacyProductSearch';
 import ProductCloudSyncIndicators from './ProductCloudSyncIndicators';
 import IndividualProductRecoveryDialog from './IndividualProductRecoveryDialog';
+import usePharmacyLaboratoryCatalog from '../../hooks/usePharmacyLaboratoryCatalog';
 import './ProductList.css';
 
 // --- ICONOS SVG REUTILIZABLES ---
@@ -67,6 +68,16 @@ const PRODUCT_SEARCH_TIMEOUT_MS = 15000;
 export default function ProductList({ products, categories = [], isLoading, onEdit, onDelete, onToggleStatus, onManageBatches, onOpenDailyPrice, canManageProducts = true, canManageInventory = true, canDeleteProducts = true, reviewOnly = false, historicalCostReview = false }) {
   const features = useFeatureConfig();
   const isPharmacyBusiness = features.activeRubros?.includes('farmacia') === true;
+  const { rows: laboratories, identity: laboratoryCatalogIdentity } = usePharmacyLaboratoryCatalog(isPharmacyBusiness);
+  const laboratoriesById = useMemo(() => {
+    const byId = new Map();
+    for (const row of laboratories) {
+      for (const id of [row.id, ...(row.clientIds || [])]) {
+        if (id !== null && id !== undefined && id !== '') byId.set(String(id), row);
+      }
+    }
+    return byId;
+  }, [laboratories]);
 
   // Acciones del Store (solo paginacion/cache)
   const fetchPage = useInventoryCatalogStore((state) => state.fetchPage);
@@ -84,6 +95,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
   const [pharmacyFilters, setPharmacyFilters] = useState(EMPTY_PHARMACY_SEARCH_FILTERS);
   const normalizedSearchTerm = searchTerm.trim();
   const [searchResults, setSearchResults] = useState([]);
+  const [searchResultsIdentity, setSearchResultsIdentity] = useState(null);
   const [searchConnection, setSearchConnection] = useState(null);
   const [isSearching, setIsSearching] = useState(false);
   const [hasSearchError, setHasSearchError] = useState(false);
@@ -101,6 +113,17 @@ export default function ProductList({ products, categories = [], isLoading, onEd
   const statusFilter = useInventoryCatalogStore((state) => state.filters.status || 'active');
   const categoryFilter = useInventoryCatalogStore((state) => state.filters.categoryId ?? null);
   const setFilters = useInventoryCatalogStore((state) => state.setFilters);
+
+  useEffect(() => {
+    setSearchResults([]);
+    setSearchResultsIdentity(null);
+    setSearchConnection(null);
+    setIsSearching(false);
+    setHasSearchError(false);
+    setPharmacyFilters((current) => current.laboratoryId
+      ? { ...current, laboratoryId: '' }
+      : current);
+  }, [laboratoryCatalogIdentity]);
 
   const categoryMap = useMemo(() => {
     return new Map(categories.map(cat => [String(cat.id), cat.name]));
@@ -120,6 +143,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
         searchTimeout.current = null;
       }
       setSearchResults([]);
+      setSearchResultsIdentity(null);
       setIsSearching(false);
       setHasSearchError(false);
       return undefined;
@@ -138,6 +162,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
 
     if (!term && !hasSearchFilters) {
       setSearchResults([]);
+      setSearchResultsIdentity(null);
       setIsSearching(false);
       setHasSearchError(false);
       return () => {
@@ -153,6 +178,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
         searchTimeout.current = null;
         setIsSearching(false);
         setHasSearchError(true);
+        setSearchResultsIdentity(laboratoryCatalogIdentity);
         if (reconnect) setSearchResults([]);
         setSearchConnection(reconnect);
       }
@@ -177,6 +203,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
               categoryId: categoryFilter
             })
           )));
+          setSearchResultsIdentity(laboratoryCatalogIdentity);
           setHasSearchError(false);
         }
       } catch (error) {
@@ -184,6 +211,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
         if (isActive && requestId === searchRequestId.current) {
           setHasSearchError(true);
           if (reconnect) setSearchResults([]);
+          setSearchResultsIdentity(laboratoryCatalogIdentity);
         }
       } finally {
         if (timeoutId !== null) {
@@ -206,26 +234,26 @@ export default function ProductList({ products, categories = [], isLoading, onEd
         if (searchTimeout.current === timeoutId) searchTimeout.current = null;
       }
     };
-  }, [appliedSearchTerm, catalogBlocked, categoryFilter, isPharmacyBusiness, pharmacyFilters, reconnect, reviewOnly, searchExecution, statusFilter]);
+  }, [appliedSearchTerm, catalogBlocked, categoryFilter, isPharmacyBusiness, laboratoryCatalogIdentity, laboratories, pharmacyFilters, reconnect, reviewOnly, searchExecution, statusFilter]);
 
   const isSearchMode = appliedSearchTerm.length > 0;
   const hasSearchFilters = isPharmacyBusiness && hasPharmacySearchFilters(pharmacyFilters);
   const isCatalogSearchActive = isSearchMode || hasSearchFilters;
   const isSearchEditPending = isSearchMode && normalizedSearchTerm !== appliedSearchTerm;
-  const isSearchPending = isCatalogSearchActive && (isSearching || searchConnection !== reconnect);
-  const showSearchError = !catalogBlocked && searchConnection === reconnect && isCatalogSearchActive && hasSearchError;
+  const isSearchPending = isCatalogSearchActive && (isSearching || searchConnection !== reconnect || searchResultsIdentity !== laboratoryCatalogIdentity);
+  const showSearchError = !catalogBlocked && searchConnection === reconnect && searchResultsIdentity === laboratoryCatalogIdentity && isCatalogSearchActive && hasSearchError;
   const isInitialCatalogLoading = !isCatalogSearchActive && (isLoading || isGlobalLoading) && products.length === 0;
   const displayProducts = useMemo(() => {
     if (reviewOnly) return products;
     if (catalogBlocked) return [];
     if (!isCatalogSearchActive) return products;
-    if (searchConnection !== reconnect) return [];
+    if (searchConnection !== reconnect || searchResultsIdentity !== laboratoryCatalogIdentity) return [];
     return searchResults.filter((product) => isInventoryCatalogEligible(product, {
       status: statusFilter,
       productType: 'sellable',
       categoryId: categoryFilter
     }));
-  }, [catalogBlocked, categoryFilter, isCatalogSearchActive, products, reconnect, reviewOnly, searchConnection, searchResults, statusFilter]);
+  }, [catalogBlocked, categoryFilter, isCatalogSearchActive, laboratoryCatalogIdentity, products, reconnect, reviewOnly, searchConnection, searchResults, searchResultsIdentity, statusFilter]);
   const visibleProductIds = useMemo(() => displayProducts.map((product) => product.id).filter(Boolean), [displayProducts]);
 
   useEffect(() => {
@@ -467,6 +495,10 @@ export default function ProductList({ products, categories = [], isLoading, onEd
             );
             const pharmacy = getPharmacyClassification(item);
             const isMedicine = pharmacy.recorded && pharmacy.kind === 'medicine';
+            const laboratoryId = item.laboratoryId || item.laboratory_id || '';
+            const laboratoryRecord = laboratoryId ? laboratoriesById.get(String(laboratoryId)) : null;
+            const storedLaboratoryName = String(item.laboratory || item.laboratorio || '').trim();
+            const laboratoryName = laboratoryRecord?.name || storedLaboratoryName;
 
             // Unidad de medida
             const unitLabel = resolveProductSaleUnit(item);
@@ -482,8 +514,9 @@ export default function ProductList({ products, categories = [], isLoading, onEd
               || pharmacySummary.concentration
               || pharmacySummary.dosageForm
               || pharmacySummary.presentation
-              || item.laboratorio
-              || item.laboratory
+              || laboratoryName
+              || laboratoryId
+              || pharmacy.recorded
             );
             const showBarcode = item.barcode && item.barcode.trim() !== '';
 
@@ -545,7 +578,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                       </button>
                     )}
                     {!reviewOnly && canManageProducts && (
-                    <button className="ui-button ui-button--ghost ui-button--sm btn-action btn-edit" onClick={() => onEdit(item)} title="Editar" disabled={!isActive}>
+                    <button className="ui-button ui-button--ghost ui-button--sm btn-action btn-edit" onClick={() => onEdit(item)} title="Editar" disabled={!isActive && !isPharmacyBusiness}>
                       <Icons.Edit /> <span>Editar</span>
                     </button>
                     )}
@@ -621,7 +654,18 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                         {pharmacySummary.concentration && <span className="pill-badge">{pharmacySummary.concentration}</span>}
                         {pharmacySummary.dosageForm && <span className="pill-badge">{pharmacySummary.dosageForm}</span>}
                         {pharmacySummary.presentation && <span className="pill-badge">{pharmacySummary.presentation}</span>}
-                        {(item.laboratory || item.laboratorio) && <span className="lab-badge">{item.laboratory || item.laboratorio}</span>}
+                        {laboratoryRecord
+                          ? <span className="lab-badge" title="Nombre actual del catálogo de laboratorios">{laboratoryRecord.name}</span>
+                          : laboratoryName
+                            ? <span className="lab-badge" title="Texto conservado sin una identidad de catálogo verificable">{laboratoryName} · No verificado</span>
+                            : laboratoryId
+                              ? <span className="lab-badge" title="No se encontró esta identidad en el catálogo vigente">Laboratorio no resuelto</span>
+                              : null}
+                        {pharmacy.recorded && <span className="pill-badge" aria-label="Clasificación sanitaria">
+                          {pharmacy.status === 'confirmed' && pharmacy.fraction
+                            ? `Fracción ${pharmacy.fraction}`
+                            : 'Clasificación pendiente de confirmar'}
+                        </span>}
                       </div>
                     </div>
                   )}
@@ -691,7 +735,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
         </div>
       )}
 
-      {!reviewOnly && !catalogBlocked && !isCatalogSearchActive && hasMore && nextCursor != null && (
+      {!reviewOnly && !catalogBlocked && !isCatalogSearchActive && hasMore && nextCursor !== null && nextCursor !== undefined && (
         <div className="pagination-container">
           <button className="ui-button ui-button--secondary btn-load-more" onClick={() => fetchPage('next')} disabled={isGlobalLoading} aria-busy={isGlobalLoading}>
             {isGlobalLoading ? 'Cargando...' : 'Cargar más productos'}
