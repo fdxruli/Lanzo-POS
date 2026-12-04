@@ -610,6 +610,40 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(deps.modal.closeModal).toHaveBeenCalledWith('payment');
   });
 
+  it('releases the owned prepayment checkout when the prescription modal is abandoned', async () => {
+    const controlledOrder = makeOrder({
+      total: 65,
+      items: [{ id: 'controlled-product', quantity: 1, price: 65, requiresPrescription: true }]
+    });
+    setOrders([controlledOrder]);
+    const deps = makeDeps({ hasLabFields: true });
+    deps.args.pos.order = controlledOrder.items;
+    deps.args.posSearch.menuVisual = [{ id: 'controlled-product', requiresPrescription: true }];
+    const { result } = renderHook(() => usePosCheckout(deps.args));
+
+    await initiateCheckout(result);
+    expect(deps.modal.openModal).toHaveBeenCalledWith('prescription');
+    expect(deps.modal.openModal).not.toHaveBeenCalledWith('payment');
+
+    let closeResult;
+    await act(async () => {
+      closeResult = await result.current.handlePaymentModalClose({ modalName: 'prescription' });
+    });
+
+    expect(closeResult).toMatchObject({ success: true, closed: true });
+    expect(mocks.activeState.unlockOrder).toHaveBeenCalledTimes(1);
+    expect(mocks.activeState.unlockOrder).toHaveBeenCalledWith('order-a', {
+      expectedAttemptId: getCheckoutAttemptId('order-a')
+    });
+    expect(deps.modal.closeModal).toHaveBeenCalledWith('prescription');
+    expect(deps.modal.closeModal).not.toHaveBeenCalledWith('payment');
+    expect(mocks.activeState.activeOrders.get('order-a')).toMatchObject({
+      isLockedForCheckout: false,
+      items: controlledOrder.items
+    });
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
   it('blocks stale quick caja submit, releases A once and never unlocks B', async () => {
     const orderA = makeOrder({ id: 'order-a' });
     const orderB = makeOrder({ id: 'order-b', origin: 'ecommerce', ecommerceDraftStatus: 'prepared' });
@@ -1064,7 +1098,7 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
 });
 
 
-it.each(['LOCAL_COMMIT_UNCERTAIN', 'CLOUD_COMMIT_UNCERTAIN'])('retains the checkout lock for %s', async code => {
+it.each(['LOCAL_COMMIT_UNCERTAIN', 'CLOUD_COMMIT_UNCERTAIN'])('retains the checkout lock for %s when prescription is closed', async code => {
   setOrders([makeOrder()]);
   const deps = makeDeps();
   mocks.processSale.mockResolvedValue({ success: false, code, retryable: false });
@@ -1073,7 +1107,7 @@ it.each(['LOCAL_COMMIT_UNCERTAIN', 'CLOUD_COMMIT_UNCERTAIN'])('retains the check
   await act(async () => {
     expect(await hook.result.current.handleProcessOrder({ paymentMethod: 'tarjeta' }))
       .toMatchObject({ code });
-    expect(await hook.result.current.handlePaymentModalClose())
+    expect(await hook.result.current.handlePaymentModalClose({ modalName: 'prescription' }))
       .toMatchObject({ code, released: false });
   });
   expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();

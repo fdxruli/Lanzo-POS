@@ -13,12 +13,18 @@ const store = vi.hoisted(() => ({
   setEcommerceOrdersFilter: vi.fn(),
   clearSelectedEcommerceOrder: vi.fn(),
   acceptEcommerceOrder: vi.fn(),
-  rejectEcommerceOrder: vi.fn()
-  ,preparePosDraft: vi.fn()
-  ,releasePosDraft: vi.fn()
-  ,showMessageModal: vi.fn()
-  ,showConfirmModal: vi.fn()
-  ,activeState: { activeOrders: new Map(), releaseEcommerceDraft: vi.fn() }
+  rejectEcommerceOrder: vi.fn(),
+  preparePosDraft: vi.fn(),
+  releasePosDraft: vi.fn(),
+  getRemoteOrder: vi.fn(),
+  claimRemoteDraft: vi.fn(),
+  confirmRemoteDraft: vi.fn(),
+  queryCatalogProduct: vi.fn(),
+  catalogRuntime: { ready: true, runtime: { opaqueId: 'tenant-a', databaseName: 'db-a', generation: 1 } },
+  posCatalogItems: [],
+  showMessageModal: vi.fn(),
+  showConfirmModal: vi.fn(),
+  activeState: { activeOrders: new Map(), releaseEcommerceDraft: vi.fn() }
 }));
 
 vi.mock('../../store/useAppStore', () => ({
@@ -34,7 +40,23 @@ vi.mock('../../services/ecommerce/ecommercePosDraftService', () => ({
 }));
 
 vi.mock('../../services/ecommerce/ecommerceOrderService', () => ({
-  releaseEcommerceOrderPosDraft: store.releasePosDraft
+  releaseEcommerceOrderPosDraft: store.releasePosDraft,
+  getEcommerceOrder: store.getRemoteOrder,
+  claimEcommerceOrderPosDraft: store.claimRemoteDraft,
+  confirmEcommerceOrderPosDraft: store.confirmRemoteDraft
+}));
+
+vi.mock('../../services/db/tenantRuntimeRouter', async (importOriginal) => ({
+  ...await importOriginal(),
+  getTenantRuntimeReadiness: () => store.catalogRuntime
+}));
+
+vi.mock('../../services/products/productCatalogQueryService', () => ({
+  queryPosCatalogProductById: store.queryCatalogProduct
+}));
+
+vi.mock('../../store/usePosCatalogStore', () => ({
+  usePosCatalogStore: { getState: () => ({ items: store.posCatalogItems }) }
 }));
 
 vi.mock('../../hooks/pos/useActiveOrders', () => ({
@@ -151,6 +173,15 @@ const renderPage = (entry = '/pedidos-online') => render(
   </MemoryRouter>
 );
 
+const renderPreparationFlow = () => render(
+  <MemoryRouter initialEntries={['/pedidos-online']}>
+    <Routes>
+      <Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} />
+      <Route path="/" element={<><div data-testid="prepared-pos-route" /><LocationProbe /></>} />
+    </Routes>
+  </MemoryRouter>
+);
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -165,6 +196,12 @@ beforeEach(() => {
   store.rejectEcommerceOrder.mockResolvedValue({ success: true });
   store.preparePosDraft.mockResolvedValue({ success: true, draftId: `ecom-${orderId}` });
   store.releasePosDraft.mockResolvedValue({ success: true });
+  store.getRemoteOrder.mockReset();
+  store.claimRemoteDraft.mockReset();
+  store.confirmRemoteDraft.mockReset();
+  store.queryCatalogProduct.mockReset();
+  store.catalogRuntime = { ready: true, runtime: { opaqueId: 'tenant-a', databaseName: 'db-a', generation: 1 } };
+  store.posCatalogItems = [];
   store.showConfirmModal.mockResolvedValue(true);
   store.activeState = { activeOrders: new Map(), releaseEcommerceDraft: vi.fn() };
   store.state = baseState();
@@ -267,6 +304,116 @@ describe('EcommerceOrdersPage', () => {
     };
     renderPage();
     expect(screen.queryByRole('button', { name: /Preparar en Punto de Venta/i })).not.toBeInTheDocument();
+  });
+
+  it('prepares an accepted order from the real store action using the canonical product ID when POS has no catalog page loaded', async () => {
+    const order = selectedOrder(orderId, 'accepted');
+    order.items = [{
+      id: 'order-item-1',
+      sourceProductId: 'catalog-product-42',
+      productName: 'Producto en el pedido',
+      unitPrice: 28,
+      quantity: 1,
+      lineTotal: 28,
+      options: { tamaño: 'chico' }
+    }];
+    store.state = {
+      ...baseState(),
+      licenseDetails: { license_key: 'LICENSE-STORE-1', features: { ecommerce_order_inbox: true } },
+      selectedEcommerceOrder: order
+    };
+    const remoteOrder = {
+      ...order,
+      posDraft: { status: 'none', draftId: null, isClaimedByCurrentActor: false, claimToken: null },
+      items: order.items
+    };
+    store.getRemoteOrder.mockResolvedValue({ success: true, order: remoteOrder });
+    store.claimRemoteDraft.mockResolvedValue({
+      success: true,
+      order: {
+        ...remoteOrder,
+        posDraft: { status: 'claimed', isClaimedByCurrentActor: true, claimToken: 'claim-42' }
+      }
+    });
+    store.confirmRemoteDraft.mockResolvedValue({
+      success: true,
+      order: {
+        ...remoteOrder,
+        posDraft: {
+          status: 'prepared',
+          draftId: `ecom-${orderId}`,
+          isClaimedByCurrentActor: true,
+          claimToken: 'claim-42'
+        },
+        fulfillment: { internalStatus: 'preparing' }
+      }
+    });
+    store.queryCatalogProduct.mockResolvedValue({
+      id: 'catalog-product-42',
+      name: 'Producto canónico',
+      price: 35,
+      isActive: true,
+      batchManagement: { enabled: false }
+    });
+    const activeOrders = new Map();
+    store.activeState = {
+      activeOrders,
+      currentOrderId: null,
+      upsertEcommerceDraft: vi.fn((draft) => {
+        activeOrders.set(draft.id, draft);
+        store.activeState.currentOrderId = draft.id;
+        return { success: true, created: true };
+      }),
+      updateOrder: vi.fn((draftId, patch) => {
+        const current = activeOrders.get(draftId);
+        if (current) activeOrders.set(draftId, { ...current, ...patch });
+      }),
+      updateOrderItems: vi.fn((draftId, items) => {
+        const current = activeOrders.get(draftId);
+        if (current) activeOrders.set(draftId, { ...current, items });
+      }),
+      updateEcommerceDraftStatus: vi.fn((draftId, status) => {
+        const current = activeOrders.get(draftId);
+        if (current) activeOrders.set(draftId, { ...current, ecommerceDraftStatus: status });
+      }),
+      removeEcommerceDraftLocal: vi.fn((draftId) => activeOrders.delete(draftId)),
+      switchOrder: vi.fn((draftId) => {
+        store.activeState.currentOrderId = draftId;
+      }),
+      releaseEcommerceDraft: vi.fn()
+    };
+    const { prepareEcommerceOrderPosDraft } = await vi.importActual('../../services/ecommerce/ecommercePosDraftService');
+    store.preparePosDraft.mockImplementationOnce(prepareEcommerceOrderPosDraft);
+
+    renderPreparationFlow();
+    fireEvent.click(screen.getByRole('button', { name: /Preparar en Punto de Venta/i }));
+
+    await screen.findByTestId('prepared-pos-route');
+    expect(screen.getByTestId('location')).toHaveTextContent('/');
+    expect(store.queryCatalogProduct).toHaveBeenCalledTimes(1);
+    expect(store.queryCatalogProduct).toHaveBeenCalledWith('catalog-product-42');
+    expect(store.posCatalogItems).toEqual([]);
+    expect(store.claimRemoteDraft).toHaveBeenCalledWith(expect.objectContaining({ orderId }));
+    expect(store.confirmRemoteDraft).toHaveBeenCalledWith(expect.objectContaining({
+      orderId,
+      draftId: `ecom-${orderId}`,
+      claimToken: 'claim-42'
+    }));
+    expect(store.releasePosDraft).not.toHaveBeenCalled();
+    expect(activeOrders.get(`ecom-${orderId}`)).toMatchObject({
+      origin: 'ecommerce',
+      ecommerceDraftStatus: 'prepared',
+      ecommerceClaimToken: 'claim-42',
+      items: [{
+        id: 'catalog-product-42',
+        price: 28,
+        currentPosPrice: 35,
+        ecommerceSnapshotPrice: 28,
+        ecommerceOrderItemId: 'order-item-1',
+        ecommerceOptions: { tamaño: 'chico' }
+      }]
+    });
+    expect(store.activeState.currentOrderId).toBe(`ecom-${orderId}`);
   });
 
   it('shows a safe conflict state when another device owns the claim', () => {

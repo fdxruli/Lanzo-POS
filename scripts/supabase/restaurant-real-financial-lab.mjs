@@ -241,6 +241,16 @@ if (process.argv.includes('--loy-credit-refund')) {
   await runSql(runtimeStatements('create or replace function public.pos_record_customer_payment_v2(', 'create or replace function private.pos_fin01_create_credit_rate_limited_v2('), 'loy-refund-payment-v2');
   await runFile(resolve(root, 'supabase/tests/fixtures/loy-credit-reversal/effective-writers.sql'), 'loy-refund-effective-writers');
   await runFile(resolve(root, 'supabase/migrations/20261203055210_loy_credit_allocation_reversal_v1.sql'), 'loy-refund-migration');
+  if (process.argv.includes('--loy-fix-r2')) {
+    const legacyDispatcher = await readFile(resolve(root, 'supabase/migrations/20261113185604_p0_layaway_cancel_requires_refunds.sql'), 'utf8');
+    const dispatcherStart = legacyDispatcher.indexOf('CREATE OR REPLACE FUNCTION public.pos_execute_financial_operation_v1(');
+    const dispatcherEnd = legacyDispatcher.indexOf('\nCREATE OR REPLACE FUNCTION ', dispatcherStart);
+    assert.ok(dispatcherStart >= 0 && dispatcherEnd > dispatcherStart,
+      'R2 must seed the exact effective production v1 dispatcher source');
+    await runSql('SET check_function_bodies = off;\n' + legacyDispatcher.slice(dispatcherStart, dispatcherEnd),
+      'loy-fix-r2-effective-v1-dispatcher-fixture');
+    await runFile(resolve(root, 'supabase/migrations/20261203213000_loy_fix_r2_financial_legacy_compat.sql'), 'loy-fix-r2-financial-legacy-migration');
+  }
   await runFile(resolve(root, 'supabase/tests/loy_credit_allocation_reversal_test.sql'), 'loy-credit-refund');
 }
 if (process.argv.includes('--loy-reservation-conversion')) {
@@ -255,15 +265,26 @@ if (process.argv.includes('--loy-reservation-conversion')) {
   const variants = model.indexOf('create table if not exists public.ecommerce_published_product_variants');
   const holds = await readFile(join(migrations, '20260910075733_ecommerce_phase3_fulfillment_reservation_hold_r1.sql'), 'utf8');
   const conversion = await readFile(join(migrations, '20260713061218_ecom_orders_2_3_pos_preparation_fulfillment_sync.sql'), 'utf8');
+  const orderStatus = await readFile(join(migrations, '20260713002329_ecom_orders_2_conversion_independence_hardening.sql'), 'utf8');
+  const lifecycle = await readFile(join(migrations, '20260829024753_ecom_order_lifecycle_stabilization_v1.sql'), 'utf8');
   const errors = await readFile(join(migrations, '20260713011641_ecom_orders_2_1_terminal_fulfillment_policy.sql'), 'utf8');
   const notifications = await readFile(join(migrations, '20260710174725_ecom_rpc_2_order_management.sql'), 'utf8');
-  const definition = (source, name) => {
-    const start = source.indexOf('create or replace function private.' + name + '(');
+  const draft = await readFile(join(migrations, '20260711024125_ecom_pos_1_prepare_order_draft.sql'), 'utf8');
+  const singleAuthorization = await readFile(join(migrations, '20260713024130_ecom_orders_2_2_pos_single_authorization.sql'), 'utf8');
+  const fulfillmentState = await readFile(join(migrations, '20260713003008_ecom_orders_2_converted_fulfillment_visibility.sql'), 'utf8');
+  const publicContracts = await readFile(join(migrations, '20260710023743_ecom_rpc_1_public_contracts.sql'), 'utf8');
+  const definition = (source, name, schema = 'private') => {
+    let start = source.indexOf('create or replace function ' + schema + '.' + name + '(');
+    if (start < 0) start = source.indexOf('create function ' + schema + '.' + name + '(');
     assert.ok(start >= 0, name);
     const body = source.slice(start);
     const delimiter = body.match(/\bas (\$\w*\$)/i)[1];
     return body.slice(0, body.indexOf(delimiter + ';') + delimiter.length + 1);
   };
+  const fulfillmentSchemaStart = holds.indexOf('alter table public.ecommerce_orders\n  add column if not exists stock_reservation_phase');
+  const fulfillmentSchemaEnd = holds.indexOf('create or replace function private.ecommerce_fulfillment_hold_minutes(', fulfillmentSchemaStart);
+  assert.ok(fulfillmentSchemaStart >= 0 && fulfillmentSchemaEnd > fulfillmentSchemaStart,
+    'Fulfillment reservation schema source anchors must exist');
   await runSql([
     'begin;',
     foundation.slice(orderEvents, foundation.indexOf('\n);', orderEvents) + 3),
@@ -275,13 +296,38 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     model.slice(variants, model.indexOf('\n);', variants) + 3),
     first.slice(first.indexOf('create table if not exists public.ecommerce_order_inventory_reservations'),
       first.indexOf('\n);', first.indexOf('create table if not exists public.ecommerce_order_inventory_reservation_events')) + 3),
-    "alter table public.ecommerce_order_inventory_reservations add column reservation_phase text, add column fulfillment_hold_expires_at timestamptz;",
+    holds.slice(fulfillmentSchemaStart, fulfillmentSchemaEnd),
     ...['ecommerce_reservation_feature_enabled', 'ecommerce_record_reservation_event'].map(name => definition(first,name)),
-    ...['ecommerce_reserve_order_item_stock', 'ecommerce_finalize_order_stock_reservations'].map(name => definition(holds,name)),
-    definition(conversion,'ecommerce_ensure_pos_preparing_fulfillment_v1'),
-    definition(conversion,'ecommerce_complete_pos_conversion_authorized_v1'),
-    definition(errors,'ecommerce_orders_error_v1'),
+    ...['ecommerce_normalize_whatsapp_phone', 'ecommerce_url_encode_text', 'ecommerce_build_whatsapp_url'].map(name => definition(publicContracts,name)),
+    definition(notifications,'ecommerce_orders_authorize_v1'),
+    definition(lifecycle,'ecommerce_orders_error_v1'),
+    definition(draft,'ecommerce_order_event_public_payload_v1'),
     definition(notifications,'broadcast_ecommerce_order_change_v1'),
+    definition(draft,'ecommerce_pos_draft_authorize_v1'),
+    definition(errors,'ecommerce_order_fulfillment_terminal_v1'),
+    definition(fulfillmentState,'ecommerce_initialize_order_fulfillment_v1'),
+    definition(fulfillmentState,'ecommerce_record_initial_fulfillment_v1'),
+    definition(orderStatus,'ecommerce_order_public_status_v1'),
+    definition(lifecycle,'ecommerce_order_payment_registered_v1'),
+    definition(lifecycle,'ecommerce_fulfillment_public_json_v1'),
+    definition(holds,'ecommerce_fulfillment_hold_minutes'),
+    ...['ecommerce_reserve_order_item_stock', 'ecommerce_hold_order_reservations_for_fulfillment',
+      'ecommerce_revalidate_order_stock_for_fulfillment', 'ecommerce_finalize_order_stock_reservations',
+      'ecommerce_require_fulfillment_reservation_trigger'].map(name => definition(holds,name)),
+    definition(holds,'ecommerce_order_pos_snapshot_v1'),
+    definition(conversion,'ecommerce_ensure_pos_preparing_fulfillment_v1'),
+    definition(singleAuthorization,'ecommerce_admin_claim_pos_draft_authorized_v1'),
+    ...['ecommerce_admin_confirm_pos_draft_authorized_v1', 'ecommerce_begin_pos_conversion_authorized_v1',
+      'ecommerce_complete_pos_conversion_authorized_v1'].map(name => definition(conversion,name)),
+    definition(holds,'ecommerce_admin_accept_order','public'),
+    ...['ecommerce_admin_claim_pos_draft', 'ecommerce_admin_confirm_pos_draft',
+      'ecommerce_begin_pos_conversion', 'ecommerce_complete_pos_conversion'].map(name => definition(singleAuthorization,name,'public')),
+    'drop trigger if exists ecommerce_orders_initialize_fulfillment on public.ecommerce_orders;',
+    'create trigger ecommerce_orders_initialize_fulfillment before insert or update of status on public.ecommerce_orders for each row execute function private.ecommerce_initialize_order_fulfillment_v1();',
+    'drop trigger if exists ecommerce_orders_record_initial_fulfillment on public.ecommerce_orders;',
+    'create trigger ecommerce_orders_record_initial_fulfillment after update of status on public.ecommerce_orders for each row execute function private.ecommerce_record_initial_fulfillment_v1();',
+    'drop trigger if exists ecommerce_orders_require_fulfillment_reservation on public.ecommerce_orders;',
+    'create trigger ecommerce_orders_require_fulfillment_reservation before update of status, fulfillment_status, pos_conversion_status, converted_sale_id on public.ecommerce_orders for each row execute function private.ecommerce_require_fulfillment_reservation_trigger();',
     'commit;'
   ].join('\n'), 'loy-reservation-conversion-base');
   await runFile(join(migrations, '20261203041351_loy_fix_residual_ecommerce_reservation_sync.sql'), 'loy-reservation-sync-migration');

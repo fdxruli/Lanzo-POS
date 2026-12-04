@@ -1,6 +1,7 @@
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
-import { usePosCatalogStore } from '../../store/usePosCatalogStore';
+import { getTenantRuntimeReadiness } from '../db/tenantRuntimeRouter';
+import { queryPosCatalogProductById } from '../products/productCatalogQueryService';
 import {
   claimEcommerceOrderPosDraft,
   confirmEcommerceOrderPosDraft,
@@ -10,6 +11,8 @@ import {
 
 const PREPARE_FAILED = 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED';
 const PRODUCT_MISSING = 'ECOMMERCE_POS_DRAFT_PRODUCT_MISSING';
+const CATALOG_NOT_READY = 'ECOMMERCE_POS_DRAFT_CATALOG_NOT_READY';
+const CATALOG_READ_FAILED = 'ECOMMERCE_POS_DRAFT_CATALOG_READ_FAILED';
 const REMOTE_CONFLICT = 'ECOMMERCE_POS_DRAFT_REMOTE_CONFLICT';
 const preparePromises = new Map();
 const releaseRecoveryClaims = new Map();
@@ -163,6 +166,14 @@ const staleResult = () => ({
   code: 'ECOMMERCE_ORDERS_STALE_RESPONSE',
   message: 'La sesión cambió antes de completar la preparación.'
 });
+
+const sameCatalogRuntime = (left, right) => {
+  if (!left?.ready || !right?.ready) return false;
+  if (!left.runtime || !right.runtime) return left.runtime === right.runtime;
+  return left.runtime.opaqueId === right.runtime.opaqueId
+    && left.runtime.databaseName === right.runtime.databaseName
+    && left.runtime.generation === right.runtime.generation;
+};
 
 const conflictResult = (message = 'El estado del borrador cambió. Recarga el pedido antes de continuar.') => ({
   success: false,
@@ -366,21 +377,100 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
   }
 
   if (!claimToken) return { success: false, code: PREPARE_FAILED };
-  if (!isContextCurrent()) {
-    await cleanupClaimAfterFailure({
+  const failAfterClaim = async (failure, reason) => {
+    const cleanup = await cleanupClaimAfterFailure({
       licenseDetails,
       orderId: remoteOrder.id,
       draftId,
       claimToken,
       licenseIdentity,
-      reason: 'stale_context'
+      reason
     });
-    return staleResult();
+    return { ...failure, releaseRecoveryRequired: !cleanup.released };
+  };
+
+  if (!isContextCurrent()) {
+    return failAfterClaim(staleResult(), 'stale_context');
   }
+
+  const initialCatalogReadiness = getTenantRuntimeReadiness();
+  if (!initialCatalogReadiness.ready) {
+    return failAfterClaim({
+      success: false,
+      refreshRequired: true,
+      code: CATALOG_NOT_READY,
+      message: 'El catálogo local aún no está disponible. Recarga el POS antes de preparar el pedido.'
+    }, 'catalog_not_ready');
+  }
+
+  const sourceProductIds = [...new Set((remoteOrder.items || [])
+    .map((item) => String(item?.sourceProductId || '').trim())
+    .filter(Boolean))];
+  const productsById = new Map();
+  try {
+    for (const sourceProductId of sourceProductIds) {
+      if (!isContextCurrent()) return failAfterClaim(staleResult(), 'stale_context');
+
+      const beforeReadiness = getTenantRuntimeReadiness();
+      if (!beforeReadiness.ready) {
+        return failAfterClaim({
+          success: false,
+          refreshRequired: true,
+          code: CATALOG_NOT_READY,
+          message: 'El catálogo local dejó de estar disponible. Recarga el POS antes de preparar el pedido.'
+        }, 'catalog_not_ready');
+      }
+      if (!sameCatalogRuntime(initialCatalogReadiness, beforeReadiness)) {
+        return failAfterClaim(staleResult(), 'stale_context');
+      }
+
+      const product = await queryPosCatalogProductById(sourceProductId);
+      if (!isContextCurrent()) return failAfterClaim(staleResult(), 'stale_context');
+
+      const afterReadiness = getTenantRuntimeReadiness();
+      if (!afterReadiness.ready) {
+        return failAfterClaim({
+          success: false,
+          refreshRequired: true,
+          code: CATALOG_NOT_READY,
+          message: 'El catálogo local dejó de estar disponible. Recarga el POS antes de preparar el pedido.'
+        }, 'catalog_not_ready');
+      }
+      if (!sameCatalogRuntime(initialCatalogReadiness, afterReadiness)) {
+        return failAfterClaim(staleResult(), 'stale_context');
+      }
+
+      if (product) productsById.set(sourceProductId, product);
+    }
+  } catch (error) {
+    if (!isContextCurrent()) return failAfterClaim(staleResult(), 'stale_context');
+    const readiness = getTenantRuntimeReadiness();
+    if (
+      error?.code === 'TENANT_RUNTIME_STALE_HANDLE'
+      || (readiness.ready && !sameCatalogRuntime(initialCatalogReadiness, readiness))
+    ) {
+      return failAfterClaim(staleResult(), 'stale_context');
+    }
+    if (!readiness.ready || error?.code === 'TENANT_RUNTIME_NOT_READY') {
+      return failAfterClaim({
+        success: false,
+        refreshRequired: true,
+        code: CATALOG_NOT_READY,
+        message: 'El catálogo local no está listo. Recarga el POS antes de preparar el pedido.'
+      }, 'catalog_not_ready');
+    }
+    return failAfterClaim({
+      success: false,
+      code: CATALOG_READ_FAILED,
+      message: 'No se pudo consultar el producto en el catálogo local.'
+    }, 'catalog_read_failed');
+  }
+
+  if (!isContextCurrent()) return failAfterClaim(staleResult(), 'stale_context');
 
   const mapped = mapEcommerceOrderToPosDraft({
     order: remoteOrder,
-    products: usePosCatalogStore.getState().items,
+    products: [...productsById.values()],
     licenseIdentity,
     claimToken
   });

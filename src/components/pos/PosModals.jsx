@@ -59,6 +59,11 @@ export default function PosModals({
             return;
         }
 
+        if (activeModal === 'prescription') {
+            handlePaymentModalClose({ modalName: 'prescription' });
+            return;
+        }
+
         onClose(activeModal);
     }, [activeModal, handlePaymentModalClose, handleQuickCajaClose, onClose]);
 

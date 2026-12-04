@@ -811,8 +811,12 @@ export function usePosCheckout({
 
     const handlePaymentModalClose = useCallback(async ({
         expectedOrderId = null,
-        expectedCheckoutAttemptId = null
+        expectedCheckoutAttemptId = null,
+        modalName = 'payment'
     } = {}) => {
+        if (!['payment', 'prescription'].includes(modalName)) {
+            return { success: false, code: 'CHECKOUT_MODAL_CLOSE_NOT_ALLOWED' };
+        }
         const snapshot = checkoutSnapshotRef.current || recoverPrepaymentCheckout(
             expectedOrderId || useActiveOrders.getState().currentOrderId
         );
@@ -859,7 +863,7 @@ export function usePosCheckout({
             return buildStaleCheckoutAttemptResult();
         }
 
-        modal.closeModal('payment');
+        modal.closeModal(modalName);
         return {
             success: true,
             closed: true,
@@ -1987,9 +1991,22 @@ export function usePosCheckout({
 
     const paymentSnapshot = modal.activeModal === 'payment' ? checkoutSnapshotRef.current : null;
     const isCurrentPaymentAttempt = () => Boolean(paymentSnapshot && checkoutSnapshotRef.current === paymentSnapshot);
+    const isCurrentPrescriptionAttempt = () => {
+        const snapshot = checkoutSnapshotRef.current;
+        const current = modal.activeModal === 'prescription'
+            && Boolean(snapshot)
+            && snapshot.lockOwnedByCheckout === true
+            && snapshot.lockReleased !== true
+            && snapshot.consumed !== true
+            && snapshot.localCommitUncertain !== true
+            && !processInFlightRef.current
+            && currentSnapshotIsOwned(snapshot);
+        return current;
+    };
 
     return {
         isCurrentPaymentAttempt,
+        isCurrentPrescriptionAttempt,
         handleInitiateCheckout: safeInitiateCheckout,
         handleProcessOrder: safeHandleProcessOrder,
         handlePaymentModalClose: safePaymentModalClose,

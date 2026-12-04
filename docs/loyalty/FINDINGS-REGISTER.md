@@ -35,13 +35,23 @@ La matriz LOY-FIX-PROD conserva los doce IDs de Muse. El incidente original requ
 
 | Identificador | Estado |
 | --- | --- |
-| MUSE-FINAL-P1-001 | En candidata. Composición real POS acreditada en fixture y efectos del escritor respaldados por #621. |
-| R1-CRE-07 | Abierto. Política de devolución aprobada; escritor FIN01 y cancelación con caja explícita verificados en laboratorio; faltan gates finales y escenarios de concurrencia y relevo. Guarda preventiva vigente. |
-| R1-STO-06 | En candidata. Falta de eventos de catálogo POS confirmada; pruebas de proyección y convergencia focalizadas pendientes. |
-| MUSE-FINAL-P2-002 | En candidata. Persistencia contextual acreditada por recorrido de Dashboard. |
+| MUSE-FINAL-P1-001 | Cerrado técnicamente en PR #623, fusionado; se conserva la aceptación de producto de ese cierre. |
+| R1-CRE-07 | Cerrado técnicamente en PR #623, fusionado; compatibilidad FIN01 y política de caja se mantienen como garantías previas. |
+| R1-STO-06 | Cerrado funcionalmente en T1 y técnicamente en PR #623; reserva, liberación y proyección de catálogo siguen acreditadas. |
+| MUSE-FINAL-P2-002 | Cerrado en PR #623, fusionado; persistencia contextual conservada. |
 | R1-CAJ-04 | Histórico pendiente. Presentación de fallback Cloud como pendiente de verificación en candidata. |
 | MUSE-FINAL-P0-001 | ACTIVE INCIDENT — AUTHORITATIVE EVIDENCE PENDING. |
 | R1-REP-05 | Descartado por conciliación. |
 | R1-DES-07 | Contrato vigente preservado; snapshot elegible pertenece a LOY-01. |
 
 AUD-FINAL-PROD y R1 se ejecutaron en infraestructura productiva usada exclusivamente para QA. La compatibilidad universal de builds sigue siendo requisito precomercial. [Informe y validación focalizada pendiente](../reports/LOY-FIX-RESIDUAL-R1.md)
+
+## LOY-FIX-R2 · PR #624
+
+| Hallazgo | Causa raíz y corrección | Estado y evidencia |
+| --- | --- | --- |
+| R2-CRE-08 | FARMACIA MUSE QA negocia `active_protocol=1 / QA_PILOT_NOT_ENABLED`; el cliente selecciona `pos_execute_financial_operation_v1`, cuyo dispatcher no tenía las ramas de devolución de asignación ni cancelación versionada. La migración correctiva agrega ambas ramas al dispatcher legado y reutiliza el escritor FIN01, sin habilitar el piloto v2. | Implementación en PR #624; pendiente la aceptación de los gates del SHA final y el workflow canónico de producción. El fixture de navegador cubre efectivo, asignación distribuida y asignación electrónica de $20 por v1, con hash, recibo, proyección, medio y ausencia de efectos de efectivo. |
+| R2-FAR-02 | El cierre de `PrescriptionModal` no llegaba a la autoridad especializada de checkout; un intento prepayment propio podía dejar el pedido bloqueado. | Implementación en PR #624. La liberación conserva las guardas de pedido, intento, actor, negocio, dispositivo y ausencia acreditada de despacho; los intentos confirmados o indeterminados permanecen protegidos. |
+| R2-STO-07 | El borrador Store buscaba productos en la página filtrable/paginada de `usePosCatalogStore`, que no representa todo el catálogo del negocio. | Implementación en PR #624. El borrador resuelve por `sourceProductId`; las pruebas de página preparan desde una vista POS vacía y la fixture PostgreSQL ejerce claim, conversión, writer de venta y finalización con recibo, inventario y reserva. |
+
+La integración de PR #624 incorpora `origin/main` de forma convencional, sin conflictos. El ledger observado antes de la liberación contiene 380 versiones y termina en F02 `20261203195717`; la migración correctiva `20261203213000` conserva los bytes aprobados y sigue pendiente del workflow autorizado. Muse acepta visual y operativamente después del despliegue. FM-01-000053, FM-01-000054, FM-01-000056, FAR-01, EC-00000201 y EC-00000202 permanecen sin cambios; ninguna ausencia de recibo se trata como rechazo.

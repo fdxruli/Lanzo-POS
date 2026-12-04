@@ -34,12 +34,14 @@ import { getActorCheckoutOwnerships, registerActorOperationalActiveOrders, insta
 
 const order = { id: 'order-a', items: [{ id: 'p', quantity: 1, price: 20 }], total: 20,
   isSaved: true, createdAt: '2026-08-30T00:00:00.000Z' };
-const mount = (verifySessionIntegrity = async () => true) => {
+const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false } = {}) => {
   const modal = { openModal: vi.fn(), closeModal: vi.fn() };
   return { modal, ...renderHook(() => usePosCheckout({
     pos: { activeOrderId: order.id, order: order.items, verifySessionIntegrity },
-    posSearch: { menuVisual: [{ id: 'p', price: 20, cost: 8, stock: 10, trackStock: false }], refreshOutOfStock: vi.fn() }, modal,
-    mobileCart: { closeCart: vi.fn() }, prescription: { setTempPrescriptionData: vi.fn() }, features: {}, fetchActiveTablesCount: vi.fn()
+    posSearch: { menuVisual: [{ id: 'p', price: 20, cost: 8, stock: 10, trackStock: false,
+      ...(hasLabFields ? { requiresPrescription: true } : {}) }], refreshOutOfStock: vi.fn() }, modal,
+    mobileCart: { closeCart: vi.fn() }, prescription: { setTempPrescriptionData: vi.fn(), setPrescriptionItems: vi.fn() },
+    features: { hasLabFields }, fetchActiveTablesCount: vi.fn()
   })) };
 };
 beforeEach(async () => {
@@ -59,15 +61,15 @@ afterEach(() => vi.restoreAllMocks());
 afterAll(async () => { await db.delete(); });
 
 it('recovers only cancellation of the same prepayment attempt after POS unmount', async () => {
-  const first = mount();
+  const first = mount(undefined, { hasLabFields: true });
   await act(async () => { expect(await first.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
-  expect(first.modal.openModal).toHaveBeenCalledWith('payment');
+  expect(first.modal.openModal).toHaveBeenCalledWith('prescription');
   const locked = await db.table('sales').get(order.id);
   expect(locked.isLockedForCheckout).toBe(true);
   expect(locked.checkoutAttemptId).toBeTruthy();
   first.unmount();
   expect(getActorCheckoutOwnerships()[0].actorKey).toBe('staff:staff-a');
-  const second = mount();
+  const second = mount(undefined, { hasLabFields: true });
   // Simulate a permission-only revocation, preserving the real session binding.
   // No production permission-refresh implementation is introduced in this scope.
   const binding = actorRuntimeController.capture();
@@ -90,12 +92,16 @@ it('recovers only cancellation of the same prepayment attempt after POS unmount'
   expect((await db.table('sales').get(order.id)).checkoutAttemptId).toBe(locked.checkoutAttemptId);
   expect((await db.table('sales').get(order.id)).isLockedForCheckout).toBe(true);
   await act(async () => { expect(await second.result.current.handlePaymentModalClose({
-    expectedOrderId: order.id, expectedCheckoutAttemptId: locked.checkoutAttemptId
+    expectedOrderId: order.id, expectedCheckoutAttemptId: locked.checkoutAttemptId, modalName: 'payment'
   })).toMatchObject({ success: true, closed: true }); });
   expect((await db.table('sales').get(order.id)).isLockedForCheckout).toBe(false);
   expect(await db.table('menu').get('p')).toMatchObject({ stock: 10 });
   expect(await db.table('sales').count()).toBe(1);
   expect((await db.table('sales').get(order.id)).status).toBe('open');
+  await act(async () => { expect(await second.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  expect(second.modal.openModal).toHaveBeenLastCalledWith('prescription');
+  expect((await db.table('sales').get(order.id)).items).toEqual(order.items);
+  expect(await db.table('menu').get('p')).toMatchObject({ stock: 10 });
   second.unmount();
 });
 

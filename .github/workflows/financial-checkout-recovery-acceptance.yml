@@ -7,6 +7,7 @@ on:
       - 'scripts/qa/financial-checkout/**'
       - 'src/hooks/pos/**'
       - 'src/services/financial/**'
+      - 'src/services/ecommerce/**'
       - 'src/services/cash/**'
       - 'src/services/sales/**'
       - 'src/services/reports/productStats.js'
@@ -69,8 +70,14 @@ jobs:
           printf '%s\n' "$CANDIDATE" > acceptance/sha.txt
           npm exec -- vitest run --reporter=json --outputFile=acceptance/local-integration.json \
             src/components/pos/__tests__/PosPageContent.ecommerce.test.jsx \
+            src/components/pos/__tests__/PosModals.prescriptionCheckoutClose.test.jsx \
+            src/components/pos/__tests__/PrescriptionModal.checkoutValidation.test.jsx \
+            src/components/pos/__tests__/EcommercePosConversionPanel.test.jsx \
             src/hooks/pos/__tests__/useActiveOrders.checkoutLock.test.js \
+            src/hooks/pos/__tests__/checkoutUnmountRecovery.test.jsx \
             src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
+            src/services/ecommerce/__tests__/ecommercePosDraftService.test.js \
+            src/services/ecommerce/__tests__/ecommercePosDraftConfigurationDisplay.test.js \
             src/services/cash/cashLocalRepository.test.js \
             src/services/sales/__tests__/localCommitBoundary.test.js \
             src/services/__test__/sales/cancelSaleCore.test.js \
@@ -161,7 +168,7 @@ jobs:
           SH
           chmod +x "$PSQL_BIN"
           npm ci
-          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod --loy-credit-refund --loy-reservation-conversion
+          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod --loy-credit-refund --loy-fix-r2 --loy-reservation-conversion
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
