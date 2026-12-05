@@ -166,9 +166,7 @@ export default function PharmacyCompositionEditor({
       }
     } finally {
       creatingIngredientRef.current = false;
-      if (mounted.current && identityRef.current === requestedIdentity && contextRef.current === requestedContext) {
-        setCreatingIngredient(false);
-      }
+      if (mounted.current) setCreatingIngredient(false);
     }
   };
 

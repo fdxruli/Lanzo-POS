@@ -190,6 +190,37 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     await waitFor(() => expect(onCompositionChange).toHaveBeenCalledTimes(1));
   });
 
+  it('unlocks ingredient creation when scope changes during an obsolete request', async () => {
+    let resolveCreate;
+    activeIngredientRepository.create.mockReturnValueOnce(new Promise((resolve) => {
+      resolveCreate = resolve;
+    }));
+    const onCompositionChange = vi.fn();
+    const props = {
+      values: { compositionIngredients: [], dosageFormCode: 'tablet' },
+      onCompositionChange
+    };
+    const view = render(<PharmacyCompositionEditor {...props} identity="tenant-a" contextKey="product-a" />);
+    await waitFor(() => expect(screen.getByLabelText('Principio activo')).toBeEnabled());
+    fireEvent.click(screen.getByText('Crear un principio activo'));
+    fireEvent.change(screen.getByLabelText('Nombre del nuevo principio activo'), { target: { value: 'Principio obsoleto' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y agregar' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
+
+    view.rerender(<PharmacyCompositionEditor {...props} identity="tenant-b" contextKey="product-b" />);
+    resolveCreate({ id: 'ai-stale', name: 'Principio obsoleto', isActive: true });
+
+    const nameInput = screen.getByLabelText('Nombre del nuevo principio activo');
+    await waitFor(() => expect(nameInput).toBeEnabled());
+    expect(onCompositionChange).not.toHaveBeenCalled();
+    fireEvent.change(nameInput, { target: { value: 'Principio del nuevo negocio' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y agregar' }));
+    await waitFor(() => expect(onCompositionChange).toHaveBeenCalledTimes(1));
+    expect(onCompositionChange).toHaveBeenCalledWith([
+      expect.objectContaining({ activeIngredientId: 'ai-created', name: 'Principio del nuevo negocio' })
+    ]);
+  });
+
   it('crea un medicamento combinado normalizado y recupera los mismos datos al editar', async () => {
     const onSave = vi.fn(() => true);
     const view = show({ onSave });
