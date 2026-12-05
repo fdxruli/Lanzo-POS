@@ -57,8 +57,6 @@ const rpcSql = (name, args) => {
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_request_key)})::text`;
     case 'ecommerce_admin_confirm_pos_draft':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${sqlQuote(args.p_draft_id)})::text`;
-    case 'ecommerce_admin_confirm_pos_draft':
-      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${sqlQuote(args.p_draft_id)})::text`;
     case 'ecommerce_admin_release_pos_draft':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${sqlQuote(args.p_reason)})::text`;
     case 'ecommerce_get_pos_conversion_state':
