@@ -26,7 +26,7 @@ test('catalog revisions do not synthesize order by adding independent revisions'
   assert.match(catalogSyncBase, /const normalizePharmacySourceRevision/u);
   assert.match(catalogSyncBase, /productRevision: normalizeCanonicalRecordRevision\(product\)/u);
   assert.match(catalogSyncBase, /laboratoryRevision: laboratory \? normalizeCanonicalRecordRevision\(laboratory\) : null/u);
-  assert.match(catalogSyncBase, /Math\.max\(\.\.\.timestamps\)/u);
+  assert.match(catalogSyncBase, /pharmacyBusiness\s*\? normalizeCanonicalRecordRevision\(sourceRevisionProduct\)/u);
   assert.doesNotMatch(catalogSyncBase, /normalizedTotal|reduce\(\(sum/u);
   assert.match(catalogSyncBase, /const MAX_AUTOMATIC_RETRIES = RETRY_BACKOFF_MS\.length/u);
   assert.match(catalogSyncBase, /retryAttempt >= MAX_AUTOMATIC_RETRIES/u);
@@ -39,14 +39,19 @@ test('closeout keeps normal commerce fields and gates pharmacy writes on live Cl
   assert.match(catalogSyncBase, /stockSnapshot: hasConfirmedStock \? Math\.max/u);
   assert.match(catalogSyncBase, /configuration,\s*configurationSourceRevision/u);
   assert.match(closeoutMigration, /ecommerce_f02_pharmacy_projection_is_current_v1/u);
+  assert.match(closeoutMigration, /ecommerce_f02_product_revision_is_current_v1/u);
   assert.match(closeoutMigration, /p_projection->>'publishedProductId' is distinct from v_published\.id::text/u);
   assert.match(closeoutMigration, /p_projection->>'localProductRef' is distinct from v_published\.local_product_ref::text/u);
   assert.match(closeoutMigration, /p_projection->'pharmacySourceRevision' is distinct from v_expected_pharmacy_revision/u);
-  assert.ok(closeoutMigration.includes('-- sourceRevision independent: it may be ordered by current product, batch,'));
   assert.match(closeoutMigration, /v_details->>'laboratory' is distinct from v_laboratory\.name/u);
-  assert.match(closeoutMigration, /source\.deleted_at is null/u);
-  assert.match(closeoutMigration, /ECOMMERCE_PHARMACY_PROJECTION_STALE/u);
+  assert.match(closeoutMigration, /p\.deleted_at is null/u);
+  assert.match(closeoutMigration, /current_setting\(''lanzo\.ecommerce_f02_current_product_revisions''/u);
+  assert.match(closeoutMigration, /jsonb_object_agg\(pp\.id::text, original\.value->''pharmacySourceRevision''->>''productRevision''\)/u);
+  assert.match(closeoutMigration, /source_revision_kind in \(''version'',''timestamp''\)/u);
+  assert.doesNotMatch(closeoutMigration, /ECOMMERCE_PHARMACY_PROJECTION_STALE/u);
+  assert.match(closeoutMigration, /then continue; end if;/u);
   assert.match(closeoutMigration, /v_result_item->>''status'' in \(''updated'',''idempotent''\)/u);
+  assert.match(closeoutMigration, /if private\.ecommerce_f02_pharmacy_projection_is_current_v1\(/u);
 });
 
 test('closeout strips pharmacy fields from each legacy v2 projection and tenant-scopes v3', () => {

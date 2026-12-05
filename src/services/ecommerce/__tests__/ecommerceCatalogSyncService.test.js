@@ -578,7 +578,7 @@ describe('catalog source revisions', () => {
     })).toBe(`version:${Date.parse('2026-11-20T14:00:00.000Z')}`);
   });
 
-  it('keeps laboratory revisions independent from the commercial product revision', async () => {
+  it('keeps pharmacy commerce revisions on the product while tracking laboratory revisions independently', async () => {
     const product = local('product-1', {
       serverVersion: 30,
       updatedAt: '2026-11-20T12:00:00.000Z',
@@ -621,7 +621,7 @@ describe('catalog source revisions', () => {
     await service.syncNow({ fullReconcile: true, reason: 'runtime-context-ready' });
     const first = syncBatch.mock.calls[0][0];
     expect(first.projections[0]).toMatchObject({
-      sourceRevision: 'version:40',
+      sourceRevision: 'version:30',
       pharmacySourceRevision: {
         productRevision: 'version:30',
         laboratoryId: 'lab-canonical',
@@ -698,7 +698,7 @@ describe('catalog source revisions', () => {
     await service.syncNow({ fullReconcile: true, reason: 'lab-and-stock-confirmed' });
 
     expect(syncBatch.mock.calls[1][0].projections[0]).toMatchObject({
-      sourceRevision: 'version:41',
+      sourceRevision: 'version:31',
       pharmacySourceRevision: {
         productRevision: 'version:31',
         laboratoryId: 'lab-canonical',

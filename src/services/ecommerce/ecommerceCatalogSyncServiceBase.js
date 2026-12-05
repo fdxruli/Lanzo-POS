@@ -790,16 +790,18 @@ export const createEcommerceCatalogSyncService = ({
       const laboratoryRecord = laboratoriesById.get(String(localProduct?.laboratoryId || localProduct?.laboratory_id || ''));
       const pharmacyBusiness = profileBusinessTypes.includes('farmacia');
       const sourceRevisionProduct = pharmacyBusiness ? rawSourceProduct : localProduct;
+      // POS product revisions advance for direct edits and batch rollups;
+      // keep lab freshness in its own vector instead of mixing its counter
+      // into the commercial ordering contract.
       const sourceRevisionRelatedRecords = [
-        ...(pharmacyBusiness ? sourceRevisionRecords.slice(1) : []),
         ...(batchManaged ? productBatches : []),
         laboratoryRecord
       ];
-      const sourceRevision = localProduct
-        ? normalizeSourceRevision(sourceRevisionProduct, sourceRevisionRelatedRecords, {
-            preferVersions: pharmacyBusiness
-          })
-        : null;
+      const sourceRevision = !localProduct
+        ? null
+        : pharmacyBusiness
+          ? normalizeCanonicalRecordRevision(sourceRevisionProduct)
+          : normalizeSourceRevision(localProduct, sourceRevisionRelatedRecords);
       const pharmacySourceRevision = pharmacyBusiness && localProduct
         ? normalizePharmacySourceRevision(rawSourceProduct, laboratoryRecord)
         : undefined;

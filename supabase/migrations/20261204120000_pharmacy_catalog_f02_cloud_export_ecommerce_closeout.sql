@@ -24,6 +24,7 @@ declare
   v_expected_revision text;
   v_expected_pharmacy_revision jsonb;
   v_laboratory_revision text;
+  v_expected_laboratory text;
   v_details jsonb;
 begin
   if jsonb_typeof(p_projection) is distinct from 'object' then return false; end if;
@@ -56,9 +57,8 @@ begin
   for share;
   if v_source.id is null then return false; end if;
 
-  -- New clients carry an exact per-entity pharmacy vector. Keep the commercial
-  -- sourceRevision independent: it may be ordered by current product, batch,
-  -- and other commerce dependencies.
+  -- The product revision is authoritative for ordinary commerce. Pharmacy
+  -- freshness is checked separately against the product/laboratory vector.
   if coalesce(v_source.server_version, 0) > 0 then
     v_expected_revision := 'version:' || v_source.server_version::text;
   elsif v_source.updated_at is not null then
@@ -67,16 +67,16 @@ begin
   else
     return false;
   end if;
-  -- Pre-F02 clients without pharmacyDetails retain normal v2 commercial
-  -- synchronization and cannot write pharmacy data through v3.
-  if not (p_projection ? 'pharmacyDetails') then return true; end if;
+  if not (p_projection ? 'pharmacyDetails') then return false; end if;
 
   v_details := coalesce(p_projection->'pharmacyDetails', 'null'::jsonb);
   if jsonb_typeof(v_details) not in ('object', 'null') then return false; end if;
 
   if v_source.laboratory_id is null then
     v_laboratory_revision := null;
-    if nullif(btrim(coalesce(v_details->>'laboratory', '')), '') is not null then
+    v_expected_laboratory := nullif(btrim(coalesce(v_source.laboratory, '')), '');
+    if nullif(btrim(coalesce(v_details->>'laboratory', '')), '')
+       is distinct from v_expected_laboratory then
       return false;
     end if;
   else
@@ -105,17 +105,11 @@ begin
     'laboratoryId', v_source.laboratory_id,
     'laboratoryRevision', v_laboratory_revision
   );
-  if p_projection ? 'pharmacySourceRevision' then
-    if jsonb_typeof(p_projection->'pharmacySourceRevision') is distinct from 'object'
-       or p_projection->'pharmacySourceRevision' is distinct from v_expected_pharmacy_revision then
-      return false;
-    end if;
-  else
-    -- Existing F02 clients omit the vector. Keep their commercial revision
-    -- contract intact and still require the exact current canonical lab name.
-    if nullif(btrim(coalesce(p_projection->>'sourceRevision', '')), '') is null then
-      return false;
-    end if;
+  -- Older clients still reconcile through v2, but without the exact vector
+  -- they cannot authorize a pharmacy-details write.
+  if jsonb_typeof(p_projection->'pharmacySourceRevision') is distinct from 'object'
+     or p_projection->'pharmacySourceRevision' is distinct from v_expected_pharmacy_revision then
+    return false;
   end if;
 
   return true;
@@ -125,6 +119,74 @@ $function$;
 alter function private.ecommerce_f02_pharmacy_projection_is_current_v1(uuid,uuid,jsonb)
   owner to postgres;
 revoke all on function private.ecommerce_f02_pharmacy_projection_is_current_v1(uuid,uuid,jsonb)
+  from public, anon, authenticated, service_role;
+
+create or replace function private.ecommerce_f02_product_revision_is_current_v1(
+  p_license_id uuid,
+  p_published_product_id uuid,
+  p_projection jsonb
+)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $function$
+declare
+  v_published public.ecommerce_published_products%rowtype;
+  v_source public.pos_products%rowtype;
+  v_is_pharmacy boolean;
+  v_expected_revision text;
+begin
+  if jsonb_typeof(p_projection) is distinct from 'object'
+     or jsonb_typeof(p_projection->'pharmacySourceRevision') is distinct from 'object' then
+    return false;
+  end if;
+
+  select pp.* into v_published
+  from public.ecommerce_published_products pp
+  where pp.id = p_published_product_id
+    and pp.license_id = p_license_id
+    and pp.deleted_at is null
+    and pp.is_published is true;
+  if v_published.id is null or v_published.local_product_ref is null then return false; end if;
+  if p_projection->>'publishedProductId' is distinct from v_published.id::text
+     or p_projection->>'localProductRef' is distinct from v_published.local_product_ref::text then
+    return false;
+  end if;
+
+  select 'farmacia'::public.business_category = any(bp.business_type)
+  into v_is_pharmacy
+  from public.business_profiles bp
+  where bp.license_id = p_license_id
+  for share;
+  if coalesce(v_is_pharmacy, false) is false then return false; end if;
+
+  select p.* into v_source
+  from public.pos_products p
+  where p.license_id = p_license_id
+    and p.id = v_published.local_product_ref
+    and p.deleted_at is null
+  for share;
+  if v_source.id is null then return false; end if;
+
+  if coalesce(v_source.server_version, 0) > 0 then
+    v_expected_revision := 'version:' || v_source.server_version::text;
+  elsif v_source.updated_at is not null then
+    v_expected_revision := 'timestamp:' ||
+      floor(extract(epoch from v_source.updated_at) * 1000)::bigint::text;
+  else
+    return false;
+  end if;
+
+  return p_projection->'pharmacySourceRevision'->>'productRevision'
+    is not distinct from v_expected_revision;
+end;
+$function$;
+
+alter function private.ecommerce_f02_product_revision_is_current_v1(uuid,uuid,jsonb)
+  owner to postgres;
+revoke all on function private.ecommerce_f02_product_revision_is_current_v1(uuid,uuid,jsonb)
   from public, anon, authenticated, service_role;
 
 do $f02_ecommerce_contract_closeout$
@@ -161,6 +223,32 @@ begin
   if pg_catalog.strpos(v_definition, 'private.ecommerce_product_public_jsonb(') = 0 then
     raise exception 'PHARMACY_F02_PUBLIC_SIGNATURE_CONTRACT_INVALID';
   end if;
+
+  -- The v1 decision remains authoritative for ordinary commerce. Only a
+  -- current pharmacy product vector may reconcile a legacy epoch order whose
+  -- old dependency-derived revision is no longer comparable to the product
+  -- counter. The v3 wrapper sets this transaction-local list after checking
+  -- the live product row; direct v1/v2 clients keep their existing contract.
+  v_definition := pg_catalog.pg_get_functiondef(
+    'public.ecommerce_admin_sync_published_catalog(text,text,text,text,jsonb,text,bigint)'::regprocedure
+  );
+  v_anchor := '    if v_decision = ''stale'' then';
+  v_anchor_count := (
+    pg_catalog.length(v_definition)
+    - pg_catalog.length(pg_catalog.replace(v_definition, v_anchor, ''))
+  ) / pg_catalog.length(v_anchor);
+  if v_anchor_count <> 1 then
+    raise exception 'PHARMACY_F02_V1_REVISION_DECISION_ANCHOR_INVALID';
+  end if;
+  v_replacement :=
+    '    if v_decision in (''stale'', ''conflict'')' || E'\n' ||
+    '       and v_product.source_revision_kind in (''version'',''timestamp'')' || E'\n' ||
+    '       and v_product.source_revision_order between 946684800000 and 4102444800000' || E'\n' ||
+    '       and (coalesce(pg_catalog.current_setting(''lanzo.ecommerce_f02_current_product_revisions'', true), ''{}'')::jsonb->>v_product.id::text) is not distinct from v_revision_normalized then' || E'\n' ||
+    '      v_decision := ''apply'';' || E'\n' ||
+    '    end if;' || E'\n' || v_anchor;
+  v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
+  execute v_definition;
 
   v_definition := pg_catalog.pg_get_functiondef(
     'public.ecommerce_admin_sync_published_catalog_v3(text,text,text,text,jsonb,text,bigint)'::regprocedure
@@ -244,42 +332,6 @@ begin
   v_definition := pg_catalog.replace(v_definition, v_anchor,
     '      where pp.id = v_product_id and pp.license_id = v_license_id;');
 
-  -- Fail closed before v2 can update commercial fields from a stale pharmacy
-  -- snapshot. Current source rows and the linked lab are locked by the helper
-  -- through the v2 write boundary. An inactive source may still be current;
-  -- v2 preserves its established review/inactive outcome and v3 will not write
-  -- pharmacy details unless that row was accepted as updated/idempotent.
-  v_anchor := '  select jsonb_agg(';
-  v_anchor_count := (
-    pg_catalog.length(v_definition)
-    - pg_catalog.length(pg_catalog.replace(v_definition, v_anchor, ''))
-  ) / pg_catalog.length(v_anchor);
-  if v_anchor_count <> 1 then
-    raise exception 'PHARMACY_F02_SOURCE_PREFLIGHT_ANCHOR_INVALID';
-  end if;
-  v_replacement :=
-    '  if exists (' || E'\n' ||
-    '    select 1' || E'\n' ||
-    '    from jsonb_array_elements(p_projections) incoming(value)' || E'\n' ||
-    '    join public.ecommerce_published_products pp' || E'\n' ||
-    '      on pp.id::text = incoming.value->>''publishedProductId''' || E'\n' ||
-    '     and pp.license_id = v_license_id and pp.deleted_at is null' || E'\n' ||
-    '    join public.business_profiles bp on bp.license_id = pp.license_id' || E'\n' ||
-    '    where incoming.value ? ''pharmacyDetails''' || E'\n' ||
-    '      and ''farmacia''::public.business_category = any(bp.business_type)' || E'\n' ||
-    '      and exists (' || E'\n' ||
-    '        select 1 from public.pos_products source' || E'\n' ||
-    '        where source.license_id = pp.license_id' || E'\n' ||
-    '          and source.id = pp.local_product_ref' || E'\n' ||
-    '          and source.deleted_at is null' || E'\n' ||
-    '      )' || E'\n' ||
-    '      and not private.ecommerce_f02_pharmacy_projection_is_current_v1(' || E'\n' ||
-    '        v_license_id, pp.id, incoming.value' || E'\n' ||
-    '      )' || E'\n' ||
-    '  ) then return private.ecommerce_admin_error(''ECOMMERCE_PHARMACY_PROJECTION_STALE''); end if;' || E'\n' ||
-    v_anchor;
-  v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
-
   -- The strict v2 validator intentionally knows no pharmacy fields. Remove
   -- them from all three legacy projections before the v2 call.
   v_anchor := '''wholesaleWarnings'']';
@@ -296,9 +348,10 @@ begin
   v_definition := pg_catalog.replace(v_definition, v_anchor,
     '''wholesaleWarnings'',''pharmacyDetails'',''pharmacyDetailsOnly'',''pharmacySourceRevision'']');
 
-  -- Historical pharmacy rows may contain version:<epoch-ms> from the former
-  -- dependency maximum. Reuse that exact accepted legacy order only when the
-  -- submitted product revision and pharmacy dependency still match Cloud.
+  -- Mark pharmacy products whose submitted product revision matches the live
+  -- source row. This product-only check remains valid across independent lab
+  -- renames, allowing the v1 commercial decision to reconcile a legacy epoch
+  -- order without treating the lab counter as a commerce revision.
   v_anchor := '  v_result := public.ecommerce_admin_sync_published_catalog_v2(';
   v_anchor_count := (
     pg_catalog.length(v_definition)
@@ -308,22 +361,18 @@ begin
     raise exception 'PHARMACY_F02_LEGACY_REVISION_ANCHOR_INVALID';
   end if;
   v_replacement :=
-    '  select jsonb_agg(' || E'\n' ||
-    '    case when pp.license_id = v_license_id' || E'\n' ||
-    '      and pp.source_revision_kind = ''version''' || E'\n' ||
-    '      and pp.source_revision_order between 946684800000 and 4102444800000' || E'\n' ||
-    '      and private.ecommerce_f02_pharmacy_projection_is_current_v1(' || E'\n' ||
-    '        v_license_id, pp.id, original.value' || E'\n' ||
-    '      ) then jsonb_set(legacy.value, ''{sourceRevision}'', to_jsonb(pp.source_revision), true)' || E'\n' ||
-    '      else legacy.value end' || E'\n' ||
-    '    order by legacy.ordinality' || E'\n' ||
-    '  ) into v_legacy' || E'\n' ||
-    '  from jsonb_array_elements(v_legacy) with ordinality legacy(value, ordinality)' || E'\n' ||
-    '  join jsonb_array_elements(p_projections) with ordinality original(value, ordinality)' || E'\n' ||
-    '    on original.ordinality = legacy.ordinality' || E'\n' ||
-    '  left join public.ecommerce_published_products pp' || E'\n' ||
+    '  select coalesce(jsonb_object_agg(pp.id::text, original.value->''pharmacySourceRevision''->>''productRevision''), ''{}''::jsonb)' || E'\n' ||
+    '    into v_current_product_revisions' || E'\n' ||
+    '  from jsonb_array_elements(p_projections) original(value)' || E'\n' ||
+    '  join public.ecommerce_published_products pp' || E'\n' ||
     '    on pp.id::text = original.value->>''publishedProductId''' || E'\n' ||
-    '   and pp.license_id = v_license_id;' || E'\n' || v_anchor;
+    '   and pp.license_id = v_license_id' || E'\n' ||
+    '  where pp.source_revision_kind in (''version'',''timestamp'')' || E'\n' ||
+    '    and pp.source_revision_order between 946684800000 and 4102444800000' || E'\n' ||
+    '    and private.ecommerce_f02_product_revision_is_current_v1(' || E'\n' ||
+    '      v_license_id, pp.id, original.value' || E'\n' ||
+    '    );' || E'\n' ||
+    '  perform pg_catalog.set_config(''lanzo.ecommerce_f02_current_product_revisions'', coalesce(v_current_product_revisions, ''{}''::jsonb)::text, true);' || E'\n' || v_anchor;
   v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
 
   -- Declare the authorization result and component status used by the
@@ -340,7 +389,22 @@ begin
     v_anchor || E'\n' ||
     '  v_auth jsonb;' || E'\n' ||
     '  v_license_id uuid;' || E'\n' ||
-    '  v_result_item jsonb;');
+    '  v_result_item jsonb;' || E'\n' ||
+    '  v_current_product_revisions jsonb;');
+
+  -- Match the v2 row-lock order before applying v3-only configuration fields.
+  v_anchor := '  for v_projection in select value from jsonb_array_elements(p_projections)' || E'\n' || '  loop';
+  v_anchor_count := (
+    pg_catalog.length(v_definition)
+    - pg_catalog.length(pg_catalog.replace(v_definition, v_anchor, ''))
+  ) / pg_catalog.length(v_anchor);
+  if v_anchor_count <> 1 then
+    raise exception 'PHARMACY_F02_POSTPROCESS_ORDER_ANCHOR_INVALID';
+  end if;
+  v_definition := pg_catalog.replace(v_definition, v_anchor,
+    '  for v_projection in select value from jsonb_array_elements(p_projections)' || E'\n' ||
+    '  order by value->>''publishedProductId''' || E'\n' ||
+    '  loop');
 
   -- Keep the row result beside each projection so the pharmacy write is
   -- gated by the actual v2 decision, not by a cached batch-level success.
@@ -357,7 +421,25 @@ begin
     '    select value into v_result_item' || E'\n' ||
     '    from jsonb_array_elements(coalesce(v_result->''results'',''[]''::jsonb))' || E'\n' ||
     '    where value->>''publishedProductId'' = v_projection->>''publishedProductId''' || E'\n' ||
-    '    limit 1;';
+    '    limit 1;' || E'\n' ||
+    '    if coalesce(v_result_item->>''status'','''') not in (''updated'',''idempotent'')' || E'\n' ||
+    '       or v_result_item ? ''code'' then continue; end if;' || E'\n' ||
+    '    perform pp.id from public.ecommerce_published_products pp' || E'\n' ||
+    '    where pp.id = v_product_id and pp.license_id = v_license_id' || E'\n' ||
+    '      and pp.deleted_at is null and pp.is_published is true for update;' || E'\n' ||
+    '    if not found then continue; end if;' || E'\n' ||
+    '    if v_projection ? ''pharmacySourceRevision'' then' || E'\n' ||
+    '      if exists (' || E'\n' ||
+    '        select 1 from public.ecommerce_published_products pp' || E'\n' ||
+    '        join public.business_profiles bp on bp.license_id = pp.license_id' || E'\n' ||
+    '        where pp.id = v_product_id and pp.license_id = v_license_id' || E'\n' ||
+    '          and ''farmacia''::public.business_category = any(bp.business_type)' || E'\n' ||
+    '      ) then' || E'\n' ||
+    '        if not private.ecommerce_f02_product_revision_is_current_v1(' || E'\n' ||
+    '          v_license_id, v_product_id, v_projection' || E'\n' ||
+    '        ) then continue; end if;' || E'\n' ||
+    '      end if;' || E'\n' ||
+    '    end if;';
   v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
 
   v_anchor := '    if v_projection ? ''pharmacyDetails'' then';
@@ -378,9 +460,22 @@ begin
     '         where pp.id = v_product_id and pp.license_id = v_license_id' || E'\n' ||
     '           and ''farmacia''::public.business_category = any(bp.business_type)' || E'\n' ||
     '       ) then' || E'\n' ||
-    '      if not private.ecommerce_f02_pharmacy_projection_is_current_v1(' || E'\n' ||
+    '      if private.ecommerce_f02_pharmacy_projection_is_current_v1(' || E'\n' ||
     '        v_license_id, v_product_id, v_projection' || E'\n' ||
-    '      ) then raise exception ''ECOMMERCE_PHARMACY_PROJECTION_STALE''; end if;');
+    '      ) then');
+
+  -- The existing end-if closes the new freshness check; close the enclosing
+  -- accepted-pharmacy branch before v3 continues with its portal bookkeeping.
+  v_anchor := '    if v_portal_id is null then';
+  v_anchor_count := (
+    pg_catalog.length(v_definition)
+    - pg_catalog.length(pg_catalog.replace(v_definition, v_anchor, ''))
+  ) / pg_catalog.length(v_anchor);
+  if v_anchor_count <> 1 then
+    raise exception 'PHARMACY_F02_PHARMACY_POSTPROCESS_CLOSE_ANCHOR_INVALID';
+  end if;
+  v_definition := pg_catalog.replace(v_definition, v_anchor,
+    '    end if;' || E'\n' || v_anchor);
   execute v_definition;
 end;
 $f02_ecommerce_contract_closeout$;
