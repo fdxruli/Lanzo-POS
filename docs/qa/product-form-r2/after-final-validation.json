@@ -1,0 +1,612 @@
+[
+  {
+    "width": 320,
+    "formHeight": 1645,
+    "pricingTop": 404,
+    "inventoryTop": 590,
+    "scrollHost": "content-wrapper",
+    "scrollClientHeight": 774,
+    "scrollHeight": 1851,
+    "visibleFields": 6,
+    "visibleInteractive": 7,
+    "mountedInteractive": 16,
+    "commercialInputs": {
+      "cost": {
+        "top": 611,
+        "bottom": 655,
+        "left": 12,
+        "right": 155,
+        "width": 143,
+        "height": 44
+      },
+      "price": {
+        "top": 611,
+        "bottom": 655,
+        "left": 165,
+        "right": 308,
+        "width": 143,
+        "height": 44
+      },
+      "margin": {
+        "top": 691,
+        "bottom": 735,
+        "left": 12,
+        "right": 208,
+        "width": 196,
+        "height": 44
+      },
+      "stock": {
+        "top": 860,
+        "bottom": 904,
+        "left": 12,
+        "right": 242,
+        "width": 230,
+        "height": 44
+      },
+      "minStock": {
+        "top": 982,
+        "bottom": 1026,
+        "left": 12,
+        "right": 242,
+        "width": 230,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 0,
+    "fieldFabOverlaps": [],
+    "fieldNavbarOverlaps": [],
+    "horizontalOverflow": false,
+    "flow": {
+      "expanded": {
+        "formHeight": 3379,
+        "openSections": [
+          "Datos farmacéuticos Forma, laboratorio y registro sanitario. Configurado",
+          "Composición y presentación Principios activos, concentraciones y envase comercial. Configurado",
+          "Control sanitario Clasificación, receta y restricciones aplicables. Clasificación pendiente",
+          "Caducidad Lote y fecha se capturan al recibir existencias. Configurado",
+          "Imagen y organización Fotografía, categoría y descripción. Opcional"
+        ],
+        "horizontalOverflow": false
+      },
+      "lastFieldGeometry": {
+        "id": "product-v2-description",
+        "top": 462,
+        "bottom": 557,
+        "navbarTop": 835,
+        "fullyVisible": true
+      },
+      "actionsAtBottom": {
+        "scrollHost": "content-wrapper",
+        "scrollTop": 2811,
+        "maxScroll": 2811,
+        "buttons": [
+          {
+            "name": "Guardar producto",
+            "top": 623,
+            "bottom": 667,
+            "left": 12,
+            "right": 308
+          },
+          {
+            "name": "Guardar y agregar otro",
+            "top": 675,
+            "bottom": 725,
+            "left": 164,
+            "right": 308
+          },
+          {
+            "name": "Cancelar",
+            "top": 675,
+            "bottom": 725,
+            "left": 12,
+            "right": 156
+          }
+        ],
+        "navbar": {
+          "top": 835,
+          "bottom": 900,
+          "left": 0,
+          "right": 320
+        },
+        "fab": {
+          "top": 765,
+          "bottom": 819,
+          "left": 254,
+          "right": 308
+        },
+        "buttonsOverlapNavbar": false,
+        "buttonsOverlapFab": false,
+        "buttonsInViewport": true
+      }
+    }
+  },
+  {
+    "width": 390,
+    "formHeight": 1441,
+    "pricingTop": 404,
+    "inventoryTop": 510,
+    "scrollHost": "content-wrapper",
+    "scrollClientHeight": 774,
+    "scrollHeight": 1647,
+    "visibleFields": 7,
+    "visibleInteractive": 8,
+    "mountedInteractive": 16,
+    "commercialInputs": {
+      "cost": {
+        "top": 611,
+        "bottom": 655,
+        "left": 12,
+        "right": 129,
+        "width": 117,
+        "height": 44
+      },
+      "price": {
+        "top": 611,
+        "bottom": 655,
+        "left": 137,
+        "right": 253,
+        "width": 117,
+        "height": 44
+      },
+      "margin": {
+        "top": 611,
+        "bottom": 655,
+        "left": 261,
+        "right": 344,
+        "width": 83,
+        "height": 44
+      },
+      "stock": {
+        "top": 780,
+        "bottom": 824,
+        "left": 12,
+        "right": 157,
+        "width": 145,
+        "height": 44
+      },
+      "minStock": {
+        "top": 780,
+        "bottom": 824,
+        "left": 167,
+        "right": 312,
+        "width": 145,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 0,
+    "fieldFabOverlaps": [],
+    "fieldNavbarOverlaps": [],
+    "horizontalOverflow": false,
+    "flow": {
+      "laboratoryControls": 1,
+      "independentSearchFields": 0,
+      "manageActions": [
+        "Administrar"
+      ],
+      "expanded": {
+        "formHeight": 3296,
+        "openSections": [
+          "Datos farmacéuticos Forma, laboratorio y registro sanitario. Configurado",
+          "Composición y presentación Principios activos, concentraciones y envase comercial. Configurado",
+          "Control sanitario Clasificación, receta y restricciones aplicables. Clasificación pendiente",
+          "Caducidad Lote y fecha se capturan al recibir existencias. Configurado",
+          "Imagen y organización Fotografía, categoría y descripción. Opcional"
+        ],
+        "horizontalOverflow": false
+      },
+      "lastFieldGeometry": {
+        "id": "product-v2-description",
+        "top": 459,
+        "bottom": 554,
+        "navbarTop": 835,
+        "fullyVisible": true
+      },
+      "actionsAtBottom": {
+        "scrollHost": "content-wrapper",
+        "scrollTop": 2728,
+        "maxScroll": 2728,
+        "buttons": [
+          {
+            "name": "Guardar producto",
+            "top": 620,
+            "bottom": 664,
+            "left": 12,
+            "right": 378
+          },
+          {
+            "name": "Guardar y agregar otro",
+            "top": 672,
+            "bottom": 725,
+            "left": 199,
+            "right": 378
+          },
+          {
+            "name": "Cancelar",
+            "top": 672,
+            "bottom": 725,
+            "left": 12,
+            "right": 191
+          }
+        ],
+        "navbar": {
+          "top": 835,
+          "bottom": 900,
+          "left": 0,
+          "right": 390
+        },
+        "fab": {
+          "top": 765,
+          "bottom": 819,
+          "left": 324,
+          "right": 378
+        },
+        "buttonsOverlapNavbar": false,
+        "buttonsOverlapFab": false,
+        "buttonsInViewport": true
+      }
+    }
+  },
+  {
+    "width": 430,
+    "formHeight": 1414,
+    "pricingTop": 404,
+    "inventoryTop": 510,
+    "scrollHost": "content-wrapper",
+    "scrollClientHeight": 774,
+    "scrollHeight": 1620,
+    "visibleFields": 7,
+    "visibleInteractive": 8,
+    "mountedInteractive": 16,
+    "commercialInputs": {
+      "cost": {
+        "top": 611,
+        "bottom": 655,
+        "left": 12,
+        "right": 142,
+        "width": 130,
+        "height": 44
+      },
+      "price": {
+        "top": 611,
+        "bottom": 655,
+        "left": 150,
+        "right": 280,
+        "width": 130,
+        "height": 44
+      },
+      "margin": {
+        "top": 611,
+        "bottom": 655,
+        "left": 288,
+        "right": 384,
+        "width": 96,
+        "height": 44
+      },
+      "stock": {
+        "top": 780,
+        "bottom": 824,
+        "left": 12,
+        "right": 177,
+        "width": 165,
+        "height": 44
+      },
+      "minStock": {
+        "top": 780,
+        "bottom": 824,
+        "left": 187,
+        "right": 352,
+        "width": 165,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 0,
+    "fieldFabOverlaps": [],
+    "fieldNavbarOverlaps": [],
+    "horizontalOverflow": false,
+    "flow": {
+      "expanded": {
+        "formHeight": 3094,
+        "openSections": [
+          "Datos farmacéuticos Forma, laboratorio y registro sanitario. Configurado",
+          "Composición y presentación Principios activos, concentraciones y envase comercial. Configurado",
+          "Control sanitario Clasificación, receta y restricciones aplicables. Clasificación pendiente",
+          "Caducidad Lote y fecha se capturan al recibir existencias. Configurado",
+          "Imagen y organización Fotografía, categoría y descripción. Opcional"
+        ],
+        "horizontalOverflow": false
+      },
+      "lastFieldGeometry": {
+        "id": "product-v2-description",
+        "top": 469,
+        "bottom": 563,
+        "navbarTop": 835,
+        "fullyVisible": true
+      },
+      "actionsAtBottom": {
+        "scrollHost": "content-wrapper",
+        "scrollTop": 2526,
+        "maxScroll": 2526,
+        "buttons": [
+          {
+            "name": "Guardar producto",
+            "top": 629,
+            "bottom": 673,
+            "left": 12,
+            "right": 418
+          },
+          {
+            "name": "Guardar y agregar otro",
+            "top": 681,
+            "bottom": 725,
+            "left": 219,
+            "right": 418
+          },
+          {
+            "name": "Cancelar",
+            "top": 681,
+            "bottom": 725,
+            "left": 12,
+            "right": 211
+          }
+        ],
+        "navbar": {
+          "top": 835,
+          "bottom": 900,
+          "left": 0,
+          "right": 430
+        },
+        "fab": {
+          "top": 765,
+          "bottom": 819,
+          "left": 364,
+          "right": 418
+        },
+        "buttonsOverlapNavbar": false,
+        "buttonsOverlapFab": false,
+        "buttonsInViewport": true
+      }
+    }
+  },
+  {
+    "width": 768,
+    "formHeight": 1090,
+    "pricingTop": 329,
+    "inventoryTop": 412,
+    "scrollHost": "content-wrapper",
+    "scrollClientHeight": 774,
+    "scrollHeight": 1330,
+    "visibleFields": 7,
+    "visibleInteractive": 8,
+    "mountedInteractive": 16,
+    "commercialInputs": {
+      "cost": {
+        "top": 531,
+        "bottom": 575,
+        "left": 40,
+        "right": 259,
+        "width": 219,
+        "height": 44
+      },
+      "price": {
+        "top": 531,
+        "bottom": 575,
+        "left": 275,
+        "right": 493,
+        "width": 219,
+        "height": 44
+      },
+      "margin": {
+        "top": 531,
+        "bottom": 575,
+        "left": 509,
+        "right": 694,
+        "width": 185,
+        "height": 44
+      },
+      "stock": {
+        "top": 700,
+        "bottom": 744,
+        "left": 40,
+        "right": 346,
+        "width": 306,
+        "height": 44
+      },
+      "minStock": {
+        "top": 700,
+        "bottom": 744,
+        "left": 356,
+        "right": 662,
+        "width": 306,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 0,
+    "fieldFabOverlaps": [],
+    "fieldNavbarOverlaps": [],
+    "horizontalOverflow": false,
+    "flow": {
+      "expanded": {
+        "formHeight": 2585,
+        "openSections": [
+          "Datos farmacéuticos Forma, laboratorio y registro sanitario. Configurado",
+          "Composición y presentación Principios activos, concentraciones y envase comercial. Configurado",
+          "Control sanitario Clasificación, receta y restricciones aplicables. Clasificación pendiente",
+          "Caducidad Lote y fecha se capturan al recibir existencias. Configurado",
+          "Imagen y organización Fotografía, categoría y descripción. Opcional"
+        ],
+        "horizontalOverflow": false
+      },
+      "lastFieldGeometry": {
+        "id": "product-v2-description",
+        "top": 504,
+        "bottom": 599,
+        "navbarTop": 835,
+        "fullyVisible": true
+      },
+      "actionsAtBottom": {
+        "scrollHost": "content-wrapper",
+        "scrollTop": 2051,
+        "maxScroll": 2051,
+        "buttons": [
+          {
+            "name": "Guardar producto",
+            "top": 665,
+            "bottom": 709,
+            "left": 235,
+            "right": 392
+          },
+          {
+            "name": "Guardar y agregar otro",
+            "top": 665,
+            "bottom": 709,
+            "left": 400,
+            "right": 588
+          },
+          {
+            "name": "Cancelar",
+            "top": 665,
+            "bottom": 709,
+            "left": 596,
+            "right": 728
+          }
+        ],
+        "navbar": {
+          "top": 835,
+          "bottom": 900,
+          "left": 0,
+          "right": 768
+        },
+        "fab": {
+          "top": 765,
+          "bottom": 819,
+          "left": 702,
+          "right": 756
+        },
+        "buttonsOverlapNavbar": false,
+        "buttonsOverlapFab": false,
+        "buttonsInViewport": true
+      }
+    }
+  },
+  {
+    "width": 1280,
+    "formHeight": 1110,
+    "pricingTop": 329,
+    "inventoryTop": 412,
+    "scrollHost": "content-wrapper",
+    "scrollClientHeight": 900,
+    "scrollHeight": 1428,
+    "visibleFields": 7,
+    "visibleInteractive": 8,
+    "mountedInteractive": 16,
+    "commercialInputs": {
+      "cost": {
+        "top": 484,
+        "bottom": 528,
+        "left": 314,
+        "right": 607,
+        "width": 293,
+        "height": 44
+      },
+      "price": {
+        "top": 484,
+        "bottom": 528,
+        "left": 623,
+        "right": 917,
+        "width": 293,
+        "height": 44
+      },
+      "margin": {
+        "top": 484,
+        "bottom": 528,
+        "left": 933,
+        "right": 1192,
+        "width": 259,
+        "height": 44
+      },
+      "stock": {
+        "top": 673,
+        "bottom": 717,
+        "left": 314,
+        "right": 689,
+        "width": 375,
+        "height": 44
+      },
+      "minStock": {
+        "top": 673,
+        "bottom": 717,
+        "left": 699,
+        "right": 1074,
+        "width": 375,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 0,
+    "fieldFabOverlaps": [],
+    "fieldNavbarOverlaps": [],
+    "horizontalOverflow": false,
+    "flow": {
+      "expanded": {
+        "formHeight": 2341,
+        "openSections": [
+          "Datos farmacéuticos Forma, laboratorio y registro sanitario. Configurado",
+          "Composición y presentación Principios activos, concentraciones y envase comercial. Configurado",
+          "Control sanitario Clasificación, receta y restricciones aplicables. Clasificación pendiente",
+          "Caducidad Lote y fecha se capturan al recibir existencias. Configurado",
+          "Imagen y organización Fotografía, categoría y descripción. Opcional"
+        ],
+        "horizontalOverflow": false
+      },
+      "lastFieldGeometry": {
+        "id": "product-v2-description",
+        "top": 419,
+        "bottom": 514,
+        "navbarTop": null,
+        "fullyVisible": true
+      },
+      "actionsAtBottom": {
+        "scrollHost": "content-wrapper",
+        "scrollTop": 1759,
+        "maxScroll": 1759,
+        "buttons": [
+          {
+            "name": "Guardar producto",
+            "top": 666,
+            "bottom": 710,
+            "left": 733,
+            "right": 890
+          },
+          {
+            "name": "Guardar y agregar otro",
+            "top": 666,
+            "bottom": 710,
+            "left": 898,
+            "right": 1086
+          },
+          {
+            "name": "Cancelar",
+            "top": 666,
+            "bottom": 710,
+            "left": 1094,
+            "right": 1226
+          }
+        ],
+        "navbar": {
+          "top": 0,
+          "bottom": 0,
+          "left": 0,
+          "right": 0
+        },
+        "fab": {
+          "top": 826,
+          "bottom": 880,
+          "left": 1206,
+          "right": 1260
+        },
+        "buttonsOverlapNavbar": false,
+        "buttonsOverlapFab": false,
+        "buttonsInViewport": true
+      }
+    }
+  }
+]

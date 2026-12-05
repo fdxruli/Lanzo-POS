@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { activeIngredientRepository } from '../../../../services/pharmacy/activeIngredientRepository';
-import { normalizeActiveIngredientEquivalenceKey } from '../../../../services/pharmacy/pharmacyComposition';
+import {
+  formatCompositionConcentration,
+  normalizeActiveIngredientEquivalenceKey
+} from '../../../../services/pharmacy/pharmacyComposition';
 import {
   getDefaultPharmacyBaseUnit,
   normalizePharmacyBaseUnit,
@@ -75,11 +78,12 @@ export default function PharmacyCompositionEditor({
   const [catalogError, setCatalogError] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   const [selectedId, setSelectedId] = useState('');
-  const [search, setSearch] = useState('');
   const [newName, setNewName] = useState('');
   const [error, setError] = useState('');
   const [savedStatus, setSavedStatus] = useState('');
   const [creatingIngredient, setCreatingIngredient] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const creatingIngredientRef = useRef(false);
   const mounted = useRef(false);
   const requestId = useRef(0);
@@ -97,10 +101,11 @@ export default function PharmacyCompositionEditor({
     let active = true;
     setIngredients([]);
     setSelectedId('');
-    setSearch('');
     setNewName('');
     setError('');
     setSavedStatus('');
+    setAddOpen(false);
+    setCreateOpen(false);
     setCatalogError(false);
     setLoading(true);
 
@@ -136,8 +141,9 @@ export default function PharmacyCompositionEditor({
     }
     onCompositionChange([...rows, newCompositionRow(ingredient, values.dosageFormCode)]);
     setSelectedId('');
-    setNewName('');
     setError('');
+    setAddOpen(false);
+    setCreateOpen(false);
     return true;
   };
 
@@ -164,8 +170,9 @@ export default function PharmacyCompositionEditor({
       };
     });
     setSelectedId('');
-    setNewName('');
     setError('');
+    setAddOpen(false);
+    setCreateOpen(false);
     return true;
   };
 
@@ -210,98 +217,103 @@ export default function PharmacyCompositionEditor({
       : row);
     onCompositionChange(next);
   };
-  const searchKey = normalizeActiveIngredientEquivalenceKey(search);
-  const visibleIngredients = ingredients.filter((ingredient) => (
-    !searchKey || normalizeActiveIngredientEquivalenceKey(ingredient.name).includes(searchKey)
-  ));
   const displayedError = error || validationError;
 
   return <section id="product-v2-composition" tabIndex={-1} data-product-form-prevent-submit
     className="product-form-v2__subsection pharmacy-composition" aria-labelledby="product-v2-composition-heading"
     aria-invalid={Boolean(validationError)} aria-describedby={validationError ? 'product-v2-composition-error' : undefined}>
     <h4 id="product-v2-composition-heading">Principios activos y concentraciones</h4>
-    <p className="product-form-v2__hint">Agrega las sustancias activas que contiene este medicamento y la concentración de cada una. Puedes incluir varios principios activos.</p>
-    {catalogError ? <div className="pharmacy-composition__catalog-status" role="alert">
-      <p>No se pudo cargar el catálogo de principios activos. Vuelve a intentarlo antes de agregar o crear uno.</p>
-      <button type="button" onClick={() => setRetryKey((value) => value + 1)}>Reintentar</button>
-    </div> : <>
-      <div className="pharmacy-composition__controls">
-        <div className="product-form-v2__field">
-          <label htmlFor="product-v2-active-ingredient-search">Buscar principio activo</label>
-          <input id="product-v2-active-ingredient-search" type="search" data-product-form-prevent-submit
-            value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar por nombre" />
-        </div>
-        <div className="product-form-v2__field">
-          <label htmlFor="product-v2-active-ingredient">Principio activo</label>
-          <select id="product-v2-active-ingredient" value={selectedId} disabled={loading || ingredients.length === 0}
-            onChange={(event) => { setSelectedId(event.target.value); setError(''); setSavedStatus(''); }}>
-            <option value="">{loading ? 'Cargando catálogo…' : 'Selecciona un principio activo'}</option>
-            {visibleIngredients.map((ingredient) => <option key={ingredient.id} value={ingredient.id}>{ingredient.name}</option>)}
-          </select>
-        </div>
-        <button type="button" className="pharmacy-composition__add"
-          disabled={loading || !selectedId}
-          onClick={() => addIngredient(ingredients.find((ingredient) => ingredient.id === selectedId))}>
-          Agregar al medicamento
-        </button>
-      </div>
-      {!loading && !ingredients.length && <small className="product-form-v2__hint">El catálogo está vacío. Puedes crear el primer principio activo aquí.</small>}
-      <details className="pharmacy-composition__create">
-        <summary>Crear un principio activo</summary>
-        <div className="pharmacy-composition__create-fields">
-          <div className="product-form-v2__field">
-            <label htmlFor="product-v2-new-active-ingredient">Nombre del nuevo principio activo</label>
-            <input id="product-v2-new-active-ingredient" data-product-form-prevent-submit value={newName}
-              placeholder="Escribe el nombre" disabled={loading || creatingIngredient}
-              onChange={(event) => setNewName(event.target.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void createIngredient(); } }} />
+    {rows.length > 0 && <div className="pharmacy-composition__rows">
+      {rows.map((row, index) => {
+        const concentration = formatCompositionConcentration({ version: 1, activeIngredients: [row] });
+        return <fieldset className="pharmacy-composition__row" key={row.activeIngredientId}>
+          <legend><strong>{row.name}</strong>{concentration && <output>{concentration}</output>}</legend>
+          <div className="pharmacy-composition__sentence" role="group" aria-label={`Concentración de ${row.name}`}>
+            <div className="pharmacy-composition__quantity">
+              <div className="product-form-v2__field pharmacy-composition__amount">
+                <label htmlFor={`product-v2-composition-amount-${index}`}>Cantidad</label>
+                <input id={`product-v2-composition-amount-${index}`} aria-label={`Cantidad de ${row.name}`} type="number" min="0" step="any"
+                  aria-invalid={Boolean(validationError)} aria-describedby={validationError ? 'product-v2-composition-error' : undefined}
+                  inputMode="decimal" placeholder="Ej. 500"
+                  value={row.amount} onChange={(event) => updateRow(row.activeIngredientId, 'amount', event.target.value)} />
+              </div>
+              <UnitSelect id={`product-v2-composition-unit-${index}`} label={`Unidad de concentración de ${row.name}`}
+                value={row.unit} options={PHARMACY_MEASURE_UNITS} normalize={normalizePharmacyMeasureUnit}
+                onChange={(value) => updateRow(row.activeIngredientId, 'unit', value)} />
+            </div>
+            <span className="pharmacy-composition__connector" aria-hidden="true">por</span>
+            <div className="pharmacy-composition__quantity">
+              <div className="product-form-v2__field pharmacy-composition__amount">
+                <label htmlFor={`product-v2-composition-basis-amount-${index}`}>Cantidad base</label>
+                <input id={`product-v2-composition-basis-amount-${index}`} aria-label={`Cantidad base de ${row.name}`} type="number" min="0" step="any"
+                  inputMode="decimal" placeholder="1"
+                  value={row.basisAmount} onChange={(event) => updateRow(row.activeIngredientId, 'basisAmount', event.target.value)} />
+              </div>
+              <UnitSelect id={`product-v2-composition-basis-unit-${index}`} label={`Unidad base de ${row.name}`}
+                value={row.basisUnit} options={PHARMACY_BASE_UNITS} normalize={normalizePharmacyBaseUnit}
+                onChange={(value) => updateRow(row.activeIngredientId, 'basisUnit', value)} />
+            </div>
           </div>
+          <button type="button" className="pharmacy-composition__remove"
+            aria-label={`Quitar ${row.name} de la composición`}
+            onClick={() => onCompositionChange(rows.filter((item) => item.activeIngredientId !== row.activeIngredientId))}>
+            Quitar
+          </button>
+        </fieldset>;
+      })}
+    </div>}
+    {!rows.length && <p className="product-form-v2__hint">Agrega al menos un principio activo con su concentración.</p>}
+
+    {catalogError && <div className="pharmacy-composition__catalog-status" role="alert">
+      <p>No se pudo cargar el catálogo de principios activos.</p>
+      <button type="button" onClick={() => setRetryKey((value) => value + 1)}>Reintentar</button>
+    </div>}
+    <button id="product-v2-composition-add" type="button" className="pharmacy-composition__add-toggle" aria-expanded={addOpen}
+      aria-controls="product-v2-composition-add-panel"
+      aria-invalid={Boolean(validationError && !rows.length)} aria-describedby={validationError ? 'product-v2-composition-error' : undefined}
+      onClick={() => { setAddOpen((open) => !open); setCreateOpen(false); setError(''); setSavedStatus(''); }}>
+      {addOpen ? 'Cerrar selección' : 'Agregar principio activo'}
+    </button>
+    {addOpen && !catalogError && <div id="product-v2-composition-add-panel" className="pharmacy-composition__add-panel">
+      {!createOpen ? <>
+        <div className="pharmacy-composition__controls">
+          <div className="product-form-v2__field">
+            <label htmlFor="product-v2-active-ingredient">Principio activo</label>
+            <select id="product-v2-active-ingredient" value={selectedId} disabled={loading || ingredients.length === 0}
+              onChange={(event) => { setSelectedId(event.target.value); setError(''); setSavedStatus(''); }}>
+              <option value="">{loading ? 'Cargando catálogo…' : 'Selecciona un principio activo'}</option>
+              {ingredients.map((ingredient) => <option key={ingredient.id} value={ingredient.id}>{ingredient.name}</option>)}
+            </select>
+          </div>
+          <button type="button" className="pharmacy-composition__add"
+            disabled={loading || !selectedId}
+            onClick={() => addIngredient(ingredients.find((ingredient) => ingredient.id === selectedId))}>
+            Agregar
+          </button>
+        </div>
+        <button type="button" className="pharmacy-composition__create-toggle" disabled={loading || creatingIngredient}
+          onClick={() => setCreateOpen(true)}>Crear nuevo principio activo</button>
+      </> : <div className="pharmacy-composition__create-fields">
+        <div className="product-form-v2__field">
+          <label htmlFor="product-v2-new-active-ingredient">Nombre del principio activo</label>
+          <input id="product-v2-new-active-ingredient" data-product-form-prevent-submit value={newName}
+            placeholder="Escribe el nombre" disabled={loading || creatingIngredient}
+            onChange={(event) => setNewName(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void createIngredient(); } }} />
+        </div>
+        <div className="pharmacy-composition__create-actions">
           <button id="product-v2-create-active-ingredient" type="button"
             disabled={loading || !newName.trim() || creatingIngredient} aria-busy={creatingIngredient}
             onClick={() => void createIngredient()}>
             {creatingIngredient ? 'Guardando…' : 'Crear y agregar'}
           </button>
+          <button type="button" className="pharmacy-composition__create-cancel" disabled={creatingIngredient}
+            onClick={() => setCreateOpen(false)}>Volver a seleccionar</button>
         </div>
-      </details>
-    </>}
+      </div>}
+    </div>}
 
     {displayedError && <small id="product-v2-composition-error" className="product-form-v2__error" role="alert">{displayedError}</small>}
     {savedStatus && <small className="pharmacy-composition__saved" role="status" aria-live="polite">{savedStatus}</small>}
-
-    {rows.length > 0 && <div className="pharmacy-composition__rows">
-      {rows.map((row, index) => <fieldset className="pharmacy-composition__row" key={row.activeIngredientId}>
-        <legend>{row.name}</legend>
-        <div className="pharmacy-composition__sentence" role="group" aria-label={`Concentración de ${row.name}`}>
-          <div className="pharmacy-composition__quantity">
-            <div className="product-form-v2__field pharmacy-composition__amount">
-              <label htmlFor={`product-v2-composition-amount-${index}`}>Cantidad</label>
-              <input id={`product-v2-composition-amount-${index}`} aria-label={`Cantidad de ${row.name}`} type="number" min="0" step="any"
-                inputMode="decimal" placeholder="Ej. 500"
-                value={row.amount} onChange={(event) => updateRow(row.activeIngredientId, 'amount', event.target.value)} />
-            </div>
-            <UnitSelect id={`product-v2-composition-unit-${index}`} label={`Unidad de concentración de ${row.name}`}
-              value={row.unit} options={PHARMACY_MEASURE_UNITS} normalize={normalizePharmacyMeasureUnit}
-              onChange={(value) => updateRow(row.activeIngredientId, 'unit', value)} />
-          </div>
-          <span className="pharmacy-composition__connector" aria-hidden="true">por</span>
-          <div className="pharmacy-composition__quantity">
-            <div className="product-form-v2__field pharmacy-composition__amount">
-              <label htmlFor={`product-v2-composition-basis-amount-${index}`}>Cantidad base</label>
-              <input id={`product-v2-composition-basis-amount-${index}`} aria-label={`Cantidad base de ${row.name}`} type="number" min="0" step="any"
-                inputMode="decimal" placeholder="1"
-                value={row.basisAmount} onChange={(event) => updateRow(row.activeIngredientId, 'basisAmount', event.target.value)} />
-            </div>
-            <UnitSelect id={`product-v2-composition-basis-unit-${index}`} label={`Unidad base de ${row.name}`}
-              value={row.basisUnit} options={PHARMACY_BASE_UNITS} normalize={normalizePharmacyBaseUnit}
-              onChange={(value) => updateRow(row.activeIngredientId, 'basisUnit', value)} />
-          </div>
-        </div>
-        <button type="button" className="pharmacy-composition__remove"
-          aria-label={`Quitar ${row.name} de la composición`}
-          onClick={() => onCompositionChange(rows.filter((item) => item.activeIngredientId !== row.activeIngredientId))}>
-          Quitar
-        </button>
-      </fieldset>)}
-    </div>}
   </section>;
 }

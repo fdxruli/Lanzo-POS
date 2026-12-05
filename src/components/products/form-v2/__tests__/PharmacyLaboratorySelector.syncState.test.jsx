@@ -17,6 +17,7 @@ const renderSelector = () => render(<PharmacyLaboratorySelector
   rows={catalog.rows} identity={catalog.identity} loading={false} catalogError={false} refresh={catalog.refresh}
 />);
 const openManager = () => fireEvent.click(screen.getByRole('button', { name: 'Administrar' }));
+const startNewLaboratory = () => fireEvent.click(screen.getByRole('button', { name: 'Nuevo laboratorio' }));
 
 describe('PharmacyLaboratorySelector sync state', () => {
   beforeEach(() => {
@@ -50,6 +51,21 @@ describe('PharmacyLaboratorySelector sync state', () => {
     expect(within(conflictRow).getByRole('button', { name: 'Editar' })).toBeEnabled();
   });
 
+  it('keeps one selector on the form and opens the manager editor only on request', () => {
+    catalog.rows = [{ id: 'lab-a', name: 'Lab A', isActive: true, syncStatus: 'synced' }];
+    renderSelector();
+    expect(screen.getByLabelText('Laboratorio').tagName).toBe('SELECT');
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Administrar' })).toBeInTheDocument();
+    openManager();
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByRole('searchbox', { name: 'Buscar en el catálogo' })).toBeInTheDocument();
+    expect(dialog.getByLabelText('Nombre del laboratorio').closest('[hidden]')).not.toBeNull();
+    startNewLaboratory();
+    expect(dialog.getByLabelText('Nombre del laboratorio')).toBeInTheDocument();
+    expect(dialog.getByText('Lab A')).toBeInTheDocument();
+  });
+
   it('closes and clears the manager when the tenant scope changes', async () => {
     catalog.rows = [{ id: 'lab-a', name: 'Lab A', isActive: true, syncStatus: 'synced' }];
     const view = renderSelector();
@@ -68,6 +84,7 @@ describe('PharmacyLaboratorySelector sync state', () => {
     expect(screen.queryByLabelText('Nombre del laboratorio')).not.toBeInTheDocument();
     openManager();
     expect(within(screen.getByRole('dialog')).getByText('Lab B')).toBeInTheDocument();
+    startNewLaboratory();
     expect(within(screen.getByRole('dialog')).queryByText('Lab A')).not.toBeInTheDocument();
   });
 
@@ -80,6 +97,7 @@ describe('PharmacyLaboratorySelector sync state', () => {
       rows={catalog.rows} identity={catalog.identity} loading={false} catalogError={false} refresh={catalog.refresh}
     />);
     openManager();
+    startNewLaboratory();
     fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio Tenant A' } });
     fireEvent.click(screen.getByRole('button', { name: 'Crear y seleccionar' }));
     expect(screen.getByRole('button', { name: 'Guardando…' })).toBeDisabled();
@@ -97,6 +115,7 @@ describe('PharmacyLaboratorySelector sync state', () => {
     });
     expect(onFieldChange).not.toHaveBeenCalled();
     openManager();
+    startNewLaboratory();
     fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio Tenant B' } });
     expect(screen.getByRole('button', { name: 'Crear y seleccionar' })).toBeEnabled();
     expect(within(screen.getByRole('dialog')).getByText('Lab B')).toBeInTheDocument();
@@ -175,6 +194,7 @@ describe('PharmacyLaboratorySelector sync state', () => {
     const manage = screen.getByRole('button', { name: 'Administrar' });
     manage.focus();
     openManager();
+    startNewLaboratory();
     fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio pendiente' } });
     fireEvent.click(screen.getByRole('button', { name: 'Crear y seleccionar' }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
@@ -204,6 +224,7 @@ describe('PharmacyLaboratorySelector sync state', () => {
       contextKey="form-a" loading={false} catalogError={false} refresh={catalog.refresh}
     />);
     openManager();
+    startNewLaboratory();
     fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio pendiente' } });
     fireEvent.click(screen.getByRole('button', { name: 'Crear y seleccionar' }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
@@ -234,6 +255,7 @@ describe('PharmacyLaboratorySelector sync state', () => {
     const manage = screen.getByRole('button', { name: 'Administrar' });
     manage.focus();
     await user.keyboard('{Enter}');
+    startNewLaboratory();
     const name = screen.getByLabelText('Nombre del laboratorio');
     fireEvent.change(name, { target: { value: 'Laboratorio de teclado' } });
     name.focus();

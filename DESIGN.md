@@ -112,7 +112,7 @@ The frontmatter color references are theme-aware aliases from the shared token f
 
 ## Layout
 
-Use the available page width as the constraint. The product management workspace uses a one-column layout below 1024 CSS px and a one-to-two column split at wider sizes. The shared form uses container queries so its grids respond to their actual width, not just the viewport. At narrow widths, stack field groups, keep required stages visible and pin the save actions within the mobile safe area. Keep dialog content scrollable inside the viewport; the laboratory manager uses a two-column workspace only when its own content width allows it.
+Use the available page width as the constraint. The product management workspace uses a one-column layout below 1024 CSS px and a one-to-two column split at wider sizes. The shared form uses container queries so its grids respond to their actual width, not just the viewport. At narrow widths, keep commercial decisions visible before optional details and place save actions in normal document flow. Product creation scrolls in the real `.content-wrapper` container, below the fixed mobile navigation, with page-end clearance derived from the assistant button's actual size and offset. Keep dialog content inside the viewport; the laboratory manager prioritizes its catalog and opens the editor on demand, using two columns only when its own content width allows it.
 
 Use the shared 4, 8, 16 and 24 px spacing rhythm. Group related fields closely and separate distinct stages with headings and dividers.
 
@@ -144,7 +144,12 @@ Fields have visible labels, a full control border and a surface background. Prod
 Navigation labels remain visible with clear active and focus states. Desktop uses a sidebar; mobile surfaces the most-used destinations in a bottom navigation bar.
 
 ### Pharmacy Workspace
-The laboratory manager is a separate, scroll-contained dialog with a clear header, editor, catalog, synchronization states and close action. Keep long names readable and ensure secondary catalog changes are identified as independent from saving the product.
+The laboratory manager is a separate, scroll-contained dialog with catalog search, synchronization states, accessible actions, and a close control. Show its create/edit editor only on demand; preserve long names and identify catalog changes as independent from saving the product. The main form has one laboratory selector plus Administrar, with no parallel search field.
+
+### Product Form Flow
+Keep a shared commercial-first form. Decisions that determine unit cost or sale price come before their metrics; pharmacy exposes article kind, identification, cost/price/margin, and inventory before any specialized accordion. Specialized details remain mounted while collapsed so toggling sections preserves drafts and local state. Show actual section states and keep safety warnings outside collapsed controls. Invalid saves open all affected sections and focus the first invalid control after render.
+
+Keep product actions in the page flow rather than sticky over the mobile navigation. For the Products add-product route, `.content-wrapper` is the scroll container. Reserve the measured assistant button and its offset with the existing spacing scale, including a clear desktop gap at the end of the form and a side clearance for narrow inventory and margin controls; do not change global navigation or floating controls.
 
 ## Do's and Don'ts
 

@@ -45,25 +45,52 @@ afterEach(() => {
   laboratoryCatalog.rows = [];
 });
 
-const show = (props = {}) => render(<ProductFormV2
-  activeRubroContext="farmacia" categories={[]} features={{ hasExpiry: true }}
-  onSave={() => true} onCancel={() => {}} {...props}
-/>);
+const openCollapsedAccordions = () => {
+  let trigger = document.querySelector('.product-form-v2__accordion-trigger[aria-expanded="false"]');
+  while (trigger) {
+    fireEvent.click(trigger);
+    trigger = document.querySelector('.product-form-v2__accordion-trigger[aria-expanded="false"]');
+  }
+};
+const show = (props = {}) => {
+  const { keepSectionsCollapsed = false, ...formProps } = props;
+  const view = render(<ProductFormV2
+    activeRubroContext="farmacia" categories={[]} features={{ hasExpiry: true }}
+    onSave={() => true} onCancel={() => {}} {...formProps}
+  />);
+  if (!keepSectionsCollapsed) openCollapsedAccordions();
+  return view;
+};
 const openSanitary = () => {
   const selector = screen.getByLabelText('Tipo de artículo');
   if (!selector.value) fireEvent.change(selector, { target: { value: 'medicine' } });
+  openCollapsedAccordions();
+};
+const openIngredientAddition = () => {
+  const toggle = screen.getByRole('button', { name: /Agregar principio activo|Cerrar selección/ });
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+};
+const openIngredientCreation = async () => {
+  openIngredientAddition();
+  const createButton = screen.getByRole('button', { name: 'Crear nuevo principio activo' });
+  await waitFor(() => expect(createButton).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Crear nuevo principio activo' }));
+};
+const openNewLaboratory = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Nuevo laboratorio' }));
 };
 const selectStandardPresentation = () => {
-  fireEvent.change(screen.getByLabelText('Forma farmacéutica'), { target: { value: 'tablet' } });
+  fireEvent.change(screen.getByLabelText(/Forma farmacéutica/), { target: { value: 'tablet' } });
   fireEvent.change(screen.getByLabelText('Tipo de envase'), { target: { value: 'box' } });
   fireEvent.change(screen.getByLabelText('Contenido'), { target: { value: '10' } });
   fireEvent.change(screen.getByLabelText('Unidad del contenido'), { target: { value: 'tableta' } });
 };
 const ingredientNames = { 'ai-amoxicilina': 'Amoxicilina', 'ai-clavulanato': 'Ácido clavulánico' };
 const addIngredient = async (id, amount) => {
+  openIngredientAddition();
   await waitFor(() => expect(screen.getByLabelText('Principio activo').querySelectorAll('option')).toHaveLength(3));
   fireEvent.change(screen.getByLabelText('Principio activo'), { target: { value: id } });
-  fireEvent.click(screen.getByRole('button', { name: 'Agregar al medicamento' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Agregar', exact: true }));
   const name = ingredientNames[id];
   fireEvent.change(screen.getByLabelText(`Cantidad de ${name}`), { target: { value: String(amount) } });
   fireEvent.change(screen.getByLabelText(`Unidad de concentración de ${name}`), { target: { value: 'mg' } });
@@ -132,7 +159,74 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
 
     fireEvent.change(selector, { target: { value: 'medicine' } });
     expect(screen.getByRole('heading', { name: 'Datos farmacéuticos' })).toBeInTheDocument();
-    expect(screen.getByText('Agrega los principios activos y sus concentraciones.')).toBeInTheDocument();
+    const composition = screen.getByRole('button', { name: /Composición y presentación/ });
+    expect(composition).toHaveAttribute('aria-expanded', 'false');
+    expect(composition).toHaveTextContent('Por completar');
+  });
+
+  it('places pharmacy identity, editable pricing and inventory before collapsed specialty sections', () => {
+    show({ keepSectionsCollapsed: true, initialDraftValues: { rubroContext: 'farmacia', pharmacyKind: 'medicine' } });
+    const itemKind = screen.getByLabelText('Tipo de artículo');
+    const name = screen.getByLabelText(/Nombre del producto/i);
+    const barcode = screen.getByLabelText('Código de barras');
+    const price = screen.getByRole('heading', { name: 'Costo y precio' });
+    const inventory = screen.getByRole('heading', { name: 'Inventario' });
+    const specialty = screen.getByRole('button', { name: /Datos farmacéuticos/ });
+    expect(itemKind.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(name.compareDocumentPosition(barcode) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(barcode.compareDocumentPosition(price) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(price.compareDocumentPosition(inventory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(inventory.compareDocumentPosition(specialty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByLabelText('Margen')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Composición y presentación/ })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByLabelText('Forma farmacéutica')).not.toBeInTheDocument();
+    expect(screen.getByText(/Clasificación pendiente.*no habilita venta ni dispensación/i)).toBeInTheDocument();
+  });
+
+  it('keeps zero-stock pharmacy expiration values and defers receipt fields', async () => {
+    const onDirtyChange = vi.fn();
+    show({
+      keepSectionsCollapsed: true,
+      onDirtyChange,
+      initialDraftValues: {
+        rubroContext: 'farmacia', pharmacyKind: 'medicine', trackStock: true, stock: '0',
+        expirationMode: 'STRICT', expiryDate: '2027-02-03', manufacturerBatchId: 'QA-LOT-0'
+      }
+    });
+    const expiration = screen.getByRole('button', { name: /Caducidad/ });
+    fireEvent.click(expiration);
+    expect(screen.queryByLabelText('Fecha de caducidad inicial')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Lote del fabricante')).not.toBeInTheDocument();
+    expect(screen.getByText(/Lote y fecha se capturan al recibir existencias/i)).toBeInTheDocument();
+    fireEvent.click(expiration);
+    fireEvent.click(expiration);
+    await waitFor(() => expect(onDirtyChange.mock.calls.at(-1)?.[1]).toMatchObject({
+      stock: '0', expirationMode: 'STRICT', expiryDate: '2027-02-03', manufacturerBatchId: 'QA-LOT-0'
+    }));
+  });
+
+  it('opens all invalid pharmacy sections and focuses the first corrective control after save', async () => {
+    const onSave = vi.fn();
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{ width: 1, height: 1 }]);
+    show({
+      keepSectionsCollapsed: true,
+      onSave,
+      initialDraftValues: { rubroContext: 'farmacia', pharmacyKind: 'medicine' }
+    });
+    fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Medicamento QA' } });
+    fireEvent.change(screen.getByLabelText(/Costo por/i), { target: { value: '15' } });
+    fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '30' } });
+    fireEvent.change(screen.getByLabelText('Margen'), { target: { value: '50' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+
+    const addIngredient = await screen.findByRole('button', { name: 'Agregar principio activo' });
+    await waitFor(() => expect(addIngredient).toHaveFocus());
+    expect(screen.getByRole('button', { name: /Composición y presentación/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /Datos farmacéuticos/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getAllByText(/Agrega al menos un principio activo/i).length).toBeGreaterThan(0);
+    expect(screen.getByLabelText(/Nombre del producto/i)).toHaveValue('Medicamento QA');
+    expect(screen.getByLabelText(/Precio de venta/i)).toHaveValue(30);
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it('selects the canonical stable ID when legacy accent-equivalent rows are present', async () => {
@@ -152,6 +246,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
       onCompositionChange={onCompositionChange}
     />);
 
+    openIngredientAddition();
     const select = screen.getByLabelText('Principio activo');
     await waitFor(() => expect(select.querySelectorAll('option')).toHaveLength(2));
     const option = screen.getByRole('option', { name: 'Paracetamol' });
@@ -159,7 +254,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     expect(screen.queryByRole('option', { name: 'Paracetamól' })).not.toBeInTheDocument();
 
     fireEvent.change(select, { target: { value: 'ai-paracetamol' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Agregar al medicamento' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar', exact: true }));
     expect(onCompositionChange).toHaveBeenCalledWith([
       expect.objectContaining({ activeIngredientId: 'ai-paracetamol', name: 'Paracetamol' })
     ]);
@@ -175,9 +270,9 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
       values={{ compositionIngredients: [], dosageFormCode: 'tablet' }}
       onCompositionChange={onCompositionChange}
     />);
-    await waitFor(() => expect(screen.getByLabelText('Principio activo')).toBeEnabled());
-    fireEvent.click(screen.getByText('Crear un principio activo'));
-    fireEvent.change(screen.getByLabelText('Nombre del nuevo principio activo'), { target: { value: 'Paracetamol' } });
+    await openIngredientCreation();
+    await waitFor(() => expect(screen.getByLabelText('Nombre del principio activo')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Nombre del principio activo'), { target: { value: 'Paracetamol' } });
 
     const createButton = screen.getByRole('button', { name: 'Crear y agregar' });
     fireEvent.click(createButton);
@@ -211,9 +306,10 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
     expect(screen.getByText('No se puede guardar todavía.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Farmacia' }));
+    openCollapsedAccordions();
 
     expect(screen.getByText('No se puede guardar todavía.')).toBeInTheDocument();
-    expect(screen.getByLabelText('Forma farmacéutica')).toHaveValue('tablet');
+    expect(screen.getByLabelText(/Forma farmacéutica/)).toHaveValue('tablet');
     expect(screen.getByLabelText('Tipo de envase')).toHaveValue('box');
     expect(screen.getByLabelText('Cantidad de Amoxicilina')).toHaveValue(500);
     expect(screen.getByLabelText('Laboratorio')).toHaveValue('lab-alpha');
@@ -228,7 +324,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     activeIngredientRepository.list.mockResolvedValueOnce([
       { id: 'ai-paracetamol', name: 'Paracetamol', isActive: true },
       { id: 'ai-clavulanato', name: 'Ácido clavulánico', isActive: true }
-    ]);
+  ]);
     activeIngredientRepository.create.mockReturnValueOnce(new Promise((resolve) => {
       resolveCreate = resolve;
     }));
@@ -263,15 +359,16 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
         ]
       }
     });
+    openIngredientAddition();
     await waitFor(() => expect(screen.getByLabelText('Principio activo').querySelectorAll('option')).toHaveLength(3));
-    fireEvent.click(screen.getByText('Crear un principio activo'));
-    fireEvent.change(screen.getByLabelText('Nombre del nuevo principio activo'), { target: { value: 'Ibuprofeno' } });
+    await openIngredientCreation();
+    fireEvent.change(screen.getByLabelText('Nombre del principio activo'), { target: { value: 'Ibuprofeno' } });
     fireEvent.click(screen.getByRole('button', { name: 'Crear y agregar' }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
 
     fireEvent.change(screen.getByLabelText('Cantidad de Paracetamol'), { target: { value: '650' } });
     fireEvent.click(screen.getByRole('button', { name: /Quitar Ácido clavulánico/ }));
-    fireEvent.change(screen.getByLabelText('Forma farmacéutica'), { target: { value: 'capsule' } });
+    fireEvent.change(screen.getByLabelText(/Forma farmacéutica/), { target: { value: 'capsule' } });
 
     await act(async () => {
       resolveCreate({ id: 'ai-ibuprofeno-created', name: 'Ibuprofeno', isActive: true });
@@ -297,7 +394,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     ]);
   });
 
-  it('deduplicates an ingredient added while a matching catalog create is pending', async () => {
+  it('preserves a concurrent composition update while a matching catalog create is pending', async () => {
     let resolveCreate;
     activeIngredientRepository.list.mockResolvedValueOnce([
       { id: 'ai-existing-ibuprofen', name: 'Ibuprofeno', isActive: true }
@@ -305,36 +402,31 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     activeIngredientRepository.create.mockReturnValueOnce(new Promise((resolve) => {
       resolveCreate = resolve;
     }));
-    const onDirtyChange = vi.fn();
-    show({
-      onDirtyChange,
-      initialDraftValues: {
-        rubroContext: 'farmacia',
-        name: 'Medicamento QA',
-        cost: '15',
-        price: '30',
-        pharmacyKind: 'medicine',
-        sanitaryFraction: 'IV',
-        dosageFormCode: 'tablet',
-        compositionIngredients: []
-      }
-    });
-    await waitFor(() => expect(screen.getByLabelText('Principio activo').querySelectorAll('option')).toHaveLength(2));
-    fireEvent.click(screen.getByText('Crear un principio activo'));
-    fireEvent.change(screen.getByLabelText('Nombre del nuevo principio activo'), { target: { value: 'Ibuprofeno' } });
+    let currentValues = { compositionIngredients: [], dosageFormCode: 'tablet' };
+    const rerenderComposition = { current: null };
+    const onCompositionUpdate = (updater) => {
+      currentValues = updater(currentValues);
+      rerenderComposition.current(<PharmacyCompositionEditor values={currentValues} onCompositionUpdate={onCompositionUpdate} />);
+    };
+    const view = render(<PharmacyCompositionEditor values={currentValues} onCompositionUpdate={onCompositionUpdate} />);
+    rerenderComposition.current = view.rerender;
+    await openIngredientCreation();
+    await waitFor(() => expect(screen.getByLabelText('Nombre del principio activo')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Nombre del principio activo'), { target: { value: 'Ibuprofeno' } });
     fireEvent.click(screen.getByRole('button', { name: 'Crear y agregar' }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
 
-    fireEvent.change(screen.getByLabelText('Principio activo'), { target: { value: 'ai-existing-ibuprofen' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Agregar al medicamento' }));
+    currentValues = {
+      ...currentValues,
+      compositionIngredients: [{ activeIngredientId: 'ai-existing-ibuprofen', name: 'Ibuprofeno', amount: '200', unit: 'mg', basisAmount: '1', basisUnit: 'tableta' }]
+    };
+    view.rerender(<PharmacyCompositionEditor values={currentValues} onCompositionUpdate={onCompositionUpdate} />);
     await act(async () => {
       resolveCreate({ id: 'ai-created-ibuprofen', name: 'Ibuprofeno', isActive: true });
     });
 
-    await waitFor(() => expect(screen.getAllByLabelText('Cantidad de Ibuprofeno')).toHaveLength(1));
-    expect(onDirtyChange.mock.calls.at(-1)[1].compositionIngredients).toEqual([
-      expect.objectContaining({ activeIngredientId: 'ai-existing-ibuprofen', name: 'Ibuprofeno' })
-    ]);
+    expect(currentValues.compositionIngredients).toHaveLength(1);
+    expect(currentValues.compositionIngredients[0]).toMatchObject({ activeIngredientId: 'ai-existing-ibuprofen', amount: '200' });
   });
 
   it('creates an active ingredient from the keyboard without submitting the product', async () => {
@@ -342,9 +434,8 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     const onSave = vi.fn();
     show({ onSave });
     openSanitary();
-    await waitFor(() => expect(screen.getByLabelText('Principio activo')).toBeEnabled());
-    fireEvent.click(screen.getByText('Crear un principio activo'));
-    const input = screen.getByLabelText('Nombre del nuevo principio activo');
+    await openIngredientCreation();
+    const input = screen.getByLabelText('Nombre del principio activo');
     fireEvent.change(input, { target: { value: 'Aspirina' } });
     input.focus();
     await user.keyboard('{Enter}');
@@ -364,16 +455,17 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
       onCompositionChange
     };
     const view = render(<PharmacyCompositionEditor {...props} identity="tenant-a" contextKey="product-a" />);
-    await waitFor(() => expect(screen.getByLabelText('Principio activo')).toBeEnabled());
-    fireEvent.click(screen.getByText('Crear un principio activo'));
-    fireEvent.change(screen.getByLabelText('Nombre del nuevo principio activo'), { target: { value: 'Principio obsoleto' } });
+    await openIngredientCreation();
+    await waitFor(() => expect(screen.getByLabelText('Nombre del principio activo')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Nombre del principio activo'), { target: { value: 'Principio obsoleto' } });
     fireEvent.click(screen.getByRole('button', { name: 'Crear y agregar' }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
 
     view.rerender(<PharmacyCompositionEditor {...props} identity="tenant-b" contextKey="product-b" />);
     resolveCreate({ id: 'ai-stale', name: 'Principio obsoleto', isActive: true });
 
-    const nameInput = screen.getByLabelText('Nombre del nuevo principio activo');
+    await openIngredientCreation();
+    const nameInput = screen.getByLabelText('Nombre del principio activo');
     await waitFor(() => expect(nameInput).toBeEnabled());
     expect(onCompositionChange).not.toHaveBeenCalled();
     fireEvent.change(nameInput, { target: { value: 'Principio del nuevo negocio' } });
@@ -391,7 +483,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     fireEvent.change(screen.getByLabelText(/Costo por/i), { target: { value: '25.5' } });
     fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '40' } });
     openSanitary();
-    fireEvent.change(screen.getByLabelText('Tipo de artículo'), { target: { value: 'medicine' } });
+    openSanitary();
     selectStandardPresentation();
     await addIngredient('ai-amoxicilina', '500.5');
     await addIngredient('ai-clavulanato', '125.25');
@@ -428,7 +520,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     expect(screen.getByLabelText('Unidad de concentración de Ácido clavulánico')).toHaveValue('mg');
     expect(screen.getByLabelText('Unidad base de Amoxicilina')).toHaveValue('tableta');
     expect(screen.getByLabelText('Unidad base de Ácido clavulánico')).toHaveValue('tableta');
-    expect(screen.getByLabelText('Forma farmacéutica')).toHaveValue('tablet');
+    expect(screen.getByLabelText(/Forma farmacéutica/)).toHaveValue('tablet');
     expect(screen.getByLabelText('Tipo de envase')).toHaveValue('box');
     expect(screen.getByLabelText('Contenido')).toHaveValue(10);
     fireEvent.change(screen.getByLabelText('Laboratorio'), { target: { value: 'Muse QA' } });
@@ -440,18 +532,20 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
 
   it('usa la forma como unidad base inicial y no cambia una concentración ya capturada', async () => {
     show();
-    fireEvent.change(screen.getByLabelText('Tipo de artículo'), { target: { value: 'medicine' } });
-    fireEvent.change(screen.getByLabelText('Forma farmacéutica'), { target: { value: 'suspension' } });
+    openSanitary();
+    openIngredientAddition();
+    fireEvent.change(screen.getByLabelText(/Forma farmacéutica/), { target: { value: 'suspension' } });
     await waitFor(() => expect(screen.getByLabelText('Principio activo').querySelectorAll('option')).toHaveLength(3));
     fireEvent.change(screen.getByLabelText('Principio activo'), { target: { value: 'ai-amoxicilina' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Agregar al medicamento' }));
+    openIngredientAddition();
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar', exact: true }));
     expect(screen.getByLabelText('Unidad base de Amoxicilina')).toHaveValue('mL');
 
     fireEvent.change(screen.getByLabelText('Cantidad de Amoxicilina'), { target: { value: '250.5' } });
     fireEvent.change(screen.getByLabelText('Unidad de concentración de Amoxicilina'), { target: { value: 'mg' } });
-    fireEvent.change(screen.getByLabelText('Forma farmacéutica'), { target: { value: 'tablet' } });
+    fireEvent.change(screen.getByLabelText(/Forma farmacéutica/), { target: { value: 'tablet' } });
     expect(screen.getByLabelText('Unidad base de Amoxicilina')).toHaveValue('mL');
-    expect(screen.getByText('Amoxicilina 250.5 mg por mL')).toBeInTheDocument();
+    expect(screen.getByText('250.5 mg por mL')).toBeInTheDocument();
   });
 
   it('guarda una concentración líquida simple con decimales y resumen comprensible', async () => {
@@ -459,21 +553,23 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     show({ onSave });
     fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Amoxicilina suspensión QA' } });
     fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '30' } });
-    fireEvent.change(screen.getByLabelText('Tipo de artículo'), { target: { value: 'medicine' } });
-    fireEvent.change(screen.getByLabelText('Forma farmacéutica'), { target: { value: 'suspension' } });
+    openSanitary();
+    openIngredientAddition();
+    fireEvent.change(screen.getByLabelText(/Forma farmacéutica/), { target: { value: 'suspension' } });
     fireEvent.change(screen.getByLabelText('Tipo de envase'), { target: { value: 'bottle' } });
     fireEvent.change(screen.getByLabelText('Contenido'), { target: { value: '120' } });
     fireEvent.change(screen.getByLabelText('Unidad del contenido'), { target: { value: 'mL' } });
     await waitFor(() => expect(screen.getByLabelText('Principio activo').querySelectorAll('option')).toHaveLength(3));
     fireEvent.change(screen.getByLabelText('Principio activo'), { target: { value: 'ai-amoxicilina' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Agregar al medicamento' }));
+    openIngredientAddition();
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar', exact: true }));
     fireEvent.change(screen.getByLabelText('Cantidad de Amoxicilina'), { target: { value: '250.5' } });
     fireEvent.change(screen.getByLabelText('Unidad de concentración de Amoxicilina'), { target: { value: 'mg' } });
     fireEvent.change(screen.getByLabelText('Cantidad base de Amoxicilina'), { target: { value: '5' } });
     fireEvent.change(screen.getByLabelText(/Fracción sanitaria/), { target: { value: 'IV' } });
 
-    expect(screen.getByText('Amoxicilina 250.5 mg por 5 mL')).toBeInTheDocument();
-    expect(screen.getByText('Suspensión · Frasco con 120 mL')).toBeInTheDocument();
+    expect(screen.getByText('250.5 mg por 5 mL')).toBeInTheDocument();
+    expect(screen.getByText('Frasco con 120 mL')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(onSave.mock.calls[0][0].metadata.pharmacy).toMatchObject({
@@ -554,6 +650,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     });
     await waitFor(() => expect(screen.getByLabelText('Laboratorio')).toHaveValue(''));
     fireEvent.click(screen.getByRole('button', { name: 'Administrar' }));
+    openNewLaboratory();
     fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio del Norte' } });
     fireEvent.click(screen.getByRole('button', { name: 'Crear y seleccionar' }));
 
@@ -572,7 +669,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Medicamento II QA' } });
     fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '60' } });
     openSanitary();
-    fireEvent.change(screen.getByLabelText('Tipo de artículo'), { target: { value: 'medicine' } });
+    openSanitary();
     selectStandardPresentation();
     await addIngredient('ai-amoxicilina', '500');
     fireEvent.change(screen.getByLabelText(/Fracción sanitaria/), { target: { value: 'II' } });

@@ -1,4 +1,4 @@
-.product-form-v2 { width: 100%; min-width: 0; max-width: 1120px; color: var(--ui-text, var(--text-color)); overflow-wrap: anywhere; container-name: product-form; container-type: inline-size; }
+.product-form-v2 { width: 100%; min-width: 0; max-width: 1120px; color: var(--ui-text, var(--text-color)); overflow-wrap: anywhere; container-name: product-form; container-type: inline-size; --product-form-floating-clearance: calc(54px + var(--spacing-sm)); }
 .product-form-v2, .product-form-v2 * { box-sizing: border-box; }
 .product-form-v2__header { display: flex; justify-content: space-between; gap: var(--spacing-md); min-width: 0; padding-bottom: var(--spacing-md); margin-bottom: var(--spacing-md); border-bottom: 1px solid var(--ui-border-color, var(--border-color)); }.product-form-v2__header > div { min-width: 0; }
 .product-form-v2__header h2 { display: flex; align-items: center; gap: 9px; margin: 0; color: var(--ui-text-strong, var(--text-dark)); font-size: 1.5rem; }
@@ -51,11 +51,6 @@
 .product-form-v2--apparel .product-form-v2__toggle--compact { min-height: 44px; }
 .product-form-v2--apparel .product-form-v2__toggle-control { display: grid; place-items: center; width: 44px; min-width: 44px; height: 44px; padding: 0; flex-basis: 44px; }
 .product-form-v2--apparel .product-form-v2__button { min-height: 44px; }
-@media (max-width: 1023px) {
-  .app-layout:has(.products-page .product-form-v2) {
-    scroll-padding-bottom: var(--mobile-navigation-clearance);
-  }
-}
 .product-form-v2__inventory .product-form-v2__toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 10px; }
 .product-form-v2__inventory .product-form-v2__toggle-copy { flex: 1 1 auto; min-width: 0; }
 .product-form-v2__inventory .product-form-v2__toggle-control { width: 44px; height: 44px; min-width: 44px; flex-basis: 44px; padding: 10px 1px; }
@@ -114,7 +109,17 @@
   .pharmacy-composition__controls { grid-template-columns: minmax(130px, 0.75fr) minmax(170px, 1fr) auto; align-items: end; }
 }
 
-@container product-form (max-width: 760px) { .product-form-v2__field-grid, .product-form-v2__field-grid--three, .product-form-v2__details { grid-template-columns: minmax(0, 1fr); }.product-form-v2__type-selector-copy { align-items: flex-start; flex-direction: column; }.product-form-v2__type-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }.product-form-v2__type-options[data-option-count="3"] button:last-child { grid-column: 1 / -1; }.product-form-v2__details .product-image-picker { padding-top: 0; }.product-form-v2__actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 7px; position: sticky; bottom: var(--mobile-navigation-clearance, 0px); z-index: 8; padding: 10px max(12px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); margin: 0 -12px; background: var(--ui-bg-surface, var(--card-background-color)); border-top: 1px solid var(--ui-border-color, var(--border-color)); box-shadow: 0 -6px 18px rgb(15 23 42 / 8%); }.product-form-v2__actions .product-form-v2__button { width: 100%; min-width: 0; padding-inline: 8px; font-size: .8rem; }.product-form-v2__actions .product-form-v2__button--primary { grid-column: 1 / -1; grid-row: 1; }.product-form-v2__actions .product-form-v2__button--quiet { grid-column: 1; grid-row: 2; }.product-form-v2__actions .product-form-v2__button--secondary { grid-column: 2; grid-row: 2; } }
+@container product-form (min-width: 331px) {
+  .product-form-v2__pricing:not(.product-form-v2__pricing--fractioned):not(.product-form-v2__pricing--ingredient) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .product-form-v2__pricing > .product-form-v2__field--cost,
+  .product-form-v2__pricing > .product-form-v2__field--price,
+  .product-form-v2__pricing > .product-form-v2__field--margin { grid-column: auto; grid-row: auto; }
+}
+
+@container product-form (max-width: 760px) { .product-form-v2__field-grid, .product-form-v2__field-grid--three, .product-form-v2__details { grid-template-columns: minmax(0, 1fr); }.product-form-v2__type-selector-copy { align-items: flex-start; flex-direction: column; }.product-form-v2__type-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }.product-form-v2__type-options[data-option-count="3"] button:last-child { grid-column: 1 / -1; }.product-form-v2__details .product-image-picker { padding-top: 0; }.product-form-v2__actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 7px; }.product-form-v2__actions .product-form-v2__button { width: 100%; min-width: 0; padding-inline: 8px; font-size: .8rem; }.product-form-v2__actions .product-form-v2__button--primary { grid-column: 1 / -1; grid-row: 1; }.product-form-v2__actions .product-form-v2__button--quiet { grid-column: 1; grid-row: 2; }.product-form-v2__actions .product-form-v2__button--secondary { grid-column: 2; grid-row: 2; } }
 @container product-form (min-width: 761px) { .product-form-v2__pricing { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-md); }.product-form-v2__pricing > .product-form-v2__field--cost, .product-form-v2__pricing > .product-form-v2__field--margin, .product-form-v2__pricing > .product-form-v2__field--price { grid-column: auto; grid-row: auto; }.product-form-v2__pricing--fractioned { grid-template-columns: repeat(2, minmax(0, 1fr)); }.product-form-v2__pricing--ingredient { grid-template-columns: minmax(0, 1fr); } }
 @container product-form (max-width: 420px) { .product-form-v2__accordion-trigger { grid-template-columns: minmax(0, 1fr) 20px; gap: var(--spacing-sm); }.product-form-v2__accordion-copy { grid-column: 1; grid-row: 1; }.product-form-v2__accordion-summary { display: block; grid-column: 1; grid-row: 2; }.product-form-v2__accordion-trigger > svg { grid-column: 2; grid-row: 1 / span 2; }.product-form-v2__rubros button { flex: 1 1 110px; }.product-form-v2__header h2 { font-size: 1.3rem; }.product-form-v2__type-selector { padding-bottom: 12px; }.product-form-v2__type-options { gap: 6px; }.product-form-v2__type-options button { padding: 8px; font-size: .82rem; } }
 @container product-form (max-width: 350px) { .product-form-v2__pricing, .product-form-v2__inventory-fields { grid-template-columns: minmax(0, 1fr); }.product-form-v2__pricing > .product-form-v2__field--cost { grid-column: 1; grid-row: 1; }.product-form-v2__pricing > .product-form-v2__field--price { grid-column: 1; grid-row: 2; }.product-form-v2__pricing > .product-form-v2__field--margin { grid-column: 1; grid-row: 3; }.product-form-v2__pricing--fractioned > .product-form-v2__field--price { grid-row: 1; }.product-form-v2__pricing--fractioned > .product-form-v2__field--margin { grid-row: 2; }.product-form-v2__pricing--ingredient > .product-form-v2__field--cost { grid-row: auto; }.product-form-v2__type-options { grid-template-columns: 1fr; }.product-form-v2__type-options[data-option-count="3"] button:last-child { grid-column: auto; } }
@@ -154,3 +159,145 @@
 .pharmacy-legacy-data { margin-top: var(--spacing-sm); padding: 0 10px 9px; background: var(--ui-bg-muted, var(--light-background)); border: 1px solid var(--ui-border-color, var(--border-color)); border-radius: 7px; }
 .pharmacy-legacy-data > summary { min-height: 42px; color: var(--ui-text-muted, var(--text-light)); }
 .pharmacy-legacy-data p { margin: 0 0 8px; color: var(--ui-text-muted, var(--text-light)); font-size: .8rem; line-height: 1.4; }
+
+/* The form follows the real page scroll container; actions stay in document flow. */
+.product-form-v2 .product-form-v2__actions {
+  position: static;
+  z-index: auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 8px;
+  padding: var(--spacing-md) 0 0;
+  margin: var(--spacing-lg) 0 0;
+  background: transparent;
+  border-top: 1px solid var(--ui-border-color, var(--border-color));
+  box-shadow: none;
+}
+
+.product-form-v2__actions .product-form-v2__button {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: 9px;
+  font-size: 0.83rem;
+  line-height: 1.25;
+}
+
+.product-form-v2__actions .product-form-v2__button--primary { grid-column: 1 / -1; grid-row: 1; }
+.product-form-v2__actions .product-form-v2__button--secondary { grid-column: 2; grid-row: 2; }
+.product-form-v2__actions .product-form-v2__button--quiet { grid-column: 1; grid-row: 2; }
+
+@container product-form (max-width: 760px) {
+  .product-form-v2__inventory {
+    gap: 4px;
+    padding-top: 0;
+    padding-right: var(--product-form-floating-clearance);
+  }
+}
+
+@container product-form (max-width: 350px) {
+  .product-form-v2__pricing .product-form-v2__field--margin {
+    padding-right: var(--product-form-floating-clearance);
+  }
+}
+
+.product-form-v2__pricing > .product-form-v2__field--cost,
+.product-form-v2__pricing > .product-form-v2__field--price,
+.product-form-v2__pricing > .product-form-v2__field--margin { min-width: 0; }
+
+.product-form-v2__pricing .product-form-v2__field--margin .product-form-v2__suffix input { min-width: 0; }
+.product-form-v2__inventory { max-width: 760px; }
+.product-form-v2__accordion-content[hidden] { display: none !important; }
+.product-form-v2__accordion-trigger { min-height: 60px; }
+.product-form-v2__accordion-copy small { line-height: 1.4; }
+.product-form-v2__accordion-summary { white-space: nowrap; }
+
+.pharmacy-laboratory-selector__manage { min-height: 44px; }
+.pharmacy-laboratory-selector > select { min-height: 44px; }
+.pharmacy-product-fields__sanitary-notice { margin-top: 0; }
+
+.pharmacy-commercial-presentation__fields { grid-template-columns: minmax(0, 1.1fr) minmax(100px, 0.62fr) minmax(0, 1fr); }
+.pharmacy-commercial-presentation__summary { display: block; margin-top: 8px; color: var(--ui-text-strong); font-size: 0.84rem; font-weight: 700; }
+
+.pharmacy-composition__row legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; }
+.pharmacy-composition__row legend output { color: var(--ui-text-muted); font-size: 0.78rem; font-weight: 600; }
+.pharmacy-composition__add-toggle,
+.pharmacy-composition__create-toggle,
+.pharmacy-composition__create-actions button {
+  min-height: 44px;
+  padding: 0.55rem 0.75rem;
+  color: var(--primary-color);
+  background: var(--ui-bg-surface);
+  border: 1px solid var(--ui-border-info);
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.pharmacy-composition__add-toggle { margin-top: var(--spacing-md); }
+.pharmacy-composition__add-panel { display: grid; gap: var(--spacing-sm); margin-top: 9px; padding: 12px; background: var(--ui-bg-muted); border: 1px solid var(--ui-border-color); border-radius: 8px; }
+.pharmacy-composition__add-panel .product-form-v2__field select,
+.pharmacy-composition__add-panel .product-form-v2__field input { min-height: 44px; }
+.pharmacy-composition__create-toggle { justify-self: start; background: transparent; }
+.pharmacy-composition__create-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pharmacy-composition__create-actions button:disabled { opacity: 0.55; cursor: not-allowed; }
+.pharmacy-composition__create-cancel { color: var(--ui-text-muted); background: transparent !important; border-color: var(--ui-border-color) !important; }
+.pharmacy-composition__add-toggle:focus-visible,
+.pharmacy-composition__create-toggle:focus-visible,
+.pharmacy-composition__create-actions button:focus-visible,
+.pharmacy-composition__remove:focus-visible,
+.pharmacy-laboratory-selector__manage:focus-visible { outline: none; box-shadow: var(--ui-shadow-focus-primary); }
+
+@container product-form (min-width: 561px) {
+  .product-form-v2__core { grid-template-columns: minmax(0, 1.65fr) minmax(220px, 0.85fr); align-items: start; }
+  .product-form-v2__core > .product-form-v2__field--wide { grid-column: auto; }
+  .product-form-v2__pricing:not(.product-form-v2__pricing--fractioned):not(.product-form-v2__pricing--ingredient) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--spacing-md);
+  }
+  .product-form-v2__pricing > .product-form-v2__field--cost,
+  .product-form-v2__pricing > .product-form-v2__field--price,
+  .product-form-v2__pricing > .product-form-v2__field--margin { grid-column: auto; grid-row: auto; }
+  .product-form-v2 .product-form-v2__actions { display: flex; justify-content: flex-end; }
+  .product-form-v2__actions .product-form-v2__button { width: auto; min-width: 132px; }
+  .product-form-v2__actions .product-form-v2__button--primary,
+  .product-form-v2__actions .product-form-v2__button--secondary,
+  .product-form-v2__actions .product-form-v2__button--quiet { grid-column: auto; grid-row: auto; }
+}
+
+@container product-form (min-width: 761px) {
+  .product-form-v2__details { grid-template-columns: minmax(220px, 0.8fr) minmax(180px, 0.65fr) minmax(0, 1.2fr); }
+}
+
+@container product-form (max-width: 560px) {
+  .pharmacy-commercial-presentation__fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pharmacy-commercial-presentation__fields > .product-form-v2__field:first-child { grid-column: 1 / -1; }
+  .pharmacy-composition__sentence { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .pharmacy-composition__quantity { grid-template-columns: minmax(104px, .8fr) minmax(0, 1.2fr); }
+  .pharmacy-composition__connector { min-height: 18px; justify-content: center; }
+  .pharmacy-composition__amount > label, .pharmacy-composition__unit > label { font-size: .8rem; line-height: 1.25; white-space: nowrap; }
+  .pharmacy-composition__add-toggle { width: 100%; }
+}
+
+@container product-form (max-width: 330px) {
+  .product-form-v2__pricing:not(.product-form-v2__pricing--fractioned):not(.product-form-v2__pricing--ingredient) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .product-form-v2__pricing:not(.product-form-v2__pricing--fractioned):not(.product-form-v2__pricing--ingredient) > .product-form-v2__field--cost {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .product-form-v2__pricing:not(.product-form-v2__pricing--fractioned):not(.product-form-v2__pricing--ingredient) > .product-form-v2__field--price {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .product-form-v2__pricing:not(.product-form-v2__pricing--fractioned):not(.product-form-v2__pricing--ingredient) > .product-form-v2__field--margin {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-right: var(--product-form-floating-clearance);
+  }
+  .product-form-v2__actions .product-form-v2__button--secondary,
+  .product-form-v2__actions .product-form-v2__button--quiet { font-size: 0.76rem; padding-inline: 5px; }
+}

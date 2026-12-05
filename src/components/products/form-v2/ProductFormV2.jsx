@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PackagePlus } from 'lucide-react';
 import ScannerModal from '../../scanner/ScannerModal';
 import RecipeBuilderModal from '../RecipeBuilderModal';
@@ -46,19 +46,24 @@ const ERROR_TARGETS = {
   conversionFactor: 'product-v2-factor', purchaseCost: 'product-v2-purchase-cost',
   expirationMode: 'product-v2-expiration-mode', expiryDate: 'product-v2-expiry', shelfLifeValue: 'product-v2-shelf-life',
   manufacturerBatchId: 'product-v2-batch', pharmacyKind: 'product-v2-pharmacyKind',
-  compositionIngredients: 'product-v2-composition', commercialPresentation: 'product-v2-packageType',
+  compositionIngredients: 'product-v2-composition-amount-0', commercialPresentation: 'product-v2-packageType',
   dosageFormCode: 'product-v2-dosageFormCode', sanitaryFraction: 'product-v2-sanitaryFraction',
   isAntibiotic: 'product-v2-is-antibiotic', quickVariants: 'product-v2-variants', recipe: 'product-v2-recipe',
   categoryId: 'product-v2-category', description: 'product-v2-description'
 };
 
 const ERROR_ACCORDIONS = {
-  maxStock: 'alerts', location: 'alerts', categoryId: 'details', description: 'details'
+  maxStock: 'alerts', location: 'alerts', categoryId: 'details', description: 'details',
+  dosageFormCode: 'pharmacyData',
+  compositionIngredients: 'pharmacyComposition', commercialPresentation: 'pharmacyComposition',
+  sanitaryFraction: 'pharmacySanitary', isAntibiotic: 'pharmacySanitary',
+  expirationMode: 'pharmacyExpiration', expiryDate: 'pharmacyExpiration', shelfLifeValue: 'pharmacyExpiration',
+  manufacturerBatchId: 'pharmacyExpiration', quickVariants: 'variants', recipe: 'rubroDetails'
 };
 
 const ERROR_FALLBACKS = {
   commercialPresentation: 'product-v2-packageType', conversionFactor: 'product-v2-factor',
-  compositionIngredients: 'product-v2-composition', quickVariants: 'product-v2-variants', recipe: 'product-v2-recipe'
+  compositionIngredients: 'product-v2-composition-add', quickVariants: 'product-v2-variants', recipe: 'product-v2-recipe'
 };
 
 const SHARED_DRAFT_FIELDS = [
@@ -118,9 +123,9 @@ export default function ProductFormV2({
   const storeFeatures = useFeatureConfig(activeRubro);
   const features = suppliedFeatures || storeFeatures;
   const form = useProductFormV2({ activeRubro, capabilities: features, productToEdit, initialDraftValues: formDraftValues, onSave });
-  const [openAccordion, setOpenAccordion] = useState(() => (
-    activeRubro === CANONICAL_BUSINESS_TYPES.FARMACIA ? null : 'details'
-  ));
+  const [openAccordions, setOpenAccordions] = useState(() => new Set());
+  const [focusRequest, setFocusRequest] = useState(0);
+  const pendingFocusTarget = useRef(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isRecipeModalOpen, setIsRecipeModalOpen] = useState(false);
   const [isWholesaleModalOpen, setIsWholesaleModalOpen] = useState(false);
@@ -132,9 +137,11 @@ export default function ProductFormV2({
   const isPharmacyMedicine = isPharmacy && form.values.pharmacyKind === 'medicine';
   const editingPharmacyClassification = isEditing ? getPharmacyClassification(productToEdit) : null;
   const isGrocery = activeRubro === CANONICAL_BUSINESS_TYPES.ABARROTES;
+  const isHardware = activeRubro === CANONICAL_BUSINESS_TYPES.HARDWARE;
   const supportsSaleSetup = isGrocery || activeRubro === CANONICAL_BUSINESS_TYPES.HARDWARE;
   const isProduce = activeRubro === CANONICAL_BUSINESS_TYPES.VERDULERIA_FRUTERIA;
   const isRestaurant = activeRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE;
+  const isGeneral = activeRubro === CANONICAL_BUSINESS_TYPES.OTRO;
   const classificationValue = isRestaurant ? form.values.restaurantType : form.values.saleMode;
   const selectClassification = isRestaurant ? form.setRestaurantType : form.setSaleMode;
   const isIngredient = form.values.productType === 'ingredient' || form.values.restaurantType === 'ingredient';
@@ -156,19 +163,47 @@ export default function ProductFormV2({
     requireExplicitCaptureTarget: true
   });
 
+  const toggleAccordion = useCallback((key) => {
+    setOpenAccordions((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
   const focusFieldError = useCallback((field) => {
     const accordion = ERROR_ACCORDIONS[field];
-    if (accordion) setOpenAccordion(accordion);
-    const targetId = ERROR_TARGETS[field] || ERROR_FALLBACKS[field];
-    const focusTarget = () => {
-      const target = (targetId && document.getElementById(targetId)) || document.getElementById('product-v2-error-title');
+    pendingFocusTarget.current = {
+      target: ERROR_TARGETS[field] || ERROR_FALLBACKS[field] || 'product-v2-error-title',
+      fallback: ERROR_FALLBACKS[field] || 'product-v2-error-title'
+    };
+    if (accordion) {
+      setOpenAccordions((previous) => {
+        if (previous.has(accordion)) return previous;
+        return new Set([...previous, accordion]);
+      });
+    }
+    setFocusRequest((revision) => revision + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingFocusTarget.current) return undefined;
+    const schedule = globalThis.requestAnimationFrame || ((callback) => globalThis.setTimeout(callback, 0));
+    const cancel = globalThis.cancelAnimationFrame || globalThis.clearTimeout;
+    const frame = schedule(() => {
+      const request = pendingFocusTarget.current;
+      const candidates = [request?.target, request?.fallback, 'product-v2-error-title']
+        .filter(Boolean)
+        .map((id) => document.getElementById(id));
+      const target = candidates.find((element) => element?.getClientRects().length);
+      pendingFocusTarget.current = null;
       if (!target) return;
       try { target.focus({ preventScroll: true }); } catch { target.focus?.(); }
       target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    };
-    if (typeof globalThis.requestAnimationFrame === 'function') globalThis.requestAnimationFrame(focusTarget);
-    else globalThis.setTimeout(focusTarget, 0);
-  }, []);
+    });
+    return () => cancel?.(frame);
+  }, [focusRequest, openAccordions]);
 
   const switchRubro = (rubro) => {
     if (isEditing) return;
@@ -180,13 +215,20 @@ export default function ProductFormV2({
       || features
     );
     setActiveRubro(normalized);
-    setOpenAccordion(normalized === CANONICAL_BUSINESS_TYPES.FARMACIA ? null : 'details');
+    setOpenAccordions(new Set());
     form.changeRubro(normalized, destinationFeatures);
   };
 
   useEffect(() => {
-    const firstError = Object.keys(form.errors.fieldErrors || {})[0];
-    if (firstError) focusFieldError(firstError);
+    const fieldsWithErrors = Object.keys(form.errors.fieldErrors || {});
+    if (!fieldsWithErrors.length) return;
+    const sectionsWithErrors = [...new Set(fieldsWithErrors.map((field) => ERROR_ACCORDIONS[field]).filter(Boolean))];
+    setOpenAccordions((previous) => {
+      const next = new Set(previous);
+      sectionsWithErrors.forEach((section) => next.add(section));
+      return next.size === previous.size ? previous : next;
+    });
+    focusFieldError(fieldsWithErrors[0]);
   }, [form.errors, focusFieldError]);
 
   useEffect(() => {
@@ -217,7 +259,7 @@ export default function ProductFormV2({
     onSubmit={(event) => { event.preventDefault(); form.submit(); }}>
     <header className="product-form-v2__header">
       <div><h2><PackagePlus size={23} aria-hidden="true" /> {isEditing ? 'Editar producto' : 'Nuevo producto'}</h2>
-        <p>Completa la información en orden; cada sección se adapta al rubro seleccionado.</p>
+        <p>{config.label}</p>
       </div>
     </header>
 
@@ -253,29 +295,65 @@ export default function ProductFormV2({
         onEditExisting={onOpenExisting} />
     </section>
 
-    <section className="product-form-v2__rubro-section" aria-labelledby="product-v2-rubro-heading">
+    {supportsSaleSetup && <section className="product-form-v2__commercial-setup" aria-labelledby="product-v2-commercial-setup-heading">
       <header className="product-form-v2__section-heading">
-        <h3 id="product-v2-rubro-heading">{config.detailTitle}</h3>
-        <p>Configuración que aplica a {config.label.toLowerCase()}.</p>
+        <h3 id="product-v2-commercial-setup-heading">Venta y unidad</h3>
       </header>
-      {supportsSaleSetup && <GrocerySaleSetupFields values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField} />}
-      {isProduce && <ProduceSaleSetupFields values={form.values} onFieldChange={form.setField} onSaleMode={form.setProduceSaleMode} />}
-      <RubroFields values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField}
-        onCompositionChange={form.setComposition} onCompositionUpdate={form.updateComposition}
-        onSaleMode={form.setSaleMode} onTrackStock={form.setTrackStock}
-        onExpirationMode={form.setExpirationMode} onManageRecipe={() => setIsRecipeModalOpen(true)}
-        isEditing={isEditing} productId={productToEdit?.id} onOpenBatches={() => onOpenBatches?.(productToEdit)}
-        onBatchSummary={form.setBatchSummary} features={features} onOpenWholesale={() => setIsWholesaleModalOpen(true)} />
-    </section>
+      <GrocerySaleSetupFields values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField} />
+    </section>}
+    {isProduce && <ProduceSaleSetupFields values={form.values} onFieldChange={form.setField} onSaleMode={form.setProduceSaleMode} />}
+    {(isRestaurant || isGeneral) && <RubroFields section="commercial" values={form.values}
+      errors={form.errors.fieldErrors} onFieldChange={form.setField} />}
 
     <ProductPricingFields values={form.values} errors={form.errors.fieldErrors} onCostChange={form.changeCost}
       onPriceChange={form.changePrice} onMarginChange={form.changeMargin} isIngredient={isIngredient} />
+
+    {activeRubro === CANONICAL_BUSINESS_TYPES.APPAREL && <ProductFormAccordion id="product-v2-variants"
+      title="Tallas, colores y variantes" description="Configura combinaciones y existencias autorizadas."
+      summary={form.errors.fieldErrors.quickVariants ? 'Requiere revisión'
+        : !form.values.hasVariants ? 'Opcional'
+          : form.values.quickVariants.some((variant) => variant.talla || variant.color || variant.sku) ? 'Configurado' : 'Por completar'}
+      isOpen={openAccordions.has('variants')} onToggle={() => toggleAccordion('variants')}>
+      <RubroFields values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField} />
+    </ProductFormAccordion>}
+
     <ProductInventoryFields values={form.values} errors={form.errors.fieldErrors} isEditing={isEditing}
       isPharmacy={isPharmacyMedicine} onTrackStock={form.setTrackStock} onFieldChange={form.setField} />
 
+    {isPharmacy && <RubroFields values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField}
+      onCompositionChange={form.setComposition} onCompositionUpdate={form.updateComposition}
+      onExpirationMode={form.setExpirationMode} isEditing={isEditing} productId={productToEdit?.id}
+      onOpenBatches={() => onOpenBatches?.(productToEdit)} openAccordions={openAccordions}
+      onToggleAccordion={toggleAccordion} />}
+
+    {!isPharmacy && activeRubro !== CANONICAL_BUSINESS_TYPES.APPAREL && <ProductFormAccordion id="product-v2-rubro-details"
+      title={config.detailTitle}
+      description={isGrocery ? 'Proveedor, mayoreo y caducidad.'
+        : activeRubro === CANONICAL_BUSINESS_TYPES.HARDWARE ? 'Abastecimiento y control de inventario.'
+          : isProduce ? 'Caducidad y vida útil.'
+            : isRestaurant ? 'Recetas, modificadores y preparación.' : 'Configuración adicional del producto.'}
+      summary={form.errors.fieldErrors.recipe ? 'Requiere revisión'
+        : isGrocery
+          ? (form.values.supplier || form.values.wholesaleTiers?.length || form.values.expirationMode !== 'NONE' ? 'Configurado' : 'Opcional')
+          : isProduce || isGeneral
+            ? (form.errors.fieldErrors.expirationMode || form.errors.fieldErrors.expiryDate || form.errors.fieldErrors.shelfLifeValue
+              ? 'Requiere revisión' : form.values.expirationMode !== 'NONE' || form.values.shelfLifeValue ? 'Configurado' : 'Opcional')
+            : isHardware
+              ? (form.values.supplier || form.values.location || form.values.maxStock !== '' || form.values.expirationMode !== 'NONE' ? 'Configurado' : 'Opcional')
+              : isRestaurant
+              ? (form.values.recipe?.length || form.values.modifiers?.length || form.values.prepTime ? 'Configurado' : 'Opcional')
+              : 'Opcional'}
+      isOpen={openAccordions.has('rubroDetails')} onToggle={() => toggleAccordion('rubroDetails')}>
+      <RubroFields section="details" values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField}
+        onSaleMode={form.setSaleMode} onExpirationMode={form.setExpirationMode} onManageRecipe={() => setIsRecipeModalOpen(true)}
+        isEditing={isEditing} productId={productToEdit?.id} onOpenBatches={() => onOpenBatches?.(productToEdit)}
+        onBatchSummary={form.setBatchSummary} features={features} onOpenWholesale={() => setIsWholesaleModalOpen(true)} />
+    </ProductFormAccordion>}
+
     <ProductFormAccordion id="product-v2-details" title="Imagen y organización" description="Fotografía, categoría y descripción."
-      summary={form.values.categoryId ? 'Configurado' : 'Opcional'} isOpen={openAccordion === 'details'}
-      onToggle={() => setOpenAccordion(openAccordion === 'details' ? null : 'details')}>
+      summary={form.errors.fieldErrors.categoryId || form.errors.fieldErrors.description ? 'Requiere revisión'
+        : form.values.categoryId ? 'Configurado' : 'Opcional'}
+      isOpen={openAccordions.has('details')} onToggle={() => toggleAccordion('details')}>
       <ProductDetailsAccordion values={form.values} categories={categories} onFieldChange={form.setField}
         onImageChange={form.setImage} onOpenCategoryManager={() => onOpenCategoryManager?.((savedCategory) => {
           if (savedCategory?.id) form.setField('categoryId', savedCategory.id);
@@ -283,9 +361,10 @@ export default function ProductFormV2({
     </ProductFormAccordion>
 
     {form.values.trackStock && config.supports.alerts && <ProductFormAccordion id="product-v2-alerts"
-      title="Alertas y almacenamiento" description="Límites de inventario y ubicación."
-      summary={form.values.location || form.values.maxStock !== '' ? 'Configurado' : 'Opcional'}
-      isOpen={openAccordion === 'alerts'} onToggle={() => setOpenAccordion(openAccordion === 'alerts' ? null : 'alerts')}>
+      title="Alertas y almacenamiento" description="Límites y ubicación del inventario."
+      summary={form.errors.fieldErrors.maxStock ? 'Requiere revisión'
+        : form.values.location || form.values.maxStock !== '' ? 'Configurado' : 'Opcional'}
+      isOpen={openAccordions.has('alerts')} onToggle={() => toggleAccordion('alerts')}>
       <div className="product-form-v2__field-grid">
         <div className="product-form-v2__field">
           <label htmlFor="product-v2-max-stock">Stock máximo</label>

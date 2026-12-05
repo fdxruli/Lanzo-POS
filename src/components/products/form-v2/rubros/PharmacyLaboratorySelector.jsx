@@ -1,25 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
-import { normalizeLaboratoryNameKey } from '../../../../services/pharmacy/laboratoryCatalog';
+import { useEffect, useState } from 'react';
 import PharmacyLaboratoryManagerModal from './PharmacyLaboratoryManagerModal';
 
 export default function PharmacyLaboratorySelector({
   values, onFieldChange, rows = [], loading = false, catalogError = false, identity = '', contextKey = '', refresh
 }) {
-  const [query, setQuery] = useState('');
   const [managerOpen, setManagerOpen] = useState(false);
   const [managerIdentity, setManagerIdentity] = useState(identity);
   const [managerContext, setManagerContext] = useState(contextKey);
   const selected = rows.find((row) => row.id === values.laboratoryId || row.clientIds?.includes(values.laboratoryId));
-  const queryKey = normalizeLaboratoryNameKey(query);
-  const options = useMemo(() => rows.filter((row) => (
-    (row.isActive || row.id === selected?.id)
-    && (!queryKey || row.nameKey.includes(queryKey) || row.id === selected?.id)
-  )), [queryKey, rows, selected?.id]);
+  const options = rows.filter((row) => row.isActive || row.id === selected?.id);
   const managerVisible = managerOpen && managerIdentity === identity && managerContext === contextKey;
   const selectionValue = selected?.id || (values.laboratoryId ? '__unavailable__' : (values.laboratory ? '__legacy__' : ''));
 
   useEffect(() => {
-    setQuery('');
     setManagerOpen(false);
     setManagerIdentity(identity);
     setManagerContext(contextKey);
@@ -32,13 +25,10 @@ export default function PharmacyLaboratorySelector({
 
   return <div className="product-form-v2__field pharmacy-laboratory-selector" data-product-form-prevent-submit>
     <div className="pharmacy-laboratory-selector__heading">
-      <label htmlFor="product-v2-laboratory-search">Buscar laboratorio</label>
+      <label htmlFor="product-v2-laboratory">Laboratorio</label>
       <button type="button" className="pharmacy-laboratory-selector__manage"
         onClick={() => { setManagerIdentity(identity); setManagerOpen(true); }}>Administrar</button>
     </div>
-    <input id="product-v2-laboratory-search" type="search" value={query}
-      onChange={(event) => setQuery(event.target.value)} placeholder="Buscar por nombre" />
-    <label htmlFor="product-v2-laboratory">Laboratorio</label>
     <select id="product-v2-laboratory" value={selectionValue}
       aria-describedby={catalogError ? 'product-v2-laboratory-status' : undefined}
       onChange={(event) => {

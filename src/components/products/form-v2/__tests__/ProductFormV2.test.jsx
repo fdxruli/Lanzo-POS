@@ -18,10 +18,23 @@ vi.mock('../../../../hooks/usePharmacyLaboratoryCatalog', () => ({
   default: () => ({ rows: [], loading: false, error: false, identity: 'test-tenant', refresh: vi.fn() })
 }));
 
-const renderForm = (props = {}) => render(<ProductFormV2 activeRubroContext="abarrotes" categories={[]} features={{ hasExpiry: true }} onSave={() => true} onCancel={() => {}} {...props} />);
+const openCollapsedProductSections = () => {
+  let trigger = document.querySelector('.product-form-v2__accordion-trigger[aria-expanded="false"]');
+  while (trigger) {
+    fireEvent.click(trigger);
+    trigger = document.querySelector('.product-form-v2__accordion-trigger[aria-expanded="false"]');
+  }
+};
+const renderForm = (props = {}) => {
+  const { keepSectionsCollapsed = false, ...formProps } = props;
+  const view = render(<ProductFormV2 activeRubroContext="abarrotes" categories={[]} features={{ hasExpiry: true }} onSave={() => true} onCancel={() => {}} {...formProps} />);
+  if (!keepSectionsCollapsed) openCollapsedProductSections();
+  return view;
+};
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   queryBatchesByProductIdAndActive.mockReset();
   queryBatchesByProductIdAndActive.mockResolvedValue([]);
@@ -155,7 +168,7 @@ describe('ProductFormV2', () => {
     expect(screen.getByRole('button', { name: 'Farmacia' })).toHaveAttribute('aria-current', 'true');
     expect(screen.getByRole('heading', { name: 'Datos farmacéuticos' })).toBeInTheDocument();
     expect(screen.getByLabelText(/Nombre del producto/i)).toHaveValue('Medicamento recuperado');
-    expect(screen.getByLabelText('Forma farmacéutica')).toHaveValue('tablet');
+    expect(screen.getByLabelText(/Forma farmacéutica/)).toHaveValue('tablet');
     expect(screen.getByLabelText('Cantidad de Paracetamol')).toHaveValue(500);
     expect(screen.getByLabelText('Tipo de envase')).toHaveValue('box');
   });
@@ -279,7 +292,7 @@ describe('ProductFormV2', () => {
 
     fireEvent.change(screen.getByLabelText(/Existencia inicial/i), { target: { value: '8' } });
     fireEvent.change(screen.getByLabelText(/Alerta de stock bajo/i), { target: { value: '2' } });
-    fireEvent.click(screen.getByText(/Registra existencias y alertas/i));
+    fireEvent.click(screen.getByRole('heading', { name: 'Inventario' }));
 
     expect(trackStock).toBeChecked();
     fireEvent.click(trackStock);
@@ -300,7 +313,7 @@ describe('ProductFormV2', () => {
     expect(selector).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /Unidad/i })).toHaveAttribute('aria-checked', 'true');
     expect(selector.compareDocumentPosition(screen.getByLabelText(/Nombre del producto/i)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const sale = screen.getByRole('heading', { name: /Forma de venta y abastecimiento/i });
+    const sale = screen.getByRole('heading', { name: 'Venta y unidad' });
     const price = screen.getByRole('heading', { name: 'Costo y precio' });
     const inventory = screen.getByRole('heading', { name: 'Inventario' });
     expect(sale.compareDocumentPosition(price) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -315,16 +328,23 @@ describe('ProductFormV2', () => {
     ['farmacia', 'Datos farmacéuticos'],
     ['food_service', 'Preparación y venta'],
     ['otro', 'Detalles del producto']
-  ])('keeps the shared stage order and contextual heading for %s', (rubro, detailTitle) => {
-    const { container } = renderForm({ activeRubroContext: rubro });
+  ])('keeps contextual capture and places details by dependency for %s', (rubro, detailTitle) => {
+    const { container } = renderForm({
+      activeRubroContext: rubro,
+      ...(rubro === 'farmacia' ? { initialDraftValues: { rubroContext: rubro, pharmacyKind: 'medicine' } } : {})
+    });
     const identity = container.querySelector('.product-form-v2__identity');
-    const rubric = container.querySelector('#product-v2-rubro-heading');
-    expect(rubric).toHaveTextContent(detailTitle);
+    const rubric = screen.getAllByRole('heading', { name: detailTitle })[0];
     const pricing = screen.getByRole('heading', { name: 'Costo y precio' });
     const inventory = screen.getByRole('heading', { name: 'Inventario' });
-    expect(identity.compareDocumentPosition(rubric) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(rubric.compareDocumentPosition(pricing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(identity.compareDocumentPosition(pricing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(pricing.compareDocumentPosition(inventory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    if (rubro === 'apparel') {
+      expect(pricing.compareDocumentPosition(rubric) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(rubric.compareDocumentPosition(inventory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    } else {
+      expect(inventory.compareDocumentPosition(rubric) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 
   it('preserves shared product identity and pricing while resetting incompatible rubro configuration', () => {
@@ -397,6 +417,7 @@ describe('ProductFormV2', () => {
 
   it('opens alerts before focusing an invalid field and supports summary navigation', async () => {
     const onSave = vi.fn();
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{ width: 1, height: 1 }]);
     renderForm({ onSave });
     fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Producto de prueba' } });
     fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '10' } });
@@ -412,6 +433,28 @@ describe('ProductFormV2', () => {
     expect(onSave).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /Stock máximo: El stock máximo no puede ser negativo/i }));
     expect(reopenedMaxStock).toHaveFocus();
+  });
+
+  it('keeps pharmacy specialties collapsed until requested and retains their draft when toggled', () => {
+    const { container } = renderForm({
+      activeRubroContext: 'farmacia',
+      keepSectionsCollapsed: true,
+      initialDraftValues: {
+        rubroContext: 'farmacia', pharmacyKind: 'medicine',
+        compositionIngredients: [{ activeIngredientId: 'draft-ai', name: 'Paracetamol', amount: '500', unit: 'mg', basisAmount: '1', basisUnit: 'tableta' }]
+      }
+    });
+    const composition = screen.getByRole('button', { name: /Composición y presentación/ });
+    expect(composition).toHaveAttribute('aria-expanded', 'false');
+    expect(container.querySelector('#product-v2-composition-amount-0')).toBeNull();
+    fireEvent.click(composition);
+    const amount = screen.getByLabelText('Cantidad de Paracetamol');
+    fireEvent.change(amount, { target: { value: '650' } });
+    fireEvent.click(composition);
+    expect(container.querySelector('#product-v2-composition-amount-0')?.closest('[hidden]')).not.toBeNull();
+    fireEvent.click(composition);
+    expect(screen.getByLabelText('Cantidad de Paracetamol')).toHaveValue(650);
+    expect(container.querySelectorAll('.product-form-v2__accordion-trigger[aria-expanded="true"]')).toHaveLength(1);
   });
 
   it('supports arrow-key movement across commercial type radios', () => {
