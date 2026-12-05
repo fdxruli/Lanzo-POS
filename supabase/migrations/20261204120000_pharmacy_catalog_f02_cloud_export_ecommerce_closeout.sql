@@ -484,7 +484,10 @@ begin
     '    end if;';
   v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
 
-  v_anchor := '    if v_projection ? ''pharmacyDetails'' then';
+  -- Anchor the actual writer branch with its first update statement. The
+  -- product-revision guard above contains a pharmacyDetails subcheck too.
+  v_anchor := '    if v_projection ? ''pharmacyDetails'' then' || E'\n' ||
+    '      update public.ecommerce_published_products pp';
   v_anchor_count := (
     pg_catalog.length(v_definition)
     - pg_catalog.length(pg_catalog.replace(v_definition, v_anchor, ''))
@@ -504,7 +507,8 @@ begin
     '       ) then' || E'\n' ||
     '      if private.ecommerce_f02_pharmacy_projection_is_current_v1(' || E'\n' ||
     '        v_license_id, v_product_id, v_projection' || E'\n' ||
-    '      ) then');
+    '      ) then' || E'\n' ||
+    '      update public.ecommerce_published_products pp');
 
   -- Report separately when commerce was accepted but the pharmaceutical
   -- source vector was no longer current. An old v2 idempotent response must
