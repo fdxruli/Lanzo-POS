@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { laboratoryRepository } from '../../../../services/pharmacy/laboratoryRepository';
 
 const catalog = vi.hoisted(() => ({ rows: [], identity: 'tenant-a', refresh: vi.fn() }));
-vi.mock('../../../../hooks/usePharmacyLaboratoryCatalog', () => ({
-  default: () => ({ rows: catalog.rows, identity: catalog.identity, loading: false, error: false, refresh: catalog.refresh })
-}));
 vi.mock('../../../../services/pharmacy/laboratoryRepository', () => ({
   laboratoryRepository: { update: vi.fn(), create: vi.fn() }
 }));
@@ -14,13 +12,17 @@ import PharmacyLaboratorySelector from '../rubros/PharmacyLaboratorySelector';
 
 const renderSelector = () => render(<PharmacyLaboratorySelector
   values={{ laboratoryId: '', laboratory: '' }} onFieldChange={vi.fn()}
+  rows={catalog.rows} identity={catalog.identity} loading={false} catalogError={false} refresh={catalog.refresh}
 />);
+const openManager = () => fireEvent.click(screen.getByRole('button', { name: 'Administrar' }));
 
 describe('PharmacyLaboratorySelector sync state', () => {
   beforeEach(() => {
     catalog.rows = [];
     catalog.identity = 'tenant-a';
     catalog.refresh.mockReset();
+    laboratoryRepository.create.mockReset();
+    laboratoryRepository.update.mockReset();
   });
   afterEach(cleanup);
 
@@ -31,33 +33,71 @@ describe('PharmacyLaboratorySelector sync state', () => {
       { id: 'conflict', name: 'Laboratorio en conflicto', isActive: true, syncStatus: 'conflict', conflictReason: 'version' }
     ];
     renderSelector();
+    openManager();
 
-    expect(screen.getByText(/Laboratorio pendiente · Pendiente de sincronización/)).toBeInTheDocument();
-    expect(screen.getByText(/Laboratorio sincronizado · Sincronizado/)).toBeInTheDocument();
-    expect(screen.getByText(/Laboratorio en conflicto · Conflicto de sincronización/)).toBeInTheDocument();
-    const pendingRow = screen.getByText(/Laboratorio pendiente ·/).parentElement;
-    const syncedRow = screen.getByText(/Laboratorio sincronizado ·/).parentElement;
-    const conflictRow = screen.getByText(/Laboratorio en conflicto ·/).parentElement;
+    expect(screen.getByText('Activo · Pendiente de sincronización')).toBeInTheDocument();
+    expect(screen.getByText('Activo · Sincronizado')).toBeInTheDocument();
+    expect(screen.getByText('Activo · Conflicto de sincronización')).toBeInTheDocument();
+    const dialog = within(screen.getByRole('dialog'));
+    const pendingRow = dialog.getByText('Laboratorio pendiente').closest('li');
+    const syncedRow = dialog.getByText('Laboratorio sincronizado').closest('li');
+    const conflictRow = dialog.getByText('Laboratorio en conflicto').closest('li');
     expect(within(pendingRow).getByRole('button', { name: 'Editar' })).toBeDisabled();
     expect(within(pendingRow).getByRole('button', { name: 'Desactivar' })).toBeDisabled();
     expect(within(syncedRow).getByRole('button', { name: 'Editar' })).toBeEnabled();
     expect(within(conflictRow).getByRole('button', { name: 'Editar' })).toBeEnabled();
   });
 
-  it('clears an edit when tenant scope changes and reflects the new catalog rows', () => {
+  it('closes and clears the manager when the tenant scope changes', async () => {
     catalog.rows = [{ id: 'lab-a', name: 'Lab A', isActive: true, syncStatus: 'synced' }];
     const view = renderSelector();
-    const row = screen.getByText(/Lab A ·/).parentElement;
-    fireEvent.click(within(row).getByRole('button', { name: 'Editar' }));
-    fireEvent.change(screen.getByLabelText('Editar nombre'), { target: { value: 'Cambio pendiente' } });
-    expect(screen.getByLabelText('Editar nombre')).toHaveValue('Cambio pendiente');
+    openManager();
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(within(dialog.getByText('Lab A').closest('li')).getByRole('button', { name: 'Editar' }));
+    fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Cambio pendiente' } });
+    expect(screen.getByLabelText('Nombre del laboratorio')).toHaveValue('Cambio pendiente');
 
     catalog.identity = 'tenant-b';
     catalog.rows = [{ id: 'lab-b', name: 'Lab B', isActive: true, syncStatus: 'synced' }];
-    view.rerender(<PharmacyLaboratorySelector values={{ laboratoryId: '', laboratory: '' }} onFieldChange={vi.fn()} />);
+    view.rerender(<PharmacyLaboratorySelector values={{ laboratoryId: '', laboratory: '' }} onFieldChange={vi.fn()}
+      rows={catalog.rows} identity={catalog.identity} loading={false} catalogError={false} refresh={catalog.refresh} />);
 
-    expect(screen.getByLabelText('Nuevo laboratorio')).toHaveValue('');
-    expect(screen.getByText(/Lab B · Sincronizado/)).toBeInTheDocument();
-    expect(screen.queryByText(/Lab A ·/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Administrar laboratorios/i })).not.toBeInTheDocument());
+    expect(screen.queryByLabelText('Nombre del laboratorio')).not.toBeInTheDocument();
+    openManager();
+    expect(within(screen.getByRole('dialog')).getByText('Lab B')).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).queryByText('Lab A')).not.toBeInTheDocument();
+  });
+
+  it('discards an in-flight lab save on tenant change and clears the hidden manager busy state', async () => {
+    let resolveCreate;
+    laboratoryRepository.create.mockReturnValueOnce(new Promise((resolve) => { resolveCreate = resolve; }));
+    const onFieldChange = vi.fn();
+    const view = render(<PharmacyLaboratorySelector
+      values={{ laboratoryId: '', laboratory: '' }} onFieldChange={onFieldChange}
+      rows={catalog.rows} identity={catalog.identity} loading={false} catalogError={false} refresh={catalog.refresh}
+    />);
+    openManager();
+    fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio Tenant A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y seleccionar' }));
+    expect(screen.getByRole('button', { name: 'Guardando…' })).toBeDisabled();
+
+    catalog.identity = 'tenant-b';
+    catalog.rows = [{ id: 'lab-b', name: 'Lab B', isActive: true, syncStatus: 'synced' }];
+    view.rerender(<PharmacyLaboratorySelector
+      values={{ laboratoryId: '', laboratory: '' }} onFieldChange={onFieldChange}
+      rows={catalog.rows} identity={catalog.identity} loading={false} catalogError={false} refresh={catalog.refresh}
+    />);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Administrar laboratorios/i })).not.toBeInTheDocument());
+
+    await act(async () => {
+      resolveCreate({ id: 'lab-a', name: 'Laboratorio Tenant A', isActive: true });
+    });
+    expect(onFieldChange).not.toHaveBeenCalled();
+    openManager();
+    fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio Tenant B' } });
+    expect(screen.getByRole('button', { name: 'Crear y seleccionar' })).toBeEnabled();
+    expect(within(screen.getByRole('dialog')).getByText('Lab B')).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).queryByText('Laboratorio Tenant A')).not.toBeInTheDocument();
   });
 });

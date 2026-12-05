@@ -10,6 +10,7 @@ import {
   getPharmacyDosageFormLabel
 } from '../../../../services/pharmacy/pharmacyCatalog';
 import { formatCompositionConcentration } from '../../../../services/pharmacy/pharmacyComposition';
+import usePharmacyLaboratoryCatalog from '../../../../hooks/usePharmacyLaboratoryCatalog';
 import PharmacyCompositionEditor from './PharmacyCompositionEditor';
 import PharmacyLaboratorySelector from './PharmacyLaboratorySelector';
 
@@ -29,6 +30,7 @@ const hasValue = (value) => String(value ?? '').trim().length > 0;
 export default function PharmacyProductFields({
   values, errors, onFieldChange, onCompositionChange, onExpirationMode, isEditing, productId, onOpenBatches
 }) {
+  const laboratoryCatalog = usePharmacyLaboratoryCatalog(Boolean(values.pharmacyKind));
   const rows = Array.isArray(values.compositionIngredients) ? values.compositionIngredients : [];
   const hasStructuredComposition = rows.length > 0;
   const [legacyFieldVisibility] = useState(() => ({
@@ -83,35 +85,30 @@ export default function PharmacyProductFields({
     ? `${formSummary} · ${commercialPresentation}`
     : `${formSummary} · ${hasCommercialData ? 'presentación comercial incompleta' : 'presentación comercial pendiente'}`;
 
+  if (!values.pharmacyKind) return <p className="product-form-v2__hint pharmacy-product-fields__choose-kind">
+    Elige el tipo de artículo para mostrar la configuración que corresponde.
+  </p>;
+
   return <>
     <div className="product-form-v2__subsection">
       <h4>Identificación farmacéutica</h4>
       <div className="product-form-v2__field-grid">
-        <div className="product-form-v2__field">
-          <label htmlFor="product-v2-pharmacyKind">Tipo de artículo</label>
-          <select id="product-v2-pharmacyKind" value={values.pharmacyKind}
-            aria-invalid={Boolean(errors.pharmacyKind)}
-            onChange={(event) => onFieldChange('pharmacyKind', event.target.value)}>
-            <option value="">Selecciona el tipo de artículo</option>
-            <option value="medicine">Medicamento</option>
-            <option value="other">Otro producto de farmacia</option>
-          </select>
-          {errors.pharmacyKind && <small className="product-form-v2__error">{errors.pharmacyKind}</small>}
-        </div>
         {values.pharmacyKind === 'medicine' && <div className="product-form-v2__field">
           <label htmlFor="product-v2-dosageFormCode">Forma farmacéutica</label>
           <select id="product-v2-dosageFormCode" value={values.dosageFormCode || ''}
-            aria-invalid={Boolean(errors.dosageFormCode)}
+            aria-invalid={Boolean(errors.dosageFormCode)} aria-describedby={errors.dosageFormCode ? 'product-v2-dosageFormCode-error' : undefined}
             onChange={(event) => onFieldChange('dosageFormCode', event.target.value)}>
             <option value="">Selecciona una forma farmacéutica</option>
             {PHARMACY_DOSAGE_FORMS.map(({ value, label }) => <option value={value} key={value}>{label}</option>)}
             {values.dosageFormCode && !PHARMACY_DOSAGE_FORMS.some(({ value }) => value === values.dosageFormCode)
               && <option value={values.dosageFormCode}>Forma guardada: {values.dosageFormCode}</option>}
           </select>
-          {errors.dosageFormCode && <small className="product-form-v2__error">{errors.dosageFormCode}</small>}
+          {errors.dosageFormCode && <small id="product-v2-dosageFormCode-error" className="product-form-v2__error" role="alert">{errors.dosageFormCode}</small>}
         </div>}
         {values.pharmacyKind !== 'medicine' && field('presentation', 'Presentación', 'Descripción anterior o comercial')}
-        <PharmacyLaboratorySelector values={values} onFieldChange={onFieldChange} />
+        <PharmacyLaboratorySelector values={values} onFieldChange={onFieldChange}
+          rows={laboratoryCatalog.rows} loading={laboratoryCatalog.loading} catalogError={laboratoryCatalog.error}
+          identity={laboratoryCatalog.identity} refresh={laboratoryCatalog.refresh} />
         {values.pharmacyKind === 'medicine' && field('sanitaryRegistration', 'Registro sanitario (opcional)')}
       </div>
       {legacyFields.length > 0 && <details className="pharmacy-legacy-data">
@@ -125,6 +122,8 @@ export default function PharmacyProductFields({
       values={values}
       onCompositionChange={onCompositionChange}
       validationError={errors.compositionIngredients}
+      identity={laboratoryCatalog.identity}
+      contextKey={`${values.rubroContext || 'farmacia'}:${values.id || productId || 'new'}`}
     />}
 
     {values.pharmacyKind === 'medicine' && <div className="product-form-v2__subsection pharmacy-commercial-presentation">
@@ -134,6 +133,7 @@ export default function PharmacyProductFields({
         <div className="product-form-v2__field">
           <label htmlFor="product-v2-packageType">Tipo de envase</label>
           <select id="product-v2-packageType" value={values.packageType || ''}
+            aria-describedby={errors.commercialPresentation ? 'product-v2-commercial-presentation-error' : undefined}
             aria-invalid={Boolean(errors.commercialPresentation)}
             onChange={(event) => onFieldChange('packageType', event.target.value)}>
             <option value="">Selecciona un envase</option>
@@ -147,12 +147,14 @@ export default function PharmacyProductFields({
           <input id="product-v2-packageContentAmount" type="number" min="0" step="any"
             value={values.packageContentAmount ?? ''}
             aria-invalid={Boolean(errors.commercialPresentation)}
+            aria-describedby={errors.commercialPresentation ? 'product-v2-commercial-presentation-error' : undefined}
             onChange={(event) => onFieldChange('packageContentAmount', event.target.value)} />
         </div>
         <div className="product-form-v2__field">
           <label htmlFor="product-v2-packageContentUnit">Unidad del contenido</label>
           <select id="product-v2-packageContentUnit" value={values.packageContentUnit || ''}
             aria-invalid={Boolean(errors.commercialPresentation)}
+            aria-describedby={errors.commercialPresentation ? 'product-v2-commercial-presentation-error' : undefined}
             onChange={(event) => onFieldChange('packageContentUnit', event.target.value)}>
             <option value="">Selecciona una unidad</option>
             {PHARMACY_PACKAGE_CONTENT_UNITS.map(({ value, label }) => <option value={value} key={value}>{label}</option>)}
@@ -161,7 +163,7 @@ export default function PharmacyProductFields({
           </select>
         </div>
       </div>
-      {errors.commercialPresentation && <small className="product-form-v2__error" role="alert">{errors.commercialPresentation}</small>}
+      {errors.commercialPresentation && <small id="product-v2-commercial-presentation-error" className="product-form-v2__error" role="alert">{errors.commercialPresentation}</small>}
     </div>}
 
     {values.pharmacyKind === 'medicine' && <section className="pharmacy-summary" aria-label="Resumen de datos farmacéuticos">
@@ -175,13 +177,13 @@ export default function PharmacyProductFields({
       <div className="product-form-v2__field-grid">
         <div className="product-form-v2__field">
           <label htmlFor="product-v2-sanitaryFraction">Fracción sanitaria (art. 226 LGS)</label>
-          <select id="product-v2-sanitaryFraction" aria-invalid={Boolean(errors.sanitaryFraction)}
+          <select id="product-v2-sanitaryFraction" aria-invalid={Boolean(errors.sanitaryFraction)} aria-describedby={errors.sanitaryFraction ? 'product-v2-sanitary-fraction-error' : undefined}
             value={values.sanitaryFraction || ''}
             onChange={(event) => onFieldChange('sanitaryFraction', event.target.value)}>
             <option value="">Pendiente de confirmar</option>
             {SANITARY_FRACTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
           </select>
-          {errors.sanitaryFraction && <small className="product-form-v2__error">{errors.sanitaryFraction}</small>}
+          {errors.sanitaryFraction && <small id="product-v2-sanitary-fraction-error" className="product-form-v2__error" role="alert">{errors.sanitaryFraction}</small>}
         </div>
         <div className="product-form-v2__field">
           <label>Estado de clasificación</label>
@@ -191,19 +193,17 @@ export default function PharmacyProductFields({
         </div>
       </div>
       <label className="product-form-v2__checkbox">
-        <input type="checkbox" checked={Boolean(values.isAntibiotic)}
+        <input id="product-v2-is-antibiotic" type="checkbox" checked={Boolean(values.isAntibiotic)} aria-invalid={Boolean(errors.isAntibiotic)}
           onChange={(event) => onFieldChange('isAntibiotic', event.target.checked)} />
         Antibiótico sujeto a controles adicionales
       </label>
+      {errors.isAntibiotic && <small className="product-form-v2__error" role="alert">{errors.isAntibiotic}</small>}
       <p className="product-form-v2__legacy-notice" role="status">{prescriptionSummary(values)}</p>
-      {!values.sanitaryFraction && <p className="product-form-v2__legacy-notice">
-        Clasificación sanitaria pendiente de confirmar. Los datos antiguos de receta se conservan.
+      {!values.sanitaryFraction && <p className="product-form-v2__legacy-notice" role="status">
+        Clasificación sanitaria pendiente. Los datos históricos de receta se conservan. Un medicamento nuevo se guarda inactivo hasta confirmar una fracción válida; guardar no habilita venta ni dispensación.
       </p>}
-      {!isEditing && !values.sanitaryFraction && <p className="product-form-v2__legacy-notice" role="status">
-        Este medicamento nuevo se guardará inactivo hasta confirmar una clasificación sanitaria válida. Guardarlo no habilita su venta ni dispensación.
-      </p>}
-      {['I', 'II', 'III'].includes(values.sanitaryFraction) && <p className="product-form-v2__legacy-notice">
-        Este medicamento se guardará inactivo. Solo se registra en el catálogo; no habilita venta genérica ni dispensación.
+      {['I', 'II', 'III'].includes(values.sanitaryFraction) && <p className="product-form-v2__legacy-notice" role="status">
+        Este medicamento se guarda inactivo y solo se registra en el catálogo; no habilita venta genérica ni dispensación.
       </p>}
     </div>}
 

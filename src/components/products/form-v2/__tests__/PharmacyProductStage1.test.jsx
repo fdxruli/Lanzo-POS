@@ -49,8 +49,8 @@ const show = (props = {}) => render(<ProductFormV2
   onSave={() => true} onCancel={() => {}} {...props}
 />);
 const openSanitary = () => {
-  const toggle = screen.getByRole('button', { name: /Datos farmacéuticos/i });
-  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+  const selector = screen.getByLabelText('Tipo de artículo');
+  if (!selector.value) fireEvent.change(selector, { target: { value: 'medicine' } });
 };
 const selectStandardPresentation = () => {
   fireEvent.change(screen.getByLabelText('Forma farmacéutica'), { target: { value: 'tablet' } });
@@ -122,16 +122,15 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     expect(onSave.mock.calls[0][0]).toMatchObject({ id: acceptanceMedication.id, minStock: 2, stock: 2, cost: 15, price: 30 });
   });
 
-  it('abre Datos farmacéuticos y no muestra un estado configurado en un formulario vacío', () => {
+  it('pide el tipo de artículo antes de mostrar los datos de medicamento', () => {
     show();
-    const toggle = screen.getByRole('button', { name: /Datos farmacéuticos/i });
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(toggle.closest('.product-form-v2__accordion')).toHaveTextContent('Opcional');
-    expect(screen.queryByText('Configurado')).not.toBeInTheDocument();
+    const selector = screen.getByLabelText('Tipo de artículo');
+    expect(selector).toHaveValue('');
+    expect(screen.queryByLabelText('Forma farmacéutica')).not.toBeInTheDocument();
+    expect(screen.getByText('Elige el tipo de artículo para mostrar la configuración que corresponde.')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Tipo de artículo'), { target: { value: 'medicine' } });
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText('Medicamento · clasificación sanitaria pendiente')).toBeInTheDocument();
+    fireEvent.change(selector, { target: { value: 'medicine' } });
+    expect(screen.getByRole('heading', { name: 'Datos farmacéuticos' })).toBeInTheDocument();
     expect(screen.getByText('Agrega los principios activos y sus concentraciones.')).toBeInTheDocument();
   });
 
@@ -175,6 +174,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
       values={{ compositionIngredients: [], dosageFormCode: 'tablet' }}
       onCompositionChange={onCompositionChange}
     />);
+    await waitFor(() => expect(screen.getByLabelText('Principio activo')).toBeEnabled());
     fireEvent.click(screen.getByText('Crear un principio activo'));
     fireEvent.change(screen.getByLabelText('Nombre del nuevo principio activo'), { target: { value: 'Paracetamol' } });
 
@@ -194,7 +194,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     const onSave = vi.fn(() => true);
     const view = show({ onSave });
     fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Amoxicilina + ácido clavulánico QA' } });
-    fireEvent.change(screen.getByLabelText(/Costo/i), { target: { value: '25.5' } });
+    fireEvent.change(screen.getByLabelText(/Costo por/i), { target: { value: '25.5' } });
     fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '40' } });
     openSanitary();
     fireEvent.change(screen.getByLabelText('Tipo de artículo'), { target: { value: 'medicine' } });
@@ -359,9 +359,9 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
       }
     });
     await waitFor(() => expect(screen.getByLabelText('Laboratorio')).toHaveValue(''));
-    fireEvent.click(screen.getByText('Administrar laboratorios'));
-    fireEvent.change(screen.getByLabelText('Nuevo laboratorio'), { target: { value: 'Laboratorio del Norte' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Crear laboratorio' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Administrar' }));
+    fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio del Norte' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y seleccionar' }));
 
     await waitFor(() => expect(screen.getByLabelText('Laboratorio')).toHaveValue('lab-created'));
     fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
@@ -382,7 +382,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     selectStandardPresentation();
     await addIngredient('ai-amoxicilina', '500');
     fireEvent.change(screen.getByLabelText(/Fracción sanitaria/), { target: { value: 'II' } });
-    expect(screen.getByText(/Este medicamento se guardará inactivo.*no habilita venta genérica ni dispensación/i)).toBeInTheDocument();
+    expect(screen.getByText(/Este medicamento se guarda inactivo.*no habilita venta genérica ni dispensación/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(onSave.mock.calls[0][0]).toMatchObject({
@@ -416,7 +416,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     fireEvent.change(screen.getByLabelText(/Fracción sanitaria/), { target: { value: 'VI' } });
     fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
 
-    expect(await screen.findByText(/reclasificación.*procedimiento autorizado/i)).toBeInTheDocument();
+    expect(await screen.findAllByText(/reclasificación.*procedimiento autorizado/i)).not.toHaveLength(0);
     expect(onSave).not.toHaveBeenCalled();
   });
 
@@ -427,7 +427,7 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
       price: 32, cost: 12, stock: 3, prescriptionType: 'antibiotic', requiresPrescription: true
     } });
     openSanitary();
-    expect(screen.getByText(/Los datos antiguos de receta se conservan\./i)).toBeInTheDocument();
+    expect(screen.getByText(/Los datos históricos de receta se conservan\./i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0];
@@ -440,10 +440,10 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
     show({ onSave });
     fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Termómetro QA' } });
     fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '120' } });
-    openSanitary();
     expect(screen.getByLabelText('Tipo de artículo')).toHaveValue('');
     fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
-    expect(await screen.findByText(/Selecciona si se trata de un medicamento u otro producto de farmacia/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Tipo de artículo')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getAllByText(/Selecciona si se trata de un medicamento u otro producto de farmacia/i)).toHaveLength(2);
     expect(onSave).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('Tipo de artículo'), { target: { value: 'other' } });

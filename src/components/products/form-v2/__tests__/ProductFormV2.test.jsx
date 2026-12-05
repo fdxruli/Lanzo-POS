@@ -13,6 +13,10 @@ vi.mock('../../../../services/database', () => ({
   queryBatchesByProductIdAndActive: vi.fn(async () => [])
 }));
 
+vi.mock('../../../../hooks/usePharmacyLaboratoryCatalog', () => ({
+  default: () => ({ rows: [], loading: false, error: false, identity: 'test-tenant', refresh: vi.fn() })
+}));
+
 const renderForm = (props = {}) => render(<ProductFormV2 activeRubroContext="abarrotes" categories={[]} features={{ hasExpiry: true }} onSave={() => true} onCancel={() => {}} {...props} />);
 
 afterEach(() => {
@@ -195,25 +199,95 @@ describe('ProductFormV2', () => {
 
   it('keeps the Apparel variants switch named and associated with its visible control', () => {
     renderForm({ activeRubroContext: 'apparel', features: { hasVariants: true } });
-    fireEvent.click(screen.getByRole('button', { name: /Tallas, colores y variantes/i }));
-
     const toggle = screen.getByRole('checkbox', { name: /producto tiene variantes/i });
     expect(toggle.closest('.product-form-v2')).toHaveClass('product-form-v2--apparel');
     expect(toggle).toHaveAttribute('aria-labelledby', 'product-v2-has-variants-label');
     expect(toggle.nextElementSibling).toHaveAttribute('for', toggle.id);
   });
 
-  it('places grocery classification before the core product fields and avoids a duplicate lower selector', () => {
+  it('places grocery classification and identity before the sale, pricing and inventory stages', () => {
     renderForm();
     const selector = screen.getByRole('radiogroup', { name: /qué estás agregando/i });
     expect(selector).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /Unidad/i })).toHaveAttribute('aria-checked', 'true');
     expect(selector.compareDocumentPosition(screen.getByLabelText(/Nombre del producto/i)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const specific = screen.getByRole('button', { name: /Forma de venta y abastecimiento/i });
-    expect(specific).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(specific);
-    expect(specific).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.queryByRole('group', { name: /Forma de venta/i })).not.toBeInTheDocument();
+    const sale = screen.getByRole('heading', { name: /Forma de venta y abastecimiento/i });
+    const price = screen.getByRole('heading', { name: 'Costo y precio' });
+    const inventory = screen.getByRole('heading', { name: 'Inventario' });
+    expect(sale.compareDocumentPosition(price) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(price.compareDocumentPosition(inventory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each([
+    ['abarrotes', 'Forma de venta y abastecimiento'],
+    ['hardware', 'Medidas, venta y abastecimiento'],
+    ['verduleria/fruteria', 'Duración y conservación'],
+    ['apparel', 'Tallas, colores y variantes'],
+    ['farmacia', 'Datos farmacéuticos'],
+    ['food_service', 'Preparación y venta'],
+    ['otro', 'Detalles del producto']
+  ])('keeps the shared stage order and contextual heading for %s', (rubro, detailTitle) => {
+    const { container } = renderForm({ activeRubroContext: rubro });
+    const identity = container.querySelector('.product-form-v2__identity');
+    const rubric = container.querySelector('#product-v2-rubro-heading');
+    expect(rubric).toHaveTextContent(detailTitle);
+    const pricing = screen.getByRole('heading', { name: 'Costo y precio' });
+    const inventory = screen.getByRole('heading', { name: 'Inventario' });
+    expect(identity.compareDocumentPosition(rubric) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rubric.compareDocumentPosition(pricing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pricing.compareDocumentPosition(inventory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('preserves shared product identity and pricing while resetting incompatible rubro configuration', () => {
+    renderForm({ activeRubroContext: 'abarrotes', businessTypes: ['abarrotes', 'apparel'] });
+    fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Producto compartido' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Código de barras' }), { target: { value: 'SKU-123' } });
+    fireEvent.change(screen.getByLabelText(/Costo por pieza/i), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText(/Precio de venta por pieza/i), { target: { value: '20' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'A granel' }));
+    fireEvent.change(screen.getByLabelText(/Existencia inicial/i), { target: { value: '6' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ropa y accesorios' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Abarrotes' }));
+
+    expect(screen.getByLabelText(/Nombre del producto/i)).toHaveValue('Producto compartido');
+    expect(screen.getByRole('textbox', { name: 'Código de barras' })).toHaveValue('SKU-123');
+    expect(screen.getByLabelText(/Costo por pieza/i)).toHaveValue(5);
+    expect(screen.getByLabelText(/Precio de venta por pieza/i)).toHaveValue(20);
+    expect(screen.getByRole('radio', { name: 'Unidad' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByLabelText(/Unidad de venta/i)).toHaveValue('pza');
+    expect(screen.getByLabelText(/Existencia inicial/i)).toHaveValue(0);
+  });
+
+  it('opens alerts before focusing an invalid field and supports summary navigation', async () => {
+    const onSave = vi.fn();
+    renderForm({ onSave });
+    fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Producto de prueba' } });
+    fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '10' } });
+    const alerts = screen.getByRole('button', { name: /Alertas y almacenamiento/i });
+    fireEvent.click(alerts);
+    const maxStock = screen.getByLabelText('Stock máximo');
+    fireEvent.change(maxStock, { target: { value: '-1' } });
+    fireEvent.click(alerts);
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(screen.getByLabelText('Stock máximo')).toHaveFocus(), { timeout: 1000 });
+    const reopenedMaxStock = screen.getByLabelText('Stock máximo');
+    expect(alerts).toHaveAttribute('aria-expanded', 'true');
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Stock máximo: El stock máximo no puede ser negativo/i }));
+    expect(reopenedMaxStock).toHaveFocus();
+  });
+
+  it('supports arrow-key movement across commercial type radios', () => {
+    renderForm();
+    const unit = screen.getByRole('radio', { name: 'Unidad' });
+    unit.focus();
+    fireEvent.keyDown(unit, { key: 'ArrowRight' });
+    const bulk = screen.getByRole('radio', { name: 'A granel' });
+    expect(bulk).toHaveAttribute('aria-checked', 'true');
+    expect(bulk).toHaveFocus();
+    fireEvent.keyDown(bulk, { key: 'ArrowRight' });
+    expect(screen.getByRole('radio', { name: 'Fraccionado' })).toHaveAttribute('aria-checked', 'true');
   });
 
   it('uses canonical sale and purchase unit selects and restores the compact wholesale action', () => {
@@ -229,7 +303,6 @@ describe('ProductFormV2', () => {
     const purchaseUnit = screen.getByLabelText(/Unidad de compra/i);
     expect(purchaseUnit.tagName).toBe('SELECT');
     expect(Array.from(purchaseUnit.options).map((option) => option.value)).toContain('caja');
-    fireEvent.click(screen.getByRole('button', { name: /Forma de venta y abastecimiento/i }));
     expect(screen.getByRole('button', { name: /Configurar mayoreo/i })).toBeInTheDocument();
   });
 
@@ -269,10 +342,8 @@ describe('ProductFormV2', () => {
     expect(Array.from(unit.options).map((option) => option.value)).toEqual(['kg', 'g']);
     expect(selector.compareDocumentPosition(screen.getByLabelText(/Costo por kilogramo/i)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    const specific = screen.getByRole('button', { name: /Duraci.n y conservaci.n/i });
-    fireEvent.click(specific);
     expect(screen.getAllByRole('radio', { name: /Por peso/i })).toHaveLength(1);
-    expect(screen.getByRole('group', { name: /Modo de caducidad/i })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: /Caducidad/i })).toBeInTheDocument();
   });
 
   it('keeps produce sale modes and units coherent while switching between piece and weight', async () => {
@@ -401,8 +472,6 @@ describe('ProductFormV2', () => {
     renderForm({ activeRubroContext: 'food_service' });
     expect(screen.getByRole('radiogroup', { name: /qué estás agregando/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('radio', { name: /Insumo/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Preparaci.n y venta/i }));
-
     const unit = screen.getByLabelText('Unidad');
     expect(unit.tagName).toBe('SELECT');
     expect(Array.from(unit.options).map((option) => option.text)).toEqual([
@@ -414,7 +483,6 @@ describe('ProductFormV2', () => {
 
   it('keeps apparel variant inputs editable after variants are enabled', () => {
     renderForm({ activeRubroContext: 'apparel', features: { hasVariants: true } });
-    fireEvent.click(screen.getByRole('button', { name: /Tallas, colores y variantes/i }));
     const variantsToggle = screen.getByRole('checkbox', { name: /producto tiene variantes/i });
     expect(screen.getAllByRole('checkbox', { name: /producto tiene variantes/i })).toHaveLength(1);
     fireEvent.click(variantsToggle);
@@ -452,8 +520,6 @@ describe('ProductFormV2', () => {
     };
     renderForm({ activeRubroContext: 'verduleria/fruteria', productToEdit: product, onOpenBatches });
 
-    fireEvent.click(screen.getByRole('button', { name: /Duraci.n y conservaci.n/i }));
-
     await waitFor(() => expect(screen.getByText('1 lote activo')).toBeInTheDocument());
     expect(screen.getByLabelText(/Inventario por lotes/i)).toBeInTheDocument();
     expect(screen.getByText(/Pr.xima caducidad:/i)).toHaveTextContent('11/08/2026');
@@ -477,8 +543,6 @@ describe('ProductFormV2', () => {
       }
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Duraci.n y conservaci.n/i }));
-
     await waitFor(() => expect(screen.getByText(/Pr.xima caducidad:/i)).toHaveTextContent('11/08/2026'));
     expect(screen.getByLabelText(/Vida .til promedio/i)).toHaveValue(7);
     expect(screen.getByText(/La vida .til seleccionada se aplicar./i)).toBeInTheDocument();
@@ -488,7 +552,6 @@ describe('ProductFormV2', () => {
   it('explains that produce expiration settings require stock tracking', () => {
     renderForm({ activeRubroContext: 'verduleria/fruteria' });
 
-    fireEvent.click(screen.getByRole('button', { name: /Duraci.n y conservaci.n/i }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Controlar inventario/i }));
 
     expect(screen.getByText(/La caducidad y vida .til est.n disponibles cuando controlas el inventario/i)).toBeInTheDocument();
@@ -502,9 +565,6 @@ describe('ProductFormV2', () => {
       laboratory: 'Laboratorio', presentation: 'Caja', prescriptionType: 'otc', requiresPrescription: false
     };
     renderForm({ activeRubroContext: 'farmacia', productToEdit: product, onOpenBatches });
-
-    const pharmacyToggle = screen.getByRole('button', { name: /Datos farmac/i });
-    if (pharmacyToggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(pharmacyToggle);
 
     expect(screen.getByLabelText(/Inventario por lotes/i)).toBeInTheDocument();
     expect(screen.queryByLabelText(/Fecha de caducidad inicial/i)).not.toBeInTheDocument();
@@ -549,7 +609,7 @@ describe('ProductFormV2 duplicate barcode protection', () => {
     fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '10' } });
     fireEvent.change(screen.getByRole('textbox', { name: /Código de barras/i }), { target: { value: '7501400800069' } });
     fireEvent.click(screen.getByRole('button', { name: /Guardar y agregar otro/i }));
-    await screen.findByText('Este código ya pertenece a otro producto.');
+    await screen.findAllByText('Este código ya pertenece a otro producto.');
     expect(onSave).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/Nombre del producto/i)).toHaveValue('Segundo');
     expect(screen.queryByText('Producto guardado. Puedes capturar el siguiente.')).not.toBeInTheDocument();

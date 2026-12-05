@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-05T00:47:59Z",
+  "title": "Design System: LANZO POS",
+  "extensions": {
+    "shadows": [
+      { "name": "surface-subtle", "value": "0 2px 8px rgba(17, 24, 39, 0.05)", "purpose": "Light lift for shared interactive surfaces." },
+      { "name": "dialog", "value": "0 18px 36px -18px rgba(17, 24, 39, 0.22)", "purpose": "Separate modal workspaces from the active page." },
+      { "name": "focus", "value": "0 0 0 3px color-mix(in srgb, var(--ui-focus-color) 30%, transparent)", "purpose": "Visible keyboard focus treatment." }
+    ],
+    "breakpoints": [
+      { "name": "mobile-page", "value": "640px" },
+      { "name": "management-grid", "value": "1024px" },
+      { "name": "form-fields", "value": "760px container width" },
+      { "name": "pharmacy-dialog", "value": "700px container width" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The main action in a task.",
+      "html": "<button class=\"ds-button-primary\">Guardar</button>",
+      "css": ".ds-button-primary { background: var(--ui-action-primary-bg); color: var(--ui-action-primary-text); border: 1px solid var(--ui-action-primary-border); border-radius: 8px; padding: 0.625rem 1rem; min-height: 40px; font: inherit; font-size: 0.95rem; font-weight: 700; cursor: pointer; transition: background-color 0.2s, box-shadow 0.2s; } .ds-button-primary:hover:not(:disabled) { background: var(--ui-action-primary-hover-bg); border-color: var(--ui-action-primary-hover-bg); } .ds-button-primary:focus-visible { outline: 2px solid var(--ui-focus-color); outline-offset: 2px; box-shadow: var(--ui-shadow-focus-primary); }"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "A secondary or cancel action that should not compete with the primary action.",
+      "html": "<button class=\"ds-button-quiet\">Cancelar</button>",
+      "css": ".ds-button-quiet { background: transparent; color: var(--ui-text-muted); border: 1px solid var(--ui-border-color); border-radius: 8px; padding: 0.625rem 1rem; min-height: 40px; font: inherit; font-size: 0.95rem; font-weight: 700; cursor: pointer; transition: background-color 0.2s, color 0.2s; } .ds-button-quiet:hover:not(:disabled) { background: var(--ui-bg-muted); color: var(--ui-text-strong); } .ds-button-quiet:focus-visible { outline: 2px solid var(--ui-focus-color); outline-offset: 2px; box-shadow: var(--ui-shadow-focus-primary); }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "A labeled product field with visible focus and invalid feedback.",
+      "html": "<label class=\"ds-label\" for=\"ds-product-name\">Nombre del producto</label><input class=\"ds-input\" id=\"ds-product-name\" aria-invalid=\"false\" />",
+      "css": ".ds-label { display: block; color: var(--ui-text-strong); font: inherit; font-size: 0.88rem; font-weight: 700; margin-bottom: 4px; } .ds-input { width: 100%; min-height: 44px; padding: 8px 10px; color: var(--ui-text); background: var(--ui-bg-surface); border: 1px solid var(--ui-border-color); border-radius: 6px; font: inherit; } .ds-input:focus-visible { outline: none; box-shadow: var(--ui-shadow-focus-primary); } .ds-input[aria-invalid=\"true\"] { border-color: var(--ui-border-danger); }"
+    },
+    {
+      "name": "Status Badge",
+      "kind": "chip",
+      "refersTo": "status-badge",
+      "description": "A compact status label whose meaning is also written as text.",
+      "html": "<span class=\"ds-badge-success\">Sincronizado</span>",
+      "css": ".ds-badge-success { display: inline-flex; align-items: center; padding: 0.25rem 0.625rem; border: 1px solid color-mix(in srgb, var(--ui-color-success) 52%, transparent); border-radius: 999px; color: var(--ui-text-success); background: var(--ui-bg-success-soft); font: inherit; font-size: 0.75rem; font-weight: 700; }"
+    },
+    {
+      "name": "Navigation Link",
+      "kind": "nav",
+      "refersTo": "navigation-item",
+      "description": "A labeled route with persistent active and focus states.",
+      "html": "<a class=\"ds-nav-link\" href=\"/productos\">Productos</a>",
+      "css": ".ds-nav-link { display: flex; align-items: center; gap: 0.5rem; padding: 0.625rem 0.75rem; border-radius: 8px; color: var(--ui-text-muted); text-decoration: none; font: inherit; font-weight: 600; } .ds-nav-link:hover { color: var(--ui-text-strong); background: var(--ui-bg-hover); } .ds-nav-link.is-active { color: var(--ui-text-strong); background: var(--ui-bg-selected); } .ds-nav-link:focus-visible { outline: 2px solid var(--ui-focus-color); outline-offset: 2px; }"
+    },
+    {
+      "name": "Surface Card",
+      "kind": "card",
+      "refersTo": "surface-card",
+      "description": "A neutral container for related content.",
+      "html": "<section class=\"ds-card\"><h2>Inventario</h2><p>Contenido relacionado</p></section>",
+      "css": ".ds-card { padding: 1rem; color: var(--ui-text); background: var(--ui-bg-surface); border: 1px solid var(--ui-border-color); border-radius: 12px; } .ds-card h2 { margin: 0 0 0.5rem; color: var(--ui-text-strong); font-size: 1rem; } .ds-card p { margin: 0; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Operación clara y confiable",
+    "overview": "LANZO POS supports repeated, detail-heavy work with a calm hierarchy, compact controls and familiar retail language. Light and dark themes share the same semantic roles, while the active business context determines which product fields appear. Use the system's existing Inter and Segoe UI stack, blue-green action accent, neutral surfaces and clear section dividers to keep work easy to scan.",
+    "keyCharacteristics": ["operational", "restrained", "contextual", "accessible"],
+    "rules": [{ "name": "The Semantic Status Rule", "body": "Success, warning and danger colors communicate state consistently; don't rely on color alone to explain a status.", "section": "colors" }],
+    "dos": ["Do keep one shared product form and show fields for the active rubro.", "Do make required fields, selected states, errors and recovery actions understandable in text.", "Do keep touch targets and focus rings clear in both color modes."],
+    "donts": ["Don't add a separate visual identity or promotional decoration to operational forms.", "Don't replace section hierarchy with nested decorative cards.", "Don't use status color as the only carrier of meaning."]
+  }
+}

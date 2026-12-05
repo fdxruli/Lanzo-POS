@@ -198,16 +198,23 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
   const changeRubro = useCallback((nextRubro) => {
     const nextNormalizedRubro = normalizeProductRubro(nextRubro);
     const defaults = getProductFormDefaults({ activeRubro: nextNormalizedRubro, capabilities, productToEdit });
-    setValues((previous) => ({
-      ...defaults,
-      ...previous,
-      rubroContext: nextNormalizedRubro,
-      saleMode: nextNormalizedRubro === 'verduleria/fruteria' ? defaults.saleMode : previous.saleMode,
-      saleType: defaults.saleType,
-      unit: nextNormalizedRubro === 'verduleria/fruteria' ? defaults.unit : previous.unit,
-      restaurantType: defaults.restaurantType,
-      trackStock: productToEdit ? previous.trackStock : defaults.trackStock
-    }));
+    setValues((previous) => {
+      const sharedFields = [
+        'id', 'name', 'barcode', 'categoryId', 'description', 'image', 'imagePreview',
+        'imageUploadSource', 'imageRemoved', 'cost', 'price', 'margin'
+      ];
+      const sharedValues = Object.fromEntries(sharedFields
+        .filter((field) => Object.prototype.hasOwnProperty.call(previous, field))
+        .map((field) => [field, previous[field]]));
+      return {
+        ...defaults,
+        ...sharedValues,
+        id: previous.id || defaults.id,
+        rubroContext: nextNormalizedRubro
+      };
+    });
+    setErrors({ fieldErrors: {}, globalErrors: [] });
+    setSaveOutcome(null);
   }, [capabilities, productToEdit]);
   const changeCost = useCallback((cost) => setValues((previous) => ({
     ...previous, cost,

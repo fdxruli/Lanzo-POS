@@ -13,7 +13,7 @@ export default function RestaurantProductFields({ values, errors, onFieldChange,
     onFieldChange('saleType', getSaleTypeForIngredientUnit(canonicalUnit));
   };
   return <>
-    {isDish ? <div className="product-form-v2__subsection">
+    {isDish ? <div id="product-v2-recipe" tabIndex={-1} data-product-form-prevent-submit className="product-form-v2__subsection">
       <h4>Preparación y venta</h4>
       <RestauranteFields productType="sellable" setProductType={() => {}} hideTypeSelector visualVariant="product-form-v2" onManageRecipe={onManageRecipe} printStation={values.printStation} setPrintStation={(value) => onFieldChange('printStation', value)} prepTime={values.prepTime} setPrepTime={(value) => onFieldChange('prepTime', value)} modifiers={values.modifiers} setModifiers={(value) => onFieldChange('modifiers', value)} />
       {errors.recipe && <small className="product-form-v2__error">{errors.recipe}</small>}
