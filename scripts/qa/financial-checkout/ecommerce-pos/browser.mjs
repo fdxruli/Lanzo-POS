@@ -32,6 +32,43 @@ const fixtureSql = resolve(root, 'supabase/tests/fixtures/loy-r3/ecommerce-pos-o
 execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', fixtureSql], {
   encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
 });
+const storeInboxFunctionMigration = resolve(root,
+  'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql');
+const storeInboxGrantMigration = resolve(root,
+  'supabase/migrations/20260910212349_ecommerce_phase3_admin_inbox_anon_rpc_grants_r1.sql');
+for (const migration of [storeInboxFunctionMigration, storeInboxGrantMigration]) {
+  execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', migration], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+  });
+}
+const storeInboxSqlContract = JSON.parse(psql(['-c', `select jsonb_build_object(
+  'adminListOrders', (select jsonb_build_object(
+    'sourceHash', md5(p.prosrc), 'owner', pg_get_userbyid(p.proowner),
+    'securityDefiner', p.prosecdef,
+    'emptySearchPath', coalesce(p.proconfig @> array['search_path=""'], false),
+    'anonExecute', has_function_privilege('anon', p.oid, 'EXECUTE'),
+    'authenticatedExecute', has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+    from pg_catalog.pg_proc p
+    where p.oid = 'public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer)'::regprocedure),
+  'authorizationSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_orders_authorize_v1(text,text,text,text,text)'::regprocedure),
+  'fulfillmentSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_order_fulfillment_terminal_v1(text)'::regprocedure),
+  'errorSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_orders_error_v1(text,text,jsonb)'::regprocedure))::text` ]));
+assert.deepEqual(storeInboxSqlContract, {
+  adminListOrders: {
+    sourceHash: '4ad9f533fbb0f501d76786a3b3551582',
+    owner: 'postgres',
+    securityDefiner: true,
+    emptySearchPath: true,
+    anonExecute: true,
+    authenticatedExecute: true
+  },
+  authorizationSourceHash: 'c4523685ca44ee2e0e7279e947e4e272',
+  fulfillmentSourceHash: 'c881ec6f63caa3507970ad9c98fd3ebf',
+  errorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c'
+}, 'Store inbox and its authorization dependencies must match effective Production SQL');
 
 const policy = JSON.parse(psql(['-c', `select jsonb_build_object(
   'business',(select business_name from public.business_profiles where license_id='00000000-0000-0000-0000-000000000001'),
@@ -382,6 +419,7 @@ const evidence = {
   candidate: sha,
   business: policy.business,
   fin01ActiveProtocol: policy.protocol,
+  storeInboxSqlContract,
   server: 'PostgreSQL 17 disposable loopback; Store RPC, financial negotiation, legacy FIN01 writer and receipt served by the actual SQL functions.',
   ui: 'Actual EcommerceOrdersPage and EcommerceOrdersRuntime for Store acceptance and preparation; then PosPage, usePos, PosPageContent, EcommercePosConversionPanel and PaymentModal. Confirmation, ownership, receipt, finalization and sales/FIN01 services are unmocked.',
   status: 'NOT RUN',
@@ -403,9 +441,20 @@ try {
   const foreignOrderId = orderIdFor('7');
   const identityOrderId = orderIdFor('8');
   const expiredOrderId = orderIdFor('9');
+  const protectedOrderIds = [foreignOrderId, identityOrderId, expiredOrderId].map(sqlQuote).join(',');
+  const readProtectedEffects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+    'sales',(select count(*) from public.pos_sales where ecommerce_order_id in (${protectedOrderIds})),
+    'payments',(select count(*) from public.pos_sale_payments payment join public.pos_sales sale on sale.id=payment.sale_id where sale.ecommerce_order_id in (${protectedOrderIds})),
+    'movements',(select count(*) from public.pos_inventory_movements where sale_id in (select id from public.pos_sales where ecommerce_order_id in (${protectedOrderIds}))),
+    'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key in ('ecommerce:${foreignOrderId}','ecommerce:${identityOrderId}','ecommerce:${expiredOrderId}')),
+    'conversionReservations',(select count(*) from public.ecommerce_order_inventory_reservations where order_id in (${protectedOrderIds})))::text` ]));
   const foreignClaim = prepareFixtureClaim(foreignOrderId, 'loy-r4-foreign-claim');
   const identityClaim = prepareFixtureClaim(identityOrderId, 'loy-r4-identity-claim');
   const expiredClaim = prepareFixtureClaim(expiredOrderId, 'loy-r4-expired-claim');
+  const preparedEffects = readProtectedEffects();
+  assert.deepEqual(preparedEffects, {
+    sales: 0, payments: 0, movements: 0, financialOperations: 0, conversionReservations: 3
+  }, 'Only the three intentionally prepared synthetic claims may own conversion reservations');
   const foreignResponse = callFixtureRpcDirectly('ecommerce_get_pos_conversion_state', {
     ...labAdminAuth, p_order_id: foreignOrderId, p_claim_token: identityClaim.claimToken
   });
@@ -434,20 +483,15 @@ try {
   assert.equal(expiredResponse.success, true);
   assert.equal(expiredResponse.claimOwned, true);
   assert.equal(expiredResponse.claimValid, false);
-  const protectedOrderIds = [foreignOrderId, identityOrderId, expiredOrderId].map(sqlQuote).join(',');
-  const protectedEffects = JSON.parse(psql(['-c', `select jsonb_build_object(
-    'sales',(select count(*) from public.pos_sales where ecommerce_order_id in (${protectedOrderIds})),
-    'payments',(select count(*) from public.pos_sale_payments payment join public.pos_sales sale on sale.id=payment.sale_id where sale.ecommerce_order_id in (${protectedOrderIds})),
-    'movements',(select count(*) from public.pos_inventory_movements where sale_id in (select id from public.pos_sales where ecommerce_order_id in (${protectedOrderIds}))),
-    'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key in ('ecommerce:${foreignOrderId}','ecommerce:${identityOrderId}','ecommerce:${expiredOrderId}')),
-    'conversionReservations',(select count(*) from public.ecommerce_order_inventory_reservations where order_id in (${protectedOrderIds})))::text` ]));
-  assert.deepEqual(protectedEffects, { sales: 0, payments: 0, movements: 0, financialOperations: 0, conversionReservations: 0 });
+  const protectedEffects = readProtectedEffects();
+  assert.deepEqual(protectedEffects, preparedEffects,
+    'Foreign, incompatible, and expired ownership reads must not add economic effects or reservations');
   evidence.steps.push({ name: 'real SQL rejects foreign, incompatible, and expired claims without financial effects', status: 'PASS',
     foreignClaim: { response: foreignResponse, claimIdentity: safeRpcCall('claim', { p_order_id: foreignOrderId, p_claim_token: identityClaim.claimToken }).claimIdentity },
     incompatibleIdentity: { response: identityResponse, claimIdentity: safeRpcCall('claim', { p_order_id: identityOrderId, p_claim_token: identityClaim.claimToken }).claimIdentity },
     incompatibleAuthorization: { response: incompatibleAuthResponse, deviceIdentity: safeRpcCall('claim', { ...labAdminAuth, p_device_fingerprint: 'lab-device-unrecognized' }).deviceIdentity },
     expiredClaim: { response: expiredResponse, claimIdentity: safeRpcCall('claim', { p_order_id: expiredOrderId, p_claim_token: expiredClaim.claimToken }).claimIdentity },
-    protectedEffects });
+    preparedEffects, protectedEffects });
 
   const firstWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   const firstConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
