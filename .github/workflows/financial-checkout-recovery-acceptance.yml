@@ -42,6 +42,8 @@ on:
       - 'supabase/tests/loy_residual_reservation_race.sql'
       - 'supabase/tests/fixtures/loy-residual/**'
       - 'scripts/supabase/loy-residual-reservation-pg.py'
+      - 'scripts/supabase/run-pharmacy-ecommerce-f02-postgres.mjs'
+      - 'supabase/tests/fixtures/pharmacy-ecommerce-f02/**'
       - 'supabase/migrations/**'
   workflow_dispatch:
 
@@ -181,6 +183,19 @@ jobs:
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - name: Apply and exercise the complete pharmacy F02 contract on PostgreSQL 17.6
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          PHARMACY_F02_EVIDENCE_DIR: ${{ runner.temp }}/checkout-postgres/pharmacy-ecommerce-f02
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          mkdir -p "$PHARMACY_F02_EVIDENCE_DIR"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres pharmacy_ecommerce_f02
+          node scripts/supabase/run-pharmacy-ecommerce-f02-postgres.mjs
       - name: Install Chromium for integrated credit refund acceptance
         env:
           FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs

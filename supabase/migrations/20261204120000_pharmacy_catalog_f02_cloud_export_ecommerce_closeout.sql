@@ -189,6 +189,43 @@ alter function private.ecommerce_f02_product_revision_is_current_v1(uuid,uuid,js
 revoke all on function private.ecommerce_f02_product_revision_is_current_v1(uuid,uuid,jsonb)
   from public, anon, authenticated, service_role;
 
+create or replace function private.ecommerce_f02_set_pharmacy_sync_result_v1(
+  p_result jsonb,
+  p_published_product_id uuid,
+  p_synchronized boolean,
+  p_status text
+)
+returns jsonb
+language sql
+immutable
+security definer
+set search_path = ''
+as $function$
+  select pg_catalog.jsonb_set(
+    coalesce(p_result, '{}'::jsonb),
+    '{results}',
+    coalesce((
+      select jsonb_agg(
+        case when item.value->>'publishedProductId' = p_published_product_id::text then
+          item.value || jsonb_build_object(
+            'pharmacyDetailsSynchronized', p_synchronized,
+            'pharmacyDetailsStatus', p_status
+          )
+        else item.value end
+        order by item.ordinality
+      )
+      from jsonb_array_elements(coalesce(p_result->'results', '[]'::jsonb))
+        with ordinality item(value, ordinality)
+    ), '[]'::jsonb),
+    true
+  );
+$function$;
+
+alter function private.ecommerce_f02_set_pharmacy_sync_result_v1(jsonb,uuid,boolean,text)
+  owner to postgres;
+revoke all on function private.ecommerce_f02_set_pharmacy_sync_result_v1(jsonb,uuid,boolean,text)
+  from public, anon, authenticated, service_role;
+
 do $f02_ecommerce_contract_closeout$
 declare
   v_definition text;
@@ -437,7 +474,12 @@ begin
     '      ) then' || E'\n' ||
     '        if not private.ecommerce_f02_product_revision_is_current_v1(' || E'\n' ||
     '          v_license_id, v_product_id, v_projection' || E'\n' ||
-    '        ) then continue; end if;' || E'\n' ||
+    '        ) then' || E'\n' ||
+    '          if v_projection ? ''pharmacyDetails'' then' || E'\n' ||
+    '            v_result := private.ecommerce_f02_set_pharmacy_sync_result_v1(v_result, v_product_id, false, ''not_current'');' || E'\n' ||
+    '          end if;' || E'\n' ||
+    '          continue;' || E'\n' ||
+    '        end if;' || E'\n' ||
     '      end if;' || E'\n' ||
     '    end if;';
   v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
@@ -463,6 +505,26 @@ begin
     '      if private.ecommerce_f02_pharmacy_projection_is_current_v1(' || E'\n' ||
     '        v_license_id, v_product_id, v_projection' || E'\n' ||
     '      ) then');
+
+  -- Report separately when commerce was accepted but the pharmaceutical
+  -- source vector was no longer current. An old v2 idempotent response must
+  -- not imply its pharmacy details are still the active projection.
+  v_anchor := '      where pp.id = v_product_id and pp.license_id = v_license_id;' || E'\n' ||
+    '    end if;';
+  v_anchor_count := (
+    pg_catalog.length(v_definition)
+    - pg_catalog.length(pg_catalog.replace(v_definition, v_anchor, ''))
+  ) / pg_catalog.length(v_anchor);
+  if v_anchor_count <> 1 then
+    raise exception 'PHARMACY_F02_RESULT_STATUS_ANCHOR_INVALID';
+  end if;
+  v_replacement :=
+    '      where pp.id = v_product_id and pp.license_id = v_license_id;' || E'\n' ||
+    '      v_result := private.ecommerce_f02_set_pharmacy_sync_result_v1(v_result, v_product_id, true, ''synced'');' || E'\n' ||
+    '    else' || E'\n' ||
+    '      v_result := private.ecommerce_f02_set_pharmacy_sync_result_v1(v_result, v_product_id, false, ''not_current'');' || E'\n' ||
+    '    end if;';
+  v_definition := pg_catalog.replace(v_definition, v_anchor, v_replacement);
 
   -- The existing end-if closes the new freshness check; close the enclosing
   -- accepted-pharmacy branch before v3 continues with its portal bookkeeping.
