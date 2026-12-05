@@ -273,6 +273,9 @@ if (process.argv.includes('--loy-reservation-conversion')) {
   const singleAuthorization = await readFile(join(migrations, '20260713024130_ecom_orders_2_2_pos_single_authorization.sql'), 'utf8');
   const fulfillmentState = await readFile(join(migrations, '20260713003008_ecom_orders_2_converted_fulfillment_visibility.sql'), 'utf8');
   const publicContracts = await readFile(join(migrations, '20260710023743_ecom_rpc_1_public_contracts.sql'), 'utf8');
+  const conversionState = await readFile(join(migrations, '20260712032334_ecom_pos_3_conversion_state_rpc.sql'), 'utf8');
+  const cancelConversion = await readFile(join(migrations, '20260712032421_ecom_pos_3_cancel_conversion_rpc.sql'), 'utf8');
+  const draftRelease = await readFile(join(migrations, '20260712032510_ecom_pos_3_admin_release_fail_closed.sql'), 'utf8');
   const definition = (source, name, schema = 'private') => {
     let start = source.indexOf('create or replace function ' + schema + '.' + name + '(');
     if (start < 0) start = source.indexOf('create function ' + schema + '.' + name + '(');
@@ -310,6 +313,8 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     definition(orderStatus,'ecommerce_order_public_status_v1'),
     definition(lifecycle,'ecommerce_order_payment_registered_v1'),
     definition(lifecycle,'ecommerce_fulfillment_public_json_v1'),
+    definition(lifecycle,'ecommerce_admin_get_order','public'),
+    definition(conversionState,'ecommerce_pos_sale_lookup_v2'),
     definition(holds,'ecommerce_fulfillment_hold_minutes'),
     ...['ecommerce_reserve_order_item_stock', 'ecommerce_hold_order_reservations_for_fulfillment',
       'ecommerce_revalidate_order_stock_for_fulfillment', 'ecommerce_finalize_order_stock_reservations',
@@ -322,6 +327,9 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     definition(holds,'ecommerce_admin_accept_order','public'),
     ...['ecommerce_admin_claim_pos_draft', 'ecommerce_admin_confirm_pos_draft',
       'ecommerce_begin_pos_conversion', 'ecommerce_complete_pos_conversion'].map(name => definition(singleAuthorization,name,'public')),
+    definition(conversionState,'ecommerce_get_pos_conversion_state','public'),
+    definition(cancelConversion,'ecommerce_cancel_pos_conversion','public'),
+    definition(draftRelease,'ecommerce_admin_release_pos_draft','public'),
     'drop trigger if exists ecommerce_orders_initialize_fulfillment on public.ecommerce_orders;',
     'create trigger ecommerce_orders_initialize_fulfillment before insert or update of status on public.ecommerce_orders for each row execute function private.ecommerce_initialize_order_fulfillment_v1();',
     'drop trigger if exists ecommerce_orders_record_initial_fulfillment on public.ecommerce_orders;',
@@ -331,6 +339,28 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     'commit;'
   ].join('\n'), 'loy-reservation-conversion-base');
   await runFile(join(migrations, '20261203041351_loy_fix_residual_ecommerce_reservation_sync.sql'), 'loy-reservation-sync-migration');
+  const cashStations = await readFile(join(migrations, '20260829140000_cash_multi_admin_stations.sql'), 'utf8');
+  const cashStationStart = cashStations.indexOf('create or replace function public.pos_get_cash_station_state(');
+  const cashStationGrant = cashStations.indexOf('grant execute on function public.pos_get_cash_station_state(', cashStationStart);
+  assert.ok(cashStationStart >= 0 && cashStationGrant > cashStationStart, 'Cash station RPC source anchors must exist');
+  const cashStationEnd = cashStations.indexOf(';', cashStationGrant) + 1;
+  assert.ok(cashStationEnd > cashStationGrant, 'Cash station RPC grant source must be complete');
+  await runSql(cashStations.slice(cashStationStart, cashStationEnd), 'loy-r3-cash-station-reader');
+  const saleReader = await readFile(join(migrations, '20260625112333_fase6a_ventas_cloud_base.sql'), 'utf8');
+  await runSql(definition(saleReader, 'pos_get_sale', 'public'), 'loy-r3-sale-reader');
+  const cashProjection = await readFile(join(migrations, '20260831213345_cash_current_session_read_projection_r1.sql'), 'utf8');
+  await runSql(definition(cashProjection, 'project_pos_cash_session_totals'), 'loy-r3-cash-session-projection');
+  const cashSessionReader = await readFile(join(migrations, '20260908075954_cash_station_labels_read_r1.sql'), 'utf8');
+  await runSql([
+    definition(cashSessionReader, 'pos_cash_session_to_labeled_jsonb'),
+    definition(cashSessionReader, 'pos_get_current_cash_session', 'public')
+  ].join('\n'), 'loy-r3-cash-session-reader');
+  const fin01Discovery = await readFile(join(migrations, '20261125001528_pos_snapshot_contract_discovery_v1.sql'), 'utf8');
+  const discoveryStart = fin01Discovery.indexOf('create or replace function public.pos_fin01_sync_contract_v1(');
+  const discoveryEnd = fin01Discovery.indexOf('-- Snapshot read capability', discoveryStart);
+  assert.ok(discoveryStart >= 0 && discoveryEnd > discoveryStart, 'FIN01 discovery RPC source anchors must exist');
+  await runSql(fin01Discovery.slice(discoveryStart, discoveryEnd), 'loy-r3-fin01-discovery-reader');
+  await runSql(definition(fin01Discovery, 'pos_snapshot_sync_contract_v1', 'public'), 'loy-r3-snapshot-discovery-reader');
   await runFile(resolve(root, 'supabase/tests/loy_residual_reservation_sale_test.sql'), 'loy-reservation-sale');
 }
 if (process.argv.includes('--loy-credit-refund')) {

@@ -10,9 +10,9 @@ afterEach(()=>{cleanup();vi.clearAllMocks();});
 const row={id:'cloud-note',local_sale_id:'local-note',total:20,amount_paid:0,balance_due:20,
   original_balance_due:20,assigned_payments_total:5,current_balance_due:15,
   credit_allocation_status:'reconciled',payment_method:'credit',status:'closed',sold_at:'2026-01-01'};
-const open=async(cloud=row,local=[])=>{
+const open=async(cloud=row,local=[],ledgerEntries=[])=>{
   io.local.mockResolvedValue(local);
-  io.summary.mockResolvedValue({success:true,customer:{debt:15},sale_balances_authoritative:true,credit_sales:[cloud]});
+  io.summary.mockResolvedValue({success:true,customer:{debt:15},sale_balances_authoritative:true,credit_sales:[cloud],ledger_entries:ledgerEntries});
   render(<PurchaseHistoryModal show isCloudCredit customer={{id:'c',name:'Synthetic',debt:20}} onClose={vi.fn()} />);
   await screen.findByText('CRÉDITO');
   fireEvent.click(document.querySelector('.history-item'));
@@ -33,5 +33,15 @@ describe('Cloud credit purchase history',()=>{
   it('does not display an original balance as the live balance for historical unallocated payments',async()=>{
     await open({...row,current_balance_due:null,assigned_payments_total:0,credit_allocation_status:'historical_unallocated'});
     expect(screen.getByText('Saldo vigente:').nextElementSibling.textContent).toBe('Sin conciliar por nota');
+  });
+  it('keeps ten ledger movements available in a keyboard reachable scroll region',async()=>{
+    const ledgerEntries=Array.from({length:10},(_,index)=>({
+      id:`ledger-${index+1}`,type:`MOVIMIENTO-${index+1}`,amount:index+1,created_at:'2026-01-01T00:00:00.000Z'
+    }));
+    await open(row,[],ledgerEntries);
+    const region=screen.getByRole('region',{name:'Movimientos del ledger de crédito'});
+    expect(region.tabIndex).toBe(0);
+    expect(region.querySelectorAll('.history-ledger-row')).toHaveLength(10);
+    expect(screen.getByText('MOVIMIENTO-10')).toBeTruthy();
   });
 });

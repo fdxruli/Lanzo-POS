@@ -160,6 +160,12 @@
 .history-ledger-list {
   display: grid;
   gap: 0.5rem;
+  max-height: min(30vh, 18rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+  outline-offset: 2px;
 }
 
 .history-ledger-row {
