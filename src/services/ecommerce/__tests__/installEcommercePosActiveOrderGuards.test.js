@@ -94,6 +94,27 @@ beforeEach(() => {
 });
 
 describe('installEcommercePosActiveOrderGuards', () => {
+  it('forwards checkoutAttemptId to the canonical lock contract', async () => {
+    const order = setEcommerceOrder({ ecommerceCheckoutGateStatus: 'authorized' });
+    mocks.lockOrderForCheckout.mockResolvedValue({ success: false, code: 'CHECKOUT_TEST_BLOCKED' });
+    installEcommercePosActiveOrderGuards();
+
+    const lockOptions = { checkoutAttemptId: 'checkout-attempt-a' };
+    const lock = await mocks.state.lockOrderForCheckout(order.id, lockOptions);
+    expect(lock).toMatchObject({ success: false, code: 'CHECKOUT_TEST_BLOCKED' });
+    expect(mocks.lockOrderForCheckout).toHaveBeenCalledWith(order.id, lockOptions);
+  });
+
+  it('forwards expectedAttemptId to the canonical unlock contract', async () => {
+    const order = setEcommerceOrder({ ecommerceCheckoutGateStatus: 'authorized' });
+    installEcommercePosActiveOrderGuards();
+
+    const unlockOptions = { expectedAttemptId: 'checkout-attempt-a' };
+    const unlock = await mocks.state.unlockOrder(order.id, unlockOptions);
+    expect(unlock).toMatchObject({ success: true });
+    expect(mocks.unlockOrder).toHaveBeenCalledWith(order.id, unlockOptions);
+  });
+
   it('blocks item editing, open-sale persistence, pause, close and unauthorized checkout for ecommerce orders', async () => {
     installEcommercePosActiveOrderGuards();
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   BellRing,
@@ -13,6 +13,7 @@ import {
   Package,
   PackageCheck,
   RefreshCw,
+  ReceiptText,
   Search,
   ShoppingBag,
   SlidersHorizontal,
@@ -26,6 +27,7 @@ import {
   canPrepareEcommerceOrderInPos
 } from '../services/ecommerce/ecommerceOrderCapabilities';
 import { releaseEcommerceOrderPosDraft } from '../services/ecommerce/ecommerceOrderService';
+import { inspectEcommercePosOrderFinancialState } from '../services/ecommerce/ecommercePosConversionService';
 import { isEcommerceFulfillmentPaymentRequired } from '../services/ecommerce/ecommerceOrderFulfillmentService';
 import {
   getEcommercePosDraftId,
@@ -563,6 +565,9 @@ function OrderDetail({
   isAdmin,
   actionLoading,
   posActionLoading,
+  financialVerification,
+  financialVerificationLoading,
+  onVerifyFinancialState,
   onFulfillmentTerminalSuccess
 }) {
   if (!order && !loading && !error) return null;
@@ -698,6 +703,31 @@ function OrderDetail({
                 )}
               </dl>
             </DetailSection>
+
+            {(order.posDraft?.status === 'prepared'
+              || ['reserved', 'completed'].includes(posConversion?.status)
+              || order.status === 'converted_to_sale') && (
+              <DetailSection
+                title="Estado financiero"
+                summary={financialVerification?.outcome || 'Sin verificar en esta terminal'}
+                variant="financial"
+                icon={ReceiptText}
+              >
+                <p>La consulta usa las referencias originales del pedido y del intento FIN01. No vuelve a reservar inventario ni inicia un cobro.</p>
+                <button
+                  type="button"
+                  className="ui-button ui-button--secondary"
+                  onClick={onVerifyFinancialState}
+                  disabled={financialVerificationLoading || loading}
+                >
+                  <ReceiptText size={16} />
+                  {financialVerificationLoading ? 'Verificando recibo…' : 'Verificar estado financiero'}
+                </button>
+                {financialVerification?.message && (
+                  <p role="status" aria-live="polite">{financialVerification.message}</p>
+                )}
+              </DetailSection>
+            )}
 
             {(hasCheckoutReservation || reservationExpired || hasFulfillmentReservation) && (
               <DetailSection title="Reserva de inventario" variant="fulfillment" icon={PackageCheck}>
@@ -913,6 +943,9 @@ export default function EcommerceOrdersPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [dialogMode, setDialogMode] = useState(null);
   const [posAction, setPosAction] = useState(null);
+  const [financialVerification, setFinancialVerification] = useState(null);
+  const [financialVerificationLoadingOrderId, setFinancialVerificationLoadingOrderId] = useState(null);
+  const financialVerificationRequestRef = useRef(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileGroup, setMobileGroup] = useState('attention');
   const [expandedMobileGroups, setExpandedMobileGroups] = useState(() => new Set());
@@ -938,6 +971,8 @@ export default function EcommerceOrdersPage() {
   const acceptOrder = useAppStore((state) => state.acceptEcommerceOrder);
   const revalidateOrderStock = useAppStore((state) => state.revalidateEcommerceOrderStock);
   const rejectOrder = useAppStore((state) => state.rejectEcommerceOrder);
+  const selectedOrderLicenseIdentity = useAppStore((state) => state.selectedEcommerceOrderLicenseIdentity);
+  const selectedOrderActorIdentity = useAppStore((state) => state.selectedEcommerceOrderActorIdentity);
 
   const staffSession = useMemo(() => ({ currentDeviceRole, currentStaffUser }), [currentDeviceRole, currentStaffUser]);
   const canAccess = canAccessEcommerceOrders(licenseDetails, staffSession);
@@ -989,6 +1024,12 @@ export default function EcommerceOrdersPage() {
   useEffect(() => {
     if (selectedLoading) setDialogMode(null);
   }, [selectedLoading]);
+
+  useEffect(() => {
+    financialVerificationRequestRef.current += 1;
+    setFinancialVerification(null);
+    setFinancialVerificationLoadingOrderId(null);
+  }, [selectedOrder?.id, selectedOrderLicenseIdentity, selectedOrderActorIdentity]);
 
   useEffect(() => {
     const preferFirstMatch = Boolean(searchQuery.trim());
@@ -1104,6 +1145,54 @@ export default function EcommerceOrdersPage() {
     }
   };
 
+  const handleVerifyFinancialState = async () => {
+    const visibleOrder = selectedOrder;
+    if (!visibleOrder?.id || selectedLoading || financialVerificationLoadingOrderId === visibleOrder.id) return;
+    const requestId = financialVerificationRequestRef.current + 1;
+    financialVerificationRequestRef.current = requestId;
+    const requestContext = {
+      orderId: visibleOrder.id,
+      licenseIdentity: selectedOrderLicenseIdentity,
+      actorIdentity: selectedOrderActorIdentity
+    };
+    setFinancialVerification(null);
+    setFinancialVerificationLoadingOrderId(visibleOrder.id);
+
+    try {
+      const result = await inspectEcommercePosOrderFinancialState({
+        order: visibleOrder,
+        licenseDetails: useAppStore.getState().licenseDetails
+      });
+      const latest = useAppStore.getState();
+      if (
+        financialVerificationRequestRef.current !== requestId
+        || latest.selectedEcommerceOrder?.id !== requestContext.orderId
+        || latest.selectedEcommerceOrderLicenseIdentity !== requestContext.licenseIdentity
+        || latest.selectedEcommerceOrderActorIdentity !== requestContext.actorIdentity
+      ) return;
+      setFinancialVerification({ orderId: visibleOrder.id, ...result });
+    } catch {
+      const latest = useAppStore.getState();
+      if (
+        financialVerificationRequestRef.current === requestId
+        && latest.selectedEcommerceOrder?.id === requestContext.orderId
+        && latest.selectedEcommerceOrderLicenseIdentity === requestContext.licenseIdentity
+        && latest.selectedEcommerceOrderActorIdentity === requestContext.actorIdentity
+      ) {
+        setFinancialVerification({
+          orderId: visibleOrder.id,
+          outcome: 'indeterminate',
+          protected: true,
+          message: 'No se pudo completar la consulta desde esta terminal. El pedido permanece protegido.'
+        });
+      }
+    } finally {
+      if (financialVerificationRequestRef.current === requestId) {
+        setFinancialVerificationLoadingOrderId(null);
+      }
+    }
+  };
+
   const handleFulfillmentTerminalSuccess = (nextState) => {
     showMessageModal(
       nextState === 'completed' ? 'Pedido completado' : 'Pedido cancelado',
@@ -1203,6 +1292,9 @@ export default function EcommerceOrdersPage() {
         error={selectedError}
         actionLoading={actionLoading}
         posActionLoading={posAction && posAction.orderId === selectedOrder?.id ? posAction.type : null}
+        financialVerification={financialVerification?.orderId === selectedOrder?.id ? financialVerification : null}
+        financialVerificationLoading={financialVerificationLoadingOrderId === selectedOrder?.id}
+        onVerifyFinancialState={handleVerifyFinancialState}
         canPrepareInPos={canPrepareInPos}
         isAdmin={isAdmin}
         onClose={handleCloseDetail}

@@ -27,6 +27,10 @@ import {
   isEcommercePosDraft,
   isEcommercePosEffectBlocked
 } from './ecommercePosDraftGuards';
+import {
+  getRemoteOwnershipFailureFields,
+  getRemoteOwnershipFailureMessage
+} from './ecommercePosOwnershipDiagnostics';
 
 let installed = false;
 
@@ -105,11 +109,37 @@ const revalidateLockedEcommerceCheckout = async ({
     licenseDetails: state.licenseDetails
   });
   if (remote.success === false) {
+    const ownershipFailureFields = getRemoteOwnershipFailureFields({ remote, order });
     return failLockedEcommerceCheckout({
       orderId,
-      code: remote.code,
-      message: remote.message || 'No se pudo comprobar la propiedad remota del pedido.',
-      originalUnlockOrder
+      code: remote.code || 'ECOMMERCE_REMOTE_STATE_UNAVAILABLE',
+      message: getRemoteOwnershipFailureMessage(ownershipFailureFields)
+        || remote.message
+        || 'No se pudo comprobar la propiedad remota (remote.success). El pedido permanece protegido.',
+      originalUnlockOrder,
+      preserveAttempt: true,
+      remoteConversionStatus: 'unknown',
+      snapshot: order.ecommerceCheckoutSnapshot || null
+    });
+  }
+
+  const ownershipFailureFields = getRemoteOwnershipFailureFields({
+    remote,
+    order,
+    requireConversionReservation: remote.conversionStatus === 'reserved'
+  });
+  if (ownershipFailureFields.length > 0) {
+    const reservationIsProtected = remote.conversionStatus !== 'idle';
+    return failLockedEcommerceCheckout({
+      orderId,
+      code: reservationIsProtected
+        ? 'ECOMMERCE_POS_CONVERSION_IN_PROGRESS'
+        : 'ECOMMERCE_CLAIM_LOST',
+      message: getRemoteOwnershipFailureMessage(ownershipFailureFields),
+      originalUnlockOrder,
+      preserveAttempt: reservationIsProtected,
+      remoteConversionStatus: remote.conversionStatus || 'unknown',
+      snapshot: order.ecommerceCheckoutSnapshot || null
     });
   }
 
@@ -428,10 +458,10 @@ export function installEcommercePosActiveOrderGuards() {
   const originalUnlockOrder = initialState.unlockOrder;
   const originalRemoveOrder = initialState.removeOrder;
 
-  const unlockOrder = async (orderId) => {
+  const unlockOrder = async (orderId, ...args) => {
     const order = resolveOrder(orderId);
     const context = buildImmutableConversionContext(order);
-    const result = await originalUnlockOrder(orderId);
+    const result = await originalUnlockOrder(orderId, ...args);
     if (result?.success === false) return result;
 
     const cleanup = await settleAbortedCheckoutAfterUnlock({
@@ -463,17 +493,21 @@ export function installEcommercePosActiveOrderGuards() {
       if (isEcommercePosEffectBlocked(order, 'close')) return getEcommercePosBlockedResult(order);
       return originalCloseOrder(orderId, paymentData);
     },
-    lockOrderForCheckout: async (orderId) => {
+    lockOrderForCheckout: async (orderId, ...args) => {
       const order = resolveOrder(orderId);
       if (isEcommercePosEffectBlocked(order, 'checkout')) {
         const blocked = getEcommercePosBlockedResult(order);
         return { ...blocked, reason: blocked.message };
       }
 
-      const lockResult = await originalLockOrderForCheckout(orderId);
+      const lockResult = await originalLockOrderForCheckout(orderId, ...args);
       if (!lockResult?.success || !isEcommercePosDraft(order)) return lockResult;
 
-      return revalidateLockedEcommerceCheckout({ orderId, originalUnlockOrder });
+      const ownedAttemptId = args[0]?.checkoutAttemptId || order?.checkoutAttemptId || null;
+      const unlockOwnedAttempt = ownedAttemptId
+        ? (targetOrderId) => originalUnlockOrder(targetOrderId, { expectedAttemptId: ownedAttemptId })
+        : (targetOrderId) => originalUnlockOrder(targetOrderId);
+      return revalidateLockedEcommerceCheckout({ orderId, originalUnlockOrder: unlockOwnedAttempt });
     },
     unlockOrder,
     removeOrder: async (orderId) => {

@@ -1,48 +1,62 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import EcommerceOrdersRuntime from '../../../../src/components/ecommerce/orders/EcommerceOrdersRuntime';
+import EcommerceOrdersRoute from '../../../../src/components/ecommerce/orders/EcommerceOrdersRoute';
+import EcommerceOrdersPage from '../../../../src/pages/EcommerceOrdersPage';
 import PosPage from '../../../../src/pages/PosPage';
 import { useAppStore } from '../../../../src/store/useAppStore';
 import { useActiveOrders } from '../../../../src/hooks/pos/useActiveOrders';
 import { usePosCatalogStore } from '../../../../src/store/usePosCatalogStore';
 import { db, STORES } from '../../../../src/services/db/dexie';
-import { openTenantRuntime, getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
-import { resolveActiveTenantIdentity } from '../../../../src/services/tenant/localTenantGuard';
-import { localTenantAccessController } from '../../../../src/services/tenant/localTenantPolicy';
+import { getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
+import {
+  assertLocalTenantAccess,
+  initializeLocalTenantGuard
+} from '../../../../src/services/tenant/localTenantGuard';
 import { actorRuntimeController } from '../../../../src/services/auth/actorRuntimeController';
+import {
+  beginActorRuntimeAuthentication,
+  restoreActorRuntimeFromCurrentSessionCache
+} from '../../../../src/services/auth/actorSessionRuntimeBridge';
+import { registerActorOperationalActiveOrders } from '../../../../src/services/auth/actorOperationalHandoff';
 import { supabaseClient } from '../../../../src/services/supabase';
-import { acceptEcommerceOrder, getEcommerceOrder } from '../../../../src/services/ecommerce/ecommerceOrderService';
-import { prepareEcommerceOrderPosDraft } from '../../../../src/services/ecommerce/ecommercePosDraftService';
+import { saveLicenseToStorage } from '../../../../src/services/licenseStorage';
 import { getEcommerceClaimIdentity } from '../../../../src/services/ecommerce/ecommercePosConversionService';
-import { installEcommercePosActiveOrderGuards } from '../../../../src/services/ecommerce/installEcommercePosActiveOrderGuards';
 
 const licenseKey = 'lab-license-a';
 const tenantId = '00000000-0000-0000-0000-000000000001';
 const deviceRef = 'lab-device-a';
 const actorId = '00000000-0000-0000-0000-0000000000aa';
-const features = {
-  cloud_pos_sync: true,
-  cloud_products_sync: true,
-  cloud_sales_sync_base: true,
-  cloud_cash_sync: true,
-  cloud_sales_cashier: true,
-  cloud_sales_inventory: true,
-  cloud_customer_credit_sync: true,
-  ecommerce_order_inbox: true,
-  ecommerce_stock_reservation: true,
-  ecommerce_max_published_products: 20
+const deviceId = '00000000-0000-0000-0000-00000000000a';
+const adminSessionToken = 'lab-admin-session';
+const deviceSecurityToken = 'lab-device-token-a';
+const licenseDetails = {
+  license_key: licenseKey,
+  license_id: tenantId,
+  device_id: deviceId,
+  valid: true,
+  status: 'active',
+  plan: 'pro',
+  device_role: 'admin',
+  localExpiry: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+  admin_session_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  admin_user: { id: actorId, display_name: 'Synthetic Farmacia MUSE QA admin' },
+  features: {
+    cloud_pos_sync: true,
+    cloud_products_sync: true,
+    cloud_sales_sync_base: true,
+    cloud_cash_sync: true,
+    cloud_sales_cashier: true,
+    cloud_sales_inventory: true,
+    cloud_customer_credit_sync: true,
+    ecommerce_order_inbox: true,
+    ecommerce_stock_reservation: true,
+    ecommerce_max_published_products: 20
+  }
 };
 const posRoot = createRoot(document.getElementById('qa-pos'));
-const controlRoot = createRoot(document.getElementById('qa-controls'));
 const rpcFailures = [];
-const orderIds = [
-  'ef000000-0000-4000-8000-000000000121',
-  'ef000000-0000-4000-8000-000000000122',
-  'ef000000-0000-4000-8000-000000000123',
-  'ef000000-0000-4000-8000-000000000124',
-  'ef000000-0000-4000-8000-000000000125',
-  'ef000000-0000-4000-8000-000000000126'
-];
 const products = [
   ['loy-r3-product-cancel', 'LOY R3 cancel product'],
   ['loy-r3-product-escape', 'LOY R3 escape product'],
@@ -69,15 +83,40 @@ const rpc = (name, args = {}) => {
   return request;
 };
 
-const setActor = () => {
-  actorRuntimeController.lock('loy_r3_pos_fixture');
-  actorRuntimeController.beginAuthentication({ actorType: 'admin', deviceRef });
-  return actorRuntimeController.grant({
-    actorType: 'admin', actorId, sessionId: 'lab-admin-session', permissions: ['*'],
-    tenantOpaqueId: getActiveTenantRuntime().opaqueId,
+const digest = async (value) => {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
+
+const authenticateFixtureAdmin = async () => {
+  const tenant = getActiveTenantRuntime();
+  const deviceRef = localStorage.getItem('lanzo_device_id');
+  const validatedAt = Date.now();
+  await saveLicenseToStorage(licenseDetails, { required: true });
+  const evidence = {
+    version: 2,
+    validatedAt,
+    expiresAt: licenseDetails.admin_session_expires_at,
+    sessionId: adminSessionToken,
+    sessionTokenDigest: await digest(adminSessionToken),
+    adminUserId: actorId,
+    licenseId: tenantId,
+    tenantLicenseKeyDigest: null,
+    deviceId,
     deviceRef,
-    authorizationExpiresAt: new Date(Date.now() + 600_000).toISOString()
-  });
+    deviceTokenDigest: await digest(deviceSecurityToken),
+    tenantOpaqueId: tenant.opaqueId
+  };
+  await db.table(STORES.SYNC_CACHE).bulkPut([
+    { key: 'device_security_token', value: deviceSecurityToken },
+    { key: 'admin_session_token', value: adminSessionToken },
+    { key: 'admin_session_id', value: adminSessionToken },
+    { key: 'last_valid_admin_session', value: evidence }
+  ]);
+  registerActorOperationalActiveOrders({ useActiveOrders, db, STORES });
+  actorRuntimeController.lock('loy_r4_fixture_admin_auth');
+  beginActorRuntimeAuthentication('admin');
+  return restoreActorRuntimeFromCurrentSessionCache({ actorType: 'admin', actor: licenseDetails.admin_user });
 };
 
 const makeProduct = (id, name) => ({
@@ -99,23 +138,15 @@ const makeProduct = (id, name) => ({
 const renderFixture = () => {
   const actor = actorRuntimeController.getState();
   document.getElementById('qa-actor').textContent = `${actor.actorKey || 'locked'} / ${actor.sessionId || 'no-session'}`;
-  controlRoot.render(<div>
-    {orderIds.map((orderId) => <button type="button" key={orderId} onClick={() => void globalThis.loyR3POS.acceptAndPrepare(orderId)}>
-      Aceptar y preparar pedido {orderId.slice(-3)}
-    </button>)}
-  </div>);
-  posRoot.render(<MemoryRouter><PosPage /></MemoryRouter>);
-};
-
-const acceptAndPrepare = async (orderId) => {
-  const licenseDetails = useAppStore.getState().licenseDetails;
-  const accepted = await acceptEcommerceOrder({ licenseDetails, orderId });
-  if (accepted?.success !== true) return accepted;
-  const canonical = await getEcommerceOrder({ licenseDetails, orderId });
-  if (canonical?.success !== true) return canonical;
-  const prepared = await prepareEcommerceOrderPosDraft({ order: canonical.order });
-  await writeEvidence();
-  return { accepted: accepted.success, canonicalOrderId: canonical.order.id, ...prepared };
+  posRoot.render(
+    <BrowserRouter>
+      <EcommerceOrdersRuntime />
+      <Routes>
+        <Route path="/" element={<PosPage />} />
+        <Route path="/pedidos-online" element={<EcommerceOrdersRoute><EcommerceOrdersPage /></EcommerceOrdersRoute>} />
+      </Routes>
+    </BrowserRouter>
+  );
 };
 
 const safeOrder = (order) => order ? ({
@@ -131,7 +162,6 @@ const safeOrder = (order) => order ? ({
   ecommerceCheckoutLifecycleVersion: order.ecommerceCheckoutLifecycleVersion,
   ecommercePaymentConfirmedAt: order.ecommercePaymentConfirmedAt || null,
   ecommerceConversionAttemptId: order.ecommerceConversionAttemptId,
-  ecommerceConversionActorIdentity: order.ecommerceConversionActorIdentity,
   ecommerceConversionActorIdentity: order.ecommerceConversionActorIdentity,
   ecommerceCheckoutSnapshot: order.ecommerceCheckoutSnapshot,
   ecommerceCanonicalCheckoutAttemptId: order.ecommerceCanonicalCheckoutAttemptId,
@@ -192,27 +222,35 @@ async function readEvidence() {
 
 async function writeEvidence() { return readEvidence(); }
 
+let bootStage = 'starting';
+
 const boot = async () => {
+  bootStage = 'initialize_tenant_guard';
   if (location.hostname !== '127.0.0.1') throw new Error('Loopback browser required');
   localStorage.setItem('lanzo_device_id', deviceRef);
-  const identity = await resolveActiveTenantIdentity(licenseKey);
-  localTenantAccessController.enable('loy_r3_pos_browser_qa');
-  localTenantAccessController.grant(identity, 'loy_r3_pos_browser_qa');
-  await openTenantRuntime(identity);
+  initializeLocalTenantGuard('loy_r3_pos_browser_qa');
+  bootStage = 'authorize_and_bind_tenant_runtime';
+  const tenantAccess = await assertLocalTenantAccess(licenseDetails, { reason: 'license_validation' });
+  if (!['bound', 'legacy_backfilled', 'pass'].includes(tenantAccess?.status)) {
+    throw new Error('Synthetic tenant initialization did not establish the canonical binding.');
+  }
+  bootStage = 'persist_license_and_session_cache';
   useAppStore.setState({
     enableMultipleOrders: false,
     currentDeviceRole: 'admin',
-    currentAdminUser: { id: actorId, display_name: 'Synthetic Farmacia MUSE QA admin' },
+    currentAdminUser: licenseDetails.admin_user,
     companyProfile: { id: 'loy-r3-farmacia-muse-qa', name: 'FARMACIA MUSE QA — synthetic R3', business_type: ['farmacia'] },
-    licenseDetails: { license_key: licenseKey, valid: true, plan: 'pro', admin_user: { id: actorId }, features }
+    licenseDetails
   });
   await db.table(STORES.SYNC_CACHE).bulkPut([
-    { key: 'device_security_token', value: 'lab-device-token-a' },
-    { key: 'admin_session_token', value: 'lab-admin-session' },
-    { key: 'admin_session_id', value: 'lab-admin-session' }
+    { key: 'device_security_token', value: deviceSecurityToken },
+    { key: 'admin_session_token', value: adminSessionToken },
+    { key: 'admin_session_id', value: adminSessionToken }
   ]);
   await db.table(STORES.MENU).bulkPut(products.map(([id, name]) => makeProduct(id, name)));
-  await useActiveOrders.persist.rehydrate();
+  bootStage = 'restore_admin_actor_runtime';
+  const grantedActor = await authenticateFixtureAdmin();
+  if (grantedActor?.status !== 'granted') throw new Error('Synthetic Admin authentication did not grant ActorRuntime.');
   const staleTargetId = 'loy-r3-stale-target';
   const activeOrders = new Map(useActiveOrders.getState().activeOrders);
   activeOrders.set(staleTargetId, {
@@ -226,12 +264,10 @@ const boot = async () => {
   useActiveOrders.setState({ activeOrders });
   if (!supabaseClient) throw new Error('Synthetic Supabase RPC client unavailable');
   supabaseClient.rpc = rpc;
-  setActor();
-  installEcommercePosActiveOrderGuards();
+  bootStage = 'render_store_routes';
   renderFixture();
 
   globalThis.loyR3POS = {
-    acceptAndPrepare,
     readEvidence,
     getRuntime: () => getActiveTenantRuntime(),
     getActor: () => actorRuntimeController.getState(),
@@ -240,13 +276,17 @@ const boot = async () => {
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
     switchOrder: (orderId) => useActiveOrders.getState().switchOrder(orderId),
     staleTargetId,
-    orderIds: [...orderIds],
-    shutdown() { posRoot.unmount(); controlRoot.unmount(); }
+    shutdown() { posRoot.unmount(); }
   };
   await writeEvidence();
 };
 
 boot().catch((error) => {
-  globalThis.loyR3POSError = String(error?.stack || error);
+  globalThis.loyR3POSError = JSON.stringify({
+    stage: bootStage,
+    code: error?.code || null,
+    offlineAuthorizationReason: error?.details?.offlineAuthorizationReason || null,
+    actorStatus: actorRuntimeController.getState()?.status || null
+  });
   document.getElementById('qa-evidence').textContent = globalThis.loyR3POSError;
 });

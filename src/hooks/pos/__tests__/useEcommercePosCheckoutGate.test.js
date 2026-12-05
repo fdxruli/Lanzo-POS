@@ -70,6 +70,45 @@ beforeEach(() => {
 });
 
 describe('useEcommercePosCheckoutGate internals', () => {
+  it.each([
+    [{ success: false }, ['remote.success']],
+    [{ claimOwned: false }, ['claimOwned']],
+    [{ claimValid: false }, ['claimValid']],
+    [{ draftStatus: 'claimed' }, ['draftStatus']],
+    [{ draftId: 'another-draft' }, ['draftId']],
+    [{ conversionStatus: 'idle' }, ['conversionStatus']],
+    [{ conversionOwned: false }, ['conversionOwned']],
+    [{ conversionAttemptId: 'another-attempt' }, ['conversionAttemptId']],
+    [{ reservedSaleId: 'another-sale' }, ['reservedSaleId']]
+  ])('reports the exact failed remote ownership field %j', (patch, expectedFields) => {
+    const order = {
+      id: 'ecom-order-1',
+      ecommerceConversionAttemptId: 'attempt-1'
+    };
+    const remote = {
+      success: true,
+      claimOwned: true,
+      claimValid: true,
+      draftStatus: 'prepared',
+      draftId: order.id,
+      conversionStatus: 'reserved',
+      conversionOwned: true,
+      conversionAttemptId: 'attempt-1',
+      reservedSaleId: order.id,
+      ...patch
+    };
+
+    const fields = ecommercePosCheckoutGateInternals.getRemoteOwnershipFailureFields({
+      remote,
+      order,
+      requireConversionReservation: true
+    });
+
+    expect(fields).toEqual(expectedFields);
+    expect(ecommercePosCheckoutGateInternals.getRemoteOwnershipFailureMessage(fields))
+      .toContain(expectedFields[0]);
+  });
+
   it('binds the checkout lock to the same conversion attempt and actor', () => {
     const order = {
       isLockedForCheckout: true,

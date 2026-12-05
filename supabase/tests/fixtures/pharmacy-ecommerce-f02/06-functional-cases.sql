@@ -502,10 +502,72 @@ begin
 end;
 $case16$;
 
+-- Compare the migrated laboratory with the current post-F02 Production contract.
+-- The v1/v3 functions intentionally differ from their pre-migration snapshots;
+-- the migration rewrites them before these effective hashes are checked.
+create temp table f02_effective_source_hashes (
+  routine text primary key,
+  expected_source_md5 text not null,
+  actual_source_md5 text,
+  metadata_match boolean not null
+);
+
+with expected(signature, source_md5, security_definer) as (values
+  ('private.ecommerce_product_public_jsonb(public.ecommerce_published_products,boolean)','d2e31d30fb77d54125d1851273e3f955',true),
+  ('private.ecommerce_product_public_signature(public.ecommerce_published_products)','33dc2dca789a07bfe6dd3523835d06a9',true),
+  ('public.ecommerce_admin_sync_published_catalog(text,text,text,text,jsonb,text,bigint)','692460871f281b6237d7565d061dedf9',true),
+  ('public.ecommerce_admin_sync_published_catalog_v2(text,text,text,text,jsonb,text,bigint)','76845d320cdc90ec2b6e1a84549061a6',true),
+  ('public.ecommerce_admin_sync_published_catalog_v3(text,text,text,text,jsonb,text,bigint)','c40243653e6caf48d7b39c0f7cc9ed89',true),
+  ('private.ecommerce_admin_error(text,text,jsonb)','9c3f15a32f62507e81059bc530a9962c',true),
+  ('private.ecommerce_apply_product_configuration_checked(uuid,uuid,jsonb,text,boolean)','9494710df5cfe83db484a4acc230092f',true),
+  ('private.ecommerce_apply_wholesale_tiers(uuid,boolean,jsonb)','b6ef3c6430ff2eb4ae6ccccea8f719fe',true),
+  ('private.ecommerce_bump_catalog_revision_on_product_change()','afc15728187f4dfa76a93ba5bb703384',true),
+  ('private.ecommerce_configuration_error_from_message(text)','4ad7c8b96cbac906d5514f4c369435e5',true),
+  ('private.ecommerce_license_feature_bool(uuid,text,boolean)','7f2f4209812244602700acb6af10ae3b',true),
+  ('private.ecommerce_parse_source_revision(text)','d695d65c2a570af94b7c747370973bec',true),
+  ('private.ecommerce_product_publicly_available(public.ecommerce_published_products)','260368905b1bf7e92b65f5f350fc9384',true),
+  ('private.ecommerce_projection_payload_hash(jsonb)','0dea2ca62d8997bf64a655ff6c55c421',true),
+  ('private.ecommerce_reconcile_published_product_capability(uuid)','fe06235728cc6ea566036f85828d8196',true),
+  ('private.ecommerce_sanitize_pharmacy_details_v1(jsonb)','73f0b939a443840675543312becd2b12',false),
+  ('private.ecommerce_source_revision_decision(text,numeric,text,text,text,numeric,text,text)','c0edfb7af5087488d419b746eaf48185',true),
+  ('private.ecommerce_license_feature_text(uuid,text)','9c873f2a20a74a911955ae8eb22a8124',true),
+  ('private.product_uses_batches(public.pos_products)','1aa1e4f7213a2772a823c8fae62755cd',false),
+  ('private.loy_store_pharmacy_sellable_stock(public.ecommerce_published_products)','4c34b77293804c3f6b41c5c411d2b93b',false),
+  ('private.ecommerce_normalized_business_types(uuid)','26ae5351ea313c81bfb23ed17949e865',true),
+  ('private.ecommerce_business_supports_capability(uuid,text)','1b49f89e06464817c8a8fd13cfb38481',true),
+  ('private.ecommerce_f02_pharmacy_projection_is_current_v1(uuid,uuid,jsonb)','81eaf14e627cee0f706016c52a725f41',true),
+  ('private.ecommerce_f02_product_revision_is_current_v1(uuid,uuid,jsonb)','a80a2a3c9dc8e5c0dc62d03050bc571e',true),
+  ('private.ecommerce_f02_set_pharmacy_sync_result_v1(jsonb,uuid,boolean,text)','4c13a04dc01bb6dfcd61da29b71b947c',true)
+), actual as (
+  select e.signature, e.source_md5, p.oid,
+    case when p.oid is not null then md5(replace(pg_get_functiondef(p.oid),chr(13),'')) end actual_md5,
+    p.oid is not null and p.proowner='postgres'::regrole
+      and p.prosecdef=e.security_definer
+      and p.proconfig @> array['search_path=""']::text[] metadata_match
+  from expected e left join pg_proc p on p.oid=to_regprocedure(e.signature)
+)
+insert into pg_temp.f02_effective_source_hashes(routine,expected_source_md5,actual_source_md5,metadata_match)
+select signature,source_md5,actual_md5,coalesce(metadata_match,false) from actual;
+
+do $effective_production_contract$
+declare v_mismatches integer;
+begin
+  select count(*) into v_mismatches
+  from pg_temp.f02_effective_source_hashes
+  where actual_source_md5 is distinct from expected_source_md5 or metadata_match is not true;
+  if v_mismatches <> 0 or (select count(*) from pg_temp.f02_effective_source_hashes) <> 25 then
+    raise exception 'PHARMACY_F02_EFFECTIVE_PRODUCTION_CONTRACT_MISMATCH: mismatches=%',v_mismatches;
+  end if;
+end;
+$effective_production_contract$;
+
 select 'F02_SQL_CASE_RESULTS=' || jsonb_build_object(
   'postgres_version',current_setting('server_version'),
   'migration','20261204120000_pharmacy_catalog_f02_cloud_export_ecommerce_closeout.sql',
   'production_source_hashes',(select jsonb_object_agg(routine,source_md5) from pg_temp.f02_contract_source_hashes),
+  'production_effective_source_hashes',(select jsonb_object_agg(routine,actual_source_md5) from pg_temp.f02_effective_source_hashes),
+  'production_effective_source_count',(select count(*) from pg_temp.f02_effective_source_hashes),
+  'production_effective_source_mismatches',(select count(*) from pg_temp.f02_effective_source_hashes where actual_source_md5 is distinct from expected_source_md5 or metadata_match is not true),
   'case_count',(select count(*) from pg_temp.f02_case_results),
   'cases',(select jsonb_agg(jsonb_build_object('id',case_id,'title',title,'details',details) order by case_id) from pg_temp.f02_case_results)
 )::text;
