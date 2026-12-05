@@ -147,7 +147,8 @@
 
   .page-container:has(> .ui-page .products-workspace--form) {
     /* 54px FAB + its 16px offset above the nav + one spacing token. */
-    padding-bottom: calc(54px + 16px + var(--spacing-lg));
+    --products-form-floating-clearance: calc(54px + 16px + var(--spacing-lg));
+    padding-bottom: var(--products-form-floating-clearance);
   }
 
   .ui-page:has(> .products-workspace--categories),
@@ -157,6 +158,13 @@
   }
 
   .ui-page:has(> .products-workspace--form) { padding-bottom: 0; }
+}
+
+@media (max-width: 1023px) and (max-height: 700px) {
+  .page-container:has(> .ui-page .products-workspace--form) {
+    /* Compact viewports need one extra FAB height below normal-flow actions. */
+    padding-bottom: calc(var(--products-form-floating-clearance) + 54px);
+  }
 }
 
 @media (min-width: 1024px) {

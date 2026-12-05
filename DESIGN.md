@@ -149,7 +149,7 @@ The laboratory manager is a separate, scroll-contained dialog with catalog searc
 ### Product Form Flow
 Keep a shared commercial-first form. Decisions that determine unit cost or sale price come before their metrics; pharmacy exposes article kind, identification, cost/price/margin, and inventory before any specialized accordion. Specialized details remain mounted while collapsed so toggling sections preserves drafts and local state. Show actual section states and keep safety warnings outside collapsed controls. Invalid saves open all affected sections and focus the first invalid control after render.
 
-Keep product actions in the page flow rather than sticky over the mobile navigation. For the Products add-product route, `.content-wrapper` is the scroll container. Reserve the measured assistant button and its offset with the existing spacing scale, including a clear desktop gap at the end of the form and a side clearance for narrow inventory and margin controls; do not change global navigation or floating controls.
+Keep product actions in the page flow rather than sticky over the mobile navigation. For the Products add-product route, `.content-wrapper` is the scroll container. Reserve the measured assistant button and its offset with the existing spacing scale, including one extra FAB height when the mobile viewport is 700 px tall or less, a clear desktop gap at the end of the form, and a side clearance for narrow inventory and margin controls; do not change global navigation or floating controls.
 
 ## Do's and Don'ts
 

@@ -23,13 +23,17 @@ En la vista inicial R1, la geometría registró el buscador de laboratorio debaj
 - En 320, 390, 430 y 768 px, las acciones inferiores quedaron dentro de la vista al llegar al final: los botones terminan entre y=709 y y=725; el navbar móvil empieza en y=835 y el FAB termina en y=819. La distancia vertical mínima entre botón y FAB fue 40 px. A 1280 px, los botones terminan en y=710 y el FAB comienza en y=826. En todas las dimensiones, la geometría reportó `buttonsOverlapNavbar=false`, `buttonsOverlapFab=false` y `buttonsInViewport=true`.
 - El scroll efectivo en R2 es `content-wrapper`. La última medición desplazó el campo de descripción por completo a la vista antes de llegar a las acciones.
 
+## Viewport corto y teclado
+
+Se redujo el alto del viewport de 900 a 600 px tras enfocar la alerta de stock y se desplazaron los controles dentro del mismo layout. A 320 px, la alerta quedó entre y=408–452; a 390 px, entre y=264–308. Al final del formulario, las tres acciones terminaron en y=371 o antes, el FAB empezó en y=465 y el navbar en y=535: 94 px libres entre acciones y FAB en ambos anchos. Los controles y las tres acciones permanecieron dentro del viewport. La separación adicional de 54 px solo se aplica a la superficie de productos con viewport móvil de hasta 700 px de alto.
+
 ## Evidencias
 
 - Captura inicial y comparación de referencia: [390 px R1](baseline-mobile-390-inicial.png), [1280 px R1](baseline-desktop-1280-inicial.png), [390 px R2](01-mobile-390-inicial.png), [320 px R2](02-mobile-320-inicial.png), [430 px R2](03-mobile-430-inicial.png), [768 px R2](04-tablet-768-inicial.png), [1280 px R2](07-desktop-1280-inicial.png).
 - Selector y composición: [selector de laboratorio](05-mobile-390-selector-laboratorio.png), [catálogo](06-mobile-390-administrador-catalogo.png), [editor del laboratorio](06a-mobile-390-administrador-editor.png), [composición y presentación](06b-mobile-390-composicion-presentacion.png).
-- Acciones: [acciones en 320 px](02a-mobile-320-acciones.png), [acciones en 390 px](06c-mobile-390-acciones.png), [acciones en 1280 px](08-desktop-1280-acciones.png).
-- Mediciones completas: [R1](baseline-final-validation.json) y [R2](after-final-validation.json).
+- Acciones: [acciones en 320 px](02a-mobile-320-acciones.png), [acciones en 390 px](06c-mobile-390-acciones.png), [acciones en viewport de 600 px](09-mobile-390-viewport-600-acciones.png), [acciones en 1280 px](08-desktop-1280-acciones.png).
+- Mediciones completas: [R1](baseline-final-validation.json), [R2](after-final-validation.json) y [viewport reducido](keyboard-space-validation.json).
 
 ## Alcance de la validación
 
-Las medidas son de Chromium headless sobre 900 px de alto, con layout integrado y fixture local. No simulan el teclado virtual de un dispositivo físico. La revisión de acciones comprueba el scroll del contenedor real con el navbar y el FAB; la prueba focalizada cubre validación, conservación de borradores, laboratorio, composición, unidades y reglas sanitarias.
+Las medidas son de Chromium headless, con layout integrado y fixture local. El viewport de 600 px comprueba la composición tras reducir el espacio disponible, pero no simula un teclado virtual físico. La revisión de acciones comprueba el scroll del contenedor real con el navbar y el FAB; la prueba focalizada cubre validación, conservación de borradores, laboratorio, composición, unidades y reglas sanitarias.
