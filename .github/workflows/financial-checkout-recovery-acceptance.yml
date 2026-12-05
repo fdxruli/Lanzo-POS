@@ -44,11 +44,16 @@ on:
       - 'scripts/supabase/loy-residual-reservation-pg.py'
       - 'scripts/supabase/run-pharmacy-ecommerce-f02-postgres.mjs'
       - 'supabase/tests/fixtures/pharmacy-ecommerce-f02/**'
+      - 'scripts/supabase/run-pos-sales-snapshot-serialization-postgres.mjs'
+      - 'supabase/tests/fixtures/pos-sales-snapshot-serialization/**'
+      - 'src/services/backup/portableDataTransfer.js'
+      - 'src/services/backup/__tests__/portableDataTransfer.cloud.test.js'
       - 'supabase/migrations/**'
   workflow_dispatch:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   local-integration:
@@ -183,7 +188,22 @@ jobs:
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - name: Detect pharmacy ecommerce F02 contract changes
+        id: pharmacy_ecommerce_f02_contract
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
+          if grep -Eq '^(supabase/migrations/20261203195717_pharmacy_catalog_f02_labs\.sql|supabase/migrations/20261204120000_pharmacy_catalog_f02_cloud_export_ecommerce_closeout\.sql|supabase/tests/fixtures/pharmacy-ecommerce-f02/|scripts/supabase/run-pharmacy-ecommerce-f02-postgres\.mjs|scripts/supabase/pharmacy-catalog-f02-(contract|portability|public-details)\.node-test\.mjs|src/services/ecommerce/)' <<< "$files"; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Apply and exercise the complete pharmacy F02 contract on PostgreSQL 17.6
+        if: github.event_name == 'workflow_dispatch' || steps.pharmacy_ecommerce_f02_contract.outputs.changed == 'true'
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
@@ -196,6 +216,19 @@ jobs:
           mkdir -p "$PHARMACY_F02_EVIDENCE_DIR"
           docker exec "$POSTGRES_SERVICE" createdb -U postgres pharmacy_ecommerce_f02
           node scripts/supabase/run-pharmacy-ecommerce-f02-postgres.mjs
+      - name: Apply and exercise the sales snapshot serialization fix on PostgreSQL 17.6
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          POS_SNAPSHOT_EVIDENCE_DIR: ${{ runner.temp }}/checkout-postgres/pos-sales-snapshot-serialization
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres pos_sales_snapshot_serialization
+          node scripts/supabase/run-pos-sales-snapshot-serialization-postgres.mjs
+          npm exec -- vitest run src/services/backup/__tests__/portableDataTransfer.cloud.test.js
       - name: Install Chromium for integrated credit refund acceptance
         env:
           FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
