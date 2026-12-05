@@ -9,9 +9,11 @@ import { useAppStore } from '../../../../src/store/useAppStore';
 import { useActiveOrders } from '../../../../src/hooks/pos/useActiveOrders';
 import { usePosCatalogStore } from '../../../../src/store/usePosCatalogStore';
 import { db, STORES } from '../../../../src/services/db/dexie';
-import { openTenantRuntime, getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
-import { resolveActiveTenantIdentity } from '../../../../src/services/tenant/localTenantGuard';
-import { localTenantAccessController } from '../../../../src/services/tenant/localTenantPolicy';
+import { getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
+import {
+  assertLocalTenantAccess,
+  initializeLocalTenantGuard
+} from '../../../../src/services/tenant/localTenantGuard';
 import { actorRuntimeController } from '../../../../src/services/auth/actorRuntimeController';
 import {
   beginActorRuntimeAuthentication,
@@ -223,14 +225,15 @@ async function writeEvidence() { return readEvidence(); }
 let bootStage = 'starting';
 
 const boot = async () => {
-  bootStage = 'resolve_tenant';
+  bootStage = 'initialize_tenant_guard';
   if (location.hostname !== '127.0.0.1') throw new Error('Loopback browser required');
   localStorage.setItem('lanzo_device_id', deviceRef);
-  const identity = await resolveActiveTenantIdentity(licenseDetails);
-  localTenantAccessController.enable('loy_r3_pos_browser_qa');
-  localTenantAccessController.grant(identity, 'loy_r3_pos_browser_qa');
-  bootStage = 'open_tenant_runtime';
-  await openTenantRuntime(identity);
+  initializeLocalTenantGuard('loy_r3_pos_browser_qa');
+  bootStage = 'authorize_and_bind_tenant_runtime';
+  const tenantAccess = await assertLocalTenantAccess(licenseDetails, { reason: 'license_validation' });
+  if (!['bound', 'legacy_backfilled', 'pass'].includes(tenantAccess?.status)) {
+    throw new Error('Synthetic tenant initialization did not establish the canonical binding.');
+  }
   bootStage = 'persist_license_and_session_cache';
   useAppStore.setState({
     enableMultipleOrders: false,
