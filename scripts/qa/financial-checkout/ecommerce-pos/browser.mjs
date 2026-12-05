@@ -596,8 +596,10 @@ try {
   assert.equal(beforeReload.activeOrder.expectedSubtotal, 10);
   assert.equal(beforeReload.activeOrder.expectedTotal, 10);
   assert.equal(beforeReload.activeOrder.ecommerceCheckoutLifecycleVersion, 1);
+  assert.equal(beforeReload.activeOrder.ecommerceConversionStatus, 'payment_pending');
   assert.equal(beforeReload.activeOrder.ecommerceConversionActorIdentity, 'admin:00000000-0000-0000-0000-0000000000aa');
   assert.ok(beforeReload.activeOrder.ecommerceClaimIdentity);
+  assert.ok(beforeReload.activeOrder.ecommerceCanonicalCheckoutAttemptId);
   await page.reload();
   await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS)), 'reload recovery boot');
   await waitFor(async () => (await page.locator('.ecommerce-conversion-panel').count()) > 0, 'ecommerce panel restored');
@@ -608,6 +610,9 @@ try {
   assert.equal(resumedOrder.activeOrder.ecommerceClaimIdentity, beforeReload.activeOrder.ecommerceClaimIdentity);
   assert.equal(resumedOrder.activeOrder.ecommerceConversionAttemptId, beforeReload.activeOrder.ecommerceConversionAttemptId);
   assert.equal(resumedOrder.activeOrder.ecommerceConversionActorIdentity, beforeReload.activeOrder.ecommerceConversionActorIdentity);
+  assert.equal(resumedOrder.activeOrder.ecommerceConversionStatus, 'payment_pending');
+  assert.equal(resumedOrder.activeOrder.ecommerceCanonicalCheckoutAttemptId,
+    beforeReload.activeOrder.ecommerceCanonicalCheckoutAttemptId);
   assert.equal(resumedOrder.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey,
     beforeReload.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey);
   assert.equal(resumedOrder.activeOrder.ecommercePaymentConfirmedAt, null);
@@ -629,6 +634,7 @@ try {
   assert.equal(reopenedOrder.activeOrder.ecommerceClaimIdentity, beforeReload.activeOrder.ecommerceClaimIdentity);
   assert.equal(reopenedOrder.activeOrder.ecommerceConversionAttemptId, beforeReload.activeOrder.ecommerceConversionAttemptId);
   assert.equal(reopenedOrder.activeOrder.ecommerceCanonicalCheckoutAttemptId, beforeReload.activeOrder.ecommerceCanonicalCheckoutAttemptId);
+  assert.equal(reopenedOrder.activeOrder.ecommerceConversionStatus, 'payment_pending');
   assert.equal(reopenedOrder.activeOrder.checkoutAttemptId, beforeReload.activeOrder.checkoutAttemptId);
   assert.equal(reopenedOrder.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey,
     beforeReload.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey);

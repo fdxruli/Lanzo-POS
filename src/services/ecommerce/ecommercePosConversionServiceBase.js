@@ -611,6 +611,44 @@ const hasPrepaymentWithoutIntentEvidence = (order = {}) => (
     .includes(order.ecommerceConversionStatus)
 );
 
+const verifyUndispatchedEcommerceSale = async ({ order, remote } = {}) => {
+  const ownershipFailureFields = getRemoteOwnershipFailureFields({
+    remote,
+    order,
+    requireConversionReservation: remote?.conversionStatus === 'reserved'
+  });
+  if (ownershipFailureFields.length > 0) {
+    return {
+      success: false,
+      code: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED',
+      message: `No se pudo acreditar la propiedad remota del checkout sin despacho: ${getRemoteOwnershipFailureMessage(ownershipFailureFields)} Se conserva la protección.`,
+      ownershipFailureFields
+    };
+  }
+  if (remote.convertedSaleId || remote.conversionStatus === 'completed') {
+    return {
+      success: false,
+      code: ECOMMERCE_SALE_VERIFICATION_PENDING,
+      message: 'El pedido aparece convertido aunque el intento sigue antes del despacho FIN01. Se conserva la protección para conciliación.'
+    };
+  }
+
+  const conversionKey = order.ecommerceCheckoutSnapshot?.ecommerceConversionKey
+    || remote.conversionKey
+    || getEcommerceConversionKey(order.ecommerceOrderId);
+  let localSale;
+  try {
+    localSale = await findEcommerceSale({ orderId: order.ecommerceOrderId, conversionKey });
+  } catch {
+    return {
+      success: false,
+      code: ECOMMERCE_SALE_READ_FAILED,
+      message: 'No se pudo leer la venta local para acreditar que el checkout sigue sin despacho. Se conserva la protección.'
+    };
+  }
+  return { success: true, localSale: localSale || null };
+};
+
 /**
  * Read-only order-detail verification. It requires the matching local checkout
  * and current POS actor, then reads the remote conversion state, local sale and
@@ -724,21 +762,66 @@ export async function inspectEcommercePosOrderFinancialState({
     );
   }
 
-  let saleVerification;
-  try {
-    saleVerification = await verifySaleForRecovery({ order: orderWithOriginalKey, remote });
-  } catch {
+  if (!financialIntent && hasPrepaymentWithoutIntentEvidence(activeOrder)) {
+    const prepayment = await verifyUndispatchedEcommerceSale({ order: orderWithOriginalKey, remote });
     actorHandle.assertCurrent('pos');
+    const remoteEvidence = {
+      conversionStatus: remote.conversionStatus || 'unknown',
+      conversionAttemptId: remote.conversionAttemptId || null,
+      reservedSaleId: remote.reservedSaleId || null,
+      convertedSaleId: remote.convertedSaleId || null
+    };
+    if (!prepayment.success) {
+      return buildFinancialInspectionResult(
+        'indeterminate',
+        prepayment.message || 'No se pudo acreditar prepayment sin despacho; el pedido permanece protegido.',
+        { remote: remoteEvidence, ownershipFailureFields: prepayment.ownershipFailureFields }
+      );
+    }
+    if (prepayment.localSale) {
+      return buildFinancialInspectionResult(
+        'indeterminate',
+        'Se encontró una venta local para el checkout, pero no una intención FIN01 verificable. El pedido permanece protegido para conciliación.',
+        { remote: remoteEvidence, saleId: prepayment.localSale.id || null }
+      );
+    }
     return buildFinancialInspectionResult(
-      'indeterminate',
-      'No se pudo consultar la venta vinculada. El pedido permanece protegido.'
+      'prepayment_without_intent',
+      'El checkout original sigue antes de confirmar el pago, no tiene una intención FIN01 ni una venta local, y conserva su claim y reserva. Reanuda el mismo checkout desde Punto de Venta.',
+      { remote: remoteEvidence }
     );
   }
-  actorHandle.assertCurrent('pos');
-  if (saleVerification?.success === false) {
+
+  if (financialIntent?.status === 'PREPARED'
+    && Number(financialIntent.dispatchAttemptCount || 0) === 0) {
+    const prepared = await verifyUndispatchedEcommerceSale({ order: orderWithOriginalKey, remote });
+    actorHandle.assertCurrent('pos');
+    const remoteEvidence = {
+      conversionStatus: remote.conversionStatus || 'unknown',
+      conversionAttemptId: remote.conversionAttemptId || null,
+      reservedSaleId: remote.reservedSaleId || null,
+      convertedSaleId: remote.convertedSaleId || null
+    };
+    if (!prepared.success) {
+      return buildFinancialInspectionResult(
+        'indeterminate',
+        prepared.message || 'No se pudo acreditar el estado PREPARED sin despacho; el pedido permanece protegido.',
+        { remote: remoteEvidence, intentStatus: financialIntent.status, dispatchAttemptCount: 0,
+          ownershipFailureFields: prepared.ownershipFailureFields }
+      );
+    }
+    if (prepared.localSale) {
+      return buildFinancialInspectionResult(
+        'indeterminate',
+        'Existe una venta local aunque FIN01 conserva la intención como PREPARED sin despacho. El pedido permanece protegido para conciliación.',
+        { remote: remoteEvidence, intentStatus: financialIntent.status, dispatchAttemptCount: 0,
+          saleId: prepared.localSale.id || null }
+      );
+    }
     return buildFinancialInspectionResult(
-      'indeterminate',
-      saleVerification.message || 'No se pudo verificar la venta. El pedido permanece protegido.'
+      'prepared_without_dispatch',
+      'FIN01 conserva la intención original como PREPARED con cero despachos; no hay venta local y la propiedad ecommerce coincide. No se despachó ni se creó otra intención.',
+      { remote: remoteEvidence, intentStatus: financialIntent.status, dispatchAttemptCount: 0 }
     );
   }
 
@@ -754,25 +837,28 @@ export async function inspectEcommercePosOrderFinancialState({
     requireConversionReservation: remote.conversionStatus === 'reserved'
   });
   if (!financialIntent) {
+    let saleVerification;
+    try {
+      saleVerification = await verifySaleForRecovery({ order: orderWithOriginalKey, remote });
+    } catch {
+      actorHandle.assertCurrent('pos');
+      return buildFinancialInspectionResult(
+        'indeterminate',
+        'No se pudo consultar la venta vinculada. El pedido permanece protegido.'
+      );
+    }
+    actorHandle.assertCurrent('pos');
+    if (saleVerification?.success === false) {
+      return buildFinancialInspectionResult(
+        'indeterminate',
+        saleVerification.message || 'No se pudo verificar la venta. El pedido permanece protegido.'
+      );
+    }
     if (saleVerification?.exists || remote.convertedSaleId || remote.conversionStatus === 'completed') {
       return buildFinancialInspectionResult(
         'indeterminate',
         'El pedido o la venta aparecen en el estado ecommerce, pero esta terminal no conserva una intención FIN01 verificable. Se mantiene protegido para conciliación.',
         { remote: remoteEvidence, saleId: saleVerification?.saleId || remote.convertedSaleId || null }
-      );
-    }
-    if (hasPrepaymentWithoutIntentEvidence(activeOrder)) {
-      if (remoteOwnershipFailureFields.length > 0) {
-        return buildFinancialInspectionResult(
-          'indeterminate',
-          `El checkout no tiene una intención FIN01, pero no se pudo acreditar la propiedad remota: ${getRemoteOwnershipFailureMessage(remoteOwnershipFailureFields)} Se conserva la protección.`,
-          { remote: remoteEvidence, ownershipFailureFields: remoteOwnershipFailureFields }
-        );
-      }
-      return buildFinancialInspectionResult(
-        'prepayment_without_intent',
-        'El checkout original sigue antes de confirmar el pago y no tiene una intención FIN01 local. No hubo despacho; reanuda el mismo checkout desde Punto de Venta.',
-        { remote: remoteEvidence }
       );
     }
     return buildFinancialInspectionResult(
@@ -783,44 +869,14 @@ export async function inspectEcommercePosOrderFinancialState({
   }
 
   const dispatchAttemptCount = Number(financialIntent.dispatchAttemptCount || 0);
-  if (financialIntent.status === 'PREPARED' && dispatchAttemptCount === 0) {
-    if (saleVerification?.exists) {
+  if (financialIntent.status === 'COMPLETED') {
+    if (dispatchAttemptCount === 0) {
       return buildFinancialInspectionResult(
         'indeterminate',
-        'Existe una venta, pero FIN01 conserva la intención como PREPARED sin despacho. El resultado es contradictorio y el pedido permanece protegido.',
+        'FIN01 informa COMPLETED sin registrar un despacho. El pedido permanece protegido porque no hay evidencia suficiente de recibo.',
         { remote: remoteEvidence, intentStatus: financialIntent.status, dispatchAttemptCount }
       );
     }
-    if (remoteOwnershipFailureFields.length > 0) {
-      return buildFinancialInspectionResult(
-        'indeterminate',
-        `FIN01 conserva la intención PREPARED con cero despachos, pero no se pudo acreditar la propiedad remota: ${getRemoteOwnershipFailureMessage(remoteOwnershipFailureFields)} Se conserva la protección.`,
-        {
-          remote: remoteEvidence,
-          intentStatus: financialIntent.status,
-          dispatchAttemptCount,
-          ownershipFailureFields: remoteOwnershipFailureFields
-        }
-      );
-    }
-    return buildFinancialInspectionResult(
-      'prepared_without_dispatch',
-      'FIN01 conserva una intención PREPARED con cero despachos. Esta consulta no la despachó; el intento queda protegido para reanudación explícita desde Punto de Venta.',
-      { remote: remoteEvidence, intentStatus: financialIntent.status, dispatchAttemptCount }
-    );
-  }
-
-  if (financialIntent.status === 'COMPLETED') {
-    return buildFinancialInspectionResult(
-      'receipt_confirmed',
-      'FIN01 ya conserva el recibo confirmado para el intento original.',
-      {
-        remote: remoteEvidence,
-        intentStatus: financialIntent.status,
-        dispatchAttemptCount,
-        saleId: saleVerification?.saleId || remote.convertedSaleId || null
-      }
-    );
   }
 
   if (dispatchAttemptCount > 0) {
@@ -849,7 +905,7 @@ export async function inspectEcommercePosOrderFinancialState({
           remote: remoteEvidence,
           intentStatus: 'COMPLETED',
           dispatchAttemptCount,
-          saleId: saleVerification?.saleId || remote.convertedSaleId || null
+          saleId: remote.convertedSaleId || null
         }
       );
     }
@@ -1114,6 +1170,21 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
       code: remote.code || ECOMMERCE_SALE_VERIFICATION_PENDING,
       message: remote.message || SALE_VERIFICATION_PENDING_MESSAGE
     });
+  }
+
+  if (!financialIntent && hasPrepaymentWithoutIntentEvidence(order)) {
+    const prepayment = await verifyUndispatchedEcommerceSale({ order, remote });
+    if (!prepayment.success) {
+      return markSaleVerificationPending({
+        orderId,
+        code: prepayment.code || ECOMMERCE_SALE_VERIFICATION_PENDING,
+        message: prepayment.message || SALE_VERIFICATION_PENDING_MESSAGE
+      });
+    }
+    if (prepayment.localSale) {
+      return moveRecoveredSaleToConfirmationPending({ orderId, saleId: prepayment.localSale.id, remote });
+    }
+    return { success: true, recoveredStatus: status, prepayment: true, changed: false };
   }
 
   const verification = await verifySaleForRecovery({ order, remote });

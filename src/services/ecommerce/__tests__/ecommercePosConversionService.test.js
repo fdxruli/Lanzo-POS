@@ -220,6 +220,7 @@ describe('inspectEcommercePosOrderFinancialState', () => {
     expect(mocks.getReceipt).not.toHaveBeenCalled();
     expect(mocks.updateOrder).not.toHaveBeenCalled();
     expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
+    expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
   });
 
   it('does not classify prepayment as resumable when the remote conversion belongs to another attempt', async () => {
@@ -274,6 +275,7 @@ describe('inspectEcommercePosOrderFinancialState', () => {
     expect(mocks.getReceipt).not.toHaveBeenCalled();
     expect(mocks.updateOrder).not.toHaveBeenCalled();
     expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
+    expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
   });
 
   it('classifies a processing receipt as dispatched and protected', async () => {
@@ -305,6 +307,42 @@ describe('inspectEcommercePosOrderFinancialState', () => {
       receiptStatus: 'PROCESSING'
     });
     expect(mocks.getReceipt).toHaveBeenCalledWith(expect.objectContaining({ actorHandle: mocks.actorHandle }));
+    expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
+    expect(mocks.updateOrder).not.toHaveBeenCalled();
+    expect(mocks.updateSale).not.toHaveBeenCalled();
+  });
+
+  it('classifies the original completed receipt without a cloud sale probe', async () => {
+    const conversionKey = getEcommerceConversionKey('order-1');
+    mocks.financialIntent = {
+      id: 'intent-a',
+      idempotencyKey: conversionKey,
+      operationType: 'sale.cashier_inventory',
+      status: 'PENDING_RECEIPT',
+      dispatchAttemptCount: 1,
+      originActorKey: 'admin:device',
+      originTenantOpaqueId: 'tenant-a',
+      originTenantDatabaseName: 'lanzo-tenant-a',
+      requestPayload: { sale: {
+        local_sale_id: 'ecom-order-1',
+        ecommerce_order_id: 'order-1',
+        metadata: { ecommerceConversionKey: conversionKey, ecommerceOrderId: 'order-1' }
+      } }
+    };
+    mocks.getReceipt.mockResolvedValue({ status: 'COMPLETED' });
+
+    const result = await inspectEcommercePosOrderFinancialState({ order: detail });
+
+    expect(result).toMatchObject({
+      success: true,
+      outcome: 'receipt_confirmed',
+      intentStatus: 'COMPLETED',
+      dispatchAttemptCount: 1
+    });
+    expect(mocks.getReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      intent: mocks.financialIntent, actorHandle: mocks.actorHandle
+    }));
+    expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
     expect(mocks.updateOrder).not.toHaveBeenCalled();
     expect(mocks.updateSale).not.toHaveBeenCalled();
   });
@@ -342,11 +380,67 @@ describe('inspectEcommercePosOrderFinancialState', () => {
     }));
     expect(mocks.updateOrder).not.toHaveBeenCalled();
     expect(mocks.updateSale).not.toHaveBeenCalled();
+    expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
     expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
   });
 });
 
 describe('recoverEcommercePosConversion', () => {
+  it('keeps verified prepayment resumable without probing cloud sale state', async () => {
+    configureState(createOrder({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceCheckoutLifecycleVersion: 1,
+      ecommercePaymentConfirmedAt: null
+    }));
+
+    const result = await recoverEcommercePosConversion({ orderId: 'ecom-order-1' });
+
+    expect(result).toMatchObject({
+      success: true,
+      recoveredStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      prepayment: true,
+      changed: false
+    });
+    expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
+    expect(mocks.unlockOrder).not.toHaveBeenCalled();
+    expect(mocks.state.activeOrders.get('ecom-order-1')).toMatchObject({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommercePaymentConfirmedAt: null,
+      ecommerceRemoteConversionStatus: 'reserved',
+      ecommerceConversionAttemptId: 'attempt-1'
+    });
+  });
+
+  it('keeps prepayment protected when the reserved attempt belongs to another identity', async () => {
+    configureState(createOrder({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceCheckoutLifecycleVersion: 1,
+      ecommercePaymentConfirmedAt: null
+    }));
+    mocks.rpc.mockResolvedValueOnce({
+      data: remoteState({ conversionAttemptId: 'other-attempt' }),
+      error: null
+    });
+
+    const result = await recoverEcommercePosConversion({ orderId: 'ecom-order-1' });
+    const protectedOrder = mocks.state.activeOrders.get('ecom-order-1');
+
+    expect(result).toMatchObject({
+      success: false,
+      code: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED',
+      saleVerificationPending: true
+    });
+    expect(protectedOrder).toMatchObject({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.ERROR,
+      ecommerceRemoteConversionStatus: 'reserved',
+      ecommerceConversionAttemptId: 'attempt-1',
+      isLockedForCheckout: true
+    });
+    expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
+    expect(mocks.unlockOrder).not.toHaveBeenCalled();
+  });
+
   it('recovers a cloud sale missing from Dexie without cancelling the reservation', async () => {
     mocks.verifyCommittedSale.mockResolvedValue({
       success: true,
