@@ -109,6 +109,9 @@ try {
     const parsed = JSON.parse(resultsLine.slice('F02_SQL_CASE_RESULTS='.length));
     evidence.postgres_version = parsed.postgres_version;
     evidence.production_source_hashes = parsed.production_source_hashes;
+    evidence.production_effective_source_hashes = parsed.production_effective_source_hashes;
+    evidence.production_effective_source_count = parsed.production_effective_source_count;
+    evidence.production_effective_source_mismatches = parsed.production_effective_source_mismatches;
     evidence.case_count = parsed.case_count;
     evidence.cases = parsed.cases;
   }
@@ -119,6 +122,8 @@ try {
   evidence.status = result.status === 0
     && evidence.migration_apply_marker === 'PASS'
     && evidence.postgres_version?.split(' ')[0] === '17.6'
+    && evidence.production_effective_source_count === 25
+    && evidence.production_effective_source_mismatches === 0
     && evidence.case_count === 16
     && evidence.cases.length === 16
     ? 'PASS'
