@@ -28,10 +28,11 @@ const prescriptionSummary = (values) => {
 const hasValue = (value) => String(value ?? '').trim().length > 0;
 
 export default function PharmacyProductFields({
-  values, errors, onFieldChange, onCompositionChange, onExpirationMode, isEditing, productId, onOpenBatches
+  values, errors, onFieldChange, onCompositionChange, onCompositionUpdate, onExpirationMode, isEditing, productId, onOpenBatches
 }) {
   const laboratoryCatalog = usePharmacyLaboratoryCatalog(Boolean(values.pharmacyKind));
   const rows = Array.isArray(values.compositionIngredients) ? values.compositionIngredients : [];
+  const formContextKey = (values.rubroContext || 'farmacia') + ':' + (values.id || productId || 'new');
   const hasStructuredComposition = rows.length > 0;
   const [legacyFieldVisibility] = useState(() => ({
     activeSubstance: isEditing && !hasStructuredComposition && hasValue(values.activeSubstance),
@@ -108,7 +109,7 @@ export default function PharmacyProductFields({
         {values.pharmacyKind !== 'medicine' && field('presentation', 'Presentación', 'Descripción anterior o comercial')}
         <PharmacyLaboratorySelector values={values} onFieldChange={onFieldChange}
           rows={laboratoryCatalog.rows} loading={laboratoryCatalog.loading} catalogError={laboratoryCatalog.error}
-          identity={laboratoryCatalog.identity} refresh={laboratoryCatalog.refresh} />
+          identity={laboratoryCatalog.identity} contextKey={formContextKey} refresh={laboratoryCatalog.refresh} />
         {values.pharmacyKind === 'medicine' && field('sanitaryRegistration', 'Registro sanitario (opcional)')}
       </div>
       {legacyFields.length > 0 && <details className="pharmacy-legacy-data">
@@ -121,6 +122,7 @@ export default function PharmacyProductFields({
     {values.pharmacyKind === 'medicine' && <PharmacyCompositionEditor
       values={values}
       onCompositionChange={onCompositionChange}
+      onCompositionUpdate={onCompositionUpdate}
       validationError={errors.compositionIngredients}
       identity={laboratoryCatalog.identity}
       contextKey={`${values.rubroContext || 'farmacia'}:${values.id || productId || 'new'}`}

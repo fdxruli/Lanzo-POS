@@ -18,6 +18,7 @@ const isPending = (row) => Boolean(row.pendingOperationId || row.syncStatus === 
 export default function PharmacyLaboratoryManagerModal({
   show,
   identity,
+  contextKey = '',
   rows = [],
   loading = false,
   catalogError = false,
@@ -32,13 +33,16 @@ export default function PharmacyLaboratoryManagerModal({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const pendingRef = useRef(false);
+  const operationIdRef = useRef(0);
   const mountedRef = useRef(false);
   const identityRef = useRef(identity);
+  const contextRef = useRef(contextKey);
   const dialogRef = useRef(null);
   identityRef.current = identity;
+  contextRef.current = contextKey;
 
   const handleDismiss = useCallback(() => {
-    if (!pendingRef.current) onClose?.();
+    onClose?.();
   }, [onClose]);
   const dismiss = useDismissibleHistoryLayer({
     isOpen: show,
@@ -100,7 +104,7 @@ export default function PharmacyLaboratoryManagerModal({
   )), [queryKey, rows]);
   const editingRow = rows.find((row) => row.id === editingId);
   const nameKey = normalizeLaboratoryNameKey(name);
-  const duplicate = rows.find((row) => row.nameKey === nameKey && row.id !== editingId);
+  const duplicate = rows.find((row) => normalizeLaboratoryNameKey(row.name) === nameKey && row.id !== editingId);
   const hasSynchronizedProblem = Boolean(editingRow && isPending(editingRow));
 
   const mutate = async (operation, { selectRow = false, closeAfter = false } = {}) => {
@@ -109,22 +113,31 @@ export default function PharmacyLaboratoryManagerModal({
     setBusy(true);
     setError('');
     const operationIdentity = identity;
+    const operationContext = contextKey;
+    const operationId = ++operationIdRef.current;
+    const isCurrentOperation = () => (
+      mountedRef.current
+      && identityRef.current === operationIdentity
+      && contextRef.current === operationContext
+      && operationIdRef.current === operationId
+    );
     try {
       const row = await operation();
-      const stillCurrent = mountedRef.current && identityRef.current === operationIdentity;
-      if (!stillCurrent) return;
+      if (!isCurrentOperation()) return;
       if (selectRow && row?.isActive !== false) onSelect?.(row);
       setEditingId(null);
       setName('');
-      if (closeAfter) onClose?.();
+      if (closeAfter) dismiss();
     } catch (cause) {
-      if (!mountedRef.current || identityRef.current !== operationIdentity) return;
+      if (!isCurrentOperation()) return;
       setError(cause?.code === 'PHARMACY_LABORATORY_NAME_CONFLICT'
         ? 'Ya existe un laboratorio con ese nombre.'
         : 'No se pudo guardar el laboratorio. Revisa los permisos y la sincronización.');
     } finally {
-      pendingRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (operationIdRef.current === operationId) {
+        pendingRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -132,21 +145,24 @@ export default function PharmacyLaboratoryManagerModal({
 
   const resolveName = () => {
     if (!nameKey || busy || catalogError || loading || hasSynchronizedProblem) return;
+    if (editingRow) {
+      if (duplicate) {
+        setError('Ya existe otro laboratorio con este nombre.');
+        return;
+      }
+      void mutate(
+        () => laboratoryRepository.update(editingRow.id, { name }),
+        { selectRow: editingRow.id === selectedId }
+      );
+      return;
+    }
     if (duplicate?.isActive) {
       onSelect?.(duplicate);
-      onClose?.();
+      dismiss();
       return;
     }
     if (duplicate && !duplicate.isActive) {
       void mutate(() => laboratoryRepository.update(duplicate.id, { isActive: true }), { selectRow: true, closeAfter: true });
-      return;
-    }
-    if (editingRow) {
-      void mutate(async () => {
-        const row = await laboratoryRepository.update(editingRow.id, { name });
-        if (editingRow.id === selectedId) onSelect?.(row);
-        return row;
-      });
       return;
     }
     void mutate(() => laboratoryRepository.create(name), { selectRow: true, closeAfter: true });
@@ -159,7 +175,7 @@ export default function PharmacyLaboratoryManagerModal({
   };
 
   return createPortal(<div className="ui-modal ui-modal--high pharmacy-laboratory-modal"
-    onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) dismiss(); }}>
+    onMouseDown={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
     <section id="product-v2-laboratory-manager" ref={dialogRef} tabIndex={-1}
       data-product-form-prevent-submit className="ui-modal__content pharmacy-laboratory-modal__content"
       role="dialog" aria-modal="true" aria-labelledby="product-v2-laboratory-manager-title" aria-busy={busy}>
@@ -169,7 +185,7 @@ export default function PharmacyLaboratoryManagerModal({
           <p>Este catálogo se guarda aparte. Cancelar el producto no revierte sus cambios.</p>
         </div>
         <button type="button" className="pharmacy-laboratory-modal__close" aria-label="Cerrar administración de laboratorios"
-          disabled={busy} onClick={dismiss}><X size={18} aria-hidden="true" /></button>
+          onClick={dismiss}><X size={18} aria-hidden="true" /></button>
       </header>
 
       <div className="pharmacy-laboratory-modal__body">
@@ -182,13 +198,17 @@ export default function PharmacyLaboratoryManagerModal({
               onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); resolveName(); } }} />
           </div>
           {duplicate && <p className="pharmacy-laboratory-modal__duplicate" role="status">
-            {duplicate.isActive ? 'Ya existe un laboratorio activo con este nombre. Puedes seleccionarlo.' : 'Ya existe un laboratorio inactivo con este nombre. Puedes reactivarlo y seleccionarlo.'}
+            {editingRow
+              ? 'Ya existe otro laboratorio con este nombre. Elige otro nombre para guardar.'
+              : duplicate.isActive
+                ? 'Ya existe un laboratorio activo con este nombre. Puedes seleccionarlo.'
+                : 'Ya existe un laboratorio inactivo con este nombre. Puedes reactivarlo y seleccionarlo.'}
           </p>}
           {hasSynchronizedProblem && <p className="pharmacy-laboratory-modal__notice" role="status">Este registro tiene una operación pendiente de sincronización; espera a que se resuelva antes de editarlo.</p>}
           {error && <p className="product-form-v2__error" role="alert">{error}</p>}
           <div className="pharmacy-laboratory-modal__editor-actions">
             <button type="button" className="product-form-v2__button product-form-v2__button--primary"
-              disabled={busy || loading || catalogError || !nameKey || hasSynchronizedProblem}
+              disabled={busy || loading || catalogError || !nameKey || hasSynchronizedProblem || Boolean(editingRow && duplicate)}
               aria-busy={busy} onClick={resolveName}>
               {busy ? 'Guardando…' : duplicate?.isActive ? 'Usar existente' : duplicate ? 'Reactivar y usar' : editingRow ? 'Guardar cambios' : 'Crear y seleccionar'}
             </button>
@@ -236,7 +256,7 @@ export default function PharmacyLaboratoryManagerModal({
       </div>
 
       <footer className="pharmacy-laboratory-modal__footer">
-        <button type="button" className="product-form-v2__button product-form-v2__button--quiet" disabled={busy} onClick={dismiss}>Cerrar</button>
+        <button type="button" className="product-form-v2__button product-form-v2__button--quiet" onClick={dismiss}>Cerrar</button>
       </footer>
     </section>
   </div>, document.body);

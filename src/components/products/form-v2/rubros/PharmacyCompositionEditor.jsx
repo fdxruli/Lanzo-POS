@@ -65,6 +65,7 @@ function UnitSelect({ id, label, value, options, normalize, onChange }) {
 export default function PharmacyCompositionEditor({
   values,
   onCompositionChange,
+  onCompositionUpdate,
   validationError = '',
   identity = '',
   contextKey = ''
@@ -140,6 +141,34 @@ export default function PharmacyCompositionEditor({
     return true;
   };
 
+  const addCreatedIngredient = (ingredient) => {
+    if (typeof onCompositionUpdate !== 'function') return addIngredient(ingredient);
+
+    const nameKey = normalizeActiveIngredientEquivalenceKey(ingredient?.name);
+    onCompositionUpdate((currentValues) => {
+      const currentRows = Array.isArray(currentValues.compositionIngredients)
+        ? currentValues.compositionIngredients
+        : [];
+      const alreadyPresent = currentRows.some((row) => (
+        row.activeIngredientId === ingredient?.id
+        || (nameKey && normalizeActiveIngredientEquivalenceKey(row.name) === nameKey)
+      ));
+      if (!ingredient?.id || alreadyPresent) return currentValues;
+
+      return {
+        ...currentValues,
+        compositionIngredients: [
+          ...currentRows,
+          newCompositionRow(ingredient, currentValues.dosageFormCode)
+        ]
+      };
+    });
+    setSelectedId('');
+    setNewName('');
+    setError('');
+    return true;
+  };
+
   const createIngredient = async () => {
     if (creatingIngredientRef.current || loading || catalogError || !newName.trim()) return;
     creatingIngredientRef.current = true;
@@ -155,7 +184,12 @@ export default function PharmacyCompositionEditor({
         && contextRef.current === requestedContext;
       if (!stillCurrent) return;
       setIngredients((current) => uniqueIngredientOptions([...current, ingredient]));
-      if (addIngredient(ingredient)) setSavedStatus(`${ingredient.name} se guardó y agregó a la composición.`);
+      if (typeof onCompositionUpdate === 'function') {
+        addCreatedIngredient(ingredient);
+        setSavedStatus(ingredient.name + ' se guardó en el catálogo y se conservó la composición vigente.');
+      } else if (addIngredient(ingredient)) {
+        setSavedStatus(ingredient.name + ' se guardó y agregó a la composición.');
+      }
     } catch (cause) {
       const messages = {
         PHARMACY_ACTIVE_INGREDIENT_NAME_REQUIRED: 'Escribe el nombre del principio activo.',

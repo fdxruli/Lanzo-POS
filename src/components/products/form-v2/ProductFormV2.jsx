@@ -3,7 +3,7 @@ import { PackagePlus } from 'lucide-react';
 import ScannerModal from '../../scanner/ScannerModal';
 import RecipeBuilderModal from '../RecipeBuilderModal';
 import WholesaleManagerModal from '../WholesaleManagerModal';
-import { CANONICAL_BUSINESS_TYPES, normalizeBusinessTypes } from '../../../utils/businessType';
+import { CANONICAL_BUSINESS_TYPES, normalizeBusinessType, normalizeBusinessTypes } from '../../../utils/businessType';
 import { useFeatureConfig } from '../../../hooks/useFeatureConfig';
 import { usePhysicalBarcodeScanner } from '../../../hooks/scanner/usePhysicalBarcodeScanner';
 import { getProductRubroConfig, normalizeProductRubro } from './config/productRubroConfig';
@@ -61,6 +61,34 @@ const ERROR_FALLBACKS = {
   compositionIngredients: 'product-v2-composition', quickVariants: 'product-v2-variants', recipe: 'product-v2-recipe'
 };
 
+const SHARED_DRAFT_FIELDS = [
+  'name', 'barcode', 'categoryId', 'description', 'image', 'imagePreview',
+  'imageUploadSource', 'imageRemoved', 'cost', 'price', 'margin'
+];
+
+const readKnownRubro = (value) => (
+  typeof value === 'string' && value.trim() ? normalizeBusinessType(value, null) : null
+);
+
+const resolveDraftValues = ({ draft, activeRubro, rubros, productToEdit }) => {
+  if (!draft || typeof draft !== 'object') return null;
+
+  const draftRubro = readKnownRubro(draft.rubroContext);
+  const productRubro = readKnownRubro(productToEdit?.rubroContext);
+  const contextIsCompatible = productToEdit?.id
+    ? (!productRubro || productRubro === activeRubro)
+    : rubros.includes(draftRubro);
+
+  if (draftRubro === activeRubro && contextIsCompatible) {
+    return { ...draft, rubroContext: activeRubro };
+  }
+
+  const sharedValues = Object.fromEntries(SHARED_DRAFT_FIELDS
+    .filter((field) => Object.prototype.hasOwnProperty.call(draft, field))
+    .map((field) => [field, draft[field]]));
+  return { ...sharedValues, rubroContext: activeRubro };
+};
+
 export default function ProductFormV2({
   onSave, onCancel, onDirtyChange, productToEdit, initialDraftValues = null, categories = [],
   activeRubroContext, businessTypes, features: suppliedFeatures, onOpenCategoryManager,
@@ -70,14 +98,28 @@ export default function ProductFormV2({
     () => normalizeBusinessTypes(businessTypes || activeRubroContext || productToEdit?.rubroContext),
     [activeRubroContext, businessTypes, productToEdit?.rubroContext]
   );
-  const [activeRubro, setActiveRubro] = useState(() => normalizeProductRubro(productToEdit?.rubroContext || activeRubroContext || rubros[0]));
+  const [activeRubro, setActiveRubro] = useState(() => {
+    const productRubro = readKnownRubro(productToEdit?.rubroContext);
+    if (productToEdit?.id && productRubro) return productRubro;
+
+    const draftRubro = readKnownRubro(initialDraftValues?.rubroContext);
+    if (!productToEdit?.id && draftRubro && rubros.includes(draftRubro)) return draftRubro;
+
+    const requestedRubro = readKnownRubro(activeRubroContext);
+    if (requestedRubro && rubros.includes(requestedRubro)) return requestedRubro;
+    return rubros[0] || CANONICAL_BUSINESS_TYPES.OTRO;
+  });
+  const formDraftValues = useMemo(() => resolveDraftValues({
+    draft: initialDraftValues,
+    activeRubro,
+    rubros,
+    productToEdit
+  }), [activeRubro, initialDraftValues, productToEdit, rubros]);
   const storeFeatures = useFeatureConfig(activeRubro);
   const features = suppliedFeatures || storeFeatures;
-  const form = useProductFormV2({ activeRubro, capabilities: features, productToEdit, initialDraftValues, onSave });
+  const form = useProductFormV2({ activeRubro, capabilities: features, productToEdit, initialDraftValues: formDraftValues, onSave });
   const [openAccordion, setOpenAccordion] = useState(() => (
-    normalizeProductRubro(productToEdit?.rubroContext || activeRubroContext || rubros[0]) === CANONICAL_BUSINESS_TYPES.FARMACIA
-      ? null
-      : 'details'
+    activeRubro === CANONICAL_BUSINESS_TYPES.FARMACIA ? null : 'details'
   ));
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isRecipeModalOpen, setIsRecipeModalOpen] = useState(false);
@@ -131,9 +173,15 @@ export default function ProductFormV2({
   const switchRubro = (rubro) => {
     if (isEditing) return;
     const normalized = normalizeProductRubro(rubro);
+    if (normalized === activeRubro || !rubros.includes(normalized)) return;
+    const destinationFeatures = (
+      features?.getFeaturesForRubro?.(normalized)
+      || storeFeatures.getFeaturesForRubro?.(normalized)
+      || features
+    );
     setActiveRubro(normalized);
     setOpenAccordion(normalized === CANONICAL_BUSINESS_TYPES.FARMACIA ? null : 'details');
-    form.changeRubro(normalized);
+    form.changeRubro(normalized, destinationFeatures);
   };
 
   useEffect(() => {
@@ -157,7 +205,14 @@ export default function ProductFormV2({
 
   return <form className={`product-form-v2${activeRubro === 'apparel' ? ' product-form-v2--apparel' : ''}`} noValidate
     onKeyDownCapture={(event) => {
-      if (event.key === 'Enter' && event.target?.closest?.('[data-product-form-prevent-submit]')) event.preventDefault();
+      const target = event.target;
+      const nonSubmittingInputTypes = ['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image'];
+      if (event.key === 'Enter'
+          && target instanceof HTMLInputElement
+          && !nonSubmittingInputTypes.includes(target.type)
+          && target.closest('[data-product-form-prevent-submit]')) {
+        event.preventDefault();
+      }
     }}
     onSubmit={(event) => { event.preventDefault(); form.submit(); }}>
     <header className="product-form-v2__header">
@@ -206,7 +261,8 @@ export default function ProductFormV2({
       {supportsSaleSetup && <GrocerySaleSetupFields values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField} />}
       {isProduce && <ProduceSaleSetupFields values={form.values} onFieldChange={form.setField} onSaleMode={form.setProduceSaleMode} />}
       <RubroFields values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField}
-        onCompositionChange={form.setComposition} onSaleMode={form.setSaleMode} onTrackStock={form.setTrackStock}
+        onCompositionChange={form.setComposition} onCompositionUpdate={form.updateComposition}
+        onSaleMode={form.setSaleMode} onTrackStock={form.setTrackStock}
         onExpirationMode={form.setExpirationMode} onManageRecipe={() => setIsRecipeModalOpen(true)}
         isEditing={isEditing} productId={productToEdit?.id} onOpenBatches={() => onOpenBatches?.(productToEdit)}
         onBatchSummary={form.setBatchSummary} features={features} onOpenWholesale={() => setIsWholesaleModalOpen(true)} />

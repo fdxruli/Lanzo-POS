@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ProductFormV2 from '../ProductFormV2';
 import PharmacyCompositionEditor from '../rubros/PharmacyCompositionEditor';
 import { activeIngredientRepository } from '../../../../services/pharmacy/activeIngredientRepository';
+import { getDefaultPharmacyBaseUnit } from '../../../../services/pharmacy/pharmacyCatalog';
 
 const laboratoryCatalog = vi.hoisted(() => ({ rows: [] }));
 
@@ -188,6 +189,168 @@ describe('Farmacia - recorrido visual de Etapa 1', () => {
 
     resolveCreate({ id: 'ai-paracetamol', name: 'Paracetamol', isActive: true });
     await waitFor(() => expect(onCompositionChange).toHaveBeenCalledTimes(1));
+  });
+
+  it('preserves pharmacy values and validation errors when the active rubro is selected again', async () => {
+    laboratoryCatalog.rows = [{
+      id: 'lab-alpha',
+      name: 'Laboratorio QA',
+      nameKey: 'laboratorio qa',
+      isActive: true
+    }];
+    const onSave = vi.fn();
+    const onDirtyChange = vi.fn();
+    show({ businessTypes: ['farmacia', 'abarrotes'], onSave, onDirtyChange });
+    openSanitary();
+    selectStandardPresentation();
+    await addIngredient('ai-amoxicilina', 500);
+    fireEvent.change(screen.getByLabelText(/Fracción sanitaria/i), { target: { value: 'IV' } });
+    fireEvent.click(screen.getByLabelText(/Antibiótico sujeto/i));
+    fireEvent.change(screen.getByLabelText('Laboratorio'), { target: { value: 'lab-alpha' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    expect(screen.getByText('No se puede guardar todavía.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Farmacia' }));
+
+    expect(screen.getByText('No se puede guardar todavía.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Forma farmacéutica')).toHaveValue('tablet');
+    expect(screen.getByLabelText('Tipo de envase')).toHaveValue('box');
+    expect(screen.getByLabelText('Cantidad de Amoxicilina')).toHaveValue(500);
+    expect(screen.getByLabelText('Laboratorio')).toHaveValue('lab-alpha');
+    expect(screen.getByLabelText(/Fracción sanitaria/i)).toHaveValue('IV');
+    expect(screen.getByLabelText(/Antibiótico sujeto/i)).toBeChecked();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onDirtyChange).toHaveBeenCalled();
+  });
+
+  it('adds a deferred ingredient to the current composition without restoring edited or removed rows', async () => {
+    let resolveCreate;
+    activeIngredientRepository.list.mockResolvedValueOnce([
+      { id: 'ai-paracetamol', name: 'Paracetamol', isActive: true },
+      { id: 'ai-clavulanato', name: 'Ácido clavulánico', isActive: true }
+    ]);
+    activeIngredientRepository.create.mockReturnValueOnce(new Promise((resolve) => {
+      resolveCreate = resolve;
+    }));
+    const onDirtyChange = vi.fn();
+    show({
+      onDirtyChange,
+      initialDraftValues: {
+        rubroContext: 'farmacia',
+        name: 'Medicamento QA',
+        cost: '15',
+        price: '30',
+        pharmacyKind: 'medicine',
+        sanitaryFraction: 'IV',
+        dosageFormCode: 'tablet',
+        compositionIngredients: [
+          {
+            activeIngredientId: 'legacy-paracetamol',
+            name: 'Paracetamol',
+            amount: '500',
+            unit: 'mg',
+            basisAmount: '1',
+            basisUnit: 'legacy-tableta'
+          },
+          {
+            activeIngredientId: 'legacy-clavulanato',
+            name: 'Ácido clavulánico',
+            amount: '125',
+            unit: 'mg',
+            basisAmount: '1',
+            basisUnit: 'tableta'
+          }
+        ]
+      }
+    });
+    await waitFor(() => expect(screen.getByLabelText('Principio activo').querySelectorAll('option')).toHaveLength(3));
+    fireEvent.click(screen.getByText('Crear un principio activo'));
+    fireEvent.change(screen.getByLabelText('Nombre del nuevo principio activo'), { target: { value: 'Ibuprofeno' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y agregar' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
+
+    fireEvent.change(screen.getByLabelText('Cantidad de Paracetamol'), { target: { value: '650' } });
+    fireEvent.click(screen.getByRole('button', { name: /Quitar Ácido clavulánico/ }));
+    fireEvent.change(screen.getByLabelText('Forma farmacéutica'), { target: { value: 'capsule' } });
+
+    await act(async () => {
+      resolveCreate({ id: 'ai-ibuprofeno-created', name: 'Ibuprofeno', isActive: true });
+    });
+    await waitFor(() => expect(screen.getByLabelText('Cantidad de Ibuprofeno')).toBeInTheDocument());
+
+    expect(screen.getByLabelText('Cantidad de Paracetamol')).toHaveValue(650);
+    expect(screen.queryByLabelText('Cantidad de Ácido clavulánico')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Unidad base de Ibuprofeno')).toHaveValue(getDefaultPharmacyBaseUnit('capsule'));
+    const currentValues = onDirtyChange.mock.calls.at(-1)[1];
+    expect(currentValues.compositionIngredients).toEqual([
+      expect.objectContaining({
+        activeIngredientId: 'legacy-paracetamol',
+        amount: '650',
+        unit: 'mg',
+        basisUnit: 'legacy-tableta'
+      }),
+      expect.objectContaining({
+        activeIngredientId: 'ai-ibuprofeno-created',
+        name: 'Ibuprofeno',
+        basisUnit: getDefaultPharmacyBaseUnit('capsule')
+      })
+    ]);
+  });
+
+  it('deduplicates an ingredient added while a matching catalog create is pending', async () => {
+    let resolveCreate;
+    activeIngredientRepository.list.mockResolvedValueOnce([
+      { id: 'ai-existing-ibuprofen', name: 'Ibuprofeno', isActive: true }
+    ]);
+    activeIngredientRepository.create.mockReturnValueOnce(new Promise((resolve) => {
+      resolveCreate = resolve;
+    }));
+    const onDirtyChange = vi.fn();
+    show({
+      onDirtyChange,
+      initialDraftValues: {
+        rubroContext: 'farmacia',
+        name: 'Medicamento QA',
+        cost: '15',
+        price: '30',
+        pharmacyKind: 'medicine',
+        sanitaryFraction: 'IV',
+        dosageFormCode: 'tablet',
+        compositionIngredients: []
+      }
+    });
+    await waitFor(() => expect(screen.getByLabelText('Principio activo').querySelectorAll('option')).toHaveLength(2));
+    fireEvent.click(screen.getByText('Crear un principio activo'));
+    fireEvent.change(screen.getByLabelText('Nombre del nuevo principio activo'), { target: { value: 'Ibuprofeno' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y agregar' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
+
+    fireEvent.change(screen.getByLabelText('Principio activo'), { target: { value: 'ai-existing-ibuprofen' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar al medicamento' }));
+    await act(async () => {
+      resolveCreate({ id: 'ai-created-ibuprofen', name: 'Ibuprofeno', isActive: true });
+    });
+
+    await waitFor(() => expect(screen.getAllByLabelText('Cantidad de Ibuprofeno')).toHaveLength(1));
+    expect(onDirtyChange.mock.calls.at(-1)[1].compositionIngredients).toEqual([
+      expect.objectContaining({ activeIngredientId: 'ai-existing-ibuprofen', name: 'Ibuprofeno' })
+    ]);
+  });
+
+  it('creates an active ingredient from the keyboard without submitting the product', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    show({ onSave });
+    openSanitary();
+    await waitFor(() => expect(screen.getByLabelText('Principio activo')).toBeEnabled());
+    fireEvent.click(screen.getByText('Crear un principio activo'));
+    const input = screen.getByLabelText('Nombre del nuevo principio activo');
+    fireEvent.change(input, { target: { value: 'Aspirina' } });
+    input.focus();
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByLabelText('Cantidad de Aspirina')).toBeInTheDocument());
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it('unlocks ingredient creation when scope changes during an obsolete request', async () => {

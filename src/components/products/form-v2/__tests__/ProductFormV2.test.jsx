@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import ProductFormV2 from '../ProductFormV2';
 import { queryBatchesByProductIdAndActive } from '../../../../services/database';
 import { findLocalBarcodeConflicts } from '../../../../services/db/products';
@@ -124,6 +125,94 @@ describe('ProductFormV2', () => {
     expect(onDirtyChange).toHaveBeenCalledWith(true, expect.objectContaining({
       description: 'Descripción editada', categoryId: 'hygiene-qa'
     }));
+  });
+
+  it('restores a valid pharmacy draft when pharmacy is not the first active business type', () => {
+    renderForm({
+      activeRubroContext: 'abarrotes',
+      businessTypes: ['abarrotes', 'farmacia'],
+      initialDraftValues: {
+        rubroContext: 'farmacia',
+        name: 'Medicamento recuperado',
+        pharmacyKind: 'medicine',
+        sanitaryFraction: 'IV',
+        isAntibiotic: true,
+        dosageFormCode: 'tablet',
+        packageType: 'box',
+        packageContentAmount: '10',
+        packageContentUnit: 'tableta',
+        compositionIngredients: [{
+          activeIngredientId: 'draft-paracetamol',
+          name: 'Paracetamol',
+          amount: '500',
+          unit: 'mg',
+          basisAmount: '1',
+          basisUnit: 'tableta'
+        }]
+      }
+    });
+
+    expect(screen.getByRole('button', { name: 'Farmacia' })).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('heading', { name: 'Datos farmacéuticos' })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Nombre del producto/i)).toHaveValue('Medicamento recuperado');
+    expect(screen.getByLabelText('Forma farmacéutica')).toHaveValue('tablet');
+    expect(screen.getByLabelText('Cantidad de Paracetamol')).toHaveValue(500);
+    expect(screen.getByLabelText('Tipo de envase')).toHaveValue('box');
+  });
+
+  it('uses a safe active-rubro fallback for legacy drafts without valid context', () => {
+    const onDirtyChange = vi.fn();
+    renderForm({
+      activeRubroContext: 'abarrotes',
+      businessTypes: ['abarrotes', 'farmacia'],
+      onDirtyChange,
+      initialDraftValues: {
+        rubroContext: 'unknown-rubro',
+        name: 'Borrador anterior',
+        pharmacyKind: 'medicine',
+        dosageFormCode: 'tablet',
+        compositionIngredients: [{ activeIngredientId: 'stale', name: 'Principio anterior', amount: '500', unit: 'mg' }],
+        metadata: { pharmacy: { kind: 'medicine' } }
+      }
+    });
+
+    expect(screen.getByRole('button', { name: 'Abarrotes' })).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('heading', { name: 'Forma de venta y abastecimiento' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Forma farmacéutica')).not.toBeInTheDocument();
+    const restoredValues = onDirtyChange.mock.calls.at(-1)[1];
+    expect(restoredValues).toMatchObject({
+      rubroContext: 'abarrotes',
+      name: 'Borrador anterior',
+      pharmacyKind: '',
+      dosageFormCode: '',
+      compositionIngredients: []
+    });
+    expect(restoredValues.metadata?.pharmacy).toBeUndefined();
+  });
+
+  it('keeps an existing product rubro authoritative over a conflicting draft context', () => {
+    renderForm({
+      activeRubroContext: 'farmacia',
+      businessTypes: ['farmacia', 'abarrotes'],
+      productToEdit: {
+        id: 'existing-grocery-product',
+        rubroContext: 'abarrotes',
+        name: 'Producto existente',
+        cost: 5,
+        price: 10
+      },
+      initialDraftValues: {
+        rubroContext: 'farmacia',
+        name: 'Nombre editado',
+        pharmacyKind: 'medicine',
+        dosageFormCode: 'tablet',
+        compositionIngredients: [{ activeIngredientId: 'stale', name: 'Principio anterior', amount: '500', unit: 'mg' }]
+      }
+    });
+
+    expect(screen.getByRole('heading', { name: 'Forma de venta y abastecimiento' })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Nombre del producto/i)).toHaveValue('Nombre editado');
+    expect(screen.queryByLabelText('Forma farmacéutica')).not.toBeInTheDocument();
   });
 
   it('shows a confirmed success when the save callback confirms the write', async () => {
@@ -257,6 +346,53 @@ describe('ProductFormV2', () => {
     expect(screen.getByRole('radio', { name: 'Unidad' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByLabelText(/Unidad de venta/i)).toHaveValue('pza');
     expect(screen.getByLabelText(/Existencia inicial/i)).toHaveValue(0);
+  });
+
+  it('uses destination capabilities when real rubro changes reset specialized defaults', () => {
+    const onDirtyChange = vi.fn();
+    const getFeaturesForRubro = vi.fn((rubro) => ({ hasExpiry: rubro === 'farmacia' }));
+    renderForm({
+      activeRubroContext: 'abarrotes',
+      businessTypes: ['abarrotes', 'farmacia'],
+      features: { hasExpiry: false, getFeaturesForRubro },
+      onDirtyChange
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Farmacia' }));
+
+    expect(getFeaturesForRubro).toHaveBeenCalledWith('farmacia');
+    expect(onDirtyChange.mock.calls.at(-1)[1]).toMatchObject({
+      rubroContext: 'farmacia',
+      expirationMode: 'STRICT'
+    });
+  });
+
+  it('does not submit the main product when Enter is pressed in secondary fields, while buttons keep native activation', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => true);
+    renderForm({
+      activeRubroContext: 'apparel',
+      initialDraftValues: {
+        rubroContext: 'apparel',
+        name: 'Playera QA',
+        price: '200',
+        cost: '100',
+        hasVariants: true,
+        quickVariants: [{ id: 'variant-enter', talla: 'S', color: 'Negro', sku: '', stock: '1', cost: '100', price: '200' }]
+      },
+      onSave
+    });
+
+    const color = screen.getByRole('textbox', { name: 'Color para las nuevas tallas' });
+    color.focus();
+    await user.keyboard('{Enter}');
+    expect(onSave).not.toHaveBeenCalled();
+
+    const preset = screen.getByRole('button', { name: 'XS - L' });
+    preset.focus();
+    await user.keyboard('{Enter}');
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByText('Total pzas: 5')).toBeInTheDocument();
   });
 
   it('opens alerts before focusing an invalid field and supports summary navigation', async () => {

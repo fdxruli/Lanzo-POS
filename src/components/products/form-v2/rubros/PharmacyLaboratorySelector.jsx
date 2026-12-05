@@ -2,24 +2,28 @@ import { useEffect, useMemo, useState } from 'react';
 import { normalizeLaboratoryNameKey } from '../../../../services/pharmacy/laboratoryCatalog';
 import PharmacyLaboratoryManagerModal from './PharmacyLaboratoryManagerModal';
 
-export default function PharmacyLaboratorySelector({ values, onFieldChange, rows = [], loading = false, catalogError = false, identity = '', refresh }) {
+export default function PharmacyLaboratorySelector({
+  values, onFieldChange, rows = [], loading = false, catalogError = false, identity = '', contextKey = '', refresh
+}) {
   const [query, setQuery] = useState('');
   const [managerOpen, setManagerOpen] = useState(false);
   const [managerIdentity, setManagerIdentity] = useState(identity);
+  const [managerContext, setManagerContext] = useState(contextKey);
   const selected = rows.find((row) => row.id === values.laboratoryId || row.clientIds?.includes(values.laboratoryId));
   const queryKey = normalizeLaboratoryNameKey(query);
   const options = useMemo(() => rows.filter((row) => (
     (row.isActive || row.id === selected?.id)
     && (!queryKey || row.nameKey.includes(queryKey) || row.id === selected?.id)
   )), [queryKey, rows, selected?.id]);
-  const managerVisible = managerOpen && managerIdentity === identity;
+  const managerVisible = managerOpen && managerIdentity === identity && managerContext === contextKey;
   const selectionValue = selected?.id || (values.laboratoryId ? '__unavailable__' : (values.laboratory ? '__legacy__' : ''));
 
   useEffect(() => {
     setQuery('');
     setManagerOpen(false);
     setManagerIdentity(identity);
-  }, [identity]);
+    setManagerContext(contextKey);
+  }, [contextKey, identity]);
 
   const choose = (row) => {
     onFieldChange('laboratoryId', row?.id || null);
@@ -51,6 +55,7 @@ export default function PharmacyLaboratorySelector({ values, onFieldChange, rows
     {managerVisible && <PharmacyLaboratoryManagerModal
       show={managerVisible}
       identity={identity}
+      contextKey={contextKey}
       rows={rows}
       loading={loading}
       catalogError={catalogError}

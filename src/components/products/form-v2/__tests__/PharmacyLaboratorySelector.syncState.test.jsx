@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { laboratoryRepository } from '../../../../services/pharmacy/laboratoryRepository';
 
 const catalog = vi.hoisted(() => ({ rows: [], identity: 'tenant-a', refresh: vi.fn() }));
@@ -9,6 +10,7 @@ vi.mock('../../../../services/pharmacy/laboratoryRepository', () => ({
 }));
 
 import PharmacyLaboratorySelector from '../rubros/PharmacyLaboratorySelector';
+import PharmacyLaboratoryManagerModal from '../rubros/PharmacyLaboratoryManagerModal';
 
 const renderSelector = () => render(<PharmacyLaboratorySelector
   values={{ laboratoryId: '', laboratory: '' }} onFieldChange={vi.fn()}
@@ -99,5 +101,147 @@ describe('PharmacyLaboratorySelector sync state', () => {
     expect(screen.getByRole('button', { name: 'Crear y seleccionar' })).toBeEnabled();
     expect(within(screen.getByRole('dialog')).getByText('Lab B')).toBeInTheDocument();
     expect(within(screen.getByRole('dialog')).queryByText('Laboratorio Tenant A')).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])('keeps editing open when a rename conflicts with another %s laboratory', async (duplicateIsActive) => {
+    catalog.rows = [
+      { id: 'selected-lab', name: 'Laboratorio actual', nameKey: 'laboratorio actual', isActive: true, syncStatus: 'synced' },
+      { id: 'duplicate-lab', name: 'Laboratorio destino', nameKey: 'laboratorio destino', isActive: duplicateIsActive, syncStatus: 'synced' }
+    ];
+    const onFieldChange = vi.fn();
+    render(<PharmacyLaboratorySelector
+      values={{ laboratoryId: 'selected-lab', laboratory: 'Laboratorio actual' }}
+      onFieldChange={onFieldChange} rows={catalog.rows} identity={catalog.identity}
+      contextKey="form-a" loading={false} catalogError={false} refresh={catalog.refresh}
+    />);
+    openManager();
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(within(dialog.getByText('Laboratorio actual').closest('li')).getByRole('button', { name: 'Editar' }));
+    const name = screen.getByLabelText('Nombre del laboratorio');
+    fireEvent.change(name, { target: { value: 'Laboratorio destino' } });
+    fireEvent.keyDown(name, { key: 'Enter' });
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Ya existe otro laboratorio con este nombre.');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(name).toHaveValue('Laboratorio destino');
+    expect(laboratoryRepository.update).not.toHaveBeenCalled();
+    expect(laboratoryRepository.create).not.toHaveBeenCalled();
+    expect(onFieldChange).not.toHaveBeenCalled();
+  });
+
+  it('discards an in-flight rename callback when the form context changes', async () => {
+    let resolveUpdate;
+    laboratoryRepository.update.mockReturnValueOnce(new Promise((resolve) => {
+      resolveUpdate = resolve;
+    }));
+    const oldFormSelect = vi.fn();
+    const newFormSelect = vi.fn();
+    const props = {
+      show: true,
+      identity: 'tenant-a',
+      contextKey: 'form-a',
+      rows: [{ id: 'selected-lab', name: 'Laboratorio actual', isActive: true, syncStatus: 'synced' }],
+      selectedId: 'selected-lab',
+      onSelect: oldFormSelect,
+      onClose: vi.fn()
+    };
+    const view = render(<PharmacyLaboratoryManagerModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
+    fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio renombrado' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Guardando…' })).toBeDisabled());
+
+    view.rerender(<PharmacyLaboratoryManagerModal {...props} contextKey="form-b" onSelect={newFormSelect} />);
+    await act(async () => {
+      resolveUpdate({ id: 'selected-lab', name: 'Laboratorio renombrado', isActive: true });
+    });
+
+    expect(oldFormSelect).not.toHaveBeenCalled();
+    expect(newFormSelect).not.toHaveBeenCalled();
+  });
+
+  it('closes a busy manager through Escape, restores focus and scroll, and ignores the late result', async () => {
+    let resolveCreate;
+    laboratoryRepository.create.mockReturnValueOnce(new Promise((resolve) => {
+      resolveCreate = resolve;
+    }));
+    const onFieldChange = vi.fn();
+    document.body.style.overflow = 'scroll';
+    render(<PharmacyLaboratorySelector
+      values={{ laboratoryId: '', laboratory: '' }}
+      onFieldChange={onFieldChange} rows={[]} identity={catalog.identity}
+      contextKey="form-a" loading={false} catalogError={false} refresh={catalog.refresh}
+    />);
+    const manage = screen.getByRole('button', { name: 'Administrar' });
+    manage.focus();
+    openManager();
+    fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio pendiente' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y seleccionar' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
+    expect(document.body.style.overflow).toBe('hidden');
+
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(document.body.style.overflow).toBe('scroll');
+    expect(manage).toHaveFocus();
+
+    await act(async () => {
+      resolveCreate({ id: 'late-lab', name: 'Laboratorio pendiente', isActive: true });
+    });
+    expect(onFieldChange).not.toHaveBeenCalled();
+  });
+
+  it('closes a busy manager when browser Back consumes its history layer', async () => {
+    let resolveCreate;
+    laboratoryRepository.create.mockReturnValueOnce(new Promise((resolve) => {
+      resolveCreate = resolve;
+    }));
+    const onFieldChange = vi.fn();
+    document.body.style.overflow = 'auto';
+    render(<PharmacyLaboratorySelector
+      values={{ laboratoryId: '', laboratory: '' }}
+      onFieldChange={onFieldChange} rows={[]} identity={catalog.identity}
+      contextKey="form-a" loading={false} catalogError={false} refresh={catalog.refresh}
+    />);
+    openManager();
+    fireEvent.change(screen.getByLabelText('Nombre del laboratorio'), { target: { value: 'Laboratorio pendiente' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y seleccionar' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Guardando/i })).toBeDisabled());
+
+    window.history.back();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(document.body.style.overflow).toBe('auto');
+    await act(async () => {
+      resolveCreate({ id: 'back-lab', name: 'Laboratorio pendiente', isActive: true });
+    });
+    expect(onFieldChange).not.toHaveBeenCalled();
+  });
+
+  it('opens and creates a laboratory from Enter without saving the product form', async () => {
+    const user = userEvent.setup();
+    const onFieldChange = vi.fn();
+    laboratoryRepository.create.mockResolvedValueOnce({
+      id: 'keyboard-lab',
+      name: 'Laboratorio de teclado',
+      nameKey: 'laboratorio de teclado',
+      isActive: true
+    });
+    render(<PharmacyLaboratorySelector
+      values={{ laboratoryId: '', laboratory: '' }} onFieldChange={onFieldChange}
+      rows={[]} identity={catalog.identity} contextKey="form-a" loading={false} catalogError={false}
+      refresh={catalog.refresh}
+    />);
+    const manage = screen.getByRole('button', { name: 'Administrar' });
+    manage.focus();
+    await user.keyboard('{Enter}');
+    const name = screen.getByLabelText('Nombre del laboratorio');
+    fireEvent.change(name, { target: { value: 'Laboratorio de teclado' } });
+    name.focus();
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(laboratoryRepository.create).toHaveBeenCalledWith('Laboratorio de teclado'));
+    expect(onFieldChange).toHaveBeenCalledWith('laboratoryId', 'keyboard-lab');
+    expect(onFieldChange).toHaveBeenCalledWith('laboratory', 'Laboratorio de teclado');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 });
