@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createEcommerceCatalogSyncService,
+  ecommerceCatalogSyncServiceInternals,
   ecommerceCatalogSyncDependencyInternals
 } from '../ecommerceCatalogSyncService';
 
@@ -198,7 +199,10 @@ describe('catalog sync recipe inventory dependencies', () => {
       }
     });
     expect(projection.configuration.optionGroups[0].options[0].sourceAvailable).toBe(false);
-    expect(projection.sourceRevision).toBe(`version:${Date.parse(fixture.sauceBatch.updatedAt)}`);
+    expect(projection.sourceRevision).toBe(ecommerceCatalogSyncServiceInternals.normalizeSourceRevision(
+      fixture.product,
+      [...fixture.product[INGREDIENTS_KEY], fixture.potatoBatch, fixture.sauceBatch]
+    ));
     expect(projection.configurationSourceRevision).toMatch(/^configuration:/);
     expect(projection.configurationSourceRevision).not.toBe(projection.sourceRevision);
   });
@@ -251,9 +255,10 @@ describe('catalog sync recipe inventory dependencies', () => {
 
     const first = syncBatch.mock.calls[0][0];
     const second = syncBatch.mock.calls[1][0];
-    expect(second.projections[0].sourceRevision).toBe(
-      `version:${Date.parse(fixture.sauceBatch.updatedAt)}`
-    );
+    expect(second.projections[0].sourceRevision).toBe(ecommerceCatalogSyncServiceInternals.normalizeSourceRevision(
+      fixture.product,
+      [...fixture.product[INGREDIENTS_KEY], fixture.potatoBatch, fixture.sauceBatch]
+    ));
     expect(second.projections[0].sourceRevision).not.toBe(first.projections[0].sourceRevision);
     expect(second.projections[0].configurationSourceRevision).toBe(
       first.projections[0].configurationSourceRevision
