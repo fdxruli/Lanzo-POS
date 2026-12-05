@@ -2,6 +2,7 @@ name: Shared Terminal Device Actor Auth Validation
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     branches:
       - main
     paths:
@@ -22,8 +23,13 @@ on:
       - 'src/store/slices/license/__tests__/sharedDeviceModeRouting.test.js'
       - 'scripts/check-shared-terminal-device-actor-auth.mjs'
       - 'docs/reports/SHARED.TERMINAL.2.DEVICE.ACTOR.AUTH.CUTOVER.md'
+      - 'src/components/dashboard/__tests__/PharmacySanitaryRegister.tenantReadiness.test.jsx'
       - '.github/workflows/shared-terminal-device-actor-auth.yml'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('lanzo-shared-terminal-device-actor-auth-pr-{0}', github.event.pull_request.number) || format('lanzo-shared-terminal-device-actor-auth-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -130,6 +136,23 @@ jobs:
           src/services/storage/__tests__/imageUploadService.actorSession.test.js
           --maxWorkers=4
 
+      - name: Repeat sanitary tenant readiness regression when its test changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_file='src/components/dashboard/__tests__/PharmacySanitaryRegister.tenantReadiness.test.jsx'
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            changed="$(git diff --name-only "$SHARED_TERMINAL_2_PR_BASE_SHA...$SHARED_TERMINAL_2_CANDIDATE_SHA" -- "$test_file")"
+            if [[ -z "$changed" ]]; then
+              echo "Sanitary readiness test unchanged; repeated targeted check not needed."
+              exit 0
+            fi
+          fi
+          for repetition in 1 2 3; do
+            echo "Sanitary tenant readiness repetition $repetition/3"
+            npx vitest run "$test_file" --maxWorkers=1
+          done
+
       - name: Tenant isolation and recovery regression
         run: npx vitest run src/services/tenant/__tests__ src/services/db/__tests__ --maxWorkers=4
 
@@ -165,6 +188,7 @@ jobs:
 
   full-suite-baseline:
     name: Full suite BASE repeated (observational)
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     needs:
       - resolve-pr-base
     env:
@@ -236,6 +260,7 @@ jobs:
 
   full-suite-candidate:
     name: Full suite CANDIDATE repeated (observational)
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -300,7 +325,7 @@ jobs:
 
   differential-regression-gate:
     name: Differential repeated full-suite regression gate
-    if: always()
+    if: ${{ !cancelled() }}
     needs:
       - resolve-pr-base
       - full-suite-baseline
@@ -311,6 +336,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Require non-draft candidate for final comparison
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
+        run: |
+          echo "Full comparison deferred: mark this PR ready for review to run all final checks." >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Draft PR: full comparison not executed; not release-certified."
+          exit 1
       - name: Checkout exact candidate HEAD
         uses: actions/checkout@v4
         with:
@@ -348,7 +379,7 @@ jobs:
           cat differential/full-suite-differential.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload differential evidence
-        if: always()
+        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
         uses: actions/upload-artifact@v4
         with:
           name: shared-terminal-2-full-suite-differential

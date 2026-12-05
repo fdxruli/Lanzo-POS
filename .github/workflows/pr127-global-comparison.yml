@@ -13,6 +13,7 @@ on:
       - '.github/workflows/pr127-global-comparison.yml'
       - 'docs/reports/SHARED.TERMINAL.4.CASH.STATION.FINANCIAL.HANDOFF.md'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     branches:
       - main
     paths:
@@ -25,6 +26,10 @@ on:
       - 'docs/reports/SHARED.TERMINAL.4.CASH.STATION.FINANCIAL.HANDOFF.md'
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('lanzo-pr127-global-comparison-pr-{0}', github.event.pull_request.number) || format('lanzo-pr127-global-comparison-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -34,6 +39,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      - name: Require non-draft candidate for final comparison
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
+        run: |
+          echo "Full comparison deferred: mark this PR ready for review to run all final checks." >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Draft PR: full comparison not executed; not release-certified."
+          exit 1
       - name: Checkout PR head
         uses: actions/checkout@v4
         with:
@@ -43,7 +54,7 @@ jobs:
       - name: Checkout main base
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || 'main' }}
           path: main
 
       - name: Setup Node
@@ -115,7 +126,7 @@ jobs:
             --output comparison/global-comparison.json
 
       - name: Upload normalized comparison
-        if: always()
+        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
         uses: actions/upload-artifact@v4
         with:
           name: pr127-global-comparison-${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
