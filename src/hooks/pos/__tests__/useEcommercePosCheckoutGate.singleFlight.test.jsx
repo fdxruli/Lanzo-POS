@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => {
     getRemoteState: vi.fn(),
     findSale: vi.fn(),
     cancelRemote: vi.fn(),
+    persistMetadata: vi.fn().mockResolvedValue(true),
     updateConversion: vi.fn((orderId, status, values = {}) => {
       state.updateOrder(orderId, {
         ecommerceConversionStatus: status,
@@ -73,6 +74,7 @@ vi.mock('../../../services/ecommerce/ecommercePosConversionService', () => ({
   getEcommerceActorIdentity: vi.fn(() => 'admin:device'),
   getEcommerceClaimIdentity: vi.fn(() => 'claim-1'),
   getEcommercePosConversionRemoteState: (...args) => mocks.getRemoteState(...args),
+  persistEcommerceCheckoutMetadata: (...args) => mocks.persistMetadata(...args),
   recoverEcommercePosConversion: (...args) => mocks.recoverConversion(...args),
   updateEcommerceConversionState: (...args) => mocks.updateConversion(...args)
 }));

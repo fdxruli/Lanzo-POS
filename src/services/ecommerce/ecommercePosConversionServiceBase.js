@@ -1,5 +1,6 @@
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
+import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { db, STORES } from '../db/dexie';
 import { SALE_STATUS } from '../sales/financialStats';
 import { salesCloudCashierService } from '../salesCloud/salesCloudCashierService';
@@ -126,8 +127,13 @@ export const getEcommerceClaimIdentity = (order = {}) => {
 };
 
 export const getEcommerceActorIdentity = (state = useAppStore.getState()) => {
+  const runtimeActor = actorRuntimeController.getState?.();
+  if (runtimeActor?.status === 'granted' && runtimeActor.actorKey) return runtimeActor.actorKey;
   const staff = state.currentStaffUser || {};
-  const actorId = staff.id || staff.staff_user_id || staff.user_id || staff.username || 'device';
+  const admin = state.currentAdminUser || {};
+  const actorId = staff.id || staff.staff_user_id || staff.user_id || staff.username
+    || (state.currentDeviceRole === 'admin' ? admin.id : null)
+    || 'device';
   return `${state.currentDeviceRole || 'none'}:${actorId}`;
 };
 
@@ -371,9 +377,103 @@ export const updateEcommerceConversionState = (orderId, status, values = {}) => 
   if (!order || order.origin !== 'ecommerce') return null;
 
   const patch = createEcommerceConversionPatch(status, values);
-  activeOrders.updateOrder(orderId, patch);
-  return useActiveOrders.getState().activeOrders.get(orderId) || { ...order, ...patch };
+  const expectedAttemptId = values.ecommerceConversionAttemptId
+    || values.ecommerceCheckoutLockAttemptId
+    || values.ecommerceCanonicalCheckoutAttemptId
+    || order.ecommerceConversionAttemptId
+    || null;
+  const expectedActorIdentity = values.ecommerceConversionActorIdentity
+    || values.ecommerceCheckoutLockActorIdentity
+    || order.ecommerceConversionActorIdentity
+    || null;
+
+  if (order.isLockedForCheckout === true
+    && (!expectedAttemptId
+      || expectedAttemptId !== order.ecommerceConversionAttemptId
+      || !expectedActorIdentity
+      || expectedActorIdentity !== order.ecommerceConversionActorIdentity
+      || expectedActorIdentity !== getEcommerceActorIdentity())) {
+    return null;
+  }
+
+  const updated = typeof activeOrders.updateEcommerceCheckoutState === 'function'
+    ? activeOrders.updateEcommerceCheckoutState(orderId, patch, {
+      expectedAttemptId,
+      expectedActorIdentity
+    })
+    : (activeOrders.updateOrder(orderId, patch), useActiveOrders.getState().activeOrders.get(orderId));
+  if (!updated) return null;
+
+  // Keep the operational conversion state beside the durable checkout row.
+  // Economic fields are excluded from this patch and remain owned by FIN01.
+  void persistEcommerceCheckoutMetadata(orderId, expectedAttemptId).catch((error) => {
+    console.warn('[Ecommerce checkout] No se pudo persistir el estado operativo del intento:', error?.name || error?.code || 'LOCAL_PERSISTENCE_FAILED');
+  });
+
+  return useActiveOrders.getState().activeOrders.get(orderId) || updated;
 };
+
+export async function persistEcommerceCheckoutMetadata(orderId, expectedAttemptId = null) {
+  const order = useActiveOrders.getState().activeOrders.get(orderId);
+  if (!order || order.origin !== 'ecommerce') return false;
+  const attemptId = expectedAttemptId || order.ecommerceConversionAttemptId || null;
+  const actorIdentity = order.ecommerceConversionActorIdentity || null;
+  if (!attemptId || !actorIdentity || actorIdentity !== getEcommerceActorIdentity()) return false;
+
+  const ecommercePatch = Object.fromEntries(Object.entries(order).filter(([key, value]) => (
+    key.startsWith('ecommerce') && value !== undefined
+  )));
+  const sales = db.table(STORES.SALES);
+  return db.transaction('rw', sales, async () => {
+    const durable = await sales.get(orderId);
+    if (!durable
+      || durable.origin !== 'ecommerce'
+      || durable.ecommerceLicenseIdentity !== order.ecommerceLicenseIdentity
+      || durable.ecommerceOrderId !== order.ecommerceOrderId
+      || durable.checkoutAttemptId !== order.checkoutAttemptId
+      || durable.ecommerceConversionAttemptId !== attemptId
+      || durable.ecommerceConversionActorIdentity !== actorIdentity) return false;
+    await sales.update(orderId, ecommercePatch);
+    return true;
+  });
+}
+
+export async function getEcommerceFinancialIntent(order = {}) {
+  const conversionKey = order.ecommerceCheckoutSnapshot?.ecommerceConversionKey
+    || getEcommerceConversionKey(order.ecommerceOrderId);
+  if (!conversionKey) return null;
+  const intent = await db.table(STORES.FINANCIAL_INTENTS)
+    .where('idempotencyKey')
+    .equals(conversionKey)
+    .first();
+  if (!intent) return null;
+
+  const sale = intent.requestPayload?.sale || {};
+  const metadata = sale.metadata && typeof sale.metadata === 'object' ? sale.metadata : {};
+  if (intent.operationType !== 'sale.cashier'
+    && intent.operationType !== 'sale.cashier_inventory'
+    && intent.operationType !== 'sale.credit') {
+    return { blocked: true, code: 'ECOMMERCE_FINANCIAL_INTENT_TYPE_MISMATCH' };
+  }
+  if (metadata.ecommerceConversionKey !== conversionKey
+    || String(metadata.ecommerceOrderId || sale.ecommerce_order_id || '') !== String(order.ecommerceOrderId || '')
+    || String(sale.local_sale_id || sale.id || '') !== String(order.id || '')) {
+    return { blocked: true, code: 'ECOMMERCE_FINANCIAL_INTENT_IDENTITY_MISMATCH' };
+  }
+
+  try {
+    const actor = actorRuntimeController.capture('pos');
+    if (intent.originActorKey !== actor.actorKey
+      || intent.originTenantOpaqueId !== actor.tenant?.opaqueId
+      || intent.originTenantDatabaseName !== actor.tenant?.databaseName) {
+      return { blocked: true, code: 'ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH' };
+    }
+  } catch {
+    return { blocked: true, code: 'ECOMMERCE_FINANCIAL_INTENT_OWNER_UNAVAILABLE' };
+  }
+
+  return intent;
+}
 
 export async function finalizeEcommerceConversionLocally({ orderId, saleId } = {}) {
   const order = useActiveOrders.getState().activeOrders.get(orderId);
@@ -527,38 +627,29 @@ const releaseVerifiedAttemptWithoutSale = async ({ order, orderId, status, remot
     });
   }
 
-  if (remote?.conversionStatus === 'reserved') {
-    const cancellation = await cancelEcommercePosConversionRemote({
-      order,
-      reason: `recovery_${status}`
-    });
-    if (cancellation.success === false) {
-      return markSaleVerificationPending({
-        orderId,
-        code: cancellation.code || ECOMMERCE_REMOTE_RESERVATION_RELEASE_FAILED,
-        message: cancellation.message || 'No se pudo liberar la reserva remota de conversión.'
-      });
-    }
-  } else if (remote?.conversionStatus !== 'idle') {
-    return markSaleVerificationPending({ orderId });
+  if (status === ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING
+    && order.ecommerceCheckoutLifecycleVersion === 1
+    && !order.ecommercePaymentConfirmedAt
+    && remote?.conversionStatus === 'reserved'
+    && remote.claimOwned === true
+    && remote.claimValid === true
+    && isSameRemoteReservation(order, remote)) {
+    return { success: true, recoveredStatus: status, prepayment: true, changed: false };
   }
-
-  await unlockLocalOrder(orderId);
-  updateEcommerceConversionState(orderId, ECOMMERCE_CONVERSION_STATUS.ERROR, {
-    ecommerceConvertedSaleId: null,
-    ecommerceCheckoutGateStatus: 'blocked',
-    ecommerceRemoteConversionStatus: 'idle',
-    ecommerceCheckoutSnapshot: null,
-    ecommerceConversionAttemptId: null,
-    ecommerceConversionActorIdentity: null,
-    ecommerceCheckoutLockAttemptId: null,
-    ecommerceCheckoutLockActorIdentity: null,
-    ecommerceConversionError: {
-      code: 'PROCESS_INTERRUPTED_BEFORE_SALE',
-      message: 'Se comprobó que el intento no creó una venta. Puedes volver a intentarlo.'
-    }
+  if (status === ECOMMERCE_CONVERSION_STATUS.VALIDATING
+    && order.ecommerceCheckoutLifecycleVersion === 1
+    && !order.ecommercePaymentConfirmedAt) {
+    return { success: true, recoveredStatus: status, prepayment: true, changed: false };
+  }
+  return markSaleVerificationPending({
+    orderId,
+    code: remote?.claimValid === false
+      ? 'ECOMMERCE_PREPAYMENT_RESERVATION_EXPIRED'
+      : ECOMMERCE_SALE_VERIFICATION_PENDING,
+    message: remote?.claimValid === false
+      ? 'La reserva expiró, pero eso no confirma que el cobro no se haya enviado. El pedido permanece protegido para verificación.'
+      : SALE_VERIFICATION_PENDING_MESSAGE
   });
-  return { success: true, recoveredStatus: ECOMMERCE_CONVERSION_STATUS.ERROR, changed: true };
 };
 
 export async function retryEcommerceConversionConfirmation({ orderId } = {}) {
@@ -639,7 +730,7 @@ export async function retryEcommerceConversionConfirmation({ orderId } = {}) {
   return { ...result, saleId };
 }
 
-export async function recoverEcommercePosConversion({ orderId } = {}) {
+export async function recoverEcommercePosConversion({ orderId, allowPreparedFirstDispatch = false } = {}) {
   const order = useActiveOrders.getState().activeOrders.get(orderId);
   if (!order || order.origin !== 'ecommerce') {
     return { success: false, code: 'ECOMMERCE_DRAFT_NOT_FOUND' };
@@ -664,6 +755,65 @@ export async function recoverEcommercePosConversion({ orderId } = {}) {
 
   if (!recoverableStatuses.includes(status) && !hasReservationRecoveryPending) {
     return { success: true, recoveredStatus: status, changed: false };
+  }
+
+  const financialIntent = await getEcommerceFinancialIntent(order);
+  if (financialIntent?.blocked) {
+    return markSaleVerificationPending({
+      orderId,
+      code: financialIntent.code || 'ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH',
+      message: 'La intención FIN01 pertenece a otro actor o identidad. El pedido permanece protegido para su operador autorizado.'
+    });
+  }
+  if (financialIntent) {
+    const preparedWithoutDispatch = financialIntent.status === 'PREPARED'
+      && Number(financialIntent.dispatchAttemptCount || 0) === 0;
+    if (preparedWithoutDispatch && !allowPreparedFirstDispatch) {
+      return {
+        success: true,
+        recoveredStatus: status,
+        financialIntentStatus: financialIntent.status,
+        needsExplicitRecovery: true,
+        changed: false
+      };
+    }
+
+    if (['PREPARED', 'DISPATCHING', 'PENDING_RECEIPT', 'COMPLETED', 'BLOCKED', 'CONFLICT'].includes(financialIntent.status)) {
+      try {
+        const actorHandle = actorRuntimeController.capture('pos');
+        const { recoverFinancialIntent } = await import('../financial/financialIntentRecovery');
+        const financialRecovery = await recoverFinancialIntent({
+          intentId: financialIntent.id,
+          licenseKey: getLicenseKey(useAppStore.getState().licenseDetails),
+          actorHandle
+        });
+        actorHandle.assertCurrent('pos');
+        const projectedSale = await findEcommerceSale({
+          orderId: order.ecommerceOrderId,
+          conversionKey: order.ecommerceCheckoutSnapshot?.ecommerceConversionKey
+            || getEcommerceConversionKey(order.ecommerceOrderId)
+        });
+        if (projectedSale) {
+          const remote = await getEcommercePosConversionRemoteState({ order });
+          return moveRecoveredSaleToConfirmationPending({ orderId, saleId: projectedSale.id, remote });
+        }
+        return markSaleVerificationPending({
+          orderId,
+          code: ['BLOCKED', 'CONFLICT'].includes(financialIntent.status)
+            ? financialIntent.lastProtocolCode || 'FINANCIAL_INTENT_REVIEW_REQUIRED'
+            : 'ECOMMERCE_FINANCIAL_RECEIPT_PENDING',
+          message: financialRecovery?.outcome === 'receipt_processing'
+            ? 'FIN01 informa que el cobro sigue en proceso. El pedido permanece protegido; vuelve a verificar el recibo.'
+            : 'FIN01 conserva el intento, pero no hay una venta local confirmada. El pedido permanece protegido; no se iniciará otro cobro.'
+        });
+      } catch (error) {
+        return markSaleVerificationPending({
+          orderId,
+          code: error?.code || 'ECOMMERCE_FINANCIAL_RECOVERY_UNAVAILABLE',
+          message: 'No se pudo verificar el intento FIN01. El pedido y su reserva permanecen protegidos.'
+        });
+      }
+    }
   }
 
   const remote = await getEcommercePosConversionRemoteState({ order });

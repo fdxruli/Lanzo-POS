@@ -375,6 +375,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                     isCloudCash: data.isCloudCash,
                     isCloudCashReadOnly: data.isCloudCashReadOnly,
                     activeOrderId: data.activeOrderId,
+                    paymentModalOwner: data.paymentModalOwner,
                     tableName: currentOrder?.tableData || '',
                     features
                 }}

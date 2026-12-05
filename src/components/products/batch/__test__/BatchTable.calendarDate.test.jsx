@@ -39,8 +39,8 @@ describe('lot expiry calendar identity', () => {
 
     expect(screen.getAllByText('31/12/2027')).toHaveLength(2);
     expect(screen.getAllByText(`Ingreso del ${new Date(createdAt).toLocaleDateString('es-MX')}`)).toHaveLength(2);
-    expect(screen.getByText('27')).toBeInTheDocument();
-    expect(screen.getByText('10')).toBeInTheDocument();
+    expect(screen.getAllByText('27')).toHaveLength(2); // Físicas y disponibles.
+    expect(screen.getAllByText('10')).toHaveLength(2);
     expect(screen.getByText('$45.00')).toBeInTheDocument();
     expect(screen.getByText('$55.00')).toBeInTheDocument();
     expect(screen.getByText('Proveedor jabón')).toBeInTheDocument();
@@ -55,7 +55,8 @@ describe('lot expiry calendar identity', () => {
     const product = { id: 'general', name: 'Producto general', price: 20 };
     render(<BatchTable {...props(product, [{ id: 'general-batch', stock: 1, expiryDate }])} />);
 
-    expect(screen.getByText('Fecha no registrada')).toBeInTheDocument();
+    const expectedLabel = expiryDate ? 'Fecha no válida' : 'Fecha no registrada';
+    expect(screen.getByText(expectedLabel, { selector: '.batch-expiry-status' })).toBeInTheDocument();
   });
 
   it('shows the manufacturer lot code and clearly marks expired medicine as unavailable for sale', () => {
@@ -81,7 +82,7 @@ describe('lot expiry calendar identity', () => {
     }])} />);
 
     expect(screen.getByText('Vencido · no disponible para venta')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Editar Ingreso del/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Editar Lote fabricante/ })).toBeDisabled();
   });
 
   it('shows a Cloud snake-case expiry and its current status without product expiry flags', () => {
@@ -113,13 +114,13 @@ describe('lot expiry calendar identity', () => {
     const { rerender } = render(<BatchTable {...props(medicine, [{ id: 'lot-missing', stock: 1,
       expiryDate: null }], { hasExpiry: false, hasLots: false })} />);
     expect(screen.getAllByText('Fecha no registrada')).toHaveLength(2);
-    expect(screen.getByText('Estado de caducidad')).toBeInTheDocument();
+    expect(screen.getByLabelText('Estado de caducidad: Fecha no registrada')).toBeInTheDocument();
 
     const general = { id: 'general', name: 'Producto general', price: 20 };
     rerender(<BatchTable {...props(general, [{ id: 'general-lot', stock: 1, expiryDate: '2026-12-01' }],
       { hasExpiry: false, hasLots: false })} />);
     expect(screen.queryByText('Caducidad')).not.toBeInTheDocument();
-    expect(screen.queryByText('Estado de caducidad')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Estado de caducidad/)).not.toBeInTheDocument();
   });
 
   it.each([360, 390, 1280])('shows the manufacturer identity and empty state at %ipx viewport width', (width) => {
@@ -133,6 +134,6 @@ describe('lot expiry calendar identity', () => {
 
     expect(screen.getByText('Lote fabricante VI-EMPTY-IDENTITY-2026')).toBeVisible();
     expect(screen.getByText('Sin existencias')).toBeVisible();
-    expect(screen.getByRole('button', { name: /^Editar Ingreso del/ }).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: /^Editar Lote fabricante/ }).disabled).toBe(false);
   });
 });

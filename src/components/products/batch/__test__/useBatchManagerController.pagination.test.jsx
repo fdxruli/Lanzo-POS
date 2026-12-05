@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
   searchProductsInDB: vi.fn(),
   refreshData: vi.fn(),
   saveBatch: vi.fn(),
-  showMessageModal: vi.fn()
+  showMessageModal: vi.fn(),
+  showInputPromptModal: vi.fn(),
+  deleteBatch: vi.fn(),
+  adjustInventoryValue: vi.fn()
 }));
 
 vi.mock('../../../../hooks/useDebounce', () => ({ useDebounce: (value) => value }));
@@ -30,7 +33,7 @@ vi.mock('../../../../services/products/productRepository', () => ({
   productRepository: {
     saveProduct: vi.fn(),
     saveBatch: mocks.saveBatch,
-    deleteBatch: vi.fn()
+    deleteBatch: mocks.deleteBatch
   }
 }));
 vi.mock('../../../../services/products/productMapper', () => ({
@@ -45,16 +48,17 @@ vi.mock('../../../../services/inventoryMovement', () => ({
   loadBatchesForManager: mocks.loadBatchesForManager,
   loadNextBatchManagerPage: mocks.loadNextBatchManagerPage
 }));
-vi.mock('../../../../services/products/batchManagerQueries', () => ({
-  BATCH_MANAGER_PAGE_SIZE: 50
-}));
+vi.mock('../../../../services/products/batchManagerQueries', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, BATCH_MANAGER_PAGE_SIZE: 50 };
+});
 vi.mock('../../../../store/useStatsStore', () => ({
-  useStatsStore: (selector) => selector({ adjustInventoryValue: vi.fn() })
+  useStatsStore: (selector) => selector({ adjustInventoryValue: mocks.adjustInventoryValue })
 }));
 vi.mock('../../../../services/Logger', () => ({
   default: { error: vi.fn() }
 }));
-vi.mock('../../../common/InputPromptModal', () => ({ showInputPromptModal: vi.fn() }));
+vi.mock('../../../common/InputPromptModal', () => ({ showInputPromptModal: mocks.showInputPromptModal }));
 
 import { useBatchManagerController } from '../hooks/useBatchManagerController';
 
@@ -69,7 +73,7 @@ const emptySummary = (totalRecords = 0) => ({
 });
 
 const snapshot = (id, options = {}) => ({
-  items: [{ id, productId: options.productId || 'product-a' }],
+  items: options.items || [{ id, productId: options.productId || 'product-a', ...(options.item || {}) }],
   nextCursor: options.nextCursor ?? null,
   hasMore: options.hasMore ?? false,
   requestedLimit: 50,
@@ -100,9 +104,14 @@ const renderController = (initialProductId = 'product-a') => renderHook(
 describe('useBatchManagerController pagination', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.loadBatchesForManager.mockResolvedValue(snapshot('batch-1'));
     mocks.loadData.mockResolvedValue(null);
     mocks.searchProductsInDB.mockResolvedValue([]);
     mocks.saveBatch.mockResolvedValue({ success: true });
+    mocks.deleteBatch.mockResolvedValue({ success: true });
+    mocks.refreshData.mockResolvedValue(undefined);
+    mocks.showInputPromptModal.mockResolvedValue('');
+    mocks.adjustInventoryValue.mockResolvedValue(undefined);
   });
 
   afterEach(() => cleanup());
@@ -156,6 +165,31 @@ describe('useBatchManagerController pagination', () => {
     expect(result.current.hasMore).toBe(false);
   });
 
+  it('descarta una búsqueda tardía cuando el comerciante ya escribió otro término', async () => {
+    const oldSearch = deferred();
+    const newSearch = deferred();
+    mocks.searchProductsInDB.mockImplementation((term) => (
+      term === 'cam' ? oldSearch.promise : newSearch.promise
+    ));
+    const { result } = renderController();
+    act(() => result.current.updateSearchTerm('cam'));
+    await waitFor(() => expect(mocks.searchProductsInDB).toHaveBeenCalledWith('cam'));
+
+    act(() => result.current.updateSearchTerm('camisa'));
+    await waitFor(() => expect(mocks.searchProductsInDB).toHaveBeenCalledWith('camisa'));
+    await act(async () => {
+      newSearch.resolve([{ id: 'new-result', name: 'Camisa' }]);
+      await newSearch.promise;
+    });
+    await act(async () => {
+      oldSearch.resolve([{ id: 'old-result', name: 'Camión' }]);
+      await oldSearch.promise;
+    });
+
+    expect(result.current.filteredProducts.map(({ id }) => id)).toEqual(['new-result']);
+    expect(result.current.searchStatus).toBe('results');
+  });
+
   it('convierte dos clics rápidos en una sola consulta efectiva', async () => {
     const nextRequest = deferred();
     mocks.loadBatchesForManager.mockResolvedValue(snapshot('batch-2', {
@@ -198,7 +232,7 @@ describe('useBatchManagerController pagination', () => {
       }
     });
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
     let saveResult;
     await act(async () => {
@@ -214,7 +248,7 @@ describe('useBatchManagerController pagination', () => {
   it('confirma el registro local de una identidad en cero sin afirmar que cambió el stock', async () => {
     mocks.loadBatchesForManager.mockResolvedValue(snapshot('batch-empty'));
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
     await act(async () => {
       await result.current.handleSaveBatch({
@@ -229,7 +263,7 @@ describe('useBatchManagerController pagination', () => {
     mocks.loadBatchesForManager.mockResolvedValue(snapshot('batch-new'));
     mocks.saveBatch.mockResolvedValue({ success: true, response: { success: true } });
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
     await act(async () => {
       await result.current.handleSaveBatch({
@@ -246,7 +280,7 @@ describe('useBatchManagerController pagination', () => {
     mocks.loadBatchesForManager.mockResolvedValue(snapshot('batch-pending'));
     mocks.saveBatch.mockResolvedValueOnce({ success: true, pending: true });
     const { result } = renderController();
-    await waitFor(() => expect(result.current.selectedProduct.id).toBe('product-a'));
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
 
     await act(async () => {
       await result.current.handleSaveBatch({
@@ -264,5 +298,329 @@ describe('useBatchManagerController pagination', () => {
       });
     });
     expect(mocks.showMessageModal).toHaveBeenLastCalledWith('Error: Nube rechazó el lote.');
+  });
+
+  it('mantiene el resumen visible y evita repetir la mutación si falla el refresco posterior', async () => {
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot('batch-before', { totalRecords: 3 }))
+      .mockRejectedValueOnce(new Error('lectura temporalmente indisponible'));
+    mocks.refreshData.mockRejectedValue(new Error('catálogo no disponible'));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+
+    let saveResult;
+    await act(async () => {
+      saveResult = await result.current.handleSaveBatch({
+        id: 'batch-persisted', productId: 'product-a', stock: 4, cost: 3, price: 8
+      });
+    });
+
+    expect(saveResult).toMatchObject({ success: true, refreshFailed: true });
+    expect(result.current.batchLoadError).toBe('refresh');
+    expect(result.current.totalCount).toBe(3);
+    expect(result.current.productBatches.map((batch) => batch.id)).toEqual(['batch-before']);
+    expect(mocks.saveBatch).toHaveBeenCalledTimes(1);
+    expect(mocks.showMessageModal).toHaveBeenLastCalledWith(expect.stringContaining('no registres el mismo lote otra vez'));
+  });
+
+  it('bloquea una edición PRO abierta en versión 5 si el refresco ya muestra versión 6 y más stock', async () => {
+    const openedBatch = {
+      id: 'batch-pro-versioned', productId: 'product-a', stock: 4, committedStock: 0,
+      cost: 5, price: 12, serverVersion: 5, isActive: true, status: 'active',
+      createdAt: '2026-10-01T00:00:00.000Z'
+    };
+    const newerBatch = { ...openedBatch, stock: 9, serverVersion: 6 };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(openedBatch.id, { items: [openedBatch] }))
+      .mockResolvedValueOnce(snapshot(newerBatch.id, { items: [newerBatch] }));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+
+    act(() => { expect(result.current.handleEditBatch(openedBatch)).toBe(true); });
+    await act(async () => { await result.current.refreshBatches(); });
+    expect(result.current.productBatches[0]).toMatchObject({ serverVersion: 6, stock: 9 });
+    expect(result.current.batchToEdit).toBe(openedBatch);
+
+    let saveResult;
+    await act(async () => {
+      saveResult = await result.current.handleSaveBatch({
+        id: openedBatch.id, productId: 'product-a', stock: 4, committedStock: 0,
+        cost: 5, price: 12
+      }, null, true);
+    });
+
+    expect(saveResult).toBe(false);
+    expect(mocks.saveBatch).not.toHaveBeenCalled();
+    expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
+    expect(result.current.batchToEdit).toBe(openedBatch);
+    expect(mocks.showMessageModal).toHaveBeenLastCalledWith(expect.stringContaining('cambió desde que abriste'));
+  });
+
+  it('bloquea una edición Free si cambia el stock del snapshot abierto, aunque no exista serverVersion', async () => {
+    const openedBatch = {
+      id: 'batch-free', productId: 'product-a', stock: 4, committedStock: 0,
+      cost: 5, price: 12, isActive: true, status: 'active'
+    };
+    const newerBatch = { ...openedBatch, stock: 7 };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(openedBatch.id, { items: [openedBatch] }))
+      .mockResolvedValueOnce(snapshot(newerBatch.id, { items: [newerBatch] }));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+
+    act(() => { expect(result.current.handleEditBatch(openedBatch)).toBe(true); });
+    await act(async () => { await result.current.refreshBatches(); });
+
+    await act(async () => {
+      await expect(result.current.handleSaveBatch({
+        id: openedBatch.id, productId: 'product-a', stock: 4, committedStock: 0,
+        cost: 5, price: 12
+      }, null, true)).resolves.toBe(false);
+    });
+
+    expect(mocks.saveBatch).not.toHaveBeenCalled();
+    expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
+    expect(mocks.showMessageModal).toHaveBeenLastCalledWith(expect.stringContaining('cambió desde que abriste'));
+  });
+
+  it('mantiene la referencia original de la edición cuando el lote no cambió', async () => {
+    const openedBatch = {
+      id: 'batch-unchanged', productId: 'product-a', stock: 4, committedStock: 0,
+      cost: 5, price: 12, serverVersion: 5, isActive: true, status: 'active',
+      createdAt: '2026-10-01T00:00:00.000Z'
+    };
+    const refreshedBatch = { ...openedBatch };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(openedBatch.id, { items: [openedBatch] }))
+      .mockResolvedValueOnce(snapshot(refreshedBatch.id, { items: [refreshedBatch] }));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+    act(() => { expect(result.current.handleEditBatch(openedBatch)).toBe(true); });
+
+    await act(async () => {
+      await expect(result.current.handleSaveBatch({
+        id: openedBatch.id, productId: 'product-a', stock: 6, committedStock: 0,
+        cost: 7, price: 12
+      }, null, true)).resolves.toMatchObject({ success: true });
+    });
+
+    const [, saveOptions] = mocks.saveBatch.mock.calls[0];
+    expect(saveOptions.existingBatch).toBe(openedBatch);
+    expect(saveOptions.existingBatch.serverVersion).toBe(5);
+    expect(mocks.showMessageModal).toHaveBeenLastCalledWith(expect.stringContaining('Existencias 4 → 6'));
+  });
+
+  it('rechaza el guardado si el lote se archivó mientras estaba abierto el editor', async () => {
+    const openedBatch = {
+      id: 'batch-archived-during-edit', productId: 'product-a', stock: 4,
+      cost: 5, price: 12, serverVersion: 5, isActive: true, status: 'active'
+    };
+    const archivedBatch = {
+      ...openedBatch, stock: 0, serverVersion: 6, isActive: false,
+      isArchived: true, status: 'archived', deletedAt: '2026-12-04T00:00:00.000Z'
+    };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(openedBatch.id, { items: [openedBatch] }))
+      .mockResolvedValueOnce(snapshot(archivedBatch.id, { items: [archivedBatch] }));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+    act(() => { expect(result.current.handleEditBatch(openedBatch)).toBe(true); });
+    await act(async () => { await result.current.refreshBatches(); });
+
+    await act(async () => {
+      await expect(result.current.handleSaveBatch({
+        id: openedBatch.id, productId: 'product-a', stock: 4,
+        cost: 5, price: 12
+      }, null, true)).resolves.toBe(false);
+    });
+
+    expect(mocks.saveBatch).not.toHaveBeenCalled();
+    expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
+    expect(mocks.showMessageModal).toHaveBeenLastCalledWith(expect.stringContaining('ya no está disponible'));
+  });
+
+  it('bloquea dos activaciones de archivo mientras espera la nota y conserva el ajuste de merma', async () => {
+    const notePrompt = deferred();
+    mocks.showInputPromptModal.mockReturnValue(notePrompt.promise);
+    const batch = {
+      id: 'batch-with-stock', productId: 'product-a', stock: 2, cost: 5,
+      notes: 'Original', isActive: true
+    };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [batch] }))
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [{ ...batch, isActive: false, status: 'archived' }] }));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+
+    let first;
+    let second;
+    act(() => {
+      first = result.current.handleDeleteBatch(batch);
+      second = result.current.handleDeleteBatch(batch);
+    });
+
+    expect(mocks.showInputPromptModal).toHaveBeenCalledTimes(1);
+    expect(result.current.isArchiving).toBe(true);
+    await act(async () => {
+      notePrompt.resolve('conteo físico');
+      await first;
+      await second;
+    });
+
+    expect(mocks.deleteBatch).toHaveBeenCalledTimes(1);
+    expect(mocks.deleteBatch).toHaveBeenCalledWith(expect.objectContaining({
+      id: batch.id,
+      stock: 0,
+      status: 'archived',
+      notes: expect.stringContaining('MERMA')
+    }));
+    expect(mocks.adjustInventoryValue).toHaveBeenCalledWith(-10);
+    expect(result.current.isArchiving).toBe(false);
+  });
+
+  it.each([
+    ['cero', 0, null, null],
+    ['negativo', -2, 'CORRECCIÓN DE DESCUADRE', 10]
+  ])('preserva el archivo de stock %s sin cambiar la regla contable', async (_name, stock, expectedNote, adjustment) => {
+    const batch = {
+      id: `batch-${stock}`, productId: 'product-a', stock, cost: 5, notes: '', isActive: true
+    };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [batch] }))
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [{ ...batch, isActive: false, status: 'archived' }] }));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+
+    await act(async () => {
+      await result.current.handleDeleteBatch(batch);
+    });
+
+    expect(mocks.deleteBatch).toHaveBeenCalledWith(expect.objectContaining({ stock: 0, status: 'archived' }));
+    if (expectedNote) expect(mocks.deleteBatch.mock.calls[0][0].notes).toContain(expectedNote);
+    else expect(mocks.deleteBatch.mock.calls[0][0].notes).toBe('');
+    if (adjustment === null) expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
+    else expect(mocks.adjustInventoryValue).toHaveBeenCalledWith(adjustment);
+  });
+
+  it.each([
+    ['Free/local-only', true, 0],
+    ['PRO/cloud', false, -10]
+  ])('blocks duplicate archive/edit on a stale %s snapshot and restores only after a successful refresh', async (_plan, archivedLocalOnly, expectedAdjustment) => {
+    const batch = {
+      id: 'batch-archived-once', productId: 'product-a', stock: 2, cost: 5,
+      notes: '', isActive: true
+    };
+    mocks.deleteBatch.mockResolvedValue({ success: true, archivedLocalOnly });
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(batch.id, { items: [batch] }))
+      .mockRejectedValueOnce(new Error('refresh after archive failed'));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+
+    await act(async () => { await result.current.handleDeleteBatch(batch); });
+    expect(result.current.isBatchSnapshotStale).toBe(true);
+    expect(mocks.deleteBatch).toHaveBeenCalledTimes(1);
+    if (expectedAdjustment === 0) expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
+    else expect(mocks.adjustInventoryValue).toHaveBeenCalledTimes(1);
+
+    let repeatedArchiveResult;
+    act(() => {
+      repeatedArchiveResult = result.current.handleDeleteBatch(batch);
+      expect(result.current.handleEditBatch(batch)).toBe(false);
+      expect(result.current.openNewBatchModal()).toBe(false);
+    });
+    await expect(repeatedArchiveResult).resolves.toBe(false);
+    expect(mocks.deleteBatch).toHaveBeenCalledTimes(1);
+    expect(mocks.adjustInventoryValue).toHaveBeenCalledTimes(expectedAdjustment === 0 ? 0 : 1);
+    expect(mocks.showInputPromptModal).toHaveBeenCalledTimes(1);
+
+    const authoritativeRefresh = deferred();
+    mocks.loadBatchesForManager.mockReturnValueOnce(authoritativeRefresh.promise);
+    let refreshRequest;
+    act(() => { refreshRequest = result.current.refreshBatches(); });
+    expect(result.current.isBatchSnapshotStale).toBe(true);
+    await act(async () => {
+      await expect(result.current.handleDeleteBatch(batch)).resolves.toBe(false);
+      expect(result.current.handleEditBatch(batch)).toBe(false);
+    });
+
+    const archivedBatch = { ...batch, stock: 0, isActive: false, status: 'archived' };
+    const otherActiveBatch = { id: 'batch-still-active', productId: 'product-a', stock: 1, cost: 2, isActive: true };
+    await act(async () => {
+      authoritativeRefresh.resolve(snapshot(batch.id, {
+        items: [archivedBatch, otherActiveBatch], totalRecords: 2
+      }));
+      await refreshRequest;
+    });
+
+    expect(result.current.isBatchSnapshotStale).toBe(false);
+    expect(result.current.handleEditBatch(batch)).toBe(false);
+    await expect(result.current.handleDeleteBatch(batch)).resolves.toBe(false);
+    expect(result.current.handleEditBatch(otherActiveBatch)).toBe(true);
+    expect(mocks.deleteBatch).toHaveBeenCalledTimes(1);
+    expect(mocks.adjustInventoryValue).toHaveBeenCalledTimes(expectedAdjustment === 0 ? 0 : 1);
+  });
+
+  it('blocks writes over the prior snapshot after a save whose refresh fails', async () => {
+    const priorBatch = { id: 'batch-before', productId: 'product-a', stock: 2, cost: 4, isActive: true };
+    mocks.loadBatchesForManager
+      .mockResolvedValueOnce(snapshot(priorBatch.id, { items: [priorBatch] }))
+      .mockRejectedValueOnce(new Error('refresh after save failed'));
+    mocks.saveBatch.mockResolvedValue({ success: true });
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+
+    await act(async () => {
+      await result.current.handleSaveBatch({
+        id: 'batch-new', productId: 'product-a', stock: 1, cost: 2, price: 8
+      });
+    });
+
+    expect(result.current.isBatchSnapshotStale).toBe(true);
+    expect(result.current.handleEditBatch(priorBatch)).toBe(false);
+    await expect(result.current.handleDeleteBatch(priorBatch)).resolves.toBe(false);
+    expect(result.current.openNewBatchModal()).toBe(false);
+    await expect(result.current.handleSaveBatch({
+      id: 'another-new-batch', productId: 'product-a', stock: 1, cost: 2, price: 8
+    })).resolves.toBe(false);
+    expect(mocks.saveBatch).toHaveBeenCalledTimes(1);
+
+    mocks.loadBatchesForManager.mockResolvedValueOnce(snapshot(priorBatch.id, {
+      items: [priorBatch, { id: 'batch-new', productId: 'product-a', stock: 1, cost: 2 }],
+      totalRecords: 2
+    }));
+    await act(async () => { await result.current.refreshBatches(); });
+
+    expect(result.current.isBatchSnapshotStale).toBe(false);
+    expect(result.current.handleEditBatch(priorBatch)).toBe(true);
+    expect(mocks.saveBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves loaded rows and summary after a later page fails', async () => {
+    mocks.loadBatchesForManager.mockResolvedValue(snapshot('batch-first', {
+      hasMore: true,
+      nextCursor: { sortValue: 3, id: 'batch-first' },
+      totalRecords: 51
+    }));
+    mocks.loadNextBatchManagerPage.mockRejectedValueOnce(new Error('page failed'));
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasMore).toBe(true));
+
+    await act(async () => { await result.current.loadMoreBatches(); });
+
+    expect(result.current.batchLoadError).toBe('next');
+    expect(result.current.productBatches.map((batch) => batch.id)).toEqual(['batch-first']);
+    expect(result.current.totalCount).toBe(51);
+    expect(result.current.hasMore).toBe(true);
+  });
+
+  it('no interpreta un error de carga inicial como historial vacío', async () => {
+    mocks.loadBatchesForManager.mockRejectedValueOnce(new Error('db offline'));
+    const { result } = renderController();
+
+    await waitFor(() => expect(result.current.batchLoadError).toBe('initial'));
+    expect(result.current.hasBatchSummary).toBe(false);
+    expect(result.current.productBatches).toEqual([]);
+    expect(result.current.totalCount).toBe(0);
   });
 });

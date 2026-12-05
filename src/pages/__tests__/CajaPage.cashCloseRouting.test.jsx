@@ -38,7 +38,8 @@ vi.mock('../../services/utils', () => ({
 vi.mock('../../services/dataTransfer', () => ({
   downloadBackupSmart: vi.fn(),
   BACKUP_ABORT_REASON: 'aborted',
-  BACKUP_WARNING_BLOB_PERF: 'blob-performance'
+  BACKUP_WARNING_BLOB_PERF: 'blob-performance',
+  BACKUP_WARNING_PARTIAL_COVERAGE: 'PARTIAL_COVERAGE'
 }));
 vi.mock('../../services/backup/backupManager', () => ({
   backupManager: { backup: vi.fn().mockResolvedValue({ success: true }) }
@@ -104,7 +105,7 @@ vi.mock('../../components/caja/sections', () => ({
   CajaSectionTabs: () => null
 }));
 
-import CajaPage, { isCashSessionOwnedByActor } from '../CajaPage';
+import CajaPage, { getCashCloseBackupFailureMessage, isCashSessionOwnedByActor } from '../CajaPage';
 import { backupManager } from '../../services/backup/backupManager';
 import { uploadBackup } from '../../services/googleDriveService';
 
@@ -281,6 +282,53 @@ describe('CajaPage cash close routing', () => {
         })
       );
     });
+  });
+
+  it('keeps the financial close confirmed and gives the supported action for a locked backup', async () => {
+    backupManager.backup.mockRejectedValue(Object.assign(new Error('BACKUP_SESSION_LOCKED'), {
+      code: 'BACKUP_SESSION_LOCKED'
+    }));
+
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+
+    await waitFor(() => {
+      expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+      expect(fixtures.showMessage).toHaveBeenCalledWith(
+        expect.stringContaining('El cierre de caja se confirmó; el respaldo local no se completó (BACKUP_SESSION_LOCKED). Desbloquea la copia local con su PIN en Ajustes > Respaldos'),
+        expect.any(Function),
+        expect.objectContaining({
+          type: 'warning',
+          title: 'Cierre confirmado; revisar respaldo'
+        })
+      );
+    });
+  });
+
+  it('reports partial backup coverage while preserving the completed cash close', async () => {
+    backupManager.backup.mockResolvedValue({ success: true, warnings: ['PARTIAL_COVERAGE'] });
+
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+
+    await waitFor(() => {
+      expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+      expect(fixtures.showMessage).toHaveBeenCalledWith(
+        expect.stringContaining('Respaldo local generado con cobertura parcial'),
+        expect.any(Function),
+        expect.objectContaining({
+          type: 'warning',
+          title: 'Cierre confirmado; revisar respaldo'
+        })
+      );
+    });
+  });
+
+  it('maps backup permission failures to the supported recovery path', () => {
+    expect(getCashCloseBackupFailureMessage({ code: 'BACKUP_PERMISSION_REQUIRED' }))
+      .toContain('Concede de nuevo el permiso de la carpeta local en Ajustes > Respaldos');
   });
 
   it('reports Drive upload success separately when cleanup remains pending after cash close', async () => {

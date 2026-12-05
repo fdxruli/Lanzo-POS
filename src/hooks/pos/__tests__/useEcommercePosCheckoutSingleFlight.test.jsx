@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -172,22 +173,25 @@ describe('useEcommercePosCheckoutSingleFlight', () => {
     expect(mocks.state.activeOrders.get(orderB.id)).toEqual(orderB);
   });
 
-  it('ignores clicks silently while payment is already pending', async () => {
+  it('routes a pending payment through the guarded prepayment recovery path', async () => {
     setOrder({
       ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
       isLockedForCheckout: true
     });
-    const checkout = { handleInitiateCheckout: vi.fn() };
+    const checkout = { handleInitiateCheckout: vi.fn().mockResolvedValue({ success: true, resumed: true }) };
     const { result } = renderHook(() => useEcommercePosCheckoutSingleFlight({ checkout }));
 
-    await expect(result.current.handleInitiateCheckout()).resolves.toEqual({
-      success: true,
-      ignored: true,
-      code: 'ECOMMERCE_CHECKOUT_ALREADY_ACTIVE'
+    await expect(result.current.handleInitiateCheckout()).resolves.toEqual({ success: true, resumed: true });
+    expect(checkout.handleInitiateCheckout).toHaveBeenCalledWith({
+      expectedOrderId: 'ecom-order-a',
+      expectedOrigin: 'ecommerce'
     });
-
-    expect(checkout.handleInitiateCheckout).not.toHaveBeenCalled();
-    expect(mocks.state.updateOrder).not.toHaveBeenCalled();
+    expect(mocks.state.updateOrder).toHaveBeenNthCalledWith(1, 'ecom-order-a', {
+      ecommerceCheckoutInitiationStatus: 'starting'
+    });
+    expect(mocks.state.updateOrder).toHaveBeenNthCalledWith(2, 'ecom-order-a', {
+      ecommerceCheckoutInitiationStatus: null
+    });
   });
 
   it('preserves the canonical contention path for a lock owned elsewhere', async () => {

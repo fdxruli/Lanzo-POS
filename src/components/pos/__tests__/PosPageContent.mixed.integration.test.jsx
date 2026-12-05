@@ -26,6 +26,7 @@ vi.mock('../../../hooks/pos/usePosCheckout', () => ({
   usePosCheckout: ({ modal }) => ({
     handleInitiateCheckout: () => modal.openModal('payment'),
     handleProcessOrder: fixture.confirm,
+    getPaymentModalOwner: () => null,
     isCurrentPaymentAttempt: () => true
   })
 }));
@@ -102,7 +103,7 @@ it('preserves the two tenders from the Farmacia POS and disables a selected mixe
       { method: 'cash', amount: '50', receivedAmount: '60', changeAmount: '10' },
       { method: 'card', amount: '100', receivedAmount: '100', changeAmount: '0' }
     ]
-  }));
+  }), null);
   act(() => useAppStore.setState({ licenseDetails: { ...license, features: { ...license.features, cloud_sales_inventory: false } } }));
   expect(screen.queryByRole('button', { name: 'Mixto' })).toBeNull();
 });
@@ -143,5 +144,5 @@ it('sends only electronic tenders and rejects an invalid total', async () => {
       { method: 'card', amount: '100', receivedAmount: '100', changeAmount: '0' },
       { method: 'transfer', amount: '50', receivedAmount: '50', changeAmount: '0' }
     ]
-  }));
+  }), null);
 });
