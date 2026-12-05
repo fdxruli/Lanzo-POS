@@ -41,6 +41,23 @@ for (const migration of [storeInboxFunctionMigration, storeInboxGrantMigration])
     encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
   });
 }
+const ecommerceOrderManagementMigration = await readFile(resolve(root,
+  'supabase/migrations/20260710174725_ecom_rpc_2_order_management.sql'), 'utf8');
+const markOrderSeenStart = ecommerceOrderManagementMigration.indexOf(
+  'create or replace function public.ecommerce_admin_mark_order_seen(');
+assert.ok(markOrderSeenStart >= 0, 'Canonical ecommerce mark-seen RPC definition must exist');
+const markOrderSeenSource = ecommerceOrderManagementMigration.slice(markOrderSeenStart);
+const markOrderSeenDelimiter = markOrderSeenSource.match(/\bas (\$\w*\$)/i)?.[1];
+assert.ok(markOrderSeenDelimiter, 'Canonical ecommerce mark-seen RPC delimiter must exist');
+const markOrderSeenDefinitionEnd = markOrderSeenSource.indexOf(markOrderSeenDelimiter + ';');
+assert.ok(markOrderSeenDefinitionEnd >= 0, 'Canonical ecommerce mark-seen RPC definition must be complete');
+const markOrderSeenDefinition = markOrderSeenSource.slice(0, markOrderSeenDefinitionEnd + markOrderSeenDelimiter.length + 1);
+execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-c', `${markOrderSeenDefinition}
+alter function public.ecommerce_admin_mark_order_seen(text,text,text,uuid,text) owner to postgres;
+revoke all on function public.ecommerce_admin_mark_order_seen(text,text,text,uuid,text) from public;
+grant execute on function public.ecommerce_admin_mark_order_seen(text,text,text,uuid,text) to anon, authenticated;`], {
+  encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+});
 const storeInboxSqlContract = JSON.parse(psql(['-c', `select jsonb_build_object(
   'adminListOrders', (select jsonb_build_object(
     'sourceHash', md5(p.prosrc), 'owner', pg_get_userbyid(p.proowner),
@@ -55,6 +72,20 @@ const storeInboxSqlContract = JSON.parse(psql(['-c', `select jsonb_build_object(
   'fulfillmentSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
     where p.oid = 'private.ecommerce_order_fulfillment_terminal_v1(text)'::regprocedure),
   'errorSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_orders_error_v1(text,text,jsonb)'::regprocedure),
+  'markOrderSeen', (select jsonb_build_object(
+    'sourceHash', md5(p.prosrc), 'owner', pg_get_userbyid(p.proowner),
+    'securityDefiner', p.prosecdef,
+    'emptySearchPath', coalesce(p.proconfig @> array['search_path=""'], false),
+    'anonExecute', has_function_privilege('anon', p.oid, 'EXECUTE'),
+    'authenticatedExecute', has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+    from pg_catalog.pg_proc p
+    where p.oid = 'public.ecommerce_admin_mark_order_seen(text,text,text,uuid,text)'::regprocedure),
+  'markOrderSeenAuthorizationSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_orders_authorize_v1(text,text,text,text,text)'::regprocedure),
+  'markOrderSeenBroadcastSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.broadcast_ecommerce_order_change_v1(uuid,uuid,text,text)'::regprocedure),
+  'markOrderSeenErrorSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
     where p.oid = 'private.ecommerce_orders_error_v1(text,text,jsonb)'::regprocedure))::text` ]));
 assert.deepEqual(storeInboxSqlContract, {
   adminListOrders: {
@@ -67,7 +98,18 @@ assert.deepEqual(storeInboxSqlContract, {
   },
   authorizationSourceHash: 'c4523685ca44ee2e0e7279e947e4e272',
   fulfillmentSourceHash: 'c881ec6f63caa3507970ad9c98fd3ebf',
-  errorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c'
+  errorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c',
+  markOrderSeen: {
+    sourceHash: '238204bcc711dfb3f6af15162ff56604',
+    owner: 'postgres',
+    securityDefiner: true,
+    emptySearchPath: true,
+    anonExecute: true,
+    authenticatedExecute: true
+  },
+  markOrderSeenAuthorizationSourceHash: 'c4523685ca44ee2e0e7279e947e4e272',
+  markOrderSeenBroadcastSourceHash: 'd8a47b0b4f22f0667dc55719580f8570',
+  markOrderSeenErrorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c'
 }, 'Store inbox and its authorization dependencies must match effective Production SQL');
 
 const policy = JSON.parse(psql(['-c', `select jsonb_build_object(
@@ -86,6 +128,8 @@ const rpcSql = (name, args) => {
   switch (name) {
     case 'ecommerce_admin_list_orders':
       return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${auth[3]},${sqlQuote(args.p_status)},${Number(args.p_limit || 50)},${Number(args.p_offset || 0)})::text`;
+    case 'ecommerce_admin_mark_order_seen':
+      return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
     case 'ecommerce_admin_accept_order':
       return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
     case 'ecommerce_admin_get_order':
