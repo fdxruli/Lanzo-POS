@@ -141,6 +141,14 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
     compositionIngredients,
     compositionTouched: true
   })), []);
+  const updateComposition = useCallback((updateValues) => {
+    if (typeof updateValues !== 'function') return;
+    setValues((previous) => {
+      const next = updateValues(previous);
+      if (!next || typeof next !== 'object' || next === previous) return previous;
+      return { ...next, compositionTouched: true };
+    });
+  }, []);
   const setSaleMode = useCallback((saleMode) => setValues((previous) => {
     const nextSaleMode = saleMode === 'bulk' ? 'bulk' : (saleMode === 'fractioned' ? 'fractioned' : 'unit');
     const currentUnit = previous.unit || 'pza';
@@ -195,20 +203,32 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
       return { ...previous, cost: unitCost, margin: nextMargin };
     });
   }, [values.conversionFactor?.factor, values.conversionFactor?.purchaseCost, values.price, values.saleMode]);
-  const changeRubro = useCallback((nextRubro) => {
+  const changeRubro = useCallback((nextRubro, destinationCapabilities = capabilities) => {
     const nextNormalizedRubro = normalizeProductRubro(nextRubro);
-    const defaults = getProductFormDefaults({ activeRubro: nextNormalizedRubro, capabilities, productToEdit });
-    setValues((previous) => ({
-      ...defaults,
-      ...previous,
-      rubroContext: nextNormalizedRubro,
-      saleMode: nextNormalizedRubro === 'verduleria/fruteria' ? defaults.saleMode : previous.saleMode,
-      saleType: defaults.saleType,
-      unit: nextNormalizedRubro === 'verduleria/fruteria' ? defaults.unit : previous.unit,
-      restaurantType: defaults.restaurantType,
-      trackStock: productToEdit ? previous.trackStock : defaults.trackStock
-    }));
-  }, [capabilities, productToEdit]);
+    if (nextNormalizedRubro === normalizedRubro) return;
+    const defaults = getProductFormDefaults({
+      activeRubro: nextNormalizedRubro,
+      capabilities: destinationCapabilities,
+      productToEdit
+    });
+    setValues((previous) => {
+      const sharedFields = [
+        'id', 'name', 'barcode', 'categoryId', 'description', 'image', 'imagePreview',
+        'imageUploadSource', 'imageRemoved', 'cost', 'price', 'margin'
+      ];
+      const sharedValues = Object.fromEntries(sharedFields
+        .filter((field) => Object.prototype.hasOwnProperty.call(previous, field))
+        .map((field) => [field, previous[field]]));
+      return {
+        ...defaults,
+        ...sharedValues,
+        id: previous.id || defaults.id,
+        rubroContext: nextNormalizedRubro
+      };
+    });
+    setErrors({ fieldErrors: {}, globalErrors: [] });
+    setSaveOutcome(null);
+  }, [capabilities, normalizedRubro, productToEdit]);
   const changeCost = useCallback((cost) => setValues((previous) => ({
     ...previous, cost,
     margin: getProductMarginError(previous.margin) ? previous.margin : formatProductSaleMargin(cost, previous.price)
@@ -430,5 +450,5 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
       submitInFlightRef.current = false;
     }
   }, [effectiveProductToEdit, getDefaults, isSaving, markClean, normalizedRubro, onSave, payload, productToEdit, values]);
-  return { values, errors, isSaving, isDirty, saveOutcome, barcodeMatches, barcodeLookupFailed, cloudBarcodeConflict, setField, setFields, setComposition, setSaleMode, setProduceSaleMode, setRestaurantType, setBatchSummary, setTrackStock, setExpirationMode, changeRubro, changeCost, changePrice, changeMargin, setImage, payload, submit };
+  return { values, errors, isSaving, isDirty, saveOutcome, barcodeMatches, barcodeLookupFailed, cloudBarcodeConflict, setField, setFields, setComposition, updateComposition, setSaleMode, setProduceSaleMode, setRestaurantType, setBatchSummary, setTrackStock, setExpirationMode, changeRubro, changeCost, changePrice, changeMargin, setImage, payload, submit };
 }

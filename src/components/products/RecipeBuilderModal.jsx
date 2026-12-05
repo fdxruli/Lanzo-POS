@@ -173,7 +173,7 @@ export default function RecipeBuilderModal({
 
   if (!show) return null;
 
-  return <div className="modal recipe-modal-overlay" style={{ display: 'flex', zIndex: 'var(--z-modal-overlay)' }}>
+  return <div className="modal recipe-modal-overlay" data-product-form-prevent-submit style={{ display: 'flex', zIndex: 'var(--z-modal-overlay)' }}>
     <section ref={dialogRef} className="modal-content recipe-modal" role="dialog" aria-modal="true" aria-labelledby="recipe-modal-title" onKeyDown={handleKeyDown}>
       <header className="recipe-header">
         <div>

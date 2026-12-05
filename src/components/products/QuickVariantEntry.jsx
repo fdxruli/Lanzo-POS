@@ -156,7 +156,7 @@ export default function QuickVariantEntry({ basePrice, baseCost, onVariantsChang
     : {};
 
   return (
-    <div className="quick-variant-container">
+    <div className="quick-variant-container" data-product-form-prevent-submit>
 
       {/* HEADER & TOOLS */}
       <div className="qv-header">

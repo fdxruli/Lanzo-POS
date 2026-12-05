@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { showMessageModal } from '../../services/utils';
 import { useDismissibleHistoryLayer } from '../../hooks/useDismissibleHistoryLayer';
 import './WholesaleManagerModal.css';
@@ -67,7 +67,7 @@ export default function WholesaleManagerModal({ show, onClose, tiers, onSave, ba
   if (!show) return null;
 
   return (
-    <div className="ui-modal ui-modal--high wholesale-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="wholesale-modal-title">
+    <div className="ui-modal ui-modal--high wholesale-modal-overlay" data-product-form-prevent-submit role="dialog" aria-modal="true" aria-labelledby="wholesale-modal-title">
       <div className="ui-modal__content ui-modal__content--md wholesale-modal">
         <header className="ui-modal__header">
           <div>
