@@ -9,7 +9,7 @@ import react from '@vitejs/plugin-react';
 
 const root = process.cwd();
 const fixtureRoot = resolve(root, 'scripts/qa/financial-checkout/ecommerce-pos');
-const output = resolve(process.env.LOY_R3_INTEGRATION_EVIDENCE || '/tmp/lanzo-loy-r3-ecommerce-pos');
+const output = resolve(process.env.LOY_R4_INTEGRATION_EVIDENCE || '/tmp/lanzo-loy-r4-ecommerce-pos');
 const dist = join(output, 'site');
 const database = process.env.PGDATABASE || 'pr338_integrated_fixture';
 const psqlBin = process.env.PSQL_BIN;
@@ -46,6 +46,8 @@ const quoteAuth = (args) => [
 const rpcSql = (name, args) => {
   const auth = quoteAuth(args);
   switch (name) {
+    case 'ecommerce_admin_list_orders':
+      return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${auth[3]},${sqlQuote(args.p_status)},${Number(args.p_limit || 50)},${Number(args.p_offset || 0)})::text`;
     case 'ecommerce_admin_accept_order':
       return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
     case 'ecommerce_admin_get_order':
@@ -97,6 +99,21 @@ const safeRpcCall = (name, args) => ({
   saleId: args.p_request?.sale?.id || args.p_sale_id || null,
   ecommerceOrderId: args.p_request?.sale?.ecommerce_order_id || args.p_request?.sale?.metadata?.ecommerceOrderId || null
 });
+const sensitiveEvidenceKeys = /(?:token|secret|password|credential|authorization|fingerprint|cookie|licensekey|sessionid)/i;
+const fixtureCredentials = ['lab-admin-session', 'lab-device-token-a', 'lab-license-a'];
+const sanitizeEvidenceValue = (value) => {
+  if (Array.isArray(value)) return value.map(sanitizeEvidenceValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value)
+      .filter(([key]) => !sensitiveEvidenceKeys.test(key.replace(/[^a-z0-9]/gi, '')))
+      .map(([key, nested]) => [key, sanitizeEvidenceValue(nested)]));
+  }
+  if (typeof value !== 'string') return value;
+  return fixtureCredentials.reduce((safe, credential) => safe.replaceAll(credential, '[REDACTED]'), value)
+    .replace(/\bBearer\s+[A-Za-z0-9._~-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g, '[REDACTED]');
+};
+const serializeSafeEvidence = (value) => JSON.stringify(sanitizeEvidenceValue(value), null, 2);
 const rpcCalls = [];
 let armedTransportFailure = null;
 let server;
@@ -249,7 +266,7 @@ server = createServer(async (request, response) => {
       }
       return writeJson(response, { data: call.response, error: null });
     }
-    const file = url.pathname === '/' ? '/index.html' : url.pathname;
+    const file = assets.includes(url.pathname) ? url.pathname : '/index.html';
     if (!assets.includes(file)) return response.writeHead(404).end();
     response.writeHead(200, { 'content-type': contentTypes[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
     response.end(await readFile(join(dist, file)));
@@ -274,9 +291,26 @@ const waitFor = async (predicate, label, timeout = 15000) => {
 };
 const callsFor = (name) => rpcCalls.filter((call) => call.name === name);
 const orderIdFor = (suffix) => `ef000000-0000-4000-8000-00000000012${suffix}`;
+const orderCustomerFor = (suffix) => ({
+  '1': 'cancel', '2': 'escape', '3': 'reload', '4': 'sale', '5': 'pending', '6': 'finalize'
+})[suffix.slice(-1)];
 const clickPrepare = async (page, suffix) => {
   const targetOrderId = orderIdFor(suffix.slice(-1));
-  await page.getByRole('button', { name: `Aceptar y preparar pedido ${suffix}` }).click();
+  if (new URL(page.url()).pathname !== '/pedidos-online') {
+    await page.goto(`${origin}/pedidos-online`);
+  }
+  await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`) }).click();
+  await page.getByRole('dialog').waitFor({ state: 'visible' });
+  const acceptOrder = page.getByRole('button', { name: 'Aceptar pedido' });
+  if (await acceptOrder.count()) {
+    await acceptOrder.click();
+    await page.getByRole('button', { name: 'Confirmar aceptación' }).click();
+  }
+  const prepareOrder = page.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
+  const reopenPrepared = page.getByRole('button', { name: 'Abrir en Punto de Venta' });
+  if (await prepareOrder.count()) await prepareOrder.click();
+  else await reopenPrepared.click();
+  await waitFor(() => new URL(page.url()).pathname === '/', 'Store order opened in POS');
   await waitFor(async () => page.evaluate((expectedId) => {
     const active = globalThis.loyR3POS?.getCurrentOrder();
     return active?.ecommerceOrderId === expectedId && active?.ecommerceDraftStatus === 'prepared';
@@ -306,7 +340,7 @@ const evidence = {
   business: policy.business,
   fin01ActiveProtocol: policy.protocol,
   server: 'PostgreSQL 17 disposable loopback; Store RPC, financial negotiation, legacy FIN01 writer and receipt served by the actual SQL functions.',
-  ui: 'Actual PosPage, usePos, PosPageContent, EcommercePosConversionPanel and PaymentModal; confirmation callback and sales/FIN01 services are unmocked.',
+  ui: 'Actual EcommerceOrdersPage and EcommerceOrdersRuntime for Store acceptance and preparation; then PosPage, usePos, PosPageContent, EcommercePosConversionPanel and PaymentModal. Confirmation, ownership, receipt, finalization and sales/FIN01 services are unmocked.',
   status: 'NOT RUN',
   steps: []
 };
@@ -319,7 +353,7 @@ try {
   await context.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
   await context.route((url) => url.origin !== origin, (route) => route.abort());
   page = await context.newPage();
-  await page.goto(origin);
+  await page.goto(`${origin}/pedidos-online`);
   await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), 'fixture boot');
   assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
 
@@ -396,13 +430,29 @@ try {
   assert.equal(resumedOrder.activeOrder.checkoutAttemptId, beforeReload.activeOrder.checkoutAttemptId);
   assert.equal(Number(resumedOrder.activeOrder.items?.[0]?.price), 10);
   assert.equal(Number(resumedOrder.activeOrder.items?.[0]?.quantity), 1);
-  await page.getByRole('button', { name: 'Reanudar cobro' }).waitFor({ state: 'visible' });
+  const resumeCheckout = page.getByRole('button', { name: 'Reanudar cobro' });
+  await resumeCheckout.waitFor({ state: 'visible' });
   assert.equal(callsFor('pos_execute_financial_operation_v1').length, firstWriterCount);
-  evidence.steps.push({ name: 'durable prepayment reload and recovery entry visible', status: 'PASS', beforeReload: beforeReload.activeOrder, afterReload: resumedOrder.activeOrder });
+  const conversionsBeforeResume = callsFor('ecommerce_begin_pos_conversion').length;
+  await resumeCheckout.click();
+  await page.locator('#payment-modal').waitFor({ state: 'visible', timeout: 15000 });
+  assert.equal((await page.locator('#payment-total').innerText()).replace(/[^0-9.]/g, ''), '10');
+  const reopenedOrder = await readUiEvidence();
+  assert.equal(reopenedOrder.activeOrder.id, beforeReload.activeOrder.id);
+  assert.equal(reopenedOrder.activeOrder.ecommerceOrderId, beforeReload.activeOrder.ecommerceOrderId);
+  assert.equal(reopenedOrder.activeOrder.ecommerceClaimIdentity, beforeReload.activeOrder.ecommerceClaimIdentity);
+  assert.equal(reopenedOrder.activeOrder.ecommerceConversionAttemptId, beforeReload.activeOrder.ecommerceConversionAttemptId);
+  assert.equal(reopenedOrder.activeOrder.ecommerceCanonicalCheckoutAttemptId, beforeReload.activeOrder.ecommerceCanonicalCheckoutAttemptId);
+  assert.equal(reopenedOrder.activeOrder.checkoutAttemptId, beforeReload.activeOrder.checkoutAttemptId);
+  assert.equal(reopenedOrder.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey,
+    beforeReload.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey);
+  assert.equal(callsFor('ecommerce_begin_pos_conversion').length, conversionsBeforeResume);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, firstWriterCount);
+  evidence.steps.push({ name: 'same prepayment checkout resumed after reload', status: 'PASS', beforeReload: beforeReload.activeOrder,
+    afterReload: resumedOrder.activeOrder, reopened: reopenedOrder.activeOrder });
 
-  const saleOrderId = orderIdFor('4');
-  const productBefore = JSON.parse(psql(['-c', "select jsonb_build_object('stock',stock,'committed',committed_stock)::text from public.pos_products where id='loy-r3-product-sale'"]));
-  await openPayment(page, '124');
+  const saleOrderId = orderIdFor('3');
+  const productBefore = JSON.parse(psql(['-c', "select jsonb_build_object('stock',stock,'committed',committed_stock)::text from public.pos_products where id='loy-r3-product-reload'"]));
   const preSaleWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
   await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 20000 });
@@ -410,7 +460,7 @@ try {
   await waitFor(() => psql(['-c', `select (
     (select status = 'consumed' from public.ecommerce_order_inventory_reservations where order_id='${saleOrderId}')
     and (select status = 'converted_to_sale' and pos_conversion_status = 'completed' from public.ecommerce_orders where id='${saleOrderId}')
-    and (select committed_stock = 0 from public.pos_products where id='loy-r3-product-sale')
+    and (select committed_stock = 0 from public.pos_products where id='loy-r3-product-reload')
   )`]) === 't', 'durable conversion finalization');
   const saleEvidence = JSON.parse(psql(['-c', `select jsonb_build_object(
     'sales',(select count(*) from public.pos_sales where license_id='00000000-0000-0000-0000-000000000001' and id='ecom-${saleOrderId}'),
@@ -421,13 +471,13 @@ try {
     'changeAmount',(select change_amount from public.pos_sale_payments where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
     'cashMovements',(select count(*) from public.pos_cash_movements where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
     'cashAmount',(select sum(amount) from public.pos_cash_movements where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
-    'stock',(select stock from public.pos_products where id='loy-r3-product-sale'),
-    'committed',(select committed_stock from public.pos_products where id='loy-r3-product-sale'),
+    'stock',(select stock from public.pos_products where id='loy-r3-product-reload'),
+    'committed',(select committed_stock from public.pos_products where id='loy-r3-product-reload'),
     'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id='${saleOrderId}'),
     'reservationCreatedEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id='${saleOrderId}' and transition='reserved'),
     'reservationConsumedEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id='${saleOrderId}' and transition='consumed'),
     'movements',(select count(*) from public.pos_inventory_movements where sale_id='ecom-${saleOrderId}'),
-    'saleEvents',(select count(*) from public.pos_sync_events where entity_id='loy-r3-product-sale' and metadata->>'transition'='consumed'),
+    'saleEvents',(select count(*) from public.pos_sync_events where entity_id='loy-r3-product-reload' and metadata->>'transition'='consumed'),
     'orderStatus',(select status from public.ecommerce_orders where id='${saleOrderId}'),
     'conversionStatus',(select pos_conversion_status from public.ecommerce_orders where id='${saleOrderId}'),
     'operationCount',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${saleOrderId}' and operation_type='sale.cashier_inventory'))::text` ]));
@@ -468,7 +518,7 @@ try {
     financialReceipt, writerCalls: callsFor('pos_execute_financial_operation_v1').filter((call) => call.ecommerceOrderId === saleOrderId) });
 
   const finalizeOrderId = orderIdFor('6');
-  await page.evaluate(() => globalThis.loyR3POS.acceptAndPrepare('ef000000-0000-4000-8000-000000000126'));
+  await clickPrepare(page, '126');
   await page.getByRole('button', { name: 'Resolver inventario' }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Resolver inventario' }).click();
   const finalizeCheckout = page.getByRole('button', { name: 'Cobrar pedido' });
@@ -512,7 +562,7 @@ try {
     writerCountBefore: finalizeWriterBefore, writerCountAfter: callsFor('pos_execute_financial_operation_v1').length });
 
   const pendingOrderId = orderIdFor('5');
-  await page.evaluate(() => globalThis.loyR3POS.acceptAndPrepare('ef000000-0000-4000-8000-000000000125'));
+  await clickPrepare(page, '125');
   await page.getByRole('button', { name: 'Resolver inventario' }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Resolver inventario' }).click();
   const pendingCheckout = page.getByRole('button', { name: 'Cobrar pedido' });
@@ -559,18 +609,18 @@ try {
 
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
   evidence.status = 'PASS';
-  await writeFile(join(output, 'loy-r3-ecommerce-pos.json'), JSON.stringify(evidence, null, 2));
-  process.stdout.write(`LOY-FIX-R3 integrated PostgreSQL POS acceptance PASS: ${join(output, 'loy-r3-ecommerce-pos.json')}\n`);
+  await writeFile(join(output, 'loy-r4-ecommerce-pos.json'), serializeSafeEvidence(evidence));
+  process.stdout.write(`LOY-FIX-R4 integrated Store POS acceptance PASS: ${join(output, 'loy-r4-ecommerce-pos.json')}\n`);
 } catch (error) {
   evidence.status = 'FAIL';
   evidence.error = { name: error?.name, message: String(error?.message || error), stack: error?.stack || null };
   if (page) {
     evidence.ui = await page.locator('body').innerText().catch(() => null);
     evidence.uiEvidence = await page.evaluate(() => globalThis.loyR3POS?.readEvidence()).catch(() => null);
-    await page.screenshot({ path: join(output, 'loy-r3-ecommerce-pos-failure.png'), fullPage: true }).catch(() => {});
+    await page.screenshot({ path: join(output, 'loy-r4-ecommerce-pos-failure.png'), fullPage: true }).catch(() => {});
   }
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
-  await writeFile(join(output, 'loy-r3-ecommerce-pos.json'), JSON.stringify(evidence, null, 2));
+  await writeFile(join(output, 'loy-r4-ecommerce-pos.json'), serializeSafeEvidence(evidence));
   throw error;
 } finally {
   await browser?.close();

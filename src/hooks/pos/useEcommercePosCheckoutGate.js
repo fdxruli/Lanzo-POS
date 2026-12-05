@@ -27,6 +27,10 @@ import {
   getEcommercePosContextIdentity
 } from '../../services/ecommerce/ecommercePosDraftService';
 import {
+  getRemoteOwnershipFailureFields,
+  getRemoteOwnershipFailureMessage
+} from '../../services/ecommerce/ecommercePosOwnershipDiagnostics';
+import {
   ECOMMERCE_INVENTORY_STALE_RESPONSE,
   revalidateEcommerceDraftInventory
 } from '../../services/ecommerce/ecommercePosInventoryResolution';
@@ -613,19 +617,20 @@ export function useEcommercePosCheckoutGate({ checkout }) {
     if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult();
     if (!isCheckoutTargetStillActive({ orderId })) return buildTargetChangedResult();
 
-    if (
-      remote.success === false
-      || remote.claimOwned !== true
-      || remote.claimValid !== true
-      || remote.draftStatus !== 'prepared'
-      || (remote.draftId && remote.draftId !== order.id)
-      || !isSameRemoteReservation(order, remote)
-    ) {
+    const remoteOwnershipFailureFields = getRemoteOwnershipFailureFields({
+      remote,
+      order,
+      requireConversionReservation: true
+    });
+    if (remoteOwnershipFailureFields.length > 0) {
       const sameOwnedReservation = isSameRemoteReservation(order, remote);
+      const ownershipFailureMessage = getRemoteOwnershipFailureMessage(remoteOwnershipFailureFields);
       return failBeforeSale({
         orderId,
-        code: remote.code || 'ECOMMERCE_CLAIM_LOST',
-        message: remote.message || 'La reserva del pedido o de la conversión ya no pertenece a este intento.',
+        code: remote.success === false
+          ? remote.code || 'ECOMMERCE_REMOTE_STATE_UNAVAILABLE'
+          : (sameOwnedReservation ? 'ECOMMERCE_CLAIM_LOST' : 'ECOMMERCE_POS_CONVERSION_RESERVATION_LOST'),
+        message: ownershipFailureMessage || remote.message || 'No se autorizó el cobro. El pedido permanece protegido.',
         closeCanonicalCheckout: checkout.handlePaymentModalClose,
         expectedCheckoutAttemptId,
         releaseRemoteReservation: sameOwnedReservation,
@@ -1067,6 +1072,8 @@ export const ecommercePosCheckoutGateInternals = Object.freeze({
   isTargetChangedResult,
   isEcommerceOrder,
   isSameRemoteReservation,
+  getRemoteOwnershipFailureFields,
+  getRemoteOwnershipFailureMessage,
   buildEligibilityContext,
   buildSnapshotIgnoringTransientStatus,
   buildConversionContext,

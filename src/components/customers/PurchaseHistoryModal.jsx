@@ -1,9 +1,12 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { queryByIndex, STORES } from '../../services/database';
 import './PurchaseHistoryModal.css';
 import Logger from '../../services/Logger';
 import { getSafeCustomerDebt, formatCustomerDebt } from '../../utils/customerUtils';
 import { customerCreditRepository } from '../../services/customerCredit/customerCreditRepository';
+import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
+import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnapshot';
+import { useAppStore } from '../../store/useAppStore';
 import {
   formatMoneyValue,
   isCreditPaymentMethod,
@@ -17,67 +20,124 @@ const ChevronIcon = ({ expanded }) => (
   </span>
 );
 
+const EMPTY_HISTORY_ROWS = [];
+
 export default function PurchaseHistoryModal({ show, onClose, customer, isCloudCredit = false }) {
-  const [sales, setSales] = useState([]);
-  const [ledgerEntries, setLedgerEntries] = useState([]);
-  const [currentDebt, setCurrentDebt] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const actorRuntime = useActorRuntimeSnapshot();
+  const licenseDetails = useAppStore((state) => state.licenseDetails);
+  const companyProfile = useAppStore((state) => state.companyProfile);
+  const licenseIdentity = licenseDetails?.license_id
+    || licenseDetails?.licenseId
+    || licenseDetails?.license_key
+    || licenseDetails?.licenseKey
+    || null;
+  const businessIdentity = companyProfile?.id || companyProfile?.business_id || null;
+  const historyScope = JSON.stringify([
+    Boolean(show), customer?.id || null, Boolean(isCloudCredit),
+    actorRuntime.status || 'locked', actorRuntime.actorKey || null,
+    actorRuntime.generation ?? null, actorRuntime.tenant?.opaqueId || null,
+    actorRuntime.tenant?.databaseName || null, licenseIdentity, businessIdentity
+  ]);
+  const historyScopeRef = useRef(historyScope);
+  const historyRequestRef = useRef(0);
+  const [historyState, setHistoryState] = useState({
+    scope: null, sales: [], ledgerEntries: [], currentDebt: null, loading: false
+  });
 
   // Novedades: Filtros y Acordeón
   const [filterType, setFilterType] = useState('all'); // 'all', 'fiado', 'paid'
   const [expandedSaleId, setExpandedSaleId] = useState(null);
 
-  const loadHistory = useCallback(async () => {
-    if (!customer?.id) return;
-
-    setLoading(true);
-    setCurrentDebt(null);
-    try {
-      const customerSales = await queryByIndex(STORES.SALES, 'customerId', customer.id);
-      // Orden descendente (más reciente primero)
-      const sortedSales = customerSales.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-      setSales(sortedSales);
-
-      const summary = await customerCreditRepository.getCustomerCreditSummary(customer.id);
-      if (isCloudCredit && summary?.sale_balances_authoritative === true) {
-        const localById = new Map(sortedSales.map(sale => [sale.id, sale]));
-        const cloudRows = (summary.credit_sales || []).map(cloud => {
-          const id = cloud.local_sale_id || cloud.id;
-          const local = localById.get(id) || {};
-          localById.delete(id);
-          return { ...local, id, total: cloud.total, abono: cloud.amount_paid,
-            paymentMethod: cloud.payment_method, timestamp: cloud.sold_at,
-            status: cloud.status, items: local.items || [],
-            originalBalanceDue: cloud.original_balance_due,
-            assignedPaymentsTotal: cloud.assigned_payments_total,
-            saldoPendiente: cloud.current_balance_due,
-            creditAllocationStatus: cloud.credit_allocation_status };
-        });
-        setSales([...cloudRows, ...Array.from(localById.values(), sale => ({ ...sale, saldoPendiente: null }))]
-          .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)));
-      } else if (isCloudCredit) {
-        setSales(sortedSales.map(sale => ({ ...sale, saldoPendiente: null })));
-      }
-      if (summary?.success === true && summary?.customer?.debt !== undefined) setCurrentDebt(summary.customer.debt);
-      const entries = summary?.ledger_entries || summary?.ledgerEntries || [];
-      setLedgerEntries(Array.isArray(entries) ? entries : []);
-    } catch (error) {
-      Logger.error("Error cargando historial:", error);
-    } finally {
-      setLoading(false);
-    }
-  }, [customer?.id, isCloudCredit]);
+  useLayoutEffect(() => {
+    historyScopeRef.current = historyScope;
+  }, [historyScope]);
 
   useEffect(() => {
-    if (show && customer) {
-      loadHistory();
+    const requestId = ++historyRequestRef.current;
+    const customerId = customer?.id || null;
+    const scope = historyScope;
+    if (!show || !customerId || actorRuntime.status !== 'granted') {
+      setHistoryState({ scope, sales: [], ledgerEntries: [], currentDebt: null, loading: false });
+      return () => {
+        if (historyRequestRef.current === requestId) historyRequestRef.current += 1;
+      };
     }
+
+    let actorHandle;
+    try {
+      actorHandle = actorRuntimeController.capture();
+    } catch {
+      setHistoryState({ scope, sales: [], ledgerEntries: [], currentDebt: null, loading: false });
+      return () => {
+        if (historyRequestRef.current === requestId) historyRequestRef.current += 1;
+      };
+    }
+
+    setHistoryState({ scope, sales: [], ledgerEntries: [], currentDebt: null, loading: true });
+    const isCurrentRequest = () => (
+      historyRequestRef.current === requestId && historyScopeRef.current === scope
+    );
+    void (async () => {
+      try {
+        const customerSales = await queryByIndex(STORES.SALES, 'customerId', customerId);
+        actorHandle.assertCurrent();
+        if (!isCurrentRequest()) return;
+        const sortedSales = customerSales.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+        const summary = await customerCreditRepository.getCustomerCreditSummary(customerId);
+        actorHandle.assertCurrent();
+        if (!isCurrentRequest()) return;
+
+        let nextSales = sortedSales;
+        if (isCloudCredit && summary?.sale_balances_authoritative === true) {
+          const localById = new Map(sortedSales.map(sale => [sale.id, sale]));
+          const cloudRows = (summary.credit_sales || []).map(cloud => {
+            const id = cloud.local_sale_id || cloud.id;
+            const local = localById.get(id) || {};
+            localById.delete(id);
+            return { ...local, id, total: cloud.total, abono: cloud.amount_paid,
+              paymentMethod: cloud.payment_method, timestamp: cloud.sold_at,
+              status: cloud.status, items: local.items || [],
+              originalBalanceDue: cloud.original_balance_due,
+              assignedPaymentsTotal: cloud.assigned_payments_total,
+              saldoPendiente: cloud.current_balance_due,
+              creditAllocationStatus: cloud.credit_allocation_status };
+          });
+          nextSales = [...cloudRows, ...Array.from(localById.values(), sale => ({ ...sale, saldoPendiente: null }))]
+            .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+        } else if (isCloudCredit) {
+          nextSales = sortedSales.map(sale => ({ ...sale, saldoPendiente: null }));
+        }
+        const entries = summary?.ledger_entries || summary?.ledgerEntries || [];
+        setHistoryState({
+          scope,
+          sales: nextSales,
+          ledgerEntries: Array.isArray(entries) ? entries : [],
+          currentDebt: summary?.success === true && summary?.customer?.debt !== undefined
+            ? summary.customer.debt : null,
+          loading: false
+        });
+      } catch (error) {
+        if (!isCurrentRequest()) return;
+        try { actorHandle.assertCurrent(); } catch { return; }
+        Logger.error('Error cargando historial:', error);
+        setHistoryState({ scope, sales: [], ledgerEntries: [], currentDebt: null, loading: false });
+      }
+    })();
+
     // Reiniciar estados al abrir
     return () => {
+      if (historyRequestRef.current === requestId) historyRequestRef.current += 1;
       setExpandedSaleId(null);
       setFilterType('all');
     };
-  }, [show, customer, loadHistory]);
+  }, [show, customer?.id, isCloudCredit, historyScope, actorRuntime.status]);
+
+  const historyMatchesCurrentScope = historyState.scope === historyScope;
+  const sales = historyMatchesCurrentScope ? historyState.sales : EMPTY_HISTORY_ROWS;
+  const ledgerEntries = historyMatchesCurrentScope ? historyState.ledgerEntries : EMPTY_HISTORY_ROWS;
+  const currentDebt = historyMatchesCurrentScope ? historyState.currentDebt : null;
+  const loading = Boolean(show && customer?.id && actorRuntime.status === 'granted'
+    && (!historyMatchesCurrentScope || historyState.loading));
 
   const toggleDetails = (saleId) => {
     setExpandedSaleId(prev => prev === saleId ? null : saleId);
