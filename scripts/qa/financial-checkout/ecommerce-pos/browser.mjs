@@ -426,12 +426,18 @@ const clickPrepare = async (page, suffix) => {
   await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`) }).click();
   await page.getByRole('dialog').waitFor({ state: 'visible' });
   const acceptOrder = page.getByRole('button', { name: 'Aceptar pedido' });
-  if (await acceptOrder.count()) {
-    await acceptOrder.click();
-    await page.getByRole('button', { name: 'Confirmar aceptación' }).click();
-  }
   const prepareOrder = page.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
   const reopenPrepared = page.getByRole('button', { name: 'Abrir en Punto de Venta' });
+  const storeActionAvailable = async () =>
+    (await acceptOrder.count()) > 0 || (await prepareOrder.count()) > 0 || (await reopenPrepared.count()) > 0;
+  await waitFor(storeActionAvailable, `Store action loaded for ${suffix}`);
+  if (await acceptOrder.count()) {
+    await acceptOrder.click();
+    const confirmAcceptance = page.getByRole('button', { name: 'Confirmar aceptación' });
+    await confirmAcceptance.waitFor({ state: 'visible' });
+    await confirmAcceptance.click();
+    await waitFor(storeActionAvailable, `post-acceptance Store action loaded for ${suffix}`);
+  }
   if (await prepareOrder.count()) await prepareOrder.click();
   else await reopenPrepared.click();
   await waitFor(() => new URL(page.url()).pathname === '/', 'Store order opened in POS');
