@@ -220,13 +220,18 @@ async function readEvidence() {
 
 async function writeEvidence() { return readEvidence(); }
 
+let bootStage = 'starting';
+
 const boot = async () => {
+  bootStage = 'resolve_tenant';
   if (location.hostname !== '127.0.0.1') throw new Error('Loopback browser required');
   localStorage.setItem('lanzo_device_id', deviceRef);
   const identity = await resolveActiveTenantIdentity(licenseDetails);
   localTenantAccessController.enable('loy_r3_pos_browser_qa');
   localTenantAccessController.grant(identity, 'loy_r3_pos_browser_qa');
+  bootStage = 'open_tenant_runtime';
   await openTenantRuntime(identity);
+  bootStage = 'persist_license_and_session_cache';
   useAppStore.setState({
     enableMultipleOrders: false,
     currentDeviceRole: 'admin',
@@ -240,6 +245,7 @@ const boot = async () => {
     { key: 'admin_session_id', value: adminSessionToken }
   ]);
   await db.table(STORES.MENU).bulkPut(products.map(([id, name]) => makeProduct(id, name)));
+  bootStage = 'restore_admin_actor_runtime';
   const grantedActor = await authenticateFixtureAdmin();
   if (grantedActor?.status !== 'granted') throw new Error('Synthetic Admin authentication did not grant ActorRuntime.');
   const staleTargetId = 'loy-r3-stale-target';
@@ -255,6 +261,7 @@ const boot = async () => {
   useActiveOrders.setState({ activeOrders });
   if (!supabaseClient) throw new Error('Synthetic Supabase RPC client unavailable');
   supabaseClient.rpc = rpc;
+  bootStage = 'render_store_routes';
   renderFixture();
 
   globalThis.loyR3POS = {
@@ -272,6 +279,11 @@ const boot = async () => {
 };
 
 boot().catch((error) => {
-  globalThis.loyR3POSError = String(error?.stack || error);
+  globalThis.loyR3POSError = JSON.stringify({
+    stage: bootStage,
+    code: error?.code || null,
+    offlineAuthorizationReason: error?.details?.offlineAuthorizationReason || null,
+    actorStatus: actorRuntimeController.getState()?.status || null
+  });
   document.getElementById('qa-evidence').textContent = globalThis.loyR3POSError;
 });
