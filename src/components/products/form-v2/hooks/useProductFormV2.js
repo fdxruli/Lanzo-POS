@@ -33,6 +33,22 @@ const getProductSaveMessage = (result) => (
   || ''
 );
 
+const LOCAL_BARCODE_DUPLICATE_MESSAGE = 'Este código ya pertenece a otro producto.';
+const LOCAL_BARCODE_LOOKUP_MESSAGE = 'No se pudo comprobar el código localmente. Inténtalo de nuevo.';
+
+const getEffectiveVariantConflictIdentity = (values, activeRubro) => {
+  if (activeRubro !== 'apparel' || !values?.hasVariants || !Array.isArray(values.quickVariants)) return '';
+  const identities = values.quickVariants
+    .filter((variant) => variant?.talla && variant?.color)
+    .map((variant) => [
+      String(variant.sku || '').trim().toUpperCase(),
+      String(variant.talla).trim(),
+      String(variant.color).trim()
+    ])
+    .sort((left, right) => left.join('\u0000').localeCompare(right.join('\u0000')));
+  return identities.length ? JSON.stringify(identities) : '';
+};
+
 const comparableValues = (values) => JSON.stringify(values, (_key, value) => {
   if (typeof File !== 'undefined' && value instanceof File) return `file:${value.name}:${value.size}:${value.lastModified}`;
   if (typeof Blob !== 'undefined' && value instanceof Blob) return `blob:${value.size}:${value.type}`;
@@ -52,14 +68,18 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
   const [values, setValues] = useState(() => (
     initialDraftValues ? { ...initialDefaults, ...initialDraftValues } : initialDefaults
   ));
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
   const [showLocalValidation, setShowLocalValidation] = useState(false);
   const [externalFieldErrors, setExternalFieldErrors] = useState({});
+  const [externalFieldErrorCauses, setExternalFieldErrorCauses] = useState({});
   const [validationAttempt, setValidationAttempt] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
   const [saveOutcome, setSaveOutcome] = useState(null);
   const submitInFlightRef = useRef(false);
   const [barcodeMatches, setBarcodeMatches] = useState([]);
   const [barcodeLookupFailed, setBarcodeLookupFailed] = useState(false);
+  const [barcodeCheckError, setBarcodeCheckError] = useState(null);
   const [cloudBarcodeConflict, setCloudBarcodeConflict] = useState(false);
   const [rebasedProduct, setRebasedProduct] = useState(null);
   const blobUrlRef = useRef(null);
@@ -68,14 +88,27 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
   const localErrors = useMemo(() => (showLocalValidation
     ? validateProductForm(values, { activeRubro: normalizedRubro, isEditing: Boolean(productToEdit?.id), productToEdit })
     : EMPTY_FORM_ERRORS), [normalizedRubro, productToEdit, showLocalValidation, values]);
+  const variantConflictIdentity = getEffectiveVariantConflictIdentity(values, normalizedRubro);
+  const applicableExternalFieldErrors = useMemo(() => {
+    const applicable = { ...externalFieldErrors };
+    const variantCause = externalFieldErrorCauses.quickVariants;
+    if (applicable.quickVariants && variantCause?.kind === 'apparel-sku'
+      && (!variantConflictIdentity || variantConflictIdentity !== variantCause.identity)) {
+      delete applicable.quickVariants;
+    }
+    if (barcodeCheckError && !applicable.barcode) {
+      applicable.barcode = barcodeCheckError.message;
+    }
+    return applicable;
+  }, [barcodeCheckError, externalFieldErrorCauses, externalFieldErrors, variantConflictIdentity]);
   const errors = useMemo(() => {
-    const fieldErrors = { ...localErrors.fieldErrors, ...externalFieldErrors };
+    const fieldErrors = { ...localErrors.fieldErrors, ...applicableExternalFieldErrors };
     const globalErrors = [...localErrors.globalErrors];
-    if (Object.keys(externalFieldErrors).length && !globalErrors.length) {
+    if (Object.keys(applicableExternalFieldErrors).length && !globalErrors.length) {
       globalErrors.push('Revisa los campos marcados antes de guardar.');
     }
     return { fieldErrors, globalErrors };
-  }, [externalFieldErrors, localErrors]);
+  }, [applicableExternalFieldErrors, localErrors]);
 
   const clearExternalErrors = useCallback((fields) => {
     if (!fields.length) return;
@@ -85,12 +118,42 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
       fields.forEach((field) => { delete next[field]; });
       return next;
     });
+    setExternalFieldErrorCauses((previous) => {
+      if (!fields.some((field) => Object.prototype.hasOwnProperty.call(previous, field))) return previous;
+      const next = { ...previous };
+      fields.forEach((field) => { delete next[field]; });
+      return next;
+    });
   }, []);
 
-  const recordExternalErrors = useCallback((fieldErrors) => {
+  const clearAllExternalErrors = useCallback(() => {
+    setExternalFieldErrors({});
+    setExternalFieldErrorCauses({});
+    setBarcodeCheckError(null);
+    setBarcodeMatches([]);
+    setBarcodeLookupFailed(false);
+    setCloudBarcodeConflict(false);
+  }, []);
+
+  const recordExternalErrors = useCallback((fieldErrors, causes = {}) => {
     setExternalFieldErrors((previous) => ({ ...previous, ...fieldErrors }));
+    setExternalFieldErrorCauses((previous) => {
+      const next = { ...previous };
+      Object.keys(fieldErrors).forEach((field) => {
+        if (causes[field]) next[field] = causes[field];
+        else delete next[field];
+      });
+      return next;
+    });
     setValidationAttempt((revision) => revision + 1);
   }, []);
+
+  useEffect(() => {
+    if (!externalFieldErrors.quickVariants || externalFieldErrorCauses.quickVariants?.kind !== 'apparel-sku') return;
+    if (!variantConflictIdentity || variantConflictIdentity !== externalFieldErrorCauses.quickVariants.identity) {
+      clearExternalErrors(['quickVariants']);
+    }
+  }, [clearExternalErrors, externalFieldErrorCauses.quickVariants, externalFieldErrors.quickVariants, variantConflictIdentity]);
 
   useEffect(() => {
     setSaveOutcome((previous) => (previous?.kind === 'success' ? null : previous));
@@ -146,6 +209,7 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
         if (cancelled) return;
         setBarcodeMatches(matches);
         setBarcodeLookupFailed(false);
+        setBarcodeCheckError((previous) => (previous?.kind === 'lookup' ? null : previous));
       }).catch(() => {
         if (cancelled) return;
         setBarcodeMatches([]);
@@ -157,12 +221,22 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
 
   const setField = useCallback((field, value) => {
     setValues((previous) => ({ ...previous, [field]: value }));
-    clearExternalErrors([field]);
-    if (field === 'barcode') setCloudBarcodeConflict(false);
+    if (field === 'barcode') {
+      const barcodeChanged = normalizeBarcodeKey(valuesRef.current.barcode) !== normalizeBarcodeKey(value);
+      if (barcodeChanged) {
+        clearExternalErrors(['barcode']);
+        setBarcodeCheckError(null);
+        setBarcodeMatches([]);
+        setBarcodeLookupFailed(false);
+        setCloudBarcodeConflict(false);
+      }
+      return;
+    }
+    if (field !== 'quickVariants') clearExternalErrors([field]);
   }, [clearExternalErrors]);
   const setFields = useCallback((next) => {
     setValues((previous) => ({ ...previous, ...next }));
-    clearExternalErrors(Object.keys(next || {}));
+    clearExternalErrors(Object.keys(next || {}).filter((field) => field !== 'quickVariants'));
   }, [clearExternalErrors]);
   const setComposition = useCallback((compositionIngredients) => {
     setValues((previous) => ({
@@ -315,13 +389,17 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
           : await findLocalBarcodeConflicts(payload.barcode, productToEdit?.id || null);
         setBarcodeMatches(matches);
         setBarcodeLookupFailed(false);
+        setBarcodeCheckError(matches.length
+          ? { kind: 'duplicate', message: LOCAL_BARCODE_DUPLICATE_MESSAGE }
+          : null);
         if (matches.length) {
-          recordExternalErrors({ barcode: 'Este código ya pertenece a otro producto.' });
+          setValidationAttempt((revision) => revision + 1);
           return false;
         }
       } catch {
         setBarcodeLookupFailed(true);
-        recordExternalErrors({ barcode: 'No se pudo comprobar el código localmente. Inténtalo de nuevo.' });
+        setBarcodeCheckError({ kind: 'lookup', message: LOCAL_BARCODE_LOOKUP_MESSAGE });
+        setValidationAttempt((revision) => revision + 1);
         return false;
       }
       setSaveOutcome(null);
@@ -334,7 +412,9 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
             stage: 'form_on_save_result',
             code: getProductSaveCode(result, 'PRODUCT_VARIANT_SKU_REJECTED')
           });
-          recordExternalErrors({ quickVariants: result.message || 'No se pudo guardar el SKU de la variante.' });
+          recordExternalErrors({ quickVariants: result.message || 'No se pudo guardar el SKU de la variante.' }, {
+            quickVariants: { kind: 'apparel-sku', identity: variantConflictIdentity }
+          });
           return false;
         }
         if (result?.success === false && ['DUPLICATE_BARCODE', 'DUPLICATE_PRODUCT_KEY'].includes(result.code || result.error?.code)) {
@@ -347,6 +427,8 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
             recordExternalErrors({
               ...(payload.barcode ? { barcode: 'Cloud detectó un código de barras o SKU duplicado.' } : {}),
               quickVariants: result.message || 'Cloud detectó un SKU duplicado entre las variantes.'
+            }, {
+              quickVariants: { kind: 'apparel-sku', identity: variantConflictIdentity }
             });
             return false;
           }
@@ -422,6 +504,7 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
           });
           return false;
         }
+        clearAllExternalErrors();
         if (normalizedRubro === 'apparel' && effectiveProductToEdit?.id && result?.appliedVariants) {
           const rebasedVariants = rebaseApparelVariantSnapshot(
             originalApparelBatchesRef.current,
@@ -447,7 +530,6 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
           setValues(next);
           markClean(next);
           setShowLocalValidation(false);
-          setExternalFieldErrors({});
         } else {
           markClean(values);
         }
@@ -475,6 +557,6 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
     } finally {
       submitInFlightRef.current = false;
     }
-  }, [effectiveProductToEdit, getDefaults, isSaving, markClean, normalizedRubro, onSave, payload, productToEdit, recordExternalErrors, values]);
+  }, [clearAllExternalErrors, effectiveProductToEdit, getDefaults, isSaving, markClean, normalizedRubro, onSave, payload, productToEdit, recordExternalErrors, values, variantConflictIdentity]);
   return { values, errors, validationAttempt, isSaving, isDirty, saveOutcome, barcodeMatches, barcodeLookupFailed, cloudBarcodeConflict, setField, setFields, setComposition, updateComposition, setSaleMode, setProduceSaleMode, setRestaurantType, setBatchSummary, setTrackStock, setExpirationMode, changeRubro, changeCost, changePrice, changeMargin, setImage, payload, submit };
 }

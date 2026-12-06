@@ -1130,6 +1130,47 @@ describe('ProductFormV2 duplicate barcode protection', () => {
     expect(screen.queryByText(/Producto guardado\./i)).not.toBeInTheDocument();
   });
 
+  it('clears a temporary local barcode-check error after a later authorized check succeeds', async () => {
+    findLocalBarcodeConflicts.mockResolvedValue([]);
+    const onSave = vi.fn(async () => ({
+      success: false, code: 'TEMPORARY_SAVE_FAILURE', message: 'El repositorio no confirmó el guardado.'
+    }));
+    renderForm({ onSave });
+    fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Producto de prueba' } });
+    fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '20' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /Código de barras/i }), { target: { value: '009956' } });
+    await waitFor(() => expect(findLocalBarcodeConflicts).toHaveBeenCalled());
+
+    findLocalBarcodeConflicts.mockRejectedValueOnce(new Error('fallo local temporal'));
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+    expect(await screen.findAllByText('No se pudo comprobar el código localmente. Inténtalo de nuevo.')).not.toHaveLength(0);
+    expect(onSave).not.toHaveBeenCalled();
+
+    findLocalBarcodeConflicts.mockResolvedValue([]);
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+    await screen.findByText('El repositorio no confirmó el guardado.');
+    expect(screen.queryByText('No se pudo comprobar el código localmente. Inténtalo de nuevo.')).not.toBeInTheDocument();
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a Cloud barcode conflict after a later local check succeeds', async () => {
+    findLocalBarcodeConflicts.mockResolvedValue([]);
+    const onSave = vi.fn()
+      .mockResolvedValueOnce({ success: false, code: 'DUPLICATE_PRODUCT_KEY' })
+      .mockResolvedValueOnce({ success: false, code: 'TEMPORARY_SAVE_FAILURE', message: 'Falló el guardado.' });
+    renderForm({ onSave });
+    fireEvent.change(screen.getByLabelText(/Nombre del producto/i), { target: { value: 'Producto de prueba' } });
+    fireEvent.change(screen.getByLabelText(/Precio de venta/i), { target: { value: '20' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /Código de barras/i }), { target: { value: '009957' } });
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+    await screen.findByText(/Cloud rechazó la operación/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+    await screen.findByText('Falló el guardado.');
+    expect(document.querySelector('.product-form-v2__error-summary')).toHaveTextContent('Este código de barras ya está registrado.');
+    expect(onSave).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps an external SKU verification conflict until that variant is changed', async () => {
     const onSave = vi.fn().mockResolvedValue({
       success: false, code: 'APPAREL_SKU_CHECK_FAILED', message: 'Cloud no pudo comprobar el SKU; revisa la variante.'
@@ -1152,6 +1193,50 @@ describe('ProductFormV2 duplicate barcode protection', () => {
     expect(summary).toHaveTextContent('Cloud no pudo comprobar el SKU; revisa la variante.');
     fireEvent.change(screen.getByRole('textbox', { name: 'SKU de la variante 1' }), { target: { value: 'SKU-2' } });
     expect(screen.queryByText('No se puede guardar todavía.')).not.toBeInTheDocument();
+  });
+
+  it('preserves a SKU conflict during variant price edits and retires it when variants are disabled', async () => {
+    const conflict = 'Cloud no pudo comprobar el SKU; revisa la variante.';
+    const onSave = vi.fn().mockResolvedValue({ success: false, code: 'APPAREL_SKU_CHECK_FAILED', message: conflict });
+    renderForm({
+      activeRubroContext: 'apparel', features: { hasVariants: true }, onSave,
+      initialDraftValues: {
+        rubroContext: 'apparel', name: 'Camisa sintética', cost: '10', price: '20', margin: '50',
+        hasVariants: true, quickVariants: [{ talla: 'M', color: 'Azul', sku: 'SKU-1', stock: '2', cost: '10', price: '20' }]
+      }
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+    await waitFor(() => expect(document.getElementById('product-v2-variants-error')).toHaveTextContent(conflict));
+    const summary = document.querySelector('.product-form-v2__error-summary');
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Precio de la variante 1' }), { target: { value: '24' } });
+    expect(summary).toHaveTextContent(conflict);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /¿El producto tiene variantes\?/i }));
+    await waitFor(() => expect(screen.queryByText(conflict)).not.toBeInTheDocument());
+    expect(screen.queryByText('No se puede guardar todavía.')).not.toBeInTheDocument();
+    expect(document.querySelector('.product-form-v2__error-summary')).not.toBeInTheDocument();
+  });
+
+  it('clears stale external field errors after a confirmed save', async () => {
+    const conflict = 'Cloud no pudo comprobar el SKU; revisa la variante.';
+    const onSave = vi.fn()
+      .mockResolvedValueOnce({ success: false, code: 'APPAREL_SKU_CHECK_FAILED', message: conflict })
+      .mockResolvedValueOnce({ success: true });
+    renderForm({
+      activeRubroContext: 'apparel', features: { hasVariants: true }, onSave,
+      initialDraftValues: {
+        rubroContext: 'apparel', name: 'Camisa sintética', cost: '10', price: '20', margin: '50',
+        hasVariants: true, quickVariants: [{ talla: 'M', color: 'Azul', sku: 'SKU-1' }]
+      }
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+    expect(await screen.findAllByText(conflict)).not.toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /Guardar producto/i }));
+    await screen.findByText('Producto guardado.');
+    expect(screen.queryByText(conflict)).not.toBeInTheDocument();
+    expect(document.querySelector('.product-form-v2__error-summary')).not.toBeInTheDocument();
   });
 });
 
