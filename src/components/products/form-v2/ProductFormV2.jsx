@@ -126,6 +126,7 @@ export default function ProductFormV2({
   const [openAccordions, setOpenAccordions] = useState(() => new Set());
   const [focusRequest, setFocusRequest] = useState(0);
   const pendingFocusTarget = useRef(null);
+  const handledValidationAttempt = useRef(form.validationAttempt);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isRecipeModalOpen, setIsRecipeModalOpen] = useState(false);
   const [isWholesaleModalOpen, setIsWholesaleModalOpen] = useState(false);
@@ -220,6 +221,8 @@ export default function ProductFormV2({
   };
 
   useEffect(() => {
+    if (form.validationAttempt === handledValidationAttempt.current) return;
+    handledValidationAttempt.current = form.validationAttempt;
     const fieldsWithErrors = Object.keys(form.errors.fieldErrors || {});
     if (!fieldsWithErrors.length) return;
     const sectionsWithErrors = [...new Set(fieldsWithErrors.map((field) => ERROR_ACCORDIONS[field]).filter(Boolean))];
@@ -229,7 +232,7 @@ export default function ProductFormV2({
       return next.size === previous.size ? previous : next;
     });
     focusFieldError(fieldsWithErrors[0]);
-  }, [form.errors, focusFieldError]);
+  }, [form.errors, form.validationAttempt, focusFieldError]);
 
   useEffect(() => {
     if (!isEditing && isPharmacyMedicine && Number(stockValue || 0) > 0) setField('stock', '0');
@@ -369,8 +372,9 @@ export default function ProductFormV2({
         <div className="product-form-v2__field">
           <label htmlFor="product-v2-max-stock">Stock máximo</label>
           <input id="product-v2-max-stock" type="number" min="0" value={form.values.maxStock}
-            onChange={(event) => form.setField('maxStock', event.target.value)} aria-invalid={Boolean(form.errors.fieldErrors.maxStock)} />
-          {form.errors.fieldErrors.maxStock && <small className="product-form-v2__error">{form.errors.fieldErrors.maxStock}</small>}
+            onChange={(event) => form.setField('maxStock', event.target.value)} aria-invalid={Boolean(form.errors.fieldErrors.maxStock)}
+            aria-describedby={form.errors.fieldErrors.maxStock ? 'product-v2-max-stock-error' : undefined} />
+          {form.errors.fieldErrors.maxStock && <small id="product-v2-max-stock-error" className="product-form-v2__error" role="alert">{form.errors.fieldErrors.maxStock}</small>}
         </div>
         <div className="product-form-v2__field">
           <label htmlFor="product-v2-location">Ubicación</label>

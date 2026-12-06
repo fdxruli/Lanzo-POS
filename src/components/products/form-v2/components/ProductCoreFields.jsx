@@ -8,7 +8,10 @@ export default function ProductCoreFields({ values, errors, onFieldChange, onSca
     </div>
     <div className="product-form-v2__field product-form-v2__barcode product-form-v2__field--wide">
       <label htmlFor="product-v2-barcode">Código de barras</label>
-      <div><input id="product-v2-barcode" data-scanner-physical-capture="true" aria-invalid={Boolean(errors.barcode || barcodeMatches.length || cloudBarcodeConflict)} aria-describedby={[errors.barcode ? 'product-v2-barcode-error' : '', barcodeMatches.length || cloudBarcodeConflict || barcodeLookupFailed ? 'product-v2-barcode-warning' : ''].filter(Boolean).join(' ') || undefined} value={values.barcode} onChange={(event) => onFieldChange('barcode', event.target.value)} inputMode="numeric" /><button type="button" onClick={onScan} aria-label="Escanear código de barras"><ScanLine size={18} aria-hidden="true" /></button></div>
+      <div className="product-form-v2__barcode-control">
+        <input id="product-v2-barcode" data-scanner-physical-capture="true" aria-invalid={Boolean(errors.barcode || barcodeMatches.length || cloudBarcodeConflict)} aria-describedby={[errors.barcode ? 'product-v2-barcode-error' : '', barcodeMatches.length || cloudBarcodeConflict || barcodeLookupFailed ? 'product-v2-barcode-warning' : ''].filter(Boolean).join(' ') || undefined} value={values.barcode} onChange={(event) => onFieldChange('barcode', event.target.value)} inputMode="numeric" />
+        <button type="button" className="product-form-v2__scanner-button" onClick={onScan} aria-label="Escanear código de barras"><ScanLine size={18} aria-hidden="true" /></button>
+      </div>
       {barcodeMatches.length > 0 && <aside id="product-v2-barcode-warning" className="product-form-v2__barcode-warning" role="status">
         <strong>Este código de barras ya está registrado.</strong>
         {barcodeMatches.map((product) => <section key={product.id} className="product-form-v2__barcode-match">

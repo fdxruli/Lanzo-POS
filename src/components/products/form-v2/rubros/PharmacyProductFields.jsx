@@ -221,10 +221,10 @@ export default function PharmacyProductFields({
       </div>
       <label className="product-form-v2__checkbox">
         <input id="product-v2-is-antibiotic" type="checkbox" checked={Boolean(values.isAntibiotic)}
-          aria-invalid={Boolean(errors.isAntibiotic)} onChange={(event) => onFieldChange('isAntibiotic', event.target.checked)} />
+          aria-invalid={Boolean(errors.isAntibiotic)} aria-describedby={errors.isAntibiotic ? 'product-v2-is-antibiotic-error' : undefined} onChange={(event) => onFieldChange('isAntibiotic', event.target.checked)} />
         Antibiótico sujeto a controles adicionales
       </label>
-      {errors.isAntibiotic && <small className="product-form-v2__error" role="alert">{errors.isAntibiotic}</small>}
+      {errors.isAntibiotic && <small id="product-v2-is-antibiotic-error" className="product-form-v2__error" role="alert">{errors.isAntibiotic}</small>}
     </ProductFormAccordion>}
 
     <ProductFormAccordion id="product-v2-pharmacy-expiration" title="Caducidad"
