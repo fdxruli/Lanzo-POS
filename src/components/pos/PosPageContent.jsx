@@ -8,19 +8,19 @@ import PosModals from './PosModals';
 import PosToast from './PosToast';
 import PosFloatingBar from './PosFloatingBar';
 import OrderTabs from './OrderTabs';
-import EcommercePosConversionPanel from './EcommercePosConversionPanel';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { usePhysicalBarcodeScanner } from '../../hooks/scanner/usePhysicalBarcodeScanner';
 import { resolveWithCacheResult } from '../../services/barcodeCache';
 import { playBeep, playErrorBeep } from '../../services/audioBeep';
-import { useCallback, useRef, useState, useEffect, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useRef, useState, useEffect, useSyncExternalStore } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { ENABLE_CLOUD_SALE_CANCELLATIONS, getLicenseKeyFromDetails, isCloudSalesCancellationEnabled, isCloudSalesInventoryEnabled } from '../../services/sync/syncConstants';
 import { showMessageModal } from '../../services/utils';
 import { clearRestaurantSplitDraft } from '../../services/sales/restaurantSplitDraft';
 import { isRestaurantCloudTableShadow } from '../../services/restaurant/restaurantCloudTableGuards';
 import './RestaurantCloudStatus.css';
-import './EcommercePosConversionPanel.css';
+
+const EcommercePosConversionPanel = lazy(() => import('./EcommercePosConversionPanel'));
 
 // Includes catalog-owned dialogs and the global message dialog, whose state
 // does not live in ui.activeModal. These layers are mounted only while open.
@@ -312,10 +312,13 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                             kitchenRejectedOpenCount={data.kitchenRejectedOpenCount}
                         />
                         {isEcommerceDraft && (
-                            <EcommercePosConversionPanel
-                                order={currentOrder}
-                                onCheckout={actions.handleInitiateCheckout}
-                            />
+                            <Suspense fallback={null}>
+                                <EcommercePosConversionPanel
+                                    order={currentOrder}
+                                    onCheckout={actions.handleInitiateCheckout}
+                                    isPaymentModalOpen={ui.activeModal === 'payment'}
+                                />
+                            </Suspense>
                         )}
                     </div>
                 </div>
@@ -333,6 +336,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
 
             <MobilePosCart
                 isOpen={ui.isMobileCartOpen}
+                isPaymentModalOpen={ui.activeModal === 'payment'}
                 onClose={ui.closeMobileCart}
                 onOpenPayment={actions.handleInitiateCheckout}
                 onOpenSplit={isEcommerceDraft ? blockUnsupportedEcommerceAction : actions.handleOpenSplitBill}

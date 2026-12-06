@@ -9,6 +9,7 @@ on:
       - 'src/hooks/pos/**'
       - 'src/services/financial/**'
       - 'src/services/ecommerce/**'
+      - 'src/services/customers/**'
       - 'src/services/cash/**'
       - 'src/services/sales/**'
       - 'src/services/reports/productStats.js'
@@ -94,6 +95,7 @@ jobs:
             src/services/ecommerce/__tests__/ecommercePosConversionService.test.js \
             src/services/ecommerce/__tests__/ecommercePosConversionRecoveryRelease.test.js \
             src/services/ecommerce/__tests__/ecommercePosExpiredReservationRecovery.test.js \
+            src/services/customers/__tests__/customerRepository.indexeddb.integration.test.jsx \
             src/services/cash/cashLocalRepository.test.js \
             src/services/sales/__tests__/localCommitBoundary.test.js \
             src/services/__test__/sales/cancelSaleCore.test.js \

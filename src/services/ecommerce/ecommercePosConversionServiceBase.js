@@ -10,7 +10,8 @@ import { getFinancialIntentReceiptForRecovery } from '../financial/financialInte
 import { FINANCIAL_RECEIPT_CLASSIFICATION, classifyFinancialReceipt } from '../financial/financialReceiptClassifier';
 import { getEcommercePosContextIdentity } from './ecommercePosDraftServiceBase';
 import {
-  getRemoteOwnershipFailureFields,
+  buildEcommerceCheckoutDiagnostic,
+  getEcommerceCheckoutAuthority,
   getRemoteOwnershipFailureMessage
 } from './ecommercePosOwnershipDiagnostics';
 import {
@@ -501,6 +502,8 @@ const isSameRemoteReservation = (order, remote) => (
   && remote?.conversionOwned === true
   && remote?.conversionAttemptId === order?.ecommerceConversionAttemptId
   && remote?.reservedSaleId === order?.id
+  && Boolean(order?.ecommerceCheckoutSnapshot?.ecommerceConversionKey)
+  && remote?.conversionKey === order.ecommerceCheckoutSnapshot.ecommerceConversionKey
 );
 
 const shouldVerifyCloudSale = (order = {}) => {
@@ -508,11 +511,13 @@ const shouldVerifyCloudSale = (order = {}) => {
   return mode === 'unknown' || mode.startsWith('cloud');
 };
 
-const markSaleVerificationPending = ({ orderId, saleId = null, code = ECOMMERCE_SALE_VERIFICATION_PENDING, message = SALE_VERIFICATION_PENDING_MESSAGE }) => {
+const markSaleVerificationPending = ({ orderId, saleId = null, code = ECOMMERCE_SALE_VERIFICATION_PENDING,
+  message = SALE_VERIFICATION_PENDING_MESSAGE, diagnostic = null, remoteConversionStatus = 'reserved' }) => {
   updateEcommerceConversionState(orderId, ECOMMERCE_CONVERSION_STATUS.ERROR, {
     ecommerceConvertedSaleId: saleId,
     ecommerceCheckoutGateStatus: 'blocked',
-    ecommerceRemoteConversionStatus: 'reserved',
+    ecommerceRemoteConversionStatus: remoteConversionStatus,
+    ...(diagnostic ? { ecommerceCheckoutDiagnostic: diagnostic } : {}),
     ecommerceConversionError: { code, message }
   });
   return {
@@ -521,7 +526,8 @@ const markSaleVerificationPending = ({ orderId, saleId = null, code = ECOMMERCE_
     message,
     recoveredStatus: ECOMMERCE_CONVERSION_STATUS.ERROR,
     saleVerificationPending: true,
-    saleId
+    saleId,
+    ...(diagnostic ? { diagnostic } : {})
   };
 };
 
@@ -612,17 +618,19 @@ const hasPrepaymentWithoutIntentEvidence = (order = {}) => (
 );
 
 const verifyUndispatchedEcommerceSale = async ({ order, remote } = {}) => {
-  const ownershipFailureFields = getRemoteOwnershipFailureFields({
-    remote,
-    order,
-    requireConversionReservation: remote?.conversionStatus === 'reserved'
-  });
+  const authority = getEcommerceCheckoutAuthority({ order, remote, phase: 'recovery' });
+  const ownershipFailureFields = authority.failureFields;
   if (ownershipFailureFields.length > 0) {
+    const diagnostic = buildEcommerceCheckoutDiagnostic({
+      phase: 'prepayment_recovery', order, remote, failureFields: ownershipFailureFields,
+      classification: authority.classification
+    });
     return {
       success: false,
       code: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED',
       message: `No se pudo acreditar la propiedad remota del checkout sin despacho: ${getRemoteOwnershipFailureMessage(ownershipFailureFields)} Se conserva la protección.`,
-      ownershipFailureFields
+      ownershipFailureFields,
+      diagnostic
     };
   }
   if (remote.convertedSaleId || remote.conversionStatus === 'completed') {
@@ -717,7 +725,11 @@ export async function inspectEcommercePosOrderFinancialState({
   if (remote.success === false) {
     return buildFinancialInspectionResult(
       'indeterminate',
-      'No se pudo consultar el estado ecommerce desde la terminal autorizada. El pedido permanece protegido.'
+      'No se pudo consultar el estado ecommerce desde la terminal autorizada. El pedido permanece protegido.',
+      { diagnostic: buildEcommerceCheckoutDiagnostic({
+        phase: 'financial_inspection', order: lookupOrder, remote,
+        failureFields: ['remote.success'], classification: 'remote_unavailable'
+      }) }
     );
   }
 
@@ -725,10 +737,18 @@ export async function inspectEcommercePosOrderFinancialState({
   if (localKey && remote.conversionKey && localKey !== remote.conversionKey) {
     return buildFinancialInspectionResult(
       'indeterminate',
-      'La clave de conversión local y remota no coincide. El pedido permanece protegido para revisión del operador autorizado.'
+      'La clave de conversión local y remota no coincide. El pedido permanece protegido para revisión del operador autorizado.',
+      { diagnostic: buildEcommerceCheckoutDiagnostic({
+        phase: 'financial_inspection', order: activeOrder, remote,
+        failureFields: ['conversionKey'], classification: 'conversion_reference_incompatible'
+      }) }
     );
   }
-  const conversionKey = localKey || remote.conversionKey || null;
+  // The deterministic key is only a read-only candidate. It is never written
+  // back into the order or used to begin/cancel a conversion.
+  const conversionKey = localKey || remote.conversionKey || getEcommerceConversionKey(ecommerceOrderId);
+  const lookupReferenceSource = localKey ? 'local_snapshot'
+    : remote.conversionKey ? 'remote_state' : 'deterministic_read_only_candidate';
   if (!conversionKey) {
     return buildFinancialInspectionResult(
       'indeterminate',
@@ -775,7 +795,8 @@ export async function inspectEcommercePosOrderFinancialState({
       return buildFinancialInspectionResult(
         'indeterminate',
         prepayment.message || 'No se pudo acreditar prepayment sin despacho; el pedido permanece protegido.',
-        { remote: remoteEvidence, ownershipFailureFields: prepayment.ownershipFailureFields }
+        { remote: remoteEvidence, ownershipFailureFields: prepayment.ownershipFailureFields,
+          diagnostic: prepayment.diagnostic, lookupReferenceSource }
       );
     }
     if (prepayment.localSale) {
@@ -788,7 +809,7 @@ export async function inspectEcommercePosOrderFinancialState({
     return buildFinancialInspectionResult(
       'prepayment_without_intent',
       'El checkout original sigue antes de confirmar el pago, no tiene una intención FIN01 ni una venta local, y conserva su claim y reserva. Reanuda el mismo checkout desde Punto de Venta.',
-      { remote: remoteEvidence }
+      { remote: remoteEvidence, lookupReferenceSource }
     );
   }
 
@@ -807,7 +828,8 @@ export async function inspectEcommercePosOrderFinancialState({
         'indeterminate',
         prepared.message || 'No se pudo acreditar el estado PREPARED sin despacho; el pedido permanece protegido.',
         { remote: remoteEvidence, intentStatus: financialIntent.status, dispatchAttemptCount: 0,
-          ownershipFailureFields: prepared.ownershipFailureFields }
+          ownershipFailureFields: prepared.ownershipFailureFields,
+          diagnostic: prepared.diagnostic, lookupReferenceSource }
       );
     }
     if (prepared.localSale) {
@@ -821,7 +843,7 @@ export async function inspectEcommercePosOrderFinancialState({
     return buildFinancialInspectionResult(
       'prepared_without_dispatch',
       'FIN01 conserva la intención original como PREPARED con cero despachos; no hay venta local y la propiedad ecommerce coincide. No se despachó ni se creó otra intención.',
-      { remote: remoteEvidence, intentStatus: financialIntent.status, dispatchAttemptCount: 0 }
+      { remote: remoteEvidence, intentStatus: financialIntent.status, dispatchAttemptCount: 0, lookupReferenceSource }
     );
   }
 
@@ -831,11 +853,8 @@ export async function inspectEcommercePosOrderFinancialState({
     reservedSaleId: remote.reservedSaleId || null,
     convertedSaleId: remote.convertedSaleId || null
   };
-  const remoteOwnershipFailureFields = getRemoteOwnershipFailureFields({
-    remote,
-    order: lookupOrder,
-    requireConversionReservation: remote.conversionStatus === 'reserved'
-  });
+  const financialAuthority = getEcommerceCheckoutAuthority({ order: orderWithOriginalKey, remote, phase: 'financial' });
+  const remoteOwnershipFailureFields = financialAuthority.failureFields;
   if (!financialIntent) {
     let saleVerification;
     try {
@@ -864,7 +883,12 @@ export async function inspectEcommercePosOrderFinancialState({
     return buildFinancialInspectionResult(
       'indeterminate',
       'No se encontró una intención FIN01 en las referencias locales disponibles, pero el estado no acredita prepayment sin despacho. El pedido permanece protegido.',
-      { remote: remoteEvidence }
+      { remote: remoteEvidence, lookupReferenceSource,
+        ownershipFailureFields: remoteOwnershipFailureFields,
+        diagnostic: buildEcommerceCheckoutDiagnostic({
+          phase: 'financial_inspection', order: orderWithOriginalKey, remote,
+          failureFields: remoteOwnershipFailureFields, classification: financialAuthority.classification
+        }) }
     );
   }
 
@@ -1010,7 +1034,12 @@ export async function retryEcommerceConversionConfirmation({ orderId } = {}) {
       orderId,
       saleId: order.ecommerceConvertedSaleId || null,
       code: remote.code || ECOMMERCE_SALE_VERIFICATION_PENDING,
-      message: remote.message || SALE_VERIFICATION_PENDING_MESSAGE
+      message: remote.message || SALE_VERIFICATION_PENDING_MESSAGE,
+      remoteConversionStatus: 'unknown',
+      diagnostic: buildEcommerceCheckoutDiagnostic({
+        phase: 'prepayment_recovery', order, remote,
+        failureFields: ['remote.success'], classification: 'remote_unavailable'
+      })
     });
   }
 
@@ -1168,7 +1197,12 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
       orderId,
       saleId: order.ecommerceConvertedSaleId || null,
       code: remote.code || ECOMMERCE_SALE_VERIFICATION_PENDING,
-      message: remote.message || SALE_VERIFICATION_PENDING_MESSAGE
+      message: remote.message || SALE_VERIFICATION_PENDING_MESSAGE,
+      remoteConversionStatus: 'unknown',
+      diagnostic: buildEcommerceCheckoutDiagnostic({
+        phase: 'prepayment_recovery', order, remote,
+        failureFields: ['remote.success'], classification: 'remote_unavailable'
+      })
     });
   }
 
@@ -1178,7 +1212,12 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
       return markSaleVerificationPending({
         orderId,
         code: prepayment.code || ECOMMERCE_SALE_VERIFICATION_PENDING,
-        message: prepayment.message || SALE_VERIFICATION_PENDING_MESSAGE
+        message: prepayment.message || SALE_VERIFICATION_PENDING_MESSAGE,
+        remoteConversionStatus: remote.conversionStatus || 'unknown',
+        diagnostic: prepayment.diagnostic || buildEcommerceCheckoutDiagnostic({
+          phase: 'prepayment_recovery', order, remote,
+          failureFields: prepayment.ownershipFailureFields || [], classification: 'remote_incomplete'
+        })
       });
     }
     if (prepayment.localSale) {

@@ -294,6 +294,7 @@ test('UI and route matrix exposes products and inventory independently', () => {
   const navbar = readProjectFile('src/components/layout/Navbar.jsx');
   const page = readProjectFile('src/pages/ProductsPage.jsx');
   const list = readProjectFile('src/components/products/ProductList.jsx');
+  const inventoryCard = readProjectFile('src/components/products/ProductInventoryCard.jsx');
   const expiration = readProjectFile('src/components/dashboard/ExpirationAlert.jsx');
 
   const routePermissions = readProjectFile('src/services/auth/routePermissions.js');
@@ -302,10 +303,24 @@ test('UI and route matrix exposes products and inventory independently', () => {
   assert.match(navbar, /const requiredPermissions = ROUTE_PERMISSIONS\[path\]/u);
   assert.match(page, /canManageProducts = canAccess\('products'\)/u);
   assert.match(page, /canManageInventory = canAccess\('inventory'\)/u);
+  assert.match(page, /const canDeleteProducts = canManageProducts && canManageInventory/u);
   assert.match(page, /activeTab === 'batches' && canManageInventory/u);
-  assert.match(list, /canManageProducts = true, canManageInventory = true, canDeleteProducts = true/u);
-  assert.match(list, /canManageInventory && \(/u);
-  assert.match(list, /canDeleteProducts && \(/u);
+  assert.match(page, /canManageProducts=\{canManageProducts\}/u);
+  assert.match(page, /canManageInventory=\{canManageInventory\}/u);
+  assert.match(page, /canDeleteProducts=\{canDeleteProducts\}/u);
+  assert.match(list, /import ProductInventoryCard from '\.\/ProductInventoryCard';/u);
+  assert.match(list, /<ProductInventoryCard[\s\S]*?canManageProducts=\{canManageProducts\}/u);
+  assert.match(list, /<ProductInventoryCard[\s\S]*?canManageInventory=\{canManageInventory\}/u);
+  assert.match(list, /<ProductInventoryCard[\s\S]*?canDeleteProducts=\{canDeleteProducts\}/u);
+  assert.match(inventoryCard, /const canReceive = isTracked && canManageInventory && canAddInventoryEntry\(product\);/u);
+  assert.match(inventoryCard, /const canManageVariants = hasVariants && canManageInventory && typeof onManageBatches === 'function';/u);
+  assert.match(inventoryCard, /const canOpenBatches = isTracked && canManageInventory && typeof onManageBatches === 'function';/u);
+  assert.match(inventoryCard, /const canEdit = canManageProducts && typeof onEdit === 'function';/u);
+  assert.match(inventoryCard, /const canToggle = canManageProducts && typeof onToggleStatus === 'function';/u);
+  assert.match(inventoryCard, /const canDelete = canDeleteProducts && typeof onDelete === 'function';/u);
+  assert.match(inventoryCard, /const canShowMenu = !reviewOnly && \(canToggle \|\| canDelete\);/u);
+  assert.match(inventoryCard, /const canOpenRecovery = showRecovery && canManageProducts && isActive;/u);
+  assert.match(inventoryCard, /!reviewOnly && \(primaryKind \|\| secondaryKinds\.length > 0 \|\| canShowMenu\)/u);
   assert.match(expiration, /canAccess\('inventory'\) !== true/u);
   assert.match(expiration, /canManageInventory && item\.canCreateBatchFromStock/u);
 });

@@ -16,7 +16,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { useState, useMemo, useRef } from 'react';
+import { lazy, Suspense, useState, useMemo, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useNavigate } from 'react-router-dom';
 import { useFeatureConfig } from '../../hooks/useFeatureConfig';
@@ -48,9 +48,10 @@ import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnap
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { isOriginRestaurantTable, isRestaurantCloudTableShadow } from '../../services/restaurant/restaurantCloudTableGuards';
 import OrderDiscountPanel from './OrderDiscountPanel';
-import EcommercePosDraftBanner from './EcommercePosDraftBanner';
 import './OrderSummary.css';
 import './OrderSummaryRestInv2.css';
+
+const EcommercePosDraftBanner = lazy(() => import('./EcommercePosDraftBanner'));
 
 const normalizeRestaurantItemStatus = (status) => {
   const normalized = String(status || 'pending').trim().toLowerCase();
@@ -554,11 +555,13 @@ export default function OrderSummary({
 
       <div className={showRestaurantActions ? 'restaurant-order-scroll' : 'order-summary-main'}>
       {isEcommerceDraft && (
-        <EcommercePosDraftBanner
-          order={currentOrder}
-          warnings={ecommerceWarnings}
-          onOpenDetail={() => navigate(`/pedidos-online?order=${currentOrder.ecommerceOrderId}`)}
-        />
+        <Suspense fallback={null}>
+          <EcommercePosDraftBanner
+            order={currentOrder}
+            warnings={ecommerceWarnings}
+            onOpenDetail={() => navigate(`/pedidos-online?order=${currentOrder.ecommerceOrderId}`)}
+          />
+        </Suspense>
       )}
       {isEditMode && showRestaurantActions && (
         <div className="order-edit-notice" role="status">

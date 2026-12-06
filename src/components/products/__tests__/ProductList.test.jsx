@@ -139,6 +139,89 @@ const createDeferred = () => {
   return { promise, resolve, reject };
 };
 
+describe('ProductList independent product and inventory permissions', () => {
+  it('keeps product, inventory, delete, and review-only actions behind their own authority', () => {
+    mocks.activeRubros = ['abarrotes', 'apparel'];
+    const inventoryProduct = {
+      id: 'permission-inventory-product', name: 'Producto inventario', isActive: true,
+      trackStock: true, stock: 5, recipe: [], rubroContext: 'abarrotes'
+    };
+    const variantProduct = {
+      id: 'permission-variant-product', name: 'Producto variantes', isActive: true,
+      trackStock: true, stock: 3, hasVariants: true, rubroContext: 'apparel'
+    };
+    const products = [inventoryProduct, variantProduct];
+    const onEdit = vi.fn();
+    const onDelete = vi.fn();
+    const onToggleStatus = vi.fn();
+    const onManageBatches = vi.fn();
+    const baseProps = {
+      products, categories: [], isLoading: false, onEdit, onDelete, onToggleStatus, onManageBatches
+    };
+    const view = render(<ProductList
+      {...baseProps}
+      canManageProducts
+      canManageInventory={false}
+      canDeleteProducts={false}
+    />);
+
+    const initialCards = screen.getAllByRole('article');
+    const initialInventoryCard = initialCards.find((card) => within(card).queryByText('Producto inventario'));
+    const initialVariantCard = initialCards.find((card) => within(card).queryByText('Producto variantes'));
+    expect(initialInventoryCard).toBeDefined();
+    expect(initialVariantCard).toBeDefined();
+    expect(within(initialInventoryCard).getByRole('button', { name: 'Editar' })).toBeInTheDocument();
+    expect(within(initialVariantCard).getByRole('button', { name: 'Editar' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '＋ Agregar existencia' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Lotes e historial' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Ver variantes' })).not.toBeInTheDocument();
+    fireEvent.click(within(initialInventoryCard).getByRole('button', { name: 'Editar' }));
+    expect(onEdit).toHaveBeenCalledWith(inventoryProduct);
+    fireEvent.click(within(initialInventoryCard).getByRole('button', { name: 'Más acciones para Producto inventario' }));
+    expect(within(initialInventoryCard).getByRole('button', { name: 'Desactivar producto' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Eliminar producto' })).not.toBeInTheDocument();
+
+    view.rerender(<ProductList
+      {...baseProps}
+      canManageProducts={false}
+      canManageInventory
+      canDeleteProducts={false}
+    />);
+    expect(screen.queryByRole('button', { name: 'Editar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Más acciones para Producto inventario' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '＋ Agregar existencia' })).toHaveLength(2);
+    const inventoryOnlyCards = screen.getAllByRole('article');
+    const inventoryOnlyCard = inventoryOnlyCards.find((card) => within(card).queryByText('Producto inventario'));
+    const variantOnlyCard = inventoryOnlyCards.find((card) => within(card).queryByText('Producto variantes'));
+    expect(within(inventoryOnlyCard).getByRole('button', { name: 'Lotes e historial' })).toBeEnabled();
+    expect(within(variantOnlyCard).getByRole('button', { name: 'Ver variantes' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Eliminar producto' })).not.toBeInTheDocument();
+
+    view.rerender(<ProductList
+      {...baseProps}
+      canManageProducts
+      canManageInventory
+      canDeleteProducts
+    />);
+    const fullAccessCard = screen.getAllByRole('article').find((card) => within(card).queryByText('Producto inventario'));
+    fireEvent.click(within(fullAccessCard).getByRole('button', { name: 'Más acciones para Producto inventario' }));
+    expect(within(fullAccessCard).getByRole('button', { name: 'Eliminar producto' })).toBeEnabled();
+
+    view.rerender(<ProductList
+      {...baseProps}
+      canManageProducts
+      canManageInventory
+      canDeleteProducts
+      reviewOnly
+    />);
+    expect(screen.queryByRole('button', { name: 'Editar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '＋ Agregar existencia' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Lotes e historial' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Ver variantes' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Más acciones para Producto inventario' })).not.toBeInTheDocument();
+  });
+});
+
 describe('ProductList batch-backed grocery details', () => {
   it('shows the canonical laboratory through a valid alias and the shared confirmed classification', () => {
     mocks.activeRubros = ['farmacia'];

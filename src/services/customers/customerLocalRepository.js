@@ -27,6 +27,46 @@ const HISTORY_BLOCKED = 'HISTORICAL_DEBT_PRESERVATION_REQUIRED';
 const historyTables = () => [STORES.CUSTOMERS, STORES.SYNC_CACHE, STORES.CUSTOMER_LEDGER, POS_SYNC_STORES.CONFLICTS]
   .map((name) => db.table(name));
 
+const customerPhoneKey = (customer = {}) => toIndexedPhoneKey(customer.phoneKey ?? customer.phone_key ?? customer.phone);
+
+const buildPhoneDirectory = async () => {
+  const directory = new Map();
+  const rows = await db.table(STORES.CUSTOMERS).toArray();
+  rows.forEach((customer) => {
+    const phoneKey = customerPhoneKey(customer);
+    if (!phoneKey) return;
+    if (!directory.has(phoneKey)) directory.set(phoneKey, new Map());
+    directory.get(phoneKey).set(String(customer.id), customer);
+  });
+  return directory;
+};
+
+const removePhoneDirectoryEntry = (directory, customer) => {
+  if (!directory || !customer?.id) return;
+  const phoneKey = customerPhoneKey(customer);
+  const owners = phoneKey ? directory.get(phoneKey) : null;
+  owners?.delete(String(customer.id));
+  if (owners?.size === 0) directory.delete(phoneKey);
+};
+
+const addPhoneDirectoryEntry = (directory, customer) => {
+  if (!directory || !customer?.id) return;
+  if (customer.deletedAt || customer.deletedTimestamp || customer.isActive === false) return;
+  const phoneKey = customerPhoneKey(customer);
+  if (!phoneKey) return;
+  if (!directory.has(phoneKey)) directory.set(phoneKey, new Map());
+  directory.get(phoneKey).set(String(customer.id), customer);
+};
+
+const findPhoneCollision = (directory, customer) => {
+  const phoneKey = customerPhoneKey(customer);
+  if (!phoneKey) return null;
+  const owners = directory?.get(phoneKey);
+  return owners
+    ? Array.from(owners.values()).find((owner) => String(owner.id) !== String(customer.id)) || null
+    : null;
+};
+
 const protectHistoryInTransaction = async (existing, cloudCustomer = null) => {
   const snapshot = await historicalCreditSnapshot.preserveInTransaction(existing);
   if (!snapshot || ['IMPORTED', 'ALREADY_IMPORTED_IDENTICAL', 'CLOUD_PROJECTION'].includes(snapshot.status)) {
@@ -152,7 +192,8 @@ export const customerLocalRepository = {
     const { actorHandle = null } = options;
     actorHandle?.assertCurrent?.();
     const result = await db.transaction('rw', historyTables(), async () => {
-      const applied = await this.applyCloudCustomerInCurrentTransaction(cloudCustomer, options);
+      const phoneDirectory = await buildPhoneDirectory();
+      const applied = await this.applyCloudCustomerInCurrentTransaction(cloudCustomer, { ...options, phoneDirectory });
       actorHandle?.assertCurrent?.();
       return applied;
     });
@@ -160,9 +201,12 @@ export const customerLocalRepository = {
     return result;
   },
 
-  async applyCloudCustomerInCurrentTransaction(cloudCustomer, { source = 'snapshot', operationId = null, actorHandle = null } = {}) {
+  async applyCloudCustomerInCurrentTransaction(cloudCustomer, {
+    source = 'snapshot', operationId = null, actorHandle = null, phoneDirectory: providedPhoneDirectory = null
+  } = {}) {
     if (!cloudCustomer?.id) return null;
     actorHandle?.assertCurrent?.();
+    const phoneDirectory = providedPhoneDirectory || await buildPhoneDirectory();
     const existing = await db.table(STORES.CUSTOMERS).get(cloudCustomer.id);
     actorHandle?.assertCurrent?.();
     if (cloudCustomer.financial_projection?.scope === 'OPERATION_RESULT') {
@@ -284,6 +328,64 @@ export const customerLocalRepository = {
     }
 
     const localCustomer = incoming;
+    const collision = findPhoneCollision(phoneDirectory, localCustomer);
+    if (collision) {
+      const cloudSnapshot = { ...localCustomer };
+      const conflictCustomer = normalizeCustomerForLocal({
+        ...localCustomer,
+        latestCloudSnapshot: cloudSnapshot,
+        conflictCloudSnapshot: cloudSnapshot,
+        conflictFields: [{
+          field: 'phone',
+          label: 'teléfono',
+          reason: 'normalized_phone_owned_by_another_customer_id'
+        }]
+      }, existing, {
+        syncStatus: CUSTOMER_SYNC_STATUS.CONFLICT,
+        pendingOperationId: existing?.pendingOperationId || null,
+        conflictReason: 'DUPLICATE_PHONE'
+      });
+      // Preserve both Cloud identities as separate rows. The collided Cloud
+      // projection remains available for owner-led correction, but cannot
+      // enter the unique index until that conflict is resolved.
+      delete conflictCustomer.phoneKey;
+      const conflicts = db.table(POS_SYNC_STORES.CONFLICTS);
+      const conflictId = `customer-phone-conflict:${conflictCustomer.id}`;
+      const priorConflict = await conflicts.get(conflictId);
+      if (priorConflict) {
+        await conflicts.update(conflictId, {
+          conflictType: 'DUPLICATE_PHONE',
+          localPayload: existing || null,
+          serverPayload: cloudSnapshot,
+          metadata: {
+            source: 'customerLocalRepository.applyCloudCustomer',
+            collisionEntityId: collision.id,
+            normalizedPhoneMatch: true
+          }
+        });
+      } else {
+        await syncConflictService.saveConflict({
+          id: conflictId,
+          entityType: SYNC_ENTITY_TYPES.CUSTOMER,
+          entityId: conflictCustomer.id,
+          conflictType: 'DUPLICATE_PHONE',
+          localPayload: existing || null,
+          serverPayload: cloudSnapshot,
+          metadata: {
+            source: 'customerLocalRepository.applyCloudCustomer',
+            collisionEntityId: collision.id,
+            normalizedPhoneMatch: true
+          },
+          assertCurrent: () => actorHandle?.assertCurrent?.()
+        });
+      }
+      actorHandle?.assertCurrent?.();
+      await db.table(STORES.CUSTOMERS).put(conflictCustomer);
+      removePhoneDirectoryEntry(phoneDirectory, existing);
+      addPhoneDirectoryEntry(phoneDirectory, conflictCustomer);
+      return conflictCustomer;
+    }
+
     if (confirmedHistoricalProjection) {
       localCustomer.creditMigrationStatus = history.snapshot.status;
       localCustomer.conflictReason = null;
@@ -312,6 +414,8 @@ export const customerLocalRepository = {
     delete localCustomer.conflictFields;
 
     await db.table(STORES.CUSTOMERS).put(localCustomer);
+    removePhoneDirectoryEntry(phoneDirectory, existing);
+    addPhoneDirectoryEntry(phoneDirectory, localCustomer);
     return localCustomer;
   },
 
@@ -331,10 +435,11 @@ export const customerLocalRepository = {
     const rows = Array.isArray(customers) ? customers : [];
     const ids = rows.filter(row => row?.id).map(row => String(row.id));
     if (new Set(ids).size !== ids.length) throw new Error('CLOUD_SYNC_PROTOCOL_DUPLICATE_CUSTOMER');
+    const phoneDirectory = options.phoneDirectory || await buildPhoneDirectory();
     const applied = [];
     for (const customer of rows) {
       actorHandle?.assertCurrent?.();
-      const result = await this.applyCloudCustomerInCurrentTransaction(customer, options);
+      const result = await this.applyCloudCustomerInCurrentTransaction(customer, { ...options, phoneDirectory });
       if (result) applied.push(result);
     }
     actorHandle?.assertCurrent?.();

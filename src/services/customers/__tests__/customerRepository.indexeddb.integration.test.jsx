@@ -642,6 +642,95 @@ describe('customerRepository IndexedDB integration', () => {
     }
   });
 
+  it('isolates normalized phone collisions from legacy local identities and advances only committed customer pages', async () => {
+    setCloudMode();
+    const legacy = {
+      id: 'legacy-phone-owner', name: 'Historial Local', phone: '+52 (55) 1234-5678', address: '',
+      debt: 37, debtCents: 3700, creditLimit: 90, serverVersion: null, syncStatus: 'local',
+      isActive: true
+    };
+    await db.table(STORES.CUSTOMERS).put(legacy);
+    const ledgerEntry = {
+      id: 'legacy-phone-ledger', customerId: legacy.id, amount: 12,
+      type: 'payment', date: '2026-10-01T10:00:00.000Z'
+    };
+    await db.table(STORES.CUSTOMER_LEDGER).put(ledgerEntry);
+    await syncMetaService.setMeta('customers_last_change_seq', 40, { licenseKey: TEST_LICENSE_KEY });
+
+    const cloudCollision = remoteCustomer('cloud-phone-other-id', {
+      name: 'Identidad Cloud distinta', phone: '525512345678', phone_key: '525512345678',
+      debt: 0, debt_cents: 0, server_version: 1
+    });
+    mocks.cloud.pullCustomerChanges.mockResolvedValue({
+      success: true, customers: [cloudCollision], latest_change_seq: 41, has_more: false
+    });
+
+    await expect(customerSyncHandler.onEvents([{ entity_type: 'customer', change_seq: 41 }], {
+      licenseKey: TEST_LICENSE_KEY
+    })).resolves.toMatchObject({ applied: 1, latestChangeSeq: 41 });
+
+    const retainedLegacy = await db.table(STORES.CUSTOMERS).get(legacy.id);
+    const isolatedCloud = await db.table(STORES.CUSTOMERS).get(cloudCollision.id);
+    expect(retainedLegacy).toMatchObject({
+      id: legacy.id, phone: legacy.phone, debt: 37, debtCents: 3700, syncStatus: 'local'
+    });
+    expect(retainedLegacy).not.toHaveProperty('phoneKey');
+    expect(isolatedCloud).toMatchObject({
+      id: cloudCollision.id, phone: cloudCollision.phone, debt: 0, debtCents: 0,
+      syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE', serverVersion: 1
+    });
+    expect(isolatedCloud).not.toHaveProperty('phoneKey');
+    expect(await db.table(STORES.CUSTOMER_LEDGER).get(ledgerEntry.id)).toEqual(ledgerEntry);
+    expect(await db.table(STORES.CUSTOMERS).count()).toBe(2);
+    expect(await syncMetaService.getMeta('customers_last_change_seq', 0, { licenseKey: TEST_LICENSE_KEY })).toBe(41);
+    expect(db.table(STORES.CUSTOMERS).schema.idxByName.phoneKey.unique).toBe(true);
+
+    const collisionConflictId = `customer-phone-conflict:${cloudCollision.id}`;
+    expect(await db.table(POS_SYNC_STORES.CONFLICTS).get(collisionConflictId)).toMatchObject({
+      entityType: SYNC_ENTITY_TYPES.CUSTOMER,
+      entityId: cloudCollision.id,
+      conflictType: 'DUPLICATE_PHONE',
+      metadata: { collisionEntityId: legacy.id, normalizedPhoneMatch: true }
+    });
+
+    // Both page replay and batched migration application remain idempotent.
+    mocks.cloud.pullCustomerChanges.mockResolvedValueOnce({
+      success: true, customers: [cloudCollision], latest_change_seq: 41, has_more: false
+    });
+    await expect(customerSyncHandler.onEvents([{ entity_type: 'customer', change_seq: 41 }], {
+      licenseKey: TEST_LICENSE_KEY
+    })).resolves.toMatchObject({ applied: 1, latestChangeSeq: 41 });
+    await expect(customerLocalRepository.applyCloudCustomers([cloudCollision])).resolves.toHaveLength(1);
+    expect(await db.table(STORES.CUSTOMERS).count()).toBe(2);
+    expect(await db.table(POS_SYNC_STORES.CONFLICTS).where('entityId').equals(cloudCollision.id).count()).toBe(1);
+    expect(await syncMetaService.getMeta('customers_last_change_seq', 0, { licenseKey: TEST_LICENSE_KEY })).toBe(41);
+
+    const nextCloudRow = remoteCustomer('cursor-after-phone-collision', {
+      phone: '5557654399', phone_key: '5557654399', server_version: 1
+    });
+    mocks.cloud.pullCustomerChanges.mockResolvedValue({
+      success: true, customers: [nextCloudRow], latest_change_seq: 42, has_more: false
+    });
+    const apply = vi.spyOn(customerLocalRepository, 'applyCloudCustomerInCurrentTransaction')
+      .mockRejectedValueOnce(new Error('SYNTHETIC_LOCAL_APPLY_FAILURE'));
+    try {
+      await expect(customerSyncHandler.onEvents([{ entity_type: 'customer', change_seq: 42 }], {
+        licenseKey: TEST_LICENSE_KEY
+      })).rejects.toThrow('SYNTHETIC_LOCAL_APPLY_FAILURE');
+      expect(await syncMetaService.getMeta('customers_last_change_seq', 0, { licenseKey: TEST_LICENSE_KEY })).toBe(41);
+      expect(await db.table(STORES.CUSTOMERS).get(nextCloudRow.id)).toBeUndefined();
+      await expect(customerSyncHandler.onEvents([{ entity_type: 'customer', change_seq: 42 }], {
+        licenseKey: TEST_LICENSE_KEY
+      })).resolves.toMatchObject({ applied: 1, latestChangeSeq: 42 });
+      expect(await syncMetaService.getMeta('customers_last_change_seq', 0, { licenseKey: TEST_LICENSE_KEY })).toBe(42);
+      expect(await db.table(STORES.CUSTOMERS).get(nextCloudRow.id)).toMatchObject({
+        id: nextCloudRow.id, syncStatus: 'synced', serverVersion: 1
+      });
+    } finally {
+      apply.mockRestore();
+    }
+  });
+
   it('HDG preserves $22 and its Local movements after a rejected migration, Cloud zero, delayed ack and restart', async () => {
     setCloudMode();
     const local = {

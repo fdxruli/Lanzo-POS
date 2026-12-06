@@ -12,6 +12,7 @@ import {
   getEcommerceActorIdentity,
   getEcommerceClaimIdentity,
   getEcommercePosConversionRemoteState,
+  persistEcommerceCheckoutMetadata,
   updateEcommerceConversionState
 } from './ecommercePosConversionService';
 import {
@@ -28,6 +29,8 @@ import {
   isEcommercePosEffectBlocked
 } from './ecommercePosDraftGuards';
 import {
+  buildEcommerceCheckoutDiagnostic,
+  getEcommerceCheckoutAuthority,
   getRemoteOwnershipFailureFields,
   getRemoteOwnershipFailureMessage
 } from './ecommercePosOwnershipDiagnostics';
@@ -59,13 +62,16 @@ const failLockedEcommerceCheckout = async ({
   originalUnlockOrder,
   preserveAttempt = false,
   remoteConversionStatus = 'idle',
-  snapshot = null
+  snapshot = null,
+  diagnostic = null,
+  keepCheckoutLocked = false
 }) => {
   updateEcommerceConversionState(orderId, ECOMMERCE_CONVERSION_STATUS.ERROR, {
     ecommerceCheckoutGateStatus: 'blocked',
     ecommerceCheckoutGateCode: code,
     ecommerceCheckoutGateMessage: message,
     ecommerceRemoteConversionStatus: remoteConversionStatus,
+    ...(diagnostic ? { ecommerceCheckoutDiagnostic: diagnostic } : {}),
     ecommerceCheckoutSnapshot: preserveAttempt ? snapshot : null,
     ...(preserveAttempt ? {} : {
       ecommerceConversionAttemptId: null,
@@ -74,7 +80,7 @@ const failLockedEcommerceCheckout = async ({
     }),
     ecommerceConversionError: { code, message }
   });
-  await originalUnlockOrder(orderId);
+  if (!keepCheckoutLocked) await originalUnlockOrder(orderId);
   return { success: false, code, reason: message, message };
 };
 
@@ -83,6 +89,8 @@ const isSameRemoteReservation = ({ remote, order }) => (
   && remote?.conversionOwned === true
   && remote?.conversionAttemptId === order?.ecommerceConversionAttemptId
   && remote?.reservedSaleId === order?.id
+  && Boolean(order?.ecommerceCheckoutSnapshot?.ecommerceConversionKey)
+  && remote?.conversionKey === order.ecommerceCheckoutSnapshot.ecommerceConversionKey
 );
 
 const revalidateLockedEcommerceCheckout = async ({
@@ -119,15 +127,17 @@ const revalidateLockedEcommerceCheckout = async ({
       originalUnlockOrder,
       preserveAttempt: true,
       remoteConversionStatus: 'unknown',
-      snapshot: order.ecommerceCheckoutSnapshot || null
+      snapshot: order.ecommerceCheckoutSnapshot || null,
+      diagnostic: buildEcommerceCheckoutDiagnostic({
+        phase: 'checkout_lock_remote_read', order,
+        remote, failureFields: ['remote.success'], classification: 'remote_unavailable'
+      }),
+      keepCheckoutLocked: true
     });
   }
 
-  const ownershipFailureFields = getRemoteOwnershipFailureFields({
-    remote,
-    order,
-    requireConversionReservation: remote.conversionStatus === 'reserved'
-  });
+  const authority = getEcommerceCheckoutAuthority({ order, remote, phase: 'begin' });
+  const ownershipFailureFields = authority.failureFields;
   if (ownershipFailureFields.length > 0) {
     const reservationIsProtected = remote.conversionStatus !== 'idle';
     return failLockedEcommerceCheckout({
@@ -139,7 +149,12 @@ const revalidateLockedEcommerceCheckout = async ({
       originalUnlockOrder,
       preserveAttempt: reservationIsProtected,
       remoteConversionStatus: remote.conversionStatus || 'unknown',
-      snapshot: order.ecommerceCheckoutSnapshot || null
+      snapshot: order.ecommerceCheckoutSnapshot || null,
+      diagnostic: buildEcommerceCheckoutDiagnostic({
+        phase: 'checkout_lock_ownership', order, remote, failureFields: ownershipFailureFields,
+        classification: authority.classification
+      }),
+      keepCheckoutLocked: reservationIsProtected
     });
   }
 
@@ -264,9 +279,29 @@ const revalidateLockedEcommerceCheckout = async ({
     ecommerceRemoteContractVersion: remote.remoteContractVersion,
     ecommerceRemoteConversionStatus: sameRemoteReservation ? 'reserved' : 'reserving',
     ecommerceCheckoutSnapshot: snapshotResult.snapshot,
+    ecommerceRemoteConversionKey: remote.conversionKey || null,
+    ecommerceCheckoutDiagnostic: buildEcommerceCheckoutDiagnostic({
+      phase: 'checkout_reservation_acquisition', order, remote,
+      failureFields: [], classification: authority.classification
+    }),
     ecommerceConversionError: null
   });
   order = resolveOrder(orderId);
+
+  const snapshotPersisted = await persistEcommerceCheckoutMetadata(orderId, order.ecommerceConversionAttemptId);
+  if (!snapshotPersisted) {
+    return failLockedEcommerceCheckout({
+      orderId,
+      code: 'ECOMMERCE_CHECKOUT_SNAPSHOT_PERSIST_FAILED',
+      message: 'No se pudo guardar la identidad durable del checkout. El cobro no se abrió.',
+      originalUnlockOrder,
+      snapshot: snapshotResult.snapshot,
+      diagnostic: buildEcommerceCheckoutDiagnostic({
+        phase: 'checkout_reservation_acquisition', order,
+        remote, failureFields: ['durableCheckoutSnapshot'], classification: 'local_persistence_failed'
+      })
+    });
+  }
 
   let reservation = sameRemoteReservation
     ? {
@@ -312,7 +347,17 @@ const revalidateLockedEcommerceCheckout = async ({
         originalUnlockOrder,
         preserveAttempt: remoteStatus !== 'idle',
         remoteConversionStatus: remoteStatus,
-        snapshot: snapshotResult.snapshot
+        snapshot: snapshotResult.snapshot,
+        diagnostic: buildEcommerceCheckoutDiagnostic({
+          phase: 'checkout_reservation_acquisition', order, remote: confirmed,
+          failureFields: confirmed.success === true
+            ? getEcommerceCheckoutAuthority({ order, remote: confirmed, phase: 'begin' }).failureFields
+            : ['remote.success'],
+          classification: confirmed.success === true
+            ? getEcommerceCheckoutAuthority({ order, remote: confirmed, phase: 'begin' }).classification
+            : 'remote_unavailable'
+        }),
+        keepCheckoutLocked: remoteStatus !== 'idle'
       });
     }
   }
@@ -334,16 +379,85 @@ const revalidateLockedEcommerceCheckout = async ({
     };
   }
 
+  // The modal opens only after an authoritative remote state confirms the
+  // current claim, attempt, sale and conversion key together.
+  const reservationState = sameRemoteReservation
+    ? remote
+    : await getEcommercePosConversionRemoteState({
+      order,
+      licenseDetails: state.licenseDetails
+    });
+  const reservationAuthority = getEcommerceCheckoutAuthority({
+    order,
+    remote: reservationState,
+    phase: 'resume'
+  });
+  if (!reservationAuthority.authorized || !isSameRemoteReservation({ remote: reservationState, order })) {
+    const failureFields = reservationAuthority.failureFields.length
+      ? reservationAuthority.failureFields
+      : ['conversionReservation'];
+    return failLockedEcommerceCheckout({
+      orderId,
+      code: reservationState.success === false
+        ? reservationState.code || 'ECOMMERCE_POS_CONVERSION_VERIFICATION_FAILED'
+        : 'ECOMMERCE_POS_CONVERSION_RESERVATION_UNVERIFIED',
+      message: getRemoteOwnershipFailureMessage(failureFields)
+        || 'No se acreditó la misma reserva de conversión después de iniciarla. El cobro permanece protegido.',
+      originalUnlockOrder,
+      preserveAttempt: true,
+      remoteConversionStatus: reservationState.success === true
+        ? reservationState.conversionStatus
+        : 'unknown',
+      snapshot: snapshotResult.snapshot,
+      diagnostic: buildEcommerceCheckoutDiagnostic({
+        phase: 'checkout_reservation_acquisition', order, remote: reservationState,
+        failureFields, classification: reservationAuthority.classification
+      }),
+      keepCheckoutLocked: true
+    });
+  }
+
   updateEcommerceConversionState(orderId, ECOMMERCE_CONVERSION_STATUS.VALIDATING, {
     total: snapshotResult.snapshot.expectedTotal,
-    ecommerceRemoteContractVersion: reservation.remoteContractVersion,
-    ecommerceRemoteConversionStatus: 'reserved',
-    ecommerceRemoteConversionAttemptId: reservation.conversionAttemptId,
-    ecommerceRemoteReservedSaleId: reservation.reservedSaleId,
-    ecommerceRemoteConversionStartedAt: reservation.conversionStartedAt,
+    ecommerceRemoteContractVersion: reservationState.remoteContractVersion,
+    ecommerceRemoteConversionStatus: reservationState.conversionStatus,
+    ecommerceRemoteConversionAttemptId: reservationState.conversionAttemptId,
+    ecommerceRemoteReservedSaleId: reservationState.reservedSaleId,
+    ecommerceRemoteConversionStartedAt: reservationState.conversionStartedAt,
+    ecommerceRemoteConversionKey: reservationState.conversionKey,
+    ecommerceRemoteOrderStatus: reservationState.orderStatus,
+    ecommerceRemoteDraftStatus: reservationState.draftStatus,
+    ecommerceRemoteStateVerifiedAt: new Date().toISOString(),
+    ecommerceRemoteClaimOwned: reservationState.claimOwned === true,
+    ecommerceRemoteClaimValid: reservationState.claimValid === true,
+    ecommerceRemoteConversionOwned: reservationState.conversionOwned === true,
+    ecommerceRemoteResponseCode: null,
     ecommerceCheckoutSnapshot: snapshotResult.snapshot,
+    ecommerceCheckoutDiagnostic: buildEcommerceCheckoutDiagnostic({
+      phase: 'checkout_reservation_acquisition', order, remote: reservationState,
+      failureFields: reservationAuthority.failureFields,
+      classification: reservationAuthority.classification
+    }),
     ecommerceConversionError: null
   });
+
+  const reservationPersisted = await persistEcommerceCheckoutMetadata(orderId, order.ecommerceConversionAttemptId);
+  if (!reservationPersisted) {
+    return failLockedEcommerceCheckout({
+      orderId,
+      code: 'ECOMMERCE_CHECKOUT_STATE_PERSIST_FAILED',
+      message: 'La reserva remota quedó protegida, pero no se pudo confirmar su snapshot durable. El modal no se abrió.',
+      originalUnlockOrder,
+      preserveAttempt: true,
+      remoteConversionStatus: 'reserved',
+      snapshot: snapshotResult.snapshot,
+      diagnostic: buildEcommerceCheckoutDiagnostic({
+        phase: 'checkout_reservation_acquisition', order, remote: reservationState,
+        failureFields: ['durableCheckoutSnapshot'], classification: 'local_persistence_failed'
+      }),
+      keepCheckoutLocked: true
+    });
+  }
 
   return { success: true, ecommerceSnapshot: snapshotResult.snapshot };
 };

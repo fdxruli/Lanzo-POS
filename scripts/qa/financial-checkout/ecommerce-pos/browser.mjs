@@ -543,6 +543,35 @@ try {
     expiredClaim: { response: expiredResponse, claimIdentity: safeRpcCall('claim', { p_order_id: expiredOrderId, p_claim_token: expiredClaim.claimToken }).claimIdentity },
     preparedEffects, protectedEffects });
 
+  const divergentOrderId = orderIdFor('4');
+  const beginBeforeDivergence = callsFor('ecommerce_begin_pos_conversion').length;
+  const financialWritesBeforeDivergence = callsFor('pos_execute_financial_operation_v1').length;
+  await clickPrepare(page, '124');
+  const divergenceFixture = await page.evaluate((draftId) => (
+    globalThis.loyR3POS.createLocalPrepaymentWithRemoteIdle(draftId)
+  ), `ecom-${divergentOrderId}`);
+  await page.getByRole('button', { name: 'Pago pendiente' }).waitFor({ state: 'visible' });
+  const divergenceText = await page.locator('.ecommerce-conversion-panel').innerText();
+  const divergentEvidence = await readUiEvidence();
+  assert.equal(divergenceFixture.remoteStatus, 'idle');
+  assert.match(divergenceText, /conversionStatus/);
+  assert.doesNotMatch(divergenceText, /Reanudar cobro|procesado por otro dispositivo o intento/i);
+  assert.equal(await page.locator('#payment-modal').isVisible().catch(() => false), false);
+  assert.equal(divergentEvidence.activeOrder.ecommerceConversionStatus, 'payment_pending');
+  assert.equal(divergentEvidence.activeOrder.ecommerceRemoteConversionStatus, 'idle');
+  assert.equal(divergentEvidence.activeOrder.isLockedForCheckout, true);
+  assert.equal(divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+    `ecommerce:${divergentOrderId}`);
+  assert.equal(divergentEvidence.durableOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+    divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey);
+  assert.equal(callsFor('ecommerce_begin_pos_conversion').length, beginBeforeDivergence);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, financialWritesBeforeDivergence);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${divergentOrderId}'`]), 'idle');
+  evidence.steps.push({ name: 'local prepayment with remote idle stays locked and cannot resume', status: 'PASS',
+    local: divergentEvidence.activeOrder, durable: divergentEvidence.durableOrder,
+    remoteStatus: divergenceFixture.remoteStatus, visibleDiagnostic: divergenceText,
+    conversionBegins: 0, financialWrites: 0 });
+
   const firstWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   const firstConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
   const firstConversionCancelCount = callsFor('ecommerce_cancel_pos_conversion').length;
@@ -551,6 +580,24 @@ try {
   assert.equal(firstOwnedConversionBeginCount, firstConversionBeginCount + 1);
   assert.equal((await page.locator('#payment-amount').inputValue()), '10.00');
   const beforeCancel = await readUiEvidence();
+  assert.equal(beforeCancel.activeOrder.ecommerceRemoteClaimOwned, true);
+  assert.equal(beforeCancel.activeOrder.ecommerceRemoteClaimValid, true);
+  assert.equal(beforeCancel.activeOrder.ecommerceRemoteConversionOwned, true);
+  assert.equal(beforeCancel.durableOrder.ecommerceRemoteConversionOwned, true);
+  const acquiredReservation = callsFor('ecommerce_begin_pos_conversion')
+    .filter((call) => call.orderId === orderIdFor('1')).at(-1);
+  assert.equal(acquiredReservation?.response?.success, true);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('1')}'`]), 'reserved');
+  assert.equal(beforeCancel.activeOrder.ecommerceRemoteConversionStatus, 'reserved');
+  assert.equal(beforeCancel.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+    `ecommerce:${orderIdFor('1')}`);
+  assert.equal(beforeCancel.durableOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+    beforeCancel.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey);
+  assert.equal(beforeCancel.durableOrder.ecommerceConversionAttemptId,
+    beforeCancel.activeOrder.ecommerceConversionAttemptId);
+  evidence.steps.push({ name: 'installed checkout guard reserves and persists identity before modal', status: 'PASS',
+    owner: beforeCancel.activeOrder, durable: beforeCancel.durableOrder,
+    reservation: acquiredReservation.response, modalVisibleAfterReservation: true });
   await page.evaluate(() => globalThis.loyR3POS.switchOrder(globalThis.loyR3POS.staleTargetId));
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
   await waitFor(async () => (await page.locator('.payment-inline-message').innerText()).includes('otro intento'), 'stale confirm result visible');
@@ -603,6 +650,14 @@ try {
   await page.reload();
   await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS)), 'reload recovery boot');
   await waitFor(async () => (await page.locator('.ecommerce-conversion-panel').count()) > 0, 'ecommerce panel restored');
+  await waitFor(async () => page.evaluate(async () => {
+    const recovered = await globalThis.loyR3POS.readEvidence();
+    return recovered.activeOrder?.ecommerceCheckoutDiagnostic?.phase === 'panel_prepayment_verification'
+      && recovered.activeOrder.ecommerceRemoteClaimOwned === true
+      && recovered.activeOrder.ecommerceRemoteClaimValid === true
+      && recovered.activeOrder.ecommerceRemoteConversionOwned === true
+      && recovered.activeOrder.ecommerceRemoteConversionStatus === 'reserved';
+  }), 'same remote reservation revalidated after reload');
   const resumedOrder = await readUiEvidence();
   assert.equal(resumedOrder.activeOrder.id, beforeReload.activeOrder.id);
   assert.equal(resumedOrder.activeOrder.ecommerceOrderId, beforeReload.activeOrder.ecommerceOrderId);
@@ -615,6 +670,11 @@ try {
     beforeReload.activeOrder.ecommerceCanonicalCheckoutAttemptId);
   assert.equal(resumedOrder.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey,
     beforeReload.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey);
+  assert.equal(resumedOrder.activeOrder.ecommerceRemoteClaimOwned, true);
+  assert.equal(resumedOrder.activeOrder.ecommerceRemoteClaimValid, true);
+  assert.equal(resumedOrder.activeOrder.ecommerceRemoteConversionOwned, true);
+  assert.equal(resumedOrder.activeOrder.ecommerceRemoteConversionStatus, 'reserved');
+  assert.equal(resumedOrder.activeOrder.ecommerceCheckoutDiagnostic.phase, 'panel_prepayment_verification');
   assert.equal(resumedOrder.activeOrder.ecommercePaymentConfirmedAt, null);
   assert.equal(resumedOrder.activeOrder.expectedSubtotal, beforeReload.activeOrder.expectedSubtotal);
   assert.equal(resumedOrder.activeOrder.expectedTotal, beforeReload.activeOrder.expectedTotal);
@@ -761,6 +821,10 @@ try {
   await waitFor(async () => await pendingCheckout.isEnabled(), 'uncertain attempt checkout enabled');
   await pendingCheckout.click();
   await page.locator('#payment-modal').waitFor({ state: 'visible' });
+  const pendingCheckoutEvidence = await readUiEvidence();
+  const protectedCheckoutAttemptId = pendingCheckoutEvidence.activeOrder.checkoutAttemptId;
+  assert.ok(protectedCheckoutAttemptId);
+  assert.equal(pendingCheckoutEvidence.durableOrder.checkoutAttemptId, protectedCheckoutAttemptId);
   await control({ action: 'armTransportFailure', name: 'pos_execute_financial_operation_v1', phase: 'before' });
   const pendingWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
@@ -770,14 +834,53 @@ try {
   assert.match(await page.locator('body').innerText(), /Se conservará protegido mientras FIN01 verifica su recibo; no se iniciará otra venta/);
   await waitFor(async () => page.evaluate(() => globalThis.loyR3POS?.getCurrentOrder()?.ecommerceConversionStatus === 'error'),
     'indeterminate attempt reaches protected review state', 20000);
-  const protectedIntent = await readUiEvidence();
+  let protectedIntent = null;
+  await waitFor(async () => {
+    const evidence = await readUiEvidence();
+    const active = evidence.activeOrder;
+    const durable = evidence.durableOrder;
+    const intent = evidence.intents.find((candidate) => candidate.id === durable?.checkoutFinancialIntentId);
+    const linkedToOriginalAttempt = Boolean(
+      active?.ecommerceConversionStatus === 'error'
+      && active.isLockedForCheckout === true
+      && durable?.isLockedForCheckout === true
+      && active.checkoutAttemptId === durable.checkoutAttemptId
+      && active.checkoutAttemptId === protectedCheckoutAttemptId
+      && active.checkoutFinancialIntentId === durable.checkoutFinancialIntentId
+      && active.checkoutFinancialIdempotencyKey === durable.checkoutFinancialIdempotencyKey
+      && active.checkoutParkedAttemptId === protectedCheckoutAttemptId
+      && durable.checkoutParkedAttemptId === protectedCheckoutAttemptId
+      && intent
+      && intent.idempotencyKey === durable.checkoutFinancialIdempotencyKey
+      && intent.idempotencyKey === active.ecommerceCheckoutSnapshot?.ecommerceConversionKey
+      && intent.saleId === active.id
+      && intent.ecommerceOrderId === active.ecommerceOrderId
+      && intent.operationType === 'sale.cashier_inventory'
+      && intent.status === 'BLOCKED'
+      && intent.dispatchAttemptCount === 1
+    );
+    if (!linkedToOriginalAttempt) return false;
+    protectedIntent = evidence;
+    return true;
+  }, 'original FIN01 intent durably linked to the protected checkout attempt', 20000);
   assert.equal(protectedIntent.activeOrder.ecommerceConversionStatus, 'error');
   assert.equal(protectedIntent.activeOrder.ecommerceRemoteConversionStatus, 'reserved');
   assert.equal(protectedIntent.activeOrder.isLockedForCheckout, true);
   assert.equal(protectedIntent.durableOrder.isLockedForCheckout, true);
   assert.equal(protectedIntent.durableOrder.checkoutAttemptId, protectedIntent.activeOrder.checkoutAttemptId);
-  assert.ok(protectedIntent.durableOrder.checkoutFinancialIntentId);
-  assert.ok(protectedIntent.durableOrder.checkoutFinancialIdempotencyKey);
+  assert.equal(protectedIntent.activeOrder.checkoutFinancialIntentId,
+    protectedIntent.durableOrder.checkoutFinancialIntentId);
+  assert.equal(protectedIntent.activeOrder.checkoutFinancialIdempotencyKey,
+    protectedIntent.durableOrder.checkoutFinancialIdempotencyKey);
+  assert.equal(protectedIntent.activeOrder.checkoutParkedAttemptId, protectedCheckoutAttemptId);
+  assert.equal(protectedIntent.durableOrder.checkoutParkedAttemptId, protectedCheckoutAttemptId);
+  const linkedFinancialIntent = protectedIntent.intents.find((intent) => (
+    intent.id === protectedIntent.durableOrder.checkoutFinancialIntentId
+  ));
+  assert.ok(linkedFinancialIntent);
+  assert.equal(protectedIntent.durableOrder.checkoutFinancialIntentId, linkedFinancialIntent.id);
+  assert.equal(protectedIntent.durableOrder.checkoutFinancialIdempotencyKey,
+    linkedFinancialIntent.idempotencyKey);
   assert.equal(callsFor('pos_execute_financial_operation_v1').length, pendingWriterCount + 1);
   assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${pendingOrderId}'`]), 'reserved');
   assert.equal(psql(['-c', `select status from public.ecommerce_order_inventory_reservations where order_id='${pendingOrderId}'`]), 'reserved');

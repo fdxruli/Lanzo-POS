@@ -27,6 +27,8 @@ import {
   getEcommercePosContextIdentity
 } from '../../services/ecommerce/ecommercePosDraftService';
 import {
+  buildEcommerceCheckoutDiagnostic,
+  getEcommerceCheckoutAuthority,
   getRemoteOwnershipFailureFields,
   getRemoteOwnershipFailureMessage
 } from '../../services/ecommerce/ecommercePosOwnershipDiagnostics';
@@ -97,6 +99,8 @@ const isSameRemoteReservation = (order, remote) => (
   && remote?.conversionOwned === true
   && remote?.conversionAttemptId === order?.ecommerceConversionAttemptId
   && remote?.reservedSaleId === order?.id
+  && Boolean(order?.ecommerceCheckoutSnapshot?.ecommerceConversionKey)
+  && remote?.conversionKey === order.ecommerceCheckoutSnapshot.ecommerceConversionKey
 );
 
 const buildEligibilityContext = ({ order, remote, existingSale = null, state = useAppStore.getState() }) => ({
@@ -192,6 +196,8 @@ const failBeforeSale = async ({
   releaseRemoteReservation = false,
   releaseReason = 'failed_before_sale',
   preserveReservation = false,
+  remoteConversionStatus = null,
+  diagnostic = null,
   ownedAttemptId = null,
   conversionContext = null
 }) => {
@@ -236,7 +242,8 @@ const failBeforeSale = async ({
     ecommerceCheckoutGateStatus: 'blocked',
     ecommerceCheckoutGateCode: code,
     ecommerceCheckoutGateMessage: finalMessage,
-    ecommerceRemoteConversionStatus: mustPreserve ? 'reserved' : 'idle',
+    ecommerceRemoteConversionStatus: mustPreserve ? (remoteConversionStatus || 'reserved') : 'idle',
+    ...(diagnostic ? { ecommerceCheckoutDiagnostic: diagnostic } : {}),
     ...(mustPreserve ? {} : {
       ecommerceCheckoutSnapshot: null,
       ecommerceConversionAttemptId: null,
@@ -401,11 +408,28 @@ export function useEcommercePosCheckoutGate({ checkout }) {
         return { success: false, code: existingIntent.code || 'ECOMMERCE_FINANCIAL_INTENT_EXISTS', message };
       }
 
-      if (!isSameRemoteReservation(order, remote)
-        || remote.claimOwned !== true
-        || remote.claimValid !== true
-        || remote.draftStatus !== 'prepared') {
-        const message = 'La reserva o el claim ya no coincide con el intento guardado. El pedido permanece protegido para verificación.';
+      const authority = getEcommerceCheckoutAuthority({ order, remote, phase: 'resume' });
+      if (!authority.authorized || !isSameRemoteReservation(order, remote)) {
+        const diagnostic = buildEcommerceCheckoutDiagnostic({
+          phase: 'prepayment_resume', order, remote,
+          failureFields: authority.failureFields.length
+            ? authority.failureFields
+            : ['conversionReservation'],
+          classification: authority.classification
+        });
+        const message = getRemoteOwnershipFailureMessage(diagnostic.failedFields)
+          || 'No se pudo acreditar la reserva de este mismo intento. El pedido permanece protegido.';
+        updateEcommerceConversionState(orderId, order.ecommerceConversionStatus, {
+          ecommerceCheckoutGateStatus: 'blocked',
+          ecommerceCheckoutGateCode: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED',
+          ecommerceCheckoutGateMessage: message,
+          ecommerceRemoteConversionStatus: remote.conversionStatus || 'unknown',
+          ecommerceRemoteConversionAttemptId: remote.conversionAttemptId || null,
+          ecommerceRemoteReservedSaleId: remote.reservedSaleId || null,
+          ecommerceRemoteConversionKey: remote.conversionKey || null,
+          ecommerceRemoteResponseCode: remote.code || null,
+          ecommerceCheckoutDiagnostic: diagnostic
+        });
         showMessageModal(message, null, { type: 'warning' });
         return { success: false, code: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED', message };
       }
@@ -617,14 +641,16 @@ export function useEcommercePosCheckoutGate({ checkout }) {
     if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult();
     if (!isCheckoutTargetStillActive({ orderId })) return buildTargetChangedResult();
 
-    const remoteOwnershipFailureFields = getRemoteOwnershipFailureFields({
-      remote,
-      order,
-      requireConversionReservation: true
-    });
+    const checkoutAuthority = getEcommerceCheckoutAuthority({ order, remote, phase: 'confirm' });
+    const remoteOwnershipFailureFields = checkoutAuthority.failureFields;
     if (remoteOwnershipFailureFields.length > 0) {
       const sameOwnedReservation = isSameRemoteReservation(order, remote);
       const ownershipFailureMessage = getRemoteOwnershipFailureMessage(remoteOwnershipFailureFields);
+      const diagnostic = buildEcommerceCheckoutDiagnostic({
+        phase: 'payment_confirmation', order, remote,
+        failureFields: remoteOwnershipFailureFields,
+        classification: checkoutAuthority.classification
+      });
       return failBeforeSale({
         orderId,
         code: remote.success === false
@@ -635,8 +661,9 @@ export function useEcommercePosCheckoutGate({ checkout }) {
         expectedCheckoutAttemptId,
         releaseRemoteReservation: sameOwnedReservation,
         releaseReason: 'remote_claim_or_reservation_lost',
-        preserveReservation: remote.success === false
-          || (remote.conversionStatus === 'reserved' && !sameOwnedReservation),
+        preserveReservation: remote.success === false || remote.conversionStatus !== 'idle',
+        remoteConversionStatus: remote.success === false ? 'unknown' : remote.conversionStatus,
+        diagnostic,
         ownedAttemptId,
         conversionContext
       });

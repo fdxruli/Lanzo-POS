@@ -22,7 +22,14 @@ import {
 import { registerActorOperationalActiveOrders } from '../../../../src/services/auth/actorOperationalHandoff';
 import { supabaseClient } from '../../../../src/services/supabase';
 import { saveLicenseToStorage } from '../../../../src/services/licenseStorage';
-import { getEcommerceClaimIdentity } from '../../../../src/services/ecommerce/ecommercePosConversionService';
+import {
+  getEcommerceClaimIdentity,
+  getEcommerceActorIdentity,
+  getEcommercePosConversionRemoteState
+} from '../../../../src/services/ecommerce/ecommercePosConversionService';
+import { buildEcommerceCheckoutSnapshot } from '../../../../src/services/ecommerce/ecommercePosCheckoutConversion';
+import { canPrepareEcommercePosDraft, getEcommercePosContextIdentity } from '../../../../src/services/ecommerce/ecommercePosDraftService';
+import { buildEcommerceCheckoutDiagnostic, getEcommerceCheckoutAuthority, getRemoteOwnershipFailureMessage } from '../../../../src/services/ecommerce/ecommercePosOwnershipDiagnostics';
 
 const licenseKey = 'lab-license-a';
 const tenantId = '00000000-0000-0000-0000-000000000001';
@@ -166,20 +173,38 @@ const safeOrder = (order) => order ? ({
   ecommerceCheckoutSnapshot: order.ecommerceCheckoutSnapshot,
   ecommerceCanonicalCheckoutAttemptId: order.ecommerceCanonicalCheckoutAttemptId,
   ecommerceRemoteConversionStatus: order.ecommerceRemoteConversionStatus,
+  ecommerceRemoteConversionAttemptId: order.ecommerceRemoteConversionAttemptId || null,
+  ecommerceRemoteReservedSaleId: order.ecommerceRemoteReservedSaleId || null,
+  ecommerceRemoteConversionKey: order.ecommerceRemoteConversionKey || null,
+  ecommerceRemoteStateVerifiedAt: order.ecommerceRemoteStateVerifiedAt || null,
+  ecommerceRemoteDraftStatus: order.ecommerceRemoteDraftStatus || null,
+  ecommerceRemoteClaimOwned: order.ecommerceRemoteClaimOwned === true,
+  ecommerceRemoteClaimValid: order.ecommerceRemoteClaimValid === true,
+  ecommerceRemoteConversionOwned: order.ecommerceRemoteConversionOwned === true,
+  ecommerceCheckoutDiagnostic: order.ecommerceCheckoutDiagnostic || null,
+  ecommerceCheckoutGateCode: order.ecommerceCheckoutGateCode || null,
   expectedSubtotal: order.expectedSubtotal,
   expectedTotal: order.expectedTotal,
   total: order.total,
   isLockedForCheckout: order.isLockedForCheckout,
   checkoutAttemptId: order.checkoutAttemptId,
   checkoutFinancialIntentId: order.checkoutFinancialIntentId || null,
-  checkoutFinancialIdempotencyKey: order.checkoutFinancialIdempotencyKey || null
+  checkoutFinancialIdempotencyKey: order.checkoutFinancialIdempotencyKey || null,
+  checkoutParkedAttemptId: order.checkoutParkedAttemptId || null
 }) : null;
 
 async function readEvidence() {
-  const state = useActiveOrders.getState();
-  const activeOrder = state.activeOrders.get(state.currentOrderId) || null;
-  const durable = activeOrder?.id ? await db.table(STORES.SALES).get(activeOrder.id) : null;
-  const intents = await db.table(STORES.FINANCIAL_INTENTS).toArray();
+  const sales = db.table(STORES.SALES);
+  const financialIntents = db.table(STORES.FINANCIAL_INTENTS);
+  const { activeOrder, durable, intents } = await db.transaction('r', sales, financialIntents, async () => {
+    const state = useActiveOrders.getState();
+    const activeOrder = state.activeOrders.get(state.currentOrderId) || null;
+    const [durable, intents] = await Promise.all([
+      activeOrder?.id ? sales.get(activeOrder.id) : null,
+      financialIntents.toArray()
+    ]);
+    return { activeOrder, durable, intents };
+  });
   const relevant = intents.filter((intent) => (
     String(intent.requestPayload?.sale?.ecommerce_order_id || '').startsWith('ef000000-0000-4000-8000-00000000012')
     || intent.requestPayload?.sale?.metadata?.origin === 'ecommerce'
@@ -275,6 +300,86 @@ const boot = async () => {
     getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
     switchOrder: (orderId) => useActiveOrders.getState().switchOrder(orderId),
+    async createLocalPrepaymentWithRemoteIdle(orderId) {
+      const active = useActiveOrders.getState().activeOrders.get(orderId);
+      if (!active || active.origin !== 'ecommerce') throw new Error('QA_ECOMMERCE_ORDER_REQUIRED');
+      const remote = await getEcommercePosConversionRemoteState({ order: active, licenseDetails });
+      if (remote.success !== true || remote.conversionStatus !== 'idle') {
+        throw new Error('QA_REMOTE_CONVERSION_MUST_BE_IDLE');
+      }
+      const state = useAppStore.getState();
+      const contextIdentity = getEcommercePosContextIdentity(state);
+      const actorIdentity = getEcommerceActorIdentity(state);
+      const snapshotResult = buildEcommerceCheckoutSnapshot({
+        ...active,
+        ecommerceConversionStatus: 'idle',
+        ecommerceConvertedSaleId: null
+      }, {
+        contextIdentity,
+        permissionsAllowed: canPrepareEcommercePosDraft(state),
+        claimOwned: remote.claimOwned === true && remote.claimValid === true,
+        inventoryFresh: true,
+        remoteContractVersion: remote.remoteContractVersion,
+        actorIdentity,
+        claimIdentity: getEcommerceClaimIdentity(active)
+      });
+      if (!snapshotResult.eligible) throw new Error(`QA_SNAPSHOT_INELIGIBLE:${snapshotResult.code}`);
+      const attemptId = 'qa-local-prepayment-idle-attempt';
+      const checkoutAttemptId = 'qa-local-prepayment-idle-checkout';
+      const diagnosticAuthority = getEcommerceCheckoutAuthority({
+        order: { ...active, ecommerceConversionAttemptId: attemptId, ecommerceCheckoutSnapshot: snapshotResult.snapshot },
+        remote: { ...remote, conversionStatus: 'idle', conversionKey: null },
+        phase: 'resume'
+      });
+      const diagnosticOrder = {
+        ...active,
+        ecommerceConversionStatus: 'payment_pending',
+        ecommerceConversionAttemptId: attemptId,
+        ecommerceConversionActorIdentity: actorIdentity,
+        ecommerceCheckoutSnapshot: snapshotResult.snapshot
+      };
+      const patch = {
+        ecommerceConversionStatus: 'payment_pending',
+        ecommerceCheckoutLifecycleVersion: 1,
+        ecommercePaymentConfirmedAt: null,
+        ecommerceConversionAttemptId: attemptId,
+        ecommerceConversionActorIdentity: actorIdentity,
+        ecommerceCheckoutSnapshot: snapshotResult.snapshot,
+        ecommerceCheckoutGateStatus: 'blocked',
+        ecommerceCheckoutGateCode: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED',
+        ecommerceCheckoutGateMessage: getRemoteOwnershipFailureMessage(diagnosticAuthority.failureFields),
+        ecommerceCheckoutDiagnostic: buildEcommerceCheckoutDiagnostic({
+          phase: 'qa_local_prepayment_divergence', order: diagnosticOrder, remote,
+          failureFields: diagnosticAuthority.failureFields, classification: diagnosticAuthority.classification
+        }),
+        ecommerceRemoteContractVersion: remote.remoteContractVersion,
+        ecommerceRemoteConversionStatus: 'idle',
+        ecommerceRemoteConversionAttemptId: null,
+        ecommerceRemoteReservedSaleId: null,
+        ecommerceRemoteConversionKey: null,
+        ecommerceRemoteResponseCode: null,
+        ecommerceRemoteDraftStatus: remote.draftStatus,
+        ecommerceRemoteOrderStatus: remote.orderStatus,
+        ecommerceRemoteStateVerifiedAt: new Date().toISOString(),
+        ecommerceRemoteClaimOwned: remote.claimOwned === true,
+        ecommerceRemoteClaimValid: remote.claimValid === true,
+        ecommerceRemoteConversionOwned: false,
+        ecommerceCheckoutLockAttemptId: attemptId,
+        ecommerceCheckoutLockActorIdentity: actorIdentity,
+        ecommerceCanonicalCheckoutAttemptId: checkoutAttemptId,
+        checkoutAttemptId,
+        checkoutActorKey: actorIdentity,
+        isLockedForCheckout: true
+      };
+      const activeOrders = new Map(useActiveOrders.getState().activeOrders);
+      activeOrders.set(orderId, { ...active, ...patch });
+      useActiveOrders.setState({ activeOrders });
+      // This scenario represents a local prepayment that already survived a reload.
+      // `update` silently does nothing when the prepared ecommerce draft has no
+      // local SALES row yet, so seed the durable synthetic order explicitly.
+      await db.table(STORES.SALES).put({ ...active, ...patch });
+      return { remoteStatus: remote.conversionStatus, localOrder: safeOrder(activeOrders.get(orderId)) };
+    },
     staleTargetId,
     shutdown() { posRoot.unmount(); }
   };
