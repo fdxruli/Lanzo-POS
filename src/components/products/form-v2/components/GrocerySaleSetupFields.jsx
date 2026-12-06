@@ -58,17 +58,17 @@ export default function GrocerySaleSetupFields({ values, errors, onFieldChange }
             {legacyOption(purchaseUnit, isCanonicalPurchaseUnit)}
             {PURCHASE_UNITS.map((unit) => <option key={unit.value} value={unit.value}>{unit.label}</option>)}
           </select>
-          {errors.purchaseUnit && <small className="product-form-v2__error">{errors.purchaseUnit}</small>}
+          {errors.purchaseUnit && <small id="product-v2-purchase-unit-error" className="product-form-v2__error" role="alert">{errors.purchaseUnit}</small>}
         </div>
         <div className="product-form-v2__field">
           <label htmlFor="product-v2-factor">Contenido por {purchaseUnitLabel(purchaseUnit).toLowerCase()}</label>
           <div className="product-form-v2__suffix"><input id="product-v2-factor" type="number" min="2" value={factor} onChange={(event) => setConversion('factor', event.target.value)} aria-invalid={Boolean(errors.conversionFactor)} /><span>{saleUnitName}s</span></div>
-          {errors.conversionFactor && <small className="product-form-v2__error">{errors.conversionFactor}</small>}
+          {errors.conversionFactor && <small id="product-v2-factor-error" className="product-form-v2__error" role="alert">{errors.conversionFactor}</small>}
         </div>
         <div className="product-form-v2__field">
           <label htmlFor="product-v2-purchase-cost">Costo de la {purchaseUnitLabel(purchaseUnit).toLowerCase()}</label>
           <input id="product-v2-purchase-cost" type="number" min="0" step="0.01" value={purchaseCost} onChange={(event) => setConversion('purchaseCost', event.target.value)} aria-invalid={Boolean(errors.purchaseCost)} />
-          {errors.purchaseCost && <small className="product-form-v2__error">{errors.purchaseCost}</small>}
+          {errors.purchaseCost && <small id="product-v2-purchase-cost-error" className="product-form-v2__error" role="alert">{errors.purchaseCost}</small>}
         </div>
       </div>
     </div>

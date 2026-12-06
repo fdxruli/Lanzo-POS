@@ -123,12 +123,14 @@
 
 @media (max-width: 1023px) {
   .app-layout:has(.page-container > .ui-page > .products-workspace--categories),
-  .app-layout:has(.page-container > .ui-page > .products-workspace--batches) {
+  .app-layout:has(.page-container > .ui-page > .products-workspace--batches),
+  .app-layout:has(.page-container > .ui-page > .products-workspace--form) {
     min-height: 100dvh;
   }
 
   .content-wrapper:has(.page-container > .ui-page > .products-workspace--categories),
-  .content-wrapper:has(.page-container > .ui-page > .products-workspace--batches) {
+  .content-wrapper:has(.page-container > .ui-page > .products-workspace--batches),
+  .content-wrapper:has(.page-container > .ui-page > .products-workspace--form) {
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior-y: contain;
@@ -137,13 +139,37 @@
   }
 
   .page-container:has(> .ui-page .products-workspace--categories),
-  .page-container:has(> .ui-page .products-workspace--batches) {
+  .page-container:has(> .ui-page .products-workspace--batches),
+  .page-container:has(> .ui-page .products-workspace--form) {
     flex: 1 0 auto;
     padding-bottom: var(--spacing-lg);
   }
 
+  .page-container:has(> .ui-page .products-workspace--form) {
+    /* 54px FAB + its 16px offset above the nav + one spacing token. */
+    --products-form-floating-clearance: calc(54px + 16px + var(--spacing-lg));
+    padding-bottom: var(--products-form-floating-clearance);
+  }
+
   .ui-page:has(> .products-workspace--categories),
-  .ui-page:has(> .products-workspace--batches) {
+  .ui-page:has(> .products-workspace--batches),
+  .ui-page:has(> .products-workspace--form) {
     padding-bottom: var(--spacing-lg);
+  }
+
+  .ui-page:has(> .products-workspace--form) { padding-bottom: 0; }
+}
+
+@media (max-width: 1023px) and (max-height: 700px) {
+  .page-container:has(> .ui-page .products-workspace--form) {
+    /* Compact viewports need one extra FAB height below normal-flow actions. */
+    padding-bottom: calc(var(--products-form-floating-clearance) + 54px);
+  }
+}
+
+@media (min-width: 1024px) {
+  .page-container:has(> .ui-page .products-workspace--form) {
+    /* 54px FAB + 20px offset + form-end rhythm and a clear action gap. */
+    padding-bottom: calc(54px + max(20px, var(--safe-area-bottom)) + var(--spacing-lg) + var(--spacing-lg) + var(--spacing-sm));
   }
 }

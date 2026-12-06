@@ -17,8 +17,10 @@ export default function ApparelProductFields({ values, errors, onFieldChange }) 
     </div>
     {values.hasVariants ? <>
       <p className="product-form-v2__help">La existencia total se calcula desde las combinaciones activas. Para variantes existentes, ajusta existencias desde inventario o lotes.</p>
-      <QuickVariantEntry basePrice={values.price} baseCost={values.cost} initialData={values.quickVariants} onVariantsChange={handleVariantsChange} />
-      {errors.quickVariants && <small className="product-form-v2__error">{errors.quickVariants}</small>}
+      <div id="product-v2-variants" tabIndex={-1} data-product-form-prevent-submit>
+        <QuickVariantEntry basePrice={values.price} baseCost={values.cost} initialData={values.quickVariants} onVariantsChange={handleVariantsChange} />
+        {errors.quickVariants && <small className="product-form-v2__error" role="alert">{errors.quickVariants}</small>}
+      </div>
     </> : <p className="product-form-v2__help">Mantén un producto simple con una existencia general.</p>}
   </>;
 }
