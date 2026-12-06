@@ -189,14 +189,22 @@ const safeOrder = (order) => order ? ({
   isLockedForCheckout: order.isLockedForCheckout,
   checkoutAttemptId: order.checkoutAttemptId,
   checkoutFinancialIntentId: order.checkoutFinancialIntentId || null,
-  checkoutFinancialIdempotencyKey: order.checkoutFinancialIdempotencyKey || null
+  checkoutFinancialIdempotencyKey: order.checkoutFinancialIdempotencyKey || null,
+  checkoutParkedAttemptId: order.checkoutParkedAttemptId || null
 }) : null;
 
 async function readEvidence() {
-  const state = useActiveOrders.getState();
-  const activeOrder = state.activeOrders.get(state.currentOrderId) || null;
-  const durable = activeOrder?.id ? await db.table(STORES.SALES).get(activeOrder.id) : null;
-  const intents = await db.table(STORES.FINANCIAL_INTENTS).toArray();
+  const sales = db.table(STORES.SALES);
+  const financialIntents = db.table(STORES.FINANCIAL_INTENTS);
+  const { activeOrder, durable, intents } = await db.transaction('r', sales, financialIntents, async () => {
+    const state = useActiveOrders.getState();
+    const activeOrder = state.activeOrders.get(state.currentOrderId) || null;
+    const [durable, intents] = await Promise.all([
+      activeOrder?.id ? sales.get(activeOrder.id) : null,
+      financialIntents.toArray()
+    ]);
+    return { activeOrder, durable, intents };
+  });
   const relevant = intents.filter((intent) => (
     String(intent.requestPayload?.sale?.ecommerce_order_id || '').startsWith('ef000000-0000-4000-8000-00000000012')
     || intent.requestPayload?.sale?.metadata?.origin === 'ecommerce'
