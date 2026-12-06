@@ -220,6 +220,32 @@ describe('portableDataTransfer Cloud sales export', () => {
     }));
   });
 
+  it('preserves null and unknown historical laboratory snapshots from Cloud in both naming formats', async () => {
+    await activateBusiness();
+    harness.repository.pullSalesSnapshot.mockResolvedValue(snapshotPage({
+      sales: [cloudSale()],
+      items: [cloudItem({
+        id: 'cloud-line-unknown-lab',
+        laboratory_id_snapshot: null,
+        laboratory_name_snapshot: null,
+        laboratory_snapshot_source: 'unknown'
+      })],
+      payments: [{ id: 'payment-57', sale_id: 'cloud-sale-57', method: 'cash', amount: '10.00' }]
+    }));
+
+    const bundle = await createPortableDataBundle({ tableNames: ['sales'] });
+    const [item] = bundle.data.tables.sales[0].items;
+
+    expect(item).toMatchObject({
+      laboratory_id_snapshot: null,
+      laboratory_name_snapshot: null,
+      laboratory_snapshot_source: 'unknown',
+      laboratoryIdSnapshot: null,
+      laboratoryNameSnapshot: null,
+      laboratorySnapshotSource: 'unknown'
+    });
+  });
+
   it('uses Cloud authority for a local duplicate and keeps distinct authorized local sales once', async () => {
     const database = await activateBusiness();
     await database.table(STORES.SALES).bulkPut([
