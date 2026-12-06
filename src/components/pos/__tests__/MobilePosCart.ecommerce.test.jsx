@@ -16,13 +16,14 @@ vi.mock('../OrderSummary', () => ({
 }));
 
 vi.mock('../EcommercePosConversionPanel', () => ({
-  default: () => <div data-testid="conversion-panel">Conversión</div>
+  default: (props) => <div data-testid="conversion-panel" data-payment-modal-open={String(props.isPaymentModalOpen)}>Conversión</div>
 }));
 
 import MobilePosCart from '../MobilePosCart';
 
 const props = {
   isOpen: true,
+  isPaymentModalOpen: false,
   onClose: vi.fn(),
   onOpenPayment: vi.fn(),
   onOpenSplit: vi.fn(),
@@ -59,6 +60,12 @@ describe('MobilePosCart ecommerce guard', () => {
     expect(screen.getByTestId('order-summary')).toBeInTheDocument();
     expect(await screen.findByTestId('conversion-panel')).toBeInTheDocument();
     expect(screen.queryByTestId('discount-panel')).not.toBeInTheDocument();
+  });
+
+  it('passes live payment modal ownership to the ecommerce panel', async () => {
+    render(<MobilePosCart {...props} isPaymentModalOpen />);
+
+    expect(await screen.findByTestId('conversion-panel')).toHaveAttribute('data-payment-modal-open', 'true');
   });
 
   it('delegates the integrated discount trigger to OrderSummary for normal POS orders', () => {

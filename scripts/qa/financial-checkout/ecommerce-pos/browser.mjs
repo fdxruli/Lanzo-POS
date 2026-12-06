@@ -580,6 +580,10 @@ try {
   assert.equal(firstOwnedConversionBeginCount, firstConversionBeginCount + 1);
   assert.equal((await page.locator('#payment-amount').inputValue()), '10.00');
   const beforeCancel = await readUiEvidence();
+  assert.equal(beforeCancel.activeOrder.ecommerceRemoteClaimOwned, true);
+  assert.equal(beforeCancel.activeOrder.ecommerceRemoteClaimValid, true);
+  assert.equal(beforeCancel.activeOrder.ecommerceRemoteConversionOwned, true);
+  assert.equal(beforeCancel.durableOrder.ecommerceRemoteConversionOwned, true);
   const acquiredReservation = callsFor('ecommerce_begin_pos_conversion')
     .filter((call) => call.orderId === orderIdFor('1')).at(-1);
   assert.equal(acquiredReservation?.response?.success, true);
@@ -646,6 +650,14 @@ try {
   await page.reload();
   await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS)), 'reload recovery boot');
   await waitFor(async () => (await page.locator('.ecommerce-conversion-panel').count()) > 0, 'ecommerce panel restored');
+  await waitFor(async () => page.evaluate(async () => {
+    const recovered = await globalThis.loyR3POS.readEvidence();
+    return recovered.activeOrder?.ecommerceCheckoutDiagnostic?.phase === 'panel_prepayment_verification'
+      && recovered.activeOrder.ecommerceRemoteClaimOwned === true
+      && recovered.activeOrder.ecommerceRemoteClaimValid === true
+      && recovered.activeOrder.ecommerceRemoteConversionOwned === true
+      && recovered.activeOrder.ecommerceRemoteConversionStatus === 'reserved';
+  }), 'same remote reservation revalidated after reload');
   const resumedOrder = await readUiEvidence();
   assert.equal(resumedOrder.activeOrder.id, beforeReload.activeOrder.id);
   assert.equal(resumedOrder.activeOrder.ecommerceOrderId, beforeReload.activeOrder.ecommerceOrderId);
@@ -658,6 +670,11 @@ try {
     beforeReload.activeOrder.ecommerceCanonicalCheckoutAttemptId);
   assert.equal(resumedOrder.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey,
     beforeReload.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey);
+  assert.equal(resumedOrder.activeOrder.ecommerceRemoteClaimOwned, true);
+  assert.equal(resumedOrder.activeOrder.ecommerceRemoteClaimValid, true);
+  assert.equal(resumedOrder.activeOrder.ecommerceRemoteConversionOwned, true);
+  assert.equal(resumedOrder.activeOrder.ecommerceRemoteConversionStatus, 'reserved');
+  assert.equal(resumedOrder.activeOrder.ecommerceCheckoutDiagnostic.phase, 'panel_prepayment_verification');
   assert.equal(resumedOrder.activeOrder.ecommercePaymentConfirmedAt, null);
   assert.equal(resumedOrder.activeOrder.expectedSubtotal, beforeReload.activeOrder.expectedSubtotal);
   assert.equal(resumedOrder.activeOrder.expectedTotal, beforeReload.activeOrder.expectedTotal);

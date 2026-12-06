@@ -78,6 +78,10 @@ const createDeferred = () => {
 beforeEach(() => {
   vi.clearAllMocks();
   ecommerceCheckoutInitiationSingleFlightInternals.resetEcommerceCheckoutInitiations();
+  mocks.updateOrder.mockReset();
+  mocks.recover.mockReset();
+  mocks.remote.mockReset();
+  mocks.retry.mockReset();
   mocks.state.updateOrder = mocks.updateOrder;
   mocks.recover.mockResolvedValue({ success: true, changed: false });
   mocks.retry.mockResolvedValue({ success: true });
@@ -268,7 +272,7 @@ describe('EcommercePosConversionPanel', () => {
     });
     mocks.state.activeOrders = new Map([[order.id, order]]);
 
-    render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+    render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} isPaymentModalOpen />);
 
     await act(async () => {
       await Promise.resolve();
@@ -276,6 +280,70 @@ describe('EcommercePosConversionPanel', () => {
 
     expect(mocks.recover).not.toHaveBeenCalled();
     expect(mocks.remote).not.toHaveBeenCalled();
+  });
+
+  it('revalidates a persisted prepayment reservation after reload and offers resume only for that owner', async () => {
+    const order = createOrder({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceCheckoutLifecycleVersion: 1,
+      ecommercePaymentConfirmedAt: null,
+      ecommerceConversionAttemptId: 'attempt-a',
+      ecommerceConversionActorIdentity: 'admin:device',
+      ecommerceCheckoutSnapshot: { ecommerceConversionKey: 'ecommerce:order-1' },
+      ecommerceRemoteStateVerifiedAt: '2026-12-06T12:00:00.000Z',
+      ecommerceRemoteConversionStatus: 'reserved',
+      ecommerceRemoteConversionOwned: false,
+      ecommerceRemoteConversionAttemptId: 'attempt-a',
+      ecommerceRemoteReservedSaleId: 'ecom-order-1',
+      ecommerceRemoteConversionKey: 'ecommerce:order-1',
+      isLockedForCheckout: true,
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-a',
+      checkoutAttemptId: 'checkout-attempt-a'
+    });
+    mocks.state.activeOrders = new Map([[order.id, order]]);
+    mocks.remote.mockResolvedValue({
+      success: true,
+      remoteContractVersion: ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION,
+      orderStatus: 'accepted',
+      draftStatus: 'prepared',
+      draftId: order.id,
+      claimOwned: true,
+      claimValid: true,
+      conversionStatus: 'reserved',
+      conversionOwned: true,
+      conversionAttemptId: 'attempt-a',
+      reservedSaleId: order.id,
+      conversionKey: 'ecommerce:order-1',
+      convertedSaleId: null
+    });
+    mocks.updateOrder.mockImplementation((orderId, status, patch) => {
+      const current = mocks.state.activeOrders.get(orderId);
+      mocks.state.activeOrders.set(orderId, {
+        ...current,
+        ...patch,
+        ecommerceConversionStatus: status
+      });
+    });
+
+    const { rerender } = render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+
+    await waitFor(() => expect(mocks.recover).toHaveBeenCalledWith({ orderId: order.id }));
+    await waitFor(() => expect(mocks.remote).toHaveBeenCalled());
+    const verifiedOrder = mocks.state.activeOrders.get(order.id);
+    expect(verifiedOrder).toMatchObject({
+      ecommerceRemoteClaimOwned: true,
+      ecommerceRemoteClaimValid: true,
+      ecommerceRemoteConversionStatus: 'reserved',
+      ecommerceRemoteConversionOwned: true,
+      ecommerceRemoteConversionAttemptId: 'attempt-a',
+      ecommerceRemoteReservedSaleId: order.id,
+      ecommerceRemoteConversionKey: 'ecommerce:order-1'
+    });
+
+    rerender(<EcommercePosConversionPanel order={verifiedOrder} onCheckout={mocks.onCheckout} />);
+
+    expect(screen.getByRole('button', { name: 'Reanudar cobro' })).toBeEnabled();
+    expect(mocks.remote).toHaveBeenCalledTimes(1);
   });
 
   it('shows only confirmation recovery after a sale exists', async () => {

@@ -316,6 +316,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                                 <EcommercePosConversionPanel
                                     order={currentOrder}
                                     onCheckout={actions.handleInitiateCheckout}
+                                    isPaymentModalOpen={ui.activeModal === 'payment'}
                                 />
                             </Suspense>
                         )}
@@ -335,6 +336,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
 
             <MobilePosCart
                 isOpen={ui.isMobileCartOpen}
+                isPaymentModalOpen={ui.activeModal === 'payment'}
                 onClose={ui.closeMobileCart}
                 onOpenPayment={actions.handleInitiateCheckout}
                 onOpenSplit={isEcommerceDraft ? blockUnsupportedEcommerceAction : actions.handleOpenSplitBill}

@@ -39,6 +39,7 @@ export default function MobilePosCart(props) {
                                 order={currentOrder}
                                 onCheckout={props.onOpenPayment}
                                 onDraftRemoved={props.onClose}
+                                isPaymentModalOpen={props.isPaymentModalOpen}
                             />
                         </Suspense>
                     )}
@@ -50,6 +51,7 @@ export default function MobilePosCart(props) {
 
 MobilePosCart.propTypes = {
     isOpen: PropTypes.bool.isRequired,
+    isPaymentModalOpen: PropTypes.bool,
     onClose: PropTypes.func.isRequired,
     onOpenPayment: PropTypes.func.isRequired,
     onOpenSplit: PropTypes.func.isRequired,
