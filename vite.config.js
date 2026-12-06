@@ -18,7 +18,8 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'index.html',
   'manifest.webmanifest',
   'pwa-192x192.png',
-  'pwa-512x512.png',
+  // The 512px install icon remains in the manifest and is fetched online at
+  // install time; it is not part of the offline application startup closure.
   'logIcon.svg',
   'assets/index-*.{js,css}',
   'assets/App-*.{js,css}',

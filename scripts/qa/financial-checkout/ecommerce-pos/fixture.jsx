@@ -361,7 +361,10 @@ const boot = async () => {
       const activeOrders = new Map(useActiveOrders.getState().activeOrders);
       activeOrders.set(orderId, { ...active, ...patch });
       useActiveOrders.setState({ activeOrders });
-      await db.table(STORES.SALES).update(orderId, patch);
+      // This scenario represents a local prepayment that already survived a reload.
+      // `update` silently does nothing when the prepared ecommerce draft has no
+      // local SALES row yet, so seed the durable synthetic order explicitly.
+      await db.table(STORES.SALES).put({ ...active, ...patch });
       return { remoteStatus: remote.conversionStatus, localOrder: safeOrder(activeOrders.get(orderId)) };
     },
     staleTargetId,
