@@ -21,17 +21,19 @@ export default function RestaurantProductFields({ values, errors, onFieldChange,
   }
 
   if (section === 'details') {
-    return isDish ? <div id="product-v2-recipe" tabIndex={-1} data-product-form-prevent-submit className="product-form-v2__subsection">
+    return isDish ? <div id="product-v2-recipe" role="group" aria-label="Preparación y venta" aria-invalid={Boolean(errors.recipe)}
+      aria-describedby={errors.recipe ? 'product-v2-recipe-error' : undefined} tabIndex={-1} data-product-form-prevent-submit className="product-form-v2__subsection">
       <RestauranteFields productType="sellable" setProductType={() => {}} hideTypeSelector visualVariant="product-form-v2" onManageRecipe={onManageRecipe} printStation={values.printStation} setPrintStation={(value) => onFieldChange('printStation', value)} prepTime={values.prepTime} setPrepTime={(value) => onFieldChange('prepTime', value)} modifiers={values.modifiers} setModifiers={(value) => onFieldChange('modifiers', value)} />
-      {errors.recipe && <small className="product-form-v2__error">{errors.recipe}</small>}
+      {errors.recipe && <small id="product-v2-recipe-error" className="product-form-v2__error" role="alert">{errors.recipe}</small>}
     </div> : <ProductExpirationFields values={values} errors={errors} onExpirationMode={onExpirationMode}
       onFieldChange={onFieldChange} isEditing={isEditing} />;
   }
 
-  if (isDish) return <div id="product-v2-recipe" tabIndex={-1} data-product-form-prevent-submit className="product-form-v2__subsection">
+  if (isDish) return <div id="product-v2-recipe" role="group" aria-label="Preparación y venta" aria-invalid={Boolean(errors.recipe)}
+    aria-describedby={errors.recipe ? 'product-v2-recipe-error' : undefined} tabIndex={-1} data-product-form-prevent-submit className="product-form-v2__subsection">
     <h4>Preparación y venta</h4>
     <RestauranteFields productType="sellable" setProductType={() => {}} hideTypeSelector visualVariant="product-form-v2" onManageRecipe={onManageRecipe} printStation={values.printStation} setPrintStation={(value) => onFieldChange('printStation', value)} prepTime={values.prepTime} setPrepTime={(value) => onFieldChange('prepTime', value)} modifiers={values.modifiers} setModifiers={(value) => onFieldChange('modifiers', value)} />
-    {errors.recipe && <small className="product-form-v2__error">{errors.recipe}</small>}
+    {errors.recipe && <small id="product-v2-recipe-error" className="product-form-v2__error" role="alert">{errors.recipe}</small>}
   </div>;
 
   return <>

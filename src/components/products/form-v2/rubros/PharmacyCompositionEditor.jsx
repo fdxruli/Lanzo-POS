@@ -48,13 +48,14 @@ const uniqueIngredientOptions = (rows) => {
   ));
 };
 
-function UnitSelect({ id, label, value, options, normalize, onChange }) {
+function UnitSelect({ id, label, value, options, normalize, onChange, validationError = '' }) {
   const normalizedValue = choiceValue(value, normalize);
   const isLegacy = normalizedValue.startsWith('legacy:');
   const visibleLabel = label.startsWith('Unidad base') ? 'Unidad base' : 'Unidad';
   return <div className="product-form-v2__field pharmacy-composition__unit">
     <label htmlFor={id}>{visibleLabel}</label>
-    <select id={id} aria-label={label} value={normalizedValue} onChange={(event) => {
+    <select id={id} aria-label={label} value={normalizedValue} aria-invalid={Boolean(validationError)}
+      aria-describedby={validationError ? 'product-v2-composition-error' : undefined} onChange={(event) => {
       const selected = event.target.value;
       onChange(selected.startsWith('legacy:') ? value : selected);
     }}>
@@ -239,19 +240,20 @@ export default function PharmacyCompositionEditor({
               </div>
               <UnitSelect id={`product-v2-composition-unit-${index}`} label={`Unidad de concentración de ${row.name}`}
                 value={row.unit} options={PHARMACY_MEASURE_UNITS} normalize={normalizePharmacyMeasureUnit}
-                onChange={(value) => updateRow(row.activeIngredientId, 'unit', value)} />
+                onChange={(value) => updateRow(row.activeIngredientId, 'unit', value)} validationError={validationError} />
             </div>
             <span className="pharmacy-composition__connector" aria-hidden="true">por</span>
             <div className="pharmacy-composition__quantity">
               <div className="product-form-v2__field pharmacy-composition__amount">
                 <label htmlFor={`product-v2-composition-basis-amount-${index}`}>Cantidad base</label>
                 <input id={`product-v2-composition-basis-amount-${index}`} aria-label={`Cantidad base de ${row.name}`} type="number" min="0" step="any"
+                  aria-invalid={Boolean(validationError)} aria-describedby={validationError ? 'product-v2-composition-error' : undefined}
                   inputMode="decimal" placeholder="1"
                   value={row.basisAmount} onChange={(event) => updateRow(row.activeIngredientId, 'basisAmount', event.target.value)} />
               </div>
               <UnitSelect id={`product-v2-composition-basis-unit-${index}`} label={`Unidad base de ${row.name}`}
                 value={row.basisUnit} options={PHARMACY_BASE_UNITS} normalize={normalizePharmacyBaseUnit}
-                onChange={(value) => updateRow(row.activeIngredientId, 'basisUnit', value)} />
+                onChange={(value) => updateRow(row.activeIngredientId, 'basisUnit', value)} validationError={validationError} />
             </div>
           </div>
           <button type="button" className="pharmacy-composition__remove"
