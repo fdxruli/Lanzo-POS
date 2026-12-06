@@ -18,6 +18,7 @@ import {
 } from '../../services/ecommerce/ecommercePosCheckoutConversion';
 import {
   ECOMMERCE_REMOTE_CONTRACT_PENDING,
+  ECOMMERCE_SALE_VERIFICATION_PENDING,
   getEcommercePosConversionRemoteState,
   recoverEcommercePosConversion,
   retryEcommerceConversionConfirmation
@@ -162,6 +163,24 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
     || conversionStatus === ECOMMERCE_CONVERSION_STATUS.VALIDATING
   );
   const isBusy = isStarting || BUSY_STATUSES.has(conversionStatus);
+  const canResumePrepayment = Boolean(
+    order?.ecommerceCheckoutLifecycleVersion === 1
+    && !order?.ecommercePaymentConfirmedAt
+    && [ECOMMERCE_CONVERSION_STATUS.VALIDATING, ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING].includes(conversionStatus)
+    && order?.ecommerceConversionAttemptId
+    && order?.ecommerceConversionActorIdentity
+    && !order?.ecommerceConvertedSaleId
+    && !isCheckingRemote
+    && !hasLiveInitiation
+  );
+  const requiresFinancialVerification = Boolean(
+    !isConfirmationPending
+    && (conversionStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
+      || (conversionStatus === ECOMMERCE_CONVERSION_STATUS.ERROR
+        && (order?.ecommerceConversionRecoveryFromStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
+          || order?.ecommerceConversionError?.code?.startsWith('ECOMMERCE_FINANCIAL_')
+          || order?.ecommerceConversionError?.code === ECOMMERCE_SALE_VERIFICATION_PENDING)))
+  );
 
   const verifyRemoteState = useCallback(async () => {
     if (!orderId) return null;
@@ -310,6 +329,22 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
     setIsRetrying(true);
     try {
       await retryEcommerceConversionConfirmation({ orderId });
+    } finally {
+      setIsRetrying(false);
+    }
+  };
+
+  const handleRecoverFinancialAttempt = async () => {
+    if (isRetrying || !orderId) return;
+    setIsRetrying(true);
+    try {
+      const result = await recoverEcommercePosConversion({
+        orderId,
+        allowPreparedFirstDispatch: true
+      });
+      if (result?.success === false) {
+        showMessageModal(result.message || 'FIN01 no confirmó el resultado. El pedido permanece protegido.', null, { type: 'warning' });
+      }
     } finally {
       setIsRetrying(false);
     }
@@ -516,6 +551,44 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
               <span>Ver venta</span>
             </button>
           )}
+        </div>
+      ) : canResumePrepayment ? (
+        <div className="ecommerce-conversion-panel__actions ecommerce-conversion-panel__actions--checkout">
+          <p className="ecommerce-conversion-panel__message" role="status">
+            <ShieldAlert size={17} aria-hidden="true" />
+            <span>Este intento está antes del despacho. Se conservaron la identidad y los importes; puedes reabrir el mismo cobro o cancelarlo desde el modal.</span>
+          </p>
+          <button
+            type="button"
+            className="ecommerce-conversion-panel__checkout"
+            onClick={onCheckout}
+            disabled={Boolean(draftAction || isCheckingRemote || isRetrying)}
+          >
+            {isRetrying || isCheckingRemote
+              ? <LoaderCircle className="ecommerce-conversion-panel__spinner" size={20} aria-hidden="true" />
+              : <CreditCard size={20} aria-hidden="true" />}
+            <span>{isRetrying || isCheckingRemote ? 'Verificando…' : 'Reanudar cobro'}</span>
+          </button>
+        </div>
+      ) : requiresFinancialVerification ? (
+        <div className="ecommerce-conversion-panel__pending" role="status">
+          <p>
+            <ShieldAlert size={18} aria-hidden="true" />
+            <span>El pedido puede haber llegado al escritor financiero. Se conservará protegido mientras FIN01 verifica su recibo; no se iniciará otra venta.</span>
+          </p>
+          <div className="ecommerce-conversion-panel__actions">
+            <button
+              type="button"
+              className="ecommerce-conversion-panel__button ecommerce-conversion-panel__button--primary"
+              onClick={handleRecoverFinancialAttempt}
+              disabled={isRetrying}
+            >
+              {isRetrying
+                ? <LoaderCircle className="ecommerce-conversion-panel__spinner" size={18} aria-hidden="true" />
+                : <RefreshCw size={18} aria-hidden="true" />}
+              <span>{isRetrying ? 'Verificando FIN01…' : 'Verificar o recuperar FIN01'}</span>
+            </button>
+          </div>
         </div>
       ) : (
         <div className="ecommerce-conversion-panel__actions ecommerce-conversion-panel__actions--checkout">

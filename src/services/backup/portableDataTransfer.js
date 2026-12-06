@@ -4,6 +4,16 @@ import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
 import { db } from '../db/dexie';
 import { STORES, productsRepository } from '../db';
 import { generalRepository } from '../db/general';
+import { actorRuntimeController } from '../auth/actorRuntimeController';
+import { salesCloudRepository } from '../salesCloud/salesCloudRepository';
+import { validateSaleRecoveryPage } from '../salesCloud/salesCloudRecoveryRead';
+import { requireCloudSnapshotContract } from '../sync/cloudSyncProtocolV2';
+import {
+  getLicenseKeyFromDetails,
+  isCloudPosSyncEnabled,
+  isCloudSalesBaseSyncEnabled
+} from '../sync/syncConstants';
+import { useAppStore } from '../../store/useAppStore';
 import {
   captureActiveTenantWorkerContext,
   isActiveTenantWorkerContext
@@ -24,6 +34,7 @@ const TRANSFER_TABLES_F02 = Object.freeze([...PORTABLE_TRANSFER_TABLES, 'laborat
 const EXCLUDED_FIELDS = new Set([
   'accesstoken', 'refreshtoken', 'authorization', 'password', 'passwordhash',
   'licensekey', 'licensetoken', 'deviceid', 'devicefingerprint',
+  'licenseid', 'staffuserid', 'actorid', 'actorkey', 'actorname', 'devicerole', 'localpayload',
   'openedbydeviceid', 'localstationkey', 'sessiontoken', 'privatekey',
   'backupkey', 'backupverifier', 'idempotencykey', 'tenantidentity',
   'databasename', 'cashstationdeviceid', 'apikey', 'credential', 'secret',
@@ -45,6 +56,7 @@ const normalizeCategoryName = (value) => String(value || '').replace(/\s+/g, '')
 const normalizeBarcode = (value) => String(value || '').trim().toUpperCase();
 const DEFAULT_PORTABLE_CATEGORY_COLOR = '#cccccc';
 const PORTABLE_CATEGORY_COLOR_PATTERN = /^#[\da-f]{6}$/i;
+const CLOUD_SALES_SNAPSHOT_PAGE_LIMIT = 500;
 const csvDate = () => new Date().toISOString().slice(0, 10);
 const hasStructuredPharmacyComposition = (product) => {
   const composition = product?.metadata?.pharmacy?.composition ?? product?.pharmacy?.composition;
@@ -185,6 +197,271 @@ const buildTransferCatalogVariants = (batches = []) => {
   return Object.fromEntries([...grouped].map(([productId, variants]) => [productId, [...variants.values()]]));
 };
 
+const getCloudSalesVisibility = (actor = {}) => {
+  const permissions = Array.isArray(actor.permissions) ? actor.permissions : [];
+  return actor.actorType === 'admin'
+    || permissions.includes('*')
+    || permissions.includes('reports')
+    ? 'authorized'
+    : 'actor';
+};
+
+const assertUniqueCloudRows = (rows, seenIds, code) => {
+  for (const row of rows) {
+    const id = String(row?.id ?? '').trim();
+    if (!id || seenIds.has(id)) throw new Error(code);
+    seenIds.add(id);
+  }
+};
+
+const readAuthorizedCloudSalesSnapshot = async ({
+  licenseKey,
+  actorHandle,
+  visibility,
+  repository = salesCloudRepository,
+  assertCurrent = () => {}
+}) => {
+  const protocol = requireCloudSnapshotContract(await repository.negotiateSnapshotProtocol({
+    licenseKey,
+    actorHandle,
+    force: true
+  }));
+  actorHandle.assertCurrent('pos');
+  assertCurrent();
+
+  const sales = [];
+  const items = [];
+  const payments = [];
+  const saleIds = new Set();
+  const itemIds = new Set();
+  const paymentIds = new Set();
+  let snapshotReferenceChangeSeq = null;
+  let pageCursor = null;
+  let pages = 0;
+
+  while (true) {
+    actorHandle.assertCurrent('pos');
+    assertCurrent();
+    const page = await repository.pullSalesSnapshot({
+      licenseKey,
+      limit: CLOUD_SALES_SNAPSHOT_PAGE_LIMIT,
+      dateFrom: null,
+      dateTo: null,
+      snapshotProtocol: protocol,
+      snapshotReferenceChangeSeq,
+      pageCursor,
+      actorHandle,
+      force: true
+    });
+    actorHandle.assertCurrent('pos');
+    assertCurrent();
+
+    const validated = validateSaleRecoveryPage(page, {
+      limit: CLOUD_SALES_SNAPSHOT_PAGE_LIMIT,
+      dateFrom: null,
+      reference: snapshotReferenceChangeSeq,
+      cursor: pageCursor,
+      visibility
+    });
+    if (snapshotReferenceChangeSeq === null) {
+      snapshotReferenceChangeSeq = validated.reference;
+    }
+    assertUniqueCloudRows(page.sales, saleIds, 'CLOUD_SALE_SNAPSHOT_IDENTITY_INVALID');
+    assertUniqueCloudRows(page.items, itemIds, 'CLOUD_SALE_SNAPSHOT_LINE_IDENTITY_INVALID');
+    assertUniqueCloudRows(page.payments, paymentIds, 'CLOUD_SALE_SNAPSHOT_PAYMENT_IDENTITY_INVALID');
+    sales.push(...page.sales);
+    items.push(...page.items);
+    payments.push(...page.payments);
+    pages += 1;
+
+    if (validated.complete) break;
+    pageCursor = validated.cursor;
+  }
+
+  actorHandle.assertCurrent('pos');
+  assertCurrent();
+  return { sales, items, payments, pages, snapshotReferenceChangeSeq, visibility };
+};
+
+const getSaleIdentityAliases = (sale = {}) => Array.from(new Set([
+  sale.id,
+  sale.cloudSaleId,
+  sale.cloud_sale_id,
+  sale.localSaleId,
+  sale.local_sale_id,
+  sale.metadata?.cloudSaleId,
+  sale.metadata?.cloud_sale_id,
+  sale.metadata?.localSaleId,
+  sale.metadata?.local_sale_id
+].map((value) => String(value ?? '').trim()).filter(Boolean)));
+
+const matchesActorOwnedSale = (sale = {}, actor = {}, actorHandle = {}) => {
+  const actorKey = String(actor.actorKey || actorHandle.actorKey || '').trim();
+  const actorId = String(actor.actorId || actorHandle.actorId || '').trim();
+  const deviceRef = String(actor.deviceRef || actorHandle.deviceRef || '').trim();
+  const ownerKeys = [
+    sale.originActorKey,
+    sale.origin_actor_key,
+    sale.cashOriginActorKey,
+    sale.cash_origin_actor_key,
+    sale.actorKey,
+    sale.actor_key,
+    sale.metadata?.originActorKey,
+    sale.metadata?.origin_actor_key,
+    sale.metadata?.cashOriginActorKey,
+    sale.metadata?.cash_origin_actor_key
+  ].map((value) => String(value ?? '').trim()).filter(Boolean);
+  const staffIds = [
+    sale.staffUserId,
+    sale.staff_user_id,
+    sale.createdByStaffUserId,
+    sale.created_by_staff_user_id
+  ].map((value) => String(value ?? '').trim()).filter(Boolean);
+  const deviceIds = [
+    sale.deviceId,
+    sale.device_id,
+    sale.createdByDeviceId,
+    sale.created_by_device_id,
+    sale.metadata?.deviceId,
+    sale.metadata?.device_id
+  ].map((value) => String(value ?? '').trim()).filter(Boolean);
+  return (actorKey && ownerKeys.includes(actorKey))
+    || (actorId && staffIds.includes(actorId))
+    || (deviceRef && deviceIds.includes(deviceRef));
+};
+
+const mergeAuthorizedCloudSales = ({
+  localSales = [],
+  localDeletedSales = [],
+  cloudSnapshot,
+  actor = {},
+  actorHandle = {},
+  includeDeletedSales = false
+}) => {
+  const itemsBySaleId = new Map();
+  const paymentsBySaleId = new Map();
+  for (const item of cloudSnapshot.items) {
+    const saleId = String(item.sale_id ?? item.saleId ?? '').trim();
+    if (!itemsBySaleId.has(saleId)) itemsBySaleId.set(saleId, []);
+    itemsBySaleId.get(saleId).push(item);
+  }
+  for (const payment of cloudSnapshot.payments) {
+    const saleId = String(payment.sale_id ?? payment.saleId ?? '').trim();
+    if (!paymentsBySaleId.has(saleId)) paymentsBySaleId.set(saleId, []);
+    paymentsBySaleId.get(saleId).push(payment);
+  }
+
+  const cloudSales = cloudSnapshot.sales.map((sale) => ({
+    ...sale,
+    items: itemsBySaleId.get(String(sale.id)) || [],
+    payments: paymentsBySaleId.get(String(sale.id)) || []
+  }));
+  const cloudDeletedSales = includeDeletedSales
+    ? cloudSales.filter((sale) => sale.deleted_at ?? sale.deletedAt)
+    : [];
+  const activeCloudSales = cloudSales.filter((sale) => !(sale.deleted_at ?? sale.deletedAt));
+
+  const cloudByAlias = new Map();
+  for (const sale of cloudSales) {
+    for (const alias of getSaleIdentityAliases(sale)) {
+      const prior = cloudByAlias.get(alias);
+      if (prior && prior.id !== sale.id) {
+        throw new Error('CLOUD_SALE_SNAPSHOT_IDENTITY_CONFLICT');
+      }
+      cloudByAlias.set(alias, sale);
+    }
+  }
+
+  const included = [];
+  const addedCloudIds = new Set();
+  const localAliasOwners = new Map();
+  let deduplicatedLocalSales = 0;
+  let deduplicatedDeletedArchives = 0;
+  let excludedLocalSales = 0;
+  let localOnlySales = 0;
+
+  for (const localSale of localSales) {
+    const aliases = getSaleIdentityAliases(localSale);
+    if (aliases.length === 0) {
+      excludedLocalSales += 1;
+      continue;
+    }
+    const matchingCloud = new Set(aliases.map((alias) => cloudByAlias.get(alias)).filter(Boolean));
+    if (matchingCloud.size > 1) throw new Error('CLOUD_SALE_SNAPSHOT_IDENTITY_CONFLICT');
+    const cloudSale = [...matchingCloud][0];
+    if (cloudSale) {
+      if (!addedCloudIds.has(cloudSale.id)) {
+        if (!(cloudSale.deleted_at ?? cloudSale.deletedAt)) included.push(cloudSale);
+        addedCloudIds.add(cloudSale.id);
+      }
+      deduplicatedLocalSales += 1;
+      continue;
+    }
+
+    const collision = aliases.some((alias) => localAliasOwners.has(alias));
+    if (collision) throw new Error('CLOUD_SALE_LOCAL_IDENTITY_CONFLICT');
+    aliases.forEach((alias) => localAliasOwners.set(alias, localSale.id));
+    const canExportAllLocalSales = actor.actorType === 'admin'
+      || (Array.isArray(actor.permissions) && actor.permissions.includes('*'));
+    if (!canExportAllLocalSales && !matchesActorOwnedSale(localSale, actor, actorHandle)) {
+      excludedLocalSales += 1;
+      continue;
+    }
+    included.push(localSale);
+    localOnlySales += 1;
+  }
+
+  activeCloudSales.forEach((sale) => {
+    if (!addedCloudIds.has(sale.id)) included.push(sale);
+  });
+
+  const retainedDeletedSales = localDeletedSales.filter((localSale) => {
+    const aliases = getSaleIdentityAliases(localSale);
+    const matchingCloud = new Set(aliases.map((alias) => cloudByAlias.get(alias)).filter(Boolean));
+    if (matchingCloud.size > 1) throw new Error('CLOUD_SALE_LOCAL_IDENTITY_CONFLICT');
+    const cloudSale = [...matchingCloud][0];
+    const localIsCancelled = String(localSale?.status || '').toLowerCase() === 'cancelled';
+    const cloudIsCancelled = String(cloudSale?.status || '').toLowerCase() === 'cancelled';
+    const localIsDeleted = Boolean(localSale?.deleted_at ?? localSale?.deletedAt)
+      || String(localSale?.status || '').toLowerCase() === 'deleted';
+    const cloudIsDeleted = Boolean(cloudSale?.deleted_at ?? cloudSale?.deletedAt);
+    if (cloudSale && ((localIsCancelled && cloudIsCancelled) || (localIsDeleted && cloudIsDeleted))) {
+      deduplicatedDeletedArchives += 1;
+      return false;
+    }
+    return true;
+  });
+  const deletedSales = [...cloudDeletedSales, ...retainedDeletedSales];
+
+  return {
+    sales: included,
+    deletedSales,
+    coverage: {
+      status: excludedLocalSales > 0 ? 'partial' : 'complete',
+      complete: excludedLocalSales === 0,
+      source: 'authorized-cloud-snapshot-and-local',
+      visibility: cloudSnapshot.visibility,
+      snapshotReferenceChangeSeq: cloudSnapshot.snapshotReferenceChangeSeq,
+      pages: cloudSnapshot.pages,
+      cloudSales: activeCloudSales.length,
+      cloudDeletedSales: cloudDeletedSales.length,
+      deduplicatedDeletedArchives,
+      localRows: localSales.length,
+      localOnlySales,
+      deduplicatedLocalSales,
+      excludedLocalSales
+    }
+  };
+};
+
+const createCloudSalesExportFailure = (cause) => {
+  const error = new Error('No se pudo confirmar la cobertura completa de ventas Cloud. No se descargó el archivo.');
+  error.code = 'DATA_TRANSFER_CLOUD_SALES_RECOVERY_FAILED';
+  error.coverage = { status: 'error', complete: false };
+  error.cause = cause;
+  return error;
+};
+
 export async function createPortableDataBundle({
   tableNames = BACKUP_TABLE_NAMES,
   transferOnly = false,
@@ -217,6 +494,68 @@ export async function createPortableDataBundle({
     }
     return values;
   });
+  let salesCoverage = { status: 'not_selected', complete: true };
+  if (!transferOnly && selectedTableNames.includes('sales')) {
+    const initialState = useAppStore.getState() || {};
+    const licenseDetails = initialState.licenseDetails || {};
+    const licenseKey = getLicenseKeyFromDetails(licenseDetails);
+    if (isCloudSalesBaseSyncEnabled(licenseDetails)) {
+      let actorHandle;
+      try {
+        actorHandle = actorRuntimeController.capture('pos');
+        const actor = actorRuntimeController.getState() || {};
+        const visibility = getCloudSalesVisibility(actor);
+        const assertCloudContext = () => {
+          assertAuthorized();
+          assertCurrentContext(context);
+          const currentState = useAppStore.getState() || {};
+          if (getLicenseKeyFromDetails(currentState.licenseDetails || {}) !== licenseKey) {
+            throw new Error('DATA_TRANSFER_CONTEXT_CHANGED');
+          }
+          actorHandle.assertCurrent('pos');
+        };
+        assertCloudContext();
+        const cloudSnapshot = await readAuthorizedCloudSalesSnapshot({
+          licenseKey,
+          actorHandle,
+          visibility,
+          assertCurrent: assertCloudContext
+        });
+        const merged = mergeAuthorizedCloudSales({
+          localSales: recordsByTable.sales || [],
+          localDeletedSales: selectedTableNames.includes('deleted_sales')
+            ? (recordsByTable.deleted_sales || [])
+            : [],
+          cloudSnapshot,
+          actor,
+          actorHandle,
+          includeDeletedSales: selectedTableNames.includes('deleted_sales')
+        });
+        recordsByTable.sales = merged.sales;
+        if (selectedTableNames.includes('deleted_sales')) {
+          recordsByTable.deleted_sales = merged.deletedSales;
+        }
+        salesCoverage = merged.coverage;
+      } catch (error) {
+        throw createCloudSalesExportFailure(error);
+      }
+    } else if (isCloudPosSyncEnabled(licenseDetails)) {
+      salesCoverage = {
+        status: 'partial',
+        complete: false,
+        source: 'local',
+        reason: 'cloud_sales_read_not_authorized',
+        localRows: (recordsByTable.sales || []).length
+      };
+    } else {
+      salesCoverage = {
+        status: 'complete',
+        complete: true,
+        source: 'local',
+        localRows: (recordsByTable.sales || []).length
+      };
+    }
+  }
   if (transferOnly && (recordsByTable.menu || []).some(hasStructuredPharmacyComposition)) {
     throw new Error('DATA_TRANSFER_PHARMACY_COMPOSITION_REMAP_REQUIRED');
   }
@@ -245,6 +584,7 @@ export async function createPortableDataBundle({
     tableName,
     portableTables[tableName].length
   ]));
+  const coverageStatus = salesCoverage.status === 'partial' ? 'partial' : 'complete';
   const bundle = {
     format: PORTABLE_DATA_FORMAT,
     version: PORTABLE_DATA_VERSION,
@@ -253,6 +593,11 @@ export async function createPortableDataBundle({
     dataKind: transferOnly ? 'catalog-transfer' : 'business-data-export',
     datasetId: crypto.randomUUID(),
     tableCounts,
+    coverage: {
+      status: coverageStatus,
+      complete: coverageStatus === 'complete',
+      sales: salesCoverage
+    },
     categories: BACKUP_DATA_CATEGORIES,
     transfer: {
       datasetId: '',
@@ -277,7 +622,7 @@ export async function downloadPortableDataPackage(options = {}) {
   const fileName = `lanzo_portabilidad_${csvDate()}.lanzo.json`;
   options.assertAuthorized?.();
   downloadBlob(blob, fileName);
-  return { fileName, size: blob.size, tableCounts: bundle.tableCounts };
+  return { fileName, size: blob.size, tableCounts: bundle.tableCounts, coverage: bundle.coverage };
 }
 
 export const formulaSafeCell = (value) => {
@@ -1359,6 +1704,10 @@ export const portableDataTransferInternals = Object.freeze({
   formulaSafeCell,
   portableTransferRow,
   buildTransferCatalogVariants,
+  readAuthorizedCloudSalesSnapshot,
+  mergeAuthorizedCloudSales,
+  getCloudSalesVisibility,
+  matchesActorOwnedSale,
   getPortableTables,
   normalizeName,
   normalizeBarcode,

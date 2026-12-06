@@ -80,7 +80,7 @@ describe('ecommerce POS authoritative recovery release', () => {
     expect(mocks.state.unlockOrder).not.toHaveBeenCalled();
   });
 
-  it('preserves the reservation when the authoritative RPC refuses cancellation', async () => {
+  it('does not issue an automatic cancellation after the base reports no change', async () => {
     mocks.recoverBase.mockResolvedValue({
       success: true,
       changed: false,
@@ -94,12 +94,9 @@ describe('ecommerce POS authoritative recovery release', () => {
 
     const result = await recoverEcommercePosConversion({ orderId: order.id });
 
-    expect(result.success).toBe(false);
-    expect(result.code).toBe('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
-    expect(result.authoritativeCancellation).toMatchObject({
-      success: false,
-      code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
-    });
+    expect(result).toMatchObject({ success: true, changed: false, recoveredStatus: 'idle' });
+    expect(mocks.recoverBase).toHaveBeenCalledWith({ orderId: order.id });
+    expect(mocks.cancelRemote).not.toHaveBeenCalled();
     expect(mocks.updateState).not.toHaveBeenCalled();
     expect(mocks.state.unlockOrder).not.toHaveBeenCalled();
   });

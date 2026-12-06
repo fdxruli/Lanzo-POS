@@ -1,0 +1,867 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { extname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'vite';
+import react from '@vitejs/plugin-react';
+
+const root = process.cwd();
+const fixtureRoot = resolve(root, 'scripts/qa/financial-checkout/ecommerce-pos');
+const output = resolve(process.env.LOY_R4_INTEGRATION_EVIDENCE || '/tmp/lanzo-loy-r4-ecommerce-pos');
+const dist = join(output, 'site');
+const database = process.env.PGDATABASE || 'pr338_integrated_fixture';
+const psqlBin = process.env.PSQL_BIN;
+assert.ok(psqlBin, 'PSQL_BIN must point to the disposable PostgreSQL wrapper');
+assert.equal(process.env.PGHOST, '127.0.0.1', 'Only loopback PostgreSQL is permitted');
+assert.equal(database, 'pr338_integrated_fixture', 'Only the disposable financial fixture is permitted');
+await mkdir(output, { recursive: true });
+const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+if (process.env.CANDIDATE) assert.equal(sha, process.env.CANDIDATE);
+
+const psql = (args) => execFileSync(psqlBin, ['-d', database, '-qAt', '-v', 'ON_ERROR_STOP=1', ...args], {
+  encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+}).trim();
+const sqlQuote = (value) => value == null ? 'NULL' : `'${String(value).replaceAll("'", "''")}'`;
+const uuid = (value) => `${sqlQuote(value)}::uuid`;
+const jsonb = (value) => `${sqlQuote(JSON.stringify(value))}::jsonb`;
+const textArray = (value = []) => `ARRAY[${value.map(sqlQuote).join(',')}]::text[]`;
+const fixtureSql = resolve(root, 'supabase/tests/fixtures/loy-r3/ecommerce-pos-orders.sql');
+execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', fixtureSql], {
+  encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+});
+const storeInboxFunctionMigration = resolve(root,
+  'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql');
+const storeInboxGrantMigration = resolve(root,
+  'supabase/migrations/20260910212349_ecommerce_phase3_admin_inbox_anon_rpc_grants_r1.sql');
+for (const migration of [storeInboxFunctionMigration, storeInboxGrantMigration]) {
+  execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', migration], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+  });
+}
+const ecommerceOrderManagementMigration = await readFile(resolve(root,
+  'supabase/migrations/20260710174725_ecom_rpc_2_order_management.sql'), 'utf8');
+const markOrderSeenStart = ecommerceOrderManagementMigration.indexOf(
+  'create or replace function public.ecommerce_admin_mark_order_seen(');
+assert.ok(markOrderSeenStart >= 0, 'Canonical ecommerce mark-seen RPC definition must exist');
+const markOrderSeenSource = ecommerceOrderManagementMigration.slice(markOrderSeenStart);
+const markOrderSeenDelimiter = markOrderSeenSource.match(/\bas (\$\w*\$)/i)?.[1];
+assert.ok(markOrderSeenDelimiter, 'Canonical ecommerce mark-seen RPC delimiter must exist');
+const markOrderSeenDefinitionEnd = markOrderSeenSource.indexOf(markOrderSeenDelimiter + ';');
+assert.ok(markOrderSeenDefinitionEnd >= 0, 'Canonical ecommerce mark-seen RPC definition must be complete');
+const markOrderSeenDefinition = markOrderSeenSource.slice(0, markOrderSeenDefinitionEnd + markOrderSeenDelimiter.length + 1);
+execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-c', `${markOrderSeenDefinition}
+alter function public.ecommerce_admin_mark_order_seen(text,text,text,uuid,text) owner to postgres;
+revoke all on function public.ecommerce_admin_mark_order_seen(text,text,text,uuid,text) from public;
+grant execute on function public.ecommerce_admin_mark_order_seen(text,text,text,uuid,text) to anon, authenticated;`], {
+  encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+});
+const storeInboxSqlContract = JSON.parse(psql(['-c', `select jsonb_build_object(
+  'adminListOrders', (select jsonb_build_object(
+    'sourceHash', md5(p.prosrc), 'owner', pg_get_userbyid(p.proowner),
+    'securityDefiner', p.prosecdef,
+    'emptySearchPath', coalesce(p.proconfig @> array['search_path=""'], false),
+    'anonExecute', has_function_privilege('anon', p.oid, 'EXECUTE'),
+    'authenticatedExecute', has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+    from pg_catalog.pg_proc p
+    where p.oid = 'public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer)'::regprocedure),
+  'authorizationSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_orders_authorize_v1(text,text,text,text,text)'::regprocedure),
+  'fulfillmentSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_order_fulfillment_terminal_v1(text)'::regprocedure),
+  'errorSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_orders_error_v1(text,text,jsonb)'::regprocedure),
+  'markOrderSeen', (select jsonb_build_object(
+    'sourceHash', md5(p.prosrc), 'owner', pg_get_userbyid(p.proowner),
+    'securityDefiner', p.prosecdef,
+    'emptySearchPath', coalesce(p.proconfig @> array['search_path=""'], false),
+    'anonExecute', has_function_privilege('anon', p.oid, 'EXECUTE'),
+    'authenticatedExecute', has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+    from pg_catalog.pg_proc p
+    where p.oid = 'public.ecommerce_admin_mark_order_seen(text,text,text,uuid,text)'::regprocedure),
+  'markOrderSeenAuthorizationSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_orders_authorize_v1(text,text,text,text,text)'::regprocedure),
+  'markOrderSeenBroadcastSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.broadcast_ecommerce_order_change_v1(uuid,uuid,text,text)'::regprocedure),
+  'markOrderSeenErrorSourceHash', (select md5(p.prosrc) from pg_catalog.pg_proc p
+    where p.oid = 'private.ecommerce_orders_error_v1(text,text,jsonb)'::regprocedure))::text` ]));
+assert.deepEqual(storeInboxSqlContract, {
+  adminListOrders: {
+    sourceHash: '4ad9f533fbb0f501d76786a3b3551582',
+    owner: 'postgres',
+    securityDefiner: true,
+    emptySearchPath: true,
+    anonExecute: true,
+    authenticatedExecute: true
+  },
+  authorizationSourceHash: 'c4523685ca44ee2e0e7279e947e4e272',
+  fulfillmentSourceHash: 'c881ec6f63caa3507970ad9c98fd3ebf',
+  errorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c',
+  markOrderSeen: {
+    sourceHash: '238204bcc711dfb3f6af15162ff56604',
+    owner: 'postgres',
+    securityDefiner: true,
+    emptySearchPath: true,
+    anonExecute: true,
+    authenticatedExecute: true
+  },
+  markOrderSeenAuthorizationSourceHash: 'c4523685ca44ee2e0e7279e947e4e272',
+  markOrderSeenBroadcastSourceHash: 'd8a47b0b4f22f0667dc55719580f8570',
+  markOrderSeenErrorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c'
+}, 'Store inbox and its authorization dependencies must match effective Production SQL');
+
+const policy = JSON.parse(psql(['-c', `select jsonb_build_object(
+  'business',(select business_name from public.business_profiles where license_id='00000000-0000-0000-0000-000000000001'),
+  'protocol',(select protocol from private.pos_fin01_qa_pilots_v2 where license_id='00000000-0000-0000-0000-000000000001'),
+  'activatedAt',(select activated_at from private.pos_fin01_qa_pilots_v2 where license_id='00000000-0000-0000-0000-000000000001'))::text` ]));
+assert.equal(policy.business, 'FARMACIA MUSE QA — synthetic LOY R3');
+assert.equal(policy.protocol, 1);
+assert.equal(policy.activatedAt, null);
+
+const quoteAuth = (args) => [
+  sqlQuote(args.p_license_key), sqlQuote(args.p_device_fingerprint), sqlQuote(args.p_security_token), sqlQuote(args.p_staff_session_token)
+];
+const rpcSql = (name, args) => {
+  const auth = quoteAuth(args);
+  switch (name) {
+    case 'ecommerce_admin_list_orders':
+      return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${auth[3]},${sqlQuote(args.p_status)},${Number(args.p_limit || 50)},${Number(args.p_offset || 0)})::text`;
+    case 'ecommerce_admin_mark_order_seen':
+      return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
+    case 'ecommerce_admin_accept_order':
+      return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
+    case 'ecommerce_admin_get_order':
+      return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
+    case 'ecommerce_admin_claim_pos_draft':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_request_key)})::text`;
+    case 'ecommerce_admin_confirm_pos_draft':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${sqlQuote(args.p_draft_id)})::text`;
+    case 'ecommerce_admin_release_pos_draft':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${sqlQuote(args.p_reason)})::text`;
+    case 'ecommerce_get_pos_conversion_state':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)})::text`;
+    case 'ecommerce_begin_pos_conversion':
+    case 'ecommerce_complete_pos_conversion':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${sqlQuote(args.p_draft_id)},${sqlQuote(args.p_attempt_id)},${sqlQuote(args.p_sale_id)},${sqlQuote(args.p_conversion_key)})::text`;
+    case 'ecommerce_cancel_pos_conversion':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${sqlQuote(args.p_attempt_id)},${sqlQuote(args.p_sale_id)},${sqlQuote(args.p_conversion_key)},${sqlQuote(args.p_reason)})::text`;
+    case 'pos_fin01_sync_contract_v1':
+      return `select public.${name}(${auth.join(',')},${Number(args.p_requested_contract || 2)},${textArray(args.p_capabilities)})::text`;
+    case 'pos_get_current_cash_session':
+      return `select public.${name}(${auth.join(',')})::text`;
+    case 'pos_get_sale':
+      return `select public.${name}(${auth.join(',')},${sqlQuote(args.p_sale_id)})::text`;
+    case 'pos_snapshot_sync_contract_v1':
+      return `select public.${name}(${auth.join(',')},${Number(args.p_requested_contract || 1)})::text`;
+    case 'pos_get_cash_station_state':
+      return `select public.${name}(${auth.join(',')})::text`;
+    case 'pos_execute_financial_operation_v1':
+      return `select public.${name}(${auth.join(',')},${sqlQuote(args.p_idempotency_key)},${sqlQuote(args.p_request_hash)},${sqlQuote(args.p_operation_type)},${jsonb(args.p_request)})::text`;
+    case 'pos_execute_financial_operation_v2':
+      return `select public.${name}(${auth.join(',')},${sqlQuote(args.p_idempotency_key)},${sqlQuote(args.p_request_hash)},${sqlQuote(args.p_operation_type)},${jsonb(args.p_request)},${jsonb(args.p_sync_contract)})::text`;
+    case 'pos_get_financial_operation_receipt':
+      return `select public.${name}(${auth.join(',')},${sqlQuote(args.p_idempotency_key)},${sqlQuote(args.p_request_hash)})::text`;
+    case 'pos_get_financial_operation_receipt_v2':
+      return `select public.${name}(${auth.join(',')},${sqlQuote(args.p_idempotency_key)},${sqlQuote(args.p_request_hash)},${jsonb(args.p_sync_contract)})::text`;
+    default:
+      throw Object.assign(new Error(`LOY_R3_RPC_NOT_ALLOWLISTED:${name}`), { code: 'LOY_R3_RPC_NOT_ALLOWLISTED' });
+  }
+};
+
+const safeRpcCall = (name, args) => ({
+  name,
+  orderId: args.p_order_id || null,
+  requestKey: args.p_request_key || null,
+  draftId: args.p_draft_id || null,
+  claimIdentity: args.p_claim_token && args.p_order_id
+    ? `claim-${createHash('sha256').update(`${args.p_order_id}:${args.p_claim_token}`).digest('hex').slice(0, 16)}`
+    : null,
+  tenantIdentity: args.p_license_key
+    ? `tenant-${createHash('sha256').update(args.p_license_key).digest('hex').slice(0, 16)}`
+    : null,
+  deviceIdentity: args.p_device_fingerprint
+    ? `device-${createHash('sha256').update(args.p_device_fingerprint).digest('hex').slice(0, 16)}`
+    : null,
+  securityTokenProvided: Boolean(args.p_security_token),
+  staffSessionTokenProvided: Boolean(args.p_staff_session_token),
+  idempotencyKey: args.p_idempotency_key || null,
+  requestHash: args.p_request_hash || null,
+  operationType: args.p_operation_type || null,
+  requestContract: args.p_requested_contract ?? null,
+  capabilities: args.p_capabilities || null,
+  saleId: args.p_request?.sale?.id || args.p_sale_id || null,
+  ecommerceOrderId: args.p_request?.sale?.ecommerce_order_id || args.p_request?.sale?.metadata?.ecommerceOrderId || null
+});
+const sensitiveEvidenceKeys = /(?:token|secret|password|credential|authorization|fingerprint|cookie|licensekey|sessionid)/i;
+const fixtureCredentials = ['lab-admin-session', 'lab-device-token-a', 'lab-license-a'];
+const sanitizeEvidenceValue = (value) => {
+  if (Array.isArray(value)) return value.map(sanitizeEvidenceValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value)
+      .filter(([key]) => !sensitiveEvidenceKeys.test(key.replace(/[^a-z0-9]/gi, '')))
+      .map(([key, nested]) => [key, sanitizeEvidenceValue(nested)]));
+  }
+  if (typeof value !== 'string') return value;
+  return fixtureCredentials.reduce((safe, credential) => safe.replaceAll(credential, '[REDACTED]'), value)
+    .replace(/\bBearer\s+[A-Za-z0-9._~-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g, '[REDACTED]');
+};
+const serializeSafeEvidence = (value) => JSON.stringify(sanitizeEvidenceValue(value), null, 2);
+const rpcCalls = [];
+let armedTransportFailure = null;
+let server;
+const writeJson = (response, value, status = 200) => {
+  response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  response.end(JSON.stringify(value));
+};
+
+const exposeFinancialIntentPreparation = {
+  name: 'loy-r3-expose-financial-intent-ledger-readonly',
+  enforce: 'post',
+  transform(source, id) {
+    const file = id.split('?')[0];
+    if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
+      assert.match(source, /const persistPreparedFinancialIntent = async/);
+      return `${source}\nexport { persistPreparedFinancialIntent as __qaPersistPreparedFinancialIntent };\n`;
+    }
+    if (file.endsWith('/src/hooks/pos/useEcommercePosCheckoutGate.js')) {
+      const saleResultLine = 'const saleResult = await checkout.handleProcessOrder(ecommercePaymentData, false, null, paymentOwner);';
+      assert.equal(source.split(saleResultLine).length - 1, 1, 'The integrated probe must observe the real checkout callback result');
+      return source.replace(saleResultLine, `${saleResultLine}\n    globalThis.__loyR3RawSaleResult = saleResult;\n    globalThis.__loyR3SaleExecutionMode = saleExecutionMode;`);
+    }
+    if (file.endsWith('/src/hooks/pos/usePosCheckout.js')) {
+      const cashResultLine = 'const ensuredCashSession = await asegurarCajaAbierta?.();';
+      assert.ok(source.includes(cashResultLine), 'The integrated probe must observe live cash preflight');
+      return source.replaceAll(cashResultLine, `${cashResultLine}\n                globalThis.__loyR3CashChecks = [...(globalThis.__loyR3CashChecks || []), ensuredCashSession];`)
+        .replaceAll('catch (cashError) {', `catch (cashError) {\n                globalThis.__loyR3CashErrors = [...(globalThis.__loyR3CashErrors || []), { code: cashError?.code || null, message: cashError?.message || String(cashError) }];`);
+    }
+    if (file.endsWith('/src/hooks/useCaja.js')) {
+      const modeBlock = `const mode = cashRepository.getMode();
+    setCashMode(mode);
+    setCashActor(mode.actor);
+
+    if (mode.cloudEnabled) {`;
+      assert.equal(source.split(modeBlock).length - 1, 1, 'The integrated probe must capture the real checkout cash mode');
+      const currentRead = 'const result = await cashRepository.getCurrentCashSession({ force: true });';
+      assert.ok(source.includes(currentRead), 'The integrated probe must capture the real authoritative cash read');
+      return source.replace(modeBlock, `${modeBlock}\n    globalThis.__loyR3CashMode = { online: mode.online, cloudEnabled: mode.cloudEnabled };`)
+        .replace(currentRead, `${currentRead}\n      globalThis.__loyR3CashCurrentPreflight = result;`);
+    }
+    if (file.endsWith('/src/services/cash/cashRepository.js')) {
+      const failureLine = 'const networkUnavailable = isCashNetworkUnavailableError(error);';
+      assert.equal(source.split(failureLine).length - 1, 1, 'The integrated probe must capture the underlying cash preflight failure');
+      return source.replace(failureLine, `${failureLine}\n      globalThis.__loyR3CashRepositoryFailure = { code: error?.code || null, message: error?.message || String(error), details: error?.details || null };`);
+    }
+    if (!file.endsWith('/src/hooks/pos/usePos.js')) return;
+    const checkoutAction = 'handleInitiateCheckout: checkout.handleInitiateCheckout,';
+    const processAction = `handleProcessOrder: (paymentData, paymentModalOwner = null) => canonicalCheckout.isCurrentPaymentAttempt(paymentModalOwner)
+                ? checkout.handleProcessOrder(paymentData, paymentModalOwner)
+                : buildStaleCheckoutAttemptResult(),`;
+    assert.equal(source.split(checkoutAction).length - 1, 2, 'The real checkout initiation callback must remain wired through usePos and table actions');
+    assert.equal(source.split(processAction).length - 1, 1, 'The real payment callback must remain wired through usePos');
+    return source.replaceAll(checkoutAction, `handleInitiateCheckout: (...args) => {
+                globalThis.__loyR3CheckoutInitiationCalls = (globalThis.__loyR3CheckoutInitiationCalls || 0) + 1;
+                globalThis.__loyR3CheckoutInitiationResult = { pending: true };
+                const result = checkout.handleInitiateCheckout(...args);
+                Promise.resolve(result).then(
+                    value => { globalThis.__loyR3CheckoutInitiationResult = value ?? { returnedUndefined: true }; },
+                    error => { globalThis.__loyR3CheckoutInitiationResult = { error: String(error?.message || error) }; }
+                );
+                return result;
+            },`).replace(processAction, `handleProcessOrder: (paymentData, paymentModalOwner = null) => {
+                globalThis.__loyR3PaymentProcessCalls = (globalThis.__loyR3PaymentProcessCalls || 0) + 1;
+                globalThis.__loyR3PaymentProcessOwner = {
+                    ...paymentModalOwner,
+                    currentOrderId: globalThis.loyR3POS?.getCurrentOrder()?.id || null
+                };
+                const result = canonicalCheckout.isCurrentPaymentAttempt(paymentModalOwner)
+                    ? checkout.handleProcessOrder(paymentData, paymentModalOwner)
+                    : buildStaleCheckoutAttemptResult();
+                Promise.resolve(result).then(
+                    value => { globalThis.__loyR3PaymentProcessResult = value ?? { returnedUndefined: true }; },
+                    error => { globalThis.__loyR3PaymentProcessResult = { error: String(error?.message || error) }; }
+                );
+                return result;
+            },`);
+  }
+};
+
+await build({
+  configFile: false,
+  plugins: [react(), exposeFinancialIntentPreparation],
+  root: fixtureRoot,
+  envFile: false,
+  define: {
+    'import.meta.env.VITE_SUPABASE_URL': JSON.stringify('http://127.0.0.1:9'),
+    'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('synthetic-loopback-key'),
+    'import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES': JSON.stringify('true'),
+    'import.meta.env.VITE_ENABLE_CLOUD_CASHIER_INVENTORY': JSON.stringify('true')
+  },
+  resolve: {
+    alias: [
+      { find: '@', replacement: resolve(root, 'src') },
+      { find: resolve(root, 'src/hooks/useInventoryMovement.js'), replacement: resolve(fixtureRoot, 'inventoryMovementHook.js') }
+    ]
+  },
+  build: { outDir: dist, emptyOutDir: true },
+  logLevel: 'error'
+});
+
+const assets = (await readdir(dist, { recursive: true, withFileTypes: true }))
+  .filter((entry) => entry.isFile())
+  .map((entry) => '/' + join(entry.parentPath, entry.name).slice(dist.length + 1));
+const contentTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+server = createServer(async (request, response) => {
+  try {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (request.method === 'POST' && url.pathname === '/qa-control') {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const payload = JSON.parse(body || '{}');
+      if (payload.action === 'armTransportFailure') {
+        armedTransportFailure = { name: payload.name, phase: payload.phase };
+        return writeJson(response, { armed: true });
+      }
+      if (payload.action === 'calls') return writeJson(response, { calls: rpcCalls });
+      return writeJson(response, { error: 'LOY_R3_CONTROL_ACTION_INVALID' }, 400);
+    }
+    if (request.method === 'POST' && url.pathname === '/qa-rpc') {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const { name, args = {}, actorKey } = JSON.parse(body || '{}');
+      const call = { ...safeRpcCall(name, args), actorKey };
+      rpcCalls.push(call);
+      if (actorKey !== 'admin:00000000-0000-0000-0000-0000000000aa') {
+        return writeJson(response, { error: { code: 'QA_ACTOR_CREDENTIAL_MISMATCH', message: 'Synthetic fixture actor mismatch.' } });
+      }
+      if (armedTransportFailure?.name === name && armedTransportFailure.phase === 'before') {
+        armedTransportFailure = null;
+        call.sqlDispatched = false;
+        return writeJson(response, { transportFailure: true, error: { code: 'ECONNRESET', message: 'Synthetic pre-dispatch transport loss.' } }, 502);
+      }
+      let value;
+      try {
+        value = psql(['-c', rpcSql(name, args)]);
+        if (!value) throw new Error(`QA_RPC_EMPTY_RESULT:${name}`);
+        call.sqlDispatched = true;
+        call.response = JSON.parse(value);
+      } catch (error) {
+        const message = String(error?.stderr || error?.message || error);
+        const detail = message.match(/DETAIL:\s*(.+)/)?.[1]?.trim() || null;
+        const sqlMessage = message.match(/ERROR:\s*(.+)/)?.[1]?.trim() || message;
+        call.sqlDispatched = true;
+        call.error = { code: error?.code || 'P0001', message: sqlMessage, details: detail };
+        return writeJson(response, { data: null, error: call.error });
+      }
+      if (armedTransportFailure?.name === name && armedTransportFailure.phase === 'after') {
+        armedTransportFailure = null;
+        return writeJson(response, { transportFailure: true, error: { code: 'ECONNRESET', message: 'Synthetic post-commit transport loss.' } }, 502);
+      }
+      return writeJson(response, { data: call.response, error: null });
+    }
+    const file = assets.includes(url.pathname) ? url.pathname : '/index.html';
+    if (!assets.includes(file)) return response.writeHead(404).end();
+    response.writeHead(200, { 'content-type': contentTypes[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
+    response.end(await readFile(join(dist, file)));
+  } catch (error) {
+    writeJson(response, { error: { code: error?.code || 'LOY_R3_RPC_BRIDGE_ERROR', message: String(error?.stderr || error?.message || error) } }, 500);
+  }
+});
+await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+const origin = `http://127.0.0.1:${server.address().port}`;
+const control = async (payload) => {
+  const response = await fetch(`${origin}/qa-control`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+  assert.ok(response.ok);
+  return response.json();
+};
+const waitFor = async (predicate, label, timeout = 15000) => {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 60));
+  }
+  throw new Error(`LOY_R3_BROWSER_TIMEOUT:${label}`);
+};
+const callsFor = (name) => rpcCalls.filter((call) => call.name === name);
+const labAdminAuth = {
+  p_license_key: 'lab-license-a',
+  p_device_fingerprint: 'lab-device-a',
+  p_security_token: 'lab-device-token-a',
+  p_staff_session_token: 'lab-admin-session'
+};
+const callFixtureRpcDirectly = (name, args) => {
+  const call = { ...safeRpcCall(name, args), transport: 'PostgreSQL direct public RPC', sqlDispatched: true };
+  const response = JSON.parse(psql(['-c', rpcSql(name, args)]));
+  call.response = response;
+  rpcCalls.push(call);
+  return response;
+};
+const prepareFixtureClaim = (orderId, requestKey) => {
+  const accepted = callFixtureRpcDirectly('ecommerce_admin_accept_order', { ...labAdminAuth, p_order_id: orderId });
+  assert.equal(accepted.success, true, 'synthetic security order must be accepted by the deployed accept RPC');
+  const claim = callFixtureRpcDirectly('ecommerce_admin_claim_pos_draft', {
+    ...labAdminAuth, p_order_id: orderId, p_request_key: requestKey
+  });
+  assert.equal(claim.success, true, 'synthetic security order must be claimed by the deployed claim RPC');
+  const claimToken = claim.order?.posDraft?.claimToken;
+  assert.ok(claimToken, 'deployed claim RPC must return its owned token to the authorized synthetic actor');
+  const draftId = `ecom-${orderId}`;
+  const prepared = callFixtureRpcDirectly('ecommerce_admin_confirm_pos_draft', {
+    ...labAdminAuth, p_order_id: orderId, p_claim_token: claimToken, p_draft_id: draftId
+  });
+  assert.equal(prepared.success, true, 'synthetic security order must be prepared by the deployed confirm RPC');
+  return { claimToken, draftId };
+};
+const orderIdFor = (suffix) => `ef000000-0000-4000-8000-00000000012${suffix}`;
+const orderCustomerFor = (suffix) => ({
+  '1': 'cancel', '2': 'escape', '3': 'reload', '4': 'sale', '5': 'pending', '6': 'finalize'
+})[suffix.slice(-1)];
+const clickPrepare = async (page, suffix) => {
+  const targetOrderId = orderIdFor(suffix.slice(-1));
+  if (new URL(page.url()).pathname !== '/pedidos-online') {
+    await page.goto(`${origin}/pedidos-online`);
+  }
+  await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`) }).click();
+  await page.getByRole('dialog').waitFor({ state: 'visible' });
+  const acceptOrder = page.getByRole('button', { name: 'Aceptar pedido' });
+  const prepareOrder = page.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
+  const reopenPrepared = page.getByRole('button', { name: 'Abrir en Punto de Venta' });
+  const storeActionAvailable = async () =>
+    (await acceptOrder.count()) > 0 || (await prepareOrder.count()) > 0 || (await reopenPrepared.count()) > 0;
+  await waitFor(storeActionAvailable, `Store action loaded for ${suffix}`);
+  if (await acceptOrder.count()) {
+    await acceptOrder.click();
+    const confirmAcceptance = page.getByRole('button', { name: 'Confirmar aceptación' });
+    await confirmAcceptance.waitFor({ state: 'visible' });
+    await confirmAcceptance.click();
+    await waitFor(storeActionAvailable, `post-acceptance Store action loaded for ${suffix}`);
+  }
+  if (await prepareOrder.count()) await prepareOrder.click();
+  else await reopenPrepared.click();
+  await waitFor(() => new URL(page.url()).pathname === '/', 'Store order opened in POS');
+  await waitFor(async () => page.evaluate((expectedId) => {
+    const active = globalThis.loyR3POS?.getCurrentOrder();
+    return active?.ecommerceOrderId === expectedId && active?.ecommerceDraftStatus === 'prepared';
+  }, targetOrderId), `prepared active order ${suffix}`);
+  await page.getByRole('button', { name: 'Resolver inventario' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Resolver inventario' }).click();
+  const checkout = page.getByRole('button', { name: 'Cobrar pedido' });
+  await waitFor(async () => await checkout.isEnabled(), `checkout enabled for ${suffix}`);
+  return checkout;
+};
+const openPayment = async (page, suffix) => {
+  const checkout = await clickPrepare(page, suffix);
+  await checkout.click();
+  try {
+    await page.locator('#payment-modal').waitFor({ state: 'visible', timeout: 12000 });
+  } catch (error) {
+    const ui = await page.locator('body').innerText().catch(() => '');
+    const state = await page.evaluate(() => globalThis.loyR3POS?.readEvidence()).catch(() => null);
+    throw new Error(`${error.message}\nUI: ${ui.slice(-5000)}\nSTATE: ${JSON.stringify(state)}`);
+  }
+  assert.equal((await page.locator('#payment-total').innerText()).replace(/[^0-9.]/g, ''), '10');
+};
+const readUiEvidence = () => page.evaluate(() => globalThis.loyR3POS.readEvidence());
+
+const evidence = {
+  candidate: sha,
+  business: policy.business,
+  fin01ActiveProtocol: policy.protocol,
+  storeInboxSqlContract,
+  server: 'PostgreSQL 17 disposable loopback; Store RPC, financial negotiation, legacy FIN01 writer and receipt served by the actual SQL functions.',
+  ui: 'Actual EcommerceOrdersPage and EcommerceOrdersRuntime for Store acceptance and preparation; then PosPage, usePos, PosPageContent, EcommercePosConversionPanel and PaymentModal. Confirmation, ownership, receipt, finalization and sales/FIN01 services are unmocked.',
+  status: 'NOT RUN',
+  steps: []
+};
+let browser;
+let page;
+try {
+  const { chromium } = await import(pathToFileURL(process.env.FINANCIAL_QA_PLAYWRIGHT).href);
+  browser = await chromium.launch({ executablePath: process.env.FINANCIAL_QA_CHROMIUM });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await context.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+  await context.route((url) => url.origin !== origin, (route) => route.abort());
+  page = await context.newPage();
+  await page.goto(`${origin}/pedidos-online`);
+  await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), 'fixture boot');
+  assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+
+  const foreignOrderId = orderIdFor('7');
+  const identityOrderId = orderIdFor('8');
+  const expiredOrderId = orderIdFor('9');
+  const protectedOrderIds = [foreignOrderId, identityOrderId, expiredOrderId].map(sqlQuote).join(',');
+  const readProtectedEffects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+    'sales',(select count(*) from public.pos_sales where ecommerce_order_id in (${protectedOrderIds})),
+    'payments',(select count(*) from public.pos_sale_payments payment join public.pos_sales sale on sale.id=payment.sale_id where sale.ecommerce_order_id in (${protectedOrderIds})),
+    'movements',(select count(*) from public.pos_inventory_movements where sale_id in (select id from public.pos_sales where ecommerce_order_id in (${protectedOrderIds}))),
+    'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key in ('ecommerce:${foreignOrderId}','ecommerce:${identityOrderId}','ecommerce:${expiredOrderId}')),
+    'conversionReservations',(select count(*) from public.ecommerce_order_inventory_reservations where order_id in (${protectedOrderIds})))::text` ]));
+  const foreignClaim = prepareFixtureClaim(foreignOrderId, 'loy-r4-foreign-claim');
+  const identityClaim = prepareFixtureClaim(identityOrderId, 'loy-r4-identity-claim');
+  const expiredClaim = prepareFixtureClaim(expiredOrderId, 'loy-r4-expired-claim');
+  const preparedEffects = readProtectedEffects();
+  assert.deepEqual(preparedEffects, {
+    sales: 0, payments: 0, movements: 0, financialOperations: 0, conversionReservations: 3
+  }, 'Only the three intentionally prepared synthetic claims may own conversion reservations');
+  const foreignResponse = callFixtureRpcDirectly('ecommerce_get_pos_conversion_state', {
+    ...labAdminAuth, p_order_id: foreignOrderId, p_claim_token: identityClaim.claimToken
+  });
+  assert.equal(foreignResponse.success, true);
+  assert.equal(foreignResponse.claimOwned, false);
+  assert.equal(foreignResponse.claimValid, false);
+  psql(['-c', `update public.ecommerce_orders set pos_claim_actor_ref='loy-r4-other-terminal'
+    where id='${identityOrderId}' and pos_draft_status='prepared'`]);
+  const identityResponse = callFixtureRpcDirectly('ecommerce_get_pos_conversion_state', {
+    ...labAdminAuth, p_order_id: identityOrderId, p_claim_token: identityClaim.claimToken
+  });
+  assert.equal(identityResponse.success, true);
+  assert.equal(identityResponse.claimOwned, false);
+  assert.equal(identityResponse.claimValid, false);
+  const incompatibleAuthResponse = callFixtureRpcDirectly('ecommerce_get_pos_conversion_state', {
+    ...labAdminAuth, p_device_fingerprint: 'lab-device-unrecognized',
+    p_order_id: identityOrderId, p_claim_token: identityClaim.claimToken
+  });
+  assert.equal(incompatibleAuthResponse.success, false);
+  psql(['-c', `update public.ecommerce_orders
+    set pos_claimed_at=now()-interval '2 minutes', pos_claim_expires_at=now()-interval '1 minute'
+    where id='${expiredOrderId}' and pos_draft_status='prepared'`]);
+  const expiredResponse = callFixtureRpcDirectly('ecommerce_get_pos_conversion_state', {
+    ...labAdminAuth, p_order_id: expiredOrderId, p_claim_token: expiredClaim.claimToken
+  });
+  assert.equal(expiredResponse.success, true);
+  assert.equal(expiredResponse.claimOwned, true);
+  assert.equal(expiredResponse.claimValid, false);
+  const protectedEffects = readProtectedEffects();
+  assert.deepEqual(protectedEffects, preparedEffects,
+    'Foreign, incompatible, and expired ownership reads must not add economic effects or reservations');
+  evidence.steps.push({ name: 'real SQL rejects foreign, incompatible, and expired claims without financial effects', status: 'PASS',
+    foreignClaim: { response: foreignResponse, claimIdentity: safeRpcCall('claim', { p_order_id: foreignOrderId, p_claim_token: identityClaim.claimToken }).claimIdentity },
+    incompatibleIdentity: { response: identityResponse, claimIdentity: safeRpcCall('claim', { p_order_id: identityOrderId, p_claim_token: identityClaim.claimToken }).claimIdentity },
+    incompatibleAuthorization: { response: incompatibleAuthResponse, deviceIdentity: safeRpcCall('claim', { ...labAdminAuth, p_device_fingerprint: 'lab-device-unrecognized' }).deviceIdentity },
+    expiredClaim: { response: expiredResponse, claimIdentity: safeRpcCall('claim', { p_order_id: expiredOrderId, p_claim_token: expiredClaim.claimToken }).claimIdentity },
+    preparedEffects, protectedEffects });
+
+  const firstWriterCount = callsFor('pos_execute_financial_operation_v1').length;
+  const firstConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
+  const firstConversionCancelCount = callsFor('ecommerce_cancel_pos_conversion').length;
+  await openPayment(page, '121');
+  const firstOwnedConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
+  assert.equal(firstOwnedConversionBeginCount, firstConversionBeginCount + 1);
+  assert.equal((await page.locator('#payment-amount').inputValue()), '10.00');
+  const beforeCancel = await readUiEvidence();
+  await page.evaluate(() => globalThis.loyR3POS.switchOrder(globalThis.loyR3POS.staleTargetId));
+  await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+  await waitFor(async () => (await page.locator('.payment-inline-message').innerText()).includes('otro intento'), 'stale confirm result visible');
+  const staleVisibleMessage = await page.locator('.payment-inline-message').innerText();
+  await page.keyboard.press('Escape');
+  await waitFor(async () => (await page.locator('.payment-inline-message').innerText()).includes('otro intento'), 'stale cancel result visible');
+  assert.equal(await page.locator('#payment-modal').isVisible(), true);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, firstWriterCount);
+  const protectedAfterStaleDismiss = await page.evaluate((orderId) => globalThis.loyR3POS.getOrder(orderId), `ecom-${orderIdFor('1')}`);
+  assert.equal(protectedAfterStaleDismiss.isLockedForCheckout, true);
+  assert.equal(protectedAfterStaleDismiss.checkoutAttemptId, beforeCancel.activeOrder.checkoutAttemptId);
+  assert.equal(callsFor('ecommerce_begin_pos_conversion').length, firstOwnedConversionBeginCount);
+  assert.equal(callsFor('ecommerce_cancel_pos_conversion').length, firstConversionCancelCount);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('1')}'`]), 'reserved');
+  await page.evaluate(() => globalThis.loyR3POS.switchOrder('ecom-ef000000-0000-4000-8000-000000000121'));
+  await page.getByRole('button', { name: 'Cancelar' }).click();
+  await page.locator('#payment-modal').waitFor({ state: 'detached' });
+  const cancelled = await readUiEvidence();
+  assert.equal(cancelled.activeOrder.isLockedForCheckout, false);
+  assert.equal(cancelled.activeOrder.expectedTotal, 10);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, firstWriterCount);
+  assert.equal(callsFor('ecommerce_cancel_pos_conversion').length, firstConversionCancelCount + 1);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('1')}'`]), 'idle');
+  evidence.steps.push({ name: 'stale modal owner is visible and does not confirm or cancel', status: 'PASS', owner: beforeCancel.activeOrder,
+    staleTarget: 'loy-r3-stale-target', staleMessage: staleVisibleMessage,
+    afterStaleDismiss: protectedAfterStaleDismiss, after: cancelled.activeOrder });
+  evidence.steps.push({ name: 'UI cancel before dispatch', status: 'PASS', after: cancelled.activeOrder });
+
+  await openPayment(page, '122');
+  const writerCountBeforeEscape = callsFor('pos_execute_financial_operation_v1').length;
+  await page.keyboard.press('Escape');
+  await page.locator('#payment-modal').waitFor({ state: 'detached' });
+  const escaped = await readUiEvidence();
+  assert.equal(escaped.activeOrder.isLockedForCheckout, false);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, writerCountBeforeEscape);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('2')}'`]), 'idle');
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('2')}'`]), 'idle');
+  evidence.steps.push({ name: 'Escape before dispatch', status: 'PASS', after: escaped.activeOrder });
+
+  await openPayment(page, '123');
+  const beforeReload = await readUiEvidence();
+  assert.equal(beforeReload.activeOrder.id, `ecom-${orderIdFor('3')}`);
+  assert.equal(beforeReload.activeOrder.expectedSubtotal, 10);
+  assert.equal(beforeReload.activeOrder.expectedTotal, 10);
+  assert.equal(beforeReload.activeOrder.ecommerceCheckoutLifecycleVersion, 1);
+  assert.equal(beforeReload.activeOrder.ecommerceConversionStatus, 'payment_pending');
+  assert.equal(beforeReload.activeOrder.ecommerceConversionActorIdentity, 'admin:00000000-0000-0000-0000-0000000000aa');
+  assert.ok(beforeReload.activeOrder.ecommerceClaimIdentity);
+  assert.ok(beforeReload.activeOrder.ecommerceCanonicalCheckoutAttemptId);
+  await page.reload();
+  await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS)), 'reload recovery boot');
+  await waitFor(async () => (await page.locator('.ecommerce-conversion-panel').count()) > 0, 'ecommerce panel restored');
+  const resumedOrder = await readUiEvidence();
+  assert.equal(resumedOrder.activeOrder.id, beforeReload.activeOrder.id);
+  assert.equal(resumedOrder.activeOrder.ecommerceOrderId, beforeReload.activeOrder.ecommerceOrderId);
+  assert.equal(resumedOrder.activeOrder.ecommerceLicenseIdentity, beforeReload.activeOrder.ecommerceLicenseIdentity);
+  assert.equal(resumedOrder.activeOrder.ecommerceClaimIdentity, beforeReload.activeOrder.ecommerceClaimIdentity);
+  assert.equal(resumedOrder.activeOrder.ecommerceConversionAttemptId, beforeReload.activeOrder.ecommerceConversionAttemptId);
+  assert.equal(resumedOrder.activeOrder.ecommerceConversionActorIdentity, beforeReload.activeOrder.ecommerceConversionActorIdentity);
+  assert.equal(resumedOrder.activeOrder.ecommerceConversionStatus, 'payment_pending');
+  assert.equal(resumedOrder.activeOrder.ecommerceCanonicalCheckoutAttemptId,
+    beforeReload.activeOrder.ecommerceCanonicalCheckoutAttemptId);
+  assert.equal(resumedOrder.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey,
+    beforeReload.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey);
+  assert.equal(resumedOrder.activeOrder.ecommercePaymentConfirmedAt, null);
+  assert.equal(resumedOrder.activeOrder.expectedSubtotal, beforeReload.activeOrder.expectedSubtotal);
+  assert.equal(resumedOrder.activeOrder.expectedTotal, beforeReload.activeOrder.expectedTotal);
+  assert.equal(resumedOrder.activeOrder.checkoutAttemptId, beforeReload.activeOrder.checkoutAttemptId);
+  assert.equal(Number(resumedOrder.activeOrder.items?.[0]?.price), 10);
+  assert.equal(Number(resumedOrder.activeOrder.items?.[0]?.quantity), 1);
+  const resumeCheckout = page.getByRole('button', { name: 'Reanudar cobro' });
+  await resumeCheckout.waitFor({ state: 'visible' });
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, firstWriterCount);
+  const conversionsBeforeResume = callsFor('ecommerce_begin_pos_conversion').length;
+  await resumeCheckout.click();
+  await page.locator('#payment-modal').waitFor({ state: 'visible', timeout: 15000 });
+  assert.equal((await page.locator('#payment-total').innerText()).replace(/[^0-9.]/g, ''), '10');
+  const reopenedOrder = await readUiEvidence();
+  assert.equal(reopenedOrder.activeOrder.id, beforeReload.activeOrder.id);
+  assert.equal(reopenedOrder.activeOrder.ecommerceOrderId, beforeReload.activeOrder.ecommerceOrderId);
+  assert.equal(reopenedOrder.activeOrder.ecommerceClaimIdentity, beforeReload.activeOrder.ecommerceClaimIdentity);
+  assert.equal(reopenedOrder.activeOrder.ecommerceConversionAttemptId, beforeReload.activeOrder.ecommerceConversionAttemptId);
+  assert.equal(reopenedOrder.activeOrder.ecommerceCanonicalCheckoutAttemptId, beforeReload.activeOrder.ecommerceCanonicalCheckoutAttemptId);
+  assert.equal(reopenedOrder.activeOrder.ecommerceConversionStatus, 'payment_pending');
+  assert.equal(reopenedOrder.activeOrder.checkoutAttemptId, beforeReload.activeOrder.checkoutAttemptId);
+  assert.equal(reopenedOrder.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey,
+    beforeReload.activeOrder.ecommerceCheckoutSnapshot?.ecommerceConversionKey);
+  assert.equal(callsFor('ecommerce_begin_pos_conversion').length, conversionsBeforeResume);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, firstWriterCount);
+  evidence.steps.push({ name: 'same prepayment checkout resumed after reload', status: 'PASS', beforeReload: beforeReload.activeOrder,
+    afterReload: resumedOrder.activeOrder, reopened: reopenedOrder.activeOrder });
+
+  const saleOrderId = orderIdFor('3');
+  const productBefore = JSON.parse(psql(['-c', "select jsonb_build_object('stock',stock,'committed',committed_stock)::text from public.pos_products where id='loy-r3-product-reload'"]));
+  const preSaleWriterCount = callsFor('pos_execute_financial_operation_v1').length;
+  await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+  await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 20000 });
+  await waitFor(() => Promise.resolve(callsFor('pos_execute_financial_operation_v1').length === preSaleWriterCount + 1), 'one FIN01 legacy dispatch');
+  await waitFor(() => psql(['-c', `select (
+    (select status = 'consumed' from public.ecommerce_order_inventory_reservations where order_id='${saleOrderId}')
+    and (select status = 'converted_to_sale' and pos_conversion_status = 'completed' from public.ecommerce_orders where id='${saleOrderId}')
+    and (select committed_stock = 0 from public.pos_products where id='loy-r3-product-reload')
+  )`]) === 't', 'durable conversion finalization');
+  const saleEvidence = JSON.parse(psql(['-c', `select jsonb_build_object(
+    'sales',(select count(*) from public.pos_sales where license_id='00000000-0000-0000-0000-000000000001' and id='ecom-${saleOrderId}'),
+    'payments',(select count(*) from public.pos_sale_payments where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
+    'paymentMethod',(select method from public.pos_sale_payments where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
+    'paymentAmount',(select amount from public.pos_sale_payments where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
+    'receivedAmount',(select received_amount from public.pos_sale_payments where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
+    'changeAmount',(select change_amount from public.pos_sale_payments where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
+    'cashMovements',(select count(*) from public.pos_cash_movements where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
+    'cashAmount',(select sum(amount) from public.pos_cash_movements where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
+    'stock',(select stock from public.pos_products where id='loy-r3-product-reload'),
+    'committed',(select committed_stock from public.pos_products where id='loy-r3-product-reload'),
+    'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id='${saleOrderId}'),
+    'reservationCreatedEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id='${saleOrderId}' and transition='reserved'),
+    'reservationConsumedEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id='${saleOrderId}' and transition='consumed'),
+    'movements',(select count(*) from public.pos_inventory_movements where sale_id='ecom-${saleOrderId}'),
+    'saleEvents',(select count(*) from public.pos_sync_events where entity_id='loy-r3-product-reload' and metadata->>'transition'='consumed'),
+    'orderStatus',(select status from public.ecommerce_orders where id='${saleOrderId}'),
+    'conversionStatus',(select pos_conversion_status from public.ecommerce_orders where id='${saleOrderId}'),
+    'operationCount',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${saleOrderId}' and operation_type='sale.cashier_inventory'))::text` ]));
+  const successfulWriter = callsFor('pos_execute_financial_operation_v1').find((call) => call.ecommerceOrderId === saleOrderId);
+  assert.ok(successfulWriter, 'the live POS must reach the protocol-1 FIN01 writer');
+  const financialReceipt = JSON.parse(psql(['-c', rpcSql('pos_get_financial_operation_receipt', {
+    p_license_key: 'lab-license-a',
+    p_device_fingerprint: 'lab-device-a',
+    p_security_token: 'lab-device-token-a',
+    p_staff_session_token: 'lab-admin-session',
+    p_idempotency_key: successfulWriter.idempotencyKey,
+    p_request_hash: successfulWriter.requestHash
+  })]));
+  assert.equal(financialReceipt.status, 'COMPLETED');
+  assert.equal(financialReceipt.result?.success, true);
+  assert.equal(Number(saleEvidence.sales), 1);
+  assert.equal(Number(saleEvidence.payments), 1);
+  assert.equal(saleEvidence.paymentMethod, 'cash');
+  assert.equal(Number(saleEvidence.paymentAmount), 10);
+  assert.equal(Number(saleEvidence.receivedAmount), 10);
+  assert.equal(Number(saleEvidence.changeAmount), 0);
+  assert.equal(Number(saleEvidence.cashMovements), 1);
+  assert.equal(Number(saleEvidence.cashAmount), 10);
+  assert.equal(Number(saleEvidence.stock), Number(productBefore.stock) - 1);
+  assert.equal(Number(saleEvidence.committed), 0);
+  assert.equal(saleEvidence.reservation, 'consumed');
+  assert.equal(Number(saleEvidence.reservationCreatedEvents), 1);
+  assert.equal(Number(saleEvidence.reservationConsumedEvents), 1);
+  assert.equal(Number(saleEvidence.movements), 1);
+  assert.ok(Number(saleEvidence.saleEvents) >= 1);
+  assert.equal(saleEvidence.orderStatus, 'converted_to_sale');
+  assert.equal(saleEvidence.conversionStatus, 'completed');
+  assert.equal(Number(saleEvidence.operationCount), 1);
+  const negotiated = callsFor('pos_fin01_sync_contract_v1').find((call) => call.requestContract === 2 && call.capabilities?.includes('financial_operation_result_v1'));
+  assert.ok(negotiated, 'the live POS must negotiate FIN01 with the synthetic protocol-1 business');
+  assert.equal(callsFor('pos_execute_financial_operation_v1').filter((call) => call.ecommerceOrderId === saleOrderId).length, 1);
+  evidence.steps.push({ name: 'Store to one FIN01 sale and converted order', status: 'PASS', saleEvidence, fin01Protocol: policy.protocol,
+    financialReceipt, writerCalls: callsFor('pos_execute_financial_operation_v1').filter((call) => call.ecommerceOrderId === saleOrderId) });
+
+  const finalizeOrderId = orderIdFor('6');
+  await clickPrepare(page, '126');
+  await page.getByRole('button', { name: 'Resolver inventario' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Resolver inventario' }).click();
+  const finalizeCheckout = page.getByRole('button', { name: 'Cobrar pedido' });
+  await waitFor(async () => await finalizeCheckout.isEnabled(), 'finalization checkout enabled');
+  await finalizeCheckout.click();
+  await page.locator('#payment-modal').waitFor({ state: 'visible' });
+  await control({ action: 'armTransportFailure', name: 'ecommerce_complete_pos_conversion', phase: 'before' });
+  const finalizeWriterBefore = callsFor('pos_execute_financial_operation_v1').length;
+  await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+  await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 20000 });
+  await page.getByRole('button', { name: 'Reintentar confirmación' }).waitFor({ state: 'visible' });
+  const pendingState = JSON.parse(psql(['-c', `select jsonb_build_object(
+    'sale',(select count(*) from public.pos_sales where id='ecom-${finalizeOrderId}'),
+    'status',(select status from public.ecommerce_orders where id='${finalizeOrderId}'),
+    'conversion',(select pos_conversion_status from public.ecommerce_orders where id='${finalizeOrderId}'),
+    'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id='${finalizeOrderId}'))::text` ]));
+  assert.equal(Number(pendingState.sale), 1);
+  assert.equal(pendingState.conversion, 'reserved');
+  await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
+  await waitFor(async () => psql(['-c', `select (
+    (select status = 'consumed' from public.ecommerce_order_inventory_reservations where order_id='${finalizeOrderId}')
+    and (select status = 'converted_to_sale' and pos_conversion_status = 'completed' from public.ecommerce_orders where id='${finalizeOrderId}')
+  )`]) === 't', 'sale finalization recovery', 15000);
+  await waitFor(async () => await page.evaluate((id) => !globalThis.loyR3POS.getOrder(id), `ecom-${finalizeOrderId}`),
+    'completed ecommerce draft removed locally');
+  const finalized = JSON.parse(psql(['-c', `select jsonb_build_object(
+    'sale',(select count(*) from public.pos_sales where id='ecom-${finalizeOrderId}'),
+    'payments',(select count(*) from public.pos_sale_payments where sale_id='ecom-${finalizeOrderId}'),
+    'status',(select status from public.ecommerce_orders where id='${finalizeOrderId}'),
+    'conversion',(select pos_conversion_status from public.ecommerce_orders where id='${finalizeOrderId}'),
+    'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id='${finalizeOrderId}'),
+    'operationCount',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${finalizeOrderId}' and operation_type='sale.cashier_inventory'))::text` ]));
+  assert.equal(Number(finalized.sale), 1);
+  assert.equal(Number(finalized.payments), 1);
+  assert.equal(finalized.status, 'converted_to_sale');
+  assert.equal(finalized.conversion, 'completed');
+  assert.equal(finalized.reservation, 'consumed');
+  assert.equal(Number(finalized.operationCount), 1);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, finalizeWriterBefore + 1);
+  evidence.steps.push({ name: 'confirmed sale finalization recovered without resend', status: 'PASS', pendingState, finalized,
+    writerCountBefore: finalizeWriterBefore, writerCountAfter: callsFor('pos_execute_financial_operation_v1').length });
+
+  const pendingOrderId = orderIdFor('5');
+  await clickPrepare(page, '125');
+  await page.getByRole('button', { name: 'Resolver inventario' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Resolver inventario' }).click();
+  const pendingCheckout = page.getByRole('button', { name: 'Cobrar pedido' });
+  await waitFor(async () => await pendingCheckout.isEnabled(), 'uncertain attempt checkout enabled');
+  await pendingCheckout.click();
+  await page.locator('#payment-modal').waitFor({ state: 'visible' });
+  await control({ action: 'armTransportFailure', name: 'pos_execute_financial_operation_v1', phase: 'before' });
+  const pendingWriterCount = callsFor('pos_execute_financial_operation_v1').length;
+  await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+  await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 20000 });
+  const recoverFinancialAttempt = page.getByRole('button', { name: 'Verificar o recuperar FIN01' });
+  await recoverFinancialAttempt.waitFor({ state: 'visible', timeout: 20000 });
+  assert.match(await page.locator('body').innerText(), /Se conservará protegido mientras FIN01 verifica su recibo; no se iniciará otra venta/);
+  await waitFor(async () => page.evaluate(() => globalThis.loyR3POS?.getCurrentOrder()?.ecommerceConversionStatus === 'error'),
+    'indeterminate attempt reaches protected review state', 20000);
+  const protectedIntent = await readUiEvidence();
+  assert.equal(protectedIntent.activeOrder.ecommerceConversionStatus, 'error');
+  assert.equal(protectedIntent.activeOrder.ecommerceRemoteConversionStatus, 'reserved');
+  assert.equal(protectedIntent.activeOrder.isLockedForCheckout, true);
+  assert.equal(protectedIntent.durableOrder.isLockedForCheckout, true);
+  assert.equal(protectedIntent.durableOrder.checkoutAttemptId, protectedIntent.activeOrder.checkoutAttemptId);
+  assert.ok(protectedIntent.durableOrder.checkoutFinancialIntentId);
+  assert.ok(protectedIntent.durableOrder.checkoutFinancialIdempotencyKey);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, pendingWriterCount + 1);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${pendingOrderId}'`]), 'reserved');
+  assert.equal(psql(['-c', `select status from public.ecommerce_order_inventory_reservations where order_id='${pendingOrderId}'`]), 'reserved');
+  assert.equal(psql(['-c', `select count(*) from public.pos_sales where ecommerce_order_id='${pendingOrderId}'`]), '0');
+  assert.equal(psql(['-c', `select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${pendingOrderId}'`]), '0');
+  await recoverFinancialAttempt.click();
+  await waitFor(async () => (await page.locator('body').innerText()).includes('El pedido permanece protegido; no se iniciará otro cobro.'),
+    'indeterminate financial recovery remains protected', 20000);
+  const stillProtected = await readUiEvidence();
+  assert.equal(stillProtected.activeOrder.ecommerceConversionStatus, 'error');
+  assert.equal(stillProtected.activeOrder.ecommerceRemoteConversionStatus, 'reserved');
+  assert.equal(stillProtected.activeOrder.isLockedForCheckout, true);
+  assert.equal(stillProtected.durableOrder.isLockedForCheckout, true);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, pendingWriterCount + 1);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${pendingOrderId}'`]), 'reserved');
+  assert.equal(psql(['-c', `select status from public.ecommerce_order_inventory_reservations where order_id='${pendingOrderId}'`]), 'reserved');
+  const pendingRpc = callsFor('pos_execute_financial_operation_v1').filter((call) => call.ecommerceOrderId === pendingOrderId);
+  assert.equal(pendingRpc.length, 1);
+  assert.equal(pendingRpc[0].sqlDispatched, false);
+  const inspectProtectedOrder = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+    'draftStatus',o.pos_draft_status,
+    'draftId',o.pos_draft_id,
+    'claimIdentity',md5(o.id::text||':'||coalesce(o.pos_claim_token::text,'')),
+    'claimActorIdentity',md5(coalesce(o.pos_claim_actor_ref,'')),
+    'claimExpiresAt',o.pos_claim_expires_at,
+    'conversionStatus',o.pos_conversion_status,
+    'conversionAttemptId',o.pos_conversion_attempt_id,
+    'conversionSaleId',o.pos_conversion_sale_id,
+    'conversionKey',o.pos_conversion_key,
+    'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id=o.id),
+    'sales',(select count(*) from public.pos_sales where ecommerce_order_id=o.id),
+    'payments',(select count(*) from public.pos_sale_payments p join public.pos_sales s on s.id=p.sale_id where s.ecommerce_order_id=o.id),
+    'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:'||o.id::text))::text
+    from public.ecommerce_orders o where o.id='${pendingOrderId}'` ]));
+  const beforeDetailVerification = inspectProtectedOrder();
+  await page.goto(`${origin}/pedidos-online`);
+  await page.getByRole('button', { name: /Abrir .* de LOY R3 pending/ }).click();
+  await page.getByRole('dialog').waitFor({ state: 'visible' });
+  const verifyFinancialState = page.getByRole('button', { name: 'Verificar estado financiero' });
+  await verifyFinancialState.waitFor({ state: 'visible' });
+  const detailWriterCount = callsFor('pos_execute_financial_operation_v1').length;
+  const detailConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
+  const detailClaimCount = callsFor('ecommerce_admin_claim_pos_draft').length;
+  const detailReleaseCount = callsFor('ecommerce_admin_release_pos_draft').length;
+  const detailOwnershipReadCount = callsFor('ecommerce_get_pos_conversion_state').length;
+  await verifyFinancialState.click();
+  await waitFor(async () => /No se enviará otro cobro|no se iniciará otro cobro|No hubo despacho|no la despachó|permanece protegido/i.test(await page.locator('body').innerText()),
+    'read-only Store detail financial state is visible');
+  const detailVerificationText = await page.locator('body').innerText();
+  const afterDetailVerification = inspectProtectedOrder();
+  const intentEvidenceAfterQuery = await page.evaluate(() => globalThis.loyR3POS.readEvidence());
+  const originalFinancialIntent = stillProtected.intents.filter((intent) => intent.ecommerceOrderId === pendingOrderId);
+  const financialIntentAfterQuery = intentEvidenceAfterQuery.intents.filter((intent) => intent.ecommerceOrderId === pendingOrderId);
+  assert.equal(originalFinancialIntent.length, 1);
+  assert.deepEqual(financialIntentAfterQuery, originalFinancialIntent);
+  assert.deepEqual(afterDetailVerification, beforeDetailVerification);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, detailWriterCount);
+  assert.equal(callsFor('ecommerce_begin_pos_conversion').length, detailConversionBeginCount);
+  assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, detailClaimCount);
+  assert.equal(callsFor('ecommerce_admin_release_pos_draft').length, detailReleaseCount);
+  assert.equal(callsFor('ecommerce_get_pos_conversion_state').length, detailOwnershipReadCount + 1);
+  evidence.steps.push({ name: 'Store detail verifies original FIN01 state without dispatch or claim/reservation mutation', status: 'PASS',
+    visibleResult: detailVerificationText.slice(-2200), before: beforeDetailVerification, after: afterDetailVerification,
+    intentBefore: originalFinancialIntent, intentAfter: financialIntentAfterQuery,
+    rpcCounts: { ownershipReads: 1, financialWrites: 0, conversionBegins: 0, claims: 0, releases: 0 },
+    previousUndispatchedWriter: pendingRpc });
+  evidence.steps.push({ name: 'indeterminate FIN01 remains protected', status: 'PASS', activeOrder: stillProtected.activeOrder, writerCalls: pendingRpc });
+
+  evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
+  evidence.status = 'PASS';
+  await writeFile(join(output, 'loy-r4-ecommerce-pos.json'), serializeSafeEvidence(evidence));
+  process.stdout.write(`LOY-FIX-R4 integrated Store POS acceptance PASS: ${join(output, 'loy-r4-ecommerce-pos.json')}\n`);
+} catch (error) {
+  evidence.status = 'FAIL';
+  evidence.error = { name: error?.name, message: String(error?.message || error), stack: error?.stack || null };
+  if (page) {
+    evidence.ui = await page.locator('body').innerText().catch(() => null);
+    evidence.uiEvidence = await page.evaluate(() => globalThis.loyR3POS?.readEvidence()).catch(() => null);
+    await page.screenshot({ path: join(output, 'loy-r4-ecommerce-pos-failure.png'), fullPage: true }).catch(() => {});
+  }
+  evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
+  await writeFile(join(output, 'loy-r4-ecommerce-pos.json'), serializeSafeEvidence(evidence));
+  throw error;
+} finally {
+  await browser?.close();
+  server?.close();
+}

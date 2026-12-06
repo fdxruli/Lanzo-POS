@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createEcommerceCatalogSyncService,
+  ecommerceCatalogSyncServiceInternals,
   ecommerceCatalogSyncDependencyInternals
 } from '../ecommerceCatalogSyncService';
 
@@ -155,7 +156,10 @@ describe('ecommerce catalog consistency', () => {
     const [projection] = syncBatch.mock.calls[0][0].projections;
     expect(projection.sourceState).toBe('in_stock');
     expect(projection.stockSnapshot).toBe(20);
-    expect(projection.sourceRevision).toBe(`version:${Date.parse(fixture.batch.updatedAt)}`);
+    expect(projection.sourceRevision).toBe(ecommerceCatalogSyncServiceInternals.normalizeSourceRevision(
+      fixture.product,
+      [fixture.ingredient, fixture.batch]
+    ));
     expect(projection.configurationSourceRevision).toMatch(/^configuration:/);
     expect(projection.configurationSourceRevision).not.toBe(projection.sourceRevision);
   });

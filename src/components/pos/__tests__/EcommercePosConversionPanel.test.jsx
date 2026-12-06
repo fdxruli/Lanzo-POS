@@ -190,7 +190,7 @@ describe('EcommercePosConversionPanel', () => {
     expect(screen.queryByText('Iniciando cobro…')).not.toBeInTheDocument();
   });
 
-  it('disables duplicate interaction while processing the sale', () => {
+  it('keeps a dispatched sale protected and exposes FIN01 recovery', () => {
     const order = createOrder({
       ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE,
       ecommerceRemoteConversionStatus: 'reserved',
@@ -200,8 +200,8 @@ describe('EcommercePosConversionPanel', () => {
 
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
 
-    expect(screen.getAllByText('Registrando venta…')).toHaveLength(2);
-    expect(screen.getByRole('button', { name: 'Registrando venta…' })).toBeDisabled();
+    expect(screen.getAllByText('Registrando venta…')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Verificar o recuperar FIN01' })).toBeEnabled();
   });
 
   it('does not run automatic recovery while the payment modal owns checkout', async () => {

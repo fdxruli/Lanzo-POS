@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   showConfirmModal: vi.fn(),
   showMessageModal: vi.fn(),
   prepare: vi.fn(),
+  inspectFinancialState: vi.fn(),
   activeState: null
 }));
 
@@ -32,6 +33,10 @@ vi.mock('../../services/ecommerce/ecommerceOrderService', () => ({
 vi.mock('../../services/ecommerce/ecommercePosDraftService', () => ({
   getEcommercePosDraftId: (id) => `ecom-${id}`,
   prepareEcommerceOrderPosDraft: mocks.prepare
+}));
+
+vi.mock('../../services/ecommerce/ecommercePosConversionService', () => ({
+  inspectEcommercePosOrderFinancialState: (...args) => mocks.inspectFinancialState(...args)
 }));
 
 vi.mock('../../hooks/pos/useActiveOrders', () => ({
@@ -98,6 +103,12 @@ beforeEach(() => {
   mocks.showConfirmModal.mockResolvedValue(true);
   mocks.releaseRemote.mockResolvedValue({ success: true });
   mocks.prepare.mockResolvedValue({ success: true });
+  mocks.inspectFinancialState.mockResolvedValue({
+    success: false,
+    outcome: 'indeterminate',
+    protected: true,
+    message: 'El pedido permanece protegido desde el terminal autorizado.'
+  });
   mocks.activeState = {
     activeOrders: new Map(),
     releaseEcommerceDraft: vi.fn(),
@@ -185,5 +196,25 @@ describe('EcommerceOrdersPage claim ownership', () => {
 
     expect(screen.getByRole('button', { name: 'Estado en conflicto. Actualiza el pedido.' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: /Punto de Venta/i })).not.toBeInTheDocument();
+  });
+
+  it('offers financial verification without preparing stock or changing claim ownership', async () => {
+    const detail = makeOrder({
+      status: 'prepared',
+      draftId: `ecom-${orderId}`,
+      isClaimedByCurrentActor: true,
+      claimToken: 'owned-token'
+    }).order;
+    renderOrder({ role: 'staff', order: detail });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Verificar estado financiero' }));
+
+    await waitFor(() => expect(mocks.inspectFinancialState).toHaveBeenCalledWith({
+      order: detail,
+      licenseDetails: mocks.state.licenseDetails
+    }));
+    expect(await screen.findByText('El pedido permanece protegido desde el terminal autorizado.')).toBeInTheDocument();
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.releaseRemote).not.toHaveBeenCalled();
   });
 });
