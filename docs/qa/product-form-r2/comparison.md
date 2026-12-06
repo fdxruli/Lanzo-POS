@@ -37,3 +37,23 @@ Se redujo el alto del viewport de 900 a 600 px tras enfocar la alerta de stock y
 ## Alcance de la validación
 
 Las medidas son de Chromium headless, con layout integrado y fixture local. El viewport de 600 px comprueba la composición tras reducir el espacio disponible, pero no simula un teclado virtual físico. La revisión de acciones comprueba el scroll del contenedor real con el navbar y el FAB; la prueba focalizada cubre validación, conservación de borradores, laboratorio, composición, unidades y reglas sanitarias.
+
+## Ajuste de alineación en Costo y precio
+
+Comparación del mismo formulario farmacéutico sintético en el harness integrado y Chromium, con el costo vacío para mantener visible el helper de margen. Las capturas muestran la sección dentro del layout de productos; el cambio solo afecta la distribución CSS del bloque de precios.
+
+En móvil, el bloque ahora usa dos columnas: costo y precio comparten la primera fila; margen y su helper ocupan juntos la segunda fila completa. En anchos con tres columnas, los campos empiezan arriba en vez de alinearse por el borde inferior del campo más alto. El alto mínimo de label solo se aplica en los rangos estrechos donde el texto de precio se parte y debe reservar su segunda línea.
+
+| Viewport | Antes | Después | Labels e inputs después (y local a la sección) | Helper / altura de captura |
+| ---: | --- | --- | --- | --- |
+| 390 | Tres columnas; labels de margen/precio/costo a y=50/150/173; inputs de margen y costo/precio a y=76/200 | Dos columnas; costo y precio arriba, margen ocupa la segunda fila | Costo/precio: labels 50, inputs 90. Margen: label 144, input 171 | Helper 120 → 40 px; sección 256 → 272 px |
+| 430 | Tres columnas; labels de margen/precio/costo a y=50/130/153; inputs de margen y costo/precio a y=76/180 | Dos columnas; costo y precio arriba, margen ocupa la segunda fila | Costo/precio: labels 50, inputs 77. Margen: label 131, input 158 | Helper 100 → 40 px; sección 236 → 259 px |
+| 768 | Tres columnas; margen 64 px por encima de labels e inputs de costo/precio | Tres columnas alineadas | Los tres labels 50; los tres inputs 77 | Sección 197 → 198 px |
+| 1280 | Tres columnas; margen 63–64 px por encima de labels e inputs de costo/precio | Tres columnas alineadas | Los tres labels 50; los tres inputs 77 | Sección 197 → 198 px |
+
+| Viewport | Antes | Después |
+| ---: | --- | --- |
+| 390 | ![Costo y precio antes en 390 px](pricing-alignment-before-390.png) | ![Costo y precio después en 390 px](pricing-alignment-after-390.png) |
+| 430 | ![Costo y precio antes en 430 px](pricing-alignment-before-430.png) | ![Costo y precio después en 430 px](pricing-alignment-after-430.png) |
+| 768 | ![Costo y precio antes en 768 px](pricing-alignment-before-768.png) | ![Costo y precio después en 768 px](pricing-alignment-after-768.png) |
+| 1280 | ![Costo y precio antes en 1280 px](pricing-alignment-before-1280.png) | ![Costo y precio después en 1280 px](pricing-alignment-after-1280.png) |
