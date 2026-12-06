@@ -43,7 +43,8 @@ vi.mock('../../../services/ecommerce/ecommercePosConversionService', () => ({
   ECOMMERCE_REMOTE_CONTRACT_PENDING: 'ECOMMERCE_REMOTE_CONVERSION_CONTRACT_PENDING',
   getEcommercePosConversionRemoteState: (...args) => mocks.remote(...args),
   recoverEcommercePosConversion: (...args) => mocks.recover(...args),
-  retryEcommerceConversionConfirmation: (...args) => mocks.retry(...args)
+  retryEcommerceConversionConfirmation: (...args) => mocks.retry(...args),
+  updateEcommerceConversionState: (...args) => mocks.updateOrder(...args)
 }));
 
 import EcommercePosConversionPanel from '../EcommercePosConversionPanel';
@@ -130,7 +131,7 @@ describe('EcommercePosConversionPanel', () => {
     expect(screen.getByText(/seguirá bloqueado hasta aplicar y validar el contrato remoto/i)).toBeInTheDocument();
   });
 
-  it('blocks a reservation owned by another device or attempt', () => {
+  it('blocks a reservation whose owner cannot be established from the response', () => {
     const order = createOrder({
       ecommerceRemoteConversionStatus: 'reserved',
       ecommerceRemoteConversionOwned: false
@@ -140,7 +141,7 @@ describe('EcommercePosConversionPanel', () => {
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
 
     expect(screen.getByRole('button', { name: 'Cobrar pedido' })).toBeDisabled();
-    expect(screen.getByText(/procesado por otro dispositivo o intento/i)).toBeInTheDocument();
+    expect(screen.getByText(/propiedad de la reserva remota no está acreditada/i)).toBeInTheDocument();
   });
 
   it('enables only the controlled checkout for a prepared and remotely idle order', async () => {
@@ -188,6 +189,59 @@ describe('EcommercePosConversionPanel', () => {
     const button = screen.getByRole('button', { name: 'Cobrar pedido' });
     await waitFor(() => expect(button).toBeEnabled());
     expect(screen.queryByText('Iniciando cobro…')).not.toBeInTheDocument();
+  });
+
+  it('does not offer resume when local prepayment has no matching remote reservation', () => {
+    const order = createOrder({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceCheckoutLifecycleVersion: 1,
+      ecommercePaymentConfirmedAt: null,
+      ecommerceConversionAttemptId: 'attempt-a',
+      ecommerceConversionActorIdentity: 'admin:device',
+      ecommerceCheckoutSnapshot: { ecommerceConversionKey: 'ecommerce:order-1' },
+      ecommerceRemoteStateVerifiedAt: '2026-12-06T12:00:00.000Z',
+      ecommerceRemoteConversionStatus: 'idle',
+      ecommerceRemoteConversionOwned: false,
+      ecommerceRemoteConversionAttemptId: null,
+      ecommerceRemoteReservedSaleId: null,
+      ecommerceRemoteConversionKey: null,
+      isLockedForCheckout: true,
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-a'
+    });
+    mocks.state.activeOrders = new Map([[order.id, order]]);
+
+    render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+
+    expect(screen.queryByRole('button', { name: 'Reanudar cobro' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pago pendiente' })).toBeDisabled();
+    expect(screen.getByText(/conversionStatus/)).toBeInTheDocument();
+    expect(screen.queryByText(/otro dispositivo o intento/i)).not.toBeInTheDocument();
+  });
+
+  it('offers resume only for the same remote reservation and conversion key', () => {
+    const order = createOrder({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceCheckoutLifecycleVersion: 1,
+      ecommercePaymentConfirmedAt: null,
+      ecommerceConversionAttemptId: 'attempt-a',
+      ecommerceConversionActorIdentity: 'admin:device',
+      ecommerceCheckoutSnapshot: { ecommerceConversionKey: 'ecommerce:order-1' },
+      ecommerceRemoteStateVerifiedAt: '2026-12-06T12:00:00.000Z',
+      ecommerceRemoteDraftStatus: 'prepared',
+      ecommerceRemoteClaimOwned: true,
+      ecommerceRemoteClaimValid: true,
+      ecommerceRemoteConversionStatus: 'reserved',
+      ecommerceRemoteConversionOwned: true,
+      ecommerceRemoteConversionAttemptId: 'attempt-a',
+      ecommerceRemoteReservedSaleId: 'ecom-order-1',
+      ecommerceRemoteConversionKey: 'ecommerce:order-1'
+    });
+    mocks.state.activeOrders = new Map([[order.id, order]]);
+
+    render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+
+    expect(screen.getByRole('button', { name: 'Reanudar cobro' })).toBeEnabled();
+    expect(screen.queryByText(/otro dispositivo o intento/i)).not.toBeInTheDocument();
   });
 
   it('keeps a dispatched sale protected and exposes FIN01 recovery', () => {

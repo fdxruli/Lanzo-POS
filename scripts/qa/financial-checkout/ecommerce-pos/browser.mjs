@@ -543,6 +543,35 @@ try {
     expiredClaim: { response: expiredResponse, claimIdentity: safeRpcCall('claim', { p_order_id: expiredOrderId, p_claim_token: expiredClaim.claimToken }).claimIdentity },
     preparedEffects, protectedEffects });
 
+  const divergentOrderId = orderIdFor('4');
+  const beginBeforeDivergence = callsFor('ecommerce_begin_pos_conversion').length;
+  const financialWritesBeforeDivergence = callsFor('pos_execute_financial_operation_v1').length;
+  await clickPrepare(page, '124');
+  const divergenceFixture = await page.evaluate((draftId) => (
+    globalThis.loyR3POS.createLocalPrepaymentWithRemoteIdle(draftId)
+  ), `ecom-${divergentOrderId}`);
+  await page.getByRole('button', { name: 'Pago pendiente' }).waitFor({ state: 'visible' });
+  const divergenceText = await page.locator('.ecommerce-conversion-panel').innerText();
+  const divergentEvidence = await readUiEvidence();
+  assert.equal(divergenceFixture.remoteStatus, 'idle');
+  assert.match(divergenceText, /conversionStatus/);
+  assert.doesNotMatch(divergenceText, /Reanudar cobro|procesado por otro dispositivo o intento/i);
+  assert.equal(await page.locator('#payment-modal').isVisible().catch(() => false), false);
+  assert.equal(divergentEvidence.activeOrder.ecommerceConversionStatus, 'payment_pending');
+  assert.equal(divergentEvidence.activeOrder.ecommerceRemoteConversionStatus, 'idle');
+  assert.equal(divergentEvidence.activeOrder.isLockedForCheckout, true);
+  assert.equal(divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+    `ecommerce:${divergentOrderId}`);
+  assert.equal(divergentEvidence.durableOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+    divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey);
+  assert.equal(callsFor('ecommerce_begin_pos_conversion').length, beginBeforeDivergence);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, financialWritesBeforeDivergence);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${divergentOrderId}'`]), 'idle');
+  evidence.steps.push({ name: 'local prepayment with remote idle stays locked and cannot resume', status: 'PASS',
+    local: divergentEvidence.activeOrder, durable: divergentEvidence.durableOrder,
+    remoteStatus: divergenceFixture.remoteStatus, visibleDiagnostic: divergenceText,
+    conversionBegins: 0, financialWrites: 0 });
+
   const firstWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   const firstConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
   const firstConversionCancelCount = callsFor('ecommerce_cancel_pos_conversion').length;
@@ -551,6 +580,20 @@ try {
   assert.equal(firstOwnedConversionBeginCount, firstConversionBeginCount + 1);
   assert.equal((await page.locator('#payment-amount').inputValue()), '10.00');
   const beforeCancel = await readUiEvidence();
+  const acquiredReservation = callsFor('ecommerce_begin_pos_conversion')
+    .filter((call) => call.orderId === orderIdFor('1')).at(-1);
+  assert.equal(acquiredReservation?.response?.success, true);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('1')}'`]), 'reserved');
+  assert.equal(beforeCancel.activeOrder.ecommerceRemoteConversionStatus, 'reserved');
+  assert.equal(beforeCancel.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+    `ecommerce:${orderIdFor('1')}`);
+  assert.equal(beforeCancel.durableOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+    beforeCancel.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey);
+  assert.equal(beforeCancel.durableOrder.ecommerceConversionAttemptId,
+    beforeCancel.activeOrder.ecommerceConversionAttemptId);
+  evidence.steps.push({ name: 'installed checkout guard reserves and persists identity before modal', status: 'PASS',
+    owner: beforeCancel.activeOrder, durable: beforeCancel.durableOrder,
+    reservation: acquiredReservation.response, modalVisibleAfterReservation: true });
   await page.evaluate(() => globalThis.loyR3POS.switchOrder(globalThis.loyR3POS.staleTargetId));
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
   await waitFor(async () => (await page.locator('.payment-inline-message').innerText()).includes('otro intento'), 'stale confirm result visible');

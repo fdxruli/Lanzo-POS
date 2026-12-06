@@ -1,8 +1,10 @@
 // src/components/pos/MobilePosCart.jsx
 import PropTypes from 'prop-types';
+import { lazy, Suspense } from 'react';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import OrderSummary from './OrderSummary';
-import EcommercePosConversionPanel from './EcommercePosConversionPanel';
+
+const EcommercePosConversionPanel = lazy(() => import('./EcommercePosConversionPanel'));
 
 const currentOrderSelector = (state) => (
     state.currentOrderId ? state.activeOrders.get(state.currentOrderId) || null : null
@@ -32,11 +34,13 @@ export default function MobilePosCart(props) {
                         kitchenRejectedOpenCount={props.kitchenRejectedOpenCount}
                     />
                     {isEcommerceDraft && (
-                        <EcommercePosConversionPanel
-                            order={currentOrder}
-                            onCheckout={props.onOpenPayment}
-                            onDraftRemoved={props.onClose}
-                        />
+                        <Suspense fallback={null}>
+                            <EcommercePosConversionPanel
+                                order={currentOrder}
+                                onCheckout={props.onOpenPayment}
+                                onDraftRemoved={props.onClose}
+                            />
+                        </Suspense>
                     )}
                 </div>
             </div>

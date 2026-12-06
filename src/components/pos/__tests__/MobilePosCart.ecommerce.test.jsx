@@ -53,11 +53,11 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('MobilePosCart ecommerce guard', () => {
-  it('keeps the order review but hides the separate discount panel for ecommerce drafts', () => {
+  it('keeps the order review but hides the separate discount panel for ecommerce drafts', async () => {
     render(<MobilePosCart {...props} />);
 
     expect(screen.getByTestId('order-summary')).toBeInTheDocument();
-    expect(screen.getByTestId('conversion-panel')).toBeInTheDocument();
+    expect(await screen.findByTestId('conversion-panel')).toBeInTheDocument();
     expect(screen.queryByTestId('discount-panel')).not.toBeInTheDocument();
   });
 

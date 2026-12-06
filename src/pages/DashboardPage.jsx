@@ -46,7 +46,6 @@ import { readAIReportUiState, writeAIReportUiState } from '../utils/aiReportUiSt
 import { getLicenseKeyFromDetails } from '../services/sync/syncConstants';
 import { buildCloudStatsRange } from '../services/reports/dashboardPeriodRange';
 import { hasSalesActorPermission, canAuditSalesReports } from '../services/auth/salesPermissionPolicy';
-import { customerMigrationService } from '../services/customers/customerMigrationService';
 import { isCustomerVisible } from '../services/customers/customerMapper';
 import { salesCloudCancellationService } from '../services/salesCloud/salesCloudCancellationService';
 import { isCloudCommittedSale, isCloudSaleCancelled } from '../services/salesCloud/salesCloudCancellationMapper';
@@ -264,7 +263,8 @@ export default function DashboardPage() {
       const [customersData, cloudSnapshotComplete] = await Promise.all([
         loadData(STORES.CUSTOMERS),
         canLoadCloudDirectory
-          ? customerMigrationService.hasCompleteCloudDirectorySnapshot(licenseKey)
+          ? import('../services/customers/customerMigrationService')
+            .then(({ customerMigrationService }) => customerMigrationService.hasCompleteCloudDirectorySnapshot(licenseKey))
           : Promise.resolve(false)
       ]);
       if (requestId !== customerCatalogRequestRef.current) return;

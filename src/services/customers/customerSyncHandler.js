@@ -18,7 +18,6 @@ import {
 import { customerCloudRepository } from './customerCloudRepository';
 import { assertCustomerReadContext, readCloudCustomerById } from './customerSnapshotReader';
 import { customerLocalRepository } from './customerLocalRepository';
-import { customerMigrationService } from './customerMigrationService';
 import { normalizeCustomerServerVersion } from '../db/customerServerVersion';
 import { generateIdempotencyKey } from '../sync/idempotency';
 import { getCustomerPhoneValidationError } from '../db/customerPhoneUtils';
@@ -171,6 +170,7 @@ export const customerSyncHandler = {
 
     try {
       const actorHandle = actorRuntimeController.capture('customers');
+      const { customerMigrationService } = await import('./customerMigrationService');
       const migrationResult = await customerMigrationService.runInitialMigrationIfNeeded({ licenseKey, actorHandle });
       actorHandle.assertCurrent();
       if (migrationResult?.success && !migrationResult?.skipped) notifyCustomersChanged();
@@ -204,6 +204,7 @@ export const customerSyncHandler = {
       licenseKey, streamKey: 'customers', contextId: snapshotContextId
     })) {
       if (!force) return { applied: 0, syncDeferred: true, reason: 'snapshot_resume_scheduled' };
+      const { customerMigrationService } = await import('./customerMigrationService');
       const resumed = await customerMigrationService.pullFullSnapshot(licenseKey, actorHandle);
       actorHandle.assertCurrent();
       if (resumed?.success !== true) return { applied: 0, syncDeferred: true, reason: 'snapshot_resume_pending' };
