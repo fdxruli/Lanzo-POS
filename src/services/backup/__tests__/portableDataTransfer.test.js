@@ -18,7 +18,9 @@ import {
 } from '../portableDataTransfer';
 import { closeTenantRuntime, openTenantRuntime } from '../../db/tenantRuntimeRouter';
 import { STORES } from '../../db/dexie';
+import { productsRepository } from '../../db/products';
 import { localTenantAccessController } from '../../tenant/localTenantPolicy';
+import { salesCloudLocalRepository } from '../../salesCloud/salesCloudLocalRepository';
 
 const emptyDestination = () => ({
   categories: [],
@@ -91,6 +93,144 @@ describe('portableDataTransfer', () => {
     activeDatabaseName = runtime.database.name;
     return runtime.database;
   };
+
+  it('exports selected products with canonical laboratories and preserves only explicit sale snapshots', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.LABORATORIES).put({
+      id: 'lab-canonical', clientIds: ['lab-local'], businessKey: database.name,
+      name: 'Biomep Renombrado', nameKey: 'biomep renombrado', isActive: false,
+      syncStatus: 'synced', serverVersion: 2
+    });
+    await database.table(STORES.MENU).bulkPut([
+      { id: 'active-product', name: 'Producto activo', isActive: true, laboratoryId: 'lab-local', laboratory: 'Biomep' },
+      { id: 'inactive-product', name: 'Producto inactivo', isActive: false, laboratory_id: 'lab-canonical', laboratorio: 'Biomep Renombrado' }
+    ]);
+    await database.table(STORES.DELETED_MENU).put({
+      id: 'deleted-product', name: 'Producto eliminado', laboratoryId: 'missing-lab', laboratory: 'Laboratorio antiguo'
+    });
+    await database.table(STORES.SALES).put({
+      id: 'sale-with-snapshot', timestamp: '2026-11-11T12:00:00.000Z',
+      items: [
+        {
+          productId: 'inactive-product', laboratory: null, laboratoryId: null,
+          laboratory_id_snapshot: 'historical-lab-id',
+          laboratory_name_snapshot: 'Biomep original',
+          laboratory_snapshot_source: 'canonical_catalog'
+        },
+        { productId: 'unknown-sale-product', laboratory: null, laboratoryId: null }
+      ]
+    });
+    await database.table(STORES.DELETED_SALES).put({
+      id: 'deleted-sale-with-snapshot', deletedAt: '2026-11-12T12:00:00.000Z',
+      items: [{ laboratoryIdSnapshot: 'old-id', laboratoryNameSnapshot: 'Nombre histórico', laboratorySnapshotSource: 'legacy_text' }]
+    });
+
+    const bundle = await createPortableDataBundle({
+      tableNames: ['menu', 'deleted_menu', 'sales', 'deleted_sales']
+    });
+
+    expect(Object.keys(bundle.data.tables).sort()).toEqual(['menu', 'deleted_menu', 'sales', 'deleted_sales'].sort());
+    expect(bundle.data.tables.menu).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'active-product', laboratoryId: 'lab-canonical', laboratory: 'Biomep Renombrado',
+        laboratoryLegacyName: 'Biomep', laboratoryNameSource: 'current_catalog', isActive: true
+      }),
+      expect.objectContaining({
+        id: 'inactive-product', laboratoryId: 'lab-canonical', laboratory: 'Biomep Renombrado',
+        laboratoryNameSource: 'current_catalog', isActive: false
+      })
+    ]));
+    expect(bundle.data.tables.deleted_menu[0]).toMatchObject({
+      id: 'deleted-product', laboratoryId: 'missing-lab', laboratory: 'Laboratorio antiguo',
+      laboratoryLegacyName: 'Laboratorio antiguo', laboratoryNameSource: 'legacy_text'
+    });
+    expect(bundle.data.tables.sales[0].items[0]).toMatchObject({
+      laboratory: null, laboratoryId: null, laboratoryIdSnapshot: 'historical-lab-id',
+      laboratoryNameSnapshot: 'Biomep original', laboratorySnapshotSource: 'canonical_catalog'
+    });
+    expect(bundle.data.tables.sales[0].items[1]).toMatchObject({
+      laboratory: null, laboratoryId: null
+    });
+    expect(bundle.data.tables.sales[0].items[1]).not.toHaveProperty('laboratoryNameSnapshot');
+    expect(bundle.data.tables.deleted_sales[0].items[0]).toMatchObject({
+      laboratoryIdSnapshot: 'old-id', laboratoryNameSnapshot: 'Nombre histórico',
+      laboratorySnapshotSource: 'legacy_text'
+    });
+    expect(bundle.data.tables).not.toHaveProperty('laboratories');
+  });
+
+  it('exports Cloud sale snapshots through the committed-sale mapper without treating legacy fields as history', async () => {
+    const database = await activateTestBusiness();
+    const cloudSaleId = 'cloud-sale-FM-01-000057';
+    const localSaleId = 'local-sale-FM-01-000057';
+    const cloudItem = {
+      id: 'line-FM-01-000057', sale_id: cloudSaleId,
+      product_id: 'muse-postfar-med-iv-a', product_name: 'MUSE-POSTFAR MED IV A',
+      quantity: 1, unit_price: '10.00', line_total: '10.00',
+      laboratory: null, laboratoryId: null,
+      laboratory_id_snapshot: 'lab_mx87wuh2_a9076cda',
+      laboratory_name_snapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratory_snapshot_source: 'canonical_catalog'
+    };
+    const cloudSale = {
+      id: cloudSaleId, local_sale_id: localSaleId,
+      source_mode: 'cloud_committed', status: 'closed', server_version: 1,
+      total: '10.00', amount_paid: '10.00', payment_method: 'cash'
+    };
+
+    await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+      localSale: {
+        id: localSaleId,
+        items: [
+          {
+            lineId: 'line-FM-01-000057', productId: cloudItem.product_id,
+            laboratory: null, laboratoryId: null,
+            laboratoryIdSnapshot: null, laboratoryNameSnapshot: null,
+            laboratorySnapshotSource: 'unknown'
+          },
+          { lineId: 'line-without-snapshot', productId: 'unverified-product', laboratory: null, laboratoryId: null }
+        ]
+      },
+      response: {
+        sale: cloudSale,
+        items: [cloudItem, {
+          id: 'line-without-snapshot', sale_id: cloudSaleId,
+          product_id: 'unverified-product', product_name: 'Producto sin snapshot',
+          quantity: 1, unit_price: '1.00', line_total: '1.00', laboratory: null, laboratoryId: null
+        }],
+        payments: []
+      },
+      recoveryRead: true
+    });
+
+    const persistedSale = await database.table(STORES.SALES).get(localSaleId);
+    expect(persistedSale.items[0]).toMatchObject({
+      laboratory: null, laboratoryId: null,
+      laboratoryIdSnapshot: 'lab_mx87wuh2_a9076cda',
+      laboratoryNameSnapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratorySnapshotSource: 'canonical_catalog',
+      laboratory_id_snapshot: 'lab_mx87wuh2_a9076cda',
+      laboratory_name_snapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratory_snapshot_source: 'canonical_catalog'
+    });
+
+    const bundle = await createPortableDataBundle({ tableNames: ['sales'] });
+    expect(Object.keys(bundle.data.tables)).toEqual(['sales']);
+    expect(bundle.data.tables.sales[0].items[0]).toMatchObject({
+      laboratory: null, laboratoryId: null,
+      laboratoryIdSnapshot: 'lab_mx87wuh2_a9076cda',
+      laboratoryNameSnapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratorySnapshotSource: 'canonical_catalog',
+      laboratory_id_snapshot: 'lab_mx87wuh2_a9076cda',
+      laboratory_name_snapshot: 'Laboratorio MUSE QA F02 Biomep',
+      laboratory_snapshot_source: 'canonical_catalog'
+    });
+    expect(bundle.data.tables.sales[0].items[1]).toMatchObject({
+      laboratory: null, laboratoryId: null
+    });
+    expect(bundle.data.tables.sales[0].items[1]).not.toHaveProperty('laboratoryIdSnapshot');
+    expect(bundle.data.tables.sales[0].items[1]).not.toHaveProperty('laboratoryNameSnapshot');
+  });
 
   it('parses quoted commas, accents and newlines in CSV cells', () => {
     expect(parseCsvDocument('nombre,descripción\r\n"Camisa, azul","Línea uno\nLínea dos con acento: á"'))
@@ -589,6 +729,133 @@ describe('portableDataTransfer', () => {
     expect(await database.table(STORES.MENU).count()).toBe(1);
     expect(await database.table(STORES.PRODUCT_BATCHES).count()).toBe(1);
     expect(await database.table(STORES.CATEGORIES).where('name').equals('New category').count()).toBe(0);
+  });
+
+  it('rejects canonical barcode collisions missed by CSV preview and preserves all eligible matches', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.MENU).bulkPut([
+      { id: 'legacy-a', name: 'Producto histórico A', barcode: 'AB 12', isActive: false },
+      { id: 'legacy-b', name: 'Producto histórico B', barcode: 'A B12', isActive: false },
+      { id: 'legacy-case', name: 'Código en minúsculas', barcode: 'a b12', isActive: false },
+      { id: 'deleted', name: 'Producto eliminado', barcode: 'A B 12', deleted_timestamp: '2026-01-01' }
+    ]);
+    const csv = 'id,name,price,barcode\nnew,Producto nuevo,1,AB12';
+    const preview = await previewProductCsvImport(csv);
+    expect(preview.summary.conflicts).toBe(0);
+
+    await expect(importProductCsv(csv, { expectedReviewToken: preview.reviewToken })).rejects.toMatchObject({
+      name: 'DatabaseError',
+      code: 'DUPLICATE_BARCODE',
+      details: { productIds: ['legacy-a', 'legacy-b'] },
+      importOutcome: 'aborted'
+    });
+    expect(await database.table(STORES.MENU).count()).toBe(4);
+  });
+
+  it('updates the transaction barcode map after each successful product insert', async () => {
+    const database = await activateTestBusiness();
+    const csv = [
+      'id,name,price,barcode',
+      'first,Producto primero,1,ZX90',
+      'second,Producto segundo,1,Z X90'
+    ].join('\n');
+    const preview = await previewProductCsvImport(csv);
+    expect(preview.summary).toMatchObject({ create: 2, conflicts: 0 });
+
+    await expect(importProductCsv(csv, { expectedReviewToken: preview.reviewToken })).rejects.toMatchObject({
+      code: 'DUPLICATE_BARCODE',
+      details: { productIds: [preview.accepted[0].id] },
+      importOutcome: 'aborted'
+    });
+    expect(await database.table(STORES.MENU).count()).toBe(0);
+  });
+
+  it('keeps case-sensitive barcode matching, ignores empty/deleted rows, and rejects stale import contexts conventionally', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.MENU).bulkPut([
+      { id: 'lower-case', name: 'Producto minúsculas', barcode: 'ab 12' },
+      { id: 'deleted-at', barcode: 'A B 12', deletedAt: '2026-01-01' },
+      { id: 'deleted-timestamp', barcode: 'A B 12', deletedTimestamp: '2026-01-01' },
+      { id: 'deleted-snake', barcode: 'A B 12', deleted_at: '2026-01-01' },
+      { id: 'deleted-snake-timestamp', barcode: 'A B 12', deleted_timestamp: '2026-01-01' },
+      { id: 'empty', barcode: '' }
+    ]);
+    const csv = 'id,name,price,barcode\nnew,Producto nuevo,1,AB12';
+    const preview = await previewProductCsvImport(csv);
+    const result = await importProductCsv(csv, { expectedReviewToken: preview.reviewToken });
+    expect(result.importedCount).toBe(1);
+    expect(await database.table(STORES.MENU).count()).toBe(7);
+
+    let staleContext;
+    await database.transaction('rw', [STORES.MENU, STORES.PRODUCT_BATCHES], async () => {
+      staleContext = productsRepository.createImportBarcodeValidationContext([]);
+    });
+    await expect(database.transaction('rw', [STORES.MENU, STORES.PRODUCT_BATCHES], async () => (
+      productsRepository.createProductWithInitialInventory(
+        { id: 'individual-duplicate', name: 'Código repetido', barcode: 'AB 12', price: 1 },
+        [],
+        { barcodeImportContext: staleContext }
+      )
+    ))).rejects.toMatchObject({ code: 'DUPLICATE_BARCODE' });
+    expect(await database.table(STORES.MENU).count()).toBe(7);
+  });
+
+  it('requires a fresh CSV review when the destination changes after preview', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.MENU).put({ id: 'legacy', name: 'Producto', barcode: 'AB 12' });
+    const csv = 'id,name,price,barcode\nnew,Producto nuevo,1,AB12';
+    const preview = await previewProductCsvImport(csv);
+    await database.table(STORES.MENU).update('legacy', { deleted_at: '2026-01-01' });
+
+    await expect(importProductCsv(csv, { expectedReviewToken: preview.reviewToken }))
+      .rejects.toThrow('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
+    expect(await database.table(STORES.MENU).count()).toBe(1);
+  });
+
+  it('requires a new catalog review if a product becomes barcode-eligible after JSON preview', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.MENU).put({
+      id: 'legacy', name: 'Producto legado', barcode: 'A B12', deleted_at: '2026-01-01'
+    });
+    const bundle = catalogBundleWith({
+      categories: [],
+      menu: [{ id: 'new-source', name: 'Producto nuevo', barcode: 'AB12', price: 1 }]
+    });
+    const preview = await previewCatalogTransfer(bundle);
+    expect(preview.summary.products.create).toBe(1);
+    await database.table(STORES.MENU).update('legacy', { deleted_at: null });
+
+    await expect(importCatalogTransfer(bundle, preview))
+      .rejects.toThrow('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
+    expect(await database.table(STORES.MENU).count()).toBe(1);
+  });
+
+  it('protects imported updates from new canonical collisions and permits unchanged historical duplicates', async () => {
+    const database = await activateTestBusiness();
+    const bundle = catalogBundleWith({
+      categories: [],
+      menu: [{ id: 'product-source', name: 'Camisa', barcode: 'ABC', price: 250 }]
+    });
+    await database.table(STORES.MENU).bulkPut([
+      { id: 'transfer-existing', name: 'Camisa', barcode: 'OLD', transferSourceKey: 'dataset-1:menu:product-source' },
+      { id: 'legacy-collision', name: 'Colisión histórica', barcode: 'A B C' }
+    ]);
+    const preview = await previewCatalogTransfer(bundle);
+    expect(preview.summary.products.update).toBe(1);
+    expect(preview.conflicts).toEqual([]);
+    await expect(importCatalogTransfer(bundle, preview)).rejects.toMatchObject({
+      code: 'DUPLICATE_BARCODE',
+      details: { productIds: ['legacy-collision'] },
+      importOutcome: 'aborted'
+    });
+    expect((await database.table(STORES.MENU).get('transfer-existing')).barcode).toBe('OLD');
+
+    await database.table(STORES.MENU).update('transfer-existing', { barcode: 'A BC' });
+    const repeated = await previewCatalogTransfer(bundle);
+    expect(repeated.summary.products.update).toBe(1);
+    expect(repeated.conflicts).toEqual([]);
+    await importCatalogTransfer(bundle, repeated);
+    expect(await database.table(STORES.MENU).count()).toBe(2);
   });
 
   it('imports catalog transfer through IndexedDB and keeps the second attempt idempotent', async () => {

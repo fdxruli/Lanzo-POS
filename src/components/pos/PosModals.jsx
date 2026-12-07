@@ -32,6 +32,7 @@ export default function PosModals({
 
     const {
         order,
+        allowMixed = false,
         total,
         saleDiscount,
         customer,
@@ -42,15 +43,15 @@ export default function PosModals({
         isCloudCashReadOnly,
         activeOrderId,
         tableName,
+        paymentModalOwner,
         features
     } = data;
 
-    const handleDismissActiveModal = useCallback(() => {
+    const handleDismissActiveModal = useCallback((owner = paymentModalOwner) => {
         if (!activeModal) return;
 
         if (activeModal === 'payment') {
-            handlePaymentModalClose();
-            return;
+            return handlePaymentModalClose(owner || {});
         }
 
         if (activeModal === 'quickCaja') {
@@ -58,8 +59,13 @@ export default function PosModals({
             return;
         }
 
+        if (activeModal === 'prescription') {
+            handlePaymentModalClose({ modalName: 'prescription' });
+            return;
+        }
+
         onClose(activeModal);
-    }, [activeModal, handlePaymentModalClose, handleQuickCajaClose, onClose]);
+    }, [activeModal, handlePaymentModalClose, handleQuickCajaClose, onClose, paymentModalOwner]);
 
     const dismissActiveModal = useDismissibleHistoryLayer({
         isOpen: Boolean(activeModal),
@@ -90,10 +96,13 @@ export default function PosModals({
             />
 
             <PaymentModal
+                key={paymentModalOwner ? `${paymentModalOwner.expectedOrderId}:${paymentModalOwner.expectedCheckoutAttemptId}` : 'payment-unowned'}
                 show={activeModal === 'payment'}
-                onClose={dismissActiveModal}
+                onClose={handleDismissActiveModal}
                 onConfirm={handleProcessOrder}
                 total={total}
+                checkoutOwner={paymentModalOwner}
+                allowMixed={Boolean(allowMixed && !tableName)}
             />
 
             <SplitBillModal

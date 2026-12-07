@@ -13,7 +13,8 @@ import { showConfirmModal, showMessageModal } from '../services/utils';
 import {
   downloadBackupSmart,
   BACKUP_ABORT_REASON,
-  BACKUP_WARNING_BLOB_PERF
+  BACKUP_WARNING_BLOB_PERF,
+  BACKUP_WARNING_PARTIAL_COVERAGE
 } from '../services/dataTransfer';
 import { backupManager } from '../services/backup/backupManager';
 import * as googleDriveService from '../services/googleDriveService';
@@ -194,6 +195,19 @@ const buildCashCloseSummary = (summary = {}) => {
   ];
   if (summary.comentarios) lines.push(`Comentario: ${summary.comentarios}`);
   return lines.join('\n');
+};
+
+export const getCashCloseBackupFailureMessage = (error = {}) => {
+  const code = error.code || error.message || error.name || 'BACKUP_FAILED';
+  const recovery = {
+    BACKUP_SESSION_LOCKED: 'Desbloquea la copia local con su PIN en Ajustes > Respaldos y vuelve a generar el respaldo.',
+    BACKUP_PERMISSION_REQUIRED: 'Concede de nuevo el permiso de la carpeta local en Ajustes > Respaldos y vuelve a generar el respaldo.',
+    BACKUP_TENANT_ACCESS_REQUIRED: 'Selecciona nuevamente el negocio activo y verifica el respaldo desde Ajustes > Respaldos.',
+    BACKUP_TENANT_CONTEXT_STALE: 'El contexto del negocio cambió durante el respaldo. Vuelve al negocio correcto y verifica el respaldo desde Ajustes > Respaldos.',
+    BACKUP_OPERATION_IN_PROGRESS: 'Espera a que termine el respaldo que ya está en curso y revisa su estado en Ajustes > Respaldos.',
+    BACKUP_WORKER_UNAVAILABLE: 'Reinicia la aplicación y revisa el estado del respaldo en Ajustes > Respaldos.'
+  };
+  return `El cierre de caja se confirmó; el respaldo local no se completó (${code}). ${recovery[code] || 'Revisa el código del error y el estado del respaldo en Ajustes > Respaldos.'}`;
 };
 
 /**
@@ -716,8 +730,11 @@ export default function CajaPage() {
 
         if (backupResult.success === true) {
           showBackupPerformanceWarning(backupResult);
-          backupWarning = false;
-          backupSummary = 'Respaldo local completado.';
+          const partialCoverage = backupResult.warnings?.includes(BACKUP_WARNING_PARTIAL_COVERAGE);
+          backupWarning = Boolean(partialCoverage);
+          backupSummary = partialCoverage
+            ? 'Respaldo local generado con cobertura parcial: hay operaciones protegidas pendientes de conciliación. Resuelve esas operaciones por su vía FIN01 y genera una copia completa después.'
+            : 'Respaldo local completado.';
 
           if (hasValidDriveSession) {
             try {
@@ -745,7 +762,9 @@ export default function CajaPage() {
                   ? 'El respaldo local y la subida a Google Drive quedaron confirmados. La sesión expiró antes de limpiar copias anteriores; se conservaron. Reconecta para reintentar la limpieza.'
                   : 'El respaldo local y la subida a Google Drive quedaron confirmados, pero la limpieza de copias anteriores está pendiente; se conservaron.';
               } else {
-                backupSummary = 'Respaldo guardado localmente y en Google Drive.';
+                backupSummary = partialCoverage
+                  ? 'Respaldo local generado con cobertura parcial y guardado en Google Drive. Hay operaciones protegidas pendientes de conciliación; genera una copia completa después de resolverlas por su vía FIN01.'
+                  : 'Respaldo guardado localmente y en Google Drive.';
               }
             } catch (driveError) {
               Logger.error('Fallo respaldo automatico en Google Drive', driveError);
@@ -770,7 +789,7 @@ export default function CajaPage() {
         } else {
           Logger.error('Fallo respaldo automatico', backupError);
           backupWarning = true;
-          backupSummary = 'El cierre se confirmó, pero falló el respaldo automático.';
+          backupSummary = getCashCloseBackupFailureMessage(backupError);
         }
       }
 

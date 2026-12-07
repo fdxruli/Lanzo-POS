@@ -67,6 +67,60 @@ const hasCheckoutProtection = sale => Boolean(sale.isLockedForCheckout
   || (sale.checkoutAttemptId && sale.checkoutSaleTimestamp)
   || sale.checkoutFinancialIntentId || sale.checkoutFinancialIdempotencyKey);
 
+const getDurableCheckoutDraftFields = (order, lockedAt) => {
+  const items = normalizeCartItems(order.items);
+  const ecommerceMetadata = order.origin === 'ecommerce'
+    ? Object.fromEntries(Object.entries(order).filter(([key, value]) => (
+      key.startsWith('ecommerce') && value !== undefined
+    )))
+    : {};
+  const expectedTotal = Number(order.expectedTotal);
+  const total = order.origin === 'ecommerce' && Number.isFinite(expectedTotal)
+    ? expectedTotal
+    : (order.total || 0);
+
+  const draftFields = {
+    items,
+    total,
+    customerId: order.customer?.id || order.customerId || null,
+    saleDiscount: order.saleDiscount || null,
+    updatedAt: order.updatedAt || lockedAt,
+    revision: normalizeOrderRevision(order.revision)
+  };
+
+  return order.origin === 'ecommerce'
+    ? {
+      ...draftFields,
+      subtotal: order.expectedSubtotal,
+      expectedSubtotal: order.expectedSubtotal,
+      expectedDeliveryFee: order.expectedDeliveryFee,
+      expectedDiscountTotal: order.expectedDiscountTotal,
+      expectedTaxTotal: order.expectedTaxTotal,
+      expectedTotal: order.expectedTotal,
+      currency: order.currency,
+      fulfillmentMethod: order.fulfillmentMethod,
+      ...ecommerceMetadata
+    }
+    : draftFields;
+};
+
+const ECOMMERCE_CHECKOUT_STATE_FIELDS = new Set([
+  'ecommerceCheckoutInitiationStatus',
+  'ecommerceCheckoutLifecycleVersion', 'ecommercePaymentConfirmedAt',
+  'ecommerceConversionStatus', 'ecommerceConversionStartedAt', 'ecommerceConversionCompletedAt',
+  'ecommerceConversionAttemptId', 'ecommerceConversionActorIdentity', 'ecommerceConversionRecoveryFromStatus',
+  'ecommerceConversionError', 'ecommerceCheckoutGateStatus', 'ecommerceCheckoutGateCode',
+  'ecommerceCheckoutGateMessage', 'ecommerceCheckoutDiagnostic', 'ecommerceRemoteContractVersion', 'ecommerceRemoteConversionStatus',
+  'ecommerceRemoteConversionAttemptId', 'ecommerceRemoteReservedSaleId', 'ecommerceRemoteConversionStartedAt',
+  'ecommerceRemoteConversionKey', 'ecommerceRemoteResponseCode',
+  'ecommerceRemoteConvertedSaleId', 'ecommerceRemoteDraftStatus', 'ecommerceRemoteOrderStatus',
+  'ecommerceRemoteStateVerifiedAt', 'ecommerceRemoteClaimOwned', 'ecommerceRemoteClaimValid',
+  'ecommerceRemoteConversionOwned', 'ecommerceCheckoutLockAttemptId', 'ecommerceCheckoutLockActorIdentity',
+  'ecommerceCanonicalCheckoutAttemptId', 'ecommerceCheckoutSnapshot', 'ecommerceConvertedSaleId',
+  'ecommerceConvertedSaleFolio', 'ecommerceSaleExecutionMode', 'ecommerceInventoryStatus',
+  'ecommerceInventoryError', 'ecommerceInventoryResolvedAt', 'ecommerceInventoryResolutionVersion'
+]);
+
 const hydrateOpenSale = (sale, { explicit = false } = {}) => {
   const remote = isRestaurantCloudTableShadow(sale) || isRestaurantCloudTableTerminal(sale);
   const protectedCheckout = hasCheckoutProtection(sale);
@@ -445,6 +499,7 @@ export const useActiveOrders = create(
 
       const nowIso = new Date().toISOString();
       const items = normalizeCartItems(draft.items);
+      const expectedTotal = Number(draft.expectedTotal);
       const nextOrder = {
         id: draftId,
         items,
@@ -454,7 +509,7 @@ export const useActiveOrders = create(
         updatedAt: nowIso,
         revision: 0,
         deviceId: getOrderDeviceId(),
-        total: calculateOrderTotalExact(items),
+        total: Number.isFinite(expectedTotal) ? expectedTotal : calculateOrderTotalExact(items),
         folio: null,
         isSaved: false,
         origin: 'ecommerce',
@@ -741,6 +796,34 @@ export const useActiveOrders = create(
 
         return { activeOrders: nextOrders };
       });
+    },
+
+    updateEcommerceCheckoutState: (orderId, updates, {
+      expectedAttemptId = null,
+      expectedActorIdentity = null
+    } = {}) => {
+      let updatedOrder = null;
+      const safeUpdates = Object.fromEntries(Object.entries(updates || {}).filter(([key]) => (
+        ECOMMERCE_CHECKOUT_STATE_FIELDS.has(key)
+      )));
+      if (Object.keys(safeUpdates).length === 0) return null;
+
+      set((state) => {
+        const current = state.activeOrders.get(orderId);
+        if (!current || current.origin !== 'ecommerce') return state;
+        if (current.isLockedForCheckout === true && (
+          !expectedAttemptId
+          || current.ecommerceConversionAttemptId !== expectedAttemptId
+          || !expectedActorIdentity
+          || current.ecommerceConversionActorIdentity !== expectedActorIdentity
+        )) return state;
+
+        updatedOrder = { ...current, ...safeUpdates };
+        const activeOrders = new Map(state.activeOrders);
+        activeOrders.set(orderId, updatedOrder);
+        return { activeOrders };
+      });
+      return updatedOrder;
     },
 
     updateCurrentOrder: (updates) => get().updateOrder(get().currentOrderId, updates),
@@ -1279,7 +1362,8 @@ export const useActiveOrders = create(
         // Las órdenes con fulfillmentStatus='pending' ya están en cocina y se manejan desde OrderPage
         const openSales = allOpenSales.filter(sale =>
           !sale.fulfillmentStatus || sale.fulfillmentStatus === 'open'
-          || ((isRestaurantCloudTableShadow(sale) || hasCheckoutProtection(sale)) && persistedOrdersMap.has(sale.id))
+          || isRestaurantCloudTableShadow(sale)
+          || hasCheckoutProtection(sale)
         );
 
         // 3️⃣ Crear mapa consolidado: localStorage + BD
@@ -1297,7 +1381,8 @@ export const useActiveOrders = create(
           const durable = await db.table(STORES.SALES).get(id);
           if (durable?.status !== SALE_STATUS.CLOSED) continue;
           const logs = await db.table(STORES.TRANSACTION_LOG).filter(log => log?.saleId === id).toArray();
-          if (hasCommittedCheckoutReceipt({ ...durable, isLockedForCheckout: true }, logs)) terminalCheckoutIds.add(id);
+          if (durable?.origin !== 'ecommerce'
+            && hasCommittedCheckoutReceipt({ ...durable, isLockedForCheckout: true }, logs)) terminalCheckoutIds.add(id);
         }
         actorHandle?.assertCurrent();
         persistedOrdersMap.forEach((draftOrder, orderId) => {
@@ -1466,12 +1551,11 @@ export const useActiveOrders = create(
 
           const lockedAt = new Date().toISOString();
           lockFields = checkoutAttemptFields(order, checkoutAttemptId, actorHandle, lockedAt);
-          const directDraft = lockFields.checkoutRecoveryVersion ? {
-            items: normalizeCartItems(order.items), total: order.total || 0,
-            customerId: order.customer?.id || order.customerId || null,
-            saleDiscount: order.saleDiscount || null,
-            updatedAt: order.updatedAt || lockedAt, revision: normalizeOrderRevision(order.revision)
-          } : {};
+          const directDraft = lockFields.checkoutRecoveryVersion
+            ? getDurableCheckoutDraftFields(order, lockedAt)
+            : order.origin === 'ecommerce'
+              ? getDurableCheckoutDraftFields(order, lockedAt)
+              : {};
 
           if (existing) {
             await db.table(STORES.SALES).update(orderId, {
@@ -1485,8 +1569,7 @@ export const useActiveOrders = create(
             // La orden aún no fue persistida: la insertamos con el lock ya puesto.
             await db.table(STORES.SALES).put({
               id: orderId,
-              items: normalizeCartItems(order.items),
-              total: order.total || 0,
+              ...getDurableCheckoutDraftFields(order, lockedAt),
               tableData: order.tableData || null,
               status: 'open',
               timestamp: order.createdAt || lockedAt,

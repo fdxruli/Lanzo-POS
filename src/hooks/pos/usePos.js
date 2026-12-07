@@ -92,7 +92,8 @@ export function usePos() {
             kitchenRejectedOpenCount: tablesCount.kitchenRejectedOpenCount,
             toastMsg: pos.toastMsg,
             prescriptionItems: prescription.prescriptionItems,
-            tempPrescriptionData: prescription.tempPrescriptionData
+            tempPrescriptionData: prescription.tempPrescriptionData,
+            paymentModalOwner: canonicalCheckout.getPaymentModalOwner()
         },
 
         ui: {
@@ -111,11 +112,16 @@ export function usePos() {
 
         actions: {
             handleInitiateCheckout: checkout.handleInitiateCheckout,
-            handleProcessOrder: (...args) => canonicalCheckout.isCurrentPaymentAttempt()
-                ? checkout.handleProcessOrder(...args)
+            handleProcessOrder: (paymentData, paymentModalOwner = null) => canonicalCheckout.isCurrentPaymentAttempt(paymentModalOwner)
+                ? checkout.handleProcessOrder(paymentData, paymentModalOwner)
                 : buildStaleCheckoutAttemptResult(),
-            handlePaymentModalClose: (...args) => canonicalCheckout.isCurrentPaymentAttempt()
-                ? checkout.handlePaymentModalClose(...args)
+            handlePaymentModalClose: (owner = {}) => (
+                owner.modalName === 'prescription'
+                    ? canonicalCheckout.isCurrentPrescriptionAttempt()
+                    : canonicalCheckout.isCurrentPaymentAttempt(owner)
+                        || canonicalCheckout.isCurrentPrescriptionAttempt()
+            )
+                ? checkout.handlePaymentModalClose(owner)
                 : buildStaleCheckoutAttemptResult(),
             handleQuickCajaSubmit: checkout.handleQuickCajaSubmit,
             handleQuickCajaClose: checkout.handleQuickCajaClose,

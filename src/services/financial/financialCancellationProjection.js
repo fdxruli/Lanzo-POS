@@ -1,3 +1,4 @@
+import { bindActorTransaction } from '../auth/bindActorTransaction';
 import { db, STORES } from '../db/dexie';
 import { registerFinancialProjectionHandler } from './financialProjectionRegistry';
 import { publishCancellationCashUpdate } from './cancellationCashRefreshRoute';
@@ -33,19 +34,33 @@ const mapCancellationResponseToLocalPatch = (response = {}) => {
 
 // Shared normal/recovery cancellation persistence.  The transaction-log key is
 // deterministic, so repeating a completed receipt cannot duplicate a reversal.
-export const saveCloudSaleCancellationPatch = async ({ localSale = {}, response = {}, patch = {} }) => {
+export const saveCloudSaleCancellationPatch = async ({ localSale = {}, response = {}, patch = {}, actorHandle = null }) => {
+  actorHandle?.assertCurrent();
   await ensureOpen();
+  actorHandle?.assertCurrent();
   const cloudSale = response.sale || {};
   const localSaleId = localSale.id || cloudSale.local_sale_id || cloudSale.id || localSale.cloudSaleId;
   if (!localSaleId) return { ...localSale, ...patch };
   const now = new Date().toISOString();
   const deterministicLogId = `txn_cloud_sale_cancel_${localSaleId}`;
   let patchedSale = { ...localSale, ...patch };
-  await db.transaction('rw', [db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG)], async () => {
-    const existing = await db.table(STORES.SALES).get(localSaleId);
+  await db.transaction('rw', [db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG)], async (transaction) => {
+    bindActorTransaction(transaction, actorHandle);
+    const existing = await transaction.table(STORES.SALES).get(localSaleId);
+    actorHandle?.assertCurrent();
+    if ((cloudSale.local_sale_id && cloudSale.local_sale_id !== localSaleId)
+      || (existing?.cloudSaleId && cloudSale.id && existing.cloudSaleId !== cloudSale.id)
+      || (existing?.status === 'closed' && existing?.sourceMode !== 'cloud_committed')
+      || (existing?.cancellationId && patch.cancellationId && existing.cancellationId !== patch.cancellationId)) {
+      throw new Error('CLOUD_CANCELLATION_LOCAL_IDENTITY_CONFLICT');
+    }
+    if (Number(existing?.cloudServerVersion || 0) > Number(patch.cloudServerVersion || 0)) {
+      throw new Error('CLOUD_CANCELLATION_LOCAL_VERSION_NEWER');
+    }
     patchedSale = { ...(existing || localSale), ...patch, id: localSaleId, updatedAt: now };
-    await db.table(STORES.SALES).put(patchedSale);
-    await db.table(STORES.TRANSACTION_LOG).put({
+    await transaction.table(STORES.SALES).put(patchedSale);
+    actorHandle?.assertCurrent();
+    await transaction.table(STORES.TRANSACTION_LOG).put({
       id: deterministicLogId, type: 'CLOUD_SALE_CANCELLED', status: 'COMPLETED',
       timestamp: patch.cancelledAt || now, updatedAt: now, saleId: localSaleId,
       cloudSaleId: cloudSale.id || localSale.cloudSaleId || null,
@@ -56,7 +71,9 @@ export const saveCloudSaleCancellationPatch = async ({ localSale = {}, response 
       creditReversalStatus: patch.creditReversalStatus || null,
       integrityStatus: response.integrity?.is_valid === false ? 'ISSUES_FOUND' : 'OK'
     });
+    actorHandle?.assertCurrent();
   });
+  actorHandle?.assertCurrent();
   return patchedSale;
 };
 
@@ -64,7 +81,7 @@ export const applySaleCancellationFinancialProjection = async ({ responsePayload
   actorHandle?.assertCurrent?.();
   const response = responsePayload || {};
   const result = await saveCloudSaleCancellationPatch({
-    localSale: {}, response, patch: mapCancellationResponseToLocalPatch(response)
+    localSale: {}, response, patch: mapCancellationResponseToLocalPatch(response), actorHandle
   });
   actorHandle?.assertCurrent?.();
   if (typeof window !== 'undefined') {
@@ -77,3 +94,15 @@ export const applySaleCancellationFinancialProjection = async ({ responsePayload
 };
 
 registerFinancialProjectionHandler('sale.cancel', applySaleCancellationFinancialProjection);
+
+registerFinancialProjectionHandler('sale.credit_cancel_refunded', applySaleCancellationFinancialProjection);
+registerFinancialProjectionHandler('customer.allocation_refund', ({ responsePayload, actorHandle, executionScope }) => {
+  actorHandle?.assertCurrent('refunds');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('lanzo:sales-sync-updated'));
+    window.dispatchEvent(new CustomEvent('lanzo:customer-credit-sync-updated'));
+    window.dispatchEvent(new CustomEvent('lanzo:reports-sync-updated'));
+    publishCancellationCashUpdate(executionScope);
+  }
+  return responsePayload.refund;
+});

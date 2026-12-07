@@ -22,3 +22,8 @@ Six validation workflows only. PR-only cancellation groups isolated by workflow 
 ## Rollback
 
 Close unmerged PR. If merged following approval, revert dedicated CI commit through a reviewed PR, preserving unrelated product changes. No database rollback needed.
+
+
+## Synchronization after PR #642
+
+Current commercial BASE: c991817144e3d453fc213238ae3d79b38c5b196e. Previous CI candidate 4acb23901208ed4c7fff15a94a12202349e10cae passed all six workflows (runs 46894035422, 46894035592, 46894035434, 46894035444, 46894035437, 46894035371). Those results are historical, not certification of the synchronized candidate. The six CI workflow blobs and report are retained, apart from this report appendix. All changes made to the pharmacy test in current main are preserved; only the four already-reviewed readiness waits are reapplied. The exact same transformation reproduces the previous approved test blob from the original BASE. No product source, migration, dependency or production configuration is altered relative to current main. Revalidate the synchronized HEAD before merge.

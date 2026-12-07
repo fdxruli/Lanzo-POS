@@ -48,25 +48,27 @@ describe('ruta 404 del POS', () => {
     expect(isAdminNotFoundPath('/RENOVACION-URGENTE')).toBe(false);
   });
 
-  it('define viewport seguro y composición para móvil, tablet y escritorio', () => {
+  it('mantiene viewport y áreas seguras, y adapta la composición a pantalla estrecha y horizontal', () => {
     expect(notFoundStyles).toContain('100dvh');
     expect(notFoundStyles).toContain('env(safe-area-inset-top');
-    expect(notFoundStyles).toContain('@media (min-width: 640px) and (max-width: 1023px)');
-    expect(notFoundStyles).toContain('@media (min-width: 1024px)');
-    expect(notFoundStyles).toContain('grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr)');
+    expect(notFoundStyles).toContain('overflow-y: auto');
+    expect(notFoundStyles).toContain('@media (min-width: 800px)');
+    expect(notFoundStyles).toContain('@media (min-width: 1200px)');
+    expect(notFoundStyles).toContain('@media (max-height: 30rem) and (orientation: landscape)');
+    expect(notFoundStyles).toContain('min-height: 44px');
   });
-  it('muestra el 404 amable dentro del Layout para una ruta inválida', () => {
+  it('muestra el 404 de Lanzo POS con una ruta clara para recuperarse', () => {
     const { container } = render(<RouterProvider router={createAdminRouter(['/ruta-que-no-existe'])} />);
 
     expect(screen.getByTestId('admin-shell')).toBeInTheDocument();
     expect(container.querySelector('.not-found-page__card')).not.toBeInTheDocument();
     expect(container.querySelector('.not-found-barcode')).toBeInTheDocument();
     expect(container.querySelector('.not-found-barcode').closest('.not-found-page__card')).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Parece que esta página no existe' })).toBeInTheDocument();
-    expect(screen.getByText(
-      'La dirección que intentaste abrir no está disponible. Puede que el enlace esté incompleto o que la página haya cambiado.'
-    )).toBeInTheDocument();
-    expect(screen.getByText('RUTA NO ENCONTRADA')).toBeInTheDocument();
+    expect(screen.getByRole('img', {
+      name: 'Señal visual de error 404 de Lanzo POS',
+    })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'No encontramos esta ruta' })).toBeInTheDocument();
+    expect(screen.getByText('La dirección puede estar incompleta o haber cambiado.')).toBeInTheDocument();
     expect(screen.getByText('LANZO POS')).toBeInTheDocument();
     expect(screen.queryByText('CÓDIGO DE RUTA')).not.toBeInTheDocument();
     expect(screen.queryByText('LANZO-POS-404-CLARO')).not.toBeInTheDocument();
@@ -96,10 +98,23 @@ describe('ruta 404 del POS', () => {
     const user = userEvent.setup();
     render(<RouterProvider router={createAdminRouter(['/ruta-que-no-existe'])} />);
 
-    await user.click(screen.getByRole('button', { name: 'Volver al inicio' }));
+    await user.click(screen.getByRole('button', { name: 'Ir al punto de venta' }));
 
     expect(screen.getByText('Inicio del punto de venta')).toBeInTheDocument();
     expect(screen.getByTestId('admin-shell')).toBeInTheDocument();
+  });
+
+  it('expone las acciones con nombres claros y recorrido por teclado', async () => {
+    const user = userEvent.setup();
+    render(<RouterProvider router={createAdminRouter(['/ruta-que-no-existe'])} />);
+
+    const goHome = screen.getByRole('button', { name: 'Ir al punto de venta' });
+    const goBack = screen.getByRole('button', { name: 'Volver atrás' });
+
+    await user.tab();
+    expect(goHome).toHaveFocus();
+    await user.tab();
+    expect(goBack).toHaveFocus();
   });
 
   it('vuelve a / cuando no hay historial interno confiable', async () => {

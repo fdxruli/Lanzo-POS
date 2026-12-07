@@ -88,6 +88,7 @@ const seed = read('scripts/fin01/seed.sql')
   .replace('commit;', `select private.pos_fin01_leave_pilot_v2('${aTenant}');commit;`);
 await q(seed);
 await q(migration('20261201145040'));
+await q(migration('20261202120000'));
 
 const saleEvent = (id, device = 'device-a', actor = aActor) => ({
   version: 2, kind: 'sale', sale_id: id, event_key: `sales.shadow_upsert:${id}:${device}`,
@@ -189,6 +190,83 @@ await check('SH-13/21 late original ACK never changes terminal projection or eco
   assert.equal(await q(`select count(*) from public.pos_sales where source_mode='shadow' and status='closed' and license_id='${bTenant}';`), '1');
   assert.equal(await q(`select count(*) from public.pos_sale_audit_events where event_type='sale.shadow_cancelled';`), '1');
   assert.equal(await q('select count(*) from private.pos_fin01_admissions_v2;'), '0');
+  assert.equal(await effectiveFinancialState(), before);
+});
+await check('SH-22 Shadow collection evidence, split allocations and exact replay', async () => {
+  const creditSale = id => {
+    const event = saleEvent(id);
+    return { ...event, sale: {
+      ...event.sale, customer_id: 'synthetic-customer', payment_method: 'fiado',
+      amount_paid: 20, balance_due: 130
+    }, payments: [{ ...event.payments[0], amount: 20 }] };
+  };
+  const compensation = (original, amount, paymentId = 'synthetic-abono') => ({
+    ...cancel, version: 3, sale_id: original.sale_id,
+    event_key: `sales.shadow_cancel:${original.sale_id}`, original_key: original.event_key,
+    receipt: { ...cancel.receipt, id: `cancel:${original.sale_id}`,
+      refunds: [{ method: 'cash', amount: '20' }, { method: 'card', amount }],
+      collections: [{ assignment_id: `${paymentId}:${original.sale_id}`, payment_id: paymentId,
+        sale_id: original.sale_id, customer_id: 'synthetic-customer', method: 'card',
+        amount, payment_total: '130', cash_session_id: null, cash_movement_id: null }]
+    }
+  });
+  const submitOriginal = async (original, event) => {
+    const originalAck = await replicate(original);
+    const proof = await replicate({
+      ...inspect, sale_id: original.sale_id, original_key: original.event_key,
+      sale: original.sale, items: original.items, payments: original.payments
+    }, canceller);
+    assert.equal(proof.collection_evidence_version, 1);
+    event.original_hash = proof.original_hash;
+    return originalAck;
+  };
+  const first = creditSale('synthetic-shadow-credit-first');
+  const firstCancellation = compensation(first, '90');
+  assert.equal((await replicate(firstCancellation, canceller)).code, 'SHADOW_DEPENDENCY_PENDING');
+  const firstAck = await submitOriginal(first, firstCancellation);
+  const collection = firstCancellation.receipt.collections[0];
+  for (const collections of [
+    [], [collection, collection], [{ ...collection, customer_id: 'wrong' }],
+    [{ ...collection, sale_id: 'wrong' }], [{ ...collection, amount: '90.001' }],
+    [{ ...collection, payment_total: '80' }], [{ ...collection, assignment_id: 'wrong' }]
+  ]) {
+    await assert.rejects(() => replicate({
+      ...firstCancellation, receipt: { ...firstCancellation.receipt, collections }
+    }, canceller), /SHADOW_COLLECTION_INVALID|SHADOW_REFUND_INVALID/);
+  }
+  await assert.rejects(() => replicate(firstCancellation, a), /SHADOW_CANCELLATION_INVALID/);
+  await assert.rejects(() => replicate({ ...firstCancellation, device_ref: 'different' }, canceller), /SHADOW_CANCELLATION_INVALID/);
+  await assert.rejects(() => replicate({
+    ...firstCancellation, receipt: { ...firstCancellation.receipt, refunds: [{ method: 'transfer', amount: '1' }] }
+  }, canceller), /SHADOW_REFUND_INVALID/);
+  const acknowledgements = await Promise.all([replicate(firstCancellation, canceller), replicate(firstCancellation, canceller)]);
+  assert.deepEqual(acknowledgements[0], acknowledgements[1]);
+  assert.equal(acknowledgements[0].sale.status, 'cancelled');
+  assert.equal(Number(acknowledgements[0].sale.amount_paid), 20);
+  assert.deepEqual(await replicate(first), firstAck);
+  await assert.rejects(() => replicate({
+    ...firstCancellation, receipt: { ...firstCancellation.receipt, reason: 'Different' }
+  }, canceller), /IDEMPOTENCY_CONFLICT/);
+
+  const second = creditSale('synthetic-shadow-credit-second');
+  const excessive = compensation(second, '41');
+  await submitOriginal(second, excessive);
+  await assert.rejects(() => replicate(excessive, canceller), /SHADOW_COLLECTION_INVALID/);
+  const remainder = { ...compensation(second, '40'), original_hash: excessive.original_hash };
+  assert.equal((await replicate(remainder, canceller)).sale.status, 'cancelled');
+
+  const settled = creditSale('synthetic-shadow-credit-settled');
+  const full = compensation(settled, '130', 'second-abono');
+  const settledCollection = full.receipt.collections[0];
+  full.receipt.collections = [
+    { ...settledCollection, amount: '70', payment_total: '70' },
+    { ...settledCollection, amount: '60', payment_total: '60', payment_id: 'third-abono',
+      assignment_id: `third-abono:${settled.sale_id}` }
+  ];
+  await submitOriginal(settled, full);
+  assert.equal((await replicate(full, canceller)).sale.status, 'cancelled');
+  assert.equal(await q('select count(*) from private.pos_shadow_collection_allocations;'), '4');
+  assert.equal(await q("select count(*) from public.pos_sale_audit_events where event_type='sale.shadow_cancelled';"), '4');
   assert.equal(await effectiveFinancialState(), before);
 });
 await check('SH-18 stopped v2 pilot keeps original receipts and refuses a new event', async () => {

@@ -21,6 +21,8 @@ import {
 } from '../../utils/ecommerceProductConfigurationSync';
 import { resolveEcommerceBusinessPolicy } from '../../utils/businessCapabilities';
 import { normalizeEcommerceWholesaleTiers } from '../../utils/ecommerceWholesalePricing';
+import { buildPublicPharmacyDetails } from './ecommercePublicPharmacyDetails';
+import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
 
 export const ECOMMERCE_CATALOG_SYNC_STATUS_EVENT = 'lanzo:ecommerce-catalog-sync-status';
 export const ECOMMERCE_CATALOG_SYNC_REQUEST_EVENT = 'lanzo:ecommerce-catalog-sync-request';
@@ -29,8 +31,10 @@ const DEFAULT_DEBOUNCE_MS = 900;
 const RPC_BATCH_SIZE = 200;
 const SOURCE_FIELDS = Object.freeze(['name', 'description', 'category', 'price', 'image']);
 const RETRY_BACKOFF_MS = Object.freeze([2_000, 5_000, 15_000, 30_000, 60_000]);
+const MAX_AUTOMATIC_RETRIES = RETRY_BACKOFF_MS.length;
 const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
 const RETRYABLE_CODES = new Set([
+  'ECOMMERCE_CATALOG_LABORATORY_NOT_CONFIRMED',
   'ECONNABORTED',
   'ECONNRESET',
   'ETIMEDOUT',
@@ -143,7 +147,11 @@ const compareVersionNumbers = (left, right) => {
     .localeCompare(rightFraction.padEnd(fractionLength, '0'));
 };
 
-const normalizeSourceRevision = (product = {}, relatedRecords = []) => {
+const normalizeSourceRevision = (
+  product = {},
+  relatedRecords = [],
+  { preferVersions = false } = {}
+) => {
   const records = [product, ...relatedRecords].filter(Boolean);
   const versions = records
     .map((record) => normalizeVersionNumber(
@@ -154,33 +162,65 @@ const normalizeSourceRevision = (product = {}, relatedRecords = []) => {
     ))
     .filter((value) => value !== null)
     .sort(compareVersionNumbers);
-  if (versions.length > 0) return `version:${versions.at(-1)}`;
-
   const timestamps = records
-    .map((record) => (
+    .map((record) => Date.parse(asText(
       record.updatedAt
       ?? record.updated_at
       ?? record.lastModified
       ?? record.last_modified
-    ))
-    .map((value) => Date.parse(asText(value)))
-    .filter(Number.isFinite);
-  if (timestamps.length > 0) return `timestamp:${Math.max(...timestamps)}`;
+      ?? ''
+    )))
+    .filter((value) => Number.isSafeInteger(value) && value > 0);
 
-  const opaque = records
-    .map((record) => asText(
-      record.serverVersion
-      ?? record.server_version
-      ?? record.syncVersion
-      ?? record.sync_version
-      ?? record.updatedAt
-      ?? record.updated_at
-      ?? record.lastModified
-      ?? record.last_modified
-    ))
-    .find(Boolean);
+  // Keep batch/product timestamps live for ordinary commercial projections.
+  // Pharmacy uses the established version-first commercial order, while its
+  // product/laboratory freshness is checked independently by Cloud below.
+  if (preferVersions && versions.length > 0) return `version:${versions.at(-1)}`;
+  if (timestamps.length > 0) {
+    return versions.length > 0
+      ? `version:${Math.max(...timestamps)}`
+      : `timestamp:${Math.max(...timestamps)}`;
+  }
+  if (versions.length > 0) return `version:${versions.at(-1)}`;
+
+  const opaque = asText(
+    product.serverVersion
+    ?? product.server_version
+    ?? product.syncVersion
+    ?? product.sync_version
+    ?? product.updatedAt
+    ?? product.updated_at
+    ?? product.lastModified
+    ?? product.last_modified
+  );
   return opaque ? `opaque:${opaque.slice(0, 140)}` : null;
 };
+
+const normalizeCanonicalRecordRevision = (record = {}) => {
+  const version = normalizeVersionNumber(
+    record.serverVersion
+    ?? record.server_version
+    ?? record.syncVersion
+    ?? record.sync_version
+  );
+  if (version !== null && compareVersionNumbers(version, '0') > 0) return `version:${version}`;
+  const timestamp = Date.parse(asText(
+    record.updatedAt
+    ?? record.updated_at
+    ?? record.lastModified
+    ?? record.last_modified
+    ?? ''
+  ));
+  return Number.isSafeInteger(timestamp) && timestamp > 0
+    ? `timestamp:${timestamp}`
+    : null;
+};
+
+const normalizePharmacySourceRevision = (product = {}, laboratory = null) => ({
+  productRevision: normalizeCanonicalRecordRevision(product),
+  laboratoryId: asText(product.laboratoryId ?? product.laboratory_id) || null,
+  laboratoryRevision: laboratory ? normalizeCanonicalRecordRevision(laboratory) : null
+});
 
 const getPublicImage = (product = {}) => {
   const value = asText(product.imageUrl || product.image_url || product.image);
@@ -223,7 +263,9 @@ const buildProjection = ({
   sourceRevision = null,
   evaluation,
   profile,
-  businessTypes
+  businessTypes,
+  laboratoryRecord = null,
+  pharmacySourceRevision = undefined
 }) => {
   const fields = {};
 
@@ -268,7 +310,12 @@ const buildProjection = ({
   const configurationSourceRevision = localProduct
     ? sourceRevision || getEcommerceConfigurationSourceRevision(localProduct) || null
     : null;
-
+  const pharmacyDetails = localProduct
+    ? buildPublicPharmacyDetails(localProduct, {
+        laboratoryRecord,
+        businessTypes: businessTypes ?? profile?.business_type
+      })
+    : null;
   return {
     publishedProductId: asText(publishedProduct.id),
     localProductRef: asText(publishedProduct.localProductRef),
@@ -277,6 +324,8 @@ const buildProjection = ({
     sourceAvailable: statusToSourceAvailability(evaluation.status),
     stockSnapshot: hasConfirmedStock ? Math.max(0, Number(stockValue)) : null,
     fields,
+    pharmacyDetails,
+    ...(pharmacySourceRevision === undefined ? {} : { pharmacySourceRevision }),
     configuration,
     configurationSourceRevision,
     businessCapabilityStatus: businessPolicy?.status ?? null,
@@ -339,6 +388,10 @@ const normalizeProjectionForSignature = (projection = {}) => {
       ? null
       : Number(projection.stockSnapshot),
     fields: normalizedFields,
+    pharmacyDetails: normalizeSignatureValue(projection.pharmacyDetails),
+    ...(projection.pharmacySourceRevision === undefined
+      ? {}
+      : { pharmacySourceRevision: normalizeSignatureValue(projection.pharmacySourceRevision) }),
     configuration: normalizeSignatureValue(projection.configuration),
     configurationSourceRevision: projection.configurationSourceRevision === null
       ? null
@@ -547,19 +600,24 @@ export const createEcommerceCatalogSyncService = ({
   };
 
   const scheduleRetry = () => {
-    if (!online() || retryTimer) return;
-    const baseDelay = RETRY_BACKOFF_MS[Math.min(retryAttempt, RETRY_BACKOFF_MS.length - 1)];
+    if (!online() || retryTimer || retryAttempt >= MAX_AUTOMATIC_RETRIES) return;
+    const baseDelay = RETRY_BACKOFF_MS[retryAttempt];
     const jitter = 0.8 + (Math.max(0, Math.min(1, Number(random()) || 0)) * 0.4);
     const delay = Math.min(60_000, Math.round(baseDelay * jitter));
-    retryTimer = setTimeoutFn(() => {
+    const markRetryStarted = () => {
       retryTimer = null;
       retryAttempt += 1;
+    };
+    const retryCallback = () => {
+      markRetryStarted();
       void scheduleSync({
         fullReconcile: false,
         reason: 'retry-backoff',
         immediate: true
       });
-    }, delay);
+    };
+    retryCallback.markRetryStarted = markRetryStarted;
+    retryTimer = setTimeoutFn(retryCallback, delay);
   };
 
   const resolvePortalId = async ({ scopeIdentity, contextKey, portalId }) => {
@@ -651,6 +709,44 @@ export const createEcommerceCatalogSyncService = ({
     }
 
     const categoryIds = uniqueRefs(Array.from(localProductsById.values()).map(getCategoryId));
+    const laboratoryIds = uniqueRefs(Array.from(localProductsById.values()).map((product) => (
+      product?.laboratoryId || product?.laboratory_id
+    )));
+    const laboratoriesById = new Map();
+    if (laboratoryIds.length > 0) {
+      try {
+        const laboratories = await laboratoryRepository.list({ includeArchived: true });
+        for (const laboratory of laboratories) {
+          for (const id of [laboratory.id, ...(laboratory.clientIds || [])]) {
+            if (id) laboratoriesById.set(String(id), laboratory);
+          }
+        }
+      } catch (error) {
+        const readError = new Error('No se pudo verificar el catálogo de laboratorios.');
+        readError.code = 'ECOMMERCE_CATALOG_LOCAL_LABORATORIES_READ_FAILED';
+        readError.retryable = true;
+        readError.cause = error;
+        throw readError;
+      }
+    }
+    const profile = getState()?.companyProfile || null;
+    const profileBusinessTypes = Array.isArray(profile?.business_type)
+      ? profile.business_type
+      : [profile?.business_type];
+    if (profileBusinessTypes.includes('farmacia')) {
+      for (const product of localProductsById.values()) {
+        const laboratoryId = asText(product?.laboratoryId || product?.laboratory_id);
+        const laboratory = laboratoriesById.get(laboratoryId);
+        if (laboratoryId && laboratory && (
+          laboratory.syncStatus !== 'synced'
+          || !(Number(laboratory.serverVersion || laboratory.server_version) > 0)
+        )) {
+          const error = new Error('El laboratorio todavía no tiene confirmación Cloud.');
+          error.code = 'ECOMMERCE_CATALOG_LABORATORY_NOT_CONFIRMED';
+          throw error;
+        }
+      }
+    }
     let categoriesById = new Map();
     let categoryReadFailed = false;
     if (categoryIds.length > 0) {
@@ -676,7 +772,6 @@ export const createEcommerceCatalogSyncService = ({
     }
 
     const now = new Date();
-    const profile = getState()?.companyProfile || null;
     return sortProjections(selectedProducts.map((publishedProduct) => {
       const localProductRef = asText(publishedProduct.localProductRef);
       const localProduct = localProductsById.get(localProductRef);
@@ -690,9 +785,26 @@ export const createEcommerceCatalogSyncService = ({
         batchReadFailed,
         now
       });
-      const sourceRevision = localProduct
-        ? normalizeSourceRevision(localProduct, batchManaged ? productBatches : [])
-        : null;
+      const sourceRevisionRecords = localProduct?.__ecommerceSourceRevisionRecords || [localProduct].filter(Boolean);
+      const rawSourceProduct = sourceRevisionRecords[0] || localProduct;
+      const laboratoryRecord = laboratoriesById.get(String(localProduct?.laboratoryId || localProduct?.laboratory_id || ''));
+      const pharmacyBusiness = profileBusinessTypes.includes('farmacia');
+      const sourceRevisionProduct = pharmacyBusiness ? rawSourceProduct : localProduct;
+      // POS product revisions advance for direct edits and batch rollups;
+      // keep lab freshness in its own vector instead of mixing its counter
+      // into the commercial ordering contract.
+      const sourceRevisionRelatedRecords = [
+        ...(batchManaged ? productBatches : []),
+        laboratoryRecord
+      ];
+      const sourceRevision = !localProduct
+        ? null
+        : pharmacyBusiness
+          ? normalizeCanonicalRecordRevision(sourceRevisionProduct)
+          : normalizeSourceRevision(localProduct, sourceRevisionRelatedRecords);
+      const pharmacySourceRevision = pharmacyBusiness && localProduct
+        ? normalizePharmacySourceRevision(rawSourceProduct, laboratoryRecord)
+        : undefined;
       return buildProjection({
         publishedProduct,
         localProduct,
@@ -700,7 +812,9 @@ export const createEcommerceCatalogSyncService = ({
         categoryEvaluated: !categoryReadFailed,
         sourceRevision,
         evaluation,
-        profile
+        profile,
+        laboratoryRecord,
+        pharmacySourceRevision
       });
     }));
   };
@@ -1063,6 +1177,7 @@ export const createEcommerceCatalogSyncService = ({
     suppressRecoverableConflictLog = false,
     immediate = false
   } = {}) => {
+    if (!String(reason).startsWith('retry-backoff')) clearRetryTimer({ resetAttempt: true });
     rememberPending({
       productRefs: productIds,
       fullReconcile,
@@ -1125,6 +1240,8 @@ export const ecommerceCatalogSyncServiceInternals = Object.freeze({
   buildConfigurationAvailability,
   buildProjection,
   normalizeSourceRevision,
+  normalizeCanonicalRecordRevision,
+  normalizePharmacySourceRevision,
   normalizeVersionNumber,
   compareVersionNumbers,
   statusToSourceAvailability,
@@ -1136,5 +1253,6 @@ export const ecommerceCatalogSyncServiceInternals = Object.freeze({
   isRetryableProjectionError,
   getScopeIdentity,
   RPC_BATCH_SIZE,
-  RETRY_BACKOFF_MS
+  RETRY_BACKOFF_MS,
+  MAX_AUTOMATIC_RETRIES
 });

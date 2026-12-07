@@ -332,7 +332,7 @@ describe('Layout report authorization', () => {
 
     await user.click(screen.getByRole('button', { name: 'Abrir 404' }));
 
-    expect(screen.getByRole('heading', { name: 'Parece que esta página no existe' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'No encontramos esta ruta' })).toBeInTheDocument();
     expect(document.querySelector('.mobile-top-bar')).not.toBeInTheDocument();
     expect(document.querySelector('.mobile-bottom-nav')).not.toBeInTheDocument();
     expect(document.querySelector('.desktop-sidebar')).not.toBeInTheDocument();
@@ -348,7 +348,7 @@ describe('Layout report authorization', () => {
     expect(mocks.runtimeUnmounts.assistant).toBe(0);
     expect(mocks.loadProducts).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole('button', { name: 'Volver al inicio' }));
+    await user.click(screen.getByRole('button', { name: 'Ir al punto de venta' }));
 
     expect(screen.getByTestId('valid-route-content')).toBeInTheDocument();
     expect(document.querySelector('.desktop-sidebar')).toBeInTheDocument();

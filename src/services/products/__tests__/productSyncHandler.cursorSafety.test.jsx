@@ -116,6 +116,51 @@ describe('product sync read cursor safety', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ['terminal al día antes de la reserva', 40, true],
+    ['terminal que se conecta después', 0, true],
+    ['terminal con compromiso histórico sin procedencia', 40, false]
+  ])('retoma los eventos de reserva y liberación desde su cursor: %s', async (_terminal, cursor, known) => {
+    const product = { ...cloudProduct('reserved-product', 'Producto reservado', 2), stock: 17, committed_stock: 1 };
+    const batch = { id: 'reserved-batch', product_id: product.id, stock: 17, committed_stock: 1, server_version: 2 };
+    if (cursor > 0) {
+      const legacyCommitment = known ? 0 : 1;
+      await db.table(STORES.MENU).put({
+        id: product.id, name: product.name, stock: 17, committedStock: legacyCommitment, serverVersion: 1,
+        syncStatus: 'synced', lastSyncedAt: product.updated_at
+      });
+      await db.table(STORES.PRODUCT_BATCHES).put({
+        id: batch.id, productId: product.id, stock: 17, committedStock: legacyCommitment, serverVersion: 1,
+        syncStatus: 'synced', lastSyncedAt: product.updated_at
+      });
+      await syncMetaService.setMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, cursor, { licenseKey: TEST_LICENSE_KEY });
+    }
+    mocks.cloud.pullCatalogChanges.mockImplementation(async ({ sinceChangeSeq }) => {
+      if (sinceChangeSeq === cursor) {
+        return { success: true, products: [product], batches: [batch], latest_change_seq: 42, has_more: false };
+      }
+      expect(sinceChangeSeq).toBe(42);
+      return {
+        success: true,
+        products: [{ ...product, committed_stock: 0, server_version: 3 }],
+        batches: [{ ...batch, committed_stock: 0, server_version: 3 }],
+        latest_change_seq: 44, has_more: false
+      };
+    });
+
+    await expect(pullCatalogChanges(TEST_LICENSE_KEY)).resolves.toMatchObject({ applied: 2, latestChangeSeq: 42 });
+    expect(await db.table(STORES.MENU).get(product.id)).toMatchObject({ stock: 17, committedStock: 1, serverVersion: 2 });
+    expect(await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).toMatchObject({ stock: 17, committedStock: 1, serverVersion: 2 });
+
+    mocks.cloud.pullCatalogChanges.mockRejectedValueOnce(new Error('Conexión interrumpida'));
+    await expect(pullCatalogChanges(TEST_LICENSE_KEY)).rejects.toThrow('Conexión interrumpida');
+    expect(await syncMetaService.getMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, 0, { licenseKey: TEST_LICENSE_KEY })).toBe(42);
+    await expect(pullCatalogChanges(TEST_LICENSE_KEY)).resolves.toMatchObject({ applied: 2, latestChangeSeq: 44 });
+    const postRelease = { stock: 17, committedStock: known ? 0 : 1, serverVersion: 3 };
+    expect(await db.table(STORES.MENU).get(product.id)).toMatchObject(postRelease);
+    expect(await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).toMatchObject(postRelease);
+  });
+
   it('keeps a remote change before a write ACK reachable from the old cursor', async () => {
     await db.table(STORES.MENU).put(pendingProduct('own-product-42', 'Escritura propia'));
     await syncMetaService.setMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, 40, { licenseKey: TEST_LICENSE_KEY });

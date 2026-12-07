@@ -172,6 +172,7 @@ export const productToCloudPayload = (product = {}) => {
     prescription_type: optionalText(compatible.prescriptionType),
     active_substance: optionalText(product.activeSubstance ?? product.active_substance ?? product.sustancia),
     laboratory: optionalText(product.laboratory ?? product.laboratorio),
+    ...(product.laboratoryId !== undefined ? { laboratory_id: product.laboratoryId || null } : {}),
     requires_prescription: compatible.requiresPrescription,
     presentation: optionalText(product.presentation),
     expiration_mode: product.expirationMode || product.expiration_mode || 'NONE',
@@ -182,6 +183,24 @@ export const productToCloudPayload = (product = {}) => {
     created_at: product.createdAt || product.created_at || nowIso(),
     updated_at: product.updatedAt || product.updated_at || nowIso(),
     metadata: buildProductImageMetadata(product, imageUrl, imageRef)
+  };
+};
+
+const projectCommittedStock = (record, existing) => {
+  const incoming = record.committed_stock ?? record.committedStock;
+  const local = toNumber(existing?.committedStock);
+  const incomingVersion = Number(record.server_version ?? record.serverVersion ?? 0);
+  if (incoming === undefined || incoming === null || incomingVersion < Number(existing?.serverVersion ?? 0)) {
+    return { committedStock: local };
+  }
+
+  const cloud = toNumber(incoming);
+  // Keep unclassified legacy holds and any local change since the last pull.
+  // An unchanged Cloud projection can follow a release back down to zero.
+  const canReplace = local === 0 || local === existing?.cloudCommittedStock;
+  return {
+    committedStock: canReplace ? cloud : Math.max(local, cloud),
+    cloudCommittedStock: canReplace ? cloud : null
   };
 };
 
@@ -230,9 +249,7 @@ export const cloudProductToLocal = (product = {}, existing = null, overrides = {
     price: toNumber(product.price),
     cost: toNumber(product.cost),
     stock: toNumber(product.stock),
-    // Cloud owns physical stock. A catalog pull cannot erase device holds,
-    // including a commitStock operation not yet persisted as an open table.
-    committedStock: Math.max(toNumber(existing?.committedStock), toNumber(product.committed_stock ?? product.committedStock)),
+    ...projectCommittedStock(product, existing),
     minStock: product.min_stock ?? product.minStock ?? null,
     maxStock: product.max_stock ?? product.maxStock ?? null,
     trackStock: product.track_stock ?? product.trackStock ?? true,
@@ -246,6 +263,9 @@ export const cloudProductToLocal = (product = {}, existing = null, overrides = {
     prescriptionType: compatible.prescriptionType,
     activeSubstance: product.active_substance ?? product.activeSubstance ?? undefined,
     laboratory: product.laboratory ?? undefined,
+    laboratoryId: Object.hasOwn(product, 'laboratory_id') ? product.laboratory_id
+      : (Object.hasOwn(product, 'laboratoryId') ? product.laboratoryId
+        : (product.laboratory === existing?.laboratory ? existing?.laboratoryId : undefined)),
     requiresPrescription: compatible.requiresPrescription,
     presentation: product.presentation ?? null,
     expirationMode: product.expiration_mode || product.expirationMode || 'NONE',
@@ -306,7 +326,7 @@ export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) =
     sku: batch.sku || '',
     skuKey: batch.sku_key || batch.skuKey || '',
     stock: toNumber(batch.stock),
-    committedStock: Math.max(toNumber(existing?.committedStock), toNumber(batch.committed_stock ?? batch.committedStock)),
+    ...projectCommittedStock(batch, existing),
     cost: toNumber(batch.cost),
     price: toNumber(batch.price),
     trackStock: batch.track_stock ?? batch.trackStock ?? true,

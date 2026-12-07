@@ -60,7 +60,7 @@ import { productsRepository } from '../../db/products';
 import { cancelSaleCore } from '../../sales/cancelSaleCore';
 import { summarizeLocalDashboardFinance } from '../../sales/dashboardFinancialSummary';
 import { summarizeFinancialSales } from '../../sales/financialPolicy';
-import { buildProcessedItemsAndDeductions } from '../../sales/inventoryFlow';
+import { buildProcessedItemsAndDeductions, commitStock } from '../../sales/inventoryFlow';
 import { addInventoryEntry } from '../inventoryEntryService';
 
 const freeLicense = () => ({
@@ -311,6 +311,79 @@ describe('inventoryEntryService FREE/local authority', () => {
       .map((row) => row.stock)).toEqual([10, 27]);
     const report = await reportingService.getDashboardReport({ incluirCanceladas: true });
     expect(summarizeFinancialSales(report.sales)).toMatchObject({ totalRevenue: 0, totalCost: 0, grossProfit: 0 });
+  });
+
+  it('revalidates customer and batch state at commit and serializes the last unit', async () => {
+    const product = { ...strictProduct(), stock: 1, expirationMode: 'NONE', metadata: { pharmacy: { kind: 'other' } } };
+    const customer = { id: 'checkout-customer', isActive: true, debt: '0' };
+    const batch = { id: 'checkout-batch', productId: product.id, stock: 1, cost: 10, isActive: true };
+    await db.table(STORES.MENU).put(product);
+    await db.table(STORES.CUSTOMERS).put(customer);
+    await db.table(STORES.PRODUCT_BATCHES).put(batch);
+    const createSale = id => ({
+      id, status: 'closed', timestamp: '2026-12-01T10:00:00Z', customerId: customer.id,
+      paymentMethod: 'tarjeta', total: 25, abono: 25,
+      items: [{ id: product.id, quantity: 1, price: 25, cost: 10, batchesUsed: [{ batchId: batch.id, quantity: 1 }] }]
+    });
+    const deductions = [{ productId: product.id, batchId: batch.id, quantity: 1 }];
+    const commit = id => salesRepository.executeSaleTransaction(createSale(id), deductions);
+    await db.table(STORES.CUSTOMERS).update(customer.id, { isActive: false });
+    await expect(commit('archived-customer')).rejects.toThrow('CUSTOMER_UNAVAILABLE');
+    await db.table(STORES.CUSTOMERS).update(customer.id, { isActive: true });
+    await db.table(STORES.MENU).update(product.id, { isActive: false });
+    await expect(commit('disabled-product')).resolves.toMatchObject({ success: false });
+    await db.table(STORES.MENU).update(product.id, { isActive: true });
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { isActive: false });
+    await expect(commit('disabled-batch')).resolves.toMatchObject({ success: false });
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { isActive: true, productId: 'other-product' });
+    await expect(commit('wrong-batch')).resolves.toMatchObject({ success: false });
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { productId: product.id });
+    expect(await db.table(STORES.SALES).count()).toBe(0);
+    expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(0);
+    expect((await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).stock).toBe(1);
+    const results = await Promise.all([commit('first'), commit('second')]);
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(await db.table(STORES.SALES).count()).toBe(1);
+    expect((await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).stock).toBe(0);
+    expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(0);
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(0);
+  });
+
+  it('converts a valid Local hold on its expiry date and leaves unlimited stock untouched', async () => {
+    const product = { ...strictProduct(), stock: 3, metadata: { pharmacy: { kind: 'other' } } };
+    const unlimited = { id: 'unlimited', name: 'Ilimitado', trackStock: false, stock: 0, price: 25 };
+    const now = new Date();
+    const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'),
+      String(now.getDate()).padStart(2, '0')].join('-');
+    const batch = { id: 'reserved-batch', productId: product.id, stock: 3, committedStock: 0,
+      cost: 10, expiryDate: today, isActive: true };
+    await db.table(STORES.MENU).bulkPut([product, unlimited]);
+    await db.table(STORES.PRODUCT_BATCHES).put(batch);
+    const items = [{ id: product.id, quantity: 2, price: 25 }, { id: unlimited.id, quantity: 1, price: 25 }];
+    const reserved = await commitStock(items, { db, STORES, now });
+    expect(reserved[0].inventoryReservation).toMatchObject({
+      committedQuantity: 2, committedBatches: [expect.objectContaining({ batchId: batch.id, quantity: 2 })]
+    });
+    expect(reserved[1].inventoryReservation).toBeUndefined();
+    const held = await db.table(STORES.PRODUCT_BATCHES).get(batch.id);
+    expect(held).toMatchObject({ stock: 3, committedStock: 2 });
+    const { processedItems, batchesToDeduct } = buildProcessedItemsAndDeductions({
+      itemsToProcess: reserved, allProducts: [product, unlimited],
+      batchesMap: new Map([[product.id, [held]]]), roundCurrency: Number, now
+    });
+    const sale = { id: 'reserved-sale', status: 'closed', paymentMethod: 'tarjeta',
+      timestamp: now.toISOString(), total: 75, abono: 75, items: processedItems };
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { expiryDate: '2000-01-01' });
+    await expect(salesRepository.executeSaleTransaction(sale, batchesToDeduct)).resolves.toMatchObject({ success: false });
+    expect(await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).toMatchObject({ stock: 3, committedStock: 2 });
+    expect(await db.table(STORES.SALES).get(sale.id)).toBeUndefined();
+    expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(0);
+    await db.table(STORES.PRODUCT_BATCHES).update(batch.id, { expiryDate: today });
+    await expect(salesRepository.executeSaleTransaction(sale, batchesToDeduct)).resolves.toMatchObject({ success: true });
+    expect(await db.table(STORES.PRODUCT_BATCHES).get(batch.id)).toMatchObject({ stock: 1, committedStock: 0 });
+    expect(await db.table(STORES.MENU).get(product.id)).toMatchObject({ stock: 1, committedStock: 0 });
+    expect(await db.table(STORES.MENU).get(unlimited.id)).toEqual(expect.objectContaining({ stock: 0, trackStock: false }));
+    expect((await db.table(STORES.INVENTORY_EVENTS).toArray()).map(row => row.productId)).toEqual([product.id]);
   });
 
   it('keeps local credit in the sale period and subsequent collections in the payment period', async () => {

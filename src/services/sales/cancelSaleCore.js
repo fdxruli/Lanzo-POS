@@ -13,6 +13,7 @@ import {
   SYNC_OPERATIONS
 } from '../sync/syncConstants';
 
+import { buildShadowCollectionEvidence } from '../salesCloud/shadowCollectionEvidence';
 import { buildShadowCancellationRecord, hasConfirmedShadowSale } from '../salesCloud/salesShadowEvents';
 
 export const CANCELLATION_ACTIONS = Object.freeze({
@@ -270,6 +271,7 @@ export const cancelSaleCore = async (
 
       let shadowOutboxOperation = null;
       let replicateCancellation = false;
+      let shadowOriginal = null;
       if (sourceMode === 'shadow' || saleFound.cloudShadowIdempotencyKey
           || ['pending', 'synced', 'failed', 'conflict'].includes(cloudSalesSyncStatus)) {
         const shadowMessageId = saleFound.cloudShadowIdempotencyKey;
@@ -296,6 +298,7 @@ export const cancelSaleCore = async (
           && /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(shadowDependency.original_hash)
           && cancellationActor?.actorKey && cancellationActor?.deviceRef) {
           replicateCancellation = true;
+          shadowOriginal = candidate;
         } else {
           throw new CancellationError(
             'SHADOW_CANCELLATION_REQUIRES_RECONCILIATION',
@@ -322,6 +325,14 @@ export const cancelSaleCore = async (
         }
       }
       const refundsWithSources = allocateSaleRefunds(saleFound, normalizedRefunds);
+      const collectionEvidence = replicateCancellation ? await buildShadowCollectionEvidence({
+        sale: saleFound,
+        refunds: refundsWithSources,
+        original: shadowOriginal,
+        dependency: shadowDependency,
+        ledger: tx.table(STORES.CUSTOMER_LEDGER),
+        cashMovements: tx.table(STORES.MOVIMIENTOS_CAJA)
+      }) : [];
       const cashRefund = refundsWithSources.find((refund) => refund.method === 'cash') || null;
       if (cashRefund && !cashSession?.id) {
         throw new CancellationError(
@@ -548,7 +559,7 @@ export const cancelSaleCore = async (
 
       if (replicateCancellation) {
         const event = buildShadowCancellationRecord(cancelledSale, {
-          dependency: shadowDependency, licenseKey, actor: cancellationActor
+          dependency: shadowDependency, licenseKey, actor: cancellationActor, collectionEvidence
         });
         await db.table(POS_SYNC_STORES.OUTBOX).add(event);
         cancelledSale.cloudShadowCancellationEventKey = event.id;

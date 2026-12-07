@@ -31,14 +31,17 @@ const canHydrateRuntimeCloudCatalog = () => isCloudProductsSyncEnabled(
 
 export default function EcommerceCatalogSyncRuntime() {
   const licenseDetails = useAppStore((state) => state.licenseDetails);
+  const companyBusinessType = useAppStore((state) => state.companyProfile?.business_type);
   const currentDeviceRole = useAppStore((state) => state.currentDeviceRole);
   const currentStaffUser = useAppStore((state) => state.currentStaffUser);
+  const businessTypeIdentity = JSON.stringify(companyBusinessType ?? null);
   const contextIdentity = useMemo(() => [
     getLicenseKeyFromDetails(licenseDetails || {}),
     isCloudProductsSyncEnabled(licenseDetails || {}) ? 'cloud-products' : 'local-products',
+    businessTypeIdentity,
     currentDeviceRole || 'unknown',
     getStaffIdentity(currentStaffUser || {})
-  ].join(':'), [currentDeviceRole, currentStaffUser, licenseDetails]);
+  ].join(':'), [businessTypeIdentity, currentDeviceRole, currentStaffUser, licenseDetails]);
 
   useEffect(() => {
     ecommerceCatalogSyncService.invalidateContext();

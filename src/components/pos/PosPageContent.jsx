@@ -8,18 +8,19 @@ import PosModals from './PosModals';
 import PosToast from './PosToast';
 import PosFloatingBar from './PosFloatingBar';
 import OrderTabs from './OrderTabs';
-import EcommercePosConversionPanel from './EcommercePosConversionPanel';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { usePhysicalBarcodeScanner } from '../../hooks/scanner/usePhysicalBarcodeScanner';
 import { resolveWithCacheResult } from '../../services/barcodeCache';
 import { playBeep, playErrorBeep } from '../../services/audioBeep';
-import { useCallback, useRef, useState, useEffect } from 'react';
+import { lazy, Suspense, useCallback, useRef, useState, useEffect, useSyncExternalStore } from 'react';
 import { useAppStore } from '../../store/useAppStore';
+import { ENABLE_CLOUD_SALE_CANCELLATIONS, getLicenseKeyFromDetails, isCloudSalesCancellationEnabled, isCloudSalesInventoryEnabled } from '../../services/sync/syncConstants';
 import { showMessageModal } from '../../services/utils';
 import { clearRestaurantSplitDraft } from '../../services/sales/restaurantSplitDraft';
 import { isRestaurantCloudTableShadow } from '../../services/restaurant/restaurantCloudTableGuards';
 import './RestaurantCloudStatus.css';
-import './EcommercePosConversionPanel.css';
+
+const EcommercePosConversionPanel = lazy(() => import('./EcommercePosConversionPanel'));
 
 // Includes catalog-owned dialogs and the global message dialog, whose state
 // does not live in ui.activeModal. These layers are mounted only while open.
@@ -93,7 +94,20 @@ const ActiveOrderControls = ({ directRecoveryOnly }) => {
     );
 };
 
+const getOnlineStatus = () => globalThis.navigator?.onLine !== false;
+const subscribeToConnectivity = (notify) => {
+    window.addEventListener('online', notify);
+    window.addEventListener('offline', notify);
+    return () => {
+        window.removeEventListener('online', notify);
+        window.removeEventListener('offline', notify);
+    };
+};
+
 const PosPageContent = ({ data, ui, actions, features }) => {
+    const paymentModalOwner = data.paymentModalOwner;
+    const licenseDetails = useAppStore(state => state.licenseDetails);
+    const online = useSyncExternalStore(subscribeToConnectivity, getOnlineStatus, getOnlineStatus);
     const createOrder = useActiveOrders((state) => state.createOrder);
     const loadOrdersFromDB = useActiveOrders((state) => state.loadOrdersFromDB);
     const addMultipleScannedProducts = useActiveOrders((state) => state.addMultipleScannedProducts);
@@ -106,6 +120,17 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     const [isInitializing, setIsInitializing] = useState(true);
     const isEcommerceDraft = currentOrder?.origin === 'ecommerce';
     const isRemoteTableReview = isRestaurantCloudTableShadow(currentOrder);
+    const allowMixed = features?.isPharmacyBusiness
+        && import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES === 'true'
+        && currentOrder?.orderType !== 'table'
+        && !isRemoteTableReview
+        && data.isCloudCash
+        && !data.isCloudCashReadOnly
+        && getLicenseKeyFromDetails(licenseDetails)
+        && ENABLE_CLOUD_SALE_CANCELLATIONS
+        && isCloudSalesCancellationEnabled(licenseDetails)
+        && isCloudSalesInventoryEnabled(licenseDetails)
+        && online;
     const physicalScannerEnabled = Boolean(
         !isInitializing
         && currentOrder
@@ -288,10 +313,14 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                             kitchenRejectedOpenCount={data.kitchenRejectedOpenCount}
                         />
                         {isEcommerceDraft && (
-                            <EcommercePosConversionPanel
-                                order={currentOrder}
-                                onCheckout={actions.handleInitiateCheckout}
-                            />
+                            <Suspense fallback={null}>
+                                <EcommercePosConversionPanel
+                                    order={currentOrder}
+                                    onCheckout={actions.handleInitiateCheckout}
+                                    isPaymentModalOpen={ui.activeModal === 'payment'}
+                                    paymentModalOwner={paymentModalOwner}
+                                />
+                            </Suspense>
                         )}
                     </div>
                 </div>
@@ -309,6 +338,8 @@ const PosPageContent = ({ data, ui, actions, features }) => {
 
             <MobilePosCart
                 isOpen={ui.isMobileCartOpen}
+                isPaymentModalOpen={ui.activeModal === 'payment'}
+                paymentModalOwner={paymentModalOwner}
                 onClose={ui.closeMobileCart}
                 onOpenPayment={actions.handleInitiateCheckout}
                 onOpenSplit={isEcommerceDraft ? blockUnsupportedEcommerceAction : actions.handleOpenSplitBill}
@@ -340,6 +371,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                 }}
                 data={{
                     order: data.order,
+                    allowMixed,
                     total: data.total,
                     saleDiscount: data.saleDiscount,
                     customer: data.customer,
@@ -350,6 +382,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                     isCloudCash: data.isCloudCash,
                     isCloudCashReadOnly: data.isCloudCashReadOnly,
                     activeOrderId: data.activeOrderId,
+                    paymentModalOwner,
                     tableName: currentOrder?.tableData || '',
                     features
                 }}

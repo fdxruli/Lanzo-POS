@@ -1,4 +1,5 @@
 import { CANCELLATION_ACTIONS } from './cancelSaleCore';
+import { hasTerminalCancellationEvidence } from './terminalCancellationEvidence';
 
 const getLineId = (item, index) =>
   item?.lineId || item?.cartItemId || item?.orderItemId || `${item?.id || 'item'}:${index}`;
@@ -86,7 +87,7 @@ export const restoreDeletedSaleCore = async (
         throw error;
       }
 
-      const hasTrackedFinancialCancellation = deletedSale.cancellationFinancials?.version === 1;
+      const hasTrackedFinancialCancellation = hasTerminalCancellationEvidence(deletedSale);
       const disposition = hasTrackedFinancialCancellation
         ? []
         : (Array.isArray(deletedSale.cancellationDisposition)

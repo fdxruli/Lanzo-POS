@@ -30,7 +30,7 @@ vi.mock('../../../services/auth/actorRuntimeController', () => ({
     constructor(code) { super(code); this.code = code; }
   },
   actorRuntimeController: {
-    subscribe: vi.fn(),
+    subscribe: vi.fn(() => () => {}),
     getState: vi.fn(() => mocks.actor),
     capture: vi.fn(() => ({ ...mocks.actor, assertCurrent: vi.fn() }))
   }
@@ -45,7 +45,20 @@ vi.mock('../../../services/db/tenantRuntimeRouter', async (importOriginal) => {
   };
 });
 vi.mock('../../../hooks/useFeatureConfig', () => ({
-  useFeatureConfig: () => ({ hasBulk: true, hasExpiry: true, hasMinMax: false, hasLabFields: true, hasSKU: false, hasWholesale: false, hasWaste: false, hasDailyPricing: false })
+  useFeatureConfig: () => ({
+    activeRubros: ['farmacia'],
+    hasBulk: false,
+    hasExpiry: true,
+    hasMinMax: false,
+    hasLabFields: true,
+    hasSKU: false,
+    hasWholesale: false,
+    hasWaste: false,
+    hasDailyPricing: false,
+    getFeaturesForRubro: (rubro) => rubro === 'farmacia'
+      ? { hasExpiry: true, hasLabFields: true }
+      : {}
+  })
 }));
 vi.mock('../../../store/useInventoryCatalogStore', () => ({
   useInventoryCatalogStore: (selector) => selector(mocks.catalogState)

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { loadData, STORES, db } from '../../services/database';
 import QuickAddCustomerModal from './QuickAddCustomerModal';
 import './PaymentModal.css';
@@ -9,11 +9,24 @@ import { orderTotals } from '../../services/sales/orderTotals';
 import { isCreditPaymentMethod, isOverdueCreditNote } from '../../services/customerMessaging';
 import { isMoneyInputDraft, normalizeMoneyInputDraft, parseMoneyInputDraft } from '../../utils/moneyInputDraft';
 
+const MIXED_METHODS = [['cash', 'Efectivo aplicado'], ['card', 'Tarjeta'], ['transfer', 'Transferencia']];
+const EMPTY_MIXED_AMOUNTS = { cash: '', card: '', transfer: '', received: '' };
+
 const CASH_DENOMINATIONS = [20, 50, 100, 200, 500, 1000];
 const selectCurrentOrder = (state) => (state.currentOrderId ? state.activeOrders.get(state.currentOrderId) || null : null);
+const getCheckoutResultMessage = (result) => {
+  if (result?.staleAttempt || result?.ignored) {
+    return 'Este resultado pertenece a otro intento de cobro. Verifica el pedido activo antes de continuar.';
+  }
+  if (result?.success === false) {
+    return result.message || result.reason || 'No se completó el cobro. Revisa el estado del pedido antes de volver a intentarlo.';
+  }
+  return null;
+};
 
-export default function PaymentModal({ show, onClose, onConfirm, total }) {
+export default function PaymentModal({ show, onClose, onConfirm, total, checkoutOwner = null, allowMixed = false }) {
   const currentOrder = useActiveOrders(selectCurrentOrder);
+  const [mixedAmounts, setMixedAmounts] = useState(EMPTY_MIXED_AMOUNTS);
   const [amountPaid, setAmountPaid] = useState('');
   const [customers, setCustomers] = useState([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);
@@ -26,8 +39,27 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
   const [dueDate, setDueDate] = useState('');
   const [hasOverdueCredit, setHasOverdueCredit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [checkoutMessage, setCheckoutMessage] = useState(null);
   const activeTotals = orderTotals(currentOrder || {});
-  const effectiveTotal = Number(activeTotals.total || total || 0);
+  const isEcommerceOrder = currentOrder?.origin === 'ecommerce';
+  const ecommerceExpectedTotal = Number(
+    currentOrder?.ecommerceCheckoutSnapshot?.expectedTotal ?? currentOrder?.expectedTotal
+  );
+  const ecommerceExpectedSubtotal = Number(
+    currentOrder?.ecommerceCheckoutSnapshot?.expectedSubtotal ?? currentOrder?.expectedSubtotal
+  );
+  const ecommerceExpectedDiscount = Number(
+    currentOrder?.ecommerceCheckoutSnapshot?.discountTotal ?? currentOrder?.expectedDiscountTotal
+  );
+  const effectiveTotal = isEcommerceOrder && Number.isFinite(ecommerceExpectedTotal)
+    ? ecommerceExpectedTotal
+    : Number(activeTotals.total || total || 0);
+  const effectiveSubtotal = isEcommerceOrder && Number.isFinite(ecommerceExpectedSubtotal)
+    ? ecommerceExpectedSubtotal
+    : (activeTotals.subtotal || effectiveTotal);
+  const effectiveDiscountTotal = isEcommerceOrder && Number.isFinite(ecommerceExpectedDiscount)
+    ? ecommerceExpectedDiscount
+    : Number(activeTotals.discountTotal || 0);
 
   useEffect(() => {
     if (show) {
@@ -36,6 +68,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
       else setAmountPaid('');
     } else {
       setAmountPaid('');
+      setMixedAmounts(EMPTY_MIXED_AMOUNTS);
       setSelectedCustomerId(null);
       setCustomerSearch('');
       setFilteredCustomers([]);
@@ -46,8 +79,32 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
       setDueDate('');
       setHasOverdueCredit(false);
       setIsQuickAddOpen(false);
+      setCheckoutMessage(null);
     }
   }, [show, effectiveTotal, paymentMethod]);
+
+  const handleRequestClose = useCallback(async () => {
+    if (isSubmitting) return;
+    try {
+      const result = checkoutOwner ? await onClose(checkoutOwner) : await onClose();
+      setCheckoutMessage(getCheckoutResultMessage(result));
+    } catch (error) {
+      Logger.error('Error al cerrar intento de pago:', error);
+      setCheckoutMessage(error?.message || 'No se pudo cerrar este intento. Verifica su estado antes de continuar.');
+    }
+  }, [checkoutOwner, isSubmitting, onClose]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !show || isSubmitting || isQuickAddOpen) return undefined;
+    const handleEscape = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      void handleRequestClose();
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [show, isSubmitting, isQuickAddOpen, handleRequestClose]);
 
   useEffect(() => {
     if (show && isCreditPaymentMethod(paymentMethod) && selectedCustomerId) {
@@ -68,6 +125,20 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
   }, [show, paymentMethod, selectedCustomerId]);
 
   const safeTotal = Money.init(effectiveTotal);
+  const canUseMixed = allowMixed && currentOrder?.origin !== 'ecommerce' && !currentOrder?.ecommerceOrderId;
+  const isMixed = paymentMethod === 'mixed';
+  const mixedDrafts = MIXED_METHODS.map(([method]) => ({
+    method, ...parseMoneyInputDraft(mixedAmounts[method], { allowEmpty: true })
+  }));
+  const mixedApplied = mixedDrafts.reduce((sum, draft) => sum + (draft.cents ?? 0), 0);
+  const mixedCash = mixedDrafts[0].cents ?? 0;
+  const mixedReceivedDraft = parseMoneyInputDraft(mixedAmounts.received, { allowEmpty: true });
+  const mixedReceived = mixedAmounts.received.trim() ? mixedReceivedDraft.cents : mixedCash;
+  const mixedChange = mixedCash > 0 && mixedReceived !== null ? Math.max(0, mixedReceived - mixedCash) : 0;
+  const validMixed = canUseMixed && mixedApplied === Money.toCents(safeTotal)
+    && mixedDrafts.every(draft => draft.status === 'valid')
+    && mixedDrafts.filter(draft => draft.cents > 0).length >= 2
+    && (mixedCash === 0 || (mixedReceivedDraft.status === 'valid' && mixedReceived !== null && mixedReceived >= mixedCash));
   const isEfectivo = paymentMethod === 'efectivo';
   const isFiado = isCreditPaymentMethod(paymentMethod);
   const isTarjeta = paymentMethod === 'tarjeta';
@@ -89,7 +160,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
   const todayStr = new Date().toISOString().split('T')[0];
   const requiresDueDate = isFiado && saldoPendiente.gt(0);
   const isDueDateValid = !requiresDueDate || Boolean(dueDate && dueDate >= todayStr);
-  const canConfirm = isAmountValid && (
+  const canConfirm = isMixed ? validMixed : isAmountValid && (
     isEfectivo
       ? safePaid.gte(safeTotal)
       : isDirectNonCash
@@ -113,25 +184,38 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
     setIsSubmitting(true);
 
     try {
-      const amountToRecord = isDirectNonCash ? safeTotal : safePaid;
-      await onConfirm({
+      const amountToRecord = isDirectNonCash || isMixed ? safeTotal : safePaid;
+      const asAmount = cents => Money.toExactString(Money.fromCents(cents));
+      const mixedPayments = isMixed ? mixedDrafts.filter(draft => draft.cents > 0).map(({ method, cents }) => ({
+        method,
+        amount: asAmount(cents),
+        receivedAmount: asAmount(method === 'cash' ? mixedReceived : cents),
+        changeAmount: asAmount(method === 'cash' ? mixedChange : 0)
+      })) : null;
+      const paymentData = {
         amountPaid: Money.toExactString(amountToRecord),
         receivedAmount: isEfectivo || (hasInitialCreditPayment && initialPaymentMethod === 'efectivo') ? Money.toExactString(safePaid) : null,
-        changeAmount: isEfectivo ? Money.toExactString(safeChange) : '0',
+        changeAmount: isMixed ? asAmount(mixedChange) : isEfectivo ? Money.toExactString(safeChange) : '0',
+        ...(mixedPayments ? { payments: mixedPayments, ordinaryCloudMixed: true } : {}),
         customerId: selectedCustomerId,
         paymentMethod: isFiado && saldoPendiente.eq(0) ? initialPaymentMethod : paymentMethod,
         initialPaymentMethod: hasInitialCreditPayment && saldoPendiente.gt(0) ? initialPaymentMethod : null,
         saldoPendiente: Money.toExactString(saldoPendiente),
         sendReceipt,
         dueDate: requiresDueDate && dueDate ? new Date(dueDate).toISOString() : null,
-        subtotal: activeTotals.subtotal || effectiveTotal,
-        discountTotal: activeTotals.discountTotal || 0,
-        discount_total: activeTotals.discountTotal || 0,
+        subtotal: effectiveSubtotal,
+        discountTotal: effectiveDiscountTotal,
+        discount_total: effectiveDiscountTotal,
         saleDiscount: activeTotals.saleDiscount || null,
         discount: activeTotals.saleDiscount || null
-      });
+      };
+      const result = checkoutOwner
+        ? await onConfirm(paymentData, checkoutOwner)
+        : await onConfirm(paymentData);
+      setCheckoutMessage(getCheckoutResultMessage(result));
     } catch (error) {
       Logger.error('Error al procesar pago:', error);
+      setCheckoutMessage(error?.message || 'No se pudo confirmar el pago. Verifica su estado antes de continuar.');
     } finally {
       setIsSubmitting(false);
     }
@@ -162,6 +246,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
 
   const handlePaymentMethodChange = (method) => {
     setPaymentMethod(method);
+    if (method !== 'mixed') setMixedAmounts(EMPTY_MIXED_AMOUNTS);
     setInitialPaymentMethod('efectivo');
     if (method === 'fiado') {
       setAmountPaid('');
@@ -188,12 +273,14 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
                 <div className="payment-details">
                   <p className="payment-label">Total a Pagar:</p>
                   <p id="payment-total" className="payment-total">${Money.toNumber(safeTotal)}</p>
-                  {Number(activeTotals.discountTotal || 0) > 0 && <p className="payment-label">Incluye descuento: -${Number(activeTotals.discountTotal || 0).toFixed(2)}</p>}
+                  {effectiveDiscountTotal > 0 && <p className="payment-label">Incluye descuento: -${effectiveDiscountTotal.toFixed(2)}</p>}
+                  {checkoutMessage && <p className="ui-inline-error payment-inline-message" role="alert" aria-live="assertive">{checkoutMessage}</p>}
 
                   <div className="form-group">
                     <div id="payment-method-label" className="form-label">Método de Pago:</div>
                     <div className="payment-method-selector" role="group" aria-labelledby="payment-method-label">
                       <button type="button" className={`btn-method ${isEfectivo ? 'active' : ''}`} aria-pressed={isEfectivo} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('efectivo')}>Efectivo</button>
+                      {canUseMixed && <button type="button" className={`btn-method ${isMixed ? 'active' : ''}`} aria-pressed={isMixed} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('mixed')}>Mixto</button>}
                       <button type="button" className={`btn-method ${isTarjeta ? 'active' : ''}`} aria-pressed={isTarjeta} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('tarjeta')}>Tarjeta</button>
                       <button type="button" className={`btn-method ${isTransferencia ? 'active' : ''}`} aria-pressed={isTransferencia} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('transferencia')}>Transferencia</button>
                       <button type="button" className={`btn-method ${isFiado ? 'active' : ''}`} aria-pressed={isFiado} disabled={isSubmitting} onClick={() => handlePaymentMethodChange('fiado')}>Fiado</button>
@@ -231,7 +318,28 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
                   </div>
                 )}
                 <div className="payment-details">
-                  {!isDirectNonCash && <>
+                  {isMixed && (
+                    <fieldset disabled={isSubmitting}>
+                      <legend>Importes por medio de pago</legend>
+                      {MIXED_METHODS.map(([method, label]) => (
+                        <label key={method} className="payment-input-label">
+                          {label}
+                          <input className="payment-input" inputMode="decimal" value={mixedAmounts[method]}
+                            onChange={event => setMixedAmounts(previous => ({ ...previous, [method]: event.target.value }))} />
+                        </label>
+                      ))}
+                      {mixedCash > 0 && (
+                        <label className="payment-input-label">
+                          Efectivo recibido
+                          <input className="payment-input" inputMode="decimal" value={mixedAmounts.received}
+                            onChange={event => setMixedAmounts(previous => ({ ...previous, received: event.target.value }))} />
+                        </label>
+                      )}
+                      <p>Aplica el total en dos o más medios. Confirma los pagos electrónicos recibidos.</p>
+                      <p>Aplicado: ${Money.toExactString(Money.fromCents(mixedApplied))} · Cambio: ${Money.toExactString(Money.fromCents(mixedChange))}</p>
+                    </fieldset>
+                  )}
+                  {!isMixed && !isDirectNonCash && <>
                     <label className="payment-input-label" htmlFor="payment-amount">{isEfectivo ? 'Monto Recibido:' : 'Abono (Opcional):'}</label>
                     <input className="payment-input" id="payment-amount" type="text" inputMode="decimal" value={amountPaid} onChange={handleAmountChange} onBlur={() => { const normalized = normalizeMoneyInputDraft(amountPaid, { allowEmpty: isFiado }); if (normalized !== null) setAmountPaid(normalized); }} onFocus={(event) => event.target.select()} required={isEfectivo} autoFocus={isEfectivo} aria-invalid={(amountPaid !== '' && !isAmountValid) || (isFiado && safePaid.gt(safeTotal))} aria-describedby={amountPaid !== '' && !isAmountValid ? 'payment-amount-error' : isFiado && safePaid.gt(safeTotal) ? 'payment-advance-error' : undefined} />
                     {amountPaid !== '' && !isAmountValid && <p id="payment-amount-error" className="ui-inline-error payment-inline-message" role="alert">Escribe un monto válido con hasta dos decimales.</p>}
@@ -241,12 +349,12 @@ export default function PaymentModal({ show, onClose, onConfirm, total }) {
 
                   {isEfectivo && <div className="quick-cash-options">{CASH_DENOMINATIONS.map((amount) => <button key={amount} type="button" className="btn-cash-option" onClick={() => handleDenominationClick(amount)}>${amount}</button>)}<button type="button" className="btn-cash-option btn-cash-option-exact" onClick={() => setAmountPaid(Money.toNumber(safeTotal).toFixed(2).toString())}>Exacto (${Money.toNumber(safeTotal).toFixed(2)})</button></div>}
 
-                  {isEfectivo ? <><p className="payment-label">Cambio:</p><p id="payment-change" className="payment-change">${Money.toNumber(safeChange).toFixed(2)}</p></> : <><p className="payment-label">Saldo Pendiente:</p><p id="payment-change" className="payment-saldo">${Money.toNumber(saldoPendiente).toFixed(2)}</p>{isFiado && currentCustomer && <div className={`ui-alert ${isOverLimit ? 'ui-alert--danger' : 'ui-alert--success'} payment-alert ${!isOverLimit ? 'payment-credit-available' : ''}`}>{isOverLimit ? <><span>Crédito insuficiente</span><p className="ui-alert__text">{limitMessage}</p></> : saldoPendiente.eq(0) ? <span>Pago completo: no genera deuda nueva.</span> : <><span>Crédito disponible:</span><strong>${Money.toNumber(Money.subtract(limit, projectedDebt)).toFixed(2)}</strong></>}</div>}{isFiado && safePaid.gt(safeTotal) && <p id="payment-advance-error" className="ui-inline-error payment-inline-message">El abono inicial no puede ser mayor al total.</p>}</>}
+                  {isMixed ? null : isEfectivo ? <><p className="payment-label">Cambio:</p><p id="payment-change" className="payment-change">${Money.toNumber(safeChange).toFixed(2)}</p></> : <><p className="payment-label">Saldo Pendiente:</p><p id="payment-change" className="payment-saldo">${Money.toNumber(saldoPendiente).toFixed(2)}</p>{isFiado && currentCustomer && <div className={`ui-alert ${isOverLimit ? 'ui-alert--danger' : 'ui-alert--success'} payment-alert ${!isOverLimit ? 'payment-credit-available' : ''}`}>{isOverLimit ? <><span>Crédito insuficiente</span><p className="ui-alert__text">{limitMessage}</p></> : saldoPendiente.eq(0) ? <span>Pago completo: no genera deuda nueva.</span> : <><span>Crédito disponible:</span><strong>${Money.toNumber(Money.subtract(limit, projectedDebt)).toFixed(2)}</strong></>}</div>}{isFiado && safePaid.gt(safeTotal) && <p id="payment-advance-error" className="ui-inline-error payment-inline-message">El abono inicial no puede ser mayor al total.</p>}</>}
                 </div>
 
                 <div className="payment-actions">
                   <button id="confirm-payment-btn" className="ui-button ui-button--success payment-confirm-button" type="submit" disabled={!canConfirm || isSubmitting}>{isSubmitting ? 'Procesando...' : 'Confirmar Pago'}</button>
-                  <button id="cancel-payment-btn" className="ui-button ui-button--ghost payment-cancel-button" type="button" onClick={onClose} disabled={isSubmitting}>Cancelar</button>
+                  <button id="cancel-payment-btn" className="ui-button ui-button--ghost payment-cancel-button" type="button" onClick={handleRequestClose} disabled={isSubmitting}>Cancelar</button>
                 </div>
               </div>
             </div>

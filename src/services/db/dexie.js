@@ -47,7 +47,8 @@ export const STORES = {
   SEQUENCES: 'sequences',
   CORRUPTED_STATES: 'corrupted_states',
   FINANCIAL_INTENTS: 'financial_intents',
-  ACTIVE_INGREDIENTS: 'active_ingredients'
+  ACTIVE_INGREDIENTS: 'active_ingredients',
+  LABORATORIES: 'laboratories'
 };
 
 export class LanzoDatabase extends Dexie {

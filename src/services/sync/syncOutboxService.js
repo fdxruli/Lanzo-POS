@@ -1,6 +1,6 @@
 import './syncDexieBootstrap';
 import Dexie from 'dexie';
-import { db } from '../db/dexie';
+import { db, STORES } from '../db/dexie';
 import Logger from '../Logger';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { generateIdempotencyKey } from './idempotency';
@@ -279,13 +279,21 @@ export const syncOutboxService = {
   async markSynced(id, result = null, { licenseKey = null } = {}) {
     await ensureOpen();
     await assertOperationOwnership(id, licenseKey);
-    await db.table(POS_SYNC_STORES.OUTBOX).update(id, {
+    const row = await db.table(POS_SYNC_STORES.OUTBOX).get(id);
+    if (row?.status === OUTBOX_STATUS.CONFLICT
+      && row.conflictPayload?.code === 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED') return false;
+    const updated = await db.table(POS_SYNC_STORES.OUTBOX).where('id').equals(id)
+      .and((current) => current.licenseKey === licenseKey
+        && !(current.status === OUTBOX_STATUS.CONFLICT
+          && current.conflictPayload?.code === 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED'))
+      .modify({
       status: OUTBOX_STATUS.SYNCED,
       result,
       lastError: null,
       updatedAt: nowIso(),
       syncedAt: nowIso()
     });
+    return Boolean(updated);
   },
 
   async markFailed(id, error, { retry = true, licenseKey = null, onlyProcessing = false, claimToken = null } = {}) {
@@ -394,6 +402,128 @@ export const syncOutboxService = {
   async getOperation(id, { licenseKey = null } = {}) {
     const row = await assertOperationOwnership(id, licenseKey);
     return row;
+  },
+
+  async listLaboratoryRemapConflicts({ licenseKey = null } = {}) {
+    if (!licenseKey) throw new LocalTenantAccessError(LOCAL_TENANT_ERROR_CODES.SYNC_BLOCKED, { reason: 'outbox_license_missing' });
+    await assertLocalTenantSyncAccess({ license_key: licenseKey }, { reason: 'laboratory_remap_reconciliation_read' });
+    await ensureOpen();
+    return db.table(POS_SYNC_STORES.OUTBOX).where('status').equals(OUTBOX_STATUS.CONFLICT)
+      .filter((row) => row.licenseKey === licenseKey
+        && row.entityType === SYNC_ENTITY_TYPES.PRODUCT
+        && row.conflictPayload?.code === 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED')
+      .toArray();
+  },
+
+  async confirmLaboratoryRemapProductSynced(id, {
+    licenseKey = null, cloudProduct = null, localLaboratoryId = null, localLaboratoryName = null
+  } = {}) {
+    if (!licenseKey || !cloudProduct?.id) throw new Error('LABORATORY_REMAP_CONFIRMATION_INVALID');
+    await assertLocalTenantSyncAccess({ license_key: licenseKey }, { reason: 'laboratory_remap_reconciliation_write' });
+    await ensureOpen();
+    const outbox = db.table(POS_SYNC_STORES.OUTBOX);
+    const products = db.table(STORES.MENU);
+    return db.transaction('rw', [outbox, products], async () => {
+      const row = await outbox.get(id);
+      if (!row || row.licenseKey !== licenseKey || row.entityType !== SYNC_ENTITY_TYPES.PRODUCT
+        || row.entityId !== cloudProduct.id || row.status !== OUTBOX_STATUS.CONFLICT
+        || row.conflictPayload?.code !== 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED') {
+        throw new Error('LABORATORY_REMAP_OUTBOX_STATE_CHANGED');
+      }
+      const product = await products.get(row.entityId);
+      if (!product || (product.localMutationId !== row.idempotencyKey
+        && product.pendingOperationId !== row.id && product.pendingOperationId !== row.idempotencyKey)) {
+        throw new Error('LABORATORY_REMAP_LOCAL_PRODUCT_CHANGED');
+      }
+      await products.update(row.entityId, {
+        syncStatus: 'synced',
+        serverVersion: Number(cloudProduct.server_version ?? cloudProduct.serverVersion) || product.serverVersion,
+        ...(localLaboratoryId ? {
+          ...(Object.hasOwn(product, 'laboratoryId') ? { laboratoryId: localLaboratoryId } : {}),
+          ...(Object.hasOwn(product, 'laboratory_id') ? { laboratory_id: localLaboratoryId } : {})
+        } : {}),
+        ...(localLaboratoryName ? {
+          ...(Object.hasOwn(product, 'laboratory') ? { laboratory: localLaboratoryName } : {}),
+          ...(Object.hasOwn(product, 'laboratorio') ? { laboratorio: localLaboratoryName } : {})
+        } : {}),
+        lastSyncedAt: nowIso(), pendingOperationId: null, localMutationId: null, conflictReason: null
+      });
+      await outbox.update(id, {
+        status: OUTBOX_STATUS.SYNCED,
+        result: { success: true, reconciled: true, idempotencyKey: row.idempotencyKey,
+          serverVersion: Number(cloudProduct.server_version ?? cloudProduct.serverVersion) || null },
+        lastError: null, syncedAt: nowIso(), updatedAt: nowIso()
+      });
+      return true;
+    });
+  },
+
+  async requeueLaboratoryRemapProductOperation(id, {
+    licenseKey = null, expectedIdempotencyKey, idempotencyKey, payload, cloudProduct = null,
+    localLaboratoryId, localLaboratoryName, terminalStatus = OUTBOX_STATUS.CANCELLED_BEFORE_DISPATCH,
+    reconciliation = {}
+  } = {}) {
+    if (!licenseKey || !expectedIdempotencyKey || !idempotencyKey || !payload?.product) {
+      throw new Error('LABORATORY_REMAP_REQUEUE_INVALID');
+    }
+    if (![OUTBOX_STATUS.SYNCED, OUTBOX_STATUS.CANCELLED_BEFORE_DISPATCH].includes(terminalStatus)) {
+      throw new Error('LABORATORY_REMAP_TERMINAL_STATUS_INVALID');
+    }
+    await assertLocalTenantSyncAccess({ license_key: licenseKey }, { reason: 'laboratory_remap_reconciliation_write' });
+    await ensureOpen();
+    const outbox = db.table(POS_SYNC_STORES.OUTBOX);
+    const products = db.table(STORES.MENU);
+    return runWithLocalTenantSyncLease({ license_key: licenseKey }, { reason: 'laboratory_remap_requeue' }, async () => (
+      db.transaction('rw', [outbox, products], async () => {
+        const row = await outbox.get(id);
+        if (!row || row.licenseKey !== licenseKey || row.entityType !== SYNC_ENTITY_TYPES.PRODUCT
+          || row.status !== OUTBOX_STATUS.CONFLICT
+          || row.conflictPayload?.code !== 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED'
+          || (row.idempotencyKey || row.id) !== expectedIdempotencyKey) {
+          throw new Error('LABORATORY_REMAP_OUTBOX_STATE_CHANGED');
+        }
+        const product = await products.get(row.entityId);
+        if (!product || (product.localMutationId !== expectedIdempotencyKey
+          && product.pendingOperationId !== row.id && product.pendingOperationId !== expectedIdempotencyKey)) {
+          throw new Error('LABORATORY_REMAP_LOCAL_PRODUCT_CHANGED');
+        }
+        if (await outbox.get(idempotencyKey)) throw new Error('LABORATORY_REMAP_NEW_KEY_COLLISION');
+        const timestamp = nowIso();
+        const localPatch = {
+          ...(Object.hasOwn(product, 'laboratoryId') ? { laboratoryId: localLaboratoryId } : {}),
+          ...(Object.hasOwn(product, 'laboratory_id') ? { laboratory_id: localLaboratoryId } : {}),
+          ...(Object.hasOwn(product, 'laboratory') ? { laboratory: localLaboratoryName } : {}),
+          ...(Object.hasOwn(product, 'laboratorio') ? { laboratorio: localLaboratoryName } : {}),
+          syncStatus: 'pending', pendingOperationId: idempotencyKey, localMutationId: idempotencyKey,
+          ...(cloudProduct ? { serverVersion: Number(cloudProduct.server_version ?? cloudProduct.serverVersion) || product.serverVersion } : {}),
+          conflictReason: null
+        };
+        const nextOperation = {
+          ...row, id: idempotencyKey, idempotencyKey, payload,
+          status: OUTBOX_STATUS.PENDING, attempts: 0, lastError: null, nextRetryAt: null,
+          claimToken: null, claimedAt: null, result: null, syncedAt: null,
+          conflictPayload: null, createdAt: timestamp, updatedAt: timestamp,
+          metadata: { ...(row.metadata || {}), laboratoryDependencyRemap: {
+            ...(row.metadata?.laboratoryDependencyRemap || {}),
+            fromId: row.conflictPayload?.previousLaboratoryId || null,
+            toId: localLaboratoryId, idempotencyKeyRotated: true,
+            outcome: 'cloud_reconciled', previousIdempotencyKey: expectedIdempotencyKey,
+            ...reconciliation
+          } }
+        };
+        await products.put({ ...product, ...localPatch });
+        await outbox.add(nextOperation);
+        await outbox.update(id, {
+          status: terminalStatus,
+          lastError: terminalStatus === OUTBOX_STATUS.CANCELLED_BEFORE_DISPATCH
+            ? 'PHARMACY_LABORATORY_OUTBOX_REPLACED_AFTER_CLOUD_RECONCILIATION' : null,
+          result: { reconciled: true, replacedBy: idempotencyKey, ...reconciliation },
+          conflictPayload: { ...row.conflictPayload, resolved: true, replacedBy: idempotencyKey },
+          updatedAt: timestamp
+        });
+        return nextOperation;
+      })
+    ));
   },
 
   async listOperationsForEntity({ licenseKey = null, entityType = null, entityId = null } = {}) {

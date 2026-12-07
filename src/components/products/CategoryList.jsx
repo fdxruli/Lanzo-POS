@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useState } from 'react';
-import { Pencil, Search, Tag, Trash2, X } from 'lucide-react';
+import { memo, useEffect, useId, useMemo, useState } from 'react';
+import { Pencil, Search, Trash2, X } from 'lucide-react';
 import { productRepository } from '../../services/products/productRepository';
 import { useAppStore } from '../../store/useAppStore';
+import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled } from '../../services/sync/syncConstants';
 import './CategoryList.css';
 
 const EMPTY_CATEGORIES = [];
@@ -19,137 +20,261 @@ const getProductCountLabel = (count, localOnly) => {
   return `${count} ${count === 1 ? 'producto' : 'productos'}`;
 };
 
-export default function CategoryList({ categories, onEdit, onDelete }) {
+const CategoryAdminRow = memo(function CategoryAdminRow({
+  category,
+  editing,
+  actionsDisabled,
+  sortOrder,
+  countLabel,
+  reliableCount,
+  onEdit,
+  onDelete
+}) {
+  return (
+    <tr className={`category-admin-row${editing ? ' category-admin-row--editing' : ''}`} aria-selected={editing}>
+      <th scope="row" className="category-admin-name-cell">
+        <div className="category-admin-name-content">
+          <span
+            className="category-admin-color"
+            style={{ backgroundColor: category.color || 'var(--ui-color-primary)' }}
+            aria-hidden="true"
+          />
+          <span className="category-admin-copy">
+            <span className="category-admin-name">{category.name}</span>
+            {editing && <span className="category-editing-badge">En edición</span>}
+          </span>
+        </div>
+      </th>
+      <td className="category-admin-count-cell" data-label="Productos">
+        <span className="category-admin-product-count">{countLabel}</span>
+      </td>
+      <td className="category-admin-order-cell" data-label="Orden">
+        <span className="category-admin-order">{sortOrder}</span>
+      </td>
+      <td className="category-admin-actions-cell" data-label="Acciones">
+        <div className="category-admin-actions">
+          <button
+            type="button"
+            className="category-admin-action"
+            onClick={() => onEdit?.(category)}
+            aria-label={`Editar ${category.name}`}
+            aria-pressed={editing}
+            title="Editar categoría"
+            disabled={actionsDisabled}
+          >
+            <Pencil size={17} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="category-admin-action category-admin-action--delete"
+            onClick={() => onDelete?.(category, reliableCount)}
+            aria-label={`Eliminar ${category.name}`}
+            title="Eliminar categoría"
+            disabled={actionsDisabled}
+          >
+            <Trash2 size={17} aria-hidden="true" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+export default function CategoryList({
+  categories,
+  countContextKey = '',
+  editingCategoryId = null,
+  actionsDisabled = false,
+  onEdit,
+  onDelete
+}) {
   const searchId = useId();
   const [searchQuery, setSearchQuery] = useState('');
   const [productCounts, setProductCounts] = useState(null);
-  const licenseDetails = useAppStore((state) => state.licenseDetails);
+  const licenseKey = useAppStore((state) => getLicenseKeyFromDetails(state.licenseDetails));
+  const cloudEnabled = useAppStore((state) => isCloudProductsSyncEnabled(state.licenseDetails));
   const safeCategories = Array.isArray(categories) ? categories : EMPTY_CATEGORIES;
   const categoryIds = useMemo(() => safeCategories.map((category) => category.id).filter(Boolean), [safeCategories]);
+  const categoryIdsKey = JSON.stringify(categoryIds);
+  const countScopeKey = JSON.stringify([countContextKey, licenseKey || '', cloudEnabled]);
 
   useEffect(() => {
     let isCurrent = true;
+    const snapshotCategories = safeCategories;
 
     if (categoryIds.length === 0) {
-      setProductCounts({});
+      setProductCounts({
+        status: 'ready',
+        categories: snapshotCategories,
+        categoryIdsKey,
+        countScopeKey,
+        counts: {},
+        complete: false
+      });
       return () => { isCurrent = false; };
     }
 
-    setProductCounts(null);
+    setProductCounts({
+      status: 'loading',
+      categories: snapshotCategories,
+      categoryIdsKey,
+      countScopeKey,
+      counts: null,
+      complete: false
+    });
     productRepository.getCategoryProductCounts(categoryIds)
       .then((result) => {
         if (!isCurrent) return;
-        setProductCounts(result?.counts && (result.complete === true || result.source === 'local')
-          ? { ...result, categoryIds, licenseDetails } : null);
+        const validResult = result?.source === 'local'
+          && typeof result.complete === 'boolean'
+          && result.counts
+          && typeof result.counts === 'object'
+          && !Array.isArray(result.counts);
+        setProductCounts({
+          status: validResult ? 'ready' : 'unavailable',
+          categories: snapshotCategories,
+          categoryIdsKey,
+          countScopeKey,
+          counts: validResult ? result.counts : null,
+          complete: validResult && result.complete
+        });
       })
       .catch(() => {
-        if (isCurrent) setProductCounts(null);
+        if (!isCurrent) return;
+        setProductCounts({
+          status: 'unavailable',
+          categories: snapshotCategories,
+          categoryIdsKey,
+          countScopeKey,
+          counts: null,
+          complete: false
+        });
       });
 
     return () => { isCurrent = false; };
-  }, [categoryIds, licenseDetails]);
+  }, [categoryIds, categoryIdsKey, countScopeKey, safeCategories]);
 
-  const sortedCategories = useMemo(() => [...safeCategories].sort((left, right) => (
-    (Number(left.sortOrder) || 0) - (Number(right.sortOrder) || 0)
-  )), [safeCategories]);
+  const normalizedCategories = useMemo(() => safeCategories
+    .map((category, sourceIndex) => ({
+      category,
+      sourceIndex,
+      normalizedName: normalizeCategorySearch(category.name),
+      sortOrder: Number(category.sortOrder) || 0
+    }))
+    .sort((left, right) => (left.sortOrder - right.sortOrder) || (left.sourceIndex - right.sourceIndex)), [safeCategories]);
+  const normalizedQuery = useMemo(() => normalizeCategorySearch(searchQuery), [searchQuery]);
+  const filteredCategories = useMemo(() => (
+    normalizedQuery
+      ? normalizedCategories.filter((entry) => entry.normalizedName.includes(normalizedQuery))
+      : normalizedCategories
+  ), [normalizedCategories, normalizedQuery]);
+  const countsMatchCurrentList = productCounts?.categories === safeCategories
+    && productCounts?.categoryIdsKey === categoryIdsKey
+    && productCounts?.countScopeKey === countScopeKey;
+  const countStatus = countsMatchCurrentList ? productCounts.status : (categoryIds.length > 0 ? 'loading' : 'ready');
+  const currentCounts = countsMatchCurrentList && countStatus === 'ready' ? productCounts : null;
+  const resultSummary = normalizedQuery
+    ? `${filteredCategories.length} de ${safeCategories.length} categorías`
+    : `${safeCategories.length} ${safeCategories.length === 1 ? 'categoría' : 'categorías'}`;
 
-  const filteredCategories = useMemo(() => {
-    const normalizedQuery = normalizeCategorySearch(searchQuery);
-    if (!normalizedQuery) return sortedCategories;
-    return sortedCategories.filter((category) => (
-      normalizeCategorySearch(category.name).includes(normalizedQuery)
-    ));
-  }, [searchQuery, sortedCategories]);
-
-  const getCount = (categoryId) => {
-    const currentCounts = productCounts?.categoryIds === categoryIds && productCounts?.licenseDetails === licenseDetails
-      ? productCounts.counts : null;
-    const count = currentCounts?.[categoryId];
-    return Number.isInteger(count) && count >= 0 ? count : null;
+  const getCountPresentation = (categoryId) => {
+    if (countStatus === 'loading') return { label: 'Consultando conteo…', count: null };
+    if (countStatus !== 'ready') return { label: 'Conteo no disponible', count: null };
+    const count = currentCounts?.counts?.[categoryId];
+    if (!Number.isInteger(count) || count < 0) return { label: 'Conteo no disponible', count: null };
+    return {
+      label: getProductCountLabel(count, cloudEnabled || currentCounts.complete !== true),
+      count
+    };
   };
 
   return (
     <div className="category-admin-list">
-      <div className="category-search-control">
-        <label className="category-search-field" htmlFor={searchId}>
+      <div className="category-list-toolbar">
+        <div>
+          <h3 id="category-list-heading">Listado</h3>
+          <p className="category-list-result-count" aria-live="polite">{resultSummary}</p>
+        </div>
+        <div className="category-search-field">
           <Search size={17} aria-hidden="true" />
+          <label className="category-visually-hidden" htmlFor={searchId}>Buscar categoría</label>
           <input
             id={searchId}
-            type="text"
+            type="search"
             value={searchQuery}
-            placeholder="Buscar categoría..."
-            aria-label="Buscar categoría"
+            placeholder="Buscar categoría"
             autoComplete="off"
             onChange={(event) => setSearchQuery(event.target.value)}
           />
-        </label>
-        {searchQuery && (
-          <button
-            type="button"
-            className="category-search-clear"
-            onClick={() => setSearchQuery('')}
-            aria-label="Limpiar búsqueda"
-            title="Limpiar búsqueda"
-          >
-            <X size={17} />
-          </button>
-        )}
+          {searchQuery && (
+            <button
+              type="button"
+              className="category-search-clear"
+              onClick={() => {
+                setSearchQuery('');
+                document.getElementById(searchId)?.focus();
+              }}
+              aria-label="Limpiar búsqueda"
+              title="Limpiar búsqueda"
+            >
+              <X size={17} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       {safeCategories.length === 0 ? (
         <div className="category-list-empty" role="status">
-          <Tag size={21} aria-hidden="true" />
-          <strong>No hay categorías creadas.</strong>
-          <span>Crea una categoría para organizar tus productos.</span>
+          <strong>No hay categorías creadas</strong>
+          <span>Crea una categoría para organizar y encontrar tus productos.</span>
         </div>
       ) : filteredCategories.length === 0 ? (
         <div className="category-list-no-results" role="status">
-          <span>No hay resultados para «{searchQuery.trim()}».</span>
-          <button type="button" className="category-reset-search" onClick={() => {
-            setSearchQuery('');
-            document.getElementById(searchId)?.focus();
-          }}>Limpiar búsqueda</button>
+          <strong>No hay coincidencias</strong>
+          <span>No encontramos categorías para «{searchQuery.trim()}».</span>
+          <button
+            type="button"
+            className="category-reset-search"
+            onClick={() => {
+              setSearchQuery('');
+              document.getElementById(searchId)?.focus();
+            }}
+          >
+            Limpiar búsqueda
+          </button>
         </div>
       ) : (
-        <div className="category-admin-rows" role="list" aria-label="Categorías">
-          {filteredCategories.map((category) => {
-            const productCount = getCount(category.id);
-            return (
-              <article className="category-admin-row" key={category.id} role="listitem">
-                <span
-                  className="category-admin-color"
-                  style={{ backgroundColor: category.color || 'var(--ui-color-primary)' }}
-                  aria-hidden="true"
-                />
-                <div className="category-admin-copy">
-                  <h4>{category.name}</h4>
-                  {productCount !== null && (
-                    <span className="category-admin-product-count">{getProductCountLabel(productCount, productCounts?.complete !== true)}</span>
-                  )}
-                </div>
-                <div className="category-admin-actions">
-                  <button
-                    type="button"
-                    className="category-admin-action category-admin-action--edit"
-                    onClick={() => onEdit?.(category)}
-                    aria-label={`Editar ${category.name}`}
-                    title="Editar"
-                  >
-                    <Pencil size={17} />
-                  </button>
-                  <button
-                    type="button"
-                    className="category-admin-action category-admin-action--delete"
-                    onClick={() => onDelete?.(category, productCounts?.complete === true ? productCount : null)}
-                    aria-label={`Eliminar ${category.name}`}
-                    title="Eliminar"
-                  >
-                    <Trash2 size={17} />
-                  </button>
-                </div>
-              </article>
-            );
-          })}
+        <div className="category-table-scroll">
+          <table className="category-table">
+            <caption className="category-visually-hidden">Categorías, conteos locales cuando están disponibles, orden y acciones</caption>
+            <thead>
+              <tr>
+                <th scope="col">Categoría</th>
+                <th scope="col">Productos</th>
+                <th scope="col">Orden</th>
+                <th scope="col"><span className="category-visually-hidden">Acciones</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredCategories.map(({ category, sortOrder }) => {
+                const count = getCountPresentation(category.id);
+                const reliableCount = !cloudEnabled && currentCounts?.complete === true ? count.count : null;
+                return (
+                  <CategoryAdminRow
+                    key={category.id}
+                    category={category}
+                    sortOrder={sortOrder}
+                    countLabel={count.label}
+                    reliableCount={reliableCount}
+                    editing={String(editingCategoryId || '') === String(category.id)}
+                    actionsDisabled={actionsDisabled}
+                    onEdit={onEdit}
+                    onDelete={onDelete}
+                  />
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </div>

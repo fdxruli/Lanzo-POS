@@ -562,20 +562,41 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
     listPublishedProducts.mockResolvedValue({ success: true, products: [publishedProduct] });
     productRepository.getProductById.mockResolvedValue(productOne);
     const router = createCatalogRoute();
+    const getBlockedNavigation = () => [...router.state.blockers.values()]
+      .find((blocker) => blocker.state === 'blocked');
     fireEvent.click(await screen.findByRole('button', { name: 'Editar Producto Uno' }));
     await screen.findByRole('dialog', { name: 'Editar producto' });
     fireEvent.change(screen.getByLabelText('Nombre público *'), {
       target: { value: 'Nombre pendiente' }
     });
-    fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' }));
+    await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' })); });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/portal-online');
+      expect(getBlockedNavigation()?.location.pathname).toBe('/productos');
+    });
     expect(await screen.findByText('¿Salir sin guardar?')).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/portal-online');
-    fireEvent.click(screen.getByRole('button', { name: 'Continuar editando' }));
-    expect(screen.getByLabelText('Nombre público *').value).toBe('Nombre pendiente');
-    expect(router.state.location.pathname).toBe('/portal-online');
-    fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Salir sin guardar' }));
+    expect(screen.getByLabelText('Nombre público *')).toHaveValue('Nombre pendiente');
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continuar editando' })); });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/portal-online');
+      expect(getBlockedNavigation()).toBeUndefined();
+      expect(screen.queryByText('¿Salir sin guardar?')).not.toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Nombre público *')).toHaveValue('Nombre pendiente');
+
+    await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' })); });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/portal-online');
+      expect(getBlockedNavigation()?.location.pathname).toBe('/productos');
+    });
+    expect(await screen.findByRole('button', { name: 'Salir sin guardar' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Nombre público *')).toHaveValue('Nombre pendiente');
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Salir sin guardar' })); });
     await waitFor(() => expect(router.state.location.pathname).toBe('/productos'));
+    expect(screen.queryByText('¿Salir sin guardar?')).not.toBeInTheDocument();
   });
 
   it('allows React Router navigation with an unchanged catalog editor', async () => {
@@ -607,7 +628,7 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
   });
 
   it('confirms a saved product after the catalog refresh succeeds', async () => {
-    await preparePublishedEditor();
+    await preparePublishedEditor(proPortalResponse);
     const notifySuccess = vi.spyOn(toast, 'success');
     savePublishedProduct.mockResolvedValue({ success: true });
     listPublishedProducts.mockResolvedValueOnce({
@@ -619,7 +640,7 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
     fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Editar producto' })).toBeNull());
     expect(await screen.findByRole('button', { name: 'Editar Nombre confirmado' })).toBeInTheDocument();
-    expect(notifySuccess).toHaveBeenCalledWith('Producto actualizado.');
+    expect(notifySuccess).toHaveBeenCalledWith('Publicación guardada. Se solicitó la sincronización del catálogo.');
     expect(savePublishedProduct).toHaveBeenCalledTimes(1);
   });
 
@@ -633,10 +654,10 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
     fireEvent.change(screen.getByLabelText('Nombre público *'), {
       target: { value: 'Cambio guardado' }
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Editar producto' })).toBeNull());
-    fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/productos'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' })); });
+    expect(screen.queryByRole('dialog', { name: 'Editar producto' })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' })); });
+    expect(router.state.location.pathname).toBe('/productos');
     expect(screen.queryByText('¿Salir sin guardar?')).toBeNull();
     expect(savePublishedProduct).toHaveBeenCalledTimes(1);
   });

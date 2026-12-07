@@ -4,6 +4,7 @@ import { buildPosSyncAuthContext } from '../sync/posSyncClient';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { canReadSalesReports, canAuditSalesReports, getSalesActorIdentity } from '../auth/salesPermissionPolicy';
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
+import { laboratorySnapshotForReport } from '../sales/laboratorySaleSnapshot';
 
 import { addBusinessCalendarDays, businessDateKeyToStart } from '../../utils/businessTime';
 
@@ -24,6 +25,22 @@ export const SANITARY_UNIT_SOURCE_LABELS = Object.freeze({
   current_catalog: 'Catálogo actual (no histórico)',
   cloud_not_returned: 'Unidad histórica no devuelta por la consulta Cloud',
   not_recorded: 'Unidad no registrada'
+});
+export const SANITARY_MEDICINE_NAME_SOURCE_LABELS = Object.freeze({
+  sale_snapshot: 'Snapshot de venta',
+  operation_snapshot: 'Snapshot de operación',
+  waste_snapshot: 'Snapshot de merma',
+  current_catalog: 'Catálogo actual (no histórico)',
+  unknown: 'Origen del nombre desconocido'
+});
+export const SANITARY_LABORATORY_SOURCE_LABELS = Object.freeze({
+  canonical_catalog: 'Snapshot del catálogo al registrar la operación',
+  operation_snapshot: 'Snapshot de la operación',
+  legacy_text: 'Texto legacy; identidad no verificada',
+  catalog_identity_name_unresolved: 'Identidad registrada; nombre histórico no resuelto',
+  current_catalog: 'Catálogo actual (no histórico)',
+  cloud_record: 'Registro Cloud',
+  unknown: 'Identidad histórica desconocida'
 });
 const identity = (value) => String(value ?? '').trim();
 const normalizeUnit = (...values) => values
@@ -78,15 +95,41 @@ export const sanitaryUnitSourceLabel = (row) => {
     : 'not_recorded';
   return SANITARY_UNIT_SOURCE_LABELS[row?.unitSource || inferredSource] || 'Fuente no identificada';
 };
+export const sanitaryMedicineNameSourceLabel = (row = {}) => (
+  SANITARY_MEDICINE_NAME_SOURCE_LABELS[row.nameSource] || SANITARY_MEDICINE_NAME_SOURCE_LABELS.unknown
+);
+export const sanitaryLaboratorySourceLabel = (row = {}) => {
+  const source = laboratorySnapshotForReport(row).source;
+  return SANITARY_LABORATORY_SOURCE_LABELS[source] || SANITARY_LABORATORY_SOURCE_LABELS.unknown;
+};
 export const sanitaryMissingUnitLabel = (row) => row?.unitSource === 'cloud_not_returned'
   ? 'unidad no devuelta por Cloud'
   : 'unidad no registrada';
+export const sanitaryLaboratoryLabel = (row = {}) => {
+  const lab = laboratorySnapshotForReport(row);
+  if (!lab.id) return lab.name
+    ? `${lab.name} (identidad no verificada)`
+    : 'Sin laboratorio o identidad histórica desconocida';
+  return lab.name || 'Laboratorio registrado; nombre no disponible';
+};
+
+export const groupSanitaryRowsByLaboratory = (rows = []) => {
+  const groups = new Map();
+  for (const row of rows) {
+    const lab = laboratorySnapshotForReport(row);
+    const key = lab.id || `unknown:${lab.name || ''}`;
+    const group = groups.get(key) || { key, laboratoryId: lab.id, label: sanitaryLaboratoryLabel(row), rows: [] };
+    group.rows.push(row);
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((left, right) => left.label.localeCompare(right.label, 'es'));
+};
 const ts = (value) => {
   const n = Date.parse(value);
   return Number.isFinite(n) ? new Date(n).toISOString() : '';
 };
 
-export const sanitaryFilters = ({ from, to, search = '', movementType = '', batchId = '', traceStatus = '' }, timezone = 'UTC') => {
+export const sanitaryFilters = ({ from, to, search = '', movementType = '', batchId = '', traceStatus = '', laboratoryId = '' }, timezone = 'UTC') => {
   const start = businessDateKeyToStart(from, timezone);
   const lastDay = businessDateKeyToStart(to, timezone);
   const calendarSpan = businessDateKeyToStart(to, 'UTC') - businessDateKeyToStart(from, 'UTC');
@@ -96,7 +139,8 @@ export const sanitaryFilters = ({ from, to, search = '', movementType = '', batc
   return {
     dateFrom: start.toISOString(), dateTo: addBusinessCalendarDays(lastDay, 1, timezone).toISOString(),
     search: search.trim().toLowerCase(), movementType: VALID_MOVEMENTS.has(movementType) ? movementType : '',
-    batchId: identity(batchId), traceStatus: VALID_TRACES.has(traceStatus) ? traceStatus : ''
+    batchId: identity(batchId), traceStatus: VALID_TRACES.has(traceStatus) ? traceStatus : '',
+    laboratoryId: identity(laboratoryId)
   };
 };
 
@@ -139,6 +183,14 @@ const localRows = async (f) => {
     const classification = getPharmacyClassification(product || {});
     return classification.recorded && classification.kind === 'medicine';
   };
+  const labFields = (record) => {
+    const lab = laboratorySnapshotForReport(record || {});
+    return {
+      laboratoryId: lab.id,
+      laboratoryName: lab.name,
+      laboratorySnapshotSource: lab.source
+    };
+  };
   const result = [];
   for (const event of events) {
     if (event?.type !== 'INVENTORY_ENTRY' || !event.metadata?.pharmacyReceipt) continue;
@@ -153,6 +205,7 @@ const localRows = async (f) => {
       occurredAt: ts(event.timestamp),
       receiptAt: event.occurredAt || receipt.receivedAt,
       movementType: 'receipt',
+      ...labFields(event),
       productId: identity(event.productId), productName: product?.name || 'Medicamento no disponible',
       nameSource: 'current_catalog', activeSubstance: null, classificationAtOperation: null,
       barcode: product?.barcode || null, searchHints: product?.activeSubstance || null,
@@ -204,6 +257,7 @@ const localRows = async (f) => {
           operationId: saleId + ':' + index,
           occurredAt: ts(sale.timestamp || sale.createdAt),
           movementType: 'dispensation', productId,
+          ...labFields(item),
           productName: item.name || item.productName || 'Medicamento',
           nameSource: 'sale_snapshot', activeSubstance: null, classificationAtOperation: null,
           barcode: item.barcode || null, searchHints: item.activeSubstance || product?.activeSubstance || null,
@@ -311,6 +365,7 @@ const localRows = async (f) => {
         operationId: null,
         occurredAt: ts(deduction.timestamps[0] || group.sale.timestamp || group.sale.createdAt),
         movementType: 'sale', productId: group.productId,
+        ...labFields(sourceItem || {}),
         productName: sourceItem?.name || sourceItem?.productName || 'Medicamento',
         nameSource: 'sale_snapshot', activeSubstance: null, classificationAtOperation: null,
         barcode: sourceItem?.barcode || group.product?.barcode || null,
@@ -337,6 +392,7 @@ const localRows = async (f) => {
     result.push({
       id: 'local-waste:' + identity(log.id), operationId: identity(log.id),
       occurredAt: ts(log.timestamp), movementType: 'waste', productId: identity(log.productId),
+      ...labFields(log),
       productName: log.productName || catalog.get(identity(log.productId))?.name || 'Medicamento',
       nameSource: log.productName ? 'waste_snapshot' : 'current_catalog',
       activeSubstance: null, classificationAtOperation: null,
@@ -402,9 +458,14 @@ export const pageSanitaryRows = (rows, f, cursor = null, limit = SANITARY_PAGE_S
     };
     if (f.movementType && normalized.movementType !== f.movementType) continue;
     if (f.traceStatus && normalized.traceStatus !== f.traceStatus) continue;
+    const lab = laboratorySnapshotForReport(normalized);
+    if (f.laboratoryId && (f.laboratoryId === '__unknown__'
+      ? Boolean(lab.id)
+      : lab.id !== f.laboratoryId)) continue;
     if (f.batchId && identity(normalized.batchId).toLowerCase() !== f.batchId.toLowerCase()
         && identity(normalized.batchNumber).toLowerCase() !== f.batchId.toLowerCase()) continue;
-    if (f.search && ![normalized.productName, normalized.productId, normalized.activeSubstance, normalized.barcode, normalized.searchHints]
+    if (f.search && ![normalized.productName, normalized.productId, normalized.activeSubstance,
+      normalized.barcode, normalized.searchHints, normalized.laboratoryName]
       .some((v) => String(v || '').toLowerCase().includes(f.search))) continue;
     if (cursor && (normalized.occurredAt > cursor.at || (normalized.occurredAt === cursor.at && normalized.id >= cursor.id))) continue;
     unique.set(normalized.id, normalized);
@@ -415,7 +476,7 @@ export const pageSanitaryRows = (rows, f, cursor = null, limit = SANITARY_PAGE_S
   const last = page[page.length - 1];
   return { success: true, rows: page, hasMore: sorted.length > limit,
     nextCursor: last ? { at: last.occurredAt, id: last.id } : null,
-    source: 'local_device', contractVersion: 2,
+    source: 'local_device', contractVersion: 3,
     supportedMovementTypes: SANITARY_MOVEMENT_TYPES };
 };
 
@@ -433,7 +494,7 @@ export const getSanitaryRegisterPage = async ({
     const auth = await buildPosSyncAuthContext({ licenseKey });
     assertSanitaryReader(actorIdentity);
     if (!auth?.deviceFingerprint || !auth.securityToken) throw new Error('No se pudo validar el dispositivo.');
-    const { data, error } = await supabaseClient.rpc('pos_get_pharmacy_sanitary_register_v1', {
+    const { data, error } = await supabaseClient.rpc('pos_get_pharmacy_sanitary_register_v2', {
       p_license_key: auth.licenseKey,
       p_device_fingerprint: auth.deviceFingerprint,
       p_security_token: auth.securityToken,
@@ -441,14 +502,15 @@ export const getSanitaryRegisterPage = async ({
       p_date_from: f.dateFrom, p_date_to: f.dateTo,
       p_search: f.search || null, p_movement_type: f.movementType || null,
       p_batch_id: f.batchId || null, p_trace_status: f.traceStatus || null,
-      p_limit: limit, p_before_at: cursor?.at || null, p_before_id: cursor?.id || null
+      p_limit: limit, p_before_at: cursor?.at || null, p_before_id: cursor?.id || null,
+      p_laboratory_id: f.laboratoryId || null
     });
     if (error) throw new Error('Consulta Cloud no disponible. Verifica que el contrato SQL esté instalado.');
     if (data?.success !== true || !Array.isArray(data.rows) || typeof data.hasMore !== 'boolean') {
       throw new Error('El servidor devolvió un reporte incompleto.');
     }
     const last = data.rows[data.rows.length - 1];
-    const currentContract = Number(data.contractVersion) >= 2
+    const currentContract = Number(data.contractVersion) >= 3
       && Array.isArray(data.supportedMovementTypes);
     response = {
       ...data,
@@ -466,8 +528,8 @@ export const getSanitaryRegisterPage = async ({
 };
 
 export const SANITARY_CSV_HEADERS = [
-  'Fecha y hora del registro (ISO 8601)', 'Fecha y hora de recepción declarada (ISO 8601)', 'Movimiento', 'Trazabilidad', 'ID operación', 'Medicamento',
-  'Origen nombre', 'Sustancia activa histórica', 'Clasificación histórica',
+  'Fecha y hora del registro (ISO 8601)', 'Fecha y hora de recepción declarada (ISO 8601)', 'Movimiento', 'Trazabilidad', 'ID operación', 'Medicamento', 'Laboratorio', 'Procedencia del laboratorio',
+  'Procedencia del nombre del medicamento', 'Sustancia activa histórica', 'Clasificación histórica',
   'Cantidad', 'Unidad', 'Fuente unidad', 'Lote ID', 'Lote fabricante', 'Caducidad', 'Fuente caducidad',
   'Comprobante o receta', 'Tipo documento', 'ID receta', 'Venta', 'Línea venta',
   'Estado venta', 'Proveedor', 'Responsable', 'Fuente registro', 'Sincronización',
@@ -485,7 +547,8 @@ export const buildSanitaryCsv = (rows) => {
   const values = rows.map((r) => [
     r.occurredAt, r.receiptAt, r.movementType, r.traceStatus,
     r.operationId || r.movementId || (r.movementType === 'sale' ? '' : r.id), r.productName,
-    r.nameSource, r.activeSubstance, r.classificationAtOperation, r.quantity,
+    sanitaryLaboratoryLabel(r), sanitaryLaboratorySourceLabel(r),
+    sanitaryMedicineNameSourceLabel(r), r.activeSubstance, r.classificationAtOperation, r.quantity,
     r.unit, sanitaryUnitSourceLabel(r), r.batchId, r.batchNumber, r.expiryDate, r.expirySource,
     r.documentReference, r.documentType, r.prescriptionId, r.saleId, r.saleItemId,
     r.saleStatus, r.supplier, r.actor, r.source, r.syncStatus,

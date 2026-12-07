@@ -21,3 +21,41 @@ Los identificadores COD se citan desde LOY-00.1. El informe original AUD-PROD-01
 | cliente B · evidencia LOY-00.1 | Visibilidad histórica de un cliente pendiente, seguido de ausencia en el directorio. Severidad original de Muse no verificada. P1 revisada. | **HISTORICAL — EVIDENCE UNAVAILABLE; INDIVIDUALMENTE SIN RESOLVER** | Se conservan hallazgos y evidencia disponibles; no se recreó cliente ni se modificaron operaciones históricas. La causa raíz individual sigue sin demostrarse. | Reabrir si aparece nueva evidencia. La inaccesibilidad no bloqueó la activación QA. |
 
 [Informe LOY-00.4 y evidencia ejecutable](../reports/LOY-00.4-local-cloud-shadow-consolidation.md)
+
+## LOY-FIX-FINAL
+
+El PR #618 fusionó la compensación Shadow v3, acreditada con el fixture PostgreSQL 17.6 aislado. La matriz de los nueve hallazgos conserva evidencia, alcance de las correcciones y validación pendiente. [Informe LOY-FIX-FINAL](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
+
+## LOY-FIX-PROD
+
+La matriz LOY-FIX-PROD conserva los doce IDs de Muse. El incidente original requiere evidencia de la terminal o un resultado autoritativo vinculado. [Matriz de aceptación](../reports/LOY-FIX-PROD-production-acceptance-remediation.md)
+
+
+## LOY-FIX-RESIDUAL-R1
+
+| Identificador | Estado |
+| --- | --- |
+| MUSE-FINAL-P1-001 | Cerrado técnicamente en PR #623, fusionado; se conserva la aceptación de producto de ese cierre. |
+| R1-CRE-07 | Cerrado técnicamente en PR #623, fusionado; compatibilidad FIN01 y política de caja se mantienen como garantías previas. |
+| R1-STO-06 | Cerrado funcionalmente en T1 y técnicamente en PR #623; reserva, liberación y proyección de catálogo siguen acreditadas. |
+| MUSE-FINAL-P2-002 | Cerrado en PR #623, fusionado; persistencia contextual conservada. |
+| R1-CAJ-04 | Histórico pendiente. Presentación de fallback Cloud como pendiente de verificación en candidata. |
+| MUSE-FINAL-P0-001 | ACTIVE INCIDENT — AUTHORITATIVE EVIDENCE PENDING. |
+| R1-REP-05 | Descartado por conciliación. |
+| R1-DES-07 | Contrato vigente preservado; snapshot elegible pertenece a LOY-01. |
+
+AUD-FINAL-PROD y R1 se ejecutaron en infraestructura productiva usada exclusivamente para QA. La compatibilidad universal de builds sigue siendo requisito precomercial. [Informe y validación focalizada pendiente](../reports/LOY-FIX-RESIDUAL-R1.md)
+
+## LOY-FIX-R2 · PR #624
+
+| Hallazgo | Causa raíz y corrección | Estado y evidencia |
+| --- | --- | --- |
+| R2-CRE-08 | FARMACIA MUSE QA negocia `active_protocol=1 / QA_PILOT_NOT_ENABLED`; el cliente selecciona `pos_execute_financial_operation_v1`, cuyo dispatcher no tenía las ramas de devolución de asignación ni cancelación versionada. La migración correctiva agrega ambas ramas al dispatcher legado y reutiliza el escritor FIN01, sin habilitar el piloto v2. | **FUNCTIONAL PASS — PR #624 fusionado; migración canónica `20261203213000` activa.** El fixture cubre efectivo, asignación distribuida y asignación electrónica de $20 por v1, con hash, recibo, proyección, medio y ausencia de efectos de efectivo. |
+| R2-FAR-02 | El cierre de `PrescriptionModal` no llegaba a la autoridad especializada de checkout; un intento prepayment propio podía dejar el pedido bloqueado. | **FUNCTIONAL PASS — PR #624 fusionado.** La liberación conserva las guardas de pedido, intento, actor, negocio, dispositivo y ausencia acreditada de despacho; intentos confirmados o indeterminados permanecen protegidos. |
+| R2-STO-07 | El borrador Store buscaba productos en la página filtrable/paginada de `usePosCatalogStore`, que no representa todo el catálogo del negocio. | **FUNCTIONAL PASS — PR #624 fusionado.** El borrador resuelve por `sourceProductId`; sus pruebas preparan desde una vista POS vacía y la fixture PostgreSQL ejerce claim, conversión, writer de venta y finalización con recibo, inventario y reserva. |
+
+PR #624 incorporó `origin/main` mediante merge convencional. La migración `20261203213000` conserva los bytes aprobados y está aplicada; el ledger de R3 se vuelve a comprobar antes de cualquier liberación. La aceptación visual y operativa focalizada de Muse ocurre después del despliegue. FM-01-000053, FM-01-000054, FM-01-000056, FAR-01, EC-00000201 y EC-00000202 permanecen sin cambios; ninguna ausencia de recibo se trata como rechazo.
+
+## LOY-FIX-R3 · ciclo de checkout ecommerce
+
+La prueba integrada UI→PostgreSQL pasa en la candidata reconciliada con `main` `871929af`. Gates definitivos, merge y despliegue siguen pendientes. La evidencia R3 se consolida en [LOY-FIX-R3](../reports/LOY-FIX-R3-checkout-lifecycle.md). EC-00000203 y EC-00000204 siguen individualmente **INDETERMINADOS Y PROTEGIDOS**; no se crea una venta, se libera una reserva ni se cambia un registro histórico basándose solo en ausencia de recibo, expiración o falta de despacho visible.

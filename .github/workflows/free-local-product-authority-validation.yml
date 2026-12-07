@@ -36,6 +36,10 @@ on:
       - 'src/services/inventory/__tests__/inventoryEntryService*.test.js'
       - 'src/store/slices/license/licenseSessionTransitions.test.js'
       - 'scripts/supabase/admin-staff-product-inventory-authority-contract.node-test.mjs'
+      - 'src/components/products/ProductList.jsx'
+      - 'src/components/products/ProductInventoryCard.jsx'
+      - 'src/components/products/__tests__/ProductList.test.jsx'
+      - 'src/pages/ProductsPage.jsx'
       - '.github/workflows/free-local-product-authority-validation.yml'
       - 'src/components/common/StaffLoginModal.jsx'
       - 'src/store/slices/license/licenseAdminActions.js'
@@ -107,6 +111,9 @@ jobs:
           src/services/inventory/__tests__/inventoryEntryService.freeLocalAuthority.test.js
           src/store/slices/license/licenseSessionTransitions.test.js
           --maxWorkers=4
+
+      - name: ProductList permission UI regression
+        run: npx vitest run src/components/products/__tests__/ProductList.test.jsx --maxWorkers=1
 
       - name: Product catalog keyset read and recovery regression
         run: >-

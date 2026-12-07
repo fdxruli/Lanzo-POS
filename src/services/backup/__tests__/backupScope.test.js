@@ -101,6 +101,16 @@ describe('backupScope', () => {
         database.table('sync_outbox').add({ id: 'outbox-1', status: 'pending', token: 'OUTBOX_SECRETO' }),
         database.table('sync_conflicts').add({ id: 'conflict-1', status: 'unresolved' }),
         database.table('financial_intents').add({ id: 'intent-1', status: 'PENDING_RECEIPT' }),
+        database.table('financial_intents').bulkAdd([
+          {
+            id: 'released-unsent', status: 'ABORTED', operationType: 'sale.cashier',
+            recoveryLeaseId: null, recoveryLeaseUntil: null, dispatchAttemptCount: 0,
+            firstDispatchAt: null, lastDispatchAt: null, lastReceiptStatus: 'NOT_DISPATCHED',
+            lastProtocolCode: 'CHECKOUT_ABORTED_BEFORE_DISPATCH',
+            lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_UNSENT'
+          },
+          { id: 'ambiguous-abort', status: 'ABORTED' }
+        ]),
         database.table('transaction_log').add({ id: 'tx-1', status: 'committed' })
       ]);
 
@@ -126,7 +136,7 @@ describe('backupScope', () => {
       expect(snapshot.pendingCounts).toMatchObject({
         sync_outbox: 1,
         sync_conflicts: 1,
-        financial_intents: 1,
+        financial_intents: 2,
         transaction_log: 0
       });
       expect(snapshot.openCashSessionCount).toBe(1);

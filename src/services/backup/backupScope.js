@@ -1,8 +1,11 @@
+import { isCashierRollbackCode } from '../financial/checkoutRollbackEvidence';
+
 export const BACKUP_TABLE_NAMES = Object.freeze([
   'menu',
   'categories',
   'ingredients',
   'active_ingredients',
+  'laboratories',
   'product_batches',
   'images',
   'customers',
@@ -31,7 +34,7 @@ export const BACKUP_MONITORED_TABLE_NAMES = Object.freeze([
 ]);
 
 export const BACKUP_DATA_CATEGORIES = Object.freeze({
-  catalog: Object.freeze(['menu', 'categories', 'ingredients', 'active_ingredients', 'images']),
+  catalog: Object.freeze(['menu', 'categories', 'ingredients', 'active_ingredients', 'laboratories', 'images']),
   inventory: Object.freeze(['product_batches', 'waste_logs', 'inventory_events']),
   customers: Object.freeze(['customers', 'customer_ledger']),
   sales: Object.freeze(['sales', 'deleted_sales']),
@@ -75,13 +78,29 @@ export const assertBackupRestoreCoverage = (coverage) => {
   }
 };
 
+// These fields are committed together with the checkout unlock.
+const isReleasedCheckoutIntent = (row) => {
+  if (row?.status !== 'ABORTED' || row.recoveryLeaseId !== null || row.recoveryLeaseUntil !== null
+    || row.responsePayload || !['sale.cashier', 'sale.cashier_inventory', 'sale.credit'].includes(row.operationType)) return false;
+  if (row.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_UNSENT') {
+    return row.lastReceiptStatus === 'NOT_DISPATCHED'
+      && row.lastProtocolCode === 'CHECKOUT_ABORTED_BEFORE_DISPATCH'
+      && row.dispatchAttemptCount === 0 && row.firstDispatchAt === null && row.lastDispatchAt === null;
+  }
+  return row.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_REJECTED'
+    && row.lastReceiptStatus === 'SERVER_ROLLBACK'
+    && isCashierRollbackCode(row.lastProtocolCode)
+    && ['sale.cashier', 'sale.cashier_inventory'].includes(row.operationType)
+    && row.dispatchAttemptCount === 1 && Boolean(row.firstDispatchAt && row.lastDispatchAt);
+};
+
 export const isPendingBackupOperation = (tableName, row) => {
   const status = String(row?.status || '').toLowerCase();
   if (tableName === 'sync_outbox') return !['synced', 'completed', 'done', 'cancelled_before_dispatch'].includes(status);
   if (tableName === 'sync_conflicts') return ['pending', 'open', 'unresolved'].includes(status);
   if (tableName === 'financial_intents') {
-    return String(row?.status || '').toUpperCase() !== 'COMPLETED'
-      || ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase());
+    return ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase())
+      || (status !== 'completed' && !isReleasedCheckoutIntent(row));
   }
   if (tableName === 'transaction_log') {
     return !['committed', 'completed', 'done', 'success', 'succeeded'].includes(status);

@@ -47,4 +47,16 @@ describe('customerPhoneUtils', () => {
 
     expect(summarizePhoneConflictGroups(conflicts)).toBe('551234 (2)');
   });
+
+  it('does not treat inactive or deleted customer contacts as active phone owners', () => {
+    const buckets = buildPhoneBuckets([
+      { id: 'inactive', phone: '5551002000', isActive: false },
+      { id: 'deleted', phone: '5551002001', deleted_at: '2026-10-01T00:00:00.000Z' },
+      { id: 'active', phone: '5551002002' }
+    ]);
+
+    expect(buckets.has('5551002000')).toBe(false);
+    expect(buckets.has('5551002001')).toBe(false);
+    expect(buckets.get('5551002002').map((customer) => customer.id)).toEqual(['active']);
+  });
 });

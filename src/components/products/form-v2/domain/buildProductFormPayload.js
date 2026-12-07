@@ -59,6 +59,9 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
   const unitCost = saleMode === 'fractioned'
     ? calculateFractionedUnitCost({ purchaseCost: conversionFactor.purchaseCost, factor: conversionFactor.factor })
     : toNumber(values.cost);
+  const enteredCost = saleMode === 'fractioned' ? values.conversionFactor?.purchaseCost : values.cost;
+  metadata.catalog_cost_recorded = enteredCost !== null && enteredCost !== undefined && String(enteredCost).trim() !== ''
+    && Number.isFinite(Number(enteredCost));
   const trackStock = Boolean(values.trackStock) && !(activeRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE && values.restaurantType === 'dish');
   const expiration = trackStock ? normalizeExpirationFields(values) : normalizeExpirationFields({ expirationMode: 'NONE' });
   const stock = isEditing ? (productToEdit.stock ?? 0) : (trackStock && !hasVariants ? toNumber(values.stock) : 0);
@@ -175,6 +178,7 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
         ? formatCompositionActiveSubstance(composition)
         : String(values.activeSubstance || '').trim()),
       laboratory: String(values.laboratory || '').trim(),
+      ...(values.laboratoryId !== undefined ? { laboratoryId: values.laboratoryId || null } : {}),
       presentation: values.pharmacyKind === 'medicine'
         ? payload.presentation
         : String(values.presentation || '').trim(),
@@ -182,9 +186,9 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
       requiresPrescription: legacy.requiresPrescription,
       batchManagement: { enabled: trackStock, selectionStrategy: 'fefo' }
     });
-    // No tocar el estado de productos históricos sin clasificación.
     if (!isEditing) payload.isActive = pharmacy.kind === 'other' || (pharmacy.status === 'confirmed' && !isSpecialPharmacyProduct(payload));
-    else if (isSpecialPharmacyProduct(payload)) payload.isActive = false;
+    else if (Object.hasOwn(productToEdit, 'isActive')) payload.isActive = productToEdit.isActive !== false;
+    if (isEditing && isSpecialPharmacyProduct(payload)) payload.isActive = false;
   }
   if (activeRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE) Object.assign(payload, { prepTime: values.prepTime === '' ? null : toNumber(values.prepTime), printStation: values.printStation || 'kitchen' });
   if (isEditing) payload.updatedAt = new Date().toISOString();

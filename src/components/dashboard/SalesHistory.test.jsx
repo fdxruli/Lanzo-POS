@@ -53,6 +53,44 @@ class CapturedBlob {
   }
 }
 
+let createdBlob;
+
+const capturePrintHtml = () => {
+  const printWindow = {
+    document: { open: vi.fn(), write: vi.fn(), close: vi.fn() },
+    focus: vi.fn(),
+    print: vi.fn()
+  };
+  vi.spyOn(window, 'open').mockReturnValue(printWindow);
+  fireEvent.click(screen.getByRole('button', { name: 'Imprimir · página' }));
+  expect(printWindow.print).toHaveBeenCalledTimes(1);
+  return printWindow.document.write.mock.calls[0][0];
+};
+
+beforeEach(() => {
+  createdBlob = null;
+  vi.stubGlobal('Blob', CapturedBlob);
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: vi.fn((blob) => {
+      createdBlob = blob;
+      return 'blob:history';
+    })
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    value: vi.fn()
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  vi.spyOn(window, 'setTimeout').mockImplementation(() => 1);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 const salesPage = Array.from({ length: 6 }, (_, index) => {
   const number = index + 1;
   const isPaid = number % 2 === 1;
@@ -74,32 +112,6 @@ const salesPage = Array.from({ length: 6 }, (_, index) => {
 });
 
 describe('SalesHistory visible-page export', () => {
-  let createdBlob;
-
-  beforeEach(() => {
-    createdBlob = null;
-    vi.stubGlobal('Blob', CapturedBlob);
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      value: vi.fn((blob) => {
-        createdBlob = blob;
-        return 'blob:history';
-      })
-    });
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      value: vi.fn()
-    });
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    vi.spyOn(window, 'setTimeout').mockImplementation(() => 1);
-  });
-
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
-
   it('keeps total history separate from the 50 loaded rows and exports only filtered authorized page rows', async () => {
     render(
       <SalesHistory
@@ -134,7 +146,7 @@ describe('SalesHistory visible-page export', () => {
     expect(exportedRows[0]).toMatchObject({
       alcance: 'Negocio, según permisos actuales',
       origen_datos: 'Cloud oficial final',
-      cobertura: 'Solo página 1: 3 de 6 registro(s) cargado(s) tras los filtros locales',
+      cobertura: 'Solo página 1: 3 de 6 registro(s) cargado(s) tras los filtros de consulta y locales',
       registros_cargados_en_pagina: '6',
       registros_exportados: '3',
       total_disponible_en_consulta: '60'
@@ -190,7 +202,7 @@ describe('SalesHistory visible-page export', () => {
     expect(exportedRows.map((row) => row.venta_id)).toEqual(['local-sale-1']);
     expect(exportedRows[0]).toMatchObject({
       origen_datos: 'Local',
-      cobertura: 'Solo página 1: 1 de 1 registro(s) cargado(s) tras los filtros locales'
+      cobertura: 'Solo página 1: 1 de 1 registro(s) cargado(s) tras los filtros de consulta y locales'
     });
   });
 
@@ -209,5 +221,143 @@ describe('SalesHistory visible-page export', () => {
     fireEvent.click(screen.getByRole('button', { name: 'CSV · página' }));
     expect(createdBlob.content).toContain(expected.replace(',', ''));
     expect(createdBlob.content).toContain('America/Merida');
+  });
+});
+
+describe('SalesHistory filter clearing', () => {
+  it('clears the laboratory query together with saved local filters', () => {
+    const onFiltersChange = vi.fn();
+    const onLaboratoryChange = vi.fn();
+    render(
+      <SalesHistory
+        sales={[]}
+        source={{ mode: 'local', local: ['sales'] }}
+        isPharmacyBusiness
+        laboratories={[{ id: 'lab-a', name: 'Laboratorio A', isActive: false }]}
+        laboratoryId="lab-a"
+        savedFilters={{ query: 'F-001', dateFrom: '', dateTo: '', paymentMethod: 'all', paymentStatus: 'all', status: 'all', split: 'all' }}
+        onFiltersChange={onFiltersChange}
+        onLaboratoryChange={onLaboratoryChange}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Limpiar filtros' }));
+
+    expect(onLaboratoryChange).toHaveBeenCalledWith('');
+    const update = onFiltersChange.mock.calls[0][0];
+    expect(update({ query: 'F-001', dateFrom: '', dateTo: '', paymentMethod: 'all', paymentStatus: 'all', status: 'all', split: 'all' }))
+      .toEqual({ query: '', dateFrom: '', dateTo: '', paymentMethod: 'all', paymentStatus: 'all', status: 'all', split: 'all' });
+  });
+
+  it('groups a multi-laboratory ticket by lines without repeating its sale total', () => {
+    const { container } = render(
+      <SalesHistory
+        sales={[{
+          id: 'multi-lab-sale', folio: 'F-MULTI', timestamp: '2026-11-07T10:00:00.000Z',
+          status: 'closed', total: 30,
+          items: [
+            { id: 'line-a', lineId: 'line-a', name: 'Producto A', quantity: 1, price: 10, exactTotal: 10,
+              laboratoryIdSnapshot: 'lab-a', laboratoryNameSnapshot: 'Laboratorio A', laboratorySnapshotSource: 'operation_snapshot' },
+            { id: 'line-b', lineId: 'line-b', name: 'Producto B', quantity: 1, price: 20, exactTotal: 20,
+              laboratoryIdSnapshot: 'lab-b', laboratoryNameSnapshot: 'Laboratorio B', laboratorySnapshotSource: 'operation_snapshot' }
+          ]
+        }]}
+        source={{ mode: 'local', local: ['sales'] }}
+        isPharmacyBusiness
+        laboratories={[{ id: 'lab-a', name: 'Laboratorio A' }, { id: 'lab-b', name: 'Laboratorio B' }]}
+      />
+    );
+
+    const laboratoryGroups = container.querySelectorAll('.sales-history-laboratory-group');
+    expect(laboratoryGroups).toHaveLength(2);
+    expect(laboratoryGroups[0]).toHaveTextContent('Laboratorio A');
+    expect(laboratoryGroups[1]).toHaveTextContent('Laboratorio B');
+    expect(container.querySelectorAll('.sale-total-label')).toHaveLength(1);
+  });
+
+  it('filters and exports the selected laboratory on pharmacy history', () => {
+    const onLaboratoryChange = vi.fn();
+    const props = {
+      sales: [
+        { id: 'sale-lab-a', folio: 'F-A', status: 'closed', total: 10,
+          items: [{ id: 'line-a', name: 'Producto A', quantity: 1,
+            laboratoryIdSnapshot: 'lab-a', laboratoryNameSnapshot: 'Laboratorio A' }] },
+        { id: 'sale-lab-b', folio: 'F-B', status: 'closed', total: 20,
+          items: [{ id: 'line-b', name: 'Producto B', quantity: 1,
+            laboratoryIdSnapshot: 'lab-b', laboratoryNameSnapshot: 'Laboratorio B' }] }
+      ],
+      source: { mode: 'local', local: ['sales'] },
+      isPharmacyBusiness: true,
+      laboratories: [{ id: 'lab-a', name: 'Laboratorio A' }, { id: 'lab-b', name: 'Laboratorio B' }],
+      onLaboratoryChange
+    };
+    const view = render(<SalesHistory {...props} />);
+
+    const laboratoryFilter = screen.getByRole('combobox', { name: 'Filtrar por laboratorio histórico' });
+    expect(laboratoryFilter).toBeInTheDocument();
+    fireEvent.change(laboratoryFilter, { target: { value: 'lab-a' } });
+    expect(onLaboratoryChange).toHaveBeenCalledWith('lab-a');
+    view.rerender(<SalesHistory {...props} laboratoryId="lab-a" />);
+    expect(screen.getByText(/1 de 2 registros cargados visibles/)).toBeInTheDocument();
+    expect(screen.getByText(/Laboratorio: Laboratorio A/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'CSV · página' }));
+    const exportedRows = parseCsv(createdBlob.content);
+    expect(exportedRows.map((row) => row.venta_id)).toEqual(['sale-lab-a']);
+    expect(exportedRows[0].filtros_aplicados).toContain('Laboratorio: Laboratorio A');
+    expect(exportedRows[0].laboratorios_históricos).toBe('Laboratorio A');
+    expect(exportedRows[0].productos).toBe('Laboratorio A: 1 × Producto A');
+    const html = capturePrintHtml();
+    expect(html).toContain('<th>Laboratorios históricos</th><th>Productos por laboratorio</th>');
+    expect(html).toContain('<td>Laboratorio A</td><td>Laboratorio A: 1 × Producto A</td>');
+    expect(html).not.toContain('Producto B');
+  });
+
+  it('keeps non-pharmacy sale details flat and ignores laboratory filters in page exports', () => {
+    const sales = [
+      {
+        id: 'sale-lab-a', folio: 'F-A', status: 'closed', total: 10,
+        items: [{ id: 'line-a', name: 'Producto A', quantity: 1, lineTotal: 10, discount_amount: 2,
+          laboratoryIdSnapshot: 'lab-a', laboratoryNameSnapshot: 'Laboratorio A' }],
+        payments: [{ id: 'payment-a', method: 'cash', amount: 10 }]
+      },
+      {
+        id: 'sale-lab-b', folio: 'F-B', status: 'closed', total: 20,
+        items: [{ id: 'line-b', name: 'Producto B', quantity: 2, lineTotal: 20,
+          laboratoryIdSnapshot: 'lab-b', laboratoryNameSnapshot: 'Laboratorio B' }]
+      }
+    ];
+
+    const { container } = render(
+      <SalesHistory
+        sales={sales}
+        source={{ mode: 'local', local: ['sales'] }}
+        laboratories={[{ id: 'lab-a', name: 'Laboratorio A' }]}
+        laboratoryId="lab-a"
+        currentPageIndex={0}
+      />
+    );
+
+    expect(screen.queryByRole('combobox', { name: 'Filtrar por laboratorio histórico' })).not.toBeInTheDocument();
+    expect(container.querySelectorAll('.sales-history-laboratory-group')).toHaveLength(0);
+    expect(container.querySelectorAll('.sales-history-item-row')).toHaveLength(2);
+    expect(container.querySelector('.sales-history-list')).toHaveTextContent('Producto A');
+    expect(container.querySelector('.sales-history-list')).toHaveTextContent('Producto B');
+    expect(container.querySelector('.sales-history-list')).toHaveTextContent(/Importe.*10/);
+    expect(container.querySelector('.sales-history-list')).toHaveTextContent(/Descuento.*2/);
+    expect(screen.getByLabelText('Pagos registrados')).toHaveTextContent('Aplicado');
+
+    fireEvent.click(screen.getByRole('button', { name: 'CSV · página' }));
+    const exportedRows = parseCsv(createdBlob.content);
+    expect(exportedRows.map((row) => row.venta_id)).toEqual(['sale-lab-a', 'sale-lab-b']);
+    expect(exportedRows[0].filtros_aplicados).not.toContain('Laboratorio');
+    expect(exportedRows.map((row) => row.productos)).toEqual(['1 × Producto A', '2 × Producto B']);
+    expect(exportedRows[0]).not.toHaveProperty('laboratorios_históricos');
+    expect(createdBlob.content).not.toMatch(/Laboratorio A|Laboratorio B|Laboratorio no verificable/);
+    const html = capturePrintHtml();
+    expect(html).toContain('<th>Productos (si están disponibles)</th>');
+    expect(html).toContain('<td>1 × Producto A</td>');
+    expect(html).toContain('<td>2 × Producto B</td>');
+    expect(html).not.toMatch(/Laboratorios históricos|Productos por laboratorio|Laboratorio A|Laboratorio B|Laboratorio no verificable/);
   });
 });

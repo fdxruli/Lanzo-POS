@@ -36,6 +36,7 @@ import { reconcileActiveTableReservations } from '../sales/tableReservationRecon
 import { getTableReservationProductQuantities } from '../sales/inventoryFlow';
 import { isRestaurantCloudTableShadow, isRestaurantCloudTableTerminal } from '../restaurant/restaurantCloudTableGuards';
 import { activeIngredientRepository, cloudActiveIngredientToLocal } from '../pharmacy/activeIngredientRepository';
+import { laboratoryRepository, cloudLaboratoryToLocal } from '../pharmacy/laboratoryRepository';
 import {
   getCompositionRows,
   normalizeActiveIngredientEquivalenceKey,
@@ -297,14 +298,15 @@ export const productLocalRepository = {
   async getCatalogRecordForSync(entityType, entityId) {
     if (!entityId) return null;
     await ensureOpen();
-    const activeStore = entityType === SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT
+    const activeStore = entityType === SYNC_ENTITY_TYPES.LABORATORY ? STORES.LABORATORIES
+      : entityType === SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT
       ? STORES.ACTIVE_INGREDIENTS
       : (entityType === 'category'
         ? STORES.CATEGORIES
         : (entityType === 'product_batch' ? STORES.PRODUCT_BATCHES : STORES.MENU));
     const active = await db.table(activeStore).get(entityId);
     if (active) return active;
-    if (entityType === SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT) return null;
+    if ([SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT, SYNC_ENTITY_TYPES.LABORATORY].includes(entityType)) return null;
     return db.table(getDeletionStore(entityType)).get(entityId);
   },
 
@@ -372,6 +374,15 @@ export const productLocalRepository = {
         : ((await loadData(STORES.MENU, existingProduct.id)) || existingProduct))
       : null;
 
+    if (productData.laboratoryId) {
+      const lab = await laboratoryRepository.getById(productData.laboratoryId);
+      if (!lab) throw new Error('PHARMACY_LABORATORY_REFERENCE_MISSING');
+      if (!lab.isActive && hydratedExisting?.laboratoryId !== lab.id && hydratedExisting?.laboratoryId !== productData.laboratoryId) {
+        throw new Error('PHARMACY_LABORATORY_ARCHIVED');
+      }
+      const unchanged = hydratedExisting?.laboratoryId === lab.id || hydratedExisting?.laboratoryId === productData.laboratoryId;
+      productData = { ...productData, laboratoryId: lab.id, laboratory: unchanged ? (hydratedExisting.laboratory ?? lab.name) : lab.name };
+    }
     const productId = editing ? hydratedExisting.id : (productData.id || generateID('prod'));
     if (editing) {
       const currentRestricted = hydratedExisting.rubroContext === 'farmacia' || Boolean(hydratedExisting.metadata?.pharmacy);
@@ -703,7 +714,9 @@ export const productLocalRepository = {
     legacyReceipt = null, requireInventoryProjection = false, protectLocalChanges = false, recovery = null, actorHandle = null
   } = {}) {
     const applied = { categories: 0, activeIngredients: 0, products: 0, batches: 0, rejected: [], deferredInventory: 0 };
+    const laboratoryRows = [...(response.laboratories || []), ...(response.laboratory ? [response.laboratory] : [])];
     const collections = [
+      ...(laboratoryRows.length ? [['laboratory', STORES.LABORATORIES, laboratoryRows, cloudLaboratoryToLocal]] : []),
       ['active_ingredient', STORES.ACTIVE_INGREDIENTS,
         [...(response.active_ingredients || []), ...(response.active_ingredient ? [response.active_ingredient] : [])], cloudActiveIngredientToLocal],
       ['category', STORES.CATEGORIES, [...(response.categories || []), ...(response.category ? [response.category] : [])], cloudCategoryToLocal],
@@ -722,7 +735,8 @@ export const productLocalRepository = {
     try {
       const stores = [STORES.ACTIVE_INGREDIENTS, STORES.CATEGORIES, STORES.MENU, STORES.PRODUCT_BATCHES, STORES.SALES,
         STORES.INVENTORY_EVENTS, POS_SYNC_STORES.OUTBOX];
-      if (recovery || protectLocalChanges) stores.push(STORES.DELETED_MENU, STORES.DELETED_CATEGORIES);
+      if (recovery || protectLocalChanges || laboratoryRows.length) stores.push(STORES.DELETED_MENU, STORES.DELETED_CATEGORIES);
+      if (laboratoryRows.length) stores.push(STORES.LABORATORIES);
       await db.transaction('rw', stores, async () => {
         actorHandle?.assertCurrent?.();
         if (recovery) {
@@ -766,7 +780,16 @@ export const productLocalRepository = {
               const nameKey = record?.name_key || record?.nameKey;
               const existing = byId || (entityType === 'active_ingredient' && nameKey
                 ? await activeIngredientRepository.getByNameKey(nameKey)
-                : null);
+                : (entityType === 'laboratory' && nameKey ? await laboratoryRepository.getByNameKey(nameKey) : null));
+              if (entityType === 'laboratory') {
+                if (protectLocalChanges && existing?.pendingOperationId) {
+                  applied.deferredCatalog = (applied.deferredCatalog || 0) + 1;
+                  continue;
+                }
+                await laboratoryRepository.applyCloudRecord(record, { localId: existing?.id !== record.id ? existing?.id : null, actorHandle });
+                applied.laboratories = (applied.laboratories || 0) + 1;
+                continue;
+              }
               if (protectLocalChanges) {
                 const productId = entityType === 'product' ? entityId : parentId;
                 const parent = parentId && await db.table(STORES.MENU).get(parentId);
@@ -880,7 +903,8 @@ export const productLocalRepository = {
 
   async markConflict({ entityType, entityId, reason, expected = null }) {
     await ensureOpen();
-    const storeName = entityType === SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT
+    const storeName = entityType === SYNC_ENTITY_TYPES.LABORATORY ? STORES.LABORATORIES
+      : entityType === SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT
       ? STORES.ACTIVE_INGREDIENTS
       : (entityType === 'category'
         ? STORES.CATEGORIES
@@ -926,11 +950,12 @@ export const productLocalRepository = {
 
   async getLocalCatalogForMigration({ includeInactive = false } = {}) {
     await ensureOpen();
-    const [categories, products, batches, activeIngredients] = await Promise.all([
+    const [categories, products, batches, activeIngredients, laboratories] = await Promise.all([
       db.table(STORES.CATEGORIES).toArray(),
       db.table(STORES.MENU).toArray(),
       db.table(STORES.PRODUCT_BATCHES).toArray(),
-      activeIngredientRepository.list({ includeArchived: includeInactive })
+      activeIngredientRepository.list({ includeArchived: includeInactive }),
+      STORES.LABORATORIES ? laboratoryRepository.list({ includeArchived: includeInactive }) : []
     ]);
 
     const includeRecord = includeInactive ? (row) => row.id && !isDeletedCatalogRecord(row) : isActiveCatalogRecord;
@@ -938,7 +963,8 @@ export const productLocalRepository = {
       categories: categories.filter(includeRecord),
       products: products.filter(includeRecord),
       batches: batches.filter(includeRecord),
-      activeIngredients: activeIngredients.filter(includeRecord)
+      activeIngredients: activeIngredients.filter(includeRecord),
+      laboratories: laboratories.filter(includeRecord)
     };
   },
 
@@ -974,13 +1000,14 @@ export const productLocalRepository = {
 
   async listUnsyncedLocalCatalogForCloud() {
     await ensureOpen();
-    const [categories, products, batches, deletedCategories, deletedProducts, activeIngredients] = await Promise.all([
+    const [categories, products, batches, deletedCategories, deletedProducts, activeIngredients, laboratories] = await Promise.all([
       db.table(STORES.CATEGORIES).toArray(),
       db.table(STORES.MENU).toArray(),
       db.table(STORES.PRODUCT_BATCHES).toArray(),
       db.table(STORES.DELETED_CATEGORIES).toArray(),
       db.table(STORES.DELETED_MENU).toArray(),
-      activeIngredientRepository.list({ includeArchived: true })
+      activeIngredientRepository.list({ includeArchived: true }),
+      STORES.LABORATORIES ? laboratoryRepository.list({ includeArchived: true }) : []
     ]);
 
     return {
@@ -988,6 +1015,7 @@ export const productLocalRepository = {
       products: products.filter(isUnsyncedCatalogRecord),
       batches: batches.filter(isUnsyncedCatalogRecord),
       activeIngredients: activeIngredients.filter(isUnsyncedCatalogRecord),
+      laboratories: laboratories.filter(isUnsyncedCatalogRecord),
       deletes: {
         categories: deletedCategories.filter((record) => record?.id && record.deletionPending !== false),
         products: deletedProducts.filter((record) => record?.id && record.deletionPending !== false),

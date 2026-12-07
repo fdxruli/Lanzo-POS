@@ -40,6 +40,19 @@ import {
   createFinancialNotificationResult,
   notificationNotRequested
 } from '../customerMessaging/index.js';
+import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
+import { snapshotSaleItemsWithLaboratory } from './laboratorySaleSnapshot';
+
+const LABORATORY_SNAPSHOT_READ_TIMEOUT_MS = 100;
+
+const readLaboratorySnapshotRows = () => {
+    const rowsPromise = laboratoryRepository.list({ includeArchived: true }).catch(() => []);
+    let timeoutId;
+    const timeoutPromise = new Promise((resolve) => {
+        timeoutId = setTimeout(() => resolve([]), LABORATORY_SNAPSHOT_READ_TIMEOUT_MS);
+    });
+    return Promise.race([rowsPromise, timeoutPromise]).finally(() => clearTimeout(timeoutId));
+};
 
 const withFinancialFailure = (result = {}) => ({
     ...result,
@@ -426,6 +439,15 @@ export const processSaleCore = async ({
             });
         }
 
+        if (safePaymentData.ordinaryCloudMixed === true
+            && (isEcommerceSale || !cloudCashierDecision?.useCloud || cloudCashierDecision.mode !== 'cloud_cashier_inventory')) {
+            return withFinancialFailure({
+                success: false,
+                code: 'MIXED_PAYMENT_CLOUD_AUTHORITY_REQUIRED',
+                message: 'El pago mixto requiere una caja Cloud con inventario. El cobro no se registró.'
+            });
+        }
+
         if (!cloudCashierDecision?.useCloud
             && (persistedOrder?.checkoutFinancialIntentId || persistedOrder?.checkoutFinancialIdempotencyKey)) {
             return withFinancialFailure({
@@ -641,6 +663,7 @@ export const processSaleCore = async ({
             });
         }
 
+        const laboratorySnapshotRowsPromise = readLaboratorySnapshotRows();
         const batchesMap = await loadRelevantBatches({
             itemsToProcess,
             allProducts,
@@ -659,8 +682,14 @@ export const processSaleCore = async ({
             enforceExpiryStrict: !isCloudInventorySale,
             allowDirectPartial: directPartialApproved
         });
+        const laboratorySnapshotRows = await laboratorySnapshotRowsPromise;
+        const saleItemsWithLaboratorySnapshots = snapshotSaleItemsWithLaboratory(
+            stockProcessedItems,
+            productMap,
+            laboratorySnapshotRows
+        );
         const processedItems = attachPharmacyDispensations(
-            stockProcessedItems, productMap, tempPrescriptionData, features
+            saleItemsWithLaboratorySnapshots, productMap, tempPrescriptionData, features
         );
 
         const stableSaleTimestamp = await resolveStableSaleTimestamp({

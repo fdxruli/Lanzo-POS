@@ -465,6 +465,14 @@ export const canonicalFinancialRequestV1 = (operationType, request = {}) => {
         payments: request.payments.map((item) => salePayment('sale.layaway_complete', item))
       };
     }
+    case 'customer.allocation_refund':
+    case 'sale.credit_cancel_refunded':
+      return {
+        sale_id: request.sale_id ?? null,
+        payment_id: request.payment_id ?? null,
+        cash_session_id: request.cash_session_id ?? null,
+        reason: request.reason ?? null
+      };
     case 'sale.cancel': return { sale_id: request.sale_id ?? null, reason: request.reason ?? null };
     default: throw new Error('FINANCIAL_OPERATION_TYPE_UNSUPPORTED');
   }

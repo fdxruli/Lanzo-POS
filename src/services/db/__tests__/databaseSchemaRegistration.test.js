@@ -5,6 +5,7 @@ import {
   LOCAL_TENANT_BINDING_DEXIE_VERSION,
   FINANCIAL_INTENT_DEXIE_VERSION,
   PHARMACY_CATALOG_DEXIE_VERSION,
+  PHARMACY_LABORATORY_DEXIE_VERSION,
   POS_SYNC_DEXIE_VERSION,
   PRIMARY_KEY_RECOVERY_DEXIE_VERSION,
   RECOVERY_STORES,
@@ -193,7 +194,8 @@ describe('canonical Dexie registration', () => {
     const upgraded = createCanonicalLanzoDatabase(name);
     await upgraded.open();
 
-    expect(upgraded.verno).toBe(PHARMACY_CATALOG_DEXIE_VERSION);
+    expect(upgraded.verno).toBe(PHARMACY_LABORATORY_DEXIE_VERSION);
+    expect(upgraded.table('laboratories').schema.idxByName['[businessKey+nameKey]'].unique).toBe(true);
     expect(upgraded.table('active_ingredients').schema.idxByName['[businessKey+nameKey]'].unique).toBe(true);
     await upgraded.table('active_ingredients').put({ id: 'ai-a', businessKey: 'business-a', nameKey: 'paracetamol' });
     await expect(upgraded.table('active_ingredients').put({

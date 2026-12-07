@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
+import "fake-indexeddb/auto";
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  state: null, actor: null, capture: vi.fn(), confirm: vi.fn(), message: vi.fn(),
+  state: null, actor: null, capture: vi.fn(), assertCurrent: vi.fn(), confirm: vi.fn(), message: vi.fn(),
   refunds: vi.fn(), table: vi.fn(), releaseStock: vi.fn(), cloudWrite: vi.fn()
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
@@ -12,11 +13,11 @@ vi.mock('../../../hooks/useFeatureConfig', () => ({ useFeatureConfig: () => ({ h
 vi.mock('../../../hooks/pos/useActiveOrders', () => ({
   useActiveOrders: Object.assign((selector) => selector(mocks.state), { getState: () => mocks.state })
 }));
-vi.mock('../../../services/auth/actorRuntimeController', () => ({ actorRuntimeController: { capture: mocks.capture } }));
+vi.mock('../../../services/auth/actorRuntimeController', () => ({ actorRuntimeController: { capture: mocks.capture, assertCurrent: mocks.assertCurrent } }));
 vi.mock('../../../services/auth/useActorRuntimeSnapshot', () => ({ useActorRuntimeSnapshot: () => mocks.actor }));
 vi.mock('../../../services/auth/refundsActorAuthorization', () => ({ captureRefundsActorHandle: mocks.refunds }));
 vi.mock('../../../hooks/pos/posActorAuthorityUi', () => ({ handlePosActorAuthorityError: () => true }));
-vi.mock('../../../services/db/dexie', () => ({ db: { table: mocks.table }, STORES: { SALES: 'sales' } }));
+vi.mock('../../../services/db/dexie', () => ({ db: { table: mocks.table }, STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' } }));
 vi.mock('../../../services/sales/inventoryFlow', () => ({ releaseCommittedStock: mocks.releaseStock }));
 vi.mock('../../../services/restaurant/restaurantOrdersRepository', () => ({ restaurantOrdersRepository: { upsertRestaurantOrder: mocks.cloudWrite, cancelRestaurantOrder: mocks.cloudWrite } }));
 vi.mock('../../../hooks/restaurant/useRestaurantOrderCloudStatus', () => ({
@@ -216,6 +217,38 @@ describe('remote table review closure', () => {
     expect(screen.queryByRole('button', { name: 'Dividir Cuenta' })).not.toBeInTheDocument();
     expect(props.onOpenPayment).toHaveBeenCalledOnce();
     expect(props.onOpenSplit).not.toHaveBeenCalled();
+  });
+
+  it('shows the bound immutable discount and total instead of current cart values after hydration', async () => {
+    const tenant = { opaqueId: 'tenant-1', databaseName: 'tenant-db' };
+    mocks.actor = { ...mocks.actor, actorKey: 'staff:staff-1', deviceRef: 'device-1', generation: 3, tenant };
+    const order = {
+      id: 'protected-order', isLockedForCheckout: true, checkoutAttemptId: 'attempt-ref',
+      checkoutFinancialIntentId: 'intent-ref', checkoutFinancialIdempotencyKey: 'key',
+      items: [{ id: 'draft-line', name: 'Stale cart line', price: 100, quantity: 1 }]
+    };
+    mocks.state = { ...mocks.state, currentOrderId: order.id, activeOrders: new Map([[order.id, order]]), getTotalPrice: () => 100 };
+    const readIntent = vi.fn().mockResolvedValue({
+      id: 'intent-ref', idempotencyKey: 'key', status: 'BLOCKED',
+      originActorKey: mocks.actor.actorKey, originDeviceRef: mocks.actor.deviceRef,
+      originTenantOpaqueId: tenant.opaqueId, originTenantDatabaseName: tenant.databaseName,
+      requestPayload: {
+        sale: { local_sale_id: order.id, customer_name: 'Cliente de prueba', discount_total: 10, total: 90 },
+        items: [{ id: 'snapshot-line', quantity: 1, product_name: 'Producto de prueba', unit_price: 100,
+          line_total: 90, discount_amount: 10, discount: { reason: 'Motivo libre' } }],
+        payments: [{ id: 'payment', method: 'cash', amount: 90 }]
+      }
+    });
+    mocks.table.mockReturnValue({ get: readIntent });
+
+    render(<OrderSummary {...props} />);
+    expect(await screen.findByText('Cliente Cliente de prueba')).toBeInTheDocument();
+    expect(screen.getByText(/Motivo libre/)).toBeInTheDocument();
+    expect(screen.getByText('Total protegido')).toHaveTextContent('$90');
+    expect(screen.getByText('attempt-ref')).toBeInTheDocument();
+    expect(screen.getByText('intent-ref')).toBeInTheDocument();
+    expect(screen.queryByText('Stale cart line')).not.toBeInTheDocument();
+    expect(readIntent).toHaveBeenCalledWith('intent-ref');
   });
 
   it.each([['desktop', false], ['mobile', true]])(

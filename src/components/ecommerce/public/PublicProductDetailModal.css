@@ -291,3 +291,7 @@
     scroll-behavior: auto;
   }
 }
+
+.public-product-detail__pharmacy { display: grid; gap: 0.5rem; margin: 0.75rem 0; }
+.public-product-detail__pharmacy dt { font-weight: 600; }
+.public-product-detail__pharmacy dd { margin: 0; overflow-wrap: anywhere; }

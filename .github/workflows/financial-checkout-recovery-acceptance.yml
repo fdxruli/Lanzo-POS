@@ -5,8 +5,11 @@ on:
       - '.github/workflows/financial-checkout-recovery-acceptance.yml'
       - 'src/components/pos/**'
       - 'scripts/qa/financial-checkout/**'
+      - 'supabase/tests/fixtures/loy-r3/**'
       - 'src/hooks/pos/**'
       - 'src/services/financial/**'
+      - 'src/services/ecommerce/**'
+      - 'src/services/customers/**'
       - 'src/services/cash/**'
       - 'src/services/sales/**'
       - 'src/services/reports/productStats.js'
@@ -32,11 +35,26 @@ on:
       - 'scripts/supabase/pharmacy_stage3_deferred_pg_regression.py'
       - 'supabase/tests/fixtures/pharmacy-stage3-current-financial/**'
       - 'supabase/tests/loy_00_2_cloud_cashier_customer_identity_test.sql'
+      - 'supabase/tests/loy_fix_prod_checkout_writer_test.sql'
+      - 'supabase/tests/loy_credit_allocation_reversal_test.sql'
+      - 'supabase/tests/loy_residual_reservation_sale_test.sql'
+      - 'supabase/tests/fixtures/loy-credit-reversal/**'
+      - 'supabase/tests/loy_residual_ecommerce_reservation_sync.sql'
+      - 'supabase/tests/loy_residual_reservation_race.sql'
+      - 'supabase/tests/fixtures/loy-residual/**'
+      - 'scripts/supabase/loy-residual-reservation-pg.py'
+      - 'scripts/supabase/run-pharmacy-ecommerce-f02-postgres.mjs'
+      - 'supabase/tests/fixtures/pharmacy-ecommerce-f02/**'
+      - 'scripts/supabase/run-pos-sales-snapshot-serialization-postgres.mjs'
+      - 'supabase/tests/fixtures/pos-sales-snapshot-serialization/**'
+      - 'src/services/backup/portableDataTransfer.js'
+      - 'src/services/backup/__tests__/portableDataTransfer.cloud.test.js'
       - 'supabase/migrations/**'
   workflow_dispatch:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   local-integration:
@@ -61,8 +79,26 @@ jobs:
           printf '%s\n' "$CANDIDATE" > acceptance/sha.txt
           npm exec -- vitest run --reporter=json --outputFile=acceptance/local-integration.json \
             src/components/pos/__tests__/PosPageContent.ecommerce.test.jsx \
+            src/components/pos/__tests__/PosModals.prescriptionCheckoutClose.test.jsx \
+            src/components/pos/__tests__/PrescriptionModal.checkoutValidation.test.jsx \
+            src/components/pos/__tests__/EcommercePosConversionPanel.test.jsx \
+            src/components/common/__tests__/PaymentModal.test.jsx \
+            src/pages/__tests__/CajaPage.cashCloseRouting.test.jsx \
+            src/components/customers/__tests__/PurchaseHistoryModal.allocations.test.jsx \
             src/hooks/pos/__tests__/useActiveOrders.checkoutLock.test.js \
+            src/components/common/__tests__/PosApplicationBootstrap.coldAppImport.test.jsx \
+            src/hooks/pos/__tests__/useEcommercePosCheckoutGate.singleFlight.test.jsx \
+            src/hooks/pos/__tests__/useEcommercePosCheckoutGate.reservationContext.test.jsx \
+            src/hooks/pos/__tests__/useEcommercePosCheckoutSingleFlight.test.jsx \
+            src/hooks/pos/__tests__/checkoutUnmountRecovery.test.jsx \
             src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
+            src/services/ecommerce/__tests__/ecommercePosDraftService.test.js \
+            src/services/ecommerce/__tests__/ecommercePosDraftConfigurationDisplay.test.js \
+            src/services/ecommerce/__tests__/installEcommercePosActiveOrderGuards.test.js \
+            src/services/ecommerce/__tests__/ecommercePosConversionService.test.js \
+            src/services/ecommerce/__tests__/ecommercePosConversionRecoveryRelease.test.js \
+            src/services/ecommerce/__tests__/ecommercePosExpiredReservationRecovery.test.js \
+            src/services/customers/__tests__/customerRepository.indexeddb.integration.test.jsx \
             src/services/cash/cashLocalRepository.test.js \
             src/services/sales/__tests__/localCommitBoundary.test.js \
             src/services/__test__/sales/cancelSaleCore.test.js \
@@ -99,7 +135,7 @@ jobs:
 
   postgres-fixture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:17.6
@@ -152,15 +188,150 @@ jobs:
           exec docker exec -i "$POSTGRES_SERVICE" psql -U postgres "${args[@]}"
           SH
           chmod +x "$PSQL_BIN"
-          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture
           npm ci
+          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod --loy-credit-refund --loy-fix-r2 --loy-reservation-conversion
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - name: Detect pharmacy ecommerce F02 contract changes
+        id: pharmacy_ecommerce_f02_contract
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
+          if grep -Eq '^(supabase/migrations/20261203195717_pharmacy_catalog_f02_labs\.sql|supabase/migrations/20261204120000_pharmacy_catalog_f02_cloud_export_ecommerce_closeout\.sql|supabase/tests/fixtures/pharmacy-ecommerce-f02/|scripts/supabase/run-pharmacy-ecommerce-f02-postgres\.mjs|scripts/supabase/pharmacy-catalog-f02-(contract|portability|public-details)\.node-test\.mjs|src/services/ecommerce/)' <<< "$files"; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Apply and exercise the complete pharmacy F02 contract on PostgreSQL 17.6
+        if: github.event_name == 'workflow_dispatch' || steps.pharmacy_ecommerce_f02_contract.outputs.changed == 'true'
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          PHARMACY_F02_EVIDENCE_DIR: ${{ runner.temp }}/checkout-postgres/pharmacy-ecommerce-f02
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          mkdir -p "$PHARMACY_F02_EVIDENCE_DIR"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres pharmacy_ecommerce_f02
+          node scripts/supabase/run-pharmacy-ecommerce-f02-postgres.mjs
+      - name: Apply and exercise the sales snapshot serialization fix on PostgreSQL 17.6
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          POS_SNAPSHOT_EVIDENCE_DIR: ${{ runner.temp }}/checkout-postgres/pos-sales-snapshot-serialization
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres pos_sales_snapshot_serialization
+          node scripts/supabase/run-pos-sales-snapshot-serialization-postgres.mjs
+          npm exec -- vitest run src/services/backup/__tests__/portableDataTransfer.cloud.test.js
+      - name: Install Chromium for integrated credit refund acceptance
+        env:
+          FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
+        run: |
+          npm install --prefix "$RUNNER_TEMP/financial-playwright" playwright@1.56.1
+          "$RUNNER_TEMP/financial-playwright/node_modules/.bin/playwright" install --with-deps chromium
+          export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
+          echo "FINANCIAL_QA_PLAYWRIGHT=$FINANCIAL_QA_PLAYWRIGHT" >> "$GITHUB_ENV"
+          echo "FINANCIAL_QA_CHROMIUM=$FINANCIAL_QA_CHROMIUM" >> "$GITHUB_ENV"
+      - name: Checkout the pre-PR-639 BASE for the retained bootstrap reproduction
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: e0c97ca104b1ea28136d0288a193128ab3c0f711
+          path: loy-pre639-base
+          persist-credentials: false
+      - name: Reproduce the bootstrap defect before PR 639
+        if: github.event_name == 'pull_request'
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: loy_r6_causal_base
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/loy-r6-bootstrap-base
+          FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
+        run: |
+          set -euo pipefail
+          test "$(git -C loy-pre639-base rev-parse HEAD)" = e0c97ca104b1ea28136d0288a193128ab3c0f711
+          ln -s "$GITHUB_WORKSPACE/node_modules" loy-pre639-base/node_modules
+          cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-pre639-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-pre639-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r6_causal_base
+          export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
+          cd loy-pre639-base
+          env -u CANDIDATE LOY_R6_CAUSAL_ONLY=true node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r6-bootstrap-base-reproduction.json`, "utf8")); if (evidence.status !== "PASS" || evidence.steps.length !== 1 || evidence.bootstrap?.installerMarkedInstalledBeforeGrant !== true || evidence.bootstrap?.guardSetterRejectedBeforeGrant !== true || evidence.bootstrap?.guardInstalledAfterGrant !== false || evidence.steps[0]?.modalVisible !== true || evidence.steps[0]?.beginCalls !== 0) process.exit(1);'
+      - name: Checkout immutable pre-LOY-FIX-R7 historical BASE
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: aed5f91c07af211275d84c413625ca6ef1e09e63
+          path: loy-r7-historical-base
+          persist-credentials: false
+      - name: Reproduce the false ownership warning on pre-LOY-FIX-R7 historical BASE
+        if: github.event_name == 'pull_request'
+        env:
+          LOY_R7_HISTORICAL_BASE_SHA: aed5f91c07af211275d84c413625ca6ef1e09e63
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: loy_r7_causal_base
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/loy-r7-historical-base
+          FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
+        run: |
+          set -euo pipefail
+          test "$(git -C loy-r7-historical-base rev-parse HEAD)" = "$LOY_R7_HISTORICAL_BASE_SHA"
+          ln -s "$GITHUB_WORKSPACE/node_modules" loy-r7-historical-base/node_modules
+          cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-r7-historical-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-r7-historical-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r7_causal_base
+          export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
+          cd loy-r7-historical-base
+          env -u CANDIDATE LOY_R7_CAUSAL_ONLY=true node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r7-historical-base-reproduction.json`, "utf8")); const step = evidence.steps?.[0]; if (evidence.status !== "PASS" || evidence.revision?.role !== "HISTORICAL_BASE" || evidence.revision?.sha !== process.env.LOY_R7_HISTORICAL_BASE_SHA || evidence.steps.length !== 1 || evidence.bootstrap?.tenantStatusBeforeRuntimeImport !== "locked" || evidence.bootstrap?.guardInstalledAfterGrant !== true || !/Iniciando cobro…/.test(step?.acquisitionPending?.visiblePanel || "") || !/Revisión necesaria/.test(step?.acquisitionPending?.visiblePanel || "") || step?.afterReservation?.modalVisible !== true || step?.afterReservation?.sql?.status !== "reserved") process.exit(1);'
+      - name: Recover committed credit refunds through the real browser and PostgreSQL receipt
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pr338_integrated_fixture
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          CREDIT_REFUND_QA_OUTPUT: ${{ runner.temp }}/checkout-postgres/credit-refund-browser
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          mkdir -p "$CREDIT_REFUND_QA_OUTPUT"
+          node scripts/qa/financial-checkout/credit-refund/browser.mjs
+      - name: Run the real POS, ecommerce lifecycle and protocol-1 FIN01 against PostgreSQL
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pr338_integrated_fixture
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/loy-r4-ecommerce-pos
+          FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r4-ecommerce-pos.json`, "utf8")); if (evidence.status !== "PASS") process.exit(1);'
       - name: Verify Shadow admission, compensation and causal replay in PostgreSQL 17
         env:
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}
         run: |
+          set -euo pipefail
           docker exec "$POSTGRES_SERVICE" createdb -U postgres fin01_cert_shadow
           node scripts/fin01/run-shadow-replication-tests.mjs --isolated-fixture | tee "$RUNNER_TEMP/checkout-postgres/shadow-acceptance.log"
       - name: Execute LOY-00.3 reporting RPC in isolated PostgreSQL 17
@@ -170,6 +341,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           python3 scripts/supabase/pharmacy_stage3_deferred_pg_regression.py \
             --isolated-fixture --current-financial --far-001-reports --loy-00-3-only
+      - name: Verify ecommerce reservation catalog events in isolated PostgreSQL 17
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres loy_residual_reservation
+          python3 scripts/supabase/loy-residual-reservation-pg.py --race docker exec -i "$POSTGRES_SERVICE" psql -U postgres -d loy_residual_reservation | tee "$RUNNER_TEMP/checkout-postgres/reservation-catalog-sync.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

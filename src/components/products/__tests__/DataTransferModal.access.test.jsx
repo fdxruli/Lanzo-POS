@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   capture: vi.fn(), assertCurrent: vi.fn(), loadData: vi.fn(),
-  buildReport: vi.fn(), download: vi.fn(), showMessage: vi.fn(), downloadInventory: vi.fn()
+  buildReport: vi.fn(), download: vi.fn(), showMessage: vi.fn(), downloadInventory: vi.fn(),
+  showConfirm: vi.fn(), previewCsv: vi.fn(), processCsv: vi.fn()
 }));
 
 vi.mock('../../../services/auth/useSettingsAccess', () => ({
@@ -21,17 +22,19 @@ vi.mock('../../../hooks/useDismissibleHistoryLayer', () => ({
   useDismissibleHistoryLayer: () => vi.fn()
 }));
 vi.mock('../../../services/dataTransfer', () => ({
-  downloadInventorySmart: mocks.downloadInventory, processImport: vi.fn(), previewProductCsvImport: vi.fn(),
+  downloadInventorySmart: mocks.downloadInventory, processImport: mocks.processCsv, previewProductCsvImport: mocks.previewCsv,
   downloadFile: mocks.download, buildPharmacyReport: mocks.buildReport, downloadTemplate: vi.fn()
 }));
 vi.mock('../../../services/database', () => ({
   loadData: mocks.loadData, STORES: { SALES: 'sales' }
 }));
 vi.mock('../../../services/utils', () => ({
-  showConfirmModal: vi.fn(), showMessageModal: mocks.showMessage
+  showConfirmModal: mocks.showConfirm, showMessageModal: mocks.showMessage
 }));
 
 import DataTransferModal from '../DataTransferModal';
+import { getCatalogImportOperation, reserveCatalogImportConfirmation } from '../../../services/backup/catalogImportOperation';
+import { getAdminUpdateDraftBlockReason } from '../../../pwa/adminUpdateSafety';
 
 const mount = (allowSalesExport = true) => render(
   <DataTransferModal show allowInventory allowSalesExport={allowSalesExport}
@@ -93,6 +96,50 @@ describe('DataTransferModal: visibilidad y descarga autorizada de farmacia', () 
     await act(async () => { resolveRead([{ id: 'sal-1' }]); await Promise.resolve(); });
     expect(mocks.buildReport).not.toHaveBeenCalled();
     expect(mocks.download).not.toHaveBeenCalled();
+  });
+
+  it('aborts an unconfirmed CSV import when its modal closes without acquiring operation blockers', async () => {
+    mocks.previewCsv.mockResolvedValue({
+      reviewToken: 'csv-review',
+      errors: [],
+      summary: {
+        create: 1,
+        update: 0,
+        duplicates: 0,
+        conflicts: 0,
+        rejected: 0,
+        categoriesCreated: 0,
+        initialInventoryProducts: 1
+      }
+    });
+    mocks.showConfirm.mockImplementation((_message, options) => new Promise((resolve) => {
+      options.signal.addEventListener('abort', () => resolve(false), { once: true });
+    }));
+    const view = mount();
+    fireEvent.click(screen.getByRole('button', { name: /Importar CSV/i }));
+    fireEvent.change(screen.getByLabelText(/Seleccionar Archivo CSV/), {
+      target: { files: [new File(['name,price\nProducto,10'], 'catalogo.csv', { type: 'text/csv' })] }
+    });
+    await screen.findByText(/Revisión de catalogo\.csv/);
+    fireEvent.click(screen.getByRole('button', { name: 'Importar datos válidos' }));
+    await waitFor(() => expect(mocks.showConfirm).toHaveBeenCalledOnce());
+
+    expect(getCatalogImportOperation()).toBeNull();
+    expect(getAdminUpdateDraftBlockReason()).toBeNull();
+    const { signal } = mocks.showConfirm.mock.calls[0][1];
+    view.rerender(
+      <DataTransferModal show={false} allowInventory allowSalesExport onClose={vi.fn()} onRefresh={vi.fn()} />
+    );
+
+    await waitFor(() => expect(signal.aborted).toBe(true));
+    await waitFor(() => {
+      const reservation = reserveCatalogImportConfirmation();
+      expect(reservation).toBeTruthy();
+      reservation?.release();
+    });
+    expect(getCatalogImportOperation()).toBeNull();
+    expect(getAdminUpdateDraftBlockReason()).toBeNull();
+    expect(mocks.processCsv).not.toHaveBeenCalled();
   });
 
   it('lectura local válida vacía: no descarga y no confunde el dispositivo con todo el negocio', async () => {

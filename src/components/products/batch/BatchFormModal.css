@@ -1,586 +1,318 @@
-/* src/components/products/batch/BatchFormModal.css */
-
-.batch-modal-wrapper {
+.batch-form-modal-overlay .batch-modal-wrapper {
   width: 100%;
-  max-width: 900px !important; /* Aprovechamos más pantalla en Desktop */
-  max-height: 90vh;
+  max-width: 900px;
+  max-height: 100%;
+  min-height: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  padding: 0 !important;
   overflow: hidden;
-  background-color: var(--ui-bg-surface);
+  background: var(--ui-bg-surface);
   border: 1px solid var(--ui-border-color);
   border-radius: var(--ui-radius-md);
   box-shadow: var(--ui-shadow-lg);
 }
 
-/* --- HEADER --- */
-.batch-modal-header {
-  padding: 20px 24px;
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--ui-border-color);
+.batch-form-modal-overlay .batch-modal-header {
   display: flex;
-  justify-content: space-between;
+  flex: 0 0 auto;
   align-items: flex-start;
-  background-color: var(--ui-bg-surface);
+  justify-content: space-between;
+  gap: 1rem;
+  min-width: 0;
+  padding: 1rem 1.25rem;
+  background: var(--ui-bg-surface);
+  border-bottom: 1px solid var(--ui-border-color);
 }
 
-.batch-modal-header-info {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.batch-modal-header h2 {
-  margin: 0;
-  font-size: 1.4rem;
-  font-weight: 700;
-  color: var(--ui-text-strong);
+.batch-form-modal-overlay .batch-modal-header-info { min-width: 0; }
+.batch-form-modal-overlay .batch-modal-header h2 {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-
-.batch-modal-subtitle {
+  gap: 0.55rem;
   margin: 0;
+  color: var(--ui-text-strong);
+  font-size: 1.2rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.batch-form-modal-overlay .batch-modal-header h2 svg { flex: 0 0 auto; color: var(--ui-color-primary); }
+.batch-form-modal-overlay .batch-modal-subtitle {
+  margin: 0.25rem 0 0;
   color: var(--ui-text-muted);
-  font-size: 0.95rem;
+  font-size: 0.86rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
+.batch-form-modal-overlay .batch-modal-subtitle strong { color: var(--ui-text-strong); }
 
-.batch-modal-subtitle strong {
-  color: var(--ui-color-primary);
-}
-
-.btn-close-modal {
+.batch-form-modal-overlay .btn-close-modal {
+  display: grid;
+  flex: 0 0 44px;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -0.2rem -0.35rem 0 0;
+  padding: 0;
+  color: var(--ui-text-muted);
   background: transparent;
-  border: none;
-  color: var(--ui-text-muted);
-  cursor: pointer;
-  padding: 4px;
+  border: 0;
   border-radius: var(--ui-radius-sm);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background-color var(--ui-transition), color var(--ui-transition), box-shadow var(--ui-transition);
-}
-
-.btn-close-modal:hover {
-  background-color: var(--ui-bg-muted);
-  color: var(--ui-text-danger);
-}
-
-.btn-close-modal:focus-visible,
-.batch-link-button:focus-visible,
-.caja-payment-toggle:focus-within {
-  outline: none;
-  box-shadow: var(--ui-shadow-focus-primary);
-}
-
-/* --- FORM AREA --- */
-.batch-form-scroll-area {
-  flex: 1;
-  overflow-y: auto;
-  padding: 24px;
-}
-
-/* Scrollbar personalizada */
-.batch-form-scroll-area::-webkit-scrollbar {
-  width: 6px;
-}
-.batch-form-scroll-area::-webkit-scrollbar-track {
-  background: transparent;
-}
-.batch-form-scroll-area::-webkit-scrollbar-thumb {
-  background: var(--ui-border-color);
-  border-radius: 10px;
-}
-
-/* Grilla Responsiva */
-.batch-form-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 20px;
-  align-items: start;
-}
-
-.col-span-full {
-  grid-column: 1 / -1;
-}
-
-.field-with-icon label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  color: var(--ui-text-strong);
-  margin-bottom: 6px;
-}
-
-.price-cost-group {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  background-color: var(--ui-bg-muted);
-  padding: 16px;
-  border-radius: 10px;
-  border: 1px solid var(--ui-border-color);
-}
-
-[data-theme="dark"] .price-cost-group {
-  background-color: color-mix(in srgb, var(--ui-bg-muted) 72%, transparent);
-}
-
-/* --- TOGGLE CAJA --- */
-.caja-payment-toggle {
-  margin-top: 8px;
-  padding: 16px;
-  background-color: var(--ui-bg-surface);
-  border: 2px solid var(--ui-border-color);
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
   cursor: pointer;
-  transition: background-color var(--ui-transition), border-color var(--ui-transition), box-shadow var(--ui-transition);
 }
-
-.caja-payment-toggle.active {
-  background-color: var(--ui-bg-info-soft);
-  border-color: var(--ui-color-primary);
+.batch-form-modal-overlay .btn-close-modal:hover { color: var(--ui-text-danger); background: var(--ui-bg-muted); }
+.batch-form-modal-overlay :is(button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--ui-focus-color, var(--ui-color-primary));
+  outline-offset: 2px;
 }
+.batch-form-modal-overlay :is(button, input, textarea, select):disabled { cursor: not-allowed; }
 
-.caja-payment-toggle.active label {
-  color: var(--ui-color-primary);
-  font-weight: 600;
-}
-
-.caja-payment-toggle input[type="checkbox"] {
-  width: 20px;
-  height: 20px;
-  cursor: pointer;
-  accent-color: var(--ui-color-primary);
-}
-
-.caja-payment-toggle label {
-  font-size: 1.05rem;
-  margin: 0;
-  cursor: pointer;
-  user-select: none;
+.batch-form-modal-overlay .batch-modal-form {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ui-text-strong);
-}
-
-/* --- FOOTER --- */
-.batch-footer-fixed {
-  flex-shrink: 0;
-  padding: 16px 24px;
-  padding-bottom: max(16px, var(--safe-area-bottom));
-  background-color: var(--ui-bg-surface);
-  border-top: 1px solid var(--ui-border-color);
-}
-
-.batch-footer-actions {
-  display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: 12px;
-  width: 100%;
-}
-
-.batch-footer-actions .btn {
-  width: 100%;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 16px;
-  font-weight: 600;
-  box-sizing: border-box;
-}
-
-.batch-modal-form {
-  display: flex;
-  flex: 1;
+  min-width: 0;
   min-height: 0;
-  flex-direction: column;
 }
-
-.batch-form-field--compact {
-  margin-bottom: 0;
+.batch-form-modal-overlay .batch-form-scroll-area {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 1.1rem 1.25rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-padding-block: 0.75rem;
 }
-
-.batch-form-field--spaced {
-  margin-bottom: 12px;
+.batch-form-modal-overlay .batch-form-scroll-area::-webkit-scrollbar { width: 6px; }
+.batch-form-modal-overlay .batch-form-scroll-area::-webkit-scrollbar-track { background: transparent; }
+.batch-form-modal-overlay .batch-form-scroll-area::-webkit-scrollbar-thumb {
+  background: var(--ui-border-color);
+  border-radius: 999px;
 }
-
-.batch-update-price-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
+.batch-form-modal-overlay .batch-form-sections { display: grid; gap: 0.8rem; min-width: 0; }
+.batch-form-modal-overlay .batch-form-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.8rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.9rem;
+  color: var(--ui-text);
+  border: 1px solid var(--ui-border-color);
+  border-radius: 0.7rem;
 }
-
-.batch-update-price-checkbox {
-  width: 16px;
-  height: 16px;
-  cursor: pointer;
-  accent-color: var(--ui-color-primary);
+.batch-form-modal-overlay .batch-form-section > legend {
+  max-width: 100%;
+  padding: 0 0.35rem;
+  color: var(--ui-text-strong);
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.35;
 }
-
-.batch-update-price-label {
+.batch-form-modal-overlay .batch-form-section .form-group { min-width: 0; margin: 0; }
+.batch-form-modal-overlay .batch-form-section > .form-group { margin: 0; }
+.batch-form-modal-overlay .batch-form-section-note,
+.batch-form-modal-overlay .batch-payment-section > p {
   margin: 0;
   color: var(--ui-text-muted);
-  font-size: 0.9rem;
-  cursor: pointer;
+  font-size: 0.82rem;
+  line-height: 1.5;
 }
-
-.batch-expiration-panel {
-  grid-template-columns: 1fr;
-}
-
-.batch-expiration-panel--warning {
-  background-color: var(--ui-bg-warning-soft);
-  border-color: var(--ui-border-warning);
-}
-
-.batch-expiration-title {
-  margin: 0 0 12px;
-  color: var(--ui-text-warning);
-  font-size: 0.95rem;
-  font-weight: 700;
-}
-
-.batch-required-label {
-  color: var(--ui-text-danger) !important;
-  font-weight: 700 !important;
-}
-
-.batch-required-input {
-  background-color: var(--ui-bg-danger-soft);
-  border-color: var(--ui-border-danger);
-}
-
-.batch-required-help {
-  display: block;
-  margin-top: 4px;
-  color: var(--ui-text-danger);
-  font-size: 0.8rem;
-}
-
-.batch-shelf-life-info {
-  padding: 12px;
-  background-color: var(--ui-bg-success-soft);
-  border: 1px solid var(--ui-border-success);
-  border-radius: 8px;
-}
-
-.batch-shelf-life-title {
-  color: var(--ui-text-success);
-  font-size: 0.9rem;
+.batch-form-modal-overlay .batch-form-section .form-group label,
+.batch-form-modal-overlay .batch-product-price__editor > label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0.35rem;
+  color: var(--ui-text-strong);
+  font-size: 0.85rem;
   font-weight: 600;
+  line-height: 1.4;
 }
-
-.batch-manual-expiry-help {
+.batch-form-modal-overlay .batch-form-section .form-group small,
+.batch-form-modal-overlay .batch-product-price small {
   display: block;
-  margin-top: 4px;
-  color: var(--ui-text-warning);
-  font-size: 0.8rem;
+  margin-top: 0.3rem;
+  color: var(--ui-text-muted);
+  font-size: 0.76rem;
+  line-height: 1.45;
 }
+.batch-form-modal-overlay .batch-form-section .form-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  box-sizing: border-box;
+  font-size: 16px;
+}
+.batch-form-modal-overlay .batch-form-section textarea.form-input { min-height: 5rem; resize: vertical; }
+.batch-form-modal-overlay .batch-form-fields-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.8rem; min-width: 0; }
+.batch-form-modal-overlay .batch-form-fields-grid > * { min-width: 0; }
+.batch-form-modal-overlay .batch-form-section .form-group.batch-form-field--compact { margin: 0; }
 
-.batch-link-button {
-  padding: 6px 0 0;
+.batch-form-modal-overlay .batch-stock-field { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.batch-form-modal-overlay .batch-stock-input { font-weight: 700; font-variant-numeric: tabular-nums; }
+.batch-form-modal-overlay .batch-stock-unit { flex: 0 0 auto; color: var(--ui-text-muted); font-size: 0.85rem; }
+
+.batch-form-modal-overlay .batch-product-price {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.35rem;
+  color: var(--ui-text-strong);
+}
+.batch-form-modal-overlay .batch-product-price > span { color: var(--ui-text-muted); font-size: 0.85rem; font-weight: 600; }
+.batch-form-modal-overlay .batch-product-price strong { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.batch-form-modal-overlay .batch-product-price__summary,
+.batch-form-modal-overlay .batch-product-price__input { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+.batch-form-modal-overlay .batch-product-price__editor { display: flex; min-width: 0; flex-direction: column; gap: 0.35rem; }
+.batch-form-modal-overlay .batch-product-price__input > span { font-size: 1.05rem; font-weight: 700; }
+.batch-form-modal-overlay .batch-product-price__input input { min-width: 0; }
+.batch-form-modal-overlay .batch-product-price__change {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.55rem 0.7rem;
+  background: var(--ui-bg-info-soft);
+  border-inline-start: 3px solid var(--ui-color-primary);
+}
+.batch-form-modal-overlay .batch-product-price__change span { color: var(--ui-text-muted); font-size: 0.78rem; }
+.batch-form-modal-overlay .batch-link-button {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0.35rem 0.35rem 0.35rem 0;
   color: var(--ui-color-primary);
-  background: none;
+  background: transparent;
   border: 0;
   border-radius: var(--ui-radius-xs);
   font: inherit;
   font-size: 0.82rem;
+  font-weight: 600;
   text-decoration: underline;
+  text-underline-offset: 0.15em;
   cursor: pointer;
 }
 
-.batch-stock-input {
-  font-size: 1.25rem;
-  font-weight: 700;
-}
-
-.batch-secondary-save-button {
-  background-color: var(--ui-color-secondary);
-}
-
-/* UI.6 responsive hardening */
-.batch-modal-wrapper,
-.batch-modal-form,
-.batch-modal-header-info,
-.batch-form-grid,
-.batch-update-price-row,
-.batch-update-price-label {
+.batch-form-modal-overlay .batch-form-section--expiry { background: var(--ui-bg-warning-soft); border-color: var(--ui-border-warning); }
+.batch-form-modal-overlay .batch-shelf-life-info {
+  display: grid;
+  justify-items: start;
+  gap: 0.35rem;
   min-width: 0;
+  padding: 0.75rem;
+  background: var(--ui-bg-surface);
+  border: 1px solid var(--ui-border-color);
+  border-radius: 0.55rem;
 }
+.batch-form-modal-overlay .batch-shelf-life-title { margin: 0; color: var(--ui-text-strong); font-size: 0.84rem; line-height: 1.45; }
+.batch-form-modal-overlay .batch-shelf-life-info > label { margin: 0; color: var(--ui-text-strong); font-size: 0.85rem; font-weight: 600; }
 
-.batch-modal-wrapper {
-  max-height: calc(100dvh - 2rem);
-}
-
-.batch-modal-header {
-  gap: 16px;
-}
-
-.batch-form-scroll-area {
-  min-height: 0;
-  -webkit-overflow-scrolling: touch;
-}
-
-.price-cost-group {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.batch-update-price-label,
-.caja-payment-toggle label {
-  overflow-wrap: anywhere;
-}
-
-/* --- MEDIA QUERIES (Desktop) --- */
-@media (min-width: 768px) {
-  .batch-form-grid {
-    grid-template-columns: repeat(2, 1fr);
-    gap: 24px;
-  }
-
-  .batch-footer-actions {
-    flex-direction: row;
-    justify-content: flex-end;
-    gap: 16px;
-    max-width: 640px;
-    margin-left: auto;
-  }
-
-  .batch-footer-actions .btn {
-    width: auto;
-    flex: 1;
-    max-width: 210px;
-    white-space: nowrap;
-  }
-}
-
-@media (max-width: 640px) {
-  .batch-modal-wrapper {
-    width: min(100%, calc(100vw - 1rem));
-    max-height: calc(100dvh - 1rem);
-  }
-
-  .batch-modal-header {
-    padding: 16px;
-  }
-
-  .batch-form-scroll-area {
-    padding: 16px;
-  }
-
-  .price-cost-group {
-    grid-template-columns: 1fr;
-    padding: 12px;
-  }
-
-  .caja-payment-toggle {
-    align-items: flex-start;
-  }
-
-  .batch-footer-fixed {
-    padding: 12px 16px max(12px, var(--safe-area-bottom));
-  }
-
-  .batch-footer-actions .btn {
-    min-height: 44px;
-    white-space: normal;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .btn-close-modal,
-  .caja-payment-toggle {
-    transition: none;
-  }
-}
-
-.batch-product-price {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  color: var(--ui-text-strong);
-}
-
-.batch-product-price span,
-.batch-product-price small {
-  color: var(--ui-text-muted);
-}
-
-.batch-product-price strong {
-  font-size: 1.1rem;
-}
-
-.batch-product-price__summary,
-.batch-product-price__input {
+.batch-form-modal-overlay .caja-payment-toggle {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 0.7rem;
+  min-height: 48px;
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  color: var(--ui-text-strong);
+  background: var(--ui-bg-surface);
+  border: 1px solid var(--ui-border-color);
+  border-radius: 0.55rem;
+  cursor: pointer;
 }
-
-.batch-product-price__editor {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.batch-form-modal-overlay .caja-payment-toggle.active { background: var(--ui-bg-info-soft); border-color: var(--ui-color-primary); }
+.batch-form-modal-overlay .caja-payment-toggle input[type="checkbox"] {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--ui-color-primary);
 }
+.batch-form-modal-overlay .caja-payment-toggle svg { flex: 0 0 auto; color: var(--ui-color-primary); }
+.batch-form-modal-overlay .caja-payment-toggle span { min-width: 0; font-size: 0.88rem; line-height: 1.4; }
 
-.batch-product-price__editor label {
-  font-weight: 600;
+.batch-form-modal-overlay .batch-footer-fixed {
+  flex: 0 0 auto;
+  padding: 0.75rem 1.25rem;
+  background: var(--ui-bg-surface);
+  border-top: 1px solid var(--ui-border-color);
 }
-
-.batch-product-price__input span {
-  font-size: 1.1rem;
-  font-weight: 700;
-}
-
-.batch-product-price__input input {
+.batch-form-modal-overlay .batch-saving-status { margin: 0 0 0.45rem; color: var(--ui-text-muted); font-size: 0.8rem; }
+.batch-form-modal-overlay .batch-footer-actions { display: flex; justify-content: flex-end; gap: 0.55rem; min-width: 0; }
+.batch-form-modal-overlay .batch-footer-actions .btn {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
   min-width: 0;
+  min-height: 44px;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.83rem;
+  font-weight: 600;
+  white-space: normal;
+}
+.batch-form-modal-overlay .batch-footer-actions .btn-primary { order: 3; }
+.batch-form-modal-overlay .batch-footer-actions .btn-cancel { order: 2; }
+.batch-form-modal-overlay .batch-footer-actions .batch-secondary-save-button { order: 1; }
+
+@media (min-width: 640px) {
+  .batch-form-modal-overlay .batch-form-sections { gap: 0.9rem; }
+  .batch-form-modal-overlay .batch-form-section { padding: 1rem; }
+  .batch-form-modal-overlay .batch-form-fields-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+  .batch-form-modal-overlay .batch-form-fields-grid--prices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-.batch-product-price__change {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px;
-  border-left: 3px solid var(--ui-color-primary);
-  background: var(--ui-bg-info-soft);
+@media (max-width: 639px) {
+  .batch-form-modal-overlay .batch-modal-header { padding: 0.7rem 0.85rem; }
+  .batch-form-modal-overlay .batch-modal-header h2 { font-size: 1.05rem; }
+  .batch-form-modal-overlay .batch-form-scroll-area { padding: 0.75rem 0.85rem; }
+  .batch-form-modal-overlay .batch-form-section { gap: 0.7rem; padding: 0.7rem; }
+  .batch-form-modal-overlay .batch-footer-fixed { padding: 0.6rem 0.85rem; }
+  .batch-form-modal-overlay .batch-footer-actions { flex-direction: column-reverse; gap: 0.4rem; }
+  .batch-form-modal-overlay .batch-footer-actions .btn { width: 100%; flex: 0 0 auto; }
+  .batch-form-modal-overlay .batch-footer-actions .btn-primary,
+  .batch-form-modal-overlay .batch-footer-actions .btn-cancel,
+  .batch-form-modal-overlay .batch-footer-actions .batch-secondary-save-button { order: initial; }
 }
 
-/* Apparel-only sizing: keep the dialog inside the overlay's safe-area box. */
+/* Apparel keeps its compact specialist layout inside the safe-area box. */
 .ui-modal.batch-form-modal-overlay--apparel {
   --apparel-modal-inset-top: max(var(--ui-space-md, 24px), var(--safe-area-top, 0px));
   --apparel-modal-inset-right: max(var(--ui-space-md, 24px), var(--safe-area-right, 0px));
   --apparel-modal-inset-bottom: max(var(--ui-space-md, 24px), var(--safe-area-bottom, 0px));
   --apparel-modal-inset-left: max(var(--ui-space-md, 24px), var(--safe-area-left, 0px));
   align-items: center;
-  padding: var(--apparel-modal-inset-top) var(--apparel-modal-inset-right)
-    var(--apparel-modal-inset-bottom) var(--apparel-modal-inset-left);
+  padding: var(--apparel-modal-inset-top) var(--apparel-modal-inset-right) var(--apparel-modal-inset-bottom) var(--apparel-modal-inset-left);
 }
-
 .batch-form-modal-overlay--apparel .batch-modal-wrapper--apparel {
   min-height: 0;
   max-height: calc(100dvh - var(--apparel-modal-inset-top) - var(--apparel-modal-inset-bottom));
 }
+.batch-form-modal-overlay--apparel .batch-form-scroll-area { scroll-padding-block: 0.75rem; }
 
-.batch-form-modal-overlay--apparel .batch-modal-header-info {
-  min-width: 0;
-}
-
-.batch-form-modal-overlay--apparel .batch-modal-header h2 {
-  min-width: 0;
-  font-size: 1.2rem;
-  overflow-wrap: anywhere;
-}
-
-.batch-form-modal-overlay--apparel .btn-close-modal {
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  padding: 0;
-}
-
-.batch-form-modal-overlay--apparel .batch-form-scroll-area {
-  overscroll-behavior: contain;
-  scroll-padding-block: 12px;
-}
-
-.batch-form-modal-overlay--apparel .batch-form-scroll-area input:not([type="checkbox"]),
-.batch-form-modal-overlay--apparel .batch-form-scroll-area select,
-.batch-form-modal-overlay--apparel .batch-form-scroll-area textarea {
-  min-height: 44px;
-  font-size: 16px;
-}
-
-.batch-form-modal-overlay--apparel .batch-footer-fixed {
-  padding-bottom: 16px;
-}
-
-.batch-form-modal-overlay--apparel .batch-footer-actions .btn {
-  min-height: 44px;
-}
-
-@media (max-width: 640px) {
+@media (max-width: 639px) {
   .ui-modal.batch-form-modal-overlay--apparel {
     --apparel-modal-inset-top: max(var(--ui-space-sm, 12px), var(--safe-area-top, 0px));
     --apparel-modal-inset-right: max(var(--ui-space-sm, 12px), var(--safe-area-right, 0px));
     --apparel-modal-inset-bottom: max(var(--ui-space-sm, 12px), var(--safe-area-bottom, 0px));
     --apparel-modal-inset-left: max(var(--ui-space-sm, 12px), var(--safe-area-left, 0px));
   }
-
-  .batch-form-modal-overlay--apparel .batch-modal-wrapper--apparel {
-    width: min(100%, calc(100vw - 1rem));
-  }
-
-  .batch-form-modal-overlay--apparel .batch-modal-header {
-    padding: 12px 16px;
-  }
-
-  .batch-form-modal-overlay--apparel .batch-form-scroll-area {
-    padding: 16px;
-  }
-
-  .batch-form-modal-overlay--apparel .batch-footer-fixed {
-    padding: 12px 16px;
-  }
 }
 
 @media (max-height: 520px) {
-  .batch-form-modal-overlay--apparel .batch-modal-header {
-    padding-block: 8px;
-  }
+  .batch-form-modal-overlay--apparel .batch-modal-header { padding-block: 0.45rem; }
+  .batch-form-modal-overlay--apparel .batch-modal-header h2 { font-size: 1rem; }
+  .batch-form-modal-overlay--apparel .batch-modal-subtitle { font-size: 0.78rem; }
+  .batch-form-modal-overlay--apparel .batch-form-scroll-area { padding-block: 0.5rem; }
+  .batch-form-modal-overlay--apparel .batch-form-sections { gap: 0.55rem; }
+  .batch-form-modal-overlay--apparel .batch-form-section { gap: 0.55rem; padding: 0.6rem; }
+  .batch-form-modal-overlay--apparel .batch-footer-fixed { padding-block: 0.4rem; }
+  .batch-form-modal-overlay--apparel .batch-footer-actions { flex-direction: row; flex-wrap: wrap; }
+  .batch-form-modal-overlay--apparel .batch-footer-actions .btn { flex: 1 1 95px; min-width: 0; padding: 0.4rem; font-size: 0.76rem; }
+}
 
-  .batch-form-modal-overlay--apparel .batch-modal-header h2 {
-    font-size: 1.05rem;
-  }
-
-  .batch-form-modal-overlay--apparel .batch-modal-header h2 svg {
-    width: 20px;
-    height: 20px;
-    flex: 0 0 20px;
-  }
-
-  .batch-form-modal-overlay--apparel .batch-modal-subtitle {
-    font-size: .8rem;
-  }
-
-  .batch-form-modal-overlay--apparel .batch-form-scroll-area {
-    padding-block: 10px;
-  }
-
-  .batch-form-modal-overlay--apparel .batch-form-grid {
-    gap: 12px;
-  }
-
-  .batch-form-modal-overlay--apparel .price-cost-group {
-    gap: 12px;
-    padding: 12px;
-  }
-
-  .batch-form-modal-overlay--apparel .batch-footer-fixed {
-    padding-block: 8px;
-  }
-
-  .batch-form-modal-overlay--apparel .batch-footer-actions {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .batch-form-modal-overlay--apparel .batch-footer-actions .btn {
-    width: auto;
-    min-width: 0;
-    flex: 1 1 95px;
-    padding: 7px 8px;
-    font-size: .8rem;
-    white-space: normal;
-  }
+@media (prefers-reduced-motion: reduce) {
+  .batch-form-modal-overlay .batch-modal-wrapper { animation: none; }
 }

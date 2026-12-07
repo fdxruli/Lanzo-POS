@@ -1,4 +1,4 @@
-import { AppWindow, RefreshCw, ShieldCheck } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import './SingleInstanceBlockedScreen.css';
 
 export default function SingleInstanceBlockedScreen({
@@ -7,47 +7,53 @@ export default function SingleInstanceBlockedScreen({
   return (
     <main
       className="single-instance-screen"
-      role="alert"
       aria-labelledby="single-instance-title"
       aria-describedby="single-instance-description"
     >
       <div className="single-instance-screen__layout">
         <header className="single-instance-screen__brand">
           <div className="single-instance-screen__brand-lockup">
-            <span className="single-instance-screen__logo" aria-hidden="true">
-              <img src="/logIcon.svg" alt="" />
-            </span>
-            <div className="single-instance-screen__brand-copy">
-              <strong>Lanzo POS</strong>
-              <span>Tu negocio, bajo control</span>
-            </div>
-          </div>
-          <div className="single-instance-screen__brand-message">
-            <span className="single-instance-screen__brand-line" aria-hidden="true" />
-            <p>Un espacio seguro para tus operaciones.</p>
+            <img src="/logIcon.svg" alt="" aria-hidden="true" />
+            <strong>Lanzo POS</strong>
           </div>
         </header>
 
         <section className="single-instance-screen__content">
-          <span className="single-instance-screen__icon" aria-hidden="true">
-            <AppWindow size={27} strokeWidth={1.8} />
-          </span>
-          <p className="single-instance-screen__eyebrow">Acceso protegido</p>
-          <h1 id="single-instance-title">Aplicación ya abierta</h1>
-          <p className="single-instance-screen__description" id="single-instance-description">
-            Lanzo POS ya está abierto en otra pestaña o ventana de este navegador.
-            Para evitar operaciones simultáneas, utiliza una sola a la vez.
-          </p>
+          <div
+            className="single-instance-screen__hero"
+            role="status"
+            aria-labelledby="single-instance-title"
+            aria-describedby="single-instance-description"
+          >
+            <h1 id="single-instance-title">Aplicación ya abierta</h1>
+            <p id="single-instance-description">
+              Para proteger las operaciones, Lanzo POS requiere confirmar una sola estación
+              operativa dentro de este navegador. Esta ventana todavía no puede confirmar
+              el acceso exclusivo necesario para continuar.
+            </p>
+          </div>
 
-          <div className="single-instance-screen__guidance">
-            <ShieldCheck size={21} aria-hidden="true" />
-            <div>
-              <h2>¿Quieres continuar aquí?</h2>
-              <p>
-                Cierra la otra pestaña o ventana de Lanzo POS. Si utilizas la aplicación
-                instalada, ciérrala también. Después vuelve a intentarlo.
-              </p>
-            </div>
+          <svg
+            className="single-instance-screen__station"
+            viewBox="0 0 420 300"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <rect className="single-instance-screen__station-screen" x="73" y="24" width="274" height="177" rx="4" />
+            <path className="single-instance-screen__station-seam" d="M73 61h274" />
+            <path className="single-instance-screen__station-frame" d="M190 201v30m40-30v30m-65 0h90" />
+            <path className="single-instance-screen__station-drawer" d="M44 231h332v48H44z" />
+            <path className="single-instance-screen__station-seam" d="M44 249h332" />
+            <path className="single-instance-screen__station-handle" d="M181 263h58" />
+          </svg>
+
+          <div className="single-instance-screen__recovery">
+            <h2>Antes de reintentar</h2>
+            <p>
+              Cierra Lanzo POS en las demás pestañas o ventanas del navegador y en la
+              aplicación instalada (PWA), si la usas. Luego vuelve a esta ventana y pulsa
+              Reintentar acceso.
+            </p>
           </div>
 
           <button
@@ -55,11 +61,12 @@ export default function SingleInstanceBlockedScreen({
             className="ui-button ui-button--primary single-instance-screen__action"
             onClick={onRetry}
           >
-            <RefreshCw size={18} aria-hidden="true" />
+            <RefreshCw size={18} strokeWidth={1.8} aria-hidden="true" />
             Reintentar acceso
           </button>
+
           <p className="single-instance-screen__note">
-            Esta pantalla no cierra otras ventanas ni borra datos del dispositivo.
+            El reintento recarga esta ventana; no cierra las demás ni elimina datos.
           </p>
         </section>
       </div>

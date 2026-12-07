@@ -166,7 +166,7 @@ export default function EcommerceBusinessInformationPanel({
           </summary>
           <div className="ecom-admin-form-grid ecom-info-disclosure__content">
             <p className="ecom-info-hint ecom-admin-span-2">
-              Completa la dirección para publicar. Si la calle o colonia no tiene nombre, escribe S/N.
+              Esta dirección se publica en Lanzo Store y se configura aquí. Si la calle o colonia no tiene nombre, escribe S/N.
             </p>
             <label className="form-group ecom-admin-span-2">
               <span className="form-label">Calle o avenida *</span>

@@ -47,8 +47,10 @@ vi.mock('../ecommercePosConversionService', async () => {
 
 import {
   ecommercePosActiveOrderGuardsInternals,
+  ensureEcommercePosActiveOrderGuards,
   installEcommercePosActiveOrderGuards
 } from '../installEcommercePosActiveOrderGuards';
+import { localTenantAccessController } from '../../tenant/localTenantPolicy';
 import {
   ECOMMERCE_CONVERSION_STATUS
 } from '../ecommercePosCheckoutConversion';
@@ -72,6 +74,7 @@ const setEcommerceOrder = (patch = {}) => {
 beforeEach(() => {
   vi.clearAllMocks();
   ecommercePosActiveOrderGuardsInternals.resetForTests();
+  localTenantAccessController.reset();
   mocks.updateOrderItems.mockReturnValue(true);
   mocks.saveOrderAsOpen.mockResolvedValue({ success: true, id: 'normal' });
   mocks.pauseOrder.mockResolvedValue({ success: true });
@@ -94,6 +97,54 @@ beforeEach(() => {
 });
 
 describe('installEcommercePosActiveOrderGuards', () => {
+  it('waits for tenant grant, verifies installation and keeps composed wrappers idempotent', () => {
+    const originalLock = mocks.state.lockOrderForCheckout;
+    localTenantAccessController.enable('bootstrap');
+
+    expect(installEcommercePosActiveOrderGuards()).toBe(false);
+    expect(mocks.state.lockOrderForCheckout).toBe(originalLock);
+    expect(mocks.setState).not.toHaveBeenCalled();
+
+    localTenantAccessController.grant({ aliases: ['license-id:tenant-a'] }, 'validated');
+    const ecommerceLock = mocks.state.lockOrderForCheckout;
+    expect(ecommerceLock).not.toBe(originalLock);
+    expect(ensureEcommercePosActiveOrderGuards()).toBe(true);
+    expect(installEcommercePosActiveOrderGuards()).toBeUndefined();
+    expect(mocks.setState).toHaveBeenCalledTimes(1);
+
+    const actorHandoffLock = (...args) => ecommerceLock(...args);
+    mocks.state.lockOrderForCheckout = actorHandoffLock;
+    localTenantAccessController.lock('session_closed');
+    expect(ensureEcommercePosActiveOrderGuards()).toBe(false);
+    expect(mocks.state.lockOrderForCheckout).toBe(actorHandoffLock);
+    localTenantAccessController.grant({ aliases: ['license-id:tenant-a'] }, 'session_restored');
+
+    expect(ensureEcommercePosActiveOrderGuards()).toBe(true);
+    expect(mocks.state.lockOrderForCheckout).toBe(actorHandoffLock);
+    expect(mocks.setState).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards checkoutAttemptId to the canonical lock contract', async () => {
+    const order = setEcommerceOrder({ ecommerceCheckoutGateStatus: 'authorized' });
+    mocks.lockOrderForCheckout.mockResolvedValue({ success: false, code: 'CHECKOUT_TEST_BLOCKED' });
+    installEcommercePosActiveOrderGuards();
+
+    const lockOptions = { checkoutAttemptId: 'checkout-attempt-a' };
+    const lock = await mocks.state.lockOrderForCheckout(order.id, lockOptions);
+    expect(lock).toMatchObject({ success: false, code: 'CHECKOUT_TEST_BLOCKED' });
+    expect(mocks.lockOrderForCheckout).toHaveBeenCalledWith(order.id, lockOptions);
+  });
+
+  it('forwards expectedAttemptId to the canonical unlock contract', async () => {
+    const order = setEcommerceOrder({ ecommerceCheckoutGateStatus: 'authorized' });
+    installEcommercePosActiveOrderGuards();
+
+    const unlockOptions = { expectedAttemptId: 'checkout-attempt-a' };
+    const unlock = await mocks.state.unlockOrder(order.id, unlockOptions);
+    expect(unlock).toMatchObject({ success: true });
+    expect(mocks.unlockOrder).toHaveBeenCalledWith(order.id, unlockOptions);
+  });
+
   it('blocks item editing, open-sale persistence, pause, close and unauthorized checkout for ecommerce orders', async () => {
     installEcommercePosActiveOrderGuards();
 

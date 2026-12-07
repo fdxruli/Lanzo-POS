@@ -1,0 +1,447 @@
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import EcommerceOrdersRoute from '../../../../src/components/ecommerce/orders/EcommerceOrdersRoute';
+import EcommerceOrdersPage from '../../../../src/pages/EcommerceOrdersPage';
+import PosPage from '../../../../src/pages/PosPage';
+import { useAppStore } from '../../../../src/store/useAppStore';
+import { useActiveOrders } from '../../../../src/hooks/pos/useActiveOrders';
+import { usePosCatalogStore } from '../../../../src/store/usePosCatalogStore';
+import { db, STORES } from '../../../../src/services/db/dexie';
+import { getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
+import {
+  assertLocalTenantAccess,
+  getLocalTenantGuardState,
+  initializeLocalTenantGuard
+} from '../../../../src/services/tenant/localTenantGuard';
+import { actorRuntimeController } from '../../../../src/services/auth/actorRuntimeController';
+import {
+  beginActorRuntimeAuthentication,
+  restoreActorRuntimeFromCurrentSessionCache
+} from '../../../../src/services/auth/actorSessionRuntimeBridge';
+import { registerActorOperationalActiveOrders } from '../../../../src/services/auth/actorOperationalHandoff';
+import { supabaseClient } from '../../../../src/services/supabase';
+import { saveLicenseToStorage } from '../../../../src/services/licenseStorage';
+import {
+  getEcommerceClaimIdentity,
+  getEcommerceActorIdentity,
+  getEcommercePosConversionRemoteState
+} from '../../../../src/services/ecommerce/ecommercePosConversionService';
+import { buildEcommerceCheckoutSnapshot } from '../../../../src/services/ecommerce/ecommercePosCheckoutConversion';
+import { canPrepareEcommercePosDraft, getEcommercePosContextIdentity } from '../../../../src/services/ecommerce/ecommercePosDraftService';
+import { buildEcommerceCheckoutDiagnostic, getEcommerceCheckoutAuthority, getRemoteOwnershipFailureMessage } from '../../../../src/services/ecommerce/ecommercePosOwnershipDiagnostics';
+
+const licenseKey = 'lab-license-a';
+const tenantId = '00000000-0000-0000-0000-000000000001';
+const deviceRef = 'lab-device-a';
+const actorId = '00000000-0000-0000-0000-0000000000aa';
+const deviceId = '00000000-0000-0000-0000-00000000000a';
+const adminSessionToken = 'lab-admin-session';
+const deviceSecurityToken = 'lab-device-token-a';
+const ecommerceGuardActions = Object.freeze([
+  'updateOrderItems', 'saveOrderAsOpen', 'pauseOrder', 'closeOrder',
+  'lockOrderForCheckout', 'unlockOrder', 'removeOrder'
+]);
+let EcommerceOrdersRuntimeView = null;
+let bootstrapEvidence = null;
+const licenseDetails = {
+  license_key: licenseKey,
+  license_id: tenantId,
+  device_id: deviceId,
+  valid: true,
+  status: 'active',
+  plan: 'pro',
+  device_role: 'admin',
+  localExpiry: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+  admin_session_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  admin_user: { id: actorId, display_name: 'Synthetic Farmacia MUSE QA admin' },
+  features: {
+    cloud_pos_sync: true,
+    cloud_products_sync: true,
+    cloud_sales_sync_base: true,
+    cloud_cash_sync: true,
+    cloud_sales_cashier: true,
+    cloud_sales_inventory: true,
+    cloud_customer_credit_sync: true,
+    ecommerce_order_inbox: true,
+    ecommerce_stock_reservation: true,
+    ecommerce_max_published_products: 20
+  }
+};
+const posRoot = createRoot(document.getElementById('qa-pos'));
+const rpcFailures = [];
+const products = [
+  ['loy-r3-product-cancel', 'LOY R3 cancel product'],
+  ['loy-r3-product-escape', 'LOY R3 escape product'],
+  ['loy-r3-product-reload', 'LOY R3 reload product'],
+  ['loy-r3-product-sale', 'LOY R3 sale product'],
+  ['loy-r3-product-pending', 'LOY R3 pending product'],
+  ['loy-r3-product-finalize', 'LOY R3 finalize product']
+];
+
+const rpc = (name, args = {}) => {
+  const request = Promise.resolve().then(async () => {
+  const actor = actorRuntimeController.getState();
+  const response = await fetch('/qa-rpc', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, args, actorKey: actor.actorKey, actorGeneration: actor.generation })
+  });
+  const payload = await response.json();
+  if (payload?.transportFailure) throw new TypeError(payload.error?.message || 'Failed to fetch');
+  if (payload?.error) rpcFailures.push({ name, code: payload.error.code || null, message: payload.error.message || 'RPC error' });
+  return { data: payload?.data ?? null, error: payload?.error || null };
+  });
+  request.abortSignal = () => request;
+  return request;
+};
+
+const digest = async (value) => {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
+
+const authenticateFixtureAdmin = async () => {
+  const tenant = getActiveTenantRuntime();
+  const deviceRef = localStorage.getItem('lanzo_device_id');
+  const validatedAt = Date.now();
+  await saveLicenseToStorage(licenseDetails, { required: true });
+  const evidence = {
+    version: 2,
+    validatedAt,
+    expiresAt: licenseDetails.admin_session_expires_at,
+    sessionId: adminSessionToken,
+    sessionTokenDigest: await digest(adminSessionToken),
+    adminUserId: actorId,
+    licenseId: tenantId,
+    tenantLicenseKeyDigest: null,
+    deviceId,
+    deviceRef,
+    deviceTokenDigest: await digest(deviceSecurityToken),
+    tenantOpaqueId: tenant.opaqueId
+  };
+  await db.table(STORES.SYNC_CACHE).bulkPut([
+    { key: 'device_security_token', value: deviceSecurityToken },
+    { key: 'admin_session_token', value: adminSessionToken },
+    { key: 'admin_session_id', value: adminSessionToken },
+    { key: 'last_valid_admin_session', value: evidence }
+  ]);
+  registerActorOperationalActiveOrders({ useActiveOrders, db, STORES });
+  actorRuntimeController.lock('loy_r4_fixture_admin_auth');
+  beginActorRuntimeAuthentication('admin');
+  return restoreActorRuntimeFromCurrentSessionCache({ actorType: 'admin', actor: licenseDetails.admin_user });
+};
+
+const makeProduct = (id, name) => ({
+  id,
+  name,
+  price: 10,
+  cost: 2,
+  stock: 17,
+  committedStock: 0,
+  trackStock: true,
+  batchManagement: { enabled: false },
+  isActive: true,
+  status: 'active',
+  categoryId: null,
+  createdAt: '2026-12-04T00:00:00.000Z',
+  updatedAt: '2026-12-04T00:00:00.000Z'
+});
+
+const renderFixture = () => {
+  const actor = actorRuntimeController.getState();
+  document.getElementById('qa-actor').textContent = `${actor.actorKey || 'locked'} / ${actor.sessionId || 'no-session'}`;
+  posRoot.render(
+    <BrowserRouter>
+      {EcommerceOrdersRuntimeView ? <EcommerceOrdersRuntimeView /> : null}
+      <Routes>
+        <Route path="/" element={<PosPage />} />
+        <Route path="/pedidos-online" element={<EcommerceOrdersRoute><EcommerceOrdersPage /></EcommerceOrdersRoute>} />
+      </Routes>
+    </BrowserRouter>
+  );
+};
+
+const safeOrder = (order) => order ? ({
+  id: order.id,
+  items: order.items,
+  origin: order.origin,
+  ecommerceOrderId: order.ecommerceOrderId,
+  ecommerceDraftStatus: order.ecommerceDraftStatus,
+  ecommerceCheckoutInitiationStatus: order.ecommerceCheckoutInitiationStatus || null,
+  ecommerceLicenseIdentity: order.ecommerceLicenseIdentity,
+  ecommerceClaimIdentity: getEcommerceClaimIdentity(order),
+  ecommerceConversionStatus: order.ecommerceConversionStatus || null,
+  ecommerceCheckoutLifecycleVersion: order.ecommerceCheckoutLifecycleVersion,
+  ecommercePaymentConfirmedAt: order.ecommercePaymentConfirmedAt || null,
+  ecommerceConversionAttemptId: order.ecommerceConversionAttemptId,
+  ecommerceConversionActorIdentity: order.ecommerceConversionActorIdentity,
+  ecommerceCheckoutSnapshot: order.ecommerceCheckoutSnapshot,
+  ecommerceCanonicalCheckoutAttemptId: order.ecommerceCanonicalCheckoutAttemptId,
+  ecommerceRemoteConversionStatus: order.ecommerceRemoteConversionStatus,
+  ecommerceRemoteConversionAttemptId: order.ecommerceRemoteConversionAttemptId || null,
+  ecommerceRemoteReservedSaleId: order.ecommerceRemoteReservedSaleId || null,
+  ecommerceRemoteConversionKey: order.ecommerceRemoteConversionKey || null,
+  ecommerceRemoteStateVerifiedAt: order.ecommerceRemoteStateVerifiedAt || null,
+  ecommerceRemoteDraftStatus: order.ecommerceRemoteDraftStatus || null,
+  ecommerceRemoteClaimOwned: order.ecommerceRemoteClaimOwned === true,
+  ecommerceRemoteClaimValid: order.ecommerceRemoteClaimValid === true,
+  ecommerceRemoteConversionOwned: order.ecommerceRemoteConversionOwned === true,
+  ecommerceCheckoutDiagnostic: order.ecommerceCheckoutDiagnostic || null,
+  ecommerceCheckoutGateCode: order.ecommerceCheckoutGateCode || null,
+  expectedSubtotal: order.expectedSubtotal,
+  expectedTotal: order.expectedTotal,
+  total: order.total,
+  isLockedForCheckout: order.isLockedForCheckout,
+  checkoutAttemptId: order.checkoutAttemptId,
+  checkoutFinancialIntentId: order.checkoutFinancialIntentId || null,
+  checkoutFinancialIdempotencyKey: order.checkoutFinancialIdempotencyKey || null,
+  checkoutParkedAttemptId: order.checkoutParkedAttemptId || null
+}) : null;
+
+async function readEvidence() {
+  const sales = db.table(STORES.SALES);
+  const financialIntents = db.table(STORES.FINANCIAL_INTENTS);
+  const { activeOrder, durable, intents } = await db.transaction('r', sales, financialIntents, async () => {
+    const state = useActiveOrders.getState();
+    const activeOrder = state.activeOrders.get(state.currentOrderId) || null;
+    const [durable, intents] = await Promise.all([
+      activeOrder?.id ? sales.get(activeOrder.id) : null,
+      financialIntents.toArray()
+    ]);
+    return { activeOrder, durable, intents };
+  });
+  const relevant = intents.filter((intent) => (
+    String(intent.requestPayload?.sale?.ecommerce_order_id || '').startsWith('ef000000-0000-4000-8000-00000000012')
+    || intent.requestPayload?.sale?.metadata?.origin === 'ecommerce'
+    || intent.requestPayload?.sale?.metadata?.ecommerceOrderId
+  )).map((intent) => ({
+    id: intent.id,
+    idempotencyKey: intent.idempotencyKey,
+    requestHash: intent.requestHash,
+    requestContractVersion: intent.requestContractVersion,
+    operationType: intent.operationType,
+    status: intent.status,
+    dispatchAttemptCount: intent.dispatchAttemptCount,
+    originActorKey: intent.originActorKey,
+    saleId: intent.requestPayload?.sale?.id || null,
+    ecommerceOrderId: intent.requestPayload?.sale?.ecommerce_order_id || intent.requestPayload?.sale?.metadata?.ecommerceOrderId || null
+  }));
+  const answer = {
+    actor: actorRuntimeController.getState(),
+    navigatorOnline: navigator.onLine,
+    cashMode: globalThis.__loyR3CashMode || null,
+    cashCurrentPreflight: globalThis.__loyR3CashCurrentPreflight || null,
+    cashRepositoryFailure: globalThis.__loyR3CashRepositoryFailure || null,
+    checkoutInitiationCalls: globalThis.__loyR3CheckoutInitiationCalls || 0,
+    checkoutInitiationResult: globalThis.__loyR3CheckoutInitiationResult || null,
+    paymentProcessCalls: globalThis.__loyR3PaymentProcessCalls || 0,
+    paymentProcessOwner: globalThis.__loyR3PaymentProcessOwner || null,
+    paymentProcessResult: globalThis.__loyR3PaymentProcessResult || null,
+    rawSaleResult: globalThis.__loyR3RawSaleResult || null,
+    saleExecutionMode: globalThis.__loyR3SaleExecutionMode || null,
+    cashChecks: globalThis.__loyR3CashChecks || [],
+    cashErrors: globalThis.__loyR3CashErrors || [],
+    activeOrder: safeOrder(activeOrder),
+    durableOrder: durable ? safeOrder(durable) : null,
+    intents: relevant,
+    rpcFailures: [...rpcFailures]
+  };
+  document.getElementById('qa-evidence').textContent = JSON.stringify(answer, null, 2);
+  return answer;
+}
+
+async function writeEvidence() { return readEvidence(); }
+
+let bootStage = 'starting';
+
+const boot = async () => {
+  bootStage = 'initialize_tenant_guard';
+  if (location.hostname !== '127.0.0.1') throw new Error('Loopback browser required');
+  localStorage.setItem('lanzo_device_id', deviceRef);
+  initializeLocalTenantGuard('loy_r3_pos_browser_qa');
+  const originalPublicSetState = useActiveOrders.setState;
+  const guardInstallWrites = [];
+  useActiveOrders.setState = function observeGuardInstallWrite(partialState, ...args) {
+    const isGuardInstallWrite = ecommerceGuardActions.every((action) => typeof partialState?.[action] === 'function');
+    if (!isGuardInstallWrite) return originalPublicSetState.call(useActiveOrders, partialState, ...args);
+    const before = useActiveOrders.getState();
+    const tenantStatus = getLocalTenantGuardState().status;
+    const result = originalPublicSetState.call(useActiveOrders, partialState, ...args);
+    const after = useActiveOrders.getState();
+    guardInstallWrites.push({
+      tenantStatus,
+      wrappersEffective: ecommerceGuardActions.every((action) => after[action] === partialState[action]),
+      originalActionsPreserved: ecommerceGuardActions.every((action) => before[action] === after[action])
+    });
+    return result;
+  };
+  const checkoutLockBeforeRuntimeImport = useActiveOrders.getState().lockOrderForCheckout;
+  bootStage = 'import_ecommerce_runtime_while_tenant_locked';
+  ({ default: EcommerceOrdersRuntimeView } = await import(
+    '../../../../src/components/ecommerce/orders/EcommerceOrdersRuntime'
+  ));
+  const checkoutLockBeforeGrant = useActiveOrders.getState().lockOrderForCheckout;
+  const tenantStateBeforeGrant = getLocalTenantGuardState();
+  const installerMarkedInstalledWhileLocked = globalThis.__loyR6GuardInstallerInstalled?.() === true;
+  if (tenantStateBeforeGrant.status !== 'locked' || checkoutLockBeforeGrant !== checkoutLockBeforeRuntimeImport) {
+    throw new Error('Ecommerce guards must not install or access tenant-owned state before tenant grant.');
+  }
+  bootStage = 'authorize_and_bind_tenant_runtime';
+  const tenantAccess = await assertLocalTenantAccess(licenseDetails, { reason: 'license_validation' });
+  if (!['bound', 'legacy_backfilled', 'pass'].includes(tenantAccess?.status)) {
+    throw new Error('Synthetic tenant initialization did not establish the canonical binding.');
+  }
+  const tenantStateAfterGrant = getLocalTenantGuardState();
+  const checkoutLockAfterGrant = useActiveOrders.getState().lockOrderForCheckout;
+  const installerMarkedInstalledAfterGrant = globalThis.__loyR6GuardInstallerInstalled?.() === true;
+  useActiveOrders.setState = originalPublicSetState;
+  bootstrapEvidence = {
+    tenantStatusBeforeRuntimeImport: tenantStateBeforeGrant.status,
+    guardInstalledBeforeGrant: checkoutLockBeforeGrant !== checkoutLockBeforeRuntimeImport,
+    guardInstallAttempts: guardInstallWrites,
+    guardSetterRejectedBeforeGrant: guardInstallWrites.some((write) => (
+      write.tenantStatus === 'locked' && !write.wrappersEffective && write.originalActionsPreserved
+    )),
+    installerMarkedInstalledBeforeGrant: installerMarkedInstalledWhileLocked,
+    installerMarkedInstalledAfterGrant,
+    tenantStatusAfterGrant: tenantStateAfterGrant.status,
+    guardInstalledAfterGrant: checkoutLockAfterGrant !== checkoutLockBeforeRuntimeImport
+  };
+  bootStage = 'persist_license_and_session_cache';
+  useAppStore.setState({
+    enableMultipleOrders: false,
+    currentDeviceRole: 'admin',
+    currentAdminUser: licenseDetails.admin_user,
+    companyProfile: { id: 'loy-r3-farmacia-muse-qa', name: 'FARMACIA MUSE QA — synthetic R3', business_type: ['farmacia'] },
+    licenseDetails
+  });
+  await db.table(STORES.SYNC_CACHE).bulkPut([
+    { key: 'device_security_token', value: deviceSecurityToken },
+    { key: 'admin_session_token', value: adminSessionToken },
+    { key: 'admin_session_id', value: adminSessionToken }
+  ]);
+  await db.table(STORES.MENU).bulkPut(products.map(([id, name]) => makeProduct(id, name)));
+  bootStage = 'restore_admin_actor_runtime';
+  const grantedActor = await authenticateFixtureAdmin();
+  if (grantedActor?.status !== 'granted') throw new Error('Synthetic Admin authentication did not grant ActorRuntime.');
+  const staleTargetId = 'loy-r3-stale-target';
+  const activeOrders = new Map(useActiveOrders.getState().activeOrders);
+  activeOrders.set(staleTargetId, {
+    id: staleTargetId,
+    items: [],
+    total: 10,
+    origin: 'local',
+    isLockedForCheckout: false,
+    createdAt: '2026-12-04T00:00:00.000Z'
+  });
+  useActiveOrders.setState({ activeOrders });
+  if (!supabaseClient) throw new Error('Synthetic Supabase RPC client unavailable');
+  supabaseClient.rpc = rpc;
+  bootStage = 'render_store_routes';
+  renderFixture();
+
+  globalThis.loyR3POS = {
+    readEvidence,
+    getRuntime: () => getActiveTenantRuntime(),
+    getActor: () => actorRuntimeController.getState(),
+    getBootstrapEvidence: () => ({ ...bootstrapEvidence }),
+    getLastInitiationResult: () => globalThis.__loyR3CheckoutInitiationResult || null,
+    getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
+    getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
+    switchOrder: (orderId) => useActiveOrders.getState().switchOrder(orderId),
+    async createLocalPrepaymentWithRemoteIdle(orderId) {
+      const active = useActiveOrders.getState().activeOrders.get(orderId);
+      if (!active || active.origin !== 'ecommerce') throw new Error('QA_ECOMMERCE_ORDER_REQUIRED');
+      const remote = await getEcommercePosConversionRemoteState({ order: active, licenseDetails });
+      if (remote.success !== true || remote.conversionStatus !== 'idle') {
+        throw new Error('QA_REMOTE_CONVERSION_MUST_BE_IDLE');
+      }
+      const state = useAppStore.getState();
+      const contextIdentity = getEcommercePosContextIdentity(state);
+      const actorIdentity = getEcommerceActorIdentity(state);
+      const snapshotResult = buildEcommerceCheckoutSnapshot({
+        ...active,
+        ecommerceConversionStatus: 'idle',
+        ecommerceConvertedSaleId: null
+      }, {
+        contextIdentity,
+        permissionsAllowed: canPrepareEcommercePosDraft(state),
+        claimOwned: remote.claimOwned === true && remote.claimValid === true,
+        inventoryFresh: true,
+        remoteContractVersion: remote.remoteContractVersion,
+        actorIdentity,
+        claimIdentity: getEcommerceClaimIdentity(active)
+      });
+      if (!snapshotResult.eligible) throw new Error(`QA_SNAPSHOT_INELIGIBLE:${snapshotResult.code}`);
+      const attemptId = 'qa-local-prepayment-idle-attempt';
+      const checkoutAttemptId = 'qa-local-prepayment-idle-checkout';
+      const diagnosticAuthority = getEcommerceCheckoutAuthority({
+        order: { ...active, ecommerceConversionAttemptId: attemptId, ecommerceCheckoutSnapshot: snapshotResult.snapshot },
+        remote: { ...remote, conversionStatus: 'idle', conversionKey: null },
+        phase: 'resume'
+      });
+      const diagnosticOrder = {
+        ...active,
+        ecommerceConversionStatus: 'payment_pending',
+        ecommerceConversionAttemptId: attemptId,
+        ecommerceConversionActorIdentity: actorIdentity,
+        ecommerceCheckoutSnapshot: snapshotResult.snapshot
+      };
+      const patch = {
+        ecommerceConversionStatus: 'payment_pending',
+        ecommerceCheckoutLifecycleVersion: 1,
+        ecommercePaymentConfirmedAt: null,
+        ecommerceConversionAttemptId: attemptId,
+        ecommerceConversionActorIdentity: actorIdentity,
+        ecommerceCheckoutSnapshot: snapshotResult.snapshot,
+        ecommerceCheckoutGateStatus: 'blocked',
+        ecommerceCheckoutGateCode: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED',
+        ecommerceCheckoutGateMessage: getRemoteOwnershipFailureMessage(diagnosticAuthority.failureFields),
+        ecommerceCheckoutDiagnostic: buildEcommerceCheckoutDiagnostic({
+          phase: 'qa_local_prepayment_divergence', order: diagnosticOrder, remote,
+          failureFields: diagnosticAuthority.failureFields, classification: diagnosticAuthority.classification
+        }),
+        ecommerceRemoteContractVersion: remote.remoteContractVersion,
+        ecommerceRemoteConversionStatus: 'idle',
+        ecommerceRemoteConversionAttemptId: null,
+        ecommerceRemoteReservedSaleId: null,
+        ecommerceRemoteConversionKey: null,
+        ecommerceRemoteResponseCode: null,
+        ecommerceRemoteDraftStatus: remote.draftStatus,
+        ecommerceRemoteOrderStatus: remote.orderStatus,
+        ecommerceRemoteStateVerifiedAt: new Date().toISOString(),
+        ecommerceRemoteClaimOwned: remote.claimOwned === true,
+        ecommerceRemoteClaimValid: remote.claimValid === true,
+        ecommerceRemoteConversionOwned: false,
+        ecommerceCheckoutLockAttemptId: attemptId,
+        ecommerceCheckoutLockActorIdentity: actorIdentity,
+        ecommerceCanonicalCheckoutAttemptId: checkoutAttemptId,
+        checkoutAttemptId,
+        checkoutActorKey: actorIdentity,
+        isLockedForCheckout: true
+      };
+      const activeOrders = new Map(useActiveOrders.getState().activeOrders);
+      activeOrders.set(orderId, { ...active, ...patch });
+      useActiveOrders.setState({ activeOrders });
+      // This scenario represents a local prepayment that already survived a reload.
+      // `update` silently does nothing when the prepared ecommerce draft has no
+      // local SALES row yet, so seed the durable synthetic order explicitly.
+      await db.table(STORES.SALES).put({ ...active, ...patch });
+      return { remoteStatus: remote.conversionStatus, localOrder: safeOrder(activeOrders.get(orderId)) };
+    },
+    staleTargetId,
+    shutdown() { posRoot.unmount(); }
+  };
+  await writeEvidence();
+};
+
+boot().catch((error) => {
+  globalThis.loyR3POSError = JSON.stringify({
+    stage: bootStage,
+    code: error?.code || null,
+    offlineAuthorizationReason: error?.details?.offlineAuthorizationReason || null,
+    actorStatus: actorRuntimeController.getState()?.status || null
+  });
+  document.getElementById('qa-evidence').textContent = globalThis.loyR3POSError;
+});

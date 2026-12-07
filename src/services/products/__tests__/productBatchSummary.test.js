@@ -24,6 +24,25 @@ describe('product batch summaries', () => {
     expect(summaries.get('two').nearestExpiryDate).toBe('2026-08-10');
   });
 
+  it('summarizes apparel combinations from the already loaded active batch collection', () => {
+    const summary = getProductBatchSummary([
+      { id: 'm-blue', isActive: true, attributes: { talla: 'M', color: 'Azul' } },
+      { id: 's-red', isActive: true, attributes: { talla: 'S', color: 'Rojo' } },
+      { id: 'partial', isActive: true, attributes: { talla: 'L' } },
+      { id: 'partial-color', isActive: true, attributes: { color: 'Negro' } },
+      { id: 'inactive', isActive: false, attributes: { talla: 'XL', color: 'Negro' } }
+    ], now);
+
+    expect(summary).toMatchObject({
+      variantCount: 2,
+      completeVariantCount: 2,
+      partialVariantCount: 2,
+      variantRecordCount: 4,
+      variantSizes: ['L', 'M', 'S'],
+      variantColors: ['Azul', 'Negro', 'Rojo']
+    });
+  });
+
   it('formats the shelf-life product policy independently of the batch date', () => {
     expect(formatShelfLife(30, 'days')).toBe('30 días');
     expect(formatShelfLife(4, 'weeks')).toBe('4 semanas');

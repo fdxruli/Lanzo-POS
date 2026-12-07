@@ -20,6 +20,14 @@ El pedido conserva su protección mientras falta un resultado definitivo. Las ex
 
 El runtime ejerce autoridad sobre la apertura y uso de la base del negocio. Las RPC y escrituras asíncronas se cercan por contexto. Para una terminal compartida, una generación posterior puede recuperar un intento únicamente bajo el contrato de identidad original de actor, negocio y dispositivo. El cambio de licencia o sesión obliga a reevaluar autoridad.
 
+## Ciclo ecommerce POS
+
+La reserva de inventario Store, el claim del borrador, el intento remoto de conversión, el lock canónico de checkout y la intención FIN01 son identidades distintas. La UI conserva el dueño inmutable del modal (pedido e intento de checkout); el callback confirma o cancela solo si todavía coincide con el pedido, intento, actor y negocio activos. Un callback obsoleto se presenta al operador y no muta el pedido que tomó su lugar.
+
+El checkout ecommerce persiste junto con la fila durable de venta el snapshot aceptado, precios e importes, identidad de negocio y claim, actor, intento de conversión, clave canónica y estado prepayment. Al hidratar una fila bloqueada, esa fila durable tiene precedencia sobre un borrador localStorage más viejo. Reabrir un modal prepayment exige que snapshot, importe, claim, actor, inventario y reserva remota sigan coincidiendo; no cambia la clave ni el intento.
+
+La cancelación explícita solo libera una reserva de conversión antes de confirmar el pago y cuando no existe intención financiera FIN01. Timeout, claim vencido, respuesta perdida, error después del despacho y recibo ausente no liberan el pedido. Si hay una intención, se consulta el mismo intento y su recibo por clave y hash. Un recibo confirmado con finalización ecommerce pendiente reintenta únicamente el RPC de finalización; no crea otra venta. La identidad y los metadatos de precio permanecen cercados por el actor y tenant originales.
+
 [Arquitectura de aislamiento](../LOCAL-TENANT-ISOLATION.md) · [Recuperación de terminal](../runbooks/LOY-00.1-muse-terminal-recovery.md)
 
 ## Autoridad comercial y financiera
@@ -92,3 +100,20 @@ Los reportes se concilian solo con igual negocio, modalidad, autoridad, periodo/
 La preparación técnica no aprueba elegibilidad de productos, base gravable, porcentajes, puntos por abonos, expiración, campañas, canje ni reglas de cliente invitado. Esas decisiones quedan para LOY-01.
 
 D05 y cliente B permanecen individualmente sin resolver y se clasifican **HISTORICAL — EVIDENCE UNAVAILABLE**; conservar hallazgos y evidencia original, sin recrear registros ni modificar operaciones históricas. La aceptación de versiones no acreditadas y cualquier recuperación asistida se limitan a QA.
+
+## Candidato LOY-FIX-FINAL
+
+La réplica compensatoria Shadow debe mantener el importe inicial del recibo original y justificar cualquier ampliación del importe reversible con evidencia vinculada a la venta, cliente y asignación. El contrato activo sigue limitado al importe inicial. El candidato v3 conserva la protección anterior ante un servidor sin capacidad v3, y exige evidencia durable de la asignación bajo el contrato nuevo. PostgreSQL valida el cobro inicial y usa la evidencia Local para comprobar identidad, unicidad, coherencia y montos sin producir efectos financieros Cloud. [Evidencia y estado de activación](../reports/LOY-FIX-FINAL-residual-defect-remediation.md)
+
+## LOY-FIX-PROD
+
+El candidato de checkout conserva el descuento acumulado como control aritmético y reconoce únicamente el rechazo explícito de motivo en el primer despacho. El snapshot protegido se lee de la intención vinculada. [Matriz de aceptación](../reports/LOY-FIX-PROD-production-acceptance-remediation.md)
+
+
+## LOY-FIX-RESIDUAL-R1
+
+- Mixto ordinario de Farmacia requiere autoridad Cloud de ventas e inventario, caja Cloud operable y capacidad de cancelación activa. POS vuelve a comprobar disponibilidad con cambios de conexión o autoridad. Las guardas de despacho y permisos existentes siguen aplicando.
+- Las transiciones de compromiso de ecommerce publican cambios de producto/lote con la versión escrita mediante el cursor transaccional de catálogo POS. El stock físico cambia en sus escritores existentes. Una proyección Cloud de compromiso conocida puede disminuir al liberar o consumir una reserva; los compromisos de origen incierto permanecen conservados.
+- La caja Cloud sin agregado autoritativo informa verificación pendiente. El agregado disponible en solo consulta se identifica como último saldo Cloud disponible.
+- El abono posterior conserva identidad y asignaciones propias. La reversión aprobada cubre el saldo reversible completo de una asignación. El efectivo se registra en el turno abierto autorizado del actor que realiza la devolución, con trazabilidad al ingreso original. Tarjeta y transferencia conservan el medio como evidencia financiera interna sin salida física. La guarda de cancelación histórica permanece activa. La vía FIN01 nueva exige reversiones acreditadas, una caja actual autorizada para la salida en efectivo y confirmaciones separadas. El incidente FIN01 individual conserva la exigencia de evidencia vinculada.
+- Los resultados de AUD-FINAL-PROD y R1 se obtuvieron en infraestructura productiva dedicada a QA. La validación focalizada sigue pendiente y la compatibilidad universal de builds es requisito precomercial. [Evidencia y matriz](../reports/LOY-FIX-RESIDUAL-R1.md)

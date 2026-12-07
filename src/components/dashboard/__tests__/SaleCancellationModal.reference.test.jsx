@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { salesCloudRepository } from '../../../services/salesCloud/salesCloudRepository';
 import SaleCancellationModal from '../SaleCancellationModal';
 import { salesCloudCancellationService } from '../../../services/salesCloud/salesCloudCancellationService';
 
 vi.mock('../../../services/salesCloud/salesCloudCancellationService', () => ({
   salesCloudCancellationService: { previewCloudSaleCancellation: vi.fn() }
+}));
+
+vi.mock('../../../services/salesCloud/salesCloudRepository', () => ({
+  salesCloudRepository: { previewCreditAllocationRefund: vi.fn(), executeCreditAllocationChange: vi.fn() }
+}));
+vi.mock('../../../store/useAppStore', () => ({
+  useAppStore: (selector) => selector({ licenseDetails: { license_key: 'fixture-license' } })
 }));
 
 describe('SaleCancellationModal sale references', () => {
@@ -44,6 +52,44 @@ describe('SaleCancellationModal sale references', () => {
       inventory: { required: inventoryRequired, return_quantity: 1 },
       credit: { required: true, reversal_amount: 60, debt_before: 100, debt_after_preview: 40 }
     }
+  });
+
+  it('confirms the refund and cancellation separately from the blocked Cloud sale', async () => {
+    preview.mockResolvedValue({
+      ...response('A'), can_cancel: false,
+      block_reasons: [{ code: 'SALE_HAS_SUBSEQUENT_CUSTOMER_PAYMENTS', message: 'Abonos pendientes' }]
+    });
+    const allocation = { payment_id: 'payment-fixture', payment_method: 'efectivo', refundable: 30 };
+    const creditPreview = {
+      version: 1, cash_session_id: 'open-current', cash_available: 100,
+      initial_payment: 20, initial_method: 'efectivo', current_balance_due: 50
+    };
+    salesCloudRepository.previewCreditAllocationRefund
+      .mockResolvedValueOnce({ ...creditPreview, allocations: [allocation], refunded: 0 })
+      .mockResolvedValue({ ...creditPreview, allocations: [{ ...allocation, refundable: 0 }], refunded: 30 });
+    salesCloudRepository.executeCreditAllocationChange
+      .mockResolvedValueOnce({ response: { success: true, refund: { id: 'refund-receipt' } } })
+      .mockResolvedValueOnce({ response: { success: true, cancellation: { id: 'cancel-receipt' } } });
+    const view = props(cloudSale('A'));
+    render(<SaleCancellationModal {...view} />);
+
+    const refund = await screen.findByRole('button', { name: 'Confirmar devolución de $30.00' });
+    expect(refund).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Motivo de devolución o cancelación de crédito'), { target: { value: 'Prueba' } });
+    fireEvent.click(refund);
+    await screen.findByText('Recibo confirmado refund-receipt');
+    expect(view.onClose).not.toHaveBeenCalled();
+    expect(view.onConfirm).not.toHaveBeenCalled();
+    expect(salesCloudRepository.executeCreditAllocationChange).toHaveBeenCalledWith(expect.objectContaining({
+      saleId: 'A', paymentId: 'payment-fixture', cashSessionId: 'open-current'
+    }));
+
+    const cancel = await screen.findByRole('button', { name: 'Confirmar cancelación de crédito y devolver $20.00' });
+    await act(() => fireEvent.click(cancel));
+    expect(salesCloudRepository.executeCreditAllocationChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      saleId: 'A', paymentId: undefined, cashSessionId: 'open-current'
+    }));
+    expect(view.onClose).toHaveBeenCalledTimes(1);
   });
 
   it('waits for the server before showing effects or accepting form submissions', async () => {

@@ -107,6 +107,10 @@ vi.mock('../../utils', () => ({
   generateID: vi.fn((prefix = 'id') => `${prefix}-test-${Math.random().toString(36).slice(2, 8)}`)
 }));
 
+vi.mock('../../../store/useAppStore', () => ({
+  useAppStore: { getState: () => ({ licenseDetails: null }) }
+}));
+
 import { salesRepository } from '../../db/sales';
 
 describe('salesRepository.executeSaleTransaction', () => {
@@ -217,6 +221,7 @@ describe('salesRepository.executeSaleTransaction', () => {
 
   it('rechaza fiado con abono inicial si no hay caja abierta', async () => {
     state.maps[state.STORES.CAJAS].clear();
+    state.maps[state.STORES.CUSTOMERS].set('customer-1', { id: 'customer-1', isActive: true });
     state.maps[state.STORES.MENU].set('credit-product', {
       id: 'credit-product',
       name: 'Producto a credito',

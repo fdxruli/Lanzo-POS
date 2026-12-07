@@ -28,6 +28,7 @@ const OUTBOX_RETRY_SENTINEL = '__lanzo_catalog_outbox_retry__';
 const MIN_RETRY_TIMER_MS = Math.min(...ecommerceCatalogSyncServiceInternals.RETRY_BACKOFF_MS) * 0.8;
 const INGREDIENTS_KEY = ecommercePublishedStockLocalSourceInternals.ENRICHED_INGREDIENTS_KEY;
 const MISSING_BATCH_SNAPSHOT_KEY = '__ecommerceBatchSnapshotMissing';
+const SOURCE_REVISION_RECORDS_KEY = '__ecommerceSourceRevisionRecords';
 
 const defaultSetTimeoutFn = (callback, delay) => globalThis.setTimeout(callback, delay);
 const defaultClearTimeoutFn = (handle) => globalThis.clearTimeout(handle);
@@ -69,32 +70,6 @@ const getPublicConfigurationRevision = (product = {}) => {
   } catch {
     return getEcommerceConfigurationSourceRevision(product) || null;
   }
-};
-
-const getRecordRevisionNumber = (record = {}) => {
-  const timestamp = Date.parse(String(
-    record.updatedAt
-    ?? record.updated_at
-    ?? record.lastModified
-    ?? record.last_modified
-    ?? ''
-  ));
-  if (Number.isFinite(timestamp) && timestamp > 0) return timestamp;
-
-  const version = Number(
-    record.serverVersion
-    ?? record.server_version
-    ?? record.syncVersion
-    ?? record.sync_version
-  );
-  return Number.isFinite(version) && version >= 0 ? version : null;
-};
-
-const getDependencyAwareRevisionNumber = (records = []) => {
-  const revisions = records
-    .map(getRecordRevisionNumber)
-    .filter((value) => value !== null);
-  return revisions.length > 0 ? Math.max(...revisions) : null;
 };
 
 const getRawAvailableStock = (record = {}) => {
@@ -152,18 +127,36 @@ const markMissingBatchSnapshots = (product = {}, batches = []) => {
     : product;
 };
 
+const getRecordRevisionNumber = (record = {}) => {
+  const timestamp = Date.parse(String(
+    record.updatedAt
+    ?? record.updated_at
+    ?? record.lastModified
+    ?? record.last_modified
+    ?? ''
+  ));
+  if (Number.isFinite(timestamp) && timestamp > 0) return timestamp;
+
+  const version = Number(
+    record.serverVersion
+    ?? record.server_version
+    ?? record.syncVersion
+    ?? record.sync_version
+  );
+  return Number.isFinite(version) && version >= 0 ? version : null;
+};
+
 const decorateProductForDependencySync = (product = {}) => {
   const ingredients = asArray(product[INGREDIENTS_KEY]);
   if (ingredients.length === 0) return product;
 
-  const dependencyRevision = getDependencyAwareRevisionNumber([product, ...ingredients]);
   const hasBatchManagedIngredient = ingredients.some(
     ecommercePublishedStockAlertServiceInternals.isBatchManaged
   );
 
   return {
     ...product,
-    ...(dependencyRevision === null ? {} : { serverVersion: dependencyRevision }),
+    [SOURCE_REVISION_RECORDS_KEY]: [product, ...ingredients],
     ...(hasBatchManagedIngredient
       ? {
           batchManagement: {
@@ -175,16 +168,24 @@ const decorateProductForDependencySync = (product = {}) => {
   };
 };
 
+const decorateBatchForDependencySync = (batch = {}) => {
+  const existingVersion = asText(
+    batch.serverVersion
+    ?? batch.server_version
+    ?? batch.syncVersion
+    ?? batch.sync_version
+  );
+  if (/^\d+(?:\.\d+)?$/.test(existingVersion)) return batch;
+  const dependencyRevision = getRecordRevisionNumber(batch);
+  return dependencyRevision === null
+    ? batch
+    : { ...batch, serverVersion: dependencyRevision };
+};
+
 const decorateProductWithApparelVariants = ({ product = {}, batches = [] } = {}) => {
   if (asArray(product.variants).length > 0) return product;
   const projection = projectProductBatchesToEcommerceVariants({ product, batches });
   return decorateProductWithEcommerceApparelProjection({ product, projection });
-};
-
-const decorateBatchForDependencySync = (batch = {}) => {
-  const dependencyRevision = getRecordRevisionNumber(batch);
-  if (dependencyRevision === null) return batch;
-  return { ...batch, serverVersion: dependencyRevision };
 };
 
 const createDependencyAwareLocalSource = (
@@ -468,6 +469,8 @@ export const createEcommerceCatalogSyncService = (options = {}) => {
         return;
       }
 
+      callback.markRetryStarted?.();
+
       if (retryMode === 'outbox') {
         void service.scheduleSync({
           productIds: [OUTBOX_RETRY_SENTINEL],
@@ -526,10 +529,10 @@ export const ecommerceCatalogSyncDependencyInternals = Object.freeze({
   hasHiddenPublicConfiguration,
   withoutPublicOptionGroups,
   getRecordRevisionNumber,
-  getDependencyAwareRevisionNumber,
   getRawAvailableStock,
   markMissingBatchSnapshots,
   decorateProductForDependencySync,
+  SOURCE_REVISION_RECORDS_KEY,
   decorateProductWithApparelVariants,
   decorateBatchForDependencySync,
   createDependencyAwareLocalSource,

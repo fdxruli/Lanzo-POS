@@ -8,7 +8,7 @@ export default function RetailBatchFields({
 }) {
   return (
     <>
-      {features.hasVariants && (
+      {features?.hasVariants && (
         <>
           <div className="form-group">
             <label htmlFor={`${idPrefix}-attribute2`}>Color / Marca / Material</label>
@@ -50,17 +50,6 @@ export default function RetailBatchFields({
         </>
       )}
 
-      <div className="form-group">
-        <label htmlFor={`${idPrefix}-location`}>Ubicacion en bodega</label>
-        <input
-          id={`${idPrefix}-location`}
-          type="text"
-          placeholder="Ej: Estante A-3"
-          value={formValues.location}
-          onChange={(event) => setFieldValue('location', event.target.value)}
-          className="form-input"
-        />
-      </div>
     </>
   );
 }

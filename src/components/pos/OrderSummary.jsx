@@ -16,7 +16,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { useState, useMemo, useRef } from 'react';
+import { lazy, Suspense, useState, useMemo, useRef } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import { useNavigate } from 'react-router-dom';
 import { useFeatureConfig } from '../../hooks/useFeatureConfig';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
@@ -47,9 +48,10 @@ import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnap
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { isOriginRestaurantTable, isRestaurantCloudTableShadow } from '../../services/restaurant/restaurantCloudTableGuards';
 import OrderDiscountPanel from './OrderDiscountPanel';
-import EcommercePosDraftBanner from './EcommercePosDraftBanner';
 import './OrderSummary.css';
 import './OrderSummaryRestInv2.css';
+
+const EcommercePosDraftBanner = lazy(() => import('./EcommercePosDraftBanner'));
 
 const normalizeRestaurantItemStatus = (status) => {
   const normalized = String(status || 'pending').trim().toLowerCase();
@@ -165,9 +167,34 @@ export default function OrderSummary({
   const isEcommerceDraft = currentOrder?.origin === 'ecommerce';
   const isRemoteTableReview = isRestaurantCloudTableShadow(currentOrder);
   const isCheckoutLocked = currentOrder?.isLockedForCheckout === true;
-  const checkoutRecoveryReference = currentOrder?.checkoutFinancialIntentId
-    || currentOrder?.checkoutAttemptId
-    || currentOrderId;
+  const checkoutAttemptId = currentOrder?.checkoutAttemptId;
+  const checkoutIntentId = currentOrder?.checkoutFinancialIntentId;
+  const checkoutKey = currentOrder?.checkoutFinancialIdempotencyKey;
+  const snapshot = useLiveQuery(async () => {
+    if (!isCheckoutLocked || !checkoutIntentId || !checkoutKey || actorRuntime?.status !== 'granted') return null;
+    try {
+      actorRuntimeController.assertCurrent(actorRuntime, 'pos');
+    } catch {
+      return null;
+    }
+    const intent = await db.table(STORES.FINANCIAL_INTENTS).get(checkoutIntentId);
+    try {
+      actorRuntimeController.assertCurrent(actorRuntime, 'pos');
+    } catch {
+      return null;
+    }
+    const actor = actorRuntime;
+    if (intent?.idempotencyKey !== checkoutKey || intent?.requestPayload?.sale?.local_sale_id !== currentOrderId
+        || intent.originActorKey !== actor.actorKey || intent.originDeviceRef !== actor.deviceRef
+        || intent.originTenantOpaqueId !== actor.tenant.opaqueId
+        || intent.originTenantDatabaseName !== actor.tenant.databaseName) return null;
+    return { intent, generation: actor.generation };
+  }, [isCheckoutLocked, checkoutIntentId, checkoutKey, currentOrderId, actorRuntime]);
+  const protectedIntent = snapshot?.generation === actorRuntime?.generation ? snapshot?.intent : null;
+  const protectedRequest = protectedIntent?.id === checkoutIntentId
+    && protectedIntent?.idempotencyKey === checkoutKey && actorRuntime?.status === 'granted'
+    ? protectedIntent?.requestPayload : null;
+  const protectedSale = protectedRequest?.sale;
   const isOriginTable = isOriginRestaurantTable(currentOrder);
   const tableActionPending = useRef(false);
   const [isTableActionPending, setIsTableActionPending] = useState(false);
@@ -528,11 +555,13 @@ export default function OrderSummary({
 
       <div className={showRestaurantActions ? 'restaurant-order-scroll' : 'order-summary-main'}>
       {isEcommerceDraft && (
-        <EcommercePosDraftBanner
-          order={currentOrder}
-          warnings={ecommerceWarnings}
-          onOpenDetail={() => navigate(`/pedidos-online?order=${currentOrder.ecommerceOrderId}`)}
-        />
+        <Suspense fallback={null}>
+          <EcommercePosDraftBanner
+            order={currentOrder}
+            warnings={ecommerceWarnings}
+            onOpenDetail={() => navigate(`/pedidos-online?order=${currentOrder.ecommerceOrderId}`)}
+          />
+        </Suspense>
       )}
       {isEditMode && showRestaurantActions && (
         <div className="order-edit-notice" role="status">
@@ -549,18 +578,38 @@ export default function OrderSummary({
         <aside className="checkout-protected-notice" role="status" aria-live="polite">
           <strong>Pedido protegido; verifica el cobro antes de continuar</strong>
           <p>No agregues productos ni vuelvas a cobrar este pedido. Usa «Verificar estado del cobro» para consultar el resultado original.</p>
-          {checkoutRecoveryReference && (
-            <p className="checkout-protected-reference">
-              Referencia de verificación: <code>{checkoutRecoveryReference}</code>
-            </p>
+          {checkoutAttemptId && <p>Intento de cobro <code>{checkoutAttemptId}</code></p>}
+          {checkoutIntentId && <p>Operación financiera <code>{checkoutIntentId}</code></p>}
+          {protectedSale && (
+            <div>
+              <p>Estado de la operación <strong>{protectedIntent.status}</strong></p>
+              <p>Cliente {protectedSale.customer_name || (protectedSale.customer_id ? 'Registrado' : 'Público general')}</p>
+              <ul>
+                {(protectedRequest.items || []).map(item => (
+                  <li key={item.id}>
+                    {item.quantity} × {item.product_name} · ${item.unit_price} · Importe ${item.line_total}
+                    {item.discount_amount > 0 && <> · Descuento ${item.discount_amount}{item.discount?.reason && <> ({item.discount.reason})</>}</>}
+                  </li>
+                ))}
+              </ul>
+              <p>Descuentos acumulados ${protectedSale.discount_total}
+                {protectedSale.metadata?.discount?.reason && <> · {protectedSale.metadata.discount.reason}</>}
+              </p>
+              <p>Total protegido <strong>${protectedSale.total}</strong></p>
+              <ul>
+                {(protectedRequest.payments || []).map(payment => (
+                  <li key={payment.id}>{payment.method} · ${payment.amount}</li>
+                ))}
+              </ul>
+            </div>
           )}
-          {order.length === 0 && (
+          {!protectedSale && (checkoutIntentId || order.length === 0) && (
             <p className="checkout-protected-missing-lines">Las partidas no están disponibles en esta vista local. El pedido sigue protegido.</p>
           )}
         </aside>
       )}
 
-      {order.length === 0 ? (
+      {isCheckoutLocked && checkoutIntentId ? null : order.length === 0 ? (
         <p className="empty-message">No hay productos en el pedido</p>
       ) : (
           <div className="order-list">
@@ -644,7 +693,7 @@ export default function OrderSummary({
                     <div className="order-item-price">
                       {displayQuantity} {saleUnitLabel} × ${item.price.toFixed(2)}/{saleUnitLabel}
                       {item.automaticPharmacyBatch && item.batchId && (
-                        <> · Lote {item.manufacturerBatchId || item.batchSku || item.batchId}</>
+                        <> · {item.manufacturerBatchId || item.batchSku ? `Lote ${item.manufacturerBatchId || item.batchSku}` : 'Lote automático'}</>
                       )}
                     </div>
                     {isFractioned && <div className="order-item-sale-mode">Fraccionado · Venta por {saleUnitLabel}</div>}
@@ -819,7 +868,7 @@ export default function OrderSummary({
                 />
               </div>
             )}
-            {order.length > 0 && (
+            {order.length > 0 && !(isCheckoutLocked && checkoutIntentId) && (
               <div className="order-total">
                 <div className="order-total-copy">
                   <span>Total</span>

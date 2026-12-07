@@ -32,6 +32,55 @@ const FEATURE_TIERS = {
 
 const EMPTY_ARRAY = [];
 
+const buildFeatureFlags = (rubros, licenseTier) => {
+  const enabledFeatures = new Set();
+  const lockedFeatures = new Set();
+
+  rubros.forEach((rubro) => {
+    const featuresForRubro = RUBRO_FEATURES[rubro];
+    if (!featuresForRubro) return;
+
+    featuresForRubro.forEach((feature) => {
+      const requiredTier = FEATURE_TIERS[feature] || 'free';
+      if (requiredTier === 'free' || (requiredTier === 'pro' && licenseTier === 'pro')) {
+        enabledFeatures.add(feature);
+      } else if (requiredTier === 'pro') {
+        lockedFeatures.add(feature);
+      }
+    });
+  });
+
+  const hasBulk = enabledFeatures.has('bulk');
+  return {
+    hasBulk,
+    forceUnitMode: !hasBulk,
+    hasExpiry: enabledFeatures.has('expiry'),
+    hasMinMax: enabledFeatures.has('minmax'),
+    hasWaste: enabledFeatures.has('waste'),
+    hasLots: enabledFeatures.has('lots'),
+    hasSKU: enabledFeatures.has('sku'),
+    hasSuppliers: enabledFeatures.has('suppliers'),
+    hasLabFields: enabledFeatures.has('lab_fields'),
+    hasVariants: enabledFeatures.has('variants'),
+    hasRecipes: enabledFeatures.has('recipes'),
+    hasModifiers: enabledFeatures.has('modifiers'),
+    hasKDS: enabledFeatures.has('kds'),
+    hasTables: enabledFeatures.has('tables'),
+    hasWholesale: enabledFeatures.has('wholesale'),
+    hasDailyPricing: enabledFeatures.has('daily_pricing'),
+    hasLayaway: enabledFeatures.has('layaway'),
+    hasPreparationStations: enabledFeatures.has('preparation_stations'),
+    isRecipesLocked: lockedFeatures.has('recipes'),
+    isModifiersLocked: lockedFeatures.has('modifiers'),
+    isVariantsLocked: lockedFeatures.has('variants'),
+    isWholesaleLocked: lockedFeatures.has('wholesale'),
+    isSuppliersLocked: lockedFeatures.has('suppliers'),
+    isLabFieldsLocked: lockedFeatures.has('lab_fields'),
+    isDailyPricingLocked: lockedFeatures.has('daily_pricing'),
+    isPreparationStationsLocked: lockedFeatures.has('preparation_stations')
+  };
+};
+
 export function useFeatureConfig(specificRubro = null) {
   const rawBusinessTypes = useAppStore((state) => state.companyProfile?.business_type);
   
@@ -39,9 +88,7 @@ export function useFeatureConfig(specificRubro = null) {
   const licenseDetails = useAppStore((state) => state.licenseDetails);
 
   const config = useMemo(() => {
-    let companyRubros = [];
-
-    companyRubros = normalizeBusinessTypes(businessTypes);
+    const companyRubros = normalizeBusinessTypes(businessTypes);
 
     const normalizedSpecificRubro = specificRubro
       ? normalizeBusinessType(specificRubro, null)
@@ -49,60 +96,19 @@ export function useFeatureConfig(specificRubro = null) {
     const typesToEvaluate = specificRubro
       ? (companyRubros.includes(normalizedSpecificRubro) ? [normalizedSpecificRubro] : [])
       : companyRubros;
-
-    const enabledFeatures = new Set();
-    const lockedFeatures = new Set();
     const licenseTier = (licenseDetails && licenseDetails.valid) ? 'pro' : 'free';
-
-    typesToEvaluate.forEach(rubro => {
-      const featuresForRubro = RUBRO_FEATURES[rubro];
-      if (featuresForRubro) {
-        featuresForRubro.forEach(feature => {
-          const requiredTier = FEATURE_TIERS[feature] || 'free';
-          if (requiredTier === 'free' || (requiredTier === 'pro' && licenseTier === 'pro')) {
-            enabledFeatures.add(feature);
-          } else if (requiredTier === 'pro' && licenseTier === 'free') {
-            lockedFeatures.add(feature);
-          }
-        });
-      }
-    });
-
-    const hasBulk = enabledFeatures.has('bulk');
+    const getFeaturesForRubro = (rubro) => {
+      const normalizedRubro = normalizeBusinessType(rubro, null);
+      const rubros = normalizedRubro && companyRubros.includes(normalizedRubro)
+        ? [normalizedRubro]
+        : [];
+      return buildFeatureFlags(rubros, licenseTier);
+    };
 
     return {
       activeRubros: typesToEvaluate,
-
-      // --- Lógica de Negocio Crítica ---
-      hasBulk,
-      // Helper derivado: Si NO tiene bulk, forzamos modo unitario (Pieza)
-      // Esto elimina la pregunta "¿Pieza o Granel?" en Farmacias/Boutiques
-      forceUnitMode: !hasBulk,
-
-      hasExpiry: enabledFeatures.has('expiry'),
-      hasMinMax: enabledFeatures.has('minmax'),
-      hasWaste: enabledFeatures.has('waste'),
-      hasLots: enabledFeatures.has('lots'),
-      hasSKU: enabledFeatures.has('sku'),
-      hasSuppliers: enabledFeatures.has('suppliers'),
-      hasLabFields: enabledFeatures.has('lab_fields'),
-      hasVariants: enabledFeatures.has('variants'),
-      hasRecipes: enabledFeatures.has('recipes'),
-      hasModifiers: enabledFeatures.has('modifiers'),
-      hasKDS: enabledFeatures.has('kds'),
-      hasTables: enabledFeatures.has('tables'),
-      hasWholesale: enabledFeatures.has('wholesale'),
-      hasDailyPricing: enabledFeatures.has('daily_pricing'),
-      hasLayaway: enabledFeatures.has('layaway'),
-      hasPreparationStations: enabledFeatures.has('preparation_stations'),
-      isRecipesLocked: lockedFeatures.has('recipes'),
-      isModifiersLocked: lockedFeatures.has('modifiers'),
-      isVariantsLocked: lockedFeatures.has('variants'),
-      isWholesaleLocked: lockedFeatures.has('wholesale'),
-      isSuppliersLocked: lockedFeatures.has('suppliers'),
-      isLabFieldsLocked: lockedFeatures.has('lab_fields'),
-      isDailyPricingLocked: lockedFeatures.has('daily_pricing'),
-      isPreparationStationsLocked: lockedFeatures.has('preparation_stations'),
+      ...buildFeatureFlags(typesToEvaluate, licenseTier),
+      getFeaturesForRubro,
     };
   }, [businessTypes, licenseDetails, specificRubro]);
 

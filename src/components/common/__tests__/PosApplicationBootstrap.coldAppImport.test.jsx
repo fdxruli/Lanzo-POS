@@ -39,6 +39,42 @@ describe('PosApplicationBootstrap cold administrative import', () => {
     expect(getLocalTenantGuardState()).toMatchObject({ status: 'locked' });
   }, 90_000);
 
+  it('installs ecommerce checkout guards after tenant grant when the runtime imports while locked', async () => {
+    vi.resetModules();
+    const { initializeLocalTenantGuard, getLocalTenantGuardState } = await import('../../../services/tenant/localTenantGuard');
+    const { localTenantAccessController } = await import('../../../services/tenant/localTenantPolicy');
+    initializeLocalTenantGuard('ready_runtime_loading');
+
+    const { useActiveOrders } = await import('../../../hooks/pos/useActiveOrders');
+    const originalCheckoutLock = useActiveOrders.getState().lockOrderForCheckout;
+    const { preparePosReadyRuntime } = await import('../PosApplicationBootstrap');
+    const { ecommercePosActiveOrderGuardsInternals } = await import('../../../services/ecommerce/installEcommercePosActiveOrderGuards');
+
+    try {
+      await preparePosReadyRuntime(async () => {
+        await import('../../ecommerce/orders/EcommerceOrdersRuntime');
+        return { ReadyApplication: () => null };
+      });
+
+      expect(getLocalTenantGuardState()).toMatchObject({ status: 'locked' });
+      useActiveOrders.setState({ __qaEcommerceBootstrapProbe: true });
+      expect(useActiveOrders.getState().__qaEcommerceBootstrapProbe).toBeUndefined();
+      expect(useActiveOrders.getState().lockOrderForCheckout).toBe(originalCheckoutLock);
+
+      localTenantAccessController.grant({ aliases: ['license-id:loy-fix-r6-test'] }, 'test_authorized');
+      const grantedCheckoutLock = useActiveOrders.getState().lockOrderForCheckout;
+      expect(grantedCheckoutLock).not.toBe(originalCheckoutLock);
+
+      localTenantAccessController.lock('session_closed');
+      localTenantAccessController.grant({ aliases: ['license-id:loy-fix-r6-test'] }, 'session_restored');
+      await useActiveOrders.persist.rehydrate();
+      expect(useActiveOrders.getState().lockOrderForCheckout).toBe(grantedCheckoutLock);
+    } finally {
+      ecommercePosActiveOrderGuardsInternals.resetForTests();
+      localTenantAccessController.reset();
+    }
+  });
+
   it('keeps the debug-console route classifier aligned with the admin router paths', async () => {
     vi.resetModules();
     const [{ ADMIN_VALID_ROUTE_PATHS, isAdminNotFoundPath }, { isAdminNotFoundPathForDebugConsole }] = await Promise.all([

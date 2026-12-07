@@ -5,6 +5,7 @@ import './RecycleBin.css';
 import { useSalesStore } from '../../store/useSalesStore';
 import { showConfirmModal, showMessageModal } from '../../services/utils';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
+import { hasTerminalCancellationEvidence } from '../../services/sales/terminalCancellationEvidence';
 import { getSaleDisplayReference } from '../../services/sales/saleReference';
 import { formatCurrencyMXN } from '../../utils/formatCurrencyMXN';
 
@@ -109,7 +110,7 @@ const RecycleBin = ({ canManageSaleRefunds = false }) => {
       if (item.type === 'Pedido') await loadRecentSales();
       showMessageModal(
         item.type === 'Pedido'
-          ? 'Venta restaurada y movimientos de inventario reaplicados.'
+          ? (hasTerminalCancellationEvidence(item) ? 'Venta cancelada restaurada al historial.' : 'Venta restaurada al historial.')
           : 'Elemento restaurado correctamente.'
       );
     }
@@ -117,7 +118,7 @@ const RecycleBin = ({ canManageSaleRefunds = false }) => {
 
   const handleDeleteForever = async (item) => {
     const isSale = item.type === 'Pedido';
-    if (isSale && !canManageSaleRefunds) return;
+    if (isSale && (!canManageSaleRefunds || hasTerminalCancellationEvidence(item))) return;
     let actorHandle = null;
     try {
       actorHandle = isSale ? captureRefundsActorHandle() : null;
@@ -144,9 +145,10 @@ const RecycleBin = ({ canManageSaleRefunds = false }) => {
       showMessageModal('No tienes permiso vigente para eliminar ventas canceladas.', null, { type: 'error' });
       return;
     }
-    const confirmation = includeSales
+    const hasProtectedSales = allDeletedItems.some(item => item.type === 'Pedido' && hasTerminalCancellationEvidence(item));
+    const confirmation = includeSales && !hasProtectedSales
       ? '¿Vaciar toda la papelera? Se eliminarán permanentemente todos los elementos.'
-      : '¿Vaciar los elementos autorizados? Las ventas canceladas se conservarán porque requieren permiso de devoluciones.';
+      : '¿Vaciar los elementos autorizados? Las ventas protegidas se conservarán.';
     if (await showConfirmModal(confirmation, {
       title: 'Vaciar papelera',
       confirmButtonText: 'Si, vaciar',
@@ -211,6 +213,7 @@ const RecycleBin = ({ canManageSaleRefunds = false }) => {
         <div className="recycle-list" aria-label="Elementos eliminados">
           {visibleItems.map((item) => {
             const saleRestricted = item.type === 'Pedido' && !canManageSaleRefunds;
+            const terminalSale = item.type === 'Pedido' && hasTerminalCancellationEvidence(item);
             return (
               <article className="recycle-row" key={item.type + ':' + (item.uniqueId || item.id || item.timestamp)}>
                 <div className="recycle-row-main">
@@ -238,8 +241,8 @@ const RecycleBin = ({ canManageSaleRefunds = false }) => {
                     type="button"
                     className="recycle-action recycle-action--danger"
                     onClick={() => handleDeleteForever(item)}
-                    disabled={isLoading || saleRestricted}
-                    title={saleRestricted ? 'Requiere permiso de devoluciones' : 'Eliminar sin posibilidad de restauración'}
+                    disabled={isLoading || saleRestricted || terminalSale}
+                    title={terminalSale ? 'Conserva evidencia de una cancelación' : 'Eliminar sin posibilidad de restauración'}
                   >
                     <Trash2 size={16} aria-hidden="true" /> Eliminar definitivamente
                   </button>

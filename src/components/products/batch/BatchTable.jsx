@@ -7,11 +7,13 @@ import { isCommercialVariantProduct } from '../../../services/products/commercia
 import { getBatchExpiryValue, getFefoExpiryBadge, isBatchExpiredForSale } from '../../../services/products/fefoUtils';
 import { extractCalendarDate, getBatchExpiryStatus } from '../../../utils/dateUtils';
 import { getPharmacyClassification } from '../../../utils/pharmacyClassification';
+import { getBatchStockInputProps } from './utils/batchStockInput';
+import { resolveBatchRubroGroup } from './utils/resolveBatchRubroGroup';
 
-const formatDate = (isoDate) => {
-  if (!isoDate) return 'Sin fecha';
-  const date = new Date(isoDate);
-  return Number.isNaN(date.getTime()) ? 'Sin fecha' : date.toLocaleDateString('es-MX');
+const formatDate = (value) => {
+  if (!value) return 'Fecha no registrada';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Fecha no válida' : date.toLocaleDateString('es-MX');
 };
 
 export const formatBatchCalendarDate = (value, fallback = 'Fecha no registrada') => {
@@ -25,29 +27,59 @@ export const formatBatchCalendarDate = (value, fallback = 'Fecha no registrada')
   return `${day}/${month}/${year}`;
 };
 
-const getPharmacyExpiryLabel = (batch) => {
+const getExpiryPresentation = (batch, product, pharmacyMedicine) => {
   const expiryDate = getBatchExpiryValue(batch);
   const status = getBatchExpiryStatus({ expiryDate });
-  if (status === 'missing') return 'Fecha no registrada';
-  if (status === 'invalid') return 'Fecha no válida';
-  if (status === 'expired') return 'Vencido';
 
-  const badge = getFefoExpiryBadge({ expiryDate });
-  if (badge?.tone === 'warning') return `Próximo a vencer · ${badge.label}`;
-  return 'Vigente';
-};
-
-const formatMoney = (amount) => Number(amount || 0).toLocaleString('es-MX', {
-  style: 'currency',
-  currency: 'MXN'
-});
-
-export function getDisplayedBatchSalePrice(product = {}, batch = {}) {
-  if (isCommercialVariantProduct({ ...product, activeBatches: [batch] })) {
-    return Number(batch.price || 0);
+  if (status === 'missing') {
+    return { date: 'Fecha no registrada', label: 'Fecha no registrada', tone: 'unknown' };
+  }
+  if (status === 'invalid') {
+    return { date: 'Fecha no válida', label: 'Fecha no válida', tone: 'unknown' };
   }
 
-  return Number(product.price || 0);
+  const calendarDate = formatBatchCalendarDate(expiryDate, 'Fecha no válida');
+  if (calendarDate === 'Fecha no válida') {
+    return { date: calendarDate, label: calendarDate, tone: 'unknown' };
+  }
+
+  if (status === 'expired') {
+    return {
+      date: calendarDate,
+      label: pharmacyMedicine && isBatchExpiredForSale(batch, product)
+        ? 'Vencido · no disponible para venta'
+        : 'Vencido',
+      tone: 'expired'
+    };
+  }
+
+  const badge = getFefoExpiryBadge({ expiryDate });
+  if (badge?.tone === 'warning') {
+    return {
+      date: calendarDate,
+      label: `Próximo a vencer · ${badge.label}`,
+      tone: 'warning'
+    };
+  }
+
+  return {
+    date: calendarDate,
+    label: 'Vigente',
+    tone: 'current'
+  };
+};
+
+const formatMoney = (amount) => {
+  if (amount === null || amount === undefined || amount === '') return 'Sin dato';
+  const numeric = Number(amount);
+  if (!Number.isFinite(numeric)) return 'Sin dato';
+  return numeric.toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+};
+
+export function getDisplayedBatchSalePrice(product = {}, batch = {}) {
+  const isVariant = isCommercialVariantProduct({ ...product, activeBatches: [batch] });
+  const price = isVariant ? batch.price : product.price;
+  return price === null || price === undefined || price === '' ? null : Number(price);
 }
 
 export default function BatchTable({
@@ -55,13 +87,22 @@ export default function BatchTable({
   features,
   productBatches,
   totalStock,
+  totalAvailableStock = 0,
+  totalCommittedStock = 0,
   inventoryValue,
+  hasBatchSummary = true,
+  batchLoadError = null,
+  isBatchSnapshotStale = false,
   isLoadingBatches,
   isLoadingInitial,
   isLoadingNextPage,
   isRefreshing,
+  isArchiving = false,
+  archivingBatchId = null,
   loadedCount,
   totalCount,
+  activeCount = 0,
+  archivedCount = 0,
   hasMore,
   onRefresh,
   onLoadMore,
@@ -71,34 +112,66 @@ export default function BatchTable({
 }) {
   const pharmacy = getPharmacyClassification(product);
   const pharmacyMedicine = pharmacy.recorded && pharmacy.kind === 'medicine';
+  const stockUnit = getBatchStockInputProps(product, resolveBatchRubroGroup(product?.rubroContext), features).unit;
   const showExpiry = Boolean(features.hasLots || features.hasExpiry || pharmacyMedicine);
-  const showVariants = Boolean(features.hasVariants);
   const isCommercialVariant = isCommercialVariantProduct({
     ...product,
     activeBatches: product?.activeBatches?.length ? product.activeBatches : productBatches
   });
+  const showVariants = Boolean(features.hasVariants || isCommercialVariant);
+  const hasRecipe = Array.isArray(product?.recipe) && product.recipe.length > 0;
+  const newActionLabel = pharmacyMedicine
+    ? 'Registrar identidad del lote'
+    : hasRecipe ? 'Registrar producción' : 'Nuevo ingreso';
+  const summaryReady = hasBatchSummary !== false;
 
   return (
     <div className="batch-details-container">
-      <dl className="batch-stats-grid" aria-label="Resumen de inventario del producto">
-        <div className="batch-stat-card">
-          <dt>Registros</dt>
-          <dd>{loadedCount} de {totalCount}</dd>
-        </div>
-        <div className="batch-stat-card">
-          <dt>Existencias físicas</dt>
-          <dd>{totalStock}</dd>
-        </div>
-        <div className="batch-stat-card">
-          <dt>Valor en inventario</dt>
-          <dd>{formatMoney(inventoryValue)}</dd>
-        </div>
-      </dl>
+      {summaryReady && (
+        <>
+          <dl className="batch-stats-grid" aria-label="Resumen de inventario del producto">
+            <div className="batch-stat-card">
+              <dt>Existencias físicas</dt>
+              <dd>{totalStock}{stockUnit ? ` ${stockUnit}` : ''}</dd>
+            </div>
+            <div className="batch-stat-card">
+              <dt>Disponibles</dt>
+              <dd>{totalAvailableStock}{stockUnit ? ` ${stockUnit}` : ''}</dd>
+            </div>
+            <div className="batch-stat-card">
+              <dt>Comprometidas</dt>
+              <dd>{totalCommittedStock}{stockUnit ? ` ${stockUnit}` : ''}</dd>
+            </div>
+            <div className="batch-stat-card">
+              <dt>Valor del inventario</dt>
+              <dd>{formatMoney(inventoryValue)}</dd>
+            </div>
+            <div className="batch-stat-card">
+              <dt>Registros cargados</dt>
+              <dd>{loadedCount} de {totalCount}</dd>
+            </div>
+            <div className="batch-stat-card">
+              <dt>Activos / archivados</dt>
+              <dd>{activeCount} / {archivedCount}</dd>
+            </div>
+          </dl>
+          <p className="batch-summary-scope">
+            Resumen de los datos disponibles en este dispositivo.
+            {pharmacyMedicine && ' La disponibilidad aritmética no habilita la venta de medicamentos vencidos.'}
+          </p>
+        </>
+      )}
 
       <div className="batch-controls">
         <div>
-          <h4 className="batch-table-title">Detalle de lotes</h4>
-          <p className="batch-table-hint">Edita, registra ingresos o consulta el historial del producto.</p>
+          <h4 className="batch-table-title">Detalle de lotes y variantes</h4>
+          <p className="batch-table-hint">
+            {pharmacyMedicine
+              ? 'Conserva la identidad del lote; las entradas de medicamentos se registran en Recepción de medicamento.'
+              : hasRecipe
+                ? 'Registra producción según la receta y conserva la ubicación y trazabilidad de cada lote.'
+                : 'Consulta existencias, caducidad, precios y acciones de cada registro.'}
+          </p>
         </div>
         <div className="batch-action-buttons">
           <button
@@ -107,26 +180,79 @@ export default function BatchTable({
             onClick={onRefresh}
             disabled={isLoadingInitial || isRefreshing}
             aria-label="Actualizar lotes"
+            aria-busy={isLoadingInitial || isRefreshing}
             title="Volver a consultar los lotes guardados"
           >
             <RefreshCw size={16} className={(isLoadingInitial || isRefreshing) ? 'icon-spin' : ''} aria-hidden="true" />
             <span>{(isLoadingInitial || isRefreshing) ? 'Actualizando...' : 'Actualizar'}</span>
           </button>
-          <button type="button" className="ui-button ui-button--primary batch-control-button" onClick={onOpenNew}>
+          <button
+            type="button"
+            className="ui-button ui-button--primary batch-control-button"
+            onClick={onOpenNew}
+            disabled={!summaryReady || isLoadingInitial || isArchiving || batchLoadError === 'refresh' || isBatchSnapshotStale}
+            title={isBatchSnapshotStale || batchLoadError === 'refresh' ? 'Actualiza la consulta antes de registrar otro lote' : undefined}
+          >
             <Plus size={17} aria-hidden="true" />
-            <span>Nuevo ingreso</span>
+            <span>{newActionLabel}</span>
           </button>
         </div>
       </div>
 
-      {isLoadingInitial && (
-        <p role="status" className="batch-state-message">Consultando lotes...</p>
+      {isLoadingInitial && !summaryReady && (
+        <p role="status" className="batch-state-message">Consultando el resumen y los registros de este producto…</p>
       )}
 
-      {!isLoadingInitial && productBatches.length === 0 && (
+      {batchLoadError === 'initial' && !summaryReady && !isLoadingInitial && (
+        <div className="batch-query-error" role="alert">
+          <div>
+            <strong>No se pudo consultar el historial de lotes</strong>
+            <p>Actualiza la consulta antes de registrar otro lote. Los totales no están disponibles.</p>
+          </div>
+          <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={onRefresh}>
+            Reintentar
+          </button>
+        </div>
+      )}
+
+      {batchLoadError === 'refresh' && summaryReady && (
+        <div className="batch-query-error" role="alert">
+          <div>
+            <strong>No se pudo actualizar el historial</strong>
+            <p>Se conserva la última consulta disponible; sus datos pueden estar desactualizados. Edición, archivo y nuevos registros se habilitarán después de una consulta exitosa.</p>
+          </div>
+          <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={onRefresh}>
+            Reintentar
+          </button>
+        </div>
+      )}
+
+      {isBatchSnapshotStale && batchLoadError !== 'refresh' && (
+        <p role="status" className="batch-state-message">
+          La lista puede estar desactualizada. Edición, archivo y nuevos registros se habilitarán después de una consulta exitosa.
+        </p>
+      )}
+
+      {batchLoadError === 'next' && (
+        <div className="batch-query-error" role="alert">
+          <div>
+            <strong>No se pudieron cargar más registros</strong>
+            <p>La lista y el resumen anteriores se mantienen.</p>
+          </div>
+          <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={onLoadMore}>
+            Reintentar carga
+          </button>
+        </div>
+      )}
+
+      {summaryReady && !isLoadingInitial && productBatches.length === 0 && (
         <div className="batch-detail-empty">
           <strong>Sin lotes registrados</strong>
-          <p>Registra el primer ingreso para comenzar a controlar su inventario.</p>
+          <p>{pharmacyMedicine
+            ? 'Registra la identidad del lote. Las existencias se documentan desde Recepción de medicamento.'
+            : hasRecipe
+              ? 'Registra una producción para comenzar a controlar los lotes de este producto.'
+              : 'Registra el primer lote para comenzar a controlar su inventario.'}</p>
         </div>
       )}
 
@@ -134,50 +260,67 @@ export default function BatchTable({
         <div className="batch-entry-list" role="list" aria-label="Lotes registrados">
           {productBatches.map((batch) => {
             const archived = getBatchManagerStatus(batch) === 'archived';
-            const expiredForSale = pharmacyMedicine && isBatchExpiredForSale(batch, product);
-            const expiryValue = getBatchExpiryValue(batch);
             const empty = Number(batch.stock || 0) === 0;
             const available = getAvailableStock(batch);
             const committed = getCommittedStock(batch);
+            const manufacturerLot = String(batch.manufacturerBatchId || '').trim();
+            const variantIdentity = [batch.attributes?.talla, batch.attributes?.color].filter(Boolean).join(' · ');
             const primaryLabel = showVariants
-              ? [batch.attributes?.talla, batch.attributes?.color].filter(Boolean).join(' · ') || 'Variante sin atributos'
-              : `Ingreso del ${formatDate(batch.createdAt)}`;
+              ? variantIdentity || 'Variante sin atributos'
+              : manufacturerLot ? `Lote fabricante ${manufacturerLot}` : `Ingreso del ${formatDate(batch.createdAt)}`;
             const supplier = typeof batch.supplier === 'string'
               ? batch.supplier
               : (batch.supplierName || '');
+            const expiry = showExpiry ? getExpiryPresentation(batch, product, pharmacyMedicine) : null;
+            const archiving = isArchiving && String(batch.id) === String(archivingBatchId);
+            const writeActionsDisabled = archived || isArchiving || isBatchSnapshotStale;
+            const operationalStatus = archived ? 'Archivado' : empty ? 'Sin existencias' : 'Activo';
+
             return (
               <article
                 key={batch.id}
                 role="listitem"
-                className={`batch-entry ${archived ? 'batch-entry--archived' : ''}`}
+                className={`batch-entry${archived ? ' batch-entry--archived' : ''}`}
               >
                 <div className="batch-entry-header">
                   <div className="batch-entry-identity">
                     <strong>{primaryLabel}</strong>
-                    {pharmacyMedicine && batch.manufacturerBatchId && <span className="batch-entry-sku">Lote fabricante {batch.manufacturerBatchId}</span>}
-                    {batch.sku && <span className="batch-entry-sku">SKU {batch.sku}</span>}
+                    {manufacturerLot && showVariants && <span className="batch-entry-reference">Lote fabricante {manufacturerLot}</span>}
+                    {batch.sku && <span className="batch-entry-reference">SKU {batch.sku}</span>}
                   </div>
-                  <span className={`batch-entry-status ${expiredForSale ? 'is-expired' : archived ? 'is-archived' : empty ? 'is-empty' : 'is-active'}`}>
-                    {expiredForSale ? 'Vencido · no disponible para venta' : archived ? 'Archivado' : empty ? 'Sin existencias' : 'Activo'}
-                  </span>
+                  <div className="batch-entry-badges">
+                    <span className={`batch-entry-status ${archived ? 'is-archived' : empty ? 'is-empty' : 'is-active'}`}>
+                      {operationalStatus}
+                    </span>
+                    {expiry && (
+                      <span
+                        className={`batch-expiry-status is-${expiry.tone}`}
+                        aria-label={`Estado de caducidad: ${expiry.label}`}
+                      >
+                        {expiry.label}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="batch-entry-body">
-                  <div className="batch-entry-stock">
-                    <span>Disponible</span>
-                    <strong>{available}</strong>
-                    {committed > 0 && <small>{committed} reservadas</small>}
-                  </div>
+                  <dl className="batch-entry-stock" aria-label="Existencias del registro">
+                    <div><dt>Físicas{stockUnit ? ` (${stockUnit})` : ''}</dt><dd>{batch.stock ?? 0}</dd></div>
+                    <div><dt>Disponibles{stockUnit ? ` (${stockUnit})` : ''}</dt><dd>{available}</dd></div>
+                    {committed > 0 && <div><dt>Comprometidas{stockUnit ? ` (${stockUnit})` : ''}</dt><dd>{committed}</dd></div>}
+                  </dl>
                   <dl className="batch-entry-meta">
-                    {showExpiry && (
-                      <>
-                        <div><dt>Caducidad</dt><dd>{formatBatchCalendarDate(expiryValue)}</dd></div>
-                        {pharmacyMedicine && (
-                          <div><dt>Estado de caducidad</dt><dd>{getPharmacyExpiryLabel(batch)}</dd></div>
-                        )}
-                      </>
+                    {expiry && (
+                      <div><dt>Caducidad</dt><dd>{expiry.date}</dd></div>
                     )}
-                    <div><dt>{isCommercialVariant ? 'Precio de variante' : 'Precio del producto'}</dt><dd>{formatMoney(getDisplayedBatchSalePrice(product, batch))}</dd></div>
+                    <div>
+                      <dt>{isCommercialVariant ? 'Precio de variante' : 'Precio del producto'}</dt>
+                      <dd>{formatMoney(getDisplayedBatchSalePrice(product, batch))}</dd>
+                    </div>
+                    <div>
+                      <dt>{isCommercialVariant ? 'Costo unitario' : 'Costo del lote'}</dt>
+                      <dd>{formatMoney(batch.cost)}</dd>
+                    </div>
                     {supplier && <div><dt>Proveedor</dt><dd>{supplier}</dd></div>}
                     {batch.location && <div><dt>Ubicación</dt><dd>{batch.location}</dd></div>}
                   </dl>
@@ -188,9 +331,9 @@ export default function BatchTable({
                     type="button"
                     className="ui-button ui-button--ghost ui-button--sm"
                     onClick={() => onEditBatch(batch)}
-                    disabled={archived}
+                    disabled={writeActionsDisabled}
                     aria-label={`Editar ${primaryLabel}`}
-                    title={archived ? "No se puede editar un lote archivado" : "Editar información"}
+                    title={archived ? 'No se puede editar un lote archivado' : isBatchSnapshotStale ? 'Actualiza los datos antes de editar' : isArchiving ? 'Espera a que termine el archivo actual' : 'Editar información'}
                   >
                     <Edit2 size={15} aria-hidden="true" /> Editar
                   </button>
@@ -198,11 +341,12 @@ export default function BatchTable({
                     type="button"
                     className="ui-button ui-button--ghost ui-button--sm batch-entry-archive"
                     onClick={() => onDeleteBatch(batch)}
-                    disabled={archived}
+                    disabled={writeActionsDisabled}
+                    aria-busy={archiving}
                     aria-label={`Archivar ${primaryLabel}`}
-                    title={archived ? "Este lote ya está archivado" : "Archivar"}
+                    title={archived ? 'Este lote ya está archivado' : isBatchSnapshotStale ? 'Actualiza los datos antes de archivar' : isArchiving ? 'Espera a que termine el archivo actual' : 'Archivar'}
                   >
-                    <Archive size={15} aria-hidden="true" /> Archivar
+                    <Archive size={15} aria-hidden="true" /> {archiving ? 'Archivando…' : 'Archivar'}
                   </button>
                 </div>
               </article>
@@ -211,7 +355,7 @@ export default function BatchTable({
         </div>
       )}
 
-      {hasMore && (
+      {hasMore && summaryReady && (
         <div className="batch-load-more-container">
           <button
             type="button"

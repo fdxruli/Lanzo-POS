@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   appState: null,
   productState: { items: [] },
+  catalogProducts: new Map(),
+  queryProductById: vi.fn(),
+  tenantReadiness: vi.fn(),
   activeState: null,
   getOrder: vi.fn(),
   claim: vi.fn(),
@@ -21,6 +24,14 @@ vi.mock('../../../store/useAppStore', () => ({
 
 vi.mock('../../../store/usePosCatalogStore', () => ({
   usePosCatalogStore: { getState: () => mocks.productState }
+}));
+
+vi.mock('../../products/productCatalogQueryService', () => ({
+  queryPosCatalogProductById: mocks.queryProductById
+}));
+
+vi.mock('../../db/tenantRuntimeRouter', () => ({
+  getTenantRuntimeReadiness: mocks.tenantReadiness
 }));
 
 vi.mock('../../../hooks/pos/useActiveOrders', () => ({
@@ -97,6 +108,15 @@ beforeEach(() => {
     currentStaffUser: { id: 'staff-1', permissions: { ecommerce: true, pos: true } }
   };
   mocks.productState = { items: [localProduct()] };
+  mocks.catalogProducts = new Map([['product-1', localProduct()]]);
+  mocks.queryProductById.mockImplementation(async (productId) => {
+    const product = mocks.catalogProducts.get(productId) || null;
+    return product && product.isActive !== false && product.is_active !== false
+      && !product.deletedAt && !product.deleted_at && !product.deletedTimestamp
+      ? product
+      : null;
+  });
+  mocks.tenantReadiness.mockReturnValue({ ready: true, runtime: null });
   mocks.activeState = {
     activeOrders: new Map(),
     upsertEcommerceDraft: mocks.upsert,
@@ -207,6 +227,117 @@ describe('ecommercePosDraftService', () => {
     });
   });
 
+  it('resolves the order product by canonical ID when it is absent from the current POS page', async () => {
+    mocks.productState.items = [{ ...localProduct(), id: 'different-filtered-page-product' }];
+
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+
+    expect(result).toMatchObject({ success: true, draftId });
+    expect(mocks.queryProductById).toHaveBeenCalledTimes(1);
+    expect(mocks.queryProductById).toHaveBeenCalledWith('product-1');
+    expect(mocks.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      items: [expect.objectContaining({ id: 'product-1', currentPosPrice: 30, price: 25 })]
+    }));
+  });
+
+  it('prepares an accepted order before the POS catalog page has been visited', async () => {
+    mocks.productState.items = [];
+
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+
+    expect(result).toMatchObject({ success: true, draftId });
+    expect(mocks.queryProductById).toHaveBeenCalledWith('product-1');
+    expect(mocks.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      items: [expect.objectContaining({ id: 'product-1', price: 25 })]
+    }));
+  });
+
+  it('queries each unique source product ID once and never searches by name or price', async () => {
+    mocks.catalogProducts.set('product-2', { ...localProduct(), id: 'product-2', price: 45 });
+    const order = baseOrder();
+    order.items.push({ ...order.items[0], id: 'order-item-1-repeat' });
+    order.items.push({ ...order.items[0], id: 'order-item-2', sourceProductId: 'product-2' });
+    mocks.getOrder.mockResolvedValue({ success: true, order });
+    mocks.claim.mockResolvedValue({
+      success: true,
+      changed: true,
+      order: {
+        ...order,
+        posDraft: { status: 'claimed', claimToken: 'opaque-claim', isClaimedByCurrentActor: true }
+      }
+    });
+
+    const result = await prepareEcommerceOrderPosDraft({ order });
+
+    expect(result.success).toBe(true);
+    expect(mocks.queryProductById.mock.calls.map(([id]) => id)).toEqual(['product-1', 'product-2']);
+    expect(mocks.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      items: expect.arrayContaining([
+        expect.objectContaining({ id: 'product-1', price: 25 }),
+        expect.objectContaining({ id: 'product-1', price: 25 }),
+        expect.objectContaining({ id: 'product-2', price: 25 })
+      ])
+    }));
+  });
+
+  it('distinguishes a catalog runtime that is not ready from a missing product', async () => {
+    mocks.tenantReadiness.mockReturnValue({ ready: false, runtime: null });
+
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+
+    expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_POS_DRAFT_CATALOG_NOT_READY' });
+    expect(result.code).not.toBe('ECOMMERCE_POS_DRAFT_PRODUCT_MISSING');
+    expect(mocks.queryProductById).not.toHaveBeenCalled();
+    expect(mocks.release).toHaveBeenCalledWith(expect.objectContaining({
+      orderId,
+      claimToken: 'opaque-claim',
+      reason: 'catalog_not_ready'
+    }));
+    expect(mocks.upsert).not.toHaveBeenCalled();
+  });
+
+  it('treats a tenant runtime generation change during lookup as stale context', async () => {
+    const runtime1 = { ready: true, runtime: { opaqueId: 'tenant-a', databaseName: 'tenant-a-db', generation: 4 } };
+    const runtime2 = { ready: true, runtime: { opaqueId: 'tenant-a', databaseName: 'tenant-a-db', generation: 5 } };
+    mocks.tenantReadiness
+      .mockReturnValueOnce(runtime1)
+      .mockReturnValueOnce(runtime1)
+      .mockReturnValueOnce(runtime2);
+
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+
+    expect(result).toMatchObject({ success: false, stale: true, code: 'ECOMMERCE_ORDERS_STALE_RESPONSE' });
+    expect(mocks.release).toHaveBeenCalledWith(expect.objectContaining({
+      orderId,
+      claimToken: 'opaque-claim',
+      reason: 'stale_context'
+    }));
+    expect(mocks.upsert).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim when the actor changes during a canonical product read', async () => {
+    let resolveProduct;
+    mocks.queryProductById.mockReturnValue(new Promise((resolve) => { resolveProduct = resolve; }));
+    const pending = prepareEcommerceOrderPosDraft({ order: baseOrder() });
+    await vi.waitFor(() => expect(mocks.queryProductById).toHaveBeenCalledWith('product-1'));
+    mocks.appState = {
+      licenseDetails: null,
+      currentDeviceRole: null,
+      currentStaffUser: null
+    };
+    resolveProduct(localProduct());
+
+    const result = await pending;
+
+    expect(result).toMatchObject({ success: false, stale: true, code: 'ECOMMERCE_ORDERS_STALE_RESPONSE' });
+    expect(mocks.release).toHaveBeenCalledWith(expect.objectContaining({
+      orderId,
+      claimToken: 'opaque-claim',
+      reason: 'stale_context'
+    }));
+    expect(mocks.upsert).not.toHaveBeenCalled();
+  });
+
   it('opens an existing local draft only when remote prepared identity matches completely', async () => {
     const existing = localDraft();
     mocks.activeState.activeOrders.set(draftId, existing);
@@ -306,6 +437,7 @@ describe('ecommercePosDraftService', () => {
 
   it('releases the claim and never writes a partial draft when a product is missing', async () => {
     mocks.productState.items = [];
+    mocks.catalogProducts.clear();
     const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
 
     expect(result.code).toBe('ECOMMERCE_POS_DRAFT_PRODUCT_MISSING');
@@ -314,6 +446,17 @@ describe('ecommercePosDraftService', () => {
       claimToken: 'opaque-claim',
       reason: 'product_missing'
     }));
+    expect(mocks.upsert).not.toHaveBeenCalled();
+  });
+
+  it('treats an inactive catalog product as unavailable and cleans up the claim', async () => {
+    mocks.catalogProducts.set('product-1', { ...localProduct(), isActive: false });
+
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+
+    expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_POS_DRAFT_PRODUCT_MISSING' });
+    expect(result.missingProducts).toEqual([expect.objectContaining({ sourceProductId: 'product-1' })]);
+    expect(mocks.release).toHaveBeenCalledWith(expect.objectContaining({ reason: 'product_missing' }));
     expect(mocks.upsert).not.toHaveBeenCalled();
   });
 

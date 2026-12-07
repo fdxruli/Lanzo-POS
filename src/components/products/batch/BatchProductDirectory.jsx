@@ -66,7 +66,7 @@ export default function BatchProductDirectory({ onSelectProduct }) {
           <p>Elige un producto para consultar existencias, variantes e historial.</p>
         </div>
         <span className="batch-directory-count" aria-label="Productos mostrados">
-          {products.length} mostrados
+          {products.length} en esta página
         </span>
       </div>
 
@@ -77,8 +77,8 @@ export default function BatchProductDirectory({ onSelectProduct }) {
       {!loading && products.length === 0 && !error && (
         <div className="batch-directory-empty">
           <Layers3 size={30} aria-hidden="true" />
-          <strong>No hay productos con lotes disponibles en este dispositivo</strong>
-          <p>Busca un producto para registrar su primer ingreso. En PRO/Nube, comprueba que la sincronización haya terminado si faltan productos.</p>
+          <strong>No hay productos con lotes en este dispositivo</strong>
+          <p>El directorio refleja los datos locales. Busca arriba cualquier producto para consultar su ficha; si falta información de Nube, verifica la sincronización.</p>
         </div>
       )}
 
@@ -106,14 +106,14 @@ export default function BatchProductDirectory({ onSelectProduct }) {
 
       {error && (
         <div className="batch-directory-error" role="alert">
-          <p>No se pudo cargar esta lista. Puedes seguir buscando productos arriba.</p>
+          <p>No se pudo consultar el directorio local. Puedes reintentar o seguir buscando productos arriba.</p>
           <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={() => loadPage(products.length === 0)}>
             Reintentar
           </button>
         </div>
       )}
 
-      {hasMore && !loading && (
+      {hasMore && !loading && !error && (
         <button
           type="button"
           className="ui-button ui-button--secondary batch-directory-more"

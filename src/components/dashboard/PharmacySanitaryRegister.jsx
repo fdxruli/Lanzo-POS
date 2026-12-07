@@ -7,7 +7,11 @@ import {
   buildSanitaryCsv,
   collectSanitaryExport,
   getSanitaryRegisterPage,
+  groupSanitaryRowsByLaboratory,
+  sanitaryLaboratoryLabel,
+  sanitaryLaboratorySourceLabel,
   sanitaryIncidences,
+  sanitaryMedicineNameSourceLabel,
   sanitaryMissingUnitLabel,
   sanitaryUnitSourceLabel
 } from '../../services/reports/pharmacySanitaryRegister';
@@ -22,11 +26,12 @@ import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnap
 import { getTenantRuntimeReadiness } from '../../services/db/tenantRuntimeRouter';
 import { getLicenseKeyFromDetails } from '../../services/sync/syncConstants';
 import { useAppStore } from '../../store/useAppStore';
+import { laboratoryRepository } from '../../services/pharmacy/laboratoryRepository';
 
 const initialFilters = (timezone) => {
   const today = new Date();
   return { from: getBusinessDateKey(addBusinessCalendarDays(today, -29, timezone), timezone),
-    to: getBusinessDateKey(today, timezone), search: '', movementType: '', batchId: '', traceStatus: '' };
+    to: getBusinessDateKey(today, timezone), search: '', movementType: '', batchId: '', traceStatus: '', laboratoryId: '' };
 };
 const LABELS = {
   receipt: 'Recepción', dispensation: 'Dispensación documentada', sale: 'Venta de medicamento', waste: 'Merma',
@@ -54,6 +59,7 @@ export default function PharmacySanitaryRegister({ licenseKey, cloud, actorIdent
   const [pendingTenantRetryKey, setPendingTenantRetryKey] = useState(null);
   const [tenantRetryVersion, setTenantRetryVersion] = useState(0);
   const [cloudMovementTypesByKey, setCloudMovementTypesByKey] = useState({});
+  const [laboratories, setLaboratories] = useState([]);
   const pendingTenantRetryRef = useRef(null);
   const retriedTenantQueryKeyRef = useRef(null);
   const attemptedTenantRecoveryKeyRef = useRef(null);
@@ -70,8 +76,18 @@ export default function PharmacySanitaryRegister({ licenseKey, cloud, actorIdent
   const queryKey = useMemo(() => JSON.stringify([
     licenseKey || '', cloud, actorIdentity || '', timezone,
     applied.from, applied.to, applied.search, applied.movementType,
-    applied.batchId, applied.traceStatus, cursor?.at || '', cursor?.id || ''
+    applied.batchId, applied.traceStatus, applied.laboratoryId, cursor?.at || '', cursor?.id || ''
   ]), [licenseKey, cloud, actorIdentity, timezone, applied, cursor]);
+
+  useEffect(() => {
+    let active = true;
+    laboratoryRepository.list({ includeArchived: true }).then((rows) => {
+      if (active) setLaboratories(rows);
+    }).catch(() => {
+      if (active) setLaboratories([]);
+    });
+    return () => { active = false; };
+  }, [licenseKey, actorIdentity]);
 
   const queueTenantReadinessRetry = useCallback((capturedActor, cause) => {
     if (activeLicenseKey !== licenseKey
@@ -336,6 +352,18 @@ export default function PharmacySanitaryRegister({ licenseKey, cloud, actorIdent
           <input type="search" maxLength={120} placeholder="Buscar" value={draft.search}
             onChange={(e) => setDraft((v) => ({ ...v, search: e.target.value }))} />
         </label>
+        <label>Laboratorio
+          <select value={draft.laboratoryId}
+            onChange={(e) => setDraft((v) => ({ ...v, laboratoryId: e.target.value }))}>
+            <option value="">Todos</option>
+            {laboratories.map((laboratory) => (
+              <option key={laboratory.id} value={laboratory.id}>
+                {laboratory.name}{laboratory.isActive === false ? ' (desactivado)' : ''}
+              </option>
+            ))}
+            <option value="__unknown__">Sin laboratorio o identidad histórica desconocida</option>
+          </select>
+        </label>
         <label>Movimiento
           <select value={draft.movementType}
             onChange={(e) => setDraft((v) => ({ ...v, movementType: e.target.value }))}>
@@ -397,9 +425,12 @@ export default function PharmacySanitaryRegister({ licenseKey, cloud, actorIdent
           <p className="sanitary-source">Indicadores de esta página ({result.rows.length} movimientos), no totales del periodo.</p>
           <div className="sanitary-list">
             {!result.rows.length && <p>No hay movimientos identificables con estos filtros.</p>}
-            {result.rows.map((row) => {
-              const incidences = sanitaryIncidences(row);
-              return (
+            {groupSanitaryRowsByLaboratory(result.rows).map((group) => (
+              <section className="sanitary-laboratory-group" key={group.key}>
+                <h3>{group.label}</h3>
+                {group.rows.map((row) => {
+                  const incidences = sanitaryIncidences(row);
+                  return (
                 <details className="sanitary-item" key={row.id}>
                   <summary>
                     <span className="sanitary-item-main">
@@ -429,6 +460,8 @@ export default function PharmacySanitaryRegister({ licenseKey, cloud, actorIdent
                     <div><dt>Lote</dt><dd>{shown(row.batchNumber || row.batchId)}</dd></div>
                     <div><dt>Unidad</dt><dd>{row.unit || sanitaryMissingUnitLabel(row)}</dd></div>
                     <div><dt>Fuente de unidad</dt><dd>{sanitaryUnitSourceLabel(row)}</dd></div>
+                    <div><dt>Laboratorio</dt><dd>{sanitaryLaboratoryLabel(row)}</dd></div>
+                    <div><dt>Procedencia del laboratorio</dt><dd>{sanitaryLaboratorySourceLabel(row)}</dd></div>
                     <div><dt>Caducidad</dt><dd>{shown(row.expiryDate)}</dd></div>
                     {row.batchSku && <div><dt>SKU de lote</dt><dd>{shown(row.batchSku)}</dd></div>}
                     {row.receiptAt && <div><dt>Recepción declarada</dt><dd>{dateLabel(row.receiptAt, timezone)}</dd></div>}
@@ -438,13 +471,15 @@ export default function PharmacySanitaryRegister({ licenseKey, cloud, actorIdent
                     {row.movementType !== 'sale' && <div><dt>Venta</dt><dd>{shown(row.saleId)}</dd></div>}
                     <div><dt>Responsable</dt><dd>{shown(row.actor)}</dd></div>
                     <div><dt>Origen</dt><dd>{shown(row.provenance)} · {shown(row.syncStatus)}</dd></div>
-                    <div><dt>Nombre</dt><dd>{row.nameSource === 'current_catalog' ? 'Catálogo actual (no histórico)' : 'Registro de operación'}</dd></div>
+                    <div><dt>Procedencia del nombre del medicamento</dt><dd>{sanitaryMedicineNameSourceLabel(row)}</dd></div>
                     <div><dt>Incidencias / cobertura</dt>
                       <dd>{incidences.length ? incidences.join(' · ') : 'Sin incidencias detectadas con los datos disponibles'}</dd></div>
                   </dl>
                 </details>
-              );
-            })}
+                  );
+                })}
+              </section>
+            ))}
           </div>
           <div className="sanitary-pagination">
             <button type="button" disabled={pageIndex === 0}

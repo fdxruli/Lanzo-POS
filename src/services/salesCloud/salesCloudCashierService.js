@@ -154,10 +154,11 @@ export const applySalesFinancialResponseProjection = async ({ operationType, req
       creditLedgerPaymentId: response.sale?.credit_ledger_payment_id || response.ledger_payment?.id || null,
       customerLedgerId: response.sale?.customer_ledger_id || response.ledger_charge?.id || null
     },
-    response
+    response,
+    actorHandle
   });
   actorHandle?.assertCurrent?.();
-  const appliedPayload = await salesCloudLocalRepository.applyCloudSalesPayload(response);
+  const appliedPayload = await salesCloudLocalRepository.applyCloudSalesPayload(response, { actorHandle });
   return { localSale, appliedPayload };
 };
 
@@ -244,7 +245,8 @@ export const applySplitSalesFinancialResponseProjection = async ({ requestPayloa
         sale: cloudSale,
         items: childItems,
         payments: childPayments
-      }
+      },
+      actorHandle
     });
 
     if (!localSale) {
@@ -263,12 +265,13 @@ export const applySplitSalesFinancialResponseProjection = async ({ requestPayloa
     sales: cloudSales,
     items: cloudItems,
     payments: cloudPayments
-  });
+  }, { actorHandle });
   const parentOrderId = request.parent_order_id || request.parentOrderId || null;
   const parent = await salesCloudLocalRepository.markLocalSplitParentSettled({
     parentOrderId,
     splitGroupId: request.split_group_id || request.splitGroupId || null,
-    childSaleIds: localSales.map((sale) => sale.id)
+    childSaleIds: localSales.map((sale) => sale.id),
+    actorHandle
   });
 
   actorHandle?.assertCurrent?.();
