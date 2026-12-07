@@ -337,6 +337,7 @@ export const searchProductByBarcode = productsRepository.searchByBarcode;
 export { searchProductsInDB };
 export const searchProductBySKU = productsRepository.searchProductBySKU;
 export const getExpiringBatchesInRange = productsRepository.getExpiringBatches;
+export const getActiveBatchesNeedingExpiryReview = productsRepository.getActiveBatchesNeedingExpiryReview;
 
 export const getOrdersSince = salesRepository.getOrdersSince;
 

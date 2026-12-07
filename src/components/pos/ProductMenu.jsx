@@ -154,6 +154,8 @@ export default function ProductMenu({
 }) {
   const addSmartItem = useActiveOrders((state) => state.addSmartItem);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
+  const businessTimeZone = useAppStore((state) => state.companyProfile?.timezone
+    || state.companyProfile?.businessTimezone || null);
   const features = useFeatureConfig();
   const isSearchActive = Boolean(searchActiveProp || searchTerm.trim());
 
@@ -226,7 +228,7 @@ export default function ProductMenu({
 
     try {
       const batches = await loadBatchesForProduct(product.id);
-      const guard = getStrictExpirySaleGuard({ product, batches });
+      const guard = getStrictExpirySaleGuard({ product, batches, businessTimeZone });
       setStrictExpiryStatusByProductId((current) => ({
         ...current,
         [product.id]: guard
@@ -251,7 +253,7 @@ export default function ProductMenu({
     }
 
     return true;
-  }, [loadBatchesForProduct, strictExpiryStatusByProductId]);
+  }, [businessTimeZone, loadBatchesForProduct, strictExpiryStatusByProductId]);
 
   hasMoreRef.current = hasMore;
   isLoadingNextPageRef.current = isLoadingNextPage;
@@ -385,7 +387,7 @@ export default function ProductMenu({
               product.id,
               {
                 hasAvailableVariants: getAvailableVariantBatches(batches).length > 0,
-                strictGuard: getStrictExpirySaleGuard({ product, batches })
+                strictGuard: getStrictExpirySaleGuard({ product, batches, businessTimeZone })
               }
             ];
           } catch (error) {
@@ -416,7 +418,7 @@ export default function ProductMenu({
     return () => {
       cancelled = true;
     };
-  }, [loadBatchesForProduct, visibleProducts]);
+  }, [businessTimeZone, loadBatchesForProduct, visibleProducts]);
 
   const showBlockedStockInfo = useCallback((product, status = getPosStockState(product)) => {
     if (!status?.blocked) return false;
@@ -467,7 +469,7 @@ export default function ProductMenu({
       setLoadingVariantId(product.id);
       try {
         const allBatches = await loadBatchesForProduct(product.id);
-        const strictGuard = getStrictExpirySaleGuard({ product, batches: allBatches });
+        const strictGuard = getStrictExpirySaleGuard({ product, batches: allBatches, businessTimeZone });
         setStrictExpiryStatusByProductId((current) => ({
           ...current,
           [product.id]: strictGuard
@@ -558,7 +560,7 @@ export default function ProductMenu({
         { type: 'warning', duration: 3000 }
       );
     }
-  }, [features.hasModifiers, features.hasVariants, features.hasWholesale, addProductSafely, loadBatchesForProduct, guardCloudSyncedProduct, guardStrictExpirySale, showBlockedStockInfo, readOnly]);
+  }, [businessTimeZone, features.hasModifiers, features.hasVariants, features.hasWholesale, addProductSafely, loadBatchesForProduct, guardCloudSyncedProduct, guardStrictExpirySale, showBlockedStockInfo, readOnly]);
 
   const handleConfirmVariants = useCallback(async (variantItem) => {
     if (readOnly) return;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useMemo } from 'react';
+import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { getExpiringProductsReport } from '../services/inventoryAnalysis';
 import { registerExpirationWaste, registerPartialExpirationWaste } from '../services/wasteService';
 import {
@@ -13,8 +13,16 @@ import {
   isCloudProductsSyncEnabled
 } from '../services/sync/syncConstants';
 import { generateID } from '../services/utils';
-import { useInventoryMovement } from '../hooks/useInventoryMovement';
 import { useAppStore } from '../store/useAppStore';
+import { productRepository } from '../services/products/productRepository';
+import { PRODUCT_SYNC_STATUS } from '../services/products/productConstants';
+import { isBatchArchived } from '../services/products/batchStatus';
+import { hasBatchChangedSinceSnapshot } from '../services/products/batchEditSnapshot';
+import { captureProductInventoryMutation, assertProductInventoryMutationCurrent } from '../services/auth/productInventoryAuthority';
+import { normalizeCloudExpirationReport } from '../services/expirationReport';
+import { buildExpirationDateCorrection } from '../services/expirationDateCorrection';
+import { extractCalendarDate } from '../utils/dateUtils';
+import { resolveBusinessTimeZone } from '../utils/businessTime';
 import Logger from '../services/Logger';
 import { normalizeBusinessType } from '../utils/businessType';
 import { getTenantStorageItem, setTenantStorageItem } from '../services/tenant/tenantScopedStorage';
@@ -116,106 +124,11 @@ const sanitizeCloudWasteError = (errorOrResponse = {}) => {
   return rawMessage || 'No se pudo registrar la merma en la nube. Intenta de nuevo.';
 };
 
-const getCloudReportRows = (response = {}) => {
-  if (Array.isArray(response)) return response;
-  return [
-    response.items,
-    response.batches,
-    response.expiring_batches,
-    response.expiringBatches,
-    response.report,
-    response.data
-  ].find(Array.isArray) || [];
-};
-
-const getUrgencyLevel = (daysRemaining) => {
-  if (daysRemaining <= 2) return 'critical';
-  if (daysRemaining <= 5) return 'high';
-  return 'medium';
-};
-
-const calculateDaysRemaining = (dateValue) => {
-  const expiryMs = Date.parse(dateValue);
-  if (!Number.isFinite(expiryMs)) return 0;
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const expiry = new Date(expiryMs);
-  expiry.setHours(0, 0, 0, 0);
-  return Math.ceil((expiry.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
-};
-
-const normalizeCloudExpiringReport = (response = {}) => getCloudReportRows(response)
-  .map((row) => {
-    const batch = row?.batch || row?.product_batch || row?.productBatch || row || {};
-    const product = row?.product || {};
-    const recordType = row?.record_type || row?.recordType || batch.record_type || batch.recordType;
-    const isProductRecord = recordType === 'product' || row?.type === 'Producto';
-    const productId = batch.product_id || batch.productId || row?.product_id || row?.productId || product.id;
-    const id = batch.id || row?.id || row?.batch_id || row?.batchId || (productId ? `product:${productId}` : null);
-    const expiryDate = batch.expiry_date || batch.expiryDate || row?.expiry_date || row?.expiryDate;
-    const alertTargetDate = batch.alert_target_date || batch.alertTargetDate || row?.alert_target_date || row?.alertTargetDate || expiryDate;
-    const safeAlertTargetDate = alertTargetDate || (isProductRecord ? new Date().toISOString() : null);
-    const stock = toSafeNumber(
-      row?.available_quantity ??
-      row?.availableQuantity ??
-      row?.available_stock ??
-      row?.availableStock ??
-      row?.parent_available_stock ??
-      row?.parentAvailableStock ??
-      batch.available_quantity ??
-      batch.availableQuantity ??
-      batch.stock ??
-      row?.stock,
-      0
-    );
-    const daysRemaining = toSafeNumber(
-      row?.days_remaining ?? row?.daysRemaining ?? row?.days_left ?? row?.daysLeft,
-      calculateDaysRemaining(safeAlertTargetDate || expiryDate)
-    );
-    const productName = product.name || row?.product_name || row?.productName || row?.name || `Producto (${productId || 'sin ID'})`;
-
-    if (!id || !productId || !safeAlertTargetDate) return null;
-
-    return {
-      id,
-      productId,
-      productName,
-      name: productName,
-      stock,
-      currentStock: stock,
-      availableStock: stock,
-      parentAvailableStock: toSafeNumber(row?.parent_available_stock ?? row?.parentAvailableStock, stock),
-      expiryDate: expiryDate || safeAlertTargetDate,
-      alertTargetDate: safeAlertTargetDate,
-      alertType: batch.alert_type || batch.alertType || row?.alert_type || row?.alertType || (isProductRecord ? 'REGULARIZACION_STOCK' : 'CADUCIDAD_LEGAL'),
-      daysRemaining,
-      daysLeft: daysRemaining,
-      batchSku: isProductRecord
-        ? (row?.status_label || row?.statusLabel || row?.message || 'Producto')
-        : (batch.sku || row?.batch_sku || row?.batchSku || 'Lote'),
-      location: batch.location || row?.location || product.location || '',
-      type: row?.type || (isProductRecord ? 'Producto' : 'Lote'),
-      recordType: recordType || (isProductRecord ? 'product' : 'batch'),
-      operationalCategory: row?.operational_category || row?.operationalCategory || null,
-      statusLabel: row?.status_label || row?.statusLabel || null,
-      message: row?.message || null,
-      expirationMode: row?.expiration_mode || row?.expirationMode || null,
-      canMoveToWaste: row?.can_move_to_waste ?? row?.canMoveToWaste ?? !isProductRecord,
-      canCreateBatchFromStock: row?.can_create_batch_from_stock ?? row?.canCreateBatchFromStock ?? false,
-      canAdjustStock: row?.can_adjust_stock ?? row?.canAdjustStock ?? false,
-      urgencyLevel: row?.urgency_level || row?.urgencyLevel || getUrgencyLevel(daysRemaining)
-    };
-  })
-  .filter(Boolean)
-  .sort((a, b) => a.daysRemaining - b.daysRemaining);
-
 /**
  * Hook personalizado para manejar la logica de alertas de caducidad
  * con persistencia en localStorage y registro de mermas.
  */
 export const useExpirationAlert = () => {
-  const { updateProductBatch } = useInventoryMovement();
   const companyProfile = useAppStore((state) => state.companyProfile);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const canAccess = useAppStore((state) => state.canAccess);
@@ -231,6 +144,19 @@ export const useExpirationAlert = () => {
   const [newDate, setNewDate] = useState('');
   const [processingId, setProcessingId] = useState(null);
   const [ignoredCount, setIgnoredCount] = useState(0);
+  const [reportState, setReportState] = useState({ source: 'loading', verified: false, stale: false, message: null, totalCount: 0 });
+  const [dateSaving, setDateSaving] = useState(false);
+  const [editLoading, setEditLoading] = useState(false);
+  const [dateSaveError, setDateSaveError] = useState(null);
+  const [dateSaveNotice, setDateSaveNotice] = useState(null);
+  const requestSequence = useRef(0);
+  const dateSaveLock = useRef(false);
+  const editOpenSequence = useRef(0);
+  const lastValidReport = useRef(null);
+  const businessTimeZone = resolveBusinessTimeZone(
+    companyProfile?.timezone || companyProfile?.businessTimezone || companyProfile?.business_timezone
+  );
+  const businessKey = `${licenseKey || companyProfile?.id || companyProfile?.business_id || 'local'}:${companyProfile?.id || companyProfile?.business_id || ''}`;
 
   // Leer ignored IDs desde localStorage
   const getIgnoredIds = useCallback(() => {
@@ -269,39 +195,93 @@ export const useExpirationAlert = () => {
           includeInactive: false,
           force: forceCloud
         });
-
-        if (response?.success !== false && response?.ok !== false) {
-          return normalizeCloudExpiringReport(response);
-        }
-
-        Logger.warn('[ExpirationAlert] Reporte cloud de caducidad no disponible, usando cache local:', response);
+        const data = normalizeCloudExpirationReport(response);
+        const origin = response?.cloudRequestMeta?.origin;
+        const fromCache = origin === 'cache';
+        return {
+          data,
+          source: fromCache ? 'cloud_stale' : 'cloud',
+          verified: !fromCache,
+          stale: fromCache,
+          message: fromCache ? 'Mostrando la última consulta guardada. Actualiza para verificar el inventario en Nube.' : null
+        };
       } catch (error) {
-        Logger.warn('[ExpirationAlert] Error cargando reporte cloud de caducidad, usando cache local:', error);
+        Logger.warn('[ExpirationAlert] Reporte cloud de caducidad no disponible; se consultará la copia local:', error);
       }
     }
 
-    return getExpiringProductsReport({ daysThreshold: 45 });
-  }, [cloudProductsEnabled, licenseKey]);
+    const data = await getExpiringProductsReport({
+      daysThreshold: 45,
+      throwOnError: true,
+      businessTimeZone
+    });
+    return {
+      data,
+      source: cloudProductsEnabled ? 'local_unverified' : 'local',
+      verified: !cloudProductsEnabled,
+      stale: cloudProductsEnabled,
+      message: cloudProductsEnabled
+        ? 'Mostrando información local. No se pudo verificar el inventario en Nube.'
+        : null
+    };
+  }, [businessTimeZone, cloudProductsEnabled, licenseKey]);
 
   // Refresh alerts (declarado antes que handleRestoreAll para evitar TDZ)
   const refreshAlerts = useCallback(async (options = {}) => {
+    const sequence = ++requestSequence.current;
+    const requestedBusinessKey = businessKey;
     setLoading(true);
     try {
-      const data = await loadExpirationAlerts(options);
+      const result = await loadExpirationAlerts(options);
+      if (sequence !== requestSequence.current) return;
+      const data = result.data;
+      if (!Array.isArray(data)) throw new Error('EXPIRATION_REPORT_INVALID_DATA');
 
       // Filtrar los ignorados temporalmente
       const ignoredIds = getIgnoredIds();
-      setIgnoredCount(ignoredIds.size);
-      const visibleData = data.filter((item) => !ignoredIds.has(item.id));
+      const hiddenAlerts = data.filter((item) => [item.id, item.alertId, item.batchId]
+        .filter(Boolean).some((id) => ignoredIds.has(id)));
+      setIgnoredCount(hiddenAlerts.length);
+      const visibleData = data.filter((item) => ![item.id, item.alertId, item.batchId]
+        .filter(Boolean).some((id) => ignoredIds.has(id)));
 
       setAlerts(visibleData);
+      setReportState({
+        source: result.source,
+        verified: result.verified,
+        stale: result.stale,
+        message: result.message,
+        totalCount: data.length
+      });
+      lastValidReport.current = { businessKey: requestedBusinessKey, data, source: result.source };
     } catch (error) {
+      if (sequence !== requestSequence.current) return;
       Logger.error('Error cargando reporte de caducidad:', error);
-      setAlerts([]);
+      const previous = lastValidReport.current;
+      if (previous?.businessKey === requestedBusinessKey) {
+        const ignoredIds = getIgnoredIds();
+        const isIgnored = (item) => [item.id, item.alertId, item.batchId]
+          .filter(Boolean).some((id) => ignoredIds.has(id));
+        const visiblePrevious = previous.data.filter((item) => !isIgnored(item));
+        setAlerts((current) => {
+          const visibleCurrent = current.filter((item) => !isIgnored(item));
+          return visibleCurrent.length ? visibleCurrent : visiblePrevious;
+        });
+        setIgnoredCount(previous.data.length - visiblePrevious.length);
+      } else {
+        setAlerts([]);
+      }
+      setReportState({
+        source: 'error',
+        verified: false,
+        stale: Boolean(previous?.businessKey === requestedBusinessKey),
+        message: 'No pudimos consultar las alertas de caducidad. Intenta actualizar nuevamente.',
+        totalCount: previous?.businessKey === requestedBusinessKey ? previous.data.length : 0
+      });
     } finally {
-      setLoading(false);
+      if (sequence === requestSequence.current) setLoading(false);
     }
-  }, [getIgnoredIds, loadExpirationAlerts]);
+  }, [businessKey, getIgnoredIds, loadExpirationAlerts]);
 
   // Ignorar una alerta por 24 horas
   const handleIgnore = useCallback((id) => {
@@ -334,12 +314,21 @@ export const useExpirationAlert = () => {
   }, [refreshAlerts]);
 
   useEffect(() => {
+    requestSequence.current += 1;
+    lastValidReport.current = null;
+    setAlerts([]);
+    setIgnoredCount(0);
+    setReportState({ source: 'loading', verified: false, stale: false, message: null, totalCount: 0 });
+    setLoading(true);
     const timer = setTimeout(() => {
       refreshAlerts();
     }, 0);
 
-    return () => clearTimeout(timer);
-  }, [refreshAlerts]);
+    return () => {
+      clearTimeout(timer);
+      requestSequence.current += 1;
+    };
+  }, [businessKey, refreshAlerts]);
 
   const syncCatalogAfterCloudWaste = useCallback(async (response, batchId) => {
     try {
@@ -404,10 +393,11 @@ export const useExpirationAlert = () => {
       let result;
 
       if (cloudProductsEnabled) {
-        const idempotencyKey = `expiration_waste:${item.id}:${isPartial ? quantity : 'all'}:${generateID('idem')}`;
+        const idempotencyKey = `expiration_waste:${item.batchId}:${isPartial ? quantity : 'all'}:${generateID('idem')}`;
         result = await registerCloudExpirationWaste({
           licenseKey,
           batch: item,
+          batchId: item.batchId,
           quantity: isPartial ? quantity : null,
           reason: isPartial ? 'caducidad_parcial' : 'caducidad',
           notes: isPartial
@@ -420,7 +410,7 @@ export const useExpirationAlert = () => {
           return { success: false, error: sanitizeCloudWasteError(result), response: result };
         }
 
-        await syncCatalogAfterCloudWaste(result, item.id);
+        await syncCatalogAfterCloudWaste(result, item.batchId);
         await refreshAlerts({ forceCloud: true });
 
         return {
@@ -432,13 +422,17 @@ export const useExpirationAlert = () => {
 
       if (isPartial && quantity) {
         result = await registerPartialExpirationWaste(
-          { ...item, stock: currentStock },
+          { ...item, id: item.batchId || item.id, batchId: item.batchId, stock: currentStock },
           product,
           quantity,
           'Merma parcial desde alerta de caducidad'
         );
       } else {
-        result = await registerExpirationWaste(item, product, 'Merma total desde alerta de caducidad');
+        result = await registerExpirationWaste(
+          { ...item, id: item.batchId || item.id, batchId: item.batchId },
+          product,
+          'Merma total desde alerta de caducidad'
+        );
       }
 
       if (result.success) {
@@ -465,41 +459,179 @@ export const useExpirationAlert = () => {
     syncCatalogAfterCloudWaste
   ]);
 
-  // Correccion de fecha con fix de timezone
-  const openEditModal = useCallback((item) => {
-    if (item.type !== 'Lote') {
-      return;
-    }
+  const openEditModal = useCallback(async (item) => {
+    if (item.type !== 'Lote' || !item.batchId) return;
+    const openSequence = ++editOpenSequence.current;
+    setDateSaveError(null);
+    setDateSaveNotice(null);
+    setEditLoading(true);
+    setEditingItem({ ...item, loadingSnapshot: true });
+    setNewDate(extractCalendarDate(item.expiryDate) || '');
+    try {
+      if (typeof canAccess === 'function' && canAccess('inventory') !== true) {
+        throw new Error('No tienes permiso para corregir fechas de inventario.');
+      }
+      const actorHandle = captureProductInventoryMutation({ inventory: true });
+      assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+      const [snapshot, productSnapshot] = await Promise.all([
+        productLocalRepository.getBatchSnapshotById(item.batchId),
+        productLocalRepository.getProductSnapshotById(item.productId)
+      ]);
+      if (openSequence !== editOpenSequence.current) return;
+      assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+      if (!snapshot || !productSnapshot || productSnapshot.id !== item.productId
+          || productSnapshot.isActive === false || productSnapshot.deletedAt || productSnapshot.deleted_at
+          || snapshot.id !== item.batchId || snapshot.productId !== item.productId
+          || isBatchArchived(snapshot) || snapshot.isActive === false
+          || snapshot.status === 'archived' || snapshot.deletedAt || snapshot.deleted_at) {
+        throw new Error('El lote ya no está disponible. Actualiza el inventario antes de corregir la fecha.');
+      }
+      const hasCompleteSnapshot = [snapshot.stock, snapshot.committedStock, snapshot.cost, snapshot.price]
+        .every((value) => value !== null && value !== undefined && Number.isFinite(Number(value)))
+        && typeof snapshot.trackStock === 'boolean'
+        && typeof snapshot.isActive === 'boolean'
+        && typeof snapshot.status === 'string';
+      if (!hasCompleteSnapshot) {
+        throw new Error('No se pudo verificar el lote completo en este dispositivo. Sincroniza el catálogo e intenta de nuevo.');
+      }
 
-    setEditingItem(item);
-    
-    // FIX: Construir YYYY-MM-DD usando metodos locales para evitar timezone shift
-    const dateObj = new Date(item.expiryDate);
-    const year = dateObj.getFullYear();
-    const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-    const day = String(dateObj.getDate()).padStart(2, '0');
-    const formatted = `${year}-${month}-${day}`;
-    
-    setNewDate(formatted);
-  }, []);
+      const expectedVersion = Number(item.serverVersion);
+      if (cloudProductsEnabled && (!Number.isInteger(expectedVersion) || expectedVersion < 1
+          || Number(snapshot.serverVersion) !== expectedVersion
+          || snapshot.syncStatus !== PRODUCT_SYNC_STATUS.SYNCED
+          || !snapshot.lastSyncedAt || snapshot.pendingOperationId
+          || snapshot.conflictReason || snapshot.deletionPending)) {
+        throw new Error('El lote local está desactualizado o pendiente de sincronizar. Actualiza el catálogo y vuelve a abrir la corrección.');
+      }
+
+      const strictMissingDate = (item.expirationMode === 'STRICT' || snapshot.expirationMode === 'STRICT')
+        && !snapshot.expiryDate;
+      const independentTarget = ['VIDA_UTIL_ESTIMADA', 'REVISION_MERMA'].includes(
+        String(item.alertType || snapshot.alertType || '').toUpperCase()
+      );
+      const inputDate = strictMissingDate
+        ? ''
+        : extractCalendarDate(independentTarget ? snapshot.alertTargetDate : (snapshot.expiryDate || snapshot.alertTargetDate)) || '';
+      setEditingItem({
+        ...item,
+        batchId: snapshot.id,
+        batchSnapshot: snapshot,
+        expectedVersion: cloudProductsEnabled ? expectedVersion : null,
+        actorHandle,
+        strictMissingDate,
+        independentTarget
+      });
+      setNewDate(inputDate);
+    } catch (error) {
+      if (openSequence !== editOpenSequence.current) return;
+      setDateSaveError(error?.message || 'No se pudo abrir la corrección del lote.');
+      setEditingItem({ ...item, loadingSnapshot: false, snapshotUnavailable: true });
+      Logger.warn('[ExpirationAlert] No se pudo validar el lote antes de corregir fecha:', error);
+    } finally {
+      if (openSequence === editOpenSequence.current) setEditLoading(false);
+    }
+  }, [canAccess, cloudProductsEnabled]);
 
   const handleSaveDate = useCallback(async () => {
-    if (!editingItem || !newDate) return;
+    if (!editingItem || dateSaveLock.current) return { success: false, error: 'El guardado ya está en proceso.' };
+    dateSaveLock.current = true;
+    setDateSaving(true);
+    setDateSaveError(null);
+    setDateSaveNotice(null);
 
     try {
-      await updateProductBatch(editingItem.productId, editingItem.id, { expiryDate: newDate });
+      if (!newDate) throw new Error('Captura una fecha válida para continuar.');
+      const original = editingItem.batchSnapshot;
+      assertProductInventoryMutationCurrent(editingItem.actorHandle, { inventory: true });
+      if (!original || original.id !== editingItem.batchId || original.productId !== editingItem.productId
+          || isBatchArchived(original)) {
+        throw new Error('El lote ya no está disponible. Actualiza el inventario y vuelve a abrir la corrección.');
+      }
+
+      const [currentBatch, currentProduct] = await Promise.all([
+        productLocalRepository.getBatchSnapshotById(original.id),
+        productLocalRepository.getProductSnapshotById(original.productId)
+      ]);
+      assertProductInventoryMutationCurrent(editingItem.actorHandle, { inventory: true });
+      if (!currentProduct || currentProduct.id !== original.productId
+          || currentProduct.isActive === false || currentProduct.deletedAt || currentProduct.deleted_at) {
+        throw new Error('El producto de este lote ya no está disponible. Actualiza el catálogo antes de continuar.');
+      }
+      if (!currentBatch || isBatchArchived(currentBatch)
+          || hasBatchChangedSinceSnapshot(original, currentBatch)) {
+        throw new Error('Este lote cambió desde que abriste la corrección. Actualiza el inventario y vuelve a revisar la fecha.');
+      }
+      if (cloudProductsEnabled && (currentBatch.syncStatus !== PRODUCT_SYNC_STATUS.SYNCED
+          || !currentBatch.lastSyncedAt || currentBatch.pendingOperationId
+          || currentBatch.conflictReason || currentBatch.deletionPending
+          || Number(currentBatch.serverVersion) !== editingItem.expectedVersion)) {
+        throw new Error('El lote local está desactualizado o pendiente de sincronizar. Actualiza el catálogo y vuelve a abrir la corrección.');
+      }
+
+      const nextBatch = buildExpirationDateCorrection({
+        batch: original,
+        calendarDate: newDate,
+        strictMissingDate: editingItem.strictMissingDate,
+        independentTarget: editingItem.independentTarget
+      });
+      const idempotencyKey = `expiration_date:${original.id}:${editingItem.expectedVersion || 'local'}:${newDate}`;
+      const result = await productRepository.saveBatch(nextBatch, {
+        existingBatch: original,
+        expectedVersion: editingItem.expectedVersion,
+        actorHandle: editingItem.actorHandle,
+        idempotencyKey
+      });
+      assertProductInventoryMutationCurrent(editingItem.actorHandle, { inventory: true });
+
+      if (result?.success !== true) {
+        const code = String(result?.code || '').toUpperCase();
+        const message = code === 'VERSION_CONFLICT'
+          ? 'Otro dispositivo modificó este lote. Actualiza el catálogo y revisa la fecha antes de guardar.'
+          : (result?.message || 'No se pudo guardar la fecha. La captura sigue disponible para reintentar.');
+        if (cloudProductsEnabled && code === 'BATCH_SYNC_CONFIRMATION_MISSING') {
+          setDateSaveNotice({ type: 'indeterminate', message: 'Confirmación no disponible. Actualiza las alertas antes de volver a guardar.' });
+        }
+        throw new Error(message);
+      }
+
+      if (cloudProductsEnabled && !result.pending) {
+        const savedBatch = result.response?.batch;
+        const confirmedVersion = Number(result.response?.server_version ?? savedBatch?.server_version);
+        if (savedBatch?.id !== original.id
+            || (savedBatch?.product_id || savedBatch?.productId) !== original.productId
+            || !Number.isInteger(confirmedVersion)
+            || confirmedVersion <= editingItem.expectedVersion) {
+          setDateSaveNotice({ type: 'indeterminate', message: 'Confirmación no disponible. El guardado puede tardar en reflejarse; actualiza antes de reintentar.' });
+          throw new Error('Nube no devolvió una confirmación completa del lote. Conservamos la fecha capturada.');
+        }
+      }
+
+      const notice = cloudProductsEnabled
+        ? (result.pending
+          ? { type: 'pending', message: 'Guardado localmente, pendiente de sincronizar.' }
+          : { type: 'confirmed', message: 'Confirmado en Nube.' })
+        : { type: 'local', message: 'Guardado en este dispositivo.' };
+      setDateSaveNotice(notice);
       setEditingItem(null);
-      await refreshAlerts();
-      return { success: true };
+      setNewDate('');
+      await refreshAlerts({ forceCloud: cloudProductsEnabled && !result.pending });
+      return { ...result, success: true, saveStatus: notice.type };
     } catch (error) {
       Logger.error('Error actualizando fecha:', error);
-      return { success: false, error: error.message };
+      setDateSaveError(error?.message || 'No se pudo guardar la fecha.');
+      return { success: false, error: error?.message || 'No se pudo guardar la fecha.' };
+    } finally {
+      dateSaveLock.current = false;
+      setDateSaving(false);
     }
-  }, [editingItem, newDate, refreshAlerts, updateProductBatch]);
+  }, [cloudProductsEnabled, editingItem, newDate, refreshAlerts]);
 
   const cancelEdit = useCallback(() => {
+    editOpenSequence.current += 1;
     setEditingItem(null);
     setNewDate('');
+    setDateSaveError(null);
+    setEditLoading(false);
   }, []);
 
   // Informacion contextual por rubro
@@ -559,11 +691,17 @@ export const useExpirationAlert = () => {
     newDate,
     processingId,
     ignoredCount,
+    reportState,
+    dateSaving,
+    dateSaveError,
+    dateSaveNotice,
+    editLoading,
     
     // Contexto
     businessContext,
     strategyTip,
     cloudProductsEnabled,
+    businessTimeZone,
     
     // Acciones
     refreshAlerts,

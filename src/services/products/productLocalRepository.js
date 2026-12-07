@@ -278,6 +278,12 @@ export const productLocalRepository = {
     return loadData(STORES.MENU, productId);
   },
 
+  async getProductSnapshotById(productId) {
+    if (!productId) return null;
+    await ensureOpen();
+    return db.table(STORES.MENU).get(productId);
+  },
+
   async getProductDeletionTombstoneById(productId) {
     if (!productId) return null;
     await ensureOpen();
@@ -287,6 +293,12 @@ export const productLocalRepository = {
   async getBatchById(batchId) {
     if (!batchId) return null;
     return loadData(STORES.PRODUCT_BATCHES, batchId);
+  },
+
+  async getBatchSnapshotById(batchId) {
+    if (!batchId) return null;
+    await ensureOpen();
+    return db.table(STORES.PRODUCT_BATCHES).get(batchId);
   },
 
   async getBatchesByProductId(productId) {

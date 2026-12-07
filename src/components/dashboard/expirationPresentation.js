@@ -3,6 +3,8 @@ import { extractCalendarDate } from '../../utils/dateUtils';
 // Separar la clasificación operativa del tipo de registro: un producto sin lote
 // también puede tener vida útil vencida y debe conservar su prioridad.
 export const getExpirationCategory = (item = {}) => {
+  if (['missing', 'invalid'].includes(item.expiryStatus)
+      || ['fecha_pendiente', 'fecha_invalida'].includes(item.operationalCategory)) return 'upcoming';
   if (
     item.operationalCategory === 'vida_util_vencida' ||
     item.alertType === 'VIDA_UTIL_VENCIDA' ||
@@ -17,6 +19,10 @@ export const getExpirationCategory = (item = {}) => {
 
 export const getExpirationStatus = (item = {}) => {
   const category = getExpirationCategory(item);
+  if (item.expiryStatus === 'missing' || item.operationalCategory === 'fecha_pendiente') {
+    return 'Fecha de caducidad pendiente';
+  }
+  if (item.expiryStatus === 'invalid' || item.operationalCategory === 'fecha_invalida') return 'Fecha no válida';
   if (item.operationalCategory === 'vida_util_vencida' || item.alertType === 'VIDA_UTIL_VENCIDA') {
     return 'Vida útil vencida';
   }

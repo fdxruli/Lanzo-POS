@@ -1,9 +1,11 @@
 import {
+  getActiveBatchesNeedingExpiryReview,
   getExpiringBatchesInRange,
   loadData,
   STORES
 } from './database';
-import { daysBetween } from '../utils/dateUtils';
+import { daysBetween, extractCalendarDate, parseStrictCalendarDate } from '../utils/dateUtils';
+import { addBusinessCalendarDays, getBusinessDateKey, resolveBusinessTimeZone } from '../utils/businessTime';
 import { getAvailableStock } from './db/utils';
 import {
   getInventoryOperationalState,
@@ -13,18 +15,13 @@ import Logger from './Logger';
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
-const startOfDay = (value) => {
-  const date = new Date(value);
-  date.setHours(0, 0, 0, 0);
-  return date;
-};
-
 const toSafeNumber = (value, fallback = 0) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
 const getUrgencyLevel = (daysRemaining) => {
+  if (!Number.isFinite(daysRemaining)) return 'medium';
   if (daysRemaining <= 2) return 'critical';
   if (daysRemaining <= 5) return 'high';
   return 'medium';
@@ -316,36 +313,64 @@ export const buildLowStockProductsReport = (products = [], batches = [], options
 export const buildExpiringProductsReport = ({
   products = [],
   riskBatches = [],
-  daysThreshold: _daysThreshold = 30,
-  now = new Date()
+  daysThreshold = 30,
+  now = new Date(),
+  businessTimeZone = null
 } = {}) => {
   const productsById = new Map((products || []).map((product) => [product.id, product]));
+  const timeZone = resolveBusinessTimeZone(businessTimeZone);
+  const todayDateKey = getBusinessDateKey(now, timeZone);
+  const todayIso = todayDateKey ? parseStrictCalendarDate(todayDateKey) : null;
 
   // SSOT: El barrido de caducidades opera EXCLUSIVAMENTE sobre la colección de batches.
   // La propiedad product.shelfLife fue eliminada en la migración v15.
   return (riskBatches || [])
-    .filter((batch) => Boolean(batch?.alertTargetDate || batch?.expiryDate))
+    .filter((batch) => {
+      const product = productsById.get(batch?.productId);
+      const missingLegalExpiry = (product?.expirationMode || product?.expiration_mode) === 'STRICT'
+        && !batch?.expiryDate && !batch?.expiry_date;
+      const expiryDate = batch?.expiryDate || batch?.expiry_date || null;
+      const targetDate = batch?.alertTargetDate || batch?.alert_target_date || expiryDate;
+      const invalidDate = (expiryDate && !extractCalendarDate(expiryDate))
+        || (targetDate && !extractCalendarDate(targetDate));
+      const daysRemaining = targetDate && todayIso
+        ? daysBetween(todayIso, targetDate) : null;
+      return Boolean(missingLegalExpiry || invalidDate
+        || (Number.isFinite(daysRemaining) && daysRemaining <= Number(daysThreshold)));
+    })
     .map((batch) => {
       const product = productsById.get(batch.productId);
-      const alertIso = batch.alertTargetDate || batch.expiryDate;
-      if (!alertIso) return null;
-
-      const todayIso = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
-      const daysRemaining = daysBetween(todayIso, alertIso);
+      const expiryDate = batch.expiryDate || batch.expiry_date || null;
+      const alertTargetDate = batch.alertTargetDate || batch.alert_target_date || expiryDate;
+      const missingLegalExpiry = (product?.expirationMode || product?.expiration_mode) === 'STRICT' && !expiryDate;
+      const invalidDate = !missingLegalExpiry && Boolean(
+        (expiryDate && !extractCalendarDate(expiryDate))
+        || (alertTargetDate && !extractCalendarDate(alertTargetDate))
+      );
+      const daysRemaining = missingLegalExpiry || invalidDate || !alertTargetDate
+        ? null
+        : daysBetween(todayIso, alertTargetDate);
       const productName = product
         ? product.name
         : `Producto Eliminado (${batch.sku || '?'})`;
 
       return {
-        id: batch.id,
+        id: `batch:${batch.id}`,
+        alertId: `batch:${batch.id}`,
+        batchId: batch.id,
         productId: batch.productId,
         productName,
         name: productName,
         stock: toSafeNumber(batch.stock),
         currentStock: toSafeNumber(batch.stock),
-        expiryDate: batch.expiryDate,
-        alertTargetDate: batch.alertTargetDate || batch.expiryDate,
+        expiryDate,
+        alertTargetDate,
         alertType: batch.alertType || 'CADUCIDAD_LEGAL',
+        expiryStatus: missingLegalExpiry ? 'missing' : (invalidDate ? 'invalid' : undefined),
+        operationalCategory: missingLegalExpiry ? 'fecha_pendiente'
+          : (invalidDate ? 'fecha_invalida' : undefined),
+        expirationMode: product?.expirationMode || 'NONE',
+        serverVersion: batch.serverVersion || batch.server_version || null,
         daysRemaining,
         daysLeft: daysRemaining,
         batchSku: batch.sku || 'Lote',
@@ -355,7 +380,11 @@ export const buildExpiringProductsReport = ({
       };
     })
     .filter(Boolean)
-    .sort((a, b) => a.daysRemaining - b.daysRemaining);
+    .sort((a, b) => {
+      if (a.daysRemaining === null) return b.daysRemaining === null ? 0 : 1;
+      if (b.daysRemaining === null) return -1;
+      return a.daysRemaining - b.daysRemaining;
+    });
 };
 
 export const getLowStockProductsReport = async (options = {}) => {
@@ -388,24 +417,37 @@ export const getLowStockProductsReport = async (options = {}) => {
   }
 };
 
-export const getExpiringProductsReport = async ({ daysThreshold = 30, throwOnError = false } = {}) => {
+export const getExpiringProductsReport = async ({
+  daysThreshold = 30,
+  throwOnError = false,
+  businessTimeZone = null
+} = {}) => {
   try {
-    const today = startOfDay(new Date());
-    const thresholdDate = new Date(today);
-    thresholdDate.setDate(thresholdDate.getDate() + Number(daysThreshold || 0));
-    const thresholdIso = thresholdDate.toISOString();
+    const timeZone = resolveBusinessTimeZone(businessTimeZone);
+    const now = new Date();
+    const todayDateKey = getBusinessDateKey(now, timeZone);
+    if (!todayDateKey) throw new Error('BUSINESS_DATE_INVALID');
+    const thresholdDate = addBusinessCalendarDays(now, Number(daysThreshold || 0), timeZone);
+    const thresholdDateKey = getBusinessDateKey(thresholdDate, timeZone);
+    const thresholdIso = thresholdDateKey ? parseStrictCalendarDate(thresholdDateKey) : null;
+    if (!thresholdIso) throw new Error('EXPIRATION_THRESHOLD_INVALID');
 
-    const [riskBatches, allProducts] = await Promise.all([
+    const [riskBatches, missingDateBatches, allProducts] = await Promise.all([
       getExpiringBatchesInRange(thresholdIso),
+      getActiveBatchesNeedingExpiryReview(),
       loadData(STORES.MENU)
     ]);
 
-    if (throwOnError && (!Array.isArray(riskBatches) || !Array.isArray(allProducts))) throw new Error('INVENTORY_READ_INCOMPLETE');
+    if (!Array.isArray(riskBatches) || !Array.isArray(missingDateBatches) || !Array.isArray(allProducts)) {
+      throw new Error('INVENTORY_READ_INCOMPLETE');
+    }
+    const byId = new Map([...riskBatches, ...missingDateBatches].map((batch) => [batch.id, batch]));
     return buildExpiringProductsReport({
-      products: allProducts || [],
-      riskBatches: riskBatches || [],
+      products: allProducts,
+      riskBatches: [...byId.values()],
       daysThreshold,
-      now: today
+      now,
+      businessTimeZone: timeZone
     });
   } catch (error) {
     Logger.error('Error calculando reporte de caducidad:', error);

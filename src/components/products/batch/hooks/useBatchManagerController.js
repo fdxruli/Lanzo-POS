@@ -19,74 +19,8 @@ import { useStatsStore } from '../../../../store/useStatsStore';
 import Logger from '../../../../services/Logger';
 import { showInputPromptModal } from '../../../common/InputPromptModal';
 import { cloudProductToLocal } from '../../../../services/products/productMapper';
-
-const BATCH_EDIT_CONFLICT_FIELDS = [
-  ['productId', 'product_id', 'text'],
-  ['stock', 'stock', 'number'],
-  ['committedStock', 'committed_stock', 'number'],
-  ['cost', 'cost', 'number'],
-  ['price', 'price', 'number'],
-  ['sku', 'sku', 'text'],
-  ['skuKey', 'sku_key', 'text'],
-  ['supplier', 'supplier', 'text'],
-  ['manufacturerBatchId', 'manufacturer_batch_id', 'text'],
-  ['expiryDate', 'expiry_date', 'text'],
-  ['alertTargetDate', 'alert_target_date', 'text'],
-  ['alertType', 'alert_type', 'text'],
-  ['attributes', 'attributes', 'object'],
-  ['location', 'location', 'text'],
-  ['notes', 'notes', 'text'],
-  ['trackStock', 'track_stock', 'boolean'],
-  ['isActive', 'is_active', 'boolean'],
-  ['isArchived', 'is_archived', 'boolean'],
-  ['status', 'status', 'text'],
-  ['deletedAt', 'deleted_at', 'text'],
-  ['updateGlobalPrice', 'update_global_price', 'boolean'],
-  ['createdAt', 'created_at', 'text']
-];
+import { hasBatchChangedSinceSnapshot } from '../../../../services/products/batchEditSnapshot';
 const BATCH_EDIT_CONFLICT_MESSAGE = 'Este lote cambió desde que abriste la edición o ya no está disponible. Actualiza la lista, cierra este formulario y vuelve a abrirlo para revisar los datos antes de guardar.';
-
-const normalizeBatchServerVersion = (batch) => {
-  const value = batch?.serverVersion ?? batch?.server_version ?? null;
-  if (value === null || value === '') return null;
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : String(value);
-};
-
-const normalizeBatchEditValue = (value, kind) => {
-  if (value === null || value === undefined) {
-    if (kind === 'number') return 0;
-    if (kind === 'text') return '';
-    return null;
-  }
-  if (kind === 'number') {
-    if (value === '') return 0;
-    const numeric = Number(value);
-    return Number.isFinite(numeric) ? numeric : String(value);
-  }
-  if (kind === 'text') return String(value);
-  if (kind === 'boolean') return Boolean(value);
-  if (kind === 'object' && typeof value === 'object') {
-    if (Array.isArray(value)) return value.map((item) => normalizeBatchEditValue(item, 'object'));
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [
-      key,
-      normalizeBatchEditValue(value[key], 'object')
-    ]));
-  }
-  return value;
-};
-
-const hasBatchChangedSinceEdit = (openedBatch, currentBatch) => {
-  if (!openedBatch || !currentBatch || String(openedBatch.id) !== String(currentBatch.id)) return true;
-  if (normalizeBatchServerVersion(openedBatch) !== normalizeBatchServerVersion(currentBatch)) return true;
-
-  return BATCH_EDIT_CONFLICT_FIELDS.some(([camelKey, snakeKey, kind]) => {
-    const openedValue = openedBatch[camelKey] ?? openedBatch[snakeKey];
-    const currentValue = currentBatch[camelKey] ?? currentBatch[snakeKey];
-    return JSON.stringify(normalizeBatchEditValue(openedValue, kind))
-      !== JSON.stringify(normalizeBatchEditValue(currentValue, kind));
-  });
-};
 
 /**
  * @param {Object} params
@@ -557,7 +491,7 @@ export function useBatchManagerController({
       return Boolean(
         currentBatch
         && getBatchManagerStatus(currentBatch) !== 'archived'
-        && !hasBatchChangedSinceEdit(originalBatchForEdit, currentBatch)
+        && !hasBatchChangedSinceSnapshot(originalBatchForEdit, currentBatch)
       );
     };
 

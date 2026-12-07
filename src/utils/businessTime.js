@@ -14,6 +14,8 @@ const DATE_TIME_PARTS_FORMATTER_OPTIONS = Object.freeze({
   hourCycle: 'h23'
 });
 
+export const DEFAULT_BUSINESS_TIME_ZONE = 'America/Mexico_City';
+
 export const isValidTimeZone = (timeZone) => {
   if (typeof timeZone !== 'string' || !timeZone.trim()) return false;
   try {
@@ -23,6 +25,11 @@ export const isValidTimeZone = (timeZone) => {
     return false;
   }
 };
+
+export const resolveBusinessTimeZone = (timeZone, fallback = DEFAULT_BUSINESS_TIME_ZONE) => (
+  isValidTimeZone(timeZone) ? timeZone.trim()
+    : (isValidTimeZone(fallback) ? fallback.trim() : DEFAULT_BUSINESS_TIME_ZONE)
+);
 
 const readParts = (value, timeZone, withTime = false) => {
   const date = value instanceof Date ? value : new Date(value);

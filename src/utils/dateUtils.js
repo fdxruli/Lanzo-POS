@@ -1,3 +1,5 @@
+import { getBusinessDateKey, resolveBusinessTimeZone } from './businessTime';
+
 /**
  * Utilidades de fecha estrictas para manejo determinista de fechas calendario.
  * 
@@ -34,7 +36,6 @@ export const withUnifiedTimestamp = async (operationFn) => {
     const timestamp = getOperationTimestamp();
     return await operationFn(timestamp);
 };
-
 /**
  * Parsea una fecha de input tipo YYYY-MM-DD a ISO string UTC a las 00:00:00.
  * Trata la fecha como "Fecha Calendario Absoluta" sin conversiones de zona horaria.
@@ -45,12 +46,12 @@ export const withUnifiedTimestamp = async (operationFn) => {
  */
 export const parseStrictCalendarDate = (dateString) => {
     if (!dateString) return null;
-    
-    const parts = dateString.split('-');
-    if (parts.length !== 3) {
+
+    if (typeof dateString !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
         throw new Error('Formato de fecha inválido. Se requiere YYYY-MM-DD');
     }
-    
+
+    const parts = dateString.split('-');
     const year = Number(parts[0]);
     const month = Number(parts[1]);
     const day = Number(parts[2]);
@@ -70,8 +71,11 @@ export const parseStrictCalendarDate = (dateString) => {
     
     const utcTimestamp = Date.UTC(year, month - 1, day, 0, 0, 0);
     const date = new Date(utcTimestamp);
-    
-    if (Number.isNaN(date.getTime())) {
+
+    if (Number.isNaN(date.getTime())
+        || date.getUTCFullYear() !== year
+        || date.getUTCMonth() + 1 !== month
+        || date.getUTCDate() !== day) {
         throw new Error(`Fecha inválida: ${dateString}`);
     }
     
@@ -134,6 +138,10 @@ export const extractCalendarDate = (isoString) => {
     
     try {
         if (typeof isoString === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(isoString)) {
+            const [year, month, day] = isoString.split('-').map(Number);
+            const parsed = new Date(Date.UTC(year, month - 1, day));
+            if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() + 1 !== month
+                || parsed.getUTCDate() !== day) return null;
             return isoString;
         }
 
@@ -181,8 +189,11 @@ export const daysBetween = (startDate, endDate) => {
     if (!startDate || !endDate) return 0;
     
     try {
-        const start = new Date(startDate);
-        const end = new Date(endDate);
+        const startKey = extractCalendarDate(startDate);
+        const endKey = extractCalendarDate(endDate);
+        if (!startKey || !endKey) return 0;
+        const start = new Date(`${startKey}T00:00:00.000Z`);
+        const end = new Date(`${endKey}T00:00:00.000Z`);
         
         const startUTC = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate());
         const endUTC = Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate());
@@ -213,16 +224,6 @@ export const isExpired = (expiryDate) => {
     return compareCalendarDates(expiryDate, todayISO) < 0;
 };
 
-const toLocalCalendarDate = (value = new Date()) => {
-    const date = value instanceof Date ? value : new Date(value);
-    if (Number.isNaN(date.getTime())) return null;
-
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-};
-
 const resolveBatchExpiryDate = (batchOrDate) => {
     if (!batchOrDate) return null;
     if (typeof batchOrDate === 'string' || batchOrDate instanceof Date) return batchOrDate;
@@ -237,12 +238,12 @@ const resolveBatchExpiryDate = (batchOrDate) => {
  * @param {Date|string} now Fecha de referencia
  * @returns {'missing'|'valid'|'expires_today'|'expired'|'invalid'}
  */
-export const getBatchExpiryStatus = (batchOrDate, now = new Date()) => {
+export const getBatchExpiryStatus = (batchOrDate, now = new Date(), timeZone = null) => {
     const expiryValue = resolveBatchExpiryDate(batchOrDate);
     if (!expiryValue) return 'missing';
 
     const expiryCalendarDate = extractCalendarDate(expiryValue);
-    const todayCalendarDate = toLocalCalendarDate(now);
+    const todayCalendarDate = getBusinessDateKey(now, resolveBusinessTimeZone(timeZone));
 
     if (!expiryCalendarDate || !todayCalendarDate) return 'invalid';
     if (expiryCalendarDate < todayCalendarDate) return 'expired';
@@ -259,10 +260,10 @@ export const getBatchExpiryStatus = (batchOrDate, now = new Date()) => {
  * @param {Date|string} now Fecha de referencia
  * @returns {boolean}
  */
-export const isBatchExpiredForSale = (batch, product, now = new Date()) => {
+export const isBatchExpiredForSale = (batch, product, now = new Date(), timeZone = null) => {
     const expirationMode = product?.expirationMode || product?.expiration_mode || 'NONE';
     if (!['STRICT', 'SHELF_LIFE'].includes(expirationMode)) return false;
-    return getBatchExpiryStatus(batch, now) === 'expired';
+    return getBatchExpiryStatus(batch, now, timeZone) === 'expired';
 };
 
 /**

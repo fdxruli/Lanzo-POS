@@ -1125,9 +1125,18 @@ export const productRepository = {
     }
   },
 
-  async saveBatch(batchData, { existingBatch = null, apparelSkuAlreadyChecked = false, ...options } = {}) {
-    const parent = await productLocalRepository.getProductById(batchData.productId);
-    const currentBatch = existingBatch || (batchData.id ? await productLocalRepository.getBatchById(batchData.id) : null);
+  async saveBatch(batchData, {
+    existingBatch = null,
+    apparelSkuAlreadyChecked = false,
+    actorHandle: suppliedActorHandle = null,
+    ...options
+  } = {}) {
+    const actorHandle = suppliedActorHandle || captureProductInventoryMutation({ inventory: true });
+    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+    const parent = await productLocalRepository.getProductSnapshotById(batchData.productId);
+    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+    const currentBatch = existingBatch || (batchData.id ? await productLocalRepository.getBatchSnapshotById(batchData.id) : null);
+    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
     const pharmacy = getPharmacyClassification(parent || {});
     if (pharmacy.recorded && pharmacy.kind === 'medicine') {
       const original = currentBatch;
@@ -1143,6 +1152,7 @@ export const productRepository = {
       }
       if (nextManufacturer) {
         const batches = await productLocalRepository.getBatchesByProductId(parent.id);
+        assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
         const duplicate = batches.find((batch) => batch.id !== batchData.id
           && String(batch.manufacturerBatchId || '').trim().toLowerCase() === nextManufacturer);
         if (duplicate) return pharmacyBatchFailure(
@@ -1159,7 +1169,6 @@ export const productRepository = {
       }
     }
     const mode = getMode();
-    const actorHandle = captureProductInventoryMutation({ inventory: true });
     const skuKey = normalizeSkuKey(batchData.sku);
     const skuChanged = skuKey !== normalizeSkuKey(currentBatch?.skuKey || currentBatch?.sku_key || currentBatch?.sku);
     if (isApparelVariantBatch(parent, currentBatch || batchData, mode.businessTypes) && skuKey && skuChanged && !apparelSkuAlreadyChecked) {

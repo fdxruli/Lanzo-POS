@@ -26,9 +26,9 @@ export const isBatchArchived = (batch = {}) => {
   return inactive && (!Number.isFinite(stock) || stock !== 0);
 };
 
-export const isSellablePharmacyBatch = (batch, product, now) => {
+export const isSellablePharmacyBatch = (batch, product, now, businessTimeZone = null) => {
   if (batch?.isActive !== true || isBatchArchived(batch) || batch.trackStock === false) return false;
-  const expiryStatus = getBatchExpiryStatus(batch, now);
+  const expiryStatus = getBatchExpiryStatus(batch, now, businessTimeZone);
   const mode = product.expirationMode ?? product.expiration_mode;
   return expiryStatus === 'valid' || expiryStatus === 'expires_today'
     || (expiryStatus === 'missing' && mode !== 'STRICT');

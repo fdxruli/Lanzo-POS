@@ -1,4 +1,5 @@
-import { parseStrictCalendarDate } from './dateUtils';
+import { extractCalendarDate, parseStrictCalendarDate } from './dateUtils';
+import { getBusinessDateKey, resolveBusinessTimeZone } from './businessTime';
 
 const PERISHABLE_KEYWORDS = [
   'verduleria',
@@ -87,27 +88,21 @@ export const isPerishableShelfLifeProduct = (product, context = {}) => {
 export const calculateShelfLifeTargetDate = ({
   baseDate = new Date(),
   shelfLifeValue,
-  shelfLifeUnit = 'days'
+  shelfLifeUnit = 'days',
+  businessTimeZone = null
 } = {}) => {
   const amount = Number(shelfLifeValue) || 0;
   if (amount <= 0) return null;
 
   const getCalendarDate = (value) => {
     if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-
-    const date = value ? new Date(value) : new Date();
-    if (Number.isNaN(date.getTime())) return null;
-
-    return [
-      date.getFullYear(),
-      String(date.getMonth() + 1).padStart(2, '0'),
-      String(date.getDate()).padStart(2, '0')
-    ].join('-');
+    return value
+      ? getBusinessDateKey(value, resolveBusinessTimeZone(businessTimeZone))
+      : null;
   };
 
-  // Shelf life is a calendar policy. Normalize the local calendar day before
-  // adding units so serializing the result cannot move it to the next day.
-  const calendarDate = getCalendarDate(baseDate) || getCalendarDate(new Date());
+  const calendarDate = getCalendarDate(baseDate);
+  if (!calendarDate) return null;
   const date = new Date(parseStrictCalendarDate(calendarDate));
 
   const normalizedUnit = normalizeExpirationPolicyText(shelfLifeUnit);
@@ -163,13 +158,10 @@ export const isShelfLifeExpiredForSale = (product, now = new Date(), batch = nul
   const targetDate = getShelfLifeTargetDate(product, batch);
   if (!targetDate) return false;
 
-  const target = new Date(targetDate);
-  const today = new Date(now);
-  if (Number.isNaN(target.getTime()) || Number.isNaN(today.getTime())) return false;
-
-  const targetDay = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
-  const todayDay = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  return targetDay < todayDay;
+  const targetDay = extractCalendarDate(targetDate);
+  const timeZone = resolveBusinessTimeZone(context?.businessTimeZone || context?.timezone);
+  const todayDay = getBusinessDateKey(now, timeZone);
+  return Boolean(targetDay && todayDay && targetDay < todayDay);
 };
 
 export const getOperationalExpirationStatus = (item = {}) => {

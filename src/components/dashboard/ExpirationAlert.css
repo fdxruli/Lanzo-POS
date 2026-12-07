@@ -305,6 +305,38 @@
   padding: 10px;
   cursor: pointer;
 }
+
+.expiry-workspace .expiry-report-status {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--ui-border-color, var(--border-color));
+  border-radius: 8px;
+  color: var(--ui-text-primary, var(--text-color));
+  background: var(--ui-surface-muted, var(--surface-color));
+}
+
+.expiry-workspace .expiry-report-status--error,
+.expiry-workspace .expiry-report-status--local_unverified,
+.expiry-workspace .expiry-report-status--cloud_stale,
+.expiry-workspace .expiry-report-status--indeterminate {
+  border-color: var(--ui-border-warning, #e7b14c);
+  background: var(--ui-surface-warning, rgba(231, 177, 76, 0.12));
+}
+
+.expiry-workspace .expiry-report-status--confirmed,
+.expiry-workspace .expiry-report-status--local {
+  border-color: var(--ui-border-success, #43a56d);
+  background: var(--ui-surface-success, rgba(67, 165, 109, 0.1));
+}
+
+.expiry-workspace .expiry-report-status--pending {
+  border-color: var(--ui-border-warning, #e7b14c);
+}
+
+.expiry-workspace .expiry-save-error {
+  margin: 8px 0 0;
+  color: var(--ui-text-danger, #b42318);
+}
 .expiry-workspace .btn-secondary { border: 0; background: var(--ui-action-primary-bg); color: var(--ui-action-primary-text); }
 .expiry-workspace .btn-cancel { border: 1px solid var(--ui-border-color, var(--border-color)); color: var(--text-dark); background: transparent; }
 
