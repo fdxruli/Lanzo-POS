@@ -29,6 +29,11 @@ import {
   isEcommercePosEffectBlocked
 } from './ecommercePosDraftGuards';
 import {
+  LOCAL_TENANT_STATUS,
+  canAccessTenantOwnedRuntimeCache,
+  localTenantAccessController
+} from '../tenant/localTenantPolicy';
+import {
   buildEcommerceCheckoutDiagnostic,
   getEcommerceCheckoutAuthority,
   getRemoteOwnershipFailureFields,
@@ -36,6 +41,7 @@ import {
 } from './ecommercePosOwnershipDiagnostics';
 
 let installed = false;
+let tenantGrantUnsubscribe = null;
 
 const REMOVAL_BLOCKED_STATUSES = new Set([
   ECOMMERCE_CONVERSION_STATUS.VALIDATING,
@@ -563,6 +569,18 @@ const settleAbortedCheckoutAfterUnlock = async ({ orderId, order, context }) => 
 export function installEcommercePosActiveOrderGuards() {
   if (installed) return;
 
+  if (!tenantGrantUnsubscribe) {
+    tenantGrantUnsubscribe = localTenantAccessController.subscribe((tenantState) => {
+      if (tenantState.status === LOCAL_TENANT_STATUS.GRANTED) {
+        installEcommercePosActiveOrderGuards();
+      }
+    });
+  }
+
+  // The active-order store deliberately rejects public writes until the local
+  // tenant is authorized. Keep the guard in that boundary and retry on grant.
+  if (!canAccessTenantOwnedRuntimeCache()) return false;
+
   const initialState = useActiveOrders.getState();
   const originalUpdateOrderItems = initialState.updateOrderItems;
   const originalSaveOrderAsOpen = initialState.saveOrderAsOpen;
@@ -571,6 +589,16 @@ export function installEcommercePosActiveOrderGuards() {
   const originalLockOrderForCheckout = initialState.lockOrderForCheckout;
   const originalUnlockOrder = initialState.unlockOrder;
   const originalRemoveOrder = initialState.removeOrder;
+
+  if ([
+    originalUpdateOrderItems,
+    originalSaveOrderAsOpen,
+    originalPauseOrder,
+    originalCloseOrder,
+    originalLockOrderForCheckout,
+    originalUnlockOrder,
+    originalRemoveOrder
+  ].some((action) => typeof action !== 'function')) return false;
 
   const unlockOrder = async (orderId, ...args) => {
     const order = resolveOrder(orderId);
@@ -586,7 +614,7 @@ export function installEcommercePosActiveOrderGuards() {
     return { ...result, ecommerceCleanup: cleanup };
   };
 
-  useActiveOrders.setState({
+  const guardedActions = {
     updateOrderItems: (orderId, updater) => {
       const order = resolveOrder(orderId);
       if (isEcommercePosDraft(order)) return false;
@@ -647,10 +675,27 @@ export function installEcommercePosActiveOrderGuards() {
 
       return originalRemoveOrder(orderId);
     }
-  });
+  };
+
+  try {
+    useActiveOrders.setState(guardedActions);
+  } catch {
+    return false;
+  }
+
+  const installedState = useActiveOrders.getState();
+  const wrappersApplied = Object.entries(guardedActions)
+    .every(([actionName, wrapper]) => installedState[actionName] === wrapper);
+  if (!wrappersApplied) return false;
 
   installed = true;
+  return true;
 }
+
+export const ensureEcommercePosActiveOrderGuards = () => {
+  if (!canAccessTenantOwnedRuntimeCache()) return false;
+  return installEcommercePosActiveOrderGuards() === true || installed;
+};
 
 export const ecommercePosActiveOrderGuardsInternals = Object.freeze({
   REMOVAL_BLOCKED_STATUSES,
@@ -665,6 +710,8 @@ export const ecommercePosActiveOrderGuardsInternals = Object.freeze({
   releaseAbortedCheckoutReservation,
   settleAbortedCheckoutAfterUnlock,
   resetForTests: () => {
+    tenantGrantUnsubscribe?.();
+    tenantGrantUnsubscribe = null;
     installed = false;
   }
 });

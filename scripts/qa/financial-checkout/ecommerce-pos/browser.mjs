@@ -14,9 +14,13 @@ const output = resolve(process.env.LOY_R4_INTEGRATION_EVIDENCE || '/tmp/lanzo-lo
 const dist = join(output, 'site');
 const database = process.env.PGDATABASE || 'pr338_integrated_fixture';
 const psqlBin = process.env.PSQL_BIN;
+const causalReproOnly = process.env.LOY_R6_CAUSAL_ONLY === 'true';
 assert.ok(psqlBin, 'PSQL_BIN must point to the disposable PostgreSQL wrapper');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only loopback PostgreSQL is permitted');
-assert.equal(database, 'pr338_integrated_fixture', 'Only the disposable financial fixture is permitted');
+assert.ok(
+  ['pr338_integrated_fixture', 'loy_r6_causal_base'].includes(database),
+  'Only the candidate or BASE disposable financial fixture is permitted'
+);
 await mkdir(output, { recursive: true });
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 if (process.env.CANDIDATE) assert.equal(sha, process.env.CANDIDATE);
@@ -225,6 +229,10 @@ const exposeFinancialIntentPreparation = {
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
       assert.match(source, /const persistPreparedFinancialIntent = async/);
       return `${source}\nexport { persistPreparedFinancialIntent as __qaPersistPreparedFinancialIntent };\n`;
+    }
+    if (file.endsWith('/src/services/ecommerce/installEcommercePosActiveOrderGuards.js')) {
+      assert.match(source, /let installed = false;/, 'The causal probe must inspect the real installer lifecycle');
+      return `${source}\nglobalThis.__loyR6GuardInstallerInstalled = () => installed;\n`;
     }
     if (file.endsWith('/src/hooks/pos/useEcommercePosCheckoutGate.js')) {
       const saleResultLine = 'const saleResult = await checkout.handleProcessOrder(ecommercePaymentData, false, null, paymentOwner);';
@@ -487,6 +495,63 @@ try {
   await page.goto(`${origin}/pedidos-online`);
   await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), 'fixture boot');
   assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+  const bootstrapEvidence = await page.evaluate(() => globalThis.loyR3POS.getBootstrapEvidence());
+  evidence.bootstrap = bootstrapEvidence;
+
+  causalScenario: {
+    if (causalReproOnly) {
+      assert.equal(bootstrapEvidence.tenantStatusBeforeRuntimeImport, 'locked');
+      assert.equal(bootstrapEvidence.guardInstalledBeforeGrant, false);
+      assert.equal(bootstrapEvidence.guardSetterRejectedBeforeGrant, true);
+      assert.equal(bootstrapEvidence.installerMarkedInstalledBeforeGrant, true);
+      assert.equal(bootstrapEvidence.installerMarkedInstalledAfterGrant, true);
+      assert.equal(bootstrapEvidence.tenantStatusAfterGrant, 'granted');
+      assert.equal(bootstrapEvidence.guardInstalledAfterGrant, false);
+      assert.equal(bootstrapEvidence.guardInstallAttempts.some(({ tenantStatus }) => tenantStatus === 'granted'), false);
+
+      const baselineOrderId = orderIdFor('1');
+      const beginCountBefore = callsFor('ecommerce_begin_pos_conversion').length;
+      const financialWriterCountBefore = callsFor('pos_execute_financial_operation_v1').length;
+      await openPayment(page, '121');
+      const baselineAfter = await readUiEvidence();
+      const remoteState = JSON.parse(psql(['-c', `select jsonb_build_object(
+        'conversionStatus',(select pos_conversion_status from public.ecommerce_orders where id='${baselineOrderId}'),
+        'sales',(select count(*) from public.pos_sales where ecommerce_order_id='${baselineOrderId}'),
+        'payments',(select count(*) from public.pos_sale_payments payment join public.pos_sales sale on sale.id=payment.sale_id where sale.ecommerce_order_id='${baselineOrderId}'),
+        'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${baselineOrderId}'))::text` ]));
+      const beginCalls = callsFor('ecommerce_begin_pos_conversion').length - beginCountBefore;
+      const financialWriterCalls = callsFor('pos_execute_financial_operation_v1').length - financialWriterCountBefore;
+
+      assert.equal(await page.locator('#payment-modal').isVisible(), true);
+      assert.equal(beginCalls, 0);
+      assert.equal(financialWriterCalls, 0);
+      assert.equal(remoteState.conversionStatus, 'idle');
+      assert.equal(Number(remoteState.sales), 0);
+      assert.equal(Number(remoteState.payments), 0);
+      assert.equal(Number(remoteState.financialOperations), 0);
+      evidence.steps.push({
+        name: 'BASE reproduces checkout modal opening without an ecommerce reservation',
+        status: 'PASS',
+        bootstrap: bootstrapEvidence,
+        modalVisible: true,
+        localConversionStatus: baselineAfter.activeOrder?.ecommerceRemoteConversionStatus,
+        beginCalls,
+        financialWriterCalls,
+        remoteState
+      });
+      break causalScenario;
+    }
+
+    assert.equal(bootstrapEvidence.tenantStatusBeforeRuntimeImport, 'locked');
+    assert.equal(bootstrapEvidence.guardInstalledBeforeGrant, false);
+    assert.equal(bootstrapEvidence.guardSetterRejectedBeforeGrant, false);
+    assert.equal(bootstrapEvidence.installerMarkedInstalledBeforeGrant, false);
+    assert.equal(bootstrapEvidence.installerMarkedInstalledAfterGrant, true);
+    assert.equal(bootstrapEvidence.tenantStatusAfterGrant, 'granted');
+    assert.equal(bootstrapEvidence.guardInstalledAfterGrant, true);
+    assert.equal(bootstrapEvidence.guardInstallAttempts.some(({ tenantStatus, wrappersEffective }) => (
+      tenantStatus === 'granted' && wrappersEffective
+    )), true);
 
   const foreignOrderId = orderIdFor('7');
   const identityOrderId = orderIdFor('8');
@@ -597,7 +662,7 @@ try {
     beforeCancel.activeOrder.ecommerceConversionAttemptId);
   evidence.steps.push({ name: 'installed checkout guard reserves and persists identity before modal', status: 'PASS',
     owner: beforeCancel.activeOrder, durable: beforeCancel.durableOrder,
-    reservation: acquiredReservation.response, modalVisibleAfterReservation: true });
+    reservation: acquiredReservation.response, modalVisibleAfterReservation: true, bootstrap: bootstrapEvidence });
   await page.evaluate(() => globalThis.loyR3POS.switchOrder(globalThis.loyR3POS.staleTargetId));
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
   await waitFor(async () => (await page.locator('.payment-inline-message').innerText()).includes('otro intento'), 'stale confirm result visible');
@@ -948,6 +1013,7 @@ try {
     rpcCounts: { ownershipReads: 1, financialWrites: 0, conversionBegins: 0, claims: 0, releases: 0 },
     previousUndispatchedWriter: pendingRpc });
   evidence.steps.push({ name: 'indeterminate FIN01 remains protected', status: 'PASS', activeOrder: stillProtected.activeOrder, writerCalls: pendingRpc });
+  }
 
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
   evidence.status = 'PASS';

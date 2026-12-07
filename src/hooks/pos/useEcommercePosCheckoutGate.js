@@ -32,6 +32,7 @@ import {
   getRemoteOwnershipFailureFields,
   getRemoteOwnershipFailureMessage
 } from '../../services/ecommerce/ecommercePosOwnershipDiagnostics';
+import { ensureEcommercePosActiveOrderGuards } from '../../services/ecommerce/installEcommercePosActiveOrderGuards';
 import {
   ECOMMERCE_INVENTORY_STALE_RESPONSE,
   revalidateEcommerceDraftInventory
@@ -273,6 +274,27 @@ const hasOwnedCheckoutLock = (order, actorIdentity) => (
   && Boolean(order?.ecommerceCanonicalCheckoutAttemptId)
 );
 
+const blockCheckoutWithoutInstalledGuards = ({ orderId, order }) => {
+  const code = 'ECOMMERCE_POS_GUARDS_NOT_READY';
+  const message = 'No se abrió el cobro porque las protecciones del Punto de Venta ecommerce todavía no están instaladas. Verifica la sesión y vuelve a intentarlo.';
+  const diagnostic = buildEcommerceCheckoutDiagnostic({
+    phase: 'checkout_guard_installation',
+    order,
+    remote: { success: false, code },
+    failureFields: ['ecommercePosActiveOrderGuards'],
+    classification: 'protection_not_installed'
+  });
+
+  updateEcommerceConversionState(orderId, order.ecommerceConversionStatus || ECOMMERCE_CONVERSION_STATUS.IDLE, {
+    ecommerceCheckoutGateStatus: 'blocked',
+    ecommerceCheckoutGateCode: code,
+    ecommerceCheckoutGateMessage: message,
+    ecommerceCheckoutDiagnostic: diagnostic
+  });
+  showMessageModal(message, null, { type: 'warning' });
+  return { success: false, code, message, diagnostic };
+};
+
 const markUncertainSaleResult = ({ orderId, code, message, ownedAttemptId = null }) => {
   if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult();
 
@@ -309,6 +331,10 @@ export function useEcommercePosCheckoutGate({ checkout }) {
       || !isCheckoutTargetStillActive({ orderId, expectedOrigin: 'ecommerce' })
     ) {
       return buildTargetChangedResult();
+    }
+
+    if (!ensureEcommercePosActiveOrderGuards()) {
+      return blockCheckoutWithoutInstalledGuards({ orderId, order });
     }
 
     const recovered = await recoverEcommercePosConversion({ orderId });

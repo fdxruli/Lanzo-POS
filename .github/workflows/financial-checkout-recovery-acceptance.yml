@@ -86,12 +86,15 @@ jobs:
             src/pages/__tests__/CajaPage.cashCloseRouting.test.jsx \
             src/components/customers/__tests__/PurchaseHistoryModal.allocations.test.jsx \
             src/hooks/pos/__tests__/useActiveOrders.checkoutLock.test.js \
+            src/components/common/__tests__/PosApplicationBootstrap.coldAppImport.test.jsx \
             src/hooks/pos/__tests__/useEcommercePosCheckoutGate.singleFlight.test.jsx \
+            src/hooks/pos/__tests__/useEcommercePosCheckoutGate.reservationContext.test.jsx \
             src/hooks/pos/__tests__/useEcommercePosCheckoutSingleFlight.test.jsx \
             src/hooks/pos/__tests__/checkoutUnmountRecovery.test.jsx \
             src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
             src/services/ecommerce/__tests__/ecommercePosDraftService.test.js \
             src/services/ecommerce/__tests__/ecommercePosDraftConfigurationDisplay.test.js \
+            src/services/ecommerce/__tests__/installEcommercePosActiveOrderGuards.test.js \
             src/services/ecommerce/__tests__/ecommercePosConversionService.test.js \
             src/services/ecommerce/__tests__/ecommercePosConversionRecoveryRelease.test.js \
             src/services/ecommerce/__tests__/ecommercePosExpiredReservationRecovery.test.js \
@@ -132,7 +135,7 @@ jobs:
 
   postgres-fixture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:17.6
@@ -240,6 +243,35 @@ jobs:
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
           echo "FINANCIAL_QA_PLAYWRIGHT=$FINANCIAL_QA_PLAYWRIGHT" >> "$GITHUB_ENV"
           echo "FINANCIAL_QA_CHROMIUM=$FINANCIAL_QA_CHROMIUM" >> "$GITHUB_ENV"
+      - name: Checkout exact PR BASE for the causal bootstrap reproduction
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: loy-r6-base
+          persist-credentials: false
+      - name: Reproduce the guard lifecycle defect on exact BASE
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: loy_r6_causal_base
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/loy-r6-base
+          FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
+        run: |
+          set -euo pipefail
+          test "$(git -C loy-r6-base rev-parse HEAD)" = "$BASE_SHA"
+          ln -s "$GITHUB_WORKSPACE/node_modules" loy-r6-base/node_modules
+          cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-r6-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-r6-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r6_causal_base
+          export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
+          cd loy-r6-base
+          env -u CANDIDATE LOY_R6_CAUSAL_ONLY=true node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r4-ecommerce-pos.json`, "utf8")); if (evidence.status !== "PASS" || evidence.steps.length !== 1 || evidence.bootstrap?.installerMarkedInstalledBeforeGrant !== true || evidence.bootstrap?.guardSetterRejectedBeforeGrant !== true || evidence.bootstrap?.guardInstalledAfterGrant !== false || evidence.steps[0]?.modalVisible !== true || evidence.steps[0]?.beginCalls !== 0) process.exit(1);'
       - name: Recover committed credit refunds through the real browser and PostgreSQL receipt
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
