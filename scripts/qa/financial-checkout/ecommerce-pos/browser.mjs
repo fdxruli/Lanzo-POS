@@ -15,10 +15,12 @@ const dist = join(output, 'site');
 const database = process.env.PGDATABASE || 'pr338_integrated_fixture';
 const psqlBin = process.env.PSQL_BIN;
 const causalReproOnly = process.env.LOY_R6_CAUSAL_ONLY === 'true';
+const acquisitionReproOnly = process.env.LOY_R7_CAUSAL_ONLY === 'true';
+assert.ok(!(causalReproOnly && acquisitionReproOnly), 'Only one causal reproduction mode may run at a time');
 assert.ok(psqlBin, 'PSQL_BIN must point to the disposable PostgreSQL wrapper');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only loopback PostgreSQL is permitted');
 assert.ok(
-  ['pr338_integrated_fixture', 'loy_r6_causal_base'].includes(database),
+  ['pr338_integrated_fixture', 'loy_r6_causal_base', 'loy_r7_causal_base'].includes(database),
   'Only the candidate or BASE disposable financial fixture is permitted'
 );
 await mkdir(output, { recursive: true });
@@ -215,6 +217,7 @@ const sanitizeEvidenceValue = (value) => {
 const serializeSafeEvidence = (value) => JSON.stringify(sanitizeEvidenceValue(value), null, 2);
 const rpcCalls = [];
 let armedTransportFailure = null;
+let armedRpcBarrier = null;
 let server;
 const writeJson = (response, value, status = 200) => {
   response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -332,6 +335,29 @@ server = createServer(async (request, response) => {
         armedTransportFailure = { name: payload.name, phase: payload.phase };
         return writeJson(response, { armed: true });
       }
+      if (payload.action === 'armRpcBarrier') {
+        if (armedRpcBarrier) return writeJson(response, { error: 'LOY_R3_RPC_BARRIER_ALREADY_ARMED' }, 409);
+        let release;
+        const released = new Promise((resolveRelease) => { release = resolveRelease; });
+        armedRpcBarrier = { name: payload.name, phase: payload.phase || 'before', held: false, call: null, release, released };
+        return writeJson(response, { armed: true });
+      }
+      if (payload.action === 'rpcBarrierState') {
+        return writeJson(response, {
+          armed: Boolean(armedRpcBarrier),
+          name: armedRpcBarrier?.name || null,
+          phase: armedRpcBarrier?.phase || null,
+          held: armedRpcBarrier?.held === true,
+          call: armedRpcBarrier?.call || null
+        });
+      }
+      if (payload.action === 'releaseRpcBarrier') {
+        if (!armedRpcBarrier) return writeJson(response, { released: false, reason: 'not_armed' });
+        const barrier = armedRpcBarrier;
+        armedRpcBarrier = null;
+        barrier.release();
+        return writeJson(response, { released: true, call: barrier.call });
+      }
       if (payload.action === 'calls') return writeJson(response, { calls: rpcCalls });
       return writeJson(response, { error: 'LOY_R3_CONTROL_ACTION_INVALID' }, 400);
     }
@@ -348,6 +374,13 @@ server = createServer(async (request, response) => {
         armedTransportFailure = null;
         call.sqlDispatched = false;
         return writeJson(response, { transportFailure: true, error: { code: 'ECONNRESET', message: 'Synthetic pre-dispatch transport loss.' } }, 502);
+      }
+      if (armedRpcBarrier?.name === name && armedRpcBarrier.phase === 'before') {
+        const barrier = armedRpcBarrier;
+        call.sqlDispatched = false;
+        barrier.held = true;
+        barrier.call = call;
+        await barrier.released;
       }
       let value;
       try {
@@ -542,6 +575,126 @@ try {
       break causalScenario;
     }
 
+    if (acquisitionReproOnly) {
+      assert.equal(bootstrapEvidence.tenantStatusBeforeRuntimeImport, 'locked');
+      assert.equal(bootstrapEvidence.guardInstalledBeforeGrant, false);
+      assert.equal(bootstrapEvidence.guardSetterRejectedBeforeGrant, false);
+      assert.equal(bootstrapEvidence.installerMarkedInstalledBeforeGrant, false);
+      assert.equal(bootstrapEvidence.installerMarkedInstalledAfterGrant, true);
+      assert.equal(bootstrapEvidence.tenantStatusAfterGrant, 'granted');
+      assert.equal(bootstrapEvidence.guardInstalledAfterGrant, true);
+      assert.equal(bootstrapEvidence.guardInstallAttempts.some(({ tenantStatus, wrappersEffective }) => (
+        tenantStatus === 'granted' && wrappersEffective
+      )), true);
+
+      const checkout = await clickPrepare(page, '121');
+      const prepared = await readUiEvidence();
+      assert.ok([null, 'idle'].includes(prepared.activeOrder.ecommerceConversionStatus));
+      assert.equal(prepared.activeOrder.ecommerceRemoteConversionStatus, 'idle');
+      assert.equal(prepared.activeOrder.ecommerceRemoteClaimOwned, true);
+      assert.equal(prepared.activeOrder.ecommerceRemoteClaimValid, true);
+      assert.equal(prepared.activeOrder.ecommerceRemoteDraftStatus, 'prepared');
+      const initialOwnershipRead = callsFor('ecommerce_get_pos_conversion_state')
+        .filter((call) => call.orderId === orderIdFor('1')).at(-1);
+      assert.equal(initialOwnershipRead?.response?.success, true);
+      assert.equal(initialOwnershipRead?.response?.claimOwned, true);
+      assert.equal(initialOwnershipRead?.response?.claimValid, true);
+      assert.equal(initialOwnershipRead?.response?.draftStatus, 'prepared');
+      assert.equal(initialOwnershipRead?.response?.conversionStatus, 'idle');
+
+      const beginCount = callsFor('ecommerce_begin_pos_conversion').length;
+      const writerCount = callsFor('pos_execute_financial_operation_v1').length;
+      await control({ action: 'armRpcBarrier', name: 'ecommerce_begin_pos_conversion' });
+      await checkout.click();
+      await waitFor(async () => (await control({ action: 'rpcBarrierState' })).held,
+        'initial reservation acquisition held before SQL dispatch');
+
+      const pendingPanelText = await page.locator('.ecommerce-conversion-panel').innerText();
+      const pendingEvidence = await readUiEvidence();
+      const remoteBeforeAcquisition = JSON.parse(psql(['-c', `select jsonb_build_object(
+        'conversionStatus',pos_conversion_status,
+        'sales',(select count(*) from public.pos_sales where ecommerce_order_id='${orderIdFor('1')}'),
+        'payments',(select count(*) from public.pos_sale_payments payment join public.pos_sales sale on sale.id=payment.sale_id where sale.ecommerce_order_id='${orderIdFor('1')}'),
+        'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${orderIdFor('1')}'))::text
+        from public.ecommerce_orders where id='${orderIdFor('1')}'` ]));
+      await page.screenshot({ path: join(output, 'loy-r7-base-acquisition-pending.png'), fullPage: true });
+
+      assert.equal(pendingEvidence.activeOrder.ecommerceConversionStatus, 'validating');
+      assert.equal(pendingEvidence.activeOrder.ecommerceRemoteClaimOwned, true);
+      assert.equal(pendingEvidence.activeOrder.ecommerceRemoteClaimValid, true);
+      assert.equal(pendingEvidence.activeOrder.ecommerceRemoteConversionStatus, 'reserving');
+      assert.match(pendingPanelText, /Iniciando cobro…/);
+      assert.match(pendingPanelText, /Revisión necesaria/);
+      for (const field of ['conversionStatus', 'conversionOwned', 'conversionAttemptId', 'reservedSaleId', 'conversionKey']) {
+        assert.ok(pendingPanelText.includes(field), `BASE warning must show the failed ${field} ownership field`);
+      }
+      assert.equal(await page.locator('#payment-modal').isVisible().catch(() => false), false);
+      assert.equal(remoteBeforeAcquisition.conversionStatus, 'idle');
+      assert.equal(Number(remoteBeforeAcquisition.sales), 0);
+      assert.equal(Number(remoteBeforeAcquisition.payments), 0);
+      assert.equal(Number(remoteBeforeAcquisition.financialOperations), 0);
+      assert.equal(callsFor('ecommerce_begin_pos_conversion').length, beginCount + 1);
+      assert.equal(callsFor('ecommerce_begin_pos_conversion').at(-1)?.sqlDispatched, false);
+      assert.equal(callsFor('pos_execute_financial_operation_v1').length, writerCount);
+
+      await control({ action: 'releaseRpcBarrier' });
+      await page.locator('#payment-modal').waitFor({ state: 'visible', timeout: 20000 });
+      const afterReservation = await readUiEvidence();
+      const afterPanelText = await page.locator('.ecommerce-conversion-panel').innerText();
+      const reservationCall = callsFor('ecommerce_begin_pos_conversion').at(-1);
+      const reservedSql = JSON.parse(psql(['-c', `select jsonb_build_object(
+        'status',pos_conversion_status,
+        'attemptId',pos_conversion_attempt_id,
+        'saleId',pos_conversion_sale_id,
+        'conversionKey',pos_conversion_key,
+        'sales',(select count(*) from public.pos_sales where ecommerce_order_id='${orderIdFor('1')}'),
+        'payments',(select count(*) from public.pos_sale_payments payment join public.pos_sales sale on sale.id=payment.sale_id where sale.ecommerce_order_id='${orderIdFor('1')}'),
+        'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${orderIdFor('1')}'))::text
+        from public.ecommerce_orders where id='${orderIdFor('1')}'` ]));
+      await page.screenshot({ path: join(output, 'loy-r7-base-modal-after-reservation.png'), fullPage: true });
+      assert.equal(reservationCall?.sqlDispatched, true);
+      assert.equal(reservationCall?.response?.success, true);
+      assert.equal(reservationCall?.response?.conversionStatus, 'reserved');
+      assert.equal(reservedSql.status, 'reserved');
+      assert.equal(reservedSql.attemptId, afterReservation.activeOrder.ecommerceConversionAttemptId);
+      assert.equal(reservedSql.saleId, afterReservation.activeOrder.id);
+      assert.equal(reservedSql.conversionKey, `ecommerce:${orderIdFor('1')}`);
+      assert.equal(afterReservation.activeOrder.ecommerceRemoteConversionStatus, 'reserved');
+      assert.equal(afterReservation.activeOrder.ecommerceRemoteConversionOwned, true);
+      assert.equal(afterReservation.activeOrder.ecommerceRemoteConversionAttemptId, reservedSql.attemptId);
+      assert.equal(afterReservation.activeOrder.ecommerceRemoteReservedSaleId, reservedSql.saleId);
+      assert.equal(afterReservation.activeOrder.ecommerceRemoteConversionKey, reservedSql.conversionKey);
+      assert.match(afterPanelText, /Revisión necesaria/);
+      assert.match(afterPanelText, /reserva de conversión pendiente de recuperación/i);
+      assert.equal(Number(reservedSql.sales), 0);
+      assert.equal(Number(reservedSql.payments), 0);
+      assert.equal(Number(reservedSql.financialOperations), 0);
+      assert.equal(callsFor('pos_execute_financial_operation_v1').length, writerCount);
+      evidence.steps.push({
+        name: 'BASE reproduces the false ownership warning during valid initial acquisition',
+        status: 'PASS',
+        bootstrap: bootstrapEvidence,
+        initialOwnershipRead: initialOwnershipRead.response,
+        acquisitionPending: {
+          visiblePanel: pendingPanelText,
+          localOrder: pendingEvidence.activeOrder,
+          remoteBeforeDispatch: remoteBeforeAcquisition,
+          screenshot: 'loy-r7-base-acquisition-pending.png',
+          beginCalls: callsFor('ecommerce_begin_pos_conversion').length - beginCount,
+          financialWriterCalls: 0
+        },
+        afterReservation: {
+          visiblePanel: afterPanelText,
+          modalVisible: true,
+          remoteReservation: reservationCall.response,
+          sql: reservedSql,
+          localOrder: afterReservation.activeOrder,
+          screenshot: 'loy-r7-base-modal-after-reservation.png'
+        }
+      });
+      break causalScenario;
+    }
+
     assert.equal(bootstrapEvidence.tenantStatusBeforeRuntimeImport, 'locked');
     assert.equal(bootstrapEvidence.guardInstalledBeforeGrant, false);
     assert.equal(bootstrapEvidence.guardSetterRejectedBeforeGrant, false);
@@ -640,9 +793,46 @@ try {
   const firstWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   const firstConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
   const firstConversionCancelCount = callsFor('ecommerce_cancel_pos_conversion').length;
-  await openPayment(page, '121');
+  const firstCheckout = await clickPrepare(page, '121');
+  const checkoutBeforeAcquisition = await readUiEvidence();
+  assert.equal(checkoutBeforeAcquisition.activeOrder.ecommerceRemoteClaimOwned, true);
+  assert.equal(checkoutBeforeAcquisition.activeOrder.ecommerceRemoteClaimValid, true);
+  assert.equal(checkoutBeforeAcquisition.activeOrder.ecommerceRemoteConversionStatus, 'idle');
+  await control({ action: 'armRpcBarrier', name: 'ecommerce_begin_pos_conversion' });
+  await firstCheckout.click();
+  await waitFor(async () => (await control({ action: 'rpcBarrierState' })).held,
+    'candidate initial reservation acquisition held before SQL dispatch');
+  const acquisitionPendingPanel = await page.locator('.ecommerce-conversion-panel').innerText();
+  const acquisitionPendingEvidence = await readUiEvidence();
+  const acquisitionPendingRemote = JSON.parse(psql(['-c', `select jsonb_build_object(
+    'conversionStatus',pos_conversion_status,
+    'sales',(select count(*) from public.pos_sales where ecommerce_order_id='${orderIdFor('1')}'),
+    'payments',(select count(*) from public.pos_sale_payments payment join public.pos_sales sale on sale.id=payment.sale_id where sale.ecommerce_order_id='${orderIdFor('1')}'),
+    'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${orderIdFor('1')}'))::text
+    from public.ecommerce_orders where id='${orderIdFor('1')}'` ]));
+  await page.screenshot({ path: join(output, 'loy-r7-candidate-acquisition-pending.png'), fullPage: true });
+  assert.equal(acquisitionPendingEvidence.activeOrder.ecommerceConversionStatus, 'validating');
+  assert.equal(acquisitionPendingEvidence.activeOrder.ecommerceRemoteConversionStatus, 'reserving');
+  assert.match(acquisitionPendingPanel, /Iniciando cobro…/);
+  assert.doesNotMatch(acquisitionPendingPanel,
+    /Revisión necesaria|conversionStatus|conversionOwned|conversionAttemptId|reservedSaleId|conversionKey|pendiente de recuperación/i);
+  assert.equal(await page.locator('#payment-modal').isVisible().catch(() => false), false);
+  assert.equal(acquisitionPendingRemote.conversionStatus, 'idle');
+  assert.equal(Number(acquisitionPendingRemote.sales), 0);
+  assert.equal(Number(acquisitionPendingRemote.payments), 0);
+  assert.equal(Number(acquisitionPendingRemote.financialOperations), 0);
+  assert.equal(callsFor('ecommerce_begin_pos_conversion').at(-1)?.sqlDispatched, false);
+  assert.equal(callsFor('pos_execute_financial_operation_v1').length, firstWriterCount);
+
+  await control({ action: 'releaseRpcBarrier' });
+  await page.locator('#payment-modal').waitFor({ state: 'visible', timeout: 20000 });
+  const afterAcquisitionPanel = await page.locator('.ecommerce-conversion-panel').innerText();
+  await page.screenshot({ path: join(output, 'loy-r7-candidate-modal-after-reservation.png'), fullPage: true });
   const firstOwnedConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
   assert.equal(firstOwnedConversionBeginCount, firstConversionBeginCount + 1);
+  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('1')}'`]), 'reserved');
+  assert.match(afterAcquisitionPanel, /Cobro en curso/);
+  assert.doesNotMatch(afterAcquisitionPanel, /Revisión necesaria|Reanudar cobro|pendiente de recuperación/i);
   assert.equal((await page.locator('#payment-amount').inputValue()), '10.00');
   const beforeCancel = await readUiEvidence();
   assert.equal(beforeCancel.activeOrder.ecommerceRemoteClaimOwned, true);
@@ -662,7 +852,13 @@ try {
     beforeCancel.activeOrder.ecommerceConversionAttemptId);
   evidence.steps.push({ name: 'installed checkout guard reserves and persists identity before modal', status: 'PASS',
     owner: beforeCancel.activeOrder, durable: beforeCancel.durableOrder,
-    reservation: acquiredReservation.response, modalVisibleAfterReservation: true, bootstrap: bootstrapEvidence });
+    reservation: acquiredReservation.response, modalVisibleAfterReservation: true, bootstrap: bootstrapEvidence,
+    acquisitionTransition: {
+      before: { visiblePanel: acquisitionPendingPanel, localOrder: acquisitionPendingEvidence.activeOrder,
+        remoteBeforeDispatch: acquisitionPendingRemote, screenshot: 'loy-r7-candidate-acquisition-pending.png' },
+      after: { visiblePanel: afterAcquisitionPanel, localOrder: beforeCancel.activeOrder,
+        modalVisible: true, screenshot: 'loy-r7-candidate-modal-after-reservation.png' }
+    } });
   await page.evaluate(() => globalThis.loyR3POS.switchOrder(globalThis.loyR3POS.staleTargetId));
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
   await waitFor(async () => (await page.locator('.payment-inline-message').innerText()).includes('otro intento'), 'stale confirm result visible');
@@ -1017,20 +1213,34 @@ try {
 
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
   evidence.status = 'PASS';
-  await writeFile(join(output, 'loy-r4-ecommerce-pos.json'), serializeSafeEvidence(evidence));
-  process.stdout.write(`LOY-FIX-R4 integrated Store POS acceptance PASS: ${join(output, 'loy-r4-ecommerce-pos.json')}\n`);
+  const evidenceFilename = causalReproOnly
+    ? 'loy-r6-bootstrap-base-reproduction.json'
+    : (acquisitionReproOnly ? 'loy-r7-acquisition-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
+  await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));
+  process.stdout.write(`LOY-FIX integrated Store POS acceptance PASS: ${join(output, evidenceFilename)}\n`);
 } catch (error) {
   evidence.status = 'FAIL';
   evidence.error = { name: error?.name, message: String(error?.message || error), stack: error?.stack || null };
   if (page) {
     evidence.ui = await page.locator('body').innerText().catch(() => null);
     evidence.uiEvidence = await page.evaluate(() => globalThis.loyR3POS?.readEvidence()).catch(() => null);
-    await page.screenshot({ path: join(output, 'loy-r4-ecommerce-pos-failure.png'), fullPage: true }).catch(() => {});
+    const screenshotFilename = acquisitionReproOnly
+      ? 'loy-r7-acquisition-base-failure.png'
+      : (causalReproOnly ? 'loy-r6-bootstrap-base-failure.png' : 'loy-r4-ecommerce-pos-failure.png');
+    await page.screenshot({ path: join(output, screenshotFilename), fullPage: true }).catch(() => {});
   }
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
-  await writeFile(join(output, 'loy-r4-ecommerce-pos.json'), serializeSafeEvidence(evidence));
+  const evidenceFilename = causalReproOnly
+    ? 'loy-r6-bootstrap-base-reproduction.json'
+    : (acquisitionReproOnly ? 'loy-r7-acquisition-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
+  await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));
   throw error;
 } finally {
+  if (armedRpcBarrier) {
+    const barrier = armedRpcBarrier;
+    armedRpcBarrier = null;
+    barrier.release();
+  }
   await browser?.close();
   server?.close();
 }
