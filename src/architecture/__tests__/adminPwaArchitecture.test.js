@@ -44,10 +44,12 @@ async function precacheInventory() {
   return { urls, uniqueUrls, files };
 }
 
-// PR #547's measured administrative precache is 6,501,348 bytes. Keep the
-// complete offline inventory bounded with 8,652 bytes of headroom while
-// retaining the resource, JavaScript-count, and required-asset checks below.
-const MAX_ADMIN_PRECACHE_BYTES = 6_510_000;
+// PR #547 measured 6,501,348 bytes; FIX-PERF-R3 measured 6,520,893 bytes
+// with the CI-equivalent local build. The owner approved a bounded 40,000-byte
+// budget increase (0.614%) for catalog import and its safety protections,
+// leaving 29,107 bytes of measured headroom. All required-asset, per-file,
+// JavaScript-count and offline integrity checks remain unchanged.
+const MAX_ADMIN_PRECACHE_BYTES = 6_550_000;
 const MAX_ADMIN_OFFLINE_JAVASCRIPT = 48;
 
 describe('ECOM.PUBLIC.PWA.1 architecture', () => {

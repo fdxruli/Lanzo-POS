@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom/vitest';
@@ -72,6 +72,28 @@ function TabGuardHarness({ onDiscard = vi.fn() }) {
   );
 }
 
+function GuardEnableDuringCommitHarness() {
+  const [enabled, setEnabled] = useState(false);
+  const navigate = useNavigate();
+
+  useNavigationGuard({
+    enabled,
+    title: '¿Salir del formulario?',
+    message: 'Datos de producto sin guardar.'
+  });
+
+  useLayoutEffect(() => {
+    if (enabled) navigate('/next');
+  }, [enabled, navigate]);
+
+  return (
+    <>
+      <button type="button" onClick={() => setEnabled(true)}>Activar guard</button>
+      <MessageModal />
+    </>
+  );
+}
+
 function renderGuard(options = {}, routerOptions = {}) {
   const router = createMemoryRouter([
     {
@@ -125,6 +147,19 @@ beforeEach(() => {
 });
 
 describe('useNavigationGuard', () => {
+  it('aplica inmediatamente el guard al activarse antes de registrar un callback nuevo', async () => {
+    const router = createMemoryRouter([
+      { path: '/', element: <GuardEnableDuringCommitHarness /> },
+      { path: '/next', element: <div>Otra sección</div> }
+    ]);
+    render(<RouterProvider router={router} />);
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Activar guard' }));
+
+    expect(router.state.location.pathname).toBe('/');
+    expect(await screen.findByText('¿Salir del formulario?')).toBeInTheDocument();
+  });
+
   it('bloquea la navegación aunque el formulario no haya cambiado', async () => {
     const user = userEvent.setup();
     const { router } = renderGuard();

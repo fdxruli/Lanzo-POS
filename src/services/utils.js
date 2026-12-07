@@ -1,7 +1,7 @@
 // utils.js
 
 // 1. Importa la nueva función 'show' de tu store
-import { showMessage } from '../store/useMessageStore';
+import { showMessage, useMessageStore } from '../store/useMessageStore';
 import toast from 'react-hot-toast';
 import Logger from './Logger';
 import { normalizeMexicanPhone } from './customerMessaging/normalizers';
@@ -63,24 +63,87 @@ export function showMessageModal(message, onConfirm = null, options = {}) {
 }
 
 export function showConfirmModal(message, options = {}) {
-  return new Promise((resolve) => {
-    showMessage(
-      message,
-      () => resolve(true),
-      {
+  const { resolveOnDismiss = false, signal = null, ...modalOptions } = options;
+
+  // Keep the established message contract for existing confirmations. Import
+  // confirmations opt into dismissal tracking so replacing the global message
+  // cannot strand their caller.
+  if (!resolveOnDismiss && !signal) {
+    return new Promise((resolve) => {
+      showMessage(message, () => resolve(true), {
         type: 'warning',
         title: 'Confirmar accion',
         confirmButtonText: 'Si, continuar',
         cancelButtonText: 'Cancelar',
         showCancel: true,
         isDismissible: false,
-        ...options,
+        ...modalOptions,
         onCancel: () => {
-          options.onCancel?.();
+          modalOptions.onCancel?.();
           resolve(false);
         }
+      });
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let unsubscribe = () => {};
+    let abortHandler = null;
+
+    const finish = (confirmed, { invokeCancel = false, dismissCurrent = false } = {}) => {
+      if (settled) return;
+      settled = true;
+      unsubscribe();
+      if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
+      resolve(confirmed);
+      if (dismissCurrent) {
+        const current = useMessageStore.getState();
+        if (current.isOpen && current.onConfirm === handleConfirm) current.hide();
       }
-    );
+      if (invokeCancel) {
+        try {
+          modalOptions.onCancel?.();
+        } catch (error) {
+          Logger.error('Error al cerrar una confirmación pendiente:', error);
+        }
+      }
+    };
+    const handleConfirm = () => finish(true);
+    const handleCancel = () => finish(false, { invokeCancel: true });
+
+    if (signal?.aborted) {
+      finish(false, { invokeCancel: true });
+      return;
+    }
+
+    if (resolveOnDismiss) {
+      unsubscribe = useMessageStore.subscribe((state) => {
+        if (!state.isOpen || state.onConfirm !== handleConfirm) {
+          finish(false, { invokeCancel: true });
+        }
+      });
+    }
+
+    abortHandler = () => finish(false, { invokeCancel: true, dismissCurrent: true });
+    signal?.addEventListener('abort', abortHandler, { once: true });
+
+    try {
+      showMessage(message, handleConfirm, {
+        type: 'warning',
+        title: 'Confirmar accion',
+        confirmButtonText: 'Si, continuar',
+        cancelButtonText: 'Cancelar',
+        showCancel: true,
+        isDismissible: false,
+        ...modalOptions,
+        onCancel: handleCancel
+      });
+    } catch (error) {
+      unsubscribe();
+      if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
+      reject(error);
+    }
   });
 }
 

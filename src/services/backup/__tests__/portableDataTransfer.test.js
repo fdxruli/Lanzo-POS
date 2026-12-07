@@ -18,6 +18,7 @@ import {
 } from '../portableDataTransfer';
 import { closeTenantRuntime, openTenantRuntime } from '../../db/tenantRuntimeRouter';
 import { STORES } from '../../db/dexie';
+import { productsRepository } from '../../db/products';
 import { localTenantAccessController } from '../../tenant/localTenantPolicy';
 import { salesCloudLocalRepository } from '../../salesCloud/salesCloudLocalRepository';
 
@@ -728,6 +729,133 @@ describe('portableDataTransfer', () => {
     expect(await database.table(STORES.MENU).count()).toBe(1);
     expect(await database.table(STORES.PRODUCT_BATCHES).count()).toBe(1);
     expect(await database.table(STORES.CATEGORIES).where('name').equals('New category').count()).toBe(0);
+  });
+
+  it('rejects canonical barcode collisions missed by CSV preview and preserves all eligible matches', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.MENU).bulkPut([
+      { id: 'legacy-a', name: 'Producto histórico A', barcode: 'AB 12', isActive: false },
+      { id: 'legacy-b', name: 'Producto histórico B', barcode: 'A B12', isActive: false },
+      { id: 'legacy-case', name: 'Código en minúsculas', barcode: 'a b12', isActive: false },
+      { id: 'deleted', name: 'Producto eliminado', barcode: 'A B 12', deleted_timestamp: '2026-01-01' }
+    ]);
+    const csv = 'id,name,price,barcode\nnew,Producto nuevo,1,AB12';
+    const preview = await previewProductCsvImport(csv);
+    expect(preview.summary.conflicts).toBe(0);
+
+    await expect(importProductCsv(csv, { expectedReviewToken: preview.reviewToken })).rejects.toMatchObject({
+      name: 'DatabaseError',
+      code: 'DUPLICATE_BARCODE',
+      details: { productIds: ['legacy-a', 'legacy-b'] },
+      importOutcome: 'aborted'
+    });
+    expect(await database.table(STORES.MENU).count()).toBe(4);
+  });
+
+  it('updates the transaction barcode map after each successful product insert', async () => {
+    const database = await activateTestBusiness();
+    const csv = [
+      'id,name,price,barcode',
+      'first,Producto primero,1,ZX90',
+      'second,Producto segundo,1,Z X90'
+    ].join('\n');
+    const preview = await previewProductCsvImport(csv);
+    expect(preview.summary).toMatchObject({ create: 2, conflicts: 0 });
+
+    await expect(importProductCsv(csv, { expectedReviewToken: preview.reviewToken })).rejects.toMatchObject({
+      code: 'DUPLICATE_BARCODE',
+      details: { productIds: [preview.accepted[0].id] },
+      importOutcome: 'aborted'
+    });
+    expect(await database.table(STORES.MENU).count()).toBe(0);
+  });
+
+  it('keeps case-sensitive barcode matching, ignores empty/deleted rows, and rejects stale import contexts conventionally', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.MENU).bulkPut([
+      { id: 'lower-case', name: 'Producto minúsculas', barcode: 'ab 12' },
+      { id: 'deleted-at', barcode: 'A B 12', deletedAt: '2026-01-01' },
+      { id: 'deleted-timestamp', barcode: 'A B 12', deletedTimestamp: '2026-01-01' },
+      { id: 'deleted-snake', barcode: 'A B 12', deleted_at: '2026-01-01' },
+      { id: 'deleted-snake-timestamp', barcode: 'A B 12', deleted_timestamp: '2026-01-01' },
+      { id: 'empty', barcode: '' }
+    ]);
+    const csv = 'id,name,price,barcode\nnew,Producto nuevo,1,AB12';
+    const preview = await previewProductCsvImport(csv);
+    const result = await importProductCsv(csv, { expectedReviewToken: preview.reviewToken });
+    expect(result.importedCount).toBe(1);
+    expect(await database.table(STORES.MENU).count()).toBe(7);
+
+    let staleContext;
+    await database.transaction('rw', [STORES.MENU, STORES.PRODUCT_BATCHES], async () => {
+      staleContext = productsRepository.createImportBarcodeValidationContext([]);
+    });
+    await expect(database.transaction('rw', [STORES.MENU, STORES.PRODUCT_BATCHES], async () => (
+      productsRepository.createProductWithInitialInventory(
+        { id: 'individual-duplicate', name: 'Código repetido', barcode: 'AB 12', price: 1 },
+        [],
+        { barcodeImportContext: staleContext }
+      )
+    ))).rejects.toMatchObject({ code: 'DUPLICATE_BARCODE' });
+    expect(await database.table(STORES.MENU).count()).toBe(7);
+  });
+
+  it('requires a fresh CSV review when the destination changes after preview', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.MENU).put({ id: 'legacy', name: 'Producto', barcode: 'AB 12' });
+    const csv = 'id,name,price,barcode\nnew,Producto nuevo,1,AB12';
+    const preview = await previewProductCsvImport(csv);
+    await database.table(STORES.MENU).update('legacy', { deleted_at: '2026-01-01' });
+
+    await expect(importProductCsv(csv, { expectedReviewToken: preview.reviewToken }))
+      .rejects.toThrow('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
+    expect(await database.table(STORES.MENU).count()).toBe(1);
+  });
+
+  it('requires a new catalog review if a product becomes barcode-eligible after JSON preview', async () => {
+    const database = await activateTestBusiness();
+    await database.table(STORES.MENU).put({
+      id: 'legacy', name: 'Producto legado', barcode: 'A B12', deleted_at: '2026-01-01'
+    });
+    const bundle = catalogBundleWith({
+      categories: [],
+      menu: [{ id: 'new-source', name: 'Producto nuevo', barcode: 'AB12', price: 1 }]
+    });
+    const preview = await previewCatalogTransfer(bundle);
+    expect(preview.summary.products.create).toBe(1);
+    await database.table(STORES.MENU).update('legacy', { deleted_at: null });
+
+    await expect(importCatalogTransfer(bundle, preview))
+      .rejects.toThrow('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
+    expect(await database.table(STORES.MENU).count()).toBe(1);
+  });
+
+  it('protects imported updates from new canonical collisions and permits unchanged historical duplicates', async () => {
+    const database = await activateTestBusiness();
+    const bundle = catalogBundleWith({
+      categories: [],
+      menu: [{ id: 'product-source', name: 'Camisa', barcode: 'ABC', price: 250 }]
+    });
+    await database.table(STORES.MENU).bulkPut([
+      { id: 'transfer-existing', name: 'Camisa', barcode: 'OLD', transferSourceKey: 'dataset-1:menu:product-source' },
+      { id: 'legacy-collision', name: 'Colisión histórica', barcode: 'A B C' }
+    ]);
+    const preview = await previewCatalogTransfer(bundle);
+    expect(preview.summary.products.update).toBe(1);
+    expect(preview.conflicts).toEqual([]);
+    await expect(importCatalogTransfer(bundle, preview)).rejects.toMatchObject({
+      code: 'DUPLICATE_BARCODE',
+      details: { productIds: ['legacy-collision'] },
+      importOutcome: 'aborted'
+    });
+    expect((await database.table(STORES.MENU).get('transfer-existing')).barcode).toBe('OLD');
+
+    await database.table(STORES.MENU).update('transfer-existing', { barcode: 'A BC' });
+    const repeated = await previewCatalogTransfer(bundle);
+    expect(repeated.summary.products.update).toBe(1);
+    expect(repeated.conflicts).toEqual([]);
+    await importCatalogTransfer(bundle, repeated);
+    expect(await database.table(STORES.MENU).count()).toBe(2);
   });
 
   it('imports catalog transfer through IndexedDB and keeps the second attempt idempotent', async () => {

@@ -1,5 +1,5 @@
 import { registerAdminUpdateBlocker } from '../pwa/adminUpdateSafety';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useBlocker } from 'react-router-dom';
 import { showMessageModal } from '../services/utils';
 
@@ -15,16 +15,22 @@ export function useNavigationGuard({
 }) {
   const skipNextNavigationRef = useRef(false);
   const promptOpenRef = useRef(false);
+  const enabledRef = useRef(enabled);
 
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => (
-    enabled
+  useLayoutEffect(() => {
+    enabledRef.current = enabled;
+  }, [enabled]);
+
+  const shouldBlockNavigation = useCallback(({ currentLocation, nextLocation }) => (
+    enabledRef.current
     && !skipNextNavigationRef.current
     && (
       currentLocation.pathname !== nextLocation.pathname
       || currentLocation.search !== nextLocation.search
       || currentLocation.hash !== nextLocation.hash
     )
-  ));
+  ), []);
+  const blocker = useBlocker(shouldBlockNavigation);
 
   useEffect(() => {
     if (!enabled) return undefined;

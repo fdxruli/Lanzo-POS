@@ -30,6 +30,31 @@ describe('Local barcode collisions (real IndexedDB)', () => {
     expect(await matches('')).toEqual([]);
   });
 
+  it('uses the canonical case-sensitive key and excludes every legacy deletion marker', async () => {
+    const rows = [
+      { id: 'inactive', name: 'Inactivo', barcode: 'A B 1', isActive: false },
+      { id: 'deleted-at', barcode: 'AB1', deletedAt: '2026-11-11' },
+      { id: 'deleted-timestamp', barcode: 'AB1', deletedTimestamp: '2026-11-11' },
+      { id: 'deleted-snake', barcode: 'AB1', deleted_at: '2026-11-11' },
+      { id: 'deleted-snake-timestamp', barcode: 'AB1', deleted_timestamp: '2026-11-11' },
+      { id: 'lower-case', barcode: 'ab1' },
+      { barcode: 'AB1' }
+    ];
+    const menuTable = {
+      filter(predicate) {
+        return { toArray: async () => rows.filter(predicate) };
+      }
+    };
+
+    expect(await findBarcodeConflictsInTable(menuTable, 'AB1')).toEqual([
+      { id: 'inactive', name: 'Inactivo', barcode: 'A B 1', isActive: false }
+    ]);
+    expect(await findBarcodeConflictsInTable(menuTable, 'ab1')).toEqual([
+      { id: 'lower-case', barcode: 'ab1' }
+    ]);
+    expect(await findBarcodeConflictsInTable(menuTable, '   ')).toEqual([]);
+  });
+
   it('serializes two competing transactional writes for the same code', async () => {
     const createIfUnique = (id) => database.transaction('rw', menu(), async () => {
       if ((await findBarcodeConflictsInTable(menu(), '009955')).length) {
