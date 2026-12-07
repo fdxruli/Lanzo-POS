@@ -100,7 +100,10 @@ const retainGlobalRecoveryListener = () => {
   if (globalRecoveryListener) return;
 
   globalRecoveryListener = (event) => {
-    recoverInvalidatedCurrentEntry(event.state);
+    const token = event.state?.[HISTORY_LAYER_KEY];
+    const recover = () => recoverInvalidatedCurrentEntry({ [HISTORY_LAYER_KEY]: token });
+    if (typeof queueMicrotask === 'function') queueMicrotask(recover);
+    else Promise.resolve().then(recover);
   };
   window.addEventListener('popstate', globalRecoveryListener);
 };
@@ -347,14 +350,11 @@ export function useDismissibleHistoryLayer({
         pendingEffectCleanupRef.current = null;
 
         rememberInvalidatedLayerToken(ownedToken);
-        if (
+        const ownsCurrentEntry = Boolean(
           hasHistoryEntryRef.current
           && layerTokenRef.current === ownedToken
           && window.history.state?.[HISTORY_LAYER_KEY] === ownedToken
-        ) {
-          const stripped = stripCurrentLayerToken(ownedToken);
-          if (stripped) invalidatedLayerTokens.delete(ownedToken);
-        }
+        );
 
         activeLayerTokens.delete(ownedToken);
         if (layerTokenRef.current === ownedToken) {
@@ -363,6 +363,11 @@ export function useDismissibleHistoryLayer({
           layerTokenRef.current = null;
           ownedLayerIdRef.current = null;
         }
+
+        // Consume only the top entry owned by this layer. Replacing its marker
+        // leaves a duplicate browser entry behind, which accumulates when
+        // protected and underlying modals are repeatedly mounted and closed.
+        if (ownsCurrentEntry) window.history.back();
       };
 
       if (typeof queueMicrotask === 'function') {

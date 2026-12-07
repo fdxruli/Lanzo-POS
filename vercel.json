@@ -1,5 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {
+    "deploymentEnabled": {
+      "codex/fix-perf-import-catalog": false
+    }
+  },
   "headers": [
     {
       "source": "/",

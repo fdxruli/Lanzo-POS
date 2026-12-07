@@ -8,7 +8,10 @@ import { useFeatureConfig } from '../../hooks/useFeatureConfig';
 import { useDismissibleHistoryLayer } from '../../hooks/useDismissibleHistoryLayer';
 import Logger from '../../services/Logger';
 import { useSettingsActionGuard } from '../../services/auth/useSettingsAccess';
-import { beginCatalogImportOperation, getCatalogImportOperation } from '../../services/backup/catalogImportOperation';
+import {
+  beginCatalogImportOperationAfterConfirmation,
+  getCatalogImportOperation,
+} from '../../services/backup/catalogImportOperation';
 import { getCatalogImportErrorMessage } from '../../services/backup/catalogImportErrors';
 import { useCatalogImportOperation } from '../../hooks/useCatalogImportOperation';
 
@@ -25,14 +28,22 @@ export default function DataTransferModal({
   const [pendingCsv, setPendingCsv] = useState(null);
   const [pendingCsvPreview, setPendingCsvPreview] = useState(null);
   const mountedRef = useRef(true);
+  const pendingImportConfirmationRef = useRef(null);
   const catalogImportOperation = useCatalogImportOperation();
   const importLocked = Boolean(catalogImportOperation);
   const captureSettingsAction = useSettingsActionGuard();
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      pendingImportConfirmationRef.current?.abort();
+    };
   }, []);
+
+  useEffect(() => {
+    if (!show) pendingImportConfirmationRef.current?.abort();
+  }, [show]);
 
   // Hook de configuración para saber si mostrar opciones de Farmacia
   const features = useFeatureConfig();
@@ -216,7 +227,7 @@ export default function DataTransferModal({
   };
 
   const confirmCsvImport = async () => {
-    if (!pendingCsv || !pendingCsvPreview || importLocked) return;
+    if (!pendingCsv || !pendingCsvPreview || importLocked || pendingImportConfirmationRef.current) return;
     let actorHandle;
     try {
       actorHandle = captureSettingsAction('inventory');
@@ -225,20 +236,29 @@ export default function DataTransferModal({
     }
     const summary = pendingCsvPreview.summary;
     const productCount = (summary.create || 0) + (summary.update || 0);
-    const operation = beginCatalogImportOperation({ productCount });
-    if (!operation) return;
+    const confirmationController = new AbortController();
+    pendingImportConfirmationRef.current = confirmationController;
+    let operation = null;
     let committedResult = null;
     try {
-      const confirmed = await showConfirmModal(
-        `Se crearán ${summary.create} productos y se actualizarán ${summary.update}. ${summary.initialInventoryProducts} productos nuevos registrarán inventario inicial en lotes. Si la aplicación se cerró antes del resultado, selecciona el mismo archivo y revisa la nueva vista previa; el inventario inicial no se sumará dos veces. ¿Continuar?`,
-        {
-          title: 'Confirmar importación de catálogo',
-          confirmButtonText: 'Importar datos válidos',
-          cancelButtonText: 'Cancelar'
-        }
-      );
-      if (!confirmed) return;
-      actorHandle.assertCurrent('inventory');
+      operation = await beginCatalogImportOperationAfterConfirmation({
+        productCount,
+        assertAuthorized: () => actorHandle.assertCurrent('inventory'),
+        confirm: () => showConfirmModal(
+          `Se crearán ${summary.create} productos y se actualizarán ${summary.update}. ${summary.initialInventoryProducts} productos nuevos registrarán inventario inicial en lotes. Si la aplicación se cerró antes del resultado, selecciona el mismo archivo y revisa la nueva vista previa; el inventario inicial no se sumará dos veces. ¿Continuar?`,
+          {
+            title: 'Confirmar importación de catálogo',
+            confirmButtonText: 'Importar datos válidos',
+            cancelButtonText: 'Cancelar',
+            resolveOnDismiss: true,
+            signal: confirmationController.signal
+          }
+        )
+      });
+      if (pendingImportConfirmationRef.current === confirmationController) {
+        pendingImportConfirmationRef.current = null;
+      }
+      if (!operation) return;
       operation.update({ phase: 'importing', productCount });
       if (mountedRef.current) setIsLoading(true);
       const result = await processImport(pendingCsv.content, {
@@ -293,7 +313,10 @@ export default function DataTransferModal({
         // The actor changed while the import was pending.
       }
     } finally {
-      operation.release();
+      if (pendingImportConfirmationRef.current === confirmationController) {
+        pendingImportConfirmationRef.current = null;
+      }
+      operation?.release();
       if (mountedRef.current) setIsLoading(false);
     }
   };

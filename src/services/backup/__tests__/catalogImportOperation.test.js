@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   beginCatalogImportOperation,
   getCatalogImportOperation,
+  reserveCatalogImportConfirmation,
   subscribeCatalogImportOperation
 } from '../catalogImportOperation';
 import { getAdminUpdateDraftBlockReason } from '../../../pwa/adminUpdateSafety';
@@ -47,13 +48,42 @@ describe('catalog import operation protection', () => {
     expect(afterRelease.defaultPrevented).toBe(false);
   });
 
-  it('releases a pre-import confirmation that the user cancels', () => {
-    operation = beginCatalogImportOperation();
-    expect(getCatalogImportOperation()).toMatchObject({ phase: 'confirming' });
-    operation.release();
+  it('reserves confirmation without import blockers, then protects through the definitive operation result', () => {
+    const reservation = reserveCatalogImportConfirmation();
+    expect(reservation).toBeTruthy();
+    expect(reserveCatalogImportConfirmation()).toBeNull();
+    expect(beginCatalogImportOperation()).toBeNull();
     expect(getCatalogImportOperation()).toBeNull();
-    const nextOperation = beginCatalogImportOperation();
-    expect(nextOperation).toBeTruthy();
-    nextOperation.release();
+    expect(getAdminUpdateDraftBlockReason()).toBeNull();
+    const whileConfirming = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(whileConfirming);
+    expect(whileConfirming.defaultPrevented).toBe(false);
+
+    operation = reservation.start({ productCount: 3 });
+    expect(operation).toBeTruthy();
+    expect(reservation.start()).toBeNull();
+    expect(getCatalogImportOperation()).toMatchObject({ phase: 'confirming', productCount: 3 });
+    expect(getAdminUpdateDraftBlockReason()).toContain('Importación de catálogo');
+    const duringWrite = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(duringWrite);
+    expect(duringWrite.defaultPrevented).toBe(true);
+
+    operation.update({ phase: 'importing', productCount: 3 });
+    reservation.release();
+    expect(getCatalogImportOperation()).toMatchObject({ phase: 'importing', productCount: 3 });
+    operation.release();
+    operation = null;
+    expect(getCatalogImportOperation()).toBeNull();
+    expect(getAdminUpdateDraftBlockReason()).toBeNull();
+  });
+
+  it('releases a canceled confirmation reservation so a later import can proceed', () => {
+    const reservation = reserveCatalogImportConfirmation();
+    reservation.release();
+    reservation.release();
+    expect(getCatalogImportOperation()).toBeNull();
+    const nextReservation = reserveCatalogImportConfirmation();
+    expect(nextReservation).toBeTruthy();
+    nextReservation.release();
   });
 });

@@ -15,6 +15,21 @@ function ProtectedLayer({ onDismiss }) {
   return <div>protected</div>;
 }
 
+function LayerStack({ topOpen, onUnderlyingDismiss = () => {} }) {
+  useDismissibleHistoryLayer({
+    isOpen: true,
+    onDismiss: onUnderlyingDismiss,
+    layerId: 'csv-under-import-test'
+  });
+  useDismissibleHistoryLayer({
+    isOpen: topOpen,
+    onDismiss: () => {},
+    layerId: 'global-import-test',
+    dismissible: false
+  });
+  return <div>layers</div>;
+}
+
 describe('useDismissibleHistoryLayer protected mode', () => {
   let activeOperation;
   afterEach(() => {
@@ -74,5 +89,37 @@ describe('useDismissibleHistoryLayer protected mode', () => {
     activeOperation.release();
     activeOperation = null;
     view.unmount();
+  });
+
+  it('consumes each closed top layer entry and restores the underlying CSV layer', async () => {
+    const onUnderlyingDismiss = vi.fn();
+    const view = render(<LayerStack topOpen onUnderlyingDismiss={onUnderlyingDismiss} />);
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const topToken = window.history.state?.__lanzoDismissibleLayer;
+      expect(topToken).toContain('global-import-test');
+
+      view.rerender(<LayerStack topOpen={false} onUnderlyingDismiss={onUnderlyingDismiss} />);
+      await waitFor(() => {
+        expect(window.history.state?.__lanzoDismissibleLayer).toBeTruthy();
+        expect(window.history.state.__lanzoDismissibleLayer).not.toBe(topToken);
+      });
+      const csvToken = window.history.state.__lanzoDismissibleLayer;
+      expect(csvToken).toContain('csv-under-import-test');
+      expect(onUnderlyingDismiss).not.toHaveBeenCalled();
+
+      if (attempt === 0) {
+        window.history.forward();
+        await waitFor(() => expect(window.history.state?.__lanzoDismissibleLayer).toBeUndefined());
+        expect(onUnderlyingDismiss).not.toHaveBeenCalled();
+        window.history.back();
+        await waitFor(() => expect(window.history.state?.__lanzoDismissibleLayer).toBe(csvToken));
+      }
+
+      if (attempt < 2) view.rerender(<LayerStack topOpen onUnderlyingDismiss={onUnderlyingDismiss} />);
+    }
+
+    view.unmount();
+    await waitFor(() => expect(window.history.state?.__lanzoDismissibleLayer).toBeUndefined());
   });
 });

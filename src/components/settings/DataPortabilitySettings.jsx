@@ -13,7 +13,7 @@ import {
   previewCatalogTransfer,
   importCatalogTransfer
 } from '../../services/backup/portableDataTransfer';
-import { beginCatalogImportOperation } from '../../services/backup/catalogImportOperation';
+import { beginCatalogImportOperationAfterConfirmation } from '../../services/backup/catalogImportOperation';
 import { getCatalogImportErrorMessage } from '../../services/backup/catalogImportErrors';
 import { useCatalogImportOperation } from '../../hooks/useCatalogImportOperation';
 import './DataPortabilitySettings.css';
@@ -83,13 +83,21 @@ export default function DataPortabilitySettings({ isAdmin, captureSettingsAction
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const mountedRef = useRef(true);
+  const pendingImportConfirmationRef = useRef(null);
   const catalogImportOperation = useCatalogImportOperation();
   const importLocked = Boolean(catalogImportOperation);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      pendingImportConfirmationRef.current?.abort();
+    };
   }, []);
+
+  useEffect(() => {
+    if (!isAdmin) pendingImportConfirmationRef.current?.abort();
+  }, [isAdmin]);
 
   const setBusyIfMounted = (value) => { if (mountedRef.current) setBusy(value); };
   const setErrorIfMounted = (value) => { if (mountedRef.current) setError(value); };
@@ -181,7 +189,7 @@ export default function DataPortabilitySettings({ isAdmin, captureSettingsAction
   };
 
   const confirmTransfer = async () => {
-    if (!transferBundle || !transferPreview || importLocked) return;
+    if (!transferBundle || !transferPreview || importLocked || pendingImportConfirmationRef.current) return;
     const hasBlockedRows = transferPreview.conflicts.length > 0 || transferPreview.errors.length > 0;
     if (hasBlockedRows) return;
     let actorHandle;
@@ -192,19 +200,28 @@ export default function DataPortabilitySettings({ isAdmin, captureSettingsAction
     }
     const summary = transferPreview.summary;
     const productCount = (summary.products.create || 0) + (summary.products.update || 0);
-    const operation = beginCatalogImportOperation({ productCount });
-    if (!operation) return;
+    const confirmationController = new AbortController();
+    pendingImportConfirmationRef.current = confirmationController;
+    let operation = null;
     try {
-      const confirmed = await showConfirmModal(
-        `Se agregarán ${summary.products.create} productos y se actualizarán ${summary.products.update || 0}. También se transferirán ${summary.categories.create} categorías, ${summary.customers.create} clientes y sus datos maestros compatibles. No se trasladan existencias, costos ni movimientos financieros. ¿Continuar?`,
-        {
-          title: 'Transferir catálogo a este negocio',
-          confirmButtonText: 'Transferir catálogo',
-          cancelButtonText: 'Cancelar'
-        }
-      );
-      if (!confirmed) return;
-      actorHandle.assertCurrent('inventory');
+      operation = await beginCatalogImportOperationAfterConfirmation({
+        productCount,
+        assertAuthorized: () => actorHandle.assertCurrent('inventory'),
+        confirm: () => showConfirmModal(
+          `Se agregarán ${summary.products.create} productos y se actualizarán ${summary.products.update || 0}. También se transferirán ${summary.categories.create} categorías, ${summary.customers.create} clientes y sus datos maestros compatibles. No se trasladan existencias, costos ni movimientos financieros. ¿Continuar?`,
+          {
+            title: 'Transferir catálogo a este negocio',
+            confirmButtonText: 'Transferir catálogo',
+            cancelButtonText: 'Cancelar',
+            resolveOnDismiss: true,
+            signal: confirmationController.signal
+          }
+        )
+      });
+      if (pendingImportConfirmationRef.current === confirmationController) {
+        pendingImportConfirmationRef.current = null;
+      }
+      if (!operation) return;
       operation.update({ phase: 'importing', productCount });
       const result = await runGuarded('inventory', async (assertAuthorized) => {
         try {
@@ -237,7 +254,10 @@ export default function DataPortabilitySettings({ isAdmin, captureSettingsAction
         // Do not report an outcome to a replaced actor or tenant.
       }
     } finally {
-      operation.release();
+      if (pendingImportConfirmationRef.current === confirmationController) {
+        pendingImportConfirmationRef.current = null;
+      }
+      operation?.release();
     }
   };
 
