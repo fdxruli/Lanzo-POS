@@ -189,6 +189,7 @@ const enqueueCustomerOperation = async ({
   creditLimitContext = 'directory',
   minimumCreditLimit = 0,
   reconciliationAttempts = 0,
+  createOnly = false,
   actorHandle,
   localWrite
 }) => syncOutboxService.enqueueOperation({
@@ -214,6 +215,7 @@ const enqueueCustomerOperation = async ({
     phase: 'fase1_customers_directory',
     creditLimitContext,
     minimumCreditLimit,
+    createOnly,
     reconciliationAttempts,
     queuedAt: new Date().toISOString()
   }
@@ -374,6 +376,12 @@ export const customerRepository = {
     const duplicatePhoneCorrected = isUpdate
       && latestLocal?.conflictReason === 'DUPLICATE_PHONE'
       && toIndexedPhoneKey(customerData?.phone) !== toIndexedPhoneKey(latestLocal.phone);
+    const localMigrationConflictRepair = mode.cloudEnabled
+      && duplicatePhoneCorrected
+      && normalizeCustomerServerVersion(latestLocal?.serverVersion ?? latestLocal?.server_version) === null
+      && !latestLocal?.latestCloudSnapshot?.id
+      && !latestLocal?.conflictCloudSnapshot?.id
+      && await customerLocalRepository.hasPendingLocalMigrationPhoneConflict(id);
 
     if (isUpdate && openedCustomer?.syncStatus === CUSTOMER_SYNC_STATUS.CONFLICT && !resolutionAcknowledged && !duplicatePhoneCorrected) {
       if (openedCustomer.conflictReason === 'DUPLICATE_PHONE') {
@@ -497,7 +505,7 @@ export const customerRepository = {
       }
     }
 
-    if (isUpdate && expectedVersion === null) {
+    if (isUpdate && expectedVersion === null && !localMigrationConflictRepair) {
       if (!isOnline()) {
         return {
           success: false,
@@ -575,7 +583,7 @@ export const customerRepository = {
       entityId: id,
       prefix: 'customer'
     });
-    if (isUpdate && expectedVersion === null) {
+    if (isUpdate && expectedVersion === null && !localMigrationConflictRepair) {
       return { success: false, code: 'CUSTOMER_VERSION_REQUIRED', message: 'No se pudo confirmar la versión Cloud del cliente.' };
     }
 
@@ -583,14 +591,17 @@ export const customerRepository = {
       licenseKey: mode.licenseKey,
       operation: SYNC_OPERATIONS.UPSERT,
       customer: candidate,
-      baseCustomer: baseline,
+      // A local migration collision has no Cloud base. Keep the canonical ID;
+      // expectedVersion 0 makes the tenant-scoped RPC insert only if still absent.
+      baseCustomer: localMigrationConflictRepair ? null : baseline,
       cloudPayload: localCustomerToCloudPayload(candidate),
       idempotencyKey,
-      expectedVersion,
       creditLimitContext,
       minimumCreditLimit,
       actorHandle,
-      existingCustomer: latestLocal || baseline
+      existingCustomer: latestLocal || baseline,
+      createOnly: localMigrationConflictRepair,
+      expectedVersion: localMigrationConflictRepair ? 0 : expectedVersion
     });
   },
 

@@ -14,10 +14,44 @@ export const toIndexedPhoneKey = (phone) => {
   return normalized.length > 0 ? normalized : null;
 };
 
+export const isCustomerPhoneActive = (customer = {}) => Boolean(
+  customer
+  && customer.isActive !== false
+  && !customer.deletedAt
+  && !customer.deletedTimestamp
+  && !customer.deleted_at
+);
+
+export const getCustomerPhoneIndexKey = (customer = {}, existingCustomer = null) => {
+  if (!isCustomerPhoneActive(customer)) return null;
+
+  const phoneKey = toIndexedPhoneKey(customer.phone ?? existingCustomer?.phone);
+  if (!phoneKey) return null;
+
+  const hasConflictReason = Object.prototype.hasOwnProperty.call(customer, 'conflictReason');
+  const conflictReason = hasConflictReason
+    ? customer.conflictReason
+    : existingCustomer?.conflictReason;
+  if (conflictReason !== 'DUPLICATE_PHONE') return phoneKey;
+
+  const conflictSnapshot = customer.conflictCloudSnapshot
+    || customer.latestCloudSnapshot
+    || customer.conflictBaseSnapshot
+    || existingCustomer?.conflictCloudSnapshot
+    || existingCustomer?.latestCloudSnapshot
+    || existingCustomer?.conflictBaseSnapshot;
+  const conflictedPhoneKey = toIndexedPhoneKey(
+    conflictSnapshot?.phone ?? existingCustomer?.phone ?? customer.phone
+  );
+
+  return conflictedPhoneKey === phoneKey ? null : phoneKey;
+};
+
 export const buildPhoneBuckets = (customers = []) => {
   const buckets = new Map();
 
   customers.forEach((customer) => {
+    if (!isCustomerPhoneActive(customer)) return;
     const phoneKey = toIndexedPhoneKey(customer?.phone);
     if (!phoneKey) return;
 

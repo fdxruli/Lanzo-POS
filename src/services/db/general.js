@@ -1,7 +1,12 @@
 import { db, STORES } from './dexie';
 import { handleDexieError, validateOrThrow, DatabaseError, DB_ERROR_CODES } from './utils';
 import { generateID } from '../utils';
-import { buildPhoneBuckets, summarizePhoneConflictGroups, toIndexedPhoneKey } from './customerPhoneUtils';
+import {
+  buildPhoneBuckets,
+  getCustomerPhoneIndexKey,
+  isCustomerPhoneActive,
+  toIndexedPhoneKey
+} from './customerPhoneUtils';
 import { normalizeCustomerDebtCents } from './customerDebtIndex';
 
 // Importamos los esquemas de validacion existentes
@@ -23,20 +28,6 @@ const buildPhoneConstraintError = (message, details = {}) => {
   });
 };
 
-const getPhonePolicyContext = (customers = []) => {
-  const buckets = buildPhoneBuckets(customers);
-  const conflictGroups = Array.from(buckets.entries())
-    .filter(([, records]) => records.length > 1)
-    .map(([phoneKey, records]) => ({ phoneKey, records }));
-
-  const conflictRecordIds = new Set();
-  conflictGroups.forEach((group) => {
-    group.records.forEach((record) => conflictRecordIds.add(record.id));
-  });
-
-  return { buckets, conflictGroups, conflictRecordIds };
-};
-
 const applyCustomerWriteMetadata = (dataToSave, existingRecord) => {
   const now = new Date().toISOString();
 
@@ -49,48 +40,49 @@ const applyCustomerWriteMetadata = (dataToSave, existingRecord) => {
 
 const applyCustomerPhonePolicy = async (dataToSave, existingRecord) => {
   const allCustomers = await db.table(STORES.CUSTOMERS).toArray();
-  const { buckets, conflictGroups, conflictRecordIds } = getPhonePolicyContext(allCustomers);
+  const buckets = buildPhoneBuckets(allCustomers);
 
   const currentId = dataToSave.id || existingRecord?.id || null;
-  const incomingPhone = dataToSave.phone !== undefined
-    ? dataToSave.phone
-    : (existingRecord?.phone || '');
-  const incomingPhoneKey = toIndexedPhoneKey(incomingPhone);
-
-  const hasHistoricalConflicts = conflictGroups.length > 0;
-  const isCurrentRecordInConflict = currentId ? conflictRecordIds.has(currentId) : false;
-
-  if (hasHistoricalConflicts && !isCurrentRecordInConflict) {
-    const conflictPreview = summarizePhoneConflictGroups(conflictGroups);
-
-    throw buildPhoneConstraintError(
-      'Se detectaron telefonos duplicados historicos. Resuelve esos conflictos antes de crear o editar otros clientes.',
-      {
-        actionable: 'RESOLVE_PHONE_CONFLICTS',
-        conflictPreview
-      }
-    );
+  const effectiveCustomer = { ...existingRecord, ...dataToSave };
+  if (!isCustomerPhoneActive(effectiveCustomer)) {
+    delete dataToSave.phoneKey;
+    return allCustomers.filter((customer) => (
+      customer.id !== currentId
+      && !isCustomerPhoneActive(customer)
+      && toIndexedPhoneKey(customer.phoneKey ?? customer.phone) === toIndexedPhoneKey(dataToSave.phone)
+      && customer.phoneKey
+    ));
   }
+
+  const incomingPhoneKey = getCustomerPhoneIndexKey(effectiveCustomer, existingRecord);
 
   if (!incomingPhoneKey) {
     delete dataToSave.phoneKey;
-    return;
+    return [];
   }
 
   const samePhoneRecords = (buckets.get(incomingPhoneKey) || [])
     .filter((customer) => customer.id !== currentId);
 
   if (samePhoneRecords.length > 0) {
-    const message = hasHistoricalConflicts
-      ? 'Este telefono sigue en conflicto. Asigna un telefono unico o dejalo vacio temporalmente para resolver.'
-      : 'El telefono ya esta registrado para otro cliente.';
-
-    throw buildPhoneConstraintError(message, {
-      actionable: hasHistoricalConflicts ? 'RESOLVE_PHONE_CONFLICTS' : 'CHECK_FORM'
-    });
+    throw buildPhoneConstraintError('El telefono ya esta registrado para otro cliente.');
   }
 
   dataToSave.phoneKey = incomingPhoneKey;
+  return allCustomers.filter((customer) => (
+    customer.id !== currentId
+    && !isCustomerPhoneActive(customer)
+    && toIndexedPhoneKey(customer.phoneKey ?? customer.phone) === incomingPhoneKey
+    && customer.phoneKey
+  ));
+};
+
+const clearInactivePhoneIndex = async (table, customers = []) => {
+  for (const customer of customers) {
+    await table.where('id').equals(customer.id).modify((record) => {
+      delete record.phoneKey;
+    });
+  }
 };
 
 /**
@@ -118,6 +110,42 @@ export const generalRepository = {
 
   async save(storeName, data) {
     try {
+      if (storeName === STORES.CUSTOMERS) {
+        return await db.transaction('rw', [db.table(storeName)], async () => {
+          const table = db.table(storeName);
+          const dataToSave = { ...data };
+          const existingRecord = data?.id ? await table.get(data.id) : null;
+          applyCustomerWriteMetadata(dataToSave, existingRecord);
+          const inactiveIndexOwners = await applyCustomerPhonePolicy(dataToSave, existingRecord);
+
+          if (existingRecord) {
+            // Directory writes cannot alter the customer's financial projection.
+            dataToSave.debt = existingRecord.debt;
+            dataToSave.debtCents = existingRecord.debtCents ?? existingRecord.debt_cents;
+          } else {
+            dataToSave.debtCents = normalizeCustomerDebtCents(dataToSave.debt ?? 0);
+          }
+
+          const validatedData = validateOrThrow(SCHEMAS[storeName], dataToSave, `Save ${storeName}`);
+          await clearInactivePhoneIndex(table, inactiveIndexOwners);
+          if (existingRecord) {
+            // Keep the IndexedDB financial hooks out of directory edits.
+            delete validatedData.debt;
+            delete validatedData.debtCents;
+            await table.update(data.id, validatedData);
+            if (!dataToSave.phoneKey) {
+              await table.where('id').equals(data.id).modify((record) => {
+                delete record.phoneKey;
+              });
+            }
+          } else {
+            await table.put(validatedData);
+          }
+
+          return { success: true };
+        });
+      }
+
       const dataToSave = { ...data };
       const existingRecord = data?.id
         ? await db.table(storeName).get(data.id)
@@ -133,14 +161,6 @@ export const generalRepository = {
 
       if (storeName === STORES.PRODUCT_BATCHES && dataToSave.committedStock === undefined) {
         dataToSave.committedStock = existingRecord?.committedStock ?? 0;
-      }
-
-      if (storeName === STORES.CUSTOMERS) {
-        applyCustomerWriteMetadata(dataToSave, existingRecord);
-        await applyCustomerPhonePolicy(dataToSave, existingRecord);
-        dataToSave.debtCents = normalizeCustomerDebtCents(
-          dataToSave.debt ?? existingRecord?.debt ?? 0
-        );
       }
 
       const schema = SCHEMAS[storeName];
@@ -161,6 +181,100 @@ export const generalRepository = {
 
   async saveBulk(storeName, dataArray) {
     try {
+      if (storeName === STORES.CUSTOMERS) {
+        return await db.transaction('rw', [db.table(storeName)], async () => {
+          const table = db.table(storeName);
+          const rows = Array.isArray(dataArray) ? dataArray : [];
+          const existingRows = await table.toArray();
+          const existingById = new Map(existingRows.map((customer) => [customer.id, customer]));
+          const incomingIds = rows.map((customer) => customer?.id).filter(Boolean);
+          if (new Set(incomingIds).size !== incomingIds.length) {
+            throw buildPhoneConstraintError('El lote contiene más de un registro con el mismo ID de cliente.', {
+              actionable: 'CHECK_FORM'
+            });
+          }
+
+          const replacingIds = new Set(incomingIds);
+          const buckets = buildPhoneBuckets(existingRows.filter((customer) => !replacingIds.has(customer.id)));
+          const normalizedRows = [];
+          const inactiveIndexOwners = [];
+
+          rows.forEach((item, index) => {
+            const existingRecord = existingById.get(item?.id);
+            const processed = { ...item };
+            const now = new Date().toISOString();
+            processed.createdAt = existingRecord?.createdAt || processed.createdAt || now;
+            processed.updatedAt = now;
+            if (existingRecord) {
+              processed.debt = existingRecord.debt;
+              processed.debtCents = existingRecord.debtCents ?? existingRecord.debt_cents;
+              if (processed.creditLimit === undefined) processed.creditLimit = existingRecord.creditLimit;
+            } else {
+              processed.debtCents = normalizeCustomerDebtCents(processed.debt ?? 0);
+            }
+
+            const effectiveCustomer = { ...existingRecord, ...processed };
+            const contactKey = isCustomerPhoneActive(effectiveCustomer)
+              ? toIndexedPhoneKey(effectiveCustomer.phone)
+              : null;
+            const phoneKey = getCustomerPhoneIndexKey(effectiveCustomer, existingRecord);
+            if (contactKey) {
+              const owners = buckets.get(contactKey) || [];
+              const remainsQuarantined = !phoneKey && effectiveCustomer.conflictReason === 'DUPLICATE_PHONE';
+              if (owners.length > 0 && !remainsQuarantined) {
+                throw buildPhoneConstraintError('El telefono ya esta registrado para otro cliente.', {
+                  actionable: 'CHECK_FORM'
+                });
+              }
+              const staleOwners = existingRows.filter((customer) => (
+                customer.id !== processed.id
+                && !isCustomerPhoneActive(customer)
+                && customer.phoneKey
+                && toIndexedPhoneKey(customer.phoneKey ?? customer.phone) === contactKey
+              ));
+              inactiveIndexOwners.push(...staleOwners);
+              buckets.set(contactKey, [...owners, effectiveCustomer]);
+              if (phoneKey) processed.phoneKey = phoneKey;
+              else delete processed.phoneKey;
+            } else {
+              delete processed.phoneKey;
+              const staleOwners = existingRows.filter((customer) => (
+                customer.id !== processed.id
+                && !isCustomerPhoneActive(customer)
+                && customer.phoneKey
+                && toIndexedPhoneKey(customer.phoneKey ?? customer.phone) === toIndexedPhoneKey(effectiveCustomer.phone)
+              ));
+              inactiveIndexOwners.push(...staleOwners);
+            }
+
+            const validated = validateOrThrow(SCHEMAS[storeName], processed, `Bulk Save ${storeName} (Index ${index})`);
+            if (existingRecord) {
+              delete validated.debt;
+              delete validated.debtCents;
+            }
+            if (!phoneKey) delete validated.phoneKey;
+            normalizedRows.push({ id: processed.id, existingRecord, validated, phoneKey });
+          });
+
+          await clearInactivePhoneIndex(table, inactiveIndexOwners);
+          const newRows = [];
+          for (const { id, existingRecord, validated, phoneKey } of normalizedRows) {
+            if (existingRecord) {
+              await table.update(id, validated);
+              if (!phoneKey) {
+                await table.where('id').equals(id).modify((record) => {
+                  delete record.phoneKey;
+                });
+              }
+            } else {
+              newRows.push(validated);
+            }
+          }
+          if (newRows.length > 0) await table.bulkPut(newRows);
+          return { success: true };
+        });
+      }
+
       const schema = SCHEMAS[storeName];
 
       const validItems = dataArray.map((item, index) => {
@@ -176,20 +290,6 @@ export const generalRepository = {
 
         if (storeName === STORES.PRODUCT_BATCHES && processed.committedStock === undefined) {
           processed.committedStock = 0;
-        }
-
-        if (storeName === STORES.CUSTOMERS) {
-          const phoneKey = toIndexedPhoneKey(processed.phone);
-          if (phoneKey) {
-            processed.phoneKey = phoneKey;
-          } else {
-            delete processed.phoneKey;
-          }
-
-          const now = new Date().toISOString();
-          processed.createdAt = processed.createdAt || now;
-          processed.updatedAt = now;
-          processed.debtCents = normalizeCustomerDebtCents(processed.debt ?? 0);
         }
 
         return validateOrThrow(schema, processed, `Bulk Save ${storeName} (Index ${index})`);

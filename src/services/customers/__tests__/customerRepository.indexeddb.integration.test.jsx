@@ -42,6 +42,7 @@ import QuickAddCustomerModal from '../../../components/common/QuickAddCustomerMo
 import CustomerForm from '../../../components/customers/CustomerForm';
 import { useAppStore } from '../../../store/useAppStore';
 import { db, STORES } from '../../db/dexie';
+import { generalRepository } from '../../db/general';
 import { openTenantRuntime } from '../../db/tenantRuntimeRouter';
 import { POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../sync/syncConstants';
 import { syncOutboxService } from '../../sync/syncOutboxService';
@@ -303,6 +304,326 @@ afterEach(async () => {
 });
 
 describe('customerRepository IndexedDB integration', () => {
+  it('allows independent customer writes despite unrelated historical phone conflicts', async () => {
+    const historical = [
+      { id: 'historic-phone-a', name: 'Histórico A', phone: '+52 (55) 1234-5678', debt: 0, creditLimit: 0 },
+      { id: 'historic-phone-b', name: 'Histórico B', phone: '525512345678', debt: 0, creditLimit: 0 }
+    ];
+    const independent = {
+      id: 'independent-customer', name: 'Cliente libre', phone: '5559990101',
+      debt: 0, creditLimit: 0, isActive: true
+    };
+    await db.table(STORES.CUSTOMERS).bulkPut([...historical, independent]);
+
+    await expect(generalRepository.save(STORES.CUSTOMERS, {
+      id: 'new-independent', name: 'Nuevo independiente', phone: '5559990102',
+      debt: 0, creditLimit: 0, isActive: true
+    })).resolves.toMatchObject({ success: true });
+    await expect(generalRepository.save(STORES.CUSTOMERS, {
+      ...independent, name: 'Cliente libre editado'
+    })).resolves.toMatchObject({ success: true });
+    await expect(generalRepository.save(STORES.CUSTOMERS, {
+      id: 'occupied-phone', name: 'Teléfono ocupado', phone: '52 55 1234 5678',
+      debt: 0, creditLimit: 0, isActive: true
+    })).rejects.toMatchObject({
+      name: 'DatabaseError', code: 'CONSTRAINT_VIOLATION', details: { field: 'phone' }
+    });
+
+    expect(await db.table(STORES.CUSTOMERS).get('new-independent')).toMatchObject({ phoneKey: '5559990102' });
+    expect(await db.table(STORES.CUSTOMERS).get(independent.id)).toMatchObject({ name: 'Cliente libre editado' });
+    expect(await db.table(STORES.CUSTOMERS).get('occupied-phone')).toBeUndefined();
+  });
+
+  it('rejects a third local customer using a quarantined historical phone', async () => {
+    setFreeMode();
+    const phone = '5559990103';
+    await db.table(STORES.CUSTOMERS).bulkPut([
+      {
+        id: 'quarantined-owner-a', name: 'Conflicto A', phone, debt: 0, debtCents: 0,
+        creditLimit: 0, isActive: true, syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE'
+      },
+      {
+        id: 'quarantined-owner-b', name: 'Conflicto B', phone: '555-999-0103', debt: 0, debtCents: 0,
+        creditLimit: 0, isActive: true, syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE'
+      }
+    ]);
+
+    const independent = await customerRepository.saveCustomer({
+      name: 'Cliente independiente', phone: '5559990104', creditLimit: 0
+    });
+    const duplicate = await customerRepository.saveCustomer({
+      name: 'Tercer cliente', phone: '555-999-0103', creditLimit: 0
+    });
+
+    expect(independent.success).toBe(true);
+    expect(duplicate).toMatchObject({
+      success: false,
+      code: 'DUPLICATE_PHONE',
+      fieldErrors: { phone: expect.any(String) }
+    });
+    expect((await customerRepository.searchCustomers('Tercer cliente'))).toHaveLength(0);
+    expect(await db.table(STORES.CUSTOMERS).get('quarantined-owner-a')).not.toHaveProperty('phoneKey');
+    expect(await db.table(STORES.CUSTOMERS).get('quarantined-owner-b')).not.toHaveProperty('phoneKey');
+  });
+
+  it('keeps bulk directory writes atomic, unique and financially read-only', async () => {
+    const existing = {
+      id: 'bulk-existing-customer', name: 'Crédito preservado', phone: '5554440010', phoneKey: '5554440010',
+      debt: 120, debtCents: 12000, creditLimit: 200, isActive: true, serverVersion: 4, syncStatus: 'synced'
+    };
+    await db.table(STORES.CUSTOMERS).put(existing);
+    await db.table(STORES.CUSTOMERS).update(existing.id, { debtCents: 12001 });
+
+    await expect(generalRepository.saveBulk(STORES.CUSTOMERS, [
+      { ...existing, name: 'Crédito editado', debt: 0, debtCents: 0 },
+      { id: 'bulk-new-customer', name: 'Nuevo lote', phone: '5554440011', debt: 0, creditLimit: 0 }
+    ])).resolves.toMatchObject({ success: true });
+
+    expect(await db.table(STORES.CUSTOMERS).get(existing.id)).toMatchObject({
+      name: 'Crédito editado', debt: 120, debtCents: 12001, serverVersion: 4, syncStatus: 'synced'
+    });
+    expect(await db.table(STORES.CUSTOMERS).get('bulk-new-customer')).toMatchObject({ phoneKey: '5554440011' });
+
+    await expect(generalRepository.saveBulk(STORES.CUSTOMERS, [
+      { id: 'bulk-atomic-first', name: 'Primero', phone: '5554440020', debt: 0, creditLimit: 0 },
+      { id: 'bulk-atomic-second', name: 'Segundo', phone: '555-444-0020', debt: 0, creditLimit: 0 }
+    ])).rejects.toMatchObject({ name: 'DatabaseError' });
+    expect(await db.table(STORES.CUSTOMERS).get('bulk-atomic-first')).toBeUndefined();
+    expect(await db.table(STORES.CUSTOMERS).get('bulk-atomic-second')).toBeUndefined();
+  });
+
+  it('allows only one concurrent local owner for a normalized phone', async () => {
+    const results = await Promise.allSettled([
+      generalRepository.save(STORES.CUSTOMERS, {
+        id: 'concurrent-owner-a', name: 'Concurrente A', phone: '5553330066', debt: 0, creditLimit: 0
+      }),
+      generalRepository.save(STORES.CUSTOMERS, {
+        id: 'concurrent-owner-b', name: 'Concurrente B', phone: '555-333-0066', debt: 0, creditLimit: 0
+      })
+    ]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    expect(await db.table(STORES.CUSTOMERS).where('phoneKey').equals('5553330066').count()).toBe(1);
+  });
+
+  it('releases a deactivated customer phone key before another active customer claims it', async () => {
+    const inactive = {
+      id: 'inactive-phone-owner', name: 'Cliente inactivo', phone: '5553330077',
+      phoneKey: '5553330077', debt: 0, creditLimit: 0, isActive: false
+    };
+    await db.table(STORES.CUSTOMERS).put(inactive);
+
+    await expect(generalRepository.save(STORES.CUSTOMERS, {
+      id: 'active-phone-owner', name: 'Cliente activo', phone: '555-333-0077', debt: 0, creditLimit: 0
+    })).resolves.toMatchObject({ success: true });
+    expect(await db.table(STORES.CUSTOMERS).get(inactive.id)).not.toHaveProperty('phoneKey');
+    expect(await db.table(STORES.CUSTOMERS).get('active-phone-owner')).toMatchObject({ phoneKey: '5553330077' });
+  });
+
+  it('releases an inactive phone index owner during an atomic bulk write', async () => {
+    await db.table(STORES.CUSTOMERS).put({
+      id: 'bulk-inactive-phone-owner', name: 'Cliente archivado', phone: '5553330078',
+      phoneKey: '5553330078', debt: 0, debtCents: 0, creditLimit: 0, isActive: false
+    });
+
+    const result = await generalRepository.saveBulk(STORES.CUSTOMERS, [
+      { id: 'bulk-active-phone-owner', name: 'Cliente activo', phone: '555-333-0078', debt: 0, creditLimit: 0 }
+    ]);
+
+    expect(result).toMatchObject({ success: true });
+    expect(await db.table(STORES.CUSTOMERS).get('bulk-inactive-phone-owner')).not.toHaveProperty('phoneKey');
+    expect(await db.table(STORES.CUSTOMERS).get('bulk-active-phone-owner')).toMatchObject({ phoneKey: '5553330078' });
+  });
+
+  it('applies an active Cloud customer after releasing a deleted local phone index key', async () => {
+    await db.table(STORES.CUSTOMERS).put({
+      id: 'deleted-local-phone-owner', name: 'Cliente eliminado', phone: '5553330076',
+      phoneKey: '5553330076', debt: 0, debtCents: 0, creditLimit: 0,
+      isActive: false, deletedAt: '2026-01-01T00:00:00.000Z'
+    });
+
+    const applied = await customerLocalRepository.applyCloudCustomer(remoteCustomer('cloud-phone-owner', {
+      phone: '5553330076', phone_key: '5553330076', server_version: 1
+    }));
+
+    expect(applied).toMatchObject({ id: 'cloud-phone-owner', phoneKey: '5553330076' });
+    expect(await db.table(STORES.CUSTOMERS).get('deleted-local-phone-owner')).not.toHaveProperty('phoneKey');
+  });
+
+  it('keeps DUPLICATE_PHONE records quarantined through generic single and bulk saves', async () => {
+    const quarantined = (id, phone) => ({
+      id, name: 'Cliente aislado', phone, debt: 0, debtCents: 0, creditLimit: 0,
+      syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE',
+      conflictCloudSnapshot: { id: `${id}-cloud`, phone }
+    });
+    const single = quarantined('quarantined-single', '5553330079');
+    const bulk = quarantined('quarantined-bulk', '5553330080');
+    await db.table(STORES.CUSTOMERS).bulkPut([single, bulk]);
+
+    await expect(generalRepository.save(STORES.CUSTOMERS, {
+      ...single, name: 'Cliente aislado editado'
+    })).resolves.toMatchObject({ success: true });
+    const bulkResult = await generalRepository.saveBulk(STORES.CUSTOMERS, [
+      { ...bulk, name: 'Cliente aislado en lote' }
+    ]);
+
+    expect(bulkResult).toMatchObject({ success: true });
+    expect(await db.table(STORES.CUSTOMERS).get(single.id)).toMatchObject({
+      name: 'Cliente aislado editado', conflictReason: 'DUPLICATE_PHONE'
+    });
+    expect(await db.table(STORES.CUSTOMERS).get(single.id)).not.toHaveProperty('phoneKey');
+    expect(await db.table(STORES.CUSTOMERS).get(bulk.id)).toMatchObject({
+      name: 'Cliente aislado en lote', conflictReason: 'DUPLICATE_PHONE'
+    });
+    expect(await db.table(STORES.CUSTOMERS).get(bulk.id)).not.toHaveProperty('phoneKey');
+  });
+
+  it('isolates historical local duplicates while migrating independent customers and resolves one by stable ID', async () => {
+    setCloudMode();
+    const first = {
+      id: 'migration-duplicate-a', name: 'Cliente duplicado A', phone: '+52 (55) 1234-5680',
+      debt: 0, debtCents: 0, creditLimit: 50, isActive: true, syncStatus: 'local'
+    };
+    const second = {
+      id: 'migration-duplicate-b', name: 'Cliente duplicado B', phone: '525512345680',
+      debt: 0, debtCents: 0, creditLimit: 50, isActive: true, syncStatus: 'local'
+    };
+    const independent = {
+      id: 'migration-independent', name: 'Cliente independiente', phone: '5553330088',
+      debt: 0, debtCents: 0, creditLimit: 50, isActive: true, syncStatus: 'local'
+    };
+    await db.table(STORES.CUSTOMERS).bulkPut([first, second, independent]);
+
+    const cloudIndependent = remoteCustomer(independent.id, {
+      name: independent.name, phone: independent.phone, phone_key: independent.phone,
+      credit_limit: independent.creditLimit, server_version: 1
+    });
+    mocks.cloud.negotiateSnapshotProtocol.mockResolvedValue({ supported: true, tenantId: 'migration-tenant' });
+    mocks.cloud.migrateLocalCustomers.mockResolvedValue({
+      success: true,
+      results: [{ success: true, customer: cloudIndependent }]
+    });
+    mocks.cloud.pullCustomerSnapshot.mockResolvedValue({
+      success: true, snapshot_contract: 'keyset_reference_v1', snapshot_contract_version: 1,
+      snapshot_reference_change_seq: 0, safe_change_seq: 0, sync_deferred: false, limit: 500,
+      customers: [cloudIndependent], has_more: false, snapshot_complete: true, next_page_cursor: null
+    });
+
+    const migration = await customerMigrationService.runInitialMigrationIfNeeded({ licenseKey: TEST_LICENSE_KEY });
+    expect(migration).toMatchObject({ success: true, migrated: 1, unresolvedPhoneConflictIds: [first.id, second.id] });
+    expect(mocks.cloud.migrateLocalCustomers).toHaveBeenCalledOnce();
+    expect(mocks.cloud.migrateLocalCustomers.mock.calls[0][0].customers.map((customer) => customer.id))
+      .toEqual([independent.id]);
+    for (const id of [first.id, second.id]) {
+      expect(await customerRepository.getCustomerById(id)).toMatchObject({
+        id, syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE', debt: 0, debtCents: 0
+      });
+      expect(await customerRepository.getCustomerById(id)).not.toHaveProperty('phoneKey');
+      expect(await db.table(POS_SYNC_STORES.CONFLICTS).get(`customer-phone-conflict:${id}`)).toMatchObject({
+        entityId: id, conflictType: 'DUPLICATE_PHONE', status: 'pending',
+        metadata: { localMigration: true, resolution: 'correct_contact_then_upsert' }
+      });
+    }
+    expect((await customerRepository.searchCustomers('Cliente duplicado')).map((customer) => customer.id).sort())
+      .toEqual([first.id, second.id].sort());
+
+    const opened = await customerRepository.getCustomerById(first.id);
+    mocks.cloud.upsertCustomer.mockResolvedValueOnce({
+      success: true,
+      customer: remoteCustomer(first.id, {
+        name: first.name, phone: '5553330089', phone_key: '5553330089',
+        debt: 0, debt_cents: 0, credit_limit: first.creditLimit, server_version: 1
+      })
+    });
+    const repaired = await customerRepository.saveCustomer({
+      id: first.id, name: first.name, phone: '5553330089', address: '', creditLimit: first.creditLimit
+    }, { existingCustomer: opened });
+
+    expect(repaired).toMatchObject({ success: true, data: { id: first.id, phone: '5553330089', serverVersion: 1 } });
+    expect(mocks.cloud.upsertCustomer.mock.calls[0][0]).toMatchObject({ expectedVersion: 0 });
+    expect(mocks.cloud.upsertCustomer.mock.calls[0][0].customer.id).toBe(first.id);
+    expect(await customerRepository.getCustomerById(first.id)).toMatchObject({
+      id: first.id, syncStatus: 'synced', conflictReason: null, phoneKey: '5553330089'
+    });
+    expect(await db.table(POS_SYNC_STORES.CONFLICTS).get(`customer-phone-conflict:${first.id}`))
+      .toMatchObject({ status: 'resolved' });
+    expect(await customerRepository.getCustomerById(second.id)).toMatchObject({
+      id: second.id, syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE'
+    });
+  });
+
+  it('keeps a row-level migration phone conflict durable while applying successful rows from the same batch', async () => {
+    setCloudMode();
+    const accepted = {
+      id: 'migration-row-accepted', name: 'Cliente aceptado', phone: '5553330090',
+      debt: 0, debtCents: 0, creditLimit: 50, isActive: true, syncStatus: 'local'
+    };
+    const rejected = {
+      id: 'migration-row-rejected', name: 'Cliente en conflicto', phone: '5553330091',
+      debt: 0, debtCents: 0, creditLimit: 50, isActive: true, syncStatus: 'local'
+    };
+    await db.table(STORES.CUSTOMERS).bulkPut([accepted, rejected]);
+    const cloudAccepted = remoteCustomer(accepted.id, {
+      name: accepted.name, phone: accepted.phone, phone_key: accepted.phone,
+      credit_limit: accepted.creditLimit, server_version: 1
+    });
+    mocks.cloud.negotiateSnapshotProtocol.mockResolvedValue({ supported: true, tenantId: 'migration-row-tenant' });
+    mocks.cloud.migrateLocalCustomers.mockResolvedValue({
+      success: false,
+      results: [
+        { success: true, customer: cloudAccepted },
+        { success: false, code: 'DUPLICATE_PHONE', customer_id: rejected.id }
+      ]
+    });
+    mocks.cloud.pullCustomerSnapshot.mockResolvedValue({
+      success: true, snapshot_contract: 'keyset_reference_v1', snapshot_contract_version: 1,
+      snapshot_reference_change_seq: 2, safe_change_seq: 2, sync_deferred: false, limit: 500,
+      customers: [cloudAccepted], has_more: false, snapshot_complete: true, next_page_cursor: null
+    });
+
+    const migration = await customerMigrationService.runInitialMigrationIfNeeded({ licenseKey: TEST_LICENSE_KEY });
+    expect(migration).toMatchObject({ success: true, migrated: 1, unresolvedPhoneConflictIds: [rejected.id] });
+    expect(await customerRepository.getCustomerById(accepted.id)).toMatchObject({
+      id: accepted.id, syncStatus: 'synced', serverVersion: 1
+    });
+    expect(await customerRepository.getCustomerById(rejected.id)).toMatchObject({
+      id: rejected.id, syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE'
+    });
+    expect(await customerRepository.getCustomerById(rejected.id)).not.toHaveProperty('phoneKey');
+    expect(await db.table(POS_SYNC_STORES.CONFLICTS).get(`customer-phone-conflict:${rejected.id}`)).toMatchObject({
+      status: 'pending', conflictType: 'DUPLICATE_PHONE', serverPayload: null,
+      metadata: { source: 'customerMigrationService.cloud_phone_conflict', localMigration: true }
+    });
+    expect(await syncMetaService.getMeta('customers_cloud_migrated', false, { licenseKey: TEST_LICENSE_KEY })).toBe(true);
+  });
+
+  it('rejects a migration RPC result whose customer ID does not match the submitted canonical identity', async () => {
+    setCloudMode();
+    const local = {
+      id: 'migration-canonical-id', name: 'Cliente canónico', phone: '5553330092',
+      debt: 0, debtCents: 0, creditLimit: 50, isActive: true, syncStatus: 'local'
+    };
+    await db.table(STORES.CUSTOMERS).put(local);
+    mocks.cloud.migrateLocalCustomers.mockResolvedValue({
+      success: true,
+      results: [{ success: true, customer: remoteCustomer('different-cloud-id', {
+        phone: '5553330093', phone_key: '5553330093'
+      }) }]
+    });
+
+    const migration = await customerMigrationService.runInitialMigrationIfNeeded({ licenseKey: TEST_LICENSE_KEY });
+    expect(migration).toMatchObject({ success: false, blocked: true });
+    expect(await customerRepository.getCustomerById(local.id)).toMatchObject({
+      id: local.id, phone: local.phone, syncStatus: 'local'
+    });
+    expect(await customerRepository.getCustomerById(local.id)).not.toHaveProperty('serverVersion');
+    expect(await db.table(STORES.CUSTOMERS).get('different-cloud-id')).toBeUndefined();
+    expect(await syncMetaService.getMeta('customers_cloud_migrated', false, { licenseKey: TEST_LICENSE_KEY })).toBe(false);
+    const conflicts = await db.table(POS_SYNC_STORES.CONFLICTS).toArray();
+    expect(conflicts.filter((conflict) => conflict.conflictType === 'CUSTOMER_MIGRATION_RPC_FAILED')).toHaveLength(1);
+  });
+
   it('recovers an omitted version-conflict projection using a complete V3 identity read, without recreating a customer', async () => {
     setCloudMode();
     const id = 'v3-conflict-read';
@@ -1503,6 +1824,7 @@ describe('customerRepository IndexedDB integration', () => {
       syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE'
     };
     await db.table(STORES.CUSTOMERS).put(knownCloudProjection(conflicted));
+    await db.table(STORES.CUSTOMERS).update(conflicted.id, { debtCents: 1401 });
     const rejected = await customerRepository.saveCustomer({
       name: conflicted.name, phone: conflicted.phone, address: '', creditLimit: 100
     }, { existingCustomer: conflicted });
@@ -1525,7 +1847,8 @@ describe('customerRepository IndexedDB integration', () => {
     expect(mocks.cloud.upsertCustomer.mock.calls[0][0].expectedVersion).toBe(5);
     expect(mocks.cloud.upsertCustomer.mock.calls[0][0].customer).not.toHaveProperty('debt');
     expect(await customerLocalRepository.getCustomerById(conflicted.id)).toMatchObject({
-      phone: '5553334413', debt: 14, debtCents: 1400, syncStatus: 'synced'
+      phone: '5553334413', phoneKey: '5553334413', debt: 14, debtCents: 1401,
+      syncStatus: 'synced', conflictReason: null
     });
     expect(await db.table(STORES.CUSTOMERS).count()).toBe(1);
   });

@@ -2,7 +2,7 @@ import Logger from '../Logger';
 import { syncConflictService } from '../sync/syncConflictService';
 import { syncMetaService } from '../sync/syncMetaService';
 import { SYNC_ENTITY_TYPES, SYNC_LIMITS } from '../sync/syncConstants';
-import { buildPhoneBuckets, summarizePhoneConflictGroups, toIndexedPhoneKey } from '../db/customerPhoneUtils';
+import { buildPhoneBuckets, toIndexedPhoneKey } from '../db/customerPhoneUtils';
 import { customerCloudRepository } from './customerCloudRepository';
 import { customerLocalRepository } from './customerLocalRepository';
 import { localCustomerToCloudPayload } from './customerMapper';
@@ -23,7 +23,7 @@ const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== 
 
 const buildMigrationConflictId = (licenseKey, suffix) => `customers-migration:${licenseKey}:${suffix}`;
 
-const validateLocalCustomersForMigration = (customers = []) => {
+const inspectLocalCustomersForMigration = (customers = []) => {
   const issues = [];
   const missingIds = customers.filter((customer) => !customer?.id);
   const missingNames = customers.filter((customer) => !String(customer?.name || '').trim());
@@ -40,20 +40,7 @@ const validateLocalCustomersForMigration = (customers = []) => {
     issues.push({ type: 'MISSING_NAME', count: missingNames.length, records: missingNames });
   }
 
-  if (duplicatePhoneGroups.length > 0) {
-    issues.push({
-      type: 'DUPLICATE_PHONE',
-      count: duplicatePhoneGroups.length,
-      preview: summarizePhoneConflictGroups(duplicatePhoneGroups),
-      groups: duplicatePhoneGroups.map(({ phoneKey, records }) => ({
-        phoneKey,
-        ids: records.map((record) => record.id),
-        names: records.map((record) => record.name)
-      }))
-    });
-  }
-
-  return issues;
+  return { issues, duplicatePhoneGroups };
 };
 
 const pullFullSnapshot = async (licenseKey, actorHandle = actorRuntimeController.capture('customers')) => {
@@ -205,7 +192,23 @@ export const customerMigrationService = {
       return { skipped: true, reason: 'already_migrated' };
     }
 
-    const issues = validateLocalCustomersForMigration(localCustomers);
+    const { issues, duplicatePhoneGroups } = inspectLocalCustomersForMigration(localCustomers);
+    const duplicateCustomerIds = new Set();
+    const unresolvedPhoneConflictIds = [];
+    for (const group of duplicatePhoneGroups) {
+      const collidingCustomerIds = group.records.map((customer) => customer.id).filter(Boolean);
+      for (const customer of group.records) {
+        if (!customer.id) continue;
+        duplicateCustomerIds.add(customer.id);
+        await customerLocalRepository.markDuplicatePhoneConflict(customer, {
+          source: 'customerMigrationService.local_phone_conflict',
+          collidingCustomerIds,
+          actorHandle
+        });
+        unresolvedPhoneConflictIds.push(customer.id);
+        actorHandle.assertCurrent();
+      }
+    }
 
     if (issues.length > 0) {
       const conflict = await syncConflictService.saveConflict({
@@ -233,7 +236,13 @@ export const customerMigrationService = {
       return { success: false, blocked: true, issues };
     }
 
-    if (localCustomers.length === 0) {
+    const migrationCustomers = localCustomers.filter((customer) => (
+      !duplicateCustomerIds.has(customer.id)
+      && customer.syncStatus !== 'pending'
+      && !(Number.isSafeInteger(Number(customer.serverVersion)) && Number(customer.serverVersion) > 0)
+    ));
+
+    if (migrationCustomers.length === 0) {
       const snapshot = await pullFullSnapshot(licenseKey, actorHandle);
       actorHandle.assertCurrent();
       if (snapshot?.success !== true) return snapshot;
@@ -245,14 +254,23 @@ export const customerMigrationService = {
         throw new Error('CUSTOMER_MIGRATION_CHECKPOINT_FAILED');
       }
       actorHandle.assertCurrent();
-      return { ...snapshot, success: true, migrated: 0 };
+      const unresolved = Array.from(new Set(unresolvedPhoneConflictIds));
+      if (!await syncMetaService.setMeta(MIGRATION_WARNING_KEY, unresolved.length ? {
+        at: nowIso(), code: 'DUPLICATE_PHONE', customerIds: unresolved
+      } : null, { licenseKey })) {
+        throw new Error('CUSTOMER_MIGRATION_CHECKPOINT_FAILED');
+      }
+      actorHandle.assertCurrent();
+      return { ...snapshot, success: true, migrated: 0, unresolvedPhoneConflictIds: unresolved };
     }
 
-    const batchId = `customers-${licenseKey}-${Date.now()}`;
+    // A stable migration id makes an ambiguous RPC retry use the same per-row
+    // idempotency key, even when earlier successful rows are skipped.
+    const batchId = `customers-initial-v1-${licenseKey}`;
     let migrated = 0;
 
-    for (let index = 0; index < localCustomers.length; index += BATCH_SIZE) {
-      const slice = localCustomers.slice(index, index + BATCH_SIZE);
+    for (let index = 0; index < migrationCustomers.length; index += BATCH_SIZE) {
+      const slice = migrationCustomers.slice(index, index + BATCH_SIZE);
       const payload = slice.map((customer) => {
         // Pending Local history is blocked above; the directory batch cannot
         // authorize or import historical credit.
@@ -264,46 +282,75 @@ export const customerMigrationService = {
       const response = await customerCloudRepository.migrateLocalCustomers({
         licenseKey,
         customers: payload,
-        batchId: `${batchId}-${index / BATCH_SIZE}`,
+        batchId,
         actorHandle
       });
       actorHandle.assertCurrent();
 
-      if (response?.success === false) {
-        throw new Error(response.message || response.code || 'CUSTOMER_MIGRATION_BATCH_FAILED');
-      }
-
       const results = Array.isArray(response.results) ? response.results : [];
       const failed = results.filter((result) => result?.success === false);
+      const malformedResults = results.length !== slice.length || results.some((result, resultIndex) => {
+        const expectedId = slice[resultIndex]?.id;
+        const resultId = result?.customer?.id || result?.customer_id || result?.id;
+        return !result
+          || (result.success !== true && result.success !== false)
+          || (resultId && resultId !== expectedId)
+          || (result.success === true && (!result?.customer?.id || result.customer.id !== expectedId))
+          || (result.success === false && !result.code);
+      });
+      const successfulCustomers = results
+        .map((result, resultIndex) => result?.success === true
+          && result.customer?.id === slice[resultIndex]?.id
+          ? result.customer
+          : null)
+        .filter(Boolean);
+      if (successfulCustomers.length > 0) {
+        const applied = await customerLocalRepository.applyCloudCustomers(successfulCustomers, { actorHandle });
+        if (applied.length !== successfulCustomers.length) throw new Error('CUSTOMER_MIGRATION_LOCAL_APPLY_INCOMPLETE');
+        migrated += successfulCustomers.length;
+      }
 
-      if (failed.length > 0) {
+      const duplicateFailures = results
+        .map((result, resultIndex) => ({ result, resultIndex }))
+        .filter(({ result }) => result?.success === false && result?.code === 'DUPLICATE_PHONE');
+      for (const { result, resultIndex } of duplicateFailures) {
+        const customerId = result?.customer?.id || result?.customer_id || result?.id;
+        const local = slice.find((customer) => customer.id === customerId) || slice[resultIndex];
+        if (!local) continue;
+        await customerLocalRepository.markDuplicatePhoneConflict(local, {
+          source: 'customerMigrationService.cloud_phone_conflict',
+          collidingCustomerIds: [],
+          actorHandle
+        });
+        unresolvedPhoneConflictIds.push(local.id);
+        actorHandle.assertCurrent();
+      }
+
+      const blockingFailures = failed.filter((result) => result?.code !== 'DUPLICATE_PHONE');
+      if (malformedResults || blockingFailures.length > 0 || (response?.success === false && results.length === 0)) {
+        const durableFailures = malformedResults
+          ? [...blockingFailures, { code: 'CUSTOMER_MIGRATION_RESULTS_INCOMPLETE' }]
+          : blockingFailures.length ? blockingFailures : [response];
         await syncConflictService.saveConflict({
           id: buildMigrationConflictId(licenseKey, `batch-${index}`),
           entityType: SYNC_ENTITY_TYPES.CUSTOMER,
           entityId: 'local-migration',
           conflictType: 'CUSTOMER_MIGRATION_RPC_FAILED',
-          localPayload: { payload, failed },
+          localPayload: { payload, failed: durableFailures },
           serverPayload: null,
-          metadata: { licenseKey, batchId }
+          metadata: { licenseKey, batchId, offset: index }
         });
         actorHandle.assertCurrent();
 
         await syncMetaService.setMeta(MIGRATION_WARNING_KEY, {
           at: nowIso(),
-          failed,
+          failed: durableFailures,
           batchId
         }, { licenseKey });
         actorHandle.assertCurrent();
 
-        return { success: false, blocked: true, failed };
+        return { success: false, blocked: true, failed: durableFailures };
       }
-
-      const cloudCustomers = results
-        .map((result) => result?.customer)
-        .filter(Boolean);
-
-      await customerLocalRepository.applyCloudCustomers(cloudCustomers, { actorHandle });
-      migrated += cloudCustomers.length;
     }
 
     const snapshot = await pullFullSnapshot(licenseKey, actorHandle);
@@ -318,13 +365,19 @@ export const customerMigrationService = {
       throw new Error('CUSTOMER_MIGRATION_CHECKPOINT_FAILED');
     }
     actorHandle.assertCurrent();
-    if (!await syncMetaService.setMeta(MIGRATION_WARNING_KEY, null, { licenseKey })) {
+    const unresolved = Array.from(new Set(unresolvedPhoneConflictIds));
+    if (!await syncMetaService.setMeta(MIGRATION_WARNING_KEY, unresolved.length ? {
+      at: nowIso(), code: 'DUPLICATE_PHONE', customerIds: unresolved
+    } : null, { licenseKey })) {
       throw new Error('CUSTOMER_MIGRATION_CHECKPOINT_FAILED');
     }
     actorHandle.assertCurrent();
 
     Logger.log(`[Customers/Migration] Migracion inicial completada. Migrados=${migrated}, snapshot=${snapshot.applied || 0}`);
-    return { ...snapshot, success: true, migrated, snapshotCount: snapshot.pages || 0 };
+    return {
+      ...snapshot, success: true, migrated, snapshotCount: snapshot.pages || 0,
+      unresolvedPhoneConflictIds: unresolved
+    };
   },
 
   pullFullSnapshot
