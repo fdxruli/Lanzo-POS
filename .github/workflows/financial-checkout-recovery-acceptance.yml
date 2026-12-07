@@ -243,35 +243,63 @@ jobs:
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
           echo "FINANCIAL_QA_PLAYWRIGHT=$FINANCIAL_QA_PLAYWRIGHT" >> "$GITHUB_ENV"
           echo "FINANCIAL_QA_CHROMIUM=$FINANCIAL_QA_CHROMIUM" >> "$GITHUB_ENV"
-      - name: Checkout exact PR BASE for the causal bootstrap reproduction
+      - name: Checkout the pre-PR-639 BASE for the retained bootstrap reproduction
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: e0c97ca104b1ea28136d0288a193128ab3c0f711
+          path: loy-pre639-base
+          persist-credentials: false
+      - name: Reproduce the bootstrap defect before PR 639
+        if: github.event_name == 'pull_request'
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: loy_r6_causal_base
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/loy-r6-bootstrap-base
+          FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
+        run: |
+          set -euo pipefail
+          test "$(git -C loy-pre639-base rev-parse HEAD)" = e0c97ca104b1ea28136d0288a193128ab3c0f711
+          ln -s "$GITHUB_WORKSPACE/node_modules" loy-pre639-base/node_modules
+          cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-pre639-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-pre639-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r6_causal_base
+          export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
+          cd loy-pre639-base
+          env -u CANDIDATE LOY_R6_CAUSAL_ONLY=true node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r6-bootstrap-base-reproduction.json`, "utf8")); if (evidence.status !== "PASS" || evidence.steps.length !== 1 || evidence.bootstrap?.installerMarkedInstalledBeforeGrant !== true || evidence.bootstrap?.guardSetterRejectedBeforeGrant !== true || evidence.bootstrap?.guardInstalledAfterGrant !== false || evidence.steps[0]?.modalVisible !== true || evidence.steps[0]?.beginCalls !== 0) process.exit(1);'
+      - name: Checkout exact PR BASE for the R7 acquisition reproduction
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-          path: loy-r6-base
+          path: loy-r7-base
           persist-credentials: false
-      - name: Reproduce the guard lifecycle defect on exact BASE
+      - name: Reproduce the false ownership warning during initial acquisition on exact BASE
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}
           PGHOST: 127.0.0.1
           PGPORT: '5432'
-          PGDATABASE: loy_r6_causal_base
+          PGDATABASE: loy_r7_causal_base
           PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
-          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/loy-r6-base
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/loy-r7-base
           FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
         run: |
           set -euo pipefail
-          test "$(git -C loy-r6-base rev-parse HEAD)" = "$BASE_SHA"
-          ln -s "$GITHUB_WORKSPACE/node_modules" loy-r6-base/node_modules
-          cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-r6-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
-          cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-r6-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
-          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r6_causal_base
+          test "$(git -C loy-r7-base rev-parse HEAD)" = "$BASE_SHA"
+          ln -s "$GITHUB_WORKSPACE/node_modules" loy-r7-base/node_modules
+          cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-r7-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-r7-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r7_causal_base
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
-          cd loy-r6-base
-          env -u CANDIDATE LOY_R6_CAUSAL_ONLY=true node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
-          node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r4-ecommerce-pos.json`, "utf8")); if (evidence.status !== "PASS" || evidence.steps.length !== 1 || evidence.bootstrap?.installerMarkedInstalledBeforeGrant !== true || evidence.bootstrap?.guardSetterRejectedBeforeGrant !== true || evidence.bootstrap?.guardInstalledAfterGrant !== false || evidence.steps[0]?.modalVisible !== true || evidence.steps[0]?.beginCalls !== 0) process.exit(1);'
+          cd loy-r7-base
+          env -u CANDIDATE LOY_R7_CAUSAL_ONLY=true node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r7-acquisition-base-reproduction.json`, "utf8")); const step = evidence.steps?.[0]; if (evidence.status !== "PASS" || evidence.steps.length !== 1 || evidence.bootstrap?.tenantStatusBeforeRuntimeImport !== "locked" || evidence.bootstrap?.guardInstalledAfterGrant !== true || !/Iniciando cobro…/.test(step?.acquisitionPending?.visiblePanel || "") || !/Revisión necesaria/.test(step?.acquisitionPending?.visiblePanel || "") || step?.afterReservation?.modalVisible !== true || step?.afterReservation?.sql?.status !== "reserved") process.exit(1);'
       - name: Recover committed credit refunds through the real browser and PostgreSQL receipt
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}

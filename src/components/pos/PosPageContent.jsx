@@ -105,6 +105,7 @@ const subscribeToConnectivity = (notify) => {
 };
 
 const PosPageContent = ({ data, ui, actions, features }) => {
+    const paymentModalOwner = data.paymentModalOwner;
     const licenseDetails = useAppStore(state => state.licenseDetails);
     const online = useSyncExternalStore(subscribeToConnectivity, getOnlineStatus, getOnlineStatus);
     const createOrder = useActiveOrders((state) => state.createOrder);
@@ -317,6 +318,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                                     order={currentOrder}
                                     onCheckout={actions.handleInitiateCheckout}
                                     isPaymentModalOpen={ui.activeModal === 'payment'}
+                                    paymentModalOwner={paymentModalOwner}
                                 />
                             </Suspense>
                         )}
@@ -337,6 +339,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
             <MobilePosCart
                 isOpen={ui.isMobileCartOpen}
                 isPaymentModalOpen={ui.activeModal === 'payment'}
+                paymentModalOwner={paymentModalOwner}
                 onClose={ui.closeMobileCart}
                 onOpenPayment={actions.handleInitiateCheckout}
                 onOpenSplit={isEcommerceDraft ? blockUnsupportedEcommerceAction : actions.handleOpenSplitBill}
@@ -379,7 +382,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                     isCloudCash: data.isCloudCash,
                     isCloudCashReadOnly: data.isCloudCashReadOnly,
                     activeOrderId: data.activeOrderId,
-                    paymentModalOwner: data.paymentModalOwner,
+                    paymentModalOwner,
                     tableName: currentOrder?.tableData || '',
                     features
                 }}

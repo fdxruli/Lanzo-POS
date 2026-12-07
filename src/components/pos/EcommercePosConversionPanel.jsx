@@ -23,11 +23,14 @@ import {
 import {
   ECOMMERCE_REMOTE_CONTRACT_PENDING,
   ECOMMERCE_SALE_VERIFICATION_PENDING,
+  getEcommerceActorIdentity,
+  getEcommerceClaimIdentity,
   getEcommercePosConversionRemoteState,
   recoverEcommercePosConversion,
   retryEcommerceConversionConfirmation,
   updateEcommerceConversionState
 } from '../../services/ecommerce/ecommercePosConversionService';
+import { getEcommercePosContextIdentity } from '../../services/ecommerce/ecommercePosDraftService';
 import { showConfirmModal, showMessageModal } from '../../services/utils';
 import { useAppStore } from '../../store/useAppStore';
 import './EcommercePosConversionPanel.css';
@@ -49,6 +52,77 @@ const hasLiveCheckoutOwnership = (order = {}, orderId = null) => Boolean(
     && Boolean(order.ecommerceCanonicalCheckoutAttemptId)
   )
 );
+
+const hasPaymentModalOwnership = (order = {}, orderId = null, paymentModalOwner = null, isPaymentModalOpen = false) => Boolean(
+  isPaymentModalOpen
+  && order?.isLockedForCheckout === true
+  && hasLiveCheckoutOwnership(order, orderId)
+  && paymentModalOwner?.expectedOrderId === orderId
+  && paymentModalOwner?.expectedCheckoutAttemptId
+  && paymentModalOwner.expectedCheckoutAttemptId === order?.ecommerceCanonicalCheckoutAttemptId
+  && paymentModalOwner.expectedCheckoutAttemptId === order?.checkoutAttemptId
+);
+
+const getRemoteVerificationScope = (order = {}) => ({
+  orderId: order.id || null,
+  ecommerceOrderId: order.ecommerceOrderId || null,
+  ecommerceLicenseIdentity: order.ecommerceLicenseIdentity || null,
+  claimIdentity: getEcommerceClaimIdentity(order),
+  contextIdentity: getEcommercePosContextIdentity(),
+  actorIdentity: getEcommerceActorIdentity(),
+  conversionStatus: order.ecommerceConversionStatus || ECOMMERCE_CONVERSION_STATUS.IDLE,
+  lifecycleVersion: order.ecommerceCheckoutLifecycleVersion || null,
+  paymentConfirmedAt: order.ecommercePaymentConfirmedAt || null,
+  conversionAttemptId: order.ecommerceConversionAttemptId || null,
+  conversionActorIdentity: order.ecommerceConversionActorIdentity || null,
+  conversionKey: order.ecommerceCheckoutSnapshot?.ecommerceConversionKey || null,
+  initiationStatus: order.ecommerceCheckoutInitiationStatus || null,
+  checkoutAttemptId: order.checkoutAttemptId || null,
+  checkoutLocked: order.isLockedForCheckout === true,
+  checkoutLockAttemptId: order.ecommerceCheckoutLockAttemptId || null,
+  checkoutLockActorIdentity: order.ecommerceCheckoutLockActorIdentity || null,
+  canonicalCheckoutAttemptId: order.ecommerceCanonicalCheckoutAttemptId || null,
+  remoteStateVerifiedAt: order.ecommerceRemoteStateVerifiedAt || null,
+  remoteConversionStatus: order.ecommerceRemoteConversionStatus || 'idle',
+  remoteConversionAttemptId: order.ecommerceRemoteConversionAttemptId || null,
+  remoteReservedSaleId: order.ecommerceRemoteReservedSaleId || null,
+  remoteConversionKey: order.ecommerceRemoteConversionKey || null,
+  remoteClaimOwned: order.ecommerceRemoteClaimOwned === true,
+  remoteClaimValid: order.ecommerceRemoteClaimValid === true,
+  remoteDraftStatus: order.ecommerceRemoteDraftStatus || null,
+  gateStatus: order.ecommerceCheckoutGateStatus || null,
+  gateCode: order.ecommerceCheckoutGateCode || null
+});
+
+const sameRemoteVerificationScope = (expected, order = {}) => {
+  const current = getRemoteVerificationScope(order);
+  return Object.keys(expected).every((key) => Object.is(expected[key], current[key]));
+};
+
+const isSameOwnedRemoteReservation = (order = {}) => {
+  const authority = getEcommerceCheckoutAuthority({
+    order,
+    remote: {
+      success: hasVerifiedRemoteState(order),
+      claimOwned: order.ecommerceRemoteClaimOwned,
+      claimValid: order.ecommerceRemoteClaimValid,
+      draftStatus: order.ecommerceRemoteDraftStatus,
+      draftId: order.id,
+      conversionStatus: order.ecommerceRemoteConversionStatus || 'unknown',
+      conversionOwned: order.ecommerceRemoteConversionOwned,
+      conversionAttemptId: order.ecommerceRemoteConversionAttemptId,
+      reservedSaleId: order.ecommerceRemoteReservedSaleId,
+      conversionKey: order.ecommerceRemoteConversionKey
+    },
+    phase: 'resume'
+  });
+  return authority.authorized
+    && order.ecommerceRemoteConversionStatus === 'reserved'
+    && order.ecommerceRemoteConversionAttemptId === order.ecommerceConversionAttemptId
+    && order.ecommerceRemoteReservedSaleId === order.id
+    && Boolean(order.ecommerceCheckoutSnapshot?.ecommerceConversionKey)
+    && order.ecommerceRemoteConversionKey === order.ecommerceCheckoutSnapshot.ecommerceConversionKey;
+};
 
 const STATUS_COPY = Object.freeze({
   [ECOMMERCE_CONVERSION_STATUS.IDLE]: 'Sin iniciar',
@@ -129,8 +203,11 @@ const getDraftExitState = ({
   };
 };
 
-const getBlockedMessage = (order = {}, isCheckingRemote = false) => {
-  if (isCheckingRemote) return 'Comprobando contrato remoto y propiedad del pedido…';
+const getBlockedMessage = (order = {}, {
+  isCheckingRemote = false,
+  isAcquisitionInProgress = false,
+  ownsPaymentModal = false
+} = {}) => {
   if (hasLostRemoteClaim(order)) {
     return 'Este pedido fue liberado desde otro dispositivo. Retira la copia local para continuar usando el Punto de Venta.';
   }
@@ -141,16 +218,25 @@ const getBlockedMessage = (order = {}, isCheckingRemote = false) => {
     return 'El cobro seguirá bloqueado hasta aplicar y validar el contrato remoto de conversión.';
   }
   if (order.ecommerceRemoteConversionStatus === 'reserved') {
-    if (order.ecommerceRemoteConversionOwned === true) {
-      return order.ecommerceConversionError?.message
-        || 'Este pedido conserva una reserva de conversión pendiente de recuperación.';
-    }
     const localAttempt = order.ecommerceConversionAttemptId;
     const remoteAttempt = order.ecommerceRemoteConversionAttemptId;
     const remoteSale = order.ecommerceRemoteReservedSaleId;
+    const localConversionKey = order.ecommerceCheckoutSnapshot?.ecommerceConversionKey;
+    const remoteConversionKey = order.ecommerceRemoteConversionKey;
     if ((localAttempt && remoteAttempt && localAttempt !== remoteAttempt)
-      || (remoteSale && remoteSale !== order.id)) {
+      || (remoteSale && remoteSale !== order.id)
+      || (localConversionKey && remoteConversionKey && localConversionKey !== remoteConversionKey)) {
       return 'La reserva de conversión pertenece a otro intento. Este pedido permanece protegido.';
+    }
+    if (order.ecommerceRemoteConversionOwned === true) {
+      if ((ownsPaymentModal || isAcquisitionInProgress) && isSameOwnedRemoteReservation(order)
+        && order.ecommerceCheckoutGateStatus !== 'blocked'
+        && !order.ecommerceConversionError) return null;
+      if (!isSameOwnedRemoteReservation(order)) {
+        return 'La propiedad de la reserva remota no está acreditada. Este pedido permanece protegido para revisión.';
+      }
+      return order.ecommerceConversionError?.message
+        || 'El cobro se interrumpió.';
     }
     return 'La propiedad de la reserva remota no está acreditada. Este pedido permanece protegido para revisión.';
   }
@@ -160,6 +246,12 @@ const getBlockedMessage = (order = {}, isCheckingRemote = false) => {
   if (order.ecommerceRemoteClaimOwned === false || order.ecommerceRemoteClaimValid === false) {
     return 'La reserva del pedido ya no pertenece a este dispositivo o venció.';
   }
+  if (order.ecommerceConversionError?.message) return order.ecommerceConversionError.message;
+  if (order.ecommerceCheckoutGateStatus === 'blocked' && order.ecommerceCheckoutGateMessage) {
+    return order.ecommerceCheckoutGateMessage;
+  }
+  if (isCheckingRemote) return 'Comprobando contrato remoto y propiedad del pedido…';
+  if (isAcquisitionInProgress) return null;
   if (order.ecommerceCheckoutLifecycleVersion === 1
     && !order.ecommercePaymentConfirmedAt
     && [ECOMMERCE_CONVERSION_STATUS.VALIDATING, ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING].includes(order.ecommerceConversionStatus)
@@ -188,7 +280,13 @@ const getBlockedMessage = (order = {}, isCheckingRemote = false) => {
   return order.ecommerceCheckoutGateMessage || order.ecommerceConversionError?.message || null;
 };
 
-export default function EcommercePosConversionPanel({ order, onCheckout, onDraftRemoved, isPaymentModalOpen = false }) {
+export default function EcommercePosConversionPanel({
+  order,
+  onCheckout,
+  onDraftRemoved,
+  isPaymentModalOpen = false,
+  paymentModalOwner = null
+}) {
   const navigate = useNavigate();
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const [isCheckingRemote, setIsCheckingRemote] = useState(false);
@@ -205,6 +303,7 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
     order?.ecommerceCheckoutInitiationStatus === 'starting'
     || conversionStatus === ECOMMERCE_CONVERSION_STATUS.VALIDATING
   );
+  const ownsPaymentModal = hasPaymentModalOwnership(order, orderId, paymentModalOwner, isPaymentModalOpen);
   const isBusy = isStarting || BUSY_STATUSES.has(conversionStatus);
   const prepaymentAuthority = useMemo(() => getEcommerceCheckoutAuthority({
     order,
@@ -234,6 +333,7 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
     && !order?.ecommerceConvertedSaleId
     && !isCheckingRemote
     && !hasLiveInitiation
+    && !ownsPaymentModal
   );
   const requiresFinancialVerification = Boolean(
     !isConfirmationPending
@@ -248,6 +348,7 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
     if (!orderId) return null;
     const liveOrder = useActiveOrders.getState().activeOrders.get(orderId);
     if (!liveOrder || liveOrder.origin !== 'ecommerce') return null;
+    const verificationScope = getRemoteVerificationScope(liveOrder);
 
     const checkSequence = checkSequenceRef.current + 1;
     checkSequenceRef.current = checkSequence;
@@ -263,6 +364,10 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
     if (!latestOrder || latestOrder.origin !== 'ecommerce') {
       setIsCheckingRemote(false);
       return result;
+    }
+    if (!sameRemoteVerificationScope(verificationScope, latestOrder)) {
+      setIsCheckingRemote(false);
+      return { ...result, stale: true };
     }
 
     if (result.success === false) {
@@ -404,7 +509,26 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
     isCheckingRemote,
     isConfirmationPending
   }), [isBusy, isCheckingRemote, isConfirmationPending, order]);
-  const blockedMessage = getBlockedMessage(order, isCheckingRemote);
+  const blockedMessage = getBlockedMessage(order, {
+    isCheckingRemote,
+    isAcquisitionInProgress: isStarting,
+    ownsPaymentModal
+  });
+  const panelHeading = draftExitState.claimLost
+    ? 'Liberado en otro dispositivo'
+    : (ownsPaymentModal
+      ? 'Cobro en curso'
+      : (isStarting
+        ? 'Iniciando cobro…'
+        : (isConfirmationPending
+          ? 'Confirmación pendiente'
+          : (requiresFinancialVerification
+            ? 'Verificando FIN01'
+            : (isCheckingRemote
+              ? 'Comprobando propiedad…'
+              : (canResumePrepayment
+                ? 'Reanudar cobro'
+                : (checkoutEnabled ? 'Listo para cobrar' : 'Revisión necesaria')))))));
 
   const handleRetryConfirmation = async () => {
     if (isRetrying || !orderId) return;
@@ -525,7 +649,7 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
           <strong>
             {draftExitState.claimLost
               ? 'Liberado en otro dispositivo'
-              : (checkoutEnabled ? 'Listo para cobrar' : 'Revisión necesaria')}
+              : panelHeading}
           </strong>
         </summary>
         <div className="ecommerce-conversion-panel__status-grid">
@@ -672,6 +796,13 @@ export default function EcommercePosConversionPanel({ order, onCheckout, onDraft
             </button>
           </div>
         </div>
+      ) : ownsPaymentModal ? (
+        <div className="ecommerce-conversion-panel__pending" role="status">
+          <p>
+            <CreditCard size={18} aria-hidden="true" />
+            <span>Este pedido ya tiene un cobro abierto. Continúa o cierra el modal de pago actual.</span>
+          </p>
+        </div>
       ) : (
         <div className="ecommerce-conversion-panel__actions ecommerce-conversion-panel__actions--checkout">
           <button
@@ -712,7 +843,11 @@ EcommercePosConversionPanel.propTypes = {
   order: PropTypes.object,
   onCheckout: PropTypes.func.isRequired,
   onDraftRemoved: PropTypes.func,
-  isPaymentModalOpen: PropTypes.bool
+  isPaymentModalOpen: PropTypes.bool,
+  paymentModalOwner: PropTypes.shape({
+    expectedOrderId: PropTypes.string,
+    expectedCheckoutAttemptId: PropTypes.string
+  })
 };
 
 export const ecommercePosConversionPanelInternals = Object.freeze({
@@ -722,5 +857,9 @@ export const ecommercePosConversionPanelInternals = Object.freeze({
   getInventoryCopy,
   getBlockedMessage,
   getDraftExitState,
+  getRemoteVerificationScope,
+  hasPaymentModalOwnership,
+  isSameOwnedRemoteReservation,
+  sameRemoteVerificationScope,
   hasLostRemoteClaim
 });
