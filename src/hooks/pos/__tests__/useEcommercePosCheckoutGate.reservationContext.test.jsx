@@ -89,6 +89,10 @@ vi.mock('../../../services/ecommerce/ecommercePosInventoryResolution', () => ({
   revalidateEcommerceDraftInventory: vi.fn()
 }));
 
+vi.mock('../../../services/ecommerce/installEcommercePosActiveOrderGuards', () => ({
+  ensureEcommercePosActiveOrderGuards: () => true
+}));
+
 import { ECOMMERCE_CONVERSION_STATUS } from '../../../services/ecommerce/ecommercePosCheckoutConversion';
 import { useEcommercePosCheckoutGate } from '../useEcommercePosCheckoutGate';
 

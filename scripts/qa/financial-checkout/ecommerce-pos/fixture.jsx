@@ -1,7 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
-import EcommerceOrdersRuntime from '../../../../src/components/ecommerce/orders/EcommerceOrdersRuntime';
 import EcommerceOrdersRoute from '../../../../src/components/ecommerce/orders/EcommerceOrdersRoute';
 import EcommerceOrdersPage from '../../../../src/pages/EcommerceOrdersPage';
 import PosPage from '../../../../src/pages/PosPage';
@@ -12,6 +11,7 @@ import { db, STORES } from '../../../../src/services/db/dexie';
 import { getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
 import {
   assertLocalTenantAccess,
+  getLocalTenantGuardState,
   initializeLocalTenantGuard
 } from '../../../../src/services/tenant/localTenantGuard';
 import { actorRuntimeController } from '../../../../src/services/auth/actorRuntimeController';
@@ -38,6 +38,12 @@ const actorId = '00000000-0000-0000-0000-0000000000aa';
 const deviceId = '00000000-0000-0000-0000-00000000000a';
 const adminSessionToken = 'lab-admin-session';
 const deviceSecurityToken = 'lab-device-token-a';
+const ecommerceGuardActions = Object.freeze([
+  'updateOrderItems', 'saveOrderAsOpen', 'pauseOrder', 'closeOrder',
+  'lockOrderForCheckout', 'unlockOrder', 'removeOrder'
+]);
+let EcommerceOrdersRuntimeView = null;
+let bootstrapEvidence = null;
 const licenseDetails = {
   license_key: licenseKey,
   license_id: tenantId,
@@ -147,7 +153,7 @@ const renderFixture = () => {
   document.getElementById('qa-actor').textContent = `${actor.actorKey || 'locked'} / ${actor.sessionId || 'no-session'}`;
   posRoot.render(
     <BrowserRouter>
-      <EcommerceOrdersRuntime />
+      {EcommerceOrdersRuntimeView ? <EcommerceOrdersRuntimeView /> : null}
       <Routes>
         <Route path="/" element={<PosPage />} />
         <Route path="/pedidos-online" element={<EcommerceOrdersRoute><EcommerceOrdersPage /></EcommerceOrdersRoute>} />
@@ -254,11 +260,54 @@ const boot = async () => {
   if (location.hostname !== '127.0.0.1') throw new Error('Loopback browser required');
   localStorage.setItem('lanzo_device_id', deviceRef);
   initializeLocalTenantGuard('loy_r3_pos_browser_qa');
+  const originalPublicSetState = useActiveOrders.setState;
+  const guardInstallWrites = [];
+  useActiveOrders.setState = function observeGuardInstallWrite(partialState, ...args) {
+    const isGuardInstallWrite = ecommerceGuardActions.every((action) => typeof partialState?.[action] === 'function');
+    if (!isGuardInstallWrite) return originalPublicSetState.call(useActiveOrders, partialState, ...args);
+    const before = useActiveOrders.getState();
+    const tenantStatus = getLocalTenantGuardState().status;
+    const result = originalPublicSetState.call(useActiveOrders, partialState, ...args);
+    const after = useActiveOrders.getState();
+    guardInstallWrites.push({
+      tenantStatus,
+      wrappersEffective: ecommerceGuardActions.every((action) => after[action] === partialState[action]),
+      originalActionsPreserved: ecommerceGuardActions.every((action) => before[action] === after[action])
+    });
+    return result;
+  };
+  const checkoutLockBeforeRuntimeImport = useActiveOrders.getState().lockOrderForCheckout;
+  bootStage = 'import_ecommerce_runtime_while_tenant_locked';
+  ({ default: EcommerceOrdersRuntimeView } = await import(
+    '../../../../src/components/ecommerce/orders/EcommerceOrdersRuntime'
+  ));
+  const checkoutLockBeforeGrant = useActiveOrders.getState().lockOrderForCheckout;
+  const tenantStateBeforeGrant = getLocalTenantGuardState();
+  const installerMarkedInstalledWhileLocked = globalThis.__loyR6GuardInstallerInstalled?.() === true;
+  if (tenantStateBeforeGrant.status !== 'locked' || checkoutLockBeforeGrant !== checkoutLockBeforeRuntimeImport) {
+    throw new Error('Ecommerce guards must not install or access tenant-owned state before tenant grant.');
+  }
   bootStage = 'authorize_and_bind_tenant_runtime';
   const tenantAccess = await assertLocalTenantAccess(licenseDetails, { reason: 'license_validation' });
   if (!['bound', 'legacy_backfilled', 'pass'].includes(tenantAccess?.status)) {
     throw new Error('Synthetic tenant initialization did not establish the canonical binding.');
   }
+  const tenantStateAfterGrant = getLocalTenantGuardState();
+  const checkoutLockAfterGrant = useActiveOrders.getState().lockOrderForCheckout;
+  const installerMarkedInstalledAfterGrant = globalThis.__loyR6GuardInstallerInstalled?.() === true;
+  useActiveOrders.setState = originalPublicSetState;
+  bootstrapEvidence = {
+    tenantStatusBeforeRuntimeImport: tenantStateBeforeGrant.status,
+    guardInstalledBeforeGrant: checkoutLockBeforeGrant !== checkoutLockBeforeRuntimeImport,
+    guardInstallAttempts: guardInstallWrites,
+    guardSetterRejectedBeforeGrant: guardInstallWrites.some((write) => (
+      write.tenantStatus === 'locked' && !write.wrappersEffective && write.originalActionsPreserved
+    )),
+    installerMarkedInstalledBeforeGrant: installerMarkedInstalledWhileLocked,
+    installerMarkedInstalledAfterGrant,
+    tenantStatusAfterGrant: tenantStateAfterGrant.status,
+    guardInstalledAfterGrant: checkoutLockAfterGrant !== checkoutLockBeforeRuntimeImport
+  };
   bootStage = 'persist_license_and_session_cache';
   useAppStore.setState({
     enableMultipleOrders: false,
@@ -296,6 +345,7 @@ const boot = async () => {
     readEvidence,
     getRuntime: () => getActiveTenantRuntime(),
     getActor: () => actorRuntimeController.getState(),
+    getBootstrapEvidence: () => ({ ...bootstrapEvidence }),
     getLastInitiationResult: () => globalThis.__loyR3CheckoutInitiationResult || null,
     getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),

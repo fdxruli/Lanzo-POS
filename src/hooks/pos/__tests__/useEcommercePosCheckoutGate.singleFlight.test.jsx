@@ -40,7 +40,8 @@ afterEach(() => {
 
 vi.mock('../useActiveOrders', () => ({
   useActiveOrders: {
-    getState: () => mocks.state
+    getState: () => mocks.state,
+    setState: (updates) => Object.assign(mocks.state, updates)
   }
 }));
 
@@ -90,6 +91,8 @@ vi.mock('../../../services/ecommerce/ecommercePosInventoryResolution', () => ({
 }));
 
 import { ECOMMERCE_CONVERSION_STATUS } from '../../../services/ecommerce/ecommercePosCheckoutConversion';
+import { ecommercePosActiveOrderGuardsInternals } from '../../../services/ecommerce/installEcommercePosActiveOrderGuards';
+import { localTenantAccessController } from '../../../services/tenant/localTenantPolicy';
 import { ecommerceCheckoutInitiationSingleFlightInternals } from '../ecommerceCheckoutInitiationSingleFlight';
 import {
   ecommercePosCheckoutGateInternals,
@@ -149,10 +152,21 @@ const buildReadyOrder = (id = 'ecom-order-a', patch = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   ecommerceCheckoutInitiationSingleFlightInternals.resetEcommerceCheckoutInitiations();
+  ecommercePosActiveOrderGuardsInternals.resetForTests();
+  localTenantAccessController.reset();
   mocks.state.currentOrderId = 'ecom-order-a';
   mocks.state.activeOrders = new Map([
     ['ecom-order-a', buildReadyOrder('ecom-order-a')]
   ]);
+  Object.assign(mocks.state, {
+    updateOrderItems: vi.fn(),
+    saveOrderAsOpen: vi.fn(),
+    pauseOrder: vi.fn(),
+    closeOrder: vi.fn(),
+    lockOrderForCheckout: vi.fn(),
+    unlockOrder: vi.fn(),
+    removeOrder: vi.fn()
+  });
   mocks.createAttemptId.mockReturnValue('attempt-a');
   vi.stubGlobal('crypto', { randomUUID: mocks.createAttemptId });
   mocks.recoverConversion.mockResolvedValue({ success: true });
@@ -174,6 +188,70 @@ beforeEach(() => {
 });
 
 describe('ecommerce checkout gate single-flight integration', () => {
+  it('blocks before canonical checkout when a locked tenant prevents real guard installation', async () => {
+    localTenantAccessController.enable('qa_tenant_locked');
+    const checkout = { handleInitiateCheckout: vi.fn() };
+    const ordinaryCheckoutLock = mocks.state.lockOrderForCheckout;
+    const { result } = renderHook(() => useEcommercePosCheckoutGate({ checkout }));
+
+    let response;
+    await act(async () => {
+      response = await result.current.handleInitiateCheckout({
+        expectedOrderId: 'ecom-order-a',
+        expectedOrigin: 'ecommerce'
+      });
+    });
+
+    expect(response).toMatchObject({ success: false, code: 'ECOMMERCE_POS_GUARDS_NOT_READY' });
+    expect(response.diagnostic).toMatchObject({
+      phase: 'checkout_guard_installation',
+      classification: 'protection_not_installed',
+      failedFields: ['ecommercePosActiveOrderGuards']
+    });
+    expect(mocks.state.lockOrderForCheckout).toBe(ordinaryCheckoutLock);
+    expect(checkout.handleInitiateCheckout).not.toHaveBeenCalled();
+    expect(mocks.recoverConversion).not.toHaveBeenCalled();
+    expect(mocks.getRemoteState).not.toHaveBeenCalled();
+    expect(mocks.beginRemoteConversion).not.toHaveBeenCalled();
+    expect(mocks.updateConversion).toHaveBeenCalledWith(
+      'ecom-order-a',
+      ECOMMERCE_CONVERSION_STATUS.IDLE,
+      expect.objectContaining({
+        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_GUARDS_NOT_READY',
+        ecommerceCheckoutDiagnostic: response.diagnostic
+      })
+    );
+    expect(mocks.showMessage).toHaveBeenCalledWith(expect.stringContaining('protecciones'), null, { type: 'warning' });
+  });
+
+  it('preserves an indeterminate conversion lifecycle when guard installation is blocked', async () => {
+    const conversionError = { code: 'FIN01_RESULT_UNKNOWN', message: 'Verifica el recibo antes de continuar.' };
+    mocks.state.activeOrders.set('ecom-order-a', buildReadyOrder('ecom-order-a', {
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceConversionError: conversionError
+    }));
+    localTenantAccessController.enable('qa_tenant_locked');
+    const checkout = { handleInitiateCheckout: vi.fn() };
+    const { result } = renderHook(() => useEcommercePosCheckoutGate({ checkout }));
+
+    await act(async () => {
+      await result.current.handleInitiateCheckout();
+    });
+
+    expect(mocks.updateConversion).toHaveBeenCalledWith(
+      'ecom-order-a',
+      ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      expect.not.objectContaining({ ecommerceConversionError: expect.anything() })
+    );
+    expect(mocks.state.activeOrders.get('ecom-order-a')).toMatchObject({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceConversionError: conversionError,
+      ecommerceCheckoutGateCode: 'ECOMMERCE_POS_GUARDS_NOT_READY'
+    });
+    expect(mocks.recoverConversion).not.toHaveBeenCalled();
+    expect(checkout.handleInitiateCheckout).not.toHaveBeenCalled();
+  });
+
   it('runs attempt creation, recovery, lock and reservation only once for twenty rapid clicks', async () => {
     const deferred = createDeferred();
     const checkoutResult = {
