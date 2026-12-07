@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2 } from 'lucide-react';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { useDismissibleHistoryLayer } from '../../hooks/useDismissibleHistoryLayer';
 import { useCatalogImportOperation } from '../../hooks/useCatalogImportOperation';
@@ -50,14 +49,15 @@ function CatalogImportOperationGuard({ operation }) {
 
   return createPortal(
     <div
-      className="catalog-import-guard"
+      className="ui-modal ui-modal--overlay catalog-import-guard"
+      style={{ zIndex: 'var(--z-critical-blocker, 12000)', cursor: 'progress' }}
       onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
       onKeyDownCapture={handleKeyDown}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <section
         ref={dialogRef}
-        className="catalog-import-guard__dialog"
+        className="ui-modal__content ui-modal__content--sm"
         role="dialog"
         aria-modal="true"
         aria-labelledby="catalog-import-guard-title"
@@ -65,14 +65,20 @@ function CatalogImportOperationGuard({ operation }) {
         aria-busy="true"
         tabIndex={-1}
       >
-        <Loader2 className="catalog-import-guard__spinner" size={30} aria-hidden="true" />
-        <div>
-          <h2 id="catalog-import-guard-title">Importando catálogo</h2>
-          <div id="catalog-import-guard-description" role="status" aria-live="polite" aria-atomic="true">
-            <p>Estamos guardando tus productos de forma segura.</p>
-            {productCount && <p>{productCount} productos se están procesando.</p>}
-            <p>No cierres la aplicación, recargues la página ni cambies de sección hasta finalizar.</p>
-          </div>
+        <div className="ui-modal__header" style={{ justifyContent: 'flex-start', alignItems: 'center' }}>
+          <span className="ui-spinner ui-spinner--sm catalog-import-guard__spinner" aria-hidden="true" />
+          <h2 id="catalog-import-guard-title" className="ui-modal__title">Importando catálogo</h2>
+        </div>
+        <div
+          id="catalog-import-guard-description"
+          className="ui-modal__body"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          <p>Estamos guardando tus productos de forma segura.</p>
+          {productCount && <p>{productCount} productos se están procesando.</p>}
+          <p>No cierres la aplicación, recargues la página ni cambies de sección hasta finalizar.</p>
         </div>
       </section>
     </div>,

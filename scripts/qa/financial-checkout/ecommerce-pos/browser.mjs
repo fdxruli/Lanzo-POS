@@ -507,7 +507,9 @@ const openPayment = async (page, suffix) => {
 const readUiEvidence = () => page.evaluate(() => globalThis.loyR3POS.readEvidence());
 
 const evidence = {
-  candidate: sha,
+  ...(acquisitionReproOnly
+    ? { revision: { role: 'HISTORICAL_BASE', sha } }
+    : { candidate: sha }),
   business: policy.business,
   fin01ActiveProtocol: policy.protocol,
   storeInboxSqlContract,
@@ -617,7 +619,7 @@ try {
         'payments',(select count(*) from public.pos_sale_payments payment join public.pos_sales sale on sale.id=payment.sale_id where sale.ecommerce_order_id='${orderIdFor('1')}'),
         'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${orderIdFor('1')}'))::text
         from public.ecommerce_orders where id='${orderIdFor('1')}'` ]));
-      await page.screenshot({ path: join(output, 'loy-r7-base-acquisition-pending.png'), fullPage: true });
+      await page.screenshot({ path: join(output, 'loy-r7-historical-base-acquisition-pending.png'), fullPage: true });
 
       assert.equal(pendingEvidence.activeOrder.ecommerceConversionStatus, 'validating');
       assert.equal(pendingEvidence.activeOrder.ecommerceRemoteClaimOwned, true);
@@ -651,7 +653,7 @@ try {
         'payments',(select count(*) from public.pos_sale_payments payment join public.pos_sales sale on sale.id=payment.sale_id where sale.ecommerce_order_id='${orderIdFor('1')}'),
         'financialOperations',(select count(*) from public.pos_financial_operations where idempotency_key='ecommerce:${orderIdFor('1')}'))::text
         from public.ecommerce_orders where id='${orderIdFor('1')}'` ]));
-      await page.screenshot({ path: join(output, 'loy-r7-base-modal-after-reservation.png'), fullPage: true });
+      await page.screenshot({ path: join(output, 'loy-r7-historical-base-modal-after-reservation.png'), fullPage: true });
       assert.equal(reservationCall?.sqlDispatched, true);
       assert.equal(reservationCall?.response?.success, true);
       assert.equal(reservationCall?.response?.conversionStatus, 'reserved');
@@ -671,7 +673,7 @@ try {
       assert.equal(Number(reservedSql.financialOperations), 0);
       assert.equal(callsFor('pos_execute_financial_operation_v1').length, writerCount);
       evidence.steps.push({
-        name: 'BASE reproduces the false ownership warning during valid initial acquisition',
+        name: 'HISTORICAL BASE reproduces the false ownership warning during valid initial acquisition',
         status: 'PASS',
         bootstrap: bootstrapEvidence,
         initialOwnershipRead: initialOwnershipRead.response,
@@ -679,7 +681,7 @@ try {
           visiblePanel: pendingPanelText,
           localOrder: pendingEvidence.activeOrder,
           remoteBeforeDispatch: remoteBeforeAcquisition,
-          screenshot: 'loy-r7-base-acquisition-pending.png',
+          screenshot: 'loy-r7-historical-base-acquisition-pending.png',
           beginCalls: callsFor('ecommerce_begin_pos_conversion').length - beginCount,
           financialWriterCalls: 0
         },
@@ -689,7 +691,7 @@ try {
           remoteReservation: reservationCall.response,
           sql: reservedSql,
           localOrder: afterReservation.activeOrder,
-          screenshot: 'loy-r7-base-modal-after-reservation.png'
+          screenshot: 'loy-r7-historical-base-modal-after-reservation.png'
         }
       });
       break causalScenario;
@@ -1215,7 +1217,7 @@ try {
   evidence.status = 'PASS';
   const evidenceFilename = causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
-    : (acquisitionReproOnly ? 'loy-r7-acquisition-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
+    : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));
   process.stdout.write(`LOY-FIX integrated Store POS acceptance PASS: ${join(output, evidenceFilename)}\n`);
 } catch (error) {
@@ -1225,14 +1227,14 @@ try {
     evidence.ui = await page.locator('body').innerText().catch(() => null);
     evidence.uiEvidence = await page.evaluate(() => globalThis.loyR3POS?.readEvidence()).catch(() => null);
     const screenshotFilename = acquisitionReproOnly
-      ? 'loy-r7-acquisition-base-failure.png'
+      ? 'loy-r7-historical-base-failure.png'
       : (causalReproOnly ? 'loy-r6-bootstrap-base-failure.png' : 'loy-r4-ecommerce-pos-failure.png');
     await page.screenshot({ path: join(output, screenshotFilename), fullPage: true }).catch(() => {});
   }
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
   const evidenceFilename = causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
-    : (acquisitionReproOnly ? 'loy-r7-acquisition-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
+    : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));
   throw error;
 } finally {
