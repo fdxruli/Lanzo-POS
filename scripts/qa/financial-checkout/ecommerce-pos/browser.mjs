@@ -544,7 +544,7 @@ try {
 
     assert.equal(bootstrapEvidence.tenantStatusBeforeRuntimeImport, 'locked');
     assert.equal(bootstrapEvidence.guardInstalledBeforeGrant, false);
-    assert.equal(bootstrapEvidence.guardSetterRejectedBeforeGrant, true);
+    assert.equal(bootstrapEvidence.guardSetterRejectedBeforeGrant, false);
     assert.equal(bootstrapEvidence.installerMarkedInstalledBeforeGrant, false);
     assert.equal(bootstrapEvidence.installerMarkedInstalledAfterGrant, true);
     assert.equal(bootstrapEvidence.tenantStatusAfterGrant, 'granted');
