@@ -60,6 +60,7 @@ const normalizeChangeSeq = (response, fallback = 0) => {
 
 const getExpectedVersion = (operation = {}) => {
   const value = operation?.payload?.expectedVersion ?? operation?.payload?.expected_version;
+  if (value === 0 && operation?.metadata?.createOnly === true) return 0;
   return normalizeCustomerServerVersion(value);
 };
 

@@ -42,6 +42,33 @@ describe('customer serverVersion mapping', () => {
     });
   });
 
+  it('keeps isolated duplicate-phone identities out of the unique index until contact correction', () => {
+    const isolated = {
+      id: 'isolated-customer', name: 'Cliente aislado', phone: '5551112233',
+      syncStatus: 'conflict', conflictReason: 'DUPLICATE_PHONE',
+      conflictCloudSnapshot: { id: 'isolated-customer', phone: '5551112233', serverVersion: 1 }
+    };
+    const replayed = cloudCustomerToLocal({
+      id: isolated.id, name: isolated.name, phone: isolated.phone, phone_key: isolated.phone,
+      debt: 0, debt_cents: 0, credit_limit: 0, server_version: 1
+    }, isolated);
+    expect(replayed).toMatchObject({ conflictReason: 'DUPLICATE_PHONE' });
+    expect(replayed).not.toHaveProperty('phoneKey');
+
+    const corrected = normalizeCustomerForLocal({ ...isolated, phone: '5551112244' }, isolated);
+    expect(corrected).toMatchObject({ conflictReason: 'DUPLICATE_PHONE', phoneKey: '5551112244' });
+    const resolvedAck = normalizeCustomerForLocal({ ...corrected, phone: '5551112244' }, corrected, {
+      conflictReason: null, pendingOperationId: null, syncStatus: 'synced'
+    });
+    expect(resolvedAck).toMatchObject({ conflictReason: null, pendingOperationId: null, phoneKey: '5551112244' });
+  });
+
+  it('serializes a current phone instead of a stale local phoneKey', () => {
+    expect(localCustomerToCloudPayload({
+      id: 'changed-contact', name: 'Contacto', phone: '5551112255', phoneKey: '5551112244'
+    })).toMatchObject({ phone: '5551112255', phone_key: '5551112255' });
+  });
+
   it('keeps the ordinary directory payload free of debt and financial metadata', () => {
     const payload = localCustomerToCloudPayload({
       id: 'directory', name: 'Cliente', debt: 22, debtCents: 2200,

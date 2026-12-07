@@ -6,7 +6,7 @@ import {
   saveDataSafe
 } from '../database';
 import { normalizeCustomerDebtCents } from '../db/customerDebtIndex';
-import { toIndexedPhoneKey } from '../db/customerPhoneUtils';
+import { isCustomerPhoneActive, toIndexedPhoneKey } from '../db/customerPhoneUtils';
 import { historicalCreditSnapshot } from '../customerCredit/historicalCreditSnapshot';
 import { syncConflictService } from '../sync/syncConflictService';
 import { POS_SYNC_STORES, SYNC_ENTITY_TYPES } from '../sync/syncConstants';
@@ -27,12 +27,49 @@ const HISTORY_BLOCKED = 'HISTORICAL_DEBT_PRESERVATION_REQUIRED';
 const historyTables = () => [STORES.CUSTOMERS, STORES.SYNC_CACHE, STORES.CUSTOMER_LEDGER, POS_SYNC_STORES.CONFLICTS]
   .map((name) => db.table(name));
 
-const customerPhoneKey = (customer = {}) => toIndexedPhoneKey(customer.phoneKey ?? customer.phone_key ?? customer.phone);
+const customerPhoneKey = (customer = {}) => toIndexedPhoneKey(customer.phone);
+
+const clearInactivePhoneIndexOwners = async (customer) => {
+  if (!isCustomerPhoneActive(customer)) return;
+  const phoneKey = customerPhoneKey(customer);
+  if (!phoneKey) return;
+
+  const table = db.table(STORES.CUSTOMERS);
+  const owners = await table.where('phoneKey').equals(phoneKey).toArray();
+  for (const owner of owners) {
+    if (owner.id === customer.id || isCustomerPhoneActive(owner)) continue;
+    await table.where('id').equals(owner.id).modify((record) => {
+      delete record.phoneKey;
+    });
+  }
+};
+
+const putCustomerDirectoryState = async (customer, { preserveFinancial = false } = {}) => {
+  const table = db.table(STORES.CUSTOMERS);
+  const existing = await table.get(customer.id);
+  await clearInactivePhoneIndexOwners(customer);
+  if (!existing || !preserveFinancial) return table.put(customer);
+
+  // Customer directory/conflict metadata must not invoke the debt normalization
+  // hook. Credit projections keep their existing authoritative write path.
+  const changes = { ...customer };
+  delete changes.debt;
+  delete changes.debtCents;
+  delete changes.debt_cents;
+  await table.update(customer.id, changes);
+  if (!Object.prototype.hasOwnProperty.call(customer, 'phoneKey') || !customer.phoneKey) {
+    await table.where('id').equals(customer.id).modify((record) => {
+      delete record.phoneKey;
+    });
+  }
+  return table.get(customer.id);
+};
 
 const buildPhoneDirectory = async () => {
   const directory = new Map();
   const rows = await db.table(STORES.CUSTOMERS).toArray();
   rows.forEach((customer) => {
+    if (!isCustomerPhoneActive(customer)) return;
     const phoneKey = customerPhoneKey(customer);
     if (!phoneKey) return;
     if (!directory.has(phoneKey)) directory.set(phoneKey, new Map());
@@ -51,7 +88,7 @@ const removePhoneDirectoryEntry = (directory, customer) => {
 
 const addPhoneDirectoryEntry = (directory, customer) => {
   if (!directory || !customer?.id) return;
-  if (customer.deletedAt || customer.deletedTimestamp || customer.isActive === false) return;
+  if (!isCustomerPhoneActive(customer)) return;
   const phoneKey = customerPhoneKey(customer);
   if (!phoneKey) return;
   if (!directory.has(phoneKey)) directory.set(phoneKey, new Map());
@@ -88,7 +125,7 @@ const protectHistoryInTransaction = async (existing, cloudCustomer = null) => {
     creditMigrationStatus: snapshot.status,
     ...(cloudCustomer ? { latestCloudSnapshot: cloudCustomer } : {})
   };
-  await db.table(STORES.CUSTOMERS).put(customer);
+  await putCustomerDirectoryState(customer, { preserveFinancial: true });
   return { blocked: true, customer, snapshot };
 };
 
@@ -173,6 +210,18 @@ export const customerLocalRepository = {
         { syncStatus, pendingOperationId }
       );
 
+      if (isCustomerPhoneActive(payload) && customerPhoneKey(payload)) {
+        const collision = findPhoneCollision(await buildPhoneDirectory(), payload);
+        if (collision) {
+          return {
+            success: false,
+            code: 'DUPLICATE_PHONE',
+            fieldErrors: { phone: 'El teléfono ya está registrado para otro cliente.' },
+            message: 'El teléfono ya está registrado para otro cliente.'
+          };
+        }
+      }
+
       return saveDataSafe(STORES.CUSTOMERS, payload);
     });
   },
@@ -218,13 +267,16 @@ export const customerLocalRepository = {
     }
     const acknowledgesOwnPending = source === 'mutation_ack'
       && Boolean(existing?.pendingOperationId && operationId === existing.pendingOperationId);
-    let incoming = cloudCustomerToLocal(cloudCustomer, existing);
+    const ackOverrides = acknowledgesOwnPending && existing?.conflictReason === 'DUPLICATE_PHONE'
+      ? { conflictReason: null }
+      : {};
+    let incoming = cloudCustomerToLocal(cloudCustomer, existing, ackOverrides);
     // An out-of-order ACK confirms the queued write, but a pull may already
     // have observed a newer version that the durable cursor will not replay.
     if (acknowledgesOwnPending
         && existing.latestCloudSnapshot?.id === incoming.id
         && existing.latestCloudSnapshot.serverVersion > incoming.serverVersion) {
-      incoming = cloudCustomerToLocal(existing.latestCloudSnapshot, existing);
+      incoming = cloudCustomerToLocal(existing.latestCloudSnapshot, existing, ackOverrides);
     }
     const history = await protectHistoryInTransaction(existing, incoming);
     if (history.blocked) return history.customer;
@@ -283,7 +335,7 @@ export const customerLocalRepository = {
           pendingOperationId: existing.pendingOperationId || null,
           conflictReason: 'CUSTOMER_DELETED'
         });
-        await db.table(STORES.CUSTOMERS).put(deletedConflict);
+        await putCustomerDirectoryState(deletedConflict, { preserveFinancial: Object.keys(creditProjection).length === 0 });
         return deletedConflict;
       }
 
@@ -323,7 +375,7 @@ export const customerLocalRepository = {
         pendingOperationId: existing.pendingOperationId || null,
         conflictReason: existing.conflictReason || null
       });
-      await db.table(STORES.CUSTOMERS).put(preserved);
+      await putCustomerDirectoryState(preserved, { preserveFinancial: Object.keys(creditProjection).length === 0 });
       return preserved;
     }
 
@@ -333,6 +385,10 @@ export const customerLocalRepository = {
       const cloudSnapshot = { ...localCustomer };
       const conflictCustomer = normalizeCustomerForLocal({
         ...localCustomer,
+        ...(existing && Object.keys(creditProjection).length === 0 ? {
+          debt: existing.debt,
+          debtCents: existing.debtCents ?? existing.debt_cents
+        } : {}),
         latestCloudSnapshot: cloudSnapshot,
         conflictCloudSnapshot: cloudSnapshot,
         conflictFields: [{
@@ -380,10 +436,26 @@ export const customerLocalRepository = {
         });
       }
       actorHandle?.assertCurrent?.();
-      await db.table(STORES.CUSTOMERS).put(conflictCustomer);
+      await putCustomerDirectoryState(conflictCustomer, {
+        preserveFinancial: Boolean(existing) && Object.keys(creditProjection).length === 0
+      });
       removePhoneDirectoryEntry(phoneDirectory, existing);
       addPhoneDirectoryEntry(phoneDirectory, conflictCustomer);
       return conflictCustomer;
+    }
+
+    const durablePhoneConflict = acknowledgesOwnPending
+      ? await db.table(POS_SYNC_STORES.CONFLICTS).get(`customer-phone-conflict:${existing.id}`)
+      : null;
+    if (acknowledgesOwnPending && (
+      existing?.conflictReason === 'DUPLICATE_PHONE'
+      || durablePhoneConflict?.metadata?.localMigration === true
+    )) {
+      await syncConflictService.markResolved(`customer-phone-conflict:${existing.id}`, {
+        customerId: existing.id,
+        serverVersion: incoming.serverVersion,
+        resolvedBy: 'customer_mutation_ack'
+      });
     }
 
     if (confirmedHistoricalProjection) {
@@ -413,7 +485,7 @@ export const customerLocalRepository = {
     delete localCustomer.conflictBaseSnapshot;
     delete localCustomer.conflictFields;
 
-    await db.table(STORES.CUSTOMERS).put(localCustomer);
+    await putCustomerDirectoryState(localCustomer, { preserveFinancial: source === 'mutation_ack' });
     removePhoneDirectoryEntry(phoneDirectory, existing);
     addPhoneDirectoryEntry(phoneDirectory, localCustomer);
     return localCustomer;
@@ -485,10 +557,89 @@ export const customerLocalRepository = {
         conflictReason: reason
       });
       actorHandle?.assertCurrent();
-      await db.table(STORES.CUSTOMERS).put(conflictCustomer);
+      await putCustomerDirectoryState(conflictCustomer, { preserveFinancial: true });
       actorHandle?.assertCurrent();
       return conflictCustomer;
     });
+  },
+
+  async markDuplicatePhoneConflict(customer, {
+    source = 'customerMigrationService.local_phone_conflict',
+    collidingCustomerIds = [],
+    actorHandle = null
+  } = {}) {
+    if (!customer?.id) return null;
+    await ensureOpen();
+    return db.transaction('rw', historyTables(), async () => {
+      actorHandle?.assertCurrent?.();
+      const existing = await db.table(STORES.CUSTOMERS).get(customer.id);
+      if (!existing) return null;
+      const conflictCustomer = normalizeCustomerForLocal({
+        ...existing,
+        syncStatus: CUSTOMER_SYNC_STATUS.CONFLICT,
+        conflictReason: 'DUPLICATE_PHONE',
+        pendingOperationId: null,
+        conflictFields: [{
+          field: 'phone',
+          label: 'teléfono',
+          reason: 'normalized_phone_owned_by_another_customer_id'
+        }]
+      }, existing, {
+        syncStatus: CUSTOMER_SYNC_STATUS.CONFLICT,
+        conflictReason: 'DUPLICATE_PHONE',
+        pendingOperationId: null
+      });
+      delete conflictCustomer.phoneKey;
+
+      actorHandle?.assertCurrent?.();
+      await putCustomerDirectoryState(conflictCustomer, { preserveFinancial: true });
+      const conflictId = `customer-phone-conflict:${existing.id}`;
+      const priorConflict = await db.table(POS_SYNC_STORES.CONFLICTS).get(conflictId);
+      const metadata = {
+        source,
+        localMigration: true,
+        resolution: 'correct_contact_then_upsert',
+        collidingCustomerIds: collidingCustomerIds.filter((id) => String(id) !== String(existing.id))
+      };
+      if (priorConflict) {
+        await db.table(POS_SYNC_STORES.CONFLICTS).update(conflictId, {
+          entityType: SYNC_ENTITY_TYPES.CUSTOMER,
+          entityId: existing.id,
+          conflictType: 'DUPLICATE_PHONE',
+          status: 'pending',
+          localPayload: conflictCustomer,
+          serverPayload: null,
+          metadata,
+          resolvedAt: null
+        });
+      } else {
+        await syncConflictService.saveConflict({
+          id: conflictId,
+          entityType: SYNC_ENTITY_TYPES.CUSTOMER,
+          entityId: existing.id,
+          conflictType: 'DUPLICATE_PHONE',
+          localPayload: conflictCustomer,
+          serverPayload: null,
+          metadata,
+          assertCurrent: () => actorHandle?.assertCurrent?.()
+        });
+      }
+      actorHandle?.assertCurrent?.();
+      return conflictCustomer;
+    });
+  },
+
+  async hasPendingLocalMigrationPhoneConflict(customerId) {
+    if (!customerId) return false;
+    await ensureOpen();
+    const conflict = await db.table(POS_SYNC_STORES.CONFLICTS).get(`customer-phone-conflict:${customerId}`);
+    return Boolean(
+      conflict?.conflictType === 'DUPLICATE_PHONE'
+      && conflict?.status === 'pending'
+      && (conflict?.serverPayload === null || conflict?.serverPayload === undefined)
+      && conflict?.metadata?.localMigration === true
+      && conflict?.metadata?.resolution === 'correct_contact_then_upsert'
+    );
   },
 
   async getAllActiveCustomers() {

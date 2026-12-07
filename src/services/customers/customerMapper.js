@@ -1,4 +1,4 @@
-import { toIndexedPhoneKey } from '../db/customerPhoneUtils';
+import { getCustomerPhoneIndexKey, toIndexedPhoneKey } from '../db/customerPhoneUtils';
 import { normalizeCustomerDebtCents } from '../db/customerDebtIndex';
 import { parseCustomerServerVersion } from '../db/customerServerVersion';
 import { Money } from '../../utils/moneyMath';
@@ -75,7 +75,7 @@ export const normalizeCustomerForLocal = (customer = {}, existingCustomer = null
   const now = nowIso();
   const id = customer.id || existingCustomer?.id;
   const phone = cleanText(customer.phone ?? existingCustomer?.phone ?? '');
-  const phoneKey = toIndexedPhoneKey(customer.phoneKey ?? customer.phone_key ?? phone);
+  const hasOverride = (key) => Object.prototype.hasOwnProperty.call(overrides, key);
   const financialProjectionStatus = projectionStatusOf(customer) || existingCustomer?.financialProjectionStatus || null;
   const preserveDebt = UNKNOWN_FINANCIAL_PROJECTION_STATES.has(financialProjectionStatus);
   const debt = preserveDebt
@@ -108,13 +108,22 @@ export const normalizeCustomerForLocal = (customer = {}, existingCustomer = null
     deletedTimestamp: deletedAt || existingCustomer?.deletedTimestamp,
     serverVersion: getLocalServerVersion(customer, existingCustomer),
     cloudUpdatedAt: pick(customer, 'updated_at', 'cloudUpdatedAt', existingCustomer?.cloudUpdatedAt || null),
-    lastSyncedAt: overrides.lastSyncedAt ?? existingCustomer?.lastSyncedAt ?? null,
-    syncStatus: overrides.syncStatus ?? existingCustomer?.syncStatus ?? CUSTOMER_SYNC_STATUS.SYNCED,
-    pendingOperationId: overrides.pendingOperationId ?? existingCustomer?.pendingOperationId ?? null,
-    conflictReason: overrides.conflictReason ?? existingCustomer?.conflictReason ?? null,
+    lastSyncedAt: hasOverride('lastSyncedAt')
+      ? overrides.lastSyncedAt
+      : (customer.lastSyncedAt ?? existingCustomer?.lastSyncedAt ?? null),
+    syncStatus: hasOverride('syncStatus')
+      ? overrides.syncStatus
+      : (customer.syncStatus ?? existingCustomer?.syncStatus ?? CUSTOMER_SYNC_STATUS.SYNCED),
+    pendingOperationId: hasOverride('pendingOperationId')
+      ? overrides.pendingOperationId
+      : (customer.pendingOperationId ?? existingCustomer?.pendingOperationId ?? null),
+    conflictReason: hasOverride('conflictReason')
+      ? overrides.conflictReason
+      : (customer.conflictReason ?? existingCustomer?.conflictReason ?? null),
     isActive: deletedAt ? false : (customer.isActive ?? existingCustomer?.isActive ?? true)
   };
 
+  const phoneKey = getCustomerPhoneIndexKey(local, existingCustomer);
   if (phoneKey) {
     local.phoneKey = phoneKey;
   } else {
@@ -152,14 +161,13 @@ export const cloudCustomerToLocal = (cloudCustomer = {}, existingCustomer = null
     syncStatus: CUSTOMER_SYNC_STATUS.SYNCED,
     lastSyncedAt: nowIso(),
     pendingOperationId: null,
-    conflictReason: null,
     ...overrides
   });
 };
 
 export const localCustomerToCloudPayload = (customer = {}) => {
   const phone = cleanText(customer.phone);
-  const phoneKey = toIndexedPhoneKey(customer.phoneKey ?? phone);
+  const phoneKey = toIndexedPhoneKey(phone);
   const hasCamelLimit = Object.prototype.hasOwnProperty.call(customer, 'creditLimit');
   const creditLimit = hasCamelLimit
     ? customer.creditLimit
