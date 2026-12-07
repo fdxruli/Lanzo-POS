@@ -10,7 +10,7 @@ import {
 } from './utils';
 import { generateID } from '../utils';
 import { productSchema } from '../../schemas/productSchema';
-import { normalizeProductComplexFields } from '../products/productMapper';
+import { normalizeBarcodeKey, normalizeProductComplexFields } from '../products/productMapper';
 import Logger from '../Logger';
 import { collectBatchRestorations, restoreBatchStock } from '../sales/batchRestoration';
 import { searchProductsInTable } from './productSearch';
@@ -19,6 +19,142 @@ import { getRecipeIngredientId } from '../../utils/ingredientConfiguration';
 import { findBarcodeConflictsInTable } from './barcodeDuplicates';
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
 import { isBatchArchived } from '../products/batchStatus';
+import { getActiveTenantDatabase, getActiveTenantRuntime } from './tenantRuntimeRouter';
+
+const barcodeImportContexts = new WeakMap();
+const barcodeDeletionFields = ['deletedAt', 'deletedTimestamp', 'deleted_at', 'deleted_timestamp'];
+
+const isBarcodeEligibleProduct = (product) => product?.id !== null && product?.id !== undefined
+    && !barcodeDeletionFields.some((field) => product[field]);
+
+const compareBarcodeProductIds = (left, right) => (
+    String(left.id) < String(right.id) ? -1 : String(left.id) > String(right.id) ? 1 : 0
+);
+
+const createBarcodeConflictError = (conflicts) => new DatabaseError(
+    'DUPLICATE_BARCODE',
+    `Este código de barras ya está registrado en "${conflicts[0].name || 'otro producto'}".`,
+    { productIds: conflicts.map((product) => product.id) }
+);
+
+const addProductToBarcodeIndex = (state, product) => {
+    if (product?.id === null || product?.id === undefined) return;
+    const previousKey = state.keyByProductId.get(product.id);
+    if (previousKey) {
+        const previousBucket = state.productsByBarcode.get(previousKey);
+        previousBucket?.delete(product.id);
+        if (previousBucket?.size === 0) state.productsByBarcode.delete(previousKey);
+        state.keyByProductId.delete(product.id);
+    }
+
+    if (!isBarcodeEligibleProduct(product)) return;
+    const key = normalizeBarcodeKey(product.barcode);
+    if (!key) return;
+
+    let bucket = state.productsByBarcode.get(key);
+    if (!bucket) {
+        bucket = new Map();
+        state.productsByBarcode.set(key, bucket);
+    }
+    bucket.set(product.id, { id: product.id, name: product.name });
+    state.keyByProductId.set(product.id, key);
+};
+
+const getBarcodeConflictsFromContext = (state, barcode, currentId = null) => {
+    const key = normalizeBarcodeKey(barcode);
+    if (!key) return [];
+    return [...(state.productsByBarcode.get(key)?.values() || [])]
+        .filter((product) => product.id !== currentId)
+        .sort(compareBarcodeProductIds);
+};
+
+const getBarcodeConflictsForImport = async (barcode, currentId, barcodeImportContext) => {
+    const state = getValidBarcodeImportContext(barcodeImportContext);
+    return state
+        ? getBarcodeConflictsFromContext(state, barcode, currentId)
+        : findLocalBarcodeConflicts(barcode, currentId);
+};
+
+const getCurrentBarcodeImportTransaction = () => {
+    const transaction = Dexie.currentTransaction;
+    let runtime;
+    let activeDatabase;
+    try {
+        runtime = getActiveTenantRuntime();
+        activeDatabase = getActiveTenantDatabase();
+    } catch {
+        return null;
+    }
+    if (!transaction?.idbtrans
+        || transaction.mode !== 'readwrite'
+        || !transaction.storeNames?.includes(STORES.MENU)
+        || transaction.db !== activeDatabase
+        || !runtime) return null;
+    return { transaction, runtime };
+};
+
+const getValidBarcodeImportContext = (context) => {
+    if (!context || (typeof context !== 'object' && typeof context !== 'function')) return null;
+    const state = barcodeImportContexts.get(context);
+    if (!state || state.disposed) return null;
+
+    const active = getCurrentBarcodeImportTransaction();
+    if (!active
+        || active.transaction.db !== state.database
+        || active.transaction.idbtrans !== state.nativeTransaction
+        || active.runtime.opaqueId !== state.runtime.opaqueId
+        || active.runtime.databaseName !== state.runtime.databaseName
+        || active.runtime.generation !== state.runtime.generation) return null;
+    return state;
+};
+
+const assertImportBarcodeUpdateIsSafe = async (context, existingProduct, nextProduct) => {
+    const state = getValidBarcodeImportContext(context);
+    const conflicts = state
+        ? getBarcodeConflictsFromContext(state, nextProduct?.barcode, nextProduct?.id)
+        : await findLocalBarcodeConflicts(nextProduct?.barcode, nextProduct?.id);
+    const previousKey = normalizeBarcodeKey(existingProduct?.barcode);
+    const nextKey = normalizeBarcodeKey(nextProduct?.barcode);
+    const addsEligibleBarcode = isBarcodeEligibleProduct(nextProduct)
+        && Boolean(nextKey)
+        && (!isBarcodeEligibleProduct(existingProduct) || previousKey !== nextKey);
+
+    if (addsEligibleBarcode && conflicts.length > 0) throw createBarcodeConflictError(conflicts);
+    return Boolean(state);
+};
+
+const createBarcodeImportValidationContext = (products = []) => {
+    const active = getCurrentBarcodeImportTransaction();
+    if (!active) {
+        throw new DatabaseError(
+            DB_ERROR_CODES.VALIDATION_ERROR,
+            'La validación de códigos de barras requiere una transacción de catálogo activa.'
+        );
+    }
+
+    const context = Object.freeze({});
+    const state = {
+        database: active.transaction.db,
+        nativeTransaction: active.transaction.idbtrans,
+        runtime: active.runtime,
+        productsByBarcode: new Map(),
+        keyByProductId: new Map(),
+        disposed: false
+    };
+    for (const product of products) addProductToBarcodeIndex(state, product);
+    barcodeImportContexts.set(context, state);
+
+    const dispose = () => {
+        if (state.disposed) return;
+        state.disposed = true;
+        state.productsByBarcode.clear();
+        state.keyByProductId.clear();
+        barcodeImportContexts.delete(context);
+    };
+    state.nativeTransaction.addEventListener('complete', dispose, { once: true });
+    state.nativeTransaction.addEventListener('abort', dispose, { once: true });
+    return context;
+};
 
 const validateInitialBatchForProduct = (batch, product) => {
     if (!batch?.id) {
@@ -127,13 +263,32 @@ export const findLocalBarcodeConflicts = (barcode, currentId = null) => (
  */
 export const productsRepository = {
 
+  createImportBarcodeValidationContext(products) {
+    return createBarcodeImportValidationContext(products);
+  },
+
+  assertImportBarcodeUpdateIsSafe(context, existingProduct, nextProduct) {
+    return assertImportBarcodeUpdateIsSafe(context, existingProduct, nextProduct);
+  },
+
+  getBarcodeConflictsForImport(barcode, currentId, barcodeImportContext) {
+    return getBarcodeConflictsForImport(barcode, currentId, barcodeImportContext);
+  },
+
+  recordImportBarcodeProduct(context, persistedProduct) {
+    const state = getValidBarcodeImportContext(context);
+    if (!state) return false;
+    addProductToBarcodeIndex(state, persistedProduct);
+    return true;
+  },
+
   /**
    * Crea un producto nuevo junto con su inventario inicial en una sola
    * transaccion. Esta es la ruta obligatoria para altas nuevas porque evita
    * productos padres guardados sin sus lotes, o lotes que no respetan la
    * politica de caducidad del producto.
    */
-  async createProductWithInitialInventory(productData, initialBatches = []) {
+  async createProductWithInitialInventory(productData, initialBatches = [], { barcodeImportContext = null } = {}) {
     try {
       const now = new Date().toISOString();
 
@@ -160,12 +315,13 @@ export const productsRepository = {
         };
 
         const validatedProduct = validateOrThrow(productSchema, productToCreate, 'Create Product');
-        const barcodeConflicts = await findLocalBarcodeConflicts(validatedProduct.barcode, validatedProduct.id);
-        if (barcodeConflicts.length) {
-          throw new DatabaseError('DUPLICATE_BARCODE',
-            `Este código de barras ya está registrado en "${barcodeConflicts[0].name || 'otro producto'}".`,
-            { productIds: barcodeConflicts.map((product) => product.id) });
-        }
+        const barcodeContext = getValidBarcodeImportContext(barcodeImportContext);
+        const barcodeConflicts = await productsRepository.getBarcodeConflictsForImport(
+          validatedProduct.barcode,
+          validatedProduct.id,
+          barcodeImportContext
+        );
+        if (barcodeConflicts.length) throw createBarcodeConflictError(barcodeConflicts);
 
         if (
           validatedProduct.trackStock !== false
@@ -180,6 +336,7 @@ export const productsRepository = {
         }
 
         await db.table(STORES.MENU).put(validatedProduct);
+        let persistedProduct = validatedProduct;
 
         const normalizedBatches = initialBatches.map((batch) => (
           normalizeInitialBatchForProduct(batch, validatedProduct, now)
@@ -221,7 +378,10 @@ export const productsRepository = {
 
           validateOrThrow(productSchema, syncedProduct, 'Create Product Parent Sync');
           await db.table(STORES.MENU).put(syncedProduct);
+          persistedProduct = syncedProduct;
         }
+
+        if (barcodeContext) addProductToBarcodeIndex(barcodeContext, persistedProduct);
 
         return {
           productId: validatedProduct.id,

@@ -89,6 +89,21 @@ const assertCurrentContext = (context) => {
   if (!isActiveTenantWorkerContext(context)) throw new Error('DATA_TRANSFER_CONTEXT_CHANGED');
 };
 
+const tagImportOutcome = (error, importOutcome) => {
+  const result = error instanceof Error ? error : new Error(String(error));
+  try {
+    Object.defineProperty(result, 'importOutcome', { value: importOutcome, configurable: true });
+    return result;
+  } catch {
+    const wrapped = new Error(result.message, { cause: result });
+    wrapped.name = result.name;
+    wrapped.code = result.code;
+    wrapped.details = result.details;
+    wrapped.importOutcome = importOutcome;
+    return wrapped;
+  }
+};
+
 const getContext = () => {
   try {
     return captureActiveTenantWorkerContext();
@@ -743,12 +758,23 @@ const csvDestinationSnapshot = ({ existingProducts = [], existingCategories = []
     cost: product.cost,
     hasBatches: product.hasBatches,
     laboratoryId: product.laboratoryId || product.laboratory_id,
-    laboratory: product.laboratory ?? product.laboratorio
+    laboratory: product.laboratory ?? product.laboratorio,
+    deletedAt: product.deletedAt,
+    deletedTimestamp: product.deletedTimestamp,
+    deleted_at: product.deleted_at,
+    deleted_timestamp: product.deleted_timestamp
   })).sort((left, right) => String(left.id).localeCompare(String(right.id))),
-  categories: existingCategories.map(({ id, name }) => ({ id, name }))
+  categories: existingCategories.map(({ id, name, isActive, deletedAt, deletedTimestamp, deleted_at, deleted_timestamp }) => ({
+    id, name, isActive, deletedAt, deletedTimestamp, deleted_at, deleted_timestamp
+  }))
     .sort((left, right) => String(left.id).localeCompare(String(right.id))),
   batchIds: existingBatches.map(({ id }) => id).sort((left, right) => String(left).localeCompare(String(right)))
 });
+
+const csvImportReviewToken = async (csvContent, snapshot) => stableHash(JSON.stringify({
+  csvDigest: await stableHash(csvContent),
+  destination: csvDestinationSnapshot(snapshot)
+}));
 
 const safeProductFields = (source) => {
   const result = { ...source };
@@ -833,6 +859,9 @@ async function buildCsvImportPlan(csvContent, { existingProducts, existingCatego
   const existingByMarker = new Map(existingProducts
     .filter((product) => product.transferSourceKey)
     .map((product) => [product.transferSourceKey, product]));
+  const existingProductIds = new Set(existingProducts.map((product) => product.id));
+  const existingCategoryIds = new Set(existingCategories.map((category) => category.id));
+  const existingBatchIds = new Set(existingBatches.map((batch) => batch.id));
   const existingByBarcode = new Map();
   for (const product of existingProducts) {
     const barcode = normalizeBarcode(product.barcode);
@@ -881,8 +910,7 @@ async function buildCsvImportPlan(csvContent, { existingProducts, existingCatego
         let category = categoryCreates.get(entry.normalizedCategory);
         if (!category) {
           const id = `transfer-category-${await stableHash(entry.normalizedCategory)}`;
-          const occupiedId = existingCategories.find((candidate) => candidate.id === id);
-          if (occupiedId) {
+          if (existingCategoryIds.has(id)) {
             conflicts.push(entry);
             errors.push(`Fila ${entry.rowNumber}: El identificador generado para la categoría ya está ocupado.`);
             continue;
@@ -915,13 +943,13 @@ async function buildCsvImportPlan(csvContent, { existingProducts, existingCatego
       continue;
     }
     const id = `transfer-product-${await stableHash(entry.sourceKey)}`;
-    if (existingProducts.some((product) => product.id === id)) {
+    if (existingProductIds.has(id)) {
       conflicts.push(entry);
       errors.push(`Fila ${entry.rowNumber}: El identificador interno ya existe; revisa el archivo antes de importar.`);
       continue;
     }
     const batchId = entry.stock > 0 ? `transfer-batch-${await stableHash(marker)}` : null;
-    if (batchId && existingBatches.some((batch) => batch.id === batchId)) {
+    if (batchId && existingBatchIds.has(batchId)) {
       conflicts.push(entry);
       errors.push(`Fila ${entry.rowNumber}: El identificador del lote inicial ya está ocupado.`);
       continue;
@@ -983,10 +1011,11 @@ export async function previewProductCsvImport(csvContent, { assertAuthorized = (
   const snapshot = await db.transaction('r', csvImportTables(), loadCsvDestination);
   assertAuthorized();
   assertCurrentContext(context);
-  return buildCsvImportPlan(csvContent, snapshot);
+  const plan = await buildCsvImportPlan(csvContent, snapshot);
+  return { ...plan, reviewToken: await csvImportReviewToken(csvContent, snapshot) };
 }
 
-export async function importProductCsv(csvContent, { assertAuthorized = () => {} } = {}) {
+export async function importProductCsv(csvContent, { assertAuthorized = () => {}, expectedReviewToken = null } = {}) {
   const context = getContext();
   assertAuthorized();
   await db.open();
@@ -995,72 +1024,89 @@ export async function importProductCsv(csvContent, { assertAuthorized = () => {}
   assertAuthorized();
   assertCurrentContext(context);
   const plan = await buildCsvImportPlan(csvContent, snapshot);
+  plan.reviewToken = await csvImportReviewToken(csvContent, snapshot);
+  if (expectedReviewToken && plan.reviewToken !== expectedReviewToken) {
+    throw new Error('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
+  }
   if (plan.conflicts.length > 0) throw new Error('DATA_TRANSFER_CONFLICTS_REVIEW');
   let result;
-  await db.transaction('rw', csvImportTables(), async () => {
+  try {
+    await db.transaction('rw', csvImportTables(), async () => {
+      assertAuthorized();
+      assertCurrentContext(context);
+      const currentSnapshot = await loadCsvDestination();
+      if (csvDestinationSnapshot(currentSnapshot) !== csvDestinationSnapshot(snapshot)) {
+        throw new Error('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
+      }
+      const barcodeImportContext = productsRepository.createImportBarcodeValidationContext(currentSnapshot.existingProducts);
+      const currentProductsById = new Map(currentSnapshot.existingProducts.map((product) => [product.id, product]));
+      for (const laboratory of plan.laboratoryPlan.creates) {
+        assertAuthorized();
+        await db.table(STORES.LABORATORIES).add(laboratory);
+      }
+      for (const category of plan.categoryCreates) {
+        assertAuthorized();
+        await db.table(STORES.CATEGORIES).put(category);
+      }
+      for (const { entry, id, categoryId, marker, batchId } of plan.accepted) {
+        const product = applyImportedLaboratory(makeProductFromCsv(entry, id, categoryId, marker), plan.laboratoryPlan.assignments.get(marker));
+        const batches = entry.stock > 0 ? [{
+          id: batchId,
+          productId: id,
+          stock: entry.stock,
+          committedStock: 0,
+          cost: entry.cost,
+          price: entry.price,
+          expiryDate: entry.source.expirydate || entry.source.fecha_caducidad || null,
+          manufacturerBatchId: entry.source.manufacturerbatchid || entry.source.lote_fabricante || null,
+          trackStock: true,
+          isActive: true,
+          notes: 'Inventario inicial importado'
+        }] : [];
+        assertAuthorized();
+        await productsRepository.createProductWithInitialInventory(product, batches, { barcodeImportContext });
+        assertCurrentContext(context);
+      }
+      for (const { entry, existing, marker, categoryId } of plan.updates) {
+        const currentExisting = currentProductsById.get(existing.id);
+        if (!currentExisting) throw new Error('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
+        const updated = {
+          ...currentExisting,
+          ...safeProductFields(makeProductFromCsv(entry, currentExisting.id, categoryId || currentExisting.categoryId || '', marker)),
+          id: currentExisting.id,
+          stock: currentExisting.stock,
+          committedStock: currentExisting.committedStock,
+          cost: currentExisting.cost,
+          hasBatches: currentExisting.hasBatches,
+          updatedAt: new Date().toISOString()
+        };
+        const persisted = applyImportedLaboratory(updated, plan.laboratoryPlan.assignments.get(marker));
+        await productsRepository.assertImportBarcodeUpdateIsSafe(barcodeImportContext, currentExisting, persisted);
+        assertAuthorized();
+        await generalRepository.save(STORES.MENU, persisted);
+        const savedProduct = await db.table(STORES.MENU).get(persisted.id);
+        productsRepository.recordImportBarcodeProduct(barcodeImportContext, savedProduct || persisted);
+        assertCurrentContext(context);
+      }
+      result = {
+        success: true,
+        importedCount: plan.accepted.length,
+        updatedCount: plan.updates.length,
+        duplicateCount: plan.duplicates.length,
+        conflicts: plan.conflicts.length,
+        errors: plan.errors,
+        summary: plan.summary
+      };
+    });
+  } catch (error) {
+    throw tagImportOutcome(error, 'aborted');
+  }
+  try {
     assertAuthorized();
     assertCurrentContext(context);
-    const currentSnapshot = await loadCsvDestination();
-    if (csvDestinationSnapshot(currentSnapshot) !== csvDestinationSnapshot(snapshot)) {
-      throw new Error('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
-    }
-    const currentProductsById = new Map(currentSnapshot.existingProducts.map((product) => [product.id, product]));
-    for (const laboratory of plan.laboratoryPlan.creates) {
-      assertAuthorized();
-      await db.table(STORES.LABORATORIES).add(laboratory);
-    }
-    for (const category of plan.categoryCreates) {
-      assertAuthorized();
-      await db.table(STORES.CATEGORIES).put(category);
-    }
-    for (const { entry, id, categoryId, marker, batchId } of plan.accepted) {
-      const product = applyImportedLaboratory(makeProductFromCsv(entry, id, categoryId, marker), plan.laboratoryPlan.assignments.get(marker));
-      const batches = entry.stock > 0 ? [{
-        id: batchId,
-        productId: id,
-        stock: entry.stock,
-        committedStock: 0,
-        cost: entry.cost,
-        price: entry.price,
-        expiryDate: entry.source.expirydate || entry.source.fecha_caducidad || null,
-        manufacturerBatchId: entry.source.manufacturerbatchid || entry.source.lote_fabricante || null,
-        trackStock: true,
-        isActive: true,
-        notes: 'Inventario inicial importado'
-      }] : [];
-      assertAuthorized();
-      await productsRepository.createProductWithInitialInventory(product, batches);
-      assertCurrentContext(context);
-    }
-    for (const { entry, existing, marker, categoryId } of plan.updates) {
-      const currentExisting = currentProductsById.get(existing.id);
-      if (!currentExisting) throw new Error('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
-      const updated = {
-        ...currentExisting,
-        ...safeProductFields(makeProductFromCsv(entry, currentExisting.id, categoryId || currentExisting.categoryId || '', marker)),
-        id: currentExisting.id,
-        stock: currentExisting.stock,
-        committedStock: currentExisting.committedStock,
-        cost: currentExisting.cost,
-        hasBatches: currentExisting.hasBatches,
-        updatedAt: new Date().toISOString()
-      };
-      assertAuthorized();
-      await generalRepository.save(STORES.MENU, applyImportedLaboratory(updated, plan.laboratoryPlan.assignments.get(marker)));
-      assertCurrentContext(context);
-    }
-    result = {
-      success: true,
-      importedCount: plan.accepted.length,
-      updatedCount: plan.updates.length,
-      duplicateCount: plan.duplicates.length,
-      conflicts: plan.conflicts.length,
-      errors: plan.errors,
-      summary: plan.summary
-    };
-  });
-  assertAuthorized();
-  assertCurrentContext(context);
+  } catch (error) {
+    throw tagImportOutcome(error, 'committed');
+  }
   return result;
 }
 
@@ -1115,8 +1161,9 @@ const catalogDestinationReviewSnapshot = (existing) => ({
     id, name, color, sortOrder, isActive, deletedAt, deleted_at, deletedTimestamp, deleted_timestamp, deletionPending
   }))
     .sort((left, right) => String(left.id).localeCompare(String(right.id))),
-  products: existing.products.map(({ id, name, barcode, categoryId, price, updatedAt, stock, committedStock, transferSourceKey, laboratoryId, laboratory_id, laboratory, laboratorio }) => ({
-    id, name, barcode, categoryId, price, updatedAt, stock, committedStock, transferSourceKey, laboratoryId, laboratory_id, laboratory, laboratorio
+  products: existing.products.map(({ id, name, barcode, categoryId, price, updatedAt, stock, committedStock, transferSourceKey, laboratoryId, laboratory_id, laboratory, laboratorio, deletedAt, deletedTimestamp, deleted_at, deleted_timestamp }) => ({
+    id, name, barcode, categoryId, price, updatedAt, stock, committedStock, transferSourceKey, laboratoryId, laboratory_id, laboratory, laboratorio,
+    deletedAt, deletedTimestamp, deleted_at, deleted_timestamp
   })).sort((left, right) => String(left.id).localeCompare(String(right.id))),
   customers: existing.customers.map(({ id, name, phone, updatedAt, metadata }) => ({
     id, name, phone, updatedAt, portabilitySourceKey: metadata?.portabilitySourceKey || ''
@@ -1138,6 +1185,7 @@ async function buildCatalogTransferPlan(bundle, existing) {
   const categoryIdMap = new Map();
   const categorySourceById = new Map(source.categories.map((row) => [row?.id, row]));
   const existingCategories = existing.categories;
+  const existingCategoryIds = new Set(existingCategories.map((category) => category.id));
   const categoriesByName = new Map();
   for (const category of existingCategories) {
     if (!isUsableTransferCategory(category)) continue;
@@ -1190,7 +1238,7 @@ async function buildCatalogTransferPlan(bundle, existing) {
         continue;
       }
       const id = `transfer-category-${await stableHash(`${datasetId}:category:${category.id}`)}`;
-      if (existingCategories.some((candidate) => candidate.id === id)) {
+      if (existingCategoryIds.has(id)) {
         conflicts.push(`Categoría “${category.name}”: el identificador generado ya está ocupado en este negocio.`);
         continue;
       }
@@ -1220,6 +1268,7 @@ async function buildCatalogTransferPlan(bundle, existing) {
     existingProductsByBarcode.get(key).push(product);
   }
   const productIdMap = new Map();
+  const existingBatchIds = new Set((existing.productBatches || []).map(({ id: batchId }) => batchId));
   const newProducts = [];
   const productUpdates = [];
   const productDuplicates = [];
@@ -1324,7 +1373,6 @@ async function buildCatalogTransferPlan(bundle, existing) {
       status: 'active',
       notes: 'Variante transferida sin existencias'
     })));
-    const existingBatchIds = new Set((existing.productBatches || []).map(({ id: batchId }) => batchId));
     const plannedBatchIds = new Set();
     if (variantBatches.some(({ id: batchId }) => {
       if (existingBatchIds.has(batchId) || plannedBatchIds.has(batchId)) return true;
@@ -1582,121 +1630,142 @@ export async function importCatalogTransfer(bundle, expectedPreview = null, { as
   }
   assertAuthorized();
   assertCurrentContext(context);
-  await db.transaction('rw', tables, async () => {
+  try {
+    await db.transaction('rw', tables, async () => {
+      assertAuthorized();
+      assertCurrentContext(context);
+      const currentSnapshot = await loadCatalogDestination();
+      const currentReviewSnapshotJson = JSON.stringify(catalogDestinationReviewSnapshot(currentSnapshot));
+      if (currentReviewSnapshotJson !== plan.reviewSnapshotJson) {
+        throw new Error('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
+      }
+      const barcodeImportContext = productsRepository.createImportBarcodeValidationContext(currentSnapshot.products);
+      const currentProductsById = new Map(currentSnapshot.products.map((product) => [product.id, product]));
+      for (const category of plan.categoryCreates) {
+        assertAuthorized();
+        await db.table(STORES.CATEGORIES).put(category);
+      }
+      for (const laboratory of plan.laboratoryPlan.creates) {
+        assertAuthorized();
+        await db.table(STORES.LABORATORIES).add(laboratory);
+      }
+      for (const image of plan.imageCreates) {
+        const decoded = decodePortableValue(image.source);
+        assertAuthorized();
+        await db.table(STORES.IMAGES).put({ ...decoded, id: image.targetId, transferSourceKey: image.marker });
+      }
+      for (const ingredient of plan.ingredientCreates) {
+        const row = safeProductFields(decodePortableValue(ingredient.source));
+        for (const field of ['id', 'stock', 'committedStock', 'cost', 'transferSourceKey']) delete row[field];
+        assertAuthorized();
+        await db.table(STORES.INGREDIENTS).put({
+          ...row,
+          id: ingredient.targetId,
+          transferSourceKey: ingredient.marker
+        });
+      }
+
+      for (const item of plan.newProducts) {
+        const sourceCategoryId = item.source.categoryId;
+        const categoryId = sourceCategoryId ? plan.categoryIdMap.get(sourceCategoryId) : '';
+        const product = portableCatalogProduct(
+          item.source,
+          item.targetId,
+          categoryId,
+          `${plan.datasetId}:menu:${item.source.id}`,
+          plan.imageIdMap,
+          plan.productIdMap,
+          plan.ingredientIdMap,
+          item.variants
+        );
+        assertAuthorized();
+        await productsRepository.createProductWithInitialInventory(
+          applyImportedLaboratory(product, plan.laboratoryPlan.assignments.get(item.source.id)),
+          item.variantBatches,
+          { barcodeImportContext }
+        );
+        assertCurrentContext(context);
+      }
+      for (const item of plan.productUpdates) {
+        const sourceCategoryId = item.source.categoryId;
+        const categoryId = sourceCategoryId ? plan.categoryIdMap.get(sourceCategoryId) : '';
+        const incoming = portableCatalogProduct(
+          item.source,
+          item.targetId,
+          categoryId,
+          `${plan.datasetId}:menu:${item.source.id}`,
+          plan.imageIdMap,
+          plan.productIdMap,
+          plan.ingredientIdMap,
+          Array.isArray(bundle.transfer.catalogVariants?.[item.source.id])
+            ? bundle.transfer.catalogVariants[item.source.id]
+            : []
+        );
+        const existing = currentProductsById.get(item.targetId);
+        if (!existing) throw new Error('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
+        const updated = {
+          ...existing,
+          ...incoming,
+          stock: existing.stock,
+          committedStock: existing.committedStock,
+          cost: existing.cost,
+          hasBatches: existing.hasBatches,
+          updatedAt: new Date().toISOString()
+        };
+        const persisted = applyImportedLaboratory(updated, plan.laboratoryPlan.assignments.get(item.source.id));
+        await productsRepository.assertImportBarcodeUpdateIsSafe(barcodeImportContext, existing, persisted);
+        assertAuthorized();
+        await generalRepository.save(STORES.MENU, persisted);
+        const savedProduct = await db.table(STORES.MENU).get(persisted.id);
+        productsRepository.recordImportBarcodeProduct(barcodeImportContext, savedProduct || persisted);
+        assertCurrentContext(context);
+      }
+      for (const item of plan.customerCreates) {
+        const source = item.source;
+        assertAuthorized();
+        await generalRepository.save(STORES.CUSTOMERS, {
+          id: item.targetId,
+          name: String(source.name).trim(),
+          phone: String(source.phone || '').trim(),
+          address: String(source.address || '').trim(),
+          debt: 0,
+          debtCents: 0,
+          creditLimit: 0,
+          isActive: source.isActive !== false,
+          syncStatus: 'local',
+          metadata: { portabilitySourceKey: item.marker }
+        });
+        assertCurrentContext(context);
+      }
+      result = {
+        imported: {
+          categories: plan.categoryCreates.length,
+          products: plan.newProducts.length,
+          productsUpdated: plan.productUpdates.length,
+          customers: plan.customerCreates.length,
+          images: plan.imageCreates.length,
+          ingredients: plan.ingredientCreates.length,
+          laboratories: plan.laboratoryPlan.creates.length
+        },
+        skippedDuplicates: {
+          products: plan.productDuplicates.length,
+          customers: plan.customerDuplicates.length,
+          images: plan.imageDuplicates.length,
+          ingredients: plan.ingredientDuplicates.length
+        },
+        summary: plan.summary,
+        excludedTableCounts: plan.summary.excludedTableCounts
+      };
+    });
+  } catch (error) {
+    throw tagImportOutcome(error, 'aborted');
+  }
+  try {
     assertAuthorized();
     assertCurrentContext(context);
-    const currentSnapshot = await loadCatalogDestination();
-    const currentReviewSnapshotJson = JSON.stringify(catalogDestinationReviewSnapshot(currentSnapshot));
-    if (currentReviewSnapshotJson !== plan.reviewSnapshotJson) {
-      throw new Error('DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN');
-    }
-    for (const category of plan.categoryCreates) {
-      assertAuthorized();
-      await db.table(STORES.CATEGORIES).put(category);
-    }
-    for (const laboratory of plan.laboratoryPlan.creates) {
-      assertAuthorized();
-      await db.table(STORES.LABORATORIES).add(laboratory);
-    }
-    for (const image of plan.imageCreates) {
-      const decoded = decodePortableValue(image.source);
-      assertAuthorized();
-      await db.table(STORES.IMAGES).put({ ...decoded, id: image.targetId, transferSourceKey: image.marker });
-    }
-    for (const ingredient of plan.ingredientCreates) {
-      const row = safeProductFields(decodePortableValue(ingredient.source));
-      for (const field of ['id', 'stock', 'committedStock', 'cost', 'transferSourceKey']) delete row[field];
-      assertAuthorized();
-      await db.table(STORES.INGREDIENTS).put({
-        ...row,
-        id: ingredient.targetId,
-        transferSourceKey: ingredient.marker
-      });
-    }
-
-    for (const item of plan.newProducts) {
-      const sourceCategoryId = item.source.categoryId;
-      const categoryId = sourceCategoryId ? plan.categoryIdMap.get(sourceCategoryId) : '';
-      const product = portableCatalogProduct(
-        item.source,
-        item.targetId,
-        categoryId,
-        `${plan.datasetId}:menu:${item.source.id}`,
-        plan.imageIdMap,
-        plan.productIdMap,
-        plan.ingredientIdMap,
-        item.variants
-      );
-      await productsRepository.createProductWithInitialInventory(applyImportedLaboratory(product, plan.laboratoryPlan.assignments.get(item.source.id)), item.variantBatches);
-      assertCurrentContext(context);
-    }
-    for (const item of plan.productUpdates) {
-      const sourceCategoryId = item.source.categoryId;
-      const categoryId = sourceCategoryId ? plan.categoryIdMap.get(sourceCategoryId) : '';
-      const incoming = portableCatalogProduct(
-        item.source,
-        item.targetId,
-        categoryId,
-        `${plan.datasetId}:menu:${item.source.id}`,
-        plan.imageIdMap,
-        plan.productIdMap,
-        plan.ingredientIdMap,
-        Array.isArray(bundle.transfer.catalogVariants?.[item.source.id])
-          ? bundle.transfer.catalogVariants[item.source.id]
-          : []
-      );
-      const existing = await db.table(STORES.MENU).get(item.targetId);
-      const updated = {
-        ...existing,
-        ...incoming,
-        stock: existing.stock,
-        committedStock: existing.committedStock,
-        cost: existing.cost,
-        hasBatches: existing.hasBatches,
-        updatedAt: new Date().toISOString()
-      };
-      assertAuthorized();
-      await generalRepository.save(STORES.MENU, applyImportedLaboratory(updated, plan.laboratoryPlan.assignments.get(item.source.id)));
-      assertCurrentContext(context);
-    }
-    for (const item of plan.customerCreates) {
-      const source = item.source;
-      assertAuthorized();
-      await generalRepository.save(STORES.CUSTOMERS, {
-        id: item.targetId,
-        name: String(source.name).trim(),
-        phone: String(source.phone || '').trim(),
-        address: String(source.address || '').trim(),
-        debt: 0,
-        debtCents: 0,
-        creditLimit: 0,
-        isActive: source.isActive !== false,
-        syncStatus: 'local',
-        metadata: { portabilitySourceKey: item.marker }
-      });
-      assertCurrentContext(context);
-    }
-    result = {
-      imported: {
-        categories: plan.categoryCreates.length,
-        products: plan.newProducts.length,
-        productsUpdated: plan.productUpdates.length,
-        customers: plan.customerCreates.length,
-        images: plan.imageCreates.length,
-        ingredients: plan.ingredientCreates.length,
-        laboratories: plan.laboratoryPlan.creates.length
-      },
-      skippedDuplicates: {
-        products: plan.productDuplicates.length,
-        customers: plan.customerDuplicates.length,
-        images: plan.imageDuplicates.length,
-        ingredients: plan.ingredientDuplicates.length
-      },
-      excludedTableCounts: plan.summary.excludedTableCounts
-    };
-  });
-  assertAuthorized();
-  assertCurrentContext(context);
+  } catch (error) {
+    throw tagImportOutcome(error, 'committed');
+  }
   return result;
 }
 

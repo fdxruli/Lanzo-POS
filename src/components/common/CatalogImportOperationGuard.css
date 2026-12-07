@@ -1,0 +1,66 @@
+.catalog-import-guard {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-critical-blocker, 12000);
+  display: grid;
+  place-items: center;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  background: rgb(15 23 42 / 62%);
+  cursor: progress;
+}
+
+.catalog-import-guard__dialog {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  width: min(100%, 30rem);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: clamp(1.25rem, 5vw, 2rem);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--card-background-color);
+  color: var(--text-color);
+  box-shadow: var(--shadow-large, 0 18px 48px rgb(0 0 0 / 24%));
+  outline: none;
+}
+
+.catalog-import-guard__dialog:focus-visible {
+  outline: 3px solid var(--brand-accent);
+  outline-offset: 3px;
+}
+
+.catalog-import-guard__dialog h2 {
+  margin: 0 0 0.5rem;
+  color: var(--text-dark);
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+.catalog-import-guard__dialog p {
+  max-width: 65ch;
+  margin: 0.4rem 0 0;
+  line-height: 1.55;
+}
+
+.catalog-import-guard__dialog p:last-child {
+  color: var(--text-light);
+}
+
+.catalog-import-guard__spinner {
+  flex: 0 0 auto;
+  margin-top: 0.1rem;
+  color: var(--brand-accent);
+  animation: catalog-import-spin 1s linear infinite;
+}
+
+@keyframes catalog-import-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .catalog-import-guard__spinner {
+    animation: none;
+  }
+}

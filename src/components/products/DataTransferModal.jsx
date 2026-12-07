@@ -1,5 +1,5 @@
 // src/components/products/DataTransferModal.jsx
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { downloadInventorySmart, processImport, previewProductCsvImport, downloadFile, buildPharmacyReport, downloadTemplate } from '../../services/dataTransfer';
 import { showConfirmModal, showMessageModal } from '../../services/utils';
@@ -8,6 +8,9 @@ import { useFeatureConfig } from '../../hooks/useFeatureConfig';
 import { useDismissibleHistoryLayer } from '../../hooks/useDismissibleHistoryLayer';
 import Logger from '../../services/Logger';
 import { useSettingsActionGuard } from '../../services/auth/useSettingsAccess';
+import { beginCatalogImportOperation, getCatalogImportOperation } from '../../services/backup/catalogImportOperation';
+import { getCatalogImportErrorMessage } from '../../services/backup/catalogImportErrors';
+import { useCatalogImportOperation } from '../../hooks/useCatalogImportOperation';
 
 export default function DataTransferModal({
   show,
@@ -21,7 +24,15 @@ export default function DataTransferModal({
   const [importLog, setImportLog] = useState(null);
   const [pendingCsv, setPendingCsv] = useState(null);
   const [pendingCsvPreview, setPendingCsvPreview] = useState(null);
+  const mountedRef = useRef(true);
+  const catalogImportOperation = useCatalogImportOperation();
+  const importLocked = Boolean(catalogImportOperation);
   const captureSettingsAction = useSettingsActionGuard();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   // Hook de configuración para saber si mostrar opciones de Farmacia
   const features = useFeatureConfig();
@@ -35,14 +46,15 @@ export default function DataTransferModal({
   })();
 
   const handleClose = useCallback(() => {
-    if (isLoading) return;
+    if (isLoading || getCatalogImportOperation()) return;
     onClose();
   }, [isLoading, onClose]);
 
   const dismissModal = useDismissibleHistoryLayer({
     isOpen: show,
     onDismiss: handleClose,
-    layerId: 'data-transfer-modal'
+    layerId: 'data-transfer-modal',
+    canDismiss: () => !getCatalogImportOperation()
   });
 
   const handleExport = async () => {
@@ -126,7 +138,7 @@ export default function DataTransferModal({
           : '';
         showMessageModal('Reporte auxiliar generado' + counts + issues + '. No equivale a un libro sanitario autorizado.');
       }
-    } catch (error) {
+    } catch {
       try {
         actorHandle?.assertCurrent('sync');
         actorHandle?.assertCurrent('reports');
@@ -147,6 +159,10 @@ export default function DataTransferModal({
   };
 
   const handleFileSelect = async (e) => {
+    if (importLocked) {
+      e.target.value = '';
+      return;
+    }
     const file = e.target.files[0];
     if (!file) return;
     let actorHandle;
@@ -164,9 +180,11 @@ export default function DataTransferModal({
       return;
     }
 
-    setIsLoading(true);
-    setImportLog(null);
-    setPendingCsvPreview(null);
+    if (mountedRef.current) {
+      setIsLoading(true);
+      setImportLog(null);
+      setPendingCsvPreview(null);
+    }
     const reader = new FileReader();
     reader.onload = async (evt) => {
       try {
@@ -176,23 +194,20 @@ export default function DataTransferModal({
           assertAuthorized: () => actorHandle.assertCurrent('inventory')
         });
         actorHandle.assertCurrent('inventory');
-        setPendingCsv({ content, name: file.name });
-        setPendingCsvPreview(preview);
+        if (mountedRef.current) {
+          setPendingCsv({ content, name: file.name });
+          setPendingCsvPreview(preview);
+        }
       } catch (error) {
         try {
           actorHandle.assertCurrent('inventory');
           Logger.error(error);
-          showMessageModal(`Error crítico al importar: ${error.message}`);
+          if (mountedRef.current) showMessageModal(getCatalogImportErrorMessage(error));
         } catch {
           // The actor changed while the import was pending.
         }
       } finally {
-        try {
-          actorHandle.assertCurrent('inventory');
-          setIsLoading(false);
-        } catch {
-          // The replacement actor receives a fresh modal subtree.
-        }
+        if (mountedRef.current) setIsLoading(false);
         e.target.value = '';
       }
     };
@@ -201,7 +216,7 @@ export default function DataTransferModal({
   };
 
   const confirmCsvImport = async () => {
-    if (!pendingCsv || !pendingCsvPreview) return;
+    if (!pendingCsv || !pendingCsvPreview || importLocked) return;
     let actorHandle;
     try {
       actorHandle = captureSettingsAction('inventory');
@@ -209,43 +224,77 @@ export default function DataTransferModal({
       return;
     }
     const summary = pendingCsvPreview.summary;
-    const confirmed = await showConfirmModal(
-      `Se crearán ${summary.create} productos y se actualizarán ${summary.update}. ${summary.initialInventoryProducts} productos nuevos registrarán inventario inicial en lotes; volver a importar este mismo archivo no volverá a sumar ese stock. ¿Continuar?`,
-      {
-        title: 'Confirmar importación de catálogo',
-        confirmButtonText: 'Importar datos válidos',
-        cancelButtonText: 'Cancelar'
-      }
-    );
-    if (!confirmed) return;
+    const productCount = (summary.create || 0) + (summary.update || 0);
+    const operation = beginCatalogImportOperation({ productCount });
+    if (!operation) return;
+    let committedResult = null;
     try {
+      const confirmed = await showConfirmModal(
+        `Se crearán ${summary.create} productos y se actualizarán ${summary.update}. ${summary.initialInventoryProducts} productos nuevos registrarán inventario inicial en lotes. Si la aplicación se cerró antes del resultado, selecciona el mismo archivo y revisa la nueva vista previa; el inventario inicial no se sumará dos veces. ¿Continuar?`,
+        {
+          title: 'Confirmar importación de catálogo',
+          confirmButtonText: 'Importar datos válidos',
+          cancelButtonText: 'Cancelar'
+        }
+      );
+      if (!confirmed) return;
       actorHandle.assertCurrent('inventory');
-      setIsLoading(true);
+      operation.update({ phase: 'importing', productCount });
+      if (mountedRef.current) setIsLoading(true);
       const result = await processImport(pendingCsv.content, {
-        assertAuthorized: () => actorHandle.assertCurrent('inventory')
+        assertAuthorized: () => actorHandle.assertCurrent('inventory'),
+        expectedReviewToken: pendingCsvPreview.reviewToken
       });
+      committedResult = result;
       actorHandle.assertCurrent('inventory');
-      setImportLog(result);
+      if (mountedRef.current) setImportLog(result);
       await onRefresh?.();
       actorHandle.assertCurrent('inventory');
-      showMessageModal(`Importación completada. Nuevos: ${result.importedCount}, actualizados: ${result.updatedCount}, duplicados omitidos: ${result.duplicateCount}.`);
-      setPendingCsv(null);
-      setPendingCsvPreview(null);
+      if (mountedRef.current) {
+        showMessageModal(
+          `Importación completada. Nuevos: ${result.importedCount}, actualizados: ${result.updatedCount}, `
+          + `duplicados omitidos: ${result.duplicateCount}, rechazados: ${result.summary?.rejected || 0}.`
+        );
+        setPendingCsv(null);
+        setPendingCsvPreview(null);
+      }
     } catch (error) {
       try {
         actorHandle.assertCurrent('inventory');
-        Logger.error(error);
-        showMessageModal(`Error crítico al importar: ${error.message}`);
+        if (committedResult) {
+          if (mountedRef.current) {
+            setImportLog(committedResult);
+            showMessageModal(
+              `La importación se confirmó. No pudimos actualizar la vista del catálogo. `
+              + `Nuevos: ${committedResult.importedCount}, actualizados: ${committedResult.updatedCount}. `
+              + 'Vuelve a abrir la sección para revisar los productos.'
+            );
+          }
+        } else if (error.message === 'DATA_TRANSFER_DESTINATION_CHANGED_REVIEW_AGAIN') {
+          try {
+            const refreshedPreview = await previewProductCsvImport(pendingCsv.content, {
+              assertAuthorized: () => actorHandle.assertCurrent('inventory')
+            });
+            actorHandle.assertCurrent('inventory');
+            if (mountedRef.current) {
+              setPendingCsvPreview(refreshedPreview);
+              showMessageModal('El catálogo cambió. Revisa la vista previa actualizada antes de confirmar de nuevo.');
+            }
+          } catch (previewError) {
+            actorHandle.assertCurrent('inventory');
+            Logger.error(previewError);
+            if (mountedRef.current) showMessageModal(getCatalogImportErrorMessage(previewError));
+          }
+        } else {
+          Logger.error(error);
+          if (mountedRef.current) showMessageModal(getCatalogImportErrorMessage(error));
+        }
       } catch {
         // The actor changed while the import was pending.
       }
     } finally {
-      try {
-        actorHandle.assertCurrent('inventory');
-        setIsLoading(false);
-      } catch {
-        // The replacement actor receives a fresh modal subtree.
-      }
+      operation.release();
+      if (mountedRef.current) setIsLoading(false);
     }
   };
 
@@ -260,6 +309,7 @@ export default function DataTransferModal({
           <button
             className={`tab-btn ${activeTab === 'export' ? 'active' : ''}`}
             onClick={() => setActiveTab('export')}
+            disabled={isLoading || importLocked}
           >
             📤 Exportar / Respaldo
           </button>
@@ -267,6 +317,7 @@ export default function DataTransferModal({
             <button
               className={`tab-btn ${activeTab === 'import' ? 'active' : ''}`}
               onClick={() => setActiveTab('import')}
+              disabled={isLoading || importLocked}
             >
               📥 Importar CSV
             </button>
@@ -287,7 +338,7 @@ export default function DataTransferModal({
 
               <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 {allowInventory && (
-                  <button className="btn btn-save" onClick={handleExport} disabled={isLoading}>
+                  <button className="btn btn-save" onClick={handleExport} disabled={isLoading || importLocked}>
                     {isLoading ? 'Generando...' : '⬇️ Descargar Inventario Completo'}
                   </button>
                 )}
@@ -295,7 +346,7 @@ export default function DataTransferModal({
                 {/* BOTÓN CONDICIONAL: SOLO VISIBLE SI ES FARMACIA */}
                 {allowSalesExport && features.hasLabFields && (
                   <div style={{ textAlign: 'left' }}>
-                    <button type="button" className="btn btn-secondary" onClick={handleExportPharmacy} disabled={isLoading}>
+                    <button type="button" className="btn btn-secondary" onClick={handleExportPharmacy} disabled={isLoading || importLocked}>
                       Reporte auxiliar de dispensaciones
                     </button>
                     <p style={{ fontSize: '0.875rem', lineHeight: 1.45, opacity: 0.85, margin: '0.5rem 0' }}>
@@ -310,7 +361,7 @@ export default function DataTransferModal({
               <p>Sube un archivo CSV para revisar cambios en el catálogo antes de importarlo. Existencias nuevas se registran como lotes iniciales; una importación repetida no suma stock otra vez.</p>
 
               <div style={{ marginBottom: '1.5rem', textAlign: 'center' }}>
-                <button className="btn btn-secondary" onClick={handleDownloadTemplate} disabled={!rubro}>
+                <button className="btn btn-secondary" onClick={handleDownloadTemplate} disabled={!rubro || isLoading || importLocked}>
                   📄 Descargar Plantilla Vacía para Importar
                 </button>
                 <p style={{ fontSize: '0.8rem', color: '#666', marginTop: '0.5rem' }}>
@@ -330,8 +381,8 @@ export default function DataTransferModal({
                     <ul>{pendingCsvPreview.errors.map((message, index) => <li key={`${index}-${message}`}>{message}</li>)}</ul>
                   )}
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                    <button type="button" className="btn btn-cancel" onClick={() => { setPendingCsv(null); setPendingCsvPreview(null); }}>Cancelar</button>
-                    <button type="button" className="btn btn-save" onClick={confirmCsvImport} disabled={isLoading || pendingCsvPreview.summary.conflicts > 0 || (pendingCsvPreview.summary.create === 0 && pendingCsvPreview.summary.update === 0)}>
+                    <button type="button" className="btn btn-cancel" onClick={() => { setPendingCsv(null); setPendingCsvPreview(null); }} disabled={isLoading || importLocked}>Cancelar</button>
+                    <button type="button" className="btn btn-save" onClick={confirmCsvImport} disabled={isLoading || importLocked || pendingCsvPreview.summary.conflicts > 0 || (pendingCsvPreview.summary.create === 0 && pendingCsvPreview.summary.update === 0)}>
                       Importar datos válidos
                     </button>
                   </div>
@@ -352,7 +403,7 @@ export default function DataTransferModal({
                   accept=".csv"
                   style={{ display: 'none' }}
                   onChange={handleFileSelect}
-                  disabled={isLoading}
+                  disabled={isLoading || importLocked}
                 />
               </div>
 
@@ -380,7 +431,7 @@ export default function DataTransferModal({
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '1rem', borderTop: '1px solid #eee', paddingTop: '1rem' }}>
-          <button className="btn btn-cancel" onClick={dismissModal} disabled={isLoading}>Cerrar</button>
+          <button className="btn btn-cancel" onClick={dismissModal} disabled={isLoading || importLocked}>Cerrar</button>
         </div>
       </div>
     </div>

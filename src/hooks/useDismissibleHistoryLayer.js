@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 const HISTORY_LAYER_KEY = '__lanzoDismissibleLayer';
 const HISTORY_HANDOFF_RECOVERY_MS = 1000;
 const MAX_INVALIDATED_LAYER_TOKENS = 64;
+const alwaysCanDismiss = () => true;
 
 const activeLayerTokens = new Set();
 const invalidatedLayerTokens = new Set();
@@ -25,7 +26,8 @@ const getHistoryTitle = () => (
 
 const stripLayerState = (state) => {
   if (!state || typeof state !== 'object') return {};
-  const { [HISTORY_LAYER_KEY]: _layer, ...rest } = state;
+  const rest = { ...state };
+  delete rest[HISTORY_LAYER_KEY];
   return rest;
 };
 
@@ -186,10 +188,13 @@ export function useDismissibleHistoryLayer({
   isOpen,
   onDismiss,
   layerId = 'modal',
-  enabled = true
+  enabled = true,
+  dismissible = true,
+  canDismiss = alwaysCanDismiss
 }) {
   const onDismissRef = useRef(onDismiss);
   const layerIdRef = useRef(layerId);
+  const canDismissRef = useRef(canDismiss);
   const ownedLayerIdRef = useRef(null);
   const layerTokenRef = useRef(null);
   const hasHistoryEntryRef = useRef(false);
@@ -198,8 +203,11 @@ export function useDismissibleHistoryLayer({
   const pendingEffectCleanupRef = useRef(null);
   const isMountedRef = useRef(false);
 
-  onDismissRef.current = onDismiss;
-  layerIdRef.current = layerId;
+  useLayoutEffect(() => {
+    onDismissRef.current = onDismiss;
+    layerIdRef.current = layerId;
+    canDismissRef.current = canDismiss;
+  }, [onDismiss, layerId, canDismiss]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -298,6 +306,23 @@ export function useDismissibleHistoryLayer({
         fallbackTimerRef.current = null;
       }
 
+      if (!dismissible || !canDismissRef.current()) {
+        const replacementToken = createLayerToken(layerIdRef.current);
+        const currentState = window.history.state && typeof window.history.state === 'object'
+          ? window.history.state
+          : {};
+        window.history.pushState(
+          { ...currentState, [HISTORY_LAYER_KEY]: replacementToken },
+          getHistoryTitle(),
+          window.location.href
+        );
+        layerTokenRef.current = replacementToken;
+        ownedLayerIdRef.current = layerIdRef.current;
+        hasHistoryEntryRef.current = true;
+        activeLayerTokens.add(replacementToken);
+        return;
+      }
+
       runDismiss();
     };
 
@@ -346,7 +371,7 @@ export function useDismissibleHistoryLayer({
         Promise.resolve().then(finalizeCleanup);
       }
     };
-  }, [enabled, isOpen, runDismiss]);
+  }, [dismissible, enabled, isOpen, runDismiss]);
 
   useEffect(() => {
     if (!enabled || !isOpen || !canUseWindowHistory()) return;
@@ -368,6 +393,7 @@ export function useDismissibleHistoryLayer({
   }, [enabled, isOpen, layerId]);
 
   const dismiss = useCallback(({ handoffHistory = false } = {}) => {
+    if (!dismissible || !canDismissRef.current()) return;
     if (!canUseWindowHistory()) {
       runDismiss();
       return;
@@ -419,7 +445,7 @@ export function useDismissibleHistoryLayer({
       fallbackTimerRef.current = null;
       runDismiss();
     }, 150);
-  }, [runDismiss]);
+  }, [dismissible, runDismiss]);
 
   return dismiss;
 }

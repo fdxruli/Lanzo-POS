@@ -1,6 +1,84 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { Loader2 } from 'lucide-react';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
+import { useDismissibleHistoryLayer } from '../../hooks/useDismissibleHistoryLayer';
+import { useCatalogImportOperation } from '../../hooks/useCatalogImportOperation';
 import { useAppStore } from '../../store/useAppStore';
+import './CatalogImportOperationGuard.css';
+
+function CatalogImportOperationGuard({ operation }) {
+  const dialogRef = useRef(null);
+  const isActive = Boolean(operation);
+
+  useDismissibleHistoryLayer({
+    isOpen: isActive,
+    onDismiss: () => {},
+    layerId: 'catalog-import-operation',
+    enabled: isActive,
+    dismissible: false
+  });
+
+  useEffect(() => {
+    if (operation?.phase !== 'importing') return undefined;
+    const appRoot = document.getElementById('root');
+    const previousInertAttribute = appRoot?.getAttribute('inert');
+    const previousFocus = document.activeElement;
+    if (appRoot) appRoot.setAttribute('inert', '');
+    dialogRef.current?.focus();
+    return () => {
+      if (appRoot) {
+        if (previousInertAttribute === null) appRoot.removeAttribute('inert');
+        else appRoot.setAttribute('inert', previousInertAttribute);
+      }
+      if (previousFocus?.isConnected && (!appRoot || !appRoot.hasAttribute('inert'))) previousFocus.focus?.();
+    };
+  }, [operation?.phase]);
+
+  if (operation?.phase !== 'importing' || typeof document === 'undefined') return null;
+
+  const productCount = Number.isInteger(operation.productCount) && operation.productCount > 0
+    ? operation.productCount
+    : null;
+  const handleKeyDown = (event) => {
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      event.preventDefault();
+      event.stopPropagation();
+      dialogRef.current?.focus();
+    }
+  };
+
+  return createPortal(
+    <div
+      className="catalog-import-guard"
+      onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
+      onKeyDownCapture={handleKeyDown}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <section
+        ref={dialogRef}
+        className="catalog-import-guard__dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="catalog-import-guard-title"
+        aria-describedby="catalog-import-guard-description"
+        aria-busy="true"
+        tabIndex={-1}
+      >
+        <Loader2 className="catalog-import-guard__spinner" size={30} aria-hidden="true" />
+        <div>
+          <h2 id="catalog-import-guard-title">Importando catálogo</h2>
+          <div id="catalog-import-guard-description" role="status" aria-live="polite" aria-atomic="true">
+            <p>Estamos guardando tus productos de forma segura.</p>
+            {productCount && <p>{productCount} productos se están procesando.</p>}
+            <p>No cierres la aplicación, recargues la página ni cambies de sección hasta finalizar.</p>
+          </div>
+        </div>
+      </section>
+    </div>,
+    document.body
+  );
+}
 
 export default function NavigationGuard() {
   const hasItems = useActiveOrders((state) => (
@@ -9,6 +87,7 @@ export default function NavigationGuard() {
       : false
   ));
   const isBackupLoading = useAppStore((state) => state.isBackupLoading);
+  const catalogImportOperation = useCatalogImportOperation();
 
   useEffect(() => {
     const handleBeforeUnload = (e) => {
@@ -27,5 +106,5 @@ export default function NavigationGuard() {
     };
   }, [hasItems, isBackupLoading]);
 
-  return null; // Este componente no renderiza nada visual
+  return <CatalogImportOperationGuard operation={catalogImportOperation} />;
 }
