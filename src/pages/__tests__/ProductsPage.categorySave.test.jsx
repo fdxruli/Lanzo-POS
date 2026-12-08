@@ -15,7 +15,8 @@ const shared = vi.hoisted(() => ({
     confirmLocalCategoryInCloud: vi.fn(),
     deleteCategory: vi.fn(),
     getCategoryProductCounts: vi.fn(),
-    getProductById: vi.fn()
+    getProductById: vi.fn(),
+    toggleProductStatus: vi.fn()
   },
   broadcastDBChange: vi.fn(),
   showMessageModal: vi.fn(),
@@ -119,10 +120,19 @@ vi.mock('../../components/products/form-v2/ProductFormV2', async () => {
   };
 });
 vi.mock('../../components/products/ProductList', () => ({
-  default: function MockProductList({ onEdit, products = [], reviewOnly = false, historicalCostReview = false }) {
+  default: function MockProductList({ onEdit, onToggleStatus, canManageProducts, products = [], reviewOnly = false, historicalCostReview = false }) {
     return (
       <div>
-        {products.map((product) => <span key={product.id} data-testid="listed-product">{product.name}</span>)}
+        {products.map((product) => (
+          <div key={product.id}>
+            <span data-testid="listed-product">{product.name}</span>
+            {!reviewOnly && canManageProducts && (
+              <button type="button" onClick={() => onToggleStatus(product)}>
+                {product.isActive === false ? 'Activar' : 'Desactivar'} {product.name}
+              </button>
+            )}
+          </div>
+        ))}
         {reviewOnly && <span data-testid="product-review-mode">{historicalCostReview ? 'Costo histórico' : 'Solo lectura'}</span>}
         {!reviewOnly && (
           <>
@@ -138,6 +148,7 @@ vi.mock('../../components/products/ProductList', () => ({
 }));
 
 import ProductsPage from '../ProductsPage';
+import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 
 const PRO_LICENSE = {
   license_key: 'test-pro-license',
@@ -226,6 +237,7 @@ describe('ProductsPage category save flow', () => {
     shared.repository.deleteCategory.mockReset().mockResolvedValue({ success: true });
     shared.repository.getCategoryProductCounts.mockReset().mockResolvedValue({ source: 'local', complete: false, counts: {} });
     shared.repository.getProductById.mockReset();
+    shared.repository.toggleProductStatus.mockReset();
     shared.broadcastDBChange.mockReset();
     shared.showMessageModal.mockReset();
     shared.showConfirmModal.mockReset().mockResolvedValue(true);
@@ -964,5 +976,137 @@ describe('ProductsPage category save flow', () => {
       expect.objectContaining({ title: '¿Eliminar «Bebidas»?' })
     ));
     expect(shared.showConfirmModal.mock.calls[0][0]).not.toContain('0 productos');
+  });
+});
+
+describe('ProductsPage product status confirmation', () => {
+  const product = { id: 'venda-qa', name: 'Venda QA', isActive: true, stock: 9, serverVersion: 4 };
+  let assertCurrent;
+
+  beforeEach(() => {
+    shared.app = {
+      companyProfile: { business_type: [] }, licenseDetails: null,
+      initializeApp: vi.fn(), canAccess: vi.fn(() => true)
+    };
+    shared.actorAccess = { canAccessPermission: () => true };
+    shared.catalog = {
+      categories: [], menu: [product], filters: { productType: 'sellable', status: 'active', categoryId: null },
+      setFilters: vi.fn(), loadInitialProducts: vi.fn().mockResolvedValue(true),
+      refreshCategories: vi.fn().mockResolvedValue(true)
+    };
+    shared.stats = { adjustInventoryValue: vi.fn() };
+    shared.repository.toggleProductStatus.mockReset().mockResolvedValue({ success: true });
+    shared.broadcastDBChange.mockReset();
+    shared.showMessageModal.mockReset();
+    shared.showConfirmModal.mockReset().mockResolvedValue(true);
+    assertCurrent = vi.fn();
+    vi.spyOn(actorRuntimeController, 'capture').mockReturnValue({ assertCurrent });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const open = async () => {
+    renderPage('/productos?tab=list');
+    const button = await screen.findByRole('button', { name: 'Desactivar Venda QA' });
+    shared.catalog.loadInitialProducts.mockClear();
+    fireEvent.click(button);
+    return button;
+  };
+
+  it('does not write, refresh or broadcast after cancellation', async () => {
+    shared.showConfirmModal.mockResolvedValue(false);
+    await open();
+    await act(async () => {});
+    expect(shared.showConfirmModal).toHaveBeenCalledExactlyOnceWith(
+      'Dejará de aparecer en el punto de venta. Sus existencias se conservan y puedes reactivarlo después.',
+      expect.objectContaining({
+        title: '¿Desactivar «Venda QA»?', confirmButtonText: 'Desactivar',
+        cancelButtonText: 'Cancelar', initialFocus: 'cancel', cancelOnEscape: true,
+        resolveOnDismiss: true
+      })
+    );
+    expect(shared.repository.toggleProductStatus).not.toHaveBeenCalled();
+    expect(shared.catalog.loadInitialProducts).not.toHaveBeenCalled();
+    expect(shared.broadcastDBChange).not.toHaveBeenCalled();
+    expect(shared.showMessageModal).not.toHaveBeenCalled();
+  });
+
+  it('guards both confirmation and mutation against repeated clicks, and sends the explicit target', async () => {
+    const confirmation = createDeferred();
+    const mutation = createDeferred();
+    shared.showConfirmModal.mockReturnValue(confirmation.promise);
+    shared.repository.toggleProductStatus.mockReturnValue(mutation.promise);
+    const button = await open();
+    fireEvent.click(button);
+    expect(shared.showConfirmModal).toHaveBeenCalledOnce();
+    expect(shared.repository.toggleProductStatus).not.toHaveBeenCalled();
+
+    await act(async () => confirmation.resolve(true));
+    fireEvent.click(button);
+    expect(shared.repository.toggleProductStatus).toHaveBeenCalledExactlyOnceWith(product, false, { expectedVersion: 4 });
+    expect(shared.showMessageModal).not.toHaveBeenCalled();
+
+    await act(async () => mutation.resolve({ success: true }));
+    expect(shared.catalog.loadInitialProducts).toHaveBeenCalledOnce();
+    expect(shared.broadcastDBChange).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      action: 'product-status-changed', productId: product.id, isActive: false
+    }));
+    expect(shared.showMessageModal).toHaveBeenCalledExactlyOnceWith('Producto desactivado', null, { type: 'success' });
+    expect(product.stock).toBe(9);
+    expect(shared.stats.adjustInventoryValue).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a pending local change from confirmed synchronization', async () => {
+    shared.repository.toggleProductStatus.mockResolvedValue({ success: true, pending: true });
+    await open();
+    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalledExactlyOnceWith(
+      'Producto desactivado localmente. La sincronización está pendiente.', null, { type: 'warning' }
+    ));
+  });
+
+  it.each(['rejected result', 'exception'])('reports failure without success or broadcast (%s)', async (scenario) => {
+    if (scenario === 'exception') shared.repository.toggleProductStatus.mockRejectedValue(new Error('Cambio rechazado'));
+    else shared.repository.toggleProductStatus.mockResolvedValue({ success: false, message: 'Cambio rechazado' });
+    await open();
+    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalledExactlyOnceWith('Cambio rechazado', null, { type: 'error' }));
+    expect(shared.broadcastDBChange).not.toHaveBeenCalled();
+    expect(shared.catalog.loadInitialProducts).not.toHaveBeenCalled();
+  });
+
+  it('does not misreport a committed mutation if refreshing the list fails', async () => {
+    const confirmation = createDeferred();
+    shared.showConfirmModal.mockReturnValue(confirmation.promise);
+    await open();
+    shared.catalog.loadInitialProducts.mockRejectedValueOnce(new Error('Catálogo no disponible'));
+    await act(async () => confirmation.resolve(true));
+    expect(shared.repository.toggleProductStatus).toHaveBeenCalledOnce();
+    expect(shared.showMessageModal).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/Producto desactivado.*lista no pudo actualizarse/), null, { type: 'warning' }
+    );
+  });
+
+  it('does not write when the captured authorization changes while confirming', async () => {
+    const confirmation = createDeferred();
+    shared.showConfirmModal.mockReturnValue(confirmation.promise);
+    assertCurrent.mockImplementation(() => { throw new Error('Sesión cambiada'); });
+    await open();
+    await act(async () => confirmation.resolve(true));
+    expect(shared.repository.toggleProductStatus).not.toHaveBeenCalled();
+  });
+
+  it('reactivates directly without a new confirmation or success notification', async () => {
+    const inactive = { ...product, isActive: false };
+    shared.catalog.menu = [inactive];
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Activar Venda QA' }));
+    await waitFor(() => expect(shared.broadcastDBChange).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      productId: inactive.id, isActive: true
+    })));
+    expect(shared.repository.toggleProductStatus).toHaveBeenCalledExactlyOnceWith(inactive, true);
+    expect(shared.showConfirmModal).not.toHaveBeenCalled();
+    expect(shared.showMessageModal).not.toHaveBeenCalled();
   });
 });

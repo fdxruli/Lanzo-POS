@@ -1,6 +1,10 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import MessageModal from '../../components/common/MessageModal';
 import {
   beginCatalogImportOperationAfterConfirmation,
   getCatalogImportOperation,
@@ -93,5 +97,52 @@ describe('showConfirmModal import dismissal handling', () => {
     const canceled = showConfirmModal('Otra acción');
     useMessageStore.getState().options.onCancel();
     await expect(canceled).resolves.toBe(false);
+  });
+});
+
+describe('opt-in safe confirmation keyboard behavior', () => {
+  afterEach(() => {
+    cleanup();
+    useMessageStore.getState().hide();
+  });
+
+  const open = () => {
+    let pending;
+    act(() => {
+      pending = showConfirmModal('Sus existencias se conservan.', {
+        title: '¿Desactivar «Venda QA»?',
+        initialFocus: 'cancel', cancelOnEscape: true, resolveOnDismiss: true,
+        confirmButtonText: 'Desactivar', cancelButtonText: 'Cancelar'
+      });
+    });
+    return pending;
+  };
+
+  it.each(['Escape', 'Enter'])('starts on Cancelar and safely cancels with %s', async (key) => {
+    const user = userEvent.setup();
+    render(createElement(MessageModal));
+    const pending = open();
+    const cancel = screen.getByRole('button', { name: 'Cancelar' });
+    expect(screen.getByRole('alertdialog', { name: '¿Desactivar «Venda QA»?' })).toBeTruthy();
+    expect(document.activeElement).toBe(cancel);
+    await user.keyboard(`{${key}}`);
+    await expect(pending).resolves.toBe(false);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('allows explicit confirmation, keeps keyboard focus in the dialog and settles only once', async () => {
+    const user = userEvent.setup();
+    render(createElement(MessageModal));
+    const pending = open();
+    const confirm = screen.getByRole('button', { name: 'Desactivar' });
+    await user.tab();
+    expect(document.activeElement).toBe(confirm);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancelar' }));
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(confirm);
+    await user.keyboard('{Enter}');
+    await expect(pending).resolves.toBe(true);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });
