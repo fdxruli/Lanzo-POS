@@ -306,9 +306,28 @@ export default function ProductList({ products, categories = [], isLoading, onEd
     setSearchTerm('');
     setAppliedSearchTerm('');
     setSearchResults([]);
+    setSearchResultsIdentity(null);
+    setSearchConnection(null);
     setIsSearching(false);
     setHasSearchError(false);
+    // Clearing text keeps the applied pharmacy filters. If the applied text
+    // was already empty, explicitly restart that filter-only query because
+    // its previous request was invalidated without changing the term.
+    if (!appliedSearchTerm && hasSearchFilters) {
+      setSearchExecution((execution) => execution + 1);
+    }
     searchInput.current?.focus();
+  };
+
+  const handleSearchChange = (event) => {
+    const value = event.target.value;
+    if (!value.trim()) {
+      // Ignore repeated whitespace on an already empty input; do not restart
+      // a pharmacy-only query for every space typed.
+      if (searchTerm || appliedSearchTerm) handleClearSearch();
+      return;
+    }
+    setSearchTerm(value);
   };
 
   return (
@@ -338,7 +357,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                 aria-label="Buscar productos"
                 enterKeyHint="search"
                 value={searchTerm}
-                onChange={(event) => setSearchTerm(event.target.value)}
+                onChange={handleSearchChange}
               />
               {(searchTerm.length > 0 || isSearchMode) && (
                 <button
