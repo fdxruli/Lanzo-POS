@@ -2,6 +2,7 @@ name: Shared Terminal Actor Runtime Validation
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     branches:
       - main
     paths:
@@ -24,6 +25,10 @@ on:
       - '.github/workflows/shared-terminal-actor-runtime.yml'
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('lanzo-shared-terminal-actor-runtime-pr-{0}', github.event.pull_request.number) || format('lanzo-shared-terminal-actor-runtime-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -43,7 +48,7 @@ jobs:
       - name: Checkout current base branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
           fetch-depth: 1
       - name: Capture immutable base SHA
         id: resolve
@@ -205,7 +210,7 @@ jobs:
 
   full-suite-baseline:
     name: Full suite BASE repeated (observational)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
     needs:
       - resolve-pr-base
     env:
@@ -297,7 +302,7 @@ jobs:
 
   full-suite-candidate:
     name: Full suite CANDIDATE repeated (observational)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -385,7 +390,7 @@ jobs:
 
   differential-regression-gate:
     name: Differential repeated full-suite regression gate
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     needs:
       - full-suite-baseline
       - full-suite-candidate
@@ -394,6 +399,12 @@ jobs:
     outputs:
       evidence_artifact_id: ${{ steps.upload_differential_evidence.outputs.artifact-id }}
     steps:
+      - name: Require non-draft candidate for final comparison
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
+        run: |
+          echo "Full comparison deferred: mark this PR ready for review to run all final checks." >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Draft PR: full comparison not executed; not release-certified."
+          exit 1
       - name: Checkout exact candidate HEAD
         uses: actions/checkout@v4
         with:
@@ -439,7 +450,7 @@ jobs:
 
       - name: Upload differential evidence
         id: upload_differential_evidence
-        if: always()
+        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
         uses: actions/upload-artifact@v4
         with:
           name: shared-terminal-full-suite-differential
