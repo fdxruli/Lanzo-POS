@@ -72,6 +72,13 @@ vi.mock('../../common/LazyImage', () => ({ default: () => <div /> }));
 vi.mock('../WasteModal', () => ({ default: () => null }));
 vi.mock('../ProductCloudSyncIndicators', () => ({ default: () => null }));
 
+const chooseNewMedicineBatch = async () => {
+  const picker = await screen.findByLabelText('Lote');
+  await waitFor(() => expect(picker).toBeEnabled());
+  const option = screen.getByRole('option', { name: 'Registrar lote nuevo' });
+  fireEvent.change(picker, { target: { value: option.value } });
+};
+
 const freeLicense = {
   license_key: 'LANZO-FREE-PHARMACY-UI', plan_code: 'free_trial',
   valid: true, max_devices: 1, device_role: 'admin',
@@ -109,6 +116,7 @@ describe('Free/Local pharmacy receipt from the product action', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '＋ Recibir medicamento' }));
     expect(await screen.findByRole('dialog', { name: 'Recepción de medicamento' })).toBeInTheDocument();
+    await chooseNewMedicineBatch();
     fireEvent.change(screen.getByLabelText(/Cantidad a recibir/i), { target: { value: '10' } });
     fireEvent.change(screen.getByLabelText(/Lote del fabricante/i), { target: { value: 'VI-UI-LOT-001' } });
     fireEvent.change(screen.getByLabelText(/Caducidad del lote/i), { target: { value: '2027-12-31' } });
@@ -144,7 +152,8 @@ describe('Free/Local pharmacy receipt from the product action', () => {
     fireEvent.click(screen.getByRole('button', { name: '＋ Recibir medicamento' }));
     await screen.findByRole('dialog', { name: 'Recepción de medicamento' });
     const batchPicker = await screen.findByLabelText('Lote');
-    expect(screen.getByRole('option', { name: /VI-UI-EMPTY-001/ })).toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: /VI-UI-EMPTY-001/ })).toBeInTheDocument();
+    expect(batchPicker).toHaveValue('');
     fireEvent.change(batchPicker, { target: { value: 'empty-ui-batch' } });
     fireEvent.change(screen.getByLabelText(/Cantidad a recibir/i), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText(/^Proveedor/i), { target: { value: 'Distribuidora QA' } });
@@ -158,6 +167,73 @@ describe('Free/Local pharmacy receipt from the product action', () => {
     expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(1);
   });
 
+  it('requires an explicit destination for a single lot, creates a different lot and restocks only the chosen existing lot', async () => {
+    const original = {
+      id: 'existing-ui-batch', productId: 'medicine-vi', stock: 6, isActive: true,
+      manufacturerBatchId: 'VI-UI-OLD', expiryDate: '2027-06-30'
+    };
+    await db.table(STORES.PRODUCT_BATCHES).put(original);
+    await db.table(STORES.MENU).update('medicine-vi', { stock: 6 });
+    const openReceipt = async () => {
+      const product = await db.table(STORES.MENU).get('medicine-vi');
+      render(<ProductList products={[product]} categories={[]} isLoading={false} />);
+      fireEvent.click(screen.getByRole('button', { name: '＋ Recibir medicamento' }));
+      const picker = await screen.findByLabelText('Lote');
+      await screen.findByRole('option', { name: /VI-UI-OLD.*2027-06-30/ });
+      expect(picker).toHaveValue('');
+      return picker;
+    };
+    const fillReceipt = (quantity, reference) => {
+      fireEvent.change(screen.getByLabelText(/Cantidad a recibir/i), { target: { value: quantity } });
+      fireEvent.change(screen.getByLabelText(/^Proveedor/i), { target: { value: 'Distribuidora QA' } });
+      fireEvent.change(screen.getByLabelText(/Referencia del comprobante/i), { target: { value: reference } });
+    };
+    const batches = db.table(STORES.PRODUCT_BATCHES);
+    const events = db.table(STORES.INVENTORY_EVENTS);
+    await openReceipt();
+    fillReceipt('4', 'FAC-UI-NEW');
+    const confirm = screen.getByRole('button', { name: 'Confirmar recepción' });
+    expect(confirm).toBeDisabled();
+    expect(screen.queryByLabelText(/Lote del fabricante/i)).not.toBeInTheDocument();
+    fireEvent.submit(screen.getByRole('dialog', { name: 'Recepción de medicamento' }));
+    expect(screen.getByText('Elige un lote existente o un lote nuevo antes de confirmar la recepción.')).toBeInTheDocument();
+    expect(await batches.get(original.id)).toMatchObject(original);
+    expect(await events.count()).toBe(0);
+    expect((await db.table(STORES.MENU).get('medicine-vi')).stock).toBe(6);
+
+    await chooseNewMedicineBatch();
+    fireEvent.change(screen.getByLabelText(/Lote del fabricante/i), { target: { value: 'VI-UI-NEW' } });
+    fireEvent.change(screen.getByLabelText(/Caducidad del lote/i), { target: { value: '2027-12-31' } });
+    fireEvent.click(confirm);
+    await waitFor(async () => {
+      expect(await db.table(STORES.MENU).get('medicine-vi')).toMatchObject({ stock: 10 });
+    });
+    expect(await batches.get(original.id)).toMatchObject(original);
+    const newBatch = await batches.where('productId').equals('medicine-vi').toArray();
+    expect(newBatch).toHaveLength(2);
+    expect(newBatch.find((batch) => batch.manufacturerBatchId === 'VI-UI-NEW'))
+      .toMatchObject({ stock: 4, expiryDate: '2027-12-31' });
+    expect(await events.count()).toBe(1);
+
+    cleanup();
+    const picker = await openReceipt();
+    fireEvent.change(picker, { target: { value: original.id } });
+    expect(screen.getByText(/Lote de destino:/)).toHaveTextContent('VI-UI-OLD');
+    expect(screen.getByText(/Lote de destino:/)).toHaveTextContent('2027-06-30');
+    expect(screen.queryByLabelText(/Caducidad del lote/i)).not.toBeInTheDocument();
+    fillReceipt('3', 'FAC-UI-EXISTING');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar recepción' }));
+    await waitFor(async () => {
+      expect(await db.table(STORES.MENU).get('medicine-vi')).toMatchObject({ stock: 13 });
+    });
+    expect(await batches.get(original.id)).toMatchObject({ ...original, stock: 9 });
+    const finalBatches = await batches.where('productId').equals('medicine-vi').toArray();
+    expect(finalBatches).toHaveLength(2);
+    expect(finalBatches.find((batch) => batch.manufacturerBatchId === 'VI-UI-NEW'))
+      .toMatchObject({ stock: 4, expiryDate: '2027-12-31' });
+    expect(await events.count()).toBe(2);
+  });
+
   it('requires receipt documents for medicine while leaving general-product supplier optional', async () => {
     render(<ProductList products={[{
       id: 'medicine-vi', name: 'Medicamento VI', stock: 0, trackStock: true, isActive: true,
@@ -169,6 +245,7 @@ describe('Free/Local pharmacy receipt from the product action', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '＋ Recibir medicamento' }));
     await screen.findByRole('dialog', { name: 'Recepción de medicamento' });
+    await chooseNewMedicineBatch();
     expect(screen.getByLabelText(/^Proveedor/i)).toBeRequired();
     expect(screen.getByLabelText(/Lote del fabricante/i)).toBeRequired();
     expect(screen.getByLabelText(/Caducidad del lote/i)).toBeRequired();
@@ -324,6 +401,7 @@ describe('Cloud pharmacy receipt history', () => {
         lastSyncedAt: '2026-11-19T12:00:00.000Z', pendingOperationId: null
       });
     });
+    await chooseNewMedicineBatch();
     await waitFor(() => expect(confirm).toBeEnabled());
     expect(screen.queryByText(/aún no está disponible en Nube/)).not.toBeInTheDocument();
   });
@@ -349,6 +427,7 @@ describe('Cloud pharmacy receipt history', () => {
     render(view('A'));
 
     const confirm = await screen.findByRole('button', { name: 'Confirmar recepción' });
+    await chooseNewMedicineBatch();
     await waitFor(() => expect(confirm).toBeEnabled());
     expect(await screen.findByText(/No se pudo actualizar el historial Cloud/)).toBeInTheDocument();
     expect(screen.queryByText(/aún no está disponible en Nube/)).not.toBeInTheDocument();
