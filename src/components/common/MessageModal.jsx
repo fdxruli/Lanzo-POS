@@ -1,5 +1,5 @@
 // src/components/common/MessageModal.jsx
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useMessageStore } from '../../store/useMessageStore';
 import './MessageModal.css';
 
@@ -9,6 +9,20 @@ export default function MessageModal() {
   // --- ESTADO LOCAL PARA EL TOAST DE ALERTA Y ANIMACIÓN ---
   const [toastMsg, setToastMsg] = useState(null);
   const [showShake, setShowShake] = useState(false);
+  const cancelRef = useRef(null);
+  const confirmRef = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!isOpen || typeof onConfirm !== 'function' || options.initialFocus !== 'cancel' || options.showCancel === false) return;
+    const previous = document.activeElement;
+    const cancel = cancelRef.current;
+    cancel?.focus();
+    return () => {
+      if (previous?.isConnected && (document.activeElement === cancel || document.activeElement === document.body)) {
+        previous.focus();
+      }
+    };
+  }, [isOpen, onConfirm, options.initialFocus, options.showCancel]);
 
   if (!isOpen) {
     return null;
@@ -39,6 +53,20 @@ export default function MessageModal() {
     if (options.onCancel) options.onCancel();
   };
 
+  const handleDialogKeyDown = (event) => {
+    if (!confirmMode || !showCancel || !options.cancelOnEscape) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      handleCancel();
+    } else if (event.key === 'Tab' && !options.extraButton) {
+      // Keep focus inside the opt-in two-action confirmation.
+      event.preventDefault();
+      const next = document.activeElement === cancelRef.current ? confirmRef.current : cancelRef.current;
+      next?.focus();
+    }
+  };
+
   const handleExtraAction = () => {
     hide();
     if (options.extraButton?.action) options.extraButton.action();
@@ -65,8 +93,16 @@ export default function MessageModal() {
       style={{ display: 'flex' }}
       onClick={handleBackdropClick} 
     >
-      <div className={`ui-modal__content ui-modal__content--sm ${showShake ? 'shake-animation' : ''}`} onClick={(e) => e.stopPropagation()}>
-        <h2 className={`ui-modal__title ${options.type || ''}`}>
+      <div
+        className={`ui-modal__content ui-modal__content--sm ${showShake ? 'shake-animation' : ''}`}
+        role={options.cancelOnEscape ? 'alertdialog' : undefined}
+        aria-modal={options.cancelOnEscape ? true : undefined}
+        aria-labelledby={options.cancelOnEscape ? 'message-modal-title' : undefined}
+        aria-describedby={options.cancelOnEscape ? 'modal-message' : undefined}
+        onKeyDownCapture={handleDialogKeyDown}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 id="message-modal-title" className={`ui-modal__title ${options.type || ''}`}>
             {options.title || 'Mensaje'}
         </h2>
         
@@ -83,12 +119,12 @@ export default function MessageModal() {
 
           {confirmMode ? (
             <>
-              <button type="button" className="ui-button ui-button--primary btn-confirm" onClick={handleConfirm}>
+              <button ref={confirmRef} type="button" className="ui-button ui-button--primary btn-confirm" onClick={handleConfirm}>
                 {options.confirmButtonText || 'Sí, continuar'}
               </button>
 
               {showCancel && (
-                <button type="button" className="ui-button ui-button--ghost btn-cancel" onClick={handleCancel}>
+                <button ref={cancelRef} type="button" className="ui-button ui-button--ghost btn-cancel" onClick={handleCancel}>
                   {options.cancelButtonText || 'Cancelar'}
                 </button>
               )}

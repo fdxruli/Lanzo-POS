@@ -191,6 +191,11 @@ export default function ProductsPage() {
     const [productFormDraftValues, setProductFormDraftValues] = useState(() => productFormDraft?.values || null);
     const [isProductFormDirty, setIsProductFormDirty] = useState(() => Boolean(productFormDraft));
     const [isLoading, setIsLoading] = useState(false);
+    const productStatusOperationRef = useRef(null);
+
+    useEffect(() => () => {
+        productStatusOperationRef.current?.abort();
+    }, []);
     const [showCategoryModal, setShowCategoryModal] = useState(false);
     const [selectNewCategoryOnCreate, setSelectNewCategoryOnCreate] = useState(false);
     const [selectedBatchProductId, setSelectedBatchProductId] = useState(null);
@@ -1015,25 +1020,97 @@ export default function ProductsPage() {
     };
 
     const handleToggleStatus = async (product) => {
-        setIsLoading(true);
+        if (!canManageProducts || !product?.id || productStatusOperationRef.current) return;
+
+        const operation = new AbortController();
+        productStatusOperationRef.current = operation;
+        const deactivating = product.isActive !== false;
+        let loading = false;
+
         try {
-            const result = await productRepository.toggleProductStatus(product);
-            if (result?.success) {
-                await refreshData();
-                broadcastDBChange({
-                    action: 'product-status-changed',
-                    productId: product.id,
-                    isActive: !(product.isActive !== false),
-                    timestamp: Date.now()
-                });
-            } else {
+            // Bind the confirmation to the actor and the explicit requested state.
+            const actorHandle = deactivating ? actorRuntimeController.capture('products') : null;
+            if (deactivating) {
+                const confirmed = await showConfirmModal(
+                    'Dejará de aparecer en el punto de venta. Sus existencias se conservan y puedes reactivarlo después.',
+                    {
+                        title: `¿Desactivar «${product.name || 'producto'}»?`,
+                        confirmButtonText: 'Desactivar',
+                        cancelButtonText: 'Cancelar',
+                        initialFocus: 'cancel',
+                        cancelOnEscape: true,
+                        resolveOnDismiss: true,
+                        signal: operation.signal
+                    }
+                );
+                if (!confirmed || operation.signal.aborted) return;
+                actorHandle.assertCurrent('products');
+            }
+
+            setIsLoading(true);
+            loading = true;
+            const result = deactivating
+                ? await productRepository.toggleProductStatus(product, false, { expectedVersion: product.serverVersion })
+                : await productRepository.toggleProductStatus(product, true);
+            if (operation.signal.aborted) return;
+            // Do not present the previous actor's result in a different session.
+            if (actorHandle) {
+                try {
+                    actorHandle.assertCurrent('products');
+                } catch {
+                    return;
+                }
+            }
+            if (!result?.success) {
                 handleActionableError(result);
+                return;
+            }
+
+            let refreshFailed = false;
+            try {
+                refreshFailed = await refreshData() === false;
+            } catch (refreshError) {
+                if (!deactivating) throw refreshError;
+                refreshFailed = true;
+                Logger.warn('[Products] El estado se guardó, pero la lista local no se actualizó:', refreshError);
+            }
+
+            if (operation.signal.aborted) return;
+            if (actorHandle) {
+                try {
+                    actorHandle.assertCurrent('products');
+                } catch {
+                    return;
+                }
+            }
+            broadcastDBChange({
+                action: 'product-status-changed',
+                productId: product.id,
+                isActive: !deactivating,
+                timestamp: Date.now()
+            });
+
+            if (deactivating) {
+                let message = result.pending
+                    ? 'Producto desactivado localmente. La sincronización está pendiente.'
+                    : 'Producto desactivado';
+                if (refreshFailed) {
+                    message += '. La lista no pudo actualizarse; actualiza el catálogo antes de repetir la operación.';
+                }
+                showMessageModal(message, null, {
+                    type: result.pending || refreshFailed ? 'warning' : 'success'
+                });
             }
         } catch (error) {
-            Logger.error(error);
-            showMessageModal(error?.message || 'Error al cambiar estado');
+            if (!operation.signal.aborted) {
+                Logger.error(error);
+                handleActionableError(error);
+            }
         } finally {
-            setIsLoading(false);
+            if (productStatusOperationRef.current === operation) {
+                productStatusOperationRef.current = null;
+            }
+            if (loading && !operation.signal.aborted) setIsLoading(false);
         }
     };
 
