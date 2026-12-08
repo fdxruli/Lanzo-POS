@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
   actor: null,
+  activeLicense: 'license-test',
   recoveryPending: false,
   records: new Map(),
   get: vi.fn(),
@@ -10,6 +11,7 @@ const harness = vi.hoisted(() => ({
   reportStructuralError: vi.fn()
 }));
 
+vi.mock('../../../store/useAppStore', () => ({ useAppStore: { getState: () => ({ licenseDetails: { license_key: harness.activeLicense } }) } }));
 vi.mock('../../Logger', () => ({ default: { warn: vi.fn(), log: vi.fn() } }));
 vi.mock('../../sync/syncDexieBootstrap', () => ({}));
 vi.mock('../../db/dexie', () => ({
@@ -62,6 +64,7 @@ beforeEach(async () => {
     tenant: { opaqueId: 'tenant-a' }, deviceRef: 'device-a', permissions: ['*']
   };
   harness.recoveryPending = false;
+  harness.activeLicense = licenseKey;
   harness.records.clear();
   harness.isOpen.mockReturnValue(true);
   harness.ensureReady.mockResolvedValue(undefined);
@@ -159,6 +162,8 @@ describe('customer directory diagnostic (read-only)', () => {
   ])('does not inherit a checkpoint across authority changes: %j', async (changes) => {
     harness.actor = { ...harness.actor, ...changes };
     expect(await readStatus()).toBe('unverified');
+    expect(await customerMigrationService.getCloudDirectoryStatus('other-license')).toBe('error');
+    harness.activeLicense = 'other-license';
     expect(await customerMigrationService.getCloudDirectoryStatus('other-license')).toBe('unverified');
   });
 
