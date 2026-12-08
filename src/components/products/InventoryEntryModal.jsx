@@ -23,6 +23,7 @@ const timestampLabel = (value, timezone) => {
   });
 };
 const day = (value) => String(value || '').slice(0, 10);
+const NEW_MEDICINE_BATCH = '__new_medicine_batch__';
 const toReceiptView = (item, cloud = false) => {
   const movement = item.synced && !item.rejectionCode && item.syncDisposition === 'cloud_authoritative'
     ? item.cloudResult?.inventory_movement : null;
@@ -67,7 +68,8 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
   const [occurredAt, setOccurredAt] = useState(() => formatBusinessDateTimeInput(new Date(), receiptTimezone));
   const [batches, setBatches] = useState([]);
   const [archivedBatches, setArchivedBatches] = useState([]);
-  const [batchId, setBatchId] = useState('');
+  const [batchSelection, setBatchSelection] = useState('');
+  const [loadedBatchScope, setLoadedBatchScope] = useState(null);
   const [manufacturerBatchId, setManufacturerBatchId] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
   const [documentType, setDocumentType] = useState('factura');
@@ -123,7 +125,15 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
   const unit = resolveProductSaleUnit(product) || 'pza';
   const batchManaged = product?.batchManagement?.enabled === true;
   const productExpirationMode = product?.expirationMode || product?.expiration_mode || 'NONE';
+  const batchScope = useMemo(() => ({ productId, batchManaged, medicine, productExpirationMode }),
+    [productId, batchManaged, medicine, productExpirationMode]);
+  const batchId = medicine && batchSelection === NEW_MEDICINE_BATCH ? '' : batchSelection;
   const selectedBatch = batches.find((batch) => batch.id === batchId);
+  const medicineBatchReady = loadedBatchScope === batchScope;
+  const medicineDestinationPending = medicine && batchManaged && (
+    !medicineBatchReady || !batchSelection || (batchSelection !== NEW_MEDICINE_BATCH && !selectedBatch)
+  );
+  const newBatchChosen = medicine ? medicineBatchReady && batchSelection === NEW_MEDICINE_BATCH : !batchId;
   const nextStock = useMemo(
     () => Number(product?.stock || 0) + (Number(quantity) || 0),
     [product?.stock, quantity]
@@ -135,8 +145,13 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
 
   useEffect(() => {
     let active = true;
+    if (medicine) {
+      setBatchSelection('');
+      setBatches([]);
+      setArchivedBatches([]);
+    }
     if (batchManaged) {
-      db.table(STORES.PRODUCT_BATCHES).where('productId').equals(product.id).toArray()
+      db.table(STORES.PRODUCT_BATCHES).where('productId').equals(productId).toArray()
         .then((items) => {
           if (!active) return;
           const expiryProduct = { expirationMode: productExpirationMode };
@@ -145,12 +160,13 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
           setArchivedBatches(items.filter((item) => isBatchArchived(item)
             || (medicine && isBatchExpiredForSale(item, expiryProduct))));
           setBatches(usable);
-          if (usable.length === 1) setBatchId(usable[0].id);
+          if (!medicine && usable.length === 1) setBatchSelection(usable[0].id);
+          setLoadedBatchScope(batchScope);
         })
         .catch(() => { if (active) setError('No se pudieron consultar los lotes.'); });
     }
     return () => { active = false; };
-  }, [batchManaged, medicine, product?.id, productExpirationMode]);
+  }, [batchScope, batchManaged, medicine, productId, productExpirationMode]);
 
   useEffect(() => {
     if (!loadCloudHistory) return;
@@ -177,6 +193,10 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
   const submit = async (event) => {
     event.preventDefault();
     if (submittingRef.current || blocked || pendingCloudReceipt || confirmedSubmission || legacyReview) return;
+    if (medicineDestinationPending) {
+      setError('Elige un lote existente o un lote nuevo antes de confirmar la recepción.');
+      return;
+    }
     submittingRef.current = true;
     setSaving(true);
     setError('');
@@ -251,19 +271,28 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
           </div>
           {batchManaged && <div className="form-group">
             <label htmlFor="inventory-entry-batch">Lote</label>
-            <select id="inventory-entry-batch" value={batchId} onChange={(event) => setBatchId(event.target.value)}>
-              <option value="">Registrar lote nuevo</option>
-              {batches.map((batch) => (
+            <select id="inventory-entry-batch"
+              value={medicine && !medicineBatchReady ? '' : batchSelection}
+              onChange={(event) => setBatchSelection(event.target.value)}
+              required={medicine} disabled={medicine && (!medicineBatchReady || saving)}>
+              {medicine && <option value="">Selecciona el lote de destino</option>}
+              <option value={medicine ? NEW_MEDICINE_BATCH : ''}>Registrar lote nuevo</option>
+              {(!medicine || medicineBatchReady ? batches : []).map((batch) => (
                 <option key={batch.id} value={batch.id}>
                   {batch.manufacturerBatchId || batch.sku || batch.id} · {day(batch.expiryDate) || 'Sin caducidad'} · {batch.stock ?? 0} {unit}
                 </option>
               ))}
             </select>
+            {medicine && <small>Elige un lote nuevo o uno existente. Verifica el número de lote y su caducidad.</small>}
+            {medicine && medicineBatchReady && selectedBatch && <p>
+              Lote de destino: <strong>{selectedBatch.manufacturerBatchId || 'Sin número de lote'}</strong>
+              {' · '}Caducidad: <strong>{day(selectedBatch.expiryDate) || 'Sin caducidad'}</strong>
+            </p>}
           </div>}
           {medicine && archivedBatches.length > 0 && <div className="ui-alert ui-alert--info" role="status">
             {archivedBatches.length} lote(s) archivado(s) o vencido(s) no disponible(s) para recepción. Revisa Lotes / historial antes de registrar uno nuevo con la misma identidad.
           </div>}
-          {batchManaged && !batchId && (medicine || product?.expirationMode === 'STRICT') && <>
+          {batchManaged && newBatchChosen && (medicine || product?.expirationMode === 'STRICT') && <>
             <div className="form-group"><label htmlFor="inventory-entry-manufacturer">Lote del fabricante *</label>
               <input id="inventory-entry-manufacturer" value={manufacturerBatchId}
                 onChange={(event) => setManufacturerBatchId(event.target.value)} required /></div>
@@ -346,7 +375,7 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
                 setError(inventoryEntryErrors[cause?.code] || 'No se pudo verificar la recepción. Intenta de nuevo.');
               }
               finally { setSaving(false); }
-            }}>Verificar recepción</button> : <button type="submit" className="ui-button ui-button--primary" disabled={saving || blocked || confirmedSubmission || legacyReview}>
+            }}>Verificar recepción</button> : <button type="submit" className="ui-button ui-button--primary" disabled={saving || blocked || confirmedSubmission || legacyReview || medicineDestinationPending}>
             {saving ? 'Guardando…' : medicine ? 'Confirmar recepción' : 'Agregar existencia'}
           </button>}
         </div>
