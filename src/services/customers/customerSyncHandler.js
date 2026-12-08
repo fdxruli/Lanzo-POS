@@ -280,6 +280,12 @@ export const customerSyncHandler = {
       syncDeferred
     });
     syncDeferred = syncDeferred || recoveryComplete === false;
+    // A directory can become confirmed even when the recovery delta is empty.
+    // Notify after the durable marker is committed, not just after row writes.
+    if (recoveryComplete === true) {
+      assertCustomerReadContext(licenseKey, actorHandle);
+      notifyCustomersChanged();
+    }
 
     return { applied, latestChangeSeq: sinceChangeSeq, syncDeferred };
   },

@@ -6,10 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
   actor: null,
+  licenseKey: 'license-test',
   customers: [],
   laboratoryRows: [],
   listLaboratories: vi.fn(async () => harness.laboratoryRows),
-  cloudCustomerSnapshotComplete: true,
+  cloudCustomerDirectoryStatus: 'confirmed',
+  readCloudCustomerDirectory: vi.fn(async () => harness.cloudCustomerDirectoryStatus),
   historyRequests: [],
   getOverviewReport: vi.fn(),
   getSalesFinalHistory: vi.fn(),
@@ -34,14 +36,14 @@ vi.mock('../../services/database', () => ({
 }));
 vi.mock('../../services/customers/customerMigrationService', () => ({
   customerMigrationService: {
-    hasCompleteCloudDirectorySnapshot: vi.fn(async () => harness.cloudCustomerSnapshotComplete)
+    getCloudDirectoryStatus: harness.readCloudCustomerDirectory
   }
 }));
 vi.mock('../../services/pharmacy/laboratoryRepository', () => ({
   laboratoryRepository: { list: harness.listLaboratories }
 }));
 vi.mock('../../store/useAppStore', () => ({
-  useAppStore: (selector) => selector({ licenseDetails: { license_key: 'license-test' }, companyProfile: {} })
+  useAppStore: (selector) => selector({ licenseDetails: { license_key: harness.licenseKey }, companyProfile: {} })
 }));
 vi.mock('../../services/db/reporting', () => ({
   reportingService: { getDashboardReport: vi.fn(async () => ({ sales: [], wasteLogs: [], menu: [] })) }
@@ -69,7 +71,16 @@ vi.mock('../../store/useInventoryCatalogStore', () => ({
   useInventoryCatalogStore: (selector) => selector({ menu: [] })
 }));
 
-vi.mock('../../components/dashboard/StatsGrid', () => ({ default: () => null }));
+vi.mock('../../components/dashboard/StatsGrid', () => ({
+  default: ({ customerOptions, customerId, onCustomerChange, customerFilterDisabledReason }) => (
+    <select aria-label="Cliente local para estadísticas" value={customerId || ''}
+      disabled={Boolean(customerFilterDisabledReason)}
+      onChange={(event) => onCustomerChange(event.target.value || null)}>
+      <option value="">Todos los clientes</option>
+      {customerOptions.map((customer) => <option key={customer.id} value={String(customer.id)}>{customer.name}</option>)}
+    </select>
+  )
+}));
 vi.mock('../../components/dashboard/CloudFinalStatsGrid', () => ({
   default: ({ creditHistoryReport, reportData, scope, period, onPeriodChange, customers, customerId, onCustomerChange, customerFilterDisabledReason, isLoading }) => (
     <div>
@@ -172,13 +183,15 @@ const expectExactReportRange = (request) => {
 beforeEach(() => {
   vi.clearAllMocks();
   harness.useRealHistory = false;
+  harness.licenseKey = 'license-test';
   harness.customers = [
     { id: 'customer-a', name: 'Cliente A' },
     { id: 'customer-b', name: 'Cliente B' }
   ];
   harness.laboratoryRows = [];
   harness.listLaboratories.mockImplementation(async () => harness.laboratoryRows);
-  harness.cloudCustomerSnapshotComplete = true;
+  harness.cloudCustomerDirectoryStatus = 'confirmed';
+  harness.readCloudCustomerDirectory.mockImplementation(async () => harness.cloudCustomerDirectoryStatus);
   harness.historyRequests = [];
   harness.reportMode = { cloudSalesFinal: true, cloudReports: true, online: true };
   harness.features = { activeRubros: [], hasWaste: false };
@@ -386,7 +399,10 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     const actor = { status: 'granted', actorType: 'staff', actorId: 'staff-a', sessionId: 'session-a', permissions: ['reports', 'customers'] };
     renderDashboard(actor);
     const customerSelect = await screen.findByRole('combobox', { name: 'Cliente para estadísticas' });
-    await waitFor(() => expect(customerSelect).toHaveValue(''));
+    await waitFor(() => expect(customerSelect).toBeEnabled());
+    expect(customerSelect).toHaveValue('');
+    expect(screen.getByRole('option', { name: 'Cliente A' })).toBeInTheDocument();
+    expect(screen.queryByText(/filtro por cliente está temporalmente deshabilitado/i)).not.toBeInTheDocument();
     harness.getOverviewReport.mockImplementation(async (filters) => overviewFor(filters));
 
     fireEvent.change(customerSelect, { target: { value: 'customer-a' } });
@@ -420,20 +436,91 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     const customerSelect = await screen.findByRole('combobox', { name: 'Cliente para estadísticas' });
     expect(customerSelect).toBeDisabled();
     expect(screen.getByText(/no tiene permiso para consultar el directorio de clientes/i)).toBeVisible();
+    expect(harness.readCloudCustomerDirectory).not.toHaveBeenCalled();
     expect(customerSelect.querySelectorAll('option')).toHaveLength(1);
     await waitFor(() => expect(harness.getOverviewReport).toHaveBeenCalled());
     expect(harness.getOverviewReport.mock.calls.every(([filters]) => filters.customerId === null && filters.scope === 'mine')).toBe(true);
   });
 
   it('keeps the Cloud customer selector unavailable while the local directory is only a partial snapshot', async () => {
-    harness.cloudCustomerSnapshotComplete = false;
+    harness.cloudCustomerDirectoryStatus = 'incomplete';
     const actor = { status: 'granted', actorType: 'staff', actorId: 'staff-a', sessionId: 'session-a', permissions: ['reports', 'customers'] };
     renderDashboard(actor);
 
     const customerSelect = await screen.findByRole('combobox', { name: 'Cliente para estadísticas' });
     expect(customerSelect).toBeDisabled();
-    expect(screen.getByText(/sincronización completa/i)).toBeVisible();
+    await waitFor(() => expect(screen.getByText(/El directorio de clientes está incompleto/)).toBeVisible());
+    expect(screen.getByText(/Esto no afecta los totales oficiales del negocio/)).toBeVisible();
+    await waitFor(() => expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('20'));
+    expect(harness.getOverviewReport.mock.calls.every(([filters]) => filters.customerId === null)).toBe(true);
     expect(customerSelect.querySelectorAll('option')).toHaveLength(1);
+  });
+
+  it.each([
+    ['unverified', /Todavía no se ha confirmado el directorio de clientes/],
+    ['error', /No se pudo consultar el directorio de clientes/],
+    ['stale', /El directorio de clientes requiere una actualización/]
+  ])('shows a specific directory diagnostic for %s without invalidating business totals', async (status, message) => {
+    harness.cloudCustomerDirectoryStatus = status;
+    renderDashboard({ status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] });
+    await waitFor(() => expect(screen.getByText(message)).toBeVisible());
+    const select = screen.getByRole('combobox', { name: 'Cliente para estadísticas' });
+    expect(select).toBeDisabled();
+    expect(select.querySelectorAll('option')).toHaveLength(1);
+    await waitFor(() => expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('20'));
+    expect(harness.getOverviewReport.mock.calls.every(([filters]) => filters.customerId === null)).toBe(true);
+  });
+
+  it('discards a late directory response from the previous session and business', async () => {
+    const first = { status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'], generation: 1 };
+    let resolveOld;
+    harness.readCloudCustomerDirectory.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
+    const view = renderDashboard(first);
+    await waitFor(() => expect(resolveOld).toBeTypeOf('function'));
+    harness.actor = { ...first, sessionId: 'session-b', generation: 2, tenant: { opaqueId: 'tenant-b' } };
+    harness.licenseKey = 'license-b';
+    harness.customers = [{ id: 'customer-c', name: 'Cliente C' }];
+    harness.cloudCustomerDirectoryStatus = 'unverified';
+    view.rerender(<MemoryRouter initialEntries={['/ventas?tab=stats']}><DashboardPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByText(/Todavía no se ha confirmado el directorio de clientes/)).toBeVisible());
+    await act(async () => resolveOld('confirmed'));
+    expect(screen.getByRole('combobox', { name: 'Cliente para estadísticas' })).toBeDisabled();
+    expect(screen.queryByRole('option', { name: 'Cliente A' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Cliente C' })).not.toBeInTheDocument();
+    expect(harness.readCloudCustomerDirectory).toHaveBeenLastCalledWith('license-b');
+    harness.cloudCustomerDirectoryStatus = 'confirmed';
+    await act(async () => window.dispatchEvent(new Event('lanzo:customers-sync-updated')));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Cliente para estadísticas' })).toBeEnabled());
+    expect(screen.getByRole('option', { name: 'Cliente C' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Cliente A' })).not.toBeInTheDocument();
+  });
+
+  it('resets a selected customer when the directory loses confirmation', async () => {
+    renderDashboard({ status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] });
+    const select = screen.getByRole('combobox', { name: 'Cliente para estadísticas' });
+    await waitFor(() => expect(select).toBeEnabled());
+    fireEvent.change(select, { target: { value: 'customer-a' } });
+    await waitFor(() => expect(screen.getByTestId('stats-customer')).toHaveTextContent('customer-a'));
+    harness.cloudCustomerDirectoryStatus = 'error';
+    await act(async () => window.dispatchEvent(new Event('lanzo:customers-sync-updated')));
+    await waitFor(() => expect(screen.getByTestId('stats-customer')).toHaveTextContent('all'));
+    expect(select).toBeDisabled();
+    await waitFor(() => expect(harness.getOverviewReport.mock.calls.at(-1)[0].customerId).toBeNull());
+    harness.cloudCustomerDirectoryStatus = 'confirmed';
+    await act(async () => window.dispatchEvent(new Event('lanzo:customers-sync-updated')));
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(select).toHaveValue('');
+  });
+
+  it('keeps the local selector independent of Cloud directory metadata', async () => {
+    harness.reportMode = { mode: 'local', cloudSalesFinal: false, cloudReports: false, online: true };
+    harness.cloudCustomerDirectoryStatus = 'error';
+    renderDashboard({ status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] });
+    const select = await screen.findByRole('combobox', { name: 'Cliente local para estadísticas' });
+    await waitFor(() => expect(select).toBeEnabled());
+    fireEvent.change(select, { target: { value: 'customer-a' } });
+    expect(select).toHaveValue('customer-a');
+    expect(harness.readCloudCustomerDirectory).not.toHaveBeenCalled();
   });
 
   it('keeps All customers available but disables Cloud filtering while offline', async () => {
@@ -446,6 +533,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
       expect(customerSelect).toBeDisabled();
       expect(screen.getByRole('option', { name: 'Todos los clientes' })).toBeInTheDocument();
       expect(screen.getByText(/conéctate para confirmar el directorio cloud/i)).toBeVisible();
+      expect(harness.readCloudCustomerDirectory).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(navigator, 'onLine', { configurable: true, value: previousOnline });
     }
@@ -456,6 +544,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     renderDashboard(actor);
     const customerSelect = await screen.findByRole('combobox', { name: 'Cliente para estadísticas' });
     await waitFor(() => expect(harness.getOverviewReport).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(customerSelect).toBeEnabled());
 
     let resolveCustomerA;
     harness.getOverviewReport.mockImplementation((filters) => {
@@ -494,6 +583,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
   });
 
   it('finishes loading after a rejected Cloud overview without reusing the previous period', async () => {
+    harness.cloudCustomerDirectoryStatus = 'unverified';
     const actor = { status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] };
     renderDashboard(actor);
     await waitFor(() => expect(screen.getByTestId('stats-loading')).toHaveTextContent('false'));
@@ -509,6 +599,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     await act(async () => rejectOverview(new Error('Cloud read failed')));
     await waitFor(() => expect(screen.getByTestId('stats-loading')).toHaveTextContent('false'));
     expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('unavailable');
+    expect(screen.getByText(/El reporte Cloud se confirma por separado/)).toBeVisible();
 
     harness.getOverviewReport.mockImplementationOnce(async (filters) => overviewFor(filters, { overview: { net_sales_total: 0 } }));
     fireEvent.click(screen.getByRole('button', { name: 'Ver Hoy' }));

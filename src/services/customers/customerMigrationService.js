@@ -8,8 +8,9 @@ import { customerLocalRepository } from './customerLocalRepository';
 import { localCustomerToCloudPayload } from './customerMapper';
 import { historicalCreditSnapshot } from '../customerCredit/historicalCreditSnapshot';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
-import { durableSnapshotService, buildSnapshotContextId } from '../sync/durableSnapshotService';
+import { durableSnapshotService, buildSnapshotContextId, DURABLE_SNAPSHOT_VERSION } from '../sync/durableSnapshotService';
 import { requireCloudSnapshotContract } from '../sync/cloudSyncProtocolV2';
+import { assertCustomerReadContext } from './customerSnapshotPage';
 
 const MIGRATED_KEY = 'customers_cloud_migrated';
 const MIGRATED_AT_KEY = 'customers_cloud_migrated_at';
@@ -140,6 +141,60 @@ export const customerMigrationService = {
   async hasCompleteCloudDirectorySnapshot(licenseKey) {
     if (!licenseKey) return false;
     return Boolean(await syncMetaService.getMeta(MIGRATED_KEY, false, { licenseKey }));
+  },
+
+  // Read-only: no negotiation, migration, snapshot pull or metadata writes.
+  async getCloudDirectoryStatus(licenseKey) {
+    if (!licenseKey) return 'unverified';
+    try {
+      const actorHandle = actorRuntimeController.capture('customers');
+      assertCustomerReadContext(licenseKey, actorHandle);
+      const snapshotContext = {
+        licenseKey,
+        streamKey: 'customers',
+        scope: { includeDeleted: true, customerId: null },
+        actorHandle
+      };
+      const contextId = buildSnapshotContextId(snapshotContext);
+      const migrated = await syncMetaService.readMetaResult(MIGRATED_KEY, { licenseKey });
+      assertCustomerReadContext(licenseKey, actorHandle);
+      if (migrated.status === 'error') return 'error';
+      if (migrated.status !== 'found') return 'unverified';
+      if (migrated.value === false) return 'incomplete';
+      if (migrated.value !== true) return 'unverified';
+
+      const checkpoint = await durableSnapshotService.readStateResult({ ...snapshotContext, contextId });
+      assertCustomerReadContext(licenseKey, actorHandle);
+      if (checkpoint.status === 'error') return 'error';
+      const marker = checkpoint.value;
+      if (checkpoint.status !== 'found' || marker?.contextId !== contextId
+        || marker.version !== DURABLE_SNAPSHOT_VERSION || marker.protocol !== 'keyset_reference_v1') {
+        return 'unverified';
+      }
+      if (marker.status === 'in_progress' && [null, 1].includes(marker.snapshotContractVersion)) {
+        return 'incomplete';
+      }
+      if (marker.snapshotContractVersion !== 1) return 'unverified';
+      if (['snapshot_complete', 'recovery_pending'].includes(marker.status)) return 'incomplete';
+      if (marker.status !== 'complete' || marker.syncDeferred !== false
+        || !Number.isSafeInteger(marker.referenceChangeSeq) || marker.referenceChangeSeq < 0) {
+        return 'unverified';
+      }
+
+      const cursor = await syncMetaService.readMetaResult('customers_last_change_seq', { licenseKey });
+      assertCustomerReadContext(licenseKey, actorHandle);
+      if (buildSnapshotContextId(snapshotContext) !== contextId) return 'unverified';
+      if (cursor.status === 'error') return 'error';
+      if (cursor.status !== 'found' || !Number.isSafeInteger(cursor.value) || cursor.value < 0) {
+        return 'unverified';
+      }
+      // A durable cursor behind the confirmed reference is objective evidence.
+      // Age alone, or an absent checkpoint, never proves staleness.
+      return cursor.value < marker.referenceChangeSeq ? 'stale' : 'confirmed';
+    } catch (error) {
+      Logger.warn('[Customers/Directory] No se pudo consultar el estado autorizado:', error);
+      return 'error';
+    }
   },
 
   async runInitialMigrationIfNeeded({ licenseKey, actorHandle = actorRuntimeController.capture('customers') } = {}) {

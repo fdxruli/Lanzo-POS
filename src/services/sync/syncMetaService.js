@@ -40,6 +40,24 @@ const handleError = (error, operation) => {
 };
 
 export const syncMetaService = {
+  // Opt-in diagnostic read: absence is not a storage failure. Keep getMeta's
+  // fallback semantics unchanged for existing synchronization consumers.
+  async readMetaResult(key, { licenseKey = null } = {}) {
+    if (recoveryPaused()) return { status: 'error' };
+    try {
+      if (!await ensureOpen() || recoveryPaused()) return { status: 'error' };
+      recoveryPauseLogged = false;
+      const record = await db.table(POS_SYNC_STORES.META).get(scopedKey(key, licenseKey));
+      if (recoveryPaused()) return { status: 'error' };
+      return record === undefined || record === null
+        ? { status: 'missing' }
+        : { status: 'found', value: record.value };
+    } catch (error) {
+      handleError(error, 'leer');
+      return { status: 'error' };
+    }
+  },
+
   async getMeta(key, fallbackValue = null, { licenseKey = null } = {}) {
     if (recoveryPaused()) return fallbackValue;
     try {
