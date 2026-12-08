@@ -110,20 +110,21 @@ export default function CloudFinalStatsGrid({
 }) {
   const reportFailed = reportData?.success === false;
   const source = reportSource || reportData?.source || {};
-  const cloudFinalSource = !reportFailed && isCloudFinalSource(source);
+  const cloudFinalSource = !reportFailed && isCloudFinalSource(source)
+    && source.mode === 'cloud_final' && source.stale === false;
   const rangeMatches = cloudReportMatchesRange(reportData, requestedRange);
   const requestContext = reportData?.statsRequestContext || {};
   const reportScope = reportData?.scope || reportData?.raw?.scope || null;
+  const scopeMatches = reportScope === scope;
   const customerContextMatches = statsCustomerContextKey
     ? requestContext.customerId === customerId
       && requestContext.scope === scope
       && requestContext.contextKey === statsCustomerContextKey
       && requestContext.dateFrom === requestedRange?.dateFrom
       && requestContext.dateTo === requestedRange?.dateTo
-      && requestContext.cacheContextKey === (customerId ? statsCustomerContextKey : null)
-      && (!customerId || reportScope === scope)
+      && requestContext.cacheContextKey === statsCustomerContextKey
     : !customerId;
-  const verifiedReport = !isLoading && !reportFailed && cloudFinalSource && rangeMatches && customerContextMatches
+  const verifiedReport = !isLoading && !reportFailed && cloudFinalSource && rangeMatches && scopeMatches && customerContextMatches
     ? reportData
     : null;
   const finalOverview = verifiedReport ? (verifiedReport.overview || verifiedReport.summary || verifiedReport) : {};
@@ -150,14 +151,9 @@ export default function CloudFinalStatsGrid({
   const netSalesCount = readMetric(finalOverview, ['net_sales_count', 'netSalesCount']);
   const averageTicket = readMetric(finalOverview, ['average_ticket', 'averageTicket']);
   const profitStatus = readText(finalOverview, ['profit_status', 'profitStatus'], 'unknown');
-  const stale = Boolean(source.stale || source.mode === 'cache');
-  const sourceLabel = isLoading ? 'Actualizando' : cloudFinalSource
-    ? (stale ? 'Snapshot Cloud · puede estar desactualizado' : 'Cloud oficial')
-    : (source.mode === 'local'
-      ? 'Local · este dispositivo'
-      : source.mode === 'mixed' || source.local?.includes('all')
-        ? 'Respaldo local · Cloud no confirmado'
-        : 'Origen no confirmado');
+  const sourceLabel = isLoading ? 'Actualizando' : verifiedReport
+    ? 'Cloud oficial'
+    : 'Cloud no confirmado';
   const periodLabel = `Fechas: ${describeCloudStatsRange(requestedRange, businessTimezone)}${businessTimezone ? ` · ${businessTimezone}` : ''}.`;
   const reportedRange = reportData?.dateRange || reportData?.date_range || reportData?.raw?.date_range || {};
   const reportedFrom = reportedRange.date_from || reportedRange.start || reportedRange.from || reportedRange.dateFrom;
@@ -165,7 +161,7 @@ export default function CloudFinalStatsGrid({
   const receivedRangeLabel = Number.isFinite(Date.parse(reportedFrom)) && Number.isFinite(Date.parse(reportedTo))
     ? describeCloudStatsRange({ dateFrom: reportedFrom, dateTo: reportedTo }, businessTimezone)
     : 'no informado';
-  const scopeLabel = `Alcance consultado: ${scope === 'mine' ? 'usuario o dispositivo actual' : 'licencia autorizada'}.`;
+  const scopeLabel = `Alcance consultado: ${scope === 'license' ? 'Negocio' : 'Mi actividad / este dispositivo'}.`;
 
   return (
     <div className="stats-container-wrapper">
@@ -205,9 +201,9 @@ export default function CloudFinalStatsGrid({
         </div>
       )}
 
-      {!isLoading && cloudFinalSource && rangeMatches && customerId && !customerContextMatches && (
+      {!isLoading && cloudFinalSource && rangeMatches && (!scopeMatches || !customerContextMatches) && (
         <div className="financial-quality-warning financial-quality-warning--compact" role="status">
-          <AlertTriangle size={15} /><span>No se confirma el contexto autorizado de este cliente. Sus cifras no están disponibles.</span>
+          <AlertTriangle size={15} /><span>No se confirma el alcance o la sesión autorizada del reporte. Sus cifras no están disponibles.</span>
         </div>
       )}
 
@@ -302,7 +298,7 @@ export default function CloudFinalStatsGrid({
 
         <MetricCard
           label="Ventas"
-          value={netSalesCount.has ? formatNumber(netSalesCount.value) : 'Sin dato'}
+          value={isLoading ? 'Cargando' : !verifiedReport ? 'No disponible' : netSalesCount.has ? formatNumber(netSalesCount.value) : 'Sin dato'}
           note="Ventas cerradas Cloud"
           icon={<ShoppingBag size={18} className="icon-muted" />}
         />
@@ -314,8 +310,8 @@ export default function CloudFinalStatsGrid({
           icon={<Ticket size={18} className="icon-muted" />}
         />
 
-        <MetricCard label="Ventas brutas" value={grossSales} note="Antes de cancelaciones" />
-        <MetricCard label="Canceladas" value={cancelledSales} note="No inflan ventas netas" />
+        <MetricCard label="Ventas brutas" value={isLoading ? 'Cargando' : !verifiedReport ? 'No disponible' : grossSales} note="Antes de cancelaciones" />
+        <MetricCard label="Canceladas" value={isLoading ? 'Cargando' : !verifiedReport ? 'No disponible' : cancelledSales} note="No inflan ventas netas" />
         <MetricCard label="Costo de ventas" value={profitStatus === 'incomplete' ? 'Incompleto' : cogs}
           note={profitStatus === 'incomplete' ? 'Faltan costos verificables de unidades vendidas.' : 'Costo de productos vendidos'} />
       </div>

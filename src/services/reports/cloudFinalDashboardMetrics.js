@@ -89,13 +89,14 @@ const summarizeCreditFromCloudSales = ({
   if (overviewScope !== scope || historyScope !== scope) {
     return incomplete('cloud_sales_history_scope_mismatch');
   }
-  if (customerId) {
+  if (customerId || expectedContextKey) {
     const overviewContext = reportData?.statsRequestContext || {};
     const historyContext = historyReport?.statsRequestContext || {};
     const contextMatches = [overviewContext, historyContext].every((context) => (
       context.customerId === customerId
       && context.scope === scope
       && context.contextKey === expectedContextKey
+      && context.cacheContextKey === expectedContextKey
       && context.dateFrom === (reportData?.statsRequestContext?.dateFrom || null)
       && context.dateTo === (reportData?.statsRequestContext?.dateTo || null)
     ));

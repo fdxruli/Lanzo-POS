@@ -99,6 +99,7 @@ const cachedReportRpc = ({
   licenseKey,
   baseArgs,
   params = {},
+  requestContextKey = null,
   tags = [],
   ttlMs = CLOUD_REQUEST_TTL.REPORTS,
   cooldownMs = CLOUD_REQUEST_COOLDOWN.REPORTS,
@@ -108,6 +109,7 @@ const cachedReportRpc = ({
   rpcName,
   key: buildRpcRequestKey(rpcName, {
     ...buildBaseRpcContextFromArgs(licenseKey, baseArgs),
+    actorSessionId: requestContextKey,
     params
   }),
   ttlMs,
@@ -158,7 +160,7 @@ export const reportsCloudRepository = {
     });
   },
 
-  async getSalesFinalOverview({ licenseKey, force = false, ...filters } = {}) {
+  async getSalesFinalOverview({ licenseKey, force = false, requestContextKey = null, ...filters } = {}) {
     assertSupabase();
     const baseArgs = await buildBaseRpcArgs(licenseKey);
     const finalFilters = buildFinalFilters(filters);
@@ -167,6 +169,7 @@ export const reportsCloudRepository = {
       licenseKey,
       baseArgs,
       params: finalFilters,
+      requestContextKey,
       tags: [CLOUD_REQUEST_TAGS.SALES],
       force,
       fn: () => callRpc('pos_get_sales_final_overview', { ...baseArgs, ...finalFilters })
@@ -192,7 +195,7 @@ export const reportsCloudRepository = {
     });
   },
 
-  async getSalesFinalHistory({ licenseKey, status = null, paymentMethod = null, search = null, laboratoryId = null, limit = 100, offset = 0, force = false, ...filters } = {}) {
+  async getSalesFinalHistory({ licenseKey, status = null, paymentMethod = null, search = null, laboratoryId = null, limit = 100, offset = 0, force = false, requestContextKey = null, ...filters } = {}) {
     assertSupabase();
     const baseArgs = await buildBaseRpcArgs(licenseKey);
     const params = {
@@ -209,6 +212,7 @@ export const reportsCloudRepository = {
       licenseKey,
       baseArgs,
       params,
+      requestContextKey,
       tags: [CLOUD_REQUEST_TAGS.SALES],
       ttlMs: CLOUD_REQUEST_TTL.MEDIUM,
       force,

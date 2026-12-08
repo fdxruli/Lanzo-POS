@@ -441,8 +441,11 @@ export const reportsRepository = {
     return { mode: REPORT_SOURCE_MODES.MIXED, ...mode };
   },
 
-  async getOverviewReport(filters = {}, { cacheContextKey = null } = {}) {
+  async getOverviewReport(filters = {}, { cacheContextKey = null, strictOfficial = false } = {}) {
     const mode = getMode();
+    if (strictOfficial && (!mode.cloudSalesFinal || !cacheContextKey)) {
+      throw new Error('REPORT_OFFICIAL_CONTEXT_REQUIRED');
+    }
     const cloudFilters = normalizeOverviewFilters(filters);
     const cacheContext = cacheContextKey
       ? { licenseKey: mode.licenseKey, actorContext: cacheContextKey }
@@ -453,8 +456,12 @@ export const reportsRepository = {
         reportType: REPORT_TYPES.SALES_FINAL_OVERVIEW,
         filters: cloudFilters,
         cacheContext,
+        // Statistics never substitute a persisted snapshot or Local for a failed official read.
+        cacheEnabled: !strictOfficial,
+        allowLocalFallback: !strictOfficial,
         reportMode: mode,
-        loader: () => reportsCloudRepository.getSalesFinalOverview({ licenseKey: mode.licenseKey, ...cloudFilters }),
+        loader: () => reportsCloudRepository.getSalesFinalOverview({ licenseKey: mode.licenseKey, ...cloudFilters,
+          ...(cacheContextKey ? { requestContextKey: cacheContextKey } : {}) }),
         mapper: mapCloudFinalReport,
         localFallback: () => reportsLocalRepository.getOverviewReport(filters),
         offlineWarning: 'Sin conexion y sin snapshot cloud final previo. Se muestran datos locales no oficiales de este dispositivo.',
@@ -483,8 +490,11 @@ export const reportsRepository = {
     });
   },
 
-  async getSalesFinalHistory(filters = {}, { cacheContextKey = null } = {}) {
+  async getSalesFinalHistory(filters = {}, { cacheContextKey = null, strictOfficial = false } = {}) {
     const mode = getMode();
+    if (strictOfficial && (!mode.cloudSalesFinal || !cacheContextKey)) {
+      throw new Error('REPORT_OFFICIAL_CONTEXT_REQUIRED');
+    }
     const cloudFilters = normalizeSalesFinalHistoryFilters(filters);
     const localHistoryWarning = 'Historial local no oficial de este dispositivo.';
 
@@ -498,10 +508,11 @@ export const reportsRepository = {
       cacheContext: cacheContextKey
         ? { licenseKey: mode.licenseKey, actorContext: cacheContextKey }
         : null,
-      cacheEnabled: Boolean(cacheContextKey),
+      cacheEnabled: Boolean(cacheContextKey) && !strictOfficial,
       allowLocalFallback: false,
       reportMode: mode,
-      loader: () => reportsCloudRepository.getSalesFinalHistory({ licenseKey: mode.licenseKey, ...cloudFilters }),
+      loader: () => reportsCloudRepository.getSalesFinalHistory({ licenseKey: mode.licenseKey, ...cloudFilters,
+        ...(cacheContextKey ? { requestContextKey: cacheContextKey } : {}) }),
       mapper: mapCloudFinalHistoryReport,
       localFallback: () => buildLocalSalesHistoryFallback(cloudFilters, [localHistoryWarning]),
       offlineWarning: 'Sin conexión y sin snapshot cloud final previo. Se muestra historial local no oficial de este dispositivo.',

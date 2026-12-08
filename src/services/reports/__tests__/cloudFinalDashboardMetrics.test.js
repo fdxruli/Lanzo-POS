@@ -255,6 +255,24 @@ describe('getCloudFinalDashboardMetrics', () => {
     }).creditGenerated.status).toBe('incomplete');
   });
 
+  it('rejects auxiliary credit from a different session even without a customer filter', () => {
+    const contextKey = 'license-a:admin-a:session-a';
+    const statsRequestContext = {
+      customerId: null, scope: 'license', contextKey, cacheContextKey: contextKey,
+      dateFrom: '2026-10-09T12:00:00.000Z', dateTo: '2026-11-08T12:00:00.000Z'
+    };
+    const report = { ...cloudReport(), scope: 'license', statsRequestContext };
+    const creditHistoryReport = {
+      ...historyReport([cloudSale()], { scope: 'license' }), statsRequestContext
+    };
+    const options = { scope: 'license', expectedContextKey: contextKey };
+    expect(getCloudFinalDashboardMetrics(report, { ...options, creditHistoryReport }).creditGenerated)
+      .toMatchObject({ value: 20, status: 'complete' });
+    expect(getCloudFinalDashboardMetrics(report, { ...options, creditHistoryReport: {
+      ...creditHistoryReport, statsRequestContext: { ...statsRequestContext, contextKey: 'other-session' }
+    } }).creditGenerated).toMatchObject({ value: null, status: 'incomplete' });
+  });
+
   it('requires matching customer, actor context, scope, and date context for filtered credit', () => {
     const statsRequestContext = {
       customerId: 'customer-a',
