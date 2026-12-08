@@ -8,7 +8,10 @@ import {
 import { getStrictExpirySaleGuard } from '../strictExpirySaleGuards';
 
 describe('fefoUtils', () => {
-  const today = new Date(2026, 5, 29);
+  const dateContext = {
+    now: new Date('2026-06-29T12:00:00.000Z'),
+    businessTimeZone: 'America/Merida'
+  };
 
   it('calcula stock disponible restando stock comprometido', () => {
     expect(getAvailableBatchStock({ stock: 10, committedStock: 3 })).toBe(7);
@@ -31,7 +34,7 @@ describe('fefoUtils', () => {
       { id: 'newer', isActive: true, stock: 5, expiryDate: '2026-08-01', createdAt: '2026-01-01' },
       { id: 'oldest', isActive: true, stock: 5, expiryDate: '2026-07-01', createdAt: '2026-01-02' },
       { id: 'inactive', isActive: false, stock: 5, expiryDate: '2026-06-30', createdAt: '2026-01-03' }
-    ], product, { now: today });
+    ], product, dateContext);
 
     expect(recommended.id).toBe('oldest');
   });
@@ -43,16 +46,16 @@ describe('fefoUtils', () => {
       { id: 'second', isActive: true, stock: 5, createdAt: '2026-06-01' }
     ];
 
-    const recommended = getRecommendedFefoBatch(batches, product, { now: today });
+    const recommended = getRecommendedFefoBatch(batches, product, dateContext);
     expect(recommended).toBeNull();
-    expect(getFefoWarningForSelection({ selectedBatch: batches[1], recommendedBatch: recommended, product, now: today })).toBeNull();
+    expect(getFefoWarningForSelection({ selectedBatch: batches[1], recommendedBatch: recommended, product, ...dateContext })).toBeNull();
   });
 
   it('does not use createdAt as an expiry recommendation when an expiry policy is absent', () => {
     const recommended = getRecommendedFefoBatch([
       { id: 'old', isActive: true, stock: 1, createdAt: '2025-01-01' },
       { id: 'new', isActive: true, stock: 1, createdAt: '2026-01-01' }
-    ], { expirationMode: 'NONE' }, { now: today });
+    ], { expirationMode: 'NONE' }, dateContext);
 
     expect(recommended).toBeNull();
   });
@@ -61,7 +64,7 @@ describe('fefoUtils', () => {
     const recommended = getRecommendedFefoBatch([
       { id: 'without-expiry', isActive: true, stock: 5, createdAt: '2026-01-01' },
       { id: 'with-expiry', isActive: true, stock: 5, expiryDate: '2026-07-01' }
-    ], { expirationMode: 'STRICT' }, { now: today });
+    ], { expirationMode: 'STRICT' }, dateContext);
 
     expect(recommended?.id).toBe('with-expiry');
   });
@@ -71,7 +74,7 @@ describe('fefoUtils', () => {
       product: { expirationMode: 'SHELF_LIFE' },
       selectedBatch: { id: 'without-expiry', isActive: true, stock: 5 },
       recommendedBatch: { id: 'with-expiry', isActive: true, stock: 5, expiryDate: '2026-07-01' },
-      now: today
+      ...dateContext
     });
 
     expect(warning).toBeNull();
@@ -82,9 +85,27 @@ describe('fefoUtils', () => {
     const recommended = getRecommendedFefoBatch([
       { id: 'expired', isActive: true, stock: 5, expiryDate: '2026-06-28', createdAt: '2026-01-01' },
       { id: 'today', isActive: true, stock: 5, expiryDate: '2026-06-29', createdAt: '2026-01-02' }
-    ], product, { now: today });
+    ], product, dateContext);
 
     expect(recommended.id).toBe('today');
+  });
+
+  it('clasifica el lote de hoy según la fecha del negocio cerca de medianoche', () => {
+    const now = new Date('2026-06-29T02:30:00.000Z');
+    const batches = [
+      { id: 'merida-today', isActive: true, stock: 5, expiryDate: '2026-06-28' },
+      { id: 'utc-today', isActive: true, stock: 5, expiryDate: '2026-06-29' }
+    ];
+    const product = { expirationMode: 'STRICT' };
+
+    expect(getRecommendedFefoBatch(batches, product, {
+      now,
+      businessTimeZone: 'America/Merida'
+    })?.id).toBe('merida-today');
+    expect(getRecommendedFefoBatch(batches, product, {
+      now,
+      businessTimeZone: 'UTC'
+    })?.id).toBe('utc-today');
   });
 
   it('advierte cuando se elige un lote más nuevo que el recomendado', () => {
@@ -92,7 +113,7 @@ describe('fefoUtils', () => {
       product: { expirationMode: 'STRICT' },
       selectedBatch: { id: 'newer', isActive: true, stock: 5, sku: 'NUEVO', expiryDate: '2026-08-01' },
       recommendedBatch: { id: 'older', isActive: true, stock: 5, sku: 'VIEJO', expiryDate: '2026-07-01' },
-      now: today
+      ...dateContext
     });
 
     expect(warning.blocking).toBe(false);
@@ -105,7 +126,7 @@ describe('fefoUtils', () => {
       batches: [
         { id: 'expired', isActive: true, stock: 4.5, expiryDate: '2026-06-18' }
       ],
-      now: today
+      ...dateContext
     });
 
     expect(guard.blocked).toBe(true);
@@ -118,7 +139,7 @@ describe('fefoUtils', () => {
       batches: [
         { id: 'today', isActive: true, stock: 4.5, expiryDate: '2026-06-29' }
       ],
-      now: today
+      ...dateContext
     });
 
     expect(guard.blocked).toBe(false);
@@ -131,7 +152,7 @@ describe('fefoUtils', () => {
       batches: [
         { id: 'missing-expiry', isActive: true, stock: 4.5 }
       ],
-      now: today
+      ...dateContext
     });
 
     expect(guard.blocked).toBe(true);
@@ -145,7 +166,7 @@ describe('fefoUtils', () => {
       batches: [
         { id: 'expired', isActive: true, stock: 4.5, expiryDate: '2026-06-18' }
       ],
-      now: today
+      ...dateContext
     });
 
     expect(guard.blocked).toBe(false);

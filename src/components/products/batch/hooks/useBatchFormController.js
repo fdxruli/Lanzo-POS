@@ -71,6 +71,8 @@ export function useBatchFormController({
   const { cajaActual } = useCaja();
   const adjustInventoryValue = useStatsStore((state) => state.adjustInventoryValue);
   const businessTypes = useAppStore((state) => state.companyProfile?.business_type);
+  const businessTimeZone = useAppStore((state) => state.companyProfile?.timezone
+    || state.companyProfile?.businessTimezone || null);
   const isEditing = Boolean(batchToEdit);
   const isCommercialVariant = isCommercialVariantProduct(product);
   const productRubro = resolveProductRubroContext(product, businessTypes);
@@ -332,6 +334,7 @@ export function useBatchFormController({
         parsed: validation.parsed,
         features,
         finalSku,
+        businessTimeZone,
         isApparelVariant,
         isProductPriceEditing
       });
@@ -373,6 +376,7 @@ export function useBatchFormController({
   }, [
     adjustInventoryValue,
     batchToEdit,
+    businessTimeZone,
     cajaActual,
     features,
     formValues,
