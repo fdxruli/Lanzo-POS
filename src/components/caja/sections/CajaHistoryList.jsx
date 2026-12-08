@@ -11,6 +11,7 @@ import {
 import { Money } from '../../../utils/moneyMath';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { formatBusinessInstant } from '../../../utils/businessTime';
+import { getCashStatusLabel } from './cashStatusLabel';
 
 const CajaHistoryList = ({
   historial: localHistory,
@@ -190,7 +191,7 @@ const CajaHistoryList = ({
               </div>
               <div className="movement-details">
                 <span>Estación: {c.station}</span>
-                <span>Estado: {c.estado}</span>
+                <span>Estado: {getCashStatusLabel(c.estado)}</span>
                 <span>Cierre: {c.cierre}</span>
                 <span className={`history-difference ${c.difTone}`}>Dif: {c.dif}</span>
                 <span><UserRound size={12} aria-hidden="true" /> {c.responsible}</span>

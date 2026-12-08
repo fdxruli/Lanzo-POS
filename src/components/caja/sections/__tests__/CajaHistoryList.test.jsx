@@ -16,6 +16,19 @@ const baseSession = {
 };
 
 describe('CajaHistoryList', () => {
+  it.each([
+    { estado: 'cerrada' },
+    { estado: 'closed' },
+    { estado: undefined, status: 'closed' }
+  ])('renders a closed session in Spanish without changing the original record (%j)', (state) => {
+    const session = Object.freeze({ ...baseSession, ...state, monto_cierre: '100', diferencia: '0' });
+    render(<CajaHistoryList historial={[session]} />);
+    expect(screen.getByText('Estado: cerrada')).toBeVisible();
+    expect(screen.queryByText('Estado: closed')).not.toBeInTheDocument();
+    expect(screen.getByText('Cierre: $100.00')).toBeVisible();
+    expect(screen.getByText('Dif: $0.00')).toBeVisible();
+    expect(session.estado).toBe(state.estado);
+  });
   it('distinguishes local and Cloud history and navigates past 100 cuts', async () => {
     const rows = Array.from({ length: 102 }, (_, index) => ({
       ...baseSession, id: `cut-${index}`, responsable_apertura: `Responsable ${index}`
