@@ -106,7 +106,8 @@ export default function ProductsPage() {
     const [searchParams, setSearchParams] = useSearchParams();
     const location = useLocation();
     const navigate = useNavigate();
-    const productFormDraftScope = createProductFormDraftScope(actorRuntimeController.getState());
+    const runtimeState = actorRuntimeController.getState();
+    const productFormDraftScope = createProductFormDraftScope(runtimeState);
     const [productFormDraft] = useState(() => readProductFormDraft(productFormDraftScope));
     const [showDailyPrice, setShowDailyPrice] = useState(false);
     const [activeTab, setActiveTab] = useState(() => productFormDraft?.activeTab || 'view-products');
@@ -155,6 +156,16 @@ export default function ProductsPage() {
     ]);
     const categoryCountContextRef = useRef(categoryCountContextKey);
     categoryCountContextRef.current = categoryCountContextKey;
+    // The validated access snapshot can temporarily be null during a native
+    // reconnect. Scope the operation notice to the stable runtime identity,
+    // not transient catalog readiness, so it is available when access returns.
+    const productStatusContextKey = JSON.stringify([
+        companyProfile?.id || companyProfile?.business_id || '',
+        licenseKey || '', runtimeState.generation, runtimeState.actorKey,
+        runtimeState.sessionId, runtimeState.tenant?.opaqueId, runtimeState.deviceRef
+    ]);
+    const productStatusContextRef = useRef(productStatusContextKey);
+    productStatusContextRef.current = productStatusContextKey;
     const businessTypes = companyProfile?.business_type;
     const hasRestaurantProductSettings = useMemo(() => (
         normalizeBusinessTypes(businessTypes || []).includes('food_service')
@@ -1026,12 +1037,14 @@ export default function ProductsPage() {
         const operation = new AbortController();
         productStatusOperationRef.current = operation;
         const deactivating = product.isActive !== false;
-        const contextKey = categoryCountContextKey;
+        const contextKey = productStatusContextKey;
         const actorAtStart = actorRuntimeController.getState();
         const sameStatusContext = () => {
             const current = actorRuntimeController.getState();
             return !operation.signal.aborted
-                && categoryCountContextRef.current === contextKey
+                && productStatusContextRef.current === contextKey
+                && current.status === actorAtStart.status
+                && current.deviceRef === actorAtStart.deviceRef
                 && current.generation === actorAtStart.generation
                 && current.actorKey === actorAtStart.actorKey
                 && current.sessionId === actorAtStart.sessionId
@@ -1044,6 +1057,7 @@ export default function ProductsPage() {
         };
         setProductStatusNotice(null);
         let loading = false;
+        let committedStatusMessage = null;
 
         try {
             // Bind the confirmation to the actor and the explicit requested state.
@@ -1081,6 +1095,7 @@ export default function ProductsPage() {
             const statusMessage = result.pending
                 ? 'Producto desactivado localmente. La sincronización está pendiente.'
                 : 'Producto desactivado';
+            if (deactivating) committedStatusMessage = statusMessage;
             publishStatusNotice(statusMessage, result.pending ? 'warning' : 'success');
             if (actorHandle) {
                 try {
@@ -1128,8 +1143,14 @@ export default function ProductsPage() {
         } catch (error) {
             if (sameStatusContext()) {
                 Logger.error(error);
-                publishStatusNotice(error?.message || 'No se pudo completar el cambio de estado.', 'error');
-                handleActionableError(error);
+                if (committedStatusMessage) {
+                    const message = `${committedStatusMessage} No se pudo completar la actualización del catálogo; verifica el estado antes de repetir la operación.`;
+                    publishStatusNotice(message, 'warning');
+                    showMessageModal(message, null, { type: 'warning' });
+                } else {
+                    publishStatusNotice(error?.message || 'No se pudo completar el cambio de estado.', 'error');
+                    handleActionableError(error);
+                }
             }
         } finally {
             if (productStatusOperationRef.current === operation) {
@@ -1271,7 +1292,7 @@ export default function ProductsPage() {
             )}
 
             {activeTab === 'view-products' && !liaProductReview && canManageProducts
-                && productStatusNotice?.contextKey === categoryCountContextKey && (
+                && productStatusNotice?.contextKey === productStatusContextKey && (
                 <div className={`ui-alert ui-alert--${productStatusNotice.type}`} role={productStatusNotice.type === 'error' ? 'alert' : 'status'}>
                     <div className="ui-alert__content">
                         <p className="ui-alert__text">{productStatusNotice.message}</p>

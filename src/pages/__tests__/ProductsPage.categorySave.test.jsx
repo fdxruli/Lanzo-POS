@@ -48,7 +48,7 @@ vi.mock('../../services/products/productRepository', () => ({
   productRepository: shared.repository
 }));
 vi.mock('../../services/products/productImageMigrationService', () => ({
-  migrateLegacyProductImages: vi.fn(),
+  migrateLegacyProductImages: vi.fn(async () => ({ failed: 0, hasMore: false, migrated: 0, missingLocalBlob: 0 })),
   prepareProductImageForCloud: vi.fn(async ({ productData }) => ({
     productPayload: productData,
     requiresReselection: false

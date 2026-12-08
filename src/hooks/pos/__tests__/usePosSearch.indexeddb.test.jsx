@@ -263,6 +263,14 @@ describe('POS search against the operational IndexedDB and store', () => {
     }
     act(() => result.current.setSearchTerm('Venda QA'));
     await waitForSearch(() => expect(result.current.inactiveExactMatch).toBe(true));
+    // An active match takes precedence over an inactive product with the same name.
+    await db.table(STORES.MENU).put(product('active-venda', 'Venda QA', { stock: 2 }));
+    await act(async () => { await usePosCatalogStore.getState().refreshCatalog(); });
+    await waitForSearch(() => {
+      expect(ids(result)).toEqual(['active-venda']);
+      expect(result.current.inactiveExactMatch).toBe(false);
+    });
+    await db.table(STORES.MENU).delete('active-venda');
     // Reactivation via fixture only: never through POS and never a real write.
     await db.table(STORES.MENU).update('venda', { isActive: true });
     await act(async () => { await usePosCatalogStore.getState().refreshCatalog(); });
