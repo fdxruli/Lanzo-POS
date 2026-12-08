@@ -124,6 +124,36 @@ describe('BackupManager persisted key', () => {
     expect(workerSpy).not.toHaveBeenCalled();
   });
 
+  it('distinguishes a tenant with no PIN from a configured locked session before reading business data', async () => {
+    mocks.getBackupSettings.mockResolvedValue({ configured: false, directoryHandle: null });
+    const worker = vi.spyOn(backupManager, 'callWorker');
+    const read = vi.spyOn(backupManager, 'getMutationSnapshot');
+    await expect(backupManager.backup({ reason: 'cash_close' })).rejects.toThrow('BACKUP_NOT_CONFIGURED');
+    expect(backupManager.getStatus().configured).toBe(false);
+    expect(backupManager.getStatus().unlocked).toBe(false);
+    expect(worker).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    await expect(backupManager.unlock('12345678')).rejects.toThrow('BACKUP_NOT_CONFIGURED');
+
+    mocks.tenantContext = { ...mocks.tenantContext, databaseName: `LanzoDB_t_t_${'b'.repeat(32)}`, generation: 2 };
+    mocks.getBackupSettings.mockResolvedValue({ ...configuredSettings });
+    await expect(backupManager.backup({ reason: 'cash_close' })).rejects.toThrow('BACKUP_SESSION_LOCKED');
+    expect(backupManager.getStatus().configured).toBe(true);
+    expect(backupManager.getStatus().unlocked).toBe(false);
+    expect(worker).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(mocks.saveBackupSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps a configured backup locked if the existing PIN is rejected', async () => {
+    const worker = vi.spyOn(backupManager, 'callWorker').mockRejectedValue(new Error('BACKUP_PIN_INVALID'));
+    await expect(backupManager.unlock('87654321')).rejects.toThrow('BACKUP_PIN_INVALID');
+    expect(backupManager.getStatus().unlocked).toBe(false);
+    await expect(backupManager.backup({ reason: 'manual_settings' })).rejects.toThrow('BACKUP_SESSION_LOCKED');
+    expect(worker).toHaveBeenCalledTimes(1);
+    expect(mocks.savePersistedBackupKey).not.toHaveBeenCalled();
+  });
+
   it('restores on a clean device without requiring prior backup configuration', async () => {
     mocks.getBackupSettings.mockResolvedValue({ configured: false, directoryHandle: null });
     mocks.getPersistedBackupKey.mockResolvedValue(null);

@@ -478,6 +478,13 @@ function LocalBackupSettings({
         setManualBackupPhase('idle');
         return;
       }
+      if (result.success !== true || result.skipped || typeof result.fileName !== 'string' || !result.fileName.trim()) {
+        const message = 'No se confirmó la creación de un archivo de respaldo. Revisa su estado y vuelve a intentarlo.';
+        setManualBackupPhase('error');
+        setError(message);
+        toast.error(message);
+        return;
+      }
 
       setBackupResult({
         local: true,

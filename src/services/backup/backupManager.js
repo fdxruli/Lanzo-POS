@@ -501,6 +501,9 @@ class BackupManager {
     const tenantContext = requireBackupTenantContext();
     await this.ensureTenantContext(tenantContext);
     if (this.state.busy) throw new Error('BACKUP_OPERATION_IN_PROGRESS');
+    // The active tenant's persisted setup is authoritative. An unconfigured
+    // backup cannot be unlocked with a PIN that has never been created.
+    if (!this.settings.configured) throw new Error('BACKUP_NOT_CONFIGURED');
     if (!this.state.unlocked) throw new Error('BACKUP_SESSION_LOCKED');
 
     const mutationSnapshot = await this.getMutationSnapshot(tenantContext);

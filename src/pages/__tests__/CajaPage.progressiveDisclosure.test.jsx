@@ -31,6 +31,9 @@ vi.mock('../../services/dataTransfer', () => ({
   downloadBackupSmart: vi.fn(), BACKUP_ABORT_REASON: 'aborted', BACKUP_WARNING_BLOB_PERF: 'blob'
 }));
 vi.mock('../../services/backup/backupManager', () => ({ backupManager: { backup: vi.fn() } }));
+vi.mock('../../services/auth/useSettingsAccess', () => ({
+  useSettingsAccess: () => ({ canAccessSection: () => false })
+}));
 vi.mock('../../services/googleDriveService', () => ({ uploadBackup: vi.fn() }));
 vi.mock('../../services/Logger', () => ({ default: { error: vi.fn(), warn: vi.fn() } }));
 vi.mock('../../services/cash/businessCashSummary', () => ({

@@ -49,7 +49,10 @@ async function precacheInventory() {
 // budget increase (0.614%) for catalog import and its safety protections,
 // leaving 29,107 bytes of measured headroom. All required-asset, per-file,
 // JavaScript-count and offline integrity checks remain unchanged.
-const MAX_ADMIN_PRECACHE_BYTES = 6_550_000;
+// PR #648 measured 6,555,428 bytes twice in CI. Owner approved a further
+// 50,000-byte increase (0.76%) to 6,600,000 bytes, leaving 44,572 bytes
+// of measured headroom. All other offline integrity checks remain unchanged.
+const MAX_ADMIN_PRECACHE_BYTES = 6_600_000;
 const MAX_ADMIN_OFFLINE_JAVASCRIPT = 48;
 
 describe('ECOM.PUBLIC.PWA.1 architecture', () => {

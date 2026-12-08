@@ -17,6 +17,8 @@ import {
   BACKUP_WARNING_PARTIAL_COVERAGE
 } from '../services/dataTransfer';
 import { backupManager } from '../services/backup/backupManager';
+import { useSettingsAccess } from '../services/auth/useSettingsAccess';
+import { LOCAL_BACKUP_ROUTE } from '../utils/backupRuntimeNotice';
 import * as googleDriveService from '../services/googleDriveService';
 import { Money } from '../utils/moneyMath';
 import { resolveCashSessionAmounts } from '../services/cajaProjection';
@@ -184,7 +186,7 @@ const formatCashDifference = (value) => {
 
 const buildCashCloseSummary = (summary = {}) => {
   const lines = [
-    'Cierre de turno confirmado.',
+    'Corte guardado.',
     `Responsable: ${summary.responsable || 'Responsable no disponible'}`,
     `Estación: ${summary.estacion || 'No disponible'}`,
     `Efectivo teórico: ${formatCashAmount(summary.teorico)}`,
@@ -197,18 +199,32 @@ const buildCashCloseSummary = (summary = {}) => {
   return lines.join('\n');
 };
 
-export const getCashCloseBackupFailureMessage = (error = {}) => {
-  const code = error.code || error.message || error.name || 'BACKUP_FAILED';
+const getBackupFailureCode = (error = {}) => error.code || error.message || error.name || 'BACKUP_FAILED';
+
+const getBackupRecoveryLabel = (code) => code === 'BACKUP_NOT_CONFIGURED'
+  ? 'Configurar respaldo'
+  : code === 'BACKUP_SESSION_LOCKED' ? 'Desbloquear respaldo' : 'Revisar respaldos';
+
+const getBackupFailureDetail = (code) => {
   const recovery = {
-    BACKUP_SESSION_LOCKED: 'Desbloquea la copia local con su PIN en Ajustes > Respaldos y vuelve a generar el respaldo.',
+    BACKUP_NOT_CONFIGURED: 'No se creó el respaldo porque todavía no has configurado el PIN. Configura el respaldo en Configuración > Respaldos y genera una copia.',
+    BACKUP_SESSION_LOCKED: 'No se creó el respaldo porque la sesión de respaldo está bloqueada. Desbloquea la copia local con su PIN en Configuración > Respaldos y vuelve a generar el respaldo.',
+    BACKUP_FILE_NOT_CONFIRMED: 'No se confirmó la creación de un archivo de respaldo. Revisa su estado en Configuración > Respaldos.',
     BACKUP_PERMISSION_REQUIRED: 'Concede de nuevo el permiso de la carpeta local en Ajustes > Respaldos y vuelve a generar el respaldo.',
     BACKUP_TENANT_ACCESS_REQUIRED: 'Selecciona nuevamente el negocio activo y verifica el respaldo desde Ajustes > Respaldos.',
     BACKUP_TENANT_CONTEXT_STALE: 'El contexto del negocio cambió durante el respaldo. Vuelve al negocio correcto y verifica el respaldo desde Ajustes > Respaldos.',
     BACKUP_OPERATION_IN_PROGRESS: 'Espera a que termine el respaldo que ya está en curso y revisa su estado en Ajustes > Respaldos.',
     BACKUP_WORKER_UNAVAILABLE: 'Reinicia la aplicación y revisa el estado del respaldo en Ajustes > Respaldos.'
   };
-  return `El cierre de caja se confirmó; el respaldo local no se completó (${code}). ${recovery[code] || 'Revisa el código del error y el estado del respaldo en Ajustes > Respaldos.'}`;
+  return recovery[code] || `El respaldo local no se completó (${code}). Revisa el estado del respaldo en Configuración > Respaldos.`;
 };
+
+export const getCashCloseBackupFailureMessage = (error = {}) => (
+  `El cierre de caja se confirmó. ${getBackupFailureDetail(getBackupFailureCode(error))} No necesitas repetir el corte.`
+);
+
+const hasCreatedBackupFile = (result) => result?.success === true
+  && !result.skipped && typeof result.fileName === 'string' && result.fileName.trim().length > 0;
 
 /**
  * CajaPage - Orquestador principal de la página de Caja
@@ -226,6 +242,7 @@ export const getCashCloseBackupFailureMessage = (error = {}) => {
 export default function CajaPage() {
   const location = useLocation();
   const navigate = useNavigate();
+  const settingsAccess = useSettingsAccess();
 
   // ============================================================
   // ESTADO GLOBAL (useCaja)
@@ -292,6 +309,7 @@ export default function CajaPage() {
   // ESTADOS DE UI - VISIBILIDAD DE MODALES
   // ============================================================
   const [isAuditOpen, setIsAuditOpen] = useState(false);
+  const cashCloseInFlightRef = useRef(false);
   const [resumenData, setResumenData] = useState(null);
   const [lastSyncTime, setLastSyncTime] = useState(null);
   const [reviewCashSessionId, setReviewCashSessionId] = useState(null);
@@ -692,8 +710,25 @@ export default function CajaPage() {
     }
   };
 
+  const getBackupRecoveryAction = (code) => {
+    if (!settingsAccess.canAccessSection('backup')) return {};
+    return {
+      extraButton: {
+        text: getBackupRecoveryLabel(code),
+        action: () => {
+          // Settings revalidates access on entry. Do not carry an old
+          // actor's modal action into a new session.
+          if (actorRuntimeController.getState().generation === cashHistoryGeneration) {
+            navigate(LOCAL_BACKUP_ROUTE);
+          }
+        }
+      }
+    };
+  };
+
   const handleAuditConfirm = async (montoFisicoTotal, montoFondoSiguienteTurno, comentarios) => {
-    if (operationDisabled) return;
+    if (operationDisabled || cashCloseInFlightRef.current) return;
+    cashCloseInFlightRef.current = true;
     setBackupLoading(true);
 
     try {
@@ -708,8 +743,12 @@ export default function CajaPage() {
         return;
       }
 
+      // Confirm the financial result immediately, independently of how long
+      // the encrypted file or optional Drive upload takes.
+      showMessageModal('Corte guardado.', null, { type: 'success' });
       let backupSummary = 'No se completó el respaldo automático.';
       let backupWarning = true;
+      let backupFailureCode = 'BACKUP_FAILED';
       try {
         const hasValidDriveSession = Boolean(
           isDriveConnected
@@ -728,13 +767,13 @@ export default function CajaPage() {
           includeBlob: hasValidDriveSession
         });
 
-        if (backupResult.success === true) {
+        if (hasCreatedBackupFile(backupResult)) {
           showBackupPerformanceWarning(backupResult);
           const partialCoverage = backupResult.warnings?.includes(BACKUP_WARNING_PARTIAL_COVERAGE);
           backupWarning = Boolean(partialCoverage);
           backupSummary = partialCoverage
             ? 'Respaldo local generado con cobertura parcial: hay operaciones protegidas pendientes de conciliación. Resuelve esas operaciones por su vía FIN01 y genera una copia completa después.'
-            : 'Respaldo local completado.';
+            : 'Respaldo creado correctamente.';
 
           if (hasValidDriveSession) {
             try {
@@ -781,34 +820,47 @@ export default function CajaPage() {
               : '';
             backupSummary += reauthMessage;
           }
+        } else {
+          backupFailureCode = 'BACKUP_FILE_NOT_CONFIRMED';
+          backupSummary = getCashCloseBackupFailureMessage({ code: backupFailureCode });
         }
       } catch (backupError) {
         if (backupError.name === 'AbortError') {
           backupWarning = true;
-          backupSummary = 'El cierre se confirmó, pero el respaldo fue cancelado.';
+          backupSummary = 'El cierre se confirmó, pero el respaldo fue cancelado. Puedes generar otra copia desde Configuración > Respaldos sin repetir el corte.';
         } else {
-          Logger.error('Fallo respaldo automatico', backupError);
+          backupFailureCode = getBackupFailureCode(backupError);
+          if (!['BACKUP_NOT_CONFIGURED', 'BACKUP_SESSION_LOCKED'].includes(backupFailureCode)) {
+            Logger.error('Fallo respaldo automatico', backupError);
+          }
           backupWarning = true;
           backupSummary = getCashCloseBackupFailureMessage(backupError);
         }
       }
 
+      // The financial result has already been committed. Close the audit
+      // form before presenting any backup recovery action.
+      setIsAuditOpen(false);
+      if (backupWarning && !settingsAccess.canAccessSection('backup')) {
+        backupSummary += ' Pide a una persona con permiso de respaldos que revise la copia.';
+      }
       showMessageModal(
-        `${buildCashCloseSummary(result.summary)}\n\n${backupSummary}`,
+        `${buildCashCloseSummary(result.summary)}\n\nRespaldo:\n${backupSummary}`,
         () => {},
         {
           type: backupWarning ? 'warning' : 'success',
-          title: backupWarning ? 'Cierre confirmado; revisar respaldo' : 'Cierre de turno',
+          title: 'Corte guardado',
           confirmButtonText: 'Aceptar',
           showCancel: false,
-          isDismissible: true
+          isDismissible: true,
+          ...(backupWarning ? getBackupRecoveryAction(backupFailureCode) : {})
         }
       );
 
       await sincronizarEstadoCaja();
       notifyCashSessionAttentionRefresh();
-      setIsAuditOpen(false);
     } finally {
+      cashCloseInFlightRef.current = false;
       setBackupLoading(false);
     }
   };
@@ -820,20 +872,31 @@ export default function CajaPage() {
     try {
       const backupResult = await downloadBackupSmart();
 
-      if (backupResult.success === true) {
+      if (hasCreatedBackupFile(backupResult)) {
         showBackupPerformanceWarning(backupResult);
-        showMessageModal('Respaldo generado correctamente.');
+        const partial = backupResult.warnings?.includes(BACKUP_WARNING_PARTIAL_COVERAGE);
+        showMessageModal(partial
+          ? 'Respaldo creado con cobertura parcial. Revisa las operaciones pendientes antes de restaurarlo.'
+          : 'Respaldo creado correctamente.', null, { type: partial ? 'warning' : 'success' });
         return;
       }
 
-      if (backupResult.reason === BACKUP_ABORT_REASON) {
+      if (backupResult?.reason === BACKUP_ABORT_REASON) {
         return;
       }
 
-      throw new Error('Resultado de respaldo no reconocido.');
+      throw new Error('BACKUP_FILE_NOT_CONFIRMED');
     } catch (e) {
-      Logger.error(e);
-      showMessageModal('Error al respaldar.', null, { type: 'error' });
+      const code = getBackupFailureCode(e);
+      if (!['BACKUP_NOT_CONFIGURED', 'BACKUP_SESSION_LOCKED'].includes(code)) Logger.error(e);
+      showMessageModal(getBackupFailureDetail(code), () => {}, {
+        type: 'warning',
+        title: 'Respaldo no completado',
+        confirmButtonText: 'Aceptar',
+        showCancel: false,
+        isDismissible: true,
+        ...getBackupRecoveryAction(code)
+      });
     } finally {
       setBackupLoading(false);
     }

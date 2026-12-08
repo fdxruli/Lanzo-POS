@@ -182,7 +182,7 @@ describe('BackupSettings copy by license mode', () => {
     appState.driveAccessToken = 'token';
     appState.driveTokenExpiresAt = Date.now() + 60000;
     appState.isDriveConnected = true;
-    backupManager.backup.mockResolvedValue({ blob: new Blob(['encrypted']), fileName: 'test.lzbk', coverage: { complete: true } });
+    backupManager.backup.mockResolvedValue({ success: true, blob: new Blob(['encrypted']), fileName: 'test.lzbk', coverage: { complete: true } });
     let finish;
     uploadBackup.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     render(<BackupSettings />);
@@ -202,6 +202,7 @@ describe('BackupSettings copy by license mode', () => {
     backupStatus.configured = true;
     access.isAdmin = true;
     backupManager.backup.mockResolvedValue({
+      success: true,
       blob: new Blob(['encrypted']),
       fileName: 'partial.lzbk',
       coverage: {
@@ -420,6 +421,7 @@ describe('BackupSettings copy by license mode', () => {
     appState.isDriveConnected = true;
     backupManager.backup.mockResolvedValue({
       success: true,
+      fileName: 'local.lzbk',
       coverage: { complete: true }
     });
 
@@ -439,6 +441,63 @@ describe('BackupSettings copy by license mode', () => {
     });
     expect(uploadBackup).not.toHaveBeenCalled();
     expect(appState.markDriveNeedsReauth).toHaveBeenCalledOnce();
+  });
+
+  it('offers initial PIN configuration rather than unlock on a business with no configured backup', () => {
+    backupStatus.configured = false;
+    backupStatus.unlocked = false;
+    render(<BackupSettings />);
+    expect(screen.getByRole('button', { name: 'Configurar respaldos' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Desbloquear', exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('PIN de respaldo para desbloquear')).not.toBeInTheDocument();
+    expect(backupManager.backup).not.toHaveBeenCalled();
+  });
+
+  it('requires a valid existing PIN before retrying only the backup from settings', async () => {
+    backupStatus.configured = true;
+    backupStatus.unlocked = false;
+    backupManager.unlock.mockReset()
+      .mockRejectedValueOnce(new Error('BACKUP_PIN_INVALID'))
+      .mockImplementationOnce(async () => {
+        backupStatus.unlocked = true;
+        return true;
+      });
+    backupManager.backup.mockResolvedValue({ success: true, fileName: 'retry.lzbk', coverage: { complete: true } });
+    const { rerender } = render(<BackupSettings />);
+    const pinInput = screen.getByLabelText('PIN de respaldo para desbloquear');
+    expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeDisabled();
+    fireEvent.change(pinInput, { target: { value: '87654321' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Desbloquear', exact: true }));
+    await screen.findByText('PIN incorrecto.');
+    expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeDisabled();
+    expect(backupManager.backup).not.toHaveBeenCalled();
+    fireEvent.change(pinInput, { target: { value: '12345678' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Desbloquear', exact: true }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Respaldos desbloqueados para esta sesion.'));
+    // The production hook subscribes to manager status events. The fixture
+    // returns a plain mutable object; rerender its parent to publish the new
+    // snapshot instead of waiting on a subscription the mock does not have.
+    rerender(<BackupSettings />);
+    expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeEnabled();
+    expect(backupManager.unlock.mock.calls).toEqual([['87654321'], ['12345678']]);
+    expect(backupManager.backup).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Respaldar ahora' }));
+    expect(await screen.findByText('Respaldo cifrado local generado.')).toBeInTheDocument();
+    expect(backupManager.backup).toHaveBeenCalledExactlyOnceWith({
+      reason: 'manual_settings', manual: true, includeBlob: false
+    });
+  });
+
+  it.each([{ success: false }, { success: true, skipped: true }, { success: true }])('never confirms a manual retry without a created file (%j)', async (result) => {
+    backupStatus.configured = true;
+    backupManager.backup.mockResolvedValue(result);
+    render(<BackupSettings />);
+    fireEvent.click(screen.getByRole('button', { name: 'Respaldar ahora' }));
+    expect(await screen.findByText(/No se confirmó la creación de un archivo de respaldo/)).toBeInTheDocument();
+    expect(screen.queryByText('Respaldo cifrado local generado.')).not.toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(uploadBackup).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeEnabled();
   });
 
   it('keeps destructive restore controls unavailable to Staff with backup access', () => {
