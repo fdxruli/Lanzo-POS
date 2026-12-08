@@ -463,7 +463,7 @@ describe('BackupSettings copy by license mode', () => {
         return true;
       });
     backupManager.backup.mockResolvedValue({ success: true, fileName: 'retry.lzbk', coverage: { complete: true } });
-    render(<BackupSettings />);
+    const { rerender } = render(<BackupSettings />);
     const pinInput = screen.getByLabelText('PIN de respaldo para desbloquear');
     expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeDisabled();
     fireEvent.change(pinInput, { target: { value: '87654321' } });
@@ -473,7 +473,12 @@ describe('BackupSettings copy by license mode', () => {
     expect(backupManager.backup).not.toHaveBeenCalled();
     fireEvent.change(pinInput, { target: { value: '12345678' } });
     fireEvent.click(screen.getByRole('button', { name: 'Desbloquear', exact: true }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeEnabled());
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Respaldos desbloqueados para esta sesion.'));
+    // The production hook subscribes to manager status events. The fixture
+    // returns a plain mutable object; rerender its parent to publish the new
+    // snapshot instead of waiting on a subscription the mock does not have.
+    rerender(<BackupSettings />);
+    expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeEnabled();
     expect(backupManager.unlock.mock.calls).toEqual([['87654321'], ['12345678']]);
     expect(backupManager.backup).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Respaldar ahora' }));
