@@ -734,36 +734,69 @@ describe('ProductList contextual cards', () => {
     expect(screen.queryByRole('button', { name: 'Merma' })).not.toBeInTheDocument();
   });
 
-  it('keeps destructive and status actions in an accessible menu with Escape and focus restoration', () => {
+  it('keeps destructive and status actions in an accessible disclosure with Escape and focus restoration', async () => {
+    const user = userEvent.setup();
     const onDelete = vi.fn();
     const onToggleStatus = vi.fn();
+    const onEdit = vi.fn();
+    const product = { id: 'menu-item', name: 'Producto con menú', trackStock: false, isActive: true, stock: 9 };
     render(<ProductList
-      products={[{ id: 'menu-item', name: 'Producto con menú', trackStock: false, isActive: true }]}
+      products={[product]}
       categories={[]}
       isLoading={false}
       canManageProducts
       canDeleteProducts
+      onEdit={onEdit}
       onDelete={onDelete}
       onToggleStatus={onToggleStatus}
     />);
 
-    const summary = screen.getByRole('button', { name: 'Más acciones para Producto con menú' });
-    expect(summary.closest('details')).not.toHaveAttribute('open');
-    fireEvent.click(summary);
+    const trigger = screen.getByRole('button', { name: 'Más acciones para Producto con menú' });
+    const edit = screen.getByRole('button', { name: 'Editar' });
+    expect(trigger).toHaveTextContent(/^⋯$/);
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Desactivar producto' })).not.toBeInTheDocument();
+
+    trigger.focus();
+    await user.keyboard('{Enter}');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(document.getElementById(trigger.getAttribute('aria-controls'))).toBeVisible();
     const statusAction = screen.getByRole('button', { name: 'Desactivar producto' });
-    expect(screen.getByRole('button', { name: 'Eliminar producto' })).toBeEnabled();
-    fireEvent.keyDown(statusAction, { key: 'Escape' });
-    expect(summary.closest('details')).not.toHaveAttribute('open');
-    expect(summary).toHaveFocus();
+    await user.tab();
+    expect(statusAction).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Eliminar producto' })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(statusAction).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
 
-    fireEvent.click(summary);
-    fireEvent.click(screen.getByRole('button', { name: 'Desactivar producto' }));
-    expect(onToggleStatus).toHaveBeenCalled();
-    expect(summary).toHaveFocus();
+    await user.keyboard(' ');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await user.click(edit);
+    expect(onEdit).toHaveBeenCalledExactlyOnceWith(product);
+    expect(onToggleStatus).not.toHaveBeenCalled();
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(edit).toHaveFocus();
 
-    fireEvent.click(summary);
-    fireEvent.click(screen.getByRole('button', { name: 'Eliminar producto' }));
-    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: 'menu-item' }));
+    await user.click(trigger);
+    await user.click(screen.getByRole('heading', { name: 'Producto con menú' }));
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(onToggleStatus).not.toHaveBeenCalled();
+    expect(onDelete).not.toHaveBeenCalled();
+
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: 'Desactivar producto' }));
+    expect(onToggleStatus).toHaveBeenCalledExactlyOnceWith(product);
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: 'Eliminar producto' }));
+    expect(onDelete).toHaveBeenCalledExactlyOnceWith(product);
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
   });
 });
 
