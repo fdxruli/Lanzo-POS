@@ -743,6 +743,9 @@ export default function CajaPage() {
         return;
       }
 
+      // Confirm the financial result immediately, independently of how long
+      // the encrypted file or optional Drive upload takes.
+      showMessageModal('Corte guardado.', null, { type: 'success' });
       let backupSummary = 'No se completó el respaldo automático.';
       let backupWarning = true;
       let backupFailureCode = 'BACKUP_FAILED';
@@ -878,7 +881,7 @@ export default function CajaPage() {
         return;
       }
 
-      if (backupResult.reason === BACKUP_ABORT_REASON) {
+      if (backupResult?.reason === BACKUP_ABORT_REASON) {
         return;
       }
 

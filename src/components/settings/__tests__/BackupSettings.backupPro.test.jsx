@@ -443,6 +443,46 @@ describe('BackupSettings copy by license mode', () => {
     expect(appState.markDriveNeedsReauth).toHaveBeenCalledOnce();
   });
 
+  it('offers initial PIN configuration rather than unlock on a business with no configured backup', () => {
+    backupStatus.configured = false;
+    backupStatus.unlocked = false;
+    render(<BackupSettings />);
+    expect(screen.getByRole('button', { name: 'Configurar respaldos' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Desbloquear', exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('PIN de respaldo para desbloquear')).not.toBeInTheDocument();
+    expect(backupManager.backup).not.toHaveBeenCalled();
+  });
+
+  it('requires a valid existing PIN before retrying only the backup from settings', async () => {
+    backupStatus.configured = true;
+    backupStatus.unlocked = false;
+    backupManager.unlock.mockReset()
+      .mockRejectedValueOnce(new Error('BACKUP_PIN_INVALID'))
+      .mockImplementationOnce(async () => {
+        backupStatus.unlocked = true;
+        return true;
+      });
+    backupManager.backup.mockResolvedValue({ success: true, fileName: 'retry.lzbk', coverage: { complete: true } });
+    render(<BackupSettings />);
+    const pinInput = screen.getByLabelText('PIN de respaldo para desbloquear');
+    expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeDisabled();
+    fireEvent.change(pinInput, { target: { value: '87654321' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Desbloquear', exact: true }));
+    await screen.findByText('PIN incorrecto.');
+    expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeDisabled();
+    expect(backupManager.backup).not.toHaveBeenCalled();
+    fireEvent.change(pinInput, { target: { value: '12345678' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Desbloquear', exact: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeEnabled());
+    expect(backupManager.unlock.mock.calls).toEqual([['87654321'], ['12345678']]);
+    expect(backupManager.backup).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Respaldar ahora' }));
+    expect(await screen.findByText('Respaldo cifrado local generado.')).toBeInTheDocument();
+    expect(backupManager.backup).toHaveBeenCalledExactlyOnceWith({
+      reason: 'manual_settings', manual: true, includeBlob: false
+    });
+  });
+
   it.each([{ success: false }, { success: true, skipped: true }, { success: true }])('never confirms a manual retry without a created file (%j)', async (result) => {
     backupStatus.configured = true;
     backupManager.backup.mockResolvedValue(result);
