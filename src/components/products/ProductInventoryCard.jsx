@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import LazyImage from '../common/LazyImage';
 import ProductCloudSyncIndicators from './ProductCloudSyncIndicators';
 import { canAddInventoryEntry } from '../../services/inventory/inventoryEntryEligibility';
@@ -54,6 +54,9 @@ export default function ProductInventoryCard({
   onOpenRecovery
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuId = useId();
+  const menuTriggerRef = useRef(null);
+  const menuPanelRef = useRef(null);
   const canReceive = isTracked && canManageInventory && canAddInventoryEntry(product);
   const hasVariants = presentation.rubro === 'apparel'
     && presentation.canDisplayVariants
@@ -78,22 +81,38 @@ export default function ProductInventoryCard({
   const canShowMenu = !reviewOnly && (canToggle || canDelete);
   const productImageSource = product.imageUrl || product.image_url || product.image;
 
-  const closeMenu = (details, restoreFocus = true) => {
-    if (!details) return;
-    details.open = false;
-    if (restoreFocus) details.querySelector('summary')?.focus();
+  useEffect(() => {
+    if (!canShowMenu) {
+      setMenuOpen(false);
+      return;
+    }
+    if (!menuOpen) return;
+
+    // Close on click, not pointerdown: an expanding card can move other cards.
+    // The outside control must receive the original click without losing focus.
+    const handleOutsideClick = (event) => {
+      if (menuTriggerRef.current?.contains(event.target) || menuPanelRef.current?.contains(event.target)) return;
+      setMenuOpen(false);
+    };
+    document.addEventListener('click', handleOutsideClick, true);
+    return () => document.removeEventListener('click', handleOutsideClick, true);
+  }, [canShowMenu, menuOpen]);
+
+  const closeMenu = () => {
+    setMenuOpen(false);
+    menuTriggerRef.current?.focus();
   };
 
-  const runMenuAction = (event, callback) => {
-    closeMenu(event.currentTarget.closest('details'));
+  const runMenuAction = (callback) => {
+    closeMenu();
     callback();
   };
 
   const handleMenuKeyDown = (event) => {
-    if (event.key !== 'Escape') return;
+    if (!menuOpen || event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
-    closeMenu(event.currentTarget);
+    closeMenu();
   };
 
   const renderAction = (kind, primary = false) => {
@@ -221,7 +240,10 @@ export default function ProductInventoryCard({
       </section>}
 
       {!reviewOnly && (primaryKind || secondaryKinds.length > 0 || canShowMenu) && (
-        <footer className="product-card-actions">
+        <footer
+          className={`product-card-actions${primaryKind && !secondaryKinds.length && canShowMenu ? ' product-card-actions--primary-with-more' : ''}`}
+          onKeyDown={handleMenuKeyDown}
+        >
           {primaryKind && <div className="product-card-primary-action">{renderAction(primaryKind, true)}</div>}
           {secondaryKinds.length > 0 && <div className="product-card-secondary-actions">
             {secondaryKinds.map((kind) => {
@@ -233,19 +255,28 @@ export default function ProductInventoryCard({
               return null;
             })}
           </div>}
-          {canShowMenu && <details className="product-card-more" onKeyDown={handleMenuKeyDown} onToggle={(event) => setMenuOpen(event.currentTarget.open)}>
-            <summary role="button" aria-expanded={menuOpen} aria-label={`Más acciones para ${product.name || 'producto'}`}>
-              <span aria-hidden="true">···</span><span>Más acciones</span>
-            </summary>
-            <div className="product-card-more-panel">
-              {canToggle && <button type="button" onClick={(event) => runMenuAction(event, () => onToggleStatus(product))}>
+          {canShowMenu && <>
+            <button
+              type="button"
+              ref={menuTriggerRef}
+              className="product-card-more"
+              aria-expanded={menuOpen}
+              aria-controls={menuId}
+              aria-label={`Más acciones para ${product.name || 'producto'}`}
+              title="Más acciones"
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              <span aria-hidden="true">⋯</span>
+            </button>
+            <div id={menuId} ref={menuPanelRef} className="product-card-more-panel" hidden={!menuOpen}>
+              {canToggle && <button type="button" onClick={() => runMenuAction(() => onToggleStatus(product))}>
                 {isActive ? 'Desactivar producto' : 'Activar producto'}
               </button>}
-              {canDelete && <button type="button" className="product-card-more-delete" disabled={!isActive} onClick={(event) => runMenuAction(event, () => onDelete(product))}>
+              {canDelete && <button type="button" className="product-card-more-delete" disabled={!isActive} onClick={() => runMenuAction(() => onDelete(product))}>
                 Eliminar producto
               </button>}
             </div>
-          </details>}
+          </>}
         </footer>
       )}
     </article>
