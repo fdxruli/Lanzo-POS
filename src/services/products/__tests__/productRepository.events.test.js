@@ -46,7 +46,8 @@ const mocks = vi.hoisted(() => ({
   deleteProduct: vi.fn(),
   toggleProductStatus: vi.fn(),
   upsertProductBatch: vi.fn(),
-  updateProductBatchExpiration: vi.fn()
+  updateProductBatchExpiration: vi.fn(),
+  saveExpirationDateCorrectionCloud: vi.fn()
 }));
 
 vi.mock('../../Logger', () => ({
@@ -143,9 +144,13 @@ vi.mock('../productLocalRepository', () => ({
     getProductSnapshotById: mocks.getProductSnapshotById,
     saveExpirationDateCorrectionLocal: mocks.saveExpirationDateCorrectionLocal,
     buildExpirationDateCorrectionLocalWrite: mocks.buildExpirationDateCorrectionLocalWrite,
-    applyExpirationDateCorrectionCloud: mocks.applyExpirationDateCorrectionCloud,
     findSkuConflicts: mocks.findSkuConflicts
   }
+}));
+vi.mock('../productExpirationDateCorrectionCloudSync', () => ({
+  isExpirationDateCorrectionConfirmed: vi.fn(() => true),
+  applyExpirationDateCorrectionCloud: mocks.applyExpirationDateCorrectionCloud,
+  saveExpirationDateCorrectionCloud: mocks.saveExpirationDateCorrectionCloud
 }));
 vi.mock('../productConflictService', () => ({
   productConflictService: {
@@ -229,6 +234,36 @@ beforeEach(() => {
   mocks.updateProductBatchExpiration.mockResolvedValue({ success: true });
   mocks.saveExpirationDateCorrectionLocal.mockResolvedValue({ success: true });
   mocks.applyExpirationDateCorrectionCloud.mockResolvedValue({ applied: true });
+  mocks.saveExpirationDateCorrectionCloud.mockImplementation(async (args) => {
+    const response = await mocks.updateProductBatchExpiration({
+      actorHandle: args.actorHandle,
+      licenseKey: args.licenseKey,
+      batchId: args.batchSnapshot.id,
+      productId: args.batchSnapshot.productId,
+      datePatch: args.datePatch,
+      expectedVersion: args.expectedVersion,
+      idempotencyKey: args.idempotencyKey
+    });
+    const serverVersion = Number(response?.server_version ?? response?.batch?.server_version);
+    const confirmed = response?.success === true
+      && response.idempotency_key === args.idempotencyKey
+      && response.batch?.id === args.batchSnapshot.id
+      && response.batch?.product_id === args.batchSnapshot.productId
+      && serverVersion > args.expectedVersion
+      && Object.entries(args.datePatch).every(([field, value]) => (
+        (response.batch[field === 'expiryDate' ? 'expiry_date' : 'alert_target_date'] || null) === value
+      ));
+    if (!confirmed) return { success: false, code: 'BATCH_SYNC_CONFIRMATION_MISSING' };
+    const reconciliation = await mocks.applyExpirationDateCorrectionCloud({
+      batchSnapshot: args.batchSnapshot,
+      datePatch: args.datePatch,
+      responseBatch: response.batch,
+      actorHandle: args.actorHandle
+    });
+    if (!reconciliation?.applied) return { success: false, code: 'BATCH_LOCAL_RECONCILIATION_PENDING' };
+    args.notify?.();
+    return { success: true, response };
+  });
   mocks.toggleProductStatus.mockResolvedValue({ success: true, product: { id: 'product-1' } });
   mocks.pullCatalogSnapshot.mockImplementation(async () => snapshotPage());
   vi.stubGlobal('navigator', { onLine: true });

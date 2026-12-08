@@ -352,20 +352,6 @@ const saveConflictIfNeeded = async ({ operation, response, localPayload }) => {
   });
 };
 
-const isExpirationDateCorrectionConfirmed = ({ response, batchSnapshot, datePatch, expectedVersion, idempotencyKey }) => {
-  const batch = response?.batch;
-  const serverVersion = Number(response?.server_version ?? batch?.server_version ?? batch?.serverVersion);
-  if (response?.success !== true || response?.idempotency_key !== idempotencyKey
-    || String(batch?.id ?? '') !== String(batchSnapshot?.id ?? '')
-    || String(batch?.product_id ?? batch?.productId ?? '') !== String(batchSnapshot?.productId ?? '')
-    || !Number.isInteger(serverVersion) || serverVersion <= expectedVersion) return false;
-
-  return Object.entries(datePatch).every(([field, value]) => {
-    const serverField = field === 'expiryDate' ? 'expiry_date' : 'alert_target_date';
-    return extractCalendarDate(batch[field] ?? batch[serverField]) === extractCalendarDate(value);
-  });
-};
-
 const PHARMACY_BATCH_ERROR_MESSAGES = Object.freeze({
   PHARMACY_EXISTING_BATCH_REQUIRED: 'Ya existe un lote con este código de fabricante. Consulta Lotes / historial y selecciona el lote existente.',
   PHARMACY_ARCHIVED_BATCH_EXISTS: 'Este lote ya está archivado. Revisa Lotes / historial; no se puede reactivar ni duplicar su identidad.',
@@ -1446,68 +1432,37 @@ export const productRepository = {
       }
     }
 
-    let response;
+    let expirationCloudSync;
     try {
-      assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
-      response = await productCloudRepository.updateProductBatchExpiration({
-        actorHandle,
-        licenseKey: mode.licenseKey,
-        batchId: batchSnapshot.id,
-        productId: batchSnapshot.productId,
-        datePatch: normalizedPatch,
-        expectedVersion: version,
-        idempotencyKey
-      });
-      assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+      expirationCloudSync = await import('./productExpirationDateCorrectionCloudSync');
     } catch (error) {
-      if (isRetryableCloudError(error)) {
-        try {
-          return await enqueuePending('Confirmación no disponible. Guardado localmente, pendiente de sincronizar.');
-        } catch (pendingError) {
-          return { success: false, code: pendingError?.code || 'BATCH_SYNC_CONFIRMATION_MISSING', message: pendingError?.message || 'No se pudo confirmar ni registrar la corrección para sincronización.' };
-        }
-      }
-      return { success: false, code: error?.code || 'BATCH_SYNC_FAILED', message: error?.message || 'No se pudo guardar la corrección en Nube.', error };
-    }
-
-    if (response?.success === false) {
-      if (response.code === 'IDEMPOTENCY_PROCESSING') {
-        try {
-          return await enqueuePending('La operación sigue en proceso. Guardado localmente, pendiente de confirmar en Nube.');
-        } catch (error) {
-          return { success: false, code: error?.code || response.code, message: error?.message || response.message };
-        }
-      }
-      await saveConflictIfNeeded({ operation, response, localPayload: pendingPayload });
-      return normalizeCloudFailure(response, 'BATCH_EXPIRATION_DATE_UPDATE_FAILED');
-    }
-
-    if (!isExpirationDateCorrectionConfirmed({
-      response, batchSnapshot, datePatch: normalizedPatch, expectedVersion: version, idempotencyKey
-    })) {
       try {
-        return await enqueuePending('Confirmación no disponible. Guardado localmente, pendiente de confirmar en Nube.');
-      } catch (error) {
-        return { success: false, code: error?.code || 'BATCH_SYNC_CONFIRMATION_MISSING', message: error?.message || 'Nube no devolvió una confirmación completa. Conservamos la fecha capturada.' };
+        return await enqueuePending('Confirmación no disponible. Guardado localmente, pendiente de sincronizar.');
+      } catch (pendingError) {
+        return { success: false, code: pendingError?.code || 'BATCH_SYNC_CONFIRMATION_MISSING', message: pendingError?.message || error?.message || 'No se pudo preparar una sincronización recuperable.' };
       }
     }
 
-    const reconciliation = await productLocalRepository.applyExpirationDateCorrectionCloud({
+    return expirationCloudSync.saveExpirationDateCorrectionCloud({
+      actorHandle,
+      licenseKey: mode.licenseKey,
       batchSnapshot,
       datePatch: normalizedPatch,
-      responseBatch: response.batch,
-      actorHandle
+      expectedVersion: version,
+      idempotencyKey,
+      pendingPayload,
+      operation,
+      enqueuePending,
+      isRetryableCloudError,
+      saveConflictIfNeeded,
+      normalizeCloudFailure,
+      assertCurrent: () => assertProductInventoryMutationCurrent(actorHandle, { inventory: true }),
+      notify: () => notifyProductMutation({
+        productId: batchSnapshot.productId,
+        operation: 'updated',
+        source: 'productRepository.saveExpirationDateCorrection'
+      })
     });
-    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
-    if (!reconciliation?.applied) {
-      return { success: false, code: reconciliation?.code || 'BATCH_LOCAL_RECONCILIATION_PENDING', message: 'Nube confirmó la fecha, pero el lote local cambió durante el guardado. Actualiza el catálogo para reconciliarlo.' };
-    }
-    notifyProductMutation({
-      productId: batchSnapshot.productId,
-      operation: 'updated',
-      source: 'productRepository.saveExpirationDateCorrection'
-    });
-    return { success: true, response };
   },
 
   async deleteBatch(batchOrId, options = {}) {

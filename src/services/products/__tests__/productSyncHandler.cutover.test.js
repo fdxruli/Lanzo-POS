@@ -92,10 +92,35 @@ vi.mock('../productCloudRepository', () => ({ productCloudRepository: {
 } }));
 vi.mock('../productLocalRepository', () => ({ productLocalRepository: {
   applyCloudCatalog: mocks.applyCloudCatalog,
-  applyExpirationDateCorrectionCloud: mocks.applyExpirationDateCorrectionCloud,
   getCatalogRecordForSync: mocks.getCatalogRecordForSync,
   getBatchesByProductId: mocks.getBatchesByProductId
 } }));
+vi.mock('../productExpirationDateCorrectionCloudSync', () => ({
+  isExpirationDateCorrectionReplayConfirmed: vi.fn(() => true),
+  isExpirationDateCorrectionReplayReady: vi.fn(({ operation, currentRecord, expectedVersion }) => {
+    const snapshot = operation?.payload?.batchSnapshot;
+    return Boolean(snapshot && currentRecord)
+      && String(snapshot.id) === String(operation.entityId)
+      && String(snapshot.productId) === String(currentRecord.productId)
+      && Number(currentRecord.serverVersion ?? currentRecord.server_version) === expectedVersion
+      && currentRecord.syncStatus === 'pending'
+      && currentRecord.pendingOperationId === (operation.idempotencyKey || operation.id)
+      && currentRecord.localMutationId === (operation.idempotencyKey || operation.id)
+      && ['stock', 'committedStock', 'cost', 'price', 'updateGlobalPrice']
+        .every((field) => snapshot[field] === currentRecord[field]);
+  }),
+  reconcileExpirationDateCorrectionReplay: vi.fn(async (args) => {
+    const correction = args.operation.payload.expirationDateCorrection;
+    return mocks.applyExpirationDateCorrectionCloud({
+      batchSnapshot: args.operation.payload.batchSnapshot,
+      datePatch: correction.datePatch,
+      responseBatch: args.response.batch,
+      idempotencyKey: args.idempotencyKey,
+      pending: true,
+      actorHandle: args.actorHandle
+    });
+  })
+}));
 vi.mock('../productConflictService', () => ({ productConflictService: {
   isConflictResponse: (response) => response?.code === 'VERSION_CONFLICT',
   saveConflict: mocks.saveConflict

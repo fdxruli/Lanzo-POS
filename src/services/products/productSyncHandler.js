@@ -37,8 +37,6 @@ import { activeIngredientRepository } from '../pharmacy/activeIngredientReposito
 import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
 import { CLOUD_PHARMACY_LABORATORY_CAPABILITY } from '../sync/cloudSyncProtocolV2';
 import { normalizePharmacyComposition } from '../pharmacy/pharmacyComposition';
-import { hasBatchChangedSinceSnapshot } from './batchEditSnapshot';
-import { extractCalendarDate } from '../../utils/dateUtils';
 import {
   assertProductInventoryMutationCurrent,
   assertProductInventoryOperationActorCurrent,
@@ -95,28 +93,6 @@ const getCurrentCatalogRecord = async (operation = {}) => {
     operation.entityType,
     operation.entityId
   );
-};
-
-const isExpirationDateCorrectionConfirmation = (response, operation) => {
-  const correction = operation?.payload?.expirationDateCorrection;
-  const snapshot = operation?.payload?.batchSnapshot;
-  const patch = correction?.datePatch;
-  const batch = response?.batch;
-  const expectedVersion = getExpectedVersion(operation);
-  const serverVersion = Number(response?.server_version ?? batch?.server_version ?? batch?.serverVersion);
-  if (!correction || !snapshot || !patch || response?.success !== true
-    || response?.idempotency_key !== (operation.idempotencyKey || operation.id)
-    || String(correction.batchId) !== String(operation.entityId)
-    || String(correction.productId) !== String(snapshot.productId)
-    || String(batch?.id ?? '') !== String(operation.entityId)
-    || String(batch?.product_id ?? batch?.productId ?? '') !== String(snapshot.productId)
-    || !Number.isInteger(expectedVersion) || expectedVersion <= 0
-    || !Number.isInteger(serverVersion) || serverVersion <= expectedVersion) return false;
-
-  return Object.entries(patch).every(([field, value]) => {
-    const serverField = field === 'expiryDate' ? 'expiry_date' : 'alert_target_date';
-    return extractCalendarDate(batch[field] ?? batch[serverField]) === extractCalendarDate(value);
-  });
 };
 
 const operationIdentityMatches = (operation = {}, localMutationId) => (
@@ -429,19 +405,14 @@ export const productSyncHandler = {
 
     const currentBeforeRpc = await getCurrentCatalogRecord(operation);
     const expirationDateCorrection = payload.expirationDateCorrection || null;
+    const expirationCloudSync = expirationDateCorrection
+      ? await import('./productExpirationDateCorrectionCloudSync')
+      : null;
     if (expirationDateCorrection) {
-      const snapshot = payload.batchSnapshot;
-      const localVersion = Number(currentBeforeRpc?.serverVersion ?? currentBeforeRpc?.server_version);
       const expectedVersion = getExpectedVersion(operation);
-      if (!snapshot || String(snapshot.id) !== String(operation.entityId)
-        || String(snapshot.productId) !== String(expirationDateCorrection.productId)
-        || String(expirationDateCorrection.batchId) !== String(operation.entityId)
-        || !currentBeforeRpc || String(currentBeforeRpc.productId ?? currentBeforeRpc.product_id) !== String(snapshot.productId)
-        || localVersion !== expectedVersion
-        || currentBeforeRpc.syncStatus !== PRODUCT_SYNC_STATUS.PENDING
-        || currentBeforeRpc.pendingOperationId !== (operation.idempotencyKey || operation.id)
-        || currentBeforeRpc.localMutationId !== (operation.idempotencyKey || operation.id)
-        || hasBatchChangedSinceSnapshot(snapshot, currentBeforeRpc, { ignoreExpirationDates: true })) {
+      if (!expirationCloudSync.isExpirationDateCorrectionReplayReady({
+        operation, currentRecord: currentBeforeRpc, expectedVersion
+      })) {
         const staleResponse = createStaleConflictResponse(operation, null, 'pre_rpc_expiration_date');
         await saveStaleConflict(operation, staleResponse, 'pre_rpc_expiration_date');
         return { conflict: staleResponse, success: false };
@@ -682,7 +653,8 @@ export const productSyncHandler = {
       throw asError(response, 'PRODUCT_PUSH_FAILED');
     }
 
-    if (expirationDateCorrection && !isExpirationDateCorrectionConfirmation(response, operation)) {
+    if (expirationDateCorrection
+      && !expirationCloudSync.isExpirationDateCorrectionReplayConfirmed(response, operation)) {
       throw asError({ code: 'BATCH_EXPIRATION_DATE_CONFIRMATION_MISSING' }, 'PRODUCT_PUSH_FAILED');
     }
 
@@ -714,34 +686,18 @@ export const productSyncHandler = {
     }
 
     if (expirationDateCorrection) {
-      const latestLocal = await getCurrentCatalogRecord(operation);
-      if (!latestLocal || hasBatchChangedSinceSnapshot(
-        payload.batchSnapshot, latestLocal, { ignoreExpirationDates: true }
-      )) {
+      const applied = await expirationCloudSync.reconcileExpirationDateCorrectionReplay({
+        operation,
+        response,
+        idempotencyKey,
+        actorHandle,
+        getCurrentCatalogRecord
+      });
+      if (!applied?.applied) {
         const staleResponse = createStaleConflictResponse(operation, response, 'post_rpc_expiration_date');
         await saveStaleConflict(operation, staleResponse, 'post_rpc_expiration_date');
         return { conflict: staleResponse, success: false };
       }
-      const applied = await productLocalRepository.applyExpirationDateCorrectionCloud({
-        batchSnapshot: payload.batchSnapshot,
-        datePatch: expirationDateCorrection.datePatch,
-        responseBatch: response.batch,
-        idempotencyKey,
-        pending: true,
-        actorHandle
-      });
-      if (!applied?.applied) {
-        const staleResponse = createStaleConflictResponse(operation, response, 'apply_expiration_date');
-        await saveStaleConflict(operation, staleResponse, 'apply_expiration_date');
-        return { conflict: staleResponse, success: false };
-      }
-      notifyProductsChanged({
-        source: 'productSyncHandler.expirationDateCorrection',
-        operation: 'synced',
-        productId: expirationDateCorrection.productId,
-        productIds: [expirationDateCorrection.productId],
-        timestamp: Date.now()
-      });
       return response;
     }
 
