@@ -53,11 +53,12 @@ const normalizeValue = (value, kind) => {
   return value;
 };
 
-export const hasBatchChangedSinceSnapshot = (openedBatch, currentBatch) => {
+export const hasBatchChangedSinceSnapshot = (openedBatch, currentBatch, { ignoreExpirationDates = false } = {}) => {
   if (!openedBatch || !currentBatch || String(openedBatch.id) !== String(currentBatch.id)) return true;
   if (normalizeServerVersion(openedBatch) !== normalizeServerVersion(currentBatch)) return true;
 
   return BATCH_EDIT_CONFLICT_FIELDS.some(([camelKey, snakeKey, kind]) => {
+    if (ignoreExpirationDates && ['expiryDate', 'alertTargetDate'].includes(camelKey)) return false;
     const openedValue = openedBatch[camelKey] ?? openedBatch[snakeKey];
     const currentValue = currentBatch[camelKey] ?? currentBatch[snakeKey];
     return JSON.stringify(normalizeValue(openedValue, kind))

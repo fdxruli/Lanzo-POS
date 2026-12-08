@@ -152,6 +152,69 @@ describe('product local catalog cutover intent', () => {
     expect(tables.get('menu').where).toHaveBeenCalledWith('categoryId');
   });
 
+  it('updates only expiry fields atomically and leaves stock, costs, prices and the parent untouched', async () => {
+    const batch = {
+      id: 'expiry-free-batch', productId: 'expiry-free-product', stock: 5, committedStock: 1,
+      cost: 3, price: 8, updateGlobalPrice: true, isActive: true, status: 'active',
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 3, syncStatus: 'local'
+    };
+    const product = { id: batch.productId, stock: 5, cost: 3, price: 8, isActive: true };
+    rows.productBatches.push({ ...batch });
+    rows.menu.push({ ...product });
+
+    const result = await productLocalRepository.saveExpirationDateCorrectionLocal({
+      batchSnapshot: batch,
+      datePatch: {
+        expiryDate: '2026-12-21T00:00:00.000Z',
+        alertTargetDate: '2026-12-21T00:00:00.000Z'
+      },
+      sync: { syncStatus: 'local', localMutationId: 'date-local-1' }
+    });
+
+    expect(result).toMatchObject({ success: true });
+    expect(rows.productBatches[0]).toMatchObject({
+      id: batch.id,
+      productId: batch.productId,
+      stock: 5,
+      committedStock: 1,
+      cost: 3,
+      price: 8,
+      updateGlobalPrice: true,
+      expiryDate: '2026-12-21T00:00:00.000Z',
+      alertTargetDate: '2026-12-21T00:00:00.000Z',
+      localMutationId: 'date-local-1'
+    });
+    expect(rows.menu[0]).toEqual(product);
+  });
+
+  it.each([
+    ['concurrent inventory change', (batch) => ({ ...batch, stock: batch.stock + 1 })],
+    ['archive after opening', (batch) => ({ ...batch, status: 'archived', isActive: false })],
+    ['soft delete after opening', (batch) => ({ ...batch, deletedAt: '2026-12-08T00:00:00.000Z' })]
+  ])('rejects an expiry correction after %s without recreating the batch', async (_label, updateBatch) => {
+    const batch = {
+      id: `expiry-local-${_label.replace(/\s+/g, '-')}`,
+      productId: 'expiry-local-product', stock: 4, committedStock: 1, cost: 2, price: 6,
+      updateGlobalPrice: true, isActive: true, status: 'active',
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 4
+    };
+    rows.productBatches.push(updateBatch({ ...batch }));
+    rows.menu.push({ id: batch.productId, price: 6, cost: 2, stock: 4, isActive: true });
+
+    const result = await productLocalRepository.saveExpirationDateCorrectionLocal({
+      batchSnapshot: batch,
+      datePatch: { expiryDate: '2026-12-22T00:00:00.000Z' },
+      sync: { syncStatus: 'local' }
+    });
+
+    expect(result).toMatchObject({ success: false, code: 'BATCH_CHANGED' });
+    expect(rows.productBatches).toHaveLength(1);
+    expect(rows.productBatches[0].expiryDate).toBe('2026-12-15T00:00:00.000Z');
+    expect(rows.menu[0]).toMatchObject({ price: 6, cost: 2, stock: 4 });
+  });
+
   it('revalidates the recovery context after the category read and before Dexie writes', async () => {
     rows.categories.push({ id: 'category-recovery', name: 'Local', isActive: true });
     const categoriesTable = tableFor('categories');

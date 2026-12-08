@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { buildExpirationDateCorrection } from '../expirationDateCorrection';
+import {
+  buildExpirationDateCorrection,
+  buildExpirationDateCorrectionPatch
+} from '../expirationDateCorrection';
 import { getCloudExpirationReportRows, normalizeCloudExpirationReport } from '../expirationReport';
 import { buildExpiringProductsReport } from '../inventoryAnalysis';
 import {
@@ -95,6 +98,25 @@ describe('CAD-RELIABILITY-01 date and report contracts', () => {
     expect(migration).not.toContain('public.pos_get_expiring_batches_report(text,text,text,text,integer,boolean)');
   });
 
+  it('defines a date-only atomic Cloud update for existing batches', () => {
+    const migration = readFileSync(new URL(
+      '../../../supabase/migrations/20261208003433_cad_reliability_01_expiration_date_update.sql',
+      import.meta.url
+    ), 'utf8');
+    const updateFields = migration.match(/update public\.pos_product_batches\s+set([\s\S]*?)where license_id[\s\S]*?returning \* into v_saved;/i)?.[1];
+
+    expect(migration).toContain('public.pos_update_product_batch_expiration');
+    expect(migration).toContain('private.validate_product_inventory_actor');
+    expect(migration).toContain('private.assert_inventory_actor_authority');
+    expect(migration).toContain('private.pharmacy_stage2_guard_batch_upsert');
+    expect(migration).toContain('server_version = p_expected_version');
+    expect(migration).toContain('for update');
+    expect(migration).toMatch(/grant execute on function public\.pos_update_product_batch_expiration[\s\S]*?to anon, authenticated, service_role/i);
+    expect(updateFields).toMatch(/expiry_date[\s\S]*alert_target_date[\s\S]*updated_at[\s\S]*server_version[\s\S]*updated_by_device_id[\s\S]*updated_by_staff_user_id[\s\S]*last_idempotency_key/i);
+    expect(updateFields).not.toMatch(/\b(stock|committed_stock|cost|price|update_global_price|product_id|id|metadata)\s*=/i);
+    expect(migration).not.toMatch(/insert\s+into\s+public\.pos_product_batches|update\s+public\.pos_products/i);
+  });
+
   it('preserves calendar dates and rejects impossible dates', () => {
     expect(parseStrictCalendarDate('2026-12-15')).toBe('2026-12-15T00:00:00.000Z');
     expect(extractCalendarDate('2026-12-15T00:00:00.000Z')).toBe('2026-12-15');
@@ -186,6 +208,7 @@ describe('CAD-RELIABILITY-01 date and report contracts', () => {
       alertTargetDate: '2026-12-15T00:00:00.000Z', alertType: 'CADUCIDAD_LEGAL'
     };
     const legal = buildExpirationDateCorrection({ batch: original, calendarDate: '2026-12-20' });
+    const datePatch = buildExpirationDateCorrectionPatch(original, legal);
     expect(legal).toMatchObject({
       id: original.id,
       productId: original.productId,
@@ -196,6 +219,11 @@ describe('CAD-RELIABILITY-01 date and report contracts', () => {
       expiryDate: '2026-12-20T00:00:00.000Z',
       alertTargetDate: '2026-12-20T00:00:00.000Z'
     });
+    expect(datePatch).toEqual({
+      expiryDate: '2026-12-20T00:00:00.000Z',
+      alertTargetDate: '2026-12-20T00:00:00.000Z'
+    });
+    expect(datePatch).not.toHaveProperty('updateGlobalPrice');
 
     const shelfLife = buildExpirationDateCorrection({
       batch: original,

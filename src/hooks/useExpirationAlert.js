@@ -20,7 +20,10 @@ import { isBatchArchived } from '../services/products/batchStatus';
 import { hasBatchChangedSinceSnapshot } from '../services/products/batchEditSnapshot';
 import { captureProductInventoryMutation, assertProductInventoryMutationCurrent } from '../services/auth/productInventoryAuthority';
 import { normalizeCloudExpirationReport } from '../services/expirationReport';
-import { buildExpirationDateCorrection } from '../services/expirationDateCorrection';
+import {
+  buildExpirationDateCorrection,
+  buildExpirationDateCorrectionPatch
+} from '../services/expirationDateCorrection';
 import { extractCalendarDate } from '../utils/dateUtils';
 import { resolveBusinessTimeZone } from '../utils/businessTime';
 import Logger from '../services/Logger';
@@ -574,9 +577,13 @@ export const useExpirationAlert = () => {
         strictMissingDate: editingItem.strictMissingDate,
         independentTarget: editingItem.independentTarget
       });
-      const idempotencyKey = `expiration_date:${original.id}:${editingItem.expectedVersion || 'local'}:${newDate}`;
-      const result = await productRepository.saveBatch(nextBatch, {
-        existingBatch: original,
+      const datePatch = buildExpirationDateCorrectionPatch(original, nextBatch);
+      const dateFingerprint = Object.entries(datePatch).sort(([left], [right]) => left.localeCompare(right))
+        .map(([field, value]) => `${field}=${extractCalendarDate(value)}`).join(',');
+      const idempotencyKey = `expiration_date:${original.id}:${editingItem.expectedVersion || 'local'}:${dateFingerprint}`;
+      const result = await productRepository.saveExpirationDateCorrection({
+        batchSnapshot: original,
+        datePatch,
         expectedVersion: editingItem.expectedVersion,
         actorHandle: editingItem.actorHandle,
         idempotencyKey

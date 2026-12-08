@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   registerPartialExpirationWaste: vi.fn(),
   getBatchSnapshotById: vi.fn(),
   getProductSnapshotById: vi.fn(),
-  saveBatch: vi.fn(),
+  saveExpirationDateCorrection: vi.fn(),
   pullCatalogChanges: vi.fn(),
   notifyProductsChanged: vi.fn(),
   canAccess: vi.fn(() => true),
@@ -43,7 +43,7 @@ vi.mock('../../services/products/productLocalRepository', () => ({
   }
 }));
 vi.mock('../../services/products/productRepository', () => ({
-  productRepository: { saveBatch: mocks.saveBatch }
+  productRepository: { saveExpirationDateCorrection: mocks.saveExpirationDateCorrection }
 }));
 vi.mock('../../services/products/productSyncHandler', () => ({ pullCatalogChanges: mocks.pullCatalogChanges }));
 vi.mock('../../services/products/productEvents', () => ({ notifyProductsChanged: mocks.notifyProductsChanged }));
@@ -156,6 +156,7 @@ describe('useExpirationAlert reliability', () => {
       committedStock: 2,
       cost: 4.5,
       price: 9,
+      updateGlobalPrice: true,
       trackStock: true,
       isActive: true,
       status: 'active',
@@ -171,11 +172,14 @@ describe('useExpirationAlert reliability', () => {
       id: 'product-1',
       isActive: true
     });
-    mocks.saveBatch.mockResolvedValue({
+    mocks.saveExpirationDateCorrection.mockResolvedValue({
       success: true,
       response: {
         server_version: 5,
-        batch: { id: 'persistent-1', product_id: 'product-1', server_version: 5 }
+        batch: {
+          id: 'persistent-1', product_id: 'product-1', server_version: 5,
+          expiry_date: '2026-12-20T00:00:00.000Z', alert_target_date: '2026-12-20T00:00:00.000Z'
+        }
       }
     });
   });
@@ -267,24 +271,21 @@ describe('useExpirationAlert reliability', () => {
     act(() => result.current.setNewDate('2026-12-20'));
 
     const pendingSave = deferred();
-    mocks.saveBatch.mockReturnValueOnce(pendingSave.promise);
+    mocks.saveExpirationDateCorrection.mockReturnValueOnce(pendingSave.promise);
     let firstSave;
     act(() => { firstSave = result.current.handleSaveDate(); });
     const secondSave = await result.current.handleSaveDate();
     expect(secondSave.success).toBe(false);
-    await waitFor(() => expect(mocks.saveBatch).toHaveBeenCalledTimes(1));
-    expect(mocks.saveBatch).toHaveBeenCalledTimes(1);
-    expect(mocks.saveBatch.mock.calls[0][0]).toMatchObject({
-      id: 'persistent-1',
-      productId: 'product-1',
-      stock: 8,
-      committedStock: 2,
-      cost: 4.5,
-      price: 9,
-      expiryDate: '2026-12-20T00:00:00.000Z',
-      alertTargetDate: '2026-12-20T00:00:00.000Z'
+    await waitFor(() => expect(mocks.saveExpirationDateCorrection).toHaveBeenCalledTimes(1));
+    expect(mocks.saveExpirationDateCorrection).toHaveBeenCalledTimes(1);
+    expect(mocks.saveExpirationDateCorrection.mock.calls[0][0]).toMatchObject({
+      batchSnapshot: expect.objectContaining({ id: 'persistent-1', productId: 'product-1', stock: 8, updateGlobalPrice: true }),
+      datePatch: {
+        expiryDate: '2026-12-20T00:00:00.000Z',
+        alertTargetDate: '2026-12-20T00:00:00.000Z'
+      },
+      expectedVersion: 4
     });
-    expect(mocks.saveBatch.mock.calls[0][1]).toMatchObject({ expectedVersion: 4 });
 
     pendingSave.resolve({
       success: true,
@@ -300,7 +301,7 @@ describe('useExpirationAlert reliability', () => {
 
   it('retains a failed correction and the captured date after a version conflict', async () => {
     mocks.state.licenseDetails = { licenseKey: 'license-1', cloudEnabled: true };
-    mocks.saveBatch.mockResolvedValueOnce({ success: false, code: 'VERSION_CONFLICT' });
+    mocks.saveExpirationDateCorrection.mockResolvedValueOnce({ success: false, code: 'VERSION_CONFLICT' });
     const { result } = renderHook(() => useExpirationAlert());
     await waitFor(() => expect(result.current.alerts).toHaveLength(1));
     await act(async () => { await result.current.openEditModal(result.current.alerts[0]); });

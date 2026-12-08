@@ -35,6 +35,10 @@ import { createProductCatalogSyncError } from './productCatalogSyncDiagnostics';
 import { reconcileActiveTableReservations } from '../sales/tableReservationReconciliation';
 import { getTableReservationProductQuantities } from '../sales/inventoryFlow';
 import { isRestaurantCloudTableShadow, isRestaurantCloudTableTerminal } from '../restaurant/restaurantCloudTableGuards';
+import { hasBatchChangedSinceSnapshot } from './batchEditSnapshot';
+import { isBatchArchived } from './batchStatus';
+import { normalizeExpirationDateCorrectionPatch } from '../expirationDateCorrection';
+import { extractCalendarDate } from '../../utils/dateUtils';
 import { activeIngredientRepository, cloudActiveIngredientToLocal } from '../pharmacy/activeIngredientRepository';
 import { laboratoryRepository, cloudLaboratoryToLocal } from '../pharmacy/laboratoryRepository';
 import {
@@ -618,6 +622,119 @@ export const productLocalRepository = {
       if (payload.productId) await applySyncFields(STORES.MENU, payload.productId, mutationSync);
     }
     return result;
+  },
+
+  buildExpirationDateCorrectionLocalWrite({ batchSnapshot, datePatch, sync }) {
+    const normalizedPatch = normalizeExpirationDateCorrectionPatch(datePatch);
+    const batches = db.table(STORES.PRODUCT_BATCHES);
+    const products = db.table(STORES.MENU);
+    return {
+      tables: [batches, products],
+      apply: async () => {
+        if (!batchSnapshot?.id || !batchSnapshot?.productId) return false;
+        const current = await batches.get(batchSnapshot.id);
+        const product = await products.get(batchSnapshot.productId);
+        if (!current || !product || String(current.productId) !== String(batchSnapshot.productId)
+          || String(product.id) !== String(batchSnapshot.productId)
+          || isBatchArchived(current) || current.isActive === false || current.deletionPending
+          || product.isActive === false || product.deletedAt || product.deleted_at || product.deleted_timestamp
+          || hasBatchChangedSinceSnapshot(batchSnapshot, current)) return false;
+
+        const updatedAt = nowIso();
+        const updated = await batches.update(current.id, {
+          ...normalizedPatch,
+          ...sync,
+          updatedAt
+        });
+        return updated ? batches.get(current.id) : false;
+      }
+    };
+  },
+
+  async saveExpirationDateCorrectionLocal(options = {}) {
+    await ensureOpen();
+    const localWrite = this.buildExpirationDateCorrectionLocalWrite(options);
+    const batch = await db.transaction('rw', localWrite.tables, () => localWrite.apply());
+    return batch
+      ? { success: true, batch }
+      : { success: false, code: 'BATCH_CHANGED', message: 'El lote cambió o dejó de estar disponible. Actualiza el inventario antes de corregir la fecha.' };
+  },
+
+  async applyExpirationDateCorrectionCloud({
+    batchSnapshot, datePatch, responseBatch, idempotencyKey = null, pending = false, actorHandle = null
+  } = {}) {
+    const normalizedPatch = normalizeExpirationDateCorrectionPatch(datePatch);
+    if (!batchSnapshot?.id || !batchSnapshot?.productId || !responseBatch?.id
+      || String(responseBatch.id) !== String(batchSnapshot.id)
+      || String(responseBatch.product_id || responseBatch.productId) !== String(batchSnapshot.productId)) {
+      return { applied: false, code: 'BATCH_SYNC_CONFIRMATION_INVALID' };
+    }
+    const expectedVersion = Number(batchSnapshot.serverVersion ?? batchSnapshot.server_version);
+    const responseVersion = Number(responseBatch.server_version ?? responseBatch.serverVersion);
+    if (!Number.isInteger(expectedVersion) || expectedVersion <= 0
+      || !Number.isInteger(responseVersion) || responseVersion <= expectedVersion) {
+      return { applied: false, code: 'BATCH_SYNC_CONFIRMATION_INVALID' };
+    }
+
+    await ensureOpen();
+    const batches = db.table(STORES.PRODUCT_BATCHES);
+    const products = db.table(STORES.MENU);
+    return db.transaction('rw', [batches, products], async () => {
+      actorHandle?.assertCurrent?.();
+      const current = await batches.get(batchSnapshot.id);
+      const product = await products.get(batchSnapshot.productId);
+      if (!current || !product || String(current.productId) !== String(batchSnapshot.productId)
+        || String(product.id) !== String(batchSnapshot.productId)
+        || isBatchArchived(current) || current.isActive === false || current.deletionPending
+        || product.isActive === false || product.deletedAt || product.deleted_at || product.deleted_timestamp) {
+        return { applied: false, code: 'BATCH_NOT_AVAILABLE' };
+      }
+
+      const currentVersion = Number(current.serverVersion ?? current.server_version);
+      const currentMatchesCorrection = Object.entries(normalizedPatch).every(([field, value]) => {
+        const serverField = field === 'expiryDate' ? 'expiry_date' : 'alert_target_date';
+        const currentValue = extractCalendarDate(current[field] ?? current[serverField]);
+        return currentValue === extractCalendarDate(value);
+      });
+
+      if (currentVersion > responseVersion) {
+        if (!pending || !currentMatchesCorrection || current.pendingOperationId !== idempotencyKey) {
+          return { applied: false, code: 'BATCH_CHANGED_AFTER_SAVE' };
+        }
+        const cleared = await batches.update(current.id, {
+          syncStatus: PRODUCT_SYNC_STATUS.SYNCED,
+          lastSyncedAt: responseBatch.updated_at || nowIso(),
+          pendingOperationId: null,
+          localMutationId: null,
+          conflictReason: null
+        });
+        actorHandle?.assertCurrent?.();
+        return { applied: Boolean(cleared), batch: await batches.get(current.id), alreadyNewer: true };
+      }
+
+      if (pending) {
+        if (current.pendingOperationId !== idempotencyKey || current.localMutationId !== idempotencyKey
+          || hasBatchChangedSinceSnapshot(batchSnapshot, current, { ignoreExpirationDates: true })) {
+          return { applied: false, code: 'BATCH_CHANGED_AFTER_SAVE' };
+        }
+      } else if (currentVersion !== expectedVersion || hasBatchChangedSinceSnapshot(batchSnapshot, current)) {
+        return { applied: false, code: 'BATCH_CHANGED_AFTER_SAVE' };
+      }
+
+      const updatedAt = responseBatch.updated_at || nowIso();
+      const updated = await batches.update(current.id, {
+        ...normalizedPatch,
+        serverVersion: responseVersion,
+        updatedAt,
+        syncStatus: PRODUCT_SYNC_STATUS.SYNCED,
+        lastSyncedAt: updatedAt,
+        pendingOperationId: null,
+        localMutationId: null,
+        conflictReason: null
+      });
+      actorHandle?.assertCurrent?.();
+      return { applied: Boolean(updated), batch: await batches.get(current.id) };
+    });
   },
 
   async deleteBatchLocal(batch, sync = {}) {

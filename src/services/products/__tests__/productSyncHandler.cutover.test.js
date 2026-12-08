@@ -17,12 +17,14 @@ const mocks = vi.hoisted(() => ({
   markReceiptRejected: vi.fn(),
   upsertCategory: vi.fn(),
   upsertProductBatch: vi.fn(),
+  updateProductBatchExpiration: vi.fn(),
   pullCatalogSnapshot: vi.fn(),
   deleteProduct: vi.fn(),
   deleteCategory: vi.fn(),
   deleteProductBatch: vi.fn(),
   saveConflict: vi.fn(),
   applyCloudCatalog: vi.fn(),
+  applyExpirationDateCorrectionCloud: vi.fn(),
   getCatalogRecordForSync: vi.fn(),
   getBatchesByProductId: vi.fn(),
   listOperationsForEntity: vi.fn(),
@@ -80,6 +82,7 @@ vi.mock('../productCloudRepository', () => ({ productCloudRepository: {
   addInventoryEntry: mocks.addInventoryEntry,
   upsertCategory: mocks.upsertCategory,
   upsertProductBatch: mocks.upsertProductBatch,
+  updateProductBatchExpiration: mocks.updateProductBatchExpiration,
   negotiateSnapshotProtocol: async () => ({ supported: true }),
   pullCatalogSnapshot: mocks.pullCatalogSnapshot,
   deleteProduct: mocks.deleteProduct,
@@ -89,6 +92,7 @@ vi.mock('../productCloudRepository', () => ({ productCloudRepository: {
 } }));
 vi.mock('../productLocalRepository', () => ({ productLocalRepository: {
   applyCloudCatalog: mocks.applyCloudCatalog,
+  applyExpirationDateCorrectionCloud: mocks.applyExpirationDateCorrectionCloud,
   getCatalogRecordForSync: mocks.getCatalogRecordForSync,
   getBatchesByProductId: mocks.getBatchesByProductId
 } }));
@@ -142,6 +146,96 @@ describe('product sync repeated cutover safety', () => {
       productId: 'medicine-1', batchId: 'batch-1', metadata: { pharmacyReceipt: { version: 1 } }
     } }
   };
+
+  it('recovers a pending expiry patch with its original version and never replays a full batch upsert', async () => {
+    const batchSnapshot = {
+      id: 'batch-date-only', productId: 'product-date-only', stock: 8, committedStock: 2,
+      cost: 4.5, price: 9, updateGlobalPrice: true,
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 5, createdAt: '2026-11-01T00:00:00.000Z'
+    };
+    const datePatch = { expiryDate: '2026-12-20T00:00:00.000Z', alertTargetDate: '2026-12-20T00:00:00.000Z' };
+    const idempotencyKey = 'expiration_date:batch-date-only:5:expiryTarget';
+    const operation = {
+      licenseKey: 'CUTOVER-HANDLER', entityType: SYNC_ENTITY_TYPES.PRODUCT_BATCH,
+      operation: SYNC_OPERATIONS.UPSERT, entityId: batchSnapshot.id,
+      id: idempotencyKey, idempotencyKey, actorSensitivity: 'actor_bound',
+      actorOwnershipStatus: 'bound', originActorKey: 'actor-date-editor',
+      payload: {
+        expectedVersion: 5,
+        batchSnapshot,
+        expirationDateCorrection: { batchId: batchSnapshot.id, productId: batchSnapshot.productId, datePatch }
+      }
+    };
+    const localPending = {
+      ...batchSnapshot,
+      ...datePatch,
+      syncStatus: 'pending', pendingOperationId: idempotencyKey, localMutationId: idempotencyKey
+    };
+    const actorHandle = { actorKey: 'actor-date-editor', assertCurrent: vi.fn() };
+    const response = {
+      success: true, idempotency_key: idempotencyKey, server_version: 6,
+      batch: {
+        id: batchSnapshot.id, product_id: batchSnapshot.productId, server_version: 6,
+        expiry_date: datePatch.expiryDate, alert_target_date: datePatch.alertTargetDate
+      }
+    };
+    mocks.getProductInventoryMutationRequirements.mockReturnValue(['inventory']);
+    mocks.captureProductInventoryMutation.mockReturnValue(actorHandle);
+    mocks.getCatalogRecordForSync.mockResolvedValue(localPending);
+    mocks.updateProductBatchExpiration.mockResolvedValue(response);
+    mocks.applyExpirationDateCorrectionCloud.mockResolvedValue({ applied: true });
+
+    await expect(productSyncHandler.pushOperation(operation)).resolves.toEqual(response);
+
+    expect(mocks.updateProductBatchExpiration).toHaveBeenCalledWith(expect.objectContaining({
+      batchId: batchSnapshot.id,
+      productId: batchSnapshot.productId,
+      datePatch,
+      expectedVersion: 5,
+      idempotencyKey
+    }));
+    expect(mocks.applyExpirationDateCorrectionCloud).toHaveBeenCalledWith(expect.objectContaining({
+      batchSnapshot, datePatch, responseBatch: response.batch, idempotencyKey, pending: true
+    }));
+    expect(mocks.upsertProductBatch).not.toHaveBeenCalled();
+    expect(mocks.applyCloudCatalog).not.toHaveBeenCalled();
+  });
+
+  it('blocks replay when local stock changed after the pending expiry patch was queued', async () => {
+    const batchSnapshot = {
+      id: 'batch-date-stock-change', productId: 'product-date-stock-change', stock: 8,
+      cost: 4, price: 9, updateGlobalPrice: true, serverVersion: 5,
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z'
+    };
+    const idempotencyKey = 'expiration_date:batch-date-stock-change:5:expiryTarget';
+    const operation = {
+      licenseKey: 'CUTOVER-HANDLER', entityType: SYNC_ENTITY_TYPES.PRODUCT_BATCH,
+      operation: SYNC_OPERATIONS.UPSERT, entityId: batchSnapshot.id,
+      id: idempotencyKey, idempotencyKey,
+      payload: {
+        expectedVersion: 5,
+        batchSnapshot,
+        expirationDateCorrection: {
+          batchId: batchSnapshot.id, productId: batchSnapshot.productId,
+          datePatch: { expiryDate: '2026-12-20T00:00:00.000Z' }
+        }
+      }
+    };
+    mocks.getCatalogRecordForSync.mockResolvedValue({
+      ...batchSnapshot, stock: 7, expiryDate: '2026-12-20T00:00:00.000Z',
+      syncStatus: 'pending', pendingOperationId: idempotencyKey, localMutationId: idempotencyKey
+    });
+
+    const result = await productSyncHandler.pushOperation(operation);
+
+    expect(result).toMatchObject({
+      success: false,
+      conflict: { code: 'STALE_LOCAL_MUTATION', stalePhase: 'pre_rpc_expiration_date' }
+    });
+    expect(mocks.updateProductBatchExpiration).not.toHaveBeenCalled();
+    expect(mocks.upsertProductBatch).not.toHaveBeenCalled();
+  });
 
   it('preserves an uncertain receipt and applies only a confirmed retry of the same key', async () => {
     const response = { success: true, idempotency_key: 'original-receipt', inventory_movement: { id: 'movement-1' },
