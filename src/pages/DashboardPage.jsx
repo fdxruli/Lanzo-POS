@@ -53,6 +53,16 @@ import { laboratoryRepository } from '../services/pharmacy/laboratoryRepository'
 
 const SALES_HISTORY_PAGE_SIZE = 50;
 
+const cloudDirectoryDisabledReason = (status) => {
+  const message = {
+    incomplete: 'El directorio de clientes está incompleto',
+    unverified: 'Todavía no se ha confirmado el directorio de clientes',
+    error: 'No se pudo consultar el directorio de clientes',
+    stale: 'El directorio de clientes requiere una actualización'
+  }[status] || 'Todavía no se ha confirmado el directorio de clientes';
+  return `${message}. El filtro por cliente está temporalmente deshabilitado. Esto no afecta los totales oficiales del negocio. El reporte Cloud se confirma por separado.`;
+};
+
 const buildWarningsMessage = (warnings = []) => {
   if (!warnings.length) return '';
 
@@ -105,6 +115,7 @@ export default function DashboardPage() {
   const reportRequestRef = useRef(0);
   const activeStatsLoadKeyRef = useRef(null);
   const customerCatalogRequestRef = useRef(0);
+  const activeCustomerCatalogContextRef = useRef(null);
   const [visibleHistoryRefresh, setVisibleHistoryRefresh] = useState(0);
   const [saleToCancel, setSaleToCancel] = useState(null);
   const [salesFinalHistoryPageIndex, setSalesFinalHistoryPageIndex] = useState(0);
@@ -168,7 +179,22 @@ export default function DashboardPage() {
   }, []);
   const actorCanReadCustomers = hasSalesActorPermission(actorRuntime, 'customers');
   const statsCustomerOptions = useMemo(() => customers.filter(isCustomerVisible), [customers]);
-  const customerCatalogMatchesContext = customerCatalog.contextKey === salesHistoryContextKey;
+  const customerCatalogContextKey = dashboardReportMode.cloudSalesFinal
+    ? JSON.stringify([salesHistoryContextKey, 'cloud_final', isBrowserOnline, actorCanReadCustomers,
+      [...(actorRuntime?.permissions || [])].sort()])
+    : salesHistoryContextKey;
+  const customerCatalogMatchesContext = customerCatalog.contextKey === customerCatalogContextKey;
+  useLayoutEffect(() => {
+    activeCustomerCatalogContextRef.current = customerCatalogContextKey;
+    customerCatalogRequestRef.current += 1;
+    if (dashboardReportMode.cloudSalesFinal) {
+      setCustomerCatalog({ contextKey: null, complete: false, reason: '' });
+    }
+    return () => {
+      activeCustomerCatalogContextRef.current = null;
+      customerCatalogRequestRef.current += 1;
+    };
+  }, [customerCatalogContextKey, dashboardReportMode.cloudSalesFinal]);
   const localCustomerFilterAvailable = dashboardReportMode.mode === REPORT_SOURCE_MODES.LOCAL
     && customerCatalogMatchesContext && customerCatalog.complete;
   const cloudCustomerFilterAvailable = dashboardReportMode.cloudSalesFinal
@@ -184,7 +210,7 @@ export default function DashboardPage() {
         : dashboardReportMode.cloudSalesFinal && !customerCatalogMatchesContext
           ? 'Comprobando el directorio de clientes autorizado…'
           : dashboardReportMode.cloudSalesFinal && !customerCatalog.complete
-            ? customerCatalog.reason || 'El directorio Cloud no confirma una lista completa en este dispositivo.'
+            ? customerCatalog.reason || cloudDirectoryDisabledReason('unverified')
             : dashboardReportMode.mode === REPORT_SOURCE_MODES.LOCAL && !customerCatalogMatchesContext
               ? 'Cargando clientes locales…'
               : dashboardReportMode.cloudReports
@@ -277,39 +303,47 @@ export default function DashboardPage() {
   }, [canFilterStatsByCustomer, salesHistoryContextKey, statsCustomerOptions]);
 
   const loadCustomers = useCallback(async () => {
+    const contextKey = customerCatalogContextKey;
+    if (activeCustomerCatalogContextRef.current !== contextKey) return;
     const requestId = ++customerCatalogRequestRef.current;
-    const contextKey = salesHistoryContextKey;
+    const isCurrent = () => requestId === customerCatalogRequestRef.current
+      && activeCustomerCatalogContextRef.current === contextKey;
     const canLoadCloudDirectory = Boolean(dashboardReportMode.cloudSalesFinal && isBrowserOnline && actorCanReadCustomers && licenseKey);
     try {
-      const [customersData, cloudSnapshotComplete] = await Promise.all([
-        loadData(STORES.CUSTOMERS),
-        canLoadCloudDirectory
-          ? import('../services/customers/customerMigrationService')
-            .then(({ customerMigrationService }) => customerMigrationService.hasCompleteCloudDirectorySnapshot(licenseKey))
-          : Promise.resolve(false)
-      ]);
-      if (requestId !== customerCatalogRequestRef.current) return;
+      // Read the directory after checking its checkpoint, not in parallel with
+      // a snapshot that might become complete after the rows were read.
+      const cloudDirectoryStatus = canLoadCloudDirectory
+        ? await import('../services/customers/customerMigrationService')
+          .then(({ customerMigrationService }) => customerMigrationService.getCloudDirectoryStatus(licenseKey))
+        : 'unverified';
+      if (!isCurrent()) return;
+      const customersData = await loadData(STORES.CUSTOMERS);
+      if (!isCurrent()) return;
       const hasLocalDirectory = Array.isArray(customersData);
       const complete = dashboardReportMode.mode === REPORT_SOURCE_MODES.LOCAL
         ? hasLocalDirectory
-        : Boolean(canLoadCloudDirectory && cloudSnapshotComplete && hasLocalDirectory);
+        : Boolean(canLoadCloudDirectory && cloudDirectoryStatus === 'confirmed' && hasLocalDirectory);
       setCustomers(hasLocalDirectory ? customersData : []);
       setCustomerCatalog({
         contextKey,
         complete,
-        reason: !hasLocalDirectory
-          ? 'No se pudo leer el directorio local de clientes.'
-          : dashboardReportMode.cloudSalesFinal && !cloudSnapshotComplete
-            ? 'El directorio Cloud todavía no confirma una sincronización completa.'
-            : ''
+        reason: dashboardReportMode.cloudSalesFinal
+          ? complete ? '' : cloudDirectoryDisabledReason(hasLocalDirectory ? cloudDirectoryStatus : 'error')
+          : !hasLocalDirectory ? 'No se pudo leer el directorio local de clientes.' : ''
       });
     } catch (error) {
-      if (requestId !== customerCatalogRequestRef.current) return;
+      if (!isCurrent()) return;
       Logger.error('Error cargando clientes:', error);
       setCustomers([]);
-      setCustomerCatalog({ contextKey, complete: false, reason: 'No se pudo cargar el directorio de clientes.' });
+      setCustomerCatalog({
+        contextKey,
+        complete: false,
+        reason: dashboardReportMode.cloudSalesFinal
+          ? cloudDirectoryDisabledReason('error')
+          : 'No se pudo cargar el directorio de clientes.'
+      });
     }
-  }, [actorCanReadCustomers, dashboardReportMode.cloudSalesFinal, dashboardReportMode.mode, isBrowserOnline, licenseKey, salesHistoryContextKey]);
+  }, [actorCanReadCustomers, customerCatalogContextKey, dashboardReportMode.cloudSalesFinal, dashboardReportMode.mode, isBrowserOnline, licenseKey]);
 
   const loadDashboardReporting = useCallback(async () => {
     if (activeStatsLoadKeyRef.current !== statsLoadKey) return;
