@@ -6,6 +6,7 @@ import {
   ShieldCheck,
   UsersRound
 } from 'lucide-react';
+import { getCashStatusLabel } from './cashStatusLabel';
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
@@ -96,12 +97,7 @@ const matchesDateFilter = (session = {}, dateFrom, dateTo) => {
   return true;
 };
 
-const getStatusLabel = (session = {}) => {
-  const status = session.estado || session.status || 'N/A';
-  if (status === 'open') return 'abierta';
-  if (status === 'closed') return 'cerrada';
-  return status;
-};
+const getStatusLabel = (session = {}) => getCashStatusLabel(session.estado || session.status || 'N/A');
 
 const buildStaffOptions = (sessions = []) => {
   const seen = new Set();
