@@ -80,6 +80,7 @@ export function usePos() {
             pharmacyFilters: search.pharmacyFilters,
             isPharmacySearchActive: search.isSearchActive,
             searchFailed: search.searchFailed,
+            inactiveExactMatch: search.inactiveExactMatch,
             hasOutOfStockItems: search.hasOutOfStockItems,
             hasExpiredItems: search.hasExpiredItems,
             hasMoreCatalogProducts: search.hasMore,

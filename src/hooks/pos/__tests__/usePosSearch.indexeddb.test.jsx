@@ -16,6 +16,7 @@ import {
 import { usePosCatalogStore } from '../../../store/usePosCatalogStore';
 import { useAppStore } from '../../../store/useAppStore';
 import { usePosSearch } from '../usePosSearch';
+import { hasExactInactivePosProduct } from '../../../services/db/productSearch';
 
 const { db, STORES } = database;
 
@@ -105,9 +106,9 @@ describe('POS search against the operational IndexedDB and store', () => {
     const runSearch = vi.spyOn(database, 'searchProductsInDB');
     act(() => result.current.setSearchTerm('sin coincidencias'));
     await waitForSearch(() => expect(runSearch).toHaveBeenCalledOnce());
-    await act(async () => { await runSearch.mock.results[0].value; });
-    expect(result.current.isLoadingInitial).toBe(false);
+    await waitForSearch(() => expect(result.current.isLoadingInitial).toBe(false));
     expect(ids(result)).toEqual([]);
+    expect(result.current.inactiveExactMatch).toBe(false);
 
     act(() => result.current.setSearchTerm(''));
     expect(ids(result)).toEqual(['pilas', 'para']);
@@ -238,6 +239,65 @@ describe('POS search against the operational IndexedDB and store', () => {
     expect(db.backendDB()).not.toBe(native);
     act(() => result.current.setSearchTerm(''));
     expect(ids(result)).toEqual(['pilas', 'para']);
+  });
+
+  it('explains only exact inactive identifiers, preserves stock, and clears the warning for active matches', async () => {
+    const inactive = product('venda', 'Venda QA', { isActive: false, stock: 9, sku: 'V-QA', barcode: '0001234' });
+    await db.table(STORES.MENU).bulkPut([
+      inactive,
+      product('removed', 'Eliminado QA', { isActive: false, deletedAt: '2026-11-01' }),
+      product('ingredient', 'Insumo QA', { isActive: false, productType: 'ingredient' })
+    ]);
+    const { result } = renderHook(() => usePosSearch({ debounceMs: 10 }));
+    for (const [term, expected] of [
+      ['  VÉNDA QA ', true], ['V-QA', true], ['0001234', true],
+      ['Venda', false], ['000123', false], ['Eliminado QA', false],
+      ['Insumo QA', false], ['No existe', false]
+    ]) {
+      act(() => result.current.setSearchTerm(term));
+      await waitForSearch(() => {
+        expect(result.current.isLoadingInitial).toBe(false);
+        expect(result.current.inactiveExactMatch).toBe(expected);
+        expect(ids(result)).toEqual([]);
+      });
+    }
+    act(() => result.current.setSearchTerm('Venda QA'));
+    await waitForSearch(() => expect(result.current.inactiveExactMatch).toBe(true));
+    // An active match takes precedence over an inactive product with the same name.
+    await db.table(STORES.MENU).put(product('active-venda', 'Venda QA', { stock: 2 }));
+    await act(async () => { await usePosCatalogStore.getState().refreshCatalog(); });
+    await waitForSearch(() => {
+      expect(ids(result)).toEqual(['active-venda']);
+      expect(result.current.inactiveExactMatch).toBe(false);
+    });
+    await db.table(STORES.MENU).delete('active-venda');
+    // Reactivation via fixture only: never through POS and never a real write.
+    await db.table(STORES.MENU).update('venda', { isActive: true });
+    await act(async () => { await usePosCatalogStore.getState().refreshCatalog(); });
+    await waitForSearch(() => {
+      expect(ids(result)).toEqual(['venda']);
+      expect(result.current.inactiveExactMatch).toBe(false);
+      expect(result.current.menuVisual[0].stock).toBe(9);
+    });
+    await db.table(STORES.MENU).update('venda', { isActive: false });
+    await act(async () => { await usePosCatalogStore.getState().refreshCatalog(); });
+    await waitForSearch(() => expect(result.current.inactiveExactMatch).toBe(true));
+    act(() => result.current.setSearchTerm(''));
+    expect(result.current.inactiveExactMatch).toBe(false);
+    expect((await db.table(STORES.MENU).get('venda')).stock).toBe(9);
+  });
+
+  it('checks only exact index ranges and stops after the first inactive match', async () => {
+    const table = db.table(STORES.MENU);
+    await table.put(product('venda', 'Venda QA', { isActive: false, barcode: '0001234' }));
+    const where = vi.fn((index) => table.where(index));
+    const scoped = { where, toArray: vi.fn(() => { throw new Error('Unexpected full scan'); }) };
+    await expect(hasExactInactivePosProduct(scoped, '0001234')).resolves.toBe(true);
+    expect(where.mock.calls).toEqual([['barcode_normalized']]);
+    where.mockClear();
+    await expect(hasExactInactivePosProduct(scoped, 'Venda')).resolves.toBe(false);
+    expect(where.mock.calls).toEqual([['barcode_normalized'], ['sku_normalized'], ['name_lower']]);
+    expect(scoped.toArray).not.toHaveBeenCalled();
   });
 
   it('does not repeat a completed query when the input changes only in whitespace', async () => {
