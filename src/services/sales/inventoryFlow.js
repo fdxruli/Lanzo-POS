@@ -1,4 +1,5 @@
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
+import { readPharmacyLotCost } from '../inventory/pharmacyCostAuthority';
 import { getAvailableStock, getCommittedStock, normalizeStock } from '../db/utils';
 import { withUnifiedTimestamp, parseDateStrict, isBatchExpiredForSale } from '../../utils/dateUtils';
 import { getIngredientDefaultUnit, getRecipeIngredientId } from '../../utils/ingredientConfiguration';
@@ -245,6 +246,7 @@ const createInventoryReservation = (orderItem, quantityToDeduct, committedBatche
         quantity: normalizeStock(batch.quantity),
         cost: batch.cost ?? null,
         costSource: batch.costSource ?? null,
+        ...(batch.metadata?.farCostAuthorityV1 ? { metadata: { farCostAuthorityV1: batch.metadata.farCostAuthorityV1 } } : {}),
         expiryDate: batch.expiryDate || null,
         batchSku: batch.batchSku || null
     })),
@@ -460,7 +462,9 @@ export const buildProcessedItemsAndDeductions = ({
                     fromCommittedStock: true
                 });
 
-                const unitCost = normalizeRecordedCost(batchUsage.cost, batchUsage.costSource);
+                const unitCost = pharmacyCost
+                    ? readPharmacyLotCost(batchUsage)
+                    : normalizeRecordedCost(batchUsage.cost, batchUsage.costSource);
                 itemBatchesUsed.push({
                     batchId: batchUsage.batchId,
                     ingredientId: batchUsage.ingredientId,
@@ -550,7 +554,9 @@ export const buildProcessedItemsAndDeductions = ({
                 const usesCatalogCost = pharmacyCost && (batch.cost === null || batch.cost === undefined);
                 const cost = usesCatalogCost ? targetProduct?.cost : batch.cost;
                 const source = usesCatalogCost ? targetProduct?.costSource : batch.costSource;
-                const recordedCost = normalizeRecordedCost(cost, source);
+                const recordedCost = pharmacyCost
+                    ? readPharmacyLotCost(batch)
+                    : normalizeRecordedCost(cost, source);
                 if (recordedCost === null) missingInventoryCost = true;
 
                 itemBatchesUsed.push({
@@ -705,6 +711,7 @@ export const commitStock = async (items, deps = {}) => {
                                 quantity: commitQty,
                                 cost: batch.cost ?? null,
                                 costSource: batch.costSource ?? null,
+                                ...(batch.metadata?.farCostAuthorityV1 ? { metadata: { farCostAuthorityV1: batch.metadata.farCostAuthorityV1 } } : {}),
                                 expiryDate: batch.expiryDate || null,
                                 batchSku: batch.sku || null
                             });
