@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { posSyncOrchestrator } from '../../services/sync/posSyncOrchestrator';
 import { db, STORES } from '../../services/db/dexie';
 import { addInventoryEntry, inventoryEntryErrors, isCloudGeneralPharmacyBatchEntry, retryCloudInventoryEntry } from '../../services/inventory/inventoryEntryService';
+import { FAR_COST_REQUEST, makePharmacyCostRequest } from '../../services/inventory/pharmacyCostAuthority';
 import { generateIdempotencyKey } from '../../services/sync/idempotency';
 import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../services/sync/syncConstants';
 import { resolveProductSaleUnit } from '../../utils/productUnitConfiguration';
@@ -64,6 +65,8 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
   const receiptTimezone = medicine ? (isValidTimeZone(businessTimezone) ? businessTimezone : 'UTC') : null;
   const [quantity, setQuantity] = useState('');
   const [unitCost, setUnitCost] = useState('');
+  const [zeroCostReason, setZeroCostReason] = useState('');
+  const [zeroCostReference, setZeroCostReference] = useState('');
   const [supplier, setSupplier] = useState('');
   const [occurredAt, setOccurredAt] = useState(() => formatBusinessDateTimeInput(new Date(), receiptTimezone));
   const [batches, setBatches] = useState([]);
@@ -85,6 +88,8 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const cloudMedicine = medicine && isPharmacyCloudAuthorityRequired(licenseDetails);
   const cloudConfirmation = cloudMedicine || isCloudGeneralPharmacyBatchEntry(product, licenseDetails);
+  const pharmacyCostEntry = pharmacy.recorded && product?.batchManagement?.enabled === true;
+  const explicitZero = pharmacyCostEntry && unitCost !== '' && Number(unitCost) === 0;
   const cloudProductNotReady = cloudMedicine && (!productLoaded
     || resolveProductCloudSyncBadge(product).status !== PRODUCT_CLOUD_SYNC_BADGE_STATUS.SYNCED);
   const licenseKey = getLicenseKeyFromDetails(licenseDetails);
@@ -223,6 +228,15 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
           manufacturerBatchId: batchManufacturer, expiryDate: day(batchExpiry)
         }
       } : {};
+      if (pharmacyCostEntry) {
+        if (explicitZero && (!zeroCostReason.trim() || !supplier.trim() || !(medicine ? documentReference : zeroCostReference).trim())) {
+          setError('Confirma el costo cero con motivo, proveedor y referencia del comprobante.');
+          return;
+        }
+        metadata[FAR_COST_REQUEST] = makePharmacyCostRequest(unitCost, {
+          reason: explicitZero ? zeroCostReason : '', documentReference: medicine ? documentReference : zeroCostReference
+        });
+      }
       const result = await addInventoryEntry({
         operationId: operationIdRef.current, productId: product.id, batchId: batchId || null,
         quantity, baseQuantity: quantity, inputUnit: unit, baseUnit: unit,
@@ -302,10 +316,20 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
           </>}
           <div className="form-group"><label htmlFor="inventory-entry-cost">Costo unitario (opcional)</label>
             <input id="inventory-entry-cost" type="number" inputMode="decimal" min="0" step="any"
-              value={unitCost} onChange={(event) => setUnitCost(event.target.value)} /></div>
+              value={unitCost} onChange={(event) => { setUnitCost(event.target.value); setZeroCostReason(''); setZeroCostReference(''); }} />
+            {pharmacyCostEntry && <small>Vacío: costo desconocido. Un importe positivo registra el costo. Cero requiere confirmación documental.</small>}
+          </div>
+          {explicitZero && <>
+            <div className="form-group"><label htmlFor="inventory-entry-zero-reason">Motivo del costo cero confirmado *</label>
+              <input id="inventory-entry-zero-reason" value={zeroCostReason} maxLength={500} required
+                onChange={(event) => setZeroCostReason(event.target.value)} /></div>
+            {!medicine && <div className="form-group"><label htmlFor="inventory-entry-zero-reference">Referencia del comprobante *</label>
+              <input id="inventory-entry-zero-reference" value={zeroCostReference} required
+                onChange={(event) => setZeroCostReference(event.target.value)} /></div>}
+          </>}
           <div className="form-group"><label htmlFor="inventory-entry-supplier">Proveedor {medicine ? '*' : '(opcional)'}</label>
             <input id="inventory-entry-supplier" value={supplier} onChange={(event) => setSupplier(event.target.value)}
-              required={medicine} /></div>
+              required={medicine || explicitZero} /></div>
           {medicine && <>
             <div className="form-group"><label htmlFor="inventory-entry-document-type">Tipo de comprobante</label>
               <select id="inventory-entry-document-type" value={documentType}
