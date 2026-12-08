@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
   actor: null,
+  licenseKey: 'license-test',
   customers: [],
   laboratoryRows: [],
   listLaboratories: vi.fn(async () => harness.laboratoryRows),
@@ -42,7 +43,7 @@ vi.mock('../../services/pharmacy/laboratoryRepository', () => ({
   laboratoryRepository: { list: harness.listLaboratories }
 }));
 vi.mock('../../store/useAppStore', () => ({
-  useAppStore: (selector) => selector({ licenseDetails: { license_key: 'license-test' }, companyProfile: {} })
+  useAppStore: (selector) => selector({ licenseDetails: { license_key: harness.licenseKey }, companyProfile: {} })
 }));
 vi.mock('../../services/db/reporting', () => ({
   reportingService: { getDashboardReport: vi.fn(async () => ({ sales: [], wasteLogs: [], menu: [] })) }
@@ -182,6 +183,7 @@ const expectExactReportRange = (request) => {
 beforeEach(() => {
   vi.clearAllMocks();
   harness.useRealHistory = false;
+  harness.licenseKey = 'license-test';
   harness.customers = [
     { id: 'customer-a', name: 'Cliente A' },
     { id: 'customer-b', name: 'Cliente B' }
@@ -399,6 +401,8 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     const customerSelect = await screen.findByRole('combobox', { name: 'Cliente para estadísticas' });
     await waitFor(() => expect(customerSelect).toBeEnabled());
     expect(customerSelect).toHaveValue('');
+    expect(screen.getByRole('option', { name: 'Cliente A' })).toBeInTheDocument();
+    expect(screen.queryByText(/filtro por cliente está temporalmente deshabilitado/i)).not.toBeInTheDocument();
     harness.getOverviewReport.mockImplementation(async (filters) => overviewFor(filters));
 
     fireEvent.change(customerSelect, { target: { value: 'customer-a' } });
@@ -467,13 +471,14 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     expect(harness.getOverviewReport.mock.calls.every(([filters]) => filters.customerId === null)).toBe(true);
   });
 
-  it('discards a late directory response from the previous session', async () => {
+  it('discards a late directory response from the previous session and business', async () => {
     const first = { status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'], generation: 1 };
     let resolveOld;
     harness.readCloudCustomerDirectory.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
     const view = renderDashboard(first);
     await waitFor(() => expect(resolveOld).toBeTypeOf('function'));
-    harness.actor = { ...first, sessionId: 'session-b', generation: 2 };
+    harness.actor = { ...first, sessionId: 'session-b', generation: 2, tenant: { opaqueId: 'tenant-b' } };
+    harness.licenseKey = 'license-b';
     harness.customers = [{ id: 'customer-c', name: 'Cliente C' }];
     harness.cloudCustomerDirectoryStatus = 'unverified';
     view.rerender(<MemoryRouter initialEntries={['/ventas?tab=stats']}><DashboardPage /></MemoryRouter>);
@@ -482,6 +487,12 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     expect(screen.getByRole('combobox', { name: 'Cliente para estadísticas' })).toBeDisabled();
     expect(screen.queryByRole('option', { name: 'Cliente A' })).not.toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Cliente C' })).not.toBeInTheDocument();
+    expect(harness.readCloudCustomerDirectory).toHaveBeenLastCalledWith('license-b');
+    harness.cloudCustomerDirectoryStatus = 'confirmed';
+    await act(async () => window.dispatchEvent(new Event('lanzo:customers-sync-updated')));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Cliente para estadísticas' })).toBeEnabled());
+    expect(screen.getByRole('option', { name: 'Cliente C' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Cliente A' })).not.toBeInTheDocument();
   });
 
   it('resets a selected customer when the directory loses confirmation', async () => {
@@ -533,6 +544,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     renderDashboard(actor);
     const customerSelect = await screen.findByRole('combobox', { name: 'Cliente para estadísticas' });
     await waitFor(() => expect(harness.getOverviewReport).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(customerSelect).toBeEnabled());
 
     let resolveCustomerA;
     harness.getOverviewReport.mockImplementation((filters) => {
