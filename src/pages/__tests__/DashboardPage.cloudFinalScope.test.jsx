@@ -71,10 +71,11 @@ vi.mock('../../store/useInventoryCatalogStore', () => ({
 
 vi.mock('../../components/dashboard/StatsGrid', () => ({ default: () => null }));
 vi.mock('../../components/dashboard/CloudFinalStatsGrid', () => ({
-  default: ({ creditHistoryReport, reportData, period, onPeriodChange, customers, customerId, onCustomerChange, customerFilterDisabledReason, isLoading }) => (
+  default: ({ creditHistoryReport, reportData, scope, period, onPeriodChange, customers, customerId, onCustomerChange, customerFilterDisabledReason, isLoading }) => (
     <div>
       <output data-testid="credit-scope">{creditHistoryReport?.scope || 'unavailable'}</output>
       <output data-testid="stats-period">{period}</output>
+      <output data-testid="stats-scope">{scope}</output>
       <output data-testid="stats-loading">{String(isLoading)}</output>
       <output data-testid="stats-net-sales">{reportData?.overview?.net_sales_total ?? 'unavailable'}</output>
       <output data-testid="stats-customer">{customerId || 'all'}</output>
@@ -131,15 +132,23 @@ const cloudOverview = {
   overview: { net_sales_total: 20, net_sales_count: 1 }
 };
 
+const overviewFor = (filters, overrides = {}) => ({
+  ...cloudOverview,
+  scope: filters.scope,
+  dateRange: { date_from: filters.dateFrom, date_to: filters.dateTo },
+  ...overrides
+});
+const isVisibleHistory = (request) => Date.parse(request.dateTo) - Date.parse(request.dateFrom) === 30 * 86400000;
+
 const renderDashboard = (actor, initialEntry = '/ventas?tab=stats') => {
   harness.actor = actor;
-  harness.getOverviewReport.mockResolvedValue(cloudOverview);
+  harness.getOverviewReport.mockImplementation(async (filters) => overviewFor(filters));
   harness.getSalesFinalHistory.mockImplementation(async (filters) => {
     harness.historyRequests.push(filters);
     return {
       success: true,
       scope: filters.scope,
-      dateRange,
+      dateRange: { date_from: filters.dateFrom, date_to: filters.dateTo },
       source: { mode: 'cloud_final', final: true, stale: false },
       rows: [{ id: `${filters.scope}-${filters.offset}` }],
       totalCount: 51,
@@ -156,7 +165,8 @@ const renderDashboard = (actor, initialEntry = '/ventas?tab=stats') => {
 };
 
 const expectExactReportRange = (request) => {
-  expect(request).toMatchObject({ dateFrom: dateRange.date_from, dateTo: dateRange.date_to });
+  const [filters] = harness.getOverviewReport.mock.calls[0];
+  expect(request).toMatchObject({ dateFrom: filters.dateFrom, dateTo: filters.dateTo });
 };
 
 beforeEach(() => {
@@ -300,22 +310,26 @@ describe('Dashboard Cloud final scope and history pagination', () => {
   it.each([
     ['Admin', { status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] }, 'license'],
     ['Staff with audit permission', { status: 'granted', actorType: 'staff', actorId: 'staff-audit', sessionId: 'session-a', permissions: ['reports', 'reports_global'] }, 'license']
-  ])('%s keeps the authorized license history while credit uses mine across pagination', async (_label, actor, visibleScope) => {
+  ])('%s keeps the authorized license scope for statistics and credit independently of history pagination', async (_label, actor, visibleScope) => {
     renderDashboard(actor);
 
-    await waitFor(() => expect(screen.getByTestId('credit-scope')).toHaveTextContent('mine'));
+    await waitFor(() => expect(screen.getByTestId('credit-scope')).toHaveTextContent(visibleScope));
     fireEvent.click(screen.getByRole('button', { name: 'Historial y Papelera' }));
     expect(await screen.findByTestId('sales-history')).toBeVisible();
     await waitFor(() => expect(harness.historyRequests).toHaveLength(2));
 
-    const financeRequest = harness.historyRequests.find((request) => request.scope === 'mine');
-    const visibleRequest = harness.historyRequests.find((request) => request.scope === visibleScope);
-    expect(financeRequest).toMatchObject({ scope: 'mine', limit: 50, offset: 0 });
+    const financeRequest = harness.historyRequests.find((request) => !isVisibleHistory(request));
+    const visibleRequest = harness.historyRequests.find(isVisibleHistory);
+    expect(financeRequest).toMatchObject({ scope: visibleScope, limit: 50, offset: 0 });
+    expect(harness.getOverviewReport.mock.calls[0][0]).toMatchObject({ scope: visibleScope });
+    expect(harness.getOverviewReport.mock.calls[0][1]).toMatchObject({ strictOfficial: true, cacheContextKey: expect.any(String) });
+    expect(harness.getSalesFinalHistory.mock.calls.find(([request]) => !isVisibleHistory(request))[1])
+      .toEqual(harness.getOverviewReport.mock.calls[0][1]);
     expect(visibleRequest).toMatchObject({ scope: visibleScope, limit: 50, offset: 0 });
     expectExactReportRange(financeRequest);
     expect(visibleRequest.dateFrom).toBeTruthy();
     expect(visibleRequest.dateTo).toBeTruthy();
-    expect(visibleRequest.dateFrom).not.toBe(dateRange.date_from);
+    expect(visibleRequest.dateFrom).not.toBe(financeRequest.dateFrom);
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Siguiente página' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Siguiente página' }));
@@ -325,8 +339,8 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     expect(harness.historyRequests[2]).toMatchObject({ scope: visibleScope, limit: 50, offset: 50 });
     expect(harness.historyRequests[2]).toMatchObject({ dateFrom: visibleRequest.dateFrom, dateTo: visibleRequest.dateTo });
     expect(harness.getOverviewReport).toHaveBeenCalledTimes(1);
-    expect(harness.historyRequests.filter((request) => request.scope === 'mine' && request.offset === 0)).toHaveLength(1);
-    expect(harness.historyRequests.some((request) => request.scope === 'mine' && request.offset === 50)).toBe(false);
+    expect(harness.historyRequests.filter((request) => !isVisibleHistory(request) && request.offset === 0)).toHaveLength(1);
+    expect(harness.historyRequests.some((request) => !isVisibleHistory(request) && request.offset === 50)).toBe(false);
   });
 
   it('keeps the visible history query separate and never requests license scope for staff without audit permission', async () => {
@@ -356,16 +370,16 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     const actor = { status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] };
     renderDashboard(actor);
     await waitFor(() => expect(harness.historyRequests).toHaveLength(2));
-    const visibleInitial = harness.historyRequests.find((request) => request.scope === 'license');
+    const visibleInitial = harness.historyRequests.find(isVisibleHistory);
     expect(screen.getByTestId('stats-period')).toHaveTextContent('today');
 
     fireEvent.click(screen.getByRole('button', { name: 'Ver 7 días' }));
     await waitFor(() => expect(harness.getOverviewReport).toHaveBeenCalledTimes(2));
     expect(screen.getByTestId('stats-period')).toHaveTextContent('last7');
-    expect(harness.getOverviewReport.mock.calls[0][0]).toMatchObject({ scope: 'mine' });
+    expect(harness.getOverviewReport.mock.calls[0][0]).toMatchObject({ scope: 'license' });
     expect(harness.getOverviewReport.mock.calls[1][0].dateFrom).not.toBe(harness.getOverviewReport.mock.calls[0][0].dateFrom);
-    expect(harness.historyRequests.filter((request) => request.scope === 'license')).toHaveLength(1);
-    expect(harness.historyRequests.find((request) => request.scope === 'license')).toMatchObject(visibleInitial);
+    expect(harness.historyRequests.filter(isVisibleHistory)).toHaveLength(1);
+    expect(harness.historyRequests.find(isVisibleHistory)).toMatchObject(visibleInitial);
   });
 
   it('envía el mismo cliente al resumen y a la conciliación de crédito y lo conserva al cambiar período', async () => {
@@ -373,10 +387,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     renderDashboard(actor);
     const customerSelect = await screen.findByRole('combobox', { name: 'Cliente para estadísticas' });
     await waitFor(() => expect(customerSelect).toHaveValue(''));
-    harness.getOverviewReport.mockImplementation(async (filters) => ({
-      ...cloudOverview,
-      dateRange: { date_from: filters.dateFrom, date_to: filters.dateTo }
-    }));
+    harness.getOverviewReport.mockImplementation(async (filters) => overviewFor(filters));
 
     fireEvent.change(customerSelect, { target: { value: 'customer-a' } });
     await waitFor(() => expect(harness.getOverviewReport.mock.calls.some(([filters]) => filters.customerId === 'customer-a')).toBe(true));
@@ -451,10 +462,9 @@ describe('Dashboard Cloud final scope and history pagination', () => {
       if (filters.customerId === 'customer-a') {
         return new Promise((resolve) => { resolveCustomerA = resolve; });
       }
-      return Promise.resolve({
-        ...cloudOverview,
+      return Promise.resolve(overviewFor(filters, {
         overview: { ...cloudOverview.overview, net_sales_total: filters.customerId === 'customer-b' ? 50 : 20 }
-      });
+      }));
     });
 
     fireEvent.change(customerSelect, { target: { value: 'customer-a' } });
@@ -474,7 +484,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     await waitFor(() => expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('20'));
     let resolveOld;
     harness.getOverviewReport.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
-    harness.getOverviewReport.mockImplementationOnce(async () => ({ ...cloudOverview, overview: { net_sales_total: 70 } }));
+    harness.getOverviewReport.mockImplementationOnce(async (filters) => overviewFor(filters, { overview: { net_sales_total: 70 } }));
     fireEvent.click(screen.getByRole('button', { name: 'Ver 7 días' }));
     await waitFor(() => expect(harness.getOverviewReport).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole('button', { name: 'Ver Hoy' }));
@@ -500,7 +510,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     await waitFor(() => expect(screen.getByTestId('stats-loading')).toHaveTextContent('false'));
     expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('unavailable');
 
-    harness.getOverviewReport.mockResolvedValueOnce({ ...cloudOverview, overview: { net_sales_total: 0 } });
+    harness.getOverviewReport.mockImplementationOnce(async (filters) => overviewFor(filters, { overview: { net_sales_total: 0 } }));
     fireEvent.click(screen.getByRole('button', { name: 'Ver Hoy' }));
     await waitFor(() => expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('0'));
     expect(screen.getByTestId('stats-loading')).toHaveTextContent('false');
@@ -510,7 +520,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     harness.actor = {
       status: 'granted', actorType: 'staff', actorId: 'staff-basic', sessionId: 'session-a', permissions: ['reports']
     };
-    harness.getOverviewReport.mockResolvedValue(cloudOverview);
+    harness.getOverviewReport.mockImplementation(async (filters) => overviewFor(filters));
     harness.getSalesFinalHistory.mockRejectedValue(new Error('history unavailable'));
 
     render(
@@ -536,7 +546,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Más filtros' }));
       fireEvent.change(screen.getByLabelText('Estado de venta'), { target: { value: 'cancelled' } });
       expect(await screen.findByText('No hay ventas que coincidan en esta página.')).toBeVisible();
-      const initialRequest = harness.historyRequests.find((request) => request.scope === 'license');
+      const initialRequest = harness.historyRequests.find(isVisibleHistory);
 
       fireEvent.click(screen.getByRole('button', { name: 'Estadisticas Clave' }));
       expect(await screen.findByTestId('stats-period')).toBeVisible();
@@ -545,7 +555,7 @@ describe('Dashboard Cloud final scope and history pagination', () => {
       expect(screen.getByLabelText('Estado de venta')).toHaveValue('cancelled');
       expect(await screen.findByText('No hay ventas que coincidan en esta página.')).toBeVisible();
       expect(initialRequest).toMatchObject({ scope: 'license', offset: 0 });
-      expect(harness.historyRequests.filter((request) => request.scope === 'license').every(
+      expect(harness.historyRequests.filter(isVisibleHistory).every(
         (request) => request.dateFrom === initialRequest.dateFrom && request.dateTo === initialRequest.dateTo && request.offset === 0
       )).toBe(true);
 
@@ -575,6 +585,34 @@ describe('Dashboard Cloud final scope and history pagination', () => {
       write.mockRestore();
       window.sessionStorage.removeItem('lanzo_ai_report_ui_v1');
     }
+  });
+
+  it('discards a delayed administrator report after changing to a staff session', async () => {
+    const admin = { status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] };
+    const view = renderDashboard(admin);
+    await waitFor(() => expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('20'));
+    expect(screen.getByTestId('stats-scope')).toHaveTextContent('license');
+    const adminKey = harness.getOverviewReport.mock.calls[0][1].cacheContextKey;
+
+    let resolveAdmin;
+    harness.getOverviewReport.mockImplementationOnce((filters) => new Promise((resolve) => {
+      resolveAdmin = () => resolve(overviewFor(filters, { overview: { net_sales_total: 1836 } }));
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ver 7 días' }));
+    await waitFor(() => expect(resolveAdmin).toBeTypeOf('function'));
+    expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('unavailable');
+
+    harness.actor = { status: 'granted', actorType: 'staff', actorId: 'staff-basic', sessionId: 'session-b', permissions: ['reports'], generation: 2 };
+    harness.getOverviewReport.mockImplementation(async (filters) => overviewFor(filters, { overview: { net_sales_total: 235 } }));
+    view.rerender(<MemoryRouter initialEntries={['/ventas?tab=stats']}><DashboardPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('235'));
+    expect(screen.getByTestId('stats-scope')).toHaveTextContent('mine');
+    const [staffFilters, staffOptions] = harness.getOverviewReport.mock.calls.at(-1);
+    expect(staffFilters.scope).toBe('mine');
+    expect(staffOptions.cacheContextKey).not.toBe(adminKey);
+    await act(async () => resolveAdmin());
+    expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('235');
+    expect(screen.getByTestId('stats-scope')).toHaveTextContent('mine');
   });
 
   it('does not reuse a history snapshot when no actor session is granted', async () => {

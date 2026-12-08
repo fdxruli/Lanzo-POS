@@ -44,7 +44,7 @@ import { classifyActorAuthorityError } from '../services/auth/actorAuthorityErro
 import { useActorRuntimeSnapshot } from '../services/auth/useActorRuntimeSnapshot';
 import { readAIReportUiState, writeAIReportUiState } from '../utils/aiReportUiState';
 import { getLicenseKeyFromDetails } from '../services/sync/syncConstants';
-import { buildCloudStatsRange } from '../services/reports/dashboardPeriodRange';
+import { buildCloudStatsRange, cloudReportMatchesRange } from '../services/reports/dashboardPeriodRange';
 import { hasSalesActorPermission, canAuditSalesReports } from '../services/auth/salesPermissionPolicy';
 import { isCustomerVisible } from '../services/customers/customerMapper';
 import { salesCloudCancellationService } from '../services/salesCloud/salesCloudCancellationService';
@@ -103,6 +103,7 @@ export default function DashboardPage() {
   const [hasCompletedInitialStatsLoad, setHasCompletedInitialStatsLoad] = useState(false);
   const [cloudStatsPeriod, setCloudStatsPeriod] = useState('today');
   const reportRequestRef = useRef(0);
+  const activeStatsLoadKeyRef = useRef(null);
   const customerCatalogRequestRef = useRef(0);
   const [visibleHistoryRefresh, setVisibleHistoryRefresh] = useState(0);
   const [saleToCancel, setSaleToCancel] = useState(null);
@@ -197,6 +198,25 @@ export default function DashboardPage() {
   const selectedStatsCustomerName = statsCustomerOptions.find((customer) => (
     String(customer.id) === String(selectedStatsCustomerId)
   ))?.name || '';
+  // Statistics and history share authorization, not their period or pagination.
+  const cloudStatsScope = dashboardReportMode.cloudSalesFinal ? salesFinalHistoryScope : 'mine';
+  const cloudStatsOnline = !dashboardReportMode.cloudSalesFinal || isBrowserOnline;
+  const statsCacheContextKey = dashboardReportMode.cloudSalesFinal
+    ? salesHistoryCacheContextKey : (selectedStatsCustomerId ? salesHistoryContextKey : null);
+  const statsLoadKey = dashboardReportMode.cloudSalesFinal ? JSON.stringify([
+    salesHistoryContextKey, cloudStatsScope, cloudStatsPeriod, companyProfile?.timezone || null,
+    selectedStatsCustomerId, features.activeRubros, cloudStatsOnline
+  ]) : null;
+  useLayoutEffect(() => {
+    activeStatsLoadKeyRef.current = statsLoadKey;
+    if (!statsLoadKey) return undefined;
+    reportRequestRef.current += 1;
+    return () => {
+      activeStatsLoadKeyRef.current = null;
+      reportRequestRef.current += 1;
+    };
+  }, [statsLoadKey]);
+
   // Historial independiente de las métricas: mismo rango fijo entre sus páginas.
   const visibleHistoryRange = useMemo(() => {
     const dateTo = new Date();
@@ -292,6 +312,7 @@ export default function DashboardPage() {
   }, [actorCanReadCustomers, dashboardReportMode.cloudSalesFinal, dashboardReportMode.mode, isBrowserOnline, licenseKey, salesHistoryContextKey]);
 
   const loadDashboardReporting = useCallback(async () => {
+    if (activeStatsLoadKeyRef.current !== statsLoadKey) return;
     const requestId = ++reportRequestRef.current;
     const shouldLoadFinalHistory = Boolean(dashboardReportMode.cloudSalesFinal);
     const statsRequestedRange = shouldLoadFinalHistory
@@ -301,11 +322,12 @@ export default function DashboardPage() {
     // has no overview to carry its context, but must still finish loading.
     const requestedStatsContext = {
       customerId: selectedStatsCustomerId,
-      scope: 'mine',
+      scope: cloudStatsScope,
+      loadKey: statsLoadKey,
       dateFrom: statsRequestedRange?.dateFrom || null,
       dateTo: statsRequestedRange?.dateTo || null,
       contextKey: salesHistoryContextKey,
-      cacheContextKey: selectedStatsCustomerId ? salesHistoryContextKey : null
+      cacheContextKey: statsCacheContextKey
     };
     setReportingData((current) => ({
       ...current,
@@ -325,14 +347,19 @@ export default function DashboardPage() {
           incluirMermas: true,
           incluirProductos: true
         }),
-        reportsRepository.getOverviewReport({
-          rubros: features.activeRubros,
-          scope: 'mine',
-          ...(statsRequestedRange || {}),
-          customerId: selectedStatsCustomerId
-        }, selectedStatsCustomerId ? { cacheContextKey: salesHistoryContextKey } : {})
+        shouldLoadFinalHistory && (!salesActorIdentity || !cloudStatsOnline)
+          ? Promise.resolve(null)
+          : reportsRepository.getOverviewReport({
+            rubros: features.activeRubros,
+            scope: cloudStatsScope,
+            ...(statsRequestedRange || {}),
+            customerId: selectedStatsCustomerId
+          }, shouldLoadFinalHistory
+            ? { cacheContextKey: statsCacheContextKey, strictOfficial: true }
+            : selectedStatsCustomerId ? { cacheContextKey: salesHistoryContextKey } : {})
       ]);
 
+      if (requestId !== reportRequestRef.current) return;
       const localReport = localReportResult.status === 'fulfilled'
         ? localReportResult.value
         : { sales: [], wasteLogs: [], menu: [] };
@@ -355,6 +382,8 @@ export default function DashboardPage() {
         : null;
       const shouldLoadCreditHistory = shouldLoadFinalHistory
         && Boolean(salesActorIdentity)
+        && (overviewReport?.scope || overviewReport?.raw?.scope) === cloudStatsScope
+        && cloudReportMatchesRange(overviewReport, statsRequestedRange)
         && overviewReport?.overview?.financial_coverage_version !== 1
         && overviewReport?.success !== false
         && overviewReport?.source?.mode === REPORT_SOURCE_MODES.CLOUD_FINAL
@@ -362,12 +391,12 @@ export default function DashboardPage() {
       const creditHistoryResult = (await Promise.allSettled([
         shouldLoadCreditHistory
           ? reportsRepository.getSalesFinalHistory({
-            scope: 'mine',
+            scope: cloudStatsScope,
             limit: SALES_HISTORY_PAGE_SIZE,
             offset: 0,
             customerId: selectedStatsCustomerId,
-            ...(dateFrom && dateTo ? { dateFrom, dateTo } : {})
-          }, { cacheContextKey: selectedStatsCustomerId ? salesHistoryContextKey : salesHistoryCacheContextKey })
+            ...statsRequestedRange
+          }, { cacheContextKey: statsCacheContextKey, strictOfficial: true })
           : Promise.resolve(null)
       ]))[0];
       const creditHistoryPayload = creditHistoryResult.status === 'fulfilled'
@@ -378,8 +407,8 @@ export default function DashboardPage() {
           ...creditHistoryPayload,
           statsRequestContext: {
             ...statsRequestContext,
-            dateFrom: dateFrom || statsRequestedRange?.dateFrom || null,
-            dateTo: dateTo || statsRequestedRange?.dateTo || null
+            dateFrom: statsRequestedRange?.dateFrom || null,
+            dateTo: statsRequestedRange?.dateTo || null
           }
         }
         : null;
@@ -423,7 +452,7 @@ export default function DashboardPage() {
         refreshKey: Date.now()
       }));
     }
-  }, [companyProfile?.timezone, dashboardReportMode, cloudStatsPeriod, features.activeRubros, salesActorIdentity, salesHistoryCacheContextKey, salesHistoryContextKey, selectedStatsCustomerId]);
+  }, [companyProfile?.timezone, dashboardReportMode, cloudStatsPeriod, features.activeRubros, salesActorIdentity, salesHistoryContextKey, selectedStatsCustomerId, cloudStatsScope, cloudStatsOnline, statsCacheContextKey, statsLoadKey]);
 
   useEffect(() => {
     if (!dashboardReportMode.cloudSalesFinal && !salesHistoryLaboratoryId) return undefined;
@@ -757,14 +786,19 @@ export default function DashboardPage() {
     !statsIsCloudFinal
     || (
       currentCloudStatsRequest.customerId === selectedStatsCustomerId
-      && currentCloudStatsRequest.scope === 'mine'
+      && currentCloudStatsRequest.scope === cloudStatsScope
+      && currentCloudStatsRequest.loadKey === statsLoadKey
       && currentCloudStatsRequest.contextKey === salesHistoryContextKey
       && currentCloudStatsRequest.dateFrom === currentCloudStatsRange?.dateFrom
       && currentCloudStatsRequest.dateTo === currentCloudStatsRange?.dateTo
-      && currentCloudStatsRequest.cacheContextKey === (selectedStatsCustomerId ? salesHistoryContextKey : null)
+      && currentCloudStatsRequest.cacheContextKey === statsCacheContextKey
     )
   );
-  const cloudStatsIsLoading = reportingData.isLoading || !cloudStatsRequestMatchesCurrent;
+  const canShowCloudStats = Boolean(salesActorIdentity && cloudStatsOnline);
+  const cloudStatsIsLoading = canShowCloudStats && (reportingData.isLoading || !cloudStatsRequestMatchesCurrent);
+  const cloudStatsContextReady = canShowCloudStats && !cloudStatsIsLoading && cloudStatsRequestMatchesCurrent;
+  const scopedOverviewReport = !statsIsCloudFinal || cloudStatsContextReady ? reportingData.overviewReport : null;
+  const scopedReportSource = !statsIsCloudFinal || cloudStatsContextReady ? reportingData.reportSource : null;
   const historyContextMatches = reportingData.salesHistoryContextKey === salesHistoryRequestContextKey;
   const historySource = dashboardReportMode.cloudSalesFinal
     ? (historyContextMatches ? reportingData.salesHistorySource : null)
@@ -820,10 +854,10 @@ export default function DashboardPage() {
         <section className="ui-section dashboard-section dashboard-section--stats" aria-label="Estadisticas principales">
           {statsIsCloudFinal ? (
             <CloudFinalStatsGrid
-              reportData={reportingData.overviewReport}
-              reportSource={reportingData.reportSource}
-              creditHistoryReport={reportingData.creditHistoryReport}
-              scope="mine"
+              reportData={scopedOverviewReport}
+              reportSource={scopedReportSource}
+              creditHistoryReport={cloudStatsContextReady ? reportingData.creditHistoryReport : null}
+              scope={cloudStatsScope}
               period={cloudStatsPeriod}
               onPeriodChange={setCloudStatsPeriod}
               requestedRange={currentCloudStatsRange}
@@ -848,8 +882,8 @@ export default function DashboardPage() {
               statsSourceLabel={dashboardReportMode.mode === REPORT_SOURCE_MODES.LOCAL ? 'Local' : 'Origen Cloud'}
               reportRefreshKey={reportingData.refreshKey}
               activeRubros={features.activeRubros}
-              reportData={reportingData.overviewReport}
-              reportSource={reportingData.reportSource}
+              reportData={scopedOverviewReport}
+              reportSource={scopedReportSource}
               isCloudReport={reportingData.reportSource?.mode === REPORT_SOURCE_MODES.CLOUD}
               isMixedReport={reportingData.reportSource?.mode === REPORT_SOURCE_MODES.MIXED}
               isStale={Boolean(reportingData.reportSource?.stale)}
@@ -861,7 +895,7 @@ export default function DashboardPage() {
 
       {activeTab === 'restock' && (
         <section className="ui-section dashboard-section dashboard-section--restock" aria-label="Reabastecimiento">
-          <RestockSuggestions reportData={reportingData.overviewReport} reportSource={reportingData.reportSource} />
+          <RestockSuggestions reportData={scopedOverviewReport} reportSource={scopedReportSource} />
         </section>
       )}
 
@@ -943,8 +977,8 @@ export default function DashboardPage() {
             menu={analyticsMenu}
             customers={customers}
             wasteLogs={analyticsWasteLogs}
-            reportData={reportingData.overviewReport}
-            reportSource={reportingData.reportSource}
+            reportData={scopedOverviewReport}
+            reportSource={scopedReportSource}
             onNavigate={(route) => navigate(route)}
           />
         </section>
@@ -952,7 +986,7 @@ export default function DashboardPage() {
 
       {activeTab === 'expiration' && (
         <section className="ui-section dashboard-section dashboard-section--expiration" aria-label="Alertas de caducidad">
-          <ExpirationAlert reportData={reportingData.overviewReport} reportSource={reportingData.reportSource} />
+          <ExpirationAlert reportData={scopedOverviewReport} reportSource={scopedReportSource} />
         </section>
       )}
 
@@ -981,7 +1015,7 @@ export default function DashboardPage() {
             currentWastePageIndex={wasteContextMatches ? currentWastePageIndex : 0}
             isWasteLoading={!wasteContextMatches || isWasteLoading}
             activeRubros={features.activeRubros}
-            reportSource={reportingData.reportSource}
+            reportSource={scopedReportSource}
           />
         </section>
       )}

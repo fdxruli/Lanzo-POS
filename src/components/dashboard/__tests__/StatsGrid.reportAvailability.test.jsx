@@ -130,6 +130,37 @@ describe('Cloud official dashboard report availability', () => {
     expectCloudValues(container, '$0.00', '$0.00', '$0.00');
   });
 
+  it.each([
+    [23, 2266, 430, 1836, 'last7', '2026-12-02T06:00:00.000Z'],
+    [36, 4936, 1690, 3246, 'last15', '2026-11-24T06:00:00.000Z']
+  ])('shows authorized business totals without subtracting cancellations twice (%s sales)', (count, gross, cancelled, net, period, dateFrom) => {
+    const contextKey = 'license-qa:admin:session-a';
+    const range = { dateFrom, dateTo: '2026-12-09T06:00:00.000Z' };
+    const request = { customerId: null, scope: 'license', contextKey, cacheContextKey: contextKey, ...range };
+    // Collection and cost amounts are synthetic: they intentionally differ from sales.
+    const businessReport = { ...cloud(net, 600), scope: 'license', statsRequestContext: request,
+      dateRange: { date_from: range.dateFrom, date_to: range.dateTo },
+      overview: { ...cloud(net, 600).overview, net_sales_count: count, gross_sales_total: gross,
+        cancelled_sales_total: cancelled, initial_collected_total: 1000, later_collected_total: 50 } };
+    const props = { scope: 'license', statsCustomerContextKey: contextKey, requestedRange: range, period, businessTimezone: 'America/Merida' };
+    const { container, rerender } = render(view(businessReport, props));
+    const money = (value) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(value);
+    expectCloudValues(container, money(net), money(1050), money(600));
+    expect(screen.getByText(/Alcance consultado: Negocio/)).toBeVisible();
+    const grid = within(container.querySelector('.stats-grid-modern'));
+    for (const [label, value] of [['Ventas', String(count)], ['Ventas brutas', money(gross)], ['Canceladas', money(cancelled)]]) {
+      const card = grid.getByText(label, { selector: '.card-label' }).closest('.stat-card-modern');
+      expect(within(card).getByText(value, { selector: '.card-value-small' })).toBeVisible();
+    }
+    rerender(view({ ...businessReport, scope: 'mine' }, props));
+    expectCloudValues(container, 'No disponible', 'No disponible', 'No disponible');
+    rerender(view(businessReport, { ...props, statsCustomerContextKey: 'license-qa:staff:session-b' }));
+    expectCloudValues(container, 'No disponible', 'No disponible', 'No disponible');
+    rerender(view({ ...businessReport, source: { mode: 'cache', final: true, stale: true } }, props));
+    expectCloudValues(container, 'No disponible', 'No disponible', 'No disponible');
+    expect(screen.queryByText('Cloud oficial')).not.toBeInTheDocument();
+  });
+
   it('preserves incomplete official costs and collections rather than coercing missing fields into zero', () => {
     const report = cloud();
     const { container } = render(view({ ...report, overview: { ...report.overview,
