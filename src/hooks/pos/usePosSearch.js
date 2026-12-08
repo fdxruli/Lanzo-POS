@@ -4,6 +4,7 @@ import { useCatalogReconnect } from '../useCatalogReconnect';
 import { usePosCatalogStore } from '../../store/usePosCatalogStore';
 import { db, searchProductsInDB, STORES } from '../../services/database';
 import { normalizeProductSearchValue } from '../../services/db/productSearchIndex';
+import { hasExactInactivePosProduct } from '../../services/db/productSearch';
 import {
     EMPTY_PHARMACY_SEARCH_FILTERS,
     hasPharmacySearchFilters
@@ -87,7 +88,11 @@ export function usePosSearch({ debounceMs = 300, pharmacySearchEnabled = false }
                         ));
                     }
                 });
-                if (active) setSearchResult({ request, items });
+                if (!active) return;
+                const inactiveExactMatch = items.length === 0 && Boolean(term)
+                    ? await hasExactInactivePosProduct(db.table(STORES.MENU), term)
+                    : false;
+                if (active) setSearchResult({ request, items, inactiveExactMatch });
             } catch (error) {
                 if (!active) return;
                 Logger.error('Error buscando en POS:', error);
@@ -186,6 +191,7 @@ export function usePosSearch({ debounceMs = 300, pharmacySearchEnabled = false }
         isSearchActive,
         menuVisual,
         searchFailed: currentSearch?.failed === true,
+        inactiveExactMatch: currentSearch?.inactiveExactMatch === true,
         categories: visibleCategories,
         activeCategoryId,
         handleSelectCategory,

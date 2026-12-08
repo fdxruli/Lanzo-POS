@@ -11,6 +11,28 @@ import {
 
 const DEFAULT_SEARCH_LIMIT = 50;
 
+// Only indexed, exact identifiers. No substring, pharmacy metadata or full-table scan.
+// The caller supplies the already scoped tenant table; return no product data.
+export const hasExactInactivePosProduct = async (productTable, searchTerm) => {
+  const term = normalizeProductSearchValue(searchTerm);
+  if (!term) return false;
+  for (const [index, field] of [
+    ['barcode_normalized', 'barcode'],
+    ['sku_normalized', 'sku'],
+    ['name_lower', 'name']
+  ]) {
+    const match = await productTable.where(index).equals(term).filter((product) => (
+      Boolean(product?.id)
+      && product.isActive === false
+      && !product.deletedAt && !product.deletedTimestamp && !product.deleted_at
+      && product.productType !== 'ingredient' && product.product_type !== 'ingredient'
+      && normalizeProductSearchValue(product[field] ?? product[index]) === term
+    )).first();
+    if (match) return true;
+  }
+  return false;
+};
+
 const matchesStatus = (product, status) => {
   const isActive = product?.isActive !== false;
   if (status === 'active') return isActive;

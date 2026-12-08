@@ -192,6 +192,7 @@ export default function ProductsPage() {
     const [isProductFormDirty, setIsProductFormDirty] = useState(() => Boolean(productFormDraft));
     const [isLoading, setIsLoading] = useState(false);
     const productStatusOperationRef = useRef(null);
+    const [productStatusNotice, setProductStatusNotice] = useState(null);
 
     useEffect(() => () => {
         productStatusOperationRef.current?.abort();
@@ -1025,6 +1026,23 @@ export default function ProductsPage() {
         const operation = new AbortController();
         productStatusOperationRef.current = operation;
         const deactivating = product.isActive !== false;
+        const contextKey = categoryCountContextKey;
+        const actorAtStart = actorRuntimeController.getState();
+        const sameStatusContext = () => {
+            const current = actorRuntimeController.getState();
+            return !operation.signal.aborted
+                && categoryCountContextRef.current === contextKey
+                && current.generation === actorAtStart.generation
+                && current.actorKey === actorAtStart.actorKey
+                && current.sessionId === actorAtStart.sessionId
+                && current.tenant?.opaqueId === actorAtStart.tenant?.opaqueId;
+        };
+        const publishStatusNotice = (message, type) => {
+            if (deactivating && sameStatusContext()) {
+                setProductStatusNotice({ contextKey, message, type });
+            }
+        };
+        setProductStatusNotice(null);
         let loading = false;
 
         try {
@@ -1052,18 +1070,25 @@ export default function ProductsPage() {
             const result = deactivating
                 ? await productRepository.toggleProductStatus(product, false, { expectedVersion: product.serverVersion })
                 : await productRepository.toggleProductStatus(product, true);
-            if (operation.signal.aborted) return;
-            // Do not present the previous actor's result in a different session.
+            if (!sameStatusContext()) return;
+            if (result?.success !== true) {
+                publishStatusNotice(result?.error?.message || result?.message || 'No se pudo completar el cambio de estado.', 'error');
+                handleActionableError(result);
+                return;
+            }
+
+            // Publish the confirmed outcome before the potentially slow Cloud catalog refresh.
+            const statusMessage = result.pending
+                ? 'Producto desactivado localmente. La sincronización está pendiente.'
+                : 'Producto desactivado';
+            publishStatusNotice(statusMessage, result.pending ? 'warning' : 'success');
             if (actorHandle) {
                 try {
                     actorHandle.assertCurrent('products');
                 } catch {
+                    publishStatusNotice(`${statusMessage}. Verifica la sesión y actualiza el catálogo antes de repetir la operación.`, 'warning');
                     return;
                 }
-            }
-            if (!result?.success) {
-                handleActionableError(result);
-                return;
             }
 
             let refreshFailed = false;
@@ -1075,11 +1100,12 @@ export default function ProductsPage() {
                 Logger.warn('[Products] El estado se guardó, pero la lista local no se actualizó:', refreshError);
             }
 
-            if (operation.signal.aborted) return;
+            if (!sameStatusContext()) return;
             if (actorHandle) {
                 try {
                     actorHandle.assertCurrent('products');
                 } catch {
+                    publishStatusNotice(`${statusMessage}. Verifica la sesión y actualiza el catálogo antes de repetir la operación.`, 'warning');
                     return;
                 }
             }
@@ -1091,19 +1117,18 @@ export default function ProductsPage() {
             });
 
             if (deactivating) {
-                let message = result.pending
-                    ? 'Producto desactivado localmente. La sincronización está pendiente.'
-                    : 'Producto desactivado';
+                let message = statusMessage;
                 if (refreshFailed) {
                     message += '. La lista no pudo actualizarse; actualiza el catálogo antes de repetir la operación.';
                 }
-                showMessageModal(message, null, {
-                    type: result.pending || refreshFailed ? 'warning' : 'success'
-                });
+                const type = result.pending || refreshFailed ? 'warning' : 'success';
+                publishStatusNotice(message, type);
+                showMessageModal(message, null, { type });
             }
         } catch (error) {
-            if (!operation.signal.aborted) {
+            if (sameStatusContext()) {
                 Logger.error(error);
+                publishStatusNotice(error?.message || 'No se pudo completar el cambio de estado.', 'error');
                 handleActionableError(error);
             }
         } finally {
@@ -1243,6 +1268,16 @@ export default function ProductsPage() {
                     onOpenCategoryManager={handleOpenCategoryManagerFromProduct}
                     onOpenBatches={(product) => handleManageBatches(product.id)}
                 />
+            )}
+
+            {activeTab === 'view-products' && !liaProductReview && canManageProducts
+                && productStatusNotice?.contextKey === categoryCountContextKey && (
+                <div className={`ui-alert ui-alert--${productStatusNotice.type}`} role={productStatusNotice.type === 'error' ? 'alert' : 'status'}>
+                    <div className="ui-alert__content">
+                        <p className="ui-alert__text">{productStatusNotice.message}</p>
+                    </div>
+                    <button type="button" className="ui-button ui-button--ghost" onClick={() => setProductStatusNotice(null)}>Cerrar aviso</button>
+                </div>
             )}
 
             {activeTab === 'view-products' && (!liaProductReview || isLiaProductReview) && (

@@ -287,6 +287,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                         isSearchActive={data.isPharmacySearchActive}
                         onPharmacyFiltersChange={ui.setPharmacyFilters}
                         searchFailed={data.searchFailed}
+                        inactiveExactMatch={data.inactiveExactMatch}
                         onSearchChange={ui.setSearchTerm}
                         onOpenScanner={() => ui.openModal('scanner')}
                         showOutofStockCategory={data.hasOutOfStockItems}

@@ -155,6 +155,24 @@ describe('ProductMenu stable real pagination', () => {
     expect(screen.queryByText('0 resultados')).not.toBeInTheDocument();
   });
 
+  it('shows an informational inactive exact match without exposing a sale or reactivation action', () => {
+    const props = { ...defaultProps, searchTerm: 'Venda QA', products: [], hasMore: false };
+    const { rerender } = render(<ProductMenu {...props} inactiveExactMatch />);
+    expect(screen.getByRole('status')).toHaveTextContent('Producto desactivado. No disponible para venta');
+    expect(screen.queryByText('No hay coincidencias.')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('product-card')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /reactivar|agregar al carrito/i })).not.toBeInTheDocument();
+    expect(mocks.addSmartItem).not.toHaveBeenCalled();
+
+    rerender(<ProductMenu {...props} inactiveExactMatch searchFailed />);
+    expect(screen.getByRole('status')).toHaveTextContent('No se pudo completar la búsqueda.');
+    rerender(<ProductMenu {...props} />);
+    expect(screen.getByText('No hay coincidencias.')).toBeInTheDocument();
+    rerender(<ProductMenu {...props} products={products} inactiveExactMatch />);
+    expect(screen.queryByText('Producto desactivado. No disponible para venta')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('product-card')).toHaveLength(products.length);
+  });
+
   it('renders every accumulated page instead of slicing back to the page size', () => {
     const accumulated = Array.from({ length: 15 }, (_, index) => ({
       id: `accumulated-${index}`, name: `Accumulated ${index}`, stock: 10

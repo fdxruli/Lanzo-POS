@@ -1059,12 +1059,38 @@ describe('ProductsPage product status confirmation', () => {
     expect(shared.stats.adjustInventoryValue).not.toHaveBeenCalled();
   });
 
+  it('shows a confirmed Pro Cloud outcome before the catalog refresh finishes, and keeps it visible', async () => {
+    shared.app.licenseDetails = PRO_LICENSE;
+    const confirmation = createDeferred();
+    const refresh = createDeferred();
+    shared.showConfirmModal.mockReturnValue(confirmation.promise);
+    shared.repository.toggleProductStatus.mockResolvedValue({ success: true, response: { success: true } });
+    await open();
+    shared.catalog.loadInitialProducts.mockReturnValueOnce(refresh.promise);
+    await act(async () => confirmation.resolve(true));
+    expect(screen.getByText('Producto desactivado', { exact: true })).toBeInTheDocument();
+    expect(shared.showMessageModal).not.toHaveBeenCalled();
+    await act(async () => refresh.resolve(true));
+    expect(screen.getByText('Producto desactivado', { exact: true })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar aviso' }));
+    expect(screen.queryByText('Producto desactivado', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('retains a confirmed outcome with a warning if tenant readiness is lost after the write', async () => {
+    assertCurrent.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('Verificación pendiente'); });
+    await open();
+    await waitFor(() => expect(screen.getByText(/Producto desactivado.*Verifica la sesión/)).toBeInTheDocument());
+    expect(shared.catalog.loadInitialProducts).not.toHaveBeenCalled();
+    expect(shared.showMessageModal).not.toHaveBeenCalled();
+  });
+
   it('distinguishes a pending local change from confirmed synchronization', async () => {
     shared.repository.toggleProductStatus.mockResolvedValue({ success: true, pending: true });
     await open();
     await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalledExactlyOnceWith(
       'Producto desactivado localmente. La sincronización está pendiente.', null, { type: 'warning' }
     ));
+    expect(screen.getByText('Producto desactivado localmente. La sincronización está pendiente.')).toBeInTheDocument();
   });
 
   it.each(['rejected result', 'exception'])('reports failure without success or broadcast (%s)', async (scenario) => {
@@ -1072,6 +1098,8 @@ describe('ProductsPage product status confirmation', () => {
     else shared.repository.toggleProductStatus.mockResolvedValue({ success: false, message: 'Cambio rechazado' });
     await open();
     await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalledExactlyOnceWith('Cambio rechazado', null, { type: 'error' }));
+    expect(screen.getByText('Cambio rechazado')).toBeInTheDocument();
+    expect(screen.queryByText('Producto desactivado', { exact: true })).not.toBeInTheDocument();
     expect(shared.broadcastDBChange).not.toHaveBeenCalled();
     expect(shared.catalog.loadInitialProducts).not.toHaveBeenCalled();
   });

@@ -138,6 +138,7 @@ export default function ProductMenu({
   isSearchActive: searchActiveProp = false,
   onPharmacyFiltersChange,
   searchFailed,
+  inactiveExactMatch = false,
   onSearchChange,
   onOpenScanner,
   showOutofStockCategory,
@@ -775,7 +776,12 @@ export default function ProductMenu({
               Cargando productos...
             </div>
           ) : visibleProducts.length === 0 ? (
-            (products.length === 0 && !isSearchActive && !selectedCategoryId) ? (
+            (isSearchActive && searchTerm.trim() && products.length === 0 && inactiveExactMatch) ? (
+              <div className="menu-empty-state" role="status">
+                <PackageSearch size={38} aria-hidden="true" />
+                <p>Producto desactivado. No disponible para venta</p>
+              </div>
+            ) : (products.length === 0 && !isSearchActive && !selectedCategoryId) ? (
               <div className="menu-empty-state">
                 <PackageSearch size={38} aria-hidden="true" />
                 <p>No hay productos registrados.</p>
