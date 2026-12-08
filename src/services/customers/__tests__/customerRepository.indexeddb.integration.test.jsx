@@ -717,10 +717,20 @@ describe('customerRepository IndexedDB integration', () => {
     expect(await durableSnapshotService.getState({
       licenseKey: TEST_LICENSE_KEY, streamKey: 'customers', contextId
     })).toMatchObject({ status: 'recovery_pending', referenceChangeSeq: 37, pages: 2 });
+    expect(await customerMigrationService.getCloudDirectoryStatus(TEST_LICENSE_KEY)).toBe('incomplete');
 
-    await expect(customerSyncHandler.onEvents([{ entity_type: 'customer' }], {
-      licenseKey: TEST_LICENSE_KEY
-    })).resolves.toMatchObject({ applied: 1, latestChangeSeq: 38, syncDeferred: false });
+    const onUpdate = vi.fn();
+    window.addEventListener('lanzo:customers-sync-updated', onUpdate);
+    try {
+      await expect(customerSyncHandler.onEvents([{ entity_type: 'customer' }], {
+        licenseKey: TEST_LICENSE_KEY
+      })).resolves.toMatchObject({ applied: 1, latestChangeSeq: 38, syncDeferred: false });
+      // One notification for the applied row, another for the durable transition.
+      expect(onUpdate).toHaveBeenCalledTimes(2);
+      expect(await customerMigrationService.getCloudDirectoryStatus(TEST_LICENSE_KEY)).toBe('confirmed');
+    } finally {
+      window.removeEventListener('lanzo:customers-sync-updated', onUpdate);
+    }
     expect(mocks.cloud.pullCustomerChanges).toHaveBeenCalledWith(expect.objectContaining({ sinceChangeSeq: 37 }));
     expect(await customerRepository.getCustomerById(second.id)).toMatchObject({
       name: changedSecond.name, serverVersion: 2
