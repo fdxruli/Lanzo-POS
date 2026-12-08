@@ -621,7 +621,6 @@ export default function StatsGrid({
     const metricDependsOnSaleRevenue = ['revenue', 'profit', 'avgTicket', 'margin'].includes(selectedMetricKey);
     const currentSummary = {
       revenue,
-      financialDataStatus: effectiveReportStatus,
       profitConfirmed,
       orders,
       avgTicket,
@@ -807,15 +806,15 @@ export default function StatsGrid({
           </div>
           <div className="card-content">
             <span className="card-label">Ventas netas</span>
-            <h2 className="card-value-main">{metrics.financialDataStatus === 'ready'
+            <h2 className="card-value-main">{effectiveReportStatus === 'ready'
               ? (metrics.salesAttributionIncomplete || metrics.hasUnknownSaleRevenue ? 'Incompleto' : formatCurrency(metrics.revenue || 0))
-              : metrics.financialDataStatus === 'loading' ? 'Cargando' : 'No disponible'}</h2>
+              : effectiveReportStatus === 'loading' ? 'Cargando' : 'No disponible'}</h2>
             <small className="text-muted">{metrics.hasUnknownSaleRevenue
               ? 'Hay ventas sin un total neto verificable; el agregado es parcial.'
               : metrics.salesAttributionIncomplete
                 ? 'Hay ventas sin una relación de cliente confirmada en este periodo.'
                 : 'Ventas válidas y cerradas del periodo.'}</small>
-            {metrics.financialDataStatus === 'ready' && metrics.revenueTrend !== null && (
+            {effectiveReportStatus === 'ready' && metrics.revenueTrend !== null && (
               <div className={`card-trend ${metrics.revenueTrend >= 0 ? 'positive' : 'negative'}`}>
                 {metrics.revenueTrend >= 0 ? <TrendingUp size={14} /> : <TrendingDown size={14} />}
                 <span>{`${metrics.revenueTrend >= 0 ? '+' : ''}${metrics.revenueTrend.toFixed(1)}% vs periodo anterior`}</span>
@@ -825,16 +824,16 @@ export default function StatsGrid({
           </div>
         </div>
 
-        <div className={`stat-card-modern revenue-card stats-primary-card ${metrics.collected.status !== 'complete' && metrics.financialDataStatus === 'ready' ? 'card-warning-state' : ''}`}>
+        <div className={`stat-card-modern revenue-card stats-primary-card ${metrics.collected.status !== 'complete' && effectiveReportStatus === 'ready' ? 'card-warning-state' : ''}`}>
           <div className="card-content">
             <span className="card-label">Cobrado</span>
             <h2 className="card-value-main">
-              {metrics.financialDataStatus !== 'ready'
-                ? (metrics.financialDataStatus === 'loading' ? 'Cargando' : 'No disponible')
+              {effectiveReportStatus !== 'ready'
+                ? (effectiveReportStatus === 'loading' ? 'Cargando' : 'No disponible')
                 : metrics.collected.status === 'complete' ? formatCurrency(metrics.collected.value) : 'Incompleto'}
             </h2>
-            <small className="text-muted">{metrics.financialDataStatus !== 'ready'
-              ? metrics.financialDataStatus === 'loading'
+            <small className="text-muted">{effectiveReportStatus !== 'ready'
+              ? effectiveReportStatus === 'loading'
                 ? 'Consultando los movimientos locales de este período.'
                 : 'No se pudo consultar el reporte local de este período.'
               : metrics.paymentAttributionIncomplete
@@ -853,12 +852,12 @@ export default function StatsGrid({
             <Ticket size={18} className="icon-muted" />
           </div>
           <div className="card-value-small">
-            {metrics.financialDataStatus !== 'ready' ? (metrics.financialDataStatus === 'loading' ? 'Cargando' : 'No disponible') : metrics.creditGenerated.status === 'complete'
+            {effectiveReportStatus !== 'ready' ? (effectiveReportStatus === 'loading' ? 'Cargando' : 'No disponible') : metrics.creditGenerated.status === 'complete'
               ? formatCurrency(metrics.creditGenerated.value)
               : 'Incompleto'}
           </div>
           <small className="text-muted">
-            {metrics.financialDataStatus === 'failed'
+            {effectiveReportStatus === 'failed'
               ? 'No se pudo leer el reporte local del periodo.'
               : metrics.creditGenerated.status === 'complete'
               ? 'Porción fiada al cerrar las ventas del periodo.'
@@ -879,16 +878,16 @@ export default function StatsGrid({
             <AlertTriangle size={18} className="icon-muted" />
           </div>
           <div className="card-value-small">
-            {metrics.financialDataStatus !== 'ready'
-              ? (metrics.financialDataStatus === 'loading' ? 'Cargando' : 'No disponible')
+            {effectiveReportStatus !== 'ready'
+              ? (effectiveReportStatus === 'loading' ? 'Cargando' : 'No disponible')
               : metrics.currentDebt.status === 'complete'
               ? formatCurrency(metrics.currentDebt.value)
               : metrics.currentDebt.reason === 'credit_cancellation_not_reconciled' ? 'Incompleto' : 'No disponible'}
           </div>
           <small className="text-muted">
-            {metrics.financialDataStatus === 'failed'
+            {effectiveReportStatus === 'failed'
               ? 'No se pudo leer el saldo local registrado.'
-              : metrics.financialDataStatus === 'loading'
+              : effectiveReportStatus === 'loading'
                 ? 'Consultando el saldo local registrado.'
                 : metrics.currentDebt.status === 'complete'
               ? 'Saldo vigente registrado en este dispositivo; no es un total del periodo.'
@@ -906,9 +905,9 @@ export default function StatsGrid({
           </div>
           <div className="card-content">
             <span className="card-label">Ganancia bruta confirmada</span>
-            <h2 className="card-value-main">{metrics.financialDataStatus === 'ready'
+            <h2 className="card-value-main">{effectiveReportStatus === 'ready'
               ? ((metrics.salesAttributionIncomplete || metrics.incompletePharmacyCosts || metrics.hasUnknownSaleRevenue) ? 'Incompleto' : formatCurrency(metrics.profitConfirmed))
-              : metrics.financialDataStatus === 'loading' ? 'Cargando' : 'No disponible'}</h2>
+              : effectiveReportStatus === 'loading' ? 'Cargando' : 'No disponible'}</h2>
 
             {metrics.hasUnknownSaleRevenue ? (
               <div className="financial-quality-warning"><AlertTriangle size={14} /><span>Falta el total neto verificable de una o más ventas.</span></div>
@@ -946,7 +945,7 @@ export default function StatsGrid({
         {metrics.pharmacyCostOfSales !== null && (
           <div className={`stat-card-modern small-card ${metrics.incompletePharmacyCosts ? 'card-warning-state' : ''}`}>
             <div className="card-header-small"><span className="card-label">Costo de ventas</span></div>
-            <div className="card-value-small">{metrics.financialDataStatus === 'ready'
+            <div className="card-value-small">{effectiveReportStatus === 'ready'
               ? (metrics.salesAttributionIncomplete || metrics.incompletePharmacyCosts
                 ? 'Incompleto' : formatCurrency(metrics.pharmacyCostOfSales))
               : 'No disponible'}</div>
@@ -959,7 +958,7 @@ export default function StatsGrid({
             <span className="card-label">Utilidad no confiable</span>
             <AlertTriangle size={18} className="icon-muted" />
           </div>
-          <div className="card-value-small">{metrics.financialDataStatus === 'ready'
+          <div className="card-value-small">{effectiveReportStatus === 'ready'
             ? (metrics.salesAttributionIncomplete || metrics.hasUnknownSaleRevenue ? 'Incompleto' : formatCurrency(metrics.unreliableProfit))
             : 'No disponible'}</div>
           <small className="text-muted">
@@ -997,7 +996,7 @@ export default function StatsGrid({
             <span className="card-label">Pedidos</span>
             <ShoppingBag size={18} className="icon-muted" />
           </div>
-          <div className="card-value-small">{metrics.financialDataStatus === 'ready'
+          <div className="card-value-small">{effectiveReportStatus === 'ready'
             ? (metrics.salesAttributionIncomplete ? 'Incompleto' : metrics.orders)
             : 'No disponible'}</div>
           <small className="text-muted">Tickets cobrados</small>
@@ -1010,7 +1009,7 @@ export default function StatsGrid({
             <span className="card-label">Ticket Promedio</span>
             <Ticket size={18} className="icon-muted" />
           </div>
-          <div className="card-value-small">{metrics.financialDataStatus === 'ready'
+          <div className="card-value-small">{effectiveReportStatus === 'ready'
             ? (metrics.salesAttributionIncomplete ? 'Incompleto' : formatCurrency(metrics.avgTicket))
             : 'No disponible'}</div>
           <small className="text-muted">Gasto por cliente</small>
@@ -1023,7 +1022,7 @@ export default function StatsGrid({
             <span className="card-label">Prod. Vendidos</span>
             <Package size={18} className="icon-muted" />
           </div>
-          <div className="card-value-small">{metrics.financialDataStatus === 'ready'
+          <div className="card-value-small">{effectiveReportStatus === 'ready'
             ? (metrics.salesAttributionIncomplete ? 'Incompleto' : metrics.items)
             : 'No disponible'}</div>
           <small className="text-muted">Unidades entregadas</small>

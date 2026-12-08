@@ -71,10 +71,11 @@ vi.mock('../../store/useInventoryCatalogStore', () => ({
 
 vi.mock('../../components/dashboard/StatsGrid', () => ({ default: () => null }));
 vi.mock('../../components/dashboard/CloudFinalStatsGrid', () => ({
-  default: ({ creditHistoryReport, reportData, period, onPeriodChange, customers, customerId, onCustomerChange, customerFilterDisabledReason }) => (
+  default: ({ creditHistoryReport, reportData, period, onPeriodChange, customers, customerId, onCustomerChange, customerFilterDisabledReason, isLoading }) => (
     <div>
       <output data-testid="credit-scope">{creditHistoryReport?.scope || 'unavailable'}</output>
       <output data-testid="stats-period">{period}</output>
+      <output data-testid="stats-loading">{String(isLoading)}</output>
       <output data-testid="stats-net-sales">{reportData?.overview?.net_sales_total ?? 'unavailable'}</output>
       <output data-testid="stats-customer">{customerId || 'all'}</output>
       <select aria-label="Cliente para estadísticas" value={customerId || ''} disabled={Boolean(customerFilterDisabledReason)}
@@ -480,6 +481,29 @@ describe('Dashboard Cloud final scope and history pagination', () => {
     await waitFor(() => expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('70'));
     resolveOld({ ...cloudOverview, overview: { net_sales_total: 7 } });
     await waitFor(() => expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('70'));
+  });
+
+  it('finishes loading after a rejected Cloud overview without reusing the previous period', async () => {
+    const actor = { status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] };
+    renderDashboard(actor);
+    await waitFor(() => expect(screen.getByTestId('stats-loading')).toHaveTextContent('false'));
+    expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('20');
+
+    let rejectOverview;
+    harness.getOverviewReport.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectOverview = reject;
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ver 7 días' }));
+    await waitFor(() => expect(rejectOverview).toBeTypeOf('function'));
+    expect(screen.getByTestId('stats-loading')).toHaveTextContent('true');
+    await act(async () => rejectOverview(new Error('Cloud read failed')));
+    await waitFor(() => expect(screen.getByTestId('stats-loading')).toHaveTextContent('false'));
+    expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('unavailable');
+
+    harness.getOverviewReport.mockResolvedValueOnce({ ...cloudOverview, overview: { net_sales_total: 0 } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ver Hoy' }));
+    await waitFor(() => expect(screen.getByTestId('stats-net-sales')).toHaveTextContent('0'));
+    expect(screen.getByTestId('stats-loading')).toHaveTextContent('false');
   });
 
   it('keeps a failed credit reconciliation request separate from the visible sales history request', async () => {
