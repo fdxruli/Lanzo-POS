@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixtures = vi.hoisted(() => ({
@@ -10,6 +10,7 @@ const fixtures = vi.hoisted(() => ({
   closeAdmin: vi.fn(),
   ownerClose: vi.fn(),
   setBackupLoading: vi.fn(),
+  canAccessBackup: true,
   driveSession: { accessToken: null, expiresAt: null, connected: false }
 }));
 
@@ -42,7 +43,10 @@ vi.mock('../../services/dataTransfer', () => ({
   BACKUP_WARNING_PARTIAL_COVERAGE: 'PARTIAL_COVERAGE'
 }));
 vi.mock('../../services/backup/backupManager', () => ({
-  backupManager: { backup: vi.fn().mockResolvedValue({ success: true }) }
+  backupManager: { backup: vi.fn().mockResolvedValue({ success: true, fileName: 'cash-close.lzbk' }) }
+}));
+vi.mock('../../services/auth/useSettingsAccess', () => ({
+  useSettingsAccess: () => ({ canAccessSection: (section) => section === 'backup' && fixtures.canAccessBackup })
 }));
 vi.mock('../../services/googleDriveService', () => ({ uploadBackup: vi.fn() }));
 vi.mock('../../services/Logger', () => ({ default: { error: vi.fn(), warn: vi.fn() } }));
@@ -111,7 +115,10 @@ import { uploadBackup } from '../../services/googleDriveService';
 
 const renderCajaPage = (initialEntry = '/caja') => render(
   <MemoryRouter initialEntries={[initialEntry]}>
-    <CajaPage />
+    <Routes>
+      <Route path="/caja" element={<CajaPage />} />
+      <Route path="/configuracion" element={<div>Respaldos de configuración</div>} />
+    </Routes>
   </MemoryRouter>
 );
 
@@ -170,7 +177,8 @@ beforeEach(() => {
     }
   });
   fixtures.driveSession = { accessToken: null, expiresAt: null, connected: false };
-  backupManager.backup.mockResolvedValue({ success: true });
+  fixtures.canAccessBackup = true;
+  backupManager.backup.mockReset().mockResolvedValue({ success: true, fileName: 'cash-close.lzbk' });
   uploadBackup.mockReset();
   fixtures.hookState = makeHookState();
 });
@@ -238,7 +246,7 @@ describe('CajaPage cash close routing', () => {
         expect.any(Function),
         expect.objectContaining({
           type: 'success',
-          title: 'Cierre de turno',
+          title: 'Corte guardado',
           confirmButtonText: 'Aceptar',
           showCancel: false,
           isDismissible: true
@@ -278,7 +286,7 @@ describe('CajaPage cash close routing', () => {
         expect.any(Function),
         expect.objectContaining({
           type: 'warning',
-          title: 'Cierre confirmado; revisar respaldo'
+          title: 'Corte guardado'
         })
       );
     });
@@ -296,18 +304,113 @@ describe('CajaPage cash close routing', () => {
     await waitFor(() => {
       expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
       expect(fixtures.showMessage).toHaveBeenCalledWith(
-        expect.stringContaining('El cierre de caja se confirmó; el respaldo local no se completó (BACKUP_SESSION_LOCKED). Desbloquea la copia local con su PIN en Ajustes > Respaldos'),
+        expect.stringContaining('No se creó el respaldo porque la sesión de respaldo está bloqueada. Desbloquea la copia local con su PIN en Configuración > Respaldos'),
         expect.any(Function),
         expect.objectContaining({
           type: 'warning',
-          title: 'Cierre confirmado; revisar respaldo'
+          title: 'Corte guardado'
         })
       );
     });
   });
 
+  it('confirms the first Local cut without requesting a PIN that does not exist, and opens setup without closing again', async () => {
+    fixtures.hookState = makeHookState({ isCloudCash: false });
+    backupManager.backup.mockRejectedValue(new Error('BACKUP_NOT_CONFIGURED'));
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    await waitFor(() => expect(fixtures.showMessage).toHaveBeenCalledWith(
+      expect.stringContaining('No se creó el respaldo porque todavía no has configurado el PIN.'),
+      expect.any(Function),
+      expect.objectContaining({
+        title: 'Corte guardado', type: 'warning',
+        extraButton: expect.objectContaining({ text: 'Configurar respaldo' })
+      })
+    ));
+    const [message, , options] = fixtures.showMessage.mock.calls.at(-1);
+    expect(message).toContain('Diferencia: $0.00');
+    expect(message).toContain('No necesitas repetir el corte.');
+    expect(message).not.toContain('Desbloquea');
+    expect(message).not.toContain('Respaldo creado');
+    expect(screen.queryByRole('dialog', { name: 'Corte de caja del propietario' })).not.toBeInTheDocument();
+    await act(async () => options.extraButton.action());
+    expect(screen.getByText('Respaldos de configuración')).toBeVisible();
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+    expect(backupManager.backup).toHaveBeenCalledTimes(1);
+    expect(uploadBackup).not.toHaveBeenCalled();
+  });
+
+  it('offers unlocking only for a configured locked backup and routes to settings without repeating the cut', async () => {
+    fixtures.hookState = makeHookState({ isCloudCash: false });
+    backupManager.backup.mockRejectedValue(new Error('BACKUP_SESSION_LOCKED'));
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    await waitFor(() => expect(fixtures.showMessage).toHaveBeenCalledWith(
+      expect.stringContaining('No necesitas repetir el corte.'),
+      expect.any(Function),
+      expect.objectContaining({ extraButton: expect.objectContaining({ text: 'Desbloquear respaldo' }) })
+    ));
+    await act(async () => fixtures.showMessage.mock.calls.at(-1)[2].extraButton.action());
+    expect(screen.getByText('Respaldos de configuración')).toBeVisible();
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not expose a backup-settings action to an actor without backup access', async () => {
+    fixtures.canAccessBackup = false;
+    backupManager.backup.mockRejectedValue(new Error('BACKUP_NOT_CONFIGURED'));
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    await waitFor(() => expect(fixtures.showMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Pide a una persona con permiso de respaldos'),
+      expect.any(Function),
+      expect.objectContaining({ title: 'Corte guardado' })
+    ));
+    expect(fixtures.showMessage.mock.calls.at(-1)[2]).not.toHaveProperty('extraButton');
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ success: false }, { success: true, skipped: true }, { success: true }])('does not claim creation without a confirmed file (%j)', async (result) => {
+    backupManager.backup.mockResolvedValue(result);
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    await waitFor(() => expect(fixtures.showMessage).toHaveBeenCalledWith(
+      expect.stringContaining('No se confirmó la creación de un archivo de respaldo.'),
+      expect.any(Function),
+      expect.objectContaining({ title: 'Corte guardado', type: 'warning' })
+    ));
+    expect(fixtures.showMessage.mock.calls.at(-1)[0]).not.toContain('Respaldo creado correctamente.');
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+    expect(uploadBackup).not.toHaveBeenCalled();
+  });
+
+  it('prevents repeated close clicks while a confirmed cut is generating a file', async () => {
+    let finishBackup;
+    backupManager.backup.mockReturnValue(new Promise(resolve => { finishBackup = resolve; }));
+    fixtures.hookState = makeHookState({ isCloudCash: false });
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    const confirm = screen.getByRole('button', { name: 'Confirmar cierre local' });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(backupManager.backup).toHaveBeenCalledTimes(1));
+    fireEvent.click(confirm);
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+    await act(async () => finishBackup({ success: true, fileName: 'cash-close.lzbk' }));
+    expect(fixtures.showMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Respaldo creado correctamente.'),
+      expect.any(Function),
+      expect.objectContaining({ title: 'Corte guardado', type: 'success' })
+    );
+    expect(screen.queryByRole('dialog', { name: 'Corte de caja del propietario' })).not.toBeInTheDocument();
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
   it('reports partial backup coverage while preserving the completed cash close', async () => {
-    backupManager.backup.mockResolvedValue({ success: true, warnings: ['PARTIAL_COVERAGE'] });
+    backupManager.backup.mockResolvedValue({ success: true, fileName: 'partial.lzbk', warnings: ['PARTIAL_COVERAGE'] });
 
     renderCajaPage();
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
@@ -320,7 +423,7 @@ describe('CajaPage cash close routing', () => {
         expect.any(Function),
         expect.objectContaining({
           type: 'warning',
-          title: 'Cierre confirmado; revisar respaldo'
+          title: 'Corte guardado'
         })
       );
     });
@@ -355,7 +458,7 @@ describe('CajaPage cash close routing', () => {
         expect.any(Function),
         expect.objectContaining({
           type: 'warning',
-          title: 'Cierre confirmado; revisar respaldo'
+          title: 'Corte guardado'
         })
       );
     });
@@ -390,7 +493,7 @@ describe('CajaPage cash close routing', () => {
         expect.any(Function),
         expect.objectContaining({
           type: 'warning',
-          title: 'Cierre confirmado; revisar respaldo'
+          title: 'Corte guardado'
         })
       );
     });

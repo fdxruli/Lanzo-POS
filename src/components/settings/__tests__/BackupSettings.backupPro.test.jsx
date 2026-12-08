@@ -182,7 +182,7 @@ describe('BackupSettings copy by license mode', () => {
     appState.driveAccessToken = 'token';
     appState.driveTokenExpiresAt = Date.now() + 60000;
     appState.isDriveConnected = true;
-    backupManager.backup.mockResolvedValue({ blob: new Blob(['encrypted']), fileName: 'test.lzbk', coverage: { complete: true } });
+    backupManager.backup.mockResolvedValue({ success: true, blob: new Blob(['encrypted']), fileName: 'test.lzbk', coverage: { complete: true } });
     let finish;
     uploadBackup.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     render(<BackupSettings />);
@@ -202,6 +202,7 @@ describe('BackupSettings copy by license mode', () => {
     backupStatus.configured = true;
     access.isAdmin = true;
     backupManager.backup.mockResolvedValue({
+      success: true,
       blob: new Blob(['encrypted']),
       fileName: 'partial.lzbk',
       coverage: {
@@ -420,6 +421,7 @@ describe('BackupSettings copy by license mode', () => {
     appState.isDriveConnected = true;
     backupManager.backup.mockResolvedValue({
       success: true,
+      fileName: 'local.lzbk',
       coverage: { complete: true }
     });
 
@@ -439,6 +441,18 @@ describe('BackupSettings copy by license mode', () => {
     });
     expect(uploadBackup).not.toHaveBeenCalled();
     expect(appState.markDriveNeedsReauth).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ success: false }, { success: true, skipped: true }, { success: true }])('never confirms a manual retry without a created file (%j)', async (result) => {
+    backupStatus.configured = true;
+    backupManager.backup.mockResolvedValue(result);
+    render(<BackupSettings />);
+    fireEvent.click(screen.getByRole('button', { name: 'Respaldar ahora' }));
+    expect(await screen.findByText(/No se confirmó la creación de un archivo de respaldo/)).toBeInTheDocument();
+    expect(screen.queryByText('Respaldo cifrado local generado.')).not.toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(uploadBackup).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Respaldar ahora' })).toBeEnabled();
   });
 
   it('keeps destructive restore controls unavailable to Staff with backup access', () => {
