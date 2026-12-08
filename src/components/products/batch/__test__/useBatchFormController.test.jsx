@@ -15,7 +15,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../store/useAppStore', () => ({
-  useAppStore: (selector) => selector({ companyProfile: { business_type: ['abarrotes'] } })
+  useAppStore: (selector) => selector({ companyProfile: {
+    business_type: ['abarrotes'], timezone: 'America/Merida'
+  } })
 }));
 vi.mock('../../../../store/useStatsStore', () => ({
   useStatsStore: (selector) => selector({ adjustInventoryValue: mocks.adjustInventoryValue })
@@ -232,6 +234,9 @@ describe('useBatchFormController reliability', () => {
 
     expect(saveResult).toBe(false);
     expect(mocks.onSave).toHaveBeenCalledOnce();
+    expect(mocks.buildBatchPayload).toHaveBeenCalledWith(expect.objectContaining({
+      businessTimeZone: 'America/Merida'
+    }));
     expect(mocks.adjustInventoryValue).not.toHaveBeenCalled();
   });
 });

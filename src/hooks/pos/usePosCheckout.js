@@ -1662,7 +1662,8 @@ export function usePosCheckout({
 
         const fefoValidation = await validateFefoSelectionBeforeCheckout(
             lockedItemsToProcess,
-            posSearch.menuVisual
+            posSearch.menuVisual,
+            { businessTimeZone: useAppStore.getState().companyProfile?.timezone || null }
         );
 
         const afterFefoTargetError = await revalidateCheckoutTarget({

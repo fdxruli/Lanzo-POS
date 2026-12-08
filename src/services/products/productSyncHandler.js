@@ -404,6 +404,20 @@ export const productSyncHandler = {
     }
 
     const currentBeforeRpc = await getCurrentCatalogRecord(operation);
+    const expirationDateCorrection = payload.expirationDateCorrection || null;
+    const expirationCloudSync = expirationDateCorrection
+      ? await import('./productExpirationDateCorrectionCloudSync')
+      : null;
+    if (expirationDateCorrection) {
+      const expectedVersion = getExpectedVersion(operation);
+      if (!expirationCloudSync.isExpirationDateCorrectionReplayReady({
+        operation, currentRecord: currentBeforeRpc, expectedVersion
+      })) {
+        const staleResponse = createStaleConflictResponse(operation, null, 'pre_rpc_expiration_date');
+        await saveStaleConflict(operation, staleResponse, 'pre_rpc_expiration_date');
+        return { conflict: staleResponse, success: false };
+      }
+    }
     if (isPreRpcSupersededMutation(operation, currentBeforeRpc)) {
       const staleResponse = createStaleConflictResponse(operation, null, 'pre_rpc');
       await saveStaleConflict(operation, staleResponse, 'pre_rpc');
@@ -520,6 +534,16 @@ export const productSyncHandler = {
           expectedVersion,
           idempotencyKey
         })
+        : expirationDateCorrection
+          ? await productCloudRepository.updateProductBatchExpiration({
+            actorHandle,
+            licenseKey,
+            batchId: expirationDateCorrection.batchId,
+            productId: expirationDateCorrection.productId,
+            datePatch: expirationDateCorrection.datePatch,
+            expectedVersion,
+            idempotencyKey
+          })
         : await productCloudRepository.upsertProductBatch({
           actorHandle,
           licenseKey,
@@ -629,6 +653,11 @@ export const productSyncHandler = {
       throw asError(response, 'PRODUCT_PUSH_FAILED');
     }
 
+    if (expirationDateCorrection
+      && !expirationCloudSync.isExpirationDateCorrectionReplayConfirmed(response, operation)) {
+      throw asError({ code: 'BATCH_EXPIRATION_DATE_CONFIRMATION_MISSING' }, 'PRODUCT_PUSH_FAILED');
+    }
+
     if (operation.entityType === SYNC_ENTITY_TYPES.PRODUCT
       && op !== SYNC_OPERATIONS.DELETE
       && op !== SYNC_OPERATIONS.TOGGLE_STATUS) {
@@ -654,6 +683,22 @@ export const productSyncHandler = {
       const staleResponse = createStaleConflictResponse(operation, response, 'post_rpc');
       await saveStaleConflict(operation, staleResponse, 'post_rpc');
       return { conflict: staleResponse, success: false };
+    }
+
+    if (expirationDateCorrection) {
+      const applied = await expirationCloudSync.reconcileExpirationDateCorrectionReplay({
+        operation,
+        response,
+        idempotencyKey,
+        actorHandle,
+        getCurrentCatalogRecord
+      });
+      if (!applied?.applied) {
+        const staleResponse = createStaleConflictResponse(operation, response, 'post_rpc_expiration_date');
+        await saveStaleConflict(operation, staleResponse, 'post_rpc_expiration_date');
+        return { conflict: staleResponse, success: false };
+      }
+      return response;
     }
 
     const applied = cloudConfirmation

@@ -1,9 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getExpiringProductsReport, getLowStockProductsReport } from '../inventoryAnalysis';
-const mocks = vi.hoisted(() => ({ load: vi.fn(), batches: vi.fn() }));
-vi.mock('../database', () => ({ loadData: mocks.load, getExpiringBatchesInRange: mocks.batches, STORES: {} }));
+const mocks = vi.hoisted(() => ({ load: vi.fn(), batches: vi.fn(), activeBatches: vi.fn() }));
+vi.mock('../database', () => ({
+  loadData: mocks.load,
+  getExpiringBatchesInRange: mocks.batches,
+  getActiveBatchesNeedingExpiryReview: mocks.activeBatches,
+  STORES: {}
+}));
 vi.mock('../Logger', () => ({ default: { error: vi.fn() } }));
-beforeEach(() => { mocks.load.mockReset(); mocks.batches.mockReset(); });
+beforeEach(() => {
+  mocks.load.mockReset();
+  mocks.batches.mockReset();
+  mocks.activeBatches.mockReset();
+});
 describe('Strict inventory reads for the assistant', () => {
   it('does not load history, batches or waste for a stock-only worker query', async () => {
     const products = [{ id: 'a', stock: 2, minStock: 5 }];
@@ -25,7 +34,9 @@ describe('Strict inventory reads for the assistant', () => {
     await expect(getLowStockProductsReport()).resolves.toEqual([]);
   });
   it('distinguishes missing expiration data from a valid empty collection', async () => {
-    mocks.batches.mockResolvedValue([]); mocks.load.mockResolvedValue(null);
+    mocks.batches.mockResolvedValue([]);
+    mocks.activeBatches.mockResolvedValue([]);
+    mocks.load.mockResolvedValue(null);
     await expect(getExpiringProductsReport({ throwOnError: true })).rejects.toThrow('INVENTORY_READ_INCOMPLETE');
     mocks.load.mockResolvedValue([]);
     await expect(getExpiringProductsReport({ throwOnError: true })).resolves.toEqual([]);

@@ -23,6 +23,7 @@ const normalizeExpiryInput = (value) => {
  * @param {{ nStock: number, nCost: number, nPrice: number }} params.parsed
  * @param {{ hasVariants?: boolean }} params.features
  * @param {string | null} params.finalSku
+ * @param {string | null} params.businessTimeZone
  * @param {boolean} params.isProductPriceEditing
  * @returns {Object}
  */
@@ -34,6 +35,7 @@ export function buildBatchPayload({
   parsed,
   features,
   finalSku,
+  businessTimeZone = null,
   isApparelVariant = false,
   isProductPriceEditing = false
 }) {
@@ -52,7 +54,8 @@ export function buildBatchPayload({
     ? calculateShelfLifeTargetDate({
       baseDate: new Date(),
       shelfLifeValue: product.shelfLifeValue,
-      shelfLifeUnit: product.shelfLifeUnit
+      shelfLifeUnit: product.shelfLifeUnit,
+      businessTimeZone
     })
     : null;
   const finalExpiryDate = explicitExpiryDate || shelfLifeGeneratedExpiryDate;

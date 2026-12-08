@@ -38,6 +38,7 @@ import {
   PHARMACY_CLASSIFICATION_REQUIRED_FOR_ACTIVATION
 } from '../../utils/pharmacyClassification';
 import { isBatchArchived } from './batchStatus';
+import { hasBatchChangedSinceSnapshot } from './batchEditSnapshot';
 import { notifyProductsChanged } from './productEvents';
 import {
   actorOriginFromHandle,
@@ -48,6 +49,8 @@ import {
 import { classifyActorAuthorityError } from '../auth/actorAuthorityErrors';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { hasCurrentActorPermission } from '../sync/actorPermission';
+import { normalizeExpirationDateCorrectionPatch } from '../expirationDateCorrection';
+import { extractCalendarDate } from '../../utils/dateUtils';
 
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 const nowIso = () => new Date().toISOString();
@@ -1125,9 +1128,18 @@ export const productRepository = {
     }
   },
 
-  async saveBatch(batchData, { existingBatch = null, apparelSkuAlreadyChecked = false, ...options } = {}) {
-    const parent = await productLocalRepository.getProductById(batchData.productId);
-    const currentBatch = existingBatch || (batchData.id ? await productLocalRepository.getBatchById(batchData.id) : null);
+  async saveBatch(batchData, {
+    existingBatch = null,
+    apparelSkuAlreadyChecked = false,
+    actorHandle: suppliedActorHandle = null,
+    ...options
+  } = {}) {
+    const actorHandle = suppliedActorHandle || captureProductInventoryMutation({ inventory: true });
+    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+    const parent = await productLocalRepository.getProductSnapshotById(batchData.productId);
+    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+    const currentBatch = existingBatch || (batchData.id ? await productLocalRepository.getBatchSnapshotById(batchData.id) : null);
+    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
     const pharmacy = getPharmacyClassification(parent || {});
     if (pharmacy.recorded && pharmacy.kind === 'medicine') {
       const original = currentBatch;
@@ -1143,6 +1155,7 @@ export const productRepository = {
       }
       if (nextManufacturer) {
         const batches = await productLocalRepository.getBatchesByProductId(parent.id);
+        assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
         const duplicate = batches.find((batch) => batch.id !== batchData.id
           && String(batch.manufacturerBatchId || '').trim().toLowerCase() === nextManufacturer);
         if (duplicate) return pharmacyBatchFailure(
@@ -1159,7 +1172,6 @@ export const productRepository = {
       }
     }
     const mode = getMode();
-    const actorHandle = captureProductInventoryMutation({ inventory: true });
     const skuKey = normalizeSkuKey(batchData.sku);
     const skuChanged = skuKey !== normalizeSkuKey(currentBatch?.skuKey || currentBatch?.sku_key || currentBatch?.sku);
     if (isApparelVariantBatch(parent, currentBatch || batchData, mode.businessTypes) && skuKey && skuChanged && !apparelSkuAlreadyChecked) {
@@ -1279,6 +1291,178 @@ export const productRepository = {
       }
       return { success: false, message: error?.message || 'Error al guardar lote cloud.', error };
     }
+  },
+
+  async saveExpirationDateCorrection({
+    batchSnapshot,
+    datePatch,
+    expectedVersion = null,
+    actorHandle: suppliedActorHandle = null,
+    idempotencyKey: suppliedIdempotencyKey = null
+  } = {}) {
+    const actorHandle = suppliedActorHandle || captureProductInventoryMutation({ inventory: true });
+    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+
+    const normalizedPatch = normalizeExpirationDateCorrectionPatch(datePatch);
+    if (!batchSnapshot?.id || !batchSnapshot?.productId) {
+      return { success: false, code: 'BATCH_IDENTITY_REQUIRED', message: 'No se pudo identificar el lote para corregir la fecha.' };
+    }
+
+    const [currentBatch, product] = await Promise.all([
+      productLocalRepository.getBatchSnapshotById(batchSnapshot.id),
+      productLocalRepository.getProductSnapshotById(batchSnapshot.productId)
+    ]);
+    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+    if (!product || String(product.id) !== String(batchSnapshot.productId)
+      || product.isActive === false || product.deletedAt || product.deleted_at || product.deleted_timestamp) {
+      return { success: false, code: 'PRODUCT_NOT_AVAILABLE', message: 'El producto ya no está disponible. Actualiza el catálogo antes de continuar.' };
+    }
+    if (!currentBatch || String(currentBatch.productId) !== String(batchSnapshot.productId)
+      || isBatchArchived(currentBatch) || currentBatch.isActive === false || currentBatch.deletionPending
+      || hasBatchChangedSinceSnapshot(batchSnapshot, currentBatch)) {
+      return { success: false, code: 'BATCH_CHANGED', message: 'El lote cambió o dejó de estar disponible. Actualiza el inventario y vuelve a revisar la fecha.' };
+    }
+
+    const mode = getMode();
+    if (!mode.cloudEnabled) {
+      const result = await productLocalRepository.saveExpirationDateCorrectionLocal({
+        batchSnapshot,
+        datePatch: normalizedPatch,
+        sync: {
+          syncStatus: PRODUCT_SYNC_STATUS.LOCAL,
+          lastSyncedAt: null,
+          pendingOperationId: null,
+          localMutationId: generateID('mutation'),
+          conflictReason: null
+        }
+      });
+      assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+      if (result?.success) notifyProductMutation({
+        productId: batchSnapshot.productId,
+        operation: 'updated',
+        source: 'productRepository.saveExpirationDateCorrection.local'
+      });
+      return result;
+    }
+
+    const version = Number(expectedVersion ?? batchSnapshot.serverVersion ?? batchSnapshot.server_version);
+    if (!Number.isInteger(version) || version <= 0
+      || Number(batchSnapshot.serverVersion ?? batchSnapshot.server_version) !== version
+      || currentBatch.syncStatus !== PRODUCT_SYNC_STATUS.SYNCED
+      || !currentBatch.lastSyncedAt || currentBatch.pendingOperationId
+      || currentBatch.conflictReason || currentBatch.deletionPending) {
+      return { success: false, code: 'BATCH_VERSION_REQUIRED', message: 'No se puede confirmar la versión de este lote. Actualiza el catálogo y vuelve a abrir la corrección.' };
+    }
+
+    const dateKey = Object.entries(normalizedPatch).sort(([left], [right]) => left.localeCompare(right))
+      .map(([field, value]) => `${field}=${extractCalendarDate(value)}`).join(',');
+    const idempotencyKey = suppliedIdempotencyKey || `expiration_date:${batchSnapshot.id}:${version}:${dateKey}`;
+    const pendingPayload = {
+      expectedVersion: version,
+      batchSnapshot,
+      expirationDateCorrection: {
+        batchId: batchSnapshot.id,
+        productId: batchSnapshot.productId,
+        datePatch: normalizedPatch
+      }
+    };
+    const operation = {
+      entityType: SYNC_ENTITY_TYPES.PRODUCT_BATCH,
+      operation: SYNC_OPERATIONS.UPSERT,
+      entityId: batchSnapshot.id,
+      idempotencyKey,
+      payload: pendingPayload
+    };
+    const enqueuePending = async (message) => {
+      assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+      const queued = await syncOutboxService.enqueueOperation({
+        licenseKey: mode.licenseKey,
+        entityType: SYNC_ENTITY_TYPES.PRODUCT_BATCH,
+        operation: SYNC_OPERATIONS.UPSERT,
+        entityId: batchSnapshot.id,
+        payload: pendingPayload,
+        idempotencyKey,
+        actorSensitive: true,
+        originActor: actorOriginFromHandle(actorHandle),
+        metadata: { source: 'expiration_date_correction', phase: PRODUCT_CLOUD_PHASE, queuedAt: nowIso() },
+        localWrite: productLocalRepository.buildExpirationDateCorrectionLocalWrite({
+          batchSnapshot,
+          datePatch: normalizedPatch,
+          sync: pendingSync(idempotencyKey)
+        })
+      });
+      assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+      const queuedCorrection = queued?.payload?.expirationDateCorrection;
+      const local = await productLocalRepository.getBatchSnapshotById(batchSnapshot.id);
+      assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+      const recoverable = queued?.licenseKey === mode.licenseKey
+        && queued.entityType === SYNC_ENTITY_TYPES.PRODUCT_BATCH
+        && queued.operation === SYNC_OPERATIONS.UPSERT
+        && queued.entityId === batchSnapshot.id
+        && queued.idempotencyKey === idempotencyKey
+        && queued.payload?.expectedVersion === version
+        && queuedCorrection?.batchId === batchSnapshot.id
+        && queuedCorrection?.productId === batchSnapshot.productId
+        && JSON.stringify(queuedCorrection?.datePatch) === JSON.stringify(normalizedPatch)
+        && ['pending', 'processing'].includes(queued.status)
+        && local?.pendingOperationId === idempotencyKey
+        && local?.localMutationId === idempotencyKey
+        && local?.syncStatus === PRODUCT_SYNC_STATUS.PENDING
+        && !local?.conflictReason
+        && String(local.productId) === String(batchSnapshot.productId)
+        && Object.entries(normalizedPatch).every(([field, value]) => (
+          extractCalendarDate(local[field]) === extractCalendarDate(value)
+        ));
+      if (!recoverable) {
+        return { success: false, code: 'PENDING_OPERATION_NOT_RECOVERABLE', message: 'No pudimos registrar una sincronización recuperable. La corrección no se confirmó; actualiza el inventario antes de continuar.' };
+      }
+      notifyProductMutation({
+        productId: batchSnapshot.productId,
+        operation: 'updated',
+        source: 'productRepository.saveExpirationDateCorrection.pending'
+      });
+      return { success: true, pending: true, idempotencyKey, message };
+    };
+
+    if (!isOnline()) {
+      try {
+        return await enqueuePending('Guardado localmente, pendiente de sincronizar.');
+      } catch (error) {
+        return { success: false, code: error?.code || 'PENDING_OPERATION_FAILED', message: error?.message || 'No se pudo registrar la corrección pendiente.' };
+      }
+    }
+
+    let expirationCloudSync;
+    try {
+      expirationCloudSync = await import('./productExpirationDateCorrectionCloudSync');
+    } catch (error) {
+      try {
+        return await enqueuePending('Confirmación no disponible. Guardado localmente, pendiente de sincronizar.');
+      } catch (pendingError) {
+        return { success: false, code: pendingError?.code || 'BATCH_SYNC_CONFIRMATION_MISSING', message: pendingError?.message || error?.message || 'No se pudo preparar una sincronización recuperable.' };
+      }
+    }
+
+    return expirationCloudSync.saveExpirationDateCorrectionCloud({
+      actorHandle,
+      licenseKey: mode.licenseKey,
+      batchSnapshot,
+      datePatch: normalizedPatch,
+      expectedVersion: version,
+      idempotencyKey,
+      pendingPayload,
+      operation,
+      enqueuePending,
+      isRetryableCloudError,
+      saveConflictIfNeeded,
+      normalizeCloudFailure,
+      assertCurrent: () => assertProductInventoryMutationCurrent(actorHandle, { inventory: true }),
+      notify: () => notifyProductMutation({
+        productId: batchSnapshot.productId,
+        operation: 'updated',
+        source: 'productRepository.saveExpirationDateCorrection'
+      })
+    });
   },
 
   async deleteBatch(batchOrId, options = {}) {

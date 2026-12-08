@@ -14,6 +14,7 @@ import {
 } from '../sync/cloudSyncProtocolV2';
 import { normalizeNameKey } from './productMapper';
 import { normalizeLaboratoryNameKey } from '../pharmacy/laboratoryCatalog';
+import { extractCalendarDate } from '../../utils/dateUtils';
 
 const parseRpcPayload = (data) => {
   if (typeof data === 'string') return JSON.parse(data);
@@ -74,6 +75,7 @@ const getMutationRequirementsForRpc = (rpcName, args = {}) => {
   if (rpcName === 'pos_delete_product') return { products: true, inventory: true };
   if (
     rpcName === 'pos_upsert_product_batch'
+    || rpcName === 'pos_update_product_batch_expiration'
     || rpcName === 'pos_delete_product_batch'
     || rpcName === 'pos_add_inventory_entry'
     || rpcName === 'pos_receive_pharmacy_inventory_v1'
@@ -241,6 +243,20 @@ export const productCloudRepository = {
     return callCatalogMutationRpc('pos_upsert_product_batch', licenseKey, {
       ...(await buildBaseRpcArgs(licenseKey)),
       p_batch: batch,
+      p_expected_version: expectedVersion,
+      p_idempotency_key: idempotencyKey
+    }, actorHandle);
+  },
+
+  async updateProductBatchExpiration({
+    licenseKey, batchId, productId, datePatch, expectedVersion, idempotencyKey, actorHandle = null
+  }) {
+    return callCatalogMutationRpc('pos_update_product_batch_expiration', licenseKey, {
+      ...(await buildBaseRpcArgs(licenseKey)),
+      p_batch_id: batchId,
+      p_product_id: productId,
+      p_expiry_date: datePatch?.expiryDate ? extractCalendarDate(datePatch.expiryDate) : null,
+      p_alert_target_date: datePatch?.alertTargetDate ? extractCalendarDate(datePatch.alertTargetDate) : null,
       p_expected_version: expectedVersion,
       p_idempotency_key: idempotencyKey
     }, actorHandle);

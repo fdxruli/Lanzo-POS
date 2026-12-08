@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   prepareProduct: vi.fn(),
   findSkuConflicts: vi.fn(),
   getBatchById: vi.fn(),
+  getBatchSnapshotById: vi.fn(),
+  getProductSnapshotById: vi.fn(),
   getCategoryById: vi.fn(),
   getDeletedCategoryById: vi.fn(),
   getOperation: vi.fn(),
@@ -28,6 +30,9 @@ const mocks = vi.hoisted(() => ({
   assertTenantAccess: vi.fn(),
   markSynced: vi.fn(),
   saveBatchLocal: vi.fn(),
+  saveExpirationDateCorrectionLocal: vi.fn(),
+  buildExpirationDateCorrectionLocalWrite: vi.fn(),
+  applyExpirationDateCorrectionCloud: vi.fn(),
   saveCategoryLocal: vi.fn(),
   savePreparedProductLocal: vi.fn(),
   deleteProductLocal: vi.fn(),
@@ -40,7 +45,9 @@ const mocks = vi.hoisted(() => ({
   pullCatalogSnapshot: vi.fn(),
   deleteProduct: vi.fn(),
   toggleProductStatus: vi.fn(),
-  upsertProductBatch: vi.fn()
+  upsertProductBatch: vi.fn(),
+  updateProductBatchExpiration: vi.fn(),
+  saveExpirationDateCorrectionCloud: vi.fn()
 }));
 
 vi.mock('../../Logger', () => ({
@@ -115,7 +122,8 @@ vi.mock('../productCloudRepository', () => ({
     pullCatalogSnapshot: mocks.pullCatalogSnapshot,
     deleteProduct: mocks.deleteProduct,
     toggleProductStatus: mocks.toggleProductStatus,
-    upsertProductBatch: mocks.upsertProductBatch
+    upsertProductBatch: mocks.upsertProductBatch,
+    updateProductBatchExpiration: mocks.updateProductBatchExpiration
   }
 }));
 vi.mock('../productLocalRepository', () => ({
@@ -132,8 +140,17 @@ vi.mock('../productLocalRepository', () => ({
     getCategoryById: mocks.getCategoryById,
     getDeletedCategoryById: mocks.getDeletedCategoryById,
     getBatchById: mocks.getBatchById,
+    getBatchSnapshotById: mocks.getBatchSnapshotById,
+    getProductSnapshotById: mocks.getProductSnapshotById,
+    saveExpirationDateCorrectionLocal: mocks.saveExpirationDateCorrectionLocal,
+    buildExpirationDateCorrectionLocalWrite: mocks.buildExpirationDateCorrectionLocalWrite,
     findSkuConflicts: mocks.findSkuConflicts
   }
+}));
+vi.mock('../productExpirationDateCorrectionCloudSync', () => ({
+  isExpirationDateCorrectionConfirmed: vi.fn(() => true),
+  applyExpirationDateCorrectionCloud: mocks.applyExpirationDateCorrectionCloud,
+  saveExpirationDateCorrectionCloud: mocks.saveExpirationDateCorrectionCloud
 }));
 vi.mock('../productConflictService', () => ({
   productConflictService: {
@@ -153,7 +170,7 @@ vi.mock('../productMigrationService', () => ({
 vi.mock('../productSyncHandler', () => ({ pullCatalogChanges: vi.fn() }));
 vi.mock('../productConstants', () => ({
   PRODUCT_CLOUD_PHASE: 'phase',
-  PRODUCT_SYNC_STATUS: { LOCAL: 'local', PENDING: 'pending' }
+  PRODUCT_SYNC_STATUS: { LOCAL: 'local', PENDING: 'pending', SYNCED: 'synced', CONFLICT: 'conflict' }
 }));
 vi.mock('../productEvents', () => ({ notifyProductsChanged: mocks.notify }));
 
@@ -205,6 +222,8 @@ beforeEach(() => {
   mocks.assertTenantAccess.mockResolvedValue(true);
   mocks.markSynced.mockResolvedValue(undefined);
   mocks.getBatchById.mockResolvedValue(null);
+  mocks.getBatchSnapshotById.mockResolvedValue(null);
+  mocks.getProductSnapshotById.mockImplementation(async (id) => ({ id, isActive: true }));
   mocks.deleteProductLocal.mockResolvedValue({ success: true });
   mocks.toggleProductStatusLocal.mockResolvedValue({ success: true });
   mocks.applyCloudCatalog.mockResolvedValue({ products: 1, categories: 0, batches: 0 });
@@ -212,12 +231,200 @@ beforeEach(() => {
   mocks.upsertCategory.mockResolvedValue({ success: true, category: { id: 'category-1', name: 'Category' } });
   mocks.upsertProduct.mockResolvedValue({ success: true, product: { id: 'product-1', category_id: null } });
   mocks.upsertProductBatch.mockResolvedValue({ success: true, batch: { id: 'batch-1' } });
+  mocks.updateProductBatchExpiration.mockResolvedValue({ success: true });
+  mocks.saveExpirationDateCorrectionLocal.mockResolvedValue({ success: true });
+  mocks.applyExpirationDateCorrectionCloud.mockResolvedValue({ applied: true });
+  mocks.saveExpirationDateCorrectionCloud.mockImplementation(async (args) => {
+    const response = await mocks.updateProductBatchExpiration({
+      actorHandle: args.actorHandle,
+      licenseKey: args.licenseKey,
+      batchId: args.batchSnapshot.id,
+      productId: args.batchSnapshot.productId,
+      datePatch: args.datePatch,
+      expectedVersion: args.expectedVersion,
+      idempotencyKey: args.idempotencyKey
+    });
+    const serverVersion = Number(response?.server_version ?? response?.batch?.server_version);
+    const confirmed = response?.success === true
+      && response.idempotency_key === args.idempotencyKey
+      && response.batch?.id === args.batchSnapshot.id
+      && response.batch?.product_id === args.batchSnapshot.productId
+      && serverVersion > args.expectedVersion
+      && Object.entries(args.datePatch).every(([field, value]) => (
+        (response.batch[field === 'expiryDate' ? 'expiry_date' : 'alert_target_date'] || null) === value
+      ));
+    if (!confirmed) return { success: false, code: 'BATCH_SYNC_CONFIRMATION_MISSING' };
+    const reconciliation = await mocks.applyExpirationDateCorrectionCloud({
+      batchSnapshot: args.batchSnapshot,
+      datePatch: args.datePatch,
+      responseBatch: response.batch,
+      actorHandle: args.actorHandle
+    });
+    if (!reconciliation?.applied) return { success: false, code: 'BATCH_LOCAL_RECONCILIATION_PENDING' };
+    args.notify?.();
+    return { success: true, response };
+  });
   mocks.toggleProductStatus.mockResolvedValue({ success: true, product: { id: 'product-1' } });
   mocks.pullCatalogSnapshot.mockImplementation(async () => snapshotPage());
   vi.stubGlobal('navigator', { onLine: true });
 });
 
 describe('productRepository directed catalog events', () => {
+  it('Free expiry correction persists only dates and leaves the full batch snapshot intact', async () => {
+    const batchSnapshot = {
+      id: 'batch-expiry-free', productId: 'product-expiry-free', stock: 7, committedStock: 2,
+      cost: 3.25, price: 8.5, updateGlobalPrice: true,
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z'
+    };
+    const datePatch = {
+      expiryDate: '2026-12-20T00:00:00.000Z',
+      alertTargetDate: '2026-12-20T00:00:00.000Z'
+    };
+    mocks.getBatchSnapshotById.mockResolvedValueOnce(batchSnapshot);
+    mocks.getProductSnapshotById.mockResolvedValueOnce({ id: batchSnapshot.productId, isActive: true });
+
+    const result = await productRepository.saveExpirationDateCorrection({ batchSnapshot, datePatch });
+
+    expect(result).toMatchObject({ success: true });
+    expect(mocks.saveExpirationDateCorrectionLocal).toHaveBeenCalledWith(expect.objectContaining({
+      batchSnapshot,
+      datePatch,
+      sync: expect.objectContaining({ syncStatus: 'local', pendingOperationId: null })
+    }));
+    expect(mocks.saveBatchLocal).not.toHaveBeenCalled();
+    expect(mocks.upsertProductBatch).not.toHaveBeenCalled();
+  });
+
+  it('Pro expiry correction uses a date-only Cloud RPC and checks the server receipt', async () => {
+    mocks.cloudEnabled = true;
+    const batchSnapshot = {
+      id: 'batch-expiry-pro', productId: 'product-expiry-pro', stock: 7, committedStock: 2,
+      cost: 3.25, price: 8.5, updateGlobalPrice: true,
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 4, syncStatus: 'synced', lastSyncedAt: '2026-12-07T18:00:00.000Z'
+    };
+    const datePatch = {
+      expiryDate: '2026-12-20T00:00:00.000Z',
+      alertTargetDate: '2026-12-20T00:00:00.000Z'
+    };
+    const idempotencyKey = 'expiry-pro-date-only';
+    mocks.getBatchSnapshotById.mockResolvedValueOnce(batchSnapshot);
+    mocks.getProductSnapshotById.mockResolvedValueOnce({ id: batchSnapshot.productId, isActive: true });
+    mocks.updateProductBatchExpiration.mockResolvedValueOnce({
+      success: true,
+      idempotency_key: idempotencyKey,
+      server_version: 5,
+      batch: {
+        id: batchSnapshot.id, product_id: batchSnapshot.productId, server_version: 5,
+        updated_at: '2026-12-08T00:00:00.000Z',
+        expiry_date: datePatch.expiryDate, alert_target_date: datePatch.alertTargetDate
+      }
+    });
+
+    const result = await productRepository.saveExpirationDateCorrection({
+      batchSnapshot, datePatch, expectedVersion: 4, idempotencyKey
+    });
+
+    expect(result).toMatchObject({ success: true });
+    expect(mocks.updateProductBatchExpiration).toHaveBeenCalledWith(expect.objectContaining({
+      batchId: batchSnapshot.id,
+      productId: batchSnapshot.productId,
+      datePatch,
+      expectedVersion: 4,
+      idempotencyKey
+    }));
+    expect(mocks.applyExpirationDateCorrectionCloud).toHaveBeenCalledWith(expect.objectContaining({
+      batchSnapshot, datePatch, responseBatch: result.response.batch
+    }));
+    expect(mocks.upsertProductBatch).not.toHaveBeenCalled();
+    expect(mocks.saveBatchLocal).not.toHaveBeenCalled();
+  });
+
+  it('does not claim a Pro correction is pending unless its outbox entry and local projection both exist', async () => {
+    mocks.cloudEnabled = true;
+    vi.stubGlobal('navigator', { onLine: false });
+    const batchSnapshot = {
+      id: 'batch-expiry-no-outbox', productId: 'product-expiry-no-outbox', stock: 3,
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 2, syncStatus: 'synced', lastSyncedAt: '2026-12-07T18:00:00.000Z'
+    };
+    mocks.getBatchSnapshotById.mockResolvedValue(batchSnapshot);
+    mocks.getProductSnapshotById.mockResolvedValue({ id: batchSnapshot.productId, isActive: true });
+    mocks.enqueue.mockResolvedValueOnce(null);
+    mocks.buildExpirationDateCorrectionLocalWrite.mockReturnValue({ tables: [], apply: vi.fn() });
+
+    const result = await productRepository.saveExpirationDateCorrection({
+      batchSnapshot,
+      datePatch: { expiryDate: '2026-12-20T00:00:00.000Z' },
+      expectedVersion: 2,
+      idempotencyKey: 'expiry-no-outbox'
+    });
+
+    expect(result).toMatchObject({ success: false, code: 'PENDING_OPERATION_NOT_RECOVERABLE' });
+    expect(result.pending).not.toBe(true);
+    expect(mocks.updateProductBatchExpiration).not.toHaveBeenCalled();
+  });
+
+  it('queues an offline Pro date patch with the original identity and expected version atomically', async () => {
+    mocks.cloudEnabled = true;
+    vi.stubGlobal('navigator', { onLine: false });
+    const batchSnapshot = {
+      id: 'batch-expiry-pending', productId: 'product-expiry-pending', stock: 6, committedStock: 1,
+      cost: 2.75, price: 7.5, updateGlobalPrice: true,
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 9, syncStatus: 'synced', lastSyncedAt: '2026-12-07T18:00:00.000Z'
+    };
+    const datePatch = { expiryDate: '2026-12-22T00:00:00.000Z' };
+    const idempotencyKey = 'expiry-pending-date-only';
+    let local = batchSnapshot;
+    mocks.getBatchSnapshotById.mockImplementation(async () => local);
+    mocks.getProductSnapshotById.mockResolvedValue({ id: batchSnapshot.productId, isActive: true });
+    mocks.buildExpirationDateCorrectionLocalWrite.mockImplementation(({ datePatch: patch, sync }) => ({
+      tables: [],
+      apply: async () => {
+        local = { ...local, ...patch, ...sync };
+        return local;
+      }
+    }));
+    mocks.enqueue.mockImplementation(async (operation) => {
+      await operation.localWrite.apply();
+      return {
+        id: idempotencyKey,
+        idempotencyKey,
+        licenseKey: 'license-key',
+        entityType: 'product_batch',
+        operation: 'upsert',
+        entityId: batchSnapshot.id,
+        payload: operation.payload,
+        status: 'pending'
+      };
+    });
+
+    const result = await productRepository.saveExpirationDateCorrection({
+      batchSnapshot, datePatch, expectedVersion: 9, idempotencyKey
+    });
+
+    expect(result).toMatchObject({ success: true, pending: true, idempotencyKey });
+    expect(mocks.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      entityType: 'product_batch',
+      entityId: batchSnapshot.id,
+      idempotencyKey,
+      payload: expect.objectContaining({
+        expectedVersion: 9,
+        batchSnapshot,
+        expirationDateCorrection: { batchId: batchSnapshot.id, productId: batchSnapshot.productId, datePatch }
+      }),
+      localWrite: expect.objectContaining({ tables: expect.any(Array), apply: expect.any(Function) })
+    }));
+    expect(local).toMatchObject({
+      stock: 6, committedStock: 1, cost: 2.75, price: 7.5, updateGlobalPrice: true,
+      serverVersion: 9, syncStatus: 'pending', pendingOperationId: idempotencyKey,
+      localMutationId: idempotencyKey, expiryDate: datePatch.expiryDate
+    });
+    expect(mocks.updateProductBatchExpiration).not.toHaveBeenCalled();
+    expect(mocks.saveBatchLocal).not.toHaveBeenCalled();
+  });
+
   it('blocks a product save before local or Cloud writes while tenant verification is pending', async () => {
     mocks.cloudEnabled = true;
     mocks.licenseDetails = { valid: true, license_key: 'license-key' };

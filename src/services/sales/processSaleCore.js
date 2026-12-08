@@ -361,6 +361,9 @@ export const processSaleCore = async ({
     Logger
 }) => {
     Logger.time('Service:ProcessSale');
+    const businessTimeZone = useAppStore.getState().companyProfile?.timezone
+        || useAppStore.getState().companyProfile?.businessTimezone
+        || null;
     const localBinding = actorContext ? {
         actorKey: actorContext.actorKey, sessionId: actorContext.sessionId,
         deviceRef: actorContext.deviceRef, tenant: actorContext.tenant
@@ -562,7 +565,8 @@ export const processSaleCore = async ({
         if (needsLocalStockCheck) {
             const stockValidation = await validateStockBeforeSale({
                 itemsToProcess, productMap, features, ignoreStock: false,
-                loadData, loadMultipleData, queryBatchesByProductIdAndActive, STORES
+                loadData, loadMultipleData, queryBatchesByProductIdAndActive, STORES,
+                businessTimeZone
             });
             if (!stockValidation.ok) {
                 if (stockValidation.response.errorType === 'STOCK_WARNING'
@@ -671,7 +675,8 @@ export const processSaleCore = async ({
             queryByIndex,
             STORES,
             enforceExpiryStrict: !isCloudInventorySale,
-            allowDirectPartial: directPartialApproved
+            allowDirectPartial: directPartialApproved,
+            businessTimeZone
         });
 
         const { processedItems: stockProcessedItems, batchesToDeduct } = buildProcessedItemsAndDeductions({
@@ -680,7 +685,8 @@ export const processSaleCore = async ({
             batchesMap,
             roundCurrency,
             enforceExpiryStrict: !isCloudInventorySale,
-            allowDirectPartial: directPartialApproved
+            allowDirectPartial: directPartialApproved,
+            businessTimeZone
         });
         const laboratorySnapshotRows = await laboratorySnapshotRowsPromise;
         const saleItemsWithLaboratorySnapshots = snapshotSaleItemsWithLaboratory(

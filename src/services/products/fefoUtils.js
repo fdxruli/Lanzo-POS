@@ -5,18 +5,9 @@ import {
   isBatchExpiredForSale as isStrictBatchExpiredForSale,
   parseDateStrict
 } from '../../utils/dateUtils';
+import { getBusinessDateKey, resolveBusinessTimeZone } from '../../utils/businessTime';
 
 const REMOVED_BATCH_STATUSES = new Set(['deleted', 'removed', 'archived']);
-
-const toLocalCalendarDate = (value = new Date()) => {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
 
 const calendarDateToUtcMs = (calendarDate) => {
   if (!calendarDate || !/^\d{4}-\d{2}-\d{2}$/.test(calendarDate)) return null;
@@ -57,10 +48,10 @@ const supportsExpiryFefo = (product) => (
   ['STRICT', 'SHELF_LIFE'].includes(getProductExpirationMode(product))
 );
 
-const batchHasCurrentExpiryForMode = (batch, product, now = new Date()) => {
+const batchHasCurrentExpiryForMode = (batch, product, now = new Date(), businessTimeZone = null) => {
   if (!supportsExpiryFefo(product)) return false;
 
-  const status = getBatchExpiryStatus({ expiryDate: getBatchExpiryValue(batch) }, now);
+  const status = getBatchExpiryStatus({ expiryDate: getBatchExpiryValue(batch) }, now, businessTimeZone);
   return status === 'valid' || status === 'expires_today';
 };
 
@@ -85,11 +76,12 @@ export const isBatchActiveForFefo = (batch) => {
   return isActive !== false && !isBatchRemoved(batch);
 };
 
-export const isBatchExpiredForSale = (batch, product, now = new Date()) => (
+export const isBatchExpiredForSale = (batch, product, now = new Date(), businessTimeZone = null) => (
   isStrictBatchExpiredForSale(
     { ...batch, expiryDate: getBatchExpiryValue(batch) },
     product,
-    now
+    now,
+    businessTimeZone
   )
 );
 
@@ -113,22 +105,25 @@ export const sortBatchesByFefo = (batches = []) => {
     .map(({ batch }) => batch);
 };
 
-export const getRecommendedFefoBatch = (batches = [], product, { now = new Date() } = {}) => {
+export const getRecommendedFefoBatch = (batches = [], product, {
+  now = new Date(),
+  businessTimeZone = null
+} = {}) => {
   if (!supportsExpiryFefo(product)) return null;
 
   const eligibleBatches = (Array.isArray(batches) ? batches : []).filter((batch) => (
     isBatchActiveForFefo(batch)
     && getAvailableBatchStock(batch) > 0
-    && batchHasCurrentExpiryForMode(batch, product, now)
-    && !isBatchExpiredForSale(batch, product, now)
+    && batchHasCurrentExpiryForMode(batch, product, now, businessTimeZone)
+    && !isBatchExpiredForSale(batch, product, now, businessTimeZone)
   ));
 
   return sortBatchesByFefo(eligibleBatches)[0] || null;
 };
 
-export const getDaysUntilBatchExpiry = (batch, now = new Date()) => {
+export const getDaysUntilBatchExpiry = (batch, now = new Date(), businessTimeZone = null) => {
   const expiryCalendarDate = extractCalendarDate(getBatchExpiryValue(batch));
-  const todayCalendarDate = toLocalCalendarDate(now);
+  const todayCalendarDate = getBusinessDateKey(now, resolveBusinessTimeZone(businessTimeZone));
   const expiryMs = calendarDateToUtcMs(expiryCalendarDate);
   const todayMs = calendarDateToUtcMs(todayCalendarDate);
 
@@ -136,12 +131,12 @@ export const getDaysUntilBatchExpiry = (batch, now = new Date()) => {
   return Math.floor((expiryMs - todayMs) / (24 * 60 * 60 * 1000));
 };
 
-export const getFefoExpiryBadge = (batch, now = new Date()) => {
+export const getFefoExpiryBadge = (batch, now = new Date(), businessTimeZone = null) => {
   const expiryValue = getBatchExpiryValue(batch);
   if (!expiryValue) return null;
 
-  const status = getBatchExpiryStatus({ expiryDate: expiryValue }, now);
-  const daysUntilExpiry = getDaysUntilBatchExpiry(batch, now);
+  const status = getBatchExpiryStatus({ expiryDate: expiryValue }, now, businessTimeZone);
+  const daysUntilExpiry = getDaysUntilBatchExpiry(batch, now, businessTimeZone);
 
   if (status === 'expired') {
     return { label: 'Vencido', tone: 'danger', status, daysUntilExpiry };
@@ -168,11 +163,12 @@ export const getFefoWarningForSelection = ({
   selectedBatch,
   recommendedBatch,
   product,
-  now = new Date()
+  now = new Date(),
+  businessTimeZone = null
 } = {}) => {
   if (!selectedBatch) return null;
 
-  if (isBatchExpiredForSale(selectedBatch, product, now)) {
+  if (isBatchExpiredForSale(selectedBatch, product, now, businessTimeZone)) {
     return {
       type: 'danger',
       blocking: true,
@@ -208,19 +204,20 @@ export const getFefoSelectionState = ({
   batch,
   product,
   recommendedBatch,
-  now = new Date()
+  now = new Date(),
+  businessTimeZone = null
 } = {}) => {
   const batchId = getBatchId(batch);
   const recommendedBatchId = getBatchId(recommendedBatch);
   const isRecommended = Boolean(batchId && recommendedBatchId && batchId === recommendedBatchId);
-  const isBlocked = isBatchExpiredForSale(batch, product, now);
+  const isBlocked = isBatchExpiredForSale(batch, product, now, businessTimeZone);
   const availableStock = normalizeStock(getAvailableBatchStock(batch));
 
   return {
     isRecommended,
     isBlocked,
     availableStock,
-    expiryBadge: getFefoExpiryBadge(batch, now),
-    warning: getFefoWarningForSelection({ selectedBatch: batch, recommendedBatch, product, now })
+    expiryBadge: getFefoExpiryBadge(batch, now, businessTimeZone),
+    warning: getFefoWarningForSelection({ selectedBatch: batch, recommendedBatch, product, now, businessTimeZone })
   };
 };

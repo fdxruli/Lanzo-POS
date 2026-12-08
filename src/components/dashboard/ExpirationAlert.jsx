@@ -30,6 +30,7 @@ import Logger from '../../services/Logger';
 import './ExpirationAlert.css';
 import { getExpirationCategory, getExpirationStatus, getExpirationDateTitle, formatExpirationDate } from './expirationPresentation';
 import './ExpirationRegularization.css';
+import { extractCalendarDate, parseStrictCalendarDate } from '../../utils/dateUtils';
 
 const REGULARIZATION_MESSAGES = Object.freeze({
   PRODUCT_ID_REQUIRED: 'Selecciona un producto para regularizar.',
@@ -124,14 +125,7 @@ const sanitizeRegularizationError = (errorOrResponse = {}) => {
   return rawMessage || 'No se pudo regularizar el inventario. Intenta de nuevo.';
 };
 
-const toDateInputValue = (value = null) => {
-  const date = value ? new Date(value) : new Date();
-  if (Number.isNaN(date.getTime())) return '';
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
+const toDateInputValue = (value = null) => extractCalendarDate(value) || '';
 
 export default function ExpirationAlert() {
   const {
@@ -141,6 +135,11 @@ export default function ExpirationAlert() {
     newDate,
     processingId,
     ignoredCount,
+    reportState,
+    dateSaving,
+    editLoading,
+    dateSaveError,
+    dateSaveNotice,
     cloudProductsEnabled,
     refreshAlerts,
     handleIgnore,
@@ -288,6 +287,12 @@ export default function ExpirationAlert() {
     const available = getAvailableProductStock(item);
     if (!regularizationDraft.expiryDate) {
       showMessageModal(REGULARIZATION_MESSAGES.REGULARIZATION_EXPIRY_REQUIRED, null, { type: 'warning' });
+      return;
+    }
+    try {
+      parseStrictCalendarDate(regularizationDraft.expiryDate);
+    } catch {
+      showMessageModal('La fecha capturada no es válida. Revisa el día, mes y año.', null, { type: 'warning' });
       return;
     }
     if (!Number.isFinite(quantity) || quantity <= 0 || quantity > available) {
@@ -463,6 +468,21 @@ export default function ExpirationAlert() {
 
     return (
       <div className="expiry-pending" role="tabpanel" id="expiry-panel-alerts" aria-labelledby="expiry-tab-alerts">
+        {reportState.message && (
+          <div className={'expiry-report-status expiry-report-status--' + reportState.source} role="status">
+            <strong>{reportState.message}</strong>
+            {reportState.stale && reportState.source === 'error' && (
+              <span> Conservamos la última información válida; puede estar desactualizada.</span>
+            )}
+          </div>
+        )}
+        {dateSaveNotice && (
+          <div className={'expiry-report-status expiry-report-status--' + dateSaveNotice.type} role="status">
+            {dateSaveNotice.message}
+          </div>
+        )}
+
+        {(reportState.source !== 'error' || reportState.stale) && (
         <div className="expiry-counts" aria-label="Resumen de alertas">
           <div className="expiry-count">
             <span>Vencidos</span>
@@ -477,6 +497,7 @@ export default function ExpirationAlert() {
             <strong>{counts.unbatched}</strong>
           </div>
         </div>
+        )}
 
         <div className="expiry-tools">
           <label className="expiry-search">
@@ -503,7 +524,9 @@ export default function ExpirationAlert() {
         </div>
 
         <div className="expiry-list-meta">
-          <span>{filteredAlerts.length} registros · próximos 45 días y vencidos</span>
+          <span>{reportState.source === 'error' && !reportState.stale
+            ? 'No se pudo verificar el número de alertas'
+            : `${filteredAlerts.length} registros visibles · próximos 45 días y vencidos`}</span>
           <button type="button" className="expiry-link" onClick={() => refreshAlerts({ forceCloud: true })}>
             <RotateCcw size={15} aria-hidden="true" /> Actualizar
           </button>
@@ -512,10 +535,24 @@ export default function ExpirationAlert() {
         {filteredAlerts.length === 0 ? (
           <div className="expiry-state">
             <CalendarCheck size={30} aria-hidden="true" />
-            <strong>{alerts.length === 0 ? 'No hay pendientes visibles' : 'No se encontraron coincidencias'}</strong>
-            <p>{alerts.length === 0
-              ? 'No se detectaron alertas en el inventario consultado. Revisa de nuevo si agregas lotes.'
-              : 'Prueba otro nombre o cambia el filtro.'}</p>
+            <strong>{reportState.source === 'error' && !reportState.stale
+              ? 'No se pudieron consultar las alertas de caducidad'
+              : alerts.length > 0
+                ? 'No se encontraron coincidencias'
+                : ignoredCount > 0
+                  ? 'Todas las alertas están ocultas temporalmente'
+                  : reportState.verified
+                    ? 'No hay pendientes de caducidad'
+                    : 'No se pudo verificar si hay pendientes'}</strong>
+            <p>{reportState.source === 'error' && !reportState.stale
+              ? 'Intenta actualizar nuevamente para consultar el inventario.'
+              : alerts.length > 0
+                ? 'Prueba otro nombre o cambia el filtro.'
+                : ignoredCount > 0
+                  ? 'Puedes volver a mostrar las alertas ocultas durante 24 horas.'
+                  : reportState.verified
+                    ? 'No se detectaron alertas en el inventario consultado. Revisa de nuevo si agregas lotes.'
+                    : 'La copia local no confirma el estado actual en Nube. Actualiza para verificar.'}</p>
             {ignoredCount > 0 && (
               <button type="button" className="expiry-link" onClick={handleRestoreAll}>
                 <RotateCcw size={15} aria-hidden="true" /> Volver a mostrar alertas ocultas
@@ -530,7 +567,7 @@ export default function ExpirationAlert() {
                 const isBatch = !isProductRecord(item);
                 const isExpanded = expandedId === item.id;
                 const actionProcessing = processingId === item.id || regularizationProcessingId === item.id;
-                const itemDate = item.expiryDate || item.alertTargetDate;
+                const itemDate = item.expiryStatus === 'missing' ? null : (item.expiryDate || item.alertTargetDate);
 
                 return (
                   <article className={'expiry-row expiry-row--' + category} key={item.id}>
@@ -718,7 +755,11 @@ export default function ExpirationAlert() {
 
                 <div className="date-input-group">
                   <label htmlFor="expiry-date-input">
-                    Nueva Fecha de Vencimiento:
+                    {editingItem.strictMissingDate
+                      ? 'Fecha legal de caducidad:'
+                      : editingItem.independentTarget
+                        ? 'Nueva fecha objetivo del lote:'
+                        : 'Nueva fecha de caducidad:'}
                   </label>
                   <input
                     id="expiry-date-input"
@@ -726,15 +767,19 @@ export default function ExpirationAlert() {
                     value={newDate}
                     onChange={(e) => setNewDate(e.target.value)}
                     autoFocus
+                    disabled={editLoading || editingItem.snapshotUnavailable || dateSaving}
                   />
+                  {editLoading && <small role="status">Verificando el lote y su versión…</small>}
+                  {dateSaveError && <p className="expiry-save-error" role="alert">{dateSaveError}</p>}
                 </div>
               </div>
 
               <div className="modal-actions">
-                <button className="btn-secondary" onClick={handleSaveDate}>
-                  Guardar
+                <button className="btn-secondary" onClick={handleSaveDate}
+                  disabled={editLoading || editingItem.snapshotUnavailable || dateSaving}>
+                  {dateSaving ? 'Guardando…' : 'Guardar'}
                 </button>
-                <button className="btn-cancel" onClick={cancelEdit}>
+                <button className="btn-cancel" onClick={cancelEdit} disabled={dateSaving}>
                   Cancelar
                 </button>
               </div>

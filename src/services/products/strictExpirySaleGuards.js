@@ -23,7 +23,8 @@ export const hasAvailableBatchStock = (batch) => (
 export const getStrictExpirySaleGuard = ({
   product,
   batches = [],
-  now = new Date()
+  now = new Date(),
+  businessTimeZone = null
 } = {}) => {
   if (!isStrictExpiryBatchManagedProduct(product)) {
     return {
@@ -40,16 +41,18 @@ export const getStrictExpirySaleGuard = ({
 
   const batchList = Array.isArray(batches) ? batches : [];
   const availableBatches = batchList.filter(hasAvailableBatchStock);
-  const recommendedBatch = getRecommendedFefoBatch(availableBatches, product, { now });
+  const recommendedBatch = getRecommendedFefoBatch(availableBatches, product, { now, businessTimeZone });
 
   const availableCurrentStock = availableBatches.reduce((sum, batch) => (
-    ['valid', 'expires_today'].includes(getBatchExpiryStatus({ expiryDate: getBatchExpiryValue(batch) }, now))
+    ['valid', 'expires_today'].includes(getBatchExpiryStatus(
+      { expiryDate: getBatchExpiryValue(batch) }, now, businessTimeZone
+    ))
       ? sum + getAvailableBatchStock(batch)
       : sum
   ), 0);
 
   const expiredAvailableStock = availableBatches.reduce((sum, batch) => (
-    isBatchExpiredForSale(batch, product, now) ? sum + getAvailableBatchStock(batch) : sum
+    isBatchExpiredForSale(batch, product, now, businessTimeZone) ? sum + getAvailableBatchStock(batch) : sum
   ), 0);
 
   const totalAvailableBatchStock = availableBatches.reduce((sum, batch) => (
@@ -73,9 +76,10 @@ export const getStrictExpirySaleGuard = ({
 export const getStrictExpirySelectableBatches = ({
   product,
   batches = [],
-  now = new Date()
+  now = new Date(),
+  businessTimeZone = null
 } = {}) => {
   const batchList = Array.isArray(batches) ? batches : [];
   if (!isStrictExpiryBatchManagedProduct(product)) return batchList;
-  return batchList.filter((batch) => !isBatchExpiredForSale(batch, product, now));
+  return batchList.filter((batch) => !isBatchExpiredForSale(batch, product, now, businessTimeZone));
 };

@@ -4,6 +4,8 @@ import {
   buildLowStockProductsReport
 } from '../inventoryAnalysis';
 
+const BUSINESS_TIME_ZONE = 'America/Merida';
+
 describe('buildLowStockProductsReport', () => {
   it('filtra productos invalidos y calcula sugerencias de compra', () => {
     const products = [
@@ -44,7 +46,7 @@ describe('buildLowStockProductsReport', () => {
 
 describe('buildExpiringProductsReport', () => {
   it('genera alertas exclusivamente desde batches (SSOT)', () => {
-    const now = new Date('2026-02-10T12:00:00.000Z');
+    const now = new Date('2026-02-10T18:00:00.000Z');
     const products = [
       { id: 'prod-1', name: 'Leche', isActive: true, stock: 4, isPerishable: true, location: 'Refrigerador' },
       { id: 'prod-2', name: 'Yogurt', isActive: true, isPerishable: true }
@@ -58,15 +60,22 @@ describe('buildExpiringProductsReport', () => {
       products,
       riskBatches,
       daysThreshold: 7,
-      now
+      now,
+      businessTimeZone: BUSINESS_TIME_ZONE
     });
 
     // Solo lotes, nunca productos directos
     expect(report).toHaveLength(2);
     expect(report.every((item) => item.type === 'Lote')).toBe(true);
+    expect(report.map(({ alertId, batchId }) => ({ alertId, batchId }))).toEqual([
+      { alertId: 'batch:batch-1', batchId: 'batch-1' },
+      { alertId: 'batch:batch-2', batchId: 'batch-2' }
+    ]);
 
-    const batchAlert = report.find((item) => item.id === 'batch-1');
+    const batchAlert = report.find((item) => item.alertId === 'batch:batch-1');
     expect(batchAlert).toMatchObject({
+      alertId: 'batch:batch-1',
+      batchId: 'batch-1',
       type: 'Lote',
       productId: 'prod-1',
       productName: 'Leche',
@@ -95,7 +104,7 @@ describe('buildExpiringProductsReport', () => {
   });
 
   it('calcula urgencyLevel correctamente desde batches', () => {
-    const now = new Date('2026-02-10T00:00:00.000Z');
+    const now = new Date('2026-02-10T18:00:00.000Z');
     const products = [
       { id: 'p1', name: 'Pan', isPerishable: true },
       { id: 'p2', name: 'Queso', isPerishable: true }
@@ -109,13 +118,15 @@ describe('buildExpiringProductsReport', () => {
       products,
       riskBatches,
       daysThreshold: 7,
-      now
+      now,
+      businessTimeZone: BUSINESS_TIME_ZONE
     });
 
-    const expired = report.find((item) => item.id === 'b1');
-    const upcoming = report.find((item) => item.id === 'b2');
+    const expired = report.find((item) => item.alertId === 'batch:b1');
+    const upcoming = report.find((item) => item.alertId === 'batch:b2');
 
-    expect(expired.urgencyLevel).toBe('critical');
-    expect(upcoming.urgencyLevel).toBe('high');
+    expect(expired).toMatchObject({ batchId: 'b1', daysRemaining: -1, urgencyLevel: 'critical' });
+    expect(upcoming).toMatchObject({ batchId: 'b2', daysRemaining: 4, urgencyLevel: 'high' });
+    expect(report.every((item) => item.type === 'Lote' && item.alertId === `batch:${item.batchId}`)).toBe(true);
   });
 });

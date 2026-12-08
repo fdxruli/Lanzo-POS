@@ -35,6 +35,9 @@ import { createProductCatalogSyncError } from './productCatalogSyncDiagnostics';
 import { reconcileActiveTableReservations } from '../sales/tableReservationReconciliation';
 import { getTableReservationProductQuantities } from '../sales/inventoryFlow';
 import { isRestaurantCloudTableShadow, isRestaurantCloudTableTerminal } from '../restaurant/restaurantCloudTableGuards';
+import { hasBatchChangedSinceSnapshot } from './batchEditSnapshot';
+import { isBatchArchived } from './batchStatus';
+import { normalizeExpirationDateCorrectionPatch } from '../expirationDateCorrection';
 import { activeIngredientRepository, cloudActiveIngredientToLocal } from '../pharmacy/activeIngredientRepository';
 import { laboratoryRepository, cloudLaboratoryToLocal } from '../pharmacy/laboratoryRepository';
 import {
@@ -278,6 +281,12 @@ export const productLocalRepository = {
     return loadData(STORES.MENU, productId);
   },
 
+  async getProductSnapshotById(productId) {
+    if (!productId) return null;
+    await ensureOpen();
+    return db.table(STORES.MENU).get(productId);
+  },
+
   async getProductDeletionTombstoneById(productId) {
     if (!productId) return null;
     await ensureOpen();
@@ -287,6 +296,12 @@ export const productLocalRepository = {
   async getBatchById(batchId) {
     if (!batchId) return null;
     return loadData(STORES.PRODUCT_BATCHES, batchId);
+  },
+
+  async getBatchSnapshotById(batchId) {
+    if (!batchId) return null;
+    await ensureOpen();
+    return db.table(STORES.PRODUCT_BATCHES).get(batchId);
   },
 
   async getBatchesByProductId(productId) {
@@ -606,6 +621,42 @@ export const productLocalRepository = {
       if (payload.productId) await applySyncFields(STORES.MENU, payload.productId, mutationSync);
     }
     return result;
+  },
+
+  buildExpirationDateCorrectionLocalWrite({ batchSnapshot, datePatch, sync }) {
+    const normalizedPatch = normalizeExpirationDateCorrectionPatch(datePatch);
+    const batches = db.table(STORES.PRODUCT_BATCHES);
+    const products = db.table(STORES.MENU);
+    return {
+      tables: [batches, products],
+      apply: async () => {
+        if (!batchSnapshot?.id || !batchSnapshot?.productId) return false;
+        const current = await batches.get(batchSnapshot.id);
+        const product = await products.get(batchSnapshot.productId);
+        if (!current || !product || String(current.productId) !== String(batchSnapshot.productId)
+          || String(product.id) !== String(batchSnapshot.productId)
+          || isBatchArchived(current) || current.isActive === false || current.deletionPending
+          || product.isActive === false || product.deletedAt || product.deleted_at || product.deleted_timestamp
+          || hasBatchChangedSinceSnapshot(batchSnapshot, current)) return false;
+
+        const updatedAt = nowIso();
+        const updated = await batches.update(current.id, {
+          ...normalizedPatch,
+          ...sync,
+          updatedAt
+        });
+        return updated ? batches.get(current.id) : false;
+      }
+    };
+  },
+
+  async saveExpirationDateCorrectionLocal(options = {}) {
+    await ensureOpen();
+    const localWrite = this.buildExpirationDateCorrectionLocalWrite(options);
+    const batch = await db.transaction('rw', localWrite.tables, () => localWrite.apply());
+    return batch
+      ? { success: true, batch }
+      : { success: false, code: 'BATCH_CHANGED', message: 'El lote cambió o dejó de estar disponible. Actualiza el inventario antes de corregir la fecha.' };
   },
 
   async deleteBatchLocal(batch, sync = {}) {

@@ -15,6 +15,7 @@ import Logger from '../Logger';
 import { collectBatchRestorations, restoreBatchStock } from '../sales/batchRestoration';
 import { searchProductsInTable } from './productSearch';
 import { calculateShelfLifeTargetDate } from '../../utils/expirationPolicy';
+import { extractCalendarDate } from '../../utils/dateUtils';
 import { getRecipeIngredientId } from '../../utils/ingredientConfiguration';
 import { findBarcodeConflictsInTable } from './barcodeDuplicates';
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
@@ -1356,6 +1357,26 @@ export const productsRepository = {
                 .toArray();
         } catch (error) {
             throw handleDexieError(error, 'Get Expiring Batches');
+        }
+    },
+
+    async getActiveBatchesNeedingExpiryReview() {
+        try {
+            const activeBatches = await db.table(STORES.PRODUCT_BATCHES)
+                .where('activeStockStatus')
+                .equals(1)
+                .toArray();
+            return activeBatches.filter((batch) => {
+                if (batch?.activeStockStatus !== 1 || isBatchArchived(batch)
+                    || batch?.isActive === false) return false;
+                const expiryDate = batch?.expiryDate ?? batch?.expiry_date ?? null;
+                const targetDate = batch?.alertTargetDate ?? batch?.alert_target_date ?? null;
+                const invalidDate = (expiryDate && !extractCalendarDate(expiryDate))
+                    || (targetDate && !extractCalendarDate(targetDate));
+                return !expiryDate || invalidDate;
+            });
+        } catch (error) {
+            throw handleDexieError(error, 'Get Batches Missing Expiry Date');
         }
     },
 

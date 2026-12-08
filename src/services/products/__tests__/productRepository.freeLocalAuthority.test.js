@@ -104,11 +104,13 @@ vi.mock('../productLocalRepository', () => ({
     savePreparedProductLocal: mocks.savePreparedProductLocal,
     deleteProductLocal: mocks.deleteProductLocal,
     getProductById: mocks.getProductById,
+    getProductSnapshotById: mocks.getProductById,
     toggleProductStatusLocal: mocks.toggleProductStatusLocal,
     markProductPending: vi.fn(),
     saveBatchLocal: mocks.saveBatchLocal,
     deleteBatchLocal: mocks.deleteBatchLocal,
     getBatchById: vi.fn(),
+    getBatchSnapshotById: vi.fn(),
     getBatchesByProductId: mocks.getBatchesByProductId,
     applyCloudCatalog: vi.fn()
   }

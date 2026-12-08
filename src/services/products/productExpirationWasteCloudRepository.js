@@ -11,6 +11,7 @@ import {
 } from '../cloud';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
 import { assertProductInventoryMutationCurrent, captureProductInventoryMutation } from '../auth/productInventoryAuthority';
+import { getCloudExpirationReportRows } from '../expirationReport';
 
 const parseRpcPayload = (data) => {
   if (typeof data === 'string') return JSON.parse(data);
@@ -95,7 +96,7 @@ export const registerCloudExpirationWaste = async ({
   notes = '',
   idempotencyKey
 }) => {
-  const resolvedBatchId = batchId || batch?.id || batch?.batchId;
+  const resolvedBatchId = batchId || batch?.batchId || batch?.batch_id || batch?.id;
   const normalizedQuantity = normalizeWasteQuantity(quantity);
 
   if (!resolvedBatchId) {
@@ -196,10 +197,14 @@ export const getCloudExpiringBatchesReport = async ({
       cloudRequestTags.license(licenseKey),
       cloudRequestTags.rpc(rpcName)
     ],
-    fn: () => callRpc(rpcName, {
-      ...baseArgs,
-      ...params
-    })
+    fn: async () => {
+      const response = await callRpc(rpcName, {
+        ...baseArgs,
+        ...params
+      });
+      getCloudExpirationReportRows(response);
+      return response;
+    }
   });
 };
 

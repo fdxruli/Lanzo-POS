@@ -197,7 +197,7 @@ describe('buildBatchPayload', () => {
 
   it('calcula caducidad automatica de SHELF_LIFE desde hoy cuando no hay fecha manual', () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 2, 1));
+    vi.setSystemTime(new Date('2026-03-01T18:00:00.000Z'));
 
     const payload = buildBatchPayload({
       batchToEdit: null,
@@ -220,7 +220,8 @@ describe('buildBatchPayload', () => {
         nPrice: 15
       },
       features: { hasVariants: false },
-      finalSku: null
+      finalSku: null,
+      businessTimeZone: 'America/Merida'
     });
 
     expect(payload.expiryDate).toBe('2026-03-08T00:00:00.000Z');
@@ -230,7 +231,7 @@ describe('buildBatchPayload', () => {
 
   it('calcula caducidad automatica de SHELF_LIFE con unidades en espanol', () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 5, 24));
+    vi.setSystemTime(new Date('2026-06-24T18:00:00.000Z'));
 
     const payload = buildBatchPayload({
       batchToEdit: null,
@@ -253,12 +254,36 @@ describe('buildBatchPayload', () => {
         nPrice: 15
       },
       features: { hasVariants: false },
-      finalSku: null
+      finalSku: null,
+      businessTimeZone: 'America/Merida'
     });
 
     expect(payload.expiryDate).toBe('2027-01-24T00:00:00.000Z');
     expect(payload.alertTargetDate).toBe('2027-01-24T00:00:00.000Z');
     expect(payload.alertType).toBe('VIDA_UTIL_ESTIMADA');
+  });
+
+  it('calcula la vida útil desde el día calendario de la zona del negocio cerca de medianoche', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-01T02:30:00.000Z'));
+
+    const createPayload = (businessTimeZone) => buildBatchPayload({
+      batchToEdit: null,
+      product: {
+        id: 'prod-shelf-midnight',
+        expirationMode: 'SHELF_LIFE',
+        shelfLifeValue: 1,
+        shelfLifeUnit: 'days'
+      },
+      values: { notes: '', expiryDate: '', attribute1: '', attribute2: '', location: '' },
+      parsed: { nStock: 1, nCost: 5, nPrice: 10 },
+      features: { hasVariants: false },
+      finalSku: null,
+      businessTimeZone
+    });
+
+    expect(createPayload('America/Merida').expiryDate).toBe('2026-03-01T00:00:00.000Z');
+    expect(createPayload('UTC').expiryDate).toBe('2026-03-02T00:00:00.000Z');
   });
 
   it('mantiene CADUCIDAD_LEGAL para STRICT con fecha explicita y lote fabricante', () => {

@@ -213,21 +213,25 @@ const getBatchAvailableForSale = (batch) => (
     isBatchActiveForSale(batch) ? getAvailableStock(batch) : 0
 );
 
-const filterBatchesEligibleForSale = (batches = [], product, { enforceExpiryStrict = true, now = new Date() } = {}) => {
+const filterBatchesEligibleForSale = (batches = [], product, {
+    enforceExpiryStrict = true,
+    now = new Date(),
+    businessTimeZone = null
+} = {}) => {
     const activeWithStock = (batches || []).filter((batch) => getBatchAvailableForSale(batch) > 0);
 
     if (!enforceExpiryStrict) return activeWithStock;
 
-    return activeWithStock.filter((batch) => !isBatchExpiredForSale(batch, product, now));
+    return activeWithStock.filter((batch) => !isBatchExpiredForSale(batch, product, now, businessTimeZone));
 };
 
 const sumAvailable = (batches = []) => normalizeStock(
     (batches || []).reduce((sum, batch) => sum + getBatchAvailableForSale(batch), 0)
 );
 
-const sumExpiredStrictAvailable = (batches = [], product, now) => normalizeStock(
+const sumExpiredStrictAvailable = (batches = [], product, now, businessTimeZone = null) => normalizeStock(
     (batches || [])
-        .filter((batch) => isBatchExpiredForSale(batch, product, now))
+        .filter((batch) => isBatchExpiredForSale(batch, product, now, businessTimeZone))
         .reduce((sum, batch) => sum + getBatchAvailableForSale(batch), 0)
 );
 
@@ -301,7 +305,8 @@ export const loadRelevantBatches = async ({
     queryByIndex,
     STORES,
     enforceExpiryStrict = true,
-    now = new Date()
+    now = new Date(),
+    businessTimeZone = null
 }) => {
     const productMap = new Map((allProducts || []).map((product) => [product.id, product]));
     const uniqueProductIds = new Set();
@@ -347,7 +352,7 @@ export const loadRelevantBatches = async ({
                 batches = (allBatches || []).filter((batch) => batch?.isActive);
             }
 
-            const availableBatches = filterBatchesEligibleForSale(batches, product, { enforceExpiryStrict, now });
+            const availableBatches = filterBatchesEligibleForSale(batches, product, { enforceExpiryStrict, now, businessTimeZone });
             if (availableBatches.length > 0) {
                 batchesMap.set(productId, getSortedBatchesForProduct(availableBatches, product));
             } else if ((batches || []).length > 0) {
@@ -366,7 +371,8 @@ export const buildProcessedItemsAndDeductions = ({
     roundCurrency,
     enforceExpiryStrict = true,
     allowDirectPartial = false,
-    now = new Date()
+    now = new Date(),
+    businessTimeZone = null
 }) => {
     const productMap = new Map((allProducts || []).map((product) => [product.id, product]));
     const batchesToDeduct = [];
@@ -434,7 +440,9 @@ export const buildProcessedItemsAndDeductions = ({
 
             for (const batchUsage of committedBatches) {
                 const targetProduct = productMap.get(batchUsage.ingredientId) || product;
-                if (enforceExpiryStrict && batchUsage.expiryDate && isBatchExpiredForSale({ expiryDate: batchUsage.expiryDate }, targetProduct, now)) {
+                if (enforceExpiryStrict && batchUsage.expiryDate && isBatchExpiredForSale(
+                    { expiryDate: batchUsage.expiryDate }, targetProduct, now, businessTimeZone
+                )) {
                     throw createExpiryBlockedError({
                         product: targetProduct,
                         requestedQuantity: batchUsage.quantity,
@@ -504,7 +512,7 @@ export const buildProcessedItemsAndDeductions = ({
             const targetId = component.targetId;
             const targetProduct = productMap.get(targetId);
             const rawBatches = targetProduct?.batchManagement?.enabled ? (batchesMap.get(targetId) || []) : [];
-            const batches = filterBatchesEligibleForSale(rawBatches, targetProduct, { enforceExpiryStrict, now });
+            const batches = filterBatchesEligibleForSale(rawBatches, targetProduct, { enforceExpiryStrict, now, businessTimeZone });
             const requiredStart = requiredQty;
             const automaticPharmacyBatch = orderItem.automaticPharmacyBatch === true;
             const selectedBatchId = targetId === realProductId
@@ -516,7 +524,7 @@ export const buildProcessedItemsAndDeductions = ({
                     String(batch.id) === String(selectedBatchId)
                     && String(batch.productId || '') === String(targetId)
                     && (!automaticPharmacyBatch || !enforceExpiryStrict
-                        || isSellablePharmacyBatch(batch, product, now))
+                        || isSellablePharmacyBatch(batch, product, now, businessTimeZone))
                 ))
                 : batches;
 
@@ -580,7 +588,7 @@ export const buildProcessedItemsAndDeductions = ({
             }
 
             if (requiredQty > EPSILON && targetProduct?.batchManagement?.enabled) {
-                const expiredAvailableQuantity = sumExpiredStrictAvailable(rawBatches, targetProduct, now);
+                const expiredAvailableQuantity = sumExpiredStrictAvailable(rawBatches, targetProduct, now, businessTimeZone);
                 if (enforceExpiryStrict && expiredAvailableQuantity > 0) {
                     throw createExpiryBlockedError({
                         product: targetProduct,
@@ -627,7 +635,8 @@ export const commitStock = async (items, deps = {}) => {
         STORES,
         allProducts = [],
         enforceExpiryStrict = true,
-        now = new Date()
+        now = new Date(),
+        businessTimeZone = null
     } = deps;
 
     if (!db || !STORES?.MENU || !STORES?.PRODUCT_BATCHES) {
@@ -675,7 +684,7 @@ export const commitStock = async (items, deps = {}) => {
                         });
 
                         let pendingQty = normalizeStock(component.neededQty);
-                        const eligibleBatches = filterBatchesEligibleForSale(productBatches, componentProduct, { enforceExpiryStrict, now });
+                        const eligibleBatches = filterBatchesEligibleForSale(productBatches, componentProduct, { enforceExpiryStrict, now, businessTimeZone });
 
                         for (const batch of eligibleBatches) {
                             if (pendingQty <= 0) break;
@@ -705,7 +714,7 @@ export const commitStock = async (items, deps = {}) => {
                         }
 
                         if (pendingQty > EPSILON) {
-                            const expiredAvailableQuantity = sumExpiredStrictAvailable(productBatches, componentProduct, now);
+                            const expiredAvailableQuantity = sumExpiredStrictAvailable(productBatches, componentProduct, now, businessTimeZone);
                             if (enforceExpiryStrict && expiredAvailableQuantity > 0) {
                                 throw createExpiryBlockedError({
                                     product: componentProduct,

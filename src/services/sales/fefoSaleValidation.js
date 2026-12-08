@@ -56,6 +56,7 @@ export const validateFefoSelectionBeforeCheckout = async (
   const db = deps.db || defaultDb;
   const STORES = deps.STORES || DEFAULT_STORES;
   const now = deps.now || new Date();
+  const businessTimeZone = deps.businessTimeZone || null;
 
   if (!db || !STORES?.MENU || !STORES?.PRODUCT_BATCHES) {
     return { blocked: false, warnings: [] };
@@ -96,7 +97,7 @@ export const validateFefoSelectionBeforeCheckout = async (
       ? productBatches.find((batch) => String(batch?.id) === String(item.batchId))
       : null;
 
-    if (selectedBatch && isBatchExpiredForSale(selectedBatch, product, now)) {
+    if (selectedBatch && isBatchExpiredForSale(selectedBatch, product, now, businessTimeZone)) {
       return {
         blocked: true,
         code: STRICT_EXPIRED_BATCH_BLOCKED,
@@ -105,7 +106,7 @@ export const validateFefoSelectionBeforeCheckout = async (
       };
     }
 
-    const recommendedBatch = getRecommendedFefoBatch(productBatches, product, { now });
+    const recommendedBatch = getRecommendedFefoBatch(productBatches, product, { now, businessTimeZone });
 
     if (!selectedBatch && !recommendedBatch && isStrictExpiryBatchManagedProduct(product)) {
       const hasAvailableBatchStock = productBatches.some((batch) => (

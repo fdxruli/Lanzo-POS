@@ -80,6 +80,7 @@ vi.mock('../../db/general', () => ({ categoriesRepository: { getActiveCategories
 vi.mock('../../utils', () => ({ generateID: vi.fn((prefix = 'id') => `${prefix}-generated`) }));
 
 import { productLocalRepository } from '../productLocalRepository';
+import { applyExpirationDateCorrectionCloud } from '../productExpirationDateCorrectionCloudSync';
 
 describe('product local catalog cutover intent', () => {
   beforeEach(() => {
@@ -150,6 +151,123 @@ describe('product local catalog cutover intent', () => {
 
     expect(counts).toEqual({ c1: 3, c2: 1, c3: 0 });
     expect(tables.get('menu').where).toHaveBeenCalledWith('categoryId');
+  });
+
+  it('updates only expiry fields atomically and leaves stock, costs, prices and the parent untouched', async () => {
+    const batch = {
+      id: 'expiry-free-batch', productId: 'expiry-free-product', stock: 5, committedStock: 1,
+      cost: 3, price: 8, updateGlobalPrice: true, isActive: true, status: 'active',
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 3, syncStatus: 'local'
+    };
+    const product = { id: batch.productId, stock: 5, cost: 3, price: 8, isActive: true };
+    rows.productBatches.push({ ...batch });
+    rows.menu.push({ ...product });
+
+    const result = await productLocalRepository.saveExpirationDateCorrectionLocal({
+      batchSnapshot: batch,
+      datePatch: {
+        expiryDate: '2026-12-21T00:00:00.000Z',
+        alertTargetDate: '2026-12-21T00:00:00.000Z'
+      },
+      sync: { syncStatus: 'local', localMutationId: 'date-local-1' }
+    });
+
+    expect(result).toMatchObject({ success: true });
+    expect(rows.productBatches[0]).toMatchObject({
+      id: batch.id,
+      productId: batch.productId,
+      stock: 5,
+      committedStock: 1,
+      cost: 3,
+      price: 8,
+      updateGlobalPrice: true,
+      expiryDate: '2026-12-21T00:00:00.000Z',
+      alertTargetDate: '2026-12-21T00:00:00.000Z',
+      localMutationId: 'date-local-1'
+    });
+    expect(rows.menu[0]).toEqual(product);
+  });
+
+  it.each([
+    ['concurrent inventory change', (batch) => ({ ...batch, stock: batch.stock + 1 })],
+    ['archive after opening', (batch) => ({ ...batch, status: 'archived', isActive: false })],
+    ['soft delete after opening', (batch) => ({ ...batch, deletedAt: '2026-12-08T00:00:00.000Z' })]
+  ])('rejects an expiry correction after %s without recreating the batch', async (_label, updateBatch) => {
+    const batch = {
+      id: `expiry-local-${_label.replace(/\s+/g, '-')}`,
+      productId: 'expiry-local-product', stock: 4, committedStock: 1, cost: 2, price: 6,
+      updateGlobalPrice: true, isActive: true, status: 'active',
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 4
+    };
+    rows.productBatches.push(updateBatch({ ...batch }));
+    rows.menu.push({ id: batch.productId, price: 6, cost: 2, stock: 4, isActive: true });
+
+    const result = await productLocalRepository.saveExpirationDateCorrectionLocal({
+      batchSnapshot: batch,
+      datePatch: { expiryDate: '2026-12-22T00:00:00.000Z' },
+      sync: { syncStatus: 'local' }
+    });
+
+    expect(result).toMatchObject({ success: false, code: 'BATCH_CHANGED' });
+    expect(rows.productBatches).toHaveLength(1);
+    expect(rows.productBatches[0].expiryDate).toBe('2026-12-15T00:00:00.000Z');
+    expect(rows.menu[0]).toMatchObject({ price: 6, cost: 2, stock: 4 });
+  });
+
+  it('reconciles confirmed Cloud dates without overwriting inventory or parent pricing', async () => {
+    const batch = {
+      id: 'expiry-cloud-batch', productId: 'expiry-cloud-product', stock: 5, committedStock: 1,
+      cost: 3, price: 8, updateGlobalPrice: true, isActive: true, status: 'active',
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 3, syncStatus: 'synced', lastSyncedAt: '2026-12-01T00:00:00.000Z'
+    };
+    const product = { id: batch.productId, stock: 5, cost: 3, price: 8, isActive: true };
+    rows.productBatches.push({ ...batch });
+    rows.menu.push({ ...product });
+
+    const result = await applyExpirationDateCorrectionCloud({
+      batchSnapshot: batch,
+      datePatch: { expiryDate: '2026-12-21T00:00:00.000Z', alertTargetDate: '2026-12-21T00:00:00.000Z' },
+      responseBatch: {
+        id: batch.id, product_id: batch.productId,
+        expiry_date: '2026-12-21T00:00:00.000Z', alert_target_date: '2026-12-21T00:00:00.000Z',
+        server_version: 4, updated_at: '2026-12-08T00:00:00.000Z'
+      }
+    });
+
+    expect(result.applied).toBe(true);
+    expect(rows.productBatches[0]).toMatchObject({
+      id: batch.id, productId: batch.productId, stock: 5, committedStock: 1,
+      cost: 3, price: 8, updateGlobalPrice: true,
+      expiryDate: '2026-12-21T00:00:00.000Z', alertTargetDate: '2026-12-21T00:00:00.000Z',
+      serverVersion: 4
+    });
+    expect(rows.menu[0]).toEqual(product);
+  });
+
+  it('rejects Cloud date reconciliation after a concurrent local inventory change', async () => {
+    const batch = {
+      id: 'expiry-cloud-race', productId: 'expiry-cloud-race-product', stock: 5, cost: 3, price: 8,
+      expiryDate: '2026-12-15T00:00:00.000Z', alertTargetDate: '2026-12-15T00:00:00.000Z',
+      serverVersion: 3, syncStatus: 'synced', lastSyncedAt: '2026-12-01T00:00:00.000Z'
+    };
+    rows.productBatches.push({ ...batch, stock: 6 });
+    rows.menu.push({ id: batch.productId, price: 8, cost: 3, stock: 6, isActive: true });
+
+    const result = await applyExpirationDateCorrectionCloud({
+      batchSnapshot: batch,
+      datePatch: { expiryDate: '2026-12-21T00:00:00.000Z' },
+      responseBatch: {
+        id: batch.id, product_id: batch.productId,
+        expiry_date: '2026-12-21T00:00:00.000Z', server_version: 4
+      }
+    });
+
+    expect(result).toMatchObject({ applied: false, code: 'BATCH_CHANGED_AFTER_SAVE' });
+    expect(rows.productBatches[0]).toMatchObject({ stock: 6, expiryDate: '2026-12-15T00:00:00.000Z' });
+    expect(rows.menu[0]).toMatchObject({ price: 8, cost: 3, stock: 6 });
   });
 
   it('revalidates the recovery context after the category read and before Dexie writes', async () => {

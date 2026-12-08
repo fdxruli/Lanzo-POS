@@ -98,8 +98,10 @@ export const validateStockBeforeSale = async ({
     loadData,
     loadMultipleData,
     queryBatchesByProductIdAndActive,
-    STORES
+    STORES,
+    businessTimeZone = null
 }) => {
+    const now = new Date();
     const requirementsByItem = new Map();
     const uniqueStockIds = new Set();
 
@@ -182,7 +184,7 @@ export const validateStockBeforeSale = async ({
             const allBatches = batchesByProduct.get(id) || [];
             const batches = requirement.selectedPharmacyLots
                 ? allBatches.filter((batch) => requirement.selectedPharmacyLots.has(batch.id)
-                    && isSellablePharmacyBatch(batch, product))
+                    && isSellablePharmacyBatch(batch, product, now, businessTimeZone))
                 : allBatches;
             if (batches.some((batch) => !getOperationalStockSnapshot(batch).valid)) {
                 unknownIngredients.push(id);
@@ -190,7 +192,7 @@ export const validateStockBeforeSale = async ({
             }
             if (product.expirationMode === 'STRICT' && batches.some((batch) =>
                 batch.isActive !== false && getAvailableStock(batch) > 0
-                && (!batch.expiryDate || isBatchExpiredForSale(batch, product, new Date()))
+                && (!batch.expiryDate || isBatchExpiredForSale(batch, product, now, businessTimeZone))
             )) {
                 return { ok: false, response: {
                     success: false, errorType: 'EXPIRY_BLOCKED',
@@ -198,7 +200,7 @@ export const validateStockBeforeSale = async ({
                 } };
             }
             available = batches.filter((batch) => batch.isActive !== false && batch.status !== 'inactive'
-                && !isBatchExpiredForSale(batch, product, new Date()))
+                && !isBatchExpiredForSale(batch, product, now, businessTimeZone))
                 .reduce((sum, batch) => sum + getAvailableStock(batch), 0);
         }
         if (available + 0.00001 < requirement.needed) {
