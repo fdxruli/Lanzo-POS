@@ -51,6 +51,11 @@ export const buildSnapshotContextId = ({ licenseKey, streamKey, scope = null, ac
 };
 
 export const durableSnapshotService = {
+  async readStateResult({ licenseKey, streamKey, contextId } = {}) {
+    if (!licenseKey || !streamKey || !contextId) return { status: 'missing' };
+    return syncMetaService.readMetaResult(markerKey(streamKey, contextId), { licenseKey });
+  },
+
   async getState({ licenseKey, streamKey, contextId } = {}) {
     if (!licenseKey || !streamKey) return null;
     return syncMetaService.getMeta(markerKey(streamKey, contextId), null, { licenseKey });
