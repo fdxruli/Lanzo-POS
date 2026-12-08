@@ -10,6 +10,7 @@ import { historicalCreditSnapshot } from '../customerCredit/historicalCreditSnap
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { durableSnapshotService, buildSnapshotContextId, DURABLE_SNAPSHOT_VERSION } from '../sync/durableSnapshotService';
 import { requireCloudSnapshotContract } from '../sync/cloudSyncProtocolV2';
+import { assertCustomerReadContext } from './customerSnapshotPage';
 
 const MIGRATED_KEY = 'customers_cloud_migrated';
 const MIGRATED_AT_KEY = 'customers_cloud_migrated_at';
@@ -147,6 +148,7 @@ export const customerMigrationService = {
     if (!licenseKey) return 'unverified';
     try {
       const actorHandle = actorRuntimeController.capture('customers');
+      assertCustomerReadContext(licenseKey, actorHandle);
       const snapshotContext = {
         licenseKey,
         streamKey: 'customers',
@@ -155,14 +157,14 @@ export const customerMigrationService = {
       };
       const contextId = buildSnapshotContextId(snapshotContext);
       const migrated = await syncMetaService.readMetaResult(MIGRATED_KEY, { licenseKey });
-      actorHandle.assertCurrent();
+      assertCustomerReadContext(licenseKey, actorHandle);
       if (migrated.status === 'error') return 'error';
       if (migrated.status !== 'found') return 'unverified';
       if (migrated.value === false) return 'incomplete';
       if (migrated.value !== true) return 'unverified';
 
       const checkpoint = await durableSnapshotService.readStateResult({ ...snapshotContext, contextId });
-      actorHandle.assertCurrent();
+      assertCustomerReadContext(licenseKey, actorHandle);
       if (checkpoint.status === 'error') return 'error';
       const marker = checkpoint.value;
       if (checkpoint.status !== 'found' || marker?.contextId !== contextId
@@ -180,7 +182,7 @@ export const customerMigrationService = {
       }
 
       const cursor = await syncMetaService.readMetaResult('customers_last_change_seq', { licenseKey });
-      actorHandle.assertCurrent();
+      assertCustomerReadContext(licenseKey, actorHandle);
       if (buildSnapshotContextId(snapshotContext) !== contextId) return 'unverified';
       if (cursor.status === 'error') return 'error';
       if (cursor.status !== 'found' || !Number.isSafeInteger(cursor.value) || cursor.value < 0) {
