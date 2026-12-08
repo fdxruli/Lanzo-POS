@@ -80,6 +80,7 @@ export default function DashboardPage() {
     overviewReport: null,
     reportSource: null,
     statsRequestedRange: null,
+    statsCompletedRequestContext: null,
     salesHistory: [],
     creditHistoryReport: null,
     creditHistoryAttempted: false,
@@ -296,6 +297,16 @@ export default function DashboardPage() {
     const statsRequestedRange = shouldLoadFinalHistory
       ? buildCloudStatsRange(cloudStatsPeriod, new Date(), companyProfile?.timezone)
       : null;
+    // Track completion separately from the report payload: a rejected request
+    // has no overview to carry its context, but must still finish loading.
+    const requestedStatsContext = {
+      customerId: selectedStatsCustomerId,
+      scope: 'mine',
+      dateFrom: statsRequestedRange?.dateFrom || null,
+      dateTo: statsRequestedRange?.dateTo || null,
+      contextKey: salesHistoryContextKey,
+      cacheContextKey: selectedStatsCustomerId ? salesHistoryContextKey : null
+    };
     setReportingData((current) => ({
       ...current,
       isLoading: true,
@@ -335,12 +346,9 @@ export default function DashboardPage() {
       const dateFrom = reportDateRange.date_from || reportDateRange.start || reportDateRange.from || null;
       const dateTo = reportDateRange.date_to || reportDateRange.end || reportDateRange.to || null;
       const statsRequestContext = {
-        customerId: selectedStatsCustomerId,
-        scope: 'mine',
+        ...requestedStatsContext,
         dateFrom: statsRequestedRange?.dateFrom || dateFrom,
-        dateTo: statsRequestedRange?.dateTo || dateTo,
-        contextKey: salesHistoryContextKey,
-        cacheContextKey: selectedStatsCustomerId ? salesHistoryContextKey : null
+        dateTo: statsRequestedRange?.dateTo || dateTo
       };
       const overviewReport = overviewPayload
         ? { ...overviewPayload, statsRequestContext }
@@ -395,6 +403,7 @@ export default function DashboardPage() {
         overviewReport,
         reportSource: overviewReport?.source || null,
         statsRequestedRange,
+        statsCompletedRequestContext: statsRequestContext,
         creditHistoryReport,
         creditHistoryAttempted: shouldLoadCreditHistory,
         usesRepositorySalesHistory: shouldLoadFinalHistory,
@@ -408,6 +417,7 @@ export default function DashboardPage() {
         ...current,
         overviewReport: null,
         reportSource: null,
+        statsCompletedRequestContext: requestedStatsContext,
         creditHistoryReport: null,
         isLoading: false,
         refreshKey: Date.now()
@@ -742,7 +752,7 @@ export default function DashboardPage() {
   const currentCloudStatsRange = statsIsCloudFinal
     ? buildCloudStatsRange(cloudStatsPeriod, new Date(), companyProfile?.timezone)
     : null;
-  const currentCloudStatsRequest = reportingData.overviewReport?.statsRequestContext || {};
+  const currentCloudStatsRequest = reportingData.statsCompletedRequestContext || {};
   const cloudStatsRequestMatchesCurrent = Boolean(
     !statsIsCloudFinal
     || (
