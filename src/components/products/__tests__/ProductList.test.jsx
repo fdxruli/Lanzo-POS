@@ -419,6 +419,72 @@ describe('ProductList batch-backed grocery details', () => {
     expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['keyboard', 'spaces', 'button'])('clears an applied text search with %s and keeps the catalog filters', async (method) => {
+    const user = userEvent.setup();
+    mocks.catalogState.filters = { status: 'active', categoryId: 'medical' };
+    mocks.catalogState.hasMore = true;
+    const product = { id: 'venda', name: 'Venda elástica', categoryId: 'medical', isActive: true, price: 20, stock: 9 };
+    const other = { id: 'gauze', name: 'Gasa estéril', categoryId: 'medical', isActive: true, price: 10, stock: 5 };
+    mocks.searchProductsInDB.mockResolvedValueOnce([product]);
+    render(<ProductList products={[product, other]} categories={[{ id: 'medical', name: 'Material médico' }]} isLoading={false} />);
+    const input = screen.getByRole('textbox', { name: 'Buscar productos' });
+    await user.type(input, 'Venda elástica{Enter}');
+    await waitFor(() => expect(screen.queryByText('Gasa estéril')).not.toBeInTheDocument());
+    expect(screen.getByText('Venda elástica')).toBeInTheDocument();
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(input, { target: { value: 'Venda editada' } });
+    expect(screen.getByText(/Pulsa Buscar para aplicar el texto editado/)).toBeInTheDocument();
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(1);
+
+    if (method === 'keyboard') {
+      await user.click(input);
+      await user.keyboard('{Control>}a{/Control}{Backspace}');
+    } else if (method === 'spaces') {
+      fireEvent.change(input, { target: { value: '   ' } });
+    } else {
+      await user.click(screen.getByRole('button', { name: 'Limpiar búsqueda' }));
+    }
+
+    expect(input).toHaveValue('');
+    expect(input).toHaveFocus();
+    expect(screen.getByText('Venda elástica')).toBeInTheDocument();
+    expect(screen.getByText('Gasa estéril')).toBeInTheDocument();
+    expect(screen.queryByText(/Pulsa Buscar para aplicar el texto editado/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Buscar' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cargar más productos' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Filtrar por estado' })).toHaveValue('active');
+    expect(screen.getByRole('combobox', { name: 'Filtrar por categoría' })).toHaveValue('category:medical');
+    expect(mocks.catalogState.setFilters).not.toHaveBeenCalled();
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['resolve', 'reject'])('ignores a pending search that later %ss after keyboard deletion', async (outcome) => {
+    const user = userEvent.setup();
+    const pending = createDeferred();
+    mocks.searchProductsInDB.mockReturnValueOnce(pending.promise);
+    const products = [{ id: 'page', name: 'Producto paginado', price: 10, stock: 5 }];
+    render(<ProductList products={products} categories={[]} isLoading={false} />);
+    const input = screen.getByRole('textbox', { name: 'Buscar productos' });
+    await user.type(input, 'pendiente{Enter}');
+    expect(screen.getByText('Buscando productos...')).toBeInTheDocument();
+    await user.keyboard('{Control>}a{/Control}{Backspace}');
+    expect(input).toHaveValue('');
+    expect(screen.getByText('Producto paginado')).toBeInTheDocument();
+    expect(screen.queryByText('Buscando productos...')).not.toBeInTheDocument();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await act(async () => {
+      if (outcome === 'resolve') pending.resolve([{ id: 'old', name: 'Respuesta tardía', price: 10, stock: 1 }]);
+      else pending.reject(new Error('Error tardío'));
+    });
+    expect(screen.getByText('Producto paginado')).toBeInTheDocument();
+    expect(screen.queryByText('Respuesta tardía')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pulsa Buscar para aplicar el texto editado/)).not.toBeInTheDocument();
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
   it('offers all, uncategorized, and active category filters with a non-ID sentinel', () => {
     render(<ProductList products={[]} categories={[{ id: 'drinks', name: 'Bebidas' }]} isLoading={false} />);
     const categoryFilter = screen.getByRole('combobox', { name: 'Filtrar por categoría' });
@@ -1018,6 +1084,86 @@ describe('F06: visible catalog count and page exhaustion', () => {
 });
 
 describe('F06: pharmacy filter pagination', () => {
+  it.each(['keyboard', 'spaces', 'button'])('keeps the pharmacy-only result when text is cleared via %s', async (method) => {
+    const user = userEvent.setup();
+    mocks.activeRubros = ['farmacia'];
+    mocks.catalogState.filters = { status: 'active', categoryId: 'medical' };
+    mocks.catalogState.hasMore = true;
+    laboratoryCatalog.rows = [{ id: 'lab-a', name: 'Laboratorio QA', isActive: true }];
+    const pharmacyProduct = { id: 'med', name: 'Medicamento filtrado', categoryId: 'medical', isActive: true, price: 20, stock: 9 };
+    const pending = createDeferred();
+    mocks.searchProductsInDB
+      .mockResolvedValueOnce([pharmacyProduct])
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce([pharmacyProduct]);
+    render(<ProductList products={[{ id: 'page', name: 'Catálogo sin filtro de farmacia', price: 10, stock: 1 }]} categories={[{ id: 'medical', name: 'Material médico' }]} isLoading={false} />);
+    fireEvent.click(screen.getByText('Filtros de farmacia'));
+    fireEvent.change(screen.getByLabelText('Forma farmacéutica'), { target: { value: 'tablet' } });
+    fireEvent.change(screen.getByLabelText('Concentración'), { target: { value: '500 mg' } });
+    fireEvent.change(screen.getByLabelText('Presentación'), { target: { value: '10 tabletas' } });
+    fireEvent.change(screen.getByLabelText('Laboratorio'), { target: { value: 'lab-a' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar filtros' }));
+    expect(await screen.findByText('Medicamento filtrado')).toBeInTheDocument();
+    const input = screen.getByRole('textbox', { name: 'Buscar productos' });
+    await user.type(input, 'venda{Enter}');
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(2);
+
+    if (method === 'keyboard') {
+      await user.keyboard('{Control>}a{/Control}{Backspace}');
+    } else if (method === 'spaces') {
+      fireEvent.change(input, { target: { value: '   ' } });
+    } else {
+      await user.click(screen.getByRole('button', { name: 'Limpiar búsqueda' }));
+    }
+    expect(await screen.findByText('Medicamento filtrado')).toBeInTheDocument();
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(3);
+    expect(mocks.searchProductsInDB).toHaveBeenLastCalledWith('', 'active', 'medical', {
+      pharmacySearch: true,
+      pharmacyFilters: { dosageFormCode: 'tablet', concentration: '500 mg', presentation: '10 tabletas', laboratoryId: 'lab-a' },
+      eligible: expect.any(Function)
+    });
+    expect(input).toHaveValue('');
+    expect(screen.getByLabelText('Forma farmacéutica')).toHaveValue('tablet');
+    expect(screen.getByLabelText('Concentración')).toHaveValue('500 mg');
+    expect(screen.getByLabelText('Presentación')).toHaveValue('10 tabletas');
+    expect(screen.getByLabelText('Laboratorio')).toHaveValue('lab-a');
+    expect(screen.getByRole('combobox', { name: 'Filtrar por estado' })).toHaveValue('active');
+    expect(screen.getByRole('combobox', { name: 'Filtrar por categoría' })).toHaveValue('category:medical');
+    expect(screen.queryByText('Catálogo sin filtro de farmacia')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cargar más productos' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pulsa Buscar para aplicar el texto editado/)).not.toBeInTheDocument();
+    await act(async () => pending.resolve([{ ...pharmacyProduct, id: 'late', name: 'Resultado tardío de texto' }]));
+    expect(screen.queryByText('Resultado tardío de texto')).not.toBeInTheDocument();
+    expect(screen.getByText('Medicamento filtrado')).toBeInTheDocument();
+    expect(mocks.catalogState.setFilters).not.toHaveBeenCalled();
+  });
+
+  it('restarts an invalidated pharmacy-only request when an unsubmitted draft is cleared', async () => {
+    mocks.activeRubros = ['farmacia'];
+    const pending = createDeferred();
+    mocks.searchProductsInDB
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce([{ id: 'fresh', name: 'Resultado farmacia vigente', price: 10, stock: 2 }]);
+    render(<ProductList products={[]} categories={[]} isLoading={false} />);
+    fireEvent.click(screen.getByText('Filtros de farmacia'));
+    fireEvent.change(screen.getByLabelText('Forma farmacéutica'), { target: { value: 'tablet' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar filtros' }));
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(1);
+    const input = screen.getByRole('textbox', { name: 'Buscar productos' });
+    fireEvent.change(input, { target: { value: 'borrador' } });
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(1);
+    fireEvent.change(input, { target: { value: '' } });
+    expect(await screen.findByText('Resultado farmacia vigente')).toBeInTheDocument();
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(2);
+    fireEvent.change(input, { target: { value: ' ' } });
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(mocks.searchProductsInDB).toHaveBeenCalledTimes(2);
+    await act(async () => pending.resolve([{ id: 'old', name: 'Resultado farmacia obsoleto', price: 10, stock: 2 }]));
+    expect(screen.queryByText('Resultado farmacia obsoleto')).not.toBeInTheDocument();
+    expect(screen.queryByText('Buscando productos...')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Forma farmacéutica')).toHaveValue('tablet');
+  });
+
   it('does not paginate the unfiltered catalog during a pharmacy-only search', async () => {
     mocks.activeRubros = ['farmacia'];
     mocks.catalogState.hasMore = true;
