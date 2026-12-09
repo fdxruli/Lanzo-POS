@@ -89,7 +89,9 @@ const mapItem = (item = {}, index = 0) => {
   const productId = firstText(item.productId, item.parentId, item.id);
   const quantity = toNumber(item.quantity, 0);
   const unitPrice = toNumber(item.price ?? item.unitPrice, 0);
-  const unitCost = toNullableNumber(firstNumberValue(item.cost, item.unitCost));
+  const hasInventoryCostTotal = Object.hasOwn(item, 'inventoryCostTotal');
+  const unitCost = hasInventoryCostTotal && item.inventoryCostTotal == null
+    ? null : toNullableNumber(firstNumberValue(item.cost, item.unitCost));
   const discountMetadata = getDiscountMetadata(item);
   const discountAmount = getDiscountAmount(item);
 
@@ -116,6 +118,7 @@ const mapItem = (item = {}, index = 0) => {
       lineId: item.lineId || null,
       cartLineId: item.cartLineId || null,
       batchesUsed: item.batchesUsed || null,
+      ...(hasInventoryCostTotal ? { inventoryCostTotal: item.inventoryCostTotal, costCapturedAtSale: item.costCapturedAtSale === true } : {}),
       stockDeducted: item.stockDeducted ?? null,
       requiresPrescription: item.requiresPrescription || false,
       inventoryReservation: item.inventoryReservation || null,
