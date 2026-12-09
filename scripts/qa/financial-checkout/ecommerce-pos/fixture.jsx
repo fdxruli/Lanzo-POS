@@ -168,6 +168,8 @@ const safeOrder = (order) => order ? ({
   origin: order.origin,
   ecommerceOrderId: order.ecommerceOrderId,
   ecommerceDraftStatus: order.ecommerceDraftStatus,
+  ...(order.ecommerceCloudAuthorityGeneration ? { ecommerceCloudAuthorityGeneration: order.ecommerceCloudAuthorityGeneration,
+    ecommerceCloudAuthorityState: order.ecommerceCloudAuthorityState } : {}),
   ecommerceCheckoutInitiationStatus: order.ecommerceCheckoutInitiationStatus || null,
   ecommerceLicenseIdentity: order.ecommerceLicenseIdentity,
   ecommerceClaimIdentity: getEcommerceClaimIdentity(order),
@@ -222,6 +224,8 @@ async function readEvidence() {
     requestContractVersion: intent.requestContractVersion,
     operationType: intent.operationType,
     status: intent.status,
+    ...(intent.idempotencyKey?.startsWith('ecommerce:') && intent.idempotencyKey.split(':').length===3
+      ? { projectionStatus: intent.projectionStatus } : {}),
     dispatchAttemptCount: intent.dispatchAttemptCount,
     originActorKey: intent.originActorKey,
     saleId: intent.requestPayload?.sale?.id || null,

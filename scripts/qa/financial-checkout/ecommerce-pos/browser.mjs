@@ -16,11 +16,14 @@ const database = process.env.PGDATABASE || 'pr338_integrated_fixture';
 const psqlBin = process.env.PSQL_BIN;
 const causalReproOnly = process.env.LOY_R6_CAUSAL_ONLY === 'true';
 const acquisitionReproOnly = process.env.LOY_R7_CAUSAL_ONLY === 'true';
-assert.ok(!(causalReproOnly && acquisitionReproOnly), 'Only one causal reproduction mode may run at a time');
+const cloudAuthorityOnly = process.env.LOY_CLOUD_AUTHORITY_ONLY === 'true';
+assert.ok([causalReproOnly, acquisitionReproOnly, cloudAuthorityOnly].filter(Boolean).length <= 1, 'Only one integration mode may run at a time');
+if (cloudAuthorityOnly) assert.equal(database, 'pos_ecom_cloud_browser');
 assert.ok(psqlBin, 'PSQL_BIN must point to the disposable PostgreSQL wrapper');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only loopback PostgreSQL is permitted');
 assert.ok(
-  ['pr338_integrated_fixture', 'loy_r6_causal_base', 'loy_r7_causal_base'].includes(database),
+  (['pr338_integrated_fixture', 'loy_r6_causal_base', 'loy_r7_causal_base'].includes(database) && !cloudAuthorityOnly)
+    || (cloudAuthorityOnly && database === 'pos_ecom_cloud_browser'),
   'Only the candidate or BASE disposable financial fixture is permitted'
 );
 await mkdir(output, { recursive: true });
@@ -35,6 +38,15 @@ const uuid = (value) => `${sqlQuote(value)}::uuid`;
 const jsonb = (value) => `${sqlQuote(JSON.stringify(value))}::jsonb`;
 const textArray = (value = []) => `ARRAY[${value.map(sqlQuote).join(',')}]::text[]`;
 const fixtureSql = resolve(root, 'supabase/tests/fixtures/loy-r3/ecommerce-pos-orders.sql');
+if (cloudAuthorityOnly) {
+  // Apply before the new orders are inserted: never manufacture pristine
+  // status or enroll a real business. This clone contains synthetic data only.
+  assert.equal(psql(['-c', 'select current_database()']), 'pos_ecom_cloud_browser');
+  execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f',
+    resolve(root, 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql')], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+  });
+}
 execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', fixtureSql], {
   encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
 });
@@ -118,13 +130,23 @@ assert.deepEqual(storeInboxSqlContract, {
   markOrderSeenErrorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c'
 }, 'Store inbox and its authorization dependencies must match effective Production SQL');
 
+if (cloudAuthorityOnly) {
+  psql(['-c', `begin;
+    insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at)
+    values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,now())
+    on conflict (license_id) do update set protocol=2,activated_at=now();
+    insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id)
+    values ('00000000-0000-0000-0000-000000000001');
+    commit;`]);
+}
 const policy = JSON.parse(psql(['-c', `select jsonb_build_object(
   'business',(select business_name from public.business_profiles where license_id='00000000-0000-0000-0000-000000000001'),
   'protocol',(select protocol from private.pos_fin01_qa_pilots_v2 where license_id='00000000-0000-0000-0000-000000000001'),
   'activatedAt',(select activated_at from private.pos_fin01_qa_pilots_v2 where license_id='00000000-0000-0000-0000-000000000001'))::text` ]));
 assert.equal(policy.business, 'FARMACIA MUSE QA — synthetic LOY R3');
-assert.equal(policy.protocol, 1);
-assert.equal(policy.activatedAt, null);
+assert.equal(policy.protocol, cloudAuthorityOnly ? 2 : 1);
+if (cloudAuthorityOnly) assert.ok(policy.activatedAt);
+else assert.equal(policy.activatedAt, null);
 
 const quoteAuth = (args) => [
   sqlQuote(args.p_license_key), sqlQuote(args.p_device_fingerprint), sqlQuote(args.p_security_token), sqlQuote(args.p_staff_session_token)
@@ -140,6 +162,16 @@ const rpcSql = (name, args) => {
       return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
     case 'ecommerce_admin_get_order':
       return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
+    case 'ecommerce_prepare_pos_cloud_authority_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
+    case 'ecommerce_get_pos_cloud_authority_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_generation)},${uuid(args.p_claim_token)})::text`;
+    case 'ecommerce_acquire_pos_cloud_authority_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)},${jsonb(args.p_request)})::text`;
+    case 'ecommerce_execute_pos_cloud_authority_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_generation)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)},${jsonb(args.p_request)},${jsonb(args.p_sync_contract)})::text`;
+    case 'ecommerce_resolve_pos_cloud_sale_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${uuid(args.p_generation)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)})::text`;
     case 'ecommerce_admin_claim_pos_draft':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_request_key)})::text`;
     case 'ecommerce_admin_confirm_pos_draft':
@@ -192,7 +224,8 @@ const safeRpcCall = (name, args) => ({
     : null,
   securityTokenProvided: Boolean(args.p_security_token),
   staffSessionTokenProvided: Boolean(args.p_staff_session_token),
-  idempotencyKey: args.p_idempotency_key || null,
+  idempotencyKey: args.p_idempotency_key || args.p_financial_key || null,
+  generation: args.p_generation || null,
   requestHash: args.p_request_hash || null,
   operationType: args.p_operation_type || null,
   requestContract: args.p_requested_contract ?? null,
@@ -513,7 +546,8 @@ const evidence = {
   business: policy.business,
   fin01ActiveProtocol: policy.protocol,
   storeInboxSqlContract,
-  server: 'PostgreSQL 17 disposable loopback; Store RPC, financial negotiation, legacy FIN01 writer and receipt served by the actual SQL functions.',
+  server: cloudAuthorityOnly ? 'PostgreSQL 17 dedicated clone; candidate Cloud authority, FIN01 v2 and receipt are real SQL RPCs.'
+    : 'PostgreSQL 17 disposable loopback; Store RPC, financial negotiation, legacy FIN01 writer and receipt served by the actual SQL functions.',
   ui: 'Actual EcommerceOrdersPage and EcommerceOrdersRuntime for Store acceptance and preparation; then PosPage, usePos, PosPageContent, EcommercePosConversionPanel and PaymentModal. Confirmation, ownership, receipt, finalization and sales/FIN01 services are unmocked.',
   status: 'NOT RUN',
   steps: []
@@ -534,6 +568,72 @@ try {
   evidence.bootstrap = bootstrapEvidence;
 
   causalScenario: {
+    if (cloudAuthorityOnly) {
+      const orderId = orderIdFor('4'), saleId = 'ecom-' + orderId;
+      const readEffects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+        'order',(select jsonb_build_object('generation',pos_financial_review_generation,'state',pos_financial_review->>'state',
+          'financialKey',pos_financial_review->>'financialKey','requestHash',pos_financial_review->>'requestHash',
+          'convertedSaleId',converted_sale_id,'conversionStatus',pos_conversion_status) from public.ecommerce_orders where id=${uuid(orderId)}),
+        'sales',(select count(*) from public.pos_sales where id=${sqlQuote(saleId)}),
+        'payments',(select count(*) from public.pos_sale_payments where sale_id=${sqlQuote(saleId)}),
+        'cash',(select count(*) from public.pos_cash_movements where sale_id=${sqlQuote(saleId)}),
+        'stock',(select stock from public.pos_products where id='loy-r3-product-sale'),
+        'committed',(select committed_stock from public.pos_products where id='loy-r3-product-sale'),
+        'inventory',(select count(*) from public.pos_inventory_movements where sale_id=${sqlQuote(saleId)}),
+        'fin01',(select count(*) from public.pos_financial_operations where idempotency_key like ${sqlQuote('ecommerce:'+orderId+':%')}),
+        'folio',(select folio from public.pos_sales where id=${sqlQuote(saleId)}),
+        'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id=${uuid(orderId)}),
+        'consumed',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id=${uuid(orderId)} and transition='consumed'))::text`]));
+      await openPayment(page, '124');
+      const before = readEffects(), prepayment = await readUiEvidence();
+      assert.equal(before.order.state, 'cloud_preparing');
+      assert.ok(before.order.generation);
+      assert.equal(prepayment.durableOrder.ecommerceCloudAuthorityGeneration, before.order.generation);
+      assert.equal(before.order.financialKey, null);
+      assert.equal(prepayment.intents.filter(x=>x.ecommerceOrderId===orderId).length,0);
+      for (const field of ['sales','payments','cash','inventory','fin01']) assert.equal(Number(before[field]),0,field);
+      assert.equal(callsFor('ecommerce_acquire_pos_cloud_authority_v1').length,0);
+      assert.equal(callsFor('ecommerce_execute_pos_cloud_authority_v1').length,0);
+      // A real user confirmation drives the normal POS writer. The bridge
+      // deliberately loses the resolver response after the SQL commit.
+      await control({ action: 'armTransportFailure', name: 'ecommerce_resolve_pos_cloud_sale_v1', phase: 'after' });
+      await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+      await waitFor(() => readEffects().order.state==='cloud_sale_confirmed', 'Cloud financial sale and positive resolution',30000);
+      const confirmed = readEffects();
+      for (const field of ['sales','payments','cash','inventory','fin01','consumed']) assert.equal(Number(confirmed[field]),1,field);
+      assert.equal(confirmed.stock, before.stock - 1);
+      assert.equal(confirmed.committed, 0);
+      assert.ok(confirmed.folio);
+      assert.equal(confirmed.reservation,'consumed');
+      assert.equal(confirmed.order.convertedSaleId,saleId);
+      assert.equal(confirmed.order.generation,before.order.generation);
+      const binds=callsFor('ecommerce_acquire_pos_cloud_authority_v1'), writes=callsFor('ecommerce_execute_pos_cloud_authority_v1');
+      assert.equal(binds.length,1); assert.equal(writes.length,1);
+      assert.equal(writes[0].generation,before.order.generation);
+      assert.equal(writes[0].idempotencyKey,confirmed.order.financialKey);
+      assert.equal(writes[0].requestHash,confirmed.order.requestHash);
+      assert.equal(binds[0].requestHash,writes[0].requestHash);
+      for (const forbidden of ['ecommerce_admin_claim_pos_draft','ecommerce_begin_pos_conversion',
+        'ecommerce_complete_pos_conversion','pos_execute_financial_operation_v1','pos_execute_financial_operation_v2']) {
+        assert.equal(callsFor(forbidden).length,0,forbidden);
+      }
+      await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 20000 });
+      const retry = page.getByRole('button', { name: 'Reintentar confirmación' });
+      if (await retry.isVisible()) await retry.click();
+      await waitFor(async () => await page.evaluate(id => !globalThis.loyR3POS.getOrder(id),saleId),
+        'receipt-only recovery and local finalization',20000);
+      assert.deepEqual(readEffects(),confirmed);
+      assert.equal(callsFor('ecommerce_execute_pos_cloud_authority_v1').length,1);
+      const after = await readUiEvidence(), intent = after.intents.find(x=>x.ecommerceOrderId===orderId);
+      assert.equal(intent?.status,'COMPLETED');
+      assert.equal(intent?.projectionStatus,'APPLIED');
+      assert.equal(intent?.dispatchAttemptCount,1);
+      assert.equal(intent?.idempotencyKey,confirmed.order.financialKey);
+      assert.equal(intent?.requestHash,confirmed.order.requestHash);
+      evidence.steps.push({ name:'Protected Cloud checkout, FIN01 v2 and recovery after resolver response loss',
+        status:'PASS', before, prepayment, confirmed, intent, after });
+      break causalScenario;
+    }
     if (causalReproOnly) {
       assert.equal(bootstrapEvidence.tenantStatusBeforeRuntimeImport, 'locked');
       assert.equal(bootstrapEvidence.guardInstalledBeforeGrant, false);
@@ -1215,7 +1315,7 @@ try {
 
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
   evidence.status = 'PASS';
-  const evidenceFilename = causalReproOnly
+  const evidenceFilename = cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));
@@ -1232,7 +1332,7 @@ try {
     await page.screenshot({ path: join(output, screenshotFilename), fullPage: true }).catch(() => {});
   }
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
-  const evidenceFilename = causalReproOnly
+  const evidenceFilename = cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));

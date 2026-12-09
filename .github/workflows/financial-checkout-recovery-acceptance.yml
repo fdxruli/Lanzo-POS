@@ -207,6 +207,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pos_ecom_recovery_fence pos_ecom_cloud_browser
           node scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs --isolated-fixture
       - name: Detect pharmacy ecommerce F02 contract changes
         id: pharmacy_ecommerce_f02_contract
@@ -258,6 +259,21 @@ jobs:
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
           echo "FINANCIAL_QA_PLAYWRIGHT=$FINANCIAL_QA_PLAYWRIGHT" >> "$GITHUB_ENV"
           echo "FINANCIAL_QA_CHROMIUM=$FINANCIAL_QA_CHROMIUM" >> "$GITHUB_ENV"
+      - name: Exercise protected Cloud ecommerce checkout against candidate PostgreSQL
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pos_ecom_cloud_browser
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/cloud-authority-browser
+          LOY_CLOUD_AUTHORITY_ONLY: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; const e=JSON.parse(readFileSync(process.env.LOY_R4_INTEGRATION_EVIDENCE+"/cloud-authority-browser.json","utf8")); if(e.status!=="PASS"||e.candidate!==process.env.CANDIDATE) process.exit(1)'
       - name: Checkout the pre-PR-639 BASE for the retained bootstrap reproduction
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
