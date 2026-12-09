@@ -18,6 +18,9 @@ export const collectBatchRestorations = (items = []) => {
         quantityWithoutHistoricalCost: 0
       };
 
+      if (item.automaticPharmacyBatch === true || Object.hasOwn(item, 'inventoryCostTotal')) {
+        (current.pharmacyCostEvidence ||= []).push({ quantity, cost: hasHistoricalCost ? historicalCost : null, source: batchUsage.costSource });
+      }
       current.quantity += quantity;
       if (hasHistoricalCost && Number.isFinite(historicalCost)) {
         current.historicalValue += quantity * historicalCost;
@@ -40,9 +43,19 @@ export const restoreBatchStock = ({ batch, restoration, normalizeStock, updatedA
   const restorationValue = restoration.historicalValue + fallbackValue;
   const newStock = normalizeStock(Number(batch.stock || 0) + restoration.quantity);
 
+  const authority = batch.metadata?.farCostAuthorityV1;
+  const evidence = restoration.pharmacyCostEvidence || [];
+  const complete = evidence.length > 0 && evidence.reduce((sum, entry) => sum + entry.quantity, 0) === restoration.quantity
+    && evidence.every((entry) => entry.cost !== null && entry.cost === authority?.unitCost
+      && (entry.cost > 0 || entry.source === 'far_cost_zero_confirmed'));
+  const invalidate = authority && !complete;
   return {
     updatedBatch: {
       ...batch,
+      ...(invalidate ? {
+        costSource: 'far_cost_unknown',
+        metadata: { ...batch.metadata, farCostAuthorityV1: { state: 'unknown', unitCost: null } }
+      } : {}),
       stock: newStock,
       isActive: newStock > 0,
       updatedAt
