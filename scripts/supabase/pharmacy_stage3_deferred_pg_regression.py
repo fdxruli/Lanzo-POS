@@ -207,7 +207,24 @@ try:
       assert first['items'][0]['metadata']['farCostLineAuthorityV1']==item['metadata']['farCostLineAuthorityV1'], first
       movement=first['inventory_movements'][0]
       assert movement.get('total_cost')==expected, movement
-      assert movement['metadata']['inventory_component']['unit_cost']==item['unit_cost'], movement
+      component=movement['metadata']['inventory_component']
+      expected_unit=item['unit_cost']
+      # The public receipt may omit nested JSON nulls. Missing is acceptable
+      # only for unknown cost, never for zero-confirmed or positive cost.
+      if expected_unit is None:
+       assert component.get('unit_cost') is None, movement
+      else:
+       assert component['unit_cost']==expected_unit, movement
+      # Independently verify the actual stored monetary values and authority.
+      # Do not infer a NULL database cost merely from a sparse receipt.
+      stored=json.loads(scalar("SELECT jsonb_build_object('unit_cost',unit_cost,'total_cost',total_cost,"
+          "'component_unit_cost',(metadata#>>'{inventory_component,unit_cost}')::numeric,"
+          "'state',metadata->'farCostAuthorityV1'->>'state') FROM public.pos_inventory_movements"
+          " WHERE license_id="+lit(L)+" AND sale_id="+lit(req['sale']['id'])+
+          " AND id="+lit(movement['id'])+" AND movement_type='sale_out'"))
+      assert stored['unit_cost']==expected_unit and stored['total_cost']==expected, stored
+      assert stored['component_unit_cost']==expected_unit, stored
+      assert stored['state']==('unknown' if expected is None else 'zero_confirmed' if expected==0 else 'positive'), stored
       before=state(req['sale']['id'],'far-cost-real')
       replay=response_json(call(req,full_response=True))
       assert replay['items']==first['items'] and state(req['sale']['id'],'far-cost-real')==before, replay
