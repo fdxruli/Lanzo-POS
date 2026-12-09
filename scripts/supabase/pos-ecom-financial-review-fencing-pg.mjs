@@ -34,9 +34,9 @@ const reviewRejected = result => { assertRejected(result); assert.equal(result.c
 const evidence = {
   candidate: process.env.CANDIDATE || null, database: process.env.PGDATABASE,
   status: 'FAIL', cases: {}, limitations: [
-    'No terminal release, new dispatch generation or Local writer exclusion implemented.',
+    'No negative terminal release, new dispatch generation or Local writer exclusion implemented.',
     'Protection vs dispatch races are not terminal close races.',
-    'Protected finalization is deliberately denied; positive finalization of a protected sale remains BLOCKED.',
+    'Positive resolution limited to paid Cloud inventory cashier with original reserved identity.',
     'Receipt test covers a pre-protection FIN01 operation, not a superseded dispatch generation.'
   ]
 };
@@ -134,8 +134,16 @@ const financial = (f, disguise = false, version = 2, key = f.key) => {
   const base = [q(key), digest, "'sale.cashier_inventory'", payload];
   const execute = rpc('pos_execute_financial_operation_v' + version, A, ...base, ...(version === 2 ? [q(contract) + '::jsonb'] : []));
   const receipt = rpc('pos_get_financial_operation_receipt_v2', A, q(key), digest, q(contract) + '::jsonb');
-  return { execute, receipt };
+  return { execute, receipt, digest, key };
 };
+const resolveCloudExpr = (f,generation,op,auth=A,hash=op.digest) =>
+  rpc('ecommerce_resolve_pos_cloud_sale_v1',auth,q(f.id),q(f.token),q(generation),q(op.key),hash);
+const resolveCloud = (f,generation,op,auth=A,hash=op.digest) =>
+  json('select '+resolveCloudExpr(f,generation,op,auth,hash)+'::text');
+const events = f => json("select jsonb_build_object(" +
+  "'conversion',(select count(*) from public.ecommerce_order_events where license_id="+q(tenant)+" and order_id="+q(f.id)+" and event_type='order_converted_to_pos_sale'),"+
+  "'productConsumed',(select count(*) from public.pos_sync_events where license_id="+q(tenant)+" and entity_id="+q(f.product)+" and metadata->>'transition'='consumed'),"+
+  "'batchConsumed',(select count(*) from public.pos_sync_events where license_id="+q(tenant)+" and entity_id="+q(f.batch)+" and metadata->>'transition'='consumed'))::text");
 const rejectedWriter = expression => "do $guard$ declare detail text; begin perform " + expression +
   "; raise exception 'EXPECTED_FENCING_REJECTION'; exception when sqlstate 'P0001' then " +
   "get stacked diagnostics detail=pg_exception_detail; " +
@@ -187,7 +195,7 @@ try {
   assert.deepEqual(cap, {
     success: true, contractVersion: 1, historicalReviewProtection: true,
     protectedCloudR2bDispatchDenied: true, cloudNewDispatchAuthorized: false,
-    localWriterExclusion: false, terminalResolution: false, commercialContinuationEnabled: false
+    localWriterExclusion: false, terminalResolution: false, cloudPositiveResolution: true, commercialContinuationEnabled: false
   });
   evidence.capabilities = cap;
   evidence.preSetupCapabilityAuthorized = capabilities.success === true;
@@ -241,6 +249,7 @@ try {
   assert.equal(protectedReserved.success, true);
   reviewRejected(await cancel(reserved));
   reviewRejected(await complete(reserved));
+  reviewRejected(await resolveCloud(reserved,protectedReserved.generation,financial(reserved)));
   assert.deepEqual(await originalOrder(reserved), reservedBefore);
   assert.deepEqual(await counts(reserved), reservedEffects);
   record('SQL-04', { status: 'PASS', idleAndReservedLegacyCancelDenied: true });
@@ -314,6 +323,7 @@ try {
 
   const holdWins = await setup(fixture(4, 'hold-wins'), 'reserved');
   const dispatchWins = await setup(fixture(5, 'dispatch-wins'), 'reserved');
+  const expiredSale = await setup(fixture(6, 'expired-sale'), 'reserved');
   await sql("insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at) values (" + q(tenant) + ",pg_current_xact_id(),2,now())");
   const holdBefore = await counts(holdWins);
   const [holdResult] = await race('hold-first', 'select ' + protectExpr(holdWins) + '::text', rejectedWriter(financial(holdWins).execute));
@@ -334,8 +344,14 @@ try {
   for (const field of ['sales', 'payments', 'cash', 'inventory', 'fin01']) assert.equal(after[field], before[field] + 1, field);
   assert.equal(after.stock.stock, before.stock.stock - 1);
   assert.equal(after.batch.stock, before.batch.stock - 1);
-  assert.equal(after.stock.committed, before.stock.committed - 1);
-  assert.equal(after.batch.committed, before.batch.committed - 1);
+  // FIN01 commits physical stock; only ecommerce completion consumes the hold.
+  assert.equal(after.stock.committed,before.stock.committed);
+  assert.equal(after.batch.committed,before.batch.committed);
+  assert.deepEqual(after.reservations,before.reservations);
+  assert.equal(after.folios.length,before.folios.length);
+  assert.equal(after.folios.find(x=>x.sequence_name==='sale').current_value,
+    before.folios.find(x=>x.sequence_name==='sale').current_value+1);
+  assert.deepEqual(await events(dispatchWins),{conversion:0,productConsumed:0,batchConsumed:0});
   assert.equal((await order(dispatchWins)).pos_financial_review_generation, protectionResult[0].generation);
   const linkedSale = await json("select jsonb_build_object('id',id,'folio',folio,'total',total,'ecommerceOrderId',ecommerce_order_id,'status',status)::text from public.pos_sales where license_id=" + q(tenant) + " and id=" + q(dispatchWins.draft));
   assert.equal(linkedSale.ecommerceOrderId, dispatchWins.id);
@@ -348,9 +364,89 @@ try {
   reviewRejected(await complete(dispatchWins));
   reviewRejected(await cancel(dispatchWins));
   assert.deepEqual(await counts(dispatchWins), after);
-  record('SQL-07', { status: 'PARTIAL', scope: 'dispatch wins against protection, not terminal close', actualConcurrentConnections: true, linkedSale, before, after });
-  record('SQL-08', { status: 'PARTIAL', scope: 'pre-protection receipt and identical FIN01 replay', originalReceiptPreserved: true, noNewEffects: true });
-  record('SQL-10', { status: 'BLOCKED', reason: 'Protected positive finalization requires a terminal protocol; legacy path passed.' });
+  const generation=protectionResult[0].generation;
+  const pendingOrder=await order(dispatchWins);
+  assert.equal(pendingOrder.pos_conversion_status,'reserved');
+  assert.equal(pendingOrder.pos_financial_review.state,'review_protected');
+  assert.equal(pendingOrder.converted_sale_id,null);
+  assert.equal(pendingOrder.stock_reservation_status,'reserved');
+  reviewRejected(await resolveCloud(dispatchWins,uid(999),op));
+  reviewRejected(await resolveCloud(dispatchWins,generation,op,B));
+  assert.equal((await resolveCloud(dispatchWins,generation,op,foreign)).code,'ECOMMERCE_ORDER_NOT_FOUND');
+  reviewRejected(await resolveCloud(dispatchWins,generation,op,A,q('sha256:'+'0'.repeat(64))));
+  reviewRejected(await resolveCloud(dispatchWins,generation,{...op,key:'wrong-financial-key'}));
+  assert.deepEqual(await counts(dispatchWins),after);
+  // Concurrent positive finalization, not negative terminal close.
+  const [winnerResolution,contenderResolution]=await race('positive-resolution',
+    'select '+resolveCloudExpr(dispatchWins,generation,op)+'::text',
+    'select '+resolveCloudExpr(dispatchWins,generation,op)+'::text');
+  assert.equal(winnerResolution[0].success,true,JSON.stringify(winnerResolution[0]));
+  assert.equal(winnerResolution[0].changed,true);
+  assert.equal(contenderResolution[0].success,true,JSON.stringify(contenderResolution[0]));
+  assert.equal(contenderResolution[0].idempotent,true);
+  const terminal=await counts(dispatchWins);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) assert.deepEqual(terminal[field],after[field],field);
+  assert.equal(terminal.stock.stock,after.stock.stock);
+  assert.equal(terminal.batch.stock,after.batch.stock);
+  assert.equal(terminal.stock.committed,before.stock.committed-1);
+  assert.equal(terminal.batch.committed,before.batch.committed-1);
+  assert.equal(terminal.reservations.length,after.reservations.length);
+  for(const reservation of terminal.reservations){
+    assert.equal(reservation.status,'consumed');
+    assert.ok(reservation.consumed_at);
+    assert.equal(reservation.released_at,null);
+    assert.ok(after.reservations.some(r=>r.id===reservation.id&&r.quantity===reservation.quantity));
+  }
+  const terminalEvents=await events(dispatchWins);
+  assert.deepEqual(terminalEvents,{conversion:1,productConsumed:1,batchConsumed:1});
+  const finalOrder=await order(dispatchWins);
+  assert.equal(finalOrder.pos_financial_review_generation,generation);
+  assert.equal(finalOrder.pos_financial_review.state,'cloud_sale_confirmed');
+  assert.equal(finalOrder.pos_financial_review.financialMode,'unknown');
+  assert.equal(finalOrder.pos_financial_review.terminalResolution.financialMode,'cloud');
+  assert.equal(finalOrder.pos_financial_review.terminalResolution.financialKey,op.key);
+  assert.equal(finalOrder.pos_financial_review.terminalResolution.saleId,dispatchWins.draft);
+  assert.equal(finalOrder.pos_financial_review.terminalResolution.attemptId,dispatchWins.attempt);
+  assert.equal(finalOrder.status,'converted_to_sale');
+  assert.equal(finalOrder.pos_conversion_status,'completed');
+  assert.equal(finalOrder.converted_sale_id,dispatchWins.draft);
+  assert.equal(finalOrder.stock_reservation_status,'consumed');
+  assert.equal((await resolveCloud(dispatchWins,generation,op)).idempotent,true);
+  assert.deepEqual(await json('select ('+op.receipt+" #> '{payload,result}')::text"),receipt);
+  assert.deepEqual(await json('select ('+op.execute+"->'payload')::text"),receipt);
+  await sql(rejectedWriter(financial(dispatchWins,true,2,'ecom-review-terminal-alternate-key').execute));
+  reviewRejected(await cancel(dispatchWins));
+  reviewRejected(await claim(dispatchWins));
+  assert.deepEqual(await counts(dispatchWins),terminal);
+  assert.deepEqual(await events(dispatchWins),terminalEvents);
+  record('SQL-07',{status:'PARTIAL',scope:'dispatch wins against protection then verified positive resolution; negative close not implemented',actualConcurrentConnections:true,linkedSale,before,after,terminal,terminalEvents});
+  record('SQL-08',{status:'PARTIAL',scope:'pre-protection receipt and FIN01 replay after positive resolution',originalReceiptPreserved:true,noNewEffects:true});
+  record('SQL-10',{status:'PASS',scope:'paid inventory Cloud cashier, original reserved attempt',concurrentPositiveResolution:true,wrongGenerationDenied:true,wrongHashDenied:true,wrongDeviceTenantDenied:true,terminalAlternateKeyDenied:true,terminalEvents});
+
+  // Use the actual reservation finalizer invoked by cron, not a recreated hold.
+  const expiredOp=financial(expiredSale);
+  const expiredReceipt=await json('select ('+expiredOp.execute+"->'payload')::text");
+  assert.equal(expiredReceipt.success,true);
+  const expiredProtection=await protect(expiredSale);
+  assert.equal(expiredProtection.success,true);
+  await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id="+q(expiredSale.id));
+  await sql("select private.ecommerce_finalize_order_stock_reservations("+q(expiredSale.id)+","+q(tenant)+",'expired',"+q('ecom-review-expiry:'+expiredSale.id)+")");
+  const expiredBefore=await counts(expiredSale);
+  const expiredOrder=await order(expiredSale);
+  assert.equal(expiredOrder.stock_reservation_status,'expired');
+  assert.equal(expiredBefore.stock.committed,0);
+  assert.equal(expiredBefore.batch.committed,0);
+  assert.equal(expiredBefore.stock.stock,16);
+  assert.equal(expiredBefore.batch.stock,16);
+  assert.ok(expiredBefore.reservations.every(r=>r.status==='expired'));
+  const pending=await resolveCloud(expiredSale,expiredProtection.generation,expiredOp);
+  assertRejected(pending);
+  assert.equal(pending.code,'ECOMMERCE_POS_CLOUD_SALE_RECONCILIATION_REQUIRED');
+  assert.deepEqual(await counts(expiredSale),expiredBefore);
+  assert.deepEqual(await order(expiredSale),expiredOrder);
+  assert.deepEqual(await events(expiredSale),{conversion:0,productConsumed:0,batchConsumed:0});
+  assert.deepEqual(await json('select ('+expiredOp.receipt+" #> '{payload,result}')::text"),expiredReceipt);
+  record('expired-reservation',{status:'PASS',salePreserved:true,reservationNotRecreated:true,terminalResolutionDenied:true});
   record('SQL-14', { status: 'NOT_RUN', reason: 'Dedicated FAR/FEFO workflow remains required; this clone is the real LOY writer fixture, not the complete FAR overlay.' });
   evidence.status = 'PASS';
 } catch (error) {
