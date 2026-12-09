@@ -82,6 +82,15 @@ try:
     assert any("PHARMACY_EXISTING_BATCH_REQUIRED" in result.stderr for result in results)
     assert sql("select count(*) from public.pos_product_batches where manufacturer_batch_id='LOT-COMPETING';").stdout.strip() == "1"
     print("PASS isolated timeout before commit, lost response after commit and concurrent connections")
+    # The original financial migration's pharmacy predicate is a fixture here.
+    sql("""create function private.far001_financial_pharmacy(p_license_id uuid)
+    returns boolean language sql stable set search_path = '' as $
+      select exists (select 1 from public.business_profiles b where b.license_id=p_license_id
+        and 'farmacia'::public.business_category=any(b.business_type))
+    $;""")
+    sql((migrations / "20261208234500_far_cost_authority_01.sql").read_text()
+        + "\n" + (fixtures / "pharmacy_far_cost_authority_cases.sql").read_text())
+    print("PASS isolated pharmacy cost authority scenarios")
 except subprocess.CalledProcessError as error:
     print(error.stderr)
     raise
