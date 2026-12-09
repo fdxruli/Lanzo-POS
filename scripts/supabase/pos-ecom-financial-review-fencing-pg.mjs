@@ -214,7 +214,7 @@ try {
     protectedCloudR2bDispatchDenied: true, cloudNewDispatchAuthorized: false,
     localWriterExclusion: false, terminalResolution: false, cloudPositiveResolution: true,
     cloudPositiveResolutionOperations: ['sale.cashier_inventory'],
-    cloudPositiveResolutionRequiresReservedPreparing: true, cloudActiveProtocolInstalled:true,
+    cloudPositiveResolutionRequiresReservedPreparing: true, cloudActiveProtocolInstalled:true, cloudPreparationProtocolInstalled:true,
     cloudActiveProtocolEnrolled:false,cloudSuccessorGeneration:false,commercialContinuationEnabled: false
   });
   evidence.capabilities = cap;
@@ -484,6 +484,9 @@ try {
   const freshClosed=await setup(fixture(7,'active-close-first'),'fresh');
   const freshPaid=await setup(fixture(8,'active-dispatch-first'),'fresh');
   const freshRace=await setup(fixture(9,'active-acquire-race'),'fresh');
+  const oldAttempt=await setup(fixture(10,'legacy-pristine-denial'),'claimed');
+  const earlyClosed=await setup(fixture(11,'early-close'),'fresh');
+  const earlyPaid=await setup(fixture(12,'early-paid'),'fresh');
   assert.equal((await order(freshClosed)).pos_cloud_pristine,true);
   const opClosed=activeOp(freshClosed);
   assert.equal((await acquire(freshClosed,opClosed)).code,'ECOMMERCE_POS_CLOUD_AUTHORITY_DISABLED');
@@ -497,7 +500,6 @@ try {
     "'anonAcquire',has_function_privilege('anon','public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb)','EXECUTE'))::text");
   assert.deepEqual(activePerms,{anonEnrollment:false,anonContext:false,authContext:false,anonCloseProof:false,anonAcquire:true});
   evidence.activePermissions=activePerms;
-  const oldAttempt=await setup(fixture(10,'legacy-pristine-denial'),'claimed');
   assert.equal((await order(oldAttempt)).pos_cloud_pristine,false);
   reviewRejected(await acquire(oldAttempt,activeOp(oldAttempt)));
   reviewRejected(await closeActive(idle,protectedIdle.generation,activeOp(idle)));
@@ -605,6 +607,82 @@ try {
   record('SQL-08',{status:'PARTIAL',scope:'receipt after active generation terminal positive resolution; successor generation deliberately not admitted',noNewEffects:true});
   record('cloud-active-first-dispatch',{status:'PASS',immutableKH:true,wrongGenerationDenied:true,rawRequestChangeDenied:true,legacyDenied:true,disabledByDefault:true,noContextLeak:true});
   record('cloud-successor',{status:'BLOCKED',reason:'new generation admission after terminal closure requires separate historical retention and Local rollout proof'});
+  const prepareExpr=(f,auth=A)=>rpc('ecommerce_prepare_pos_cloud_authority_v1',auth,q(f.id));
+  const prepare=(f,auth=A)=>json('select '+prepareExpr(f,auth)+'::text');
+  const closePreparationExpr=(f,generation)=>rpc('ecommerce_close_pos_cloud_preparation_v1',A,q(f.id),q(generation));
+  const readDetail=f=>json("select public.ecommerce_admin_get_order('lab-license-a','lab-device-a','lab-device-token-a',"+q(f.id)+",'lab-admin-session')::text");
+  assert.equal((await readDetail(earlyClosed)).order.cloudPreparationRequired,true);
+  assert.equal((await claim(earlyClosed)).code,'ECOMMERCE_POS_CLOUD_PREPARATION_REQUIRED');
+  const earlyBefore=await counts(earlyClosed);
+  const early=await prepare(earlyClosed);
+  assert.equal(early.success,true,JSON.stringify(early));
+  assert.equal(early.state,'cloud_preparing');
+  const reread=await prepare(earlyClosed);
+  assert.equal(reread.idempotent,true);
+  for(const field of ['generation','attemptId','claimToken','actorKey','deviceRef']) assert.equal(reread[field],early[field],field);
+  reviewRejected(await prepare(earlyClosed,B));
+  assert.equal((await prepare(earlyClosed,foreign)).code,'ECOMMERCE_ORDER_NOT_FOUND');
+  const earlyState=await order(earlyClosed);
+  assert.equal(earlyState.pos_financial_review.financialKey,null);
+  assert.equal(earlyState.pos_financial_review.requestHash,null);
+  assert.equal(earlyState.pos_financial_review.requestDigest,null);
+  assert.equal(earlyState.pos_financial_review.state,'cloud_preparing');
+  assert.equal(earlyState.pos_conversion_attempt_id,early.attemptId);
+  const oldDetail=await readDetail(earlyClosed);
+  assert.equal(oldDetail.order.posDraft.claimToken,undefined);
+  assert.equal(oldDetail.order.posDraft.isClaimedByCurrentActor,false);
+  const earlyOp=financial(earlyClosed,false,2,earlyClosed.key+':'+early.generation);
+  await sql(rejectedWriter(earlyOp.execute));
+  reviewRejected(await json('select '+executeActive(earlyClosed,early.generation,earlyOp)+'::text'));
+  const [earlyCloseWinner,lateBinding]=await race('early-close-before-binding',
+    'select '+closePreparationExpr(earlyClosed,early.generation)+'::text',
+    'select '+acquireExpr(earlyClosed,earlyOp)+'::text');
+  assert.equal(earlyCloseWinner[0].success,true,JSON.stringify(earlyCloseWinner[0]));
+  reviewRejected(lateBinding[0]);
+  assert.equal((await order(earlyClosed)).pos_financial_review.state,'cloud_closed_before_binding');
+  assert.equal((await json('select '+closePreparationExpr(earlyClosed,early.generation)+'::text')).idempotent,true);
+  reviewRejected(await prepare(earlyClosed));
+  await sql(rejectedWriter(earlyOp.execute));
+  assert.deepEqual(await counts(earlyClosed),earlyBefore);
+  record('cloud-preparation-close',{status:'PASS',actualConcurrentConnections:true,noKHAtAcquisition:true,lostResponseReplay:true,legacyClaimDenied:true,earlyDispatchDenied:true,lateBindingDenied:true,noEffects:true});
+
+  const prepareBefore=await counts(earlyPaid);
+  const prepared=await prepare(earlyPaid);
+  assert.equal(prepared.success,true,JSON.stringify(prepared));
+  earlyPaid.token=prepared.claimToken;earlyPaid.attempt=prepared.attemptId;
+  const bindOp=financial(earlyPaid,false,2,earlyPaid.key+':'+prepared.generation);
+  reviewRejected(await acquire(earlyPaid,activeOp(earlyPaid,4)));
+  const bound=await acquire(earlyPaid,bindOp);
+  assert.equal(bound.success,true,JSON.stringify(bound));
+  assert.equal(bound.generation,prepared.generation);
+  assert.equal(bound.attemptId,prepared.attemptId);
+  assert.equal(bound.claimToken,prepared.claimToken);
+  const boundAgain=await acquire(earlyPaid,bindOp);
+  assert.equal(boundAgain.idempotent,true);
+  assert.equal(boundAgain.generation,bound.generation);
+  const boundState=await order(earlyPaid);
+  assert.equal(boundState.pos_financial_review.state,'cloud_active');
+  assert.equal(boundState.pos_financial_review.financialKey,bindOp.key);
+  assert.equal(boundState.pos_financial_review.requestHash,await sql('select '+bindOp.digest));
+  assert.deepEqual(await counts(earlyPaid),prepareBefore);
+  const preparedReceipt=await json('select ('+executeActive(earlyPaid,prepared.generation,bindOp)+"->'payload')::text");
+  assert.equal(preparedReceipt.success,true,JSON.stringify(preparedReceipt));
+  const prepareAfter=await counts(earlyPaid);
+  for(const field of ['sales','payments','cash','inventory','fin01']) assert.equal(prepareAfter[field],prepareBefore[field]+1,field);
+  assert.equal(prepareAfter.stock.stock,prepareBefore.stock.stock-1);
+  assert.equal(prepareAfter.batch.stock,prepareBefore.batch.stock-1);
+  assert.equal(prepareAfter.stock.committed,prepareBefore.stock.committed);
+  assert.equal((await resolveCloud(earlyPaid,prepared.generation,bindOp)).success,true);
+  const prepareTerminal=await counts(earlyPaid);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) assert.deepEqual(prepareTerminal[field],prepareAfter[field],field);
+  assert.equal(prepareTerminal.stock.stock,prepareAfter.stock.stock);
+  assert.equal(prepareTerminal.batch.stock,prepareAfter.batch.stock);
+  assert.equal(prepareTerminal.stock.committed,prepareBefore.stock.committed-1);
+  assert.equal(prepareTerminal.batch.committed,prepareBefore.batch.committed-1);
+  assert.ok(prepareTerminal.reservations.every(r=>r.status==='consumed'));
+  assert.deepEqual(await events(earlyPaid),{conversion:1,productConsumed:1,batchConsumed:1});
+  assert.deepEqual(await json('select ('+bindOp.receipt+" #> '{payload,result}')::text"),preparedReceipt);
+  record('cloud-preparation-bind-dispatch',{status:'PASS',scope:'real SQL sequence only; frontend first-dispatch integration pending',generation:prepared.generation,immutableKH:true,bindingReplay:true,positiveResolution:true,receiptPreserved:true});
   record('SQL-14', { status: 'NOT_RUN', reason: 'Dedicated FAR/FEFO workflow remains required; this clone is the real LOY writer fixture, not the complete FAR overlay.' });
   evidence.status = 'PASS';
 } catch (error) {

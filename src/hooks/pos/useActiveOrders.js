@@ -473,6 +473,64 @@ export const useActiveOrders = create(
       return persistedOrder?.createdAt === stableTimestamp ? stableTimestamp : null;
     },
 
+    // Persist a protected Cloud preparation without reserving stock again.
+    // Remote acquisition is already committed; failures never release it.
+    persistEcommerceCloudPreparation: async (draft) => {
+      const handle = actorRuntimeController.capture('pos');
+      const matches = row => row?.origin === 'ecommerce'
+        && row.id === draft.id && row.ecommerceOrderId === draft.ecommerceOrderId
+        && row.ecommerceLicenseIdentity === draft.ecommerceLicenseIdentity
+        && row.ecommerceCloudAuthorityGeneration === draft.ecommerceCloudAuthorityGeneration
+        && row.ecommerceConversionAttemptId === draft.ecommerceConversionAttemptId
+        && row.ecommerceConversionActorIdentity === handle.actorKey
+        && row.ecommerceCloudAuthorityDeviceRef === draft.ecommerceCloudAuthorityDeviceRef
+        && row.ecommerceClaimToken === draft.ecommerceClaimToken;
+      const conflict = { success: false, code: 'ECOMMERCE_POS_DRAFT_REMOTE_CONFLICT' };
+      if (!draft.ecommerceCloudAuthorityGeneration || !draft.ecommerceClaimToken
+        || !draft.ecommerceConversionAttemptId || draft.ecommerceConversionActorIdentity !== handle.actorKey
+        || draft.id !== `ecom-${draft.ecommerceOrderId}`
+        || !Array.isArray(draft.items) || !draft.items.length) return conflict;
+      const existing = get().activeOrders.get(draft.id);
+      if (existing && !matches(existing)) return conflict;
+      if (!existing && get().activeOrders.size >= 10) return conflict;
+      const sales = db.table(STORES.SALES);
+      const persisted = await db.transaction('rw', sales, async () => {
+        handle.assertCurrent('pos');
+        const row = await sales.get(draft.id);
+        handle.assertCurrent('pos');
+        if (row) {
+          if (!matches(row) || row.status !== SALE_STATUS.OPEN
+            || row.checkoutDraft !== true || hasCheckoutProtection(row)
+            || row.ecommercePaymentConfirmedAt
+            || row.ecommerceCloudAuthorityState !== 'cloud_preparing') return null;
+          return row;
+        }
+        const timestamp = new Date().toISOString();
+        const next = {
+          ...getDurableCheckoutDraftFields({ ...draft, total: draft.expectedTotal, createdAt: timestamp }, timestamp),
+          id: draft.id, origin: 'ecommerce', status: SALE_STATUS.OPEN,
+          timestamp, createdAt: timestamp, updatedAt: timestamp,
+          deviceId: getOrderDeviceId(), checkoutDraft: true,
+          isLockedForCheckout: false, actorKey: handle.actorKey,
+          fulfillmentStatus: 'open'
+        };
+        await sales.add(next);
+        handle.assertCurrent('pos');
+        return next;
+      });
+      handle.assertCurrent('pos');
+      if (!persisted) return conflict;
+      const state = get();
+      const current = state.activeOrders.get(draft.id);
+      if (current && !matches(current)) return conflict;
+      if (!current && state.activeOrders.size >= 10) return conflict;
+      const order = hydrateOpenSale(persisted);
+      const activeOrders = new Map(state.activeOrders);
+      activeOrders.set(draft.id, order);
+      set({ activeOrders, currentOrderId: draft.id, isCurrentOrderLocked: false });
+      return { success: true, created: !existing, order };
+    },
+
     upsertEcommerceDraft: (draft) => {
       const state = get();
       const draftId = typeof draft?.id === 'string' ? draft.id.trim() : '';
@@ -560,6 +618,9 @@ export const useActiveOrders = create(
       const order = get().activeOrders.get(orderId);
       if (!order || order.origin !== 'ecommerce') {
         return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED' };
+      }
+      if (order.ecommerceCloudAuthorityGeneration) {
+        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
       }
 
       const result = await releaseEcommerceOrderPosDraft({
@@ -1392,7 +1453,8 @@ export const useActiveOrders = create(
 
           if (existing) {
             // A remote snapshot's Cloud version wins over a local session draft.
-            if (isRestaurantCloudTableShadow(existing) || isRestaurantCloudTableTerminal(existing) || existing.isLockedForCheckout) return;
+            if (existing.ecommerceCloudAuthorityGeneration
+              || isRestaurantCloudTableShadow(existing) || isRestaurantCloudTableTerminal(existing) || existing.isLockedForCheckout) return;
             // A recovered draft has authoritative unlocked contents; a stale
             // locked localStorage copy cannot override them.
             if (existing.checkoutDraft && (draftOrder.isLockedForCheckout || draftOrder.checkoutAttemptId)) return;

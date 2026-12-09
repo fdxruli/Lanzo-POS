@@ -6,7 +6,8 @@ import {
   claimEcommerceOrderPosDraft,
   confirmEcommerceOrderPosDraft,
   getEcommerceOrder,
-  releaseEcommerceOrderPosDraft
+  releaseEcommerceOrderPosDraft,
+  prepareEcommerceCloudAuthority
 } from './ecommerceOrderService';
 
 const PREPARE_FAILED = 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED';
@@ -264,6 +265,8 @@ export async function retryReleaseEcommerceDraft({ orderId, draftId } = {}) {
     return conflictResult('No existe una reserva local válida para reintentar la liberación.');
   }
 
+  if (local?.ecommerceCloudAuthorityGeneration) return conflictResult('La autoridad Cloud requiere su cierre explícito.');
+
   const result = await releaseClaimSafely({
     licenseDetails: state.licenseDetails,
     orderId: recovery.orderId,
@@ -305,7 +308,7 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
   const existing = activeOrders.activeOrders.get(draftId);
 
   if (remoteOrder?.status !== 'accepted') {
-    removeLocalDraft(draftId);
+    if (!existing?.ecommerceCloudAuthorityGeneration) removeLocalDraft(draftId);
     return {
       success: false,
       refreshRequired: true,
@@ -314,11 +317,38 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
     };
   }
 
+  const cloudRequired = remoteOrder?.cloudPreparationRequired === true;
+  // An earlier remote generation is not a legacy draft and cannot be
+  // replaced or removed when the backend contract cannot be read.
+  if (existing?.ecommerceCloudAuthorityGeneration && !cloudRequired) {
+    return conflictResult('No se pudo verificar la autoridad Cloud original.');
+  }
+  let cloudAuthority = null;
+  if (cloudRequired) {
+    cloudAuthority = await prepareEcommerceCloudAuthority({ licenseDetails, orderId: order.id });
+    if (!isContextCurrent()) return staleResult();
+    if (cloudAuthority.success !== true) return cloudAuthority;
+    if (existing && (existing.ecommerceCloudAuthorityGeneration !== cloudAuthority.generation
+      || existing.ecommerceConversionAttemptId !== cloudAuthority.attemptId
+      || existing.ecommerceClaimToken !== cloudAuthority.claimToken)) {
+      return conflictResult('El borrador local no coincide con la generación Cloud original.');
+    }
+    // The server performed claim/confirm/begin in one transaction. Its
+    // legacy snapshot deliberately hides the token; only this response
+    // provides the original protected preparation identity.
+    remoteOrder = {
+      ...remoteOrder,
+      posDraft: { ...remoteOrder.posDraft, status: 'prepared', draftId,
+        isClaimedByCurrentActor: true, claimToken: cloudAuthority.claimToken },
+      fulfillment: { ...remoteOrder.fulfillment, internalStatus: 'preparing' }
+    };
+  }
+
   const remoteStatus = remoteOrder?.posDraft?.status || 'none';
   const isRemoteOwner = remoteOrder?.posDraft?.isClaimedByCurrentActor === true;
   const remoteToken = remoteOrder?.posDraft?.claimToken || null;
 
-  if (localMatchesPreparedRemote({ local: existing, remoteOrder, draftId, licenseIdentity })) {
+  if (!cloudAuthority && localMatchesPreparedRemote({ local: existing, remoteOrder, draftId, licenseIdentity })) {
     activeOrders.updateOrder(draftId, {
       ecommerceOperationalStatus: remoteOrder.fulfillment?.internalStatus
         || remoteOrder.fulfillment?.status
@@ -329,7 +359,7 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
     return { success: true, created: false, draftId, order: existing };
   }
 
-  if (existing?.origin === 'ecommerce') {
+  if (!cloudAuthority && existing?.origin === 'ecommerce') {
     removeLocalDraft(draftId);
   }
 
@@ -378,6 +408,7 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
 
   if (!claimToken) return { success: false, code: PREPARE_FAILED };
   const failAfterClaim = async (failure, reason) => {
+    if (cloudAuthority) return { ...failure, preserveEcommerceReservation: true, cloudPreparationPending: true };
     const cleanup = await cleanupClaimAfterFailure({
       licenseDetails,
       orderId: remoteOrder.id,
@@ -475,6 +506,7 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
     claimToken
   });
   if (mapped.success === false) {
+    if (cloudAuthority) return failAfterClaim(mapped, 'product_missing');
     const cleanup = await cleanupClaimAfterFailure({
       licenseDetails,
       orderId: remoteOrder.id,
@@ -486,6 +518,29 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
     return { ...mapped, releaseRecoveryRequired: !cleanup.released };
   }
 
+  if (cloudAuthority) {
+    // The existing catalog mapping is retained, but no legacy cleanup may
+    // erase a protected generation. Commit to SALES before presenting it.
+    try {
+      const persisted = await useActiveOrders.getState().persistEcommerceCloudPreparation({
+        ...mapped.draft,
+        ecommerceCloudAuthorityGeneration: cloudAuthority.generation,
+        ecommerceCloudAuthorityState: 'cloud_preparing',
+        ecommerceCloudAuthorityDeviceRef: cloudAuthority.deviceRef,
+        ecommerceConversionAttemptId: cloudAuthority.attemptId,
+        ecommerceConversionActorIdentity: cloudAuthority.actorKey,
+        ecommerceRemoteConversionStatus: 'reserved',
+        ecommerceCheckoutGateStatus: 'blocked',
+        ecommerceCheckoutGateCode: 'ECOMMERCE_CLOUD_CHECKOUT_INTEGRATION_PENDING'
+      });
+      if (!isContextCurrent()) return staleResult();
+      if (persisted?.success !== true) return failAfterClaim(persisted || conflictResult(), 'local_prepare_failed');
+      return { ...persisted, draftId, cloudPreparationPending: true };
+    } catch {
+      return failAfterClaim({ success: false, code: 'ECOMMERCE_CHECKOUT_STATE_PERSIST_FAILED',
+        message: 'La preparación Cloud permanece protegida. Recupera el mismo pedido para reintentar el guardado.' }, 'local_prepare_failed');
+    }
+  }
   const upsertResult = useActiveOrders.getState().upsertEcommerceDraft(mapped.draft);
   if (upsertResult.success === false) {
     const cleanup = await cleanupClaimAfterFailure({

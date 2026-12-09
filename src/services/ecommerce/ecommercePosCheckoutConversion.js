@@ -23,7 +23,8 @@ export const ECOMMERCE_CHECKOUT_CODE = Object.freeze({
   CONVERSION_IN_PROGRESS: 'ECOMMERCE_CONVERSION_IN_PROGRESS',
   ALREADY_CONVERTED: 'ECOMMERCE_ALREADY_CONVERTED',
   CLAIM_LOST: 'ECOMMERCE_CLAIM_LOST',
-  REMOTE_CONTRACT_PENDING: 'ECOMMERCE_REMOTE_CONVERSION_CONTRACT_PENDING'
+  REMOTE_CONTRACT_PENDING: 'ECOMMERCE_REMOTE_CONVERSION_CONTRACT_PENDING',
+  CLOUD_INTEGRATION_PENDING: 'ECOMMERCE_CLOUD_CHECKOUT_INTEGRATION_PENDING'
 });
 
 const MESSAGE_BY_CODE = Object.freeze({
@@ -38,6 +39,7 @@ const MESSAGE_BY_CODE = Object.freeze({
   [ECOMMERCE_CHECKOUT_CODE.CONVERSION_IN_PROGRESS]: 'Este pedido ya está siendo procesado.',
   [ECOMMERCE_CHECKOUT_CODE.ALREADY_CONVERTED]: 'Este pedido ya fue convertido en una venta.',
   [ECOMMERCE_CHECKOUT_CODE.CLAIM_LOST]: 'La reserva del pedido ya no pertenece a este dispositivo.',
+  [ECOMMERCE_CHECKOUT_CODE.CLOUD_INTEGRATION_PENDING]: 'La preparación Cloud está protegida; el despacho financiero todavía no está habilitado.',
   [ECOMMERCE_CHECKOUT_CODE.REMOTE_CONTRACT_PENDING]: 'El cobro seguirá bloqueado hasta que el contrato remoto de conversión sea aplicado y validado.'
 });
 
@@ -120,6 +122,7 @@ export const calculateEcommerceAcceptedTotals = (order = {}) => {
 };
 
 export function getEcommerceCheckoutEligibility(order, context = {}) {
+  if (order?.ecommerceCloudAuthorityGeneration) return buildBlocked(ECOMMERCE_CHECKOUT_CODE.CLOUD_INTEGRATION_PENDING);
   if (!order || order.origin !== 'ecommerce' || order.ecommerceDraftStatus !== 'prepared') {
     return buildBlocked(ECOMMERCE_CHECKOUT_CODE.DRAFT_NOT_PREPARED);
   }

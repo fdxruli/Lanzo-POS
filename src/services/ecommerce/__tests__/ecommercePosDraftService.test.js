@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   activeState: null,
   getOrder: vi.fn(),
   claim: vi.fn(),
+  prepareCloud: vi.fn(),
+  persistCloud: vi.fn(),
   confirm: vi.fn(),
   release: vi.fn(),
   upsert: vi.fn(),
@@ -41,6 +43,7 @@ vi.mock('../../../hooks/pos/useActiveOrders', () => ({
 vi.mock('../ecommerceOrderService', () => ({
   getEcommerceOrder: mocks.getOrder,
   claimEcommerceOrderPosDraft: mocks.claim,
+  prepareEcommerceCloudAuthority: mocks.prepareCloud,
   confirmEcommerceOrderPosDraft: mocks.confirm,
   releaseEcommerceOrderPosDraft: mocks.release
 }));
@@ -120,6 +123,7 @@ beforeEach(() => {
   mocks.activeState = {
     activeOrders: new Map(),
     upsertEcommerceDraft: mocks.upsert,
+    persistEcommerceCloudPreparation: mocks.persistCloud,
     switchOrder: mocks.switchOrder,
     updateEcommerceDraftStatus: mocks.updateStatus,
     updateOrder: mocks.updateOrder,
@@ -155,6 +159,12 @@ beforeEach(() => {
     order: { fulfillment: { internalStatus: 'preparing', status: 'preparing', version: 2 } }
   });
   mocks.release.mockResolvedValue({ success: true, changed: true });
+  mocks.prepareCloud.mockResolvedValue({ success: true, generation: 'generation-cloud',
+    attemptId: 'attempt-cloud', claimToken: 'token-cloud', actorKey: 'staff:staff-1', deviceRef: 'device-cloud' });
+  mocks.persistCloud.mockImplementation(async draft => {
+    mocks.activeState.activeOrders.set(draft.id, draft);
+    return { success: true, created: true, order: draft };
+  });
 });
 
 describe('ecommercePosDraftService', () => {
@@ -522,5 +532,56 @@ describe('ecommercePosDraftService', () => {
     expect(otherStaff).not.toBe(initial);
     expect(otherLicense).not.toBe(initial);
     expect(revoked).toBeNull();
+  });
+});
+
+describe('protected Cloud preparation consumer', () => {
+  it('uses the backend capability, persists the original identity and never invokes legacy claim or confirmation', async () => {
+    mocks.getOrder.mockResolvedValue({ success: true, order: { ...baseOrder(), cloudPreparationRequired: true } });
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+    expect(result).toMatchObject({ success: true, draftId, cloudPreparationPending: true });
+    expect(mocks.prepareCloud).toHaveBeenCalledWith(expect.objectContaining({ orderId }));
+    expect(mocks.persistCloud).toHaveBeenCalledWith(expect.objectContaining({
+      id: draftId, ecommerceCloudAuthorityGeneration: 'generation-cloud',
+      ecommerceConversionAttemptId: 'attempt-cloud', ecommerceClaimToken: 'token-cloud',
+      ecommerceConversionActorIdentity: 'staff:staff-1', ecommerceCloudAuthorityDeviceRef: 'device-cloud',
+      ecommerceCheckoutGateStatus: 'blocked', ecommerceRemoteConversionStatus: 'reserved'
+    }));
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back after acquisition response loss', async () => {
+    mocks.getOrder.mockResolvedValue({ success: true, order: { ...baseOrder(), cloudPreparationRequired: true } });
+    mocks.prepareCloud.mockResolvedValueOnce({ success: false, code: 'ECOMMERCE_ORDERS_NETWORK_UNAVAILABLE' });
+    expect(await prepareEcommerceOrderPosDraft({ order: baseOrder() })).toMatchObject({ success: false });
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(await prepareEcommerceOrderPosDraft({ order: baseOrder() })).toMatchObject({ success: true });
+    expect(mocks.prepareCloud).toHaveBeenCalledTimes(2);
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
+
+  it('retains the remote generation after local persistence fails and retries the same preparation', async () => {
+    mocks.getOrder.mockResolvedValue({ success: true, order: { ...baseOrder(), cloudPreparationRequired: true } });
+    mocks.persistCloud.mockRejectedValueOnce(new Error('DB_WRITE_FAILED'));
+    expect(await prepareEcommerceOrderPosDraft({ order: baseOrder() })).toMatchObject({
+      success: false, code: 'ECOMMERCE_CHECKOUT_STATE_PERSIST_FAILED', preserveEcommerceReservation: true
+    });
+    expect(await prepareEcommerceOrderPosDraft({ order: baseOrder() })).toMatchObject({ success: true });
+    expect(mocks.persistCloud.mock.calls[0][0].ecommerceCloudAuthorityGeneration)
+      .toBe(mocks.persistCloud.mock.calls[1][0].ecommerceCloudAuthorityGeneration);
+    expect(mocks.release).not.toHaveBeenCalled();
+    expect(mocks.removeLocal).not.toHaveBeenCalled();
+  });
+
+  it('does not replace an existing Cloud preparation with a legacy draft', async () => {
+    mocks.activeState.activeOrders.set(draftId, { ...localDraft(), ecommerceCloudAuthorityGeneration: 'original' });
+    expect(await prepareEcommerceOrderPosDraft({ order: baseOrder() })).toMatchObject({
+      success: false, code: 'ECOMMERCE_POS_DRAFT_REMOTE_CONFLICT'
+    });
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.removeLocal).not.toHaveBeenCalled();
   });
 });

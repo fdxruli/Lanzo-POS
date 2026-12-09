@@ -21,6 +21,20 @@ alter table public.ecommerce_orders
         (pos_financial_review->>'state' = 'review_protected'
           and pos_financial_review->>'financialMode' = 'unknown'
           and pos_financial_review->'terminalResolution' = 'null'::jsonb)
+        or (pos_financial_review->>'state' in ('cloud_preparing','cloud_closed_before_binding')
+          and pos_financial_review->>'financialMode' = 'cloud'
+          and pos_financial_review->>'freshCloudProtocol' = 'true'
+          and pos_draft_status='prepared' and pos_conversion_status='reserved'
+          and status='accepted' and converted_sale_id is null
+          and pos_financial_review->>'originalConversionAttemptId'=pos_conversion_attempt_id
+          and pos_financial_review->>'originalConversionSaleId'=pos_conversion_sale_id
+          and pos_financial_review->>'originalConversionKey'=pos_conversion_key
+          and pos_financial_review->>'financialKey' is null
+          and pos_financial_review->>'requestHash' is null
+          and pos_financial_review->>'requestDigest' is null
+          and ((pos_financial_review->>'state'='cloud_preparing' and pos_financial_review->'terminalResolution'='null'::jsonb)
+            or (pos_financial_review->>'state'='cloud_closed_before_binding'
+              and pos_financial_review #>> '{terminalResolution,kind}'='cloud_closed_before_binding')))
         or (pos_financial_review->>'state' in ('cloud_active','cloud_closed_without_dispatch')
           and pos_financial_review->>'financialMode' = 'cloud'
           and pos_draft_status = 'prepared' and pos_conversion_status = 'reserved'
@@ -279,6 +293,34 @@ begin
     raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' using errcode = 'P0001';
   end if;
   if old.pos_financial_review_generation is not null
+     and old.pos_financial_review->>'state'='cloud_preparing'
+     and new.pos_financial_review->>'state' in ('cloud_active','cloud_closed_before_binding') then
+    -- Only the dedicated owner-authenticated SQL entry points below can
+    -- write these fields (no client UPDATE grants). Require an exact
+    -- monotone transition, preserving all order and generation identity.
+    if (to_jsonb(new)-array['public_order_code','pos_financial_review','updated_at'])
+       =(to_jsonb(old)-array['public_order_code','pos_financial_review','updated_at'])
+       and (
+         (new.pos_financial_review->>'state'='cloud_active'
+          and new.pos_financial_review = old.pos_financial_review||jsonb_build_object(
+            'state','cloud_active','financialKey',new.pos_financial_review->>'financialKey',
+            'requestHash',new.pos_financial_review->>'requestHash','requestDigest',new.pos_financial_review->>'requestDigest')
+          and new.pos_financial_review->>'financialKey'='ecommerce:'||old.id::text||':'||old.pos_financial_review_generation::text
+          and new.pos_financial_review->>'requestHash' ~ '^sha256:[0-9a-f]{64}$'
+          and new.pos_financial_review->>'requestDigest' ~ '^[0-9a-f]{64}$')
+         or (new.pos_financial_review->>'state'='cloud_closed_before_binding'
+          and new.pos_financial_review=old.pos_financial_review||jsonb_build_object(
+            'state','cloud_closed_before_binding','terminalResolution',jsonb_build_object(
+              'kind','cloud_closed_before_binding','generation',old.pos_financial_review_generation,
+              'attemptId',old.pos_conversion_attempt_id,'closedAt',now()))
+          and not exists(select 1 from public.pos_sales s where s.license_id=old.license_id
+            and (s.id=old.pos_conversion_sale_id or s.local_sale_id=old.pos_conversion_sale_id or s.ecommerce_order_id=old.id))
+          and not exists(select 1 from public.pos_financial_operations f where f.license_id=old.license_id
+            and f.canonical_request #>> '{sale,id}'=old.pos_conversion_sale_id))
+       ) then return new; end if;
+    raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' using errcode='P0001';
+  end if;
+  if old.pos_financial_review_generation is not null
      and old.pos_financial_review->>'state'='cloud_active'
      and new.pos_financial_review->>'state'='cloud_closed_without_dispatch' then
     v_proof:=private.pos_ecom_cloud_negative_proof_v1(old);
@@ -447,6 +489,7 @@ begin
     'cloudPositiveResolutionOperations', jsonb_build_array('sale.cashier_inventory'),
     'cloudPositiveResolutionRequiresReservedPreparing', true,
     'cloudActiveProtocolInstalled', true,
+    'cloudPreparationProtocolInstalled', true,
     'cloudActiveProtocolEnrolled', exists(select 1 from private.pos_ecom_cloud_authority_enrollment_v1 e where e.license_id=(v_auth->>'license_id')::uuid),
     'cloudSuccessorGeneration', false,
     'commercialContinuationEnabled', false);
@@ -767,8 +810,17 @@ begin
      or cardinality(string_to_array(v_definition,v_anchor))<>2 then
     raise exception 'POS_ECOM_CLOUD_SNAPSHOT_DEFINITION_DRIFT';
   end if;
-  execute replace(v_definition,v_anchor,v_anchor||$patch$
+  v_definition:=replace(v_definition,v_anchor,v_anchor||$patch$
   if v_order.pos_financial_review->>'financialMode'='cloud' then v_is_owner:=false; end if;$patch$);
+  if cardinality(string_to_array(v_definition,$anchor$    'posDraft', jsonb_strip_nulls($anchor$))<>2 then
+    raise exception 'POS_ECOM_CLOUD_SNAPSHOT_PROJECTION_DRIFT';
+  end if;
+  execute replace(v_definition,$anchor$    'posDraft', jsonb_strip_nulls($anchor$,$patch$
+    'cloudPreparationRequired', (
+      v_order.pos_financial_review->>'financialMode'='cloud'
+      or (v_order.pos_cloud_pristine and exists(select 1 from private.pos_ecom_cloud_authority_enrollment_v1 e where e.license_id=v_order.license_id))
+    ) is true,
+    'posDraft', jsonb_strip_nulls($patch$);
 end;
 $legacy_read$;
 
@@ -778,6 +830,141 @@ as $function$
   select encode(extensions.digest(convert_to(p_request::text,'UTF8'),'sha256'),'hex');
 $function$;
 revoke all on function private.pos_ecom_cloud_request_digest_v1(jsonb) from public,anon,authenticated,service_role;
+
+-- Legacy public claim must not win against a fresh enrolled order.
+-- Use the very same order row lock as the new preparation RPC. The
+-- internal authorized helper remains private for the atomic Cloud path.
+do $legacy_admission$
+declare
+  v_oid regprocedure:='public.ecommerce_admin_claim_pos_draft(text,text,text,text,uuid,text)'::regprocedure;
+  v_definition text:=pg_get_functiondef(v_oid);
+  v_anchor constant text:=$anchor$  return private.ecommerce_admin_claim_pos_draft_authorized_v1(v_auth, p_order_id, p_request_key);$anchor$;
+begin
+  if (select md5(prosrc) from pg_proc where oid=v_oid) is distinct from 'bfb50a0baf6bce628f070b97e30b6140'
+    or cardinality(string_to_array(v_definition,v_anchor))<>2 then
+    raise exception 'POS_ECOM_CLOUD_LEGACY_CLAIM_DEFINITION_DRIFT';
+  end if;
+  execute replace(v_definition,v_anchor,$patch$
+  perform 1 from public.ecommerce_orders o
+    where o.id=p_order_id and o.license_id=(v_auth->>'license_id')::uuid for update;
+  if exists(select 1 from public.ecommerce_orders o
+    join private.pos_ecom_cloud_authority_enrollment_v1 e on e.license_id=o.license_id
+    where o.id=p_order_id and o.license_id=(v_auth->>'license_id')::uuid and o.pos_cloud_pristine) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_PREPARATION_REQUIRED');
+  end if;
+$patch$||v_anchor);
+end;
+$legacy_admission$;
+
+-- Acquire early with no cash/FIN01 locks: there is no financial identity
+-- yet. A lost response can repeat the exact order+authenticated origin
+-- and recover the existing generation. No token exposure in legacy reads.
+create function public.ecommerce_prepare_pos_cloud_authority_v1(
+  p_license_key text,p_device_fingerprint text,p_security_token text,p_staff_session_token text,
+  p_order_id uuid
+) returns jsonb language plpgsql security definer set search_path=''
+as $function$
+declare
+  v_auth jsonb; v_context jsonb; v_order public.ecommerce_orders%rowtype;
+  v_license uuid; v_device uuid; v_actor text; v_generation uuid;
+  v_attempt text; v_draft text:='ecom-'||p_order_id::text;
+  v_key text:='ecommerce:'||p_order_id::text; v_token uuid; v_result jsonb;
+begin
+  v_auth:=private.ecommerce_pos_draft_authorize_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,'ecommerce_prepare_pos_cloud_authority_v1');
+  if coalesce((v_auth->>'success')::boolean,false) is false then return v_auth; end if;
+  v_context:=private.validate_pos_sync_context(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token);
+  v_license:=(v_context->>'license_id')::uuid; v_device:=(v_context->>'device_id')::uuid;
+  v_actor:=private.resolve_cash_actor_key(v_context);
+  if v_actor is null or v_device is null or v_actor is distinct from v_auth->>'actor_key'
+     or not exists(select 1 from private.pos_ecom_cloud_authority_enrollment_v1 e where e.license_id=v_license) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_AUTHORITY_DISABLED');
+  end if;
+  perform private.assert_cloud_sales_inventory_enabled(v_context);
+  perform private.assert_pos_permission(v_context,'pos');
+  select * into v_order from public.ecommerce_orders o where o.license_id=v_license and o.id=p_order_id for update;
+  if v_order.id is null then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND'); end if;
+  if v_order.pos_financial_review_generation is not null then
+    if v_order.pos_financial_review->>'state'='cloud_preparing'
+       and v_order.pos_financial_review->>'protectedByActorKey'=v_actor
+       and v_order.pos_financial_review->>'protectedByDeviceRef'=v_device::text then
+      return jsonb_build_object('success',true,'idempotent',true,'state','cloud_preparing',
+        'generation',v_order.pos_financial_review_generation,'attemptId',v_order.pos_conversion_attempt_id,
+        'claimToken',v_order.pos_claim_token,'orderId',v_order.id,'draftId',v_order.pos_draft_id,
+        'actorKey',v_actor,'deviceRef',v_device);
+    end if;
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+  if not v_order.pos_cloud_pristine or v_order.status is distinct from 'accepted'
+     or v_order.fulfillment_status is distinct from 'accepted'
+     or v_order.pos_draft_status is distinct from 'none'
+     or v_order.stock_reservation_status is distinct from 'reserved'
+     or v_order.stock_reservation_phase is distinct from 'fulfillment'
+     or v_order.fulfillment_hold_expires_at is null or v_order.fulfillment_hold_expires_at<=now()
+     or exists(select 1 from public.pos_financial_operations f where f.license_id=v_license
+       and f.canonical_request #>> '{sale,id}'=v_draft)
+     or exists(select 1 from public.pos_idempotency_keys k where k.license_id=v_license and k.idempotency_key=v_key)
+     or exists(select 1 from public.pos_sales s where s.license_id=v_license
+       and (s.id=v_draft or s.local_sale_id=v_draft or s.ecommerce_order_id=p_order_id)) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+  v_generation:=extensions.gen_random_uuid(); v_attempt:=extensions.gen_random_uuid()::text;
+  v_result:=private.ecommerce_admin_claim_pos_draft_authorized_v1(v_auth,p_order_id,'cloud-authority:'||v_generation::text);
+  if v_result->>'success' is distinct from 'true' then raise exception 'ECOMMERCE_POS_CLOUD_CLAIM_FAILED' using errcode='P0001'; end if;
+  select pos_claim_token into v_token from public.ecommerce_orders where id=p_order_id and license_id=v_license;
+  v_result:=private.ecommerce_admin_confirm_pos_draft_authorized_v1(v_auth,p_order_id,v_token,v_draft);
+  if v_result->>'success' is distinct from 'true' then raise exception 'ECOMMERCE_POS_CLOUD_PREPARE_FAILED' using errcode='P0001'; end if;
+  v_result:=private.ecommerce_begin_pos_conversion_authorized_v1(v_auth,p_order_id,v_token,v_draft,v_attempt,v_draft,v_key);
+  if v_result->>'success' is distinct from 'true' then raise exception 'ECOMMERCE_POS_CLOUD_BEGIN_FAILED' using errcode='P0001'; end if;
+  update public.ecommerce_orders set pos_financial_review_generation=v_generation,
+    pos_financial_review=jsonb_build_object('state','cloud_preparing','financialMode','cloud',
+      'freshCloudProtocol',true,'protectedAt',now(),'protectedByActorKey',v_actor,'protectedByDeviceRef',v_device,
+      'originalConversionAttemptId',v_attempt,'originalConversionSaleId',v_draft,'originalConversionKey',v_key,
+      'financialKey',null,'requestHash',null,'requestDigest',null,'terminalResolution',null)
+    where id=p_order_id and license_id=v_license;
+  return jsonb_build_object('success',true,'idempotent',false,'state','cloud_preparing',
+    'generation',v_generation,'attemptId',v_attempt,'claimToken',v_token,
+    'orderId',p_order_id,'draftId',v_draft,'actorKey',v_actor,'deviceRef',v_device);
+end;
+$function$;
+revoke all on function public.ecommerce_prepare_pos_cloud_authority_v1(text,text,text,text,uuid) from public,anon,authenticated,service_role;
+grant execute on function public.ecommerce_prepare_pos_cloud_authority_v1(text,text,text,text,uuid) to anon,authenticated,service_role;
+
+-- No K exists yet. The row lock is enough because the R2B guard denies
+-- every financial writer before binding and after this terminal state.
+create function public.ecommerce_close_pos_cloud_preparation_v1(
+  p_license_key text,p_device_fingerprint text,p_security_token text,p_staff_session_token text,
+  p_order_id uuid,p_generation uuid
+) returns jsonb language plpgsql security definer set search_path=''
+as $function$
+declare v_auth jsonb; v_order public.ecommerce_orders%rowtype;
+begin
+  v_auth:=private.ecommerce_pos_draft_authorize_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,'ecommerce_close_pos_cloud_preparation_v1');
+  if coalesce((v_auth->>'success')::boolean,false) is false then return v_auth; end if;
+  select * into v_order from public.ecommerce_orders o where o.license_id=(v_auth->>'license_id')::uuid and o.id=p_order_id for update;
+  if v_order.id is null then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND'); end if;
+  if v_order.pos_financial_review_generation is distinct from p_generation
+     or p_generation is null
+     or v_order.pos_financial_review->>'financialMode' is distinct from 'cloud'
+     or v_order.pos_financial_review->>'protectedByActorKey' is distinct from v_auth->>'actor_key'
+     or v_order.pos_financial_review->>'protectedByDeviceRef' is distinct from v_auth->>'device_id' then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+  if v_order.pos_financial_review->>'state'='cloud_closed_before_binding' then
+    return jsonb_build_object('success',true,'idempotent',true,'generation',p_generation,'state','cloud_closed_before_binding');
+  end if;
+  if v_order.pos_financial_review->>'state' is distinct from 'cloud_preparing' then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+  update public.ecommerce_orders set pos_financial_review=v_order.pos_financial_review||jsonb_build_object(
+    'state','cloud_closed_before_binding','terminalResolution',jsonb_build_object(
+      'kind','cloud_closed_before_binding','generation',p_generation,
+      'attemptId',v_order.pos_conversion_attempt_id,'closedAt',now()))
+    where id=p_order_id and license_id=v_order.license_id;
+  return jsonb_build_object('success',true,'idempotent',false,'generation',p_generation,'state','cloud_closed_before_binding');
+end;
+$function$;
+revoke all on function public.ecommerce_close_pos_cloud_preparation_v1(text,text,text,text,uuid,uuid) from public,anon,authenticated,service_role;
+grant execute on function public.ecommerce_close_pos_cloud_preparation_v1(text,text,text,text,uuid,uuid) to anon,authenticated,service_role;
 
 -- Explicit confirmation entry for a never-claimed fresh order. K/H are
 -- bound before any dispatch; H remains the existing FIN01 canonical hash.
@@ -838,6 +1025,25 @@ begin
     where o.license_id=v_license and o.id=p_order_id for update;
   if v_order.id is null then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND'); end if;
   if v_order.pos_financial_review_generation is not null then
+    if v_order.pos_financial_review->>'state'='cloud_preparing'
+       and p_financial_key=v_key||':'||v_order.pos_financial_review_generation::text
+       and v_order.pos_financial_review->>'protectedByActorKey'=v_actor
+       and v_order.pos_financial_review->>'protectedByDeviceRef'=v_device::text
+       and v_order.stock_reservation_status='reserved'
+       and v_order.stock_reservation_phase='fulfillment'
+       and v_order.fulfillment_hold_expires_at>now()
+       and (v_canonical #>> '{sale,total}')::numeric=v_order.total
+       and not exists(select 1 from public.pos_financial_operations f where f.license_id=v_license
+         and (f.idempotency_key=p_financial_key or f.canonical_request #>> '{sale,id}'=v_draft))
+       and not exists(select 1 from public.pos_idempotency_keys k where k.license_id=v_license and k.idempotency_key in (p_financial_key,v_key))
+       and not exists(select 1 from public.pos_sales s where s.license_id=v_license and
+         (s.id=v_draft or s.local_sale_id=v_draft or s.ecommerce_order_id=p_order_id)) then
+      update public.ecommerce_orders set pos_financial_review=v_order.pos_financial_review||jsonb_build_object(
+        'state','cloud_active','financialKey',p_financial_key,'requestHash',p_request_hash,'requestDigest',v_digest)
+        where id=p_order_id and license_id=v_license;
+      return jsonb_build_object('success',true,'idempotent',false,'generation',v_order.pos_financial_review_generation,
+        'attemptId',v_order.pos_conversion_attempt_id,'claimToken',v_order.pos_claim_token,'financialKey',p_financial_key);
+    end if;
     if v_order.pos_financial_review->>'state'='cloud_active'
        and v_order.pos_financial_review->>'financialKey'=p_financial_key
        and v_order.pos_financial_review->>'requestHash'=p_request_hash
