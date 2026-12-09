@@ -470,7 +470,7 @@ export const buildProcessedItemsAndDeductions = ({
                     ingredientId: batchUsage.ingredientId,
                     quantity: normalizedQty,
                     cost: unitCost,
-                    costSource: unitCost === null ? null : 'lot_at_sale',
+                    costSource: unitCost === null ? null : pharmacyCost && unitCost === 0 ? 'far_cost_zero_confirmed' : 'lot_at_sale',
                     expiryDate: batchUsage.expiryDate || null,
                     batchSku: batchUsage.batchSku || null
                 });
@@ -565,7 +565,7 @@ export const buildProcessedItemsAndDeductions = ({
                     quantity: toDeduct,
                     cost: recordedCost,
                     ...(pharmacyCost ? { costSource: recordedCost === null
-                        ? null : (usesCatalogCost ? 'catalog_at_sale' : 'lot_at_sale') } : {}),
+                        ? null : (recordedCost === 0 ? 'far_cost_zero_confirmed' : 'lot_at_sale') } : {}),
                     expiryDate: batch.expiryDate || null,
                     batchSku: batch.sku || null
                 });
