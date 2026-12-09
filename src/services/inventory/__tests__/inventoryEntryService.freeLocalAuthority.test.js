@@ -250,7 +250,7 @@ describe('inventoryEntryService FREE/local authority', () => {
         receivedAt: '2026-11-17T15:00:00.000Z', manufacturerBatchId: 'VI-LOT-B', expiryDate: '2028-01-31'
       } }
     });
-    expect(await db.table(STORES.PRODUCT_BATCHES).get(first.batch.id)).toMatchObject({ cost: 10, costSource: 'catalog_at_receipt' });
+    expect(await db.table(STORES.PRODUCT_BATCHES).get(first.batch.id)).toMatchObject({ cost: 10, costSource: 'far_cost_unknown' });
     expect(await db.table(STORES.PRODUCT_BATCHES).get(second.batch.id)).toMatchObject({ cost: 14, costSource: 'receipt' });
     expect((await db.table(STORES.MENU).get(product.id)).stock).toBe(37);
 
@@ -289,7 +289,7 @@ describe('inventoryEntryService FREE/local authority', () => {
     expect(storedBatches.find((batch) => batch.id === second.batch.id).stock).toBe(22);
     const persistedSale = await db.table(STORES.SALES).get(sale.id);
     expect(summarizeFinancialSales([persistedSale])).toMatchObject({
-      totalRevenue: 375, totalCost: 170, grossProfit: 205, hasMissingCosts: false
+      totalRevenue: 375, totalCost: 70, grossProfit: null, hasMissingCosts: true
     });
     expect(persistedSale.items.map((item) => [item.batchId, item.quantity]))
       .toEqual([[first.batch.id, 10], [second.batch.id, 5]]);
@@ -431,7 +431,7 @@ describe('inventoryEntryService FREE/local authority', () => {
     await db.table(STORES.MENU).put(product);
     const known = await addInventoryEntry({
       operationId: 'known-local-lot', productId: product.id, quantity: 1, baseQuantity: 1,
-      manufacturerBatchId: 'KNOWN', expiryDate: '2027-01-31'
+      unitCost: 10, manufacturerBatchId: 'KNOWN', expiryDate: '2027-01-31'
     });
     const zeroCost = await addInventoryEntry({
       operationId: 'unknown-local-lot', productId: product.id, quantity: 2, baseQuantity: 2,
@@ -451,10 +451,10 @@ describe('inventoryEntryService FREE/local authority', () => {
     };
     expect((await salesRepository.executeSaleTransaction(sale, allocation.batchesToDeduct)).success).toBe(true);
     const persisted = await db.table(STORES.SALES).get(sale.id);
-    expect(persisted.items[0]).toMatchObject({ cost: 5, inventoryCostTotal: 10, costCapturedAtSale: true,
-      batchesUsed: [{ cost: 10, costSource: 'lot_at_sale' }, { cost: 0, costSource: 'lot_at_sale' }] });
+    expect(persisted.items[0]).toMatchObject({ cost: null, inventoryCostTotal: null,
+      batchesUsed: [{ cost: 10, costSource: 'lot_at_sale' }, { cost: null, costSource: null }] });
     expect(summarizeFinancialSales([persisted], new Map([[product.id, 10]]))).toMatchObject({
-      totalRevenue: 50, hasMissingCosts: false, missingCostItems: 0, confirmedCost: 10
+      totalRevenue: 50, grossProfit: null, hasMissingCosts: true, missingCostItems: 2, confirmedCost: 0
     });
   });
 

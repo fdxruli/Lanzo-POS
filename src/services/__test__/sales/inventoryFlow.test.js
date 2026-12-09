@@ -52,9 +52,10 @@ describe('inventoryFlow committed stock', () => {
       batchManagement: { enabled: true, selectionStrategy: 'fifo' }
     };
     const itemsToProcess = [{ id: 'medicine', quantity: 1 }];
-    const batch = (cost, costSource = null) => ({
+    const batch = (cost, costSource = null, authority = undefined) => ({
       id: 'batch-1', productId: 'medicine', stock: 2, committedStock: 0,
-      isActive: true, status: 'active', cost, costSource
+      isActive: true, status: 'active', cost, costSource,
+      ...(authority ? { metadata: { farCostAuthorityV1: authority } } : {})
     });
     const options = {
       itemsToProcess,
@@ -63,16 +64,16 @@ describe('inventoryFlow committed stock', () => {
     };
 
     const known = buildProcessedItemsAndDeductions({
-      ...options, batchesMap: new Map([['medicine', [batch(0, 'receipt')] ]])
+      ...options, batchesMap: new Map([['medicine', [batch(0, 'far_cost_zero_confirmed', { state: 'zero_confirmed', unitCost: 0 })] ]])
     }).processedItems[0];
     const legacyZero = buildProcessedItemsAndDeductions({
-      ...options, batchesMap: new Map([['medicine', [batch(0)] ]])
+      ...options, batchesMap: new Map([['medicine', [batch(0, 'receipt')] ]])
     }).processedItems[0];
     const unknown = buildProcessedItemsAndDeductions({
       ...options, batchesMap: new Map([['medicine', [batch(undefined)] ]])
     }).processedItems[0];
 
-    expect(known).toMatchObject({ cost: 0, inventoryCostTotal: 0, batchesUsed: [{ cost: 0, costSource: 'lot_at_sale' }] });
+    expect(known).toMatchObject({ cost: 0, inventoryCostTotal: 0, batchesUsed: [{ cost: 0, costSource: 'far_cost_zero_confirmed' }] });
     expect(legacyZero).toMatchObject({ cost: null, inventoryCostTotal: null, batchesUsed: [{ cost: null, costSource: null }] });
     expect(unknown).toMatchObject({ cost: null, inventoryCostTotal: null, batchesUsed: [{ cost: null, costSource: null }] });
   });

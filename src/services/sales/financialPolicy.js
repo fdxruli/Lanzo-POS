@@ -57,6 +57,38 @@ const hasCapturedZeroCost = (item = {}) => {
     .includes(String(source || '').toLowerCase());
 };
 
+// inventoryCostTotal is written by the pharmacy inventory flow. Generic
+// reports and non-pharmacy snapshots retain their existing contract.
+const isPharmacyBatchCostSnapshot = (item = {}) => (
+  item.automaticPharmacyBatch === true || item.cloudPharmacyCostAuthorityV1 === true ||
+  ((Object.hasOwn(item, 'inventoryCostTotal') || Object.hasOwn(item, 'inventory_cost_total')) &&
+    Array.isArray(item.batchesUsed) && item.batchesUsed.length > 0)
+);
+
+const exactPhysicalNumber = (value) => (
+  typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : Number.NaN
+);
+const hasCompletePharmacyBatchCost = (item, amount) => {
+  const usages = item.batchesUsed;
+  if (!Array.isArray(usages) || !usages.length) return false;
+  let quantity = 0;
+  let total = Money.init(0);
+  for (const usage of usages) {
+    const units = exactPhysicalNumber(usage.quantity);
+    const cost = exactPhysicalNumber(usage.cost);
+    if (!usage.batchId || !Number.isFinite(units) || units <= 0 || !Number.isFinite(cost) || cost < 0 ||
+        (cost === 0 && usage.costSource !== 'far_cost_zero_confirmed')) return false;
+    quantity += units;
+    const movementCost = Money.multiply(cost, units);
+    // The Cloud total is the exact sum of persisted movement totals; the
+    // Local writer historically persists cent-rounded allocation totals.
+    total = Money.add(total, item.cloudPharmacyCostAuthorityV1 === true ? movementCost : movementCost.round(2));
+  }
+  const sold = exactPhysicalNumber(item.quantity ?? item.qty);
+  return Number.isFinite(sold) && sold > 0 && Math.abs(quantity - sold) <= 0.00001 &&
+    Math.abs(Money.toNumber(total) - amount) < 0.00001;
+};
+
 export const getLineCostSnapshot = (item = {}) => {
   const hasCapturedTotal = Object.hasOwn(item, 'inventoryCostTotal') || Object.hasOwn(item, 'inventory_cost_total');
   const rawValue = hasCapturedTotal
@@ -70,7 +102,9 @@ export const getLineCostSnapshot = (item = {}) => {
     isTotal: hasCapturedTotal,
     isKnown: Number.isFinite(amount) && amount >= 0 && (
       amount > 0 || hasExplicitTotal || (!hasCapturedTotal && hasCapturedZeroCost(item))
-    )
+    ) && (!isPharmacyBatchCostSnapshot(item) || (
+      hasCapturedTotal ? hasCompletePharmacyBatchCost(item, amount) : amount > 0
+    ))
   };
 };
 
@@ -361,7 +395,8 @@ export const createFinancialSalesAccumulator = (_productCostMap = new Map()) => 
     missingCostItems: Money.init(0),
     unknownRevenueAttributionSales: 0,
     unknownSaleRevenueSales: 0,
-    unknownSaleDiscountSales: 0
+    unknownSaleDiscountSales: 0,
+    incompletePharmacyCost: false
   };
 
   const add = (sales) => {
@@ -374,6 +409,9 @@ export const createFinancialSalesAccumulator = (_productCostMap = new Map()) => 
         ? Money.init(normalizeFinancialNumber(sale.subtotal))
         : items.reduce((sum, item) => Money.add(sum, getLineSubtotal(item)), Money.init(0));
       const financialSnapshot = getSaleFinancialSnapshot(sale);
+      if (items.some((item, index) => isPharmacyBatchCostSnapshot(item) && !financialSnapshot.lineCosts[index]?.isKnown)) {
+        totals.incompletePharmacyCost = true;
+      }
       const saleNet = financialSnapshot.revenue === null ? null : Money.init(financialSnapshot.revenue);
       const discountSnapshot = getSaleDiscountSnapshot(sale);
 
@@ -409,11 +447,19 @@ export const createFinancialSalesAccumulator = (_productCostMap = new Map()) => 
             saleNet
           );
           items.forEach((item, index) => {
-            if (!financialSnapshot.lineCosts[index]?.isKnown) {
-              totals.missingCostItems = Money.add(
-                totals.missingCostItems,
-                normalizeFinancialNumber(item.quantity ?? item.qty ?? 0)
-              );
+            const costSnapshot = financialSnapshot.lineCosts[index];
+            const quantity = normalizeFinancialNumber(item.quantity ?? item.qty ?? 0);
+            if (!costSnapshot?.isKnown) {
+              totals.missingCostItems = Money.add(totals.missingCostItems, quantity);
+            } else if (isPharmacyBatchCostSnapshot(item)) {
+              // A verified pharmacy cost is independent of revenue allocation.
+              // Keep the partial historical COGS without attributing revenue
+              // or calculating profit for the incomplete sale.
+              const lineCost = costSnapshot.isTotal
+                ? Money.init(costSnapshot.amount)
+                : Money.multiply(costSnapshot.amount, quantity);
+              totals.confirmedCost = Money.add(totals.confirmedCost, lineCost);
+              totals.totalCost = Money.add(totals.totalCost, lineCost);
             }
           });
         }
@@ -474,7 +520,7 @@ export const createFinancialSalesAccumulator = (_productCostMap = new Map()) => 
       unknownSaleDiscountSales: totals.unknownSaleDiscountSales,
       hasUnknownSaleDiscountEvidence: totals.unknownSaleDiscountSales > 0,
       totalCost,
-      grossProfit: totals.unknownSaleRevenueSales > 0
+      grossProfit: totals.unknownSaleRevenueSales > 0 || totals.incompletePharmacyCost
         ? null
         : Money.toNumber(Money.subtract(totalRevenue, totalCost)),
       confirmedRevenue,
@@ -489,7 +535,8 @@ export const createFinancialSalesAccumulator = (_productCostMap = new Map()) => 
       hasUnknownRevenueAttribution: totals.unknownRevenueAttributionSales > 0,
       unknownSaleRevenueSales: totals.unknownSaleRevenueSales,
       hasUnknownSaleRevenue: totals.unknownSaleRevenueSales > 0,
-      ...quality
+      ...quality,
+      ...(totals.incompletePharmacyCost ? { hasMissingCosts: true } : {})
     };
   };
   return { add, result };

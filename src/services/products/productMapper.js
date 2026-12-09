@@ -289,6 +289,14 @@ export const cloudProductToLocal = (product = {}, existing = null, overrides = {
   };
 };
 
+const withoutFarCostAuthority = (metadata = {}) => {
+  const result = { ...(metadata || {}) };
+  delete result.farCostAuthorityV1;
+  delete result.farCostLegacyInvalidatedV1;
+  delete result.farCostRequestV1;
+  return result;
+};
+
 export const batchToCloudPayload = (batch = {}) => ({
   id: batch.id,
   product_id: batch.productId || batch.product_id,
@@ -313,11 +321,19 @@ export const batchToCloudPayload = (batch = {}) => ({
   update_global_price: batch.updateGlobalPrice === true || batch.update_global_price === true,
   created_at: batch.createdAt || batch.created_at || nowIso(),
   updated_at: batch.updatedAt || batch.updated_at || nowIso(),
-  metadata: { ...(batch.metadata || {}), phase: PRODUCT_CLOUD_PHASE }
+  metadata: { ...withoutFarCostAuthority(batch.metadata), phase: PRODUCT_CLOUD_PHASE }
 });
 
 export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) => {
   const deletedAt = pick(batch, 'deleted_at', 'deletedAt', existing?.deletedAt || null);
+  let metadata = batch.metadata || existing?.metadata || {};
+  const previousAuthority = existing?.metadata?.farCostAuthorityV1;
+  if (previousAuthority && !batch.metadata?.farCostAuthorityV1) {
+    // Never carry known evidence across an old/full projection that omits it.
+    metadata = { ...metadata, farCostAuthorityV1: {
+      state: 'unknown', unitCost: null, hasAcquisitionHistory: previousAuthority.hasAcquisitionHistory !== false
+    } };
+  }
 
   return {
     ...existing,
@@ -328,6 +344,8 @@ export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) =
     stock: toNumber(batch.stock),
     ...projectCommittedStock(batch, existing),
     cost: toNumber(batch.cost),
+    ...(metadata.farCostAuthorityV1 ? { costSource: metadata.farCostAuthorityV1.state === 'unknown'
+      ? 'far_cost_unknown' : metadata.farCostAuthorityV1.state === 'zero_confirmed' ? 'far_cost_zero_confirmed' : 'receipt' } : {}),
     price: toNumber(batch.price),
     trackStock: batch.track_stock ?? batch.trackStock ?? true,
     isActive: deletedAt ? false : (batch.is_active ?? batch.isActive ?? true),
@@ -353,7 +371,7 @@ export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) =
     localMutationId: overrides.localMutationId ?? null,
     deletionPending: deletedAt ? false : (overrides.deletionPending ?? existing?.deletionPending ?? false),
     conflictReason: overrides.conflictReason ?? null,
-    metadata: batch.metadata || existing?.metadata || {}
+    metadata
   };
 };
 

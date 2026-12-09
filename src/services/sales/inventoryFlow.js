@@ -1,4 +1,5 @@
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
+import { readPharmacyLotCost } from '../inventory/pharmacyCostAuthority';
 import { getAvailableStock, getCommittedStock, normalizeStock } from '../db/utils';
 import { withUnifiedTimestamp, parseDateStrict, isBatchExpiredForSale } from '../../utils/dateUtils';
 import { getIngredientDefaultUnit, getRecipeIngredientId } from '../../utils/ingredientConfiguration';
@@ -245,6 +246,7 @@ const createInventoryReservation = (orderItem, quantityToDeduct, committedBatche
         quantity: normalizeStock(batch.quantity),
         cost: batch.cost ?? null,
         costSource: batch.costSource ?? null,
+        ...(batch.metadata?.farCostAuthorityV1 ? { metadata: { farCostAuthorityV1: batch.metadata.farCostAuthorityV1 } } : {}),
         expiryDate: batch.expiryDate || null,
         batchSku: batch.batchSku || null
     })),
@@ -460,13 +462,18 @@ export const buildProcessedItemsAndDeductions = ({
                     fromCommittedStock: true
                 });
 
-                const unitCost = normalizeRecordedCost(batchUsage.cost, batchUsage.costSource);
+                const currentLot = pharmacyCost
+                    ? (batchesMap.get(batchUsage.ingredientId) || []).find((batch) => batch.id === batchUsage.batchId)
+                    : null;
+                const unitCost = pharmacyCost
+                    ? (currentLot ? readPharmacyLotCost(currentLot) : null)
+                    : normalizeRecordedCost(batchUsage.cost, batchUsage.costSource);
                 itemBatchesUsed.push({
                     batchId: batchUsage.batchId,
                     ingredientId: batchUsage.ingredientId,
                     quantity: normalizedQty,
                     cost: unitCost,
-                    costSource: unitCost === null ? null : 'lot_at_sale',
+                    costSource: unitCost === null ? null : pharmacyCost && unitCost === 0 ? 'far_cost_zero_confirmed' : 'lot_at_sale',
                     expiryDate: batchUsage.expiryDate || null,
                     batchSku: batchUsage.batchSku || null
                 });
@@ -493,7 +500,7 @@ export const buildProcessedItemsAndDeductions = ({
                 image: null,
                 base64: null,
                 cost: missingInventoryCost ? null : calculatedAvgCost,
-                ...(pharmacyCost ? { inventoryCostTotal: missingInventoryCost ? null : itemTotalCost } : {}),
+                ...(pharmacyCost ? { inventoryCostTotal: missingInventoryCost ? null : itemTotalCost, costCapturedAtSale: !missingInventoryCost } : {}),
                 ...(!missingInventoryCost ? { costCapturedAtSale: true } : {}),
                 batchesUsed: itemBatchesUsed,
                 nonBatchIngredientsUsed,
@@ -550,7 +557,9 @@ export const buildProcessedItemsAndDeductions = ({
                 const usesCatalogCost = pharmacyCost && (batch.cost === null || batch.cost === undefined);
                 const cost = usesCatalogCost ? targetProduct?.cost : batch.cost;
                 const source = usesCatalogCost ? targetProduct?.costSource : batch.costSource;
-                const recordedCost = normalizeRecordedCost(cost, source);
+                const recordedCost = pharmacyCost
+                    ? readPharmacyLotCost(batch)
+                    : normalizeRecordedCost(cost, source);
                 if (recordedCost === null) missingInventoryCost = true;
 
                 itemBatchesUsed.push({
@@ -559,7 +568,7 @@ export const buildProcessedItemsAndDeductions = ({
                     quantity: toDeduct,
                     cost: recordedCost,
                     ...(pharmacyCost ? { costSource: recordedCost === null
-                        ? null : (usesCatalogCost ? 'catalog_at_sale' : 'lot_at_sale') } : {}),
+                        ? null : (recordedCost === 0 ? 'far_cost_zero_confirmed' : 'lot_at_sale') } : {}),
                     expiryDate: batch.expiryDate || null,
                     batchSku: batch.sku || null
                 });
@@ -615,7 +624,7 @@ export const buildProcessedItemsAndDeductions = ({
             image: null,
             base64: null,
             cost: missingInventoryCost ? null : calculatedAvgCost,
-            ...(pharmacyCost ? { inventoryCostTotal: missingInventoryCost ? null : itemTotalCost } : {}),
+            ...(pharmacyCost ? { inventoryCostTotal: missingInventoryCost ? null : itemTotalCost, costCapturedAtSale: !missingInventoryCost } : {}),
             ...(!missingInventoryCost ? { costCapturedAtSale: true } : {}),
             batchesUsed: itemBatchesUsed,
             nonBatchIngredientsUsed,
@@ -705,6 +714,7 @@ export const commitStock = async (items, deps = {}) => {
                                 quantity: commitQty,
                                 cost: batch.cost ?? null,
                                 costSource: batch.costSource ?? null,
+                                ...(batch.metadata?.farCostAuthorityV1 ? { metadata: { farCostAuthorityV1: batch.metadata.farCostAuthorityV1 } } : {}),
                                 expiryDate: batch.expiryDate || null,
                                 batchSku: batch.sku || null
                             });

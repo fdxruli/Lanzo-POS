@@ -2,6 +2,7 @@ import { bindActorTransaction } from '../auth/bindActorTransaction';
 import { db, STORES } from '../db/dexie';
 import { getCommittedStock, normalizeStock } from '../db/utils';
 import { cloudSaleToLocalSyncPatch, cloudSaleCreditBalancePatch } from './salesCloudMapper';
+import { projectCloudPharmacyCostAuthority } from '../inventory/pharmacyCostAuthority';
 import { getTableReservationProductQuantities } from '../sales/inventoryFlow';
 import { isRestaurantCloudTableShadow } from '../restaurant/restaurantCloudTableGuards';
 import { cloudSalePaymentSnapshot, normalizeCloudSalePaymentRows } from './salesCloudPaymentSnapshot';
@@ -259,6 +260,7 @@ const projectCommittedItem = (item, localLine, confirmedLine = true) => {
       laboratory_name_snapshot: 'laboratoryNameSnapshot',
       laboratory_snapshot_source: 'laboratorySnapshotSource'
     }),
+    ...projectCloudPharmacyCostAuthority(item, localLine, confirmedLine),
     ...(lineId ? { lineId } : {})
   };
 };
@@ -617,15 +619,32 @@ export const salesCloudLocalRepository = {
       }
       const saleIsCancelled = isCancelledCloudSale(sale);
 
-      // Preserve committed commercial/inventory fields, but refresh the payment
-      // projection so a normal Cloud pull repairs older snapshots too.
+      // Preserve committed commercial/inventory fields. A permission-limited
+      // receipt may initially omit costs; an authorized pull can supply the
+      // server's exact authority without replacing unrelated line fields.
       if (localSale.sourceMode === 'cloud_committed' && isCloudCommitted(sale) && !saleIsCancelled) {
-        if (salePayments.length > 0 || Object.hasOwn(sale, 'current_balance_due')) {
+        const authorityRows = new Map(saleItems
+          .filter(item => Object.hasOwn(item.metadata || {}, 'farCostLineAuthorityV1'))
+          .map(item => [cloudLineId(item), item]));
+        let costProjectionChanged = false;
+        const authoritativeItems = (localSale.items || []).map(line => {
+          const row = authorityRows.get(localLineId(line));
+          if (!row || (line.productId && row.product_id !== line.productId)
+            || Number(row.quantity) !== Number(line.quantity)) return line;
+          costProjectionChanged = true;
+          return {
+            ...line,
+            ...projectCloudPharmacyCostAuthority(row, line, true),
+            metadata: { ...(line.metadata || {}), farCostLineAuthorityV1: row.metadata.farCostLineAuthorityV1 }
+          };
+        });
+        if (salePayments.length > 0 || Object.hasOwn(sale, 'current_balance_due') || costProjectionChanged) {
           actorHandle?.assertCurrent?.();
           await transaction.table(STORES.SALES).update(localSaleId, {
             ...(Object.hasOwn(sale, 'current_balance_due') ? cloudSaleCreditBalancePatch(sale) : {}),
             cloudServerVersion: Number(sale.server_version || 0),
             ...(salePayments.length > 0 ? { payments: salePayments } : {}),
+            ...(costProjectionChanged ? { items: authoritativeItems } : {}),
             cash_session_id: sale.cash_session_id || localSale.cash_session_id || localSale.cashSessionId || null
           });
           actorHandle?.assertCurrent?.();

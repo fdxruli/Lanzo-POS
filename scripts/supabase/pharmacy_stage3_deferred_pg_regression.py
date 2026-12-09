@@ -12,7 +12,8 @@ from pathlib import Path
 LOY_00_3_ONLY = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports', '--loy-00-3-only']
 FINANCIAL_REPORTS = LOY_00_3_ONLY or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports']
 FAR_001 = FINANCIAL_REPORTS or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001']
-CURRENT_FINANCIAL = FAR_001 or sys.argv[1:] == ['--isolated-fixture', '--current-financial']
+FAR_COST_AUTHORITY_ONLY = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-cost-authority-only']
+CURRENT_FINANCIAL = FAR_COST_AUTHORITY_ONLY or FAR_001 or sys.argv[1:] == ['--isolated-fixture', '--current-financial']
 if sys.argv[1:] != ['--isolated-fixture'] and not CURRENT_FINANCIAL:
     raise SystemExit('Explicit --isolated-fixture required')
 C = 'lanzo-pharmacy-p0-' + uuid.uuid4().hex[:10]
@@ -120,6 +121,136 @@ try:
       s = (s.replace('lab-device-a','lab-device-b').replace('lab-device-token-a','lab-device-token-b')
            .replace('lab-admin-session','lab-staff-session'))
      return sql(s,False,user='authenticator')
+
+
+    if FAR_COST_AUTHORITY_ONLY:
+     # Reuse the PR338 real dispatcher, current financial overlay and pharmacy
+     # guards. No mocked checkout, cancellation or idempotency implementation.
+     sql((current_fixture/'far001-receipt-helpers.sql').read_text())
+     sql(next(Path('supabase/migrations').glob('*_far_001_pharmacy_receipt_authority.sql')).read_text())
+     sql("""CREATE OR REPLACE FUNCTION private.far001_financial_pharmacy(p_license_id uuid)
+       RETURNS boolean LANGUAGE sql STABLE SET search_path TO '' AS $far_cost_predicate$
+       SELECT EXISTS (SELECT 1 FROM public.business_profiles b WHERE b.license_id=p_license_id
+        AND 'farmacia'::public.business_category=ANY(b.business_type))
+       $far_cost_predicate$;""")
+     sql("UPDATE public.business_profiles SET business_type=ARRAY['farmacia'::public.business_category] WHERE license_id="+lit(L))
+     sql("INSERT INTO public.pos_products(id,license_id,name,name_key,price,cost,stock,track_stock,metadata,is_active,batch_management,expiration_mode,requires_prescription,prescription_type) VALUES "
+         "('far-cost-real',"+lit(L)+",'Cost QA','cost qa',10,4,0,true,'{\"pharmacy\":{\"kind\":\"medicine\",\"status\":\"confirmed\",\"fraction\":\"VI\"}}',true,'{\"enabled\":true}','STRICT',false,'otc');")
+     endpoints = "'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session'"
+     def receive(key, cost, declared=True):
+      data = {'pharmacyReceipt': {'version':1,'supplier':'Synthetic Supplier','documentType':'factura',
+             'documentReference':'QA-'+key,'receivedAt':'2026-11-18T00:00:00Z',
+             'manufacturerBatchId':key,'expiryDate':'2099-01-01'}}
+      if declared:
+       data['farCostRequestV1'] = {'state':'unknown' if cost is None else ('zero_confirmed' if cost==0 else 'positive'),
+                                   'reason':'Synthetic donation'}
+       # This conflicting client marker must be discarded by the server.
+       data['farCostAuthorityV1'] = {'state':'positive','unitCost':999}
+      params = endpoints+",p_product_id=>'far-cost-real',p_quantity=>4,p_base_quantity=>4,p_unit_cost=>"+('NULL' if cost is None else str(cost))
+      params += ",p_supplier=>'Synthetic Supplier',p_manufacturer_batch_id=>"+lit(key)+",p_expiry_date=>'2099-01-01',p_occurred_at=>'2026-11-18T00:00:00Z',p_idempotency_key=>"+lit(key)+",p_metadata=>"+lit(json.dumps(data))+"::jsonb"
+      result=sql("BEGIN; SET LOCAL ROLE anon; SELECT public.pos_receive_pharmacy_inventory_v1("+params+")->>'success'; COMMIT;",user='authenticator')
+      assert 'true' in result.stdout, result.stdout
+      return 'batch-entry-'+key
+     # A real legacy lot and sale precede the candidate migration.
+     old_batch=receive('far-cost-before',4,False)
+     old_req=request('far-cost-historical','far-cost-real',batch=old_batch,qty=1)
+     old_result=call(old_req)
+     assert old_result.returncode==0 and 'true' in old_result.stdout, old_result.stderr
+     old_sql="SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id)::text FROM public.pos_sale_items i WHERE sale_id='far-cost-historical'"
+     old_item=scalar(old_sql)
+     sql(Path('supabase/migrations/20261208234500_far_cost_authority_01.sql').read_text())
+     assert scalar(old_sql)==old_item
+     # Use complete public financial receipts, not merely the persisted item.
+     def response_json(reply):
+      assert reply.returncode==0, reply.stderr
+      result=next(json.loads(line) for line in reply.stdout.splitlines() if line.startswith('{'))
+      assert result.get('success') is True, result
+      return result
+     def assert_line(name, expected, qty=2):
+      sid=lit(name)
+      row=json.loads(scalar("SELECT jsonb_build_object('item',private.pos_sale_item_to_jsonb(i),'cogs',r.cogs) FROM public.pos_sale_items i CROSS JOIN LATERAL private.far001_report_line_cost(i) r WHERE i.sale_id="+sid))
+      assert row['cogs']==expected, row
+      item=row['item']
+      assert item['unit_cost']==(None if expected is None else expected/qty), item
+      assert item['metadata']['farCostLineAuthorityV1']['inventoryCostTotal']==expected, item
+      return item
+     cases_cost=[('positive',4,True,8),('zero',0,True,0),('unknown',None,True,None),('legacy-zero',0,False,None)]
+     for label,cost,declared,expected in cases_cost:
+      name='far-cost-real-'+label
+      batch=receive(name,cost,declared)
+      req=request(name+'-sale','far-cost-real',batch=batch)
+      req['items'][0]['metadata']={'farCostLineAuthorityV1':{'inventoryCostTotal':999}}
+      # Business date and original client timestamp are deliberately different
+      # from the server transaction timestamp, as with Store drafts.
+      req['sale']['created_at']='2026-11-18T00:00:00Z'
+      first=response_json(call(req,full_response=True))
+      item=assert_line(req['sale']['id'],expected)
+      assert first['items'][0]['unit_cost']==item['unit_cost'], first
+      assert first['items'][0]['metadata']['farCostLineAuthorityV1']==item['metadata']['farCostLineAuthorityV1'], first
+      movement=first['inventory_movements'][0]
+      assert movement.get('total_cost')==expected, movement
+      assert movement['metadata']['inventory_component']['unit_cost']==item['unit_cost'], movement
+      before=state(req['sale']['id'],'far-cost-real')
+      replay=response_json(call(req,full_response=True))
+      assert replay['items']==first['items'] and state(req['sale']['id'],'far-cost-real')==before, replay
+      cancel={'sale_id':req['sale']['id'],'reason':'Synthetic cancellation'}
+      response_json(call(cancel,op='sale.cancel',full_response=True))
+      reversed_state=state(req['sale']['id'],'far-cost-real')
+      response_json(call(cancel,op='sale.cancel',full_response=True))
+      assert state(req['sale']['id'],'far-cost-real')==reversed_state
+      reversal=json.loads(scalar("SELECT jsonb_build_object('total',total_cost,'state',metadata->'farCostAuthorityV1'->>'state') FROM public.pos_inventory_movements WHERE sale_id="+lit(req['sale']['id'])+" AND movement_type='return_in'"))
+      assert reversal['total']==expected, reversal
+      assert reversal['state']==('unknown' if expected is None else 'zero_confirmed' if expected==0 else 'positive'), reversal
+      assert assert_line(req['sale']['id'],expected)['metadata']['farCostLineAuthorityV1']==item['metadata']['farCostLineAuthorityV1']
+      print('FAR COST PUBLIC checkout/receipt/replay/cancellation',label,'PASS')
+     # A true multi-lot checkout through the public dispatcher, with two
+     # explicit physical lines (the current pharmacy cart contract).
+     multi_a=receive('far-cost-multi-a',4)
+     multi_b=receive('far-cost-multi-b',6)
+     multi=request('far-cost-multi-sale','far-cost-real',batch=multi_a,qty=4)
+     multi['items']=[request('far-cost-multi-line-a','far-cost-real',batch=multi_a)['items'][0],
+                     request('far-cost-multi-line-b','far-cost-real',batch=multi_b)['items'][0]]
+     reply=response_json(call(multi,full_response=True))
+     assert sorted(i['metadata']['farCostLineAuthorityV1']['inventoryCostTotal'] for i in reply['items'])==[8,12], reply
+     assert sum(m['total_cost'] for m in reply['inventory_movements'])==20, reply
+     # Layaway completion deliberately redacts its financial response. Check
+     # the persisted row and full authorized serializer, not a permission bypass.
+     sql("UPDATE public.plans SET features=features || '{\"cloud_layaways\":true}'::jsonb WHERE code='qa_real_lab';")
+     layaway_id='far-cost-layaway'
+     lay_batch=receive('far-cost-layaway-batch',0)
+     item={'product_id':'far-cost-real','product_name':'Cost QA','batch_id':lay_batch,
+           'quantity':2,'unit_price':10,'unit_cost':4,'line_subtotal':20,'line_total':20}
+     normalized=scalar("SELECT private.normalize_layaway_items_v1("+lit(json.dumps([item]))+"::jsonb,20)->'items'")
+     sql("INSERT INTO public.pos_layaways(id,license_id,total_amount,paid_amount,deadline,status,items,actor_key,actor_name)"
+         " VALUES ("+lit(layaway_id)+","+lit(L)+",20,20,now()+interval '1 day','ready',"
+         +lit(normalized)+"::jsonb,'admin:00000000-0000-0000-0000-0000000000aa','Synthetic cashier');"
+         " INSERT INTO public.pos_layaway_payments(id,license_id,layaway_id,payment_method,amount,actor_key,actor_name)"
+         " VALUES ("+lit(layaway_id+'-payment')+","+lit(L)+","+lit(layaway_id)
+         +",'cash',20,'admin:00000000-0000-0000-0000-0000000000aa','Synthetic cashier');")
+     sql("UPDATE public.pos_products SET committed_stock=2 WHERE id='far-cost-real';"
+         " UPDATE public.pos_product_batches SET committed_stock=2 WHERE id="+lit(lay_batch)+";"
+         " INSERT INTO public.pos_layaway_inventory_reservations"
+         " (id,license_id,layaway_id,item_index,product_id,batch_id,quantity,unit_cost,actor_key,actor_name)"
+         " VALUES ('far-cost-layaway-reservation',"+lit(L)+","+lit(layaway_id)+",1,'far-cost-real',"+lit(lay_batch)+",2,4,"
+         "'admin:00000000-0000-0000-0000-0000000000aa','Synthetic cashier');")
+     sale_id=layaway_id+'-sale'
+     lay_req={'layaway_id':layaway_id,'sale':{'id':sale_id,'total':20},'items':[item],
+              'payments':[{'id':sale_id+'-payment','method':'layaway_completed','amount':20}]}
+     lay_reply=response_json(call(lay_req,op='sale.layaway_complete',full_response=True))
+     assert_line(sale_id,0)
+     assert all('unit_cost' not in i and 'metadata' not in i for i in lay_reply.get('items',[])), lay_reply
+     lay_state=state(sale_id,'far-cost-real')
+     response_json(call(lay_req,op='sale.layaway_complete',full_response=True))
+     assert state(sale_id,'far-cost-real')==lay_state
+     print('FAR COST PUBLIC multi-lot, layaway consumption and permission-limited replay PASS')
+     assert scalar(old_sql)==old_item
+     # The existing layaway allowlist intentionally omits all financial cost
+     # fields; no permission expansion is permitted. The authorized sale
+     # serializer retains the evidence for reconstruction.
+     limited=json.loads(scalar("SELECT private.financial_sale_item_allowlist_v2(private.pos_sale_item_to_jsonb(i)) FROM public.pos_sale_items i WHERE sale_id='far-cost-real-zero-sale'"))
+     assert 'unit_cost' not in limited and 'metadata' not in limited, limited
+     print('FAR COST PUBLIC receipt projection: restricted allowlist and immutable historical line PASS')
+     sys.exit(0)
 
     sql("INSERT INTO public.pos_customers(id,license_id,name,credit_limit) VALUES ('lab-p0-customer','00000000-0000-0000-0000-000000000001','Synthetic customer',200);")
     cases=[('ordinary_6b','common',False,None,None,None),('ordinary_credit','common',False,None,None,None),('pharmacy_null_flags','null_flags',True,None,None,None),('common','common',False,None,None,None),('common_batch','batch',False,None,'batch-batch',None),('pharmacy_other','other',True,None,None,None),('otc','otc',True,None,None,None),('antibiotic','ab',True,'valid','ab-batch',None),('fraction_iv','iv',True,'valid','iv-batch',None),('missing_rx','ab',True,None,'ab-batch','PHARMACY_PRESCRIPTION_REQUIRED'),('missing_batch','ab',True,'valid',None,'PHARMACY_DISPENSATION_BATCH_REQUIRED'),('wrong_batch','ab',True,'valid','iv-batch','CLOUD_BATCH_NOT_AVAILABLE'),('excess','ab',True,'excess','ab-batch','PHARMACY_PRESCRIPTION_BALANCE_EXCEEDED'),('I','I',True,'valid','I-batch','CLOUD_PRODUCT_NOT_AVAILABLE'),('II','II',True,'valid','II-batch','CLOUD_PRODUCT_NOT_AVAILABLE'),('III','III',True,'valid','III-batch','CLOUD_PRODUCT_NOT_AVAILABLE'),('no_stamp','ab',True,'no_stamp','ab-batch','PHARMACY_PRESCRIPTION_STAMP_REQUIRED'),('no_retention','ab',True,'no_retention','ab-batch','PHARMACY_PRESCRIPTION_RETENTION_REQUIRED'),('expired','ab',True,'expired','ab-batch','PHARMACY_PRESCRIPTION_EXPIRED_OR_QUANTITY_INVALID'),('doctor_missing','ab',True,'doctor_missing','ab-batch','PHARMACY_PRESCRIPTION_FIELDS_INVALID')]

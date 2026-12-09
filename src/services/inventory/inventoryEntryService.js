@@ -9,6 +9,7 @@ import { getPharmacyClassification, isSpecialPharmacyProduct } from '../../utils
 import { isBatchArchived } from '../products/batchStatus';
 import { PRODUCT_CLOUD_SYNC_BADGE_STATUS, resolveProductCloudSyncBadge } from '../products/productConstants';
 import { canAddInventoryEntry, hasInventoryRecipe } from './inventoryEntryEligibility';
+import { FAR_COST_AUTHORITY, resolvePharmacyReceiptCost, derivePharmacyLotAuthority } from './pharmacyCostAuthority';
 import {
   actorOriginFromHandle,
   assertProductInventoryMutationCurrent,
@@ -215,6 +216,21 @@ export const addInventoryEntry = async ({
     if (hasInventoryRecipe(product)) throw domainError('RECIPE_INVENTORY_ENTRY_NOT_ALLOWED');
 
     const pharmacyMedicine = isPharmacyMedicine(product);
+    const pharmacyCostEntry = getPharmacyClassification(product).recorded && usesBatches(product);
+    let receiptCost = null;
+    if (pharmacyCostEntry) {
+      if (unitCost !== null && unitCost !== undefined && (
+        !['number', 'string'].includes(typeof unitCost) || String(unitCost).trim() === '' ||
+        !Number.isFinite(Number(unitCost)) || Number(unitCost) < 0
+      )) {
+        throw domainError('PHARMACY_COST_EVIDENCE_INVALID');
+      }
+      try {
+        receiptCost = resolvePharmacyReceiptCost(entry);
+      } catch {
+        throw domainError('PHARMACY_COST_EVIDENCE_INVALID');
+      }
+    }
     if (pharmacyMedicine) {
       const classification = getPharmacyClassification(product);
       if (classification.status !== 'confirmed') throw domainError('PHARMACY_CLASSIFICATION_REQUIRED');
@@ -278,6 +294,7 @@ export const addInventoryEntry = async ({
 
     const timestamp = nowIso();
     let target = null;
+    let newTarget = false;
     let parent = product;
     let previousStock = asNumber(product.stock, 0);
     let newStock = previousStock + normalizedBaseQuantity;
@@ -309,6 +326,7 @@ export const addInventoryEntry = async ({
           );
         }
         target = makeNewBatch({ product, operationId: resolvedOperationId, entry, timestamp });
+        newTarget = true;
       }
       if (pharmacyMedicine) {
         if (isBatchArchived(target)) {
@@ -333,12 +351,17 @@ export const addInventoryEntry = async ({
       }
 
       const previousBatchStock = asNumber(target.stock, 0);
+      const lotAuthority = receiptCost ? derivePharmacyLotAuthority(newTarget ? null : target, receiptCost) : null;
       const updatedBatch = {
         ...target,
         stock: previousBatchStock + normalizedBaseQuantity,
         cost: entry.unitCost ?? target.cost ?? product.cost ?? null,
         costSource: entry.unitCost !== null ? 'receipt' : target.costSource
           ?? ((target.cost ?? null) === null && product.cost > 0 ? 'catalog_at_receipt' : null),
+        ...(lotAuthority ? {
+          costSource: lotAuthority.state === 'unknown' ? 'far_cost_unknown' : lotAuthority.state === 'zero_confirmed' ? 'far_cost_zero_confirmed' : 'receipt',
+          metadata: { ...(target.metadata || {}), [FAR_COST_AUTHORITY]: lotAuthority }
+        } : {}),
         supplier: entry.supplier || target.supplier || null,
         isActive: true,
         status: 'active',
@@ -392,7 +415,8 @@ export const addInventoryEntry = async ({
     await eventTable.put({
       id: eventId, type: 'INVENTORY_ENTRY', operationId: resolvedOperationId, productId: product.id,
       batchId: entry.batchId, delta: normalizedBaseQuantity, previousStock, newStock: result.newStock,
-      timestamp, occurredAt: entry.occurredAt, entryKind, metadata: entry.metadata,
+      timestamp, occurredAt: entry.occurredAt, entryKind,
+      metadata: receiptCost && !cloudConfirmation ? { ...entry.metadata, [FAR_COST_AUTHORITY]: receiptCost } : entry.metadata,
       supplier: entry.supplier, manufacturerBatchId: target?.manufacturerBatchId || null,
       expiryDate: target?.expiryDate || null, licenseKey: resolvedLicenseKey,
       laboratoryIdSnapshot: laboratoryId,
@@ -518,6 +542,7 @@ export const inventoryEntryErrors = Object.freeze({
   PHARMACY_CLASSIFICATION_REQUIRED: 'Confirma la clasificación sanitaria antes de recibir este medicamento.',
   PHARMACY_SPECIAL_RECEIPT_NOT_AVAILABLE: 'Los medicamentos de fracciones I–III requieren un procedimiento de control especial no disponible en esta recepción.',
   PHARMACY_BATCHES_REQUIRED: 'Activa el control por lotes del medicamento antes de recibir existencias.',
+  PHARMACY_COST_EVIDENCE_INVALID: 'El costo cero requiere motivo, proveedor y referencia del comprobante. Verifica el importe.',
   PHARMACY_PROVENANCE_REQUIRED: 'Registra el proveedor, tipo y referencia del comprobante.',
   PHARMACY_RECEIPT_BATCH_MISMATCH: 'El lote de fabricante, la caducidad y la fecha de recepción deben coincidir con el comprobante.',
   PHARMACY_BATCH_IDENTITY_REQUIRED: 'Registra un lote de fabricante y una caducidad válidos.',

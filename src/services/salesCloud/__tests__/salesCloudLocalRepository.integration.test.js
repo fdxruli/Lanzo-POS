@@ -97,6 +97,31 @@ afterEach(async () => {
 });
 
 describe('Confirmed Cloud checkout projection', () => {
+  it.each([40, 0, null])('recovers pharmacy cost %s from an authorized pull after a limited Store receipt', async (cost) => {
+    const { responsePayload } = makeFixture({ payments: qa10Payments });
+    const { sale } = responsePayload.children[0];
+    const storeSale = { ...sale, sales_channel: 'ecommerce', ecommerce_order_id: 'order-qa', server_version: 1 };
+    const line = { id: 'far-line', sale_id: sale.id, product_id: 'med-qa', quantity: 2, unit_price: 100, line_total: 200, batch_id: 'lot-qa' };
+    const draft = { id: sale.local_sale_id, items: [{ lineId: line.id, productId: line.product_id, quantity: 2, automaticPharmacyBatch: true, inventoryCostTotal: 999, cost: 999 }] };
+    const limited = await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({ localSale: draft, response: { sale: storeSale, items: [line] } });
+    expect(limited.items[0]).toMatchObject({ cost: null, inventoryCostTotal: null, costCapturedAtSale: false });
+    const total = cost === null ? null : 2 * cost;
+    const evidence = { inventoryCostTotal: total, batchesUsed: [{ batchId: 'lot-qa', quantity: 2, cost,
+      costSource: cost === 0 ? 'far_cost_zero_confirmed' : cost === null ? null : 'lot_at_sale' }] };
+    const authorizedLine = { ...line, unit_cost: cost, metadata: { farCostLineAuthorityV1: evidence } };
+    const payload = { sales: [{ ...storeSale, server_version: 2 }], items: [authorizedLine] };
+    await salesCloudLocalRepository.applyCloudSalesPayload(payload);
+    const restored = await runtime.database.table('sales').get(sale.local_sale_id);
+    expect(restored.items[0]).toMatchObject({ cost, inventoryCostTotal: total, costCapturedAtSale: cost !== null,
+      batchesUsed: evidence.batchesUsed, price: 100, quantity: 2 });
+    const cache = await runtime.database.table('sync_cache').get('cloud_sale:'+sale.id);
+    expect(cache.value.items[0].metadata.farCostLineAuthorityV1).toEqual(evidence);
+    // Reconstruct on a fresh device without the original draft.
+    await runtime.database.table('sales').delete(sale.local_sale_id);
+    const fresh = await salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({ response: { sale: payload.sales[0], items: [authorizedLine] } });
+    expect(fresh.items[0]).toMatchObject({ cost, inventoryCostTotal: total, batchesUsed: evidence.batchesUsed });
+  });
+
   it('abandona una apertura tardía sin escribir en el negocio sustituto', async () => {
     const original = runtime.database;
     const replacement = new Dexie(`sales-cloud-replacement-${crypto.randomUUID()}`);
