@@ -200,7 +200,7 @@ try {
     "'serviceHelper',has_function_privilege('service_role','private.pos_ecom_assert_no_protected_sale_v1(uuid,text,text,text,text,jsonb)','EXECUTE')," +
     "'rls',(select relrowsecurity from pg_class where oid='public.ecommerce_orders'::regclass)," +
     "'anonOrderSelect',has_table_privilege('anon','public.ecommerce_orders','SELECT')," +
-    "'safePaths',(select count(*)=2 from pg_proc where oid in ('public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)'::regprocedure,'public.ecommerce_pos_financial_review_capabilities_v1(text,text,text,text)'::regprocedure) and prosecdef and proconfig @> array['search_path=""']))::text");
+    "'safePaths',(select count(*)=2 from pg_proc where oid in ('public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)'::regprocedure,'public.ecommerce_pos_financial_review_capabilities_v1(text,text,text,text)'::regprocedure) and prosecdef and proconfig @> array['search_path=' || chr(34) || chr(34)]))::text");
   assert.deepEqual(perms, { anonProtect: true, anonCapabilities: true, anonHelper: false, authenticatedHelper: false, serviceHelper: false, rls: true, anonOrderSelect: false, safePaths: true });
   evidence.permissions = perms;
 
