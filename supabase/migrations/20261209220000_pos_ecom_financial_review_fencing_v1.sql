@@ -1,24 +1,40 @@
 begin;
 
 -- POS-ECOM-RECOVERY-PR-A / A1 protection and positive Cloud resolution checkpoint.
--- No historical backfill, no new payment admission, no negative terminal release.
--- A generation here is a server-issued HOLD, not authority to dispatch.
+-- Historical holds and a disabled-by-default, fresh-order-only Cloud protocol.
+-- No historical backfill, no successor generation admission, no Local exclusion.
 set local lock_timeout = '5s';
 
 alter table public.ecommerce_orders
   add column pos_financial_review_generation uuid,
   add column pos_financial_review jsonb,
+  add column pos_cloud_pristine boolean not null default false,
   add constraint ecommerce_orders_financial_review_v1_check check (
     (pos_financial_review_generation is null and pos_financial_review is null)
     or (pos_financial_review_generation is not null and (
       jsonb_typeof(pos_financial_review) = 'object'
-      and pos_financial_review->>'financialMode' = 'unknown'
+      and pos_financial_review->>'financialMode' in ('unknown','cloud')
       and nullif(pos_financial_review->>'protectedByActorKey', '') is not null
       and nullif(pos_financial_review->>'protectedByDeviceRef', '') is not null
       and nullif(pos_financial_review->>'protectedAt', '') is not null
       and (
         (pos_financial_review->>'state' = 'review_protected'
+          and pos_financial_review->>'financialMode' = 'unknown'
           and pos_financial_review->'terminalResolution' = 'null'::jsonb)
+        or (pos_financial_review->>'state' in ('cloud_active','cloud_closed_without_dispatch')
+          and pos_financial_review->>'financialMode' = 'cloud'
+          and pos_draft_status = 'prepared' and pos_conversion_status = 'reserved'
+          and status = 'accepted' and converted_sale_id is null
+          and nullif(pos_financial_review->>'financialKey','') is not null
+          and pos_financial_review->>'requestHash' ~ '^sha256:[0-9a-f]{64}$'
+          and pos_financial_review->>'requestDigest' ~ '^[0-9a-f]{64}$'
+          and pos_financial_review->>'originalConversionAttemptId' = pos_conversion_attempt_id
+          and pos_financial_review->>'originalConversionSaleId' = pos_conversion_sale_id
+          and pos_financial_review->>'originalConversionKey' = pos_conversion_key
+          and ((pos_financial_review->>'state' = 'cloud_active'
+            and pos_financial_review->'terminalResolution' = 'null'::jsonb)
+            or (pos_financial_review->>'state' = 'cloud_closed_without_dispatch'
+              and pos_financial_review #>> '{terminalResolution,kind}' = 'cloud_closed_without_dispatch')))
         or (pos_financial_review->>'state' = 'cloud_sale_confirmed'
           and jsonb_typeof(pos_financial_review->'terminalResolution') = 'object'
           and pos_financial_review #>> '{terminalResolution,kind}' = 'cloud_sale_confirmed'
@@ -37,6 +53,88 @@ create index ix_ecommerce_orders_license_pos_draft_id_review_v1
 create index ix_ecommerce_orders_license_pos_conversion_sale_id_review_v1
   on public.ecommerce_orders(license_id, pos_conversion_sale_id) where pos_conversion_sale_id is not null;
 
+-- No license is enrolled by this migration. This private admission switch
+-- is not a client feature flag; an explicit future rollout must establish
+-- Local/legacy compatibility before enrolling any production license.
+create table private.pos_ecom_cloud_authority_enrollment_v1 (
+  license_id uuid primary key references public.licenses(id),
+  enrolled_at timestamptz not null default now()
+);
+alter table private.pos_ecom_cloud_authority_enrollment_v1 enable row level security;
+revoke all on private.pos_ecom_cloud_authority_enrollment_v1 from public,anon,authenticated,service_role;
+
+-- Ephemeral server-owned authorization, analogous to the FIN01 v2
+-- admission context. No financial outcomes, no second ledger. No order FK:
+-- inserting the context must not acquire an order lock before FIN01/cash.
+create table private.pos_ecom_cloud_dispatch_context_v1 (
+  transaction_id xid8 not null,
+  license_id uuid not null,
+  order_id uuid not null,
+  generation uuid not null,
+  actor_key text not null,
+  device_id uuid not null,
+  financial_key text not null,
+  request_hash text not null,
+  primary key (transaction_id,license_id,order_id)
+);
+alter table private.pos_ecom_cloud_dispatch_context_v1 enable row level security;
+revoke all on private.pos_ecom_cloud_dispatch_context_v1 from public,anon,authenticated,service_role;
+
+-- Sticky provenance: only orders inserted after installation and never
+-- previously acquired by POS are eligible. A released legacy claim cannot
+-- turn an order pristine again. Existing rows default false; no backfill.
+create function private.pos_ecom_cloud_pristine_guard_v1() returns trigger
+language plpgsql set search_path = ''
+as $function$
+begin
+  new.pos_cloud_pristine :=
+    (case when tg_op='INSERT' then true else old.pos_cloud_pristine end)
+    and new.pos_draft_status='none'
+    and coalesce(new.pos_conversion_status,'idle')='idle'
+    and new.pos_claim_token is null and new.pos_claimed_at is null
+    and new.pos_draft_id is null and new.pos_conversion_attempt_id is null
+    and new.pos_conversion_sale_id is null and new.pos_conversion_key is null
+    and new.converted_sale_id is null and new.pos_financial_review_generation is null;
+  return new;
+end;
+$function$;
+revoke all on function private.pos_ecom_cloud_pristine_guard_v1() from public,anon,authenticated,service_role;
+create trigger ab_pos_ecom_cloud_pristine_guard_v1 before insert or update
+  on public.ecommerce_orders for each row execute function private.pos_ecom_cloud_pristine_guard_v1();
+
+-- Positive evidence and negative closure use separate predicates.
+-- The latter is valid ONLY for this exclusively enrolled fresh protocol.
+-- Holding the same order row excludes even a not-yet-inserted FIN01 writer.
+create function private.pos_ecom_cloud_negative_proof_v1(p_order public.ecommerce_orders)
+returns jsonb language plpgsql stable set search_path = ''
+as $function$
+begin
+  if p_order.pos_financial_review_generation is null
+     or p_order.pos_financial_review->>'state' is distinct from 'cloud_active'
+     or p_order.pos_financial_review->>'financialMode' is distinct from 'cloud'
+     or p_order.pos_financial_review->>'freshCloudProtocol' is distinct from 'true'
+     or exists(select 1 from public.pos_financial_operations f
+       where f.license_id=p_order.license_id and (
+         f.idempotency_key=p_order.pos_financial_review->>'financialKey'
+         or (f.operation_type in ('sale.cashier','sale.cashier_inventory','sale.credit')
+           and f.canonical_request #>> '{sale,id}'=p_order.pos_conversion_sale_id)))
+     or exists(select 1 from public.pos_sales s where s.license_id=p_order.license_id
+       and (s.id=p_order.pos_conversion_sale_id or s.local_sale_id=p_order.pos_conversion_sale_id
+         or s.ecommerce_order_id=p_order.id))
+     or exists(select 1 from public.pos_idempotency_keys k where k.license_id=p_order.license_id
+       and k.idempotency_key in (p_order.pos_conversion_key,p_order.pos_financial_review->>'financialKey')) then
+    return null;
+  end if;
+  return jsonb_build_object('kind','cloud_closed_without_dispatch',
+    'generation',p_order.pos_financial_review_generation,
+    'financialKey',p_order.pos_financial_review->>'financialKey',
+    'requestHash',p_order.pos_financial_review->>'requestHash',
+    'saleId',p_order.pos_conversion_sale_id,'attemptId',p_order.pos_conversion_attempt_id,
+    'closedAt',now());
+end;
+$function$;
+revoke all on function private.pos_ecom_cloud_negative_proof_v1(public.ecommerce_orders) from public,anon,authenticated,service_role;
+
 -- Only positive proof, never infer non-dispatch from a missing row.
 -- The caller locks K/FIN01, then order, then the already committed sale.
 -- The defensive trigger repeats the same proof against the persisted rows;
@@ -51,7 +149,10 @@ declare
   v_sale public.pos_sales%rowtype;
 begin
   if p_order.pos_financial_review_generation is null
-     or p_order.pos_financial_review->>'state' is distinct from 'review_protected'
+     or p_order.pos_financial_review->>'state' not in ('review_protected','cloud_active')
+     or (p_order.pos_financial_review->>'state'='cloud_active' and
+       (p_order.pos_financial_review->>'financialKey' is distinct from p_financial_key
+        or p_order.pos_financial_review->>'requestHash' is distinct from p_request_hash))
      or p_order.status is distinct from 'accepted'
      or p_order.pos_conversion_status is distinct from 'reserved'
      or p_order.pos_draft_status is distinct from 'prepared'
@@ -146,7 +247,7 @@ begin
     return old;
   end if;
   if old.pos_financial_review_generation is not null
-     and old.pos_financial_review->>'state' = 'review_protected'
+     and old.pos_financial_review->>'state' in ('review_protected','cloud_active')
      and new.pos_financial_review->>'state' = 'cloud_sale_confirmed' then
     v_proof := private.pos_ecom_review_cloud_proof_v1(old,
       new.pos_financial_review #>> '{terminalResolution,financialKey}',
@@ -169,6 +270,19 @@ begin
       return new;
     end if;
     raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' using errcode = 'P0001';
+  end if;
+  if old.pos_financial_review_generation is not null
+     and old.pos_financial_review->>'state'='cloud_active'
+     and new.pos_financial_review->>'state'='cloud_closed_without_dispatch' then
+    v_proof:=private.pos_ecom_cloud_negative_proof_v1(old);
+    if v_proof is not null
+       and new.pos_financial_review=old.pos_financial_review||
+         jsonb_build_object('state','cloud_closed_without_dispatch','terminalResolution',v_proof)
+       and (to_jsonb(new)-array['public_order_code','pos_financial_review','updated_at'])
+         =(to_jsonb(old)-array['public_order_code','pos_financial_review','updated_at']) then
+      return new;
+    end if;
+    raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' using errcode='P0001';
   end if;
   if old.pos_financial_review_generation is not null and
     row(
@@ -252,7 +366,8 @@ begin
   end if;
 
   if v_order.pos_financial_review_generation is not null then
-    if v_order.pos_financial_review->>'protectedByActorKey' is distinct from v_actor
+    if v_order.pos_financial_review->>'financialMode' is distinct from 'unknown' or
+       v_order.pos_financial_review->>'protectedByActorKey' is distinct from v_actor
        or v_order.pos_financial_review->>'protectedByDeviceRef' is distinct from v_device then
       return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
     end if;
@@ -324,6 +439,9 @@ begin
     'terminalResolution', false, 'cloudPositiveResolution', true,
     'cloudPositiveResolutionOperations', jsonb_build_array('sale.cashier_inventory'),
     'cloudPositiveResolutionRequiresReservedPreparing', true,
+    'cloudActiveProtocolInstalled', true,
+    'cloudActiveProtocolEnrolled', exists(select 1 from private.pos_ecom_cloud_authority_enrollment_v1 e where e.license_id=(v_auth->>'license_id')::uuid),
+    'cloudSuccessorGeneration', false,
     'commercialContinuationEnabled', false);
 end;
 $function$;
@@ -381,7 +499,8 @@ $lifecycle$;
 -- order-locked lifecycle path and never changes the receipt APIs.
 create function private.pos_ecom_assert_no_protected_sale_v1(
   p_license_id uuid, p_sale_id text, p_local_sale_id text,
-  p_financial_key text, p_ecommerce_order_id text, p_sale jsonb
+  p_financial_key text, p_ecommerce_order_id text, p_sale jsonb,
+  p_actor_key text, p_device_id uuid, p_operation_type text
 ) returns void
 language plpgsql set search_path = ''
 as $function$
@@ -401,7 +520,7 @@ begin
     substring(lower(p_sale->'metadata'->>'idempotencyKey') from '^ecommerce:' || v_uuid_pattern || '$')::uuid
   ];
   for v_order in
-    select o.id, o.pos_financial_review_generation
+    select o.*
       from public.ecommerce_orders o
      where o.license_id = p_license_id and (
        o.id = any(v_order_ids)
@@ -415,6 +534,35 @@ begin
      for update
   loop
     if v_order.pos_financial_review_generation is not null then
+      -- Only the dedicated server wrapper can establish an admission in
+      -- this transaction. FIN01 has already reserved its real internal key.
+      -- 6C re-enters 6B with the exact derived cashier_core suffix.
+      if v_order.pos_financial_review->>'state'='cloud_active'
+         and v_order.pos_financial_review->>'financialMode'='cloud'
+         and p_operation_type='sale.cashier_inventory'
+         and p_sale_id=v_order.pos_conversion_sale_id
+         and p_local_sale_id=v_order.pos_conversion_sale_id
+         and p_ecommerce_order_id=v_order.id::text
+         and p_sale->>'sales_channel'='ecommerce'
+         and p_sale->'metadata'->>'ecommerceConversionKey'=v_order.pos_conversion_key
+         and p_sale->'metadata'->>'cloudAuthorityGeneration'=v_order.pos_financial_review_generation::text
+         and p_actor_key=v_order.pos_financial_review->>'protectedByActorKey'
+         and p_device_id::text=v_order.pos_financial_review->>'protectedByDeviceRef'
+         and exists(select 1 from private.pos_ecom_cloud_dispatch_context_v1 c
+           join public.pos_financial_operations f on f.license_id=c.license_id
+             and f.idempotency_key=c.financial_key and f.request_hash=c.request_hash
+           where c.transaction_id=pg_current_xact_id()
+             and c.license_id=p_license_id and c.order_id=v_order.id
+             and c.generation=v_order.pos_financial_review_generation
+             and c.actor_key=p_actor_key and c.device_id=p_device_id
+             and c.financial_key=v_order.pos_financial_review->>'financialKey'
+             and c.request_hash=v_order.pos_financial_review->>'requestHash'
+             and f.status='processing' and f.operation_type='sale.cashier_inventory'
+             and f.verified_actor_key=p_actor_key and f.verified_device_id=p_device_id
+             and f.canonical_request #>> '{sale,id}'=p_sale_id
+             and p_financial_key in (f.legacy_idempotency_key,f.legacy_idempotency_key||':cashier_core'))
+         then continue;
+      end if;
       raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
         using errcode = 'P0001', detail = 'POS_ECOM_FINANCIAL_REVIEW_PROTECTED_V1';
     end if;
@@ -422,7 +570,7 @@ begin
 end;
 $function$;
 
-revoke all on function private.pos_ecom_assert_no_protected_sale_v1(uuid,text,text,text,text,jsonb)
+revoke all on function private.pos_ecom_assert_no_protected_sale_v1(uuid,text,text,text,text,jsonb,text,uuid,text)
   from public, anon, authenticated, service_role;
 
 do $financial$
@@ -431,7 +579,8 @@ declare
   v_definition text := pg_catalog.pg_get_functiondef(v_oid);
   v_anchor constant text := $anchor$  if lower(coalesce(private.pos_sale_jsonb_text(v_sale, array['sales_channel','salesChannel']), '' )) = 'ecommerce'$anchor$;
   v_guard constant text := $guard$  perform private.pos_ecom_assert_no_protected_sale_v1(
-    v_license_id, v_sale_id, v_local_sale_id, v_idempotency_key, v_ecom_order_id, v_sale
+    v_license_id, v_sale_id, v_local_sale_id, v_idempotency_key, v_ecom_order_id, v_sale,
+    private.resolve_cash_actor_key(v_context), v_device_id, p_operation_type
   );
 $guard$;
 begin
@@ -584,8 +733,216 @@ revoke all on function public.ecommerce_resolve_pos_cloud_sale_v1(text,text,text
 grant execute on function public.ecommerce_resolve_pos_cloud_sale_v1(text,text,text,text,uuid,uuid,uuid,text,text)
   to anon, authenticated, service_role;
 
--- Deliberately no negative terminal release, no grant of a new dispatch
--- generation, and no change to the Shadow replication contract.
+-- Old POS snapshots must never hand an active-protocol claim token to a
+-- legacy PWA on the same device. Existing historical reads stay unchanged.
+do $legacy_read$
+declare
+  v_oid regprocedure := 'private.ecommerce_order_pos_snapshot_v1(uuid,uuid,jsonb)'::regprocedure;
+  v_definition text:=pg_get_functiondef(v_oid);
+  v_anchor constant text:=$anchor$  v_is_owner := v_can_pos and v_order.pos_claim_token is not null and v_order.pos_claim_actor_ref = nullif(p_auth->>'device_id', '');$anchor$;
+begin
+  if (select md5(prosrc) from pg_proc where oid=v_oid) is distinct from '8f550206a52ad3a47f9da7dc510fe706'
+     or cardinality(string_to_array(v_definition,v_anchor))<>2 then
+    raise exception 'POS_ECOM_CLOUD_SNAPSHOT_DEFINITION_DRIFT';
+  end if;
+  execute replace(v_definition,v_anchor,v_anchor||$patch$
+  if v_order.pos_financial_review->>'financialMode'='cloud' then v_is_owner:=false; end if;$patch$);
+end;
+$legacy_read$;
+
+create function private.pos_ecom_cloud_request_digest_v1(p_request jsonb)
+returns text language sql immutable set search_path=''
+as $function$
+  select encode(extensions.digest(convert_to(p_request::text,'UTF8'),'sha256'),'hex');
+$function$;
+revoke all on function private.pos_ecom_cloud_request_digest_v1(jsonb) from public,anon,authenticated,service_role;
+
+-- Explicit confirmation entry for a never-claimed fresh order. K/H are
+-- bound before any dispatch; H remains the existing FIN01 canonical hash.
+-- A separate raw request digest binds noncanonical execution metadata too.
+create function public.ecommerce_acquire_pos_cloud_authority_v1(
+  p_license_key text,p_device_fingerprint text,p_security_token text,p_staff_session_token text,
+  p_order_id uuid,p_financial_key text,p_request_hash text,p_request jsonb
+) returns jsonb language plpgsql security definer set search_path=''
+as $function$
+declare
+  v_auth jsonb; v_context jsonb; v_order public.ecommerce_orders%rowtype;
+  v_cash public.pos_cash_sessions%rowtype;
+  v_license uuid; v_device uuid; v_actor text; v_station text;
+  v_generation uuid; v_attempt text; v_draft text:='ecom-'||p_order_id::text;
+  v_key text:='ecommerce:'||p_order_id::text; v_token uuid; v_result jsonb;
+  v_canonical jsonb; v_digest text;
+begin
+  v_auth:=private.ecommerce_pos_draft_authorize_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,'ecommerce_acquire_pos_cloud_authority_v1');
+  if coalesce((v_auth->>'success')::boolean,false) is false then return v_auth; end if;
+  v_context:=private.validate_pos_sync_context(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token);
+  v_license:=(v_context->>'license_id')::uuid;
+  v_device:=(v_context->>'device_id')::uuid;
+  v_actor:=private.resolve_cash_actor_key(v_context);
+  if v_actor is null or v_device is null or v_actor is distinct from v_auth->>'actor_key'
+     or not exists(select 1 from private.pos_ecom_cloud_authority_enrollment_v1 e where e.license_id=v_license) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_AUTHORITY_DISABLED');
+  end if;
+  perform private.assert_cloud_sales_inventory_enabled(v_context);
+  perform private.assert_pos_permission(v_context,'pos');
+  if p_order_id is null or p_financial_key is null
+     or p_financial_key !~ ('^ecommerce:'||p_order_id::text||':[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+     or p_request_hash is null or p_request_hash !~ '^sha256:[0-9a-f]{64}$'
+     or p_request #>> '{sale,id}' is distinct from v_draft
+     or p_request #>> '{sale,local_sale_id}' is distinct from v_draft
+     or p_request #>> '{sale,sales_channel}' is distinct from 'ecommerce'
+     or p_request #>> '{sale,ecommerce_order_id}' is distinct from p_order_id::text
+     or p_request #>> '{sale,metadata,ecommerceConversionKey}' is distinct from v_key
+     or p_request #> '{sale,metadata,cloudAuthorityGeneration}' is not null
+     or p_request #> '{sale,metadata,directPartialInventoryAuthorization}' is not null
+     or p_request ? 'restaurant_settlement' then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_INVALID_ARGUMENT');
+  end if;
+  v_canonical:=private.canonical_financial_request_v1('sale.cashier_inventory',p_request);
+  v_digest:=private.pos_ecom_cloud_request_digest_v1(p_request);
+  v_station:=private.resolve_financial_cash_station_v1(v_license,v_device);
+  select * into v_cash from public.pos_cash_sessions c
+    where c.license_id=v_license and c.id=v_canonical->>'cash_session_id' and c.deleted_at is null for update;
+  if v_cash.id is null or v_cash.cash_station_id is distinct from v_station
+     or v_cash.actor_key is distinct from v_actor
+     or p_request_hash is distinct from private.financial_operation_hash('sale.cashier_inventory',v_canonical,v_actor,v_cash.id,v_station) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_AUTHORITY_INVALID_FINANCIAL_IDENTITY');
+  end if;
+  perform private.lock_financial_operation_v1(v_license,p_financial_key);
+  -- Never adopt a preexisting financial key. Replays of acquisition are
+  -- handled below using the exact persisted generation, not a new key.
+  select * into v_order from public.ecommerce_orders o
+    where o.license_id=v_license and o.id=p_order_id for update;
+  if v_order.id is null then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND'); end if;
+  if v_order.pos_financial_review_generation is not null then
+    if v_order.pos_financial_review->>'state'='cloud_active'
+       and v_order.pos_financial_review->>'financialKey'=p_financial_key
+       and v_order.pos_financial_review->>'requestHash'=p_request_hash
+       and v_order.pos_financial_review->>'requestDigest'=v_digest
+       and v_order.pos_financial_review->>'protectedByActorKey'=v_actor
+       and v_order.pos_financial_review->>'protectedByDeviceRef'=v_device::text then
+      return jsonb_build_object('success',true,'idempotent',true,'generation',v_order.pos_financial_review_generation,
+        'attemptId',v_order.pos_conversion_attempt_id,'claimToken',v_order.pos_claim_token,'financialKey',p_financial_key);
+    end if;
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+  if not v_order.pos_cloud_pristine or v_order.status is distinct from 'accepted'
+     or v_order.fulfillment_status is distinct from 'accepted'
+     or v_order.pos_draft_status is distinct from 'none'
+     or v_order.stock_reservation_status is distinct from 'reserved'
+     or v_order.stock_reservation_phase is distinct from 'fulfillment'
+     or v_order.fulfillment_hold_expires_at is null or v_order.fulfillment_hold_expires_at<=now()
+     or (v_canonical #>> '{sale,total}')::numeric is distinct from v_order.total
+     or exists(select 1 from public.pos_financial_operations f where f.license_id=v_license
+       and (f.idempotency_key=p_financial_key or f.canonical_request #>> '{sale,id}'=v_draft))
+     or exists(select 1 from public.pos_idempotency_keys k where k.license_id=v_license and k.idempotency_key in (p_financial_key,v_key))
+     or exists(select 1 from public.pos_sales s where s.license_id=v_license
+       and (s.id=v_draft or s.local_sale_id=v_draft or s.ecommerce_order_id=p_order_id)) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+  v_generation:=extensions.gen_random_uuid();
+  v_attempt:=extensions.gen_random_uuid()::text;
+  -- The row lock spans all three existing lifecycle operations. Legacy
+  -- clients cannot observe an intermediate unprotected claim.
+  v_result:=private.ecommerce_admin_claim_pos_draft_authorized_v1(v_auth,p_order_id,'cloud-authority:'||v_generation::text);
+  if v_result->>'success' is distinct from 'true' then raise exception 'ECOMMERCE_POS_CLOUD_CLAIM_FAILED' using errcode='P0001'; end if;
+  select pos_claim_token into v_token from public.ecommerce_orders where id=p_order_id and license_id=v_license;
+  v_result:=private.ecommerce_admin_confirm_pos_draft_authorized_v1(v_auth,p_order_id,v_token,v_draft);
+  if v_result->>'success' is distinct from 'true' then raise exception 'ECOMMERCE_POS_CLOUD_PREPARE_FAILED' using errcode='P0001'; end if;
+  v_result:=private.ecommerce_begin_pos_conversion_authorized_v1(v_auth,p_order_id,v_token,v_draft,v_attempt,v_draft,v_key);
+  if v_result->>'success' is distinct from 'true' then raise exception 'ECOMMERCE_POS_CLOUD_BEGIN_FAILED' using errcode='P0001'; end if;
+  update public.ecommerce_orders set pos_financial_review_generation=v_generation,
+    pos_financial_review=jsonb_build_object('state','cloud_active','financialMode','cloud',
+      'freshCloudProtocol',true,'protectedAt',now(),'protectedByActorKey',v_actor,'protectedByDeviceRef',v_device,
+      'originalConversionAttemptId',v_attempt,'originalConversionSaleId',v_draft,'originalConversionKey',v_key,
+      'financialKey',p_financial_key,'requestHash',p_request_hash,'requestDigest',v_digest,'terminalResolution',null)
+    where id=p_order_id and license_id=v_license;
+  return jsonb_build_object('success',true,'idempotent',false,'generation',v_generation,
+    'attemptId',v_attempt,'claimToken',v_token,'financialKey',p_financial_key);
+end;
+$function$;
+revoke all on function public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb) to anon,authenticated,service_role;
+
+-- The admission context is inserted before FIN01 without any order lock;
+-- the effective R2B writer validates it under the order lock against the
+-- real processing FIN01 record. A late request cannot race past closure.
+create function public.ecommerce_execute_pos_cloud_authority_v1(
+  p_license_key text,p_device_fingerprint text,p_security_token text,p_staff_session_token text,
+  p_order_id uuid,p_generation uuid,p_financial_key text,p_request_hash text,p_request jsonb,p_sync_contract jsonb
+) returns jsonb language plpgsql security definer set search_path=''
+as $function$
+declare v_auth jsonb; v_order public.ecommerce_orders%rowtype; v_license uuid; v_device uuid; v_actor text;
+  v_request jsonb; v_result jsonb; v_tx xid8:=pg_current_xact_id();
+begin
+  v_auth:=private.ecommerce_pos_draft_authorize_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,'ecommerce_execute_pos_cloud_authority_v1');
+  if coalesce((v_auth->>'success')::boolean,false) is false then return v_auth; end if;
+  v_license:=(v_auth->>'license_id')::uuid; v_device:=(v_auth->>'device_id')::uuid; v_actor:=v_auth->>'actor_key';
+  select * into v_order from public.ecommerce_orders o where o.license_id=v_license and o.id=p_order_id;
+  if v_order.id is null then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND'); end if;
+  if v_order.pos_financial_review->>'financialMode' is distinct from 'cloud'
+     or v_order.pos_financial_review_generation is distinct from p_generation
+     or v_order.pos_financial_review->>'protectedByActorKey' is distinct from v_actor
+     or v_order.pos_financial_review->>'protectedByDeviceRef' is distinct from v_device::text
+     or v_order.pos_financial_review->>'financialKey' is distinct from p_financial_key
+     or v_order.pos_financial_review->>'requestHash' is distinct from p_request_hash
+     or v_order.pos_financial_review->>'requestDigest' is distinct from private.pos_ecom_cloud_request_digest_v1(p_request)
+     or not exists(select 1 from private.pos_ecom_cloud_authority_enrollment_v1 e where e.license_id=v_license) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+  insert into private.pos_ecom_cloud_dispatch_context_v1 values(v_tx,v_license,p_order_id,p_generation,v_actor,v_device,p_financial_key,p_request_hash);
+  v_request:=jsonb_set(p_request,'{sale,metadata,cloudAuthorityGeneration}',to_jsonb(p_generation::text),true);
+  v_result:=public.pos_execute_financial_operation_v2(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,
+    p_financial_key,p_request_hash,'sale.cashier_inventory',v_request,p_sync_contract);
+  delete from private.pos_ecom_cloud_dispatch_context_v1 where transaction_id=v_tx and license_id=v_license and order_id=p_order_id;
+  return v_result;
+end;
+$function$;
+revoke all on function public.ecommerce_execute_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text,jsonb,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.ecommerce_execute_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text,jsonb,jsonb) to anon,authenticated,service_role;
+
+create function public.ecommerce_close_pos_cloud_authority_v1(
+  p_license_key text,p_device_fingerprint text,p_security_token text,p_staff_session_token text,
+  p_order_id uuid,p_generation uuid,p_financial_key text,p_request_hash text
+) returns jsonb language plpgsql security definer set search_path=''
+as $function$
+declare v_auth jsonb; v_order public.ecommerce_orders%rowtype; v_license uuid; v_proof jsonb;
+begin
+  v_auth:=private.ecommerce_pos_draft_authorize_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,'ecommerce_close_pos_cloud_authority_v1');
+  if coalesce((v_auth->>'success')::boolean,false) is false then return v_auth; end if;
+  v_license:=(v_auth->>'license_id')::uuid;
+  -- K lock is stable even when no FIN01 record exists. No cash or inventory
+  -- effects; no cash lock required. Then lock the FIN01 row, then the order.
+  perform private.lock_financial_operation_v1(v_license,p_financial_key);
+  perform 1 from public.pos_financial_operations f where f.license_id=v_license and f.idempotency_key=p_financial_key for update;
+  select * into v_order from public.ecommerce_orders o where o.license_id=v_license and o.id=p_order_id for update;
+  if v_order.id is null then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND'); end if;
+  if v_order.pos_financial_review->>'financialMode' is distinct from 'cloud'
+     or v_order.pos_financial_review_generation is distinct from p_generation
+     or v_order.pos_financial_review->>'protectedByActorKey' is distinct from v_auth->>'actor_key'
+     or v_order.pos_financial_review->>'protectedByDeviceRef' is distinct from v_auth->>'device_id'
+     or v_order.pos_financial_review->>'financialKey' is distinct from p_financial_key
+     or v_order.pos_financial_review->>'requestHash' is distinct from p_request_hash then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+  if v_order.pos_financial_review->>'state'='cloud_closed_without_dispatch' then
+    return jsonb_build_object('success',true,'idempotent',true,'generation',p_generation,'state','cloud_closed_without_dispatch');
+  end if;
+  v_proof:=private.pos_ecom_cloud_negative_proof_v1(v_order);
+  if v_proof is null then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_RESULT_REVIEW_REQUIRED');
+  end if;
+  update public.ecommerce_orders set pos_financial_review=v_order.pos_financial_review||
+    jsonb_build_object('state','cloud_closed_without_dispatch','terminalResolution',v_proof)
+    where id=p_order_id and license_id=v_license;
+  return jsonb_build_object('success',true,'idempotent',false,'generation',p_generation,'state','cloud_closed_without_dispatch');
+end;
+$function$;
+revoke all on function public.ecommerce_close_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text) from public,anon,authenticated,service_role;
+grant execute on function public.ecommerce_close_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text) to anon,authenticated,service_role;
+
+-- Negative closure retains the order and generation. No successor admission,
+-- no Local exclusion, no Shadow contract change and no enrollment by default.
 -- Legacy unprotected orders retain their existing behavior. A protected
 -- Local sale may still exist on a disconnected old PWA; the server never
 -- treats a missing sale as proof that such a writer has been excluded.
