@@ -6,6 +6,7 @@ import {
   isCheckoutSaleIntent,
   ownsDurableCheckout
 } from './checkoutAttemptRecovery';
+import { requiresCheckoutDispatchReview } from './checkoutFinancialDispatchPolicy';
 import { isCashierRollbackCode, readCashierRollbackCode, readCreditRefundRollbackCode } from './checkoutRollbackEvidence';
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
@@ -1328,6 +1329,7 @@ export const executeNewFinancialIntent = async (options) => {
         expectedStatus: FINANCIAL_INTENT_STATUS.PREPARED,
         recoveryLeaseId: initialLease.leaseId,
         lastRecoveryCode: 'FINANCIAL_RECOVERY_INITIAL_DISPATCH',
+        initialAllocation: true,
         resolveAmbiguousReceipt: true,
         project: options?.project,
         timeouts: options?.timeouts,
@@ -1399,6 +1401,7 @@ const executeDurableFinancialIntentForRecovery = async ({
   expectedStatus,
   recoveryLeaseId = null,
   lastRecoveryCode,
+  initialAllocation = false,
   resolveAmbiguousReceipt = false,
   project = null,
   timeouts = null,
@@ -1433,6 +1436,13 @@ const executeDurableFinancialIntentForRecovery = async ({
   }
   if (durableIntent.recoveryLeaseId !== recoveryLeaseId) {
     throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+  }
+
+  // Only the newly allocated intent under its original lease may use the
+  // existing initial checkout path. All recovery dispatch entry points share
+  // this check before writing DISPATCHING or sending a financial RPC.
+  if (!initialAllocation && requiresCheckoutDispatchReview(durableIntent)) {
+    throw new Error('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED');
   }
 
   const checkoutSale = CLOUD_CHECKOUT_SALE_TYPES.has(durableIntent.operationType);

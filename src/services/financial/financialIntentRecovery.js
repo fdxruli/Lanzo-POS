@@ -13,6 +13,7 @@ import {
   runFinancialProjectionUnderLease,
   updateFinancialIntentForRecovery
 } from './financialIntentLedger';
+import { requiresCheckoutDispatchReview } from './checkoutFinancialDispatchPolicy';
 import { applyFinancialProjection } from './financialProjectionRegistry';
 import { FINANCIAL_RECEIPT_CLASSIFICATION, classifyFinancialReceipt } from './financialReceiptClassifier';
 
@@ -139,6 +140,12 @@ export const recoverFinancialIntent = async ({
         await persistReceipt({ intentId, actorHandle, receipt, status: FINANCIAL_INTENT_STATUS.CONFLICT, code: 'IDEMPOTENCY_CONFLICT', recoveryLeaseId: claim.recoveryLeaseId });
         return { intentId, outcome: 'receipt_conflict' };
       case FINANCIAL_RECEIPT_CLASSIFICATION.NOT_FOUND:
+        if ([FINANCIAL_INTENT_STATUS.PREPARED, FINANCIAL_INTENT_STATUS.BLOCKED].includes(intent.status)
+            && requiresCheckoutDispatchReview(intent)) {
+          // NOT_FOUND is not authority to dispatch an ecommerce or unclassified
+          // checkout. Preserve identity and state for explicit reconciliation.
+          return { intentId, outcome: 'checkout_dispatch_review_required' };
+        }
         if (intent.status === FINANCIAL_INTENT_STATUS.PREPARED && Number(intent.dispatchAttemptCount || 0) === 0) {
           if (intent.operationType === 'layaway.payment' && !allowLayawayPaymentDispatch) {
             return { intentId, outcome: 'awaiting_payment_confirmation' };
@@ -192,6 +199,7 @@ export const recoverFinancialIntent = async ({
 };
 
 const explicitRetryFailure = ({ intent, result }) => {
+  if (result?.outcome === 'checkout_dispatch_review_required') return 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED';
   if (result?.outcome === 'lease_held') return 'FINANCIAL_RECOVERY_LEASE_HELD';
   if (intent?.status === FINANCIAL_INTENT_STATUS.CONFLICT || result?.outcome === 'receipt_conflict') {
     return 'IDEMPOTENCY_CONFLICT';

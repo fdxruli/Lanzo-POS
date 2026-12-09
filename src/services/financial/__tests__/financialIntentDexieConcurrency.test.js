@@ -129,6 +129,7 @@ const makeHandle = () => ({
 const saleRequest = () => ({
   sale: {
     id: 'sale-race-1',
+    sales_channel: 'local',
     total: '10',
     sold_at: '2026-08-29T12:34:56.000Z',
     created_at: '2026-08-29T12:34:56.000Z'
@@ -213,6 +214,41 @@ afterEach(async () => {
 });
 
 describe('financial intent real Dexie fencing', () => {
+  it.each([
+    { sales_channel: 'ecommerce' },
+    { sales_channel: 'local', metadata: { ecommerceConversionKey: 'EC-original' } },
+    { sales_channel: 'local', ecommerce_order_id: 'remote-order' },
+    { sales_channel: undefined }
+  ])('keeps a prepared ecommerce or unclassified intent receipt-only (%j)', async (markers) => {
+    const request = saleRequest();
+    request.sale = { ...request.sale, ...markers };
+    const intent = await createFinancialIntent({
+      operationType: SALE_OPERATION, request, licenseKey: 'fixture-license',
+      idempotencyKey: 'checkout-review-k', cashSessionId: 'session-a',
+      actorHandle: runtime.handle, projectionRequired: false
+    });
+    const options = { intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle };
+    await expect(recoverFinancialIntent(options)).resolves.toMatchObject({
+      outcome: 'checkout_dispatch_review_required'
+    });
+    expect(runtime.receipt).toHaveBeenCalledTimes(1);
+    await expect(executePreparedFinancialIntentForRecovery(options))
+      .rejects.toThrow('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED');
+    expect(executeCalls()).toHaveLength(0);
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.PREPARED, dispatchAttemptCount: 0,
+      firstDispatchAt: null, lastDispatchAt: null,
+      idempotencyKey: intent.idempotencyKey, requestHash: intent.requestHash
+    });
+    runtime.receipt.mockResolvedValue({ status: 'COMPLETED', result: { success: true, sale: { id: 'existing-sale' } } });
+    await recoverFinancialIntent(options);
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.COMPLETED, idempotencyKey: intent.idempotencyKey,
+      requestHash: intent.requestHash, dispatchAttemptCount: 0
+    });
+    expect(executeCalls()).toHaveLength(0);
+  });
+
   it('atomically releases only a precisely linked checkout whose intent never dispatched', async () => {
     const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
 
