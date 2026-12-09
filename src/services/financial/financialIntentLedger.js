@@ -438,14 +438,15 @@ const updateFinancialIntentForRecoveryInternal = async (
   changes,
   handle,
   { recoveryLeaseId = null, currentTime = null, expectedStatus = null } = {},
-  guardCheckoutDispatch = false
+  guardCheckoutDispatch = false,
+  initialCheckoutDispatch = false
 ) => {
   const keys = Object.keys(changes || {});
   if (keys.some((key) => IMMUTABLE_FIELDS.has(key))) throw new Error('FINANCIAL_INTENT_IMMUTABILITY_VIOLATION');
   if (!recoveryLeaseId) throw new Error('FINANCIAL_RECOVERY_LEASE_REQUIRED');
   handle?.assertCurrent?.();
   const table = db.table(STORES.FINANCIAL_INTENTS);
-  const sales = guardCheckoutDispatch ? db.table(STORES.SALES) : null;
+  const sales = guardCheckoutDispatch || initialCheckoutDispatch ? db.table(STORES.SALES) : null;
   await db.transaction('rw', ...(sales ? [table, sales] : [table]), async () => {
     handle?.assertCurrent?.();
     const row = await table.get(intentId);
@@ -461,6 +462,15 @@ const updateFinancialIntentForRecoveryInternal = async (
     }
     if (leaseExpired(row, effectiveCurrentTime(currentTime))) {
       throw new Error('FINANCIAL_RECOVERY_LEASE_EXPIRED');
+    }
+    if (initialCheckoutDispatch) {
+      const orders = await Promise.all(checkoutDispatchSaleIds(row).map(id => sales.get(id)));
+      if (orders.some(order => order?.ecommerceCloudAuthorityGeneration)
+          || row.requestPayload?.sale?.metadata?.cloudAuthorityGeneration) {
+        throw Object.assign(new Error('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED'), {
+          code: 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED', localCheckoutDispatchGuard: true
+        });
+      }
     }
     if (guardCheckoutDispatch) {
       // Read all exact sale identities and transition to DISPATCHING within
@@ -1499,7 +1509,8 @@ const executeDurableFinancialIntentForRecovery = async ({
     firstDispatchAt: durableIntent.firstDispatchAt || now(),
     lastDispatchAt: now(),
     lastRecoveryCode
-  }, handle, { recoveryLeaseId, expectedStatus }, guardCheckoutDispatch);
+  }, handle, { recoveryLeaseId, expectedStatus }, guardCheckoutDispatch,
+  initialAllocation && isCheckoutSaleIntent(durableIntent));
   let result;
   try {
     result = await withFinancialTimeout(

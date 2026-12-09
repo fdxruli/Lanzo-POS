@@ -69,6 +69,9 @@ const setup = async (f, mode) => {
   // preparation setup. Only its synthetic identifiers and stop point change.
   const end = uniqueAnchor(baselineSql, mode === 'reserved' ? seedAnchor : mode === 'idle' ? beginAnchor : mode === 'fresh' ? freshAnchor : confirmAnchor);
   let seed = baselineSql.slice(0, end) + 'end;\n$test$;\ncommit;';
+  // The disposable suite now has twelve distinct published products.
+  // Preserve the product guard and only raise the synthetic license limit.
+  seed = seed.replace('"ecommerce_max_published_products":10', '"ecommerce_max_published_products":32');
   for (const [old, replacement] of [
     ['ef000000-0000-4000-8000-000000000001', f.portal],
     ['ef000000-0000-4000-8000-000000000002', f.publication],

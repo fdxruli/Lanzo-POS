@@ -1,5 +1,6 @@
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
+import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { getTenantRuntimeReadiness } from '../db/tenantRuntimeRouter';
 import { queryPosCatalogProductById } from '../products/productCatalogQueryService';
 import {
@@ -324,10 +325,19 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
     return conflictResult('No se pudo verificar la autoridad Cloud original.');
   }
   let cloudAuthority = null;
+  let cloudHandle = null;
   if (cloudRequired) {
-    cloudAuthority = await prepareEcommerceCloudAuthority({ licenseDetails, orderId: order.id });
-    if (!isContextCurrent()) return staleResult();
+    try {
+      cloudHandle = actorRuntimeController.capture('pos');
+      cloudHandle.assertCurrent('pos');
+      cloudAuthority = await prepareEcommerceCloudAuthority({ licenseDetails, orderId: order.id });
+      cloudHandle.assertCurrent('pos');
+    } catch {
+      return { ...staleResult(), preserveEcommerceReservation: true, cloudPreparationPending: true };
+    }
+    if (!isContextCurrent()) return { ...staleResult(), preserveEcommerceReservation: true, cloudPreparationPending: true };
     if (cloudAuthority.success !== true) return cloudAuthority;
+    if (cloudAuthority.actorKey !== cloudHandle.actorKey || !cloudHandle.deviceRef) return conflictResult('El actor Cloud no coincide con el contexto local.');
     if (existing && (existing.ecommerceCloudAuthorityGeneration !== cloudAuthority.generation
       || existing.ecommerceConversionAttemptId !== cloudAuthority.attemptId
       || existing.ecommerceClaimToken !== cloudAuthority.claimToken)) {
@@ -522,6 +532,7 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
     // The existing catalog mapping is retained, but no legacy cleanup may
     // erase a protected generation. Commit to SALES before presenting it.
     try {
+      cloudHandle.assertCurrent('pos');
       const persisted = await useActiveOrders.getState().persistEcommerceCloudPreparation({
         ...mapped.draft,
         ecommerceCloudAuthorityGeneration: cloudAuthority.generation,
@@ -532,8 +543,9 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
         ecommerceRemoteConversionStatus: 'reserved',
         ecommerceCheckoutGateStatus: 'blocked',
         ecommerceCheckoutGateCode: 'ECOMMERCE_CLOUD_CHECKOUT_INTEGRATION_PENDING'
-      });
-      if (!isContextCurrent()) return staleResult();
+      }, cloudHandle);
+      cloudHandle.assertCurrent('pos');
+      if (!isContextCurrent()) return { ...staleResult(), preserveEcommerceReservation: true, cloudPreparationPending: true };
       if (persisted?.success !== true) return failAfterClaim(persisted || conflictResult(), 'local_prepare_failed');
       return { ...persisted, draftId, cloudPreparationPending: true };
     } catch {

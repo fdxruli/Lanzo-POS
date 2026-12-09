@@ -95,6 +95,15 @@ const isTargetChangedResult = (result) => (
 
 const isEcommerceOrder = (order) => order?.origin === 'ecommerce';
 
+// Do not run legacy recovery/cleanup against a protected Cloud preparation.
+const blockCloudPreparation = order => {
+  if (!order?.ecommerceCloudAuthorityGeneration) return null;
+  const message = 'La preparación Cloud está protegida; el despacho financiero todavía no está habilitado.';
+  showMessageModal(message, null, { type: 'warning' });
+  return { success: false, code: 'ECOMMERCE_CLOUD_CHECKOUT_INTEGRATION_PENDING',
+    message, preserveEcommerceReservation: true };
+};
+
 const isSameRemoteReservation = (order, remote) => (
   remote?.conversionStatus === 'reserved'
   && remote?.conversionOwned === true
@@ -332,6 +341,9 @@ export function useEcommercePosCheckoutGate({ checkout }) {
     ) {
       return buildTargetChangedResult();
     }
+
+    const cloudBlocked = blockCloudPreparation(order);
+    if (cloudBlocked) return cloudBlocked;
 
     if (!ensureEcommercePosActiveOrderGuards()) {
       return blockCheckoutWithoutInstalledGuards({ orderId, order });
@@ -606,6 +618,8 @@ export function useEcommercePosCheckoutGate({ checkout }) {
   const handleProcessOrder = useCallback(async (paymentData, paymentOwner = null) => {
     let order = getCurrentOrder();
     if (!isEcommerceOrder(order)) return checkout.handleProcessOrder(paymentData, false, null, paymentOwner);
+    const cloudBlocked = blockCloudPreparation(order);
+    if (cloudBlocked) return cloudBlocked;
 
     const orderId = order.id;
     if (paymentOwner && (

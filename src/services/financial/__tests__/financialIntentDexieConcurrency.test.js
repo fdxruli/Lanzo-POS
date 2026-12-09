@@ -357,6 +357,24 @@ describe('financial intent real Dexie fencing', () => {
     expect(executeCalls()).toHaveLength(0);
   });
 
+  it('denies generic initial dispatch for a durable Cloud preparation even with a contradictory local payload', async () => {
+    const request = saleRequest();
+    await runtime.database.table('sales').add({ id: request.sale.id, status: 'open',
+      origin: 'ecommerce', ecommerceCloudAuthorityGeneration: 'generation-a',
+      ecommerceCloudAuthorityState: 'cloud_preparing' });
+    await expect(executeNewFinancialIntent({
+      operationType: SALE_OPERATION, request, licenseKey: 'fixture-license',
+      idempotencyKey: 'cloud-preparation-generic', cashSessionId: 'session-a',
+      actorHandle: runtime.handle, projectionRequired: false
+    })).rejects.toMatchObject({ code: 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED' });
+    expect(executeCalls()).toHaveLength(0);
+    const row = await runtime.database.table('financial_intents').where('idempotencyKey').equals('cloud-preparation-generic').first();
+    expect(row).toMatchObject({ status: 'PREPARED', dispatchAttemptCount: 0 });
+    expect(await runtime.database.table('sales').get(request.sale.id)).toMatchObject({
+      ecommerceCloudAuthorityGeneration: 'generation-a', ecommerceCloudAuthorityState: 'cloud_preparing'
+    });
+  });
+
   it('keeps the initial ecommerce allocation path distinct from recovery', async () => {
     const request = saleRequest();
     request.sale = { ...request.sale, sales_channel: 'ecommerce', ecommerce_order_id: 'remote-order' };

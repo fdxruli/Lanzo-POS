@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getOrder: vi.fn(),
   claim: vi.fn(),
   prepareCloud: vi.fn(),
+  cloudHandle: null,
   persistCloud: vi.fn(),
   confirm: vi.fn(),
   release: vi.fn(),
@@ -30,6 +31,10 @@ vi.mock('../../../store/usePosCatalogStore', () => ({
 
 vi.mock('../../products/productCatalogQueryService', () => ({
   queryPosCatalogProductById: mocks.queryProductById
+}));
+
+vi.mock('../../auth/actorRuntimeController', () => ({
+  actorRuntimeController: { capture: () => mocks.cloudHandle }
 }));
 
 vi.mock('../../db/tenantRuntimeRouter', () => ({
@@ -159,6 +164,7 @@ beforeEach(() => {
     order: { fulfillment: { internalStatus: 'preparing', status: 'preparing', version: 2 } }
   });
   mocks.release.mockResolvedValue({ success: true, changed: true });
+  mocks.cloudHandle = { actorKey: 'staff:staff-1', deviceRef: 'local-device', assertCurrent: vi.fn() };
   mocks.prepareCloud.mockResolvedValue({ success: true, generation: 'generation-cloud',
     attemptId: 'attempt-cloud', claimToken: 'token-cloud', actorKey: 'staff:staff-1', deviceRef: 'device-cloud' });
   mocks.persistCloud.mockImplementation(async draft => {
@@ -546,7 +552,7 @@ describe('protected Cloud preparation consumer', () => {
       ecommerceConversionAttemptId: 'attempt-cloud', ecommerceClaimToken: 'token-cloud',
       ecommerceConversionActorIdentity: 'staff:staff-1', ecommerceCloudAuthorityDeviceRef: 'device-cloud',
       ecommerceCheckoutGateStatus: 'blocked', ecommerceRemoteConversionStatus: 'reserved'
-    }));
+    }), mocks.cloudHandle);
     expect(mocks.claim).not.toHaveBeenCalled();
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(mocks.release).not.toHaveBeenCalled();
@@ -574,6 +580,21 @@ describe('protected Cloud preparation consumer', () => {
       .toBe(mocks.persistCloud.mock.calls[1][0].ecommerceCloudAuthorityGeneration);
     expect(mocks.release).not.toHaveBeenCalled();
     expect(mocks.removeLocal).not.toHaveBeenCalled();
+  });
+
+  it('keeps a remotely acquired preparation pending if the captured actor changes before persistence', async () => {
+    mocks.getOrder.mockResolvedValue({ success: true, order: { ...baseOrder(), cloudPreparationRequired: true } });
+    mocks.prepareCloud.mockImplementationOnce(async () => {
+      mocks.cloudHandle.assertCurrent.mockImplementation(() => { throw new Error('ACTOR_CONTEXT_STALE'); });
+      return { success: true, generation: 'generation-cloud', attemptId: 'attempt-cloud',
+        claimToken: 'token-cloud', actorKey: 'staff:staff-1', deviceRef: 'device-cloud' };
+    });
+    expect(await prepareEcommerceOrderPosDraft({ order: baseOrder() })).toMatchObject({
+      success: false, stale: true, preserveEcommerceReservation: true
+    });
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+    expect(mocks.claim).not.toHaveBeenCalled();
   });
 
   it('does not replace an existing Cloud preparation with a legacy draft', async () => {

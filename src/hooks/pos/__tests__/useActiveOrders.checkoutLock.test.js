@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
+import Dexie from 'dexie';
 
 const dbState = vi.hoisted(() => ({
   sales: new Map(),
   logs: [],
   products: new Map(),
-  batches: []
+  batches: [],
+  realDatabase: null
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
@@ -56,8 +59,9 @@ vi.mock('../../../services/db/dexie', () => {
   return {
     STORES: { SALES: 'sales', TRANSACTION_LOG: 'transaction_log', MENU: 'menu', PRODUCT_BATCHES: 'product_batches' },
     db: {
-      transaction: vi.fn(async (...args) => args.at(-1)()),
+      transaction: vi.fn(async (...args) => dbState.realDatabase ? dbState.realDatabase.transaction(...args) : args.at(-1)()),
       table: vi.fn((storeName) => {
+        if (dbState.realDatabase) return dbState.realDatabase.table(storeName);
         if (storeName === 'sales') return salesTable;
         if (storeName === 'transaction_log') return { filter: predicate => ({ toArray: async () => dbState.logs.filter(predicate) }) };
         if (storeName === 'menu') {
@@ -86,6 +90,7 @@ vi.mock('../../../services/sales/inventoryFlow', () => ({
 }));
 
 import { useActiveOrders } from '../useActiveOrders';
+import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 
 const makeOrder = (id) => ({
   id,
@@ -272,4 +277,54 @@ it('retains a pending direct checkout while allowing only one commercial cart ac
   expect(useActiveOrders.getState().currentOrderId).toBe(orderB);
   expect(useActiveOrders.getState().activeOrders.get(orderB)).toBe(restoredB);
   expect(dbState.sales.get('order-a').cloudSaleId).toBe('cloud-a');
+});
+
+
+it('persists and recovers the protected Cloud preparation in real IndexedDB and refuses generic checkout and cleanup', async () => {
+  const database = new Dexie('lanzo-cloud-preparation-' + crypto.randomUUID());
+  database.version(1).stores({ sales: 'id,status', transaction_log: '++id', menu: 'id', product_batches: 'id' });
+  await database.open();
+  dbState.realDatabase = database;
+  const handle = { actorKey: 'admin:cloud-test', deviceRef: 'local-device', assertCurrent: vi.fn() };
+  const actor = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(handle);
+  try {
+    const draft = {
+      id: 'ecom-order-a', origin: 'ecommerce', ecommerceOrderId: 'order-a',
+      ecommerceLicenseIdentity: 'context-a', ecommerceDraftStatus: 'prepared',
+      ecommerceClaimToken: 'token-a', ecommerceCloudAuthorityGeneration: 'generation-a',
+      ecommerceCloudAuthorityState: 'cloud_preparing', ecommerceCloudAuthorityDeviceRef: 'server-device',
+      ecommerceConversionAttemptId: 'attempt-a', ecommerceConversionActorIdentity: handle.actorKey,
+      ecommerceRemoteConversionStatus: 'reserved', ecommerceCheckoutGateStatus: 'blocked',
+      ecommerceCheckoutGateCode: 'ECOMMERCE_CLOUD_CHECKOUT_INTEGRATION_PENDING',
+      expectedTotal: 10, items: [{ id: 'product-1', quantity: 1, price: 10 }]
+    };
+    const first = await useActiveOrders.getState().persistEcommerceCloudPreparation(draft, handle);
+    expect(first).toMatchObject({ success: true, created: true });
+    const saved = await database.table('sales').get(draft.id);
+    expect(saved).toMatchObject({ origin: 'ecommerce', status: 'open', checkoutDraft: true,
+      ecommerceCloudAuthorityGeneration: 'generation-a', ecommerceCloudLocalDeviceRef: handle.deviceRef,
+      ecommerceConversionAttemptId: 'attempt-a', ecommerceClaimToken: 'token-a', total: 10 });
+    expect(await database.table('sales').count()).toBe(1);
+    useActiveOrders.setState({ activeOrders: new Map(), currentOrderId: null });
+    await useActiveOrders.getState().loadOpenOrder(draft.id);
+    expect(useActiveOrders.getState().activeOrders.get(draft.id)).toMatchObject({
+      ecommerceCloudAuthorityGeneration: 'generation-a', ecommerceCheckoutGateStatus: 'blocked'
+    });
+    expect(await useActiveOrders.getState().persistEcommerceCloudPreparation(draft, handle))
+      .toMatchObject({ success: true, created: false });
+    expect(await useActiveOrders.getState().persistEcommerceCloudPreparation({
+      ...draft, ecommerceCloudAuthorityGeneration: 'incompatible'
+    }, handle)).toMatchObject({ success: false });
+    expect(await useActiveOrders.getState().lockOrderForCheckout(draft.id)).toMatchObject({ success: false });
+    expect(await useActiveOrders.getState().unlockOrder(draft.id)).toMatchObject({ success: false });
+    expect(await useActiveOrders.getState().removeOrder(draft.id)).toMatchObject({ success: false });
+    expect(await useActiveOrders.getState().releaseEcommerceDraft(draft.id)).toMatchObject({ success: false });
+    await expect(useActiveOrders.getState().cancelOrder(draft.id)).rejects.toThrow('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+    expect(await database.table('sales').get(draft.id)).toEqual(saved);
+  } finally {
+    actor.mockRestore();
+    dbState.realDatabase = null;
+    database.close();
+    await database.delete();
+  }
 });
