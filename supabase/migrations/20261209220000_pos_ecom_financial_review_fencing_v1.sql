@@ -53,6 +53,10 @@ create index ix_ecommerce_orders_license_pos_draft_id_review_v1
 create index ix_ecommerce_orders_license_pos_conversion_sale_id_review_v1
   on public.ecommerce_orders(license_id, pos_conversion_sale_id) where pos_conversion_sale_id is not null;
 
+create unique index ix_ecommerce_orders_license_review_generation_v1
+  on public.ecommerce_orders(license_id,pos_financial_review_generation)
+  where pos_financial_review_generation is not null;
+
 -- No license is enrolled by this migration. This private admission switch
 -- is not a client feature flag; an explicit future rollout must establish
 -- Local/legacy compatibility before enrolling any production license.
@@ -201,6 +205,9 @@ begin
      or v_sale.sales_channel is distinct from 'ecommerce'
      or v_sale.metadata->>'ecommerceConversionKey' is distinct from p_order.pos_conversion_key
      or v_sale.metadata->>'r2bPriceAuthority' is distinct from 'ecommerce_order_items'
+     or (p_order.pos_financial_review->>'state'='cloud_active' and
+       (v_sale.metadata->>'cloudAuthorityGeneration' is distinct from p_order.pos_financial_review_generation::text
+        or v_operation.response_payload #>> '{sale,metadata,cloudAuthorityGeneration}' is distinct from p_order.pos_financial_review_generation::text))
      or v_sale.status is distinct from 'closed' or v_sale.deleted_at is not null
      or v_sale.cancelled_at is not null or v_sale.total is distinct from p_order.total
      or v_sale.payment_status is distinct from 'paid'
@@ -508,7 +515,16 @@ declare
   v_order record;
   v_uuid_pattern constant text := '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})';
   v_order_ids uuid[];
+  v_generation uuid;
+  v_seen_generation boolean:=false;
 begin
+  if p_sale->'metadata' ? 'cloudAuthorityGeneration' then
+    v_generation:=substring(lower(p_sale->'metadata'->>'cloudAuthorityGeneration') from '^'||v_uuid_pattern||'$')::uuid;
+    if v_generation is null then
+      raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
+        using errcode='P0001', detail='POS_ECOM_FINANCIAL_REVIEW_PROTECTED_V1';
+    end if;
+  end if;
   -- Cast only syntactically validated captures. The indexed UUID lookup is
   -- also performed for legacy payloads with a contradictory local channel.
   v_order_ids := array[
@@ -524,6 +540,7 @@ begin
       from public.ecommerce_orders o
      where o.license_id = p_license_id and (
        o.id = any(v_order_ids)
+       or o.pos_financial_review_generation=v_generation
        or o.pos_draft_id in (p_sale_id, p_local_sale_id)
        or o.pos_conversion_sale_id in (p_sale_id, p_local_sale_id)
        or o.pos_conversion_key in (
@@ -533,6 +550,7 @@ begin
      order by o.id
      for update
   loop
+    if v_generation is not null and v_generation=v_order.pos_financial_review_generation then v_seen_generation:=true; end if;
     if v_order.pos_financial_review_generation is not null then
       -- Only the dedicated server wrapper can establish an admission in
       -- this transaction. FIN01 has already reserved its real internal key.
@@ -567,6 +585,10 @@ begin
         using errcode = 'P0001', detail = 'POS_ECOM_FINANCIAL_REVIEW_PROTECTED_V1';
     end if;
   end loop;
+  if v_generation is not null and not v_seen_generation then
+    raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
+      using errcode='P0001',detail='POS_ECOM_FINANCIAL_REVIEW_PROTECTED_V1';
+  end if;
 end;
 $function$;
 
@@ -803,7 +825,8 @@ begin
   v_station:=private.resolve_financial_cash_station_v1(v_license,v_device);
   select * into v_cash from public.pos_cash_sessions c
     where c.license_id=v_license and c.id=v_canonical->>'cash_session_id' and c.deleted_at is null for update;
-  if v_cash.id is null or v_cash.cash_station_id is distinct from v_station
+  if v_cash.id is null or v_cash.status is distinct from 'open' or v_station is null
+     or v_cash.cash_station_id is distinct from v_station
      or v_cash.actor_key is distinct from v_actor
      or p_request_hash is distinct from private.financial_operation_hash('sale.cashier_inventory',v_canonical,v_actor,v_cash.id,v_station) then
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_AUTHORITY_INVALID_FINANCIAL_IDENTITY');

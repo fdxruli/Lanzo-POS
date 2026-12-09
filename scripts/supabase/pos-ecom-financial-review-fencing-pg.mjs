@@ -524,7 +524,7 @@ try {
   assert.equal(activeOrder.pos_financial_review.originalConversionAttemptId,genClosed.attemptId);
   assert.equal(activeOrder.pos_financial_review.requestHash,await sql('select '+opClosed.digest));
   freshClosed.token=genClosed.claimToken;freshClosed.attempt=genClosed.attemptId;
-  const legacySnapshot=await call('ecommerce_admin_get_order',A,q(freshClosed.id));
+  const legacySnapshot=await json("select public.ecommerce_admin_get_order('lab-license-a','lab-device-a','lab-device-token-a',"+q(freshClosed.id)+",'lab-admin-session')::text");
   assert.equal(legacySnapshot.success,true,JSON.stringify(legacySnapshot));
   assert.equal(legacySnapshot.order.posDraft.isClaimedByCurrentActor,false);
   assert.equal(legacySnapshot.order.posDraft.claimToken,undefined);
@@ -541,6 +541,13 @@ try {
   await rejectActive(genClosed.generation,opClosed,B);
   assert.equal((await json('select '+executeActive(freshClosed,genClosed.generation,opClosed,foreign)+'::text')).code,'ECOMMERCE_ORDER_NOT_FOUND');
   await sql(rejectedWriter(opClosed.execute)); // direct public FIN01 v2, no wrapper admission
+  const forgedRequest=request(freshClosed,true);
+  forgedRequest.sale.id='ecom-review-alternate-sale-id';
+  forgedRequest.sale.local_sale_id=forgedRequest.sale.id;
+  forgedRequest.sale.metadata={cloudAuthorityGeneration:genClosed.generation};
+  const forgedPayload=q(JSON.stringify(forgedRequest))+'::jsonb';
+  const forgedHash="private.financial_operation_hash('sale.cashier_inventory',private.canonical_financial_request_v1('sale.cashier_inventory',"+forgedPayload+"),"+q(actor)+",'lab-cash-a','lab-station-a')";
+  await sql(rejectedWriter(rpc('pos_execute_financial_operation_v2',A,q('ecom-review-forged-generation'),forgedHash,"'sale.cashier_inventory'",forgedPayload,q(contract)+'::jsonb')));
   assert.deepEqual(await counts(freshClosed),acquireBefore);
   const [negativeClose]=await race('active-close-first',
     'select '+closeExpr(freshClosed,genClosed.generation,opClosed)+'::text',
