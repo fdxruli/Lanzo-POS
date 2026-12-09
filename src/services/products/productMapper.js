@@ -289,6 +289,12 @@ export const cloudProductToLocal = (product = {}, existing = null, overrides = {
   };
 };
 
+const withoutFarCostAuthority = (metadata = {}) => {
+  const result = { ...(metadata || {}) };
+  delete result.farCostAuthorityV1;
+  return result;
+};
+
 export const batchToCloudPayload = (batch = {}) => ({
   id: batch.id,
   product_id: batch.productId || batch.product_id,
@@ -313,7 +319,7 @@ export const batchToCloudPayload = (batch = {}) => ({
   update_global_price: batch.updateGlobalPrice === true || batch.update_global_price === true,
   created_at: batch.createdAt || batch.created_at || nowIso(),
   updated_at: batch.updatedAt || batch.updated_at || nowIso(),
-  metadata: { ...(batch.metadata || {}), phase: PRODUCT_CLOUD_PHASE }
+  metadata: { ...withoutFarCostAuthority(batch.metadata), phase: PRODUCT_CLOUD_PHASE }
 });
 
 export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) => {
@@ -328,6 +334,8 @@ export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) =
     stock: toNumber(batch.stock),
     ...projectCommittedStock(batch, existing),
     cost: toNumber(batch.cost),
+    ...(batch.metadata?.farCostAuthorityV1 ? { costSource: batch.metadata.farCostAuthorityV1.state === 'unknown'
+      ? 'far_cost_unknown' : batch.metadata.farCostAuthorityV1.state === 'zero_confirmed' ? 'far_cost_zero_confirmed' : 'receipt' } : {}),
     price: toNumber(batch.price),
     trackStock: batch.track_stock ?? batch.trackStock ?? true,
     isActive: deletedAt ? false : (batch.is_active ?? batch.isActive ?? true),
