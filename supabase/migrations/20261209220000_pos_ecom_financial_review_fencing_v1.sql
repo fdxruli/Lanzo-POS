@@ -1,0 +1,325 @@
+begin;
+
+-- POS-ECOM-RECOVERY-PR-A / A1 protection-only checkpoint.
+-- No historical backfill, no new payment admission, no terminal release.
+-- A generation here is a server-issued HOLD, not authority to dispatch.
+set local lock_timeout = '5s';
+
+alter table public.ecommerce_orders
+  add column pos_financial_review_generation uuid,
+  add column pos_financial_review jsonb,
+  add constraint ecommerce_orders_financial_review_v1_check check (
+    (pos_financial_review_generation is null and pos_financial_review is null)
+    or (pos_financial_review_generation is not null and (
+      jsonb_typeof(pos_financial_review) = 'object'
+      and pos_financial_review->>'state' = 'review_protected'
+      and pos_financial_review->>'financialMode' = 'unknown'
+      and nullif(pos_financial_review->>'protectedByActorKey', '') is not null
+      and nullif(pos_financial_review->>'protectedByDeviceRef', '') is not null
+      and nullif(pos_financial_review->>'protectedAt', '') is not null
+      and pos_financial_review->'terminalResolution' = 'null'::jsonb
+    ) is true)
+  );
+
+-- The existing (license_id,id) and conversion-key indexes cover deterministic
+-- identities. Index the two historical sale aliases so ordinary POS recovery
+-- does not have to scan all ecommerce orders for the license.
+create index ix_ecommerce_orders_license_pos_draft_id_review_v1
+  on public.ecommerce_orders(license_id, pos_draft_id) where pos_draft_id is not null;
+create index ix_ecommerce_orders_license_pos_conversion_sale_id_review_v1
+  on public.ecommerce_orders(license_id, pos_conversion_sale_id) where pos_conversion_sale_id is not null;
+
+-- The order row is the serialization point. This marker is intentionally
+-- stored on that row: a stale MVCC snapshot cannot miss an independently
+-- inserted protection record. Existing claim/reservation identities stay put.
+-- Trusted maintenance must also use a future explicit terminal protocol;
+-- this checkpoint intentionally contains no transition out of protection.
+create function private.pos_ecom_financial_review_guard_v1()
+returns trigger
+language plpgsql
+set search_path = ''
+as $function$
+begin
+  if tg_op = 'DELETE' then
+    if old.pos_financial_review_generation is not null then
+      raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' using errcode = 'P0001';
+    end if;
+    return old;
+  end if;
+  if old.pos_financial_review_generation is not null and
+    row(
+      old.id, old.license_id, old.portal_id, old.status, old.fulfillment_status,
+      old.pos_visibility_status, old.converted_sale_id, old.converted_at,
+      old.pos_draft_status, old.pos_draft_id, old.pos_claim_token,
+      old.pos_claim_request_key, old.pos_claimed_at, old.pos_claim_expires_at,
+      old.pos_claim_actor_type, old.pos_claim_actor_ref, old.pos_draft_prepared_at,
+      old.pos_conversion_status, old.pos_conversion_attempt_id,
+      old.pos_conversion_sale_id, old.pos_conversion_key,
+      old.pos_conversion_actor_ref, old.pos_conversion_started_at,
+      old.pos_financial_review_generation, old.pos_financial_review
+    ) is distinct from row(
+      new.id, new.license_id, new.portal_id, new.status, new.fulfillment_status,
+      new.pos_visibility_status, new.converted_sale_id, new.converted_at,
+      new.pos_draft_status, new.pos_draft_id, new.pos_claim_token,
+      new.pos_claim_request_key, new.pos_claimed_at, new.pos_claim_expires_at,
+      new.pos_claim_actor_type, new.pos_claim_actor_ref, new.pos_draft_prepared_at,
+      new.pos_conversion_status, new.pos_conversion_attempt_id,
+      new.pos_conversion_sale_id, new.pos_conversion_key,
+      new.pos_conversion_actor_ref, new.pos_conversion_started_at,
+      new.pos_financial_review_generation, new.pos_financial_review
+    ) then
+    raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$function$;
+
+revoke all on function private.pos_ecom_financial_review_guard_v1()
+  from public, anon, authenticated, service_role;
+create trigger aa_pos_ecom_financial_review_guard_v1
+  before update or delete on public.ecommerce_orders
+  for each row execute function private.pos_ecom_financial_review_guard_v1();
+
+-- Use the established Lanzo license/device/session authorization, not a
+-- client-supplied actor, mode, generation or assertion of no payment.
+create function public.ecommerce_protect_pos_financial_review_v1(
+  p_license_key text, p_device_fingerprint text, p_security_token text,
+  p_staff_session_token text, p_order_id uuid, p_claim_token uuid
+) returns jsonb
+language plpgsql security definer set search_path = ''
+as $function$
+declare
+  v_auth jsonb;
+  v_order public.ecommerce_orders%rowtype;
+  v_actor text;
+  v_device text;
+  v_generation uuid;
+begin
+  v_auth := private.ecommerce_pos_draft_authorize_v1(
+    p_license_key, p_device_fingerprint, p_security_token, p_staff_session_token,
+    'ecommerce_protect_pos_financial_review_v1'
+  );
+  if coalesce((v_auth->>'success')::boolean, false) is false then return v_auth; end if;
+  v_actor := nullif(v_auth->>'actor_key', '');
+  v_device := nullif(v_auth->>'device_id', '');
+  if v_actor is null or v_device is null then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_DRAFT_PERMISSION_DENIED');
+  end if;
+
+  select o.* into v_order from public.ecommerce_orders o
+    where o.id = p_order_id and o.license_id = (v_auth->>'license_id')::uuid
+    for update;
+  if v_order.id is null then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND');
+  end if;
+
+  -- Expiry is not evidence of rollback. Only the recorded device/claim
+  -- may request protection; an authenticated admin may protect an incomplete
+  -- historical row without a token, never acquire its financial authority.
+  if v_order.pos_claim_token is distinct from p_claim_token
+     or (v_order.pos_claim_actor_ref is not null and v_order.pos_claim_actor_ref <> v_device)
+     or (v_order.pos_conversion_actor_ref is not null and v_order.pos_conversion_actor_ref <> v_device)
+     or (v_order.pos_claim_actor_type is not null and v_order.pos_claim_actor_type is distinct from v_auth->>'actor_type')
+     or (v_order.pos_claim_token is not null and v_order.pos_claim_actor_ref is distinct from v_device)
+     or (v_order.pos_claim_token is null and v_auth->>'actor_type' is distinct from 'admin') then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
+  end if;
+
+  if v_order.pos_financial_review_generation is not null then
+    if v_order.pos_financial_review->>'protectedByActorKey' is distinct from v_actor
+       or v_order.pos_financial_review->>'protectedByDeviceRef' is distinct from v_device then
+      return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+    end if;
+    return jsonb_build_object('success', true, 'changed', false, 'idempotent', true,
+      'orderId', v_order.id, 'generation', v_order.pos_financial_review_generation,
+      'state', 'review_protected', 'financialMode', 'unknown',
+      'dispatchAuthorized', false, 'terminalResolutionAuthorized', false,
+      'commercialContinuationEnabled', false);
+  end if;
+
+  if v_order.status is distinct from 'accepted'
+     or v_order.converted_sale_id is not null
+     or coalesce(v_order.pos_conversion_status, 'idle') not in ('idle', 'reserved')
+     or (coalesce(v_order.pos_draft_status, '') not in ('claimed', 'prepared')
+       and v_order.pos_conversion_status is distinct from 'reserved')
+     or private.ecommerce_order_fulfillment_terminal_v1(v_order.fulfillment_status) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_INVALID_TRANSITION');
+  end if;
+
+  v_generation := extensions.gen_random_uuid();
+  update public.ecommerce_orders
+    set pos_financial_review_generation = v_generation,
+        pos_financial_review = jsonb_build_object(
+          'state', 'review_protected', 'financialMode', 'unknown',
+          'protectedAt', now(), 'protectedByActorKey', v_actor,
+          'protectedByDeviceRef', v_device,
+          'originalClaimActorType', v_order.pos_claim_actor_type,
+          'originalClaimDeviceRef', v_order.pos_claim_actor_ref,
+          'originalConversionDeviceRef', v_order.pos_conversion_actor_ref,
+          'originalConversionAttemptId', v_order.pos_conversion_attempt_id,
+          'originalConversionSaleId', v_order.pos_conversion_sale_id,
+          'originalConversionKey', v_order.pos_conversion_key,
+          'originalDraftId', v_order.pos_draft_id,
+          'originalConversionStatus', v_order.pos_conversion_status,
+          'originalActorIdentityVerified', false,
+          'financialIdentityVerified', false,
+          'terminalResolution', null
+        )
+    where id = v_order.id and license_id = v_order.license_id;
+
+  return jsonb_build_object('success', true, 'changed', true, 'idempotent', false,
+    'orderId', v_order.id, 'generation', v_generation,
+    'state', 'review_protected', 'financialMode', 'unknown',
+    'dispatchAuthorized', false, 'terminalResolutionAuthorized', false,
+    'commercialContinuationEnabled', false);
+end;
+$function$;
+
+revoke all on function public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)
+  from public, anon, authenticated, service_role;
+grant execute on function public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)
+  to anon, authenticated, service_role;
+
+create function public.ecommerce_pos_financial_review_capabilities_v1(
+  p_license_key text, p_device_fingerprint text, p_security_token text, p_staff_session_token text
+) returns jsonb
+language plpgsql security definer set search_path = ''
+as $function$
+declare v_auth jsonb;
+begin
+  v_auth := private.ecommerce_pos_draft_authorize_v1(
+    p_license_key, p_device_fingerprint, p_security_token, p_staff_session_token,
+    'ecommerce_pos_financial_review_capabilities_v1'
+  );
+  if coalesce((v_auth->>'success')::boolean, false) is false then return v_auth; end if;
+  return jsonb_build_object('success', true, 'contractVersion', 1,
+    'historicalReviewProtection', true, 'protectedCloudR2bDispatchDenied', true,
+    'cloudNewDispatchAuthorized', false, 'localWriterExclusion', false,
+    'terminalResolution', false, 'commercialContinuationEnabled', false);
+end;
+$function$;
+
+revoke all on function public.ecommerce_pos_financial_review_capabilities_v1(text,text,text,text)
+  from public, anon, authenticated, service_role;
+grant execute on function public.ecommerce_pos_financial_review_capabilities_v1(text,text,text,text)
+  to anon, authenticated, service_role;
+
+-- Patch the effective installed lifecycle bodies, not old copies. Exact
+-- source hashes are from the read-only production catalog (2026-12-09).
+-- Each guard is placed AFTER the existing tenant-scoped FOR UPDATE and
+-- BEFORE any idempotent success/claim/expiry check. Preserve signatures/ACLs.
+do $lifecycle$
+declare
+  v_target record;
+  v_oid regprocedure;
+  v_definition text;
+  v_anchor constant text := $anchor$  if v_order.id is null then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND');
+  end if;$anchor$;
+  v_guard constant text := $guard$
+
+  if v_order.pos_financial_review_generation is not null then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;$guard$;
+begin
+  for v_target in select * from (values
+    ('private.ecommerce_admin_claim_pos_draft_authorized_v1(jsonb,uuid,text)', 'b980bf7d90995d35227ad25640eb6740'),
+    ('private.ecommerce_admin_confirm_pos_draft_authorized_v1(jsonb,uuid,uuid,text)', 'ddad5bdac04cdbd1848fc2b21b2e872d'),
+    ('private.ecommerce_begin_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)', '5c2f5ceae7acadb3fa1a42bc94c0e0cc'),
+    ('private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)', '438cad2d865f27aefa075be004de592e'),
+    ('public.ecommerce_admin_release_pos_draft(text,text,text,text,uuid,uuid,text)', '59700eaf6491204c8acb5702eb99f9ca'),
+    ('public.ecommerce_cancel_pos_conversion(text,text,text,text,uuid,uuid,text,text,text,text)', '8cd773724f34a2067e0ab844b092ef01')
+  ) as targets(signature, body_md5) loop
+    v_oid := v_target.signature::regprocedure;
+    v_definition := pg_catalog.pg_get_functiondef(v_oid);
+    if (select md5(prosrc) from pg_catalog.pg_proc where oid = v_oid)
+         is distinct from v_target.body_md5
+       or pg_catalog.cardinality(pg_catalog.string_to_array(v_definition, v_anchor)) <> 2
+       or strpos(v_definition, 'for update;') = 0
+       or strpos(v_definition, 'for update;') > strpos(v_definition, v_anchor) then
+      raise exception 'POS_ECOM_REVIEW_LIFECYCLE_DEFINITION_DRIFT: %', v_oid;
+    end if;
+    execute replace(v_definition, v_anchor, v_anchor || v_guard);
+  end loop;
+end;
+$lifecycle$;
+
+-- Existing FIN01 writers lock cash/K/FIN01 before R2B; R2B acquires the
+-- ecommerce row before product/batch locks. Match deterministic identity
+-- even if the old caller labels the payload as local. Lock matching rows
+-- even before they are protected, so a racing protection cannot be missed.
+-- This guard denies new R2B effects; it never queries/locks FIN01 from an
+-- order-locked lifecycle path and never changes the receipt APIs.
+create function private.pos_ecom_assert_no_protected_sale_v1(
+  p_license_id uuid, p_sale_id text, p_local_sale_id text,
+  p_financial_key text, p_ecommerce_order_id text, p_sale jsonb
+) returns void
+language plpgsql set search_path = ''
+as $function$
+declare
+  v_order record;
+  v_uuid_pattern constant text := '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})';
+  v_order_ids uuid[];
+begin
+  -- Cast only syntactically validated captures. The indexed UUID lookup is
+  -- also performed for legacy payloads with a contradictory local channel.
+  v_order_ids := array[
+    substring(lower(p_ecommerce_order_id) from '^' || v_uuid_pattern || '$')::uuid,
+    substring(lower(p_sale_id) from '^ecom-' || v_uuid_pattern || '$')::uuid,
+    substring(lower(p_local_sale_id) from '^ecom-' || v_uuid_pattern || '$')::uuid,
+    substring(lower(p_financial_key) from '^ecommerce:' || v_uuid_pattern || '$')::uuid,
+    substring(lower(p_sale->'metadata'->>'ecommerceConversionKey') from '^ecommerce:' || v_uuid_pattern || '$')::uuid,
+    substring(lower(p_sale->'metadata'->>'idempotencyKey') from '^ecommerce:' || v_uuid_pattern || '$')::uuid
+  ];
+  for v_order in
+    select o.id, o.pos_financial_review_generation
+      from public.ecommerce_orders o
+     where o.license_id = p_license_id and (
+       o.id = any(v_order_ids)
+       or o.pos_draft_id in (p_sale_id, p_local_sale_id)
+       or o.pos_conversion_sale_id in (p_sale_id, p_local_sale_id)
+       or o.pos_conversion_key in (
+         p_financial_key, p_sale->'metadata'->>'ecommerceConversionKey',
+         p_sale->'metadata'->>'idempotencyKey')
+     )
+     order by o.id
+     for update
+  loop
+    if v_order.pos_financial_review_generation is not null then
+      raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
+        using errcode = 'P0001', detail = 'POS_ECOM_FINANCIAL_REVIEW_PROTECTED_V1';
+    end if;
+  end loop;
+end;
+$function$;
+
+revoke all on function private.pos_ecom_assert_no_protected_sale_v1(uuid,text,text,text,text,jsonb)
+  from public, anon, authenticated, service_role;
+
+do $financial$
+declare
+  v_oid regprocedure := 'private.r2b_authorize_sale_financial_request_v1(text,text,text,text,text,jsonb,jsonb,jsonb,text,text,text)'::regprocedure;
+  v_definition text := pg_catalog.pg_get_functiondef(v_oid);
+  v_anchor constant text := $anchor$  if lower(coalesce(private.pos_sale_jsonb_text(v_sale, array['sales_channel','salesChannel']), '' )) = 'ecommerce'$anchor$;
+  v_guard constant text := $guard$  perform private.pos_ecom_assert_no_protected_sale_v1(
+    v_license_id, v_sale_id, v_local_sale_id, v_idempotency_key, v_ecom_order_id, v_sale
+  );
+$guard$;
+begin
+  if (select md5(prosrc) from pg_catalog.pg_proc where oid = v_oid)
+       is distinct from 'f68c8143145bab2438f5ab95438ff4f7'
+     or pg_catalog.cardinality(pg_catalog.string_to_array(v_definition, v_anchor)) <> 2
+     or strpos(v_definition, 'v_ecom_order_id := coalesce(') = 0
+     or strpos(v_definition, 'v_ecom_order_id := coalesce(') > strpos(v_definition, v_anchor) then
+    raise exception 'POS_ECOM_REVIEW_R2B_DEFINITION_DRIFT';
+  end if;
+  execute replace(v_definition, v_anchor, v_guard || v_anchor);
+end;
+$financial$;
+
+-- Deliberately no release/terminal-resolution RPC, no grant of a new
+-- dispatch generation, and no change to the Shadow replication contract.
+-- Legacy unprotected orders retain their existing behavior. A protected
+-- Local sale may still exist on a disconnected old PWA; the server never
+-- treats a missing sale as proof that such a writer has been excluded.
+commit;

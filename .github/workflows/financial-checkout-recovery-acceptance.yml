@@ -194,6 +194,20 @@ jobs:
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - name: Apply remote ecommerce review fencing in a dedicated PostgreSQL clone
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pos_ecom_recovery_fence
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          POS_ECOM_REVIEW_EVIDENCE: ${{ runner.temp }}/checkout-postgres/pos-ecom-review
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture pos_ecom_recovery_fence
+          node scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs --isolated-fixture
       - name: Detect pharmacy ecommerce F02 contract changes
         id: pharmacy_ecommerce_f02_contract
         if: github.event_name == 'pull_request'
