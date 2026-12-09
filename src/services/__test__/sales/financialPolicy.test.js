@@ -24,6 +24,28 @@ describe('financialPolicy cost snapshots', () => {
     ] })).toMatchObject({ totalRevenue: 200, totalCost: 40, grossProfit: 160, hasMissingCosts: false });
   });
 
+  it('preserves verified pharmacy COGS independently of incomplete revenue allocation', () => {
+    const sale = {
+      status: 'closed', total: 375,
+      items: [
+        { id: 'unknown', quantity: 10, lineTotal: 250, automaticPharmacyBatch: true,
+          inventoryCostTotal: null, batchesUsed: [{ batchId: 'unknown-lot', quantity: 10, cost: null }] },
+        { id: 'positive', quantity: 5, lineTotal: 125, automaticPharmacyBatch: true,
+          inventoryCostTotal: 70, batchesUsed: [{ batchId: 'paid-lot', quantity: 5, cost: 14, costSource: 'lot_at_sale' }] }
+      ]
+    };
+    expect(getSaleLineRevenueAllocations(sale).status).toBe('unknown');
+    expect(summarizeFinancialSales([sale])).toMatchObject({
+      totalRevenue: 375, totalCost: 70, confirmedCost: 70,
+      grossProfit: null, confirmedRevenue: 0, confirmedProfit: 0,
+      unconfirmedRevenue: 375, missingCostItems: 10,
+      hasMissingCosts: true, hasUnknownRevenueAttribution: true
+    });
+    expect(summarizeFinancialSales([{ ...sale, status: 'cancelled' }])).toMatchObject({
+      totalRevenue: 0, totalCost: 0, grossProfit: 0
+    });
+  });
+
   it('requires capture evidence before treating zero cost as known', () => {
     expect(isMissingUnitCost(0)).toBe(true);
     expect(isMissingUnitCost('0.00')).toBe(true);

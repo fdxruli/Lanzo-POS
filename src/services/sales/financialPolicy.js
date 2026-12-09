@@ -441,11 +441,19 @@ export const createFinancialSalesAccumulator = (_productCostMap = new Map()) => 
             saleNet
           );
           items.forEach((item, index) => {
-            if (!financialSnapshot.lineCosts[index]?.isKnown) {
-              totals.missingCostItems = Money.add(
-                totals.missingCostItems,
-                normalizeFinancialNumber(item.quantity ?? item.qty ?? 0)
-              );
+            const costSnapshot = financialSnapshot.lineCosts[index];
+            const quantity = normalizeFinancialNumber(item.quantity ?? item.qty ?? 0);
+            if (!costSnapshot?.isKnown) {
+              totals.missingCostItems = Money.add(totals.missingCostItems, quantity);
+            } else if (isPharmacyBatchCostSnapshot(item)) {
+              // A verified pharmacy cost is independent of revenue allocation.
+              // Keep the partial historical COGS without attributing revenue
+              // or calculating profit for the incomplete sale.
+              const lineCost = costSnapshot.isTotal
+                ? Money.init(costSnapshot.amount)
+                : Money.multiply(costSnapshot.amount, quantity);
+              totals.confirmedCost = Money.add(totals.confirmedCost, lineCost);
+              totals.totalCost = Money.add(totals.totalCost, lineCost);
             }
           });
         }
