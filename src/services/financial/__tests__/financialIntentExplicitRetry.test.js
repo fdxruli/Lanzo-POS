@@ -86,7 +86,7 @@ const runtime = vi.hoisted(() => {
   };
 
   state.db = {
-    table: () => table,
+    table: name => name === 'sales' ? { get: async () => undefined } : table,
     transaction(...args) {
       const callback = args.at(-1);
       const run = transactionTail.then(() => callback());
@@ -99,7 +99,7 @@ const runtime = vi.hoisted(() => {
 });
 
 vi.mock('../../db/dexie', () => ({
-  STORES: { FINANCIAL_INTENTS: 'financial_intents' },
+  STORES: { FINANCIAL_INTENTS: 'financial_intents', SALES: 'sales' },
   db: runtime.db
 }));
 

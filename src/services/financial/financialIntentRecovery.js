@@ -13,9 +13,18 @@ import {
   runFinancialProjectionUnderLease,
   updateFinancialIntentForRecovery
 } from './financialIntentLedger';
-import { requiresCheckoutDispatchReview } from './checkoutFinancialDispatchPolicy';
 import { applyFinancialProjection } from './financialProjectionRegistry';
 import { FINANCIAL_RECEIPT_CLASSIFICATION, classifyFinancialReceipt } from './financialReceiptClassifier';
+
+const dispatchWithCheckoutReviewGuard = async (dispatch) => {
+  try {
+    return await dispatch();
+  } catch (error) {
+    if (error?.localCheckoutDispatchGuard === true
+        && error?.code === 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED') return null;
+    throw error;
+  }
+};
 
 const completedPayload = (receipt) => receipt?.result || receipt?.response || receipt;
 const receiptStatus = (receipt) => String(receipt?.status || '').toUpperCase();
@@ -140,12 +149,6 @@ export const recoverFinancialIntent = async ({
         await persistReceipt({ intentId, actorHandle, receipt, status: FINANCIAL_INTENT_STATUS.CONFLICT, code: 'IDEMPOTENCY_CONFLICT', recoveryLeaseId: claim.recoveryLeaseId });
         return { intentId, outcome: 'receipt_conflict' };
       case FINANCIAL_RECEIPT_CLASSIFICATION.NOT_FOUND:
-        if ([FINANCIAL_INTENT_STATUS.PREPARED, FINANCIAL_INTENT_STATUS.BLOCKED].includes(intent.status)
-            && requiresCheckoutDispatchReview(intent)) {
-          // NOT_FOUND is not authority to dispatch an ecommerce or unclassified
-          // checkout. Preserve identity and state for explicit reconciliation.
-          return { intentId, outcome: 'checkout_dispatch_review_required' };
-        }
         if (intent.status === FINANCIAL_INTENT_STATUS.PREPARED && Number(intent.dispatchAttemptCount || 0) === 0) {
           if (intent.operationType === 'layaway.payment' && !allowLayawayPaymentDispatch) {
             return { intentId, outcome: 'awaiting_payment_confirmation' };
@@ -156,19 +159,22 @@ export const recoverFinancialIntent = async ({
             ))) {
             return { intentId, outcome: 'awaiting_refund_confirmation' };
           }
-          const execution = await executePreparedFinancialIntentForRecovery({ intentId, licenseKey, actorHandle, recoveryLeaseId: claim.recoveryLeaseId, executionScope });
+          const execution = await dispatchWithCheckoutReviewGuard(() =>
+            executePreparedFinancialIntentForRecovery({ intentId, licenseKey, actorHandle, recoveryLeaseId: claim.recoveryLeaseId, executionScope }));
+          if (!execution) return { intentId, outcome: 'checkout_dispatch_review_required' };
           const completed = await getFinancialIntent(intentId);
           const projection = await recoverProjectionOnly({ intent: completed, actorHandle, project, recoveryLeaseId: claim.recoveryLeaseId });
           return { ...execution, outcome: 'first_dispatch', projection };
         }
         if (intent.status === FINANCIAL_INTENT_STATUS.BLOCKED && explicitRetry) {
-          const execution = await executeBlockedFinancialIntentForRecovery({
+          const execution = await dispatchWithCheckoutReviewGuard(() => executeBlockedFinancialIntentForRecovery({
             intentId,
             licenseKey,
             actorHandle,
             recoveryLeaseId: claim.recoveryLeaseId,
             executionScope
-          });
+          }));
+          if (!execution) return { intentId, outcome: 'checkout_dispatch_review_required' };
           const completed = await getFinancialIntent(intentId);
           const projection = await recoverProjectionOnly({ intent: completed, actorHandle, project, recoveryLeaseId: claim.recoveryLeaseId });
           return { ...execution, outcome: 'blocked_redispatch', projection };

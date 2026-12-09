@@ -107,6 +107,7 @@ import {
   executeNewFinancialIntent,
   executePreparedFinancialIntentForRecovery,
   getFinancialIntent,
+  inspectCheckoutFinancialReceipt,
   releaseUnsentCheckoutFinancialIntent,
   releaseFinancialIntentRecoveryClaim,
   updateFinancialIntentForRecovery
@@ -246,6 +247,113 @@ describe('financial intent real Dexie fencing', () => {
       status: FINANCIAL_INTENT_STATUS.COMPLETED, idempotencyKey: intent.idempotencyKey,
       requestHash: intent.requestHash, dispatchAttemptCount: 0
     });
+    expect(executeCalls()).toHaveLength(0);
+  });
+
+  it.each(['origin', 'snapshot', 'remote-attempt', 'binding-conflict', 'actor-conflict', 'device-conflict'])(
+    'rejects local payload contradicted by durable SALES (%s)', async marker => {
+      const { intent, orderId } = await createLinkedUnsentCheckout();
+      const sales = runtime.database.table('sales');
+      const contradictory = {
+        origin: { origin: 'ecommerce' },
+        snapshot: { ecommerceCheckoutSnapshot: { ecommerceOrderId: 'remote-order' } },
+        'remote-attempt': { ecommerceRemoteConversionAttemptId: 'original-attempt' },
+        'binding-conflict': { checkoutFinancialIntentId: 'another-intent' },
+        'actor-conflict': { checkoutActorKey: 'admin:other' },
+        'device-conflict': { checkoutDeviceRef: 'other-device' }
+      }[marker];
+      await sales.update(orderId, contradictory);
+      const before = await getFinancialIntent(intent.id);
+      const options = { intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle };
+      await expect(recoverFinancialIntent(options)).resolves.toMatchObject({ outcome: 'checkout_dispatch_review_required' });
+      await expect(executePreparedFinancialIntentForRecovery(options))
+        .rejects.toThrow('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED');
+      expect(executeCalls()).toHaveLength(0);
+      expect(await getFinancialIntent(intent.id)).toMatchObject({
+        status: FINANCIAL_INTENT_STATUS.PREPARED, dispatchAttemptCount: 0,
+        firstDispatchAt: null, requestPayload: before.requestPayload, requestHash: before.requestHash
+      });
+    }
+  );
+
+  it('checks SALES again after a NOT_FOUND receipt instead of trusting the earlier payload', async () => {
+    const { intent, orderId } = await createLinkedUnsentCheckout();
+    runtime.receipt.mockImplementationOnce(async () => {
+      await runtime.database.table('sales').update(orderId, { ecommerceOrderId: 'late-durable-ecommerce' });
+      return { status: 'NOT_FOUND' };
+    });
+    await expect(recoverFinancialIntent({ intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle }))
+      .resolves.toMatchObject({ outcome: 'checkout_dispatch_review_required' });
+    expect(executeCalls()).toHaveLength(0);
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.PREPARED, dispatchAttemptCount: 0
+    });
+  });
+
+  it('permits a historical missing-channel direct checkout only with its exact durable binding', async () => {
+    const request = saleRequest();
+    delete request.sale.sales_channel;
+    request.sale.local_sale_id = request.sale.id;
+    const intent = await createFinancialIntent({
+      operationType: SALE_OPERATION, request, licenseKey: 'fixture-license',
+      idempotencyKey: 'historical-direct', cashSessionId: 'session-a',
+      actorHandle: runtime.handle, projectionRequired: false
+    });
+    const options = { intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle };
+    const sales = runtime.database.table('sales');
+    await sales.add({
+      id: request.sale.id, status: 'open', checkoutDraft: true, isLockedForCheckout: true,
+      checkoutRecoveryVersion: 1, checkoutAttemptId: 'historical-attempt',
+      checkoutActorKey: runtime.handle.actorKey, checkoutDeviceRef: runtime.handle.deviceRef,
+      checkoutTenantOpaqueId: runtime.handle.tenant.opaqueId,
+      checkoutTenantDatabaseName: runtime.handle.tenant.databaseName,
+      checkoutFinancialIntentId: intent.id, checkoutFinancialIdempotencyKey: 'wrong-key'
+    });
+    await expect(recoverFinancialIntent(options)).resolves.toMatchObject({ outcome: 'checkout_dispatch_review_required' });
+    expect(executeCalls()).toHaveLength(0);
+    await sales.update(request.sale.id, { checkoutFinancialIdempotencyKey: intent.idempotencyKey });
+    await expect(recoverFinancialIntent(options)).resolves.toMatchObject({ outcome: 'first_dispatch' });
+    expect(executeCalls()).toHaveLength(1);
+    expect(executeCalls()[0].args.p_request).toEqual(request);
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.COMPLETED, dispatchAttemptCount: 1, requestHash: intent.requestHash
+    });
+  });
+
+  it('inspects BLOCKED receipts without claiming, mutating, projecting or dispatching', async () => {
+    const { intent, orderId } = await createLinkedUnsentCheckout();
+    await runtime.database.table('sales').update(orderId, { origin: 'ecommerce', ecommerceOrderId: 'remote-order' });
+    await runtime.database.table('financial_intents').update(intent.id, {
+      status: FINANCIAL_INTENT_STATUS.BLOCKED, dispatchAttemptCount: 1
+    });
+    const before = await getFinancialIntent(intent.id);
+    const options = { intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle };
+    await expect(recoverFinancialIntent(options)).resolves.toMatchObject({ outcome: 'terminal_skipped' });
+    expect(runtime.receipt).not.toHaveBeenCalled();
+    for (const receipt of [{ status: 'NOT_FOUND' }, { status: 'COMPLETED', result: { success: true, sale: { id: 'original-sale' } } }]) {
+      runtime.receipt.mockResolvedValueOnce(receipt);
+      await expect(inspectCheckoutFinancialReceipt(options)).resolves.toMatchObject({
+        intentId: intent.id, idempotencyKey: intent.idempotencyKey, requestHash: intent.requestHash, receipt
+      });
+      expect(await getFinancialIntent(intent.id)).toEqual(before);
+    }
+    for (const handle of [
+      { ...runtime.handle, actorKey: 'admin:other' },
+      { ...runtime.handle, deviceRef: 'other-device' },
+      { ...runtime.handle, tenant: { ...runtime.handle.tenant, opaqueId: 'other-tenant' } }
+    ]) {
+      await expect(inspectCheckoutFinancialReceipt({ ...options, actorHandle: handle })).rejects.toThrow(/FINANCIAL_RECOVERY_(ORIGIN|DEVICE)_MISMATCH/);
+    }
+    expect(runtime.receipt).toHaveBeenCalledTimes(2);
+    expect(executeCalls()).toHaveLength(0);
+    expect(await getFinancialIntent(intent.id)).toEqual(before);
+    // Another session of the original actor can inspect but cannot turn a
+    // negative receipt into an ecommerce recovery dispatch.
+    const replacement = { ...runtime.handle, sessionId: 'new-session', generation: 2 };
+    runtime.receipt.mockResolvedValueOnce({ status: 'NOT_FOUND' });
+    await expect(inspectCheckoutFinancialReceipt({ ...options, actorHandle: replacement }))
+      .resolves.toMatchObject({ receipt: { status: 'NOT_FOUND' } });
+    expect(await getFinancialIntent(intent.id)).toEqual(before);
     expect(executeCalls()).toHaveLength(0);
   });
 

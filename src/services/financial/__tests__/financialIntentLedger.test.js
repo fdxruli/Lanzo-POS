@@ -60,7 +60,7 @@ const runtime = vi.hoisted(() => {
     rows,
     table,
     db: {
-      table: () => table,
+      table: name => name === 'sales' ? { get: async () => undefined } : table,
       transaction: async (...args) => args.at(-1)()
     },
     handle: null,
@@ -77,7 +77,7 @@ const runtime = vi.hoisted(() => {
 });
 
 vi.mock('../../db/dexie', () => ({
-  STORES: { FINANCIAL_INTENTS: 'financial_intents' },
+  STORES: { FINANCIAL_INTENTS: 'financial_intents', SALES: 'sales' },
   db: runtime.db
 }));
 vi.mock('../../auth/actorRuntimeController', () => ({
