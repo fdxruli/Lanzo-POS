@@ -427,8 +427,8 @@ async function boot() {
           originActorKey: sale.cashOriginActorKey || sale.originActorKey || null,
           originActorGeneration: sale.cashOriginActorGeneration ?? sale.originActorGeneration ?? null } : null,
         recoverable: ['pending', 'failed'].includes(sale?.cloudSalesSyncStatus),
-        outbox: outbox.map(({ id, status, idempotencyKey, originActorKey, actorOwnershipStatus, attempts, payload }) => ({
-          id, status, idempotencyKey, originActorKey, actorOwnershipStatus, attempts,
+        outbox: outbox.map(({ id, status, idempotencyKey, originActorKey, actorOwnershipStatus, attempts, nextRetryAt, payload }) => ({
+          id, status, idempotencyKey, originActorKey, actorOwnershipStatus, attempts, nextRetryAt: nextRetryAt || null,
           payload: payload ? { sale: payload.sale, items: payload.items, payments: payload.payments } : null
         })),
         transport: transport?.snapshot() || null

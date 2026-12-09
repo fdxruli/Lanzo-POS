@@ -158,7 +158,25 @@ try:
      assert old_result.returncode==0 and 'true' in old_result.stdout, old_result.stderr
      old_sql="SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id)::text FROM public.pos_sale_items i WHERE sale_id='far-cost-historical'"
      old_item=scalar(old_sql)
-     sql(Path('supabase/migrations/20261208234500_far_cost_authority_01.sql').read_text())
+     # FAR-COST includes the effective CAD writer. Load its exact calendar
+     # dependencies, not a mock predicate or the unrelated full CAD migration.
+     migrations = Path('supabase/migrations')
+     timezone_ddl = 'alter table public.business_profiles add column if not exists timezone text;'
+     timezone_source = (migrations/'20261112192000_apparel_layaway_timezone_and_payment_deadline.sql').read_text()
+     assert timezone_source.count(timezone_ddl) == 1
+     sql(timezone_ddl)
+     cad_source = (migrations/'20261207232757_20261207120000_cad_reliability_01.sql').read_text()
+     cad_start = 'create or replace function private.pos_cad_business_timezone('
+     cad_end = 'do $verify_shelf_life_helpers$'
+     assert cad_source.count(cad_start) == 1 and cad_source.count(cad_end) == 1
+     assert cad_source.index(cad_start) < cad_source.index(cad_end)
+     sql(cad_source[cad_source.index(cad_start):cad_source.index(cad_end)])
+     # The real helper must reject yesterday, but not the current business
+     # date or tomorrow, independently of the runner's UTC calendar.
+     assert scalar("SELECT private.is_pos_batch_expired_for_sale(((private.pos_cad_business_date("+lit(L)+")-1)::timestamp AT TIME ZONE 'UTC'),"+lit(L)+")") == 't'
+     for offset in [0,1]:
+      assert scalar("SELECT private.is_pos_batch_expired_for_sale(((private.pos_cad_business_date("+lit(L)+")+"+str(offset)+")::timestamp AT TIME ZONE 'UTC'),"+lit(L)+")") == 'f'
+     sql(migrations.joinpath('20261208234500_far_cost_authority_01.sql').read_text())
      assert scalar(old_sql)==old_item
      # Use complete public financial receipts, not merely the persisted item.
      def response_json(reply):

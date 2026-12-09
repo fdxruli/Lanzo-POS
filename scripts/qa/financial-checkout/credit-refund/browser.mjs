@@ -48,6 +48,8 @@ const rpcCalls = [];
 const responseHolds = [];
 const heldResponses = [];
 const responseEvents = [];
+const bridgeErrors = [];
+let bridgeClosing = false;
 const quote = (value) => value == null ? 'NULL' : `'${String(value).replaceAll("'", "''")}'::text`;
 const jsonb = (value) => value == null ? 'NULL' : `${quote(JSON.stringify(value))}::jsonb`;
 const textArray = (values) => `ARRAY[${(values || []).map((value) => quote(value)).join(',')}]::text[]`;
@@ -127,7 +129,8 @@ const safeCall = (name, args, actorKey) => {
   };
 };
 const writeJson = (response, status, value) => {
-  response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  // Avoid reusing an idle loopback socket across held responses and reloads.
+  response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', connection: 'close' });
   response.end(JSON.stringify(value));
 };
 const bodyJson = async (request) => {
@@ -316,12 +319,29 @@ try {
   await context.route((url) => url.origin !== origin, (route) => route.abort());
   const page = await context.newPage();
   await page.route('**/qa-rpc', async (route) => {
-    const response = await route.fetch();
-    if (response.status() === 502) {
-      await route.abort('failed');
-      return;
+    const body = route.request().postDataJSON();
+    try {
+      // Never replay a financial POST in the bridge. Only the client may
+      // recover the original intent using its durable key and receipt.
+      const response = await route.fetch({ maxRetries: 0 });
+      if (response.status() === 502) {
+        await route.abort('failed');
+        return;
+      }
+      await route.fulfill({ response });
+    } catch (error) {
+      // A closing page/context may reject an outstanding route. Preserve
+      // evidence for active failures instead of crashing the runner before
+      // the scenario can capture the original assertion and database state.
+      if (!bridgeClosing && !page.isClosed()) {
+        bridgeErrors.push({ rpc: safeCall(body.name, body.args || {}, body.actorKey), error: String(error) });
+      }
+      await route.abort('failed').catch(abortError => {
+        if (!bridgeClosing && !page.isClosed()) {
+          bridgeErrors.push({ rpc: safeCall(body.name, body.args || {}, body.actorKey), error: String(abortError) });
+        }
+      });
     }
-    await route.fulfill({ response });
   });
   page.on('requestfailed', (request) => {
     const body = request.url().endsWith('/qa-rpc') ? request.postDataJSON() : null;
@@ -723,14 +743,21 @@ try {
   evidence.browserTransportFailures = browserNetworkEvents
     .filter((event) => event.kind === 'requestfailed')
     .map(({ error, rpc }) => ({ error, rpc }));
+  // Drain active handlers while the server is still listening. Unexpected
+  // active bridge errors remain a hard failure, not a tolerated retry.
+  await page.unrouteAll({ behavior: 'wait' });
+  evidence.bridgeErrors = bridgeErrors;
+  assert.deepEqual(bridgeErrors, []);
   evidence.database = finalDatabase;
   evidence.effectivePolicy = effectivePolicy;
   evidence.calls = allCalls;
   evidence.status = 'PASS';
   await writeFile(join(output, 'credit-refund-browser-evidence.json'), JSON.stringify(evidence, null, 2));
+  bridgeClosing = true;
   await context.close();
 } catch (error) {
   evidence.status = 'FAIL';
+  evidence.bridgeErrors = bridgeErrors;
   evidence.error = String(error?.stack || error);
   evidence.calls = rpcCalls;
   evidence.held = heldResponses.map((item) => ({ ...item.call, released: item.released, mode: item.mode }));
@@ -753,6 +780,7 @@ try {
   await writeFile(join(output, 'credit-refund-browser-evidence.json'), JSON.stringify(evidence, null, 2));
   throw error;
 } finally {
+  bridgeClosing = true;
   await browser?.close();
   server.close();
 }
