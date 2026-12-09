@@ -19,6 +19,9 @@ declare
   reason text;
   reference text;
 begin
+  if jsonb_typeof(coalesce(p_metadata,'{}'::jsonb)) <> 'object' then
+    raise exception 'PHARMACY_COST_EVIDENCE_INVALID' using errcode = 'P0001';
+  end if;
   if p_cost is not null and (p_cost < 0 or p_cost::text in ('NaN', 'Infinity', '-Infinity')) then
     raise exception 'PHARMACY_COST_EVIDENCE_INVALID' using errcode = 'P0001';
   end if;
@@ -364,7 +367,7 @@ end;
 $function$;
 
 CREATE OR REPLACE FUNCTION private.record_pos_inventory_movement(p_license_id uuid, p_product_id text, p_batch_id text DEFAULT NULL::text, p_sale_id text DEFAULT NULL::text, p_sale_item_id text DEFAULT NULL::text, p_movement_type text DEFAULT 'sale_out'::text, p_quantity numeric DEFAULT 0, p_previous_stock numeric DEFAULT NULL::numeric, p_new_stock numeric DEFAULT NULL::numeric, p_previous_batch_stock numeric DEFAULT NULL::numeric, p_new_batch_stock numeric DEFAULT NULL::numeric, p_unit_cost numeric DEFAULT NULL::numeric, p_reason text DEFAULT NULL::text, p_source text DEFAULT 'sale'::text, p_actor_device_id uuid DEFAULT NULL::uuid, p_actor_staff_user_id uuid DEFAULT NULL::uuid, p_actor_key text DEFAULT NULL::text, p_actor_name text DEFAULT NULL::text, p_idempotency_key text DEFAULT NULL::text, p_metadata jsonb DEFAULT '{}'::jsonb)
- RETURNS pos_inventory_movements
+ RETURNS public.pos_inventory_movements
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO ''
@@ -374,7 +377,7 @@ declare
   v_movement public.pos_inventory_movements;
   v_id text;
   v_authority jsonb;
-  v_metadata jsonb := coalesce(p_metadata,'{}'::jsonb) - 'farCostAuthorityV1';
+  v_metadata jsonb := case when jsonb_typeof(p_metadata)='object' then p_metadata - 'farCostAuthorityV1' else coalesce(p_metadata,'{}'::jsonb) end;
   v_original public.pos_inventory_movements;
   v_unit_cost numeric := case when p_unit_cost is null then null else greatest(p_unit_cost, 0) end;
 begin
@@ -446,7 +449,7 @@ begin
 end;
 $function$;
 
-CREATE OR REPLACE FUNCTION private.far001_report_line_cost(p_item pos_sale_items)
+CREATE OR REPLACE FUNCTION private.far001_report_line_cost(p_item public.pos_sale_items)
  RETURNS TABLE(cogs numeric, cost_source text)
  LANGUAGE sql
  STABLE
@@ -508,7 +511,7 @@ AS $function$
   from coverage
 $function$;
 
-CREATE OR REPLACE FUNCTION private.pos_product_batch_to_jsonb(p_row pos_product_batches)
+CREATE OR REPLACE FUNCTION private.pos_product_batch_to_jsonb(p_row public.pos_product_batches)
  RETURNS jsonb
  LANGUAGE sql
  STABLE
