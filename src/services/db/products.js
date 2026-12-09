@@ -740,6 +740,24 @@ export const productsRepository = {
                 const productStore = db.table(STORES.MENU);
                 const product = await productStore.get(normalizedBatchData.productId);
                 const pharmacy = getPharmacyClassification(product || {});
+                if (pharmacy.recorded) {
+                    // A generic edit is not a documented receipt. Preserve prior
+                    // evidence, or invalidate it if stock/cost changes; never
+                    // let a form manufacture new authority.
+                    const previousAuthority = existingBatch?.metadata?.farCostAuthorityV1;
+                    const metadata = { ...(normalizedBatchData.metadata || {}) };
+                    delete metadata.farCostAuthorityV1;
+                    const changed = existingBatch && (
+                        Number(normalizedBatchData.cost) !== Number(existingBatch.cost) ||
+                        Number(normalizedBatchData.stock) > Number(existingBatch.stock)
+                    );
+                    if (changed || previousAuthority) {
+                        metadata.farCostAuthorityV1 = changed
+                            ? { state: 'unknown', unitCost: null } : previousAuthority;
+                        normalizedBatchData.costSource = changed ? 'far_cost_unknown' : existingBatch.costSource;
+                    }
+                    normalizedBatchData.metadata = metadata;
+                }
                 if (pharmacy.recorded && pharmacy.kind === 'medicine') {
                     const normalizeManufacturer = (value) => String(value || '').trim().toLowerCase();
                     const originalManufacturer = normalizeManufacturer(
