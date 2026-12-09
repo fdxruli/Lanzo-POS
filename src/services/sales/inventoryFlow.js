@@ -462,8 +462,11 @@ export const buildProcessedItemsAndDeductions = ({
                     fromCommittedStock: true
                 });
 
+                const currentLot = pharmacyCost
+                    ? (batchesMap.get(batchUsage.ingredientId) || []).find((batch) => batch.id === batchUsage.batchId)
+                    : null;
                 const unitCost = pharmacyCost
-                    ? readPharmacyLotCost(batchUsage)
+                    ? (currentLot ? readPharmacyLotCost(currentLot) : null)
                     : normalizeRecordedCost(batchUsage.cost, batchUsage.costSource);
                 itemBatchesUsed.push({
                     batchId: batchUsage.batchId,
@@ -497,7 +500,7 @@ export const buildProcessedItemsAndDeductions = ({
                 image: null,
                 base64: null,
                 cost: missingInventoryCost ? null : calculatedAvgCost,
-                ...(pharmacyCost ? { inventoryCostTotal: missingInventoryCost ? null : itemTotalCost } : {}),
+                ...(pharmacyCost ? { inventoryCostTotal: missingInventoryCost ? null : itemTotalCost, costCapturedAtSale: !missingInventoryCost } : {}),
                 ...(!missingInventoryCost ? { costCapturedAtSale: true } : {}),
                 batchesUsed: itemBatchesUsed,
                 nonBatchIngredientsUsed,
@@ -621,7 +624,7 @@ export const buildProcessedItemsAndDeductions = ({
             image: null,
             base64: null,
             cost: missingInventoryCost ? null : calculatedAvgCost,
-            ...(pharmacyCost ? { inventoryCostTotal: missingInventoryCost ? null : itemTotalCost } : {}),
+            ...(pharmacyCost ? { inventoryCostTotal: missingInventoryCost ? null : itemTotalCost, costCapturedAtSale: !missingInventoryCost } : {}),
             ...(!missingInventoryCost ? { costCapturedAtSale: true } : {}),
             batchesUsed: itemBatchesUsed,
             nonBatchIngredientsUsed,

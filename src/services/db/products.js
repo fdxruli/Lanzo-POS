@@ -747,13 +747,16 @@ export const productsRepository = {
                     const previousAuthority = existingBatch?.metadata?.farCostAuthorityV1;
                     const metadata = { ...(normalizedBatchData.metadata || {}) };
                     delete metadata.farCostAuthorityV1;
-                    const changed = existingBatch && (
+                    const changed = !existingBatch || (
                         Number(normalizedBatchData.cost) !== Number(existingBatch.cost) ||
                         Number(normalizedBatchData.stock) > Number(existingBatch.stock)
                     );
                     if (changed || previousAuthority) {
                         metadata.farCostAuthorityV1 = changed
-                            ? { state: 'unknown', unitCost: null } : previousAuthority;
+                            ? { state: 'unknown', unitCost: null, hasAcquisitionHistory: Boolean(
+                                Number(existingBatch?.stock || 0) > 0 || Number(normalizedBatchData.stock || 0) > 0 ||
+                                (previousAuthority && previousAuthority.hasAcquisitionHistory !== false)
+                            ) } : previousAuthority;
                         normalizedBatchData.costSource = changed ? 'far_cost_unknown' : existingBatch.costSource;
                     }
                     normalizedBatchData.metadata = metadata;

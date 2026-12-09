@@ -1,3 +1,5 @@
+import { readPharmacyLotCost } from '../inventory/pharmacyCostAuthority';
+
 export const collectBatchRestorations = (items = []) => {
   const restorations = new Map();
 
@@ -46,15 +48,15 @@ export const restoreBatchStock = ({ batch, restoration, normalizeStock, updatedA
   const authority = batch.metadata?.farCostAuthorityV1;
   const evidence = restoration.pharmacyCostEvidence || [];
   const complete = evidence.length > 0 && evidence.reduce((sum, entry) => sum + entry.quantity, 0) === restoration.quantity
-    && evidence.every((entry) => entry.cost !== null && entry.cost === authority?.unitCost
+    && evidence.every((entry) => entry.cost !== null && entry.cost === readPharmacyLotCost(batch)
       && (entry.cost > 0 || entry.source === 'far_cost_zero_confirmed'));
-  const invalidate = authority && !complete;
+  const invalidate = (authority || evidence.length > 0) && !complete;
   return {
     updatedBatch: {
       ...batch,
       ...(invalidate ? {
         costSource: 'far_cost_unknown',
-        metadata: { ...batch.metadata, farCostAuthorityV1: { state: 'unknown', unitCost: null } }
+        metadata: { ...batch.metadata, farCostAuthorityV1: { state: 'unknown', unitCost: null, hasAcquisitionHistory: true } }
       } : {}),
       stock: newStock,
       isActive: newStock > 0,

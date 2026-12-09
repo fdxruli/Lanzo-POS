@@ -50,9 +50,9 @@ begin
       raise exception 'Wrong allocation: % %',scenario,resolved;
     end if;
     insert into public.pos_sales(id,license_id) values(sale,tenant);
-    insert into public.pos_sale_items(id,license_id,sale_id,product_id,batch_id,quantity,unit_price,unit_cost,line_total,metadata,server_version)
+    insert into public.pos_sale_items(id,license_id,sale_id,product_id,batch_id,quantity,unit_price,unit_cost,line_total,metadata,server_version,created_at)
     values(key,tenant,sale,'vi',batch,2,100,999,200,
-      '{"farCostLineAuthorityV1":{"inventoryCostTotal":999},"inventoryComponentsUsed":[{"unit_cost":999}]}',1);
+      '{"farCostLineAuthorityV1":{"inventoryCostTotal":999},"inventoryComponentsUsed":[{"unit_cost":999}]}',1,transaction_timestamp());
     if (select metadata ? 'farCostLineAuthorityV1' from public.pos_sale_items where id=key) then
       raise exception 'Injected line marker accepted';
     end if;

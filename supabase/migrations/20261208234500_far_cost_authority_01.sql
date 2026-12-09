@@ -66,7 +66,7 @@ create function private.far_cost_lot_evidence_v1(
 ) returns jsonb
 language plpgsql stable set search_path = '' as $evidence$
 declare
-  v_unknown jsonb := jsonb_build_object('state','unknown','unitCost',null);
+  v_unknown jsonb := jsonb_build_object('state','unknown','unitCost',null,'hasAcquisitionHistory',true);
   v_marked boolean;
   v_valid boolean;
   v_net numeric;
@@ -87,9 +87,13 @@ begin
        and exists (select 1 from public.pos_product_batches b
          where b.license_id=p_license_id and b.product_id=p_product_id and b.id=p_batch_id
            and not coalesce(b.metadata->'farCostLegacyInvalidatedV1'='true'::jsonb,false)) then
-      return jsonb_build_object('state','positive','unitCost',p_candidate_cost,'legacyLotSnapshot',true);
+      return jsonb_build_object('state','positive','unitCost',p_candidate_cost,'legacyLotSnapshot',true,
+        'hasAcquisitionHistory',coalesce(p_stock>0,false) or exists(select 1 from public.pos_inventory_movements m
+          where m.license_id=p_license_id and m.product_id=p_product_id and m.batch_id=p_batch_id));
     end if;
-    return v_unknown;
+    return v_unknown || jsonb_build_object('hasAcquisitionHistory',
+      coalesce(p_stock>0,false) or exists(select 1 from public.pos_inventory_movements m
+        where m.license_id=p_license_id and m.product_id=p_product_id and m.batch_id=p_batch_id));
   end if;
   if p_stock is null or p_stock < 0 then return v_unknown; end if;
   select sum(m.new_batch_stock-m.previous_batch_stock),
@@ -117,7 +121,7 @@ begin
      or (v_cost=0 and p_candidate_cost is not null and p_candidate_cost<>0) then
     return v_unknown;
   end if;
-  return jsonb_build_object('state',case when v_cost=0 then 'zero_confirmed' else 'positive' end,'unitCost',v_cost);
+  return jsonb_build_object('state',case when v_cost=0 then 'zero_confirmed' else 'positive' end,'unitCost',v_cost,'hasAcquisitionHistory',true);
 end;
 $evidence$;
 revoke all on function private.far_cost_lot_evidence_v1(uuid,text,text,numeric,numeric) from public,anon,authenticated,service_role;
@@ -586,7 +590,7 @@ revoke all on function private.far001_report_line_cost(public.pos_sale_items) fr
 -- A catalog edit is not a receipt. The client cannot supply or remove this
 -- invalidation flag. The ledger remains the authority for protocol receipts.
 create function private.far_cost_guard_batch_metadata_v1()
-returns trigger language plpgsql set search_path = '' as $guard$
+returns trigger language plpgsql security definer set search_path = '' as $guard$
 declare
   invalidated boolean := false;
 begin
@@ -613,7 +617,7 @@ for each row execute function private.far_cost_guard_batch_metadata_v1();
 -- The server line marker is issued only by the finalizer. Client shadow and
 -- committed payloads may not pre-populate it on insertion.
 create function private.far_cost_guard_sale_item_insert_v1()
-returns trigger language plpgsql set search_path = '' as $guard$
+returns trigger language plpgsql security definer set search_path = '' as $guard$
 begin
   if private.far001_financial_pharmacy(new.license_id) then
     new.metadata := case when jsonb_typeof(new.metadata)='object'
@@ -904,7 +908,7 @@ begin
     -- Ignore inventory component arrays supplied by the client for this
     -- committed sale. Rebuild only from its real movement rows.
     update public.pos_sale_items set metadata=coalesce(metadata,'{}'::jsonb)-'inventoryComponentsUsed'
-    where license_id=p_license_id and sale_id=p_sale_id;
+    where license_id=p_license_id and sale_id=p_sale_id and created_at=transaction_timestamp();
   end if;
 
   for v_allocation in select value as payload, ordinality from jsonb_array_elements(coalesce(p_allocations, '[]'::jsonb)) with ordinality loop
@@ -1034,7 +1038,8 @@ begin
   where si.license_id = p_license_id
     and si.sale_id = p_sale_id
     and si.id = costs.sale_item_id
-    and not (private.far001_financial_pharmacy(p_license_id) and (si.batch_id is not null or si.stock_source='batch'
+    and (not private.far001_financial_pharmacy(p_license_id) or si.created_at=transaction_timestamp())
+    and not (private.far001_financial_pharmacy(p_license_id) and (si.batch_id is not null or coalesce(si.stock_source='batch',false)
       or exists (select 1 from public.pos_inventory_movements m where m.license_id=p_license_id
         and m.sale_id=p_sale_id and m.sale_item_id=si.id and m.batch_id is not null and m.movement_type='sale_out')))
     and (costs.weighted_unit_cost is not null or private.far001_financial_pharmacy(p_license_id));
@@ -1051,7 +1056,8 @@ begin
       from public.pos_sale_items si
       cross join lateral private.far001_report_line_cost(si) r
       where si.license_id=p_license_id and si.sale_id=p_sale_id
-        and (si.batch_id is not null or si.stock_source='batch'
+        and si.created_at=transaction_timestamp()
+        and (si.batch_id is not null or coalesce(si.stock_source='batch',false)
           or exists (select 1 from public.pos_inventory_movements m where m.license_id=si.license_id
             and m.sale_id=si.sale_id and m.sale_item_id=si.id and m.batch_id is not null and m.movement_type='sale_out'))
     )

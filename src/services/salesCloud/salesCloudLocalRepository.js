@@ -2,6 +2,7 @@ import { bindActorTransaction } from '../auth/bindActorTransaction';
 import { db, STORES } from '../db/dexie';
 import { getCommittedStock, normalizeStock } from '../db/utils';
 import { cloudSaleToLocalSyncPatch, cloudSaleCreditBalancePatch } from './salesCloudMapper';
+import { projectCloudPharmacyCostAuthority } from '../inventory/pharmacyCostAuthority';
 import { getTableReservationProductQuantities } from '../sales/inventoryFlow';
 import { isRestaurantCloudTableShadow } from '../restaurant/restaurantCloudTableGuards';
 import { cloudSalePaymentSnapshot, normalizeCloudSalePaymentRows } from './salesCloudPaymentSnapshot';
@@ -259,6 +260,7 @@ const projectCommittedItem = (item, localLine, confirmedLine = true) => {
       laboratory_name_snapshot: 'laboratoryNameSnapshot',
       laboratory_snapshot_source: 'laboratorySnapshotSource'
     }),
+    ...projectCloudPharmacyCostAuthority(item, localLine, confirmedLine),
     ...(lineId ? { lineId } : {})
   };
 };

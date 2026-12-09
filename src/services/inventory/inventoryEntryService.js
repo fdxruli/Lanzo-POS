@@ -219,7 +219,10 @@ export const addInventoryEntry = async ({
     const pharmacyCostEntry = getPharmacyClassification(product).recorded && usesBatches(product);
     let receiptCost = null;
     if (pharmacyCostEntry) {
-      if (unitCost !== null && unitCost !== undefined && String(unitCost).trim() !== '' && Number(unitCost) < 0) {
+      if (unitCost !== null && unitCost !== undefined && (
+        !['number', 'string'].includes(typeof unitCost) || String(unitCost).trim() === '' ||
+        !Number.isFinite(Number(unitCost)) || Number(unitCost) < 0
+      )) {
         throw domainError('PHARMACY_COST_EVIDENCE_INVALID');
       }
       try {
@@ -291,6 +294,7 @@ export const addInventoryEntry = async ({
 
     const timestamp = nowIso();
     let target = null;
+    let newTarget = false;
     let parent = product;
     let previousStock = asNumber(product.stock, 0);
     let newStock = previousStock + normalizedBaseQuantity;
@@ -322,6 +326,7 @@ export const addInventoryEntry = async ({
           );
         }
         target = makeNewBatch({ product, operationId: resolvedOperationId, entry, timestamp });
+        newTarget = true;
       }
       if (pharmacyMedicine) {
         if (isBatchArchived(target)) {
@@ -346,7 +351,7 @@ export const addInventoryEntry = async ({
       }
 
       const previousBatchStock = asNumber(target.stock, 0);
-      const lotAuthority = receiptCost ? derivePharmacyLotAuthority(target, receiptCost) : null;
+      const lotAuthority = receiptCost ? derivePharmacyLotAuthority(newTarget ? null : target, receiptCost) : null;
       const updatedBatch = {
         ...target,
         stock: previousBatchStock + normalizedBaseQuantity,

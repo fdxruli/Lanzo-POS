@@ -52,10 +52,37 @@ export const readPharmacyLotCost = (batch = {}) => {
 };
 
 export const derivePharmacyLotAuthority = (previousBatch, receipt) => {
-  if (receipt.state === 'unknown') return unknown();
-  if (Number(previousBatch?.stock || 0) <= 0) return receipt;
+  const withHistory = (evidence) => ({ ...evidence, hasAcquisitionHistory: true });
+  if (receipt.state === 'unknown') return withHistory(unknown());
+  const previous = previousBatch?.metadata?.[FAR_COST_AUTHORITY];
+  // A new identity is not a previously consumed physical lot.
+  if (!previousBatch || (Number(previousBatch.stock || 0) <= 0 && previous?.hasAcquisitionHistory === false)) {
+    return withHistory(receipt);
+  }
   const previousCost = readPharmacyLotCost(previousBatch);
-  // The existing lot valuation remains unchanged. Mixed or incomplete
-  // acquisitions cannot prove which monetary cost belongs to the units sold.
-  return previousCost !== null && previousCost === receipt.unitCost ? receipt : unknown();
+  return previous && !previous.legacyLotSnapshot && previousCost !== null && previousCost === receipt.unitCost
+    ? withHistory(receipt) : withHistory(unknown());
+};
+
+// A committed Cloud line is not the prior draft. The reserved server marker
+// contains the actual allocation costs, including an explicit null or zero.
+export const projectCloudPharmacyCostAuthority = (item = {}, previous = {}, confirmedLine = false) => {
+  const evidence = item.metadata?.farCostLineAuthorityV1;
+  if (evidence !== undefined) {
+    const total = numericCost(evidence?.inventoryCostTotal);
+    return {
+      automaticPharmacyBatch: true,
+      cloudPharmacyCostAuthorityV1: true,
+      inventoryCostTotal: total,
+      batchesUsed: Array.isArray(evidence?.batchesUsed) ? evidence.batchesUsed : [],
+      cost: total === null ? null : numericCost(item.unit_cost),
+      costCapturedAtSale: total !== null
+    };
+  }
+  const previousPharmacy = previous?.automaticPharmacyBatch === true || Object.hasOwn(previous || {}, 'inventoryCostTotal');
+  // Old or permission-redacted receipts cannot certify a draft's exact COGS.
+  if (previousPharmacy && (!confirmedLine || Object.hasOwn(item, 'unit_cost') || Object.hasOwn(item, 'metadata'))) {
+    return { inventoryCostTotal: null, costCapturedAtSale: false, batchesUsed: [], cost: null };
+  }
+  return {};
 };

@@ -60,25 +60,31 @@ const hasCapturedZeroCost = (item = {}) => {
 // inventoryCostTotal is written by the pharmacy inventory flow. Generic
 // reports and non-pharmacy snapshots retain their existing contract.
 const isPharmacyBatchCostSnapshot = (item = {}) => (
-  item.automaticPharmacyBatch === true ||
+  item.automaticPharmacyBatch === true || item.cloudPharmacyCostAuthorityV1 === true ||
   ((Object.hasOwn(item, 'inventoryCostTotal') || Object.hasOwn(item, 'inventory_cost_total')) &&
     Array.isArray(item.batchesUsed) && item.batchesUsed.length > 0)
 );
 
+const exactPhysicalNumber = (value) => (
+  typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : Number.NaN
+);
 const hasCompletePharmacyBatchCost = (item, amount) => {
   const usages = item.batchesUsed;
   if (!Array.isArray(usages) || !usages.length) return false;
   let quantity = 0;
   let total = Money.init(0);
   for (const usage of usages) {
-    const units = normalizeFinancialNumber(usage.quantity, Number.NaN);
-    const cost = normalizeFinancialNumber(usage.cost, Number.NaN);
+    const units = exactPhysicalNumber(usage.quantity);
+    const cost = exactPhysicalNumber(usage.cost);
     if (!usage.batchId || !Number.isFinite(units) || units <= 0 || !Number.isFinite(cost) || cost < 0 ||
         (cost === 0 && usage.costSource !== 'far_cost_zero_confirmed')) return false;
     quantity += units;
-    total = Money.add(total, Money.multiply(cost, units).round(2));
+    const movementCost = Money.multiply(cost, units);
+    // The Cloud total is the exact sum of persisted movement totals; the
+    // Local writer historically persists cent-rounded allocation totals.
+    total = Money.add(total, item.cloudPharmacyCostAuthorityV1 === true ? movementCost : movementCost.round(2));
   }
-  const sold = normalizeFinancialNumber(item.quantity ?? item.qty, Number.NaN);
+  const sold = exactPhysicalNumber(item.quantity ?? item.qty);
   return Number.isFinite(sold) && sold > 0 && Math.abs(quantity - sold) <= 0.00001 &&
     Math.abs(Money.toNumber(total) - amount) < 0.00001;
 };
