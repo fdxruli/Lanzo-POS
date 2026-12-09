@@ -2,6 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { getLineCostSnapshot, getSaleLineRevenueAllocations, isMissingUnitCost, summarizeFinancialSales } from '../../sales/financialPolicy';
 
 describe('financialPolicy cost snapshots', () => {
+  it('calculates pharmacy gross profit only with complete historical quantity and cost coverage', () => {
+    const report = (item) => summarizeFinancialSales([{ status: 'closed', total: 200, subtotal: 200,
+      items: [{ id: 'synthetic', quantity: 2, price: 100, lineTotal: 200, ...item }] }]);
+    const positive = { batchId: 'paid', quantity: 2, cost: 40, costSource: 'lot_at_sale' };
+    const free = { batchId: 'free', quantity: 2, cost: 0, costSource: 'far_cost_zero_confirmed' };
+    expect(report({ inventoryCostTotal: 80, batchesUsed: [positive] })).toMatchObject({
+      totalRevenue: 200, totalCost: 80, grossProfit: 120, hasMissingCosts: false
+    });
+    expect(report({ inventoryCostTotal: 0, batchesUsed: [free] })).toMatchObject({
+      totalRevenue: 200, totalCost: 0, grossProfit: 200, hasMissingCosts: false
+    });
+    for (const item of [
+      { inventoryCostTotal: null, batchesUsed: [{ ...free, cost: null, costSource: null }] },
+      { inventoryCostTotal: 0, batchesUsed: [{ ...free, costSource: 'lot_at_sale' }] },
+      { inventoryCostTotal: 40, batchesUsed: [{ ...positive, quantity: 1 }] },
+      { inventoryCostTotal: 70, batchesUsed: [positive] }
+    ]) expect(report(item)).toMatchObject({ totalRevenue: 200, grossProfit: null, hasMissingCosts: true });
+    expect(report({ inventoryCostTotal: 40, batchesUsed: [
+      { ...positive, quantity: 1 }, { ...free, quantity: 1 }
+    ] })).toMatchObject({ totalRevenue: 200, totalCost: 40, grossProfit: 160, hasMissingCosts: false });
+  });
+
   it('requires capture evidence before treating zero cost as known', () => {
     expect(isMissingUnitCost(0)).toBe(true);
     expect(isMissingUnitCost('0.00')).toBe(true);
