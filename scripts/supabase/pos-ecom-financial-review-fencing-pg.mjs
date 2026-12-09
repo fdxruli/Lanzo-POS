@@ -21,8 +21,8 @@ const json = async statement => {
   return JSON.parse(result.split('\n').filter(Boolean).at(-1));
 };
 const A = "'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session'";
-const B = "'lab-license-a','lab-device-b','lab-device-token-b','lab-staff-session'";
-const foreign = "'lab-license-b','lab-device-c','lab-device-token-c','lab-tenant-b-session'";
+const B = "'lab-license-a','ecom-review-terminal-b','ecom-review-device-token-b','ecom-review-terminal-session-b'";
+const foreign = "'lab-license-b','ecom-review-foreign-terminal','ecom-review-foreign-device-token','ecom-review-foreign-session'";
 const actor = 'admin:00000000-0000-0000-0000-0000000000aa';
 const tenant = '00000000-0000-0000-0000-000000000001';
 const contract = '{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1"]}';
@@ -250,19 +250,47 @@ try {
   assert.deepEqual(await counts(reserved), reservedEffects);
   record('legacy-v1', { status: 'PASS', exactGuardError: true, noFinancialEffects: true });
 
-  // Test distinct real terminal credentials, not a fabricated authorization JSON.
-  await sql("update public.licenses set features=features || '{\"ecommerce_order_inbox\":true}'::jsonb where id='00000000-0000-0000-0000-000000000002';" +
-    "update public.license_staff_users set permissions=permissions || '{\"pos\":true,\"ecommerce\":true}'::jsonb where id in ('00000000-0000-0000-0000-0000000000ab','00000000-0000-0000-0000-0000000000af');" +
-    "insert into public.license_admin_users(id,license_id,username,display_name,password_hash,is_owner,is_active) values ('ef030000-0000-4000-8000-000000000091'," + q(tenant) + ",'ecom-review-other','Synthetic other admin',extensions.crypt('fixture-only',extensions.gen_salt('bf')),false,true);" +
-    "insert into public.license_admin_sessions(id,license_id,admin_user_id,device_id,session_token_hash,expires_at) values ('ef030000-0000-4000-8000-000000000092'," + q(tenant) + ",'ef030000-0000-4000-8000-000000000091','00000000-0000-0000-0000-00000000000a',extensions.crypt('ecom-review-other-session',extensions.gen_salt('bf')),now()+interval '1 day');");
-  const otherActor = "'lab-license-a','lab-device-a','lab-device-token-a','ecom-review-other-session'";
+  // Use real, freshly authenticated admin terminals in the disposable clone.
+  // The older staff fixture was not authorized for the ecommerce RPC; an
+  // authentication failure is not evidence that the order fence was reached.
+  const foreignTenant = '00000000-0000-0000-0000-000000000002';
+  const deviceA = '00000000-0000-0000-0000-00000000000a';
+  const originalAdmin = '00000000-0000-0000-0000-0000000000aa';
+  await sql("update public.licenses set features=features || '{\"ecommerce_order_inbox\":true}'::jsonb where id=" + q(foreignTenant) + ";" +
+    "insert into public.license_devices(id,license_id,device_fingerprint,security_token,is_active,device_mode,device_role) values " +
+    "(" + [q(uid(81)),q(tenant),q('ecom-review-terminal-b'),q('ecom-review-device-token-b'),"true","'admin_only'","'admin'"].join(',') + ")," +
+    "(" + [q(uid(83)),q(foreignTenant),q('ecom-review-foreign-terminal'),q('ecom-review-foreign-device-token'),"true","'admin_only'","'admin'"].join(',') + ");" +
+    "insert into public.license_admin_users(id,license_id,username,display_name,password_hash,is_owner,is_active) values (" + q(uid(84)) + "," + q(foreignTenant) + ",'ecom-review-foreign','Synthetic foreign owner',extensions.crypt('fixture-only',extensions.gen_salt('bf')),true,true);" +
+    "insert into public.license_admin_sessions(id,license_id,admin_user_id,device_id,session_token_hash,expires_at) values " +
+    "(" + [q(uid(82)),q(tenant),q(originalAdmin),q(uid(81)),"extensions.crypt('ecom-review-terminal-session-b',extensions.gen_salt('bf'))","now()+interval '1 day'"].join(',') + ")," +
+    "(" + [q(uid(85)),q(foreignTenant),q(uid(84)),q(uid(83)),"extensions.crypt('ecom-review-foreign-session',extensions.gen_salt('bf'))","now()+interval '1 day'"].join(',') + ");");
+  const verifyAuth = async (auth, expectedTenant, expectedDevice, expectedActor) => {
+    const verified = await json("select jsonb_build_object('license',a->>'license_id','device',a->>'device_id','actor',a->>'actor_key')::text from private.validate_pos_sync_context(" + auth + ") a");
+    assert.deepEqual(verified, {license:expectedTenant,device:expectedDevice,actor:expectedActor});
+    assert.equal((await call('ecommerce_pos_financial_review_capabilities_v1',auth)).success,true,'Terminal must reach the authorized ecommerce boundary');
+  };
+  await verifyAuth(B,tenant,uid(81),actor);
+  await verifyAuth(foreign,foreignTenant,uid(83),'admin:'+uid(84));
   assert.equal((await protect(reserved, B)).code, 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
   assert.equal((await protect(reserved, foreign)).code, 'ECOMMERCE_ORDER_NOT_FOUND');
-  reviewRejected(await protect(reserved, otherActor));
-  assert.equal((await protect(reserved, A, 'ef030000-0000-4000-8000-000000000099')).code, 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
+  assert.equal((await protect(reserved, A, uid(99))).code, 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
+  // Effective admin authentication requires exactly one active owner. Rotate
+  // owners only in this disposable test, to verify a different actor on the
+  // original device with the same claim type and token. Restore before races.
+  const otherActor = "'lab-license-a','lab-device-a','lab-device-token-a','ecom-review-other-session'";
+  await sql("begin;update public.license_admin_users set is_owner=false where id="+q(originalAdmin)+";" +
+    "insert into public.license_admin_users(id,license_id,username,display_name,password_hash,is_owner,is_active) values ("+q(uid(91))+","+q(tenant)+",'ecom-review-other','Synthetic successor owner',extensions.crypt('fixture-only',extensions.gen_salt('bf')),true,true);" +
+    "insert into public.license_admin_sessions(id,license_id,admin_user_id,device_id,session_token_hash,expires_at) values ("+q(uid(92))+","+q(tenant)+","+q(uid(91))+","+q(deviceA)+",extensions.crypt('ecom-review-other-session',extensions.gen_salt('bf')),now()+interval '1 day');commit;");
+  try {
+    await verifyAuth(otherActor,tenant,deviceA,'admin:'+uid(91));
+    reviewRejected(await protect(reserved,otherActor));
+  } finally {
+    await sql("begin;update public.license_admin_users set is_owner=false where id="+q(uid(91))+";update public.license_admin_users set is_owner=true where id="+q(originalAdmin)+";commit;");
+  }
+  await verifyAuth(A,tenant,deviceA,actor);
   assert.deepEqual(await originalOrder(reserved), reservedBefore);
   assert.deepEqual(await counts(reserved), reservedEffects);
-  record('SQL-11', { status: 'PASS', wrongActor: true, wrongDevice: true, wrongTenant: true, wrongToken: true });
+  record('SQL-11', { status: 'PASS', authenticatedActorsVerified: true, wrongActor: true, wrongDevice: true, wrongTenant: true, wrongToken: true, actorCase: 'same-device successor owner in disposable fixture' });
 
   const two = await setup(fixture(3, 'two-terminals'), 'claimed');
   await expire(two);
