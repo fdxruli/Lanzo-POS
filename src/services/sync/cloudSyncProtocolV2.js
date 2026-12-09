@@ -563,7 +563,11 @@ const callNegotiatedRpc = async ({
   if (!client?.rpc || typeof rpcName !== 'string' || !isRecord(authArgs)) {
     throw new Error('CLOUD_SYNC_PROTOCOL_CLIENT_INVALID');
   }
-  const financialDispatch = family === 'financial_operations' && rpcName === 'pos_execute_financial_operation_v2';
+  const ecommerceAuthorityDispatch = family === 'financial_operations' && rpcName === 'ecommerce_execute_pos_cloud_authority_v1';
+  // This wrapper returns the existing FIN01 v2 envelope, not a second
+  // financial protocol. Its only negotiated writer is the v2 endpoint.
+  const financialEndpoint = ecommerceAuthorityDispatch ? 'pos_execute_financial_operation_v2' : rpcName;
+  const financialDispatch = family === 'financial_operations' && financialEndpoint === 'pos_execute_financial_operation_v2';
   const customerPaymentDispatch = family === 'customer_credit' && rpcName === 'pos_record_customer_payment_v2';
   const fencedFinancialDispatch = financialDispatch || customerPaymentDispatch;
   const noteResponse = financialDispatch ? onValidatedFinancialResponse : null;
@@ -611,7 +615,7 @@ const callNegotiatedRpc = async ({
       await resumeCompatibleFamily(family, authArgs.p_license_key, actorHandle, 1);
       return payload;
     }
-    contract = normalizeContract(discovery, { family, rpcName, requestedCapabilities });
+    contract = normalizeContract(discovery, { family, rpcName: financialEndpoint, requestedCapabilities });
   } catch (error) {
     if (isCloudClientUpdateRequired(error)) reportUpdateRequired(family);
     throw error;
@@ -639,7 +643,7 @@ const callNegotiatedRpc = async ({
   try {
     const validated = validateCloudSyncV2Envelope(data, {
       expectedTenantId: contract.tenant_id,
-      expectedEndpoint: rpcName,
+      expectedEndpoint: financialEndpoint,
       expectedFamily: family,
       expectedCustomerId,
       expectedBatchId,
@@ -850,3 +854,16 @@ const resumeCompatibleFamily = async (family, licenseKey, actorHandle, contractV
 
 export const callCloudSyncV2Rpc = (options) => callNegotiatedRpc(options);
 export const callCloudSyncRpc = (options) => callNegotiatedRpc(options, true);
+
+
+// A fixed writer with no legacy map and no fallback. The authenticated
+// wrapper itself enforces enrollment and exact generation/K/H/digest.
+export const executeCloudEcommerceAuthorityRpc = ({ client, authArgs, orderId, generation, intent,
+  actorHandle, beforeFinancialDispatch, onValidatedFinancialResponse }) => callNegotiatedRpc({
+  client, authArgs, rpcName: 'ecommerce_execute_pos_cloud_authority_v1',
+  family: 'financial_operations',
+  params: { p_order_id: orderId, p_generation: generation, p_financial_key: intent.idempotencyKey,
+    p_request_hash: intent.requestHash, p_request: intent.requestPayload },
+  expectedIdempotencyKey: intent.idempotencyKey, expectedRequestHash: intent.requestHash,
+  actorHandle, beforeFinancialDispatch, onValidatedFinancialResponse
+}, false);

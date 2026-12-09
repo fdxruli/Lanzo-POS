@@ -24,9 +24,74 @@ export const isCheckoutPendingReview = order => Boolean(
   && present(order.checkoutFinancialIntentId) && present(order.checkoutFinancialIdempotencyKey)
 );
 
+// Cloud preparation has independent remote, conversion and local checkout
+// identities. Do not classify it as a direct cart or permit direct release.
+export const cloudEcommerceFinancialKey = order => order?.ecommerceCloudAuthorityGeneration
+  && order.ecommerceOrderId ? `ecommerce:${order.ecommerceOrderId}:${order.ecommerceCloudAuthorityGeneration}` : null;
+
+export const ownsCloudEcommercePreparation = (order, handle) => Boolean(
+  order?.origin === 'ecommerce' && order.checkoutDraft === true
+  && order.id === `ecom-${order.ecommerceOrderId}`
+  && present(order.ecommerceCloudAuthorityGeneration) && present(order.ecommerceConversionAttemptId)
+  && present(order.ecommerceLicenseIdentity) && present(order.ecommerceClaimToken)
+  && present(order.ecommerceCloudAuthorityDeviceRef)
+  && ['cloud_preparing', 'cloud_active'].includes(order.ecommerceCloudAuthorityState)
+  && present(handle?.actorKey) && order.ecommerceConversionActorIdentity === handle.actorKey
+  && present(handle?.deviceRef) && order.ecommerceCloudLocalDeviceRef === handle.deviceRef
+  && present(handle?.tenant?.opaqueId) && present(handle?.tenant?.databaseName)
+  && order.ecommerceCloudTenantOpaqueId === handle.tenant.opaqueId
+  && order.ecommerceCloudTenantDatabaseName === handle.tenant.databaseName
+  && !order.ecommerceConvertedSaleId
+);
+
+export const ownsDurableCloudEcommerceCheckout = (order, attemptId, handle) => Boolean(
+  ownsCloudEcommercePreparation(order, handle)
+  && order.status === 'open' && order.isLockedForCheckout === true
+  && order.checkoutCloudAuthorityVersion === 1
+  && present(attemptId) && order.checkoutAttemptId === attemptId
+  && order.ecommerceCanonicalCheckoutAttemptId === attemptId
+  && order.ecommerceCheckoutLockAttemptId === order.ecommerceConversionAttemptId
+  && order.ecommerceCheckoutLockActorIdentity === handle.actorKey
+  && order.checkoutActorKey === handle.actorKey && order.checkoutActorGeneration === handle.generation
+  && order.checkoutDeviceRef === handle.deviceRef
+  && order.checkoutTenantOpaqueId === handle.tenant.opaqueId
+  && order.checkoutTenantDatabaseName === handle.tenant.databaseName
+  && order.ecommerceCheckoutSnapshot?.ecommerceOrderId === order.ecommerceOrderId
+  && order.ecommerceCheckoutSnapshot?.ecommerceConversionKey === `ecommerce:${order.ecommerceOrderId}`
+  && order.ecommerceCheckoutSnapshot?.ecommerceActorIdentity === handle.actorKey
+  && order.ecommerceCheckoutSnapshot?.ecommerceLicenseIdentity === order.ecommerceLicenseIdentity
+);
+
+export const matchesCloudEcommerceIntent = (order, intent, handle) => Boolean(
+  ownsDurableCloudEcommerceCheckout(order, order?.checkoutAttemptId, handle)
+  && order.ecommerceConversionStatus === 'processing_sale' && present(order.ecommercePaymentConfirmedAt)
+  && intent?.operationType === 'sale.cashier_inventory'
+  && intent.idempotencyKey === cloudEcommerceFinancialKey(order)
+  && intent.requestPayload?.sale?.id === order.id
+  && intent.requestPayload?.sale?.local_sale_id === order.id
+  && intent.requestPayload?.sale?.sales_channel === 'ecommerce'
+  && intent.requestPayload?.sale?.ecommerce_order_id === order.ecommerceOrderId
+  && intent.requestPayload?.sale?.metadata?.ecommerceConversionKey === `ecommerce:${order.ecommerceOrderId}`
+  && !Object.hasOwn(intent.requestPayload?.sale?.metadata || {}, 'cloudAuthorityGeneration')
+  && !intent.requestPayload?.restaurant_settlement
+  && intent.originActorKey === handle.actorKey && intent.originDeviceRef === handle.deviceRef
+  && intent.originTenantOpaqueId === handle.tenant.opaqueId
+  && intent.originTenantDatabaseName === handle.tenant.databaseName
+);
+
 export const checkoutAttemptFields = (order, attemptId, handle, at) => {
   if (!present(attemptId)) return {};
   const fields = { checkoutAttemptId: attemptId, checkoutSaleTimestamp: null };
+  if (ownsCloudEcommercePreparation(order, handle) && order.ecommerceCloudAuthorityState === 'cloud_preparing') return {
+    ...fields, checkoutCloudAuthorityVersion: 1,
+    ecommerceCanonicalCheckoutAttemptId: attemptId,
+    ecommerceCheckoutLockAttemptId: order.ecommerceConversionAttemptId,
+    ecommerceCheckoutLockActorIdentity: handle.actorKey,
+    checkoutActorKey: handle.actorKey, checkoutActorGeneration: handle.generation,
+    checkoutLockedAt: at, checkoutDeviceRef: handle.deviceRef,
+    checkoutTenantOpaqueId: handle.tenant.opaqueId, checkoutTenantDatabaseName: handle.tenant.databaseName,
+    checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null, checkoutParkedAttemptId: null
+  };
   if (!handle || !present(handle.actorKey) || !present(handle.deviceRef)
       || !present(handle.tenant?.opaqueId) || !present(handle.tenant?.databaseName)
       || !isDirectCheckoutDraft(order)) return fields;
@@ -42,7 +107,7 @@ export const checkoutAttemptFields = (order, attemptId, handle, at) => {
 
 export const clearedCheckoutAttempt = Object.freeze({
   isLockedForCheckout: false, lockedAt: null, checkoutAttemptId: null,
-  checkoutSaleTimestamp: null, checkoutActorKey: null, checkoutActorGeneration: null,
+  checkoutSaleTimestamp: null, checkoutActorKey: null, checkoutActorGeneration: null, checkoutCloudAuthorityVersion: null,
   checkoutLockedAt: null, checkoutRecoveryVersion: null, checkoutDeviceRef: null,
   checkoutTenantOpaqueId: null, checkoutTenantDatabaseName: null,
   checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null, checkoutParkedAttemptId: null
@@ -101,6 +166,24 @@ export const bindCheckoutFinancialIntent = async ({ sales, intent, binding, acto
   if (!ownsDurableCheckout(order, binding.attemptId, actorHandle)
       || intent.requestPayload?.sale?.local_sale_id !== binding.orderId
       || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) {
+    throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+  }
+  await sales.update(binding.orderId, {
+    checkoutFinancialIntentId: intent.id,
+    checkoutFinancialIdempotencyKey: intent.idempotencyKey
+  });
+  actorHandle.assertCurrent('pos');
+};
+
+// Called only by the dedicated FIN01 allocator in the SALES + FINANCIAL_INTENTS
+// transaction. Generic allocation remains strictly direct.
+export const bindCloudEcommerceFinancialIntent = async ({ sales, intent, binding, actorHandle }) => {
+  actorHandle.assertCurrent('pos');
+  const order = await sales.get(binding.orderId);
+  if (!matchesCloudEcommerceIntent(order, intent, actorHandle)
+    || binding.attemptId !== order.checkoutAttemptId
+    || order.ecommerceCloudAuthorityState !== 'cloud_preparing'
+    || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) {
     throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
   }
   await sales.update(binding.orderId, {

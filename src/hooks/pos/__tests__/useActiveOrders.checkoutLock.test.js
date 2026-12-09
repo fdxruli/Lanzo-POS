@@ -285,7 +285,7 @@ it('persists and recovers the protected Cloud preparation in real IndexedDB and 
   database.version(1).stores({ sales: 'id,status', transaction_log: '++id', menu: 'id', product_batches: 'id' });
   await database.open();
   dbState.realDatabase = database;
-  const handle = { actorKey: 'admin:cloud-test', deviceRef: 'local-device', assertCurrent: vi.fn() };
+  const handle = { actorKey: 'admin:cloud-test', deviceRef: 'local-device', tenant: { opaqueId: 'tenant-test', databaseName: 'db-test' }, assertCurrent: vi.fn() };
   const actor = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(handle);
   try {
     const draft = {

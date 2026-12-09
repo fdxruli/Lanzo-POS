@@ -34,7 +34,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview } from '../../services/financial/checkoutAttemptRecovery';
+import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -105,7 +105,8 @@ const getDurableCheckoutDraftFields = (order, lockedAt) => {
 };
 
 const ECOMMERCE_CHECKOUT_STATE_FIELDS = new Set([
-  'ecommerceCheckoutInitiationStatus',
+  'ecommerceCheckoutInitiationStatus', 'ecommerceCloudAuthorityState',
+  'ecommerceRemoteCloudAuthorityGeneration', 'ecommerceRemoteCloudAuthorityState', 'ecommerceRemoteCloudPreparationAuthorized',
   'ecommerceCheckoutLifecycleVersion', 'ecommercePaymentConfirmedAt',
   'ecommerceConversionStatus', 'ecommerceConversionStartedAt', 'ecommerceConversionCompletedAt',
   'ecommerceConversionAttemptId', 'ecommerceConversionActorIdentity', 'ecommerceConversionRecoveryFromStatus',
@@ -487,9 +488,11 @@ export const useActiveOrders = create(
         && row.ecommerceConversionActorIdentity === handle.actorKey
         && row.ecommerceCloudAuthorityDeviceRef === draft.ecommerceCloudAuthorityDeviceRef
         && row.ecommerceCloudLocalDeviceRef === handle.deviceRef
+        && row.ecommerceCloudTenantOpaqueId === handle.tenant?.opaqueId
+        && row.ecommerceCloudTenantDatabaseName === handle.tenant?.databaseName
         && row.ecommerceClaimToken === draft.ecommerceClaimToken;
       const conflict = { success: false, code: 'ECOMMERCE_POS_DRAFT_REMOTE_CONFLICT' };
-      if (!handle.deviceRef || !draft.ecommerceCloudAuthorityGeneration || !draft.ecommerceClaimToken
+      if (!handle.deviceRef || !handle.tenant?.opaqueId || !handle.tenant?.databaseName || !draft.ecommerceCloudAuthorityGeneration || !draft.ecommerceClaimToken
         || !draft.ecommerceConversionAttemptId || draft.ecommerceConversionActorIdentity !== handle.actorKey
         || draft.id !== `ecom-${draft.ecommerceOrderId}`
         || !Array.isArray(draft.items) || !draft.items.length) return conflict;
@@ -511,7 +514,8 @@ export const useActiveOrders = create(
         const timestamp = new Date().toISOString();
         const next = {
           ...getDurableCheckoutDraftFields({ ...draft, total: draft.expectedTotal, createdAt: timestamp,
-            ecommerceCloudLocalDeviceRef: handle.deviceRef }, timestamp),
+            ecommerceCloudLocalDeviceRef: handle.deviceRef, ecommerceCloudTenantOpaqueId: handle.tenant.opaqueId,
+            ecommerceCloudTenantDatabaseName: handle.tenant.databaseName }, timestamp),
           id: draft.id, origin: 'ecommerce', status: SALE_STATUS.OPEN,
           timestamp, createdAt: timestamp, updatedAt: timestamp,
           deviceId: getOrderDeviceId(), checkoutDraft: true,
@@ -605,7 +609,8 @@ export const useActiveOrders = create(
     removeEcommerceDraftLocal: (orderId) => {
       const state = get();
       const order = state.activeOrders.get(orderId);
-      if (!order || order.origin !== 'ecommerce' || order.ecommerceCloudAuthorityGeneration) return { success: false };
+      if (!order || order.origin !== 'ecommerce' || (order.ecommerceCloudAuthorityGeneration
+        && order.ecommerceCloudAuthorityState !== 'cloud_sale_confirmed')) return { success: false };
 
       const nextOrders = new Map(state.activeOrders);
       nextOrders.delete(orderId);
@@ -1450,6 +1455,10 @@ export const useActiveOrders = create(
           if (ordersMap.has(id) || (!draft.isLockedForCheckout && !draft.checkoutAttemptId)) continue;
           const durable = await db.table(STORES.SALES).get(id);
           if (durable?.status !== SALE_STATUS.CLOSED) continue;
+          if (draft.ecommerceCloudAuthorityGeneration && durable.ecommerceCloudAuthorityState === 'cloud_sale_confirmed'
+            && durable.ecommerceCloudAuthorityGeneration === draft.ecommerceCloudAuthorityGeneration) {
+            terminalCheckoutIds.add(id); continue;
+          }
           const logs = await db.table(STORES.TRANSACTION_LOG).filter(log => log?.saleId === id).toArray();
           if (durable?.origin !== 'ecommerce'
             && hasCommittedCheckoutReceipt({ ...durable, isLockedForCheckout: true }, logs)) terminalCheckoutIds.add(id);
@@ -1581,7 +1590,7 @@ export const useActiveOrders = create(
       const state = get();
       const order = state.activeOrders.get(orderId);
       if (!order) return { success: false, reason: 'La orden no existe en sesión.' };
-      if (order.ecommerceCloudAuthorityGeneration) return { success: false, code: 'ECOMMERCE_CLOUD_CHECKOUT_INTEGRATION_PENDING' };
+      const cloud = Boolean(order.ecommerceCloudAuthorityGeneration);
       const provisionalBlock = validateCartCheckoutPriority({
         state, orderId, catalog: usePosCatalogStore.getState().items || []
       });
@@ -1594,6 +1603,11 @@ export const useActiveOrders = create(
       const actorHandle = actorRuntimeController.getState?.()?.status === 'granted'
         ? actorRuntimeController.capture() : null;
 
+      if (cloud && (!checkoutAttemptId || !ownsCloudEcommercePreparation(order, actorHandle)
+        || order.ecommerceCheckoutGateStatus !== 'authorized' || order.ecommerceConversionStatus !== 'validating'
+        || order.ecommercePaymentConfirmedAt || !order.ecommerceCheckoutSnapshot)) {
+        return { success: false, code: 'ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED' };
+      }
       let lockAcquired = false;
       let lockFields = {};
       let transactionCommitted = false;
@@ -1615,7 +1629,14 @@ export const useActiveOrders = create(
           }
 
           // La orden puede no estar en DB todavía (borrador en memoria)
-          if (existing && (existing.ecommerceCloudAuthorityGeneration || hasCheckoutProtection(existing) || (existing.status && existing.status !== SALE_STATUS.OPEN))) {
+          if (cloud && (!existing || !ownsCloudEcommercePreparation(existing, actorHandle)
+            || existing.ecommerceCloudAuthorityState !== 'cloud_preparing'
+            || existing.ecommerceCloudAuthorityGeneration !== order.ecommerceCloudAuthorityGeneration
+            || existing.ecommerceConversionAttemptId !== order.ecommerceConversionAttemptId
+            || existing.ecommerceClaimToken !== order.ecommerceClaimToken
+            || existing.ecommerceLicenseIdentity !== order.ecommerceLicenseIdentity
+            || existing.ecommercePaymentConfirmedAt)) return;
+          if (existing && ((!cloud && existing.ecommerceCloudAuthorityGeneration) || hasCheckoutProtection(existing) || (existing.status && existing.status !== SALE_STATUS.OPEN))) {
             // Otro dispositivo ya tomó el lock → abortar
             lockAcquired = false;
             return; // Dexie aborta la transacción si lanzamos, usamos flag en su lugar
@@ -1719,7 +1740,21 @@ export const useActiveOrders = create(
         // operation cannot be discarded by ordinary modal cleanup.
         const released = await db.transaction('rw', db.table(STORES.SALES), async () => {
           const existing = await db.table(STORES.SALES).get(orderId);
-          if (existing?.ecommerceCloudAuthorityGeneration) return false;
+          if (existing?.ecommerceCloudAuthorityGeneration) {
+            const handle = actorRuntimeController.capture('pos');
+            if (!ownsDurableCloudEcommerceCheckout(existing, expectedAttemptId, handle)
+              || existing.ecommerceCloudAuthorityState !== 'cloud_preparing'
+              || existing.ecommercePaymentConfirmedAt || existing.checkoutFinancialIntentId
+              || existing.checkoutFinancialIdempotencyKey) return false;
+            handle.assertCurrent('pos');
+            await db.table(STORES.SALES).update(orderId, {
+              ...clearedCheckoutAttempt, ecommerceCheckoutGateStatus: 'blocked',
+              ecommerceConversionStatus: 'idle', ecommerceCanonicalCheckoutAttemptId: null,
+              ecommerceCheckoutLockAttemptId: null, ecommerceCheckoutLockActorIdentity: null
+            });
+            handle.assertCurrent('pos');
+            return true;
+          }
           if (expectedAttemptId && existing?.checkoutAttemptId !== expectedAttemptId) return false;
           if ((existing?.checkoutFinancialIntentId || existing?.checkoutFinancialIdempotencyKey) && existing.status === SALE_STATUS.OPEN) return false;
           if (existing?.status && existing.status !== SALE_STATUS.OPEN) return existing.isLockedForCheckout !== true;
@@ -1738,7 +1773,10 @@ export const useActiveOrders = create(
           const nextOrders = new Map(state.activeOrders);
           nextOrders.set(orderId, {
             ...order,
-            ...clearedCheckoutAttempt
+            ...clearedCheckoutAttempt,
+            ...(order.ecommerceCloudAuthorityGeneration ? { ecommerceCheckoutGateStatus: 'blocked',
+              ecommerceConversionStatus: 'idle', ecommerceCanonicalCheckoutAttemptId: null,
+              ecommerceCheckoutLockAttemptId: null, ecommerceCheckoutLockActorIdentity: null } : {})
           });
 
           set({

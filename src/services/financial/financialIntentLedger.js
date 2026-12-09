@@ -2,6 +2,8 @@ import { db, STORES } from '../db/dexie';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import {
   bindCheckoutFinancialIntent,
+  bindCloudEcommerceFinancialIntent,
+  matchesCloudEcommerceIntent,
   clearedCheckoutAttempt,
   isCheckoutSaleIntent,
   ownsDurableCheckout
@@ -10,7 +12,7 @@ import { checkoutDispatchSaleIds, requiresCheckoutDispatchReview } from './check
 import { isCashierRollbackCode, readCashierRollbackCode, readCreditRefundRollbackCode } from './checkoutRollbackEvidence';
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
-import { callCloudSyncRpc } from '../sync/cloudSyncProtocolV2';
+import { callCloudSyncRpc, executeCloudEcommerceAuthorityRpc } from '../sync/cloudSyncProtocolV2';
 import { localAllocationsToCloud } from '../customerCredit/customerCreditMapper';
 import {
   canonicalFinancialRequestV1,
@@ -439,7 +441,8 @@ const updateFinancialIntentForRecoveryInternal = async (
   handle,
   { recoveryLeaseId = null, currentTime = null, expectedStatus = null } = {},
   guardCheckoutDispatch = false,
-  initialCheckoutDispatch = false
+  initialCheckoutDispatch = false,
+  cloudAuthority = null
 ) => {
   const keys = Object.keys(changes || {});
   if (keys.some((key) => IMMUTABLE_FIELDS.has(key))) throw new Error('FINANCIAL_INTENT_IMMUTABILITY_VIOLATION');
@@ -463,7 +466,23 @@ const updateFinancialIntentForRecoveryInternal = async (
     if (leaseExpired(row, effectiveCurrentTime(currentTime))) {
       throw new Error('FINANCIAL_RECOVERY_LEASE_EXPIRED');
     }
-    if (initialCheckoutDispatch) {
+    if (cloudAuthority) {
+      const order = await sales.get(cloudAuthority.orderId);
+      if (!matchesCloudEcommerceIntent(order, row, handle)
+        || order.ecommerceCloudAuthorityGeneration !== cloudAuthority.generation
+        || order.ecommerceCloudAuthorityState !== 'cloud_active'
+        || order.ecommerceCloudBoundRequestHash !== row.requestHash
+        || order.checkoutFinancialIntentId !== row.id
+        || order.checkoutFinancialIdempotencyKey !== row.idempotencyKey
+        || expectedStatus !== FINANCIAL_INTENT_STATUS.PREPARED
+        || Number(row.dispatchAttemptCount || 0) !== 0) {
+        throw Object.assign(new Error('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED'), {
+          code: 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED', localCheckoutDispatchGuard: true
+        });
+      }
+      assertFinancialIntentExecutionAuthority(row, handle);
+      if (leaseExpired(row, effectiveCurrentTime(currentTime))) throw new Error('FINANCIAL_RECOVERY_LEASE_EXPIRED');
+    } else if (initialCheckoutDispatch) {
       const orders = await Promise.all(checkoutDispatchSaleIds(row).map(id => sales.get(id)));
       if (orders.some(order => order?.ecommerceCloudAuthorityGeneration)
           || row.requestPayload?.sale?.metadata?.cloudAuthorityGeneration) {
@@ -1032,12 +1051,12 @@ const prepareFinancialIntent = async ({
   return { intent, handle };
 };
 
-const persistPreparedFinancialIntent = async (intent, checkoutBinding = null, actorHandle = null) => {
+const persistPreparedFinancialIntent = async (intent, checkoutBinding = null, actorHandle = null, bind = bindCheckoutFinancialIntent) => {
   const table = db.table(STORES.FINANCIAL_INTENTS);
   const sales = checkoutBinding ? db.table(STORES.SALES) : null;
   try {
     await db.transaction('rw', ...(sales ? [table, sales] : [table]), async () => {
-      if (checkoutBinding) await bindCheckoutFinancialIntent({ sales, intent, binding: checkoutBinding, actorHandle });
+      if (checkoutBinding) await bind({ sales, intent, binding: checkoutBinding, actorHandle });
       if (intent.operationType === 'layaway.payment') {
         const unresolved = await layawayPaymentIntents(table).filter((row) => (
           row.requestPayload.layaway_id === intent.requestPayload.layaway_id
@@ -1310,7 +1329,7 @@ export const isExplicitSaleFinancialRetry = (operationType) => EXPLICIT_SALE_RET
  * The low-level allocator remains strict. Only the higher-level explicit sale
  * retry path below is allowed to look up an existing owner after this write.
  */
-export const executeNewFinancialIntent = async (options) => {
+const executeNewFinancialIntentInternal = async (options, cloudCheckout = false) => {
   const prepared = await withFinancialTimeout(
     () => prepareFinancialIntent(options),
     {
@@ -1335,7 +1354,11 @@ export const executeNewFinancialIntent = async (options) => {
     // The initial owner is written together with the intent. A duplicate
     // allocator can therefore observe an active lease immediately after the
     // unique-K winner exists; it cannot race the first dispatch.
-    await persistPreparedFinancialIntent(leasedIntent, options.checkoutBinding, prepared.handle);
+    if (cloudCheckout && (!options.checkoutBinding?.orderId || !options.checkoutBinding?.attemptId)) {
+      throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+    }
+    await persistPreparedFinancialIntent(leasedIntent, options.checkoutBinding, prepared.handle,
+      cloudCheckout ? bindCloudEcommerceFinancialIntent : bindCheckoutFinancialIntent);
   } catch (error) {
     if (
       options?.checkoutBinding
@@ -1368,6 +1391,11 @@ export const executeNewFinancialIntent = async (options) => {
   }
 
   try {
+    const cloudAuthority = cloudCheckout ? await bindRemoteCloudEcommerceAuthority({
+      intentId: prepared.intent.id, orderId: options.checkoutBinding.orderId,
+      leaseId: initialLease.leaseId, handle: prepared.handle, licenseKey: options.licenseKey,
+      timeouts: options.timeouts, executionScope: options.executionScope
+    }) : null;
     return {
       intent: prepared.intent,
       ...(await executeDurableFinancialIntentForRecovery({
@@ -1378,6 +1406,7 @@ export const executeNewFinancialIntent = async (options) => {
         recoveryLeaseId: initialLease.leaseId,
         lastRecoveryCode: 'FINANCIAL_RECOVERY_INITIAL_DISPATCH',
         initialAllocation: true,
+        cloudAuthority,
         resolveAmbiguousReceipt: true,
         project: options?.project,
         timeouts: options?.timeouts,
@@ -1395,6 +1424,57 @@ export const executeNewFinancialIntent = async (options) => {
       // A stale actor or expired lease cannot clear a newer owner.
     }
   }
+};
+
+// No caller-controlled flag on the generic allocator can enable this path.
+export const executeNewFinancialIntent = options => executeNewFinancialIntentInternal(options);
+export const executeNewCloudEcommerceFinancialIntent = options => executeNewFinancialIntentInternal(options, true);
+
+// Bind only the already-persisted payload and lease. If the response is lost,
+// leave PREPARED and its original K/H in place; never send a sale from here.
+const bindRemoteCloudEcommerceAuthority = async ({ intentId, orderId, leaseId, handle, licenseKey, timeouts, executionScope }) => {
+  const sales = db.table(STORES.SALES), intents = db.table(STORES.FINANCIAL_INTENTS);
+  const readOwned = async () => {
+    handle.assertCurrent('pos');
+    const order = await sales.get(orderId), intent = await intents.get(intentId);
+    handle.assertCurrent('pos');
+    if (!matchesCloudEcommerceIntent(order, intent, handle)
+      || order.checkoutFinancialIntentId !== intentId
+      || order.checkoutFinancialIdempotencyKey !== intent.idempotencyKey
+      || intent.recoveryLeaseId !== leaseId || leaseExpired(intent, effectiveCurrentTime())
+      || intent.status !== FINANCIAL_INTENT_STATUS.PREPARED || Number(intent.dispatchAttemptCount || 0) !== 0) {
+      throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+    }
+    return { order, intent };
+  };
+  const { order, intent } = await db.transaction('r', sales, intents, readOwned);
+  const auth = await buildAuth(licenseKey);
+  handle.assertCurrent('pos');
+  const result = await withFinancialTimeout(async () => {
+    handle.assertCurrent('pos');
+    const { data, error } = await supabaseClient.rpc('ecommerce_acquire_pos_cloud_authority_v1', {
+      ...auth, p_order_id: order.ecommerceOrderId,
+      p_financial_key: intent.idempotencyKey, p_request_hash: intent.requestHash, p_request: intent.requestPayload
+    });
+    if (error) throw error;
+    return typeof data === 'string' ? JSON.parse(data) : data;
+  }, { timeoutMs: getFinancialTimeoutMs(timeouts, 'PREFLIGHT_MS'), code: 'ECOMMERCE_CLOUD_BINDING_PENDING',
+    message: 'La vinculación financiera está pendiente; no se inició otro cobro.', phase: 'preflight', executionScope });
+  handle.assertCurrent('pos');
+  if (result?.success !== true || result.generation !== order.ecommerceCloudAuthorityGeneration
+    || result.attemptId !== order.ecommerceConversionAttemptId || result.claimToken !== order.ecommerceClaimToken
+    || result.financialKey !== intent.idempotencyKey) throw Object.assign(new Error('ECOMMERCE_CLOUD_BINDING_PENDING'), {
+      code: 'ECOMMERCE_CLOUD_BINDING_PENDING'
+    });
+  await db.transaction('rw', sales, intents, async () => {
+    const current = await readOwned();
+    if (current.order.ecommerceCloudAuthorityGeneration !== order.ecommerceCloudAuthorityGeneration
+      || current.intent.requestHash !== intent.requestHash) throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+    await sales.update(orderId, { ecommerceCloudAuthorityState: 'cloud_active',
+      ecommerceCloudBoundRequestHash: intent.requestHash });
+    handle.assertCurrent('pos');
+  });
+  return { orderId, remoteOrderId: order.ecommerceOrderId, generation: order.ecommerceCloudAuthorityGeneration };
 };
 
 export const executeFinancialIntent = async ({ intent, licenseKey, actorHandle = null, timeouts = null, executionScope = null }) => {
@@ -1450,6 +1530,7 @@ const executeDurableFinancialIntentForRecovery = async ({
   recoveryLeaseId = null,
   lastRecoveryCode,
   initialAllocation = false,
+  cloudAuthority = null,
   resolveAmbiguousReceipt = false,
   project = null,
   timeouts = null,
@@ -1510,7 +1591,7 @@ const executeDurableFinancialIntentForRecovery = async ({
     lastDispatchAt: now(),
     lastRecoveryCode
   }, handle, { recoveryLeaseId, expectedStatus }, guardCheckoutDispatch,
-  initialAllocation && isCheckoutSaleIntent(durableIntent));
+  initialAllocation && isCheckoutSaleIntent(durableIntent), cloudAuthority);
   let result;
   try {
     result = await withFinancialTimeout(
@@ -1541,6 +1622,15 @@ const executeDurableFinancialIntentForRecovery = async ({
               handle.assertCurrent('customer_payments');
               sent = true;
             }
+          });
+        }
+        if (cloudAuthority) {
+          return executeCloudEcommerceAuthorityRpc({
+            client: supabaseClient, authArgs: auth,
+            orderId: cloudAuthority.remoteOrderId, generation: cloudAuthority.generation,
+            intent: durableIntent, actorHandle: handle,
+            beforeFinancialDispatch: () => { handle.assertCurrent('pos'); sent = true; },
+            onValidatedFinancialResponse: response => { if (response?.success === true) validatedResponse = response; }
           });
         }
         return callCloudSyncRpc({

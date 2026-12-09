@@ -407,6 +407,7 @@ export const processSaleCore = async ({
 
         const ecommerceCheckout = getEcommerceCheckout(paymentData);
         const isEcommerceSale = Boolean(ecommerceCheckout);
+        const protectedCloudEcommerce = Boolean(persistedOrder?.ecommerceCloudAuthorityGeneration);
         const safePaymentData = sanitizePaymentData(paymentData);
         const productMap = new Map(allProducts.map(p => [p.id, p]));
         const special = itemsToProcess.find((item) => {
@@ -433,6 +434,15 @@ export const processSaleCore = async ({
             Logger.warn('No se pudo determinar la autoridad de checkout:', decisionError);
             return { useCloud: false, reason: 'decision_error' };
         });
+
+        if (protectedCloudEcommerce && (!isEcommerceSale || !checkoutAttemptId
+            || persistedOrder.checkoutAttemptId !== checkoutAttemptId
+            || persistedOrder.checkoutCloudAuthorityVersion !== 1 || !persistedOrder.ecommercePaymentConfirmedAt
+            || persistedOrder.ecommerceConversionStatus !== 'processing_sale'
+            || !cloudCashierDecision?.useCloud || cloudCashierDecision.mode !== 'cloud_cashier_inventory')) {
+            return withFinancialFailure({ success: false, code: 'ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED',
+                message: 'El pedido exige su cobro Cloud autorizado. No se registró otra venta.' });
+        }
 
         if (cloudCashierDecision?.reason === 'decision_error') {
             return withFinancialFailure({
@@ -849,7 +859,7 @@ export const processSaleCore = async ({
                     paymentData: { ...safePaymentData, saleDiscount: saleDiscountAudit },
                     total: Money.toExactString(totalNum),
                     restaurantOrder: restaurantCheckoutOrder,
-                    ...(persistedOrder?.checkoutRecoveryVersion === 1 ? { checkoutBinding: { orderId: activeOrderId, attemptId: checkoutAttemptId } } : {}),
+                    ...(persistedOrder?.checkoutRecoveryVersion === 1 || protectedCloudEcommerce ? { checkoutBinding: { orderId: activeOrderId, attemptId: checkoutAttemptId } } : {}),
                     productCatalog: allProducts,
                     batchCatalog: batchesMap
                 });

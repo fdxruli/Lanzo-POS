@@ -624,7 +624,17 @@ try {
   assert.equal(reread.idempotent,true);
   for(const field of ['generation','attemptId','claimToken','actorKey','deviceRef']) assert.equal(reread[field],early[field],field);
   reviewRejected(await prepare(earlyClosed,B));
+  const beforeForeign=await order(earlyClosed);
+  assert.equal((await prepare(earlyClosed,foreign)).code,'ECOMMERCE_POS_CLOUD_AUTHORITY_DISABLED');
+  // This disposable foreign license must reach the tenant-filtered order lookup,
+  // not merely the enrollment or Cloud inventory feature gate.
+  await sql("update public.licenses set features=(select features from public.licenses where id="+q(tenant)+") where id="+q(foreignTenant));
+  await sql("insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id) values ("+q(foreignTenant)+")");
+  await verifyAuth(foreign,foreignTenant,uid(83),'admin:'+uid(84));
+  assert.equal((await call('ecommerce_pos_financial_review_capabilities_v1',foreign)).cloudActiveProtocolEnrolled,true);
   assert.equal((await prepare(earlyClosed,foreign)).code,'ECOMMERCE_ORDER_NOT_FOUND');
+  assert.deepEqual(await order(earlyClosed),beforeForeign);
+  assert.deepEqual(await counts(earlyClosed),earlyBefore);
   const earlyState=await order(earlyClosed);
   assert.equal(earlyState.pos_financial_review.financialKey,null);
   assert.equal(earlyState.pos_financial_review.requestHash,null);

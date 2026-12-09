@@ -129,6 +129,8 @@ const readOwnedEcommerceFinancialAttempt = async (snapshot) => {
     const durable = await db.table(STORES.SALES).get(snapshot.orderId);
     const checkout = active?.ecommerceCheckoutSnapshot || {};
     const conversionKey = checkout.ecommerceConversionKey;
+    const financialKey = active?.ecommerceCloudAuthorityGeneration
+        ? `ecommerce:${active.ecommerceOrderId}:${active.ecommerceCloudAuthorityGeneration}` : conversionKey;
     const claimIdentity = checkout.ecommerceClaimIdentity || null;
     // The ecommerce gate verifies the FIN01 result before control returns
     // here. An uncertain intent therefore commonly reaches this handler after
@@ -167,7 +169,7 @@ const readOwnedEcommerceFinancialAttempt = async (snapshot) => {
 
     const intent = await db.table(STORES.FINANCIAL_INTENTS)
         .where('idempotencyKey')
-        .equals(conversionKey)
+        .equals(financialKey)
         .first();
     actorHandle.assertCurrent('pos');
     const intentOrderId = intent?.requestPayload?.sale?.ecommerce_order_id
@@ -177,7 +179,7 @@ const readOwnedEcommerceFinancialAttempt = async (snapshot) => {
         || intent.requestPayload?.sale?.local_sale_id !== snapshot.orderId
         || String(intentOrderId || '') !== String(active.ecommerceOrderId)
         || intent.requestPayload?.sale?.metadata?.ecommerceConversionKey !== conversionKey
-        || intent.idempotencyKey !== conversionKey
+        || intent.idempotencyKey !== financialKey
         || intent.originActorKey !== actorHandle.actorKey
         || intent.originTenantOpaqueId !== actorHandle.tenant?.opaqueId
         || intent.originTenantDatabaseName !== actorHandle.tenant?.databaseName
@@ -256,6 +258,7 @@ const preserveDispatchedEcommerceFinancialAttempt = async (snapshot, result) => 
 };
 
 const parkDurablePendingEcommerceCheckout = async (snapshot, result) => {
+    if (useActiveOrders.getState().activeOrders.get(snapshot.orderId)?.ecommerceCloudAuthorityGeneration) return false;
     if (result.saleId !== snapshot.orderId || !result.financialIntentId || !result.financialIdempotencyKey) return false;
     const evidence = await readOwnedEcommerceFinancialAttempt(snapshot);
     if (!evidence

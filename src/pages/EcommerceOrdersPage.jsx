@@ -584,7 +584,8 @@ function OrderDetail({
     && hasOwnedClaim
     && order?.posDraft?.draftId
   );
-  const isPreparedByAnotherActor = posDraftStatus === 'prepared' && !isPreparedByCurrentActor;
+  const isCloudPrepared = order?.cloudPreparationRequired === true && posDraftStatus === 'prepared';
+  const isPreparedByAnotherActor = posDraftStatus === 'prepared' && !isPreparedByCurrentActor && !isCloudPrepared;
   const hasUnknownPosDraftState = Boolean(
     order?.status === 'accepted'
     && !KNOWN_POS_DRAFT_STATES.has(posDraftStatus)
@@ -860,6 +861,14 @@ function OrderDetail({
                     {posActionLoading === 'release' ? 'Liberando…' : 'Liberar borrador'}
                   </button>
                 </>
+              )}
+
+              {order.status === 'accepted' && !reservationExpired && canPrepareInPos && isCloudPrepared && (
+                <button type="button" className="ui-button ui-button--primary" onClick={onPrepare}
+                  disabled={Boolean(posActionLoading) || loading}>
+                  <Store size={17} />
+                  {posActionLoading === 'prepare' ? 'Verificando…' : 'Recuperar preparación Cloud'}
+                </button>
               )}
 
               {order.status === 'accepted' && !reservationExpired && canPrepareInPos && isPreparedByAnotherActor && (
@@ -1204,6 +1213,11 @@ export default function EcommerceOrdersPage() {
   const handleReleaseDraft = async ({ administrative = false } = {}) => {
     const visibleOrder = selectedOrder;
     if (!visibleOrder?.id || selectedLoading || actionLoading || posAction) return;
+
+    if (visibleOrder.cloudPreparationRequired === true) {
+      showMessageModal('La preparación Cloud debe conservarse para revisión.', null, { type: 'warning' });
+      return;
+    }
 
     const confirmationMessage = administrative
       ? 'Este borrador fue preparado en otro dispositivo. Al liberarlo, ese dispositivo perderá su reserva local y el pedido podrá prepararse nuevamente.'

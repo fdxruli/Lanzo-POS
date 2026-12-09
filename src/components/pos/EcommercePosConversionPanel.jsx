@@ -65,6 +65,8 @@ const hasPaymentModalOwnership = (order = {}, orderId = null, paymentModalOwner 
 
 const getRemoteVerificationScope = (order = {}) => ({
   orderId: order.id || null,
+  cloudGeneration: order.ecommerceCloudAuthorityGeneration || null,
+  cloudState: order.ecommerceCloudAuthorityState || null,
   ecommerceOrderId: order.ecommerceOrderId || null,
   ecommerceLicenseIdentity: order.ecommerceLicenseIdentity || null,
   claimIdentity: getEcommerceClaimIdentity(order),
@@ -99,11 +101,18 @@ const sameRemoteVerificationScope = (expected, order = {}) => {
   return Object.keys(expected).every((key) => Object.is(expected[key], current[key]));
 };
 
+const cloudRemoteFields = (order = {}) => ({
+  cloudAuthorityGeneration: order?.ecommerceRemoteCloudAuthorityGeneration,
+  cloudAuthorityState: order?.ecommerceRemoteCloudAuthorityState,
+  cloudPreparationAuthorized: order?.ecommerceRemoteCloudPreparationAuthorized === true
+});
+
 const isSameOwnedRemoteReservation = (order = {}) => {
   const authority = getEcommerceCheckoutAuthority({
     order,
     remote: {
       success: hasVerifiedRemoteState(order),
+      ...cloudRemoteFields(order),
       claimOwned: order.ecommerceRemoteClaimOwned,
       claimValid: order.ecommerceRemoteClaimValid,
       draftStatus: order.ecommerceRemoteDraftStatus,
@@ -158,6 +167,7 @@ const getOperationalStatusCopy = (order = {}) => (
 const hasVerifiedRemoteState = (order = {}) => Boolean(order.ecommerceRemoteStateVerifiedAt);
 
 const hasLostRemoteClaim = (order = {}) => {
+  if (order.ecommerceCloudAuthorityGeneration) return false;
   if (!hasVerifiedRemoteState(order)) return false;
   if (['none', 'released'].includes(order.ecommerceRemoteDraftStatus)) return true;
   return order.ecommerceRemoteClaimOwned === false || order.ecommerceRemoteClaimValid === false;
@@ -169,6 +179,7 @@ const getDraftExitState = ({
   isCheckingRemote = false,
   isConfirmationPending = false
 } = {}) => {
+  if (order.ecommerceCloudAuthorityGeneration) return { claimLost: false, canRemoveLocal: false, canRelease: false };
   const claimLost = hasLostRemoteClaim(order);
   const hasCreatedSale = Boolean(
     order.ecommerceRemoteConvertedSaleId
@@ -217,6 +228,14 @@ const getBlockedMessage = (order = {}, {
   if (order.ecommerceCheckoutGateCode === ECOMMERCE_REMOTE_CONTRACT_PENDING) {
     return 'El cobro seguirá bloqueado hasta aplicar y validar el contrato remoto de conversión.';
   }
+  if (order.ecommerceCloudAuthorityGeneration) {
+    if (order.ecommercePaymentConfirmedAt) return 'El intento financiero permanece protegido. Verifica FIN01 sin volver a cobrar.';
+    if (isCheckingRemote) return 'Comprobando autoridad Cloud…';
+    if (order.ecommerceRemoteCloudPreparationAuthorized === true
+      && order.ecommerceRemoteCloudAuthorityGeneration === order.ecommerceCloudAuthorityGeneration
+      && order.ecommerceRemoteCloudAuthorityState === 'cloud_preparing') return null;
+    return 'No se ha acreditado la preparación Cloud original. El pedido permanece protegido.';
+  }
   if (order.ecommerceRemoteConversionStatus === 'reserved') {
     const localAttempt = order.ecommerceConversionAttemptId;
     const remoteAttempt = order.ecommerceRemoteConversionAttemptId;
@@ -260,6 +279,7 @@ const getBlockedMessage = (order = {}, {
       order,
       remote: {
         success: true,
+        ...cloudRemoteFields(order),
         claimOwned: order.ecommerceRemoteClaimOwned,
         claimValid: order.ecommerceRemoteClaimValid,
         draftStatus: order.ecommerceRemoteDraftStatus,
@@ -309,6 +329,7 @@ export default function EcommercePosConversionPanel({
     order,
     remote: {
       success: hasVerifiedRemoteState(order),
+      ...cloudRemoteFields(order),
       claimOwned: order?.ecommerceRemoteClaimOwned,
       claimValid: order?.ecommerceRemoteClaimValid,
       draftStatus: order?.ecommerceRemoteDraftStatus,
@@ -337,7 +358,8 @@ export default function EcommercePosConversionPanel({
   );
   const requiresFinancialVerification = Boolean(
     !isConfirmationPending
-    && (conversionStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
+    && ((order?.ecommerceCloudAuthorityGeneration && order?.ecommercePaymentConfirmedAt)
+      || conversionStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
       || (conversionStatus === ECOMMERCE_CONVERSION_STATUS.ERROR
         && (order?.ecommerceConversionRecoveryFromStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
           || order?.ecommerceConversionError?.code?.startsWith('ECOMMERCE_FINANCIAL_')
@@ -377,6 +399,11 @@ export default function EcommercePosConversionPanel({
       });
       updateEcommerceConversionState(orderId, latestOrder.ecommerceConversionStatus, {
         ecommerceRemoteContractVersion: result.remoteContractVersion || 0,
+        ...(latestOrder.ecommerceCloudAuthorityGeneration ? {
+          ecommerceRemoteCloudAuthorityGeneration: null,
+          ecommerceRemoteCloudAuthorityState: null,
+          ecommerceRemoteCloudPreparationAuthorized: false
+        } : {}),
         ecommerceRemoteDraftStatus: null,
         ecommerceRemoteStateVerifiedAt: null,
         ecommerceRemoteClaimOwned: false,
@@ -405,6 +432,11 @@ export default function EcommercePosConversionPanel({
     });
     updateEcommerceConversionState(orderId, latestOrder.ecommerceConversionStatus, {
       ecommerceRemoteContractVersion: result.remoteContractVersion || 0,
+      ...(latestOrder.ecommerceCloudAuthorityGeneration ? {
+        ecommerceRemoteCloudAuthorityGeneration: result.cloudAuthorityGeneration || null,
+        ecommerceRemoteCloudAuthorityState: result.cloudAuthorityState || null,
+        ecommerceRemoteCloudPreparationAuthorized: result.cloudPreparationAuthorized === true
+      } : {}),
       ecommerceRemoteOrderStatus: result.orderStatus || null,
       ecommerceRemoteDraftStatus: result.draftStatus || null,
       ecommerceRemoteStateVerifiedAt: new Date().toISOString(),
@@ -493,9 +525,15 @@ export default function EcommercePosConversionPanel({
     order?.ecommerceDraftStatus === 'prepared'
     && order?.ecommerceInventoryStatus === 'ready'
     && order?.ecommerceRemoteContractVersion >= ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION
-    && order?.ecommerceRemoteClaimOwned === true
-    && order?.ecommerceRemoteClaimValid === true
-    && order?.ecommerceRemoteConversionStatus === 'idle'
+    && (order?.ecommerceCloudAuthorityGeneration
+      ? order.ecommerceRemoteCloudPreparationAuthorized === true
+        && order.ecommerceRemoteCloudAuthorityGeneration === order.ecommerceCloudAuthorityGeneration
+        && order.ecommerceRemoteCloudAuthorityState === 'cloud_preparing'
+        && !order.ecommercePaymentConfirmedAt
+        && order.isLockedForCheckout !== true
+      : order?.ecommerceRemoteClaimOwned === true
+        && order?.ecommerceRemoteClaimValid === true
+        && order?.ecommerceRemoteConversionStatus === 'idle')
     && !order?.ecommerceRemoteConvertedSaleId
     && !order?.ecommerceConvertedSaleId
     && !isConfirmationPending

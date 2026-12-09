@@ -966,6 +966,49 @@ $function$;
 revoke all on function public.ecommerce_close_pos_cloud_preparation_v1(text,text,text,text,uuid,uuid) from public,anon,authenticated,service_role;
 grant execute on function public.ecommerce_close_pos_cloud_preparation_v1(text,text,text,text,uuid,uuid) to anon,authenticated,service_role;
 
+-- Owner-scoped read. Unlike preparation this cannot allocate an authority.
+create function public.ecommerce_get_pos_cloud_authority_v1(
+  p_license_key text,p_device_fingerprint text,p_security_token text,p_staff_session_token text,
+  p_order_id uuid,p_generation uuid,p_claim_token uuid
+) returns jsonb language plpgsql security definer set search_path=''
+as $function$
+declare v_auth jsonb; v_order public.ecommerce_orders%rowtype; v_license uuid;
+begin
+  v_auth:=private.ecommerce_pos_draft_authorize_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,'ecommerce_get_pos_cloud_authority_v1');
+  if coalesce((v_auth->>'success')::boolean,false) is false then return v_auth; end if;
+  v_license:=(v_auth->>'license_id')::uuid;
+  select * into v_order from public.ecommerce_orders o where o.license_id=v_license and o.id=p_order_id;
+  if v_order.id is null then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND'); end if;
+  if p_generation is null or p_claim_token is null
+     or v_order.pos_financial_review_generation is distinct from p_generation
+     or v_order.pos_claim_token is distinct from p_claim_token
+     or v_order.pos_financial_review->>'financialMode' is distinct from 'cloud'
+     or v_order.pos_financial_review->>'protectedByActorKey' is distinct from v_auth->>'actor_key'
+     or v_order.pos_financial_review->>'protectedByDeviceRef' is distinct from v_auth->>'device_id' then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+  return jsonb_build_object('success',true,'contractVersion',2,'orderId',v_order.id,
+    'generation',p_generation,'state',v_order.pos_financial_review->>'state',
+    'actorKey',v_auth->>'actor_key','deviceRef',v_auth->>'device_id',
+    'orderStatus',v_order.status,'draftStatus',v_order.pos_draft_status,'draftId',v_order.pos_draft_id,
+    'conversionStatus',v_order.pos_conversion_status,'attemptId',v_order.pos_conversion_attempt_id,
+    'reservedSaleId',v_order.pos_conversion_sale_id,'conversionKey',v_order.pos_conversion_key,
+    'conversionStartedAt',v_order.pos_conversion_started_at,
+    'convertedSaleId',v_order.converted_sale_id,'convertedAt',v_order.converted_at,
+    'financialKey',v_order.pos_financial_review->>'financialKey','requestHash',v_order.pos_financial_review->>'requestHash',
+    'preparationEligible',(
+      v_order.pos_financial_review->>'state'='cloud_preparing'
+      and v_order.status='accepted' and v_order.fulfillment_status='preparing'
+      and v_order.pos_draft_status='prepared' and v_order.pos_conversion_status='reserved'
+      and v_order.stock_reservation_status='reserved' and v_order.stock_reservation_phase='fulfillment'
+      and v_order.fulfillment_hold_expires_at>now()
+      and exists(select 1 from private.pos_ecom_cloud_authority_enrollment_v1 e where e.license_id=v_license)
+    ) is true);
+end;
+$function$;
+revoke all on function public.ecommerce_get_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,uuid) from public,anon,authenticated,service_role;
+grant execute on function public.ecommerce_get_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,uuid) to anon,authenticated,service_role;
+
 -- Explicit confirmation entry for a never-claimed fresh order. K/H are
 -- bound before any dispatch; H remains the existing FIN01 canonical hash.
 -- A separate raw request digest binds noncanonical execution metadata too.

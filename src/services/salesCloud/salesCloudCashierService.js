@@ -4,7 +4,7 @@ import {
   getFinancialIntent,
   getFinancialIntentByIdempotencyKey
 } from '../financial/financialIntentLedger';
-import { isReleasedCheckoutIntent } from '../financial/checkoutAttemptRecovery';
+import { cloudEcommerceFinancialKey, ownsDurableCloudEcommerceCheckout, isReleasedCheckoutIntent } from '../financial/checkoutAttemptRecovery';
 import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
 import Logger from '../Logger';
 import { getStableDeviceId } from '../supabase';
@@ -1206,6 +1206,13 @@ export const salesCloudCashierService = {
       || isCreditLikePaymentMethod(sale?.paymentMethod || sale?.payment_method);
     const createsNewDebt = hasNewCreditBalance({ sale: sale || {}, paymentData, total });
     const inventoryEnabled = isCloudSalesInventoryEnabled(details);
+    const protectedCloudEcommerce = Boolean(restaurantOrder?.ecommerceCloudAuthorityGeneration);
+    if (protectedCloudEcommerce && (creditSale || createsNewDebt || !inventoryEnabled
+      || !ownsDurableCloudEcommerceCheckout(restaurantOrder, checkoutBinding?.attemptId, actorHandle)
+      || checkoutBinding?.orderId !== sale.id || restaurantOrder.id !== sale.id
+      || !restaurantOrder.ecommercePaymentConfirmedAt || restaurantOrder.ecommerceConversionStatus !== 'processing_sale')) {
+      throw Object.assign(new Error('ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED'), { code: 'ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED' });
+    }
     const directPartial = sale?.metadata?.directPartialInventoryAuthorization || null;
     if (directPartial) {
       if (creditSale || createsNewDebt || !inventoryEnabled
@@ -1236,7 +1243,7 @@ export const salesCloudCashierService = {
       ? mapLocalCreditCheckoutToCloudSale({ sale, processedItems, paymentData, total, inventoryEnabled, productCatalog, batchCatalog })
       : mapLocalCheckoutToCloudSale({ sale, processedItems, paymentData, total, inventoryEnabled, productCatalog, batchCatalog });
 
-    let idempotencyKey = buildCloudSaleIdempotencyKey({
+    let idempotencyKey = (protectedCloudEcommerce ? cloudEcommerceFinancialKey(restaurantOrder) : null) || buildCloudSaleIdempotencyKey({
       sale,
       payload,
       deviceId: context.deviceId
@@ -1287,7 +1294,7 @@ export const salesCloudCashierService = {
         };
       }
 
-      const createSale = creditSale
+      const createSale = protectedCloudEcommerce ? salesCloudRepository.createProtectedCloudEcommerceSale : creditSale
         ? salesCloudRepository.createCloudCreditSale
         : (inventoryEnabled ? salesCloudRepository.createCloudCashierInventorySale : salesCloudRepository.createCloudCashierSale);
 

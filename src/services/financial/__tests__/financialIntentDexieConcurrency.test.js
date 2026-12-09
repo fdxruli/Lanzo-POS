@@ -8,6 +8,7 @@ const runtime = vi.hoisted(() => {
     database: null,
     handle: null,
     execute: vi.fn(),
+    bind: vi.fn(),
     receipt: vi.fn(),
     rpcCalls: [],
     onDiscovery: null
@@ -84,6 +85,15 @@ vi.mock('../../supabase', () => ({
           return { data: null, error };
         }
       }
+      if (name === 'ecommerce_acquire_pos_cloud_authority_v1') {
+        return runtime.bind(args);
+      }
+      if (name === 'ecommerce_execute_pos_cloud_authority_v1') {
+        try {
+          return { data: { ...envelope(await runtime.execute(args)), endpoint: 'pos_execute_financial_operation_v2',
+            operation: { idempotency_key: args.p_financial_key, request_hash: args.p_request_hash } }, error: null };
+        } catch (error) { return { data: null, error }; }
+      }
       if (name === 'pos_execute_financial_operation_v2') {
         try {
           return { data: envelope(await runtime.execute(args)), error: null };
@@ -105,6 +115,7 @@ import {
   createFinancialIntent,
   createOrGetCustomerPaymentIntent,
   executeNewFinancialIntent,
+  executeNewCloudEcommerceFinancialIntent,
   executePreparedFinancialIntentForRecovery,
   getFinancialIntent,
   inspectCheckoutFinancialReceipt,
@@ -168,6 +179,7 @@ beforeEach(async () => {
   runtime.database = database;
   runtime.handle = makeHandle();
   runtime.execute.mockReset();
+  runtime.bind.mockReset();
   runtime.receipt.mockReset();
   runtime.rpcCalls.splice(0);
   runtime.onDiscovery = null;
@@ -832,4 +844,80 @@ it('recognizes Cloud confirmation when a real same-session refresh removes POS',
   await expect(executeNewFinancialIntent({ ...options, idempotencyKey: 'new-operation' }))
     .rejects.toMatchObject({ code: 'ACTOR_PERMISSION_DENIED' });
   expect(executeCalls()).toHaveLength(1);
+});
+
+describe('protected Cloud ecommerce allocation', () => {
+  const setup = async () => {
+    const ecommerceOrderId = '5a4e815d-380f-4fda-bd53-dc63403a4270';
+    const generation = '9afd2bf5-677f-4c7a-836a-077fb671ca95';
+    const orderId = 'ecom-' + ecommerceOrderId, attemptId = 'local-attempt', conversionAttemptId = 'remote-attempt';
+    const handle = runtime.handle;
+    const conversionKey = 'ecommerce:' + ecommerceOrderId;
+    const idempotencyKey = conversionKey + ':' + generation;
+    const request = saleRequest();
+    request.sale = { ...request.sale, id: orderId, local_sale_id: orderId, sales_channel: 'ecommerce',
+      ecommerce_order_id: ecommerceOrderId, metadata: { ecommerceConversionKey: conversionKey } };
+    await runtime.database.table('sales').add({
+      id: orderId, status: 'open', origin: 'ecommerce', checkoutDraft: true, isLockedForCheckout: true,
+      ecommerceOrderId, ecommerceLicenseIdentity: 'context-a', ecommerceClaimToken: 'token-a',
+      ecommerceCloudAuthorityGeneration: generation, ecommerceCloudAuthorityState: 'cloud_preparing',
+      ecommerceCloudAuthorityDeviceRef: 'server-device', ecommerceCloudLocalDeviceRef: handle.deviceRef,
+      ecommerceCloudTenantOpaqueId: handle.tenant.opaqueId, ecommerceCloudTenantDatabaseName: handle.tenant.databaseName,
+      ecommerceConversionAttemptId: conversionAttemptId, ecommerceConversionActorIdentity: handle.actorKey,
+      ecommerceCanonicalCheckoutAttemptId: attemptId, ecommerceCheckoutLockAttemptId: conversionAttemptId,
+      ecommerceCheckoutLockActorIdentity: handle.actorKey, ecommerceConversionStatus: 'processing_sale',
+      ecommercePaymentConfirmedAt: new Date().toISOString(), checkoutCloudAuthorityVersion: 1,
+      checkoutAttemptId: attemptId, checkoutActorKey: handle.actorKey, checkoutActorGeneration: handle.generation,
+      checkoutDeviceRef: handle.deviceRef, checkoutTenantOpaqueId: handle.tenant.opaqueId,
+      checkoutTenantDatabaseName: handle.tenant.databaseName,
+      ecommerceCheckoutSnapshot: { ecommerceOrderId, ecommerceConversionKey: conversionKey,
+        ecommerceActorIdentity: handle.actorKey, ecommerceLicenseIdentity: 'context-a' }
+    });
+    runtime.bind.mockImplementation(async args => {
+      const row = await runtime.database.table('financial_intents').where('idempotencyKey').equals(idempotencyKey).first();
+      const sale = await runtime.database.table('sales').get(orderId);
+      expect(row).toMatchObject({ status: 'PREPARED', dispatchAttemptCount: 0, requestPayload: request });
+      expect(row.recoveryLeaseId).toBeTruthy();
+      expect(sale.checkoutFinancialIntentId).toBe(row.id);
+      expect(args.p_request_hash).toBe(row.requestHash);
+      expect(args.p_request).toEqual(row.requestPayload);
+      return { data: { success: true, generation, attemptId: conversionAttemptId,
+        claimToken: 'token-a', financialKey: idempotencyKey }, error: null };
+    });
+    runtime.execute.mockResolvedValue({ success: true, sale: { id: orderId } });
+    return { operationType: SALE_OPERATION, request, licenseKey: 'fixture-license', idempotencyKey,
+      cashSessionId: 'session-a', actorHandle: handle, projectionRequired: false,
+      checkoutBinding: { orderId, attemptId } };
+  };
+  const dedicatedCalls = () => runtime.rpcCalls.filter(({name}) => name === 'ecommerce_execute_pos_cloud_authority_v1');
+  it('atomically binds SALES + FIN01 before RPC and admits only one dedicated dispatch', async () => {
+    const options = await setup();
+    const results = await Promise.allSettled([executeNewCloudEcommerceFinancialIntent(options),
+      executeNewCloudEcommerceFinancialIntent(options)]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(runtime.bind).toHaveBeenCalledTimes(1);
+    expect(dedicatedCalls()).toHaveLength(1);
+    expect(executeCalls()).toHaveLength(0);
+    const row = await runtime.database.table('financial_intents').where('idempotencyKey').equals(options.idempotencyKey).first();
+    expect(row).toMatchObject({ status: 'COMPLETED', dispatchAttemptCount: 1 });
+    expect(dedicatedCalls()[0].args.p_request_hash).toBe(row.requestHash);
+    expect(dedicatedCalls()[0].args.p_request).toEqual(row.requestPayload);
+    expect(await runtime.database.table('sales').get(options.checkoutBinding.orderId)).toMatchObject({
+      ecommerceCloudAuthorityState: 'cloud_active', checkoutFinancialIntentId: row.id,
+      ecommerceCloudBoundRequestHash: row.requestHash
+    });
+  });
+  it('preserves the prepared identity when the binding response is lost; recovery is receipt-only', async () => {
+    const options = await setup();
+    runtime.bind.mockRejectedValueOnce(new Error('response lost'));
+    await expect(executeNewCloudEcommerceFinancialIntent(options)).rejects.toThrow('response lost');
+    const row = await runtime.database.table('financial_intents').where('idempotencyKey').equals(options.idempotencyKey).first();
+    expect(row).toMatchObject({ status: 'PREPARED', dispatchAttemptCount: 0 });
+    await expect(recoverFinancialIntent({ intentId: row.id, licenseKey: options.licenseKey,
+      actorHandle: options.actorHandle })).resolves.toMatchObject({ outcome: 'checkout_dispatch_review_required' });
+    expect(dedicatedCalls()).toHaveLength(0);
+    expect(executeCalls()).toHaveLength(0);
+    expect(await getFinancialIntent(row.id)).toMatchObject({ requestHash: row.requestHash, requestPayload: row.requestPayload,
+      status: 'PREPARED', dispatchAttemptCount: 0 });
+  });
 });

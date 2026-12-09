@@ -97,6 +97,7 @@ const isSameRemoteReservation = ({ remote, order }) => (
   && remote?.reservedSaleId === order?.id
   && Boolean(order?.ecommerceCheckoutSnapshot?.ecommerceConversionKey)
   && remote?.conversionKey === order.ecommerceCheckoutSnapshot.ecommerceConversionKey
+  && (!order.ecommerceCloudAuthorityGeneration || remote.cloudAuthorityGeneration === order.ecommerceCloudAuthorityGeneration)
 );
 
 const revalidateLockedEcommerceCheckout = async ({
@@ -241,6 +242,7 @@ const revalidateLockedEcommerceCheckout = async ({
     contextIdentity,
     permissionsAllowed,
     claimOwned: remote.claimOwned === true && remote.claimValid === true,
+    cloudPreparationAuthorized: remote.cloudPreparationAuthorized === true,
     inventoryFresh: true,
     remoteContractVersion: remote.remoteContractVersion,
     remoteConvertedSaleId: remote.convertedSaleId || null,
@@ -604,6 +606,7 @@ export function installEcommercePosActiveOrderGuards() {
     const order = resolveOrder(orderId);
     const context = buildImmutableConversionContext(order);
     const result = await originalUnlockOrder(orderId, ...args);
+    if (order?.ecommerceCloudAuthorityGeneration) return result;
     if (result?.success === false) return result;
 
     const cleanup = await settleAbortedCheckoutAfterUnlock({
@@ -660,6 +663,7 @@ export function installEcommercePosActiveOrderGuards() {
         isEcommercePosDraft(order)
         && (
           REMOVAL_BLOCKED_STATUSES.has(status)
+          || (order.ecommerceCloudAuthorityGeneration && order.ecommerceCloudAuthorityState !== 'cloud_sale_confirmed')
           || (
             !REMOVAL_PRESERVED_STATUSES.has(status)
             && hasActiveEcommerceCheckout(order)
