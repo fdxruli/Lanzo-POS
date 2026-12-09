@@ -92,6 +92,7 @@ jobs:
             src/hooks/pos/__tests__/useEcommercePosCheckoutSingleFlight.test.jsx \
             src/hooks/pos/__tests__/checkoutUnmountRecovery.test.jsx \
             src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
+            src/hooks/pos/__tests__/useLayawayFlow.ecommerce.test.jsx \
             src/services/ecommerce/__tests__/ecommercePosDraftService.test.js \
             src/services/ecommerce/__tests__/ecommercePosDraftConfigurationDisplay.test.js \
             src/services/ecommerce/__tests__/installEcommercePosActiveOrderGuards.test.js \
