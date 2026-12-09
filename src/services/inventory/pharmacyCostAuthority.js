@@ -41,7 +41,10 @@ export const resolvePharmacyReceiptCost = ({ unitCost, metadata = {}, supplier }
 export const readPharmacyLotCost = (batch = {}) => {
   const cost = numericCost(batch.cost);
   const evidence = batch.metadata?.[FAR_COST_AUTHORITY];
-  if (evidence === undefined) return cost > 0 ? cost : null;
+  if (evidence === undefined) {
+    if (batch.costSource === 'far_cost_unknown' || batch.costSource === 'far_cost_zero_confirmed') return null;
+    return cost > 0 ? cost : null;
+  }
   if (!evidence || evidence.unitCost !== cost) return null;
   if (evidence.state === 'positive' && cost > 0) return cost;
   if (evidence.state === 'zero_confirmed' && cost === 0) return 0;
