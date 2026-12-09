@@ -249,6 +249,22 @@ describe('financial intent real Dexie fencing', () => {
     expect(executeCalls()).toHaveLength(0);
   });
 
+  it('keeps the initial ecommerce allocation path distinct from recovery', async () => {
+    const request = saleRequest();
+    request.sale = { ...request.sale, sales_channel: 'ecommerce', ecommerce_order_id: 'remote-order' };
+    const result = await executeNewFinancialIntent({
+      operationType: SALE_OPERATION, request, licenseKey: 'fixture-license',
+      idempotencyKey: 'new-ecommerce-k', cashSessionId: 'session-a',
+      actorHandle: runtime.handle, projectionRequired: false
+    });
+    expect(executeCalls()).toHaveLength(1);
+    expect(executeCalls()[0].args.p_request).toEqual(request);
+    expect(await getFinancialIntent(result.intentId)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.COMPLETED, dispatchAttemptCount: 1,
+      idempotencyKey: 'new-ecommerce-k'
+    });
+  });
+
   it('atomically releases only a precisely linked checkout whose intent never dispatched', async () => {
     const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
 

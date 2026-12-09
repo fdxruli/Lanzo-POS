@@ -176,6 +176,7 @@ const SALE_OPERATION = 'sale.cashier_inventory';
 const saleRequest = ({ oldNullBatches = false, total = '10' } = {}) => ({
   sale: {
     id: 'sale-retry-1',
+    sales_channel: 'local',
     total,
     sold_at: '2026-08-29T12:34:56.000Z'
   },
@@ -227,6 +228,35 @@ const explicitRetry = (intent, options = {}) => retryExistingFinancialIntentExpl
 beforeEach(() => runtime.reset());
 
 describe('explicit retry of an already-owned sale financial intent', () => {
+  it.each([{ sales_channel: 'ecommerce' }, { sales_channel: undefined }])(
+    'keeps blocked ecommerce or unclassified checkout receipt-only despite explicit retry (%j)',
+    async (markers) => {
+      const request = saleRequest();
+      request.sale = { ...request.sale, ...markers };
+      const intent = await seedIntent({ request, changes: {
+        status: FINANCIAL_INTENT_STATUS.BLOCKED, dispatchAttemptCount: 1
+      } });
+      const before = await getFinancialIntent(intent.id);
+      runtime.receipt.mockResolvedValue({ status: 'NOT_FOUND' });
+      await expect(explicitRetry(intent)).rejects.toMatchObject({
+        code: 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED'
+      });
+      expect(receiptCalls()).toHaveLength(1);
+      expect(executeCalls()).toHaveLength(0);
+      expect(runtime.rows.size).toBe(1);
+      expect(await getFinancialIntent(intent.id)).toMatchObject({
+        status: FINANCIAL_INTENT_STATUS.BLOCKED, dispatchAttemptCount: 1,
+        idempotencyKey: before.idempotencyKey, requestHash: before.requestHash,
+        requestPayload: before.requestPayload
+      });
+      const response = { success: true, sale: { id: 'existing-ecommerce-sale' } };
+      runtime.receipt.mockResolvedValue({ status: 'COMPLETED', result: response });
+      await expect(explicitRetry(intent)).resolves.toMatchObject({ response });
+      expect(executeCalls()).toHaveLength(0);
+      expect(runtime.rows.size).toBe(1);
+    }
+  );
+
   it.each([FINANCIAL_INTENT_STATUS.PENDING_RECEIPT, FINANCIAL_INTENT_STATUS.DISPATCHING])(
     'R4 retains an offline %s intent across a renewed session but NOT_FOUND cannot finish its recovery',
     async (status) => {
