@@ -129,10 +129,10 @@ try:
      sql((current_fixture/'far001-receipt-helpers.sql').read_text())
      sql(next(Path('supabase/migrations').glob('*_far_001_pharmacy_receipt_authority.sql')).read_text())
      sql("""CREATE OR REPLACE FUNCTION private.far001_financial_pharmacy(p_license_id uuid)
-       RETURNS boolean LANGUAGE sql STABLE SET search_path TO '' AS $
+       RETURNS boolean LANGUAGE sql STABLE SET search_path TO '' AS $far_cost_predicate$
        SELECT EXISTS (SELECT 1 FROM public.business_profiles b WHERE b.license_id=p_license_id
         AND 'farmacia'::public.business_category=ANY(b.business_type))
-       $;""")
+       $far_cost_predicate$;""")
      sql("UPDATE public.business_profiles SET business_type=ARRAY['farmacia'::public.business_category] WHERE license_id="+lit(L))
      sql("INSERT INTO public.pos_products(id,license_id,name,name_key,price,cost,stock,track_stock,metadata,is_active,batch_management,expiration_mode,requires_prescription,prescription_type) VALUES "
          "('far-cost-real',"+lit(L)+",'Cost QA','cost qa',10,4,0,true,'{\"pharmacy\":{\"kind\":\"medicine\",\"status\":\"confirmed\",\"fraction\":\"VI\"}}',true,'{\"enabled\":true}','STRICT',false,'otc');")
