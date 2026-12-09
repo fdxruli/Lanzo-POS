@@ -84,10 +84,11 @@ try:
     print("PASS isolated timeout before commit, lost response after commit and concurrent connections")
     # The original financial migration's pharmacy predicate is a fixture here.
     sql("""create function private.far001_financial_pharmacy(p_license_id uuid)
-    returns boolean language sql stable set search_path = '' as $
+    returns boolean language sql stable set search_path = '' as $$
       select exists (select 1 from public.business_profiles b where b.license_id=p_license_id
         and 'farmacia'::public.business_category=any(b.business_type))
-    $;""")
+    $$;""")
+    sql((fixtures / "pharmacy_far_cost_checkout_dependencies.sql").read_text())
     sql((migrations / "20261208234500_far_cost_authority_01.sql").read_text()
         + "\n" + (fixtures / "pharmacy_far_cost_authority_cases.sql").read_text())
     print("PASS isolated pharmacy cost authority scenarios")
