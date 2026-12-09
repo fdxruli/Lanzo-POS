@@ -190,7 +190,8 @@ jobs:
           SH
           chmod +x "$PSQL_BIN"
           npm ci
-          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod --loy-credit-refund --loy-fix-r2 --loy-reservation-conversion
+          node --check scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs
+          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod --loy-credit-refund --loy-fix-r2 --loy-reservation-conversion --pos-ecom-review-fence
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
@@ -206,7 +207,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture pos_ecom_recovery_fence
           node scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs --isolated-fixture
       - name: Detect pharmacy ecommerce F02 contract changes
         id: pharmacy_ecommerce_f02_contract

@@ -280,7 +280,7 @@ try {
 
   // Existing direct-sale regression, using a fresh synthetic identity.
   const ordinary = await readFile('supabase/tests/fixtures/pr338-real-financial/ordinary-sale.sql', 'utf8');
-  const ordinaryResult = await sql(ordinary.replace(/^\\set ON_ERROR_STOP on\s*/m, '').replaceAll('lab-ordinary', 'ecom-review-ordinary').replaceAll('synthetic ordinary product', 'ecom review ordinary product'));
+  const ordinaryResult = await sql(ordinary.replace(/^\\set ON_ERROR_STOP on\s*/m, '').replaceAll('lab-ordinary', 'ecom-review-ordinary').replaceAll('synthetic ordinary product', 'ecom review ordinary product').replaceAll('Synthetic ordinary product', 'Ecom review ordinary product'));
   assert.match(ordinaryResult, /PASS_ORDINARY_SALE_AND_REPLAY/);
   record('SQL-13', { status: 'PASS', actualV1DirectSaleAndReplay: true });
 

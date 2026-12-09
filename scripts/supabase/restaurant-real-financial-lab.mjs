@@ -363,6 +363,17 @@ if (process.argv.includes('--loy-reservation-conversion')) {
   await runSql(definition(fin01Discovery, 'pos_snapshot_sync_contract_v1', 'public'), 'loy-r3-snapshot-discovery-reader');
   await runFile(resolve(root, 'supabase/tests/loy_residual_reservation_sale_test.sql'), 'loy-reservation-sale');
 }
+if (process.argv.includes('--pos-ecom-review-fence')) {
+  assert.ok(process.argv.includes('--loy-reservation-conversion'), 'Review fence requires the real ecommerce lifecycle fixture');
+  // Clone after real definitions and rolled-back assertions, before the
+  // separate refund concurrency seed commits a protocol-2 pilot and effects.
+  // The original fixture remains unchanged for all existing scenarios.
+  const clone = await exec(psql, ['-X', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1',
+    '-p', process.env.PGPORT, '-d', 'postgres', '-c',
+    'create database pos_ecom_recovery_fence template pr338_integrated_fixture'],
+    { env, windowsHide: true, maxBuffer: 5_000_000 });
+  await writeFile(join(evidence, 'pos-ecom-review-clone.log'), clone.stdout + '\n' + clone.stderr);
+}
 if (process.argv.includes('--loy-credit-refund')) {
   // The preceding tests roll back. Seed the same isolated data for two real connections.
   const refundFixture = await readFile(resolve(root, 'supabase/tests/loy_credit_allocation_reversal_test.sql'), 'utf8');
