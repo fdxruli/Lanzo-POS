@@ -594,10 +594,11 @@ returns trigger language plpgsql security definer set search_path = '' as $guard
 declare
   invalidated boolean := false;
 begin
+  if jsonb_typeof(new.metadata)='object' then
+    new.metadata := new.metadata - 'farCostAuthorityV1' - 'farCostRequestV1' - 'farCostLegacyInvalidatedV1';
+  end if;
   if not private.far001_financial_pharmacy(new.license_id) then return new; end if;
-  new.metadata := case when jsonb_typeof(new.metadata)='object'
-    then new.metadata - 'farCostAuthorityV1' - 'farCostRequestV1' - 'farCostLegacyInvalidatedV1'
-    else '{}'::jsonb end;
+  if jsonb_typeof(new.metadata) is distinct from 'object' then new.metadata := '{}'::jsonb; end if;
   if tg_op='INSERT' then
     invalidated := true;
   else
@@ -619,10 +620,10 @@ for each row execute function private.far_cost_guard_batch_metadata_v1();
 create function private.far_cost_guard_sale_item_insert_v1()
 returns trigger language plpgsql security definer set search_path = '' as $guard$
 begin
-  if private.far001_financial_pharmacy(new.license_id) then
-    new.metadata := case when jsonb_typeof(new.metadata)='object'
-      then new.metadata - 'farCostAuthorityV1' - 'farCostLineAuthorityV1' - 'farCostRequestV1'
-      else '{}'::jsonb end;
+  if jsonb_typeof(new.metadata)='object' then
+    new.metadata := new.metadata - 'farCostAuthorityV1' - 'farCostLineAuthorityV1' - 'farCostRequestV1';
+  elsif private.far001_financial_pharmacy(new.license_id) then
+    new.metadata := '{}'::jsonb;
   end if;
   return new;
 end;
@@ -1007,6 +1008,18 @@ begin
     jsonb_build_object('sale_id', p_sale_id, 'component_count', jsonb_array_length(v_components), 'components', v_components, 'idempotency_key', p_idempotency_key, 'phase', 'rest_inv_5_cloud_restaurant_inventory')
   );
 
+  -- The cashier/credit leaves serialize and save their idempotent response
+  -- immediately after this function. Finalize before that boundary, not only
+  -- in their outer R2B wrappers. The transaction timestamp guard prevents
+  -- retrospective updates; non-pharmacy execution remains unchanged.
+  if private.far001_financial_pharmacy(p_license_id) then
+    perform private.r2b_finalize_inventory_costs_v1(p_license_id,p_sale_id);
+    v_response := v_response || jsonb_build_object('inventory_movements',
+      coalesce((select jsonb_agg(private.pos_inventory_movement_to_jsonb(m) order by c.ordinality)
+        from jsonb_array_elements(v_components) with ordinality c(component,ordinality)
+        join public.pos_inventory_movements m on m.license_id=p_license_id
+          and m.sale_id=p_sale_id and m.id=c.component->>'movement_id'),'[]'::jsonb));
+  end if;
   return v_response || jsonb_build_object('restaurant_inventory_components', v_components, 'restaurant_inventory_component_count', jsonb_array_length(v_components));
 end;
 $function$;
