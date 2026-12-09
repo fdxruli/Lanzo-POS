@@ -161,17 +161,25 @@ const race = async (label, first, second) => {
   const b = 'ecom-review-' + label + '-contender';
   const p1 = psql('-c', hold(a, first));
   // Attach handlers immediately so an unexpected SQL error is captured.
-  p1.catch(() => {});
+  let winnerError;
+  let contenderError;
+  p1.catch(error => { winnerError=error; });
   let p2;
   try {
     await waitFor(a, "wait_event='PgSleep'");
     p2 = psql('-c', "begin;set local application_name=" + q(b) + ";" + second + ";commit;");
-    p2.catch(() => {});
+    p2.catch(error => { contenderError=error; });
     await waitFor(b, "wait_event_type='Lock'");
     const blocking = await json("select jsonb_build_object('blocked',count(*)=1,'winnerBlocksContender',coalesce(bool_and(a.pid=any(pg_blocking_pids(b.pid))),false))::text from pg_stat_activity a cross join pg_stat_activity b where a.application_name=" + q(a) + " and b.application_name=" + q(b));
     assert.deepEqual(blocking, { blocked: true, winnerBlocksContender: true });
     const results = await Promise.all([p1, p2]);
     return results.map(x => x.stdout.trim().split('\n').filter(Boolean).filter(x => x.startsWith('{')).map(JSON.parse));
+  } catch (error) {
+    // If a connection fails before reaching its barrier, preserve the real
+    // PostgreSQL error instead of misdiagnosing it as a concurrency timeout.
+    if(winnerError) throw winnerError;
+    if(contenderError) throw contenderError;
+    throw error;
   } finally {
     await Promise.allSettled([p1, ...(p2 ? [p2] : [])]);
   }
@@ -195,7 +203,9 @@ try {
   assert.deepEqual(cap, {
     success: true, contractVersion: 1, historicalReviewProtection: true,
     protectedCloudR2bDispatchDenied: true, cloudNewDispatchAuthorized: false,
-    localWriterExclusion: false, terminalResolution: false, cloudPositiveResolution: true, commercialContinuationEnabled: false
+    localWriterExclusion: false, terminalResolution: false, cloudPositiveResolution: true,
+    cloudPositiveResolutionOperations: ['sale.cashier_inventory'],
+    cloudPositiveResolutionRequiresReservedPreparing: true, commercialContinuationEnabled: false
   });
   evidence.capabilities = cap;
   evidence.preSetupCapabilityAuthorized = capabilities.success === true;
@@ -211,6 +221,15 @@ try {
     "'safePaths',(select count(*)=2 from pg_proc where oid in ('public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)'::regprocedure,'public.ecommerce_pos_financial_review_capabilities_v1(text,text,text,text)'::regprocedure) and prosecdef and proconfig @> array['search_path=' || chr(34) || chr(34)]))::text");
   assert.deepEqual(perms, { anonProtect: true, anonCapabilities: true, anonHelper: false, authenticatedHelper: false, serviceHelper: false, rls: true, anonOrderSelect: false, safePaths: true });
   evidence.permissions = perms;
+  const resolutionPerms=await json("select jsonb_build_object("+
+    "'anonRpc',has_function_privilege('anon','public.ecommerce_resolve_pos_cloud_sale_v1(text,text,text,text,uuid,uuid,uuid,text,text)','EXECUTE'),"+
+    "'authenticatedRpc',has_function_privilege('authenticated','public.ecommerce_resolve_pos_cloud_sale_v1(text,text,text,text,uuid,uuid,uuid,text,text)','EXECUTE'),"+
+    "'anonProof',has_function_privilege('anon','private.pos_ecom_review_cloud_proof_v1(public.ecommerce_orders,text,text)','EXECUTE'),"+
+    "'authenticatedProof',has_function_privilege('authenticated','private.pos_ecom_review_cloud_proof_v1(public.ecommerce_orders,text,text)','EXECUTE'),"+
+    "'serviceProof',has_function_privilege('service_role','private.pos_ecom_review_cloud_proof_v1(public.ecommerce_orders,text,text)','EXECUTE'),"+
+    "'safePath',(select prosecdef and proconfig @> array['search_path='||chr(34)||chr(34)] from pg_proc where oid='public.ecommerce_resolve_pos_cloud_sale_v1(text,text,text,text,uuid,uuid,uuid,text,text)'::regprocedure))::text");
+  assert.deepEqual(resolutionPerms,{anonRpc:true,authenticatedRpc:true,anonProof:false,authenticatedProof:false,serviceProof:false,safePath:true});
+  evidence.resolutionPermissions=resolutionPerms;
 
   const idleBefore = await originalOrder(idle);
   const idleEffects = await counts(idle);
@@ -366,6 +385,7 @@ try {
   assert.deepEqual(await counts(dispatchWins), after);
   const generation=protectionResult[0].generation;
   const pendingOrder=await order(dispatchWins);
+  assert.ok(pendingOrder.public_order_code,'generated public code exists before terminal transition');
   assert.equal(pendingOrder.pos_conversion_status,'reserved');
   assert.equal(pendingOrder.pos_financial_review.state,'review_protected');
   assert.equal(pendingOrder.converted_sale_id,null);
@@ -408,6 +428,8 @@ try {
   assert.equal(finalOrder.pos_financial_review.terminalResolution.saleId,dispatchWins.draft);
   assert.equal(finalOrder.pos_financial_review.terminalResolution.attemptId,dispatchWins.attempt);
   assert.equal(finalOrder.status,'converted_to_sale');
+  assert.equal(finalOrder.public_order_code,pendingOrder.public_order_code);
+  assert.equal(finalOrder.order_number,pendingOrder.order_number);
   assert.equal(finalOrder.pos_conversion_status,'completed');
   assert.equal(finalOrder.converted_sale_id,dispatchWins.draft);
   assert.equal(finalOrder.stock_reservation_status,'consumed');

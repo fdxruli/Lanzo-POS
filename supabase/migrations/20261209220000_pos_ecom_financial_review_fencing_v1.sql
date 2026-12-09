@@ -102,6 +102,7 @@ begin
      or v_sale.metadata->>'r2bPriceAuthority' is distinct from 'ecommerce_order_items'
      or v_sale.status is distinct from 'closed' or v_sale.deleted_at is not null
      or v_sale.cancelled_at is not null or v_sale.total is distinct from p_order.total
+     or v_sale.payment_status is distinct from 'paid'
      or v_sale.amount_paid is distinct from v_sale.total or v_sale.balance_due is distinct from 0::numeric
      or v_sale.inventory_effect_status is distinct from 'applied'
      or nullif(v_sale.folio, '') is null
@@ -158,9 +159,12 @@ begin
        and new.converted_at = now()
        and new.pos_conversion_status = 'completed'
        and new.pos_visibility_status = 'archived'
-       and (to_jsonb(new) - array['status','converted_sale_id','converted_at',
+       -- public_order_code is GENERATED ALWAYS AS STORED from the order
+       -- number. NEW has no computed value until after BEFORE triggers;
+       -- order_number itself remains protected by the exact row comparison.
+       and (to_jsonb(new) - array['public_order_code','status','converted_sale_id','converted_at',
          'pos_conversion_status','pos_visibility_status','pos_financial_review','updated_at'])
-           = (to_jsonb(old) - array['status','converted_sale_id','converted_at',
+           = (to_jsonb(old) - array['public_order_code','status','converted_sale_id','converted_at',
          'pos_conversion_status','pos_visibility_status','pos_financial_review','updated_at']) then
       return new;
     end if;
@@ -318,6 +322,8 @@ begin
     'historicalReviewProtection', true, 'protectedCloudR2bDispatchDenied', true,
     'cloudNewDispatchAuthorized', false, 'localWriterExclusion', false,
     'terminalResolution', false, 'cloudPositiveResolution', true,
+    'cloudPositiveResolutionOperations', jsonb_build_array('sale.cashier_inventory'),
+    'cloudPositiveResolutionRequiresReservedPreparing', true,
     'commercialContinuationEnabled', false);
 end;
 $function$;
