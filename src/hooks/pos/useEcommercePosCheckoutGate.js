@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useActiveOrders } from './useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
+import { isParkedEcommerceFinancialReview } from '../../services/financial/checkoutAttemptRecovery';
 import { showMessageModal } from '../../services/utils';
 import { salesCloudCashierService } from '../../services/salesCloud/salesCloudCashierService';
 import {
@@ -98,6 +99,17 @@ const isEcommerceOrder = (order) => order?.origin === 'ecommerce';
 const cloudPreparationFailure = (code, message) => {
   showMessageModal(message, null, { type: 'warning' });
   return { success: false, code, message, preserveEcommerceReservation: true };
+};
+
+const blockForHistoricalFinancialReview = async ({ orderId, remote } = {}) => {
+  if (!remote?.financialReview) return null;
+  try {
+    const { restoreProtectedEcommerceFinancialReview } = await import('../../services/ecommerce/ecommerceHistoricalReviewProtection');
+    await restoreProtectedEcommerceFinancialReview({ orderId, financialReview: remote.financialReview });
+  } catch { /* The authenticated server hold remains authoritative. */ }
+  const message = 'El servidor conserva una revisión financiera incierta. El pedido sigue protegido y no iniciará otro cobro.';
+  showMessageModal(message, null, { type: 'warning' });
+  return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED', protected: true, message };
 };
 
 const isSameRemoteReservation = (order, remote) => (
@@ -349,6 +361,12 @@ export function useEcommercePosCheckoutGate({ checkout }) {
       return blockCheckoutWithoutInstalledGuards({ orderId, order });
     }
 
+    if (isParkedEcommerceFinancialReview(order)) {
+      const message = 'El pedido conserva una revisión financiera incierta. Permanece protegido y no iniciará otro cobro.';
+      showMessageModal(message, null, { type: 'warning' });
+      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED', protected: true, message };
+    }
+
     const recovered = await recoverEcommercePosConversion({ orderId });
     if (!isCheckoutTargetStillActive({ orderId })) return buildTargetChangedResult();
 
@@ -379,6 +397,9 @@ export function useEcommercePosCheckoutGate({ checkout }) {
       licenseDetails: state.licenseDetails
     });
     if (!isCheckoutTargetStillActive({ orderId })) return buildTargetChangedResult();
+
+    const historicalReviewBlocked = await blockForHistoricalFinancialReview({ orderId, remote });
+    if (historicalReviewBlocked) return historicalReviewBlocked;
 
     if (remote.success === false) {
       return failBeforeSale({
@@ -682,6 +703,9 @@ export function useEcommercePosCheckoutGate({ checkout }) {
     });
     if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult();
     if (!isCheckoutTargetStillActive({ orderId })) return buildTargetChangedResult();
+
+    const historicalReviewBlocked = await blockForHistoricalFinancialReview({ orderId, remote });
+    if (historicalReviewBlocked) return historicalReviewBlocked;
 
     const checkoutAuthority = getEcommerceCheckoutAuthority({ order, remote, phase: 'confirm' });
     const remoteOwnershipFailureFields = checkoutAuthority.failureFields;

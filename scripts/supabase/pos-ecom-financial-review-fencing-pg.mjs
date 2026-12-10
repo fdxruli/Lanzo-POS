@@ -101,6 +101,7 @@ const order = f => json('select to_jsonb(o)::text from public.ecommerce_orders o
 const originalOrder = async f => json("select (to_jsonb(o)-'pos_financial_review_generation'-'pos_financial_review'-'updated_at')::text from public.ecommerce_orders o where id=" + q(f.id));
 const protectExpr = (f, auth = A, token = f.token) => rpc('ecommerce_protect_pos_financial_review_v1', auth, q(f.id), q(token));
 const protect = (f, auth = A, token = f.token) => json('select ' + protectExpr(f, auth, token) + '::text');
+const readReview = (f, auth = A) => call('ecommerce_get_pos_financial_review_v1', auth, q(f.id));
 const claim = (f, auth = A) => call('ecommerce_admin_claim_pos_draft', auth, q(f.id), q('another-claim'));
 const begin = f => call('ecommerce_begin_pos_conversion', A, q(f.id), q(f.token), q(f.draft), q(f.attempt), q(f.draft), q(f.key));
 const cancel = f => call('ecommerce_cancel_pos_conversion', A, q(f.id), q(f.token), q(f.attempt), q(f.draft), q(f.key), q('synthetic-cancel'));
@@ -226,13 +227,14 @@ try {
   const perms = await json("select jsonb_build_object(" +
     "'anonProtect',has_function_privilege('anon','public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)','EXECUTE')," +
     "'anonCapabilities',has_function_privilege('anon','public.ecommerce_pos_financial_review_capabilities_v1(text,text,text,text)','EXECUTE')," +
+    "'anonReviewRead',has_function_privilege('anon','public.ecommerce_get_pos_financial_review_v1(text,text,text,text,uuid)','EXECUTE')," +
     "'anonHelper',has_function_privilege('anon','private.pos_ecom_assert_no_protected_sale_v1(uuid,text,text,text,text,jsonb,text,uuid,text)','EXECUTE')," +
     "'authenticatedHelper',has_function_privilege('authenticated','private.pos_ecom_assert_no_protected_sale_v1(uuid,text,text,text,text,jsonb,text,uuid,text)','EXECUTE')," +
     "'serviceHelper',has_function_privilege('service_role','private.pos_ecom_assert_no_protected_sale_v1(uuid,text,text,text,text,jsonb,text,uuid,text)','EXECUTE')," +
     "'rls',(select relrowsecurity from pg_class where oid='public.ecommerce_orders'::regclass)," +
     "'anonOrderSelect',has_table_privilege('anon','public.ecommerce_orders','SELECT')," +
-    "'safePaths',(select count(*)=2 from pg_proc where oid in ('public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)'::regprocedure,'public.ecommerce_pos_financial_review_capabilities_v1(text,text,text,text)'::regprocedure) and prosecdef and proconfig @> array['search_path=' || chr(34) || chr(34)]))::text");
-  assert.deepEqual(perms, { anonProtect: true, anonCapabilities: true, anonHelper: false, authenticatedHelper: false, serviceHelper: false, rls: true, anonOrderSelect: false, safePaths: true });
+    "'safePaths',(select count(*)=3 from pg_proc where oid in ('public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)'::regprocedure,'public.ecommerce_get_pos_financial_review_v1(text,text,text,text,uuid)'::regprocedure,'public.ecommerce_pos_financial_review_capabilities_v1(text,text,text,text)'::regprocedure) and prosecdef and proconfig @> array['search_path=' || chr(34) || chr(34)]))::text");
+  assert.deepEqual(perms, { anonProtect: true, anonCapabilities: true, anonReviewRead: true, anonHelper: false, authenticatedHelper: false, serviceHelper: false, rls: true, anonOrderSelect: false, safePaths: true });
   evidence.permissions = perms;
   const resolutionPerms=await json("select jsonb_build_object("+
     "'anonRpc',has_function_privilege('anon','public.ecommerce_resolve_pos_cloud_sale_v1(text,text,text,text,uuid,uuid,uuid,text,text)','EXECUTE'),"+
@@ -257,6 +259,18 @@ try {
   assert.equal(storedIdle.pos_financial_review_generation, protectedIdle.generation);
   assert.equal(storedIdle.pos_financial_review.originalConversionAttemptId, null);
   assert.equal(storedIdle.pos_financial_review.financialIdentityVerified, false);
+  const readByOtherAdmin = await readReview(idle, B);
+  assert.deepEqual(readByOtherAdmin, {
+    success: true, orderId: idle.id, protected: true, generation: protectedIdle.generation,
+    state: 'review_protected', financialMode: 'unknown',
+    protectedAt: storedIdle.pos_financial_review.protectedAt,
+    protectedByActorKey: storedIdle.pos_financial_review.protectedByActorKey,
+    protectedByDeviceRef: storedIdle.pos_financial_review.protectedByDeviceRef,
+    originalConversionAttemptId: null, originalConversionSaleId: null,
+    originalConversionKey: null, originalDraftId: null,
+    dispatchAuthorized: false, terminalResolutionAuthorized: false,
+    commercialContinuationEnabled: false
+  });
   const same = await protect(idle);
   assert.equal(same.generation, protectedIdle.generation);
   assert.equal(same.idempotent, true);
@@ -273,6 +287,44 @@ try {
   assert.deepEqual(await originalOrder(idle), idleBefore);
   assert.deepEqual(await counts(idle), idleEffects);
   record('SQL-12', { status: 'PASS', scope: 'remote hold only', mode: 'unknown', dispatchAuthorized: false, noTerminalResolution: true });
+
+  const expiredCrossDevice = await setup(fixture(14, 'expired-cross-device'), 'idle');
+  await expire(expiredCrossDevice);
+  const expiredHoldOrderBefore = await originalOrder(expiredCrossDevice);
+  const expiredHoldEffectsBefore = await counts(expiredCrossDevice);
+  const protectedExpired = await protect(expiredCrossDevice, B, null);
+  assert.equal(protectedExpired.success, true, JSON.stringify(protectedExpired));
+  assert.equal(protectedExpired.dispatchAuthorized, false);
+  assert.deepEqual(await originalOrder(expiredCrossDevice), expiredHoldOrderBefore);
+  assert.deepEqual(await counts(expiredCrossDevice), expiredHoldEffectsBefore);
+  assert.equal((await readReview(expiredCrossDevice, A)).generation, protectedExpired.generation);
+  record('expired-claim-cross-device-admin-hold', { status: 'PASS', noNewClaim: true, noFinancialEffects: true });
+
+  const unclaimed = await setup(fixture(15, 'unclaimed-history'), 'fresh');
+  assert.equal((await order(unclaimed)).pos_draft_status, 'none');
+  const unclaimedBefore = await originalOrder(unclaimed);
+  const unclaimedEffects = await counts(unclaimed);
+  const protectedUnclaimed = await protect(unclaimed, A, null);
+  assert.equal(protectedUnclaimed.success, true, JSON.stringify(protectedUnclaimed));
+  assert.deepEqual(await originalOrder(unclaimed), unclaimedBefore);
+  assert.deepEqual(await counts(unclaimed), unclaimedEffects);
+  record('unclaimed-historical-review', { status: 'PASS', statusNone: true, noFinancialEffects: true });
+
+  // An already released historical claim has no original claim token left on
+  // the server. An authenticated administrator may still protect the accepted
+  // order as unknown; the protection must not create or change financial effects.
+  const released = await setup(fixture(13, 'released-history'), 'claimed');
+  const releaseResult = await release(released);
+  assert.equal(releaseResult.success, true, JSON.stringify(releaseResult));
+  const releasedBefore = await originalOrder(released);
+  const releasedEffects = await counts(released);
+  const protectedReleased = await protect(released, A, null);
+  assert.equal(protectedReleased.success, true, JSON.stringify(protectedReleased));
+  assert.equal(protectedReleased.financialMode, 'unknown');
+  assert.equal(protectedReleased.dispatchAuthorized, false);
+  assert.deepEqual(await originalOrder(released), releasedBefore);
+  assert.deepEqual(await counts(released), releasedEffects);
+  record('released-historical-protection', { status: 'PASS', adminProtectionWithoutOldClaim: true, unknownFinancialMode: true, noAdditionalEffects: true });
 
   const reserved = await setup(fixture(2, 'reserved'), 'reserved');
   const reservedBefore = await originalOrder(reserved);
@@ -352,6 +404,22 @@ try {
   const ordinaryResult = await sql(ordinary.replace(/^\\set ON_ERROR_STOP on\s*/m, '').replaceAll('lab-ordinary', 'ecom-review-ordinary').replaceAll('synthetic ordinary product', 'ecom review ordinary product').replaceAll('Synthetic ordinary product', 'Ecom review ordinary product'));
   assert.match(ordinaryResult, /PASS_ORDINARY_SALE_AND_REPLAY/);
   record('SQL-13', { status: 'PASS', actualV1DirectSaleAndReplay: true });
+  const independent = await json("select jsonb_build_object(" +
+    "'sale',(select count(*) from public.pos_sales where license_id=" + q(tenant) + " and id='ecom-review-ordinary-1')," +
+    "'payments',(select count(*) from public.pos_sale_payments where license_id=" + q(tenant) + " and sale_id='ecom-review-ordinary-1')," +
+    "'cash',(select count(*) from public.pos_cash_movements where license_id=" + q(tenant) + " and sale_id='ecom-review-ordinary-1')," +
+    "'inventory',(select count(*) from public.pos_inventory_movements where license_id=" + q(tenant) + " and sale_id='ecom-review-ordinary-1')," +
+    "'financialIntent',(select count(*) from public.pos_financial_operations where license_id=" + q(tenant) + " and idempotency_key='ecom-review-ordinary-key')," +
+    "'folio',(select folio from public.pos_sales where license_id=" + q(tenant) + " and id='ecom-review-ordinary-1')," +
+    "'stock',(select stock from public.pos_products where license_id=" + q(tenant) + " and id='ecom-review-ordinary-product'))::text");
+  assert.deepEqual(independent, { sale: 1, payments: 1, cash: 1, inventory: 1, financialIntent: 1, folio: independent.folio, stock: 18 });
+  assert.ok(independent.folio);
+  const stillProtected = await order(released);
+  assert.equal(stillProtected.pos_financial_review_generation, protectedReleased.generation);
+  assert.equal(stillProtected.pos_financial_review.financialMode, 'unknown');
+  assert.equal(stillProtected.pos_financial_review.state, 'review_protected');
+  assert.deepEqual((await counts(released)).reservations, releasedEffects.reservations);
+  record('independent-sale-with-protected-history', { status: 'PASS', saleEffectsPersistedOnce: true, folioAssigned: true, historicalReviewUnchanged: true, reservationsUnchanged: true, independent });
 
   const holdWins = await setup(fixture(4, 'hold-wins'), 'reserved');
   const dispatchWins = await setup(fixture(5, 'dispatch-wins'), 'reserved');
@@ -696,7 +764,89 @@ try {
   assert.deepEqual(await events(earlyPaid),{conversion:1,productConsumed:1,batchConsumed:1});
   assert.deepEqual(await json('select ('+bindOp.receipt+" #> '{payload,result}')::text"),preparedReceipt);
   record('cloud-preparation-bind-dispatch',{status:'PASS',scope:'real SQL sequence only; frontend first-dispatch integration pending',generation:prepared.generation,immutableKH:true,bindingReplay:true,positiveResolution:true,receiptPreserved:true});
-  record('SQL-14', { status: 'NOT_RUN', reason: 'Dedicated FAR/FEFO workflow remains required; this clone is the real LOY writer fixture, not the complete FAR overlay.' });
+  // SQL-14: layer the actual FAR report and cost-authority migrations over
+  // this same disposable PostgreSQL fixture, then execute a real FIN01 sale
+  // while a different ecommerce order remains financially protected. This
+  // checks the combined contract rather than treating separate green suites
+  // as evidence of compatibility.
+  await psql('-f', 'supabase/migrations/20261119010000_far_001_pharmacy_financial_reports.sql');
+  await psql('-f', 'supabase/migrations/20261208234500_far_cost_authority_01.sql');
+  await sql("insert into public.business_profiles(license_id,business_name,business_type) values (" +
+    q(tenant) + ",'Synthetic FAR review shop',array['abarrotes'::public.business_category]) " +
+    'on conflict (license_id) do update set business_type=excluded.business_type');
+  const farProduct = 'ecom-review-far-fefo-product';
+  const nearBatch = 'ecom-review-far-near-expiry-lot';
+  const laterBatch = 'ecom-review-far-later-expiry-lot';
+  const farSaleId = 'ecom-review-far-fefo-sale';
+  const farSaleKey = 'ecom-review-far-fefo-sale-key';
+  await sql("insert into public.pos_products(id,license_id,name,name_key,price,cost,stock,committed_stock,track_stock,is_active,batch_management,expiration_mode,requires_prescription,prescription_type,metadata) values (" +
+    [q(farProduct),q(tenant),q('Synthetic FAR FEFO product'),q('synthetic far fefo product'),'10','0','4','0','true','true',"'true'::jsonb",q('STRICT'),'false',q('otc'),"'{\"pharmacy\":{\"kind\":\"medicine\",\"status\":\"confirmed\",\"fraction\":\"VI\"}}'::jsonb"].join(',') + ')');
+  await sql("insert into public.pos_product_batches(id,license_id,product_id,stock,committed_stock,cost,price,expiry_date,track_stock,is_active) values " +
+    "(" + [q(nearBatch),q(tenant),q(farProduct),'2','0','6','10',"now()+interval '30 days'",'true','true'].join(',') + ")," +
+    "(" + [q(laterBatch),q(tenant),q(farProduct),'2','0','9','10',"now()+interval '60 days'",'true','true'].join(',') + ')');
+  // Seed synthetic legacy lot cost snapshots before switching this isolated
+  // tenant to pharmacy mode; the candidate invalidates new stock-ins after
+  // FAR authority is active.
+  await sql("update public.business_profiles set business_type=array['farmacia'::public.business_category] where license_id=" + q(tenant));
+  const farOrderBefore = await order(released);
+  assert.equal(farOrderBefore.pos_financial_review?.state, 'review_protected');
+  const farReservationBefore = await sql("select coalesce(jsonb_agg(to_jsonb(r) order by r.id),'[]'::jsonb)::text " +
+    'from public.ecommerce_order_inventory_reservations r where r.order_id=' + q(released.id));
+  const farOrderEventsBefore = await json("select jsonb_build_object(" +
+    "'events',(select count(*) from public.ecommerce_order_events where order_id=" + q(released.id) + '),' +
+    "'reservationEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id=" + q(released.id) + '))::text');
+  const fefoItems = [{ id: farSaleId + '-line', product_id: farProduct,
+    product_name: 'Synthetic FAR FEFO product', quantity: 1, unit_price: 10, line_subtotal: 10, line_total: 10 }];
+  const resolvedFefo = await json("select private.resolve_sale_inventory_allocations_direct_rest_inv5(" +
+    q(tenant) + '::uuid,' + q(JSON.stringify(fefoItems)) + '::jsonb,' + q(farSaleId) + ')::text');
+  assert.equal(resolvedFefo.success, true, JSON.stringify(resolvedFefo));
+  assert.equal(resolvedFefo.allocations.length, 1);
+  assert.equal(resolvedFefo.allocations[0].batch_id, nearBatch, 'FEFO selects the earliest unexpired lot');
+  assert.equal(resolvedFefo.allocations[0].unit_cost, 6, 'FAR uses the selected lot cost authority');
+  const farFixture = { ...fixture(9, 'far-fefo'), product: farProduct, batch: null,
+    draft: farSaleId, attempt: farSaleId + '-attempt', key: farSaleKey };
+  const farOperation = financial(farFixture, true, 2, farSaleKey);
+  const farReceipt = async () => json('select (' + farOperation.execute + "->'payload')::text");
+  const farFirst = await farReceipt();
+  assert.equal(farFirst.success, true, JSON.stringify(farFirst));
+  const farReplay = await farReceipt();
+  assert.equal(farReplay.success, true, JSON.stringify(farReplay));
+  const farPersisted = await json("select jsonb_build_object(" +
+    "'sales',(select count(*) from public.pos_sales where license_id=" + q(tenant) + ' and id=' + q(farSaleId) + '),' +
+    "'payments',(select count(*) from public.pos_sale_payments where license_id=" + q(tenant) + ' and sale_id=' + q(farSaleId) + '),' +
+    "'cash',(select count(*) from public.pos_cash_movements where license_id=" + q(tenant) + ' and sale_id=' + q(farSaleId) + '),' +
+    "'fin01',(select count(*) from public.pos_financial_operations where license_id=" + q(tenant) + ' and idempotency_key=' + q(farSaleKey) + '),' +
+    "'folio',(select folio from public.pos_sales where license_id=" + q(tenant) + ' and id=' + q(farSaleId) + '),' +
+    "'item',(select jsonb_build_object('unitCost',unit_cost,'batchId',batch_id,'effectStatus',inventory_effect_status,'costAuthority',metadata->'farCostLineAuthorityV1') from public.pos_sale_items where license_id=" + q(tenant) + ' and sale_id=' + q(farSaleId) + '),' +
+    "'movement',(select jsonb_build_object('count',count(*),'batchId',min(batch_id),'quantity',sum(quantity),'unitCost',min(unit_cost),'totalCost',sum(total_cost),'costAuthority',(array_agg(metadata->'farCostAuthorityV1'))[1]) from public.pos_inventory_movements where license_id=" + q(tenant) + ' and sale_id=' + q(farSaleId) + " and movement_type='sale_out')," +
+    "'product',(select jsonb_build_object('stock',stock,'committed',committed_stock) from public.pos_products where license_id=" + q(tenant) + ' and id=' + q(farProduct) + '),' +
+    "'nearBatch',(select jsonb_build_object('stock',stock,'committed',committed_stock) from public.pos_product_batches where license_id=" + q(tenant) + ' and id=' + q(nearBatch) + '),' +
+    "'laterBatch',(select jsonb_build_object('stock',stock,'committed',committed_stock) from public.pos_product_batches where license_id=" + q(tenant) + ' and id=' + q(laterBatch) + '))::text');
+  assert.equal(farPersisted.sales, 1);
+  assert.equal(farPersisted.payments, 1);
+  assert.equal(farPersisted.cash, 1);
+  assert.equal(farPersisted.fin01, 1);
+  assert.ok(farPersisted.folio);
+  assert.equal(farPersisted.item.batchId, nearBatch);
+  assert.equal(farPersisted.item.unitCost, 6);
+  assert.equal(farPersisted.item.costAuthority.inventoryCostTotal, 6);
+  assert.equal(farPersisted.movement.count, 1);
+  assert.equal(farPersisted.movement.batchId, nearBatch);
+  assert.equal(farPersisted.movement.quantity, 1);
+  assert.equal(farPersisted.movement.unitCost, 6);
+  assert.equal(farPersisted.movement.totalCost, 6);
+  assert.deepEqual(farPersisted.product, { stock: 3, committed: 0 });
+  assert.deepEqual(farPersisted.nearBatch, { stock: 1, committed: 0 });
+  assert.deepEqual(farPersisted.laterBatch, { stock: 2, committed: 0 });
+  assert.deepEqual(await order(released), farOrderBefore, 'independent FIN01 sale leaves the protected ecommerce order untouched');
+  assert.equal(await sql("select coalesce(jsonb_agg(to_jsonb(r) order by r.id),'[]'::jsonb)::text " +
+    'from public.ecommerce_order_inventory_reservations r where r.order_id=' + q(released.id)), farReservationBefore,
+    'independent FEFO sale neither consumes nor recreates the protected order reservation');
+  assert.deepEqual(await json("select jsonb_build_object(" +
+    "'events',(select count(*) from public.ecommerce_order_events where order_id=" + q(released.id) + '),' +
+    "'reservationEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id=" + q(released.id) + '))::text'),
+    farOrderEventsBefore, 'independent sale emits no lifecycle or reservation event for the protected order');
+  record('SQL-14', { status: 'PASS', scope: 'same disposable PostgreSQL clone with ecommerce fencing, FIN01, FAR cost authority, FEFO lots, expiry, stock and a protected reservation', migrations: ['20261119010000_far_001_pharmacy_financial_reports.sql', '20261208234500_far_cost_authority_01.sql'], idempotentReplay: true, saleEffectsPersistedOnce: true, committedStockPreserved: true, protectedReviewAndReservationUnchanged: true, fefo: resolvedFefo.allocations[0], sale: farPersisted });
   evidence.status = 'PASS';
 } catch (error) {
   evidence.error = String(error.stack || error);

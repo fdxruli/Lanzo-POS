@@ -30,6 +30,7 @@ import {
 import { buildEcommerceCheckoutSnapshot } from '../../../../src/services/ecommerce/ecommercePosCheckoutConversion';
 import { canPrepareEcommercePosDraft, getEcommercePosContextIdentity } from '../../../../src/services/ecommerce/ecommercePosDraftService';
 import { buildEcommerceCheckoutDiagnostic, getEcommerceCheckoutAuthority, getRemoteOwnershipFailureMessage } from '../../../../src/services/ecommerce/ecommercePosOwnershipDiagnostics';
+import { countCommercialOrders } from '../../../../src/services/financial/checkoutAttemptRecovery';
 
 const licenseKey = 'lab-license-a';
 const tenantId = '00000000-0000-0000-0000-000000000001';
@@ -198,7 +199,11 @@ const safeOrder = (order) => order ? ({
   checkoutAttemptId: order.checkoutAttemptId,
   checkoutFinancialIntentId: order.checkoutFinancialIntentId || null,
   checkoutFinancialIdempotencyKey: order.checkoutFinancialIdempotencyKey || null,
-  checkoutParkedAttemptId: order.checkoutParkedAttemptId || null
+  checkoutParkedAttemptId: order.checkoutParkedAttemptId || null,
+  ecommerceFinancialReviewGeneration: order.ecommerceFinancialReviewGeneration || null,
+  ecommerceFinancialReviewState: order.ecommerceFinancialReviewState || null,
+  ecommerceFinancialReview: order.ecommerceFinancialReview || null,
+  ecommerceFinancialReviewPersistencePending: order.ecommerceFinancialReviewPersistencePending === true
 }) : null;
 
 async function readEvidence() {
@@ -248,6 +253,10 @@ async function readEvidence() {
     cashErrors: globalThis.__loyR3CashErrors || [],
     activeOrder: safeOrder(activeOrder),
     durableOrder: durable ? safeOrder(durable) : null,
+    commercialOrderCount: countCommercialOrders(useActiveOrders.getState().activeOrders),
+    parkedReviews: Array.from(useActiveOrders.getState().activeOrders.values())
+      .filter((order) => order?.ecommerceFinancialReviewState === 'review_protected')
+      .map(safeOrder),
     intents: relevant,
     rpcFailures: [...rpcFailures]
   };
@@ -353,6 +362,23 @@ const boot = async () => {
     getLastInitiationResult: () => globalThis.__loyR3CheckoutInitiationResult || null,
     getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
+    setSingleCommercialOrderMode() {
+      useAppStore.setState({ enableMultipleOrders: false });
+      const state = useActiveOrders.getState();
+      const activeOrders = new Map(state.activeOrders);
+      activeOrders.delete(staleTargetId);
+      useActiveOrders.setState({
+        activeOrders,
+        currentOrderId: state.currentOrderId === staleTargetId ? null : state.currentOrderId,
+        isCurrentOrderLocked: false
+      });
+      return countCommercialOrders(activeOrders);
+    },
+    async readOrderEvidence(orderId) {
+      const active = useActiveOrders.getState().activeOrders.get(orderId) || null;
+      const durable = await db.table(STORES.SALES).get(orderId);
+      return { active: safeOrder(active), durable: durable ? safeOrder(durable) : null };
+    },
     switchOrder: (orderId) => useActiveOrders.getState().switchOrder(orderId),
     async createLocalPrepaymentWithRemoteIdle(orderId) {
       const active = useActiveOrders.getState().activeOrders.get(orderId);

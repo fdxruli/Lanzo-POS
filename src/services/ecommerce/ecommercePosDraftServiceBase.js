@@ -3,6 +3,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { getTenantRuntimeReadiness } from '../db/tenantRuntimeRouter';
 import { queryPosCatalogProductById } from '../products/productCatalogQueryService';
+import { countCommercialOrders, isCommerciallyParkedCheckout } from '../financial/checkoutAttemptRecovery';
 import {
   claimEcommerceOrderPosDraft,
   confirmEcommerceOrderPosDraft,
@@ -307,6 +308,21 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
   let remoteOrder = detailResult.order;
   const activeOrders = useActiveOrders.getState();
   const existing = activeOrders.activeOrders.get(draftId);
+
+  if (isCommerciallyParkedCheckout(existing)) {
+    return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED', message: 'Este pedido permanece protegido para revisión.' };
+  }
+
+  const commercialLimit = startState.enableMultipleOrders === true ? 10 : 1;
+  if (!existing && countCommercialOrders(activeOrders.activeOrders) >= commercialLimit) {
+    return {
+      success: false,
+      code: PREPARE_FAILED,
+      message: commercialLimit === 1
+        ? 'Termina la orden activa antes de preparar un pedido ecommerce.'
+        : 'Cierra una orden activa antes de preparar este pedido.'
+    };
+  }
 
   if (remoteOrder?.status !== 'accepted') {
     if (!existing?.ecommerceCloudAuthorityGeneration) removeLocalDraft(draftId);

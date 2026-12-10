@@ -96,7 +96,9 @@ import {
   getEcommerceActorIdentity,
   getEcommerceFinancialIntent,
   inspectEcommercePosOrderFinancialState,
+  getEcommercePosConversionRemoteState,
   persistEcommerceCheckoutMetadata,
+  protectEcommercePosFinancialReview,
   recoverEcommercePosConversion
 } from '../ecommercePosConversionService';
 
@@ -174,6 +176,9 @@ beforeEach(() => {
     if (name === 'ecommerce_get_pos_conversion_state') {
       return { data: remoteState(), error: null };
     }
+    if (name === 'ecommerce_get_pos_financial_review_v1') {
+      return { data: { success: true, orderId: 'order-1', protected: false }, error: null };
+    }
     if (name === 'ecommerce_cancel_pos_conversion') {
       return {
         data: {
@@ -186,6 +191,78 @@ beforeEach(() => {
       };
     }
     throw new Error(`Unexpected RPC: ${name}`);
+  });
+});
+
+describe('protectEcommercePosFinancialReview', () => {
+  it('passes a cleared historical claim as null without authorizing dispatch or resolution', async () => {
+    const order = createOrder({ ecommerceClaimToken: null });
+    mocks.rpc.mockResolvedValueOnce({
+      data: {
+        success: true,
+        orderId: order.ecommerceOrderId,
+        generation: 'review-generation-1',
+        state: 'review_protected',
+        financialMode: 'unknown',
+        dispatchAuthorized: false,
+        terminalResolutionAuthorized: false
+      },
+      error: null
+    });
+
+    const result = await protectEcommercePosFinancialReview({
+      order,
+      claimTokenOverride: null
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      generation: 'review-generation-1',
+      dispatchAuthorized: false,
+      terminalResolutionAuthorized: false
+    });
+    expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_protect_pos_financial_review_v1', expect.objectContaining({
+      p_order_id: order.ecommerceOrderId,
+      p_claim_token: null
+    }));
+  });
+});
+
+describe('historical financial review remote reads', () => {
+  it('reads a protected historical review without requiring a claim token', async () => {
+    const order = createOrder({ ecommerceClaimToken: null, ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.IDLE });
+    configureState(order);
+    mocks.rpc.mockImplementation(async (name) => {
+      if (name === 'ecommerce_get_pos_conversion_state') {
+        return { data: remoteState({ draftStatus: 'none', claimOwned: false, claimValid: false }), error: null };
+      }
+      if (name === 'ecommerce_get_pos_financial_review_v1') {
+        return { data: {
+          success: true, orderId: order.ecommerceOrderId, protected: true,
+          generation: 'historical-generation', state: 'review_protected', financialMode: 'unknown',
+          protectedAt: '2026-12-10T10:00:00.000Z', protectedByActorKey: 'admin:original',
+          protectedByDeviceRef: 'device-original', originalConversionAttemptId: null,
+          originalConversionSaleId: null, originalConversionKey: null, originalDraftId: null,
+          dispatchAuthorized: false, terminalResolutionAuthorized: false
+        }, error: null };
+      }
+      throw new Error(`Unexpected RPC: ${name}`);
+    });
+
+    const result = await getEcommercePosConversionRemoteState({ order });
+
+    expect(result).toMatchObject({
+      success: true, claimOwned: false,
+      financialReview: {
+        generation: 'historical-generation', state: 'review_protected', financialMode: 'unknown',
+        orderId: order.ecommerceOrderId, dispatchAuthorized: false,
+        terminalResolutionAuthorized: false
+      }
+    });
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual([
+      'ecommerce_get_pos_conversion_state', 'ecommerce_get_pos_financial_review_v1'
+    ]);
+    expect(mocks.rpc.mock.calls[0][1].p_claim_token).toBeNull();
   });
 });
 
@@ -223,7 +300,7 @@ describe('inspectEcommercePosOrderFinancialState', () => {
     });
     expect(mocks.getReceipt).not.toHaveBeenCalled();
     expect(mocks.updateOrder).not.toHaveBeenCalled();
-    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state', 'ecommerce_get_pos_financial_review_v1']);
     expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
   });
 
@@ -296,7 +373,7 @@ describe('inspectEcommercePosOrderFinancialState', () => {
     expect(mocks.updateOrder).not.toHaveBeenCalled();
     expect(mocks.updateSale).not.toHaveBeenCalled();
     expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
-    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state', 'ecommerce_get_pos_financial_review_v1']);
   });
 
   it('shows PREPARED without dispatch and never dispatches it during verification', async () => {
@@ -327,7 +404,7 @@ describe('inspectEcommercePosOrderFinancialState', () => {
     });
     expect(mocks.getReceipt).not.toHaveBeenCalled();
     expect(mocks.updateOrder).not.toHaveBeenCalled();
-    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state', 'ecommerce_get_pos_financial_review_v1']);
     expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
   });
 
@@ -434,7 +511,7 @@ describe('inspectEcommercePosOrderFinancialState', () => {
     expect(mocks.updateOrder).not.toHaveBeenCalled();
     expect(mocks.updateSale).not.toHaveBeenCalled();
     expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
-    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state', 'ecommerce_get_pos_financial_review_v1']);
   });
 });
 
@@ -455,7 +532,7 @@ describe('recoverEcommercePosConversion', () => {
       changed: false
     });
     expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
-    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state', 'ecommerce_get_pos_financial_review_v1']);
     expect(mocks.unlockOrder).not.toHaveBeenCalled();
     expect(mocks.state.activeOrders.get('ecom-order-1')).toMatchObject({
       ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
@@ -525,7 +602,7 @@ describe('recoverEcommercePosConversion', () => {
     });
     expect(mocks.verifyCommittedSale).not.toHaveBeenCalled();
     expect(mocks.unlockOrder).not.toHaveBeenCalled();
-    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state']);
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['ecommerce_get_pos_conversion_state', 'ecommerce_get_pos_financial_review_v1']);
   });
 
   it('recovers a cloud sale missing from Dexie without cancelling the reservation', async () => {

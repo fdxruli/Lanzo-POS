@@ -402,35 +402,50 @@ begin
     return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND');
   end if;
 
-  -- Expiry is not evidence of rollback. Only the recorded device/claim
-  -- may request protection; an authenticated admin may protect an incomplete
-  -- historical row without a token, never acquire its financial authority.
-  if v_order.pos_claim_token is distinct from p_claim_token
-     or (v_order.pos_claim_actor_ref is not null and v_order.pos_claim_actor_ref <> v_device)
-     or (v_order.pos_conversion_actor_ref is not null and v_order.pos_conversion_actor_ref <> v_device)
-     or (v_order.pos_claim_actor_type is not null and v_order.pos_claim_actor_type is distinct from v_auth->>'actor_type')
-     or (v_order.pos_claim_token is not null and v_order.pos_claim_actor_ref is distinct from v_device)
-     or (v_order.pos_claim_token is null and v_auth->>'actor_type' is distinct from 'admin') then
-    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
-  end if;
-
+  -- Existing protection is read-only and may be rediscovered by another
+  -- authorized admin/device. It never transfers financial authority.
   if v_order.pos_financial_review_generation is not null then
-    if v_order.pos_financial_review->>'financialMode' is distinct from 'unknown' or
-       v_order.pos_financial_review->>'protectedByActorKey' is distinct from v_actor
-       or v_order.pos_financial_review->>'protectedByDeviceRef' is distinct from v_device then
+    if v_order.pos_financial_review->>'financialMode' is distinct from 'unknown'
+       or v_order.pos_financial_review->>'state' is distinct from 'review_protected' then
       return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
     end if;
     return jsonb_build_object('success', true, 'changed', false, 'idempotent', true,
       'orderId', v_order.id, 'generation', v_order.pos_financial_review_generation,
       'state', v_order.pos_financial_review->>'state', 'financialMode', 'unknown',
+      'protectedAt', v_order.pos_financial_review->>'protectedAt',
+      'protectedByActorKey', v_order.pos_financial_review->>'protectedByActorKey',
+      'protectedByDeviceRef', v_order.pos_financial_review->>'protectedByDeviceRef',
+      'originalConversionAttemptId', v_order.pos_financial_review->>'originalConversionAttemptId',
+      'originalConversionSaleId', v_order.pos_financial_review->>'originalConversionSaleId',
+      'originalConversionKey', v_order.pos_financial_review->>'originalConversionKey',
+      'originalDraftId', v_order.pos_financial_review->>'originalDraftId',
       'dispatchAuthorized', false, 'terminalResolutionAuthorized', false,
       'commercialContinuationEnabled', false);
+  end if;
+
+  -- A live claim can only be protected by its bound device/actor. An admin
+  -- may place an unknown hold on a never-claimed, explicitly released, or
+  -- demonstrably expired claim. Expiry authorizes a hold only; it is never
+  -- evidence of a rollback or of a new claim being safe.
+  if p_claim_token is not null
+     and v_order.pos_claim_token is not distinct from p_claim_token
+     and v_order.pos_claim_actor_ref is not distinct from v_device
+     and (v_order.pos_conversion_actor_ref is null or v_order.pos_conversion_actor_ref = v_device)
+     and v_order.pos_claim_actor_type is not distinct from v_auth->>'actor_type' then
+    null;
+  elsif v_auth->>'actor_type' = 'admin'
+     and p_claim_token is null
+     and (v_order.pos_claim_token is null
+       or (v_order.pos_claim_expires_at is not null and v_order.pos_claim_expires_at <= now())) then
+    null;
+  else
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
   end if;
 
   if v_order.status is distinct from 'accepted'
      or v_order.converted_sale_id is not null
      or coalesce(v_order.pos_conversion_status, 'idle') not in ('idle', 'reserved')
-     or (coalesce(v_order.pos_draft_status, '') not in ('claimed', 'prepared')
+     or (coalesce(v_order.pos_draft_status, '') not in ('none', 'claimed', 'prepared', 'released')
        and v_order.pos_conversion_status is distinct from 'reserved')
      or private.ecommerce_order_fulfillment_terminal_v1(v_order.fulfillment_status) then
     return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_INVALID_TRANSITION');
@@ -460,6 +475,12 @@ begin
   return jsonb_build_object('success', true, 'changed', true, 'idempotent', false,
     'orderId', v_order.id, 'generation', v_generation,
     'state', 'review_protected', 'financialMode', 'unknown',
+    'protectedAt', now(),
+    'protectedByActorKey', v_actor, 'protectedByDeviceRef', v_device,
+    'originalConversionAttemptId', v_order.pos_conversion_attempt_id,
+    'originalConversionSaleId', v_order.pos_conversion_sale_id,
+    'originalConversionKey', v_order.pos_conversion_key,
+    'originalDraftId', v_order.pos_draft_id,
     'dispatchAuthorized', false, 'terminalResolutionAuthorized', false,
     'commercialContinuationEnabled', false);
 end;
@@ -468,6 +489,51 @@ $function$;
 revoke all on function public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)
   from public, anon, authenticated, service_role;
 grant execute on function public.ecommerce_protect_pos_financial_review_v1(text,text,text,text,uuid,uuid)
+  to anon, authenticated, service_role;
+
+-- Authenticated, tenant-scoped read for a protected historical review. It
+-- exposes only the existing hold and original references; it cannot protect,
+-- dispatch, resolve, release a claim, or alter inventory.
+create function public.ecommerce_get_pos_financial_review_v1(
+  p_license_key text, p_device_fingerprint text, p_security_token text,
+  p_staff_session_token text, p_order_id uuid
+) returns jsonb
+language plpgsql security definer set search_path = ''
+as $function$
+declare v_auth jsonb; v_order public.ecommerce_orders%rowtype;
+begin
+  v_auth := private.ecommerce_pos_draft_authorize_v1(
+    p_license_key, p_device_fingerprint, p_security_token, p_staff_session_token,
+    'ecommerce_get_pos_financial_review_v1'
+  );
+  if coalesce((v_auth->>'success')::boolean, false) is false then return v_auth; end if;
+  select o.* into v_order from public.ecommerce_orders o
+    where o.license_id = (v_auth->>'license_id')::uuid and o.id = p_order_id;
+  if v_order.id is null then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND'); end if;
+  if v_order.pos_financial_review_generation is null
+     or v_order.pos_financial_review->>'state' is distinct from 'review_protected'
+     or v_order.pos_financial_review->>'financialMode' is distinct from 'unknown' then
+    return jsonb_build_object('success', true, 'orderId', v_order.id, 'protected', false,
+      'dispatchAuthorized', false, 'terminalResolutionAuthorized', false,
+      'commercialContinuationEnabled', false);
+  end if;
+  return jsonb_build_object('success', true, 'orderId', v_order.id, 'protected', true,
+    'generation', v_order.pos_financial_review_generation,
+    'state', v_order.pos_financial_review->>'state', 'financialMode', 'unknown',
+    'protectedAt', v_order.pos_financial_review->>'protectedAt',
+    'protectedByActorKey', v_order.pos_financial_review->>'protectedByActorKey',
+    'protectedByDeviceRef', v_order.pos_financial_review->>'protectedByDeviceRef',
+    'originalConversionAttemptId', v_order.pos_financial_review->>'originalConversionAttemptId',
+    'originalConversionSaleId', v_order.pos_financial_review->>'originalConversionSaleId',
+    'originalConversionKey', v_order.pos_financial_review->>'originalConversionKey',
+    'originalDraftId', v_order.pos_financial_review->>'originalDraftId',
+    'dispatchAuthorized', false, 'terminalResolutionAuthorized', false,
+    'commercialContinuationEnabled', false);
+end;
+$function$;
+revoke all on function public.ecommerce_get_pos_financial_review_v1(text,text,text,text,uuid)
+  from public, anon, authenticated, service_role;
+grant execute on function public.ecommerce_get_pos_financial_review_v1(text,text,text,text,uuid)
   to anon, authenticated, service_role;
 
 create function public.ecommerce_pos_financial_review_capabilities_v1(

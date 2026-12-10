@@ -54,6 +54,13 @@ vi.mock('../../../services/db/dexie', () => ({
             equals: vi.fn((value) => ({
               toArray: vi.fn(async () => Array.from(dbState.sales.values())
                 .filter((sale) => sale?.[field] === value))
+            })),
+            anyOf: vi.fn((...values) => ({
+              filter: vi.fn((predicate) => ({
+                toArray: vi.fn(async () => Array.from(dbState.sales.values())
+                  .filter((sale) => values.includes(sale?.[field]))
+                  .filter(predicate))
+              }))
             }))
           }))
         };
@@ -272,6 +279,76 @@ describe('useActiveOrders unified store', () => {
     expect(JSON.stringify(stored)).not.toContain('address');
     expect(JSON.stringify(stored)).not.toContain('notes');
     expect(useActiveOrders.getState().currentOrderId).toBe(draft.id);
+  });
+
+  it('creates one independent manual cart when multiple orders are disabled and only reviews are parked', async () => {
+    const { useAppStore } = await import('../../../store/useAppStore');
+    useAppStore.setState({ enableMultipleOrders: false });
+    const review = {
+      ...makeOrder('ecom-order-209'),
+      origin: 'ecommerce',
+      ecommerceOrderId: 'order-209',
+      ecommerceLicenseIdentity: 'license-a',
+      ecommerceFinancialReviewGeneration: 'review-generation-a',
+      ecommerceFinancialReviewState: 'review_protected',
+      isLockedForCheckout: true,
+      ecommerceFinancialReview: {
+        version: 1, kind: 'historical_protection', state: 'review_protected',
+        financialMode: 'unknown', terminalResolution: null,
+        orderId: 'ecom-order-209', ecommerceOrderId: 'order-209',
+        licenseIdentity: 'license-a', generation: 'review-generation-a',
+        protectedAt: '2026-12-10T12:00:00Z', protectedByActorKey: 'staff:one',
+        protectedByDeviceRef: 'device-a'
+      }
+    };
+    useActiveOrders.setState({ activeOrders: new Map([[review.id, review]]), currentOrderId: review.id });
+
+    const cartId = useActiveOrders.getState().createOrder();
+
+    expect(cartId).toBe('sal-generated');
+    expect(useActiveOrders.getState().activeOrders.has(review.id)).toBe(true);
+    expect(useActiveOrders.getState().currentOrderId).toBe(cartId);
+    const { getAdminUpdateCartState } = await import('../../../pwa/adminUpdateSafety');
+    expect(getAdminUpdateCartState()).toMatchObject({ checkoutLocked: false, hasOpenCart: false });
+  });
+
+  it('allows one independent ecommerce preparation with multiple orders disabled and rejects a second', async () => {
+    const { useAppStore } = await import('../../../store/useAppStore');
+    useAppStore.setState({ enableMultipleOrders: false });
+    const review = {
+      ...makeOrder('ecom-order-209'),
+      origin: 'ecommerce',
+      ecommerceOrderId: 'order-209',
+      ecommerceLicenseIdentity: 'license-a',
+      ecommerceFinancialReviewGeneration: 'review-generation-a',
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1, kind: 'historical_protection', state: 'review_protected',
+        financialMode: 'unknown', terminalResolution: null,
+        orderId: 'ecom-order-209', ecommerceOrderId: 'order-209',
+        licenseIdentity: 'license-a', generation: 'review-generation-a',
+        protectedAt: '2026-12-10T12:00:00Z', protectedByActorKey: 'staff:one',
+        protectedByDeviceRef: 'device-a'
+      }
+    };
+    useActiveOrders.setState({ activeOrders: new Map([[review.id, review]]), currentOrderId: review.id });
+    const draft = (id, orderId) => ({
+      id, items: [{ id: 'product-1', lineId: `${id}-line`, price: 10, quantity: 1 }],
+      ecommerceOrderId: orderId, ecommerceLicenseIdentity: 'license-a'
+    });
+
+    const first = useActiveOrders.getState().upsertEcommerceDraft(draft('ecom-order-210', 'order-210'));
+    const second = useActiveOrders.getState().upsertEcommerceDraft(draft('ecom-order-211', 'order-211'));
+    const protectedOrderUpdate = useActiveOrders.getState().upsertEcommerceDraft(draft(review.id, review.ecommerceOrderId));
+
+    expect(first).toMatchObject({ success: true, created: true });
+    expect(second).toMatchObject({ success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED' });
+    expect(protectedOrderUpdate).toMatchObject({ success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' });
+    expect(useActiveOrders.getState().activeOrders.has(review.id)).toBe(true);
+    expect(useActiveOrders.getState().activeOrders.has('ecom-order-210')).toBe(true);
+    expect(useActiveOrders.getState().activeOrders.has('ecom-order-211')).toBe(false);
+    const { getAdminUpdateCartState } = await import('../../../pwa/adminUpdateSafety');
+    expect(getAdminUpdateCartState()).toMatchObject({ checkoutLocked: false, hasOpenCart: true });
   });
 
   it('establishes an active-order creation timestamp once for checkout retries', () => {

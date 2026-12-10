@@ -10,7 +10,7 @@ import { db, STORES } from '../../services/db/dexie';
 import { SALE_STATUS } from '../../services/sales/financialStats';
 import { normalizeCartItems } from '../../utils/cartLineIdentity';
 import { resolveImmutableOrderCreatedAt } from '../../services/sales/stableSaleTimestamp';
-import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, isCheckoutSaleIntent, isParkedCloudEcommerceReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, isCheckoutSaleIntent, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { salesCloudShadowService } from '../../services/salesCloud/salesCloudShadowService';
 import { useActiveOrders } from './useActiveOrders';
@@ -968,13 +968,20 @@ export function usePosCheckout({
                 const handle = actorRuntimeController.capture('pos');
                 const parked = await db.table(STORES.SALES).get(existingSnapshot.orderId);
                 handle.assertCurrent('pos');
+                const historicalReview = parked?.ecommerceFinancialReview;
+                const ownsHistoricalReview = isParkedEcommerceFinancialReview(parked)
+                    && historicalReview.protectedByActorKey === handle.actorKey
+                    && historicalReview.protectedByDeviceRef === handle.deviceRef
+                    && historicalReview.tenantOpaqueId === handle.tenant?.opaqueId
+                    && historicalReview.tenantDatabaseName === handle.tenant?.databaseName;
+                const ownsCheckoutParking = parked?.checkoutAttemptId === existingSnapshot.checkoutAttemptId
+                    && parked?.checkoutActorKey === handle.actorKey
+                    && parked?.checkoutDeviceRef === handle.deviceRef
+                    && parked?.checkoutTenantOpaqueId === handle.tenant?.opaqueId
+                    && parked?.checkoutTenantDatabaseName === handle.tenant?.databaseName;
                 if (checkoutSnapshotRef.current === existingSnapshot
-                    && !processInFlightRef.current && isParkedCloudEcommerceReview(parked)
-                    && parked.checkoutAttemptId === existingSnapshot.checkoutAttemptId
-                    && parked.checkoutActorKey === handle.actorKey
-                    && parked.checkoutDeviceRef === handle.deviceRef
-                    && parked.checkoutTenantOpaqueId === handle.tenant?.opaqueId
-                    && parked.checkoutTenantDatabaseName === handle.tenant?.databaseName) {
+                    && !processInFlightRef.current && isCommerciallyParkedCheckout(parked)
+                    && (ownsHistoricalReview || ownsCheckoutParking)) {
                     forgetPrepaymentCheckout(existingSnapshot.orderId, existingSnapshot.checkoutAttemptId);
                     checkoutSnapshotRef.current = null;
                     return null;

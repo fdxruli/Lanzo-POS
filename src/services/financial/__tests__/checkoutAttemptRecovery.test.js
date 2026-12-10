@@ -1,7 +1,14 @@
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkoutAttemptFields, releaseCheckoutWithoutIntent, bindCheckoutFinancialIntent } from '../checkoutAttemptRecovery';
+import {
+  bindCheckoutFinancialIntent,
+  checkoutAttemptFields,
+  countCommercialOrders,
+  isParkedEcommerceFinancialReview,
+  preferredCommercialOrderId,
+  releaseCheckoutWithoutIntent
+} from '../checkoutAttemptRecovery';
 
 const stores = { SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' };
 const actorHandle = { actorKey: 'admin:a', generation: 1, deviceRef: 'device-a',
@@ -31,6 +38,28 @@ beforeEach(async () => {
 });
 afterEach(async () => { await db.delete(); });
 describe('durable checkout recovery transaction', () => {
+  it('counts a server-protected historical review outside commercial slots and never selects it as a fallback cart', () => {
+    const review = {
+      id: 'ecom-order-209', origin: 'ecommerce', ecommerceOrderId: 'order-209',
+      ecommerceLicenseIdentity: 'license-a', ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReviewGeneration: 'generation-a',
+      ecommerceFinancialReview: {
+        version: 1, kind: 'historical_protection', state: 'review_protected',
+        financialMode: 'unknown', terminalResolution: null,
+        orderId: 'ecom-order-209', ecommerceOrderId: 'order-209', generation: 'generation-a',
+        licenseIdentity: 'license-a', protectedAt: '2026-12-10T12:00:00Z',
+        protectedByActorKey: 'admin:a', protectedByDeviceRef: 'device-a'
+      }
+    };
+    const orders = new Map([[review.id, review], ['commercial', { id: 'commercial' }]]);
+
+    expect(isParkedEcommerceFinancialReview(review)).toBe(true);
+    expect(countCommercialOrders(orders)).toBe(1);
+    expect(preferredCommercialOrderId(orders)).toBe('commercial');
+    expect(preferredCommercialOrderId(new Map([[review.id, review]]))).toBeNull();
+    expect(isParkedEcommerceFinancialReview({ ...review, ecommerceFinancialReviewGeneration: 'other' })).toBe(false);
+  });
+
   it('recovers a confirmed-in-UI attempt before FIN01 allocation and fences late allocation', async () => {
     expect(await release()).toEqual({ outcome: 'released' });
     expect(await sales.get(orderId)).toMatchObject({ isLockedForCheckout: false, checkoutAttemptId: null, items: [{ id: 'product-a', quantity: 1 }] });

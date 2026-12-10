@@ -31,6 +31,7 @@ on:
       - 'src/services/salesCloud/**'
       - 'scripts/fin01/run-shadow-replication-tests.mjs'
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
+      - 'scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs'
       - 'supabase/tests/fixtures/pr338-real-financial/**'
       - 'scripts/supabase/pharmacy_stage3_deferred_pg_regression.py'
       - 'supabase/tests/fixtures/pharmacy-stage3-current-financial/**'
@@ -195,7 +196,7 @@ jobs:
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
-      - name: Apply remote ecommerce review fencing in a dedicated PostgreSQL clone
+      - name: Apply ecommerce fencing and combined FAR/FEFO acceptance in a disposable PostgreSQL clone
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}

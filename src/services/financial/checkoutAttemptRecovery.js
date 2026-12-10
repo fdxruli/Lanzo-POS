@@ -105,10 +105,34 @@ export const isParkedCloudEcommerceReview = order => {
     && samePresent(m.requestHash, order.ecommerceCloudBoundRequestHash));
 };
 
-export const isCommerciallyParkedCheckout = order => isCheckoutPendingReview(order) || isParkedCloudEcommerceReview(order);
+// Historical ecommerce holds have no Cloud generation or FIN01 identity to
+// bind. Their marker is written only after the server has protected the
+// original row as financialMode=unknown. It is a commercial parking signal,
+// never authority to charge, release, or resolve that review.
+export const isParkedEcommerceFinancialReview = order => {
+  const review = order?.ecommerceFinancialReview;
+  return Boolean(order?.origin === 'ecommerce'
+    && review?.version === 1
+    && review.kind === 'historical_protection'
+    && review.state === 'review_protected'
+    && review.financialMode === 'unknown'
+    && review.terminalResolution === null
+    && samePresent(review.orderId, order.id, `ecom-${order.ecommerceOrderId}`)
+    && samePresent(review.ecommerceOrderId, order.ecommerceOrderId)
+    && samePresent(review.generation, order.ecommerceFinancialReviewGeneration)
+    && samePresent(review.licenseIdentity, order.ecommerceLicenseIdentity)
+    && present(review.protectedAt)
+    && present(review.protectedByActorKey)
+    && present(review.protectedByDeviceRef)
+    && order.ecommerceFinancialReviewState === 'review_protected');
+};
+
+export const isCommerciallyParkedCheckout = order => isCheckoutPendingReview(order)
+  || isParkedCloudEcommerceReview(order)
+  || isParkedEcommerceFinancialReview(order);
 export const countCommercialOrders = orders => Array.from(orders.values()).filter(order => !isCommerciallyParkedCheckout(order)).length;
 export const preferredCommercialOrderId = orders => Array.from(orders.values()).find(order => !isCommerciallyParkedCheckout(order))?.id
-  || orders.keys().next().value || null;
+  || null;
 
 export const checkoutAttemptFields = (order, attemptId, handle, at) => {
   if (!present(attemptId)) return {};

@@ -921,6 +921,8 @@ export const salesRepository = {
                 }
                 const existing = await tables.sales.get(sale.id);
                 if (existing?.ecommerceCloudAuthorityGeneration || existing?.checkoutEcommerceReview
+                    || existing?.ecommerceFinancialReviewGeneration
+                    || existing?.ecommerceFinancialReview?.state === 'review_protected'
                     || existing?.checkoutFinancialIntentId || existing?.checkoutFinancialIdempotencyKey) {
                     throw new Error('CHECKOUT_FINANCIAL_PENDING');
                 }

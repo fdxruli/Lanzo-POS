@@ -18,6 +18,7 @@ const fixtures = vi.hoisted(() => {
       table: (name) => {
         if (name === 'sales') {
           return {
+            get: async (id) => state.sales.find((item) => item.id === id) || null,
             filter: (predicate) => ({
               toArray: async () => state.sales.filter(predicate)
             }),
@@ -62,6 +63,7 @@ import {
   assertActorOperationalHandoffClear,
   assertActorSessionCanClose,
   configureActorOperationalPersistence,
+  detachProtectedEcommerceReviewCheckoutOwnership,
   getActorCheckoutOwnerships,
   getPendingActorOperations,
   installActorOperationalHandoffGuards,
@@ -132,6 +134,57 @@ describe('actor operational handoff barrier', () => {
     expect(getPendingActorOperations()).toHaveLength(0);
     expect(listener).toHaveBeenCalledTimes(2);
     unsubscribe();
+  });
+
+  it('does not count a durably protected historical review as an active checkout for PWA restart', async () => {
+    fixtures.state.sales = [{
+      id: 'ecom-order-1', origin: 'ecommerce', ecommerceOrderId: 'order-1',
+      ecommerceLicenseIdentity: 'ecom-context-a', status: 'open', isLockedForCheckout: true,
+      ecommerceFinancialReviewGeneration: 'review-generation-a',
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1, kind: 'historical_protection', orderId: 'ecom-order-1',
+        ecommerceOrderId: 'order-1', licenseIdentity: 'ecom-context-a',
+        generation: 'review-generation-a', state: 'review_protected', financialMode: 'unknown',
+        terminalResolution: null, protectedAt: '2026-12-10T10:00:00.000Z',
+        protectedByActorKey: 'admin:admin-a', protectedByDeviceRef: 'device-a'
+      }
+    }];
+
+    await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
+
+    expect(getActorCheckoutOwnerships()).toEqual([]);
+    expect(fixtures.state.sales[0].isLockedForCheckout).toBe(true);
+  });
+
+  it('detaches only the runtime checkout owner after verifying the durable review marker', async () => {
+    const row = {
+      id: 'ecom-order-2', origin: 'ecommerce', ecommerceOrderId: 'order-2',
+      ecommerceLicenseIdentity: 'ecom-context-a', status: 'open', isLockedForCheckout: true,
+      checkoutActorKey: 'admin:admin-a', checkoutActorGeneration: 5
+    };
+    fixtures.state.sales = [row];
+    await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
+    expect(getActorCheckoutOwnerships()).toHaveLength(1);
+    Object.assign(row, {
+      ecommerceFinancialReviewGeneration: 'review-generation-b',
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1, kind: 'historical_protection', orderId: 'ecom-order-2',
+        ecommerceOrderId: 'order-2', licenseIdentity: 'ecom-context-a',
+        generation: 'review-generation-b', state: 'review_protected', financialMode: 'unknown',
+        terminalResolution: null, protectedAt: '2026-12-10T10:00:00.000Z',
+        protectedByActorKey: 'admin:admin-a', protectedByDeviceRef: 'device-a'
+      }
+    });
+
+    const detached = await detachProtectedEcommerceReviewCheckoutOwnership({
+      orderId: row.id, generation: 'review-generation-b', actorHandle: createHandle()
+    });
+
+    expect(detached).toBe(true);
+    expect(getActorCheckoutOwnerships()).toEqual([]);
+    expect(row.isLockedForCheckout).toBe(true);
   });
 
   it('guards ActiveOrders table saving before any durable write while the actor is locked', async () => {

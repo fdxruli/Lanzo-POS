@@ -239,6 +239,14 @@ export const cancelSaleCore = async (
         );
       }
 
+      if (saleFound.ecommerceFinancialReviewGeneration
+        || saleFound.ecommerceFinancialReview?.state === 'review_protected') {
+        throw new CancellationError(
+          'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+          'El pedido ecommerce conserva una revisión financiera incierta y no puede cancelarse localmente.'
+        );
+      }
+
       if (saleFound.status === 'cancelled') {
         if (saleFound.cancellationFinancials?.version === 1) {
           transactionResult = {

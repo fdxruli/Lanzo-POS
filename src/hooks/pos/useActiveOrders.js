@@ -34,7 +34,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
+import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -63,7 +63,8 @@ const calculateOrderTotalExact = (order = []) => {
 };
 
 // Both entry points must derive the same checkout protection from the durable row.
-const hasCheckoutProtection = sale => Boolean(isParkedCloudEcommerceReview(sale) || sale.isLockedForCheckout
+const hasCheckoutProtection = sale => Boolean(isParkedCloudEcommerceReview(sale)
+  || isParkedEcommerceFinancialReview(sale) || sale.isLockedForCheckout
   || (sale.checkoutAttemptId && sale.checkoutSaleTimestamp)
   || sale.checkoutFinancialIntentId || sale.checkoutFinancialIdempotencyKey);
 
@@ -115,7 +116,7 @@ const ECOMMERCE_CHECKOUT_STATE_FIELDS = new Set([
   'ecommerceRemoteConversionAttemptId', 'ecommerceRemoteReservedSaleId', 'ecommerceRemoteConversionStartedAt',
   'ecommerceRemoteConversionKey', 'ecommerceRemoteResponseCode',
   'ecommerceRemoteConvertedSaleId', 'ecommerceRemoteDraftStatus', 'ecommerceRemoteOrderStatus',
-  'ecommerceRemoteStateVerifiedAt', 'ecommerceRemoteClaimOwned', 'ecommerceRemoteClaimValid',
+  'ecommerceRemoteStateVerifiedAt', 'ecommerceRemoteClaimOwned', 'ecommerceRemoteClaimValid', 'ecommerceRemoteClaimExpiresAt',
   'ecommerceRemoteConversionOwned', 'ecommerceCheckoutLockAttemptId', 'ecommerceCheckoutLockActorIdentity',
   'ecommerceCanonicalCheckoutAttemptId', 'ecommerceCheckoutSnapshot', 'ecommerceConvertedSaleId',
   'ecommerceConvertedSaleFolio', 'ecommerceSaleExecutionMode', 'ecommerceInventoryStatus',
@@ -388,7 +389,7 @@ export const useActiveOrders = create(
       // Ya no se bloquea la creación de nuevas órdenes vacías
       // para permitir abrir pestañas a clientes que se atrasan.
 
-      const enableMultipleOrders = useAppStore.getState().enableMultipleOrders;
+      const enableMultipleOrders = useAppStore.getState().enableMultipleOrders === true;
       const commercialCount = countCommercialOrders(state.activeOrders);
       if (!enableMultipleOrders && commercialCount >= 1) {
         return null; // Block creation if multiple orders are disabled and there's already one
@@ -437,8 +438,11 @@ export const useActiveOrders = create(
       }
       const nextOrders = new Map(state.activeOrders);
       nextOrders.delete(orderId);
-      const nextCurrentOrderId = state.currentOrderId === orderId
+      const preferredOrderId = state.currentOrderId === orderId
         ? preferredCommercialOrderId(nextOrders) : state.currentOrderId;
+      const nextCurrentOrderId = preferredOrderId
+        && !isCommerciallyParkedCheckout(nextOrders.get(preferredOrderId))
+        ? preferredOrderId : preferredCommercialOrderId(nextOrders);
       set({
         activeOrders: nextOrders,
         currentOrderId: nextCurrentOrderId,
@@ -448,7 +452,7 @@ export const useActiveOrders = create(
       if (get().activeOrders.has(orderId)) {
         return { success: false, message: 'La sesión impidió cerrar la pestaña.' };
       }
-      if (nextOrders.size === 0) get().createOrder();
+      if (!nextCurrentOrderId) get().createOrder();
       return { success: true };
     },
 
@@ -498,7 +502,8 @@ export const useActiveOrders = create(
         || !Array.isArray(draft.items) || !draft.items.length) return conflict;
       const existing = get().activeOrders.get(draft.id);
       if (existing && !matches(existing)) return conflict;
-      if (!existing && countCommercialOrders(get().activeOrders) >= 10) return conflict;
+      const commercialLimit = useAppStore.getState().enableMultipleOrders === true ? 10 : 1;
+      if (!existing && countCommercialOrders(get().activeOrders) >= commercialLimit) return conflict;
       const sales = db.table(STORES.SALES);
       const persisted = await db.transaction('rw', sales, async () => {
         handle.assertCurrent('pos');
@@ -531,7 +536,7 @@ export const useActiveOrders = create(
       const state = get();
       const current = state.activeOrders.get(draft.id);
       if (current && (!matches(current) || hasCheckoutProtection(current) || current.ecommercePaymentConfirmedAt)) return conflict;
-      if (!current && countCommercialOrders(state.activeOrders) >= 10) return conflict;
+      if (!current && countCommercialOrders(state.activeOrders) >= commercialLimit) return conflict;
       const order = hydrateOpenSale(persisted);
       const activeOrders = new Map(state.activeOrders);
       activeOrders.set(draft.id, order);
@@ -555,12 +560,18 @@ export const useActiveOrders = create(
         if (existing.origin !== 'ecommerce' || existing.ecommerceLicenseIdentity !== licenseIdentity) {
           return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED' };
         }
+        if (isCommerciallyParkedCheckout(existing)) {
+          return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED', message: 'Este pedido permanece protegido para revisión.' };
+        }
         set({ currentOrderId: draftId, isCurrentOrderLocked: Boolean(existing.isLockedForCheckout) });
         return { success: true, created: false, order: existing };
       }
 
-      if (countCommercialOrders(state.activeOrders) >= 10) {
-        return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED', message: 'Cierra una orden activa antes de preparar este pedido.' };
+      const commercialLimit = useAppStore.getState().enableMultipleOrders === true ? 10 : 1;
+      if (countCommercialOrders(state.activeOrders) >= commercialLimit) {
+        return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED', message: commercialLimit === 1
+          ? 'Termina la orden activa antes de preparar un pedido ecommerce.'
+          : 'Cierra una orden activa antes de preparar este pedido.' };
       }
 
       const nowIso = new Date().toISOString();
@@ -609,7 +620,7 @@ export const useActiveOrders = create(
     removeEcommerceDraftLocal: (orderId) => {
       const state = get();
       const order = state.activeOrders.get(orderId);
-      if (!order || order.origin !== 'ecommerce' || (order.ecommerceCloudAuthorityGeneration
+      if (!order || order.origin !== 'ecommerce' || isParkedEcommerceFinancialReview(order) || (order.ecommerceCloudAuthorityGeneration
         && order.ecommerceCloudAuthorityState !== 'cloud_sale_confirmed')) return { success: false };
 
       const nextOrders = new Map(state.activeOrders);
@@ -629,6 +640,9 @@ export const useActiveOrders = create(
         return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED' };
       }
       if (order.ecommerceCloudAuthorityGeneration) {
+        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      }
+      if (isParkedEcommerceFinancialReview(order)) {
         return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
       }
 
@@ -658,9 +672,9 @@ export const useActiveOrders = create(
       });
 
       if (!changed) return false;
-      const nextCurrentOrderId = nextOrders.has(state.currentOrderId)
-        ? state.currentOrderId
-        : preferredCommercialOrderId(nextOrders);
+      const selectedOrder = nextOrders.get(state.currentOrderId);
+      const nextCurrentOrderId = selectedOrder && !isCommerciallyParkedCheckout(selectedOrder)
+        ? state.currentOrderId : preferredCommercialOrderId(nextOrders);
       set({ activeOrders: nextOrders, currentOrderId: nextCurrentOrderId, isCurrentOrderLocked: Boolean(nextOrders.get(nextCurrentOrderId)?.isLockedForCheckout) });
       if (!nextCurrentOrderId) get().createOrder();
       return true;
@@ -726,7 +740,10 @@ export const useActiveOrders = create(
           return { success: true };
         }
 
-        if (state.activeOrders.get(orderId)?.ecommerceCloudAuthorityGeneration) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        const order = state.activeOrders.get(orderId);
+        if (order?.ecommerceCloudAuthorityGeneration || isParkedEcommerceFinancialReview(order)) {
+          return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        }
         const nextOrders = new Map(state.activeOrders);
         nextOrders.delete(orderId);
 
@@ -738,8 +755,9 @@ export const useActiveOrders = create(
 
         if (state.currentOrderId === orderId) {
 
-          if (nextOrders.size > 0) {
-            get().switchOrder(preferredCommercialOrderId(nextOrders));
+          const preferredOrderId = preferredCommercialOrderId(nextOrders);
+          if (preferredOrderId) {
+            get().switchOrder(preferredOrderId);
           } else {
             set({ currentOrderId: null });
             get().createOrder();
@@ -1173,6 +1191,7 @@ export const useActiveOrders = create(
       const order = state.activeOrders.get(orderId);
       assertRestaurantCloudTableEditable(order, 'cancel');
       if (order?.ecommerceCloudAuthorityGeneration) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+      if (isParkedEcommerceFinancialReview(order)) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
       if (order?.isLockedForCheckout) {
         throw new Error("No se puede cancelar una orden en proceso de pago.");
       }
@@ -1220,6 +1239,7 @@ export const useActiveOrders = create(
 
       assertRestaurantCloudTableEditable(order, 'cancel');
       if (order.ecommerceCloudAuthorityGeneration) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+      if (isParkedEcommerceFinancialReview(order)) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
       if (order.isLockedForCheckout) {
         throw new Error("No se puede cancelar una orden en proceso de pago.");
       }
@@ -1274,6 +1294,11 @@ export const useActiveOrders = create(
           return { success: false, message: 'Solo se pueden anular ventas abiertas.' };
         }
 
+        if (isParkedEcommerceFinancialReview(existing)
+          || isParkedEcommerceFinancialReview(get().activeOrders.get(orderId))) {
+          return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        }
+
         assertRestaurantCloudTableEditable(existing, 'cancel');
         await cleanupPersistedOrder(orderId, actorHandle, 'Sistema: Venta anulada desde modal de mesas (POS).');
 
@@ -1305,6 +1330,7 @@ export const useActiveOrders = create(
           return { success: false, message: 'Esta venta pertenece a otro operador.' };
         }
         if (order.ecommerceCloudAuthorityGeneration) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        if (isParkedEcommerceFinancialReview(order)) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
         if (order.isLockedForCheckout) {
           return { success: false, message: 'La venta está bloqueada para cobro.' };
         }
@@ -1374,7 +1400,10 @@ export const useActiveOrders = create(
         if (!order) throw new Error("La orden no existe en sesión.");
 
         const existingSale = await db.table(STORES.SALES).get(orderId);
-        if (order.ecommerceCloudAuthorityGeneration || existingSale?.ecommerceCloudAuthorityGeneration) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+        if (order.ecommerceCloudAuthorityGeneration || existingSale?.ecommerceCloudAuthorityGeneration
+          || isParkedEcommerceFinancialReview(order) || isParkedEcommerceFinancialReview(existingSale)) {
+          throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+        }
         assertRestaurantCloudTableEditable(order, 'checkout');
         assertRestaurantCloudTableEditable(existingSale, 'checkout');
 
@@ -1548,27 +1577,28 @@ export const useActiveOrders = create(
         const commercial = Array.from(ordersMap.values()).find(order => !isCommerciallyParkedCheckout(order));
         const nextCurrentOrderId = selected && !isCommerciallyParkedCheckout(selected)
           ? selected.id
-          : commercial?.id || ordersMap.keys().next().value;
+          : commercial?.id || null;
 
         if (nextCurrentOrderId) {
           get().switchOrder(nextCurrentOrderId);
+        } else {
+          set({ currentOrderId: null });
+          get().createOrder();
         }
       } catch (error) {
         if (String(error?.code || '').startsWith('ACTOR_')) throw error;
         console.error('Error cargando órdenes abiertas de BD:', error);
         // Fallback: crear orden nueva si falla
         const state = get();
-        if (state.activeOrders.size > 0) {
-          const fallbackOrderId = state.currentOrderId && state.activeOrders.has(state.currentOrderId)
-            ? state.currentOrderId
-            : Array.from(state.activeOrders.keys())[0];
-
-          if (fallbackOrderId) {
-            get().switchOrder(fallbackOrderId);
-            return;
-          }
+        const current = state.activeOrders.get(state.currentOrderId);
+        const fallbackOrderId = current && !isCommerciallyParkedCheckout(current)
+          ? state.currentOrderId : preferredCommercialOrderId(state.activeOrders);
+        if (fallbackOrderId) {
+          get().switchOrder(fallbackOrderId);
+          return;
         }
 
+        set({ currentOrderId: null });
         get().createOrder();
       }
     },
@@ -1740,6 +1770,8 @@ export const useActiveOrders = create(
         // operation cannot be discarded by ordinary modal cleanup.
         const released = await db.transaction('rw', db.table(STORES.SALES), async () => {
           const existing = await db.table(STORES.SALES).get(orderId);
+          if (isParkedEcommerceFinancialReview(existing)
+            || isParkedEcommerceFinancialReview(state.activeOrders.get(orderId))) return false;
           if (existing?.ecommerceCloudAuthorityGeneration) {
             const handle = actorRuntimeController.capture('pos');
             if (!ownsDurableCloudEcommerceCheckout(existing, expectedAttemptId, handle)
@@ -1817,7 +1849,9 @@ export const useActiveOrders = create(
     skipHydration: true,
     partialize: (state) => ({
       activeOrders: Array.from(state.activeOrders.entries(), ([id, order]) => [
-        id, { ...order, checkoutParkedAttemptId: null, checkoutEcommerceReview: null }
+        id, { ...order, checkoutParkedAttemptId: null, checkoutEcommerceReview: null,
+          ecommerceFinancialReview: null, ecommerceFinancialReviewGeneration: null,
+          ecommerceFinancialReviewState: null, ecommerceFinancialReviewPersistencePending: false }
       ]),
       currentOrderId: state.currentOrderId
     }),
@@ -1836,6 +1870,10 @@ export const useActiveOrders = create(
             ...order,
             checkoutParkedAttemptId: null,
             checkoutEcommerceReview: null,
+            ecommerceFinancialReview: null,
+            ecommerceFinancialReviewGeneration: null,
+            ecommerceFinancialReviewState: null,
+            ecommerceFinancialReviewPersistencePending: false,
             items: normalizeCartItems(order?.items)
           }
         ])),
@@ -1847,7 +1885,8 @@ export const useActiveOrders = create(
 
 // Consultar siempre el estado vigente; no cargar el runtime POS por una actualización.
 setAdminUpdateCartStateReader(() => {
-  const orders = Array.from(useActiveOrders.getState().activeOrders.values());
+  const orders = Array.from(useActiveOrders.getState().activeOrders.values())
+    .filter((order) => !isCommerciallyParkedCheckout(order));
   return {
     checkoutLocked: orders.some((order) => order?.isLockedForCheckout === true),
     hasOpenCart: orders.some((order) =>

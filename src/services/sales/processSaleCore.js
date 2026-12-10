@@ -373,6 +373,14 @@ export const processSaleCore = async ({
         let persistedOrder;
         if (activeOrderId) {
             persistedOrder = await loadData(STORES.SALES, activeOrderId);
+            if (persistedOrder?.ecommerceFinancialReviewGeneration
+                || persistedOrder?.ecommerceFinancialReview?.state === 'review_protected') {
+                return withFinancialFailure({
+                    success: false,
+                    code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+                    message: 'El pedido ecommerce conserva una revisión financiera incierta y no puede iniciar otro cobro.'
+                });
+            }
             if (isRestaurantCloudTableTerminal(persistedOrder)) {
                 return withFinancialFailure(restaurantCloudTableTerminalBlockedResult(persistedOrder));
             }
