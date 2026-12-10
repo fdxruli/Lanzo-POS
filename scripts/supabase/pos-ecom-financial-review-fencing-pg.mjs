@@ -356,7 +356,7 @@ try {
     commercialContinuationEnabled: false
   });
   record('protected-review-read-from-another-admin-device', { status: 'PASS', sameTenant: true, noMutation: true });
-  const reservedAuthProbe = await setup(fixture(15, 'reserved-auth-probe'), 'reserved');
+  const reservedAuthProbe = await setup(fixture(16, 'reserved-auth-probe'), 'reserved');
   const reservedAuthProbeBefore = await originalOrder(reservedAuthProbe);
   const reservedAuthProbeEffects = await counts(reservedAuthProbe);
   assert.equal((await protect(reservedAuthProbe, B)).code, 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
