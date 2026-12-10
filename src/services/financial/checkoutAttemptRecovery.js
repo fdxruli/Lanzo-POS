@@ -62,9 +62,9 @@ export const ownsDurableCloudEcommerceCheckout = (order, attemptId, handle) => B
   && order.ecommerceCheckoutSnapshot?.ecommerceLicenseIdentity === order.ecommerceLicenseIdentity
 );
 
-export const matchesCloudEcommerceIntent = (order, intent, handle) => Boolean(
+const matchesCloudEcommerceIntentIdentity = (order, intent, handle) => Boolean(
   ownsDurableCloudEcommerceCheckout(order, order?.checkoutAttemptId, handle)
-  && order.ecommerceConversionStatus === 'processing_sale' && present(order.ecommercePaymentConfirmedAt)
+  && present(order.ecommercePaymentConfirmedAt)
   && intent?.operationType === 'sale.cashier_inventory'
   && intent.idempotencyKey === cloudEcommerceFinancialKey(order)
   && intent.requestPayload?.sale?.id === order.id
@@ -78,6 +78,88 @@ export const matchesCloudEcommerceIntent = (order, intent, handle) => Boolean(
   && intent.originTenantOpaqueId === handle.tenant.opaqueId
   && intent.originTenantDatabaseName === handle.tenant.databaseName
 );
+
+export const matchesCloudEcommerceIntent = (order, intent, handle) => Boolean(
+  order?.ecommerceConversionStatus === 'processing_sale'
+  && matchesCloudEcommerceIntentIdentity(order, intent, handle)
+);
+
+// This is a commercial marker, not financial closure or dispatch authority.
+// It is written only after a fresh owner-scoped server read and the atomic
+// SALES + FINANCIAL_INTENTS check below. Never restore it from cart storage.
+export const isParkedCloudEcommerceReview = order => {
+  const m = order?.checkoutEcommerceReview;
+  return Boolean(m?.version === 1 && order.origin === 'ecommerce'
+    && order.ecommerceCloudAuthorityState === 'cloud_active'
+    && (order.isLockedForCheckout === true || (order.status === 'closed' && order.sourceMode === 'cloud_committed'))
+    && present(m.parkedAt) && present(m.checkoutAttemptId)
+    && m.orderId === order.id && order.id === `ecom-${order.ecommerceOrderId}`
+    && m.generation === order.ecommerceCloudAuthorityGeneration && present(m.generation)
+    && m.conversionAttemptId === order.ecommerceConversionAttemptId && present(m.conversionAttemptId)
+    && m.checkoutAttemptId === order.checkoutAttemptId
+    && m.checkoutAttemptId === order.ecommerceCanonicalCheckoutAttemptId
+    && m.actorKey === order.checkoutActorKey && m.actorKey === order.ecommerceConversionActorIdentity
+    && m.deviceRef === order.checkoutDeviceRef && m.deviceRef === order.ecommerceCloudLocalDeviceRef
+    && m.tenantOpaqueId === order.checkoutTenantOpaqueId && m.tenantOpaqueId === order.ecommerceCloudTenantOpaqueId
+    && m.tenantDatabaseName === order.checkoutTenantDatabaseName && m.tenantDatabaseName === order.ecommerceCloudTenantDatabaseName
+    && present(m.actorKey) && present(m.deviceRef) && present(m.tenantOpaqueId) && present(m.tenantDatabaseName)
+    && m.intentId === order.checkoutFinancialIntentId && present(m.intentId)
+    && m.financialKey === order.checkoutFinancialIdempotencyKey && m.financialKey === cloudEcommerceFinancialKey(order)
+    && present(m.requestHash) && m.requestHash === order.ecommerceCloudBoundRequestHash);
+};
+
+export const isCommerciallyParkedCheckout = order => isCheckoutPendingReview(order) || isParkedCloudEcommerceReview(order);
+export const countCommercialOrders = orders => Array.from(orders.values()).filter(order => !isCommerciallyParkedCheckout(order)).length;
+export const preferredCommercialOrderId = orders => Array.from(orders.values()).find(order => !isCommerciallyParkedCheckout(order))?.id
+  || orders.keys().next().value || null;
+
+export const canParkCloudEcommerceReview = ({ order, intent, remote, actorHandle }) => Boolean(
+  matchesCloudEcommerceIntentIdentity(order, intent, actorHandle)
+  && ['processing_sale', 'error'].includes(order.ecommerceConversionStatus)
+  && order.ecommerceCloudAuthorityState === 'cloud_active'
+  && intent.status === 'PENDING_RECEIPT' && intent.dispatchAttemptCount === 1
+  && !intent.recoveryLeaseId && !intent.recoveryLeaseUntil
+  && order.checkoutFinancialIntentId === intent.id
+  && order.checkoutFinancialIdempotencyKey === intent.idempotencyKey
+  && present(intent.requestHash) && order.ecommerceCloudBoundRequestHash === intent.requestHash
+  && remote?.success === true && remote.cloudAuthorityState === 'cloud_active'
+  && remote.cloudAuthorityGeneration === order.ecommerceCloudAuthorityGeneration
+  && remote.orderId === order.ecommerceOrderId && remote.draftId === order.id
+  && remote.reservedSaleId === order.id && remote.conversionAttemptId === order.ecommerceConversionAttemptId
+  && remote.conversionKey === order.ecommerceCheckoutSnapshot.ecommerceConversionKey
+  && remote.financialKey === intent.idempotencyKey && remote.requestHash === intent.requestHash
+  && !remote.convertedSaleId
+);
+
+export const parkCloudEcommerceReview = async ({ db, stores, orderId, attemptId, actorHandle, remote, assertIdle, inspectOnly = false }) => {
+  const denied = { success: false, code: 'ECOMMERCE_REVIEW_PARK_AUTHORITY_REQUIRED' };
+  actorHandle.assertCurrent('pos');
+  const sales = db.table(stores.SALES), intents = db.table(stores.FINANCIAL_INTENTS);
+  return db.transaction(inspectOnly ? 'r' : 'rw', sales, intents, async () => {
+    actorHandle.assertCurrent('pos');
+    if (!assertIdle()) return { success: false, code: 'CHECKOUT_PROCESSING' };
+    const order = await sales.get(orderId);
+    if (!order || order.checkoutAttemptId !== attemptId || !order.checkoutFinancialIntentId) return denied;
+    const intent = await intents.get(order.checkoutFinancialIntentId);
+    actorHandle.assertCurrent('pos');
+    if (!assertIdle()) return { success: false, code: 'CHECKOUT_PROCESSING' };
+    if (!canParkCloudEcommerceReview({ order, intent, remote, actorHandle })) return denied;
+    if (inspectOnly) return { success: true };
+    if (isParkedCloudEcommerceReview(order)) return { success: true, order };
+    const marker = {
+      version: 1, orderId, checkoutAttemptId: attemptId,
+      generation: order.ecommerceCloudAuthorityGeneration,
+      conversionAttemptId: order.ecommerceConversionAttemptId,
+      actorKey: actorHandle.actorKey, deviceRef: actorHandle.deviceRef,
+      tenantOpaqueId: actorHandle.tenant.opaqueId, tenantDatabaseName: actorHandle.tenant.databaseName,
+      intentId: intent.id, financialKey: intent.idempotencyKey, requestHash: intent.requestHash,
+      parkedAt: new Date().toISOString()
+    };
+    if (await sales.update(orderId, { checkoutEcommerceReview: marker }) !== 1) return denied;
+    actorHandle.assertCurrent('pos');
+    return { success: true, order: { ...order, checkoutEcommerceReview: marker } };
+  });
+};
 
 export const checkoutAttemptFields = (order, attemptId, handle, at) => {
   if (!present(attemptId)) return {};

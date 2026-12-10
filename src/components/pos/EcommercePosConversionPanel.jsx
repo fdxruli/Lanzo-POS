@@ -12,6 +12,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { getEcommerceCheckoutInitiation } from '../../hooks/pos/ecommerceCheckoutInitiationSingleFlight';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
+import { isParkedCloudEcommerceReview } from '../../services/financial/checkoutAttemptRecovery';
 import {
   ECOMMERCE_CONVERSION_STATUS,
   ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION
@@ -27,6 +28,7 @@ import {
   getEcommerceClaimIdentity,
   getEcommercePosConversionRemoteState,
   recoverEcommercePosConversion,
+  reviewCloudEcommerceParking,
   retryEcommerceConversionConfirmation,
   updateEcommerceConversionState
 } from '../../services/ecommerce/ecommercePosConversionService';
@@ -312,6 +314,7 @@ export default function EcommercePosConversionPanel({
   const [isCheckingRemote, setIsCheckingRemote] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [draftAction, setDraftAction] = useState(null);
+  const [parkingEligibility, setParkingEligibility] = useState(null);
   const checkSequenceRef = useRef(0);
   const orderId = order?.id || null;
 
@@ -365,6 +368,34 @@ export default function EcommercePosConversionPanel({
           || order?.ecommerceConversionError?.code?.startsWith('ECOMMERCE_FINANCIAL_')
           || order?.ecommerceConversionError?.code === ECOMMERCE_SALE_VERIFICATION_PENDING)))
   );
+
+  const parkingAttempt = order?.checkoutAttemptId;
+  const parkingCandidate = Boolean(order?.ecommerceCloudAuthorityGeneration && order?.ecommercePaymentConfirmedAt
+    && parkingAttempt && requiresFinancialVerification && !isParkedCloudEcommerceReview(order)
+    && !ownsPaymentModal && !hasLiveInitiation && !isRetrying && !isCheckingRemote);
+  useEffect(() => {
+    let cancelled = false;
+    setParkingEligibility(null);
+    if (parkingCandidate) {
+      void reviewCloudEcommerceParking({ orderId, attemptId: parkingAttempt }).then(result => {
+        if (!cancelled) setParkingEligibility({ ...result, orderId, attemptId: parkingAttempt });
+      });
+    }
+    return () => { cancelled = true; };
+  }, [parkingCandidate, orderId, parkingAttempt, conversionStatus]);
+
+  const handleParkReview = async () => {
+    if (!parkingCandidate || draftAction || !parkingEligibility?.success
+      || parkingEligibility.orderId !== orderId || parkingEligibility.attemptId !== parkingAttempt) return;
+    setDraftAction('park_review');
+    try {
+      const result = await reviewCloudEcommerceParking({ orderId, attemptId: parkingAttempt, inspectOnly: false });
+      if (!result.success) {
+        setParkingEligibility(null);
+        showMessageModal('No se pudo acreditar el apartamiento. El pedido sigue protegido (' + result.code + ').', null, { type: 'warning' });
+      }
+    } finally { setDraftAction(null); }
+  };
 
   const verifyRemoteState = useCallback(async () => {
     if (!orderId) return null;
@@ -832,6 +863,13 @@ export default function EcommercePosConversionPanel({
                 : <RefreshCw size={18} aria-hidden="true" />}
               <span>{isRetrying ? 'Verificando FIN01…' : 'Verificar o recuperar FIN01'}</span>
             </button>
+            {parkingCandidate && parkingEligibility?.success && parkingEligibility.orderId === orderId
+              && parkingEligibility.attemptId === parkingAttempt && (
+                <button type="button" className="ecommerce-conversion-panel__button" onClick={handleParkReview} disabled={Boolean(draftAction)}>
+                  Dejar pendiente y continuar vendiendo
+                </button>
+            )}
+            {isParkedCloudEcommerceReview(order) && <span>Revisión apartada: el pedido sigue protegido. No repitas el cobro.</span>}
           </div>
         </div>
       ) : ownsPaymentModal ? (

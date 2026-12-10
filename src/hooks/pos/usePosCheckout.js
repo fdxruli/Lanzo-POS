@@ -10,7 +10,7 @@ import { db, STORES } from '../../services/db/dexie';
 import { SALE_STATUS } from '../../services/sales/financialStats';
 import { normalizeCartItems } from '../../utils/cartLineIdentity';
 import { resolveImmutableOrderCreatedAt } from '../../services/sales/stableSaleTimestamp';
-import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, isCheckoutSaleIntent, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, isCheckoutSaleIntent, isParkedCloudEcommerceReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { salesCloudShadowService } from '../../services/salesCloud/salesCloudShadowService';
 import { useActiveOrders } from './useActiveOrders';
@@ -962,6 +962,24 @@ export function usePosCheckout({
         if (!existingSnapshot) return null;
 
         if (existingSnapshot.orderId !== expectedOrderId) {
+            // Only a durable, explicitly parked review can detach the old
+            // modal owner. This is not unlock/cancel or a new payment.
+            if (existingSnapshot.localCommitUncertain && !processInFlightRef.current) {
+                const handle = actorRuntimeController.capture('pos');
+                const parked = await db.table(STORES.SALES).get(existingSnapshot.orderId);
+                handle.assertCurrent('pos');
+                if (checkoutSnapshotRef.current === existingSnapshot
+                    && !processInFlightRef.current && isParkedCloudEcommerceReview(parked)
+                    && parked.checkoutAttemptId === existingSnapshot.checkoutAttemptId
+                    && parked.checkoutActorKey === handle.actorKey
+                    && parked.checkoutDeviceRef === handle.deviceRef
+                    && parked.checkoutTenantOpaqueId === handle.tenant?.opaqueId
+                    && parked.checkoutTenantDatabaseName === handle.tenant?.databaseName) {
+                    forgetPrepaymentCheckout(existingSnapshot.orderId, existingSnapshot.checkoutAttemptId);
+                    checkoutSnapshotRef.current = null;
+                    return null;
+                }
+            }
             return buildCheckoutAlreadyActiveResult(existingSnapshot);
         }
 

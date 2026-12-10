@@ -920,7 +920,8 @@ export const salesRepository = {
                     transaction.on('error', unsubscribe);
                 }
                 const existing = await tables.sales.get(sale.id);
-                if (existing?.checkoutFinancialIntentId || existing?.checkoutFinancialIdempotencyKey) {
+                if (existing?.ecommerceCloudAuthorityGeneration || existing?.checkoutEcommerceReview
+                    || existing?.checkoutFinancialIntentId || existing?.checkoutFinancialIdempotencyKey) {
                     throw new Error('CHECKOUT_FINANCIAL_PENDING');
                 }
                 if (sale.localCommitBinding && existing?.checkoutActorKey &&

@@ -34,7 +34,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
+import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -63,7 +63,7 @@ const calculateOrderTotalExact = (order = []) => {
 };
 
 // Both entry points must derive the same checkout protection from the durable row.
-const hasCheckoutProtection = sale => Boolean(sale.isLockedForCheckout
+const hasCheckoutProtection = sale => Boolean(isParkedCloudEcommerceReview(sale) || sale.isLockedForCheckout
   || (sale.checkoutAttemptId && sale.checkoutSaleTimestamp)
   || sale.checkoutFinancialIntentId || sale.checkoutFinancialIdempotencyKey);
 
@@ -389,7 +389,7 @@ export const useActiveOrders = create(
       // para permitir abrir pestañas a clientes que se atrasan.
 
       const enableMultipleOrders = useAppStore.getState().enableMultipleOrders;
-      const commercialCount = Array.from(state.activeOrders.values()).filter(order => !isCheckoutPendingReview(order)).length;
+      const commercialCount = countCommercialOrders(state.activeOrders);
       if (!enableMultipleOrders && commercialCount >= 1) {
         return null; // Block creation if multiple orders are disabled and there's already one
       }
@@ -438,7 +438,7 @@ export const useActiveOrders = create(
       const nextOrders = new Map(state.activeOrders);
       nextOrders.delete(orderId);
       const nextCurrentOrderId = state.currentOrderId === orderId
-        ? (nextOrders.keys().next().value || null) : state.currentOrderId;
+        ? preferredCommercialOrderId(nextOrders) : state.currentOrderId;
       set({
         activeOrders: nextOrders,
         currentOrderId: nextCurrentOrderId,
@@ -498,7 +498,7 @@ export const useActiveOrders = create(
         || !Array.isArray(draft.items) || !draft.items.length) return conflict;
       const existing = get().activeOrders.get(draft.id);
       if (existing && !matches(existing)) return conflict;
-      if (!existing && get().activeOrders.size >= 10) return conflict;
+      if (!existing && countCommercialOrders(get().activeOrders) >= 10) return conflict;
       const sales = db.table(STORES.SALES);
       const persisted = await db.transaction('rw', sales, async () => {
         handle.assertCurrent('pos');
@@ -531,7 +531,7 @@ export const useActiveOrders = create(
       const state = get();
       const current = state.activeOrders.get(draft.id);
       if (current && (!matches(current) || hasCheckoutProtection(current) || current.ecommercePaymentConfirmedAt)) return conflict;
-      if (!current && state.activeOrders.size >= 10) return conflict;
+      if (!current && countCommercialOrders(state.activeOrders) >= 10) return conflict;
       const order = hydrateOpenSale(persisted);
       const activeOrders = new Map(state.activeOrders);
       activeOrders.set(draft.id, order);
@@ -555,11 +555,11 @@ export const useActiveOrders = create(
         if (existing.origin !== 'ecommerce' || existing.ecommerceLicenseIdentity !== licenseIdentity) {
           return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED' };
         }
-        set({ currentOrderId: draftId, isCurrentOrderLocked: false });
+        set({ currentOrderId: draftId, isCurrentOrderLocked: Boolean(existing.isLockedForCheckout) });
         return { success: true, created: false, order: existing };
       }
 
-      if (state.activeOrders.size >= 10) {
+      if (countCommercialOrders(state.activeOrders) >= 10) {
         return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED', message: 'Cierra una orden activa antes de preparar este pedido.' };
       }
 
@@ -616,9 +616,9 @@ export const useActiveOrders = create(
       nextOrders.delete(orderId);
       let nextCurrentOrderId = state.currentOrderId;
       if (nextCurrentOrderId === orderId) {
-        nextCurrentOrderId = nextOrders.keys().next().value || null;
+        nextCurrentOrderId = preferredCommercialOrderId(nextOrders);
       }
-      set({ activeOrders: nextOrders, currentOrderId: nextCurrentOrderId, isCurrentOrderLocked: false });
+      set({ activeOrders: nextOrders, currentOrderId: nextCurrentOrderId, isCurrentOrderLocked: Boolean(nextOrders.get(nextCurrentOrderId)?.isLockedForCheckout) });
       if (!nextCurrentOrderId) get().createOrder();
       return { success: true };
     },
@@ -660,8 +660,8 @@ export const useActiveOrders = create(
       if (!changed) return false;
       const nextCurrentOrderId = nextOrders.has(state.currentOrderId)
         ? state.currentOrderId
-        : (nextOrders.keys().next().value || null);
-      set({ activeOrders: nextOrders, currentOrderId: nextCurrentOrderId, isCurrentOrderLocked: false });
+        : preferredCommercialOrderId(nextOrders);
+      set({ activeOrders: nextOrders, currentOrderId: nextCurrentOrderId, isCurrentOrderLocked: Boolean(nextOrders.get(nextCurrentOrderId)?.isLockedForCheckout) });
       if (!nextCurrentOrderId) get().createOrder();
       return true;
     },
@@ -688,7 +688,7 @@ export const useActiveOrders = create(
       try {
         await get().recoverRestaurantCancellationCleanup();
         const sale = await db.table(STORES.SALES).get(orderId);
-        if (!sale || sale.status !== SALE_STATUS.OPEN) {
+        if (!sale || (sale.status !== SALE_STATUS.OPEN && !isParkedCloudEcommerceReview(sale))) {
           return { success: false, message: 'La orden abierta ya no existe.' };
         }
 
@@ -739,8 +739,7 @@ export const useActiveOrders = create(
         if (state.currentOrderId === orderId) {
 
           if (nextOrders.size > 0) {
-            const next = Array.from(nextOrders.values()).find(order => !isCheckoutPendingReview(order));
-            get().switchOrder(next?.id || nextOrders.keys().next().value);
+            get().switchOrder(preferredCommercialOrderId(nextOrders));
           } else {
             set({ currentOrderId: null });
             get().createOrder();
@@ -1426,7 +1425,8 @@ export const useActiveOrders = create(
         // 2️⃣ Luego cargar desde BD para enriquecer/actualizar
         const allOpenSales = await db.table(STORES.SALES)
           .where('status')
-          .equals(SALE_STATUS.OPEN)
+          .anyOf(SALE_STATUS.OPEN, SALE_STATUS.CLOSED)
+          .filter(sale => sale.status === SALE_STATUS.OPEN || isParkedCloudEcommerceReview(sale))
           .toArray();
         actorHandle?.assertCurrent();
         const pendingTableIds = new Set(allOpenSales
@@ -1545,14 +1545,15 @@ export const useActiveOrders = create(
 
         // 5️⃣ Activar orden: preferir la que estaba activa, o la primera disponible
         const selected = ordersMap.get(get().currentOrderId);
-        const commercial = Array.from(ordersMap.values()).find(order => !isCheckoutPendingReview(order));
-        const nextCurrentOrderId = selected && !isCheckoutPendingReview(selected)
+        const commercial = Array.from(ordersMap.values()).find(order => !isCommerciallyParkedCheckout(order));
+        const nextCurrentOrderId = selected && !isCommerciallyParkedCheckout(selected)
           ? selected.id
           : commercial?.id || ordersMap.keys().next().value;
 
         if (nextCurrentOrderId) {
           get().switchOrder(nextCurrentOrderId);
         }
+        if (countCommercialOrders(ordersMap) === 0) get().createOrder();
       } catch (error) {
         if (String(error?.code || '').startsWith('ACTOR_')) throw error;
         console.error('Error cargando órdenes abiertas de BD:', error);
@@ -1817,7 +1818,7 @@ export const useActiveOrders = create(
     skipHydration: true,
     partialize: (state) => ({
       activeOrders: Array.from(state.activeOrders.entries(), ([id, order]) => [
-        id, { ...order, checkoutParkedAttemptId: null }
+        id, { ...order, checkoutParkedAttemptId: null, checkoutEcommerceReview: null }
       ]),
       currentOrderId: state.currentOrderId
     }),
@@ -1835,6 +1836,7 @@ export const useActiveOrders = create(
           {
             ...order,
             checkoutParkedAttemptId: null,
+            checkoutEcommerceReview: null,
             items: normalizeCartItems(order?.items)
           }
         ])),

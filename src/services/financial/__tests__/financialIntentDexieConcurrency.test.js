@@ -107,7 +107,7 @@ vi.mock('../../supabase', () => ({
 }));
 
 import { createActorRuntimeController } from '../../auth/actorRuntimeController';
-import { checkoutIntentsForOrder } from '../checkoutAttemptRecovery';
+import { checkoutIntentsForOrder, parkCloudEcommerceReview, isParkedCloudEcommerceReview, countCommercialOrders } from '../checkoutAttemptRecovery';
 import { recoverFinancialIntent } from '../financialIntentRecovery';
 import {
   FINANCIAL_INTENT_STATUS,
@@ -906,6 +906,40 @@ describe('protected Cloud ecommerce allocation', () => {
       ecommerceCloudAuthorityState: 'cloud_active', checkoutFinancialIntentId: row.id,
       ecommerceCloudBoundRequestHash: row.requestHash
     });
+  });
+  it('parks only an owner-verified uncertain Cloud attempt, without mutating FIN01 or admitting another dispatch', async () => {
+    const options = await setup();
+    runtime.execute.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await expect(executeNewCloudEcommerceFinancialIntent(options)).rejects.toBeTruthy();
+    const sales = runtime.database.table('sales');
+    const intents = runtime.database.table('financial_intents');
+    const row = await intents.where('idempotencyKey').equals(options.idempotencyKey).first();
+    const order = await sales.get(options.checkoutBinding.orderId);
+    expect(row).toMatchObject({ status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, recoveryLeaseId: null });
+    const remote = { success: true, cloudAuthorityState: 'cloud_active', cloudAuthorityGeneration: order.ecommerceCloudAuthorityGeneration,
+      orderId: order.ecommerceOrderId, draftId: order.id, reservedSaleId: order.id,
+      conversionAttemptId: order.ecommerceConversionAttemptId, conversionKey: order.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+      financialKey: row.idempotencyKey, requestHash: row.requestHash };
+    const args = { db: runtime.database, stores: { SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' },
+      orderId: order.id, attemptId: order.checkoutAttemptId, actorHandle: options.actorHandle, remote, assertIdle: () => true };
+    expect(await parkCloudEcommerceReview({ ...args, remote: { ...remote, requestHash: 'wrong' } })).toMatchObject({ success: false });
+    expect(await parkCloudEcommerceReview({ ...args, assertIdle: () => false })).toMatchObject({ success: false, code: 'CHECKOUT_PROCESSING' });
+    expect(await parkCloudEcommerceReview({ ...args, actorHandle: { ...options.actorHandle, actorKey: 'admin:other' } })).toMatchObject({ success: false });
+    expect(await parkCloudEcommerceReview({ ...args, inspectOnly: true })).toMatchObject({ success: true });
+    expect((await sales.get(order.id)).checkoutEcommerceReview).toBeUndefined();
+    expect(await parkCloudEcommerceReview(args)).toMatchObject({ success: true });
+    expect(await intents.get(row.id)).toEqual(row);
+    runtime.database.close(); await runtime.database.open();
+    const parked = await sales.get(order.id);
+    expect(isParkedCloudEcommerceReview(parked)).toBe(true);
+    expect(parked).toMatchObject({ isLockedForCheckout: true, checkoutAttemptId: order.checkoutAttemptId,
+      checkoutFinancialIntentId: row.id, checkoutFinancialIdempotencyKey: row.idempotencyKey });
+    expect(countCommercialOrders(new Map([[order.id, parked], ['new-order', { id: 'new-order' }]]))).toBe(1);
+    expect(isParkedCloudEcommerceReview({ ...parked, checkoutAttemptId: 'different' })).toBe(false);
+    expect(await recoverFinancialIntent({ intentId: row.id, licenseKey: options.licenseKey, actorHandle: options.actorHandle }))
+      .toMatchObject({ outcome: 'receipt_not_found_no_resend' });
+    expect(dedicatedCalls()).toHaveLength(1);
+    expect(executeCalls()).toHaveLength(0);
   });
   it('preserves the prepared identity when the binding response is lost; recovery is receipt-only', async () => {
     const options = await setup();
