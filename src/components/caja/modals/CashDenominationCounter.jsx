@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Money } from '../../../utils/moneyMath';
 import './CashDenominationCounter.css';
 
@@ -74,33 +74,65 @@ const CashDenominationCounter = ({
 }) => {
   const [localMode, setLocalMode] = useState('manual');
   const [localCounts, setLocalCounts] = useState({});
+  const [assistedZeroConfirmed, setAssistedZeroConfirmed] = useState(false);
   const mode = controlledMode ?? localMode;
   const counts = controlledCounts ?? localCounts;
   const updateMode = onModeChange || setLocalMode;
   const updateCounts = onCountsChange || setLocalCounts;
+  const manualDraftRef = useRef(value ?? '');
+  const resetKeyRef = useRef(resetKey);
 
   useEffect(() => {
     if (controlledMode === undefined) setLocalMode('manual');
     if (controlledCounts === undefined) setLocalCounts({});
   }, [controlledMode, controlledCounts, resetKey]);
 
+  useEffect(() => {
+    if (Object.is(resetKeyRef.current, resetKey)) return;
+    resetKeyRef.current = resetKey;
+    manualDraftRef.current = '';
+    setAssistedZeroConfirmed(false);
+  }, [resetKey]);
+
   const total = useMemo(() => calculateTotal(counts), [counts]);
   const expected = useMemo(() => Money.init(expectedAmount || 0), [expectedAmount]);
-  const difference = useMemo(() => Money.subtract(total, expected), [total, expected]);
+  const hasDenominationCount = useMemo(
+    () => Object.values(counts || {}).some((count) => count !== '' && count !== null && count !== undefined),
+    [counts]
+  );
+  const hasAssistedCount = hasDenominationCount || assistedZeroConfirmed;
+  const assistedValue = hasDenominationCount ? Money.toExactString(total) : '0';
+  const difference = useMemo(
+    () => (hasAssistedCount ? Money.subtract(total, expected) : null),
+    [hasAssistedCount, total, expected]
+  );
 
   const handleCountChange = (denominationId, nextValue) => {
     if (nextValue !== '' && !/^\d+$/.test(nextValue)) return;
 
     const nextCounts = { ...counts, [denominationId]: nextValue };
+    setAssistedZeroConfirmed(false);
     updateCounts(nextCounts);
-    onChange(Money.toExactString(calculateTotal(nextCounts)));
+    const hasNextCount = Object.values(nextCounts).some(
+      (count) => count !== '' && count !== null && count !== undefined
+    );
+    onChange(hasNextCount ? Money.toExactString(calculateTotal(nextCounts)) : null);
   };
 
   const selectMode = (nextMode) => {
+    if (nextMode === mode) return;
     updateMode(nextMode);
     if (nextMode === 'assisted') {
-      onChange(Money.toExactString(total));
+      onChange(hasDenominationCount || assistedZeroConfirmed ? assistedValue : null);
+    } else {
+      onChange(manualDraftRef.current);
     }
+  };
+
+  const confirmNoPhysicalCash = () => {
+    setAssistedZeroConfirmed(true);
+    updateCounts({});
+    onChange('0');
   };
 
   return (
@@ -137,14 +169,17 @@ const CashDenominationCounter = ({
             <input
               id={inputId}
               type="number"
-              value={value}
-              onChange={(event) => onChange(event.target.value)}
+              value={value ?? ''}
+              onChange={(event) => {
+                manualDraftRef.current = event.target.value;
+                onChange(event.target.value);
+              }}
               step="0.01"
               min="0"
               required={required}
               autoFocus={autoFocus}
               disabled={disabled}
-              placeholder="0.00"
+              placeholder="Ingresa el importe contado"
               inputMode="decimal"
             />
           </div>
@@ -201,22 +236,41 @@ const CashDenominationCounter = ({
             );
           })}
 
+          <button
+            type="button"
+            className="cash-count__zero-button"
+            onClick={confirmNoPhysicalCash}
+            disabled={disabled}
+          >
+            {hasDenominationCount
+              ? 'Borrar el conteo y confirmar $0.00 de efectivo físico'
+              : 'Confirmar que no hay efectivo físico'}
+          </button>
           <div className={`cash-count__result${showDifference ? '' : ' cash-count__result--single'}`} aria-live="polite" aria-atomic="true">
             <div>
               <span>Total contado</span>
-              <strong>{formatMoney(total)}</strong>
+              <strong>{hasAssistedCount ? formatMoney(hasDenominationCount ? total : 0) : 'Pendiente de conteo'}</strong>
             </div>
             {showDifference && (
               <div>
-                <span>{difference.gt(0) ? 'Sobrante' : difference.lt(0) ? 'Faltante' : 'Diferencia'}</span>
-                <strong>
-                  {difference.gt(0) ? '+' : difference.lt(0) ? '−' : ''}
-                  {formatMoney(difference.abs())}
-                </strong>
+                {difference ? (
+                  <>
+                    <span>{difference.gt(0) ? 'Sobrante' : difference.lt(0) ? 'Faltante' : 'Diferencia'}</span>
+                    <strong>
+                      {difference.gt(0) ? '+' : difference.lt(0) ? '−' : ''}
+                      {formatMoney(difference.abs())}
+                    </strong>
+                  </>
+                ) : (
+                  <><span>Diferencia</span><strong>No determinada</strong></>
+                )}
               </div>
             )}
           </div>
-          <p className="cash-count__hint">Las cantidades se cuentan en piezas enteras. Los centavos se suman sin redondeo.</p>
+          <p className="cash-count__hint">
+            Las cantidades se cuentan en piezas enteras. Los centavos se suman sin redondeo.
+            {!hasAssistedCount && ' Captura cantidades o confirma expresamente que no hay efectivo físico.'}
+          </p>
         </div>
       )}
     </div>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CajaHistoryList from '../CajaHistoryList';
 
@@ -25,24 +25,28 @@ describe('CajaHistoryList', () => {
     render(<CajaHistoryList historial={[session]} />);
     expect(screen.getByText('Estado: cerrada')).toBeVisible();
     expect(screen.queryByText('Estado: closed')).not.toBeInTheDocument();
-    expect(screen.getByText('Cierre: $100.00')).toBeVisible();
-    expect(screen.getByText('Dif: $0.00')).toBeVisible();
+    expect(screen.getByText('Efectivo contado: $100.00')).toBeVisible();
+    expect(screen.getByText('Diferencia: $0.00')).toBeVisible();
     expect(session.estado).toBe(state.estado);
   });
   it('distinguishes local and Cloud history and navigates past 100 cuts', async () => {
     const rows = Array.from({ length: 102 }, (_, index) => ({
-      ...baseSession, id: `cut-${index}`, responsable_apertura: `Responsable ${index}`
+      ...baseSession,
+      id: `cut-${index}`,
+      fecha_cierre: new Date(Date.parse(baseSession.fecha_cierre) + index * 60_000).toISOString(),
+      responsable_apertura: `Responsable ${index}`
     }));
     const readCashHistory = vi.fn().mockResolvedValue({ success: true, cashSessions: rows });
     render(<CajaHistoryList historial={rows.slice(0, 50)} isCloudCash readCashHistory={readCashHistory} />);
     expect(screen.getByText(/vista local de los cortes/i)).toBeVisible();
+    expect(screen.getByText('Responsable 49')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
     await screen.findByText('Historial Cloud consultado.');
     for (let index = 0; index < 10; index += 1) {
       fireEvent.click(screen.getByRole('button', { name: 'Página siguiente' }));
     }
     expect(screen.getByText('Página 11 de 11')).toBeVisible();
-    expect(screen.getByText('Responsable 101')).toBeVisible();
+    expect(screen.getByText('Responsable 0')).toBeVisible();
   });
 
   it('does not present a deferred empty Cloud history as absence of cuts', async () => {
@@ -70,8 +74,8 @@ describe('CajaHistoryList', () => {
     }]} />);
 
     expect(screen.getByText('Sin conteo')).toBeVisible();
-    expect(screen.getByText('Cierre: No contado')).toBeVisible();
-    expect(screen.getByText('Dif: No calculada')).toBeVisible();
+    expect(screen.getByText('Efectivo contado: No disponible')).toBeVisible();
+    expect(screen.getByText('Diferencia: No determinada')).toBeVisible();
     expect(screen.queryByText('Cuadrada')).not.toBeInTheDocument();
   });
 
@@ -84,8 +88,8 @@ describe('CajaHistoryList', () => {
     }]} />);
 
     expect(screen.getByText('Cuadrada')).toBeVisible();
-    expect(screen.getByText('Cierre: $0.00')).toBeVisible();
-    const difference = screen.getByText('Dif: $0.00');
+    expect(screen.getByText('Efectivo contado: $0.00')).toBeVisible();
+    const difference = screen.getByText('Diferencia: $0.00');
     expect(difference).toHaveClass('history-difference', 'neutral');
     expect(difference).not.toHaveClass('positive', 'negative');
   });
@@ -106,7 +110,7 @@ describe('CajaHistoryList', () => {
     expect(screen.getByText('Contado al abrir: $1000.00')).toBeVisible();
     expect(screen.getByText('Fondo de referencia al abrir: $0.00')).toBeVisible();
     expect(screen.getByText('Diferencia de apertura respecto al fondo de referencia: $1000.00')).toBeVisible();
-    expect(screen.getByText('Cierre: $140.00')).toBeVisible();
+    expect(screen.getByText('Efectivo contado: $140.00')).toBeVisible();
     expect(screen.getByText('Fondo declarado para el siguiente turno: $50.00')).toBeVisible();
   });
 
@@ -124,7 +128,7 @@ describe('CajaHistoryList', () => {
     }]} />);
 
     expect(screen.getByText('Descuadre')).toBeVisible();
-    expect(screen.getByText(`Dif: ${formattedDifference}`)).toHaveClass('history-difference', tone);
+    expect(screen.getByText(`Diferencia: ${formattedDifference}`)).toHaveClass('history-difference', tone);
   });
 
   it('keeps real positive and negative differences toned by direction', () => {
@@ -137,7 +141,7 @@ describe('CajaHistoryList', () => {
     }]} />);
 
     expect(screen.getByText('Descuadre')).toBeVisible();
-    expect(screen.getByText('Dif: +$2.00')).toHaveClass('history-difference', 'positive');
+    expect(screen.getByText('Diferencia: +$2.00')).toHaveClass('history-difference', 'positive');
 
     rerender(<CajaHistoryList historial={[{
       ...baseSession,
@@ -148,7 +152,51 @@ describe('CajaHistoryList', () => {
     }]} />);
 
     expect(screen.getByText('Descuadre')).toBeVisible();
-    expect(screen.getByText('Dif: -$2.00')).toHaveClass('history-difference', 'negative');
+    expect(screen.getByText('Diferencia: -$2.00')).toHaveClass('history-difference', 'negative');
+  });
+
+  it('sorts available Cloud sessions by close time before pagination, with a deterministic ID tie-break', async () => {
+    const rows = Array.from({ length: 11 }, (_, index) => ({
+      ...baseSession,
+      id: `cut-${String(index).padStart(2, '0')}`,
+      fecha_apertura: new Date(Date.parse(baseSession.fecha_apertura) + (10 - index) * 60_000).toISOString(),
+      fecha_cierre: new Date(Date.parse(baseSession.fecha_cierre) + index * 60_000).toISOString(),
+      responsable_apertura: `Responsable ${index}`
+    }));
+    const readCashHistory = vi.fn().mockResolvedValue({ success: true, cashSessions: rows });
+    render(<CajaHistoryList historial={[]} isCloudCash readCashHistory={readCashHistory} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(readCashHistory).toHaveBeenCalledTimes(1));
+    expect(screen.getByText('Responsable 10')).toBeVisible();
+    expect(screen.queryByText('Responsable 0')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Página siguiente' }));
+    expect(screen.getByText('Responsable 0')).toBeVisible();
+
+    const tied = [
+      { ...baseSession, id: 'cut-z', responsable_apertura: 'Zeta' },
+      { ...baseSession, id: 'cut-a', responsable_apertura: 'Alfa' }
+    ];
+    const tiedView = render(<CajaHistoryList historial={tied} itemsPerPage={2} />);
+    const rowsInOrder = [...tiedView.container.querySelectorAll('.history-item')].map((row) => row.textContent);
+    expect(rowsInOrder[0]).toContain('Alfa');
+    expect(rowsInOrder[1]).toContain('Zeta');
+  });
+
+  it('replaces a repeated Cloud query instead of appending another copy of the same cuts', async () => {
+    const rows = Array.from({ length: 5 }, (_, index) => ({
+      ...baseSession, id: `unique-cut-${index}`, responsable_apertura: `Responsable ${index}`
+    }));
+    const readCashHistory = vi.fn().mockResolvedValue({ success: true, cashSessions: rows });
+    const view = render(<CajaHistoryList historial={rows} isCloudCash readCashHistory={readCashHistory} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(readCashHistory).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(readCashHistory).toHaveBeenCalledTimes(2));
+
+    expect(readCashHistory).toHaveBeenCalledTimes(2);
+    expect(view.container.querySelectorAll('.history-item')).toHaveLength(5);
   });
   it('shows a safe station label without exposing technical identifiers', () => {
     render(<CajaHistoryList historial={[{

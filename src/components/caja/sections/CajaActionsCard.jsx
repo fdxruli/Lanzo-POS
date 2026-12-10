@@ -7,14 +7,14 @@ import {
   UserRound,
   Wallet
 } from 'lucide-react';
-import { getCashStatusLabel } from './cashStatusLabel';
 
 const CajaActionsCard = ({
   cajaActual,
-  estadoCaja,
   isBackupLoading,
   isCloudCash = false,
   isReadOnly = false,
+  showReadOnlyNotice = true,
+  isOperationLocked = false,
   cashActor = null,
   readOnlyMessage = '',
   onCorte,
@@ -22,7 +22,7 @@ const CajaActionsCard = ({
   onSalida,
   onAjuste
 }) => {
-  const disabled = isBackupLoading || isReadOnly;
+  const disabled = isBackupLoading || isReadOnly || isOperationLocked;
   const actorLabel = cashActor?.isStaff ? 'Caja de staff' : 'Caja admin';
   const responsibleName = cajaActual?.responsable_apertura || cajaActual?.responsibleName || cashActor?.responsibleName || cashActor?.displayName;
 
@@ -47,10 +47,9 @@ const CajaActionsCard = ({
           <UserRound size={15} aria-hidden="true" />
           {actorLabel}{responsibleName ? ` - ${responsibleName}` : ''}
         </span>
-        {estadoCaja && <span>Estado: {getCashStatusLabel(estadoCaja)}</span>}
       </div>
 
-      {isReadOnly && (
+      {isReadOnly && showReadOnlyNotice && (
         <div className="ui-alert ui-alert--warning cash-opening-notice cash-opening-notice--warning">
           <LockKeyhole size={18} aria-hidden="true" />
           <p>{readOnlyMessage || 'Caja cloud está en modo consulta. Revisa la conexión para registrar movimientos.'}</p>

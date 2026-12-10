@@ -4,6 +4,7 @@ import {
   BarChart3,
   Clock3,
   FileDown,
+  MapPin,
   Pencil,
   Printer,
   Save,
@@ -15,6 +16,7 @@ import { Money } from '../../../utils/moneyMath';
 import { resolveCashSessionAmounts } from '../../../services/cajaProjection';
 import { hasHistoricalIntegrityWarning } from '../../../services/layawayFinancialProjection';
 import { formatBusinessInstant } from '../../../utils/businessTime';
+import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 
 const CajaStatusCard = ({
   cajaActual,
@@ -23,11 +25,11 @@ const CajaStatusCard = ({
   porcentajeLiquidez,
   lastSyncTime,
   lastActivity,
-  isActive,
   CAJA_CONFIG,
   isBackupLoading,
   isCloudCash = false,
   isReadOnly = false,
+  showReadOnlyStatus = true,
   cashActor = null,
   businessTimezone = null,
   onEditarFondoInicial,
@@ -78,102 +80,8 @@ const CajaStatusCard = ({
               <span className="status-badge-dot" aria-hidden="true" />
               Turno activo
             </span>
-            {isReadOnly && (
-              <span className="ui-badge ui-badge--warning status-badge warning">
-                <ShieldCheck size={14} aria-hidden="true" />
-                Solo consulta
-              </span>
-            )}
-            {!cashAwaitingVerification && excesoLiquidez && (
-              <span
-                className="ui-badge ui-badge--danger status-badge danger"
-                title={`Excede el límite sugerido de $${maxCashThreshold.toLocaleString()}`}
-              >
-                <AlertTriangle size={14} aria-hidden="true" />
-                Exceso de liquidez
-              </span>
-            )}
-            {!cashAwaitingVerification && !excesoLiquidez && porcentajeLiquidez >= 70 && (
-              <span
-                className="ui-badge ui-badge--warning status-badge warning"
-                title={`Alcanzaste el ${porcentajeLiquidez.toFixed(0)}% del límite sugerido`}
-              >
-                <AlertTriangle size={14} aria-hidden="true" />
-                {porcentajeLiquidez.toFixed(0)}% del límite
-              </span>
-            )}
-          </div>
-
-          <div className="status-meta">
-            <span>
-              <Clock3 size={14} aria-hidden="true" />
-              Inicio: {cajaActual?.fecha_apertura ? formatBusinessInstant(cajaActual.fecha_apertura, businessTimezone) : '...'}
-            </span>
-            {responsibleName && (
-              <span>
-                <UserRound size={14} aria-hidden="true" />
-                Responsable: {responsibleName}
-              </span>
-            )}
-            {lastSyncTime && (
-              <span>
-                <Activity size={14} aria-hidden="true" />
-                Sync: {formatBusinessInstant(lastSyncTime, businessTimezone, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-              </span>
-            )}
-            {lastActivity && (
-              <span className="activity-indicator">
-                <span className={`activity-dot ${isActive ? 'active' : ''}`} aria-hidden="true" />
-                {isActive ? 'Activo ahora' : `Actividad: ${formatBusinessInstant(lastActivity, businessTimezone, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`}
-              </span>
-            )}
           </div>
         </div>
-
-        <details className="caja-disclosure status-utilities-disclosure">
-          <summary>Más herramientas</summary>
-          <div className="status-utilities" aria-label="Utilidades de caja">
-            <button type="button"
-              className="ui-button ui-button--primary utility-button utility-button-primary"
-              onClick={onBackup}
-              disabled={isBackupLoading}
-              title="Guardar copia de seguridad ahora"
-            >
-              {isBackupLoading ? (
-                <><span className="spinner-small" aria-hidden="true" /><span>Respaldo</span></>
-              ) : (
-                <><Save size={17} aria-hidden="true" /><span>Respaldo</span></>
-              )}
-            </button>
-            <button type="button"
-              className="ui-button ui-button--neutral utility-button"
-              onClick={onReporte}
-              disabled={isBackupLoading || !onReporte}
-              title="Descargar reporte del turno en CSV"
-            >
-              <FileDown size={17} aria-hidden="true" />
-              <span>Reporte</span>
-            </button>
-            <button type="button"
-              className="ui-button ui-button--neutral utility-button"
-              onClick={onResumen}
-              disabled={isBackupLoading || !onResumen}
-              title="Ver resumen estadístico del turno"
-            >
-              <BarChart3 size={17} aria-hidden="true" />
-              <span>Resumen</span>
-            </button>
-            <button type="button"
-              className="ui-button ui-button--neutral utility-button"
-              onClick={onImprimir}
-              disabled={isBackupLoading}
-              title="Imprimir vista actual"
-            >
-              <Printer size={17} aria-hidden="true" />
-              <span>Imprimir</span>
-            </button>
-          </div>
-        </details>
       </div>
 
       <div className="cash-hero">
@@ -194,7 +102,7 @@ const CajaStatusCard = ({
             <strong className="cash-hero-amount">${Money.toNumber(totalEnCajaSafe).toFixed(2)}</strong>
             <div className="liquidity-progress">
               <div className="liquidity-header">
-                <span>Liquidez acumulada</span>
+                <span>% del límite sugerido de efectivo</span>
                 <strong className={`liquidity-value ${liquidityLevel}`}>
                   {porcentajeLiquidez.toFixed(1)}%
                 </strong>
@@ -202,7 +110,7 @@ const CajaStatusCard = ({
               <div
                 className="liquidity-bar"
                 role="progressbar"
-                aria-label="Porcentaje del límite de efectivo"
+                aria-label="% del límite sugerido de efectivo"
                 aria-valuemin="0"
                 aria-valuemax="100"
                 aria-valuenow={Math.min(Math.round(porcentajeLiquidez), 100)}
@@ -219,6 +127,30 @@ const CajaStatusCard = ({
           </>
         )}
       </div>
+
+      <div className="status-meta" aria-label="Datos del turno">
+        <span><MapPin size={14} aria-hidden="true" />Estación: {getCashSessionStationLabel(cajaActual)}</span>
+        {responsibleName && <span><UserRound size={14} aria-hidden="true" />Responsable: {responsibleName}</span>}
+        {cajaActual?.fecha_apertura && <span><Clock3 size={14} aria-hidden="true" />Inicio: {formatBusinessInstant(cajaActual.fecha_apertura, businessTimezone)}</span>}
+        {lastSyncTime && <span><Activity size={14} aria-hidden="true" />Sincronización: {formatBusinessInstant(lastSyncTime, businessTimezone, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>}
+        {lastActivity && <span className="activity-indicator">Actividad reciente: {formatBusinessInstant(lastActivity, businessTimezone, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>}
+      </div>
+
+      {(isReadOnly || (!cashAwaitingVerification && (excesoLiquidez || porcentajeLiquidez >= 70))) && (
+        <div className="status-badges status-alerts" aria-label="Alertas de Caja">
+          {isReadOnly && showReadOnlyStatus && <span className="ui-badge ui-badge--warning status-badge warning"><ShieldCheck size={14} aria-hidden="true" />Solo consulta</span>}
+          {!cashAwaitingVerification && excesoLiquidez && (
+            <span className="ui-badge ui-badge--danger status-badge danger" title={`Excede el límite sugerido de $${maxCashThreshold.toLocaleString()}`}>
+              <AlertTriangle size={14} aria-hidden="true" />Exceso de liquidez
+            </span>
+          )}
+          {!cashAwaitingVerification && !excesoLiquidez && porcentajeLiquidez >= 70 && (
+            <span className="ui-badge ui-badge--warning status-badge warning" title={`Alcanzaste el ${porcentajeLiquidez.toFixed(0)}% del límite sugerido`}>
+              <AlertTriangle size={14} aria-hidden="true" />{porcentajeLiquidez.toFixed(0)}% del límite
+            </span>
+          )}
+        </div>
+      )}
 
       {hasIntegrityWarning && (
         <div className="ui-alert ui-alert--warning caja-integrity-warning" role="alert">
@@ -340,6 +272,24 @@ const CajaStatusCard = ({
               )}
             </div>
           )}
+        </div>
+      </details>
+
+      <details className="caja-disclosure status-utilities-disclosure">
+        <summary>Más herramientas</summary>
+        <div className="status-utilities" aria-label="Utilidades de caja">
+          <button type="button" className="ui-button ui-button--primary utility-button utility-button-primary" onClick={onBackup} disabled={isBackupLoading} title="Guardar copia de seguridad ahora">
+            {isBackupLoading ? <><span className="spinner-small" aria-hidden="true" /><span>Respaldo</span></> : <><Save size={17} aria-hidden="true" /><span>Respaldo</span></>}
+          </button>
+          <button type="button" className="ui-button ui-button--neutral utility-button" onClick={onReporte} disabled={isBackupLoading || !onReporte} title="Descargar reporte del turno en CSV">
+            <FileDown size={17} aria-hidden="true" /><span>Reporte</span>
+          </button>
+          <button type="button" className="ui-button ui-button--neutral utility-button" onClick={onResumen} disabled={isBackupLoading || !onResumen} title="Ver resumen estadístico del turno">
+            <BarChart3 size={17} aria-hidden="true" /><span>Resumen</span>
+          </button>
+          <button type="button" className="ui-button ui-button--neutral utility-button" onClick={onImprimir} disabled={isBackupLoading} title="Imprimir vista actual">
+            <Printer size={17} aria-hidden="true" /><span>Imprimir</span>
+          </button>
         </div>
       </details>
     </section>

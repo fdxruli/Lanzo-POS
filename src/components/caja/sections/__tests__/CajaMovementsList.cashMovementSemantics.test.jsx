@@ -29,7 +29,7 @@ describe('CajaMovementsList cash movement semantics', () => {
     setFilter('entrada');
 
     expect(screen.getByText('2 de 7')).toBeVisible();
-    expect(screen.getByText('cash-sale')).toBeVisible();
+    expect(screen.getByText('Venta en efectivo')).toBeVisible();
     expect(screen.getByText('Abono recibido en efectivo')).toBeVisible();
     expect(screen.queryByText('card-sale')).not.toBeInTheDocument();
     expect(screen.queryByText('Cancelación de venta')).not.toBeInTheDocument();
@@ -56,7 +56,8 @@ describe('CajaMovementsList cash movement semantics', () => {
     expect(screen.getByText('3 de 7')).toBeVisible();
     expect(screen.getByText('$30.00')).toBeVisible();
     expect(screen.queryByText('+$30.00')).not.toBeInTheDocument();
-    expect(screen.getByText('Tarjeta/Transf.')).toBeVisible();
+    expect(screen.getByText('Pago no efectivo')).toBeVisible();
+    expect(screen.getByText('Pago no efectivo · método no especificado')).toBeVisible();
     expect(screen.getAllByText('Venta eliminada')).toHaveLength(2);
     expect(screen.getByText('Merma')).toBeVisible();
   });
@@ -99,5 +100,17 @@ describe('CajaMovementsList cash movement semantics', () => {
     />);
 
     expect(screen.getByText(expectedTime)).toBeVisible();
+  });
+
+  it('uses clear adjustment labels while preserving the internal movement type', () => {
+    render(<CajaMovementsList movimientos={[
+      { id: 'adjust-in', tipo: 'ajuste_entrada', monto: '5', concepto: 'Conteo físico' },
+      { id: 'adjust-out', tipo: 'ajuste_salida', monto: '3', concepto: 'Conteo físico' }
+    ]} />);
+
+    expect(screen.getByText('[Ajuste de entrada] Conteo físico')).toBeVisible();
+    expect(screen.getByText('[Ajuste de salida] Conteo físico')).toBeVisible();
+    expect(screen.getByText('+$5.00')).toBeVisible();
+    expect(screen.getByText('-$3.00')).toBeVisible();
   });
 });

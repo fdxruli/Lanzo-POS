@@ -5,7 +5,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fx = vi.hoisted(() => ({
-  hook: null, business: false, audit: vi.fn(), retry: vi.fn(), modals: [], message: vi.fn()
+  hook: null, business: false, audit: vi.fn(), retry: vi.fn(), modals: [], message: vi.fn(),
+  cashAge: { level: 'normal', label: 'Abierta hace 1 h' }
 }));
 
 vi.mock('../../hooks/useCaja', () => ({ useCaja: () => fx.hook }));
@@ -38,7 +39,7 @@ vi.mock('../../services/googleDriveService', () => ({ uploadBackup: vi.fn() }));
 vi.mock('../../services/Logger', () => ({ default: { error: vi.fn(), warn: vi.fn() } }));
 vi.mock('../../services/cash/businessCashSummary', () => ({
   canShowBusinessCashSummary: ({ isCloudCash, isReadOnly }) => Boolean(fx.business && isCloudCash && !isReadOnly),
-  getCashSessionAge: () => ({ level: 'normal', label: 'Abierta hace 1 h' }),
+  getCashSessionAge: () => fx.cashAge,
   getCashSessionStationLabel: () => 'Estación principal',
   isOpenBusinessCashSession: () => false
 }));
@@ -64,9 +65,9 @@ vi.mock('../../components/caja/sections', () => ({
     ))}</div>
   ),
   CajaStatusCard: () => <div data-testid="turno-status">Efectivo teorico de mi caja</div>,
-  CajaActionsCard: ({ onCorte, onEntrada, onSalida, onAjuste, isReadOnly, readOnlyMessage }) => (
+  CajaActionsCard: ({ onCorte, onEntrada, onSalida, onAjuste, isReadOnly, readOnlyMessage, showReadOnlyNotice }) => (
     <div data-testid="turno-actions">
-      {isReadOnly && <div role="alert">{readOnlyMessage}</div>}
+      {isReadOnly && showReadOnlyNotice && <div role="alert">{readOnlyMessage}</div>}
       <button type="button" onClick={onCorte} disabled={isReadOnly}>Corte de caja</button>
       <button type="button" onClick={onEntrada} disabled={isReadOnly}>Entrada</button>
       <button type="button" onClick={onSalida} disabled={isReadOnly}>Salida</button>
@@ -79,7 +80,7 @@ vi.mock('../../components/caja/sections', () => ({
   },
   CajaHistoryList: () => {
     const [page, setPage] = React.useState(1);
-    return <div data-testid="history-list"><span>Historial pagina {page}</span><button type="button" onClick={() => setPage(2)} disabled={page === 2}>Siguiente</button></div>;
+    return <section id="caja-history-container" aria-label="Historial de cortes"><div data-testid="history-list"><span>Historial pagina {page}</span><button type="button" onClick={() => setPage(2)} disabled={page === 2}>Siguiente</button></div></section>;
   },
   CajaBusinessCashSummary: ({ attentionSessionId }) => (
     <div data-testid="business-summary" data-attention-session-id={attentionSessionId || ''}>
@@ -106,9 +107,9 @@ const renderCajaPage = (initialEntry = '/caja') => render(
 
 const makeState = ({
   actorKey = 'local:default', isStaff = false, isCloudCash = false, isCloudCashReadOnly = false,
-  networkUnavailable = false, stateKnown = true, estadoCaja = 'open', cajaActual = null
+  networkUnavailable = false, stateKnown = true, estadoCaja = 'open', cajaActual
 } = {}) => ({
-  cajaActual: cajaActual || { id: 'cash-own', actor_key: actorKey, estado: 'abierta', monto_inicial: '100' },
+  cajaActual: cajaActual === undefined ? { id: 'cash-own', actor_key: actorKey, estado: 'abierta', monto_inicial: '100' } : cajaActual,
   historialCajas: [], movimientosCaja: [], isLoading: false, estadoCaja,
   aperturaPendiente: null, error: null, totalesTurno: { ventasContado: '0', abonosFiado: '0' },
   isCloudCash, isCloudCashReadOnly, networkUnavailable, stateKnown,
@@ -128,6 +129,7 @@ const tabLabels = () => screen.getAllByRole('tab').map((tab) => tab.textContent)
 
 beforeEach(() => {
   cleanup(); fx.business = false; fx.audit = vi.fn(); fx.retry.mockClear(); fx.modals = []; fx.message.mockClear();
+  fx.cashAge = { level: 'normal', label: 'Abierta hace 1 h' };
   fx.hook = makeState();
 });
 afterEach(cleanup);
@@ -188,6 +190,20 @@ describe('CajaPage progressive disclosure', () => {
     expect(screen.getByText('Historial pagina 2')).toBeVisible();
   });
 
+  it('mounts only one history section across the opening, blocked and active Caja views', () => {
+    const view = renderCajaPage();
+    clickTab('Historial');
+    expect(screen.getAllByRole('region', { name: 'Historial de cortes' })).toHaveLength(1);
+
+    fx.hook = makeState({ estadoCaja: 'needs_opening', cajaActual: null });
+    view.rerender(<MemoryRouter><CajaPage /></MemoryRouter>);
+    expect(screen.getAllByRole('region', { name: 'Historial de cortes' })).toHaveLength(1);
+
+    fx.hook = makeState({ estadoCaja: 'financial_blocked', cajaActual: null });
+    view.rerender(<MemoryRouter><CajaPage /></MemoryRouter>);
+    expect(screen.getAllByRole('region', { name: 'Historial de cortes' })).toHaveLength(1);
+  });
+
   it('loads Staff audit only after explicit opening and never on tab churn', async () => {
     fx.business = true; fx.hook = makeState({ isCloudCash: true, actorKey: 'admin:one' });
     renderCajaPage(); clickTab('Negocio');
@@ -227,10 +243,24 @@ describe('CajaPage progressive disclosure', () => {
     expect(fx.modals[3].open).toHaveBeenCalledTimes(1);
     cleanup(); fx.hook = makeState({ isCloudCash: true, isCloudCashReadOnly: true, actorKey: 'admin:ro' });
     renderCajaPage();
-    expect(screen.getByRole('alert')).toBeVisible();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent('Los movimientos, la apertura y el cierre están bloqueados');
     expect(screen.getByRole('button', { name: 'Entrada' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Salida' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Ajuste de caja' })).toBeDisabled();
+  });
+
+  it('labels the age notice as a review and routes it to the existing close confirmation', () => {
+    fx.cashAge = { level: 'important', label: 'Abierta hace 2 días', durationLabel: 'Abierta hace 2 días' };
+    fx.hook = makeState({ isCloudCash: false, cajaActual: {
+      id: 'cash-aged', actor_key: 'local:default', fecha_apertura: '2026-08-01T10:00:00.000Z', monto_inicial: '100'
+    } });
+    renderCajaPage();
+
+    expect(screen.getByText('El turno no se cerrará hasta confirmar.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar corte' }));
+    expect(screen.getByRole('dialog', { name: 'Corte de caja del propietario' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Abrir arqueo' })).not.toBeInTheDocument();
   });
 
   it('shows a user-friendly connection warning and forces a verification retry', () => {

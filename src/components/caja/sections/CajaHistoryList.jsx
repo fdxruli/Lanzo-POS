@@ -28,7 +28,17 @@ const CajaHistoryList = ({
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [cloudIncomplete, setCloudIncomplete] = useState(false);
   const [historyMessage, setHistoryMessage] = useState('');
-  const historial = cloudHistory ?? localHistory;
+  const historial = useMemo(() => cloudHistory ?? localHistory ?? [], [cloudHistory, localHistory]);
+
+  const historialOrdenado = useMemo(() => [...historial].sort((left, right) => {
+    const leftClosedAt = Date.parse(left.fecha_cierre || left.closed_at || '');
+    const rightClosedAt = Date.parse(right.fecha_cierre || right.closed_at || '');
+    const leftHasCloseDate = Number.isFinite(leftClosedAt);
+    const rightHasCloseDate = Number.isFinite(rightClosedAt);
+    if (leftHasCloseDate !== rightHasCloseDate) return leftHasCloseDate ? -1 : 1;
+    if (leftHasCloseDate && leftClosedAt !== rightClosedAt) return rightClosedAt - leftClosedAt;
+    return String(left.id || '').localeCompare(String(right.id || ''));
+  }), [historial]);
 
   const loadCloudHistory = async () => {
     if (!readCashHistory || loadingCloud || isReadOnly) return;
@@ -73,17 +83,18 @@ const CajaHistoryList = ({
 
   const historialRender = useMemo(() => {
     const startIndex = (paginaActual - 1) * itemsPerPage;
-    const historialPaginado = historial.slice(startIndex, startIndex + itemsPerPage);
+    const historialPaginado = historialOrdenado.slice(startIndex, startIndex + itemsPerPage);
 
     return historialPaginado.map((c) => {
       const rawDifference = c.diferencia ?? c.cash_difference;
-      const hasPhysicalCount = rawDifference !== null && rawDifference !== undefined;
+      const countedAmount = c.monto_cierre ?? c.closing_counted_amount;
+      const hasPhysicalCount = countedAmount !== null && countedAmount !== undefined;
+      const hasDeterminedDifference = hasPhysicalCount && rawDifference !== null && rawDifference !== undefined;
       const diffSafe = Money.init(rawDifference ?? 0);
       const openingDifference = c.diferencia_apertura ?? c.opening_difference;
       const openingCounted = c.monto_conteo_inicial ?? c.opening_counted_amount;
       const openingSuggested = c.monto_fondo_sugerido ?? c.opening_suggested_amount;
       const nextShiftFund = c.monto_fondo_siguiente_turno ?? c.next_shift_fund;
-      const isCuadrada = hasPhysicalCount && diffSafe.eq(0);
       const staffUserId = c.staffUserId || c.staff_user_id || null;
       const responsible = c.responsable_apertura
         || c.responsibleName
@@ -91,8 +102,10 @@ const CajaHistoryList = ({
         || c.staff_display_name
         || c.staffDisplayName
         || 'Responsable no asignado';
-      const opened = c.fecha_apertura || c.opened_at ? new Date(c.fecha_apertura || c.opened_at) : null;
-      const closed = c.fecha_cierre || c.closed_at ? new Date(c.fecha_cierre || c.closed_at) : null;
+      const openedAt = c.fecha_apertura || c.opened_at || null;
+      const closedAt = c.fecha_cierre || c.closed_at || null;
+      const opened = openedAt ? new Date(openedAt) : null;
+      const closed = closedAt ? new Date(closedAt) : null;
       const isCloudSession = Boolean(c.cloudCash || isCloudCash);
       const isStaffSession = Boolean(
         c.deviceRole === 'staff'
@@ -103,27 +116,43 @@ const CajaHistoryList = ({
 
       return {
         id: c.id,
-        fecha: opened && !Number.isNaN(opened.getTime())
-          ? formatBusinessInstant(opened, businessTimezone, { year: 'numeric', month: '2-digit', day: '2-digit' })
-          : 'Sin fecha',
-        hora: opened && !Number.isNaN(opened.getTime())
-          ? formatBusinessInstant(opened, businessTimezone, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-          : '',
-        cierreFecha: closed && !Number.isNaN(closed.getTime())
-          ? formatBusinessInstant(closed, businessTimezone)
-          : null,
+        cierrePrincipal: closed && !Number.isNaN(closed.getTime())
+          ? formatBusinessInstant(closed, businessTimezone, {
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit'
+          })
+          : 'Fecha de cierre no disponible',
+        aperturaDetalle: opened && !Number.isNaN(opened.getTime())
+          ? formatBusinessInstant(opened, businessTimezone, {
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit'
+          })
+          : 'Fecha de apertura no disponible',
+        cierreDetalle: closed && !Number.isNaN(closed.getTime())
+          ? formatBusinessInstant(closed, businessTimezone, {
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit'
+          })
+          : 'Fecha de cierre no disponible',
         estado: c.estado || c.status || 'cerrada',
         station: getCashSessionStationLabel(c),
         responsible,
         actor: isCloudSession ? (isStaffSession ? 'Caja de staff' : 'Caja admin') : 'Caja local',
-        isCuadrada,
-        cierre: c.monto_cierre !== null && c.monto_cierre !== undefined
-          ? `$${Money.toNumber(c.monto_cierre).toFixed(2)}`
-          : 'No contado',
-        dif: hasPhysicalCount
+        isCuadrada: hasDeterminedDifference && diffSafe.eq(0),
+        hasPhysicalCount,
+        hasDeterminedDifference,
+        cierre: hasPhysicalCount
+          ? `$${Money.toNumber(countedAmount).toFixed(2)}`
+          : 'No disponible',
+        dif: hasDeterminedDifference
           ? `${diffSafe.gt(0) ? '+' : diffSafe.lt(0) ? '-' : ''}$${Money.toNumber(diffSafe.abs()).toFixed(2)}`
-          : 'No calculada',
-        difTone: !hasPhysicalCount || isCuadrada
+          : 'No determinada',
+        statusLabel: !hasPhysicalCount
+          ? 'Sin conteo'
+          : !hasDeterminedDifference
+            ? 'Diferencia no determinada'
+            : diffSafe.eq(0) ? 'Cuadrada' : 'Descuadre',
+        difTone: !hasDeterminedDifference || diffSafe.eq(0)
           ? 'neutral'
           : diffSafe.gt(0)
             ? 'positive'
@@ -136,9 +165,9 @@ const CajaHistoryList = ({
         comentarios: c.comentarios_auditoria || c.audit_comments || ''
       };
     });
-  }, [historial, paginaActual, itemsPerPage, isCloudCash, businessTimezone]);
+  }, [historialOrdenado, paginaActual, itemsPerPage, isCloudCash, businessTimezone]);
 
-  const totalPaginas = Math.ceil(historial.length / itemsPerPage);
+  const totalPaginas = Math.ceil(historialOrdenado.length / itemsPerPage);
 
   const handlePaginaAnterior = () => setPaginaActual((p) => Math.max(1, p - 1));
   const handlePaginaSiguiente = () => setPaginaActual((p) => Math.min(totalPaginas, p + 1));
@@ -179,29 +208,29 @@ const CajaHistoryList = ({
       <div className="history-list">
         {historialRender.map((c) => (
           <div key={c.id} className="history-item">
-            <span className={`history-status-icon ${c.isCuadrada ? 'success' : c.dif === 'No calculada' ? 'neutral' : 'error'}`} aria-hidden="true">
+            <span className={`history-status-icon ${c.isCuadrada ? 'success' : !c.hasDeterminedDifference ? 'neutral' : 'error'}`} aria-hidden="true">
               {c.isCuadrada ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
             </span>
             <div className="history-content">
               <div className="movement-header">
-                <strong className="movement-title">{c.fecha} {c.hora}</strong>
-                <span className={`ui-badge ${c.isCuadrada ? 'ui-badge--success' : c.dif === 'No calculada' ? 'ui-badge--neutral' : 'ui-badge--danger'} status-badge ${c.isCuadrada ? 'success' : c.dif === 'No calculada' ? 'neutral' : 'error'}`}>
-                  {c.isCuadrada ? 'Cuadrada' : c.dif === 'No calculada' ? 'Sin conteo' : 'Descuadre'}
+                <strong className="movement-title">Cierre: {c.cierrePrincipal}</strong>
+                <span className={`ui-badge ${c.isCuadrada ? 'ui-badge--success' : !c.hasDeterminedDifference ? 'ui-badge--neutral' : 'ui-badge--danger'} status-badge ${c.isCuadrada ? 'success' : !c.hasDeterminedDifference ? 'neutral' : 'error'}`}>
+                  {c.statusLabel}
                 </span>
               </div>
               <div className="movement-details">
                 <span>Estación: {c.station}</span>
                 <span>Estado: {getCashStatusLabel(c.estado)}</span>
-                <span>Cierre: {c.cierre}</span>
-                <span className={`history-difference ${c.difTone}`}>Dif: {c.dif}</span>
+                <span>Efectivo contado: {c.cierre}</span>
+                <span className={`history-difference ${c.difTone}`}>Diferencia: {c.dif}</span>
                 <span><UserRound size={12} aria-hidden="true" /> {c.responsible}</span>
                 <span>{c.actor}</span>
               </div>
-              {c.cierreFecha && (
-                <details className="history-technical-details">
+              <details className="history-technical-details">
                   <summary>Detalles</summary>
                   <div className="history-technical-meta">
-                    <span>Cerrada: {c.cierreFecha}</span>
+                    <span>Abierta: {c.aperturaDetalle}</span>
+                    <span>Cerrada: {c.cierreDetalle}</span>
                     <span>Fondo inicial: {c.fondoInicial !== null && c.fondoInicial !== undefined ? `$${Money.toNumber(c.fondoInicial).toFixed(2)}` : 'No disponible'}</span>
                     <span>Contado al abrir: {c.aperturaContada !== null && c.aperturaContada !== undefined ? `$${Money.toNumber(c.aperturaContada).toFixed(2)}` : 'No disponible'}</span>
                     <span>Fondo de referencia al abrir: {c.aperturaSugerida !== null && c.aperturaSugerida !== undefined ? `$${Money.toNumber(c.aperturaSugerida).toFixed(2)}` : 'No disponible'}</span>
@@ -209,8 +238,7 @@ const CajaHistoryList = ({
                     <span>Fondo declarado para el siguiente turno: {c.fondoSiguiente !== null && c.fondoSiguiente !== undefined ? `$${Money.toNumber(c.fondoSiguiente).toFixed(2)}` : 'No declarado'}</span>
                     {c.comentarios && <span>Comentarios: {c.comentarios}</span>}
                   </div>
-                </details>
-              )}
+              </details>
             </div>
           </div>
         ))}

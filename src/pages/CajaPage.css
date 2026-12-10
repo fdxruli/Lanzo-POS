@@ -1347,6 +1347,9 @@
 }
 
 .caja-grid .business-cash-card { display: grid; gap: 0.85rem; }
+.caja-grid .business-cash-current-station { display: grid; gap: 0.2rem; padding: 0.7rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--light-background); }
+.caja-grid .business-cash-current-station strong { color: var(--text-dark); font-size: 0.82rem; }
+.caja-grid .business-cash-current-station p { margin: 0; color: var(--text-light); font-size: 0.76rem; line-height: 1.45; }
 .caja-grid .business-cash-hero { display: flex; align-items: center; gap: 0.7rem; padding: 0.9rem; color: var(--primary-color); background: var(--caja-blue-soft); border-radius: 12px; }
 .caja-grid .business-cash-hero div { display: grid; gap: 0.1rem; }
 .caja-grid .business-cash-hero strong { color: var(--text-dark); font-size: 1.45rem; }

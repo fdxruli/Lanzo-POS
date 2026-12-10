@@ -22,6 +22,7 @@ import { LOCAL_BACKUP_ROUTE } from '../utils/backupRuntimeNotice';
 import * as googleDriveService from '../services/googleDriveService';
 import { Money } from '../utils/moneyMath';
 import { resolveCashSessionAmounts } from '../services/cajaProjection';
+import { generateIdempotencyKey } from '../services/sync/idempotency';
 import { useAppStore } from '../store/useAppStore';
 import Logger from '../services/Logger';
 import {
@@ -67,6 +68,29 @@ import './CajaPage.redesign.css';
 
 const CLOUD_CASH_READ_ONLY_MESSAGE = 'Caja cloud requiere conexión para proteger el dinero y evitar descuadres. Puedes consultar el último estado, pero no registrar movimientos.';
 const CASH_SESSION_ATTENTION_REFRESH_EVENT = 'lanzo:cash-sync-updated';
+const CASH_MOVEMENT_PENDING_MESSAGE = 'El resultado de esta operación no está confirmado. No la vuelvas a enviar; revisa su estado en Diagnóstico financiero antes de continuar.';
+const CASH_MOVEMENT_SYNC_PENDING_MESSAGE = 'El movimiento se confirmó, pero la Caja todavía no se actualizó. No repitas la operación; revisa Diagnóstico financiero antes de continuar.';
+
+const isAmbiguousCashMovementResult = (result) => [
+  result,
+  result?.error,
+  result?.response,
+  result?.response?.error,
+  result?.response?.response,
+  result?.response?.response?.error
+].some((candidate) => (
+  candidate?.isFinancialOperationAmbiguous
+  || ['PENDING_RECEIPT', 'DISPATCHING'].includes(String(candidate?.financialStatus || '').toUpperCase())
+));
+
+const getCashMovementFinancialIntentId = (result) => [
+  result?.financialIntentId,
+  result?.error?.financialIntentId,
+  result?.response?.financialIntentId,
+  result?.response?.error?.financialIntentId,
+  result?.response?.response?.financialIntentId,
+  result?.response?.response?.error?.financialIntentId
+].find(Boolean) || null;
 
 const notifyCashSessionAttentionRefresh = () => {
   if (typeof window === 'undefined') return;
@@ -142,10 +166,11 @@ const CajaLocalCashAgeNotice = ({
       <div className="caja-session-age-notice__copy">
         <strong><AlertTriangle size={16} aria-hidden="true" />{heading}</strong>
         <span><Clock3 size={14} aria-hidden="true" /> {durationLabel}</span>
+        <span>El turno no se cerrará hasta confirmar.</span>
       </div>
       {needsReview && (
         <button type="button" onClick={onReview} disabled={isReadOnly}>
-          {isReadOnly ? 'Sin conexión' : 'Abrir arqueo'}
+          {isReadOnly ? 'Sin conexión' : 'Revisar corte'}
         </button>
       )}
     </section>
@@ -303,13 +328,18 @@ export default function CajaPage() {
   // ============================================================
   // HOOKS PERSONALIZADOS
   // ============================================================
-  const { lastActivity, isActive } = useRecentActivity();
+  const { lastActivity } = useRecentActivity();
 
   // ============================================================
   // ESTADOS DE UI - VISIBILIDAD DE MODALES
   // ============================================================
   const [isAuditOpen, setIsAuditOpen] = useState(false);
   const cashCloseInFlightRef = useRef(false);
+  const cashMovementInFlightRef = useRef(false);
+  const pendingCashFinancialIntentIdRef = useRef(null);
+  const [cashMovementState, setCashMovementState] = useState('idle');
+  const [cashMovementMessage, setCashMovementMessage] = useState('');
+  const [cashMovementMessageType, setCashMovementMessageType] = useState('error');
   const [resumenData, setResumenData] = useState(null);
   const [lastSyncTime, setLastSyncTime] = useState(null);
   const [reviewCashSessionId, setReviewCashSessionId] = useState(null);
@@ -333,7 +363,8 @@ export default function CajaPage() {
   const [showResumen, setShowResumen] = useState(false);
   const financialFormOpen = editInitialModal.isOpen || cashEntryModal.isOpen
     || cashExitModal.isOpen || cashAdjustmentModal.isOpen || isAuditOpen
-    || (Boolean(reviewCashSessionId) && !isCloudCashReadOnly);
+    || (Boolean(reviewCashSessionId) && !isCloudCashReadOnly)
+    || cashMovementState !== 'idle';
   useEffect(() => {
     if (!financialFormOpen) return undefined;
     return registerAdminUpdateBlocker('Completa o cierra el formulario de Caja antes de actualizar.');
@@ -363,6 +394,7 @@ export default function CajaPage() {
     [reintentarVerificacion, sincronizarEstadoCaja]
   );
   const operationDisabled = isBackupLoading || isCloudCashReadOnly || networkUnavailable || stateKnown === false;
+  const cashMovementDisabled = operationDisabled || cashMovementState !== 'idle';
   const showAdminAuditPanel = Boolean(isCloudCash && !cashActor?.isStaff && listCashSessionsForAudit);
   const canUseOwnerClose = !isCloudCash || isCashSessionOwnedByActor(cajaActual, cashActor);
   const showBusinessCashSummary = canShowBusinessCashSummary({
@@ -485,6 +517,31 @@ export default function CajaPage() {
     });
   };
 
+  const handleReviewPendingCashMovement = () => {
+    cashEntryModal.close();
+    cashExitModal.close();
+    cashAdjustmentModal.close();
+    handleSectionChange(showBusinessCashSummary ? 'negocio' : 'turno');
+  };
+
+  const handleFinancialIntentUpdated = (diagnostic) => {
+    const pendingIntentId = pendingCashFinancialIntentIdRef.current;
+    if (!pendingIntentId || diagnostic?.intentId !== pendingIntentId) return;
+
+    const financialStatus = String(diagnostic?.financialStatus || '').toUpperCase();
+    const projectionStatus = String(diagnostic?.projectionStatus || '').toUpperCase();
+    const isConfirmed = financialStatus === 'ABORTED'
+      || (financialStatus === 'COMPLETED' && ['APPLIED', 'NOT_REQUIRED'].includes(projectionStatus));
+    if (!isConfirmed) return;
+
+    pendingCashFinancialIntentIdRef.current = null;
+    cashMovementInFlightRef.current = false;
+    setCashMovementState('idle');
+    setCashMovementMessage('El estado de la operación está confirmado. Revisa el efectivo actualizado antes de iniciar otro movimiento.');
+    setCashMovementMessageType('success');
+    Promise.resolve(sincronizarEstadoCaja({ force: true })).catch(() => {});
+  };
+
   const handleAdoptLegacyCashSession = async (session) => {
     if (!session || isCloudCashReadOnly) return;
     const confirmed = await showConfirmModal(
@@ -498,6 +555,7 @@ export default function CajaPage() {
   };
 
   const handlePrimaryCashClose = () => {
+    if (cashMovementInFlightRef.current || cashCloseInFlightRef.current || operationDisabled) return;
     if (canUseOwnerClose) {
       setIsAuditOpen(true);
       return;
@@ -550,13 +608,13 @@ export default function CajaPage() {
       // Ctrl+Shift+E: Nueva entrada
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'E') {
         e.preventDefault();
-        if (!operationDisabled) cashEntryModal.open();
+        if (!cashMovementDisabled) cashEntryModal.open();
       }
 
       // Ctrl+Shift+S: Nueva salida
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'S') {
         e.preventDefault();
-        if (!operationDisabled) cashExitModal.open();
+        if (!cashMovementDisabled) cashExitModal.open();
       }
 
       // Escape: Cerrar modales
@@ -577,7 +635,7 @@ export default function CajaPage() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    operationDisabled,
+    cashMovementDisabled,
     handleRetryVerification,
     editInitialModal,
     cashEntryModal,
@@ -627,55 +685,133 @@ export default function CajaPage() {
   // HANDLERS
   // ============================================================
 
+  const runCashMovement = async ({ operation, submit, onSuccess, failureMessage }) => {
+    if (operationDisabled || cashMovementInFlightRef.current) return;
+    cashMovementInFlightRef.current = true;
+    setCashMovementState('submitting');
+    setCashMovementMessage('');
+
+    const idempotencyKey = generateIdempotencyKey({
+      entityType: 'cash_session',
+      operation,
+      entityId: cajaActual?.id || 'active',
+      prefix: 'cash_movement'
+    });
+    let keepLocked = false;
+    try {
+      const result = await submit(idempotencyKey);
+      if (isAmbiguousCashMovementResult(result)) {
+        keepLocked = true;
+        pendingCashFinancialIntentIdRef.current = getCashMovementFinancialIntentId(result);
+        setCashMovementState('pending_receipt');
+        setCashMovementMessage(CASH_MOVEMENT_PENDING_MESSAGE);
+        setCashMovementMessageType('pending');
+        return;
+      }
+
+      if (result?.syncPending) {
+        keepLocked = true;
+        pendingCashFinancialIntentIdRef.current = getCashMovementFinancialIntentId(result);
+        setCashMovementState('pending_receipt');
+        setCashMovementMessage(CASH_MOVEMENT_SYNC_PENDING_MESSAGE);
+        setCashMovementMessageType('pending');
+        return;
+      }
+
+      if (result !== true && result?.success !== true) {
+        setCashMovementMessage(result?.message || result?.error?.message || failureMessage);
+        setCashMovementMessageType('error');
+        return;
+      }
+
+      setCashMovementMessage('');
+      await onSuccess(result === true ? { success: true } : result);
+    } catch (movementError) {
+      if (isAmbiguousCashMovementResult(movementError)) {
+        keepLocked = true;
+        pendingCashFinancialIntentIdRef.current = getCashMovementFinancialIntentId(movementError);
+        setCashMovementState('pending_receipt');
+        setCashMovementMessage(CASH_MOVEMENT_PENDING_MESSAGE);
+        setCashMovementMessageType('pending');
+        return;
+      }
+      setCashMovementMessage(movementError?.message || failureMessage);
+      setCashMovementMessageType('error');
+    } finally {
+      if (!keepLocked) {
+        cashMovementInFlightRef.current = false;
+        setCashMovementState('idle');
+      }
+    }
+  };
+
   const handleEntradaSubmit = async (event) => {
     event.preventDefault();
-    if (operationDisabled) return;
-
-    const monto = event.target.elements['entrada-monto-input'].value;
-    const concepto = event.target.elements['entrada-concepto-input'].value;
-
-    if (await registrarMovimiento('entrada', monto, concepto)) {
-      cashEntryModal.close();
-      showMessageModal('Entrada registrada correctamente.');
-    }
+    const monto = event.currentTarget.elements['entrada-monto-input'].value;
+    const concepto = event.currentTarget.elements['entrada-concepto-input'].value;
+    await runCashMovement({
+      operation: 'manual_entry',
+      submit: (idempotencyKey) => registrarMovimiento('entrada', monto, concepto, { idempotencyKey }),
+      failureMessage: 'No se pudo registrar la entrada. Revisa el monto y el concepto.',
+      onSuccess: async (result) => {
+        cashEntryModal.close();
+        showMessageModal(
+          result?.refreshPending
+            ? 'Entrada confirmada. La vista de Caja no se actualizó; actualiza el estado y verifica el saldo antes de continuar.'
+            : 'Entrada registrada correctamente.',
+          null,
+          { type: result?.refreshPending ? 'warning' : 'success' }
+        );
+      }
+    });
   };
 
   const handleSalidaSubmit = async (event) => {
     event.preventDefault();
-    if (operationDisabled) return;
-
-    const monto = event.target.elements['salida-monto-input'].value;
-    const concepto = event.target.elements['salida-concepto-input'].value;
-
-    if (await registrarMovimiento('salida', monto, concepto)) {
-      cashExitModal.close();
-      showMessageModal('Salida registrada correctamente.');
-    }
+    const monto = event.currentTarget.elements['salida-monto-input'].value;
+    const concepto = event.currentTarget.elements['salida-concepto-input'].value;
+    await runCashMovement({
+      operation: 'manual_exit',
+      submit: (idempotencyKey) => registrarMovimiento('salida', monto, concepto, { idempotencyKey }),
+      failureMessage: 'No se pudo registrar la salida. Revisa el monto, el concepto y el saldo disponible.',
+      onSuccess: async (result) => {
+        cashExitModal.close();
+        showMessageModal(
+          result?.refreshPending
+            ? 'Salida confirmada. La vista de Caja no se actualizó; actualiza el estado y verifica el saldo antes de continuar.'
+            : 'Salida registrada correctamente.',
+          null,
+          { type: result?.refreshPending ? 'warning' : 'success' }
+        );
+      }
+    });
   };
 
   const handleAjusteSubmit = async (montoFisicoReal, comentario) => {
-    if (operationDisabled) return;
+    await runCashMovement({
+      operation: 'manual_adjustment',
+      submit: (idempotencyKey) => registrarAjusteCaja(montoFisicoReal, comentario, { idempotencyKey }),
+      failureMessage: 'No se pudo registrar el ajuste. Revisa el conteo y el comentario.',
+      onSuccess: async (resultado) => {
+        if (resultado.noChange) {
+          showMessageModal('El conteo coincide con el total teórico. No se registró ajuste ni se guardó comentario.');
+          cashAdjustmentModal.close();
+          return;
+        }
 
-    const resultado = await registrarAjusteCaja(montoFisicoReal, comentario);
-    if (!resultado.success) {
-      showMessageModal(
-        `Error al registrar ajuste: ${resultado.error?.message || resultado.error}`,
-        null,
-        { type: 'error' }
-      );
-      return;
-    }
-
-    if (resultado.noChange) {
-      showMessageModal('El conteo coincide con el total teórico. No se registró ajuste ni se guardó comentario.');
-      cashAdjustmentModal.close();
-      return;
-    }
-
-    const esEntrada = resultado.tipo === 'ajuste_entrada';
-    const montoAjuste = Money.toNumber(resultado.monto_ajuste || 0).toFixed(2);
-    showMessageModal(`Ajuste registrado: ${esEntrada ? 'ajuste_entrada' : 'ajuste_salida'} por $${montoAjuste}.`);
-    cashAdjustmentModal.close();
+        const esEntrada = resultado.tipo === 'ajuste_entrada';
+        const tipoLabel = esEntrada ? 'Ajuste de entrada' : 'Ajuste de salida';
+        const montoAjuste = Money.toNumber(resultado.monto_ajuste || 0).toFixed(2);
+        showMessageModal(
+          resultado.refreshPending
+            ? `Ajuste confirmado: ${tipoLabel} por $${montoAjuste}. La vista de Caja no se actualizó; actualiza el estado y verifica el saldo antes de continuar.`
+            : `Ajuste registrado: ${tipoLabel} por $${montoAjuste}.`,
+          null,
+          { type: resultado.refreshPending ? 'warning' : 'success' }
+        );
+        cashAdjustmentModal.close();
+      }
+    });
   };
 
   const handleActionableError = (errorObj) => {
@@ -977,15 +1113,24 @@ export default function CajaPage() {
               <p>La caja permanece protegida. Conéctate o completa la recuperación administrativa antes de realizar operaciones de efectivo.</p>
             </div>
           )}
-          <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
-          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
           {showBusinessCashSummary && (
-            <CajaBusinessCashSummary adminOpenSessions={adminCashSessions} cajaActual={cajaActual} onReviewSession={(session) => setReviewCashSessionId(session.id)} isReadOnly={isCloudCashReadOnly} attentionSessionId={attentionSessionId} businessTimezone={businessTimezone} />
+            <CajaBusinessCashSummary
+              adminOpenSessions={adminCashSessions}
+              cajaActual={cajaActual}
+              currentStationId={aperturaPendiente?.cashStationId || aperturaPendiente?.localStationKey}
+              currentStationIdentityVerified={aperturaPendiente?.cashStationIdentityVerified}
+              onReviewSession={(session) => setReviewCashSessionId(session.id)}
+              isReadOnly={isCloudCashReadOnly}
+              attentionSessionId={attentionSessionId}
+              businessTimezone={businessTimezone}
+            />
           )}
-          <FinancialDiagnosticsPanel enabled={Boolean(isCloudCash)} />
+          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
+          <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
+          <FinancialDiagnosticsPanel enabled={Boolean(isCloudCash)} onFinancialIntentUpdated={handleFinancialIntentUpdated} />
           {showAdminAuditPanel && (
             <CajaStaffAuditPanel
-              key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+              key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
                 businessTimezone={businessTimezone}
               adminCashSessions={adminCashSessions}
               listCashSessionsForAudit={listCashSessionsForAudit}
@@ -1025,22 +1170,24 @@ export default function CajaPage() {
           isCloudCash={isCloudCash}
           isReadOnly={isCloudCashReadOnly}
         />
-        <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
-        <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
         {showBusinessCashSummary && (
           <CajaBusinessCashSummary
             businessTimezone={businessTimezone}
             adminOpenSessions={adminCashSessions}
             cajaActual={cajaActual}
+            currentStationId={aperturaPendiente?.cashStationId || aperturaPendiente?.localStationKey}
+            currentStationIdentityVerified={aperturaPendiente?.cashStationIdentityVerified}
             onReviewSession={(session) => setReviewCashSessionId(session.id)}
             isReadOnly={isCloudCashReadOnly}
             attentionSessionId={attentionSessionId}
           />
         )}
-        <FinancialDiagnosticsPanel enabled={Boolean(isCloudCash)} />
+        <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
+        <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
+        <FinancialDiagnosticsPanel enabled={Boolean(isCloudCash)} onFinancialIntentUpdated={handleFinancialIntentUpdated} />
         {showAdminAuditPanel && (
           <CajaStaffAuditPanel
-              key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+              key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
             businessTimezone={businessTimezone}
             adminCashSessions={adminCashSessions}
             listCashSessionsForAudit={listCashSessionsForAudit}
@@ -1076,6 +1223,21 @@ export default function CajaPage() {
         {networkUnavailable && (
           <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
         )}
+        {isCloudCashReadOnly && !networkUnavailable && (
+          <div className="ui-alert ui-alert--warning caja-readonly-notice" role="alert">
+            <strong>Caja en modo de solo consulta</strong>
+            <p>Los movimientos, la apertura y el cierre están bloqueados hasta confirmar el estado financiero. Puedes consultar el saldo, los movimientos y el historial. Revisa Diagnóstico financiero y sigue solo las acciones que estén habilitadas.</p>
+          </div>
+        )}
+        {cashMovementState === 'pending_receipt' && !cashEntryModal.isOpen && !cashExitModal.isOpen && !cashAdjustmentModal.isOpen && (
+          <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="alert">
+            <strong>Movimiento pendiente de verificación</strong>
+            <p>{CASH_MOVEMENT_PENDING_MESSAGE}</p>
+            <button type="button" className="ui-button ui-button--secondary" onClick={handleReviewPendingCashMovement}>
+              Revisar diagnóstico financiero
+            </button>
+          </div>
+        )}
         <CajaSectionTabs
           sections={cajaSections}
           activeSection={activeCajaSection}
@@ -1105,11 +1267,11 @@ export default function CajaPage() {
               porcentajeLiquidez={porcentajeLiquidez}
               lastSyncTime={lastSyncTime}
               lastActivity={lastActivity}
-              isActive={isActive}
               CAJA_CONFIG={CAJA_CONFIG}
               isBackupLoading={isBackupLoading}
               isCloudCash={isCloudCash}
               isReadOnly={isCloudCashReadOnly}
+              showReadOnlyStatus={false}
               cashActor={cashActor}
               onEditarFondoInicial={editInitialModal.open}
               onBackup={handleBackup}
@@ -1120,10 +1282,11 @@ export default function CajaPage() {
 
             <CajaActionsCard
               cajaActual={cajaActual}
-              estadoCaja={estadoCaja}
               isBackupLoading={isBackupLoading}
               isCloudCash={isCloudCash}
               isReadOnly={isCloudCashReadOnly}
+              showReadOnlyNotice={false}
+              isOperationLocked={cashMovementState !== 'idle'}
               cashActor={cashActor}
               readOnlyMessage={CLOUD_CASH_READ_ONLY_MESSAGE}
               onCorte={handlePrimaryCashClose}
@@ -1140,7 +1303,7 @@ export default function CajaPage() {
             />
 
             {isCloudCash && cashActor?.isStaff && (
-              <FinancialDiagnosticsPanel enabled />
+              <FinancialDiagnosticsPanel enabled onFinancialIntentUpdated={handleFinancialIntentUpdated} />
             )}
           </div>
         </div>
@@ -1198,7 +1361,7 @@ export default function CajaPage() {
                     <summary>Auditoría de cajas</summary>
                     {hasOpenedStaffAudit && (
                       <CajaStaffAuditPanel
-              key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+                        key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
                         businessTimezone={businessTimezone}
                         adminCashSessions={adminCashSessions}
                         listCashSessionsForAudit={listCashSessionsForAudit}
@@ -1209,7 +1372,7 @@ export default function CajaPage() {
                   </details>
                 )}
 
-                <FinancialDiagnosticsPanel enabled={Boolean(isCloudCash)} initiallyExpanded={false} />
+                <FinancialDiagnosticsPanel enabled={Boolean(isCloudCash)} initiallyExpanded={false} onFinancialIntentUpdated={handleFinancialIntentUpdated} />
               </div>
             )}
           </div>
@@ -1220,21 +1383,27 @@ export default function CajaPage() {
           onClose={editInitialModal.close}
           onSave={ajustarMontoInicial}
           currentAmount={cajaActual?.monto_inicial}
-          isDisabled={operationDisabled}
+          isDisabled={cashMovementDisabled}
         />
 
         <CashEntryModal
           show={cashEntryModal.isOpen}
           onClose={cashEntryModal.close}
           onSubmit={handleEntradaSubmit}
-          isDisabled={operationDisabled}
+          isDisabled={cashMovementDisabled}
+          operationMessage={cashMovementMessage}
+          operationMessageType={cashMovementMessageType}
+          onReviewFinancialStatus={handleReviewPendingCashMovement}
         />
 
         <CashExitModal
           show={cashExitModal.isOpen}
           onClose={cashExitModal.close}
           onSubmit={handleSalidaSubmit}
-          isDisabled={operationDisabled}
+          isDisabled={cashMovementDisabled}
+          operationMessage={cashMovementMessage}
+          operationMessageType={cashMovementMessageType}
+          onReviewFinancialStatus={handleReviewPendingCashMovement}
         />
 
         <CashAdjustmentModal
@@ -1242,7 +1411,10 @@ export default function CajaPage() {
           onClose={cashAdjustmentModal.close}
           onConfirm={handleAjusteSubmit}
           totalTeorico={totalTeorico}
-          isDisabled={operationDisabled}
+          isDisabled={cashMovementDisabled}
+          operationMessage={cashMovementMessage}
+          operationMessageType={cashMovementMessageType}
+          onReviewFinancialStatus={handleReviewPendingCashMovement}
         />
 
         <AuditModal

@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowUpFromLine, X } from 'lucide-react';
 import { useConfirmDiscard } from '../../../hooks/useConfirmDiscard';
 
-const CashExitModal = ({ show, onClose, onSubmit, isDisabled = false }) => {
+const CashExitModal = ({
+  show, onClose, onSubmit, isDisabled = false,
+  operationMessage = '', operationMessageType = 'error', onReviewFinancialStatus = null
+}) => {
   const [monto, setMonto] = useState('');
   const [concepto, setConcepto] = useState('');
   const requestClose = useConfirmDiscard({
@@ -63,6 +66,19 @@ const CashExitModal = ({ show, onClose, onSubmit, isDisabled = false }) => {
             <AlertTriangle size={18} aria-hidden="true" />
             <p>La salida debe estar justificada y quedará registrada en el historial del turno.</p>
           </div>
+          {operationMessage && (
+            <div className="caja-modal__notice caja-modal__notice--warning" role={operationMessageType === 'pending' ? 'alert' : 'status'}>
+              <AlertTriangle size={18} aria-hidden="true" />
+              <div>
+                <p>{operationMessage}</p>
+                {operationMessageType === 'pending' && onReviewFinancialStatus && (
+                  <button type="button" className="ui-button ui-button--secondary" onClick={onReviewFinancialStatus}>
+                    Revisar diagnóstico financiero
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <form onSubmit={onSubmit}>
             <div className="caja-modal__field">

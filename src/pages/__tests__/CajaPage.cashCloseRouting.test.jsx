@@ -15,9 +15,15 @@ const fixtures = vi.hoisted(() => ({
 }));
 
 vi.mock('../../hooks/useCaja', () => ({ useCaja: () => fixtures.hookState }));
-vi.mock('../../hooks/useModal', () => ({
-  useModal: () => ({ isOpen: false, open: vi.fn(), close: vi.fn() })
-}));
+vi.mock('../../hooks/useModal', async () => {
+  const React = await import('react');
+  return {
+    useModal: () => {
+      const [isOpen, setIsOpen] = React.useState(false);
+      return { isOpen, open: () => setIsOpen(true), close: () => setIsOpen(false) };
+    }
+  };
+});
 vi.mock('../../hooks/useRecentActivity', () => ({
   useRecentActivity: () => ({ lastActivity: null, isActive: true })
 }));
@@ -73,15 +79,48 @@ vi.mock('../../components/common/AuditModal', () => ({
 
 vi.mock('../../components/caja/modals', () => ({
   EditInitialModal: () => null,
-  CashAdjustmentModal: () => null,
-  CashEntryModal: () => null,
-  CashExitModal: () => null,
+  CashAdjustmentModal: ({ show, onConfirm, isDisabled, operationMessage, operationMessageType, onReviewFinancialStatus }) => show ? (
+    <div role="dialog" aria-label="Ajuste de caja">
+      {operationMessage && <p role={operationMessageType === 'pending' ? 'alert' : 'status'}>{operationMessage}</p>}
+      {operationMessageType === 'pending' && <button type="button" onClick={onReviewFinancialStatus}>Revisar diagnóstico financiero</button>}
+      <button type="button" disabled={isDisabled} onClick={() => onConfirm('125', 'Conteo de prueba')}>Enviar ajuste</button>
+    </div>
+  ) : null,
+  CashEntryModal: ({ show, onSubmit, isDisabled, operationMessage, operationMessageType, onReviewFinancialStatus }) => show ? (
+    <div role="dialog" aria-label="Registrar entrada">
+      <form aria-label="Formulario de entrada" onSubmit={onSubmit}>
+        <input name="entrada-monto-input" aria-label="Monto de entrada" defaultValue="25" />
+        <input name="entrada-concepto-input" aria-label="Concepto de entrada" defaultValue="Cambio" />
+        {operationMessage && <p role={operationMessageType === 'pending' ? 'alert' : 'status'}>{operationMessage}</p>}
+        {operationMessageType === 'pending' && <button type="button" onClick={onReviewFinancialStatus}>Revisar diagnóstico financiero</button>}
+        <button type="submit" disabled={isDisabled}>Guardar entrada</button>
+      </form>
+    </div>
+  ) : null,
+  CashExitModal: ({ show, onSubmit, isDisabled, operationMessage, operationMessageType, onReviewFinancialStatus }) => show ? (
+    <div role="dialog" aria-label="Registrar salida">
+      <form aria-label="Formulario de salida" onSubmit={onSubmit}>
+        <input name="salida-monto-input" aria-label="Monto de salida" defaultValue="25" />
+        <input name="salida-concepto-input" aria-label="Concepto de salida" defaultValue="Gasto" />
+        {operationMessage && <p role={operationMessageType === 'pending' ? 'alert' : 'status'}>{operationMessage}</p>}
+        {operationMessageType === 'pending' && <button type="button" onClick={onReviewFinancialStatus}>Revisar diagnóstico financiero</button>}
+        <button type="submit" disabled={isDisabled}>Registrar salida</button>
+      </form>
+    </div>
+  ) : null,
   ResumenEstadisticoModal: () => null
 }));
 
 vi.mock('../../components/caja/sections', () => ({
   CajaStatusCard: () => null,
-  CajaActionsCard: ({ onCorte }) => <button type="button" onClick={onCorte}>Corte de caja</button>,
+  CajaActionsCard: ({ onCorte, onEntrada, onSalida, onAjuste, isOperationLocked }) => (
+    <div>
+      <button type="button" onClick={onCorte} disabled={isOperationLocked}>Corte de caja</button>
+      <button type="button" onClick={onEntrada} disabled={isOperationLocked}>Abrir entrada</button>
+      <button type="button" onClick={onSalida} disabled={isOperationLocked}>Abrir salida</button>
+      <button type="button" onClick={onAjuste} disabled={isOperationLocked}>Abrir ajuste</button>
+    </div>
+  ),
   CajaMovementsList: () => null,
   CajaHistoryList: () => null,
   CajaStaffAuditPanel: ({ onReviewSession }) => (
@@ -121,6 +160,12 @@ const renderCajaPage = (initialEntry = '/caja') => render(
     </Routes>
   </MemoryRouter>
 );
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+};
 
 const makeHookState = ({
   actorKey = 'admin:stable-admin',
@@ -189,6 +234,195 @@ afterEach(() => {
 });
 
 describe('CajaPage cash close routing', () => {
+
+  it('sends one entry for repeated clicks while its response is delayed', async () => {
+    const response = deferred();
+    fixtures.hookState.registrarMovimiento.mockReturnValue(response.promise);
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+
+    const submit = screen.getByRole('button', { name: 'Guardar entrada' });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
+    expect(submit).toBeDisabled();
+    expect(screen.getByRole('dialog', { name: 'Registrar entrada' })).toBeInTheDocument();
+
+    await act(async () => response.resolve(true));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
+  });
+
+  it('sends one exit for repeated Enter submissions while its response is delayed', async () => {
+    const response = deferred();
+    fixtures.hookState.registrarMovimiento.mockReturnValue(response.promise);
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir salida' }));
+
+    const form = screen.getByRole('form', { name: 'Formulario de salida' });
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Registrar salida' })).toBeDisabled();
+    expect(screen.getByRole('dialog', { name: 'Registrar salida' })).toBeInTheDocument();
+
+    await act(async () => response.resolve(true));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar salida' })).not.toBeInTheDocument());
+  });
+
+  it('sends one adjustment for repeated clicks while its response is delayed', async () => {
+    const response = deferred();
+    fixtures.hookState.registrarAjusteCaja.mockReturnValue(response.promise);
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir ajuste' }));
+
+    const submit = screen.getByRole('button', { name: 'Enviar ajuste' });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+
+    expect(fixtures.hookState.registrarAjusteCaja).toHaveBeenCalledTimes(1);
+    expect(submit).toBeDisabled();
+    expect(screen.getByRole('dialog', { name: 'Ajuste de caja' })).toBeInTheDocument();
+
+    await act(async () => response.resolve({
+      success: true, noChange: false, tipo: 'ajuste_entrada', monto_ajuste: '25'
+    }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Ajuste de caja' })).not.toBeInTheDocument());
+  });
+
+  it('keeps a definitive rejection editable and retries a corrected entry with a new key', async () => {
+    fixtures.hookState.registrarMovimiento
+      .mockResolvedValueOnce({ success: false, message: 'Entrada rechazada.' })
+      .mockResolvedValueOnce({ success: true });
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar entrada' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Entrada rechazada.');
+    expect(screen.getByRole('button', { name: 'Guardar entrada' })).toBeEnabled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Monto de entrada' }), { target: { value: '30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar entrada' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
+
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenNthCalledWith(1, 'entrada', '25', 'Cambio', {
+      idempotencyKey: expect.any(String)
+    });
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenNthCalledWith(2, 'entrada', '30', 'Cambio', {
+      idempotencyKey: expect.any(String)
+    });
+    expect(fixtures.hookState.registrarMovimiento.mock.calls[0][3].idempotencyKey)
+      .not.toBe(fixtures.hookState.registrarMovimiento.mock.calls[1][3].idempotencyKey);
+  });
+
+  it('keeps an ambiguous entry locked until the existing financial diagnostic confirms it', async () => {
+    fixtures.hookState.registrarMovimiento.mockResolvedValue({
+      success: false,
+      isFinancialOperationAmbiguous: true,
+      financialStatus: 'PENDING_RECEIPT',
+      financialIntentId: 'financial:v1:ambiguous-entry'
+    });
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    const form = screen.getByRole('form', { name: 'Formulario de entrada' });
+    fireEvent.submit(form);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('No la vuelvas a enviar');
+    expect(screen.getByRole('button', { name: 'Guardar entrada' })).toBeDisabled();
+    fireEvent.submit(form);
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar diagnóstico financiero' }));
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
+    expect(screen.getByText('Movimiento pendiente de verificación')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled();
+  });
+
+  it('keeps a confirmed entry locked when its local projection still needs recovery', async () => {
+    fixtures.hookState.registrarMovimiento.mockResolvedValue({
+      success: true,
+      syncPending: true,
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'FAILED',
+      financialIntentId: 'financial:v1:confirmed-entry'
+    });
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar entrada' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('El movimiento se confirmó');
+    expect(screen.getByRole('button', { name: 'Guardar entrada' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar diagnóstico financiero' }));
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abrir entrada' })).toBeDisabled();
+    fireEvent.keyDown(window, { key: 'S', ctrlKey: true, shiftKey: true });
+    expect(screen.queryByRole('dialog', { name: 'Registrar salida' })).not.toBeInTheDocument();
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a confirmed adjustment locked when its local projection needs recovery', async () => {
+    fixtures.hookState.registrarAjusteCaja.mockResolvedValue({
+      success: true,
+      noChange: false,
+      tipo: 'ajuste_entrada',
+      monto_ajuste: '25',
+      syncPending: true,
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'FAILED',
+      response: { financialIntentId: 'financial:v1:confirmed-adjustment' }
+    });
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir ajuste' }));
+
+    const submit = screen.getByRole('button', { name: 'Enviar ajuste' });
+    fireEvent.click(submit);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('El movimiento se confirmó');
+    expect(submit).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
+    expect(fixtures.hookState.registrarAjusteCaja).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns after a confirmed movement refresh failure and permits a later separate operation', async () => {
+    fixtures.hookState.registrarMovimiento
+      .mockResolvedValueOnce({ success: true, refreshPending: true })
+      .mockResolvedValueOnce({ success: true });
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar entrada' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
+    expect(fixtures.showMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Entrada confirmada'),
+      null,
+      expect.objectContaining({ type: 'warning' })
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar entrada' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows two independent movements with the same amount and concept using distinct keys', async () => {
+    fixtures.hookState.registrarMovimiento.mockResolvedValue({ success: true });
+    renderCajaPage();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar entrada' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar entrada' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
+
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(2);
+    expect(fixtures.hookState.registrarMovimiento.mock.calls.map(([type, amount, concept]) => [type, amount, concept]))
+      .toEqual([['entrada', '25', 'Cambio'], ['entrada', '25', 'Cambio']]);
+    expect(fixtures.hookState.registrarMovimiento.mock.calls[0][3].idempotencyKey)
+      .not.toBe(fixtures.hookState.registrarMovimiento.mock.calls[1][3].idempotencyKey);
+  });
 
   it('muestra un solo aviso de conexión accesible en vez de duplicar el encabezado técnico', () => {
     fixtures.hookState = {

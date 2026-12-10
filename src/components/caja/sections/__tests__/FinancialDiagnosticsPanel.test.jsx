@@ -201,6 +201,28 @@ describe('FinancialDiagnosticsPanel', () => {
     expect(fixtures.getDiagnostic).toHaveBeenCalledWith({ intentId: CORRELATION_ID });
   });
 
+  it('shows operational guidance in the list and returns only verified statuses after a safe action', async () => {
+    const row = pendingDiagnostic();
+    const onFinancialIntentUpdated = vi.fn();
+    fixtures.list.mockResolvedValue([row]);
+    fixtures.summary.mockResolvedValue(attentionSummary());
+    fixtures.getDiagnostic.mockResolvedValue(diagnostic({
+      financialStatus: 'COMPLETED', projectionStatus: 'APPLIED'
+    }));
+    render(<FinancialDiagnosticsPanel enabled onFinancialIntentUpdated={onFinancialIntentUpdated} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Revisar detalles' }));
+    expect(await screen.findByText(/El recibo sigue pendiente\. Consulta su estado/)).toBeVisible();
+    expect(screen.queryByText(/Financiero: PENDING_RECEIPT/)).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar recibo' }));
+
+    await waitFor(() => expect(onFinancialIntentUpdated).toHaveBeenCalledWith({
+      intentId: CORRELATION_ID,
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'APPLIED'
+    }));
+  });
+
   it('explains a processing receipt without authorizing another financial send', async () => {
     fixtures.receipt.mockResolvedValue({ outcome: 'receipt_processing' });
     await renderDiagnostic(pendingDiagnostic());
