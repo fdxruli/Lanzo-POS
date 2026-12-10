@@ -356,6 +356,15 @@ try {
     commercialContinuationEnabled: false
   });
   record('protected-review-read-from-another-admin-device', { status: 'PASS', sameTenant: true, noMutation: true });
+  const reservedAuthProbe = await setup(fixture(15, 'reserved-auth-probe'), 'reserved');
+  const reservedAuthProbeBefore = await originalOrder(reservedAuthProbe);
+  const reservedAuthProbeEffects = await counts(reservedAuthProbe);
+  assert.equal((await protect(reservedAuthProbe, B)).code, 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
+  assert.equal((await protect(reservedAuthProbe, foreign)).code, 'ECOMMERCE_ORDER_NOT_FOUND');
+  assert.equal((await protect(reservedAuthProbe, A, uid(99))).code, 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
+  assert.deepEqual(await originalOrder(reservedAuthProbe), reservedAuthProbeBefore);
+  assert.deepEqual(await counts(reservedAuthProbe), reservedAuthProbeEffects);
+  record('live-reserved-review-authorization-fence', { status: 'PASS', wrongDevice: true, wrongTenant: true, wrongToken: true, noMutation: true });
   const expiredCrossDevice = await setup(fixture(14, 'expired-cross-device'), 'idle');
   await expire(expiredCrossDevice);
   const expiredHoldOrderBefore = await originalOrder(expiredCrossDevice);
@@ -368,9 +377,14 @@ try {
   assert.equal((await readReview(expiredCrossDevice, A)).generation, protectedExpired.generation);
   record('expired-claim-cross-device-admin-hold', { status: 'PASS', noNewClaim: true, noFinancialEffects: true });
   await verifyAuth(foreign,foreignTenant,uid(83),'admin:'+uid(84));
-  assert.equal((await protect(reserved, B)).code, 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
-  assert.equal((await protect(reserved, foreign)).code, 'ECOMMERCE_ORDER_NOT_FOUND');
-  assert.equal((await protect(reserved, A, uid(99))).code, 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
+  const rediscoveredReserved = await protect(reserved, B);
+  assert.equal(rediscoveredReserved.success, true, JSON.stringify(rediscoveredReserved));
+  assert.equal(rediscoveredReserved.changed, false);
+  assert.equal(rediscoveredReserved.idempotent, true);
+  assert.equal(rediscoveredReserved.generation, protectedReserved.generation);
+  assert.deepEqual(await originalOrder(reserved), reservedBefore);
+  assert.deepEqual(await counts(reserved), reservedEffects);
+  record('protected-review-idempotent-cross-device-read', { status: 'PASS', sameGeneration: true, noMutation: true });
   // Effective admin authentication requires exactly one active owner. Rotate
   // owners only in this disposable test, to verify a different actor on the
   // original device with the same claim type and token. Restore before races.
