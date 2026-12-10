@@ -28,7 +28,6 @@ import {
   getEcommerceClaimIdentity,
   getEcommercePosConversionRemoteState,
   recoverEcommercePosConversion,
-  reviewCloudEcommerceParking,
   retryEcommerceConversionConfirmation,
   updateEcommerceConversionState
 } from '../../services/ecommerce/ecommercePosConversionService';
@@ -377,7 +376,7 @@ export default function EcommercePosConversionPanel({
     let cancelled = false;
     setParkingEligibility(null);
     if (parkingCandidate) {
-      void reviewCloudEcommerceParking({ orderId, attemptId: parkingAttempt }).then(result => {
+      void import('../../services/ecommerce/ecommerceCloudReviewParking').then(({ reviewCloudEcommerceParking }) => reviewCloudEcommerceParking({ orderId, attemptId: parkingAttempt })).catch(() => ({ success: false })).then(result => {
         if (!cancelled) setParkingEligibility({ ...result, orderId, attemptId: parkingAttempt });
       });
     }
@@ -389,11 +388,15 @@ export default function EcommercePosConversionPanel({
       || parkingEligibility.orderId !== orderId || parkingEligibility.attemptId !== parkingAttempt) return;
     setDraftAction('park_review');
     try {
+      const { reviewCloudEcommerceParking } = await import('../../services/ecommerce/ecommerceCloudReviewParking');
       const result = await reviewCloudEcommerceParking({ orderId, attemptId: parkingAttempt, inspectOnly: false });
       if (!result.success) {
         setParkingEligibility(null);
         showMessageModal('No se pudo acreditar el apartamiento. El pedido sigue protegido (' + result.code + ').', null, { type: 'warning' });
       }
+    } catch {
+      setParkingEligibility(null);
+      showMessageModal('No se pudo verificar el apartamiento. El pedido sigue protegido.', null, { type: 'warning' });
     } finally { setDraftAction(null); }
   };
 

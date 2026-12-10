@@ -52,6 +52,11 @@ vi.mock('../../../services/db/dexie', () => {
     where: vi.fn((field) => ({
       equals: vi.fn((value) => ({
         toArray: vi.fn(async () => Array.from(dbState.sales.values()).filter((sale) => sale?.[field] === value))
+      })),
+      anyOf: vi.fn((...values) => ({
+        filter: vi.fn(predicate => ({
+          toArray: vi.fn(async () => Array.from(dbState.sales.values()).filter(sale => values.includes(sale?.[field]) && predicate(sale)))
+        }))
       }))
     }))
   };

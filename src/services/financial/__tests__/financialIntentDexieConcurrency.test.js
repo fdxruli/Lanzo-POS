@@ -107,7 +107,8 @@ vi.mock('../../supabase', () => ({
 }));
 
 import { createActorRuntimeController } from '../../auth/actorRuntimeController';
-import { checkoutIntentsForOrder, parkCloudEcommerceReview, isParkedCloudEcommerceReview, countCommercialOrders } from '../checkoutAttemptRecovery';
+import { checkoutIntentsForOrder, isParkedCloudEcommerceReview, countCommercialOrders } from '../checkoutAttemptRecovery';
+import { parkCloudEcommerceReview } from '../cloudEcommerceReviewParking';
 import { recoverFinancialIntent } from '../financialIntentRecovery';
 import {
   FINANCIAL_INTENT_STATUS,

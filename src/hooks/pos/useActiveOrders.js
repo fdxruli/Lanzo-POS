@@ -1553,7 +1553,6 @@ export const useActiveOrders = create(
         if (nextCurrentOrderId) {
           get().switchOrder(nextCurrentOrderId);
         }
-        if (countCommercialOrders(ordersMap) === 0) get().createOrder();
       } catch (error) {
         if (String(error?.code || '').startsWith('ACTOR_')) throw error;
         console.error('Error cargando órdenes abiertas de BD:', error);
