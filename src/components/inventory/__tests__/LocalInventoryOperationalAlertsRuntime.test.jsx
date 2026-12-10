@@ -101,6 +101,7 @@ describe('LocalInventoryOperationalAlertsRuntime', () => {
     });
 
     expect(runtimeMocks.refresh).toHaveBeenCalledTimes(1);
+    expect(runtimeMocks.refresh).toHaveBeenCalledWith({ invalidate: true });
   });
 
   it('refreshes once when returning to foreground', async () => {

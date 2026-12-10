@@ -9,6 +9,7 @@ import { getPharmacyClassification, isSpecialPharmacyProduct } from '../../utils
 import { isBatchArchived } from '../products/batchStatus';
 import { PRODUCT_CLOUD_SYNC_BADGE_STATUS, resolveProductCloudSyncBadge } from '../products/productConstants';
 import { canAddInventoryEntry, hasInventoryRecipe } from './inventoryEntryEligibility';
+import { notifyProductsChanged } from '../products/productEvents';
 import { FAR_COST_AUTHORITY, resolvePharmacyReceiptCost, derivePharmacyLotAuthority } from './pharmacyCostAuthority';
 import {
   actorOriginFromHandle,
@@ -174,7 +175,7 @@ export const addInventoryEntry = async ({
   assertInventoryMutationCurrent(actorHandle);
   if (!db.isOpen()) await db.open();
 
-  return db.transaction('rw', [
+  const committedResult = await db.transaction('rw', [
     db.table(STORES.MENU), db.table(STORES.PRODUCT_BATCHES), db.table(STORES.LABORATORIES),
     db.table(STORES.INVENTORY_EVENTS), db.table(POS_SYNC_STORES.OUTBOX)
   ], async () => {
@@ -448,6 +449,18 @@ export const addInventoryEntry = async ({
     }
     return result;
   });
+
+  // Local authority has committed stock; Cloud receipts keep their existing ACK path.
+  if (localOnly && committedResult?.success && !committedResult.duplicate) {
+    let current = false;
+    try {
+      current = assertInventoryMutationCurrent(actorHandle);
+    } catch {
+      // Do not notify the new tenant or report an already committed receipt as failed.
+    }
+    if (current) notifyProductsChanged({ source: 'inventoryEntryService.localReceipt', productId });
+  }
+  return committedResult;
 };
 
 // Read-only inspection. Local-only receipts lack a Cloud actor-bound outbox row

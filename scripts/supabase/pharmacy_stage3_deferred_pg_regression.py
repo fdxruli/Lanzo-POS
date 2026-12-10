@@ -158,6 +158,18 @@ try:
      assert old_result.returncode==0 and 'true' in old_result.stdout, old_result.stderr
      old_sql="SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id)::text FROM public.pos_sale_items i WHERE sale_id='far-cost-historical'"
      old_item=scalar(old_sql)
+     # FAR-COST-AUTHORITY-01 uses the tenant-aware expiry overload from CAD.
+     # This older financial fixture predates the timezone column and that overload.
+     # Install only the real prerequisite definitions/ACLs; the rest of CAD patches
+     # a different historical baseline and must not be replayed on this snapshot.
+     sql("ALTER TABLE public.business_profiles ADD COLUMN IF NOT EXISTS timezone text;")
+     cad_migration = Path('supabase/migrations/20261207232757_20261207120000_cad_reliability_01.sql').read_text()
+     cad_helpers = cad_migration[
+         cad_migration.index('create or replace function private.pos_cad_business_timezone('):
+         cad_migration.index('do $verify_shelf_life_helpers$')
+     ]
+     sql(cad_helpers)
+     assert scalar("SELECT to_regprocedure('private.is_pos_batch_expired_for_sale(timestamptz,uuid)') IS NOT NULL") == 't'
      sql(Path('supabase/migrations/20261208234500_far_cost_authority_01.sql').read_text())
      assert scalar(old_sql)==old_item
      # Use complete public financial receipts, not merely the persisted item.
@@ -189,7 +201,19 @@ try:
       assert first['items'][0]['metadata']['farCostLineAuthorityV1']==item['metadata']['farCostLineAuthorityV1'], first
       movement=first['inventory_movements'][0]
       assert movement.get('total_cost')==expected, movement
-      assert movement['metadata']['inventory_component']['unit_cost']==item['unit_cost'], movement
+      # The movement serializer recursively strips JSON nulls. Verify the
+      # persisted financial value and the public representation separately.
+      stored_movement=json.loads(scalar("SELECT jsonb_build_object('unit_cost',m.unit_cost,'total_cost',m.total_cost,'component',m.metadata->'inventory_component','authority',m.metadata->'farCostAuthorityV1','serialized',private.pos_inventory_movement_to_jsonb(m)) FROM public.pos_inventory_movements m WHERE m.license_id="+lit(L)+" AND m.id="+lit(movement['id'])))
+      assert stored_movement['unit_cost']==item['unit_cost'] and stored_movement['total_cost']==expected, stored_movement
+      assert stored_movement['component']['unit_cost']==item['unit_cost'], stored_movement
+      assert stored_movement['authority']['state']==('unknown' if expected is None else 'zero_confirmed' if expected==0 else 'positive'), stored_movement
+      assert stored_movement['authority']['unitCost']==item['unit_cost'], stored_movement
+      component=movement['metadata']['inventory_component']
+      assert component==stored_movement['serialized']['metadata']['inventory_component'], movement
+      if expected is None:
+       assert 'unit_cost' not in component and 'unit_cost' not in movement and 'total_cost' not in movement, movement
+      else:
+       assert component['unit_cost']==item['unit_cost'] and movement['unit_cost']==item['unit_cost'], movement
       before=state(req['sale']['id'],'far-cost-real')
       replay=response_json(call(req,full_response=True))
       assert replay['items']==first['items'] and state(req['sale']['id'],'far-cost-real')==before, replay

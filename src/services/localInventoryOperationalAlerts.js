@@ -367,46 +367,57 @@ const applyStoredSeenState = (snapshot) => {
 
 export const refreshLocalInventoryOperationalAlertsSnapshot = ({
   querySnapshot = queryLocalInventoryOperationalSnapshot,
-  queryOptions
+  queryOptions,
+  invalidate = false
 } = {}) => {
-  if (refreshRequest) return refreshRequest;
+  if (refreshRequest) {
+    if (invalidate) refreshRequest.invalidated = true;
+    return refreshRequest.promise;
+  }
 
   const generation = runtimeGeneration;
+  const request = { invalidated: false, promise: null };
+  request.promise = Promise.resolve().then(async () => {
+    try {
+      while (generation === runtimeGeneration) {
+        // Changes before the scan starts coalesce; changes during it need a fresh scan.
+        request.invalidated = false;
+        let snapshot;
+        try {
+          snapshot = await querySnapshot(queryOptions);
+          if (generation !== runtimeGeneration) return currentSnapshot;
+          if (request.invalidated) continue;
+          snapshot = applyStoredSeenState(snapshot);
+        } catch (error) {
+          if (generation !== runtimeGeneration) return currentSnapshot;
+          if (request.invalidated) continue;
+          snapshot = {
+            ...EMPTY_LOCAL_INVENTORY_OPERATIONAL_SNAPSHOT,
+            status: 'error',
+            loading: false,
+            error: error?.message || 'LOCAL_INVENTORY_OPERATIONAL_ALERTS_FAILED',
+            updatedAt: new Date().toISOString()
+          };
+        }
+        if (generation !== runtimeGeneration) return currentSnapshot;
+        if (request.invalidated) continue;
+        publishSnapshot(snapshot);
+        if (!request.invalidated) return currentSnapshot;
+      }
+      return currentSnapshot;
+    } finally {
+      if (refreshRequest === request) refreshRequest = null;
+    }
+  });
 
+  refreshRequest = request;
   publishSnapshot({
     ...currentSnapshot,
     status: 'loading',
     loading: true,
     error: null
   });
-
-  const request = Promise.resolve()
-    .then(() => querySnapshot(queryOptions))
-    .then((snapshot) => {
-      if (generation !== runtimeGeneration) return currentSnapshot;
-      const nextSnapshot = applyStoredSeenState(snapshot);
-      if (generation !== runtimeGeneration) return currentSnapshot;
-      publishSnapshot(nextSnapshot);
-      return nextSnapshot;
-    })
-    .catch((error) => {
-      if (generation !== runtimeGeneration) return currentSnapshot;
-      const nextSnapshot = {
-        ...EMPTY_LOCAL_INVENTORY_OPERATIONAL_SNAPSHOT,
-        status: 'error',
-        loading: false,
-        error: error?.message || 'LOCAL_INVENTORY_OPERATIONAL_ALERTS_FAILED',
-        updatedAt: new Date().toISOString()
-      };
-      publishSnapshot(nextSnapshot);
-      return nextSnapshot;
-    })
-    .finally(() => {
-      if (refreshRequest === request) refreshRequest = null;
-    });
-
-  refreshRequest = request;
-  return request;
+  return request.promise;
 };
 
 export const markCurrentLocalInventoryOperationalAlertsSeen = (

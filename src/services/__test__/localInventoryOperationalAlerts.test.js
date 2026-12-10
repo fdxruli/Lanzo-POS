@@ -405,6 +405,39 @@ describe('shared runtime request protection', () => {
     expect(getLocalInventoryOperationalAlertsSnapshot().status).toBe('ready');
   });
 
+  it('coalesces inventory invalidations into a trailing scan with current alerts', async () => {
+    let resolveFirst;
+    const stale = identify({ productId: 'restocked', type: 'out_of_stock', severity: 'critical' });
+    const fresh = identify({ productId: 'restocked', type: 'low_stock', severity: 'warning' });
+    const querySnapshot = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(readySnapshot([fresh]));
+    const first = refreshLocalInventoryOperationalAlertsSnapshot({ querySnapshot });
+    await Promise.resolve();
+    expect(refreshLocalInventoryOperationalAlertsSnapshot({ invalidate: true })).toBe(first);
+    expect(refreshLocalInventoryOperationalAlertsSnapshot({ invalidate: true })).toBe(first);
+    resolveFirst(readySnapshot([stale]));
+    await first;
+    expect(querySnapshot).toHaveBeenCalledTimes(2);
+    expect(getLocalInventoryOperationalAlertsSnapshot().alerts).toEqual([
+      expect.objectContaining({ productId: 'restocked', type: 'low_stock' })
+    ]);
+  });
+
+  it('retries an invalidated failed scan and settles with the next result', async () => {
+    let rejectFirst;
+    const querySnapshot = vi.fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce(readySnapshot([]));
+    const first = refreshLocalInventoryOperationalAlertsSnapshot({ querySnapshot });
+    await Promise.resolve();
+    refreshLocalInventoryOperationalAlertsSnapshot({ invalidate: true });
+    rejectFirst(new Error('old scan failed'));
+    await first;
+    expect(querySnapshot).toHaveBeenCalledTimes(2);
+    expect(getLocalInventoryOperationalAlertsSnapshot().status).toBe('ready');
+  });
+
   it('does not publish a stale scan after runtime reset/tenant handoff', async () => {
     let resolveOld;
     const oldQuery = vi.fn(() => new Promise((resolve) => {
@@ -415,6 +448,8 @@ describe('shared runtime request protection', () => {
       querySnapshot: oldQuery
     });
 
+    await Promise.resolve();
+    refreshLocalInventoryOperationalAlertsSnapshot({ invalidate: true });
     resetLocalInventoryOperationalAlertsRuntime();
 
     const freshAlert = identify({
@@ -428,6 +463,7 @@ describe('shared runtime request protection', () => {
 
     resolveOld(readySnapshot([]));
     await oldRequest;
+    expect(oldQuery).toHaveBeenCalledTimes(1);
 
     expect(getLocalInventoryOperationalAlertsSnapshot().alerts).toEqual([
       expect.objectContaining({ productId: 'fresh' })
