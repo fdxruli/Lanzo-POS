@@ -209,7 +209,7 @@ describe('POS search against the operational IndexedDB and store', () => {
     });
   });
 
-
+  it('reports an aborted IndexedDB query and restores the current catalog immediately on clear', async () => {
     const { result } = renderHook(() => usePosSearch({ debounceMs: 10 }));
     await waitForSearch(() => expect(ids(result)).toEqual(['pilas', 'para']));
 
