@@ -30,7 +30,11 @@ import {
 import { buildEcommerceCheckoutSnapshot } from '../../../../src/services/ecommerce/ecommercePosCheckoutConversion';
 import { canPrepareEcommercePosDraft, getEcommercePosContextIdentity } from '../../../../src/services/ecommerce/ecommercePosDraftService';
 import { buildEcommerceCheckoutDiagnostic, getEcommerceCheckoutAuthority, getRemoteOwnershipFailureMessage } from '../../../../src/services/ecommerce/ecommercePosOwnershipDiagnostics';
-import { countCommercialOrders } from '../../../../src/services/financial/checkoutAttemptRecovery';
+import {
+  countCommercialOrders,
+  isCommerciallyParkedCheckout,
+  isEmptyUncommittedCommercialCart
+} from '../../../../src/services/financial/checkoutAttemptRecovery';
 
 const licenseKey = 'lab-license-a';
 const tenantId = '00000000-0000-0000-0000-000000000001';
@@ -209,14 +213,14 @@ const safeOrder = (order) => order ? ({
 async function readEvidence() {
   const sales = db.table(STORES.SALES);
   const financialIntents = db.table(STORES.FINANCIAL_INTENTS);
-  const { activeOrder, durable, intents } = await db.transaction('r', sales, financialIntents, async () => {
+  const { activeOrder, activeOrders, durable, intents } = await db.transaction('r', sales, financialIntents, async () => {
     const state = useActiveOrders.getState();
     const activeOrder = state.activeOrders.get(state.currentOrderId) || null;
     const [durable, intents] = await Promise.all([
       activeOrder?.id ? sales.get(activeOrder.id) : null,
       financialIntents.toArray()
     ]);
-    return { activeOrder, durable, intents };
+    return { activeOrder, activeOrders: new Map(state.activeOrders), durable, intents };
   });
   const relevant = intents.filter((intent) => (
     String(intent.requestPayload?.sale?.ecommerce_order_id || '').startsWith('ef000000-0000-4000-8000-00000000012')
@@ -252,9 +256,31 @@ async function readEvidence() {
     cashChecks: globalThis.__loyR3CashChecks || [],
     cashErrors: globalThis.__loyR3CashErrors || [],
     activeOrder: safeOrder(activeOrder),
+    activeOrders: Array.from(activeOrders.values()).map((order) => ({
+      id: order.id,
+      origin: order.origin ?? null,
+      isSaved: order.isSaved ?? null,
+      itemCount: Array.isArray(order.items) ? order.items.length : null,
+      total: order.total ?? null,
+      hasCustomer: Boolean(order.customer?.id),
+      hasTable: Boolean(order.tableData),
+      orderType: order.orderType ?? null,
+      status: order.status ?? null,
+      checkoutDraft: order.checkoutDraft === true,
+      isLockedForCheckout: order.isLockedForCheckout === true,
+      hasFolio: Boolean(order.folio),
+      hasCheckoutAttempt: Boolean(order.checkoutAttemptId),
+      ecommerceOrderId: order.ecommerceOrderId ?? null,
+      ecommerceCloudAuthorityState: order.ecommerceCloudAuthorityState ?? null,
+      checkoutFinancialIntentId: order.checkoutFinancialIntentId ?? null,
+      checkoutParkedAttemptId: order.checkoutParkedAttemptId ?? null,
+      isEmptyPlaceholder: isEmptyUncommittedCommercialCart(order),
+      isParked: isCommerciallyParkedCheckout(order)
+    })),
+    selectedEcommerceOrderId: useAppStore.getState().selectedEcommerceOrder?.id || null,
     durableOrder: durable ? safeOrder(durable) : null,
-    commercialOrderCount: countCommercialOrders(useActiveOrders.getState().activeOrders),
-    parkedReviews: Array.from(useActiveOrders.getState().activeOrders.values())
+    commercialOrderCount: countCommercialOrders(activeOrders),
+    parkedReviews: Array.from(activeOrders.values())
       .filter((order) => order?.ecommerceFinancialReviewState === 'review_protected')
       .map(safeOrder),
     intents: relevant,
