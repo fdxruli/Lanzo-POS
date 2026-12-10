@@ -1452,6 +1452,11 @@ try {
     'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id='${finalizeOrderId}'))::text` ]));
   assert.equal(Number(pendingState.sale), 1);
   assert.equal(pendingState.conversion, 'reserved');
+  const dismissReceipt = page.getByRole('button', { name: 'Ahora no', exact: true });
+  if (await dismissReceipt.isVisible().catch(() => false)) {
+    await dismissReceipt.click();
+    await dismissReceipt.waitFor({ state: 'detached', timeout: 12000 });
+  }
   await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
   await waitFor(async () => psql(['-c', `select (
     (select status = 'consumed' from public.ecommerce_order_inventory_reservations where order_id='${finalizeOrderId}')
