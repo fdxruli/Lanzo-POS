@@ -593,7 +593,7 @@ const releasePreparedDraft = async (page, suffix) => {
     `prepared draft ${suffix} released in PostgreSQL`);
   await waitFor(() => page.evaluate((draftId) => !globalThis.loyR3POS.getOrder(draftId), `ecom-${orderId}`),
     `released draft ${suffix} removed locally`);
-  await detail.getByRole('button', { name: 'Cerrar detalle' }).click();
+  await detail.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' }).click();
   await detail.waitFor({ state: 'detached' });
 };
 const openPayment = async (page, suffix) => {
