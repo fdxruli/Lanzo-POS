@@ -17,6 +17,7 @@ const fixtures = vi.hoisted(() => ({
   listCashIntents: vi.fn(),
   getCashIntentDiagnostic: vi.fn(),
   getCashIntentByIdempotencyKey: vi.fn(),
+  entryCloseCallbacks: [],
   currentCashSessionId: 'cash-own-test-0'
 }));
 
@@ -129,19 +130,22 @@ vi.mock('../../components/caja/modals', () => ({
       <button type="button" disabled={isDisabled} onClick={() => onConfirm('125', 'Conteo de prueba')}>Enviar ajuste</button>
     </div>
   ) : null,
-  CashEntryModal: ({ show, onClose, onSubmit, isDisabled, operationMessage, operationMessageType, onReviewFinancialStatus, onRetryCashVerification }) => show ? (
-    <div role="dialog" aria-label="Registrar entrada">
-      <form aria-label="Formulario de entrada" onSubmit={onSubmit}>
-        <input name="entrada-monto-input" aria-label="Monto de entrada" defaultValue="25" />
-        <input name="entrada-concepto-input" aria-label="Concepto de entrada" defaultValue="Cambio" />
-        {operationMessage && <p role={['pending', 'refresh'].includes(operationMessageType) ? 'alert' : 'status'}>{operationMessage}</p>}
-        {operationMessageType === 'pending' && <button type="button" onClick={onReviewFinancialStatus}>Revisar diagnóstico financiero</button>}
-        {operationMessageType === 'refresh' && <button type="button" onClick={onRetryCashVerification}>Reintentar verificación de Caja</button>}
-        <button type="submit" disabled={isDisabled}>Guardar entrada</button>
-        <button type="button" onClick={onClose}>Cerrar entrada</button>
-      </form>
-    </div>
-  ) : null,
+  CashEntryModal: ({ show, onClose, onSubmit, isDisabled, operationMessage, operationMessageType, onReviewFinancialStatus, onRetryCashVerification }) => {
+    if (show) fixtures.entryCloseCallbacks.push(onClose);
+    return show ? (
+      <div role="dialog" aria-label="Registrar entrada">
+        <form aria-label="Formulario de entrada" onSubmit={onSubmit}>
+          <input name="entrada-monto-input" aria-label="Monto de entrada" defaultValue="25" />
+          <input name="entrada-concepto-input" aria-label="Concepto de entrada" defaultValue="Cambio" />
+          {operationMessage && <p role={['pending', 'refresh'].includes(operationMessageType) ? 'alert' : 'status'}>{operationMessage}</p>}
+          {operationMessageType === 'pending' && <button type="button" onClick={onReviewFinancialStatus}>Revisar diagnóstico financiero</button>}
+          {operationMessageType === 'refresh' && <button type="button" onClick={onRetryCashVerification}>Reintentar verificación de Caja</button>}
+          <button type="submit" disabled={isDisabled}>Guardar entrada</button>
+          <button type="button" onClick={onClose}>Cerrar entrada</button>
+        </form>
+      </div>
+    ) : null;
+  },
   CashExitModal: ({ show, onSubmit, isDisabled, operationMessage, operationMessageType, onReviewFinancialStatus, onRetryCashVerification }) => show ? (
     <div role="dialog" aria-label="Registrar salida">
       <form aria-label="Formulario de salida" onSubmit={onSubmit}>
@@ -323,6 +327,7 @@ beforeEach(() => {
     deviceRef: 'device-a'
   };
   fixtures.actorListeners = [];
+  fixtures.entryCloseCallbacks = [];
   fixtures.listCashIntents.mockReset().mockResolvedValue([]);
   fixtures.getCashIntentDiagnostic.mockReset().mockResolvedValue(null);
   fixtures.getCashIntentByIdempotencyKey.mockReset().mockResolvedValue(null);
@@ -373,6 +378,22 @@ describe('CajaPage cash close routing', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
   });
 
+  it('does not let a stale entry close callback close a later form attempt', async () => {
+    renderCajaPage();
+    await waitForCashPageReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Registrar entrada' })).toBeInTheDocument());
+    const staleClose = fixtures.entryCloseCallbacks.at(-1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar entrada' }));
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Registrar entrada' })).toBeInTheDocument());
+    await act(async () => staleClose());
+
+    expect(screen.getByRole('dialog', { name: 'Registrar entrada' })).toBeInTheDocument();
+  });
+
   it('sends one exit for repeated Enter submissions while its response is delayed', async () => {
     const response = deferred();
     fixtures.hookState.registrarMovimiento.mockReturnValue(response.promise);
@@ -405,6 +426,9 @@ describe('CajaPage cash close routing', () => {
     view.unmount();
     renderCajaPage();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar diagnóstico financiero' }));
+    expect(fixtures.getCashIntentDiagnostic).not.toHaveBeenCalled();
+    expect(fixtures.listCashIntents).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(window, { key: 'E', ctrlKey: true, shiftKey: true });
     expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
     expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
@@ -416,6 +440,7 @@ describe('CajaPage cash close routing', () => {
       financialIntentId: 'financial:v1:unmounted-entry'
     }));
     expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Revisar diagnóstico financiero' })).toBeVisible());
   });
 
   it('sends one adjustment for repeated clicks while its response is delayed', async () => {
@@ -486,6 +511,38 @@ describe('CajaPage cash close routing', () => {
     expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
     expect(screen.getByText('Movimiento pendiente de verificación')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled();
+  });
+
+  it('single-flights simultaneous recovery refreshes for the same movement attempt', async () => {
+    const diagnosticResponse = deferred();
+    const completed = cashDiagnostic({
+      intentId: 'financial:v1:single-flight-entry',
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'APPLIED'
+    });
+    fixtures.getCashIntentDiagnostic.mockReturnValue(diagnosticResponse.promise);
+    fixtures.hookState.registrarMovimiento.mockResolvedValue({
+      success: false,
+      isFinancialOperationAmbiguous: true,
+      financialStatus: 'PENDING_RECEIPT',
+      financialIntentId: completed.intentId
+    });
+    renderCajaPage();
+    await waitForCashPageReady();
+    const cashRefreshCount = fixtures.hookState.sincronizarEstadoCaja.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.submit(screen.getByRole('form', { name: 'Formulario de entrada' }));
+    await waitFor(() => expect(fixtures.getCashIntentDiagnostic).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Actualizar diagnóstico financiero' })[0]);
+    expect(fixtures.getCashIntentDiagnostic).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Guardar entrada' })).toBeDisabled();
+
+    await act(async () => diagnosticResponse.resolve(completed));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
+    expect(fixtures.getCashIntentDiagnostic).toHaveBeenCalledTimes(1);
+    expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledTimes(cashRefreshCount + 1);
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
   });
 
   it('restores an unresolved FIN01 intent on load and keeps the lock across Caja sections', async () => {
@@ -590,7 +647,6 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
     fireEvent.submit(screen.getByRole('form', { name: 'Formulario de entrada' }));
     await waitFor(() => expect(fixtures.getCashIntentDiagnostic).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Revisar diagnóstico financiero' }));
     fireEvent.click(screen.getAllByRole('button', { name: 'Actualizar diagnóstico financiero' })[0]);
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Caja no pudo verificar el saldo actualizado'));
@@ -598,6 +654,7 @@ describe('CajaPage cash close routing', () => {
     expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar verificación de Caja' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeEnabled());
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
     expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
     expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledTimes(3);
     expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenNthCalledWith(1, { force: true });
@@ -627,10 +684,10 @@ describe('CajaPage cash close routing', () => {
     const idempotencyKey = fixtures.getCashIntentByIdempotencyKey.mock.calls[0][0].idempotencyKey;
     expect(idempotencyKey).toBe(fixtures.hookState.registrarMovimiento.mock.calls[0][3].idempotencyKey);
     expect(screen.getByRole('button', { name: 'Guardar entrada' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Revisar diagnóstico financiero' }));
     fireEvent.click(screen.getAllByRole('button', { name: 'Actualizar diagnóstico financiero' })[0]);
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir entrada' })).toBeEnabled());
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
     expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
     expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledWith({ force: true });
   });
@@ -729,6 +786,54 @@ describe('CajaPage cash close routing', () => {
     expect(originalRegistrar).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores a late response from the prior cash session while the new session remains locked', async () => {
+    const priorResponse = deferred();
+    const priorIntent = cashDiagnostic({ intentId: 'financial:v1:prior-session-entry' });
+    const nextIntent = cashDiagnostic({
+      intentId: 'financial:v1:next-session-entry',
+      cashSessionId: 'cash-session-b'
+    });
+    const priorCashSync = fixtures.hookState.sincronizarEstadoCaja;
+    const priorRegistrar = fixtures.hookState.registrarMovimiento;
+    fixtures.listCashIntents.mockImplementation(async () => (
+      fixtures.hookState.cajaActual?.id === 'cash-session-b' ? [nextIntent] : []
+    ));
+    fixtures.getCashIntentDiagnostic.mockReturnValue(priorResponse.promise);
+    fixtures.hookState.registrarMovimiento.mockResolvedValue({
+      success: false,
+      isFinancialOperationAmbiguous: true,
+      financialStatus: 'PENDING_RECEIPT',
+      financialIntentId: priorIntent.intentId
+    });
+    const view = renderCajaPage();
+    await waitForCashPageReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.submit(screen.getByRole('form', { name: 'Formulario de entrada' }));
+    await waitFor(() => expect(fixtures.getCashIntentDiagnostic).toHaveBeenCalledTimes(1));
+
+    fixtures.hookState = makeHookState({
+      actorKey: 'admin:stable-admin',
+      cajaActual: { id: 'cash-session-b', actor_key: 'admin:stable-admin', estado: 'abierta' }
+    });
+    const nextCashSync = fixtures.hookState.sincronizarEstadoCaja;
+    view.rerender(cajaPageTree());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled());
+    expect(fixtures.listCashIntents).toHaveBeenCalledTimes(2);
+    const nextSessionLockMessage = screen.getByRole('alert').textContent;
+
+    await act(async () => priorResponse.resolve({
+      ...priorIntent,
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'APPLIED'
+    }));
+    expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent(nextSessionLockMessage);
+    expect(priorCashSync).toHaveBeenCalledTimes(1);
+    expect(nextCashSync).not.toHaveBeenCalled();
+    expect(priorRegistrar).toHaveBeenCalledTimes(1);
+    expect(fixtures.hookState.registrarMovimiento).not.toHaveBeenCalled();
+  });
+
   it('keeps Free Local cash operations independent of FIN01 Cloud', async () => {
     fixtures.hookState = makeHookState({ isCloudCash: false });
     renderCajaPage();
@@ -744,6 +849,27 @@ describe('CajaPage cash close routing', () => {
     expect(fixtures.listCashIntents).not.toHaveBeenCalled();
     expect(fixtures.getCashIntentDiagnostic).not.toHaveBeenCalled();
     expect(fixtures.getCashIntentByIdempotencyKey).not.toHaveBeenCalled();
+  });
+
+  it('consumes a confirmed exit form after its Caja refresh succeeds', async () => {
+    fixtures.hookState.registrarMovimiento.mockResolvedValueOnce({ success: true, refreshPending: true });
+    renderCajaPage();
+    await waitForCashPageReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir salida' }));
+    fireEvent.submit(screen.getByRole('form', { name: 'Formulario de salida' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('verificar el saldo actualizado');
+    expect(screen.getByRole('button', { name: 'Registrar salida' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar verificación de Caja' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar salida' })).not.toBeInTheDocument());
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir salida' }));
+    fireEvent.submit(screen.getByRole('form', { name: 'Formulario de salida' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar salida' })).not.toBeInTheDocument());
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(2);
+    expect(fixtures.hookState.registrarMovimiento.mock.calls[0][3].idempotencyKey)
+      .not.toBe(fixtures.hookState.registrarMovimiento.mock.calls[1][3].idempotencyKey);
   });
 
   it('keeps a saturated diagnostic scan blocked until a complete safe review is available', async () => {
@@ -789,10 +915,10 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Enviar ajuste' }));
     await waitFor(() => expect(fixtures.getCashIntentDiagnostic).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole('alert')).toHaveTextContent('El movimiento se confirmó');
-    fireEvent.click(screen.getByRole('button', { name: 'Revisar diagnóstico financiero' }));
     fireEvent.click(screen.getAllByRole('button', { name: 'Actualizar diagnóstico financiero' })[0]);
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir ajuste' })).toBeEnabled());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Ajuste de caja' })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Abrir ajuste' })).toBeEnabled();
     expect(fixtures.hookState.registrarAjusteCaja).toHaveBeenCalledTimes(1);
     expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledWith({ force: true });
   });
@@ -853,9 +979,8 @@ describe('CajaPage cash close routing', () => {
     expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar verificación de Caja' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Guardar entrada' })).toBeEnabled());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: 'Cerrar entrada' }));
     fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
     fireEvent.click(screen.getByRole('button', { name: 'Guardar entrada' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
