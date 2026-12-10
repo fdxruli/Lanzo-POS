@@ -105,6 +105,14 @@ let cashMovementLockSequence = 0;
 
 const createCashMovementLockAttemptId = () => `cash-lock-${Date.now()}-${++cashMovementLockSequence}`;
 
+export const updateCashMovementLockForAttempt = (lockMap, scopeKey, lock, expectedAttemptId = undefined) => {
+  const currentLock = lockMap.get(scopeKey) || null;
+  if (expectedAttemptId !== undefined && (currentLock?.attemptId ?? null) !== expectedAttemptId) return false;
+  if (lock) lockMap.set(scopeKey, lock);
+  else lockMap.delete(scopeKey);
+  return true;
+};
+
 const isAmbiguousCashMovementResult = (result) => [
   result,
   result?.error,
@@ -558,13 +566,10 @@ export default function CajaPage() {
   }, []);
 
   const updateCashMovementLock = useCallback((scopeKey, lock, message = undefined, messageType = undefined, expectedAttemptId = undefined) => {
-    const currentLock = activeCashMovementLocks.get(scopeKey) || null;
-    if (expectedAttemptId !== undefined && (currentLock?.attemptId ?? null) !== expectedAttemptId) return false;
     const nextLock = lock
       ? { ...lock, attemptId: lock.attemptId || createCashMovementLockAttemptId() }
       : null;
-    if (nextLock) activeCashMovementLocks.set(scopeKey, nextLock);
-    else activeCashMovementLocks.delete(scopeKey);
+    if (!updateCashMovementLockForAttempt(activeCashMovementLocks, scopeKey, nextLock, expectedAttemptId)) return false;
     const update = { scopeKey, lock: nextLock, message, messageType };
     cashMovementLockSubscribers.forEach((subscriber) => {
       try {

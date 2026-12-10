@@ -208,7 +208,11 @@ vi.mock('../../components/caja/sections', () => ({
   )
 }));
 
-import CajaPage, { getCashCloseBackupFailureMessage, isCashSessionOwnedByActor } from '../CajaPage';
+import CajaPage, {
+  getCashCloseBackupFailureMessage,
+  isCashSessionOwnedByActor,
+  updateCashMovementLockForAttempt
+} from '../CajaPage';
 import { backupManager } from '../../services/backup/backupManager';
 import { uploadBackup } from '../../services/googleDriveService';
 
@@ -543,6 +547,28 @@ describe('CajaPage cash close routing', () => {
     expect(fixtures.getCashIntentDiagnostic).toHaveBeenCalledTimes(1);
     expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledTimes(cashRefreshCount + 1);
     expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a deferred attempt A response after attempt B owns the same lock scope', async () => {
+    const locks = new Map();
+    const scopeKey = 'same-actor-business-session';
+    const attemptA = { attemptId: 'attempt-A', state: 'receipt_pending' };
+    const attemptB = { attemptId: 'attempt-B', state: 'receipt_pending' };
+    const response = deferred();
+
+    expect(updateCashMovementLockForAttempt(locks, scopeKey, attemptA, null)).toBe(true);
+    const lateUpdate = response.promise.then(() => updateCashMovementLockForAttempt(
+      locks,
+      scopeKey,
+      { ...attemptA, state: 'recovery_completed' },
+      'attempt-A'
+    ));
+    expect(updateCashMovementLockForAttempt(locks, scopeKey, null, 'attempt-A')).toBe(true);
+    expect(updateCashMovementLockForAttempt(locks, scopeKey, attemptB, null)).toBe(true);
+
+    response.resolve();
+    expect(await lateUpdate).toBe(false);
+    expect(locks.get(scopeKey)).toEqual(attemptB);
   });
 
   it('restores an unresolved FIN01 intent on load and keeps the lock across Caja sections', async () => {
