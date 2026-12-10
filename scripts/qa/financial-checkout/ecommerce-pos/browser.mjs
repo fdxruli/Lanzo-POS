@@ -573,6 +573,29 @@ const clickPrepare = async (page, suffix, { allowProtectedReview = false } = {})
   await waitFor(async () => await checkout.isEnabled(), `checkout enabled for ${suffix}`);
   return checkout;
 };
+const releasePreparedDraft = async (page, suffix) => {
+  const orderId = orderIdFor(suffix.slice(-1));
+  if (new URL(page.url()).pathname !== '/pedidos-online') await page.goto(`${origin}/pedidos-online`);
+  await page.getByRole('button', {
+    name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`)
+  }).click();
+  const detail = page.getByRole('dialog');
+  await detail.waitFor({ state: 'visible' });
+  await detail.getByRole('button', { name: 'Liberar borrador' }).click();
+  const confirmRelease = page.locator('#message-modal .btn-confirm');
+  await confirmRelease.waitFor({ state: 'visible' });
+  const priorCalls = callsFor('ecommerce_admin_release_pos_draft').length;
+  await confirmRelease.click();
+  await waitFor(() => callsFor('ecommerce_admin_release_pos_draft').slice(priorCalls).some((call) => (
+    call.orderId === orderId && call.response?.success === true
+  )), `remote prepared draft ${suffix} released`);
+  await waitFor(() => psql(['-c', `select pos_draft_status from public.ecommerce_orders where id='${orderId}'`]) === 'released',
+    `prepared draft ${suffix} released in PostgreSQL`);
+  await waitFor(() => page.evaluate((draftId) => !globalThis.loyR3POS.getOrder(draftId), `ecom-${orderId}`),
+    `released draft ${suffix} removed locally`);
+  await detail.getByRole('button', { name: 'Cerrar detalle' }).click();
+  await detail.waitFor({ state: 'detached' });
+};
 const openPayment = async (page, suffix) => {
   const checkout = await clickPrepare(page, suffix);
   await checkout.click();
@@ -1256,7 +1279,9 @@ try {
     staleTarget: 'loy-r3-stale-target', staleMessage: staleVisibleMessage,
     afterStaleDismiss: protectedAfterStaleDismiss, after: cancelled.activeOrder });
   evidence.steps.push({ name: 'UI cancel before dispatch', status: 'PASS', after: cancelled.activeOrder });
-  await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode());
+  await releasePreparedDraft(page, '121');
+  assert.equal(await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode()), 0,
+    'releasing the cancelled prepared draft and synthetic stale target restores the single-cart allowance');
 
   await openPayment(page, '122');
   const writerCountBeforeEscape = callsFor('pos_execute_financial_operation_v1').length;
@@ -1268,6 +1293,7 @@ try {
   assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('2')}'`]), 'idle');
   assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('2')}'`]), 'idle');
   evidence.steps.push({ name: 'Escape before dispatch', status: 'PASS', after: escaped.activeOrder });
+  await releasePreparedDraft(page, '122');
 
   await openPayment(page, '123');
   const beforeReload = await readUiEvidence();
