@@ -36,7 +36,7 @@ vi.mock('../../services/auth/useSettingsAccess', () => ({
   useSettingsAccess: () => ({ canAccessSection: () => false })
 }));
 vi.mock('../../services/googleDriveService', () => ({ uploadBackup: vi.fn() }));
-vi.mock('../../services/Logger', () => ({ default: { error: vi.fn(), warn: vi.fn() } }));
+vi.mock('../../services/Logger', () => ({ default: { error: vi.fn(), warn: vi.fn(), log: vi.fn() } }));
 vi.mock('../../services/cash/businessCashSummary', () => ({
   canShowBusinessCashSummary: ({ isCloudCash, isReadOnly }) => Boolean(fx.business && isCloudCash && !isReadOnly),
   getCashSessionAge: () => fx.cashAge,

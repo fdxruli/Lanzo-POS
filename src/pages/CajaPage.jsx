@@ -559,6 +559,11 @@ export default function CajaPage() {
       currentCashMovementScopeKeyRef.current = null;
       cashMovementLockRef.current = null;
       cashMovementInFlightRef.current = false;
+      if (isCloudCashReadOnly || networkUnavailable || stateKnown === false) {
+        setCashMovementState('idle');
+        setCashMovementMessage('');
+        return undefined;
+      }
       setCashMovementState('diagnostic_unavailable');
       setCashMovementMessage(CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE);
       setCashMovementMessageType('pending');
@@ -644,6 +649,10 @@ export default function CajaPage() {
             diagnosticErrorCode: 'FINANCIAL_DIAGNOSTICS_LIMIT_REACHED'
           });
         } else {
+          if (isCloudCashReadOnly || networkUnavailable || stateKnown === false) {
+            updateCashMovementLock(scope.key, null);
+            return;
+          }
           try {
             const cashState = await sincronizarEstadoCaja({ force: true });
             scope.actorHandle.assertCurrent();
@@ -708,7 +717,15 @@ export default function CajaPage() {
     };
     void scan();
     return () => { current = false; };
-  }, [cashMovementScope, cashHistoryGeneration, sincronizarEstadoCaja, updateCashMovementLock]);
+  }, [
+    cashMovementScope,
+    cashHistoryGeneration,
+    isCloudCashReadOnly,
+    networkUnavailable,
+    stateKnown,
+    sincronizarEstadoCaja,
+    updateCashMovementLock
+  ]);
 
   const refreshCashMovementLock = useCallback(async () => {
     const scope = cashMovementScope;
