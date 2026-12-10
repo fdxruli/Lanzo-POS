@@ -282,9 +282,13 @@ try {
   const unclaimedEffects = await counts(unclaimed);
   const protectedUnclaimed = await protect(unclaimed, A, null);
   assert.equal(protectedUnclaimed.success, true, JSON.stringify(protectedUnclaimed));
-  assert.deepEqual(await originalOrder(unclaimed), unclaimedBefore);
+  const unclaimedAfterProtection = await originalOrder(unclaimed);
+  assert.equal(unclaimedAfterProtection.pos_cloud_pristine, false,
+    'protecting an unclaimed order must revoke its future fresh-Cloud admission eligibility');
+  assert.deepEqual({ ...unclaimedAfterProtection, pos_cloud_pristine: unclaimedBefore.pos_cloud_pristine }, unclaimedBefore,
+    'historical protection preserves every original order field apart from its derived sticky-pristine flag');
   assert.deepEqual(await counts(unclaimed), unclaimedEffects);
-  record('unclaimed-historical-review', { status: 'PASS', statusNone: true, noFinancialEffects: true });
+  record('unclaimed-historical-review', { status: 'PASS', statusNone: true, noFinancialEffects: true, freshCloudEligibilityRevoked: true });
 
   // An already released historical claim has no original claim token left on
   // the server. An authenticated administrator may still protect the accepted
