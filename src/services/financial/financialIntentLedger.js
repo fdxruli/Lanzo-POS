@@ -1684,7 +1684,8 @@ const executeDurableFinancialIntentForRecovery = async ({
         financialStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
         financialIntentId: intentId,
         financialIdempotencyKey: durableIntent.idempotencyKey,
-        financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING'
+        financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING',
+        financialResponseValidated: true
       });
       throw surfacedError;
     }
@@ -1819,7 +1820,8 @@ const executeDurableFinancialIntentForRecovery = async ({
       financialStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
       financialIntentId: intentId,
       financialIdempotencyKey: durableIntent.idempotencyKey,
-      financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING'
+      financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING',
+      financialResponseValidated: result?.success === true
     });
     throw surfacedError;
   }

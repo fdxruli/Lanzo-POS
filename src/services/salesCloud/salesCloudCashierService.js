@@ -1364,7 +1364,8 @@ export const salesCloudCashierService = {
       const mapped = friendlyCloudCashierError(error);
       if (error.isFinancialOperationAmbiguous) Object.assign(mapped, {
         isFinancialOperationAmbiguous: true, financialIntentId: error.financialIntentId,
-        financialIdempotencyKey: error.financialIdempotencyKey, financialStatus: error.financialStatus
+        financialIdempotencyKey: error.financialIdempotencyKey, financialStatus: error.financialStatus,
+        financialResponseValidated: error.financialResponseValidated === true
       });
       throw mapped;
     }

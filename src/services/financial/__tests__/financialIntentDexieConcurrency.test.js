@@ -750,21 +750,26 @@ describe('Staff POS cloud boundary', () => {
     expect(await runtime.database.table('financial_intents').count()).toBe(0);
   });
 
-  it('retains a validated confirmation when the session changes during its response', async () => {
+  it('keeps a validated confirmation receipt-only when the session changes during its response', async () => {
     runtime.execute.mockImplementation(async () => {
       runtime.handle.assertCurrent.mockImplementation(() => {
         throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
       });
       return { success: true, sale: { id: 'confirmed-sale' } };
     });
-    const result = await executeNewFinancialIntent(options());
-    expect(result.response).toMatchObject({ success: true, sale: { id: 'confirmed-sale' } });
+    const failure = await executeNewFinancialIntent(options()).catch(error => error);
+    expect(failure).toMatchObject({
+      message: 'ACTOR_CONTEXT_STALE',
+      isFinancialOperationAmbiguous: true,
+      financialStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+      financialResponseValidated: true
+    });
     expect(executeCalls()).toHaveLength(1);
-    const row = await runtime.database.table('financial_intents').get(result.intentId);
+    const row = await runtime.database.table('financial_intents').get(failure.financialIntentId);
     expect(row.idempotencyKey).toBe('staff-pos-k');
     expect(row.dispatchAttemptCount).toBe(1);
-    // No stale-session projection or write is allowed; receipt recovery owns it.
-    expect(result.projection.outcome).toBe('projection_deferred');
+    // No stale-session completion or projection is allowed; receipt recovery owns it.
+    expect(row.status).toBe(FINANCIAL_INTENT_STATUS.DISPATCHING);
     // Simulate expiration of the old lease, then authenticate the same actor
     // in another session for receipt-only recovery. Immutable origin survives.
     await runtime.database.table('financial_intents').update(row.id, { recoveryLeaseUntil: new Date(Date.now() - 1000).toISOString() });
@@ -806,7 +811,7 @@ describe('Staff POS cloud boundary', () => {
 });
 
 
-it('carries a late confirmation through the real cashier, repository, protocol and ledger', async () => {
+it('keeps a late confirmation ambiguous through the real cashier, repository, protocol and ledger', async () => {
   vi.stubEnv('VITE_ENABLE_CLOUD_CASHIER_SALES', 'true');
   runtime.handle.actorType = 'staff'; runtime.handle.actorKey = 'staff:actor-a';
   const { salesCloudCashierService } = await import('../../salesCloud/salesCloudCashierService');
@@ -818,11 +823,16 @@ it('carries a late confirmation through the real cashier, repository, protocol a
     const sale = { id: 'sale-race-1', timestamp: '2026-08-29T12:34:56.000Z', total: '10', subtotal: '10',
       status: 'closed', items: [{ id: 'product-a', name: 'Producto', quantity: 1, price: 10, cost: 4 }],
       paymentMethod: 'cash', abono: '10', saldoPendiente: '0' };
-    const result = await salesCloudCashierService.processCloudCashierSale({ sale, processedItems: sale.items,
-      paymentData: { paymentMethod: 'cash', amountPaid: 10, cashSessionId: 'session-a' }, total: '10' });
-    expect(result).toMatchObject({ success: true, projectionDeferred: true, response: { sale: { id: 'confirmed-sale' } } });
+    const failure = await salesCloudCashierService.processCloudCashierSale({ sale, processedItems: sale.items,
+      paymentData: { paymentMethod: 'cash', amountPaid: 10, cashSessionId: 'session-a' }, total: '10' })
+      .catch(error => error);
+    expect(failure).toMatchObject({
+      isFinancialOperationAmbiguous: true,
+      financialStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+      financialResponseValidated: true
+    });
     expect(executeCalls()).toHaveLength(1);
-    expect((await getFinancialIntent(result.financialIntentId)).status).toBe('DISPATCHING');
+    expect((await getFinancialIntent(failure.financialIntentId)).status).toBe('DISPATCHING');
   } finally { vi.unstubAllEnvs(); }
 });
 
