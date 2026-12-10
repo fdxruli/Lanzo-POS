@@ -10,6 +10,7 @@ import { isBatchArchived } from '../products/batchStatus';
 import { PRODUCT_CLOUD_SYNC_BADGE_STATUS, resolveProductCloudSyncBadge } from '../products/productConstants';
 import { canAddInventoryEntry, hasInventoryRecipe } from './inventoryEntryEligibility';
 import { notifyProductsChanged } from '../products/productEvents';
+import { shouldUseLocalInventoryOperationalBell } from '../notifications/notificationCapabilities';
 import { FAR_COST_AUTHORITY, resolvePharmacyReceiptCost, derivePharmacyLotAuthority } from './pharmacyCostAuthority';
 import {
   actorOriginFromHandle,
@@ -175,6 +176,7 @@ export const addInventoryEntry = async ({
   assertInventoryMutationCurrent(actorHandle);
   if (!db.isOpen()) await db.open();
 
+  let notifyLocalProjection = false;
   const committedResult = await db.transaction('rw', [
     db.table(STORES.MENU), db.table(STORES.PRODUCT_BATCHES), db.table(STORES.LABORATORIES),
     db.table(STORES.INVENTORY_EVENTS), db.table(POS_SYNC_STORES.OUTBOX)
@@ -447,11 +449,16 @@ export const addInventoryEntry = async ({
         metadata: { source: 'inventoryEntryService', operationId: resolvedOperationId }
       }));
     }
+    // Authentication authority does not determine whether a stock projection
+    // was applied locally. Modern Free admins are actor-bound but also use
+    // the local alert runtime. Cloud-authoritative receipts must await ACK.
+    notifyLocalProjection = !cloudConfirmation
+      && (localOnly || shouldUseLocalInventoryOperationalBell(licenseDetails));
     return result;
   });
 
-  // Local authority has committed stock; Cloud receipts keep their existing ACK path.
-  if (localOnly && committedResult?.success && !committedResult.duplicate) {
+  // The transaction has committed; duplicate/failed/staged receipts never notify.
+  if (notifyLocalProjection && committedResult?.success && !committedResult.duplicate) {
     let current = false;
     try {
       current = assertInventoryMutationCurrent(actorHandle);
