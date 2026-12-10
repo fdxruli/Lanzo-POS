@@ -85,6 +85,11 @@ const createDeferred = () => {
   return { promise, resolve };
 };
 
+const waitForRemoteVerification = async () => {
+  await waitFor(() => expect(mocks.remote).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Verificando…' })).not.toBeInTheDocument());
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   ecommerceCheckoutInitiationSingleFlightInternals.resetEcommerceCheckoutInitiations();
@@ -113,11 +118,12 @@ afterEach(() => {
 });
 
 describe('EcommercePosConversionPanel', () => {
-  it('blocks checkout when inventory requires attention', () => {
+  it('blocks checkout when inventory requires attention', async () => {
     const order = createOrder({ ecommerceInventoryStatus: 'conflict' });
     mocks.state.activeOrders = new Map([[order.id, order]]);
 
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+    await waitForRemoteVerification();
 
     expect(screen.getByText('Inventario: Requiere atención')).toBeInTheDocument();
     expect(screen.getByText(/En preparaci/)).toBeInTheDocument();
@@ -125,7 +131,7 @@ describe('EcommercePosConversionPanel', () => {
     expect(screen.getByText('Resuelve el inventario antes de cobrar.')).toBeInTheDocument();
   });
 
-  it('keeps checkout blocked while the remote conversion contract is pending', () => {
+  it('keeps checkout blocked while the remote conversion contract is pending', async () => {
     const order = createOrder({
       ecommerceRemoteContractVersion: 0,
       ecommerceRemoteClaimOwned: false,
@@ -142,12 +148,13 @@ describe('EcommercePosConversionPanel', () => {
     });
 
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+    await waitForRemoteVerification();
 
     expect(screen.getByRole('button', { name: 'Cobrar pedido' })).toBeDisabled();
     expect(screen.getByText(/seguirá bloqueado hasta aplicar y validar el contrato remoto/i)).toBeInTheDocument();
   });
 
-  it('blocks a reservation whose owner cannot be established from the response', () => {
+  it('blocks a reservation whose owner cannot be established from the response', async () => {
     const order = createOrder({
       ecommerceRemoteConversionStatus: 'reserved',
       ecommerceRemoteConversionOwned: false
@@ -155,6 +162,7 @@ describe('EcommercePosConversionPanel', () => {
     mocks.state.activeOrders = new Map([[order.id, order]]);
 
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+    await waitForRemoteVerification();
 
     expect(screen.getByRole('button', { name: 'Cobrar pedido' })).toBeDisabled();
     expect(screen.getByText(/propiedad de la reserva remota no está acreditada/i)).toBeInTheDocument();
@@ -165,6 +173,7 @@ describe('EcommercePosConversionPanel', () => {
     mocks.state.activeOrders = new Map([[order.id, order]]);
 
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+    await waitForRemoteVerification();
 
     const button = screen.getByRole('button', { name: 'Cobrar pedido' });
     await waitFor(() => expect(button).toBeEnabled());
@@ -444,13 +453,14 @@ describe('EcommercePosConversionPanel', () => {
     mocks.state.activeOrders = new Map([[order.id, order]]);
 
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+    await waitForRemoteVerification();
 
     const button = screen.getByRole('button', { name: 'Cobrar pedido' });
     await waitFor(() => expect(button).toBeEnabled());
     expect(screen.queryByText('Iniciando cobro…')).not.toBeInTheDocument();
   });
 
-  it('does not offer resume when local prepayment has no matching remote reservation', () => {
+  it('does not offer resume when local prepayment has no matching remote reservation', async () => {
     const order = createOrder({
       ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
       ecommerceCheckoutLifecycleVersion: 1,
@@ -470,6 +480,7 @@ describe('EcommercePosConversionPanel', () => {
     mocks.state.activeOrders = new Map([[order.id, order]]);
 
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+    await waitForRemoteVerification();
 
     expect(screen.queryByRole('button', { name: 'Reanudar cobro' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Pago pendiente' })).toBeDisabled();
@@ -477,7 +488,7 @@ describe('EcommercePosConversionPanel', () => {
     expect(screen.queryByText(/otro dispositivo o intento/i)).not.toBeInTheDocument();
   });
 
-  it('offers resume only for the same remote reservation and conversion key', () => {
+  it('offers resume only for the same remote reservation and conversion key', async () => {
     const order = createOrder({
       ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
       ecommerceCheckoutLifecycleVersion: 1,
@@ -498,6 +509,7 @@ describe('EcommercePosConversionPanel', () => {
     mocks.state.activeOrders = new Map([[order.id, order]]);
 
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
+    await waitForRemoteVerification();
 
     expect(screen.getByRole('button', { name: 'Reanudar cobro' })).toBeEnabled();
     expect(screen.queryByText(/otro dispositivo o intento/i)).not.toBeInTheDocument();

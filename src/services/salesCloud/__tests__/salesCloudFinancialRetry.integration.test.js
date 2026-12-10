@@ -828,7 +828,9 @@ it.each(['event', 'hydration'])('recovers a lost V1 Cloud response and finalizes
   // The hook normally persists this marker after validating the uncertain result.
   await runtime.database.table('sales').update(orderId, { checkoutParkedAttemptId: attempt });
   await state().loadOrdersFromDB();
-  const orderB = state().createOrder();
+  // Hydration opens the one available commercial cart beside the parked
+  // checkout; asking for another cart would exceed the configured limit.
+  const orderB = state().currentOrderId;
   expect(orderB).toBeTruthy();
   expect(state().createOrder()).toBeNull();
   state().updateOrder(orderB, {

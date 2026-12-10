@@ -577,11 +577,17 @@ export default function EcommercePosConversionPanel({
         useActiveOrders.getState().activeOrders.get(orderId)
       )) return;
 
-      await recoverEcommercePosConversion({ orderId });
+      const orderBeforeRecovery = useActiveOrders.getState().activeOrders.get(orderId);
+      const statusBeforeRecovery = orderBeforeRecovery?.ecommerceConversionStatus || ECOMMERCE_CONVERSION_STATUS.IDLE;
+      const recovery = await recoverEcommercePosConversion({ orderId });
       if (!active) return;
 
       const latestOrder = useActiveOrders.getState().activeOrders.get(orderId);
       const latestStatus = latestOrder?.ecommerceConversionStatus || ECOMMERCE_CONVERSION_STATUS.IDLE;
+      // The first remote read is required before recovery so a historical
+      // server hold cannot be missed. A second read is useful only when
+      // recovery actually changed the order's state.
+      if (recovery?.changed !== true && latestStatus === statusBeforeRecovery) return;
       if (
         latestOrder
         && latestOrder.ecommerceInventoryStatus === 'ready'
@@ -1080,7 +1086,9 @@ export default function EcommercePosConversionPanel({
             <span>
               {isStarting
                 ? 'Iniciando cobro…'
-                : (isBusy || isCheckingRemote ? STATUS_COPY[conversionStatus] || 'Comprobando…' : 'Cobrar pedido')}
+                : (isBusy
+                  ? STATUS_COPY[conversionStatus] || 'Cobro en curso…'
+                  : (isCheckingRemote ? 'Verificando…' : 'Cobrar pedido'))}
             </span>
           </button>
           {draftExitState.canRelease && (

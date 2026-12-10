@@ -259,7 +259,7 @@ it('retains a pending direct checkout while allowing only one commercial cart ac
   dbState.sales.delete('order-c');
   useActiveOrders.setState({ activeOrders: new Map(), currentOrderId: null });
   await useActiveOrders.getState().loadOrdersFromDB();
-  const orderB = useActiveOrders.getState().createOrder();
+  const orderB = useActiveOrders.getState().currentOrderId;
   expect(orderB).toBe('sal-generated');
   expect(useActiveOrders.getState().activeOrders.get(orderB)).toMatchObject({ isSaved: false, items: [] });
   expect(useActiveOrders.getState().createOrder()).toBeNull();
@@ -293,6 +293,7 @@ it('persists and recovers the protected Cloud preparation in real IndexedDB and 
   const handle = { actorKey: 'admin:cloud-test', deviceRef: 'local-device', tenant: { opaqueId: 'tenant-test', databaseName: 'db-test' }, assertCurrent: vi.fn() };
   const actor = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(handle);
   try {
+    useActiveOrders.setState({ activeOrders: new Map(), currentOrderId: null });
     const draft = {
       id: 'ecom-order-a', origin: 'ecommerce', ecommerceOrderId: 'order-a',
       ecommerceLicenseIdentity: 'context-a', ecommerceDraftStatus: 'prepared',

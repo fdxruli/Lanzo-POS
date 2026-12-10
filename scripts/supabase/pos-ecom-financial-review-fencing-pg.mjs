@@ -259,18 +259,6 @@ try {
   assert.equal(storedIdle.pos_financial_review_generation, protectedIdle.generation);
   assert.equal(storedIdle.pos_financial_review.originalConversionAttemptId, null);
   assert.equal(storedIdle.pos_financial_review.financialIdentityVerified, false);
-  const readByOtherAdmin = await readReview(idle, B);
-  assert.deepEqual(readByOtherAdmin, {
-    success: true, orderId: idle.id, protected: true, generation: protectedIdle.generation,
-    state: 'review_protected', financialMode: 'unknown',
-    protectedAt: storedIdle.pos_financial_review.protectedAt,
-    protectedByActorKey: storedIdle.pos_financial_review.protectedByActorKey,
-    protectedByDeviceRef: storedIdle.pos_financial_review.protectedByDeviceRef,
-    originalConversionAttemptId: null, originalConversionSaleId: null,
-    originalConversionKey: null, originalDraftId: null,
-    dispatchAuthorized: false, terminalResolutionAuthorized: false,
-    commercialContinuationEnabled: false
-  });
   const same = await protect(idle);
   assert.equal(same.generation, protectedIdle.generation);
   assert.equal(same.idempotent, true);
@@ -287,18 +275,6 @@ try {
   assert.deepEqual(await originalOrder(idle), idleBefore);
   assert.deepEqual(await counts(idle), idleEffects);
   record('SQL-12', { status: 'PASS', scope: 'remote hold only', mode: 'unknown', dispatchAuthorized: false, noTerminalResolution: true });
-
-  const expiredCrossDevice = await setup(fixture(14, 'expired-cross-device'), 'idle');
-  await expire(expiredCrossDevice);
-  const expiredHoldOrderBefore = await originalOrder(expiredCrossDevice);
-  const expiredHoldEffectsBefore = await counts(expiredCrossDevice);
-  const protectedExpired = await protect(expiredCrossDevice, B, null);
-  assert.equal(protectedExpired.success, true, JSON.stringify(protectedExpired));
-  assert.equal(protectedExpired.dispatchAuthorized, false);
-  assert.deepEqual(await originalOrder(expiredCrossDevice), expiredHoldOrderBefore);
-  assert.deepEqual(await counts(expiredCrossDevice), expiredHoldEffectsBefore);
-  assert.equal((await readReview(expiredCrossDevice, A)).generation, protectedExpired.generation);
-  record('expired-claim-cross-device-admin-hold', { status: 'PASS', noNewClaim: true, noFinancialEffects: true });
 
   const unclaimed = await setup(fixture(15, 'unclaimed-history'), 'fresh');
   assert.equal((await order(unclaimed)).pos_draft_status, 'none');
@@ -363,6 +339,30 @@ try {
     assert.equal((await call('ecommerce_pos_financial_review_capabilities_v1',auth)).success,true,'Terminal must reach the authorized ecommerce boundary');
   };
   await verifyAuth(B,tenant,uid(81),actor);
+  const readByOtherAdminDevice = await readReview(idle, B);
+  assert.deepEqual(readByOtherAdminDevice, {
+    success: true, orderId: idle.id, protected: true, generation: protectedIdle.generation,
+    state: 'review_protected', financialMode: 'unknown',
+    protectedAt: storedIdle.pos_financial_review.protectedAt,
+    protectedByActorKey: storedIdle.pos_financial_review.protectedByActorKey,
+    protectedByDeviceRef: storedIdle.pos_financial_review.protectedByDeviceRef,
+    originalConversionAttemptId: null, originalConversionSaleId: null,
+    originalConversionKey: null, originalDraftId: null,
+    dispatchAuthorized: false, terminalResolutionAuthorized: false,
+    commercialContinuationEnabled: false
+  });
+  record('protected-review-read-from-another-admin-device', { status: 'PASS', sameTenant: true, noMutation: true });
+  const expiredCrossDevice = await setup(fixture(14, 'expired-cross-device'), 'idle');
+  await expire(expiredCrossDevice);
+  const expiredHoldOrderBefore = await originalOrder(expiredCrossDevice);
+  const expiredHoldEffectsBefore = await counts(expiredCrossDevice);
+  const protectedExpired = await protect(expiredCrossDevice, B, null);
+  assert.equal(protectedExpired.success, true, JSON.stringify(protectedExpired));
+  assert.equal(protectedExpired.dispatchAuthorized, false);
+  assert.deepEqual(await originalOrder(expiredCrossDevice), expiredHoldOrderBefore);
+  assert.deepEqual(await counts(expiredCrossDevice), expiredHoldEffectsBefore);
+  assert.equal((await readReview(expiredCrossDevice, A)).generation, protectedExpired.generation);
+  record('expired-claim-cross-device-admin-hold', { status: 'PASS', noNewClaim: true, noFinancialEffects: true });
   await verifyAuth(foreign,foreignTenant,uid(83),'admin:'+uid(84));
   assert.equal((await protect(reserved, B)).code, 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID');
   assert.equal((await protect(reserved, foreign)).code, 'ECOMMERCE_ORDER_NOT_FOUND');
