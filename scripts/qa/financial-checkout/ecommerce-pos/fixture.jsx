@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import '../../../../src/styles/ui-modal.css';
 import EcommerceOrdersRoute from '../../../../src/components/ecommerce/orders/EcommerceOrdersRoute';
 import EcommerceOrdersPage from '../../../../src/pages/EcommerceOrdersPage';
 import PosPage from '../../../../src/pages/PosPage';
