@@ -199,6 +199,28 @@ const race = async (label, first, second) => {
 };
 
 try {
+  // Rebuild the deployed financial dependency lineage in this disposable
+  // clone before the ecommerce candidate. The generic PR338 snapshot omits
+  // the two live report RPC definitions that FAR-001 fingerprints, so load
+  // the read-only production snapshot used by the existing FAR regression.
+  await psql('-f', 'supabase/tests/fixtures/pharmacy-stage3-current-financial/far001-report-rpcs.sql');
+  await psql('-f', 'supabase/migrations/20261119010000_far_001_pharmacy_financial_reports.sql');
+
+  // FAR-COST consumes the exact CAD calendar helpers deployed immediately
+  // before it. Load only that established dependency slice in this fixture.
+  const timezoneColumn = 'alter table public.business_profiles add column if not exists timezone text;';
+  const timezoneMigration = await readFile('supabase/migrations/20261112192000_apparel_layaway_timezone_and_payment_deadline.sql', 'utf8');
+  assert.equal(timezoneMigration.split(timezoneColumn).length - 1, 1, 'CAD timezone migration anchor drift');
+  await sql(timezoneColumn);
+  const cadMigration = await readFile('supabase/migrations/20261207232757_20261207120000_cad_reliability_01.sql', 'utf8');
+  const cadStart = 'create or replace function private.pos_cad_business_timezone(';
+  const cadEnd = 'do $verify_shelf_life_helpers$';
+  assert.equal(cadMigration.split(cadStart).length - 1, 1, 'CAD calendar helper source drift');
+  assert.equal(cadMigration.split(cadEnd).length - 1, 1, 'CAD helper verification boundary drift');
+  assert.ok(cadMigration.indexOf(cadStart) < cadMigration.indexOf(cadEnd), 'CAD calendar helper source order drift');
+  await sql(cadMigration.slice(cadMigration.indexOf(cadStart), cadMigration.indexOf(cadEnd)));
+  await psql('-f', 'supabase/migrations/20261208234500_far_cost_authority_01.sql');
+
   // Apply the candidate file itself, not a test copy or reconstructed helper.
   await psql('-f', migration);
   // The unprotected legacy real reservation/checkout/finalization test must
@@ -788,13 +810,9 @@ try {
   assert.deepEqual(await events(earlyPaid),{conversion:1,productConsumed:1,batchConsumed:1});
   assert.deepEqual(await json('select ('+bindOp.receipt+" #> '{payload,result}')::text"),preparedReceipt);
   record('cloud-preparation-bind-dispatch',{status:'PASS',scope:'real SQL sequence only; frontend first-dispatch integration pending',generation:prepared.generation,immutableKH:true,bindingReplay:true,positiveResolution:true,receiptPreserved:true});
-  // SQL-14: layer the actual FAR report and cost-authority migrations over
-  // this same disposable PostgreSQL fixture, then execute a real FIN01 sale
-  // while a different ecommerce order remains financially protected. This
-  // checks the combined contract rather than treating separate green suites
-  // as evidence of compatibility.
-  await psql('-f', 'supabase/migrations/20261119010000_far_001_pharmacy_financial_reports.sql');
-  await psql('-f', 'supabase/migrations/20261208234500_far_cost_authority_01.sql');
+  // SQL-14: exercise a real FIN01 sale after the deployed FAR/CAD dependencies
+  // and ecommerce candidate were applied in chronological order to this same
+  // disposable PostgreSQL fixture. A separate ecommerce order stays protected.
   await sql("insert into public.business_profiles(license_id,business_name,business_type) values (" +
     q(tenant) + ",'Synthetic FAR review shop',array['abarrotes'::public.business_category]) " +
     'on conflict (license_id) do update set business_type=excluded.business_type');
@@ -870,7 +888,7 @@ try {
     "'events',(select count(*) from public.ecommerce_order_events where order_id=" + q(released.id) + '),' +
     "'reservationEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id=" + q(released.id) + '))::text'),
     farOrderEventsBefore, 'independent sale emits no lifecycle or reservation event for the protected order');
-  record('SQL-14', { status: 'PASS', scope: 'same disposable PostgreSQL clone with ecommerce fencing, FIN01, FAR cost authority, FEFO lots, expiry, stock and a protected reservation', migrations: ['20261119010000_far_001_pharmacy_financial_reports.sql', '20261208234500_far_cost_authority_01.sql'], idempotentReplay: true, saleEffectsPersistedOnce: true, committedStockPreserved: true, protectedReviewAndReservationUnchanged: true, fefo: resolvedFefo.allocations[0], sale: farPersisted });
+  record('SQL-14', { status: 'PASS', scope: 'same disposable PostgreSQL clone with FAR report, CAD calendar helpers, FAR cost authority, ecommerce fencing, FIN01, FEFO lots, expiry, stock and a protected reservation', migrations: ['20261119010000_far_001_pharmacy_financial_reports.sql', '20261207232757_20261207120000_cad_reliability_01.sql (exact calendar helper slice)', '20261208234500_far_cost_authority_01.sql', '20261209220000_pos_ecom_financial_review_fencing_v1.sql'], idempotentReplay: true, saleEffectsPersistedOnce: true, committedStockPreserved: true, protectedReviewAndReservationUnchanged: true, fefo: resolvedFefo.allocations[0], sale: farPersisted });
   evidence.status = 'PASS';
 } catch (error) {
   evidence.error = String(error.stack || error);
