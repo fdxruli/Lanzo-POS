@@ -824,9 +824,11 @@ try {
         if (saleIndex === 0) {
           await waitFor(async () => page.evaluate(() => {
             const evidence = globalThis.loyR3POS.readEvidence();
-            return Promise.resolve(evidence).then(value => value.commercialOrderCount === 1
-              && value.activeOrder?.origin !== 'ecommerce' && (value.activeOrder?.items || []).length === 0);
-          }), 'first sale completes and leaves one fresh commercial cart');
+            return Promise.resolve(evidence).then(value => value.commercialOrderCount === 0
+              && value.activeOrder?.origin !== 'ecommerce'
+              && (value.activeOrder?.items || []).length === 0
+              && value.activeOrders.some(order => order.id === value.activeOrder?.id && order.isEmptyPlaceholder));
+          }), 'first sale completes and leaves an empty placeholder outside the commercial limit');
         }
       }
       const independentIdsSql = independentSaleIds.map(sqlQuote).join(',');
@@ -862,8 +864,13 @@ try {
       const parkedAfterSales = await page.evaluate((draftId) => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
       assert.equal(parkedAfterSales.durable.ecommerceFinancialReviewGeneration, historicalAfterProtection.generation);
       assert.equal(parkedAfterSales.durable.ecommerceFinancialReviewState, 'review_protected');
-      assert.equal(await page.evaluate(() => globalThis.loyR3POS.readEvidence().then(x => x.commercialOrderCount)), 1,
-        'two consecutive sales remain possible with one commercial order enabled');
+      const afterIndependentSales = await readUiEvidence();
+      assert.equal(afterIndependentSales.commercialOrderCount, 0,
+        'completed independent sales leave only an empty placeholder and the separately parked review');
+      assert.ok(afterIndependentSales.activeOrder?.id.startsWith('sal_'));
+      assert.ok(afterIndependentSales.activeOrders.some(order => (
+        order.id === afterIndependentSales.activeOrder.id && order.isEmptyPlaceholder
+      )));
       await page.screenshot({ path: join(output, 'loy-r4-historical-review-and-independent-sales.png'), fullPage: true });
       evidence.steps.push({ name: 'Historical review stays parked while two independent UI sales persist',
         status: 'PASS', claimExpired: true, multipleSalesEnabled: false, historicalOrderId,
