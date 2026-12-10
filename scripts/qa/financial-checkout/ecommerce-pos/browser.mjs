@@ -1118,31 +1118,46 @@ try {
   const divergentOrderId = orderIdFor('4');
   const beginBeforeDivergence = callsFor('ecommerce_begin_pos_conversion').length;
   const financialWritesBeforeDivergence = callsFor('pos_execute_financial_operation_v1').length;
-  await clickPrepare(page, '124');
-  const divergenceFixture = await page.evaluate((draftId) => (
-    globalThis.loyR3POS.createLocalPrepaymentWithRemoteIdle(draftId)
-  ), `ecom-${divergentOrderId}`);
-  await page.getByRole('button', { name: 'Pago pendiente' }).waitFor({ state: 'visible' });
-  const divergenceText = await page.locator('.ecommerce-conversion-panel').innerText();
-  const divergentEvidence = await readUiEvidence();
-  assert.equal(divergenceFixture.remoteStatus, 'idle');
-  assert.match(divergenceText, /conversionStatus/);
-  assert.doesNotMatch(divergenceText, /Reanudar cobro|procesado por otro dispositivo o intento/i);
-  assert.equal(await page.locator('#payment-modal').isVisible().catch(() => false), false);
-  assert.equal(divergentEvidence.activeOrder.ecommerceConversionStatus, 'payment_pending');
-  assert.equal(divergentEvidence.activeOrder.ecommerceRemoteConversionStatus, 'idle');
-  assert.equal(divergentEvidence.activeOrder.isLockedForCheckout, true);
-  assert.equal(divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
-    `ecommerce:${divergentOrderId}`);
-  assert.equal(divergentEvidence.durableOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
-    divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey);
-  assert.equal(callsFor('ecommerce_begin_pos_conversion').length, beginBeforeDivergence);
-  assert.equal(callsFor('pos_execute_financial_operation_v1').length, financialWritesBeforeDivergence);
-  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${divergentOrderId}'`]), 'idle');
-  evidence.steps.push({ name: 'local prepayment with remote idle stays locked and cannot resume', status: 'PASS',
-    local: divergentEvidence.activeOrder, durable: divergentEvidence.durableOrder,
-    remoteStatus: divergenceFixture.remoteStatus, visibleDiagnostic: divergenceText,
-    conversionBegins: 0, financialWrites: 0 });
+  const isolatedDivergenceContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  let divergencePage;
+  try {
+    await isolatedDivergenceContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', {
+      configurable: true, value: true
+    }));
+    await isolatedDivergenceContext.route((url) => url.origin !== origin, (route) => route.abort());
+    divergencePage = await isolatedDivergenceContext.newPage();
+    await divergencePage.goto(`${origin}/pedidos-online`);
+    await waitFor(() => divergencePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+      'isolated prepayment divergence fixture boot');
+    assert.equal(await divergencePage.evaluate(() => globalThis.loyR3POSError), undefined);
+    await clickPrepare(divergencePage, '124');
+    const divergenceFixture = await divergencePage.evaluate((draftId) => (
+      globalThis.loyR3POS.createLocalPrepaymentWithRemoteIdle(draftId)
+    ), `ecom-${divergentOrderId}`);
+    await divergencePage.getByRole('button', { name: 'Pago pendiente' }).waitFor({ state: 'visible' });
+    const divergenceText = await divergencePage.locator('.ecommerce-conversion-panel').innerText();
+    const divergentEvidence = await divergencePage.evaluate(() => globalThis.loyR3POS.readEvidence());
+    assert.equal(divergenceFixture.remoteStatus, 'idle');
+    assert.match(divergenceText, /conversionStatus/);
+    assert.doesNotMatch(divergenceText, /Reanudar cobro|procesado por otro dispositivo o intento/i);
+    assert.equal(await divergencePage.locator('#payment-modal').isVisible().catch(() => false), false);
+    assert.equal(divergentEvidence.activeOrder.ecommerceConversionStatus, 'payment_pending');
+    assert.equal(divergentEvidence.activeOrder.ecommerceRemoteConversionStatus, 'idle');
+    assert.equal(divergentEvidence.activeOrder.isLockedForCheckout, true);
+    assert.equal(divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+      `ecommerce:${divergentOrderId}`);
+    assert.equal(divergentEvidence.durableOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+      divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey);
+    assert.equal(callsFor('ecommerce_begin_pos_conversion').length, beginBeforeDivergence);
+    assert.equal(callsFor('pos_execute_financial_operation_v1').length, financialWritesBeforeDivergence);
+    assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${divergentOrderId}'`]), 'idle');
+    evidence.steps.push({ name: 'local prepayment with remote idle stays locked and cannot resume', status: 'PASS',
+      local: divergentEvidence.activeOrder, durable: divergentEvidence.durableOrder,
+      remoteStatus: divergenceFixture.remoteStatus, visibleDiagnostic: divergenceText,
+      conversionBegins: 0, financialWrites: 0 });
+  } finally {
+    await isolatedDivergenceContext.close();
+  }
 
   const firstWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   const firstConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
