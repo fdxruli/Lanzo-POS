@@ -366,10 +366,18 @@ const boot = async () => {
       useAppStore.setState({ enableMultipleOrders: false });
       const state = useActiveOrders.getState();
       const activeOrders = new Map(state.activeOrders);
-      activeOrders.delete(staleTargetId);
+      for (const [orderId, order] of activeOrders) {
+        const emptyUnlockedLocalOrder = order?.origin === 'local'
+          && Array.isArray(order.items)
+          && order.items.length === 0
+          && order.isLockedForCheckout !== true
+          && !order.checkoutAttemptId
+          && order.isSaved !== true;
+        if (orderId === staleTargetId || emptyUnlockedLocalOrder) activeOrders.delete(orderId);
+      }
       useActiveOrders.setState({
         activeOrders,
-        currentOrderId: state.currentOrderId === staleTargetId ? null : state.currentOrderId,
+        currentOrderId: activeOrders.has(state.currentOrderId) ? state.currentOrderId : null,
         isCurrentOrderLocked: false
       });
       return countCommercialOrders(activeOrders);
