@@ -16,6 +16,7 @@ import { roundCurrency } from '../../../src/services/utils';
 import { useAppStore } from '../../../src/store/useAppStore';
 import { withOrderTotals } from '../../../src/services/sales/orderTotals';
 import { useActiveOrders } from '../../../src/hooks/pos/useActiveOrders';
+import { countCommercialOrders } from '../../../src/services/financial/checkoutAttemptRecovery';
 import { supabaseClient } from '../../../src/services/supabase';
 import { posSyncOrchestrator } from '../../../src/services/sync/posSyncOrchestrator';
 import { registerSalesCloudSyncHandler } from '../../../src/services/salesCloud/salesCloudSyncHandler';
@@ -289,9 +290,12 @@ async function boot() {
     async sell(quantity, { loseCommitResponse = false } = {}) {
       if (navigator.onLine) throw new Error('Sale must execute offline');
       const id = state().currentOrderId || state().createOrder();
-      if (!id || state().createOrder() !== null) throw new Error('Single-order capacity violated');
+      if (!id) throw new Error('Single-order capacity unavailable');
       const items = [{ ...product, quantity }];
       state().updateOrder(id, { items, total: quantity * 100 });
+      if (countCommercialOrders(state().activeOrders) !== 1 || state().createOrder() !== null) {
+        throw new Error('Single-order capacity violated');
+      }
       const checkoutAttemptId = crypto.randomUUID();
       const lock = await state().lockOrderForCheckout(id, { checkoutAttemptId });
       if (!lock.success) throw new Error(lock.reason || 'Checkout lock rejected');
