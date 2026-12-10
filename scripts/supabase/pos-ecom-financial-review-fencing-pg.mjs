@@ -385,23 +385,29 @@ try {
   assert.deepEqual(await originalOrder(reserved), reservedBefore);
   assert.deepEqual(await counts(reserved), reservedEffects);
   record('protected-review-idempotent-cross-device-read', { status: 'PASS', sameGeneration: true, noMutation: true });
-  // Effective admin authentication requires exactly one active owner. Rotate
-  // owners only in this disposable test, to verify a different actor on the
-  // original device with the same claim type and token. Restore before races.
+  // Effective admin authentication requires exactly one active owner. A new
+  // authorized owner on the original device may rediscover an existing hold,
+  // but must not replace its generation or financial provenance.
   const otherActor = "'lab-license-a','lab-device-a','lab-device-token-a','ecom-review-other-session'";
   await sql("begin;update public.license_admin_users set is_owner=false where id="+q(originalAdmin)+";" +
     "insert into public.license_admin_users(id,license_id,username,display_name,password_hash,is_owner,is_active) values ("+q(uid(91))+","+q(tenant)+",'ecom-review-other','Synthetic successor owner',extensions.crypt('fixture-only',extensions.gen_salt('bf')),true,true);" +
     "insert into public.license_admin_sessions(id,license_id,admin_user_id,device_id,session_token_hash,expires_at) values ("+q(uid(92))+","+q(tenant)+","+q(uid(91))+","+q(deviceA)+",extensions.crypt('ecom-review-other-session',extensions.gen_salt('bf')),now()+interval '1 day');commit;");
   try {
     await verifyAuth(otherActor,tenant,deviceA,'admin:'+uid(91));
-    reviewRejected(await protect(reserved,otherActor));
+    const rediscoveredByNewAdmin = await protect(reserved,otherActor);
+    assert.equal(rediscoveredByNewAdmin.success, true, JSON.stringify(rediscoveredByNewAdmin));
+    assert.equal(rediscoveredByNewAdmin.changed, false);
+    assert.equal(rediscoveredByNewAdmin.idempotent, true);
+    assert.equal(rediscoveredByNewAdmin.generation, protectedReserved.generation);
+    assert.equal(rediscoveredByNewAdmin.protectedByActorKey, protectedReserved.protectedByActorKey);
   } finally {
     await sql("begin;update public.license_admin_users set is_owner=false where id="+q(uid(91))+";update public.license_admin_users set is_owner=true where id="+q(originalAdmin)+";commit;");
   }
   await verifyAuth(A,tenant,deviceA,actor);
   assert.deepEqual(await originalOrder(reserved), reservedBefore);
   assert.deepEqual(await counts(reserved), reservedEffects);
-  record('SQL-11', { status: 'PASS', authenticatedActorsVerified: true, wrongActor: true, wrongDevice: true, wrongTenant: true, wrongToken: true, actorCase: 'same-device successor owner in disposable fixture' });
+  record('SQL-11', { status: 'PASS', authenticatedActorsVerified: true, wrongDevice: true, wrongTenant: true, wrongToken: true,
+    actorCase: 'authorized successor admin re-discovered the existing hold without changing its generation or owner' });
 
   const two = await setup(fixture(3, 'two-terminals'), 'claimed');
   await expire(two);
