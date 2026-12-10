@@ -821,6 +821,14 @@ try {
         independentSaleIds.push(saleId);
         await page.getByRole('button', { name: 'Confirmar Pago' }).click();
         await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 30000 });
+        await waitFor(async () => page.evaluate(expectedSaleId => {
+          const result = globalThis.__loyR3PaymentProcessResult;
+          return result?.success === true && result.saleId === expectedSaleId;
+        }, saleId), `independent sale ${saleIndex + 1} committed for its checkout attempt`);
+        const dismissReceipt = page.getByRole('button', { name: 'Ahora no', exact: true });
+        await dismissReceipt.waitFor({ state: 'visible', timeout: 12000 });
+        await dismissReceipt.click();
+        await dismissReceipt.waitFor({ state: 'detached', timeout: 12000 });
         if (saleIndex === 0) {
           await waitFor(async () => page.evaluate(() => {
             const evidence = globalThis.loyR3POS.readEvidence();
