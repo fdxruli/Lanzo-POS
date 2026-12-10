@@ -7,9 +7,11 @@ import {
   UserRound,
   Wallet
 } from 'lucide-react';
+import { getCashStatusLabel } from './cashStatusLabel';
 
 const CajaActionsCard = ({
   cajaActual,
+  estadoCaja,
   isBackupLoading,
   isCloudCash = false,
   isReadOnly = false,
@@ -47,6 +49,7 @@ const CajaActionsCard = ({
           <UserRound size={15} aria-hidden="true" />
           {actorLabel}{responsibleName ? ` - ${responsibleName}` : ''}
         </span>
+        {estadoCaja && <span>Estado: {getCashStatusLabel(estadoCaja)}</span>}
       </div>
 
       {isReadOnly && showReadOnlyNotice && (

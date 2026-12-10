@@ -1947,6 +1947,7 @@ export default function CajaPage() {
 
             <CajaActionsCard
               cajaActual={cajaActual}
+              estadoCaja={estadoCaja}
               isBackupLoading={isBackupLoading}
               isCloudCash={isCloudCash}
               isReadOnly={isCloudCashReadOnly}
