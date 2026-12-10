@@ -171,6 +171,7 @@ try:
      assert cad_source.count(cad_start) == 1 and cad_source.count(cad_end) == 1
      assert cad_source.index(cad_start) < cad_source.index(cad_end)
      sql(cad_source[cad_source.index(cad_start):cad_source.index(cad_end)])
+     assert scalar("SELECT to_regprocedure('private.is_pos_batch_expired_for_sale(timestamptz,uuid)') IS NOT NULL") == 't'
      # The real helper must reject yesterday, but not the current business
      # date or tomorrow, independently of the runner's UTC calendar.
      assert scalar("SELECT private.is_pos_batch_expired_for_sale(((private.pos_cad_business_date("+lit(L)+")-1)::timestamp AT TIME ZONE 'UTC'),"+lit(L)+")") == 't'
@@ -207,24 +208,27 @@ try:
       assert first['items'][0]['metadata']['farCostLineAuthorityV1']==item['metadata']['farCostLineAuthorityV1'], first
       movement=first['inventory_movements'][0]
       assert movement.get('total_cost')==expected, movement
-      component=movement['metadata']['inventory_component']
+      # Check persisted values and the public serializer separately. The
+      # serializer recursively strips nulls, which is valid only for unknown cost.
+      stored=json.loads(scalar("SELECT jsonb_build_object('unit_cost',m.unit_cost,'total_cost',m.total_cost,"
+          "'component_unit_cost',(m.metadata#>>'{inventory_component,unit_cost}')::numeric,"
+          "'component',m.metadata->'inventory_component','authority',m.metadata->'farCostAuthorityV1',"
+          "'serialized',private.pos_inventory_movement_to_jsonb(m)) FROM public.pos_inventory_movements m"
+          " WHERE m.license_id="+lit(L)+" AND m.sale_id="+lit(req['sale']['id'])+
+          " AND m.id="+lit(movement['id'])+" AND m.movement_type='sale_out'"))
       expected_unit=item['unit_cost']
-      # The public receipt may omit nested JSON nulls. Missing is acceptable
-      # only for unknown cost, never for zero-confirmed or positive cost.
-      if expected_unit is None:
-       assert component.get('unit_cost') is None, movement
-      else:
-       assert component['unit_cost']==expected_unit, movement
-      # Independently verify the actual stored monetary values and authority.
-      # Do not infer a NULL database cost merely from a sparse receipt.
-      stored=json.loads(scalar("SELECT jsonb_build_object('unit_cost',unit_cost,'total_cost',total_cost,"
-          "'component_unit_cost',(metadata#>>'{inventory_component,unit_cost}')::numeric,"
-          "'state',metadata->'farCostAuthorityV1'->>'state') FROM public.pos_inventory_movements"
-          " WHERE license_id="+lit(L)+" AND sale_id="+lit(req['sale']['id'])+
-          " AND id="+lit(movement['id'])+" AND movement_type='sale_out'"))
       assert stored['unit_cost']==expected_unit and stored['total_cost']==expected, stored
       assert stored['component_unit_cost']==expected_unit, stored
-      assert stored['state']==('unknown' if expected is None else 'zero_confirmed' if expected==0 else 'positive'), stored
+      assert stored['component']['unit_cost']==expected_unit, stored
+      assert stored['authority']['state']==('unknown' if expected is None else 'zero_confirmed' if expected==0 else 'positive'), stored
+      assert stored['authority']['unitCost']==expected_unit, stored
+      component=movement['metadata']['inventory_component']
+      assert component==stored['serialized']['metadata']['inventory_component'], movement
+      if expected_unit is None:
+       assert component.get('unit_cost') is None, movement
+       assert 'unit_cost' not in component and 'unit_cost' not in movement and 'total_cost' not in movement, movement
+      else:
+       assert component['unit_cost']==expected_unit and movement['unit_cost']==expected_unit, movement
       before=state(req['sale']['id'],'far-cost-real')
       replay=response_json(call(req,full_response=True))
       assert replay['items']==first['items'] and state(req['sale']['id'],'far-cost-real')==before, replay

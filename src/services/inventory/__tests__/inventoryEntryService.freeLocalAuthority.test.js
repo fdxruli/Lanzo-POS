@@ -62,6 +62,15 @@ import { summarizeLocalDashboardFinance } from '../../sales/dashboardFinancialSu
 import { summarizeFinancialSales } from '../../sales/financialPolicy';
 import { buildProcessedItemsAndDeductions, commitStock } from '../../sales/inventoryFlow';
 import { addInventoryEntry } from '../inventoryEntryService';
+import { notifyProductsChanged } from '../../products/productEvents';
+import { TICKER_INVENTORY_ALERT_EVENT } from '../../tickerAlertEvents';
+import {
+  refreshLocalInventoryOperationalAlertsSnapshot,
+  resetLocalInventoryOperationalAlertsRuntime
+} from '../../localInventoryOperationalAlerts';
+import { mapInventoryOperationalAlertsForTicker } from '../../tickerAlerts';
+
+vi.mock('../../products/productEvents', () => ({ notifyProductsChanged: vi.fn() }));
 
 const freeLicense = () => ({
   license_key: 'LANZO-FREE-INVENTORY',
@@ -127,6 +136,8 @@ describe('inventoryEntryService FREE/local authority', () => {
 
     const first = await addInventoryEntry(request);
     const retry = await addInventoryEntry(request);
+    expect(notifyProductsChanged).toHaveBeenCalledTimes(1);
+    expect(notifyProductsChanged).toHaveBeenCalledWith({ source: 'inventoryEntryService.localReceipt', productId: request.productId });
 
     expect(first).toMatchObject({ success: true, pending: false, previousStock: 0, newStock: 5 });
     expect(retry).toMatchObject({ success: true, pending: false, duplicate: true, newStock: 5 });
@@ -148,6 +159,103 @@ describe('inventoryEntryService FREE/local authority', () => {
     });
     expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(0);
     expect(mocks.actorCapture).not.toHaveBeenCalled();
+  });
+
+  it('notifies after a non-batch receipt commits and never after a rollback', async () => {
+    const product = { ...strictProduct(), expirationMode: 'NONE', batchManagement: { enabled: false } };
+    await db.table(STORES.MENU).put(product);
+    const eventTable = db.table(STORES.INVENTORY_EVENTS);
+    const failWrite = () => { throw new Error('receipt event write failed'); };
+    eventTable.hook('creating', failWrite);
+    try {
+      await expect(addInventoryEntry({
+        operationId: 'free-rollback', productId: product.id, quantity: 1
+      })).rejects.toThrow('receipt event write failed');
+      expect(notifyProductsChanged).not.toHaveBeenCalled();
+      expect((await db.table(STORES.MENU).get(product.id)).stock).toBe(0);
+    } finally {
+      eventTable.hook('creating').unsubscribe(failWrite);
+    }
+    let stockAtNotification;
+    vi.mocked(notifyProductsChanged).mockImplementationOnce(() => {
+      stockAtNotification = db.table(STORES.MENU).get(product.id);
+    });
+    await addInventoryEntry({ operationId: 'free-committed', productId: product.id, quantity: 1 });
+    expect(notifyProductsChanged).toHaveBeenCalledTimes(1);
+    expect((await stockAtNotification).stock).toBe(1);
+  });
+
+  it.each([true, false])('refreshes the real ticker after actor-bound Free receipts (batches=%s)', async (batched) => {
+    mocks.state.licenseDetails = {
+      ...freeLicense(),
+      admin_identity_required: true,
+      admin_user: { id: 'free-admin' }
+    };
+    mocks.actorCapture.mockReturnValue({
+      actorType: 'admin', actorId: 'free-admin', actorKey: 'admin:free-admin',
+      generation: 1, assertCurrent: vi.fn()
+    });
+    const product = {
+      ...strictProduct(), minStock: 3, committedStock: 0,
+      expirationMode: batched ? 'STRICT' : 'NONE',
+      batchManagement: { enabled: batched },
+      metadata: { pharmacy: { kind: 'other', status: 'pending' } }
+    };
+    await db.table(STORES.MENU).put(product);
+
+    // Exercise the production event dispatcher and the real Dexie snapshot.
+    // No manual refresh after a receipt: only the ticker event starts the scan.
+    const actualEvents = await vi.importActual('../../products/productEvents');
+    vi.mocked(notifyProductsChanged).mockImplementation(actualEvents.notifyProductsChanged);
+    if (typeof window === 'undefined') vi.stubGlobal('window', new EventTarget());
+    let pendingRefresh;
+    const onInventoryEvent = vi.fn(() => {
+      pendingRefresh = refreshLocalInventoryOperationalAlertsSnapshot({ invalidate: true });
+    });
+    window.addEventListener(TICKER_INVENTORY_ALERT_EVENT, onInventoryEvent);
+    const tickerAlert = (snapshot) => mapInventoryOperationalAlertsForTicker(snapshot.alerts)
+      .find((alert) => alert.productId === product.id && alert.id === `stock-${product.id}`);
+    resetLocalInventoryOperationalAlertsRuntime();
+    try {
+      expect(tickerAlert(await refreshLocalInventoryOperationalAlertsSnapshot()))
+        .toMatchObject({ type: 'out-of-stock', availableStock: 0, minStock: 3 });
+
+      const receive = (operationId, quantity, batchId = null) => addInventoryEntry({
+        operationId, productId: product.id, quantity, batchId,
+        ...(batched && !batchId ? {
+          manufacturerBatchId: 'MODERN-FREE-001', expiryDate: '2099-01-31'
+        } : {})
+      });
+      const first = await receive('modern-free-one', 1);
+      expect(first).toMatchObject({ success: true, pending: true, newStock: 1 });
+      expect(mocks.actorCapture).toHaveBeenCalled();
+      expect(onInventoryEvent).toHaveBeenCalledTimes(1);
+      expect(tickerAlert(await pendingRefresh))
+        .toMatchObject({ type: 'low-stock', availableStock: 1, minStock: 3 });
+
+      const second = await receive('modern-free-three', 2, first.batch?.id);
+      expect(second.newStock).toBe(3);
+      expect(onInventoryEvent).toHaveBeenCalledTimes(2);
+      expect(tickerAlert(await pendingRefresh))
+        .toMatchObject({ type: 'low-stock', availableStock: 3, minStock: 3 });
+
+      const third = await receive('modern-free-four', 1, first.batch?.id);
+      expect(third.newStock).toBe(4);
+      expect(onInventoryEvent).toHaveBeenCalledTimes(3);
+      expect(tickerAlert(await pendingRefresh)).toBeUndefined();
+
+      expect((await receive('modern-free-four', 1, first.batch?.id)).duplicate).toBe(true);
+      expect(onInventoryEvent).toHaveBeenCalledTimes(3);
+      expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(3);
+      expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(3);
+      expect((await db.table(STORES.INVENTORY_EVENTS).get('inventory-entry:modern-free-one')).syncDisposition)
+        .toBe('actor_bound');
+      expect((await db.table(STORES.MENU).get(product.id)).stock).toBe(4);
+    } finally {
+      window.removeEventListener(TICKER_INVENTORY_ALERT_EVENT, onInventoryEvent);
+      resetLocalInventoryOperationalAlertsRuntime();
+      vi.mocked(notifyProductsChanged).mockImplementation(() => {});
+    }
   });
 
   it('keeps documentary validation active for a Free/Local medicine receipt', async () => {

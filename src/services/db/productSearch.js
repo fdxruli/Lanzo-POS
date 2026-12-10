@@ -135,11 +135,15 @@ export const searchProductsInTable = async (
   let pharmacySearchContext = { queryTokens: [], ingredientGroups: [] };
   const matchesProductFilters = (product) => matchesBase(product)
     && (!pharmacySearch || matchesPharmacySearchFilters(product, effectivePharmacyFilters));
+  // A literal commercial name is not evidence of an ingredient association.
+  const matchesExactName = (product) => Boolean(normalizedTerm)
+    && normalizeProductSearchValue(product?.name) === normalizedTerm;
+  const matchesPharmacyText = (product) => matchesExactName(product)
+    || matchesPharmacySearchQuery(product, pharmacySearchContext);
   const matchesCandidate = (product, exactCode = false) => {
     if (exactCode) return effectivePharmacyFilters?.laboratoryId && pharmacySearch ? matchesProductFilters(product) : matchesBase(product);
     if (!matchesProductFilters(product)) return false;
-    return !pharmacySearch || !normalizedTerm
-      || matchesPharmacySearchQuery(product, pharmacySearchContext);
+    return !pharmacySearch || !normalizedTerm || matchesPharmacyText(product);
   };
   const accept = async (products, { exactCode = false } = {}) => {
     const candidates = products.filter((product) => {
@@ -163,7 +167,23 @@ export const searchProductsInTable = async (
       }
     }
 
-    if (pharmacySearch) pharmacySearchContext = await createPharmacySearchContext(searchTerm);
+    if (pharmacySearch) {
+      // Keep exact scanner codes first. Name matches bypass only inferred
+      // ingredient groups, never status/category/pharmacy/async eligibility.
+      const exactNames = productTable.where('name_lower').equals(normalizedTerm)
+        .filter((product) => matchesExactName(product) && matchesProductFilters(product));
+      if (filterBatch) {
+        const ids = [...new Set(await exactNames.primaryKeys())];
+        for (let offset = 0; offset < ids.length && results.length < limit; offset += DEFAULT_SEARCH_LIMIT) {
+          const products = await productTable.bulkGet(ids.slice(offset, offset + DEFAULT_SEARCH_LIMIT));
+          await accept(products.filter(matchesExactName));
+        }
+      } else {
+        await accept(await exactNames.distinct().limit(limit).toArray());
+      }
+      if (results.length >= limit) return results;
+      pharmacySearchContext = await createPharmacySearchContext(searchTerm);
+    }
   }
 
   const consumeIds = async (ids, substring = false) => {
@@ -174,11 +194,10 @@ export const searchProductsInTable = async (
         if (!product) return false;
         if (substring) {
           return pharmacySearch
-            ? matchesPharmacySearchQuery(product, pharmacySearchContext)
+            ? matchesPharmacyText(product)
             : containsNormalizedTerm(product, normalizedTerm);
         }
-        return !pharmacySearch || !normalizedTerm
-          || matchesPharmacySearchQuery(product, pharmacySearchContext);
+        return !pharmacySearch || !normalizedTerm || matchesPharmacyText(product);
       }));
     }
   };
@@ -194,7 +213,7 @@ export const searchProductsInTable = async (
         await accept(await collection
           .distinct()
           .filter((product) => !visited.has(product.id) && matchesProductFilters(product)
-            && (!pharmacySearch || matchesPharmacySearchQuery(product, pharmacySearchContext)))
+            && (!pharmacySearch || matchesPharmacyText(product)))
           .limit(limit - results.length)
           .toArray());
       }
@@ -213,7 +232,7 @@ export const searchProductsInTable = async (
     const pharmacyMatches = await productTable.filter((product) => (
       !visited.has(product?.id)
       && matchesProductFilters(product)
-      && matchesPharmacySearchQuery(product, pharmacySearchContext)
+      && matchesPharmacyText(product)
     )).toArray();
     await accept(pharmacyMatches);
   }

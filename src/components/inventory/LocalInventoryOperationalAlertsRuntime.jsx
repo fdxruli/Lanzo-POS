@@ -31,14 +31,14 @@ export default function LocalInventoryOperationalAlertsRuntime() {
 
     let cancelled = false;
 
-    const refreshIfVisible = () => {
+    const refreshIfVisible = (invalidate = false) => {
       if (
         cancelled
         || (typeof document !== 'undefined' && document.visibilityState === 'hidden')
       ) {
         return;
       }
-      void refreshLocalInventoryOperationalAlertsSnapshot();
+      void refreshLocalInventoryOperationalAlertsSnapshot(invalidate ? { invalidate: true } : undefined);
     };
 
     const initialTimer = window.setTimeout(refreshIfVisible, 0);
@@ -47,9 +47,9 @@ export default function LocalInventoryOperationalAlertsRuntime() {
       TICKER_ALERT_POLL_INTERVAL_MS
     );
 
-    const handleInventoryEvent = () => refreshIfVisible();
+    const handleInventoryEvent = () => refreshIfVisible(true);
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') refreshIfVisible();
+      if (document.visibilityState === 'visible') refreshIfVisible(true);
     };
 
     window.addEventListener(TICKER_INVENTORY_ALERT_EVENT, handleInventoryEvent);
