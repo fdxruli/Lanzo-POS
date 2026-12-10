@@ -147,6 +147,9 @@ const makeProduct = (id, name) => ({
   batchManagement: { enabled: false },
   isActive: true,
   status: 'active',
+  syncStatus: 'synced',
+  serverVersion: 1,
+  lastSyncedAt: '2026-12-04T00:00:00.000Z',
   categoryId: null,
   createdAt: '2026-12-04T00:00:00.000Z',
   updatedAt: '2026-12-04T00:00:00.000Z'
