@@ -4,7 +4,8 @@ import { useConfirmDiscard } from '../../../hooks/useConfirmDiscard';
 
 const CashExitModal = ({
   show, onClose, onSubmit, isDisabled = false,
-  operationMessage = '', operationMessageType = 'error', onReviewFinancialStatus = null
+  operationMessage = '', operationMessageType = 'error', onReviewFinancialStatus = null,
+  onRetryCashVerification = null
 }) => {
   const [monto, setMonto] = useState('');
   const [concepto, setConcepto] = useState('');
@@ -67,13 +68,18 @@ const CashExitModal = ({
             <p>La salida debe estar justificada y quedará registrada en el historial del turno.</p>
           </div>
           {operationMessage && (
-            <div className="caja-modal__notice caja-modal__notice--warning" role={operationMessageType === 'pending' ? 'alert' : 'status'}>
+            <div className="caja-modal__notice caja-modal__notice--warning" role={['pending', 'refresh'].includes(operationMessageType) ? 'alert' : 'status'}>
               <AlertTriangle size={18} aria-hidden="true" />
               <div>
                 <p>{operationMessage}</p>
                 {operationMessageType === 'pending' && onReviewFinancialStatus && (
                   <button type="button" className="ui-button ui-button--secondary" onClick={onReviewFinancialStatus}>
                     Revisar diagnóstico financiero
+                  </button>
+                )}
+                {operationMessageType === 'refresh' && onRetryCashVerification && (
+                  <button type="button" className="ui-button ui-button--secondary" onClick={onRetryCashVerification}>
+                    Reintentar verificación de Caja
                   </button>
                 )}
               </div>

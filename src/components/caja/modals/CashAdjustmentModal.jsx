@@ -19,7 +19,8 @@ const CashAdjustmentModal = ({
   isDisabled = false,
   operationMessage = '',
   operationMessageType = 'error',
-  onReviewFinancialStatus = null
+  onReviewFinancialStatus = null,
+  onRetryCashVerification = null
 }) => {
   const [montoFisicoReal, setMontoFisicoReal] = useState('');
   const [comentario, setComentario] = useState('');
@@ -112,13 +113,18 @@ const CashAdjustmentModal = ({
             Compara el efectivo físico contra el total teórico. El comentario se guarda únicamente cuando hay un ajuste.
           </p>
           {operationMessage && (
-            <div className="caja-modal__notice caja-modal__notice--warning" role={operationMessageType === 'pending' ? 'alert' : 'status'}>
+            <div className="caja-modal__notice caja-modal__notice--warning" role={['pending', 'refresh'].includes(operationMessageType) ? 'alert' : 'status'}>
               <Info size={18} aria-hidden="true" />
               <div>
                 <p>{operationMessage}</p>
                 {operationMessageType === 'pending' && onReviewFinancialStatus && (
                   <button type="button" className="ui-button ui-button--secondary" onClick={onReviewFinancialStatus}>
                     Revisar diagnóstico financiero
+                  </button>
+                )}
+                {operationMessageType === 'refresh' && onRetryCashVerification && (
+                  <button type="button" className="ui-button ui-button--secondary" onClick={onRetryCashVerification}>
+                    Reintentar verificación de Caja
                   </button>
                 )}
               </div>

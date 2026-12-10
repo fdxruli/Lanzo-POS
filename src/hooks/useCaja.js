@@ -778,25 +778,25 @@ export function useCaja({ executionScope = null } = {}) {
 
   const registrarMovimiento = useCallback(async (tipo, monto, concepto, { idempotencyKey = null } = {}) => {
     if (!cajaActual) {
-      return { success: false, code: 'CASH_SESSION_REQUIRED', message: 'No hay una caja activa para registrar movimientos.' };
+      return { success: false, definitive: true, code: 'CASH_SESSION_REQUIRED', message: 'No hay una caja activa para registrar movimientos.' };
     }
     if (!ensureMutableCloudCash()) {
-      return { success: false, code: 'CLOUD_CASH_READ_ONLY', message: CASH_CLOUD_OFFLINE_MESSAGE };
+      return { success: false, definitive: true, code: 'CLOUD_CASH_READ_ONLY', message: CASH_CLOUD_OFFLINE_MESSAGE };
     }
 
     const tiposPermitidos = Object.values(MOVIMIENTO_TIPOS);
     if (!tiposPermitidos.includes(tipo)) {
-      return { success: false, code: 'CASH_MOVEMENT_TYPE_INVALID', message: 'Tipo de movimiento no permitido.' };
+      return { success: false, definitive: true, code: 'CASH_MOVEMENT_TYPE_INVALID', message: 'Tipo de movimiento no permitido.' };
     }
 
     const montoSafe = Money.init(monto);
     if (montoSafe.lte(0)) {
-      return { success: false, code: 'CASH_MOVEMENT_AMOUNT_INVALID', message: 'El monto debe ser mayor a 0.' };
+      return { success: false, definitive: true, code: 'CASH_MOVEMENT_AMOUNT_INVALID', message: 'El monto debe ser mayor a 0.' };
     }
 
     const conceptoLimpio = String(concepto || '').trim();
     if (!conceptoLimpio) {
-      return { success: false, code: 'CASH_MOVEMENT_CONCEPT_REQUIRED', message: 'El concepto es obligatorio.' };
+      return { success: false, definitive: true, code: 'CASH_MOVEMENT_CONCEPT_REQUIRED', message: 'El concepto es obligatorio.' };
     }
 
     if (!cashRepository.getMode().cloudEnabled) {
@@ -807,6 +807,7 @@ export function useCaja({ executionScope = null } = {}) {
         if (postExitSafe.lt(0)) {
           return {
             success: false,
+            definitive: true,
             code: 'CASH_BALANCE_INSUFFICIENT',
             message: `Operación bloqueada: la salida dejaría la caja en $${Money.toNumber(postExitSafe).toFixed(2)}. No hay fondos suficientes.`
           };
@@ -840,8 +841,14 @@ export function useCaja({ executionScope = null } = {}) {
         }
         return {
           ...response,
+          definitive: !ambiguous && (
+            response.definitive === true
+            || response.response?.success === false
+            || !cashRepository.getMode().cloudEnabled
+          ),
           error: operationError,
-          isFinancialOperationAmbiguous: ambiguous
+          isFinancialOperationAmbiguous: ambiguous,
+          financialIdempotencyKey: response.financialIdempotencyKey || response.idempotencyKey || idempotencyKey
         };
       }
 
@@ -850,21 +857,32 @@ export function useCaja({ executionScope = null } = {}) {
       }
 
       try {
-        const syncResult = await sincronizarEstadoCaja();
-        if (!syncResult
-          || syncResult.success === false
-          || syncResult.stateKnown === false
-          || syncResult.networkUnavailable) {
+        const syncResult = await sincronizarEstadoCaja({ force: true });
+        const normalizedSync = syncResult ? normalizeRepositoryResult(syncResult) : null;
+        if (!normalizedSync
+          || syncResult.success !== true
+          || syncResult.stateKnown !== true
+          || normalizedSync.stateKnown === false
+          || normalizedSync.networkUnavailable
+          || normalizedSync.readOnly
+          || normalizedSync.cashSession?.id !== cajaActual.id) {
           return {
             ...response,
             success: true,
             refreshPending: true,
-            refreshErrorCode: syncResult?.financialCode || syncResult?.code || 'CASH_STATE_UNVERIFIED'
+            refreshErrorCode: normalizedSync?.financialCode || syncResult?.code || 'CASH_STATE_UNVERIFIED',
+            financialIdempotencyKey: response?.financialIdempotencyKey || response?.idempotencyKey || idempotencyKey
           };
         }
       } catch (syncError) {
         Logger.warn('El movimiento fue confirmado, pero no se pudo actualizar la vista de Caja.', syncError);
-        return { ...response, success: true, refreshPending: true, refreshErrorCode: syncError?.code || 'CASH_SYNC_FAILED' };
+        return {
+          ...response,
+          success: true,
+          refreshPending: true,
+          refreshErrorCode: syncError?.code || 'CASH_SYNC_FAILED',
+          financialIdempotencyKey: response?.financialIdempotencyKey || response?.idempotencyKey || idempotencyKey
+        };
       }
       return { ...response, success: true };
     } catch (movementError) {
@@ -875,7 +893,7 @@ export function useCaja({ executionScope = null } = {}) {
       );
       if (!ambiguous) {
         try {
-          await sincronizarEstadoCaja();
+          await sincronizarEstadoCaja({ force: true });
         } catch (syncError) {
           Logger.warn('No se pudo actualizar la vista después del error definitivo del movimiento.', syncError);
         }
@@ -887,7 +905,9 @@ export function useCaja({ executionScope = null } = {}) {
         error: movementError,
         isFinancialOperationAmbiguous: ambiguous,
         financialStatus: movementError?.financialStatus || null,
-        financialIntentId: movementError?.financialIntentId || null
+        financialIntentId: movementError?.financialIntentId || null,
+        financialIdempotencyKey: movementError?.financialIdempotencyKey || movementError?.idempotencyKey || idempotencyKey,
+        definitive: movementError?.definitive === true || !cashRepository.getMode().cloudEnabled
       };
     }
   }, [cajaActual, calcularTotalTeorico, ensureMutableCloudCash, sincronizarEstadoCaja]);
@@ -990,7 +1010,11 @@ export function useCaja({ executionScope = null } = {}) {
   }, [cajaActual, calcularTotalTeorico, ensureMutableCloudCash, sincronizarEstadoCaja]);
 
   const registrarAjusteCaja = useCallback(async (montoFisicoReal, comentario, { idempotencyKey = null } = {}) => {
-    if (!cajaActual) return { success: false, error: new Error('No hay caja activa para ajustar.') };
+    if (!cajaActual) {
+      const error = new Error('No hay caja activa para ajustar.');
+      error.code = 'CASH_SESSION_REQUIRED';
+      return { success: false, definitive: true, code: error.code, error };
+    }
 
     const comentarioLimpio = String(comentario || '').trim();
 
@@ -998,7 +1022,9 @@ export function useCaja({ executionScope = null } = {}) {
       const montoFisicoRealSafe = Money.init(montoFisicoReal);
       if (montoFisicoRealSafe.lt(0)) {
         showMessageModal('El monto fisico no puede ser negativo.');
-        return { success: false, error: new Error('Monto fisico invalido.') };
+        const error = new Error('Monto fisico invalido.');
+        error.code = 'CASH_ADJUSTMENT_AMOUNT_INVALID';
+        return { success: false, definitive: true, code: error.code, error };
       }
 
       const totalTeoricoSafe = Money.init(await calcularTotalTeorico(true));
@@ -1009,7 +1035,9 @@ export function useCaja({ executionScope = null } = {}) {
 
       if (!comentarioLimpio) {
         showMessageModal('El comentario es obligatorio para registrar ajustes.');
-        return { success: false, error: new Error('Comentario obligatorio.') };
+        const error = new Error('Comentario obligatorio.');
+        error.code = 'CASH_ADJUSTMENT_COMMENT_REQUIRED';
+        return { success: false, definitive: true, code: error.code, error };
       }
 
       const tipoAjuste = diferenciaSafe.gt(0) ? MOVIMIENTO_TIPOS.AJUSTE_ENTRADA : MOVIMIENTO_TIPOS.AJUSTE_SALIDA;
@@ -1039,7 +1067,12 @@ export function useCaja({ executionScope = null } = {}) {
       };
     } catch (adjustError) {
       Logger.error('Error registrando ajuste de caja', adjustError);
-      return { success: false, error: adjustError };
+      return {
+        success: false,
+        definitive: true,
+        code: adjustError?.code || 'CASH_ADJUSTMENT_PREPARATION_FAILED',
+        error: adjustError
+      };
     }
   }, [cajaActual, calcularTotalTeorico, registrarMovimiento]);
 

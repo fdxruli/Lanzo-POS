@@ -137,6 +137,21 @@ const renderDiagnostic = async (row) => {
 };
 
 describe('FinancialDiagnosticsPanel', () => {
+  it('notifies Caja after a successful normal diagnostic refresh', async () => {
+    const onDiagnosticsRefreshed = vi.fn();
+    fixtures.list.mockResolvedValue([]);
+    render(<FinancialDiagnosticsPanel enabled onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+    await waitFor(() => expect(fixtures.list).toHaveBeenCalled());
+    await waitFor(() => expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Ver diagnóstico' }));
+    const refresh = await screen.findByRole('button', { name: 'Actualizar vista' });
+    onDiagnosticsRefreshed.mockClear();
+
+    fireEvent.click(refresh);
+
+    await waitFor(() => expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1));
+  });
+
   it('keeps the healthy staff surface compact while leaving details reachable', async () => {
     fixtures.mode = { ...fixtures.mode, actor: { actorKey: 'staff:b', isStaff: true } };
     fixtures.actorAccess = {

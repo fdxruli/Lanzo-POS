@@ -126,7 +126,12 @@ const writeClipboard = async (text) => {
 };
 
 /** A presentation-only consumer of the sanitized financial DTO. */
-const FinancialDiagnosticsPanel = ({ enabled = false, initiallyExpanded = false, onFinancialIntentUpdated = null }) => {
+const FinancialDiagnosticsPanel = ({
+  enabled = false,
+  initiallyExpanded = false,
+  onFinancialIntentUpdated = null,
+  onDiagnosticsRefreshed = null
+}) => {
   const cashMode = getCashMode();
   const runtimeSnapshot = useActorRuntimeSnapshot();
   const isStaff = Boolean(cashMode.actor?.isStaff);
@@ -152,8 +157,11 @@ const FinancialDiagnosticsPanel = ({ enabled = false, initiallyExpanded = false,
   const [expanded, setExpanded] = useState(() => Boolean(initiallyExpanded && !isStaff));
   const actionLockRef = useRef(false);
   const activeActionRef = useRef(null);
+  const onDiagnosticsRefreshedRef = useRef(onDiagnosticsRefreshed);
 
-  const reload = useCallback(async () => {
+  useEffect(() => { onDiagnosticsRefreshedRef.current = onDiagnosticsRefreshed; }, [onDiagnosticsRefreshed]);
+
+  const reload = useCallback(async ({ notifyParent = true } = {}) => {
     if (!enabled || !getCashMode().cloudEnabled) return [];
     setLoading(true);
     setMessage('');
@@ -166,6 +174,7 @@ const FinancialDiagnosticsPanel = ({ enabled = false, initiallyExpanded = false,
       const visible = rows.filter((diagnostic) => matchesFilter(diagnostic, filter));
       setDiagnostics(visible);
       setSummary(nextSummary);
+      if (notifyParent) onDiagnosticsRefreshedRef.current?.();
       return visible;
     } catch (error) {
       setDiagnostics([]);
@@ -237,7 +246,7 @@ const FinancialDiagnosticsPanel = ({ enabled = false, initiallyExpanded = false,
     try {
       const result = await action();
       actorHandle.assertCurrent();
-      const nextDiagnostics = await reload();
+      const nextDiagnostics = await reload({ notifyParent: false });
       actorHandle.assertCurrent();
       if (activeActionRef.current !== token) return;
       let updated = nextDiagnostics.find((item) => item.intentId === diagnostic.intentId) || null;
