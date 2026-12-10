@@ -7,7 +7,12 @@ import { salesCloudCashierService } from '../salesCloud/salesCloudCashierService
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
 import { cloudEcommerceFinancialKey, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
-import { getFinancialIntent, inspectCheckoutFinancialReceipt, getFinancialIntentReceiptForRecovery } from '../financial/financialIntentLedger';
+import {
+  bindPreparedCloudEcommerceFinancialIntent,
+  getFinancialIntent,
+  inspectCheckoutFinancialReceipt,
+  getFinancialIntentReceiptForRecovery
+} from '../financial/financialIntentLedger';
 import { FINANCIAL_RECEIPT_CLASSIFICATION, classifyFinancialReceipt } from '../financial/financialReceiptClassifier';
 import { getEcommercePosContextIdentity } from './ecommercePosDraftServiceBase';
 import {
@@ -1283,7 +1288,9 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
     return { success: false, protected: true, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
   }
 
-  if (order.ecommerceCloudAuthorityGeneration) return recoverCloudEcommerceCheckout({ order });
+  if (order.ecommerceCloudAuthorityGeneration) {
+    return recoverCloudEcommerceCheckout({ order, allowPreparedFirstDispatch });
+  }
   const status = order.ecommerceConversionStatus || ECOMMERCE_CONVERSION_STATUS.IDLE;
   if (status === ECOMMERCE_CONVERSION_STATUS.COMPLETED) {
     const remote = await getEcommercePosConversionRemoteState({ order });
@@ -1479,7 +1486,7 @@ export const ecommercePosConversionServiceInternals = Object.freeze({
 });
 
 
-async function recoverCloudEcommerceCheckout({ order }) {
+async function recoverCloudEcommerceCheckout({ order, allowPreparedFirstDispatch = false }) {
   const pending = (code, extra = {}) => ({ success: false, code, saleVerificationPending: true,
     preserveEcommerceReservation: true, ...extra });
   try {
@@ -1498,11 +1505,44 @@ async function recoverCloudEcommerceCheckout({ order }) {
       return pending('ECOMMERCE_FINANCIAL_RECEIPT_PENDING');
     }
     const licenseKey = getLicenseKey(useAppStore.getState().licenseDetails);
+    const preparedWithoutDispatch = intent.status === 'PREPARED'
+      && Number(intent.dispatchAttemptCount || 0) === 0;
+    let cloudAuthority = null;
+    if (preparedWithoutDispatch && allowPreparedFirstDispatch) {
+      cloudAuthority = await bindPreparedCloudEcommerceFinancialIntent({
+        intentId: intent.id, orderId: order.id, licenseKey, actorHandle: handle
+      });
+      handle.assertCurrent('pos');
+    }
     const inspection = await inspectCheckoutFinancialReceipt({ intentId: intent.id, licenseKey, actorHandle: handle });
     handle.assertCurrent('pos');
-    if (inspection.receipt?.status !== 'COMPLETED') return pending('ECOMMERCE_FINANCIAL_RECEIPT_PENDING', { financialIntentStatus: intent.status });
+    if (inspection.receipt?.status !== 'COMPLETED') {
+      if (preparedWithoutDispatch && inspection.receipt?.status === 'NOT_FOUND') {
+        if (!allowPreparedFirstDispatch) {
+          return {
+            success: true, needsExplicitRecovery: true, changed: false,
+            financialIntentStatus: intent.status, receiptStatus: 'NOT_FOUND'
+          };
+        }
+        const { recoverFinancialIntent } = await import('../financial/financialIntentRecovery');
+        const resumed = await recoverFinancialIntent({
+          intentId: intent.id, licenseKey, actorHandle: handle, cloudAuthority
+        });
+        handle.assertCurrent('pos');
+        if (resumed?.outcome !== 'first_dispatch') {
+          return pending('ECOMMERCE_FINANCIAL_RECEIPT_PENDING', {
+            financialIntentStatus: (await getFinancialIntent(intent.id))?.status || intent.status,
+            recoveryOutcome: resumed?.outcome || null
+          });
+        }
+      } else {
+        return pending('ECOMMERCE_FINANCIAL_RECEIPT_PENDING', { financialIntentStatus: intent.status });
+      }
+    }
     const { recoverFinancialIntent } = await import('../financial/financialIntentRecovery');
-    await recoverFinancialIntent({ intentId: intent.id, licenseKey, actorHandle: handle });
+    if (inspection.receipt?.status === 'COMPLETED') {
+      await recoverFinancialIntent({ intentId: intent.id, licenseKey, actorHandle: handle });
+    }
     handle.assertCurrent('pos');
     const confirmed = await getFinancialIntent(intent.id);
     if (confirmed?.status !== 'COMPLETED' || confirmed.projectionStatus !== 'APPLIED') return pending('ECOMMERCE_CLOUD_PROJECTION_PENDING');

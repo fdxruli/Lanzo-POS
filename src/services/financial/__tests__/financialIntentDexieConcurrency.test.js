@@ -111,6 +111,7 @@ import { checkoutIntentsForOrder, isParkedCloudEcommerceReview, countCommercialO
 import { parkCloudEcommerceReview } from '../cloudEcommerceReviewParking';
 import { recoverFinancialIntent } from '../financialIntentRecovery';
 import {
+  bindPreparedCloudEcommerceFinancialIntent,
   FINANCIAL_INTENT_STATUS,
   claimFinancialIntentRecovery,
   createFinancialIntent,
@@ -964,5 +965,61 @@ describe('protected Cloud ecommerce allocation', () => {
     expect(executeCalls()).toHaveLength(0);
     expect(await getFinancialIntent(row.id)).toMatchObject({ requestHash: row.requestHash, requestPayload: row.requestPayload,
       status: 'PREPARED', dispatchAttemptCount: 0 });
+  });
+  it('rebinds and explicitly resumes the same prepared Cloud intent after a lost binding response', async () => {
+    const options = await setup();
+    const originalBind = runtime.bind.getMockImplementation();
+    runtime.bind.mockImplementationOnce(async args => {
+      await originalBind(args); // The server accepted the binding; its response is lost.
+      throw new Error('response lost after Cloud binding');
+    });
+    await expect(executeNewCloudEcommerceFinancialIntent(options))
+      .rejects.toThrow('response lost after Cloud binding');
+
+    const row = await runtime.database.table('financial_intents')
+      .where('idempotencyKey').equals(options.idempotencyKey).first();
+    expect(row).toMatchObject({ status: 'PREPARED', dispatchAttemptCount: 0 });
+    await runtime.database.table('sales').update(options.checkoutBinding.orderId, {
+      ecommerceConversionStatus: 'error'
+    });
+    runtime.receipt.mockResolvedValue({ status: 'NOT_FOUND' });
+
+    const authority = await bindPreparedCloudEcommerceFinancialIntent({
+      intentId: row.id,
+      orderId: options.checkoutBinding.orderId,
+      licenseKey: options.licenseKey,
+      actorHandle: options.actorHandle
+    });
+    expect(authority).toEqual({
+      orderId: options.checkoutBinding.orderId,
+      remoteOrderId: '5a4e815d-380f-4fda-bd53-dc63403a4270',
+      generation: '9afd2bf5-677f-4c7a-836a-077fb671ca95'
+    });
+    const binds = runtime.rpcCalls.filter(({ name }) => name === 'ecommerce_acquire_pos_cloud_authority_v1');
+    expect(binds).toHaveLength(2);
+    expect(binds[1].args.p_financial_key).toBe(row.idempotencyKey);
+    expect(binds[1].args.p_request_hash).toBe(row.requestHash);
+    expect(binds[1].args.p_request).toEqual(row.requestPayload);
+    expect(await runtime.database.table('sales').get(options.checkoutBinding.orderId)).toMatchObject({
+      ecommerceCloudAuthorityState: 'cloud_active',
+      ecommerceCloudBoundRequestHash: row.requestHash
+    });
+
+    const result = await recoverFinancialIntent({
+      intentId: row.id,
+      licenseKey: options.licenseKey,
+      actorHandle: options.actorHandle,
+      cloudAuthority: authority
+    });
+    expect(result).toMatchObject({ outcome: 'first_dispatch' });
+    expect(dedicatedCalls()).toHaveLength(1);
+    expect(executeCalls()).toHaveLength(0);
+    expect(dedicatedCalls()[0].args.p_financial_key).toBe(row.idempotencyKey);
+    expect(dedicatedCalls()[0].args.p_request_hash).toBe(row.requestHash);
+    expect(dedicatedCalls()[0].args.p_request).toEqual(row.requestPayload);
+    expect(await getFinancialIntent(row.id)).toMatchObject({
+      status: 'COMPLETED', dispatchAttemptCount: 1, idempotencyKey: row.idempotencyKey,
+      requestHash: row.requestHash, requestPayload: row.requestPayload
+    });
   });
 });

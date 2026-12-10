@@ -68,6 +68,7 @@ export const recoverFinancialIntent = async ({
   allowLayawayPaymentDispatch = false,
   confirmedCreditRefundRequest = null,
   candidateIntent = null,
+  cloudAuthority = null,
   executionScope = null
 } = {}) => {
   let intent = await getFinancialIntent(intentId);
@@ -160,7 +161,9 @@ export const recoverFinancialIntent = async ({
             return { intentId, outcome: 'awaiting_refund_confirmation' };
           }
           const execution = await dispatchWithCheckoutReviewGuard(() =>
-            executePreparedFinancialIntentForRecovery({ intentId, licenseKey, actorHandle, recoveryLeaseId: claim.recoveryLeaseId, executionScope }));
+            executePreparedFinancialIntentForRecovery({
+              intentId, licenseKey, actorHandle, recoveryLeaseId: claim.recoveryLeaseId, executionScope, cloudAuthority
+            }));
           if (!execution) return { intentId, outcome: 'checkout_dispatch_review_required' };
           const completed = await getFinancialIntent(intentId);
           const projection = await recoverProjectionOnly({ intent: completed, actorHandle, project, recoveryLeaseId: claim.recoveryLeaseId });

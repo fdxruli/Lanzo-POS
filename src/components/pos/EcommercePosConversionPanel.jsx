@@ -689,6 +689,16 @@ export default function EcommercePosConversionPanel({
 
   const handleRecoverFinancialAttempt = async () => {
     if (isRetrying || !orderId || isParkedEcommerceFinancialReview(order)) return;
+    const confirmed = await showConfirmModal(
+      'Primero se consultará el recibo original. Solo si la intención sigue en PREPARED, no tuvo intentos de despacho y FIN01 responde NOT_FOUND, se reanudará el mismo pedido con su clave y solicitud originales.',
+      {
+        title: 'Verificar o recuperar FIN01',
+        type: 'warning',
+        confirmButtonText: 'Verificar intento original',
+        cancelButtonText: 'Volver'
+      }
+    );
+    if (!confirmed) return;
     setIsRetrying(true);
     try {
       const result = await recoverEcommercePosConversion({

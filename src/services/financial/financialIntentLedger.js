@@ -449,7 +449,7 @@ const updateFinancialIntentForRecoveryInternal = async (
   if (!recoveryLeaseId) throw new Error('FINANCIAL_RECOVERY_LEASE_REQUIRED');
   handle?.assertCurrent?.();
   const table = db.table(STORES.FINANCIAL_INTENTS);
-  const sales = guardCheckoutDispatch || initialCheckoutDispatch ? db.table(STORES.SALES) : null;
+  const sales = guardCheckoutDispatch || initialCheckoutDispatch || cloudAuthority ? db.table(STORES.SALES) : null;
   await db.transaction('rw', ...(sales ? [table, sales] : [table]), async () => {
     handle?.assertCurrent?.();
     const row = await table.get(intentId);
@@ -1477,6 +1477,47 @@ const bindRemoteCloudEcommerceAuthority = async ({ intentId, orderId, leaseId, h
   return { orderId, remoteOrderId: order.ecommerceOrderId, generation: order.ecommerceCloudAuthorityGeneration };
 };
 
+// A lost binding response leaves the immutable intent PREPARED. An explicit
+// recovery may replay that same K/H binding under its recovery lease; it does
+// not create a new intent or dispatch the sale.
+export const bindPreparedCloudEcommerceFinancialIntent = async ({
+  intentId, orderId, licenseKey, actorHandle = null, leaseMs, timeouts = null, executionScope = null
+} = {}) => {
+  if (!intentId || !orderId) throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+  const handle = actorHandle || actorRuntimeController.capture('pos');
+  handle.assertCurrent('pos');
+  const claim = await claimFinancialIntentRecovery({ intentId, actorHandle: handle, leaseMs });
+  try {
+    const intents = db.table(STORES.FINANCIAL_INTENTS);
+    const sales = db.table(STORES.SALES);
+    const { intent, order } = await db.transaction('r', intents, sales, async () => ({
+      intent: await intents.get(intentId),
+      order: await sales.get(orderId)
+    }));
+    handle.assertCurrent('pos');
+    if (!matchesCloudEcommerceIntent(order, intent, handle)
+      || intent.status !== FINANCIAL_INTENT_STATUS.PREPARED
+      || Number(intent.dispatchAttemptCount || 0) !== 0
+      || intent.recoveryLeaseId !== claim.recoveryLeaseId
+      || leaseExpired(intent, effectiveCurrentTime())
+      || (order.ecommerceCloudAuthorityState !== 'cloud_preparing'
+        && order.ecommerceCloudAuthorityState !== 'cloud_active')) {
+      throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+    }
+    return await bindRemoteCloudEcommerceAuthority({
+      intentId, orderId, leaseId: claim.recoveryLeaseId, handle, licenseKey, timeouts, executionScope
+    });
+  } finally {
+    try {
+      await releaseFinancialIntentRecoveryClaim({
+        intentId, leaseId: claim.recoveryLeaseId, actorHandle: handle
+      });
+    } catch {
+      // A lost owner or expired lease cannot clear a newer recovery claim.
+    }
+  }
+};
+
 export const executeFinancialIntent = async ({ intent, licenseKey, actorHandle = null, timeouts = null, executionScope = null }) => {
   if (!intent?.id || !intent?.idempotencyKey || !intent?.requestHash) throw new Error('FINANCIAL_INTENT_INVALID');
   const handle = actorHandle || actorRuntimeController.capture();
@@ -1570,7 +1611,7 @@ const executeDurableFinancialIntentForRecovery = async ({
   // Only the private initial allocator may preserve the existing initial
   // checkout path. Every other checkout dispatch checks SALES under the
   // transition transaction below. This is not remote generation authority.
-  const guardCheckoutDispatch = !initialAllocation && isCheckoutSaleIntent(durableIntent);
+  const guardCheckoutDispatch = !initialAllocation && !cloudAuthority && isCheckoutSaleIntent(durableIntent);
 
   const checkoutSale = CLOUD_CHECKOUT_SALE_TYPES.has(durableIntent.operationType);
   const layawayPayment = durableIntent.operationType === 'layaway.payment';
@@ -1848,7 +1889,7 @@ const executeDurableFinancialIntentForRecovery = async ({
  * The first-dispatch recovery path is intentionally restricted to an
  * immutable PREPARED row that has never crossed the durable dispatch boundary.
  */
-export const executePreparedFinancialIntentForRecovery = async ({ intentId, licenseKey, actorHandle = null, recoveryLeaseId = null, leaseMs, timeouts = null, executionScope = null } = {}) => {
+export const executePreparedFinancialIntentForRecovery = async ({ intentId, licenseKey, actorHandle = null, recoveryLeaseId = null, leaseMs, timeouts = null, executionScope = null, cloudAuthority = null } = {}) => {
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent();
   const durableIntent = await db.table(STORES.FINANCIAL_INTENTS).get(intentId);
@@ -1871,6 +1912,7 @@ export const executePreparedFinancialIntentForRecovery = async ({ intentId, lice
       expectedStatus: FINANCIAL_INTENT_STATUS.PREPARED,
       recoveryLeaseId,
       lastRecoveryCode: 'FINANCIAL_RECOVERY_FIRST_DISPATCH',
+      cloudAuthority,
       resolveAmbiguousReceipt: true,
       timeouts,
       executionScope

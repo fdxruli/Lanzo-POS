@@ -1,12 +1,11 @@
-import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import EcommerceOrdersRoute from '../../../../src/components/ecommerce/orders/EcommerceOrdersRoute';
 import EcommerceOrdersPage from '../../../../src/pages/EcommerceOrdersPage';
 import PosPage from '../../../../src/pages/PosPage';
+import MessageModal from '../../../../src/components/common/MessageModal';
 import { useAppStore } from '../../../../src/store/useAppStore';
 import { useActiveOrders } from '../../../../src/hooks/pos/useActiveOrders';
-import { usePosCatalogStore } from '../../../../src/store/usePosCatalogStore';
 import { db, STORES } from '../../../../src/services/db/dexie';
 import { getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
 import {
@@ -163,6 +162,7 @@ const renderFixture = () => {
         <Route path="/" element={<PosPage />} />
         <Route path="/pedidos-online" element={<EcommerceOrdersRoute><EcommerceOrdersPage /></EcommerceOrdersRoute>} />
       </Routes>
+      <MessageModal />
     </BrowserRouter>
   );
 };

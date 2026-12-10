@@ -79,7 +79,10 @@ export const matchesCloudEcommerceIntentIdentity = (order, intent, handle) => Bo
 );
 
 export const matchesCloudEcommerceIntent = (order, intent, handle) => Boolean(
-  order?.ecommerceConversionStatus === 'processing_sale'
+  (order?.ecommerceConversionStatus === 'processing_sale'
+    || (order?.ecommerceConversionStatus === 'error'
+      && intent?.status === 'PREPARED'
+      && Number(intent?.dispatchAttemptCount || 0) === 0))
   && matchesCloudEcommerceIntentIdentity(order, intent, handle)
 );
 
