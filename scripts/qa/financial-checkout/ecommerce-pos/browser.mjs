@@ -579,6 +579,9 @@ try {
         'cash',(select count(*) from public.pos_cash_movements where sale_id=${sqlQuote(saleId)}),
         'stock',(select stock from public.pos_products where id='loy-r3-product-sale'),
         'committed',(select committed_stock from public.pos_products where id='loy-r3-product-sale'),
+        'otherReservations',(select coalesce(jsonb_agg(to_jsonb(r) order by r.order_id),'[]'::jsonb)
+          from public.ecommerce_order_inventory_reservations r
+          where r.order_id in (${uuid(orderIdFor('7'))},${uuid(orderIdFor('8'))},${uuid(orderIdFor('9'))})),
         'inventory',(select count(*) from public.pos_inventory_movements where sale_id=${sqlQuote(saleId)}),
         'fin01',(select count(*) from public.pos_financial_operations where idempotency_key like ${sqlQuote('ecommerce:'+orderId+':%')}),
         'folio',(select folio from public.pos_sales where id=${sqlQuote(saleId)}),
@@ -590,6 +593,11 @@ try {
       assert.ok(before.order.generation);
       assert.equal(prepayment.durableOrder.ecommerceCloudAuthorityGeneration, before.order.generation);
       assert.equal(before.order.financialKey, null);
+      assert.equal(before.reservation, 'reserved');
+      // The three additional LOY R4 orders reserve the same product.
+      assert.equal(Number(before.committed), 4);
+      assert.equal(before.otherReservations.length, 3);
+      assert.ok(before.otherReservations.every(row => row.status === 'reserved'));
       assert.equal(prepayment.intents.filter(x=>x.ecommerceOrderId===orderId).length,0);
       for (const field of ['sales','payments','cash','inventory','fin01']) assert.equal(Number(before[field]),0,field);
       assert.equal(callsFor('ecommerce_acquire_pos_cloud_authority_v1').length,0);
@@ -602,7 +610,10 @@ try {
       const confirmed = readEffects();
       for (const field of ['sales','payments','cash','inventory','fin01','consumed']) assert.equal(Number(confirmed[field]),1,field);
       assert.equal(confirmed.stock, before.stock - 1);
-      assert.equal(confirmed.committed, 0);
+      assert.equal(Number(confirmed.committed), Number(before.committed) - 1);
+      assert.equal(Number(confirmed.committed), 3);
+      assert.deepEqual(confirmed.otherReservations, before.otherReservations,
+        'Cloud payment must not modify reservations of other orders for the same product');
       assert.ok(confirmed.folio);
       assert.equal(confirmed.reservation,'consumed');
       assert.equal(confirmed.order.convertedSaleId,saleId);
