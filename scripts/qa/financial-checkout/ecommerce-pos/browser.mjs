@@ -274,7 +274,7 @@ const exposeFinancialIntentPreparation = {
       assert.match(source, /let installed = false;/, 'The causal probe must inspect the real installer lifecycle');
       return `${source}\nglobalThis.__loyR6GuardInstallerInstalled = () => installed;\n`;
     }
-    if (file.endsWith('/src/hooks/pos/useEcommercePosCheckoutGate.js')) {
+    if (file.endsWith('/src/hooks/pos/useEcommercePosCheckoutGateRuntime.js')) {
       const saleResultLine = 'const saleResult = await checkout.handleProcessOrder(ecommercePaymentData, false, null, paymentOwner);';
       assert.equal(source.split(saleResultLine).length - 1, 1, 'The integrated probe must observe the real checkout callback result');
       return source.replace(saleResultLine, `${saleResultLine}\n    globalThis.__loyR3RawSaleResult = saleResult;\n    globalThis.__loyR3SaleExecutionMode = saleExecutionMode;`);

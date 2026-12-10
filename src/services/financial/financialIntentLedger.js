@@ -1675,10 +1675,19 @@ const executeDurableFinancialIntentForRecovery = async ({
   } catch (error) {
     // A validated server result is evidence, not a grant to the replacement
     // session. Keep the durable dispatch for receipt recovery; do not project.
-    if (validatedResponse) return { intentId, response: validatedResponse, projection: { intentId, outcome: 'projection_deferred' } };
     const surfacedError = error && (typeof error === 'object' || typeof error === 'function')
       ? error
       : new Error(String(error));
+    if (validatedResponse) {
+      Object.assign(surfacedError, {
+        isFinancialOperationAmbiguous: true,
+        financialStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+        financialIntentId: intentId,
+        financialIdempotencyKey: durableIntent.idempotencyKey,
+        financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING'
+      });
+      throw surfacedError;
+    }
     const uncertainLayawayPayment = layawayPayment && sent && isLayawayPaymentUncertain(error);
     const customerPaymentFailure = customerPayment
       ? classifyCustomerPaymentFailure(error, sent)
@@ -1800,20 +1809,37 @@ const executeDurableFinancialIntentForRecovery = async ({
       responsePayload: result,
       completedAt: now()
     }, handle, { recoveryLeaseId, expectedStatus: FINANCIAL_INTENT_STATUS.DISPATCHING });
-    const projection = typeof project === 'function'
-      ? await runFinancialProjectionUnderLease({
+  } catch (error) {
+    if (!checkoutSale && !customerPayment) throw error;
+    const surfacedError = error && (typeof error === 'object' || typeof error === 'function')
+      ? error
+      : new Error(String(error));
+    Object.assign(surfacedError, {
+      isFinancialOperationAmbiguous: true,
+      financialStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+      financialIntentId: intentId,
+      financialIdempotencyKey: durableIntent.idempotencyKey,
+      financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING'
+    });
+    throw surfacedError;
+  }
+
+  let projection = null;
+  if (typeof project === 'function') {
+    try {
+      projection = await runFinancialProjectionUnderLease({
         intentId,
         actorHandle: handle,
         recoveryLeaseId,
         project
       })
-      : null;
-    return { intentId, response: result, projection };
-  } catch (error) {
-    if (!checkoutSale && !customerPayment) throw error;
-    if (customerPayment) handle.assertCurrent('customer_payments');
-    return { intentId, response: result, projection: { intentId, outcome: 'projection_deferred' } };
+    } catch (error) {
+      if (!checkoutSale && !customerPayment) throw error;
+      if (customerPayment) handle.assertCurrent('customer_payments');
+      projection = { intentId, outcome: 'projection_deferred' };
+    }
   }
+  return { intentId, response: result, projection };
 };
 
 /**
