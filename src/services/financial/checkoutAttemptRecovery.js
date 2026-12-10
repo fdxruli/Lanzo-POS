@@ -127,10 +127,35 @@ export const isParkedEcommerceFinancialReview = order => {
     && order.ecommerceFinancialReviewState === 'review_protected');
 };
 
+// `createOrder()` keeps an empty, unsaved POS placeholder in the session.
+// It is usable as the next cart, but it must not consume the single
+// commercial-order slot while an ecommerce order is being prepared or a
+// protected review is parked. Require the generated local ID and the full
+// empty/unlocked shape so saved, customer-bound, table, or in-flight carts
+// continue to count.
+export const isEmptyUncommittedCommercialCart = order => Boolean(
+  typeof order?.id === 'string' && order.id.startsWith('sal_')
+  && (order.origin === undefined || order.origin === null || order.origin === 'local')
+  && order.isSaved === false
+  && Array.isArray(order.items) && order.items.length === 0
+  && Number(order.total || 0) === 0
+  && !order.customer?.id && !order.tableData && order.orderType !== 'table'
+  && !order.folio && !order.checkoutDraft
+  && order.isLockedForCheckout !== true
+  && !order.checkoutAttemptId && !order.checkoutFinancialIntentId
+  && !order.checkoutFinancialIdempotencyKey && !order.checkoutParkedAttemptId
+  && !order.ecommerceOrderId && !order.ecommerce_order_id
+  && !order.ecommerceCloudAuthorityGeneration
+  && !order.ecommerceFinancialReviewState
+  && (!order.status || order.status === 'open')
+);
+
 export const isCommerciallyParkedCheckout = order => isCheckoutPendingReview(order)
   || isParkedCloudEcommerceReview(order)
   || isParkedEcommerceFinancialReview(order);
-export const countCommercialOrders = orders => Array.from(orders.values()).filter(order => !isCommerciallyParkedCheckout(order)).length;
+export const countCommercialOrders = orders => Array.from(orders.values()).filter(order => (
+  !isCommerciallyParkedCheckout(order) && !isEmptyUncommittedCommercialCart(order)
+)).length;
 export const preferredCommercialOrderId = orders => Array.from(orders.values()).find(order => !isCommerciallyParkedCheckout(order))?.id
   || null;
 

@@ -60,6 +60,29 @@ describe('durable checkout recovery transaction', () => {
     expect(isParkedEcommerceFinancialReview({ ...review, ecommerceFinancialReviewGeneration: 'other' })).toBe(false);
   });
 
+  it('keeps an empty generated POS cart available without charging it a commercial slot', () => {
+    const emptyPlaceholder = {
+      id: 'sal_m0jg1z00_3b12f1df', items: [], isSaved: false, total: 0,
+      customer: null, tableData: null, folio: null
+    };
+
+    expect(countCommercialOrders(new Map([[emptyPlaceholder.id, emptyPlaceholder]]))).toBe(0);
+    expect(preferredCommercialOrderId(new Map([[emptyPlaceholder.id, emptyPlaceholder]])))
+      .toBe(emptyPlaceholder.id);
+    for (const meaningfulEmptyCart of [
+      { ...emptyPlaceholder, isSaved: true },
+      { ...emptyPlaceholder, customer: { id: 'customer-a' } },
+      { ...emptyPlaceholder, tableData: { id: 'table-a' } },
+      { ...emptyPlaceholder, isLockedForCheckout: true },
+      { ...emptyPlaceholder, checkoutAttemptId: 'attempt-a' },
+      { ...emptyPlaceholder, total: 1 },
+      { ...emptyPlaceholder, id: 'legacy-empty-cart' }
+    ]) {
+      expect(countCommercialOrders(new Map([[meaningfulEmptyCart.id, meaningfulEmptyCart]])))
+        .toBe(1);
+    }
+  });
+
   it('recovers a confirmed-in-UI attempt before FIN01 allocation and fences late allocation', async () => {
     expect(await release()).toEqual({ outcome: 'released' });
     expect(await sales.get(orderId)).toMatchObject({ isLockedForCheckout: false, checkoutAttemptId: null, items: [{ id: 'product-a', quantity: 1 }] });

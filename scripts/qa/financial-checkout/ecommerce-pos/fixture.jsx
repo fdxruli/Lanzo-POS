@@ -366,17 +366,7 @@ const boot = async () => {
       useAppStore.setState({ enableMultipleOrders: false });
       const state = useActiveOrders.getState();
       const activeOrders = new Map(state.activeOrders);
-      for (const [orderId, order] of activeOrders) {
-        const isLocalOrder = order?.origin === 'local'
-          || (!order?.origin && !order?.ecommerceOrderId && orderId.startsWith('sal_'));
-        const emptyUnlockedLocalOrder = isLocalOrder
-          && Array.isArray(order.items)
-          && order.items.length === 0
-          && order.isLockedForCheckout !== true
-          && !order.checkoutAttemptId
-          && order.isSaved !== true;
-        if (orderId === staleTargetId || emptyUnlockedLocalOrder) activeOrders.delete(orderId);
-      }
+      activeOrders.delete(staleTargetId);
       useActiveOrders.setState({
         activeOrders,
         currentOrderId: activeOrders.has(state.currentOrderId) ? state.currentOrderId : null,
