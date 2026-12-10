@@ -532,7 +532,7 @@ const orderIdFor = (suffix) => `ef000000-0000-4000-8000-00000000012${suffix}`;
 const orderCustomerFor = (suffix) => ({
   '0': 'historical review', '1': 'cancel', '2': 'escape', '3': 'reload', '4': 'sale', '5': 'pending', '6': 'finalize'
 })[suffix.slice(-1)];
-const clickPrepare = async (page, suffix) => {
+const clickPrepare = async (page, suffix, { allowProtectedReview = false } = {}) => {
   const targetOrderId = orderIdFor(suffix.slice(-1));
   if (new URL(page.url()).pathname !== '/pedidos-online') {
     await page.goto(`${origin}/pedidos-online`);
@@ -562,6 +562,14 @@ const clickPrepare = async (page, suffix) => {
   await page.getByRole('button', { name: 'Resolver inventario' }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Resolver inventario' }).click();
   const checkout = page.getByRole('button', { name: 'Cobrar pedido' });
+  if (allowProtectedReview) {
+    const pendingReview = page.getByRole('button', { name: 'Dejar pendiente y continuar vendiendo' });
+    const checkoutAvailable = async () => await checkout.count() === 1 && await checkout.isEnabled();
+    const protectedReviewVisible = async () => await pendingReview.count() === 1;
+    await waitFor(async () => await checkoutAvailable() || await protectedReviewVisible(),
+      `protected review or checkout state loaded for ${suffix}`);
+    if (await protectedReviewVisible()) return null;
+  }
   await waitFor(async () => await checkout.isEnabled(), `checkout enabled for ${suffix}`);
   return checkout;
 };
@@ -701,10 +709,12 @@ try {
       const commercialCountBefore = await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode());
       assert.equal(commercialCountBefore, 0,
         'the fixture must remove only its seeded stale cart after the Store page rehydrates');
-      await clickPrepare(page, '0');
+      await clickPrepare(page, '0', { allowProtectedReview: true });
       await waitFor(async () => await page.getByRole('button', {
         name: 'Dejar pendiente y continuar vendiendo'
       }).count() === 1, 'historical expired claim can be parked from the POS');
+      assert.equal(await page.getByRole('button', { name: 'Cobrar pedido' }).count(), 0,
+        'an expired historical claim must remain blocked from checkout');
       const expiredClaimRead = callsFor('ecommerce_get_pos_conversion_state')
         .filter((call) => call.orderId === historicalOrderId).at(-1);
       assert.equal(expiredClaimRead?.response?.success, true);
