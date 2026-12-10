@@ -703,6 +703,11 @@ try {
         assert.equal(callsFor(forbidden).length,0,forbidden);
       }
       await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 20000 });
+      const dismissReceipt = page.getByRole('button', { name: 'Ahora no', exact: true });
+      if (await dismissReceipt.isVisible().catch(() => false)) {
+        await dismissReceipt.click();
+        await dismissReceipt.waitFor({ state: 'detached', timeout: 12000 });
+      }
       const retry = page.getByRole('button', { name: 'Reintentar confirmación' });
       if (await retry.isVisible()) await retry.click();
       await waitFor(async () => await page.evaluate(id => !globalThis.loyR3POS.getOrder(id),saleId),
