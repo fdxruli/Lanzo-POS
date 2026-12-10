@@ -200,6 +200,71 @@ describe('búsqueda farmacéutica F03', () => {
     vi.restoreAllMocks();
   });
 
+  it('prioritizes the normalized exact commercial name without inventing an ingredient association', async () => {
+    vi.spyOn(activeIngredientRepository, 'list').mockResolvedValue([
+      ...activeIngredients, { id: 'ai-nexo', name: 'Principio activo simulado Nexo', isActive: true }
+    ]);
+    const target = {
+      id: 'nexo-0019', name: 'Apósito flexible Nexo 0019',
+      barcode: '2000000000190', categoryId: 'supplies', isActive: true,
+      productType: 'sellable', metadata: { pharmacy: { kind: 'other' } }
+    };
+    const partial = { ...target, id: 'partial', name: target.name + ' adicional', barcode: '2000000000191' };
+    const rows = [partial, target];
+    for (const query of ['Apósito flexible Nexo 0019', '  APOSITO  FLEXIBLE NEXO 0019 ', target.barcode]) {
+      expect((await searchPharmacy(rows, query)).map(({ id }) => id)).toEqual([target.id]);
+    }
+    expect((await searchPharmacy([target], '0019')).map(({ id }) => id)).toEqual([target.id]);
+    expect(await searchPharmacy(rows, 'flexible Nexo')).toEqual([]);
+    expect(await searchPharmacy(rows, 'termino inexistente')).toEqual([]);
+
+    // Missing historical index fields must not turn the same exact name into
+    // an ingredient query in the existing pharmacy fallback.
+    expect((await searchProductsInTable(createMockTable([target]), target.name, 'active', 50, null,
+      { pharmacySearch: true })).map(({ id }) => id)).toEqual([target.id]);
+  });
+
+  it('keeps exact names ahead of other matches without discarding ingredient matches or duplicates', async () => {
+    vi.spyOn(activeIngredientRepository, 'list').mockResolvedValue(activeIngredients);
+    const named = { id: 'named', name: 'Paracetamol', isActive: true, productType: 'sellable' };
+    const associated = medicine('associated', 'Marca distinta', [item('ai-paracetamol', 'Paracetamol', 500)]);
+    const unrelated = medicine('unrelated', 'Marca paracetamol', [item('ai-tramadol', 'Tramadol', 500)]);
+    const rows = [associated, unrelated, named];
+    expect((await searchPharmacy(rows, 'paracetamol')).map(({ id }) => id))
+      .toEqual(['named', 'associated']);
+    expect((await searchPharmacy(rows, 'paracetamol 500 mg')).map(({ id }) => id))
+      .toEqual(['associated']);
+    expect((await searchProductsInTable(createMockTable(withSearchFields(rows)), 'paracetamol', 'active', 1, null,
+      { pharmacySearch: true })).map(({ id }) => id)).toEqual(['named']);
+    expect((await searchPharmacy([...rows, { ...associated, id: 'scanner', barcode: 'paracetamol' }], 'paracetamol'))
+      .map(({ id }) => id)).toEqual(['scanner']);
+  });
+
+  it('applies all explicit filters and async eligibility to exact names before the result limit', async () => {
+    vi.spyOn(activeIngredientRepository, 'list').mockResolvedValue(activeIngredients);
+    const exact = { id: 'exact', name: 'Marca Paracetamol', isActive: true, categoryId: 'supplies', productType: 'sellable' };
+    const table = createMockTable(withSearchFields([exact]));
+    const query = (status = 'active', category = null, options = {}) => searchProductsInTable(
+      table, exact.name, status, 50, category, { pharmacySearch: true, ...options }
+    );
+    expect((await query()).map(({ id }) => id)).toEqual([exact.id]);
+    expect(await query('inactive')).toEqual([]);
+    expect(await query('active', 'other')).toEqual([]);
+    expect(await query('active', null, { pharmacyFilters: { concentration: '500 mg' } })).toEqual([]);
+    expect(await query('active', null, { pharmacyFilters: { dosageFormCode: 'tablet' } })).toEqual([]);
+    expect(await query('active', null, { pharmacyFilters: { presentation: '10 tabletas' } })).toEqual([]);
+    expect(await query('active', null, { pharmacyFilters: { laboratory: 'Otro laboratorio' } })).toEqual([]);
+    expect(await query('active', null, { eligible: () => false })).toEqual([]);
+    expect(await query('active', null, { filterBatch: async () => [] })).toEqual([]);
+
+    const excluded = Array.from({ length: 60 }, (_, index) => ({ ...exact, id: `excluded-${index}`, blocked: true }));
+    const filtered = await searchProductsInTable(createMockTable(withSearchFields([...excluded, exact])),
+      exact.name, 'active', 1, 'supplies', {
+        pharmacySearch: true, filterBatch: async (products) => products.filter((product) => !product.blocked)
+      });
+    expect(filtered.map(({ id }) => id)).toEqual([exact.id]);
+  });
+
   it('busca por principio activo en marcas distintas con normalización de acentos y espacios', async () => {
     vi.spyOn(activeIngredientRepository, 'list').mockResolvedValue(activeIngredients);
     const rows = [
