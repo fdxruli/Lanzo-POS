@@ -372,8 +372,7 @@ const boot = async () => {
   const grantedActor = await authenticateFixtureAdmin();
   if (grantedActor?.status !== 'granted') throw new Error('Synthetic Admin authentication did not grant ActorRuntime.');
   const staleTargetId = 'loy-r3-stale-target';
-  const activeOrders = new Map(useActiveOrders.getState().activeOrders);
-  activeOrders.set(staleTargetId, {
+  const createStaleTarget = () => ({
     id: staleTargetId,
     items: [],
     total: 10,
@@ -381,7 +380,6 @@ const boot = async () => {
     isLockedForCheckout: false,
     createdAt: '2026-12-04T00:00:00.000Z'
   });
-  useActiveOrders.setState({ activeOrders });
   if (!supabaseClient) throw new Error('Synthetic Supabase RPC client unavailable');
   supabaseClient.rpc = rpc;
   bootStage = 'render_store_routes';
@@ -406,6 +404,12 @@ const boot = async () => {
         isCurrentOrderLocked: false
       });
       return countCommercialOrders(activeOrders);
+    },
+    seedStaleTarget() {
+      const activeOrders = new Map(useActiveOrders.getState().activeOrders);
+      activeOrders.set(staleTargetId, createStaleTarget());
+      useActiveOrders.setState({ activeOrders });
+      return staleTargetId;
     },
     async readOrderEvidence(orderId) {
       const active = useActiveOrders.getState().activeOrders.get(orderId) || null;

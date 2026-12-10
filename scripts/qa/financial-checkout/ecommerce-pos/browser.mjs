@@ -1213,6 +1213,7 @@ try {
       after: { visiblePanel: afterAcquisitionPanel, localOrder: beforeCancel.activeOrder,
         modalVisible: true, screenshot: 'loy-r7-candidate-modal-after-reservation.png' }
     } });
+  assert.equal(await page.evaluate(() => globalThis.loyR3POS.seedStaleTarget()), 'loy-r3-stale-target');
   await page.evaluate(() => globalThis.loyR3POS.switchOrder(globalThis.loyR3POS.staleTargetId));
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
   await waitFor(async () => (await page.locator('.payment-inline-message').innerText()).includes('otro intento'), 'stale confirm result visible');
@@ -1240,6 +1241,7 @@ try {
     staleTarget: 'loy-r3-stale-target', staleMessage: staleVisibleMessage,
     afterStaleDismiss: protectedAfterStaleDismiss, after: cancelled.activeOrder });
   evidence.steps.push({ name: 'UI cancel before dispatch', status: 'PASS', after: cancelled.activeOrder });
+  await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode());
 
   await openPayment(page, '122');
   const writerCountBeforeEscape = callsFor('pos_execute_financial_operation_v1').length;
