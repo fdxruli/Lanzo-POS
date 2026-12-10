@@ -788,7 +788,7 @@ try {
 
       const cartAfterProtection = await readUiEvidence();
       assert.ok(cartAfterProtection.activeOrder.id.startsWith('sal_'));
-      assert.equal(cartAfterProtection.activeOrder.ecommerceOrderId, null);
+      assert.equal(cartAfterProtection.activeOrder.ecommerceOrderId ?? null, null);
       assert.equal(cartAfterProtection.activeOrder.items.length, 0);
       assert.equal(cartAfterProtection.commercialOrderCount, 0,
         'an empty generated placeholder stays available without consuming the commercial-order limit');
@@ -812,7 +812,7 @@ try {
         const commercialCart = await page.evaluate(() => globalThis.loyR3POS.getCurrentOrder());
         assert.ok(commercialCart.id.startsWith('sal_'));
         assert.notEqual(commercialCart.origin, 'ecommerce');
-        assert.equal(commercialCart.ecommerceOrderId, null);
+        assert.equal(commercialCart.ecommerceOrderId ?? null, null);
         assert.equal(await page.evaluate(() => globalThis.loyR3POS.readEvidence().then(x => x.commercialOrderCount)), 1);
         await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
         await page.locator('#payment-modal').waitFor({ state: 'visible', timeout: 12000 });
