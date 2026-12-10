@@ -351,7 +351,7 @@ try {
     protectedByActorKey: storedIdle.pos_financial_review.protectedByActorKey,
     protectedByDeviceRef: storedIdle.pos_financial_review.protectedByDeviceRef,
     originalConversionAttemptId: null, originalConversionSaleId: null,
-    originalConversionKey: null, originalDraftId: null,
+    originalConversionKey: null, originalDraftId: idle.draft,
     dispatchAuthorized: false, terminalResolutionAuthorized: false,
     commercialContinuationEnabled: false
   });

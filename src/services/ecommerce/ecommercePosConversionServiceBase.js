@@ -11,6 +11,11 @@ import { getFinancialIntent, inspectCheckoutFinancialReceipt, getFinancialIntent
 import { FINANCIAL_RECEIPT_CLASSIFICATION, classifyFinancialReceipt } from '../financial/financialReceiptClassifier';
 import { getEcommercePosContextIdentity } from './ecommercePosDraftServiceBase';
 import {
+  getEcommerceActorIdentity,
+  hashText,
+  updateEcommerceConversionState
+} from './ecommercePosConversionState';
+import {
   buildEcommerceCheckoutDiagnostic,
   getEcommerceCheckoutAuthority,
   getRemoteOwnershipFailureMessage
@@ -18,7 +23,6 @@ import {
 import {
   ECOMMERCE_CONVERSION_STATUS,
   ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION,
-  createEcommerceConversionPatch,
   getEcommerceConversionKey
 } from './ecommercePosCheckoutConversion';
 
@@ -120,31 +124,11 @@ const callConversionRpc = async (rpcName, args) => {
   return payload;
 };
 
-const hashText = (value) => {
-  const text = String(value || '');
-  let hash = 2166136261;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(36);
-};
-
-export const getEcommerceClaimIdentity = (order = {}) => {
-  if (!order.ecommerceClaimToken) return null;
-  return `claim-${hashText(`${order.ecommerceOrderId}:${order.ecommerceClaimToken}`)}`;
-};
-
-export const getEcommerceActorIdentity = (state = useAppStore.getState()) => {
-  const runtimeActor = actorRuntimeController.getState?.();
-  if (runtimeActor?.status === 'granted' && runtimeActor.actorKey) return runtimeActor.actorKey;
-  const staff = state.currentStaffUser || {};
-  const admin = state.currentAdminUser || {};
-  const actorId = staff.id || staff.staff_user_id || staff.user_id || staff.username
-    || (state.currentDeviceRole === 'admin' ? admin.id : null)
-    || 'device';
-  return `${state.currentDeviceRole || 'none'}:${actorId}`;
-};
+export {
+  getEcommerceActorIdentity,
+  getEcommerceClaimIdentity,
+  updateEcommerceConversionState
+} from './ecommercePosConversionState';
 
 export async function getEcommercePosConversionRemoteState({
   order,
@@ -529,48 +513,6 @@ export async function findEcommerceSale({ orderId, conversionKey } = {}) {
     .filter((sale) => isValidEcommerceSale(sale, resolvedKey))
     .first();
 }
-
-export const updateEcommerceConversionState = (orderId, status, values = {}) => {
-  const activeOrders = useActiveOrders.getState();
-  const order = activeOrders.activeOrders.get(orderId);
-  if (!order || order.origin !== 'ecommerce') return null;
-
-  const patch = createEcommerceConversionPatch(status, values);
-  const expectedAttemptId = values.ecommerceConversionAttemptId
-    || values.ecommerceCheckoutLockAttemptId
-    || values.ecommerceCanonicalCheckoutAttemptId
-    || order.ecommerceConversionAttemptId
-    || null;
-  const expectedActorIdentity = values.ecommerceConversionActorIdentity
-    || values.ecommerceCheckoutLockActorIdentity
-    || order.ecommerceConversionActorIdentity
-    || null;
-
-  if (order.isLockedForCheckout === true
-    && (!expectedAttemptId
-      || expectedAttemptId !== order.ecommerceConversionAttemptId
-      || !expectedActorIdentity
-      || expectedActorIdentity !== order.ecommerceConversionActorIdentity
-      || expectedActorIdentity !== getEcommerceActorIdentity())) {
-    return null;
-  }
-
-  const updated = typeof activeOrders.updateEcommerceCheckoutState === 'function'
-    ? activeOrders.updateEcommerceCheckoutState(orderId, patch, {
-      expectedAttemptId,
-      expectedActorIdentity
-    })
-    : (activeOrders.updateOrder(orderId, patch), useActiveOrders.getState().activeOrders.get(orderId));
-  if (!updated) return null;
-
-  // Keep the operational conversion state beside the durable checkout row.
-  // Economic fields are excluded from this patch and remain owned by FIN01.
-  void persistEcommerceCheckoutMetadata(orderId, expectedAttemptId).catch((error) => {
-    console.warn('[Ecommerce checkout] No se pudo persistir el estado operativo del intento:', error?.name || error?.code || 'LOCAL_PERSISTENCE_FAILED');
-  });
-
-  return useActiveOrders.getState().activeOrders.get(orderId) || updated;
-};
 
 export async function persistEcommerceCheckoutMetadata(orderId, expectedAttemptId = null) {
   const order = useActiveOrders.getState().activeOrders.get(orderId);

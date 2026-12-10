@@ -43,6 +43,12 @@ vi.mock('../../../services/ecommerce/ecommercePosConversionService', () => ({
   updateEcommerceConversionState: (...args) => mocks.updateConversion(...args)
 }));
 
+vi.mock('../../../services/ecommerce/ecommercePosConversionState', () => ({
+  getEcommerceActorIdentity: vi.fn(() => 'admin:device'),
+  getEcommerceClaimIdentity: vi.fn(() => 'claim-1'),
+  updateEcommerceConversionState: (...args) => mocks.updateConversion(...args)
+}));
+
 vi.mock('../../../services/ecommerce/ecommercePosDraftService', () => ({
   canPrepareEcommercePosDraft: vi.fn(() => true),
   getEcommercePosContextIdentity: vi.fn(() => 'context-1')
@@ -54,7 +60,7 @@ vi.mock('../../../services/ecommerce/ecommercePosInventoryResolution', () => ({
 }));
 
 import { ECOMMERCE_CONVERSION_STATUS } from '../../../services/ecommerce/ecommercePosCheckoutConversion';
-import { ecommercePosCheckoutGateInternals } from '../useEcommercePosCheckoutGate';
+import { ecommercePosCheckoutGateInternals } from '../useEcommercePosCheckoutGateRuntime';
 
 beforeEach(() => {
   vi.clearAllMocks();
