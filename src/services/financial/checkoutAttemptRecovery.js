@@ -6,6 +6,7 @@ export const CHECKOUT_PROJECTION_APPLIED_EVENT = 'lanzo:checkout-projection-appl
 const saleTypes = ['sale.cashier', 'sale.cashier_inventory', 'sale.credit'];
 export const isCheckoutSaleIntent = intent => saleTypes.includes(intent?.operationType);
 const present = value => typeof value === 'string' && value.trim().length > 0;
+const samePresent = (value, ...references) => present(value) && references.every(reference => reference === value);
 
 export const isDirectCheckoutDraft = order => Boolean(order
   && (order.checkoutDraft === true || order.isSaved === false)
@@ -36,11 +37,10 @@ export const ownsCloudEcommercePreparation = (order, handle) => Boolean(
   && present(order.ecommerceLicenseIdentity) && present(order.ecommerceClaimToken)
   && present(order.ecommerceCloudAuthorityDeviceRef)
   && ['cloud_preparing', 'cloud_active'].includes(order.ecommerceCloudAuthorityState)
-  && present(handle?.actorKey) && order.ecommerceConversionActorIdentity === handle.actorKey
-  && present(handle?.deviceRef) && order.ecommerceCloudLocalDeviceRef === handle.deviceRef
-  && present(handle?.tenant?.opaqueId) && present(handle?.tenant?.databaseName)
-  && order.ecommerceCloudTenantOpaqueId === handle.tenant.opaqueId
-  && order.ecommerceCloudTenantDatabaseName === handle.tenant.databaseName
+  && samePresent(handle?.actorKey, order.ecommerceConversionActorIdentity)
+  && samePresent(handle?.deviceRef, order.ecommerceCloudLocalDeviceRef)
+  && samePresent(handle?.tenant?.opaqueId, order.ecommerceCloudTenantOpaqueId)
+  && samePresent(handle?.tenant?.databaseName, order.ecommerceCloudTenantDatabaseName)
   && !order.ecommerceConvertedSaleId
 );
 
@@ -48,8 +48,7 @@ export const ownsDurableCloudEcommerceCheckout = (order, attemptId, handle) => B
   ownsCloudEcommercePreparation(order, handle)
   && order.status === 'open' && order.isLockedForCheckout === true
   && order.checkoutCloudAuthorityVersion === 1
-  && present(attemptId) && order.checkoutAttemptId === attemptId
-  && order.ecommerceCanonicalCheckoutAttemptId === attemptId
+  && samePresent(attemptId, order.checkoutAttemptId, order.ecommerceCanonicalCheckoutAttemptId)
   && order.ecommerceCheckoutLockAttemptId === order.ecommerceConversionAttemptId
   && order.ecommerceCheckoutLockActorIdentity === handle.actorKey
   && order.checkoutActorKey === handle.actorKey && order.checkoutActorGeneration === handle.generation
@@ -92,20 +91,18 @@ export const isParkedCloudEcommerceReview = order => {
   return Boolean(m?.version === 1 && order.origin === 'ecommerce'
     && order.ecommerceCloudAuthorityState === 'cloud_active'
     && (order.isLockedForCheckout === true || (order.status === 'closed' && order.sourceMode === 'cloud_committed'))
-    && present(m.parkedAt) && present(m.checkoutAttemptId)
-    && m.orderId === order.id && order.id === `ecom-${order.ecommerceOrderId}`
-    && m.generation === order.ecommerceCloudAuthorityGeneration && present(m.generation)
-    && m.conversionAttemptId === order.ecommerceConversionAttemptId && present(m.conversionAttemptId)
-    && m.checkoutAttemptId === order.checkoutAttemptId
-    && m.checkoutAttemptId === order.ecommerceCanonicalCheckoutAttemptId
-    && m.actorKey === order.checkoutActorKey && m.actorKey === order.ecommerceConversionActorIdentity
-    && m.deviceRef === order.checkoutDeviceRef && m.deviceRef === order.ecommerceCloudLocalDeviceRef
-    && m.tenantOpaqueId === order.checkoutTenantOpaqueId && m.tenantOpaqueId === order.ecommerceCloudTenantOpaqueId
-    && m.tenantDatabaseName === order.checkoutTenantDatabaseName && m.tenantDatabaseName === order.ecommerceCloudTenantDatabaseName
-    && present(m.actorKey) && present(m.deviceRef) && present(m.tenantOpaqueId) && present(m.tenantDatabaseName)
-    && m.intentId === order.checkoutFinancialIntentId && present(m.intentId)
-    && m.financialKey === order.checkoutFinancialIdempotencyKey && m.financialKey === cloudEcommerceFinancialKey(order)
-    && present(m.requestHash) && m.requestHash === order.ecommerceCloudBoundRequestHash);
+    && present(m.parkedAt)
+    && samePresent(m.orderId, order.id, `ecom-${order.ecommerceOrderId}`)
+    && samePresent(m.generation, order.ecommerceCloudAuthorityGeneration)
+    && samePresent(m.conversionAttemptId, order.ecommerceConversionAttemptId)
+    && samePresent(m.checkoutAttemptId, order.checkoutAttemptId, order.ecommerceCanonicalCheckoutAttemptId)
+    && samePresent(m.actorKey, order.checkoutActorKey, order.ecommerceConversionActorIdentity)
+    && samePresent(m.deviceRef, order.checkoutDeviceRef, order.ecommerceCloudLocalDeviceRef)
+    && samePresent(m.tenantOpaqueId, order.checkoutTenantOpaqueId, order.ecommerceCloudTenantOpaqueId)
+    && samePresent(m.tenantDatabaseName, order.checkoutTenantDatabaseName, order.ecommerceCloudTenantDatabaseName)
+    && samePresent(m.intentId, order.checkoutFinancialIntentId)
+    && samePresent(m.financialKey, order.checkoutFinancialIdempotencyKey, cloudEcommerceFinancialKey(order))
+    && samePresent(m.requestHash, order.ecommerceCloudBoundRequestHash));
 };
 
 export const isCommerciallyParkedCheckout = order => isCheckoutPendingReview(order) || isParkedCloudEcommerceReview(order);
