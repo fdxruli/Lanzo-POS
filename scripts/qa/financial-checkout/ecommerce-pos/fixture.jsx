@@ -29,11 +29,15 @@ import {
 import { buildEcommerceCheckoutSnapshot } from '../../../../src/services/ecommerce/ecommercePosCheckoutConversion';
 import { canPrepareEcommercePosDraft, getEcommercePosContextIdentity } from '../../../../src/services/ecommerce/ecommercePosDraftService';
 import { buildEcommerceCheckoutDiagnostic, getEcommerceCheckoutAuthority, getRemoteOwnershipFailureMessage } from '../../../../src/services/ecommerce/ecommercePosOwnershipDiagnostics';
-import {
-  countCommercialOrders,
-  isCommerciallyParkedCheckout,
-  isEmptyUncommittedCommercialCart
-} from '../../../../src/services/financial/checkoutAttemptRecovery';
+import * as checkoutAttemptRecovery from '../../../../src/services/financial/checkoutAttemptRecovery';
+
+// The historical bootstrap reproduction injects this fixture into a pre-PR
+// checkout module, which predates the commercial-cart helpers below. That
+// mode records bootstrap behavior only; the candidate run uses production
+// helpers for all cart-count assertions.
+const isEmptyUncommittedCommercialCart = checkoutAttemptRecovery.isEmptyUncommittedCommercialCart || (() => false);
+const isCommerciallyParkedCheckout = checkoutAttemptRecovery.isCommerciallyParkedCheckout || (() => false);
+const countCommercialOrders = checkoutAttemptRecovery.countCommercialOrders || (orders => orders.size);
 
 const licenseKey = 'lab-license-a';
 const tenantId = '00000000-0000-0000-0000-000000000001';
