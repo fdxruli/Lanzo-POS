@@ -893,14 +893,18 @@ export const processSaleCore = async ({
             let authorityCurrent = true;
             try { actorContext?.assertCurrent?.('pos'); } catch { authorityCurrent = false; }
             if (cloudResult.projectionDeferred || !authorityCurrent) return {
-                success: true, saleId: sale.id, cloudCommitted: true,
+                success: false, saleId: sale.id, code: 'CLOUD_COMMIT_UNCERTAIN', retryable: false,
+                cloudCommitted: true,
                 cloudSaleId: cloudResult.response?.sale?.id || null,
-                financialIntentId: cloudResult.financialIntentId, projectionPending: Boolean(cloudResult.projectionDeferred),
+                financialIntentId: cloudResult.financialIntentId,
+                financialIdempotencyKey: cloudResult.idempotencyKey || null,
+                projectionPending: Boolean(cloudResult.projectionDeferred),
+                actorAuthorityPending: !authorityCurrent,
                 restaurantSettlement: cloudResult.restaurantSettlement || null,
                 atomicRestaurantSettlement: cloudResult.atomicRestaurantSettlement === true,
-                ...createFinancialNotificationResult({ financialResult: {
-                    status: 'success', saleId: sale.id, sourceMode: 'cloud_committed', cloudCommitted: true
-                } })
+                financialResult: {
+                    status: 'unknown', saleId: sale.id, sourceMode: 'cloud_uncertain', cloudCommitted: true
+                }
             };
 
             let postEffectsFailed = false;

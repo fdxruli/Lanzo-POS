@@ -904,6 +904,24 @@ export function createEcommercePosCheckoutGate({ checkout }) {
     const saleResult = await checkout.handleProcessOrder(ecommercePaymentData, false, null, paymentOwner);
     if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult(saleResult);
 
+    if (saleResult?.success === true
+      && (saleResult.projectionPending === true || saleResult.actorAuthorityPending === true)) {
+      const message = 'Cloud confirmó el cobro, pero todavía no se puede completar con seguridad el registro local o la autoridad de esta sesión. El pedido y su reserva permanecen protegidos para recuperación.';
+      return {
+        ...markUncertainSaleResult({
+          orderId,
+          code: 'ECOMMERCE_FINANCIAL_PROJECTION_PENDING',
+          message,
+          ownedAttemptId
+        }),
+        financialIntentId: saleResult.financialIntentId || null,
+        saleId: saleResult.saleId || null,
+        preserveEcommerceReservation: true,
+        projectionPending: saleResult.projectionPending === true,
+        actorAuthorityPending: saleResult.actorAuthorityPending === true
+      };
+    }
+
     if (saleResult?.success !== true) {
       const failureCode = saleResult?.errorType || saleResult?.code || 'PROCESS_SALE_FAILED';
       const inventoryChanged = [

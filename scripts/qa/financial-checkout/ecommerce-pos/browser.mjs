@@ -609,6 +609,9 @@ try {
 
   causalScenario: {
     if (cloudAuthorityOnly) {
+      const initialCommercialCount = await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode());
+      assert.equal(initialCommercialCount, 0,
+        'the synthetic Cloud checkout starts without a commercial cart consuming the single-order allowance');
       const orderId = orderIdFor('4'), saleId = 'ecom-' + orderId;
       const readEffects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
         'order',(select jsonb_build_object('generation',pos_financial_review_generation,'state',pos_financial_review->>'state',

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { processSaleCore } from '../../sales/processSaleCore';
+import { salesCloudCashierService } from '../../salesCloud/salesCloudCashierService';
 
 const makeParams = (overrides = {}) => ({
     order: [{ id: 'prod-1', name: 'Producto 1', quantity: 1, price: 10 }],
@@ -72,6 +73,57 @@ const makeDeps = (overrides = {}) => {
 };
 
 describe('processSaleCore', () => {
+    it.each([
+        ['projection', true, false],
+        ['actor authority', false, true]
+    ])('surfaces pending %s as protected uncertainty', async (pendingKind, projectionDeferred, actorAuthorityPending) => {
+        const authoritySpy = vi.spyOn(salesCloudCashierService, 'shouldUseCloudCashierSale')
+            .mockResolvedValue({ useCloud: true, mode: 'cloud_cashier_inventory' });
+        const cloudSaleSpy = vi.spyOn(salesCloudCashierService, 'processCloudCashierSale')
+            .mockResolvedValue({
+                success: true,
+                projectionDeferred,
+                financialIntentId: 'intent-1',
+                idempotencyKey: 'financial-key-1',
+                response: { sale: { id: 'cloud-sale-1' } }
+            });
+        const deps = makeDeps();
+        let authorityChecks = 0;
+        const actorContext = pendingKind === 'actor authority' ? {
+            actorKey: 'admin:actor-a',
+            sessionId: 'session-a',
+            deviceRef: 'device-a',
+            tenant: { opaqueId: 'tenant-a', databaseName: 'LanzoDB_tenant_a' },
+            assertCurrent: vi.fn(() => {
+                authorityChecks += 1;
+                if (authorityChecks === 4) throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
+            })
+        } : null;
+
+        try {
+            const result = await processSaleCore(makeParams({ actorContext }), deps);
+
+            expect(result).toMatchObject({
+                success: false,
+                code: 'CLOUD_COMMIT_UNCERTAIN',
+                retryable: false,
+                cloudCommitted: true,
+                projectionPending: projectionDeferred,
+                actorAuthorityPending,
+                financialIntentId: 'intent-1',
+                financialIdempotencyKey: 'financial-key-1',
+                financialResult: { status: 'unknown', sourceMode: 'cloud_uncertain', cloudCommitted: true }
+            });
+            expect(deps.executeSaleTransactionSafe).not.toHaveBeenCalled();
+            expect(deps.saveData).not.toHaveBeenCalled();
+            expect(deps.__updateStatsForNewSale).not.toHaveBeenCalled();
+            expect(deps.sendReceiptWhatsApp).not.toHaveBeenCalled();
+        } finally {
+            authoritySpy.mockRestore();
+            cloudSaleSpy.mockRestore();
+        }
+    });
+
     it('keeps explicit remote-paid evidence authoritative for a stale local-origin table', async () => {
         const deps = makeDeps({ loadData: vi.fn(async () => ({ id: 'origin-table', status: 'open', restaurantCloudTerminalState: 'terminal', restaurantCloudTerminalPaymentStatus: 'paid' })) });
         const result = await processSaleCore(makeParams({ activeOrderId: 'origin-table' }), deps);
