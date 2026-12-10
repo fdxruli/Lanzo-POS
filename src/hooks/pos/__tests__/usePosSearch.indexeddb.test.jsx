@@ -17,6 +17,8 @@ import { usePosCatalogStore } from '../../../store/usePosCatalogStore';
 import { useAppStore } from '../../../store/useAppStore';
 import { usePosSearch } from '../usePosSearch';
 import { hasExactInactivePosProduct } from '../../../services/db/productSearch';
+import { createPharmacySearchContext } from '../../../services/pharmacy/pharmacyProductSearch';
+import { isInventoryCatalogEligible } from '../../../services/products/productCatalogQueryService';
 
 const { db, STORES } = database;
 
@@ -171,6 +173,40 @@ describe('POS search against the operational IndexedDB and store', () => {
 
     act(() => result.current.setPharmacyFilters({ dosageFormCode: '', concentration: '', presentation: '' }));
     expect(result.current.isSearchActive).toBe(false);
+  });
+
+  it('finds an exact commercial name despite a nonassociated ingredient in the real tenant catalog', async () => {
+    useAppStore.setState({ licenseDetails: null });
+    await db.table(STORES.ACTIVE_INGREDIENTS).put({
+      id: 'ai-nexo', businessKey: db.name, name: 'Principio activo simulado Nexo',
+      nameKey: 'principio activo simulado nexo', isActive: true
+    });
+    const name = 'Apósito flexible Nexo 0019';
+    await db.table(STORES.MENU).put(product('nexo-0019', name, {
+      barcode: '2000000000190', categoryId: 'general',
+      metadata: { pharmacy: { kind: 'other' } }
+    }));
+    const context = await createPharmacySearchContext(name);
+    expect(context.ingredientGroups.some((group) => group.ids.has('ai-nexo'))).toBe(true);
+
+    for (const term of [name, '0019', '2000000000190']) {
+      const results = await database.searchProductsInDB(term, 'active', 'general', {
+        pharmacySearch: true,
+        eligible: (row) => isInventoryCatalogEligible(row, {
+          status: 'active', productType: 'sellable', categoryId: 'general'
+        })
+      });
+      expect(results.map(({ id }) => id)).toEqual(['nexo-0019']);
+    }
+
+    const { result } = renderHook(() => usePosSearch({ debounceMs: 10, pharmacySearchEnabled: true }));
+    act(() => result.current.setSearchTerm(name));
+    await waitForSearch(() => expect(ids(result)).toEqual(['nexo-0019']));
+    act(() => result.current.setPharmacyFilters({ concentration: '500 mg' }));
+    await waitForSearch(() => {
+      expect(result.current.isLoadingInitial).toBe(false);
+      expect(ids(result)).toEqual([]);
+    });
   });
 
   it('reports an aborted IndexedDB query and restores the current catalog immediately on clear', async () => {
