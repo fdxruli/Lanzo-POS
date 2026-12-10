@@ -367,7 +367,9 @@ const boot = async () => {
       const state = useActiveOrders.getState();
       const activeOrders = new Map(state.activeOrders);
       for (const [orderId, order] of activeOrders) {
-        const emptyUnlockedLocalOrder = order?.origin === 'local'
+        const isLocalOrder = order?.origin === 'local'
+          || (!order?.origin && !order?.ecommerceOrderId && orderId.startsWith('sal_'));
+        const emptyUnlockedLocalOrder = isLocalOrder
           && Array.isArray(order.items)
           && order.items.length === 0
           && order.isLockedForCheckout !== true
