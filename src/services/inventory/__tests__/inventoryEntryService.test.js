@@ -5,6 +5,8 @@ import { POS_SYNC_STORES } from '../../sync/syncConstants';
 import { openTestTenantRuntime, closeTestTenantRuntime } from '../../../test/tenantRuntimeTestHarness';
 import { useAppStore } from '../../../store/useAppStore';
 import { addInventoryEntry, assertNoPendingGeneralPharmacyStock, markInventoryEntrySynced } from '../inventoryEntryService';
+import { notifyProductsChanged } from '../../products/productEvents';
+vi.mock('../../products/productEvents', () => ({ notifyProductsChanged: vi.fn() }));
 vi.mock('../../auth/actorRuntimeController', () => ({
   ACTOR_RUNTIME_STATUS: {
     LOCKED: 'locked', AUTHENTICATING: 'authenticating', HANDOFF_CHECK: 'handoff_check', GRANTED: 'granted'
@@ -316,6 +318,7 @@ describe('pharmacy Cloud receipt authority', () => {
 
   beforeEach(async () => {
     await openTestTenantRuntime();
+    vi.mocked(notifyProductsChanged).mockClear();
     previousLicenseDetails = useAppStore.getState().licenseDetails;
     useAppStore.setState({ licenseDetails });
     await db.table(STORES.MENU).put(medicine({
@@ -338,6 +341,7 @@ describe('pharmacy Cloud receipt authority', () => {
     const [receipt, retry] = await Promise.all([addInventoryEntry(entry), addInventoryEntry(entry)]);
     expect(receipt).toMatchObject({ pending: true, newStock: 0, batch: null });
     expect(retry).toMatchObject({ duplicate: true, pending: true });
+    expect(notifyProductsChanged).not.toHaveBeenCalled();
     expect(await db.table(STORES.MENU).get(general.id)).toEqual(general);
     expect(await db.table(STORES.PRODUCT_BATCHES).count()).toBe(0);
     const rows = await db.table(POS_SYNC_STORES.OUTBOX).toArray();
@@ -364,6 +368,7 @@ describe('pharmacy Cloud receipt authority', () => {
 
     expect(receipt).toMatchObject({ pending: true, newStock: 0, batch: null });
     expect(retry).toMatchObject({ duplicate: true, pending: true });
+    expect(notifyProductsChanged).not.toHaveBeenCalled();
     expect((await db.table(STORES.MENU).get('product-1')).stock).toBe(0);
     expect(await db.table(STORES.PRODUCT_BATCHES).count()).toBe(0);
     expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(1);

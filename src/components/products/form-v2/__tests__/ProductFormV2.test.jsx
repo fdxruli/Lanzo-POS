@@ -796,6 +796,43 @@ describe('ProductFormV2 restored pharmacy inventory threshold', () => {
     expect(onSave.mock.calls[0][0]).toMatchObject({ minStock: payloadMinStock, stock: 0, cost: 20 });
   });
 
+  it('preserves a newly entered threshold when opening and closing image and organization', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => true);
+    const onDirtyChange = vi.fn();
+    renderPharmacy({ onSave, onDirtyChange, initialDraftValues: {
+      rubroContext: 'farmacia', name: 'Producto de farmacia', pharmacyKind: 'other',
+      cost: '15', price: '30', margin: '50'
+    } });
+    const minimum = screen.getByLabelText(/Alerta de stock bajo/i);
+    const details = screen.getByRole('button', { name: /Imagen y organización/i });
+    expect(minimum.value).toBe('');
+    expect(details).toHaveAttribute('aria-expanded', 'false');
+    await user.type(minimum, '3');
+    expect(minimum).toHaveValue(3);
+    await user.click(details);
+    expect(details).toHaveAttribute('aria-expanded', 'true');
+    expect(minimum).toHaveValue(3);
+    await user.click(details);
+    await user.click(details);
+    expect(minimum).toHaveValue(3);
+    expect(onDirtyChange.mock.calls.at(-1)?.[1]).toMatchObject({ minStock: '3' });
+    await user.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ minStock: 3 });
+  });
+
+  it('releases focused threshold on wheel without rewriting its value', async () => {
+    const user = userEvent.setup();
+    renderPharmacy();
+    const minimum = screen.getByLabelText(/Alerta de stock bajo/i);
+    await user.type(minimum, '3');
+    expect(minimum).toHaveFocus();
+    fireEvent.wheel(minimum, { deltaY: 100 });
+    expect(minimum).not.toHaveFocus();
+    expect(minimum).toHaveValue(3);
+  });
+
   it.each([
     ['zero', 0, '0', 0],
     ['empty', '', '', null],

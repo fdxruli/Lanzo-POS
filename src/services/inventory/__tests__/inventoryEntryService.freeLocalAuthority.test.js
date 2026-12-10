@@ -62,6 +62,9 @@ import { summarizeLocalDashboardFinance } from '../../sales/dashboardFinancialSu
 import { summarizeFinancialSales } from '../../sales/financialPolicy';
 import { buildProcessedItemsAndDeductions, commitStock } from '../../sales/inventoryFlow';
 import { addInventoryEntry } from '../inventoryEntryService';
+import { notifyProductsChanged } from '../../products/productEvents';
+
+vi.mock('../../products/productEvents', () => ({ notifyProductsChanged: vi.fn() }));
 
 const freeLicense = () => ({
   license_key: 'LANZO-FREE-INVENTORY',
@@ -127,6 +130,8 @@ describe('inventoryEntryService FREE/local authority', () => {
 
     const first = await addInventoryEntry(request);
     const retry = await addInventoryEntry(request);
+    expect(notifyProductsChanged).toHaveBeenCalledTimes(1);
+    expect(notifyProductsChanged).toHaveBeenCalledWith({ source: 'inventoryEntryService.localReceipt', productId: request.productId });
 
     expect(first).toMatchObject({ success: true, pending: false, previousStock: 0, newStock: 5 });
     expect(retry).toMatchObject({ success: true, pending: false, duplicate: true, newStock: 5 });
@@ -148,6 +153,30 @@ describe('inventoryEntryService FREE/local authority', () => {
     });
     expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(0);
     expect(mocks.actorCapture).not.toHaveBeenCalled();
+  });
+
+  it('notifies after a non-batch receipt commits and never after a rollback', async () => {
+    const product = { ...strictProduct(), expirationMode: 'NONE', batchManagement: { enabled: false } };
+    await db.table(STORES.MENU).put(product);
+    const eventTable = db.table(STORES.INVENTORY_EVENTS);
+    const failWrite = () => { throw new Error('receipt event write failed'); };
+    eventTable.hook('creating', failWrite);
+    try {
+      await expect(addInventoryEntry({
+        operationId: 'free-rollback', productId: product.id, quantity: 1
+      })).rejects.toThrow('receipt event write failed');
+      expect(notifyProductsChanged).not.toHaveBeenCalled();
+      expect((await db.table(STORES.MENU).get(product.id)).stock).toBe(0);
+    } finally {
+      eventTable.hook('creating').unsubscribe(failWrite);
+    }
+    let stockAtNotification;
+    vi.mocked(notifyProductsChanged).mockImplementationOnce(() => {
+      stockAtNotification = db.table(STORES.MENU).get(product.id);
+    });
+    await addInventoryEntry({ operationId: 'free-committed', productId: product.id, quantity: 1 });
+    expect(notifyProductsChanged).toHaveBeenCalledTimes(1);
+    expect((await stockAtNotification).stock).toBe(1);
   });
 
   it('keeps documentary validation active for a Free/Local medicine receipt', async () => {
