@@ -693,10 +693,14 @@ try {
       // independent commercial cart twice through the real UI.
       const historicalOrderId = orderIdFor('0');
       const historicalDraftId = `ecom-${historicalOrderId}`;
-      const commercialCountBefore = await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode());
-      assert.equal(commercialCountBefore, 0, 'the synthetic fixture cart must be cleared before testing one-cart mode');
       prepareExpiredHistoricalFixture(historicalOrderId);
       await page.goto(`${origin}/pedidos-online`);
+      await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+        'historical Store fixture boot');
+      assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+      const commercialCountBefore = await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode());
+      assert.equal(commercialCountBefore, 0,
+        'the fixture must remove only its seeded stale cart after the Store page rehydrates');
       await clickPrepare(page, '0');
       await waitFor(async () => await page.getByRole('button', {
         name: 'Dejar pendiente y continuar vendiendo'
