@@ -23,9 +23,10 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
   const [comentarios, setComentarios] = useState('');
   const [step, setStep] = useState(1);
   const [showWarning, setShowWarning] = useState(false);
+  const hasPhysicalCount = montoFisicoTotal !== '' && montoFisicoTotal !== null && montoFisicoTotal !== undefined;
   const requestClose = useConfirmDiscard({
     hasChanges:
-      montoFisicoTotal.length > 0 ||
+      hasPhysicalCount ||
       montoFondoSiguienteTurno.length > 0 ||
       comentarios.length > 0,
     onClose,
@@ -63,9 +64,9 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
   const fondoSiguienteTurnoSafe = Money.init(montoFondoSiguienteTurno || 0);
   const teoricoSafe = Money.init(teorico || 0);
 
-  const diferenciaSafe = Money.subtract(fisicoSafe, teoricoSafe);
-  const diferenciaAbsoluta = diferenciaSafe.abs();
-  const hayDiferencia = !diferenciaSafe.eq(0);
+  const diferenciaSafe = hasPhysicalCount ? Money.subtract(fisicoSafe, teoricoSafe) : null;
+  const diferenciaAbsoluta = diferenciaSafe?.abs() || Money.init(0);
+  const hayDiferencia = Boolean(hasPhysicalCount && !diferenciaSafe.eq(0));
   
   // Calcular diferencia porcentual relativa al teórico
   const diferenciaPercentual = teoricoSafe.gt(0) 
@@ -75,7 +76,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
   const hayDiferenciaPercentual = diferenciaPercentual.gt(0);
   const hayDiferenciaSignificativa = diferenciaAbsoluta.gt(0.5);
   const hayDiferenciaMayor = diferenciaPercentual.gt(AUDIT_CONFIG.MAX_DIFERENCIA_PERCENTUAL);
-  const fondoMayorQueFisico = fondoSiguienteTurnoSafe.gt(fisicoSafe);
+  const fondoMayorQueFisico = hasPhysicalCount && fondoSiguienteTurnoSafe.gt(fisicoSafe);
   const comentarioValido = comentarios.trim().length >= AUDIT_CONFIG.MIN_COMENTARIO_LENGTH;
   const responsibleName = caja?.responsable_apertura
     || caja?.responsibleName
@@ -84,7 +85,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
   const stationName = getCashSessionStationLabel(caja);
 
   const handleNext = () => {
-    if (isProcessing) return;
+    if (isProcessing || !hasPhysicalCount) return;
     
     // Validación adicional antes de avanzar
     if (hayDiferenciaMayor && !showWarning) {
@@ -100,7 +101,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
   };
 
   const handleSubmit = () => {
-    if (isProcessing) return;
+    if (isProcessing || !hasPhysicalCount) return;
 
     // Validación final estricta
     if (hayDiferenciaSignificativa && !comentarioValido) {
@@ -136,7 +137,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
             <CashDenominationCounter
               value={montoFisicoTotal}
               onChange={(value) => {
-                setMontoFisicoTotal(value);
+                setMontoFisicoTotal(value ?? '');
                 setShowWarning(false);
               }}
               expectedAmount={teoricoSafe}
@@ -170,9 +171,9 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
                 step="0.01"
                 min="0"
                 disabled={isProcessing}
-                placeholder="0.00"
+                placeholder="Importe explícito"
               />
-              <small>El siguiente responsable contará y confirmará el efectivo recibido.</small>
+              <small>El siguiente responsable contará y confirmará el efectivo recibido. Escribe 0 si no dejas fondo.</small>
               {montoFondoSiguienteTurno && fondoMayorQueFisico && (
                 <small style={{ color: 'var(--error-color)', display: 'block', marginTop: '8px' }}>
                   ⚠️ El fondo siguiente no puede ser mayor al monto físico total.
@@ -206,7 +207,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
                 onClick={handleNext}
                 disabled={
                   isProcessing ||
-                  !montoFisicoTotal ||
+                  !hasPhysicalCount ||
                   !montoFondoSiguienteTurno ||
                   fisicoSafe.lt(0) ||
                   fondoSiguienteTurnoSafe.lt(0) ||

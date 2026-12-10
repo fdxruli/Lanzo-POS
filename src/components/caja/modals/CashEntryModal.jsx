@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
-import { ArrowDownToLine, Save, X } from 'lucide-react';
+import { AlertTriangle, ArrowDownToLine, Save, X } from 'lucide-react';
 import { useConfirmDiscard } from '../../../hooks/useConfirmDiscard';
 
-const CashEntryModal = ({ show, onClose, onSubmit, isDisabled = false }) => {
+const CashEntryModal = ({
+  show, onClose, onSubmit, isDisabled = false,
+  operationMessage = '', operationMessageType = 'error', onReviewFinancialStatus = null,
+  onRetryCashVerification = null
+}) => {
   const [monto, setMonto] = useState('');
   const [concepto, setConcepto] = useState('');
   const requestClose = useConfirmDiscard({
@@ -62,6 +66,24 @@ const CashEntryModal = ({ show, onClose, onSubmit, isDisabled = false }) => {
           <p className="caja-modal__intro">
             Agrega efectivo externo al flujo normal de ventas del turno.
           </p>
+          {operationMessage && (
+            <div className="caja-modal__notice caja-modal__notice--warning" role={['pending', 'refresh'].includes(operationMessageType) ? 'alert' : 'status'}>
+              <AlertTriangle size={18} aria-hidden="true" />
+              <div>
+                <p>{operationMessage}</p>
+                {operationMessageType === 'pending' && onReviewFinancialStatus && (
+                  <button type="button" className="ui-button ui-button--secondary" onClick={onReviewFinancialStatus}>
+                    Revisar diagnóstico financiero
+                  </button>
+                )}
+                {operationMessageType === 'refresh' && onRetryCashVerification && (
+                  <button type="button" className="ui-button ui-button--secondary" onClick={onRetryCashVerification}>
+                    Reintentar verificación de Caja
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <form onSubmit={onSubmit}>
             <div className="caja-modal__field">

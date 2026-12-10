@@ -244,6 +244,29 @@
   border-radius: 11px;
 }
 
+.cash-count__zero-button {
+  justify-self: start;
+  min-height: 40px;
+  padding: 0.5rem 0.75rem;
+  color: var(--text-dark);
+  background: var(--card-background-color);
+  border: 1px solid var(--border-color);
+  border-radius: 9px;
+  font-size: 0.75rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.cash-count__zero-button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--ui-focus-color) 28%, transparent);
+  outline-offset: 2px;
+}
+
+.cash-count__zero-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .cash-count__result--single {
   grid-template-columns: minmax(0, 1fr);
 }

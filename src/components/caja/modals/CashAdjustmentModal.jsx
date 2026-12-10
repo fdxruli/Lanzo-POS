@@ -16,13 +16,18 @@ const CashAdjustmentModal = ({
   onClose,
   onConfirm,
   totalTeorico,
-  isDisabled = false
+  isDisabled = false,
+  operationMessage = '',
+  operationMessageType = 'error',
+  onReviewFinancialStatus = null,
+  onRetryCashVerification = null
 }) => {
   const [montoFisicoReal, setMontoFisicoReal] = useState('');
   const [comentario, setComentario] = useState('');
   const [mostrarConfirmacionCero, setMostrarConfirmacionCero] = useState(false);
+  const hasPhysicalCount = montoFisicoReal !== '' && montoFisicoReal !== null && montoFisicoReal !== undefined;
   const requestClose = useConfirmDiscard({
-    hasChanges: montoFisicoReal.length > 0 || comentario.length > 0,
+    hasChanges: hasPhysicalCount || comentario.length > 0,
     onClose,
     isDisabled
   });
@@ -50,12 +55,12 @@ const CashAdjustmentModal = ({
 
   const teoricoSafe = Money.init(totalTeorico || 0);
   const fisicoSafe = Money.init(montoFisicoReal || 0);
-  const diferenciaSafe = Money.subtract(fisicoSafe, teoricoSafe);
+  const diferenciaSafe = hasPhysicalCount ? Money.subtract(fisicoSafe, teoricoSafe) : null;
   const comentarioLimpio = comentario.trim();
-  const diferenciaEsPositiva = diferenciaSafe.gt(0);
-  const diferenciaEsNegativa = diferenciaSafe.lt(0);
-  const noHayDiferencia = !diferenciaEsPositiva && !diferenciaEsNegativa;
-  const puedeEnviar = montoFisicoReal
+  const diferenciaEsPositiva = Boolean(diferenciaSafe?.gt(0));
+  const diferenciaEsNegativa = Boolean(diferenciaSafe?.lt(0));
+  const noHayDiferencia = hasPhysicalCount && !diferenciaEsPositiva && !diferenciaEsNegativa;
+  const puedeEnviar = hasPhysicalCount
     && fisicoSafe.gte(0)
     && (noHayDiferencia || comentarioLimpio.length > 0);
   const differenceTone = diferenciaEsPositiva
@@ -66,7 +71,7 @@ const CashAdjustmentModal = ({
 
   const handleSubmit = (event) => {
     event.preventDefault();
-    if (isDisabled) return;
+    if (isDisabled || !hasPhysicalCount) return;
 
     if (noHayDiferencia && !mostrarConfirmacionCero) {
       setMostrarConfirmacionCero(true);
@@ -107,6 +112,24 @@ const CashAdjustmentModal = ({
           <p className="caja-modal__intro">
             Compara el efectivo físico contra el total teórico. El comentario se guarda únicamente cuando hay un ajuste.
           </p>
+          {operationMessage && (
+            <div className="caja-modal__notice caja-modal__notice--warning" role={['pending', 'refresh'].includes(operationMessageType) ? 'alert' : 'status'}>
+              <Info size={18} aria-hidden="true" />
+              <div>
+                <p>{operationMessage}</p>
+                {operationMessageType === 'pending' && onReviewFinancialStatus && (
+                  <button type="button" className="ui-button ui-button--secondary" onClick={onReviewFinancialStatus}>
+                    Revisar diagnóstico financiero
+                  </button>
+                )}
+                {operationMessageType === 'refresh' && onRetryCashVerification && (
+                  <button type="button" className="ui-button ui-button--secondary" onClick={onRetryCashVerification}>
+                    Reintentar verificación de Caja
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="caja-modal__reference">
             <span>Total teórico actual</span>
@@ -117,7 +140,7 @@ const CashAdjustmentModal = ({
             <CashDenominationCounter
               value={montoFisicoReal}
               onChange={(value) => {
-                setMontoFisicoReal(value);
+                setMontoFisicoReal(value ?? '');
                 setMostrarConfirmacionCero(false);
               }}
               expectedAmount={teoricoSafe}
@@ -150,11 +173,13 @@ const CashAdjustmentModal = ({
               <div>
                 <span>Diferencia calculada</span>
                 <strong>
-                  {diferenciaEsPositiva ? '+' : diferenciaEsNegativa ? '-' : ''}
-                  ${Money.toNumber(diferenciaSafe.abs()).toFixed(2)}
+                  {hasPhysicalCount
+                    ? `${diferenciaEsPositiva ? '+' : diferenciaEsNegativa ? '-' : ''}$${Money.toNumber(diferenciaSafe.abs()).toFixed(2)}`
+                    : 'Pendiente de conteo'}
                 </strong>
               </div>
               <p>
+                {!hasPhysicalCount && <span>Captura el efectivo físico para calcular la diferencia.</span>}
                 {diferenciaEsPositiva && (
                   <><ArrowDownToLine size={17} aria-hidden="true" /> Se registrará como ajuste de entrada.</>
                 )}

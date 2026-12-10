@@ -1,7 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { useActorRuntimeSnapshot } from '../../../services/auth/useActorRuntimeSnapshot';
-import { buildFinancialDiagnosticText } from '../../../services/financial/financialIntentDiagnostics';
+import {
+  buildFinancialDiagnosticText,
+  getFinancialIntentOperationalGuidance
+} from '../../../services/financial/financialIntentDiagnostics';
 import {
   getFinancialDiagnosticSummary,
   getFinancialIntentDiagnostic,
@@ -34,11 +37,6 @@ const HEALTH_LABELS = Object.freeze({
 });
 
 const date = (value) => value ? new Date(value).toLocaleString() : 'Sin registro';
-const age = (value) => {
-  if (!Number.isFinite(value)) return 'Sin registro';
-  const minutes = Math.floor(value / 60000);
-  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`;
-};
 
 const diagnosticsOptions = (filter) => {
   if (filter === 'all') return { scope: 'all' };
@@ -128,7 +126,12 @@ const writeClipboard = async (text) => {
 };
 
 /** A presentation-only consumer of the sanitized financial DTO. */
-const FinancialDiagnosticsPanel = ({ enabled = false, initiallyExpanded = false }) => {
+const FinancialDiagnosticsPanel = ({
+  enabled = false,
+  initiallyExpanded = false,
+  onFinancialIntentUpdated = null,
+  onDiagnosticsRefreshed = null
+}) => {
   const cashMode = getCashMode();
   const runtimeSnapshot = useActorRuntimeSnapshot();
   const isStaff = Boolean(cashMode.actor?.isStaff);
@@ -154,8 +157,11 @@ const FinancialDiagnosticsPanel = ({ enabled = false, initiallyExpanded = false 
   const [expanded, setExpanded] = useState(() => Boolean(initiallyExpanded && !isStaff));
   const actionLockRef = useRef(false);
   const activeActionRef = useRef(null);
+  const onDiagnosticsRefreshedRef = useRef(onDiagnosticsRefreshed);
 
-  const reload = useCallback(async () => {
+  useEffect(() => { onDiagnosticsRefreshedRef.current = onDiagnosticsRefreshed; }, [onDiagnosticsRefreshed]);
+
+  const reload = useCallback(async ({ notifyParent = true } = {}) => {
     if (!enabled || !getCashMode().cloudEnabled) return [];
     setLoading(true);
     setMessage('');
@@ -168,6 +174,7 @@ const FinancialDiagnosticsPanel = ({ enabled = false, initiallyExpanded = false 
       const visible = rows.filter((diagnostic) => matchesFilter(diagnostic, filter));
       setDiagnostics(visible);
       setSummary(nextSummary);
+      if (notifyParent) onDiagnosticsRefreshedRef.current?.();
       return visible;
     } catch (error) {
       setDiagnostics([]);
@@ -239,21 +246,26 @@ const FinancialDiagnosticsPanel = ({ enabled = false, initiallyExpanded = false 
     try {
       const result = await action();
       actorHandle.assertCurrent();
-      const nextDiagnostics = await reload();
+      const nextDiagnostics = await reload({ notifyParent: false });
       actorHandle.assertCurrent();
       if (activeActionRef.current !== token) return;
       let updated = nextDiagnostics.find((item) => item.intentId === diagnostic.intentId) || null;
-      if (kind === 'receipt') {
-        try {
-          updated = await getFinancialIntentDiagnostic({ intentId: diagnostic.intentId }) || updated;
-          actorHandle.assertCurrent();
-        } catch {
-          actorHandle.assertCurrent();
-          updated = null;
-        }
+      try {
+        updated = await getFinancialIntentDiagnostic({ intentId: diagnostic.intentId }) || updated;
+        actorHandle.assertCurrent();
+      } catch {
+        actorHandle.assertCurrent();
+        updated = null;
       }
       actorHandle.assertCurrent();
       if (activeActionRef.current !== token) return;
+      if (updated && onFinancialIntentUpdated) {
+        onFinancialIntentUpdated({
+          intentId: updated.intentId,
+          financialStatus: updated.financialStatus,
+          projectionStatus: updated.projectionStatus
+        });
+      }
       const text = kind === 'receipt'
         ? receiptFeedback(result, updated)
         : projectionFeedback(result);
@@ -370,13 +382,13 @@ const FinancialDiagnosticsPanel = ({ enabled = false, initiallyExpanded = false 
         {diagnostics.map((diagnostic) => {
           const feedback = actionFeedback[diagnostic.intentId];
           const needsSupport = isSupportUncertain(diagnostic, feedback);
+          const operationalGuidance = getFinancialIntentOperationalGuidance(diagnostic);
           return (
             <article key={diagnostic.intentId} className="financial-diagnostics__item">
               <div>
                 <strong>{diagnostic.operationLabel}</strong>
                 <p>{HEALTH_LABELS[diagnostic.healthStatus] || diagnostic.healthStatus}</p>
-                <small>Financiero: {diagnostic.financialStatus} · Local: {diagnostic.projectionStatus}</small>
-                <small>Actor: {diagnostic.originActorKey} · Edad: {age(diagnostic.ageMs)}</small>
+                {operationalGuidance && <p className="financial-diagnostics__item-feedback" role="status">{operationalGuidance}</p>}
                 {feedback?.text && feedback.text !== message && <p className="financial-diagnostics__item-feedback" role="status">{feedback.text}</p>}
                 {needsSupport && (
                   <Suspense fallback={<p className="financial-diagnostics__message" role="status">Preparando opciones de soporte…</p>}>

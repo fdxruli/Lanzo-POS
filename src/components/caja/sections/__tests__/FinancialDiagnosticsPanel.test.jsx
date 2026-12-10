@@ -137,6 +137,21 @@ const renderDiagnostic = async (row) => {
 };
 
 describe('FinancialDiagnosticsPanel', () => {
+  it('notifies Caja after a successful normal diagnostic refresh', async () => {
+    const onDiagnosticsRefreshed = vi.fn();
+    fixtures.list.mockResolvedValue([]);
+    render(<FinancialDiagnosticsPanel enabled onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+    await waitFor(() => expect(fixtures.list).toHaveBeenCalled());
+    await waitFor(() => expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Ver diagnóstico' }));
+    const refresh = await screen.findByRole('button', { name: 'Actualizar vista' });
+    onDiagnosticsRefreshed.mockClear();
+
+    fireEvent.click(refresh);
+
+    await waitFor(() => expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1));
+  });
+
   it('keeps the healthy staff surface compact while leaving details reachable', async () => {
     fixtures.mode = { ...fixtures.mode, actor: { actorKey: 'staff:b', isStaff: true } };
     fixtures.actorAccess = {
@@ -199,6 +214,28 @@ describe('FinancialDiagnosticsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Consultar recibo' }));
     expect(await screen.findByText(/El recibo confirma la operación\. La proyección local sigue PENDING/)).toBeVisible();
     expect(fixtures.getDiagnostic).toHaveBeenCalledWith({ intentId: CORRELATION_ID });
+  });
+
+  it('shows operational guidance in the list and returns only verified statuses after a safe action', async () => {
+    const row = pendingDiagnostic();
+    const onFinancialIntentUpdated = vi.fn();
+    fixtures.list.mockResolvedValue([row]);
+    fixtures.summary.mockResolvedValue(attentionSummary());
+    fixtures.getDiagnostic.mockResolvedValue(diagnostic({
+      financialStatus: 'COMPLETED', projectionStatus: 'APPLIED'
+    }));
+    render(<FinancialDiagnosticsPanel enabled onFinancialIntentUpdated={onFinancialIntentUpdated} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Revisar detalles' }));
+    expect(await screen.findByText(/El recibo sigue pendiente\. Consulta su estado/)).toBeVisible();
+    expect(screen.queryByText(/Financiero: PENDING_RECEIPT/)).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar recibo' }));
+
+    await waitFor(() => expect(onFinancialIntentUpdated).toHaveBeenCalledWith({
+      intentId: CORRELATION_ID,
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'APPLIED'
+    }));
   });
 
   it('explains a processing receipt without authorizing another financial send', async () => {
