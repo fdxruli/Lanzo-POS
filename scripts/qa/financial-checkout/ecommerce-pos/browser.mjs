@@ -787,9 +787,14 @@ try {
       }
 
       const cartAfterProtection = await readUiEvidence();
-      assert.equal(cartAfterProtection.activeOrder.origin, 'local');
-      assert.equal(cartAfterProtection.commercialOrderCount, 1,
-        'a parked historical order leaves exactly one available commercial cart when multiple sales are disabled');
+      assert.ok(cartAfterProtection.activeOrder.id.startsWith('sal_'));
+      assert.equal(cartAfterProtection.activeOrder.ecommerceOrderId, null);
+      assert.equal(cartAfterProtection.activeOrder.items.length, 0);
+      assert.equal(cartAfterProtection.commercialOrderCount, 0,
+        'an empty generated placeholder stays available without consuming the commercial-order limit');
+      assert.ok(cartAfterProtection.activeOrders.some(order => (
+        order.id === cartAfterProtection.activeOrder.id && order.isEmptyPlaceholder
+      )));
       const startingProduct = JSON.parse(psql(['-c', `select jsonb_build_object(
         'stock',stock,'committed',committed_stock)
         from public.pos_products where license_id='00000000-0000-0000-0000-000000000001'
@@ -805,7 +810,8 @@ try {
           return order?.origin !== 'ecommerce' && order?.items?.length === 1 && order?.total === 10;
         }), `independent cart ${saleIndex + 1} prepared through the POS catalog`);
         const commercialCart = await page.evaluate(() => globalThis.loyR3POS.getCurrentOrder());
-        assert.equal(commercialCart.origin, 'local');
+        assert.ok(commercialCart.id.startsWith('sal_'));
+        assert.notEqual(commercialCart.origin, 'ecommerce');
         assert.equal(commercialCart.ecommerceOrderId, null);
         assert.equal(await page.evaluate(() => globalThis.loyR3POS.readEvidence().then(x => x.commercialOrderCount)), 1);
         await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
