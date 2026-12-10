@@ -201,7 +201,19 @@ try:
       assert first['items'][0]['metadata']['farCostLineAuthorityV1']==item['metadata']['farCostLineAuthorityV1'], first
       movement=first['inventory_movements'][0]
       assert movement.get('total_cost')==expected, movement
-      assert movement['metadata']['inventory_component']['unit_cost']==item['unit_cost'], movement
+      # The movement serializer recursively strips JSON nulls. Verify the
+      # persisted financial value and the public representation separately.
+      stored_movement=json.loads(scalar("SELECT jsonb_build_object('unit_cost',m.unit_cost,'total_cost',m.total_cost,'component',m.metadata->'inventory_component','authority',m.metadata->'farCostAuthorityV1','serialized',private.pos_inventory_movement_to_jsonb(m)) FROM public.pos_inventory_movements m WHERE m.license_id="+lit(L)+" AND m.id="+lit(movement['id'])))
+      assert stored_movement['unit_cost']==item['unit_cost'] and stored_movement['total_cost']==expected, stored_movement
+      assert stored_movement['component']['unit_cost']==item['unit_cost'], stored_movement
+      assert stored_movement['authority']['state']==('unknown' if expected is None else 'zero_confirmed' if expected==0 else 'positive'), stored_movement
+      assert stored_movement['authority']['unitCost']==item['unit_cost'], stored_movement
+      component=movement['metadata']['inventory_component']
+      assert component==stored_movement['serialized']['metadata']['inventory_component'], movement
+      if expected is None:
+       assert 'unit_cost' not in component and 'unit_cost' not in movement and 'total_cost' not in movement, movement
+      else:
+       assert component['unit_cost']==item['unit_cost'] and movement['unit_cost']==item['unit_cost'], movement
       before=state(req['sale']['id'],'far-cost-real')
       replay=response_json(call(req,full_response=True))
       assert replay['items']==first['items'] and state(req['sale']['id'],'far-cost-real')==before, replay
