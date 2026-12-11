@@ -473,6 +473,7 @@ declare
   v_requires_reservation boolean;
   v_operational_transition boolean;
   v_cloud_sale_proof jsonb;
+  v_proof_order public.ecommerce_orders%rowtype;
 begin
   v_operational_transition := (
     new.status = 'converted_to_sale'
@@ -499,7 +500,16 @@ begin
        and new.status = 'converted_to_sale'
        and new.pos_conversion_status = 'completed'
        and new.converted_sale_id = old.pos_conversion_sale_id then
-      v_cloud_sale_proof := private.pos_ecom_review_cloud_proof_v1(old,
+      v_proof_order := old;
+      if old.pos_financial_review->>'state'='review_protected' then
+        -- Positive historical resolution binds the exact K/H only inside
+        -- this lifecycle proof; the durable hold stays unknown until then.
+        v_proof_order.pos_financial_review := old.pos_financial_review || jsonb_build_object(
+          'financialKey',new.pos_financial_review #>> '{terminalResolution,financialKey}',
+          'requestHash',new.pos_financial_review #>> '{terminalResolution,requestHash}',
+          'operationType',new.pos_financial_review #>> '{terminalResolution,operationType}');
+      end if;
+      v_cloud_sale_proof := private.pos_ecom_review_cloud_proof_v1(v_proof_order,
         new.pos_financial_review #>> '{terminalResolution,financialKey}',
         new.pos_financial_review #>> '{terminalResolution,requestHash}');
       if v_cloud_sale_proof is not null
