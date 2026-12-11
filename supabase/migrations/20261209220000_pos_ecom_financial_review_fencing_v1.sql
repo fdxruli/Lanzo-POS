@@ -291,7 +291,7 @@ begin
     if old.stock_reservation_status = 'expired'
        and not exists(select 1 from public.ecommerce_order_inventory_reservations r
          where r.license_id=old.license_id and r.order_id=old.id and r.status='reserved')
-       and old.pos_financial_review->>'state' = 'cloud_active'
+       and old.pos_financial_review->>'state' in ('review_protected','cloud_active')
        and new.pos_financial_review->>'state' = 'cloud_sale_confirmed'
        and new.status = 'converted_to_sale'
        and new.pos_conversion_status = 'completed'
