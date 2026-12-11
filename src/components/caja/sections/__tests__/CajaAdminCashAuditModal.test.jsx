@@ -47,6 +47,48 @@ describe('CajaAdminCashAuditModal', () => {
     expect(screen.getByText(/OPENED/)).toBeVisible();
   });
 
+  it('uses the shared cash effect and explicit payment details in the admin movement stream', async () => {
+    renderModal({
+      getCashSessionDetailForAudit: vi.fn().mockResolvedValue({
+        ...detail,
+        movements: [
+          {
+            id: 'cash-sale', type: 'venta', amount: '33.34', concept: 'V-000066', created_at: '2026-08-14T10:10:00.000Z',
+            sale: {
+              id: 'sale-66', posFolio: 'V-000066', paymentMethod: 'mixed', payments: [
+                { method: 'cash', amount: '33.34' },
+                { method: 'card', amount: '33.33' },
+                { method: 'transfer', amount: '33.33' }
+              ]
+            }
+          },
+          {
+            id: 'cash-sale-noncash', type: 'venta_tarjeta', amount: '66.66', concept: 'V-000066', created_at: '2026-08-14T10:10:00.000Z',
+            secondaryReference: 'Venta local · Tarjeta $33.33 · Transferencia $33.33',
+            sale: {
+              id: 'sale-66', posFolio: 'V-000066', paymentMethod: 'mixed', payments: [
+                { method: 'cash', amount: '33.34' },
+                { method: 'card', amount: '33.33' },
+                { method: 'transfer', amount: '33.33' }
+              ]
+            }
+          },
+          { id: 'unknown-method', type: 'venta_tarjeta', amount: '10', concept: 'Venta V-000067' }
+        ]
+      })
+    });
+    await screen.findByText('Caja sintetica');
+    fireEvent.click(screen.getByText(/movimientos \(3\)/i));
+
+    expect(screen.getByText(/\+\$33\.34/)).toBeVisible();
+    expect(screen.getByText(/Efectivo \$33\.34/)).toBeVisible();
+    expect(screen.getByText(/Tarjeta \$33\.33 · Transferencia \$33\.33/)).toBeVisible();
+    const unspecifiedMethodRow = screen.getByText(/Pago no efectivo · método no especificado/).closest('p');
+    expect(unspecifiedMethodRow).toHaveTextContent('$10.00');
+    expect(unspecifiedMethodRow).toHaveTextContent('Venta V-000067');
+    expect(screen.queryByText(/venta_tarjeta/)).not.toBeInTheDocument();
+  });
+
   it.each([
     [{}, 'No disponible'],
     [{ movements: [] }, '0']
@@ -92,7 +134,7 @@ describe('CajaAdminCashAuditModal', () => {
   it('requires a physical count for audited close and previews the correct difference', async () => {
     renderModal();
     await screen.findByText('Caja sintetica');
-    fireEvent.click(screen.getByText(/conte fisicamente/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     expect(screen.getByRole('button', { name: /revisar confirmacion/i })).toBeDisabled();
     expect(screen.getByText('Diferencia orientativa:').parentElement).toHaveTextContent('No calculada');
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1180' } });
@@ -131,7 +173,7 @@ describe('CajaAdminCashAuditModal', () => {
     );
 
     await screen.findByText('Caja sintetica');
-    fireEvent.click(screen.getByText(/conte fisicamente/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     fireEvent.click(screen.getByRole('radio', { name: 'Conteo por denominaciones' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Cantidad de piezas: Billete de $200' }), { target: { value: '1' } });
     fireEvent.change(screen.getByRole('textbox', { name: 'Cantidad de piezas: Billete de $100' }), { target: { value: '1' } });
@@ -211,7 +253,7 @@ describe('CajaAdminCashAuditModal', () => {
     renderModal({ onClose, cerrarCajaAdministrativamente: closeAdmin });
 
     await screen.findByText('Caja sintetica');
-    fireEvent.click(screen.getByText(/conte fisicamente/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1180' } });
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
     fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
@@ -256,7 +298,7 @@ describe('CajaAdminCashAuditModal', () => {
     renderModal({ onClose, cerrarCajaAdministrativamente: closeAdmin });
 
     await screen.findByText('Caja sintetica');
-    fireEvent.click(screen.getByText(/conte fisicamente/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1180' } });
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
     fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
@@ -289,7 +331,7 @@ describe('CajaAdminCashAuditModal', () => {
     renderModal({ onClose, cerrarCajaAdministrativamente: closeAdmin });
 
     await screen.findByText('Caja sintetica');
-    fireEvent.click(screen.getByText(/conte fisicamente/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1196' } });
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
     fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
@@ -320,7 +362,7 @@ describe('CajaAdminCashAuditModal', () => {
     renderModal({ onClose, cerrarCajaAdministrativamente: closeAdmin });
 
     await screen.findByText('Caja sintetica');
-    fireEvent.click(screen.getByText(/conte fisicamente/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1196' } });
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
     fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));

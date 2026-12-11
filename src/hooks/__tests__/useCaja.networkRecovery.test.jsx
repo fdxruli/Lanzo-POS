@@ -330,6 +330,123 @@ describe('useCaja network recovery', () => {
     expect(runtime.open).not.toHaveBeenCalled();
   });
 
+  it('passes the form attempt key to Caja and does not refresh after an ambiguous receipt', async () => {
+    runtime.getCurrent.mockResolvedValue(validResult());
+    runtime.movement.mockResolvedValue({
+      success: false,
+      isFinancialOperationAmbiguous: true,
+      financialStatus: 'PENDING_RECEIPT',
+      financialIntentId: 'financial:v1:pending-cash-movement'
+    });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+    const readCountBeforeMutation = runtime.getCurrent.mock.calls.length;
+
+    let movementResult;
+    await act(async () => {
+      movementResult = await result.current.registrarMovimiento('entrada', '10', 'Aporte', {
+        idempotencyKey: 'cash_movement_attempt_1'
+      });
+    });
+
+    expect(runtime.movement).toHaveBeenCalledWith(expect.objectContaining({
+      cashSessionId: cachedSession.id,
+      type: 'entrada',
+      amount: '10',
+      concept: 'Aporte',
+      idempotencyKey: 'cash_movement_attempt_1'
+    }));
+    expect(movementResult).toMatchObject({
+      success: false,
+      isFinancialOperationAmbiguous: true,
+      financialStatus: 'PENDING_RECEIPT'
+    });
+    expect(runtime.getCurrent).toHaveBeenCalledTimes(readCountBeforeMutation);
+  });
+
+  it('preserves a confirmed movement awaiting local recovery without starting a refresh', async () => {
+    runtime.getCurrent.mockResolvedValue(validResult());
+    runtime.movement.mockResolvedValue({
+      success: true,
+      syncPending: true,
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'FAILED',
+      financialIntentId: 'financial:v1:confirmed-cash-movement'
+    });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+    const readCountBeforeMutation = runtime.getCurrent.mock.calls.length;
+
+    let movementResult;
+    await act(async () => {
+      movementResult = await result.current.registrarMovimiento('entrada', '10', 'Aporte', {
+        idempotencyKey: 'cash_movement_attempt_2'
+      });
+    });
+
+    expect(movementResult).toMatchObject({
+      success: true,
+      syncPending: true,
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'FAILED'
+    });
+    expect(runtime.getCurrent).toHaveBeenCalledTimes(readCountBeforeMutation);
+  });
+
+  it('keeps confirmed adjustment projection failures locked and exposes their recovery metadata', async () => {
+    runtime.getCurrent.mockResolvedValue(validResult());
+    runtime.movement.mockResolvedValue({
+      success: true,
+      syncPending: true,
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'FAILED',
+      financialIntentId: 'financial:v1:confirmed-adjustment'
+    });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let adjustment;
+    await act(async () => {
+      adjustment = await result.current.registrarAjusteCaja('125', 'Conteo físico', {
+        idempotencyKey: 'cash_adjustment_attempt_1'
+      });
+    });
+
+    expect(adjustment).toMatchObject({
+      success: true,
+      noChange: false,
+      syncPending: true,
+      financialStatus: 'COMPLETED',
+      projectionStatus: 'FAILED',
+      financialIntentId: 'financial:v1:confirmed-adjustment',
+      tipo: 'ajuste_entrada'
+    });
+    expect(runtime.getCurrent).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a confirmed movement refresh as pending without treating it as financial projection recovery', async () => {
+    runtime.getCurrent.mockResolvedValueOnce(validResult()).mockResolvedValueOnce(networkResult());
+    runtime.movement.mockResolvedValue({ success: true, movement: { id: 'movement-confirmed' } });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let movementResult;
+    await act(async () => {
+      movementResult = await result.current.registrarMovimiento('entrada', '10', 'Aporte', {
+        idempotencyKey: 'cash_movement_attempt_refresh_pending'
+      });
+    });
+
+    expect(movementResult).toMatchObject({
+      success: true,
+      refreshPending: true,
+      refreshErrorCode: 'CASH_NETWORK_UNAVAILABLE'
+    });
+    expect(movementResult.syncPending).not.toBe(true);
+    expect(result.current.networkUnavailable).toBe(true);
+    expect(runtime.getCurrent).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['another station', { cashStationId: STATION_B }],
     ['another actor', { actorKey: 'admin:other' }]

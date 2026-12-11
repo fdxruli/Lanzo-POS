@@ -224,6 +224,42 @@ export const financialDiagnosticHealthPriority = (diagnostic) => ({
   HEALTHY: 6
 }[diagnostic?.healthStatus] ?? 7);
 
+export const getFinancialIntentOperationalGuidance = (diagnostic = {}) => {
+  const status = String(diagnostic.financialStatus || '').toUpperCase();
+  const projectionStatus = String(diagnostic.projectionStatus || '').toUpperCase();
+  const actions = diagnostic.allowedActions || diagnostic.actionCandidates || {};
+
+  if (actions.requiresOriginActorLogin) {
+    return 'Inicia sesión con el actor de origen antes de usar las opciones de revisión. No vuelvas a ejecutar esta operación.';
+  }
+
+  if (status === 'BLOCKED') {
+    return 'Esta operación está bloqueada y requiere revisión financiera. No la vuelvas a ejecutar; pide revisión a un administrador autorizado.';
+  }
+  if (status === 'CONFLICT') {
+    return 'Hay un conflicto de idempotencia. Mantén la operación bloqueada y pide revisión financiera; no la vuelvas a enviar.';
+  }
+  if (status === 'COMPLETED' && ['PENDING', 'FAILED'].includes(projectionStatus)) {
+    return actions.retryProjection
+      ? 'La operación está confirmada, pero falta actualizar el estado local. Usa solo «Reintentar actualización local» si está habilitado; no repitas el movimiento.'
+      : 'La operación está confirmada, pero la proyección local requiere revisión. No repitas el movimiento; consulta a un administrador autorizado.';
+  }
+  if (status === 'PREPARED' && Number(diagnostic.dispatchAttemptCount || 0) === 0) {
+    return actions.refreshReceipt
+      ? 'No hay un intento de envío registrado. Consulta el recibo con la acción habilitada antes de crear otra operación.'
+      : 'La operación está preparada sin envío registrado. Revisa su detalle antes de continuar.';
+  }
+  if (['DISPATCHING', 'PENDING_RECEIPT', 'PREPARED'].includes(status)) {
+    return actions.refreshReceipt
+      ? 'El recibo sigue pendiente. Consulta su estado con la acción habilitada; no vuelvas a enviar ni a registrar el movimiento.'
+      : 'El resultado sigue sin confirmar y no hay una consulta habilitada para este actor. No repitas la operación; solicita revisión financiera.';
+  }
+  if (status && !['COMPLETED', 'ABORTED'].includes(status)) {
+    return 'El estado requiere revisión antes de continuar. No vuelvas a ejecutar esta operación.';
+  }
+  return null;
+};
+
 export const buildFinancialDiagnosticText = (diagnostic, {
   appVersion = null,
   tenantOpaqueId = null,

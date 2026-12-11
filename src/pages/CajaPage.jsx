@@ -22,6 +22,7 @@ import { LOCAL_BACKUP_ROUTE } from '../utils/backupRuntimeNotice';
 import * as googleDriveService from '../services/googleDriveService';
 import { Money } from '../utils/moneyMath';
 import { resolveCashSessionAmounts } from '../services/cajaProjection';
+import { generateIdempotencyKey } from '../services/sync/idempotency';
 import { useAppStore } from '../store/useAppStore';
 import Logger from '../services/Logger';
 import {
@@ -36,6 +37,11 @@ import {
 } from '../services/cash/cashSessionAgeAttention';
 import { buildLegacyCashAdoptionConfirmation } from '../services/cash/cashDeviceLabel';
 import { CASH_NETWORK_UNAVAILABLE_MESSAGE } from '../services/cash/cashNetwork';
+import { getFinancialIntentByIdempotencyKey } from '../services/financial/financialIntentLedger';
+import {
+  getFinancialIntentDiagnostic,
+  listFinancialIntentDiagnostics
+} from '../services/financial/financialIntentObservability';
 
 // Componentes de secciones
 import {
@@ -67,6 +73,134 @@ import './CajaPage.redesign.css';
 
 const CLOUD_CASH_READ_ONLY_MESSAGE = 'Caja cloud requiere conexión para proteger el dinero y evitar descuadres. Puedes consultar el último estado, pero no registrar movimientos.';
 const CASH_SESSION_ATTENTION_REFRESH_EVENT = 'lanzo:cash-sync-updated';
+const CASH_MOVEMENT_PENDING_MESSAGE = 'El resultado de esta operación no está confirmado. No la vuelvas a enviar; revisa su estado en Diagnóstico financiero antes de continuar.';
+const CASH_MOVEMENT_SYNC_PENDING_MESSAGE = 'El movimiento se confirmó, pero la Caja todavía no se actualizó. No repitas la operación; revisa Diagnóstico financiero antes de continuar.';
+const CASH_MOVEMENT_REFRESH_PENDING_MESSAGE = 'El movimiento fue confirmado, pero Caja no pudo verificar el saldo actualizado. Mantén esta pantalla abierta y vuelve a verificar antes de otro movimiento.';
+const CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE = 'Caja conserva el bloqueo porque todavía no pudo vincular esta operación con un intent verificable. Revisa Diagnóstico financiero; no repitas el movimiento.';
+const CASH_MOVEMENT_RECOVERY_COMPLETE_MESSAGE = 'La recuperación financiera quedó confirmada y Caja verificó el saldo actualizado.';
+const CASH_MOVEMENT_REJECTED_MESSAGE = 'El intent confirmó que el movimiento fue rechazado. Caja verificó el saldo actualizado y puedes continuar.';
+const CASH_MOVEMENT_LOCKING_STATES = new Set([
+  'checking_financial_intents',
+  'submitting',
+  'receipt_pending',
+  'projection_pending',
+  'view_refresh_pending',
+  'diagnostic_unavailable'
+]);
+const CASH_MOVEMENT_PREFLIGHT_REJECTION_CODES = new Set([
+  'CASH_SESSION_REQUIRED',
+  'CLOUD_CASH_READ_ONLY',
+  'CASH_MOVEMENT_TYPE_INVALID',
+  'CASH_MOVEMENT_AMOUNT_INVALID',
+  'CASH_MOVEMENT_CONCEPT_REQUIRED',
+  'CASH_BALANCE_INSUFFICIENT',
+  'CASH_ADJUSTMENT_AMOUNT_INVALID',
+  'CASH_ADJUSTMENT_COMMENT_REQUIRED',
+  'CASH_ADJUSTMENT_PREPARATION_FAILED'
+]);
+const activeCashMovementLocks = new Map();
+const cashMovementRecoveryFlights = new Map();
+const cashMovementLockSubscribers = new Set();
+let cashMovementLockSequence = 0;
+
+const createCashMovementLockAttemptId = () => `cash-lock-${Date.now()}-${++cashMovementLockSequence}`;
+
+export const updateCashMovementLockForAttempt = (lockMap, scopeKey, lock, expectedAttemptId = undefined) => {
+  const currentLock = lockMap.get(scopeKey) || null;
+  if (expectedAttemptId !== undefined && (currentLock?.attemptId ?? null) !== expectedAttemptId) return false;
+  if (lock) lockMap.set(scopeKey, lock);
+  else lockMap.delete(scopeKey);
+  return true;
+};
+
+const isAmbiguousCashMovementResult = (result) => [
+  result,
+  result?.error,
+  result?.response,
+  result?.response?.error,
+  result?.response?.response,
+  result?.response?.response?.error
+].some((candidate) => (
+  candidate?.isFinancialOperationAmbiguous
+  || ['PENDING_RECEIPT', 'DISPATCHING'].includes(String(candidate?.financialStatus || '').toUpperCase())
+));
+
+const getCashMovementFinancialIntentId = (result) => [
+  result?.financialIntentId,
+  result?.error?.financialIntentId,
+  result?.response?.financialIntentId,
+  result?.response?.error?.financialIntentId,
+  result?.response?.response?.financialIntentId,
+  result?.response?.response?.error?.financialIntentId
+].find(Boolean) || null;
+
+const getCashMovementIdempotencyKey = (result) => [
+  result?.financialIdempotencyKey,
+  result?.idempotencyKey,
+  result?.error?.financialIdempotencyKey,
+  result?.error?.idempotencyKey,
+  result?.response?.financialIdempotencyKey,
+  result?.response?.idempotencyKey,
+  result?.response?.error?.financialIdempotencyKey,
+  result?.response?.error?.idempotencyKey,
+  result?.response?.response?.financialIdempotencyKey,
+  result?.response?.response?.idempotencyKey,
+  result?.response?.response?.error?.financialIdempotencyKey,
+  result?.response?.response?.error?.idempotencyKey
+].find(Boolean) || null;
+
+const cashMovementScopeKey = (actorHandle, cashSessionId) => JSON.stringify([
+  actorHandle?.tenant?.opaqueId || null,
+  actorHandle?.tenant?.databaseName || null,
+  actorHandle?.tenant?.generation ?? null,
+  actorHandle?.actorType || null,
+  actorHandle?.actorKey || null,
+  actorHandle?.actorId || null,
+  cashSessionId || null
+]);
+
+const isBlockingCashMovementDiagnostic = (diagnostic, { actorKey, actorType, cashSessionId } = {}) => {
+  if (!isCashMovementDiagnosticForScope(diagnostic, { actorKey, actorType, cashSessionId })) return false;
+  const status = String(diagnostic.financialStatus || '').toUpperCase();
+  const projectionStatus = String(diagnostic.projectionStatus || '').toUpperCase();
+  if (status === 'ABORTED') return false;
+  if (status === 'COMPLETED') return !['APPLIED', 'NOT_REQUIRED'].includes(projectionStatus);
+  return true;
+};
+
+const isCashMovementDiagnosticForScope = (diagnostic, { actorKey, actorType, cashSessionId } = {}) => (
+  diagnostic?.operationType === 'cash.movement'
+  && diagnostic?.originActorKey === actorKey
+  && diagnostic?.originActorType === actorType
+  && diagnostic?.cashSessionId === cashSessionId
+);
+
+const isResolvedCashMovementDiagnostic = (diagnostic) => {
+  const status = String(diagnostic?.financialStatus || '').toUpperCase();
+  const projectionStatus = String(diagnostic?.projectionStatus || '').toUpperCase();
+  return status === 'ABORTED'
+    || (status === 'COMPLETED' && ['APPLIED', 'NOT_REQUIRED'].includes(projectionStatus));
+};
+
+const cashMovementLockStateForDiagnostic = (diagnostic) => (
+  String(diagnostic?.financialStatus || '').toUpperCase() === 'COMPLETED'
+    ? 'projection_pending'
+    : 'receipt_pending'
+);
+
+const isCashSessionStateVerified = (result, cashSessionId) => {
+  const session = result?.cashSession || result?.cash_session || null;
+  const status = String(result?.financialStatus || result?.financialState?.status || '').toUpperCase();
+  return Boolean(
+    result
+    && result.success === true
+    && result.stateKnown === true
+    && !result.networkUnavailable
+    && !result.readOnly
+    && !['BLOCKED', 'HANDOFF_REQUIRED'].includes(status)
+    && session?.id === cashSessionId
+  );
+};
 
 const notifyCashSessionAttentionRefresh = () => {
   if (typeof window === 'undefined') return;
@@ -142,10 +276,11 @@ const CajaLocalCashAgeNotice = ({
       <div className="caja-session-age-notice__copy">
         <strong><AlertTriangle size={16} aria-hidden="true" />{heading}</strong>
         <span><Clock3 size={14} aria-hidden="true" /> {durationLabel}</span>
+        <span>El turno no se cerrará hasta confirmar.</span>
       </div>
       {needsReview && (
         <button type="button" onClick={onReview} disabled={isReadOnly}>
-          {isReadOnly ? 'Sin conexión' : 'Abrir arqueo'}
+          {isReadOnly ? 'Sin conexión' : 'Revisar corte'}
         </button>
       )}
     </section>
@@ -303,13 +438,24 @@ export default function CajaPage() {
   // ============================================================
   // HOOKS PERSONALIZADOS
   // ============================================================
-  const { lastActivity, isActive } = useRecentActivity();
+  const { lastActivity } = useRecentActivity();
 
   // ============================================================
   // ESTADOS DE UI - VISIBILIDAD DE MODALES
   // ============================================================
   const [isAuditOpen, setIsAuditOpen] = useState(false);
   const cashCloseInFlightRef = useRef(false);
+  const cashMovementInFlightRef = useRef(false);
+  const cashMovementLockRef = useRef(null);
+  const cashMovementFormRef = useRef(null);
+  const cashMovementModalCloseRef = useRef(null);
+  const currentCashMovementScopeKeyRef = useRef(null);
+  const cashMovementPageMountedRef = useRef(false);
+  const [cashMovementState, setCashMovementState] = useState(() => (
+    isCloudCash ? 'checking_financial_intents' : 'idle'
+  ));
+  const [cashMovementMessage, setCashMovementMessage] = useState('');
+  const [cashMovementMessageType, setCashMovementMessageType] = useState('error');
   const [resumenData, setResumenData] = useState(null);
   const [lastSyncTime, setLastSyncTime] = useState(null);
   const [reviewCashSessionId, setReviewCashSessionId] = useState(null);
@@ -328,12 +474,18 @@ export default function CajaPage() {
   const cashEntryModal = useModal();
   const cashExitModal = useModal();
   const cashAdjustmentModal = useModal();
+  cashMovementModalCloseRef.current = {
+    manual_entry: cashEntryModal.close,
+    manual_exit: cashExitModal.close,
+    manual_adjustment: cashAdjustmentModal.close
+  };
 
   // Estado para modal de resumen (no usa useModal porque tiene data asociada)
   const [showResumen, setShowResumen] = useState(false);
   const financialFormOpen = editInitialModal.isOpen || cashEntryModal.isOpen
     || cashExitModal.isOpen || cashAdjustmentModal.isOpen || isAuditOpen
-    || (Boolean(reviewCashSessionId) && !isCloudCashReadOnly);
+    || (Boolean(reviewCashSessionId) && !isCloudCashReadOnly)
+    || CASH_MOVEMENT_LOCKING_STATES.has(cashMovementState);
   useEffect(() => {
     if (!financialFormOpen) return undefined;
     return registerAdminUpdateBlocker('Completa o cierra el formulario de Caja antes de actualizar.');
@@ -356,6 +508,562 @@ export default function CajaPage() {
     );
   }, [cajaActual, totalesTurno, isCloudCash]);
 
+  const cashMovementScope = useMemo(() => {
+    if (!cajaActual?.id) return null;
+    if (!isCloudCash) {
+      return {
+        key: JSON.stringify(['local', cashActor?.actorKey || null, cajaActual.id]),
+        cashSessionId: cajaActual.id,
+        actorHandle: null,
+        actorKey: cashActor?.actorKey || null,
+        isCloud: false
+      };
+    }
+    try {
+      if (actorRuntimeController.getState().generation !== cashHistoryGeneration) {
+        throw new Error('CASH_MOVEMENT_ACTOR_GENERATION_STALE');
+      }
+      const actorHandle = actorRuntimeController.capture();
+      if (cashActor?.actorKey && actorHandle.actorKey !== cashActor.actorKey) {
+        throw new Error('CASH_MOVEMENT_ACTOR_SCOPE_MISMATCH');
+      }
+      return {
+        key: cashMovementScopeKey(actorHandle, cajaActual.id),
+        cashSessionId: cajaActual.id,
+        actorHandle,
+        actorKey: actorHandle.actorKey,
+        actorType: actorHandle.actorType,
+        actorId: actorHandle.actorId,
+        isCloud: true
+      };
+    } catch (error) {
+      return { key: null, cashSessionId: cajaActual.id, actorHandle: null, error, isCloud: true };
+    }
+  }, [cashActor?.actorKey, cashHistoryGeneration, cajaActual?.id, isCloudCash]);
+
+  const isCashMovementScopePending = Boolean(
+    isCloudCash
+    && cajaActual?.id
+    && (!cashMovementScope?.key || currentCashMovementScopeKeyRef.current !== cashMovementScope.key)
+  );
+  const isCashMovementLocked = CASH_MOVEMENT_LOCKING_STATES.has(cashMovementState) || isCashMovementScopePending;
+
+  useEffect(() => {
+    cashMovementPageMountedRef.current = true;
+    const syncCashMovementLock = ({ scopeKey, lock, message, messageType }) => {
+      if (!cashMovementPageMountedRef.current || currentCashMovementScopeKeyRef.current !== scopeKey) return;
+      cashMovementLockRef.current = lock || null;
+      cashMovementInFlightRef.current = lock?.state === 'submitting';
+      setCashMovementState(lock?.state || 'idle');
+      setCashMovementMessage(message ?? lock?.message ?? '');
+      setCashMovementMessageType(messageType ?? lock?.messageType ?? 'error');
+    };
+    cashMovementLockSubscribers.add(syncCashMovementLock);
+    return () => {
+      cashMovementPageMountedRef.current = false;
+      cashMovementLockSubscribers.delete(syncCashMovementLock);
+    };
+  }, []);
+
+  const updateCashMovementLock = useCallback((scopeKey, lock, message = undefined, messageType = undefined, expectedAttemptId = undefined) => {
+    const nextLock = lock
+      ? { ...lock, attemptId: lock.attemptId || createCashMovementLockAttemptId() }
+      : null;
+    if (!updateCashMovementLockForAttempt(activeCashMovementLocks, scopeKey, nextLock, expectedAttemptId)) return false;
+    const update = { scopeKey, lock: nextLock, message, messageType };
+    cashMovementLockSubscribers.forEach((subscriber) => {
+      try {
+        subscriber(update);
+      } catch {
+        // A detached Caja view must not interrupt the scoped lock update.
+      }
+    });
+    return true;
+  }, []);
+
+  const beginCashMovementForm = (operation, modal) => {
+    cashMovementFormRef.current = {
+      operation,
+      formAttemptId: createCashMovementLockAttemptId(),
+      scopeKey: cashMovementScope?.key || null
+    };
+    modal.open();
+  };
+
+  const closeCashMovementForm = (operation, modal, expectedFormAttemptId = undefined) => {
+    const form = cashMovementFormRef.current;
+    if (form?.operation !== operation
+      || (expectedFormAttemptId !== undefined && form.formAttemptId !== expectedFormAttemptId)) return false;
+    cashMovementFormRef.current = null;
+    modal.close();
+    return true;
+  };
+
+  const consumeCashMovementFormForLock = useCallback((lock) => {
+    if (!cashMovementPageMountedRef.current
+      || !lock?.formAttemptId
+      || currentCashMovementScopeKeyRef.current !== lock.scopeKey) return false;
+    const form = cashMovementFormRef.current;
+    if (!form
+      || form.formAttemptId !== lock.formAttemptId
+      || form.scopeKey !== lock.scopeKey
+      || form.operation !== lock.operation) return false;
+
+    const closeModal = cashMovementModalCloseRef.current?.[lock.operation];
+    if (typeof closeModal !== 'function') return false;
+    closeModal();
+    cashMovementFormRef.current = null;
+    return true;
+  }, []);
+
+  useEffect(() => {
+    if (!cashMovementScope) {
+      currentCashMovementScopeKeyRef.current = null;
+      cashMovementLockRef.current = null;
+      cashMovementInFlightRef.current = false;
+      setCashMovementState('idle');
+      setCashMovementMessage('');
+      return undefined;
+    }
+
+    const scope = cashMovementScope;
+    if (!scope.key) {
+      currentCashMovementScopeKeyRef.current = null;
+      cashMovementLockRef.current = null;
+      cashMovementInFlightRef.current = false;
+      if (isCloudCashReadOnly || networkUnavailable || stateKnown === false) {
+        setCashMovementState('idle');
+        setCashMovementMessage('');
+        return undefined;
+      }
+      setCashMovementState('diagnostic_unavailable');
+      setCashMovementMessage(CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE);
+      setCashMovementMessageType('pending');
+      return undefined;
+    }
+
+    currentCashMovementScopeKeyRef.current = scope.key;
+    const existingLock = activeCashMovementLocks.get(scope.key) || null;
+    if (existingLock) {
+      const restoredLock = {
+        ...existingLock,
+        attemptId: existingLock.attemptId || createCashMovementLockAttemptId()
+      };
+      updateCashMovementLock(scope.key, restoredLock, undefined, undefined, existingLock.attemptId ?? null);
+      return undefined;
+    } else if (!scope.isCloud) {
+      updateCashMovementLock(scope.key, null, undefined, undefined, null);
+      return undefined;
+    } else {
+      cashMovementLockRef.current = null;
+      cashMovementInFlightRef.current = false;
+      setCashMovementState('checking_financial_intents');
+      setCashMovementMessage('Verificando las operaciones financieras pendientes de esta sesión…');
+      setCashMovementMessageType('pending');
+    }
+
+    let current = true;
+    const scanAttemptId = createCashMovementLockAttemptId();
+    const scan = async () => {
+      try {
+        const diagnostics = await listFinancialIntentDiagnostics({
+          scope: 'attention',
+          limit: 100,
+          actorHandle: scope.actorHandle
+        });
+        scope.actorHandle.assertCurrent();
+        if (!current || currentCashMovementScopeKeyRef.current !== scope.key) return;
+        if (activeCashMovementLocks.has(scope.key)) return;
+        if (!Array.isArray(diagnostics)) throw new Error('FINANCIAL_DIAGNOSTICS_INVALID_RESULT');
+        const blocking = diagnostics.filter((diagnostic) => isBlockingCashMovementDiagnostic(diagnostic, {
+          actorKey: scope.actorKey,
+          actorType: scope.actorType,
+          cashSessionId: scope.cashSessionId
+        }));
+        if (blocking.length) {
+          const state = blocking.some((diagnostic) => cashMovementLockStateForDiagnostic(diagnostic) === 'projection_pending')
+            ? 'projection_pending'
+            : 'receipt_pending';
+          const message = state === 'projection_pending'
+            ? CASH_MOVEMENT_SYNC_PENDING_MESSAGE
+            : CASH_MOVEMENT_PENDING_MESSAGE;
+          const lock = {
+            attemptId: scanAttemptId,
+            scopeKey: scope.key,
+            cashSessionId: scope.cashSessionId,
+            actorKey: scope.actorKey,
+            actorType: scope.actorType,
+            actorId: scope.actorId,
+            intentIds: blocking.map((diagnostic) => diagnostic.intentId).filter(Boolean),
+            idempotencyKey: null,
+            financialResolved: false,
+            preflight: diagnostics.length >= 100,
+            state,
+            message,
+            messageType: 'pending'
+          };
+          updateCashMovementLock(scope.key, lock, undefined, undefined, null);
+        } else if (diagnostics.length >= 100) {
+          updateCashMovementLock(scope.key, {
+            attemptId: scanAttemptId,
+            scopeKey: scope.key,
+            cashSessionId: scope.cashSessionId,
+            actorKey: scope.actorKey,
+            actorType: scope.actorType,
+            actorId: scope.actorId,
+            intentIds: [],
+            idempotencyKey: null,
+            financialResolved: false,
+            preflight: true,
+            state: 'diagnostic_unavailable',
+            message: CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE,
+            messageType: 'pending',
+            diagnosticErrorCode: 'FINANCIAL_DIAGNOSTICS_LIMIT_REACHED'
+          }, undefined, undefined, null);
+        } else {
+          if (isCloudCashReadOnly || networkUnavailable || stateKnown === false) {
+            updateCashMovementLock(scope.key, null, undefined, undefined, null);
+            return;
+          }
+          try {
+            const cashState = await sincronizarEstadoCaja({ force: true });
+            scope.actorHandle.assertCurrent();
+            if (!current || currentCashMovementScopeKeyRef.current !== scope.key) return;
+            if (activeCashMovementLocks.has(scope.key)) return;
+            if (isCashSessionStateVerified(cashState, scope.cashSessionId)) {
+              updateCashMovementLock(scope.key, null, undefined, undefined, null);
+            } else {
+              updateCashMovementLock(scope.key, {
+                attemptId: scanAttemptId,
+                scopeKey: scope.key,
+                cashSessionId: scope.cashSessionId,
+                actorKey: scope.actorKey,
+                actorType: scope.actorType,
+                actorId: scope.actorId,
+                intentIds: [],
+                idempotencyKey: null,
+                financialResolved: true,
+                preflight: false,
+                state: 'view_refresh_pending',
+                message: CASH_MOVEMENT_REFRESH_PENDING_MESSAGE,
+                messageType: 'refresh',
+                diagnosticErrorCode: cashState?.financialCode || cashState?.code || 'CASH_STATE_UNVERIFIED'
+              }, undefined, undefined, null);
+            }
+          } catch (error) {
+            if (!current || currentCashMovementScopeKeyRef.current !== scope.key) return;
+            if (activeCashMovementLocks.has(scope.key)) return;
+            updateCashMovementLock(scope.key, {
+              attemptId: scanAttemptId,
+              scopeKey: scope.key,
+              cashSessionId: scope.cashSessionId,
+              actorKey: scope.actorKey,
+              actorType: scope.actorType,
+              actorId: scope.actorId,
+              intentIds: [],
+              idempotencyKey: null,
+              financialResolved: true,
+              preflight: false,
+              state: 'view_refresh_pending',
+              message: CASH_MOVEMENT_REFRESH_PENDING_MESSAGE,
+              messageType: 'refresh',
+              diagnosticErrorCode: error?.code || 'CASH_SYNC_FAILED'
+            }, undefined, undefined, null);
+          }
+        }
+      } catch (error) {
+        if (!current || currentCashMovementScopeKeyRef.current !== scope.key) return;
+        const lock = {
+          attemptId: scanAttemptId,
+          scopeKey: scope.key,
+          cashSessionId: scope.cashSessionId,
+          actorKey: scope.actorKey,
+          actorType: scope.actorType,
+          actorId: scope.actorId,
+          intentIds: [],
+          idempotencyKey: null,
+          financialResolved: false,
+          preflight: true,
+          state: 'diagnostic_unavailable',
+          message: CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE,
+          messageType: 'pending',
+          diagnosticErrorCode: error?.code || 'FINANCIAL_DIAGNOSTICS_UNAVAILABLE'
+        };
+        updateCashMovementLock(scope.key, lock, undefined, undefined, null);
+      }
+    };
+    void scan();
+    return () => { current = false; };
+  }, [
+    cashMovementScope,
+    cashHistoryGeneration,
+    isCloudCashReadOnly,
+    networkUnavailable,
+    stateKnown,
+    sincronizarEstadoCaja,
+    updateCashMovementLock
+  ]);
+
+  const refreshCashMovementLock = useCallback(() => {
+    const scope = cashMovementScope;
+    if (!scope?.key || currentCashMovementScopeKeyRef.current !== scope.key) return Promise.resolve(false);
+    let lock = activeCashMovementLocks.get(scope.key) || null;
+    if (!lock) {
+      if (!CASH_MOVEMENT_LOCKING_STATES.has(cashMovementState)) return Promise.resolve(false);
+      lock = {
+        attemptId: createCashMovementLockAttemptId(),
+        scopeKey: scope.key,
+        cashSessionId: scope.cashSessionId,
+        actorKey: scope.actorKey,
+        actorType: scope.actorType || null,
+        actorId: scope.actorId || null,
+        intentIds: [],
+        idempotencyKey: null,
+        financialResolved: false,
+        preflight: true,
+        state: 'diagnostic_unavailable',
+        message: CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE,
+        messageType: 'pending'
+      };
+      if (!updateCashMovementLock(scope.key, lock, undefined, undefined, null)) return Promise.resolve(false);
+    } else if (!lock.attemptId) {
+      const previousAttemptId = lock.attemptId ?? null;
+      lock = { ...lock, attemptId: createCashMovementLockAttemptId() };
+      if (!updateCashMovementLock(scope.key, lock, undefined, undefined, previousAttemptId)) return Promise.resolve(false);
+    }
+
+    const attemptId = lock.attemptId;
+    const getCurrentLock = () => {
+      const current = activeCashMovementLocks.get(scope.key) || null;
+      return current?.attemptId === attemptId ? current : null;
+    };
+    if (!getCurrentLock()) return Promise.resolve(false);
+    if (lock.state === 'submitting') return Promise.resolve(false);
+
+    const flightKey = JSON.stringify([scope.key, attemptId]);
+    const existingFlight = cashMovementRecoveryFlights.get(flightKey);
+    if (existingFlight) return existingFlight;
+
+    const isCurrentScope = () => currentCashMovementScopeKeyRef.current === scope.key;
+    const isCurrentAttempt = () => Boolean(getCurrentLock());
+    const updateCurrentLock = (nextLock, message = undefined, messageType = undefined) => (
+      updateCashMovementLock(scope.key, nextLock, message, messageType, attemptId)
+    );
+    const updateAsUnavailable = (error = null) => {
+      const currentLock = getCurrentLock();
+      if (!currentLock || currentLock.state === 'submitting') return false;
+      const preserveKnownFinancialState = !currentLock.financialResolved
+        && Array.isArray(currentLock.intentIds)
+        && currentLock.intentIds.length > 0
+        && ['receipt_pending', 'projection_pending'].includes(currentLock.state);
+      const nextLock = {
+        ...currentLock,
+        state: currentLock.financialResolved
+          ? 'view_refresh_pending'
+          : preserveKnownFinancialState ? currentLock.state : 'diagnostic_unavailable',
+        message: currentLock.financialResolved
+          ? CASH_MOVEMENT_REFRESH_PENDING_MESSAGE
+          : preserveKnownFinancialState
+            ? currentLock.message
+            : CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE,
+        messageType: currentLock.financialResolved ? 'refresh' : 'pending',
+        diagnosticErrorCode: error?.code || currentLock.diagnosticErrorCode || null
+      };
+      return updateCurrentLock(nextLock);
+    };
+
+    const refreshCashStateAndRelease = async () => {
+      const currentLock = getCurrentLock();
+      if (!currentLock || currentLock.state === 'submitting') return false;
+      scope.actorHandle?.assertCurrent();
+      const nextLock = {
+        ...currentLock,
+        financialResolved: true,
+        state: 'view_refresh_pending',
+        message: CASH_MOVEMENT_REFRESH_PENDING_MESSAGE,
+        messageType: 'refresh'
+      };
+      if (!updateCurrentLock(nextLock)) return false;
+      const result = await sincronizarEstadoCaja({ force: true });
+      scope.actorHandle?.assertCurrent();
+      if (!isCurrentScope() || !isCurrentAttempt()) return false;
+      const latestLock = getCurrentLock();
+      if (!latestLock || latestLock.state === 'submitting') return false;
+      if (!isCashSessionStateVerified(result, scope.cashSessionId)) {
+        return updateAsUnavailable(result?.error || null);
+      }
+
+      const releasedState = latestLock.releaseStateAfterRefresh || 'recovery_completed';
+      const releasedMessage = latestLock.releaseMessageAfterRefresh
+        || (releasedState === 'definitive_rejection' ? CASH_MOVEMENT_REJECTED_MESSAGE : CASH_MOVEMENT_RECOVERY_COMPLETE_MESSAGE);
+      if (!updateCashMovementLock(
+        scope.key,
+        null,
+        releasedMessage,
+        releasedState === 'recovery_completed' ? 'success' : 'error',
+        attemptId
+      )) return false;
+      if (releasedState === 'recovery_completed') consumeCashMovementFormForLock(latestLock);
+      if (cashMovementPageMountedRef.current && currentCashMovementScopeKeyRef.current === scope.key) {
+        setCashMovementState(releasedState);
+      }
+      return true;
+    };
+
+    const performRefresh = async () => {
+      const handle = scope.actorHandle;
+      try {
+        let currentLock = getCurrentLock();
+        if (!currentLock || currentLock.state === 'submitting') return false;
+        if (currentLock.financialResolved) return await refreshCashStateAndRelease();
+        if (!scope.isCloud || !handle) return updateAsUnavailable(scope.error || null);
+        handle.assertCurrent();
+
+        let diagnostics = [];
+        if (currentLock.preflight) {
+          const allDiagnostics = await listFinancialIntentDiagnostics({
+            scope: 'attention',
+            limit: 100,
+            actorHandle: handle
+          });
+          handle.assertCurrent();
+          if (!isCurrentScope() || !isCurrentAttempt()) return false;
+          currentLock = getCurrentLock();
+          if (!currentLock || currentLock.state === 'submitting') return false;
+          if (!Array.isArray(allDiagnostics)) return updateAsUnavailable();
+          diagnostics = allDiagnostics.filter((diagnostic) => isBlockingCashMovementDiagnostic(diagnostic, {
+            actorKey: scope.actorKey,
+            actorType: scope.actorType,
+            cashSessionId: scope.cashSessionId
+          }));
+          if (allDiagnostics.length >= 100) {
+            if (diagnostics.length) {
+              const state = diagnostics.some((diagnostic) => cashMovementLockStateForDiagnostic(diagnostic) === 'projection_pending')
+                ? 'projection_pending'
+                : 'receipt_pending';
+              updateCurrentLock({
+                ...currentLock,
+                intentIds: diagnostics.map((diagnostic) => diagnostic.intentId).filter(Boolean),
+                financialResolved: false,
+                state,
+                message: state === 'projection_pending'
+                  ? CASH_MOVEMENT_SYNC_PENDING_MESSAGE
+                  : CASH_MOVEMENT_PENDING_MESSAGE,
+                messageType: 'pending'
+              });
+            } else {
+              updateAsUnavailable(new Error('FINANCIAL_DIAGNOSTICS_LIMIT_REACHED'));
+            }
+            return false;
+          }
+          currentLock = { ...currentLock, preflight: false };
+          if (!updateCurrentLock(currentLock)) return false;
+        } else if (Array.isArray(currentLock.intentIds) && currentLock.intentIds.length) {
+          diagnostics = await Promise.all(currentLock.intentIds.map((intentId) => (
+            getFinancialIntentDiagnostic({ intentId, actorHandle: handle })
+          )));
+          handle.assertCurrent();
+          if (!isCurrentScope() || !isCurrentAttempt()) return false;
+        } else if (currentLock.idempotencyKey) {
+          const intent = await getFinancialIntentByIdempotencyKey({
+            idempotencyKey: currentLock.idempotencyKey,
+            actorHandle: handle
+          });
+          handle.assertCurrent();
+          if (!isCurrentScope() || !isCurrentAttempt()) return false;
+          currentLock = getCurrentLock();
+          if (!currentLock || currentLock.state === 'submitting') return false;
+          if (!intent) return updateAsUnavailable();
+          if (intent.operationType !== 'cash.movement'
+            || intent.cashSessionId !== currentLock.cashSessionId
+            || intent.originActorKey !== handle.actorKey
+            || intent.originActorType !== handle.actorType
+            || intent.originActorId !== handle.actorId
+            || intent.originTenantOpaqueId !== handle.tenant?.opaqueId
+            || intent.originTenantDatabaseName !== handle.tenant?.databaseName
+            || intent.originTenantGeneration !== handle.tenant?.generation) {
+            return updateAsUnavailable();
+          }
+          const diagnostic = await getFinancialIntentDiagnostic({ intentId: intent.id, actorHandle: handle });
+          handle.assertCurrent();
+          if (!isCurrentScope() || !isCurrentAttempt()) return false;
+          diagnostics = [diagnostic];
+        } else {
+          return updateAsUnavailable();
+        }
+
+        handle.assertCurrent();
+        if (!isCurrentScope() || !isCurrentAttempt()) return false;
+        currentLock = getCurrentLock();
+        if (!currentLock || currentLock.state === 'submitting') return false;
+        if (diagnostics.some((diagnostic) => !diagnostic
+          || !isCashMovementDiagnosticForScope(diagnostic, {
+            actorKey: scope.actorKey,
+            actorType: scope.actorType,
+            cashSessionId: scope.cashSessionId
+          }))) {
+          return updateAsUnavailable();
+        }
+        const unresolved = diagnostics.filter((diagnostic) => !isResolvedCashMovementDiagnostic(diagnostic));
+        if (unresolved.length) {
+          const state = unresolved.some((diagnostic) => cashMovementLockStateForDiagnostic(diagnostic) === 'projection_pending')
+            ? 'projection_pending'
+            : 'receipt_pending';
+          updateCurrentLock({
+            ...currentLock,
+            intentIds: unresolved.map((diagnostic) => diagnostic.intentId).filter(Boolean),
+            state,
+            financialResolved: false,
+            message: state === 'projection_pending'
+              ? CASH_MOVEMENT_SYNC_PENDING_MESSAGE
+              : CASH_MOVEMENT_PENDING_MESSAGE,
+            messageType: 'pending'
+          });
+          return false;
+        }
+
+        const allAborted = diagnostics.length > 0
+          && diagnostics.every((diagnostic) => String(diagnostic.financialStatus || '').toUpperCase() === 'ABORTED');
+        const resolvedLock = {
+          ...currentLock,
+          intentIds: [],
+          financialResolved: true,
+          releaseStateAfterRefresh: allAborted ? 'definitive_rejection' : null,
+          releaseMessageAfterRefresh: allAborted ? CASH_MOVEMENT_REJECTED_MESSAGE : null,
+          state: 'view_refresh_pending',
+          message: CASH_MOVEMENT_REFRESH_PENDING_MESSAGE,
+          messageType: 'refresh'
+        };
+        if (!updateCurrentLock(resolvedLock)) return false;
+        return await refreshCashStateAndRelease();
+      } catch (error) {
+        if (handle) {
+          try {
+            handle.assertCurrent();
+          } catch {
+            return false;
+          }
+        }
+        if (!isCurrentScope() || !isCurrentAttempt()) return false;
+        return updateAsUnavailable(error);
+      }
+    };
+
+    const flight = performRefresh().finally(() => {
+      if (cashMovementRecoveryFlights.get(flightKey) === flight) {
+        cashMovementRecoveryFlights.delete(flightKey);
+      }
+    });
+    cashMovementRecoveryFlights.set(flightKey, flight);
+    return flight;
+  }, [cashMovementScope, cashMovementState, sincronizarEstadoCaja, updateCashMovementLock, consumeCashMovementFormForLock]);
+
+  useEffect(() => {
+    if (!['receipt_pending', 'projection_pending', 'view_refresh_pending', 'diagnostic_unavailable'].includes(cashMovementState)) return undefined;
+    const timer = window.setInterval(() => { void refreshCashMovementLock(); }, 5000);
+    return () => window.clearInterval(timer);
+  }, [cashMovementState, refreshCashMovementLock]);
+
   const handleRetryVerification = useCallback(
     () => (reintentarVerificacion
       ? reintentarVerificacion()
@@ -363,6 +1071,7 @@ export default function CajaPage() {
     [reintentarVerificacion, sincronizarEstadoCaja]
   );
   const operationDisabled = isBackupLoading || isCloudCashReadOnly || networkUnavailable || stateKnown === false;
+  const cashMovementDisabled = operationDisabled || isCashMovementLocked;
   const showAdminAuditPanel = Boolean(isCloudCash && !cashActor?.isStaff && listCashSessionsForAudit);
   const canUseOwnerClose = !isCloudCash || isCashSessionOwnedByActor(cajaActual, cashActor);
   const showBusinessCashSummary = canShowBusinessCashSummary({
@@ -485,6 +1194,38 @@ export default function CajaPage() {
     });
   };
 
+  const cashEntryFormAttemptId = cashMovementFormRef.current?.operation === 'manual_entry'
+    ? cashMovementFormRef.current.formAttemptId
+    : null;
+  const cashExitFormAttemptId = cashMovementFormRef.current?.operation === 'manual_exit'
+    ? cashMovementFormRef.current.formAttemptId
+    : null;
+  const cashAdjustmentFormAttemptId = cashMovementFormRef.current?.operation === 'manual_adjustment'
+    ? cashMovementFormRef.current.formAttemptId
+    : null;
+  const closeCashEntryForm = () => closeCashMovementForm('manual_entry', cashEntryModal, cashEntryFormAttemptId);
+  const closeCashExitForm = () => closeCashMovementForm('manual_exit', cashExitModal, cashExitFormAttemptId);
+  const closeCashAdjustmentForm = () => closeCashMovementForm('manual_adjustment', cashAdjustmentModal, cashAdjustmentFormAttemptId);
+
+  const handleReviewPendingCashMovement = () => {
+    closeCashMovementForm('manual_entry', cashEntryModal);
+    closeCashMovementForm('manual_exit', cashExitModal);
+    closeCashMovementForm('manual_adjustment', cashAdjustmentModal);
+    handleSectionChange(showBusinessCashSummary ? 'negocio' : 'turno');
+  };
+
+  const handleFinancialIntentUpdated = useCallback(() => {
+    void refreshCashMovementLock();
+  }, [refreshCashMovementLock]);
+
+  const handleFinancialDiagnosticsRefreshed = useCallback(() => {
+    void refreshCashMovementLock();
+  }, [refreshCashMovementLock]);
+
+  const handleRetryCashMovementVerification = useCallback(() => (
+    refreshCashMovementLock()
+  ), [refreshCashMovementLock]);
+
   const handleAdoptLegacyCashSession = async (session) => {
     if (!session || isCloudCashReadOnly) return;
     const confirmed = await showConfirmModal(
@@ -498,6 +1239,7 @@ export default function CajaPage() {
   };
 
   const handlePrimaryCashClose = () => {
+    if (cashMovementInFlightRef.current || isCashMovementLocked || cashCloseInFlightRef.current || operationDisabled) return;
     if (canUseOwnerClose) {
       setIsAuditOpen(true);
       return;
@@ -550,13 +1292,13 @@ export default function CajaPage() {
       // Ctrl+Shift+E: Nueva entrada
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'E') {
         e.preventDefault();
-        if (!operationDisabled) cashEntryModal.open();
+        if (!cashMovementDisabled) cashEntryModal.open();
       }
 
       // Ctrl+Shift+S: Nueva salida
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'S') {
         e.preventDefault();
-        if (!operationDisabled) cashExitModal.open();
+        if (!cashMovementDisabled) cashExitModal.open();
       }
 
       // Escape: Cerrar modales
@@ -577,7 +1319,7 @@ export default function CajaPage() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    operationDisabled,
+    cashMovementDisabled,
     handleRetryVerification,
     editInitialModal,
     cashEntryModal,
@@ -627,55 +1369,244 @@ export default function CajaPage() {
   // HANDLERS
   // ============================================================
 
+  const runCashMovement = async ({ operation, submit, onSuccess, failureMessage }) => {
+    if (operationDisabled || isCashMovementLocked || cashMovementInFlightRef.current) return;
+    const scope = cashMovementScope;
+    if (!scope?.key || !cajaActual?.id) {
+      setCashMovementState('diagnostic_unavailable');
+      setCashMovementMessage(CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE);
+      setCashMovementMessageType('pending');
+      return;
+    }
+    const form = cashMovementFormRef.current;
+    if (!form || form.operation !== operation || form.scopeKey !== scope.key) return;
+    if (activeCashMovementLocks.has(scope.key)) return;
+    currentCashMovementScopeKeyRef.current = scope.key;
+    cashMovementInFlightRef.current = true;
+
+    const idempotencyKey = generateIdempotencyKey({
+      entityType: 'cash_session',
+      operation,
+      entityId: cajaActual?.id || 'active',
+      prefix: 'cash_movement'
+    });
+    const attemptId = idempotencyKey;
+    const isCurrentAttempt = () => activeCashMovementLocks.get(scope.key)?.attemptId === attemptId;
+    let keepLocked = false;
+    const createLock = ({
+      state,
+      message,
+      messageType = 'pending',
+      result = null,
+      financialResolved = false,
+      releaseStateAfterRefresh = null,
+      releaseMessageAfterRefresh = null
+    }) => ({
+      attemptId,
+      formAttemptId: form.formAttemptId,
+      operation,
+      scopeKey: scope.key,
+      cashSessionId: scope.cashSessionId,
+      actorKey: scope.actorKey,
+      actorType: scope.actorType || null,
+      actorId: scope.actorId || null,
+      intentIds: [getCashMovementFinancialIntentId(result)].filter(Boolean),
+      idempotencyKey: getCashMovementIdempotencyKey(result) || idempotencyKey,
+      financialResolved,
+      preflight: false,
+      releaseStateAfterRefresh,
+      releaseMessageAfterRefresh,
+      state,
+      message,
+      messageType
+    });
+    const keepDefinitiveResultProtected = (result, message) => {
+      const code = String(result?.code || result?.error?.code || result?.response?.code || '').toUpperCase();
+      const hasIntentId = Boolean(getCashMovementFinancialIntentId(result));
+      const isKnownPreflightRejection = !hasIntentId && CASH_MOVEMENT_PREFLIGHT_REJECTION_CODES.has(code);
+      if (scope.isCloud && !isKnownPreflightRejection) {
+        keepLocked = true;
+        updateCashMovementLock(scope.key, createLock({
+          state: 'receipt_pending',
+          message: CASH_MOVEMENT_PENDING_MESSAGE,
+          result
+        }), undefined, undefined, attemptId);
+      } else {
+        keepLocked = true;
+        updateCashMovementLock(scope.key, createLock({
+          state: 'view_refresh_pending',
+          message: CASH_MOVEMENT_REFRESH_PENDING_MESSAGE,
+          messageType: 'refresh',
+          result,
+          financialResolved: true,
+          releaseStateAfterRefresh: isKnownPreflightRejection ? 'preflight_rejected' : 'definitive_rejection',
+          releaseMessageAfterRefresh: isKnownPreflightRejection
+            ? `${message} No se envió el movimiento; Caja verificó el saldo actualizado.`
+            : `${message} ${CASH_MOVEMENT_REJECTED_MESSAGE}`
+        }), undefined, undefined, attemptId);
+      }
+      void refreshCashMovementLock();
+    };
+    try {
+      const started = updateCashMovementLock(scope.key, createLock({
+        state: 'submitting',
+        message: 'Registrando el movimiento…',
+        result: null
+      }), undefined, undefined, null);
+      if (!started) {
+        cashMovementInFlightRef.current = false;
+        return;
+      }
+      const result = await submit(idempotencyKey);
+      scope.actorHandle?.assertCurrent();
+      if (!isCurrentAttempt()) return;
+      if (isAmbiguousCashMovementResult(result)) {
+        keepLocked = true;
+        updateCashMovementLock(scope.key, createLock({
+          state: 'receipt_pending', message: CASH_MOVEMENT_PENDING_MESSAGE, result
+        }), undefined, undefined, attemptId);
+        void refreshCashMovementLock();
+        return;
+      }
+
+      if (result?.syncPending) {
+        keepLocked = true;
+        updateCashMovementLock(scope.key, createLock({
+          state: 'projection_pending', message: CASH_MOVEMENT_SYNC_PENDING_MESSAGE, result
+        }), undefined, undefined, attemptId);
+        void refreshCashMovementLock();
+        return;
+      }
+
+      if (result?.refreshPending) {
+        keepLocked = true;
+        updateCashMovementLock(scope.key, createLock({
+          state: 'view_refresh_pending',
+          message: CASH_MOVEMENT_REFRESH_PENDING_MESSAGE,
+          messageType: 'refresh',
+          result,
+          financialResolved: true
+        }), undefined, undefined, attemptId);
+        return;
+      }
+
+      if (result !== true && result?.success !== true) {
+        const message = result?.message || result?.error?.message || failureMessage;
+        if (result?.definitive === true) {
+          keepDefinitiveResultProtected(result, message);
+          return;
+        }
+        keepLocked = true;
+        updateCashMovementLock(scope.key, createLock({
+          state: 'diagnostic_unavailable',
+          message: CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE,
+          result
+        }), undefined, undefined, attemptId);
+        void refreshCashMovementLock();
+        return;
+      }
+
+      await onSuccess(result === true ? { success: true } : result);
+      scope.actorHandle?.assertCurrent();
+      if (!isCurrentAttempt()) return;
+      if (updateCashMovementLock(
+        scope.key,
+        null,
+        'Movimiento confirmado y Caja verificó el saldo actualizado.',
+        'success',
+        attemptId
+      )) {
+        consumeCashMovementFormForLock({ ...form, attemptId, operation, scopeKey: scope.key });
+      }
+    } catch (movementError) {
+      if (!isCurrentAttempt()) return;
+      if (isAmbiguousCashMovementResult(movementError)) {
+        keepLocked = true;
+        updateCashMovementLock(scope.key, createLock({
+          state: 'receipt_pending', message: CASH_MOVEMENT_PENDING_MESSAGE, result: movementError
+        }), undefined, undefined, attemptId);
+        void refreshCashMovementLock();
+        return;
+      }
+      if (movementError?.definitive === true) {
+        keepDefinitiveResultProtected(movementError, movementError?.message || failureMessage);
+        return;
+      }
+      keepLocked = true;
+      updateCashMovementLock(scope.key, createLock({
+        state: 'diagnostic_unavailable',
+        message: CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE,
+        result: movementError
+      }), undefined, undefined, attemptId);
+      void refreshCashMovementLock();
+    } finally {
+      if (!keepLocked && isCurrentAttempt()) cashMovementInFlightRef.current = false;
+    }
+  };
+
   const handleEntradaSubmit = async (event) => {
     event.preventDefault();
-    if (operationDisabled) return;
-
-    const monto = event.target.elements['entrada-monto-input'].value;
-    const concepto = event.target.elements['entrada-concepto-input'].value;
-
-    if (await registrarMovimiento('entrada', monto, concepto)) {
-      cashEntryModal.close();
-      showMessageModal('Entrada registrada correctamente.');
-    }
+    const monto = event.currentTarget.elements['entrada-monto-input'].value;
+    const concepto = event.currentTarget.elements['entrada-concepto-input'].value;
+    await runCashMovement({
+      operation: 'manual_entry',
+      submit: (idempotencyKey) => registrarMovimiento('entrada', monto, concepto, { idempotencyKey }),
+      failureMessage: 'No se pudo registrar la entrada. Revisa el monto y el concepto.',
+      onSuccess: async (result) => {
+        showMessageModal(
+          result?.refreshPending
+            ? 'Entrada confirmada. La vista de Caja no se actualizó; actualiza el estado y verifica el saldo antes de continuar.'
+            : 'Entrada registrada correctamente.',
+          null,
+          { type: result?.refreshPending ? 'warning' : 'success' }
+        );
+      }
+    });
   };
 
   const handleSalidaSubmit = async (event) => {
     event.preventDefault();
-    if (operationDisabled) return;
-
-    const monto = event.target.elements['salida-monto-input'].value;
-    const concepto = event.target.elements['salida-concepto-input'].value;
-
-    if (await registrarMovimiento('salida', monto, concepto)) {
-      cashExitModal.close();
-      showMessageModal('Salida registrada correctamente.');
-    }
+    const monto = event.currentTarget.elements['salida-monto-input'].value;
+    const concepto = event.currentTarget.elements['salida-concepto-input'].value;
+    await runCashMovement({
+      operation: 'manual_exit',
+      submit: (idempotencyKey) => registrarMovimiento('salida', monto, concepto, { idempotencyKey }),
+      failureMessage: 'No se pudo registrar la salida. Revisa el monto, el concepto y el saldo disponible.',
+      onSuccess: async (result) => {
+        showMessageModal(
+          result?.refreshPending
+            ? 'Salida confirmada. La vista de Caja no se actualizó; actualiza el estado y verifica el saldo antes de continuar.'
+            : 'Salida registrada correctamente.',
+          null,
+          { type: result?.refreshPending ? 'warning' : 'success' }
+        );
+      }
+    });
   };
 
   const handleAjusteSubmit = async (montoFisicoReal, comentario) => {
-    if (operationDisabled) return;
+    await runCashMovement({
+      operation: 'manual_adjustment',
+      submit: (idempotencyKey) => registrarAjusteCaja(montoFisicoReal, comentario, { idempotencyKey }),
+      failureMessage: 'No se pudo registrar el ajuste. Revisa el conteo y el comentario.',
+      onSuccess: async (resultado) => {
+        if (resultado.noChange) {
+          showMessageModal('El conteo coincide con el total teórico. No se registró ajuste ni se guardó comentario.');
+          return;
+        }
 
-    const resultado = await registrarAjusteCaja(montoFisicoReal, comentario);
-    if (!resultado.success) {
-      showMessageModal(
-        `Error al registrar ajuste: ${resultado.error?.message || resultado.error}`,
-        null,
-        { type: 'error' }
-      );
-      return;
-    }
-
-    if (resultado.noChange) {
-      showMessageModal('El conteo coincide con el total teórico. No se registró ajuste ni se guardó comentario.');
-      cashAdjustmentModal.close();
-      return;
-    }
-
-    const esEntrada = resultado.tipo === 'ajuste_entrada';
-    const montoAjuste = Money.toNumber(resultado.monto_ajuste || 0).toFixed(2);
-    showMessageModal(`Ajuste registrado: ${esEntrada ? 'ajuste_entrada' : 'ajuste_salida'} por $${montoAjuste}.`);
-    cashAdjustmentModal.close();
+        const esEntrada = resultado.tipo === 'ajuste_entrada';
+        const tipoLabel = esEntrada ? 'Ajuste de entrada' : 'Ajuste de salida';
+        const montoAjuste = Money.toNumber(resultado.monto_ajuste || 0).toFixed(2);
+        showMessageModal(
+          resultado.refreshPending
+            ? `Ajuste confirmado: ${tipoLabel} por $${montoAjuste}. La vista de Caja no se actualizó; actualiza el estado y verifica el saldo antes de continuar.`
+            : `Ajuste registrado: ${tipoLabel} por $${montoAjuste}.`,
+          null,
+          { type: resultado.refreshPending ? 'warning' : 'success' }
+        );
+      }
+    });
   };
 
   const handleActionableError = (errorObj) => {
@@ -977,15 +1908,28 @@ export default function CajaPage() {
               <p>La caja permanece protegida. Conéctate o completa la recuperación administrativa antes de realizar operaciones de efectivo.</p>
             </div>
           )}
-          <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
-          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
           {showBusinessCashSummary && (
-            <CajaBusinessCashSummary adminOpenSessions={adminCashSessions} cajaActual={cajaActual} onReviewSession={(session) => setReviewCashSessionId(session.id)} isReadOnly={isCloudCashReadOnly} attentionSessionId={attentionSessionId} businessTimezone={businessTimezone} />
+            <CajaBusinessCashSummary
+              adminOpenSessions={adminCashSessions}
+              cajaActual={cajaActual}
+              currentStationId={aperturaPendiente?.cashStationId || aperturaPendiente?.localStationKey}
+              currentStationIdentityVerified={aperturaPendiente?.cashStationIdentityVerified}
+              onReviewSession={(session) => setReviewCashSessionId(session.id)}
+              isReadOnly={isCloudCashReadOnly}
+              attentionSessionId={attentionSessionId}
+              businessTimezone={businessTimezone}
+            />
           )}
-          <FinancialDiagnosticsPanel enabled={Boolean(isCloudCash)} />
+          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
+          <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
+          <FinancialDiagnosticsPanel
+            enabled={Boolean(isCloudCash)}
+            onFinancialIntentUpdated={handleFinancialIntentUpdated}
+            onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
+          />
           {showAdminAuditPanel && (
             <CajaStaffAuditPanel
-              key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+              key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
                 businessTimezone={businessTimezone}
               adminCashSessions={adminCashSessions}
               listCashSessionsForAudit={listCashSessionsForAudit}
@@ -1025,22 +1969,28 @@ export default function CajaPage() {
           isCloudCash={isCloudCash}
           isReadOnly={isCloudCashReadOnly}
         />
-        <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
-        <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
         {showBusinessCashSummary && (
           <CajaBusinessCashSummary
             businessTimezone={businessTimezone}
             adminOpenSessions={adminCashSessions}
             cajaActual={cajaActual}
+            currentStationId={aperturaPendiente?.cashStationId || aperturaPendiente?.localStationKey}
+            currentStationIdentityVerified={aperturaPendiente?.cashStationIdentityVerified}
             onReviewSession={(session) => setReviewCashSessionId(session.id)}
             isReadOnly={isCloudCashReadOnly}
             attentionSessionId={attentionSessionId}
           />
         )}
-        <FinancialDiagnosticsPanel enabled={Boolean(isCloudCash)} />
+        <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
+        <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
+        <FinancialDiagnosticsPanel
+          enabled={Boolean(isCloudCash)}
+          onFinancialIntentUpdated={handleFinancialIntentUpdated}
+          onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
+        />
         {showAdminAuditPanel && (
           <CajaStaffAuditPanel
-              key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+              key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
             businessTimezone={businessTimezone}
             adminCashSessions={adminCashSessions}
             listCashSessionsForAudit={listCashSessionsForAudit}
@@ -1076,6 +2026,42 @@ export default function CajaPage() {
         {networkUnavailable && (
           <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
         )}
+        {isCloudCashReadOnly && !networkUnavailable && (
+          <div className="ui-alert ui-alert--warning caja-readonly-notice" role="alert">
+            <strong>Caja en modo de solo consulta</strong>
+            <p>Los movimientos, la apertura y el cierre están bloqueados hasta confirmar el estado financiero. Puedes consultar el saldo, los movimientos y el historial. Revisa Diagnóstico financiero y sigue solo las acciones que estén habilitadas.</p>
+          </div>
+        )}
+        {['receipt_pending', 'projection_pending', 'diagnostic_unavailable'].includes(cashMovementState)
+          && !cashEntryModal.isOpen && !cashExitModal.isOpen && !cashAdjustmentModal.isOpen && (
+          <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="alert">
+            <strong>Movimiento pendiente de verificación</strong>
+            <p>{cashMovementMessage || CASH_MOVEMENT_PENDING_MESSAGE}</p>
+            <button type="button" className="ui-button ui-button--secondary" onClick={handleReviewPendingCashMovement}>
+              Revisar diagnóstico financiero
+            </button>
+            {cashMovementState === 'diagnostic_unavailable' && (
+              <button type="button" className="ui-button ui-button--secondary" onClick={handleRetryCashMovementVerification}>
+                Reintentar verificación segura
+              </button>
+            )}
+          </div>
+        )}
+        {cashMovementState === 'view_refresh_pending'
+          && !cashEntryModal.isOpen && !cashExitModal.isOpen && !cashAdjustmentModal.isOpen && (
+          <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="alert">
+            <strong>Saldo de Caja sin verificar</strong>
+            <p>{cashMovementMessage || CASH_MOVEMENT_REFRESH_PENDING_MESSAGE}</p>
+            <button type="button" className="ui-button ui-button--secondary" onClick={handleRetryCashMovementVerification}>
+              Reintentar verificación de Caja
+            </button>
+          </div>
+        )}
+        {cashMovementState === 'recovery_completed' && (
+          <div className="ui-alert ui-alert--success caja-cash-operation-recovered" role="status">
+            <p>{cashMovementMessage || CASH_MOVEMENT_RECOVERY_COMPLETE_MESSAGE}</p>
+          </div>
+        )}
         <CajaSectionTabs
           sections={cajaSections}
           activeSection={activeCajaSection}
@@ -1105,11 +2091,11 @@ export default function CajaPage() {
               porcentajeLiquidez={porcentajeLiquidez}
               lastSyncTime={lastSyncTime}
               lastActivity={lastActivity}
-              isActive={isActive}
               CAJA_CONFIG={CAJA_CONFIG}
               isBackupLoading={isBackupLoading}
               isCloudCash={isCloudCash}
               isReadOnly={isCloudCashReadOnly}
+              showReadOnlyStatus={false}
               cashActor={cashActor}
               onEditarFondoInicial={editInitialModal.open}
               onBackup={handleBackup}
@@ -1124,12 +2110,14 @@ export default function CajaPage() {
               isBackupLoading={isBackupLoading}
               isCloudCash={isCloudCash}
               isReadOnly={isCloudCashReadOnly}
+              showReadOnlyNotice={false}
+              isOperationLocked={isCashMovementLocked}
               cashActor={cashActor}
               readOnlyMessage={CLOUD_CASH_READ_ONLY_MESSAGE}
               onCorte={handlePrimaryCashClose}
-              onEntrada={cashEntryModal.open}
-              onSalida={cashExitModal.open}
-              onAjuste={cashAdjustmentModal.open}
+              onEntrada={() => beginCashMovementForm('manual_entry', cashEntryModal)}
+              onSalida={() => beginCashMovementForm('manual_exit', cashExitModal)}
+              onAjuste={() => beginCashMovementForm('manual_adjustment', cashAdjustmentModal)}
             />
 
             <CajaLegacyCashTransition
@@ -1139,8 +2127,12 @@ export default function CajaPage() {
               onReview={(session) => setReviewCashSessionId(session.id)}
             />
 
-            {isCloudCash && cashActor?.isStaff && (
-              <FinancialDiagnosticsPanel enabled />
+            {isCloudCash && !showBusinessCashSummary && (
+              <FinancialDiagnosticsPanel
+                enabled
+                onFinancialIntentUpdated={handleFinancialIntentUpdated}
+                onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
+              />
             )}
           </div>
         </div>
@@ -1198,7 +2190,7 @@ export default function CajaPage() {
                     <summary>Auditoría de cajas</summary>
                     {hasOpenedStaffAudit && (
                       <CajaStaffAuditPanel
-              key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+                        key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
                         businessTimezone={businessTimezone}
                         adminCashSessions={adminCashSessions}
                         listCashSessionsForAudit={listCashSessionsForAudit}
@@ -1209,7 +2201,12 @@ export default function CajaPage() {
                   </details>
                 )}
 
-                <FinancialDiagnosticsPanel enabled={Boolean(isCloudCash)} initiallyExpanded={false} />
+                <FinancialDiagnosticsPanel
+                  enabled={Boolean(isCloudCash)}
+                  initiallyExpanded={false}
+                  onFinancialIntentUpdated={handleFinancialIntentUpdated}
+                  onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
+                />
               </div>
             )}
           </div>
@@ -1220,29 +2217,41 @@ export default function CajaPage() {
           onClose={editInitialModal.close}
           onSave={ajustarMontoInicial}
           currentAmount={cajaActual?.monto_inicial}
-          isDisabled={operationDisabled}
+          isDisabled={cashMovementDisabled}
         />
 
         <CashEntryModal
           show={cashEntryModal.isOpen}
-          onClose={cashEntryModal.close}
+          onClose={closeCashEntryForm}
           onSubmit={handleEntradaSubmit}
-          isDisabled={operationDisabled}
+          isDisabled={cashMovementDisabled}
+          operationMessage={cashMovementMessage}
+          operationMessageType={cashMovementMessageType}
+          onReviewFinancialStatus={handleReviewPendingCashMovement}
+          onRetryCashVerification={handleRetryCashMovementVerification}
         />
 
         <CashExitModal
           show={cashExitModal.isOpen}
-          onClose={cashExitModal.close}
+          onClose={closeCashExitForm}
           onSubmit={handleSalidaSubmit}
-          isDisabled={operationDisabled}
+          isDisabled={cashMovementDisabled}
+          operationMessage={cashMovementMessage}
+          operationMessageType={cashMovementMessageType}
+          onReviewFinancialStatus={handleReviewPendingCashMovement}
+          onRetryCashVerification={handleRetryCashMovementVerification}
         />
 
         <CashAdjustmentModal
           show={cashAdjustmentModal.isOpen}
-          onClose={cashAdjustmentModal.close}
+          onClose={closeCashAdjustmentForm}
           onConfirm={handleAjusteSubmit}
           totalTeorico={totalTeorico}
-          isDisabled={operationDisabled}
+          isDisabled={cashMovementDisabled}
+          operationMessage={cashMovementMessage}
+          operationMessageType={cashMovementMessageType}
+          onReviewFinancialStatus={handleReviewPendingCashMovement}
+          onRetryCashVerification={handleRetryCashMovementVerification}
         />
 
         <AuditModal

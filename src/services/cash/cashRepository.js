@@ -1488,7 +1488,24 @@ export const cashRepository = {
       return fail(response.message || 'No se pudo registrar el movimiento cloud.', response.code || 'CASH_MOVEMENT_FAILED', { response });
     }
 
-    const applied = await applyFinancialCloudResponse({ response, actorContext });
+    let applied;
+    try {
+      applied = await applyFinancialCloudResponse({ response, actorContext });
+    } catch (projectionError) {
+      // The Cloud intent is confirmed at this point. Preserve that outcome and
+      // let the existing FIN01 projection recovery handle the local cache.
+      invalidateCloudCacheAfterCashMutation(mode.licenseKey);
+      Promise.resolve(posSyncOrchestrator.pullIncremental('cash_movement')).catch(() => {});
+      return {
+        success: true,
+        syncPending: true,
+        syncErrorCode: projectionError?.code || 'CASH_LOCAL_PROJECTION_FAILED',
+        financialStatus: 'COMPLETED',
+        projectionStatus: 'FAILED',
+        financialIntentId: response?.financialIntentId || null,
+        idempotencyKey: resolvedIdempotencyKey
+      };
+    }
     invalidateCloudCacheAfterCashMutation(mode.licenseKey);
     posSyncOrchestrator.pullIncremental('cash_movement').catch(() => {});
 

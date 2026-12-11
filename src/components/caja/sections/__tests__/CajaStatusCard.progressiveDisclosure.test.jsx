@@ -34,6 +34,7 @@ afterEach(cleanup);
 
 describe('CajaStatusCard progressive disclosure', () => {
   it('keeps the hero and integrity warning visible while detailed metrics stay collapsed', () => {
+    const onEditarFondoInicial = vi.fn();
     render(
       <CajaStatusCard
         cajaActual={{ monto_inicial: '100', fecha_apertura: '2026-08-14T10:00:00.000Z', responsable_apertura: 'Ana' }}
@@ -43,7 +44,7 @@ describe('CajaStatusCard progressive disclosure', () => {
         CAJA_CONFIG={{ MAX_CASH_THRESHOLD: 50000 }}
         isBackupLoading={false}
         isCloudCash={false}
-        onEditarFondoInicial={vi.fn()}
+        onEditarFondoInicial={onEditarFondoInicial}
         onBackup={vi.fn()}
         onReporte={vi.fn()}
         onResumen={vi.fn()}
@@ -58,8 +59,32 @@ describe('CajaStatusCard progressive disclosure', () => {
 
     fireEvent.click(screen.getByText('Ver desglose del turno'));
     expect(screen.getByText('Fondo inicial')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Editar fondo inicial' }));
+    expect(onEditarFondoInicial).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText('Más herramientas'));
     expect(screen.getByRole('button', { name: 'Respaldo' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Reporte' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Resumen' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Imprimir' })).toBeVisible();
+  });
+
+  it('keeps the operational status distinct from the recent activity timestamp', () => {
+    render(
+      <CajaStatusCard
+        cajaActual={{ id: 'cash-active', monto_inicial: '100', fecha_apertura: '2026-08-14T10:00:00.000Z' }}
+        totalesTurno={{ ventasContado: '0', abonosFiado: '0' }}
+        porcentajeLiquidez={0}
+        lastActivity="2026-08-14T11:00:00.000Z"
+        CAJA_CONFIG={{ MAX_CASH_THRESHOLD: 50000 }}
+      />
+    );
+
+    expect(screen.getByText('Turno activo')).toBeVisible();
+    expect(screen.getByText(/Actividad reciente:/)).toBeVisible();
+    expect(screen.queryByText('Activo ahora')).not.toBeInTheDocument();
+    expect(screen.queryByText('Estado: abierta')).not.toBeInTheDocument();
+    expect(screen.getByText('% del límite sugerido de efectivo')).toBeVisible();
+    expect(screen.queryByText('Liquidez acumulada')).not.toBeInTheDocument();
   });
 });
 

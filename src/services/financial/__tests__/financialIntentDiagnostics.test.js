@@ -6,6 +6,7 @@ import {
   buildFinancialDiagnosticText,
   buildFinancialSupportTicketSummary,
   classifyFinancialIntentHealth,
+  getFinancialIntentOperationalGuidance,
   maskFinancialFingerprint,
   toFinancialIntentDiagnostic
 } from '../financialIntentDiagnostics';
@@ -31,6 +32,24 @@ const recursivelyHas = (value, forbidden) => {
 };
 
 describe('financial intent diagnostics', () => {
+  it('derives a safe next step from status and only the authorized actions', () => {
+    expect(getFinancialIntentOperationalGuidance({
+      financialStatus: 'PENDING_RECEIPT',
+      allowedActions: { refreshReceipt: true }
+    })).toContain('Consulta su estado con la acción habilitada');
+    expect(getFinancialIntentOperationalGuidance({
+      financialStatus: 'PENDING_RECEIPT',
+      allowedActions: { refreshReceipt: false, requiresOriginActorLogin: true }
+    })).toContain('actor de origen');
+    expect(getFinancialIntentOperationalGuidance({
+      financialStatus: 'COMPLETED', projectionStatus: 'FAILED',
+      allowedActions: { retryProjection: false }
+    })).toContain('No repitas el movimiento');
+    expect(getFinancialIntentOperationalGuidance({
+      financialStatus: 'BLOCKED', allowedActions: { refreshReceipt: true }
+    })).toContain('requiere revisión financiera');
+  });
+
   it.each([
     ['COMPLETED', 'APPLIED', FINANCIAL_DIAGNOSTIC_HEALTH.HEALTHY],
     ['COMPLETED', 'NOT_REQUIRED', FINANCIAL_DIAGNOSTIC_HEALTH.HEALTHY],
