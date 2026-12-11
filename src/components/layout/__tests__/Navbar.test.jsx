@@ -4,6 +4,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { startTenantRuntimeTrace, stopTenantRuntimeTrace } from '../../../services/diagnostics/tenantRuntimeTrace';
+import { GLOBAL_SHELL_TOOL_REQUEST, GLOBAL_SHELL_TOOLS } from '../../common/globalShellTools';
 
 const state = vi.hoisted(() => ({
   app: null,
@@ -68,6 +70,7 @@ import Navbar from '../Navbar';
 
 const createAppState = (overrides = {}) => ({
   isVolatileDismissed: false,
+  showAssistantBot: true,
   setVolatileDismissed: vi.fn(),
   updateAvailable: false,
   isInstallable: false,
@@ -132,6 +135,7 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  stopTenantRuntimeTrace();
   state.app = createAppState();
   state.showMenuBell = true;
   state.postDowngradeCash = {
@@ -143,6 +147,46 @@ beforeEach(() => {
 });
 
 describe('Navbar Settings shell access', () => {
+  it('places authorized global tools in the navigation menu and closes the drawer before opening one', () => {
+    renderNavbar();
+    const { menuButton, drawer } = openMobileDrawer();
+    const assistant = within(drawer).getByRole('button', { name: /Lanzó Bot/ });
+    const diagnostics = within(drawer).getByRole('button', { name: 'Abrir diagnóstico de conexión' });
+    const request = vi.fn();
+    window.addEventListener(GLOBAL_SHELL_TOOL_REQUEST, request, { once: true });
+
+    fireEvent.click(assistant);
+
+    expect(menuButton).toHaveAttribute('aria-expanded', 'false');
+    expect(request).toHaveBeenCalledOnce();
+    const { tool, trigger } = request.mock.calls[0][0].detail;
+    expect(tool).toBe(GLOBAL_SHELL_TOOLS.assistant);
+    expect(trigger).toBe(assistant);
+    expect(diagnostics).toBeInTheDocument();
+  });
+
+  it('keeps the active diagnostic available to the current session and hides it from unauthorized inactive actors', () => {
+    state.actorRuntime = grantTestActor({ actorType: 'staff', actorId: 'staff-a', permissions: ['pos'] });
+    startTenantRuntimeTrace();
+    renderNavbar();
+    const { drawer } = openMobileDrawer();
+    expect(within(drawer).getByRole('button', { name: 'Abrir diagnóstico de conexión. Captura activa.' })).toBeVisible();
+    cleanup();
+    stopTenantRuntimeTrace();
+
+    state.actorRuntime = grantTestActor({ actorType: 'staff', actorId: 'staff-a', permissions: ['pos'] });
+    renderNavbar();
+    openMobileDrawer();
+    expect(screen.queryByRole('button', { name: /diagnóstico de conexión/i })).not.toBeInTheDocument();
+  });
+
+  it('respects the assistant configuration when presenting its navigation action', () => {
+    state.app = createAppState({ showAssistantBot: false });
+    renderNavbar();
+    const { drawer } = openMobileDrawer();
+    expect(within(drawer).queryByRole('button', { name: /Lanzó Bot/ })).not.toBeInTheDocument();
+  });
+
   it('exposes Staff logout in the desktop sidebar and mobile drawer', () => {
     state.app = createAppState({
       currentDeviceRole: 'staff',

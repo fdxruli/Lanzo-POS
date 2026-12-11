@@ -57,6 +57,7 @@ import {
 } from '../../../services/db/tenantRuntimeRouter';
 import { CURRENT_NATIVE_DATABASE_VERSION } from '../../../services/db/databaseSchema';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
+import { GLOBAL_SHELL_TOOL_REQUEST, GLOBAL_SHELL_TOOLS } from '../globalShellTools';
 import { localTenantAccessController } from '../../../services/tenant/localTenantPolicy';
 import { readTenantRuntimeTrace, stopTenantRuntimeTrace } from '../../../services/diagnostics/tenantRuntimeTrace';
 
@@ -204,6 +205,12 @@ describe('PosApplicationBootstrap initial recovery shell', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Iniciar captura' }));
       fireEvent.click(screen.getByRole('button', { name: 'Detener captura' }));
       expect(readTenantRuntimeTrace()).toEqual([]);
+      fireEvent.keyDown(screen.getByLabelText('Diagnóstico de conexión'), { key: 'Escape', code: 'Escape' });
+      expect(document.querySelector('.tenant-runtime-trace')).toHaveProperty('open', false);
+      fireEvent(window, new CustomEvent(GLOBAL_SHELL_TOOL_REQUEST, {
+        detail: { tool: GLOBAL_SHELL_TOOLS.diagnostics }
+      }));
+      expect(document.querySelector('.tenant-runtime-trace')).toHaveProperty('open', true);
       fireEvent.click(screen.getByRole('button', { name: 'Iniciar captura' }));
       expect(getActiveTenantRuntime()).toEqual(runtime);
       expect(getTenantRuntimeReadiness()).toEqual({ ready: true, runtime });

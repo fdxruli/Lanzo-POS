@@ -222,6 +222,7 @@ function LayoutContent() {
             reportsAllowed={canReadReports}
             globalAlertEligible={globalAlertEligible}
             isSuppressed={isNotFoundPage}
+            showLauncher={false}
           />
         </Suspense>
       )}

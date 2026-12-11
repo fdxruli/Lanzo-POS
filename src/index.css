@@ -510,18 +510,24 @@ input:disabled {
 .tenant-runtime-trace {
   position: fixed;
   inset-inline-start: auto;
-  inset-inline-end: 0.75rem;
-  bottom: max(4.5rem, env(safe-area-inset-bottom));
+  inset-inline-end: max(0.75rem, var(--safe-area-right));
+  bottom: max(4.5rem, var(--safe-area-bottom));
   z-index: 40;
   width: fit-content;
   max-width: min(26rem, calc(100vw - 1.5rem));
-  max-height: min(60vh, 30rem);
+  max-height: min(60dvh, 30rem, calc(100dvh - var(--safe-area-top) - 1rem));
   overflow: auto;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--border-color);
   border-radius: 0.5rem;
   background: var(--background-color);
   color: var(--text-color);
+}
+
+/* In the ready shell, secondary tools live in navigation. Keep the bootstrap
+   fallback visible when the shell is unavailable or an admin route is missing. */
+body:has(.app-layout:not(.app-layout--not-found)) .tenant-runtime-trace:not([open]) {
+  display: none;
 }
 
 .tenant-runtime-trace summary {
@@ -559,7 +565,7 @@ input:disabled {
     inset-inline-start: max(0.75rem, var(--safe-area-left));
     inset-inline-end: auto;
     bottom: var(--mobile-navigation-clearance);
-    max-height: min(60dvh, 30rem, calc(100dvh - var(--mobile-navigation-clearance) - 1rem));
+    max-height: min(60dvh, 30rem, calc(100dvh - var(--safe-area-top) - var(--mobile-navigation-clearance) - 1rem));
   }
 
   .tenant-runtime-trace:not([open]) {
@@ -579,5 +585,21 @@ input:disabled {
 
   .tenant-runtime-trace:not([open]) .tenant-runtime-trace__summary-text {
     display: none;
+  }
+
+  body:has(.lanzo-bot-container.alert-active) .tenant-runtime-trace[open] {
+    inset-block-start: max(0.75rem, var(--safe-area-top));
+    inset-block-end: auto;
+    max-height: min(42dvh, 18rem, calc(100dvh - var(--safe-area-top) - 1rem));
+  }
+}
+
+@media (min-width: 1024px) {
+  body:has(.lanzo-bot-container.alert-active) .tenant-runtime-trace[open] {
+    inset-inline-start: calc(260px + max(0.75rem, var(--safe-area-left)));
+    inset-inline-end: auto;
+    inset-block-start: max(0.75rem, var(--safe-area-top));
+    inset-block-end: auto;
+    max-height: min(42dvh, 18rem, calc(100dvh - var(--safe-area-top) - 1rem));
   }
 }

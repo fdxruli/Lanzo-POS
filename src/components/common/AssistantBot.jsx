@@ -12,9 +12,10 @@ import { isCloudPosSyncEnabled } from '../../services/sync/syncConstants';
 import { useBotAssistant } from '../../hooks/useBotAssistant';
 import { useBotScreenContext } from '../../hooks/useBotScreenContext';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
+import { GLOBAL_SHELL_TOOL_REQUEST, GLOBAL_SHELL_TOOLS } from './globalShellTools';
 import './AssistantBot.css';
 
-const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppressed = false }) => {
+const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppressed = false, showLauncher = true }) => {
   const location = useLocation();
   const navigate = useNavigate();
   const actor = useActorRuntimeSnapshot();
@@ -50,6 +51,19 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
   const launcherRef = useRef(null);
   const panelRef = useRef(null);
   const panelOpen = open || showAlert;
+
+  useEffect(() => {
+    const handleToolRequest = (event) => {
+      if (event.detail?.tool === GLOBAL_SHELL_TOOLS.assistant) {
+        launcherRef.current = event.detail.trigger || launcherRef.current;
+        setOpen(true);
+      } else if (event.detail?.tool === GLOBAL_SHELL_TOOLS.diagnostics) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener(GLOBAL_SHELL_TOOL_REQUEST, handleToolRequest);
+    return () => window.removeEventListener(GLOBAL_SHELL_TOOL_REQUEST, handleToolRequest);
+  }, []);
 
   useEffect(() => {
     if (!motorEnabled) return;
@@ -103,7 +117,24 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
     }
     pending.current = null;
     setOpen(false);
-    requestAnimationFrame(() => launcherRef.current?.focus());
+    restoreLauncherFocus();
+  };
+
+  const restoreLauncherFocus = () => {
+    requestAnimationFrame(() => {
+      const launcher = launcherRef.current;
+      const launcherIsAvailable = launcher?.isConnected
+        && !launcher.disabled
+        && !launcher.closest('[inert]')
+        && !launcher.closest('[aria-hidden="true"]')
+        && getComputedStyle(launcher).display !== 'none'
+        && getComputedStyle(launcher).visibility !== 'hidden';
+      if (launcherIsAvailable) {
+        launcher.focus();
+        return;
+      }
+      document.querySelector('.mobile-bottom-nav [aria-controls="mobile-main-menu"]')?.focus();
+    });
   };
   const send = useCallback(async (raw, { retry = false } = {}) => {
     const text = (raw ?? input).trim();
@@ -141,13 +172,13 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
     setOpen(false);
     navigate(action.path);
   };
-  if (isSuppressed || (!enabled && !showAlert)) return null;
+  if (isSuppressed || (!enabled && !showAlert) || (!panelOpen && !showLauncher)) return null;
   const suggestions = screen.guides.slice(0, 3);
   const quickActions = [...new Map((screen.actions || [])
     .filter(action => actionAllowed(action.path) && action.path !== location.pathname + location.search)
     .map(action => [action.path, action])).values()].slice(0, 4);
   return (
-    <div ref={containerRef} className={`lanzo-bot-container ${panelOpen ? 'open' : 'closed'} ${hasItems && location.pathname === '/' ? 'has-items' : ''} ${keyboardOpen && panelOpen ? 'keyboard-open' : ''} ${showAlert ? 'alert-active' : ''}`}>
+    <div ref={containerRef} className={`lanzo-bot-container ${panelOpen ? 'open' : 'closed'} ${showLauncher ? 'has-launcher' : ''} ${showLauncher && hasItems && location.pathname === '/' ? 'has-items' : ''} ${keyboardOpen && panelOpen ? 'keyboard-open' : ''} ${showAlert ? 'alert-active' : ''}`}>
       {panelOpen && (
         <section id="lanzo-bot-panel" ref={panelRef} tabIndex={-1} className="lanzo-bot-card" role="region" aria-label="Lanzó Bot" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}>
           <div className="bot-header">
@@ -162,14 +193,20 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
                 </div>
               )}
             </div>
-            {(showAlert || keyboardOpen) && (
-              <button type="button" className="close-btn" onClick={close} aria-label="Cerrar asistente" disabled={showAlert && (GLOBAL_ALERT.isDismissible === false || GLOBAL_ALERT.severity === 'critical')}><X size={20} aria-hidden="true" /></button>
-            )}
+            <button
+              type="button"
+              className="close-btn"
+              onClick={close}
+              aria-label="Cerrar asistente"
+              disabled={showAlert && (GLOBAL_ALERT.isDismissible === false || GLOBAL_ALERT.severity === 'critical')}
+            >
+              <X size={20} aria-hidden="true" />
+            </button>
           </div>
           <div className="bot-body">
             {showAlert ? <div className="alert-content">
               <p className="alert-text">{GLOBAL_ALERT.message}</p>
-              <button type="button" className="action-btn" onClick={() => { acknowledgeGlobalAlert(GLOBAL_ALERT); setDismissed(true); setOpen(false); }}>Entendido</button>
+              <button type="button" className="action-btn" onClick={() => { acknowledgeGlobalAlert(GLOBAL_ALERT); setDismissed(true); setOpen(false); restoreLauncherFocus(); }}>Entendido</button>
               {actionAllowed(GLOBAL_ALERT.actionLink) && <button type="button" className="action-btn action-btn--secondary" onClick={() => { acknowledgeGlobalAlert(GLOBAL_ALERT); setDismissed(true); navigateAction({ path: GLOBAL_ALERT.actionLink }); }}>{GLOBAL_ALERT.actionLabel}</button>}
             </div> : <>
               <p className="chat-context-note">{businessLabel} · {cloud ? 'Nube' : 'Free / Local'} · {online ? 'Con conexión' : 'Sin conexión'}</p>
@@ -225,7 +262,7 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
           </div>
         </section>
       )}
-      {!showAlert && <button ref={launcherRef} type="button" className="lanzo-bot-fab" title={open ? 'Cerrar asistente' : 'Abrir asistente'} aria-label={open ? 'Cerrar Lanzó Bot' : 'Abrir Lanzó Bot'} aria-controls={panelOpen ? 'lanzo-bot-panel' : undefined} aria-expanded={panelOpen} onClick={() => open ? close() : setOpen(true)}>{open ? <X size={22} aria-hidden="true" /> : <img src="/boticon.svg" alt="" width="28" height="28" />}</button>}
+      {!showAlert && showLauncher && <button ref={launcherRef} type="button" className="lanzo-bot-fab" title={open ? 'Cerrar asistente' : 'Abrir asistente'} aria-label={open ? 'Cerrar Lanzó Bot' : 'Abrir Lanzó Bot'} aria-controls={panelOpen ? 'lanzo-bot-panel' : undefined} aria-expanded={panelOpen} onClick={() => open ? close() : setOpen(true)}>{open ? <X size={22} aria-hidden="true" /> : <img src="/boticon.svg" alt="" width="28" height="28" />}</button>}
     </div>
   );
 };

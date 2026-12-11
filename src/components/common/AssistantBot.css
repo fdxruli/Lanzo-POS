@@ -14,7 +14,7 @@
 .lanzo-bot-container :is(button, input):focus-visible { outline: 3px solid var(--primary-color); outline-offset: 2px; }
 .lanzo-bot-card {
   position: absolute;
-  bottom: 66px;
+  bottom: 0;
   right: 0;
   display: flex;
   flex-direction: column;
@@ -164,15 +164,17 @@
   box-shadow: var(--box-shadow-lg);
 }
 .lanzo-bot-container.alert-active .lanzo-bot-card { bottom: 0; }
+.lanzo-bot-container.has-launcher:not(.alert-active) .lanzo-bot-card { bottom: 66px; }
 @media (max-width: 1023px) {
   .lanzo-bot-container {
     --bot-bottom-offset: calc(var(--mobile-bottom-nav-height, 65px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + 16px);
-    right: max(12px, env(safe-area-inset-right, 0px));
+    right: max(12px, var(--safe-area-right, env(safe-area-inset-right, 0px)));
   }
   .lanzo-bot-container.has-items {
     --bot-bottom-offset: calc(var(--mobile-bottom-nav-height, 65px) + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + 81px);
   }
   .lanzo-bot-card { width: min(380px, calc(100vw - 24px)); }
+  .lanzo-bot-container.has-launcher:not(.alert-active) .lanzo-bot-card { bottom: 66px; }
   .lanzo-bot-container.keyboard-open {
     --bot-bottom-offset: calc(var(--bot-keyboard-inset, 0px) + 8px);
   }
