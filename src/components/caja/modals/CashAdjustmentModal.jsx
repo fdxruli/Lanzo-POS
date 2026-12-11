@@ -8,6 +8,7 @@ import {
   X
 } from 'lucide-react';
 import { Money } from '../../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { useConfirmDiscard } from '../../../hooks/useConfirmDiscard';
 import CashDenominationCounter from './CashDenominationCounter';
 
@@ -133,7 +134,7 @@ const CashAdjustmentModal = ({
 
           <div className="caja-modal__reference">
             <span>Total teórico actual</span>
-            <strong>${Money.toNumber(teoricoSafe).toFixed(2)}</strong>
+            <strong>{formatCurrencyMXN(Money.toNumber(teoricoSafe))}</strong>
           </div>
 
           <form onSubmit={handleSubmit}>
@@ -174,7 +175,7 @@ const CashAdjustmentModal = ({
                 <span>Diferencia calculada</span>
                 <strong>
                   {hasPhysicalCount
-                    ? `${diferenciaEsPositiva ? '+' : diferenciaEsNegativa ? '-' : ''}$${Money.toNumber(diferenciaSafe.abs()).toFixed(2)}`
+                    ? `${diferenciaEsPositiva ? 'Sobrante' : diferenciaEsNegativa ? 'Faltante' : 'Caja cuadrada'} · ${formatCurrencyMXN(Money.toNumber(diferenciaSafe.abs()))}`
                     : 'Pendiente de conteo'}
                 </strong>
               </div>

@@ -6,6 +6,7 @@ import {
   buildFinancialDiagnosticText,
   buildFinancialSupportTicketSummary,
   classifyFinancialIntentHealth,
+  getFinancialDiagnosticActionGuidance,
   getFinancialIntentOperationalGuidance,
   maskFinancialFingerprint,
   toFinancialIntentDiagnostic
@@ -32,6 +33,23 @@ const recursivelyHas = (value, forbidden) => {
 };
 
 describe('financial intent diagnostics', () => {
+  it('explains disabled recovery actions using only the diagnostic state and allowed action flags', () => {
+    expect(getFinancialDiagnosticActionGuidance({
+      financialStatus: 'PENDING_RECEIPT', recoveryLeaseState: 'ACTIVE',
+      allowedActions: { refreshReceipt: false }
+    }, 'receipt')).toContain('verificación en curso');
+    expect(getFinancialDiagnosticActionGuidance({
+      financialStatus: 'BLOCKED', allowedActions: { refreshReceipt: false }
+    }, 'receipt')).toContain('requiere revisión financiera');
+    expect(getFinancialDiagnosticActionGuidance({
+      financialStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      allowedActions: { retryProjection: false }
+    }, 'projection')).toContain('ya está aplicada');
+    expect(getFinancialDiagnosticActionGuidance({
+      financialStatus: 'PENDING_RECEIPT', allowedActions: { refreshReceipt: true }
+    }, 'receipt', { busy: true })).toContain('Espera a que termine');
+  });
+
   it('derives a safe next step from status and only the authorized actions', () => {
     expect(getFinancialIntentOperationalGuidance({
       financialStatus: 'PENDING_RECEIPT',

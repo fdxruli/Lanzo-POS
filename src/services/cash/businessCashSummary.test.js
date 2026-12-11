@@ -72,7 +72,9 @@ describe('getCashSessionStationLabel', () => {
       cash_station_id: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
       deviceFingerprint: 'fp-secret',
       actorKey: 'admin:secret'
-    })).toBe('Estación financiera sin nombre');
+    })).toBe('Estación identificada · sin nombre personalizado');
+    expect(getCashSessionStationLabel({ deviceFingerprint: 'fp-secret', actorKey: 'admin:secret' }))
+      .toBe('Estación no verificada');
   });
 
   it('normalizes opening-device aliases, including metadata, into one visible label', () => {
@@ -94,6 +96,22 @@ describe('getCashSessionAge', () => {
     ['not-a-date', 'unknown']
   ])('classifies an opened session as %s', (openedAt, level) => {
     expect(getCashSessionAge(openedAt, now).level).toBe(level);
+  });
+
+  it.each([
+    [new Date(now - 30_000).toISOString(), 'Recién abierta'],
+    [new Date(now - 5 * 60_000).toISOString(), 'Abierta hace 5 min'],
+    [new Date(now - 45 * 60_000).toISOString(), 'Abierta hace 45 min'],
+    [new Date(now - 60 * 60_000).toISOString(), 'Abierta hace 1 h'],
+    [new Date(now - 48 * 60 * 60_000).toISOString(), 'Abierta hace 2 días']
+  ])('shows an accurate duration for %s', (openedAt, label) => {
+    expect(getCashSessionAge(openedAt, now).label).toBe(label);
+  });
+
+  it('distinguishes missing, invalid, and future opening timestamps', () => {
+    expect(getCashSessionAge(null, now).label).toBe('Fecha de apertura no disponible');
+    expect(getCashSessionAge('not-a-date', now).label).toBe('Fecha de apertura inválida');
+    expect(getCashSessionAge(new Date(now + 1000).toISOString(), now).label).toBe('Fecha de apertura inconsistente');
   });
 });
 

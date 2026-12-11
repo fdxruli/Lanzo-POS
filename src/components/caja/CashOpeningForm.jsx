@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, BadgeCheck, Lock, UserRound } from 'lucide-react';
 import { Money } from '../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../utils/formatCurrencyMXN';
 
 export default function CashOpeningForm({
   suggestedAmount = '0',
@@ -99,7 +100,7 @@ export default function CashOpeningForm({
       {hasSuggestedAmount ? (
         <div className="cash-opening-reference">
           <span>{referenceLabel}</span>
-          <strong>${Money.toNumber(normalizedSuggestion).toFixed(2)}</strong>
+          <strong>{formatCurrencyMXN(Money.toNumber(normalizedSuggestion))}</strong>
         </div>
       ) : (
         <p className="cash-opening-notice cash-opening-notice--warning">
@@ -174,7 +175,7 @@ export default function CashOpeningForm({
           <BadgeCheck size={18} aria-hidden="true" />
           <p>
             Se registrará una diferencia de apertura de
-            {' '}${Money.toNumber(openingDifference).toFixed(2)} contra el fondo de referencia.
+            {' '}{formatCurrencyMXN(Money.toNumber(openingDifference))} contra el fondo de referencia.
           </p>
         </div>
       )}

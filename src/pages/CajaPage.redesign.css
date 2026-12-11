@@ -630,6 +630,13 @@
   background: var(--ui-bg-success-soft);
   border-color: var(--ui-border-success);
 }
+.caja-page .cash-history-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: .5rem;
+}
+.caja-page .cash-history-controls > button { max-width: 100%; white-space: normal; }
 .caja-page .caja-grid .cash-opening-notice--warning {
   color: var(--ui-text-warning);
   background: var(--ui-bg-warning-soft);

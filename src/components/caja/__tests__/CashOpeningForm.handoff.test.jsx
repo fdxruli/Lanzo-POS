@@ -29,7 +29,7 @@ describe('CashOpeningForm shift receipt', () => {
     fireEvent.change(countedAmount, { target: { value: '45' } });
     expect(screen.getByText(/Ajusta el fondo confirmado/)).toBeVisible();
     fireEvent.change(openingAmount, { target: { value: '45' } });
-    expect(screen.getByText(/diferencia de apertura de \$-5.00 contra el fondo de referencia/)).toBeVisible();
+    expect(screen.getByText(/diferencia de apertura de -\$5\.00 contra el fondo de referencia/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar y abrir turno' }));
 
     await waitFor(() => expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({

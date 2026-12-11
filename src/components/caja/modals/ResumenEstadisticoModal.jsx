@@ -9,6 +9,9 @@ import {
   X
 } from 'lucide-react';
 import { Money } from '../../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
+
+const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value ?? 0), 'Dato no disponible');
 
 const ResumenEstadisticoModal = ({
   show,
@@ -18,6 +21,11 @@ const ResumenEstadisticoModal = ({
   isDisabled = false
 }) => {
   if (!show || !resumenData) return null;
+  const ticketAverageStatus = resumenData.ticketPromedio?.status
+    || (resumenData.ticketPromedioEstimado !== null && resumenData.ticketPromedioEstimado !== undefined ? 'available' : 'unavailable');
+  const ticketAverage = ticketAverageStatus === 'available'
+    ? formatMoney(resumenData.ticketPromedio?.averageAmount ?? resumenData.ticketPromedioEstimado)
+    : ticketAverageStatus === 'no_sales' ? 'Sin ventas' : 'No disponible';
 
   return (
     <div
@@ -70,16 +78,16 @@ const ResumenEstadisticoModal = ({
               <h3 id="financial-totals-title">Totales financieros</h3>
             </div>
             <div className="caja-summary__ledger">
-              <div><span>Fondo inicial</span><strong>${Money.toNumber(resumenData.fondoInicial).toFixed(2)}</strong></div>
-              <div><span>Ventas de contado</span><strong className="positive">+${Money.toNumber(resumenData.ventasContado).toFixed(2)}</strong></div>
+              <div><span>Fondo inicial</span><strong>{formatMoney(resumenData.fondoInicial)}</strong></div>
+              <div><span>Ventas de contado</span><strong className="positive">+{formatMoney(resumenData.ventasContado)}</strong></div>
               {Money.init(resumenData.abonosFiado).gt(0) && (
-                <div><span>Abonos de fiado</span><strong className="warning">+${Money.toNumber(resumenData.abonosFiado).toFixed(2)}</strong></div>
+                <div><span>Abonos de fiado</span><strong className="warning">+{formatMoney(resumenData.abonosFiado)}</strong></div>
               )}
-              <div><span>Entradas extras</span><strong className="positive">+${Money.toNumber(resumenData.entradasExtras).toFixed(2)}</strong></div>
-              <div><span>Salidas</span><strong className="negative">-${Money.toNumber(resumenData.totalSalidas).toFixed(2)}</strong></div>
+              <div><span>Entradas extras</span><strong className="positive">+{formatMoney(resumenData.entradasExtras)}</strong></div>
+              <div><span>Salidas</span><strong className="negative">-{formatMoney(resumenData.totalSalidas)}</strong></div>
               <div className="caja-summary__total">
                 <span>Flujo neto</span>
-                <strong>${Money.toNumber(resumenData.flujoNeto).toFixed(2)}</strong>
+                <strong>{formatMoney(resumenData.flujoNeto)}</strong>
               </div>
             </div>
           </section>
@@ -92,11 +100,12 @@ const ResumenEstadisticoModal = ({
             <div className="caja-summary__performance">
               <article>
                 <p>Ventas por hora</p>
-                <strong>${Money.toNumber(resumenData.ventasPorHora).toFixed(2)}</strong>
+                <strong>{formatMoney(resumenData.ventasPorHora)}</strong>
               </article>
               <article>
-                <p>Ticket promedio estimado</p>
-                <strong>${Money.toNumber(resumenData.ticketPromedioEstimado).toFixed(2)}</strong>
+                <p>Ticket promedio comercial</p>
+                <strong aria-label={`Ticket promedio comercial: ${ticketAverage}`}>{ticketAverage}</strong>
+                <small>Promedio del importe total de ventas cerradas del turno, con todos los medios de pago.</small>
               </article>
             </div>
           </section>
@@ -109,7 +118,7 @@ const ResumenEstadisticoModal = ({
                   <div>
                     <strong>Exceso de liquidez</strong>
                     <p>
-                      El total supera el límite sugerido de ${maxCashThreshold?.toLocaleString()}.
+                      El total supera el límite sugerido de {formatMoney(maxCashThreshold)}.
                       Considera un retiro de seguridad o corte parcial.
                     </p>
                   </div>

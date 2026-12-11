@@ -15,7 +15,10 @@ import {
   isCanonicalCashStation,
   isLocalStationKey
 } from '../services/cash/cashStation';
-import { resolveCashSessionAmounts } from '../services/cajaProjection';
+import {
+  commercialTicketSummaryFromAggregate,
+  resolveCashSessionAmounts
+} from '../services/cajaProjection';
 import { getCashSessionStationLabel } from '../services/cash/businessCashSummary';
 import { formatBusinessInstant } from '../utils/businessTime';
 import { getFinancialTimeoutMs, withFinancialTimeout } from '../services/financial/financialTimeout';
@@ -1080,6 +1083,11 @@ export function useCaja({ executionScope = null } = {}) {
     if (!cajaActual) return null;
 
     const amounts = resolveCashSessionAmounts(cajaActual, totalesTurno, { isCloudCash });
+    const commercialTicket = isCloudCash
+      ? (cashMode.stateKnown !== false && !cashMode.networkUnavailable
+        ? commercialTicketSummaryFromAggregate(cajaActual.sales_total, cajaActual.sales_count)
+        : { status: 'unavailable', saleCount: null, totalAmount: null, averageAmount: null })
+      : (totalesTurno?.commercialTicket || { status: 'unavailable', saleCount: null, totalAmount: null, averageAmount: null });
     const reconciliation = amounts.reconciliation || null;
     const totalTeorico = Money.init(amounts.totalTeorico);
     const elapsedMs = Date.now() - new Date(cajaActual.fecha_apertura).getTime();
@@ -1110,7 +1118,8 @@ export function useCaja({ executionScope = null } = {}) {
       entradasExtras: amounts.entradasEfectivo,
       reconciliation,
       ventasPorHora: Money.toExactString(Money.divide(Money.init(amounts.ventasContado), elapsedHours)),
-      ticketPromedioEstimado: Money.toExactString(Money.divide(Money.init(amounts.ventasContado), Math.max(movimientosCaja.length, 1))),
+      ticketPromedio: commercialTicket,
+      ticketPromedioEstimado: commercialTicket.status === 'available' ? commercialTicket.averageAmount : null,
       totalMovimientos: movimientosCaja.length,
       movimientosEntrada: movimientosCaja.filter((m) => ['entrada', 'ajuste_entrada'].includes(m.tipo)).length,
       movimientosSalida: movimientosCaja.filter((m) => ['salida', 'ajuste_salida'].includes(m.tipo)).length,
@@ -1119,7 +1128,7 @@ export function useCaja({ executionScope = null } = {}) {
         salidasSignificativas: Money.init(amounts.salidasEfectivo).gt(Money.multiply(totalIngresos, 0.3))
       }
     };
-  }, [cajaActual, isCloudCash, movimientosCaja, totalesTurno]);
+  }, [cajaActual, cashMode.networkUnavailable, cashMode.stateKnown, isCloudCash, movimientosCaja, totalesTurno]);
 
   const exportarReporteCajaCSV = useCallback(async () => {
     if (!cajaActual) return { success: false, error: 'No hay caja activa para exportar' };
@@ -1251,6 +1260,14 @@ export function useCaja({ executionScope = null } = {}) {
     financialCode: cashMode.financialCode || null,
     isRetrying,
     cashActor,
+    cashHistoryPreferenceScope: isCloudCash && cashMode.licenseKey && cashActor?.actorKey
+      ? JSON.stringify([
+        cashMode.licenseKey,
+        cashActor.deviceRole || (cashActor.isStaff ? 'staff' : 'admin'),
+        cashActor.staffUserId || cashActor.adminUserId || null,
+        cashActor.actorKey
+      ])
+      : null,
     adminCashSessions,
     legacyAdminCashSessions
   }), [adminCashSessions, cashActor, cashMode, isCloudCash, isCloudCashReadOnly, isRetrying, legacyAdminCashSessions]);

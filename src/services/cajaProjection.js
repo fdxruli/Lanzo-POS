@@ -17,6 +17,74 @@ import {
 const zeroTotals = { ventasContado: '0', abonosFiado: '0' };
 const records = (value) => (Array.isArray(value) ? value.filter(Boolean) : []);
 
+const readSaleAmount = (value) => {
+  if ((typeof value !== 'string' && typeof value !== 'number') || String(value).trim() === '') return null;
+  if (!/^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(String(value).trim())) return null;
+  try {
+    const amount = Money.init(value);
+    return amount.gte(0) ? amount : null;
+  } catch {
+    return null;
+  }
+};
+
+const unavailableCommercialTicket = () => Object.freeze({
+  status: 'unavailable',
+  saleCount: null,
+  totalAmount: null,
+  averageAmount: null
+});
+
+export const commercialTicketSummaryFromAggregate = (totalAmount, saleCount) => {
+  const total = readSaleAmount(totalAmount);
+  const countText = typeof saleCount === 'number' || typeof saleCount === 'string'
+    ? String(saleCount).trim()
+    : '';
+  if (!total || !/^\d+$/.test(countText)) return unavailableCommercialTicket();
+
+  const count = Number(countText);
+  if (!Number.isSafeInteger(count)) return unavailableCommercialTicket();
+  if (count === 0) {
+    if (!total.eq(0)) return unavailableCommercialTicket();
+    return Object.freeze({ status: 'no_sales', saleCount: 0, totalAmount: '0', averageAmount: null });
+  }
+
+  return Object.freeze({
+    status: 'available',
+    saleCount: count,
+    totalAmount: Money.toExactString(total),
+    averageAmount: Money.toExactString(Money.divide(total, count))
+  });
+};
+
+/**
+ * A commercial ticket is one financially closed sale, regardless of tender
+ * rows. Cash movements, layaway advances, cancellations and soft deleted
+ * sales do not create additional commercial tickets.
+ */
+export const calculateCommercialTicketSummary = (sales = []) => {
+  const closedSales = records(sales).filter((sale) => (
+    isFinanciallyClosedSale(sale) && !sale.deletedAt && !sale.deleted_at
+  ));
+  if (closedSales.length === 0) {
+    return Object.freeze({ status: 'no_sales', saleCount: 0, totalAmount: '0', averageAmount: null });
+  }
+
+  const uniqueSales = new Map();
+  for (const sale of closedSales) {
+    const id = String(sale.id ?? sale.sale_id ?? sale.saleId ?? '').trim();
+    const amount = readSaleAmount(sale.total ?? sale.net_total ?? sale.net_sales_total);
+    if (!id || !amount) return unavailableCommercialTicket();
+    const existing = uniqueSales.get(id);
+    if (existing && !existing.eq(amount)) return unavailableCommercialTicket();
+    uniqueSales.set(id, amount);
+  }
+
+  let total = Money.init(0);
+  for (const amount of uniqueSales.values()) total = Money.add(total, amount);
+  return commercialTicketSummaryFromAggregate(Money.toExactString(total), uniqueSales.size);
+};
+
 const hasAmountValue = (value) => value !== null && value !== undefined && value !== '';
 
 const sessionEnd = (cashSession, endOverride) => (
@@ -232,6 +300,10 @@ const loadCashSessionFinancialData = async (database, cashSession, endOverride) 
     calculateSessionTotals(safeSales),
     safeCashMovements
   );
+  Object.defineProperty(totals, 'commercialTicket', {
+    value: calculateCommercialTicketSummary(safeSales),
+    enumerable: false
+  });
   // Compatibilidad: los consumidores antiguos comparan exactamente este objeto.
   // La proyección completa viaja como campo propio del resultado.
   Object.defineProperty(totals, 'reconciliation', { value: reconciliation, enumerable: false });

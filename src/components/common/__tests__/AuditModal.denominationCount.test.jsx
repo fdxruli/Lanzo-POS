@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AuditModal from '../AuditModal';
 
@@ -36,8 +36,9 @@ describe('AuditModal assisted cash count', () => {
     setPieces('Moneda de 50 centavos', 1);
 
     expect(screen.getByText('Total contado').nextElementSibling).toHaveTextContent('$355.50');
-    expect(screen.getByText('Diferencia')).toBeVisible();
-    expect(screen.getByText('Diferencia').nextElementSibling).toHaveTextContent('$0.00');
+    const denominationResult = screen.getByText('Total contado').parentElement.parentElement;
+    expect(within(denominationResult).getByText('Caja cuadrada')).toBeVisible();
+    expect(within(denominationResult).getByText('$0.00')).toBeVisible();
     fireEvent.change(screen.getByLabelText(/Fondo declarado para el siguiente turno/), {
       target: { value: '0.00' }
     });
