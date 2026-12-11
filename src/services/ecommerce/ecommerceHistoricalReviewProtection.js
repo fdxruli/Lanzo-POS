@@ -52,15 +52,39 @@ const buildReviewMarker = ({ order, result, actorHandle, licenseIdentity, protec
   tenantDatabaseName: actorHandle.tenant?.databaseName || null
 });
 
+const buildReviewFence = ({ order, actorHandle, licenseIdentity, createdAt }) => ({
+  version: 1,
+  kind: 'historical_review_protection_pending',
+  state: 'server_protection_pending',
+  orderId: order.id,
+  ecommerceOrderId: order.ecommerceOrderId,
+  licenseIdentity,
+  actorKey: actorHandle.actorKey,
+  deviceRef: actorHandle.deviceRef,
+  tenantOpaqueId: actorHandle.tenant?.opaqueId || null,
+  tenantDatabaseName: actorHandle.tenant?.databaseName || null,
+  createdAt
+});
+
+const sameFenceOwner = (fence, expected) => Boolean(fence?.version === 1
+  && fence.kind === expected.kind
+  && ['server_protection_pending', 'server_protected_local_persistence_pending'].includes(fence.state)
+  && fence.orderId === expected.orderId
+  && fence.ecommerceOrderId === expected.ecommerceOrderId
+  && fence.licenseIdentity === expected.licenseIdentity
+  && fence.tenantOpaqueId === expected.tenantOpaqueId
+  && fence.tenantDatabaseName === expected.tenantDatabaseName);
+
 const findOpenCommercialOrderId = (orders, reviewOrderId) => {
   const candidates = new Map(Array.from(orders.entries()).filter(([id]) => id !== reviewOrderId));
   return preferredCommercialOrderId(candidates);
 };
 
 /**
- * Protect an uncertain legacy ecommerce order on the server, then persist the
- * unknown financial review locally. This never releases a claim/reservation,
- * creates a FIN01 identity, resolves the review, or dispatches a sale.
+ * Fence this client's Local writer durably before asking the server to protect
+ * an uncertain legacy order. The fence remains if the server response is
+ * ambiguous. This never releases a claim/reservation, creates a FIN01 identity,
+ * resolves the review, or dispatches a sale.
  */
 export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}) {
   let actorHandle;
@@ -85,13 +109,83 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
     if (hasCheckoutWriterInFlight(actorHandle)) return { success: false, code: 'CHECKOUT_PROCESSING' };
 
     const sales = db.table(STORES.SALES);
-    const durableBefore = await sales.get(orderId);
-    actorHandle.assertCurrent('pos');
-    if (durableBefore && (!matchesReviewOrder(durableBefore, initial, licenseIdentity)
-      || durableBefore.status !== SALE_STATUS.OPEN
-      || durableBefore.ecommerceCloudAuthorityGeneration)) {
-      return { success: false, code: 'ECOMMERCE_SALE_VERIFICATION_PENDING' };
-    }
+    const protectedAt = new Date().toISOString();
+    const proposedFence = buildReviewFence({ order: initial, actorHandle, licenseIdentity, createdAt: protectedAt });
+    let acquiredFence = null;
+    const fenceAcquired = await db.transaction('rw', sales, async () => {
+      actorHandle.assertCurrent('pos');
+      if (hasCheckoutWriterInFlight(actorHandle)) return false;
+      const row = await sales.get(orderId);
+      actorHandle.assertCurrent('pos');
+      if (row && (!matchesReviewOrder(row, initial, licenseIdentity)
+        || row.status !== SALE_STATUS.OPEN
+        || row.ecommerceCloudAuthorityGeneration
+        || row.ecommerceRemoteConvertedSaleId || row.ecommerceConvertedSaleId
+        || row.ecommerceConversionStatus === 'completed'
+        || row.ecommerceRemoteConversionStatus === 'completed'
+        || row.checkoutFinancialIntentId || row.checkoutFinancialIdempotencyKey
+        || (row.ecommerceFinancialReviewGeneration
+          && (!existingMarker || row.ecommerceFinancialReviewGeneration !== existingMarker.generation)))) return false;
+      const priorFence = row?.ecommerceFinancialReviewFence;
+      if (priorFence && !sameFenceOwner(priorFence, proposedFence)) return false;
+      acquiredFence = priorFence || proposedFence;
+      const updates = {
+        status: SALE_STATUS.OPEN,
+        origin: 'ecommerce',
+        ecommerceOrderId: initial.ecommerceOrderId,
+        ecommerceLicenseIdentity: licenseIdentity,
+        isLockedForCheckout: true,
+        lockedAt: row?.lockedAt || row?.checkoutLockedAt || protectedAt,
+        checkoutDraft: row?.checkoutDraft ?? true,
+        ecommerceFinancialReviewFence: acquiredFence,
+        ecommerceFinancialReviewPersistencePending: true,
+        ecommerceCheckoutGateStatus: 'blocked',
+        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE,
+        updatedAt: protectedAt
+      };
+      if (row) {
+        if (await sales.update(orderId, updates) !== 1) return false;
+      } else {
+        await sales.put({
+          ...initial,
+          id: orderId,
+          origin: 'ecommerce',
+          ecommerceLicenseIdentity: licenseIdentity,
+          status: SALE_STATUS.OPEN,
+          items: normalizeCartItems(initial.items),
+          timestamp: initial.createdAt || protectedAt,
+          createdAt: initial.createdAt || protectedAt,
+          total: initial.expectedTotal ?? initial.total ?? 0,
+          ...updates
+        });
+      }
+      actorHandle.assertCurrent('pos');
+      return true;
+    });
+    if (!fenceAcquired) return { success: false, code: 'ECOMMERCE_SALE_VERIFICATION_PENDING' };
+
+    useActiveOrders.setState(state => {
+      const current = state.activeOrders.get(orderId);
+      if (!current || current.origin !== 'ecommerce' || current.id !== initial.id
+        || current.ecommerceOrderId !== initial.ecommerceOrderId
+        || (current.ecommerceLicenseIdentity && current.ecommerceLicenseIdentity !== licenseIdentity)
+        || current.ecommerceCloudAuthorityGeneration) return state;
+      const activeOrders = new Map(state.activeOrders);
+      activeOrders.set(orderId, {
+        ...current,
+        status: SALE_STATUS.OPEN,
+        ecommerceLicenseIdentity: licenseIdentity,
+        isLockedForCheckout: true,
+        lockedAt: current.lockedAt || protectedAt,
+        ecommerceFinancialReviewFence: acquiredFence,
+        ecommerceFinancialReviewPersistencePending: true,
+        ecommerceCheckoutGateStatus: 'blocked',
+        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE
+      });
+      return { activeOrders };
+    });
 
     actorHandle.assertCurrent('pos');
     let protectedState = await protectEcommercePosFinancialReview({ order: initial });
@@ -119,7 +213,6 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
       return { success: false, protected: true, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
     }
 
-    const protectedAt = new Date().toISOString();
     const marker = existingMarker || buildReviewMarker({ order: initial, result: protectedState, actorHandle, licenseIdentity, protectedAt });
     let protectedInMemory = false;
     useActiveOrders.setState(state => {
@@ -127,7 +220,8 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
       if (!current || current.origin !== 'ecommerce'
         || current.ecommerceOrderId !== initial.ecommerceOrderId
         || (current.ecommerceLicenseIdentity && current.ecommerceLicenseIdentity !== licenseIdentity)
-        || current.ecommerceClaimToken !== initial.ecommerceClaimToken) return state;
+        || current.ecommerceClaimToken !== initial.ecommerceClaimToken
+        || !sameFenceOwner(current.ecommerceFinancialReviewFence, proposedFence)) return state;
       const activeOrders = new Map(state.activeOrders);
       activeOrders.set(orderId, {
         ...current,
@@ -137,6 +231,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
         ecommerceFinancialReviewGeneration: protectedState.generation,
         ecommerceFinancialReviewState: 'review_protected',
         ecommerceFinancialReview: marker,
+        ecommerceFinancialReviewFence: { ...acquiredFence, state: 'server_protected_local_persistence_pending' },
         ecommerceFinancialReviewPersistencePending: true,
         ecommerceCheckoutGateStatus: 'blocked',
         ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
@@ -163,7 +258,8 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
         || row.status !== SALE_STATUS.OPEN
         || row.ecommerceCloudAuthorityGeneration
         || (row.ecommerceFinancialReviewGeneration
-          && row.ecommerceFinancialReviewGeneration !== protectedState.generation))) return false;
+          && row.ecommerceFinancialReviewGeneration !== protectedState.generation)
+        || !sameFenceOwner(row.ecommerceFinancialReviewFence, proposedFence))) return false;
 
       const lockAt = row?.lockedAt || row?.checkoutLockedAt || protectedAt;
       const updates = {
@@ -173,6 +269,8 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
         ecommerceFinancialReviewGeneration: protectedState.generation,
         ecommerceFinancialReviewState: 'review_protected',
         ecommerceFinancialReview: marker,
+        ecommerceFinancialReviewFence: null,
+        ecommerceFinancialReviewPersistencePending: false,
         ecommerceCheckoutGateStatus: 'blocked',
         ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE,
@@ -181,10 +279,8 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
       if (row) {
         if (await sales.update(orderId, updates) !== 1) return false;
       } else {
-        const safeInitial = { ...initial };
-        delete safeInitial.ecommerceFinancialReviewPersistencePending;
         await sales.put({
-          ...safeInitial,
+          ...initial,
           id: orderId,
           origin: 'ecommerce',
           ecommerceLicenseIdentity: licenseIdentity,
@@ -241,6 +337,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
         ecommerceFinancialReviewGeneration: protectedState.generation,
         ecommerceFinancialReviewState: 'review_protected',
         ecommerceFinancialReview: marker,
+        ecommerceFinancialReviewFence: null,
         ecommerceFinancialReviewPersistencePending: false,
         ecommerceCheckoutGateStatus: 'blocked',
         ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
@@ -304,6 +401,52 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
     actorHandle.assertCurrent('pos');
 
     const protectedAt = financialReview.protectedAt || new Date().toISOString();
+    const proposedFence = buildReviewFence({ order: initial, actorHandle, licenseIdentity, createdAt: protectedAt });
+    const sales = db.table(STORES.SALES);
+    let acquiredFence = null;
+    const fenceAcquired = await db.transaction('rw', sales, async () => {
+      actorHandle.assertCurrent('pos');
+      if (hasCheckoutWriterInFlight(actorHandle)) return false;
+      const row = await sales.get(orderId);
+      actorHandle.assertCurrent('pos');
+      if (row && (!matchesReviewOrder(row, initial, licenseIdentity)
+        || row.status !== SALE_STATUS.OPEN
+        || row.ecommerceCloudAuthorityGeneration
+        || (row.ecommerceFinancialReviewGeneration
+          && row.ecommerceFinancialReviewGeneration !== financialReview.generation))) return false;
+      const priorFence = row?.ecommerceFinancialReviewFence;
+      if (priorFence && !sameFenceOwner(priorFence, proposedFence)) return false;
+      acquiredFence = priorFence || proposedFence;
+      const updates = {
+        status: SALE_STATUS.OPEN,
+        origin: 'ecommerce',
+        ecommerceOrderId: initial.ecommerceOrderId,
+        ecommerceLicenseIdentity: licenseIdentity,
+        isLockedForCheckout: true,
+        lockedAt: row?.lockedAt || row?.checkoutLockedAt || protectedAt,
+        checkoutDraft: row?.checkoutDraft ?? true,
+        ecommerceFinancialReviewFence: acquiredFence,
+        ecommerceFinancialReviewPersistencePending: true,
+        ecommerceCheckoutGateStatus: 'blocked',
+        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE,
+        updatedAt: protectedAt
+      };
+      if (row) {
+        if (await sales.update(orderId, updates) !== 1) return false;
+      } else {
+        await sales.put({
+          ...initial, id: orderId, origin: 'ecommerce', status: SALE_STATUS.OPEN,
+          ecommerceLicenseIdentity: licenseIdentity, items: normalizeCartItems(initial.items),
+          timestamp: initial.createdAt || protectedAt, createdAt: initial.createdAt || protectedAt,
+          total: initial.expectedTotal ?? initial.total ?? 0, ...updates
+        });
+      }
+      actorHandle.assertCurrent('pos');
+      return true;
+    });
+    if (!fenceAcquired) return { success: false, code: 'ECOMMERCE_SALE_VERIFICATION_PENDING' };
+
     const marker = buildReviewMarker({
       order: initial,
       result: financialReview,
@@ -328,6 +471,7 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
         ecommerceFinancialReviewGeneration: financialReview.generation,
         ecommerceFinancialReviewState: 'review_protected',
         ecommerceFinancialReview: marker,
+        ecommerceFinancialReviewFence: acquiredFence,
         ecommerceFinancialReviewPersistencePending: true,
         ecommerceCheckoutGateStatus: 'blocked',
         ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
@@ -338,7 +482,6 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
     });
     if (!markedInMemory) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
 
-    const sales = db.table(STORES.SALES);
     const persisted = await db.transaction('rw', sales, async () => {
       actorHandle.assertCurrent('pos');
       if (hasCheckoutWriterInFlight(actorHandle)) return false;
@@ -347,7 +490,8 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
       if (row && (row.origin !== 'ecommerce' || row.ecommerceOrderId !== initial.ecommerceOrderId
         || row.status !== SALE_STATUS.OPEN || row.ecommerceCloudAuthorityGeneration
         || (row.ecommerceFinancialReviewGeneration
-          && row.ecommerceFinancialReviewGeneration !== financialReview.generation))) return false;
+          && row.ecommerceFinancialReviewGeneration !== financialReview.generation)
+        || !sameFenceOwner(row.ecommerceFinancialReviewFence, proposedFence))) return false;
       const updates = {
         ecommerceLicenseIdentity: licenseIdentity,
         isLockedForCheckout: true,
@@ -356,6 +500,8 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
         ecommerceFinancialReviewGeneration: financialReview.generation,
         ecommerceFinancialReviewState: 'review_protected',
         ecommerceFinancialReview: marker,
+        ecommerceFinancialReviewFence: null,
+        ecommerceFinancialReviewPersistencePending: false,
         ecommerceCheckoutGateStatus: 'blocked',
         ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE,
@@ -403,7 +549,8 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
       if (!current || current.ecommerceOrderId !== initial.ecommerceOrderId
         || current.ecommerceFinancialReviewGeneration !== financialReview.generation) return state;
       const activeOrders = new Map(state.activeOrders);
-      activeOrders.set(orderId, { ...current, ecommerceFinancialReviewPersistencePending: false });
+      activeOrders.set(orderId, { ...current, ecommerceFinancialReviewFence: null,
+        ecommerceFinancialReviewPersistencePending: false });
       const selected = activeOrders.get(state.currentOrderId);
       selectedOrderId = selected && !isCommerciallyParkedCheckout(selected)
         ? state.currentOrderId : findOpenCommercialOrderId(activeOrders, orderId);

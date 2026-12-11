@@ -243,11 +243,74 @@ begin
     'requestHash',v_operation.request_hash,'saleId',v_sale.id,
     'attemptId',p_order.pos_conversion_attempt_id,'conversionKey',p_order.pos_conversion_key,
     'actorKey',v_operation.verified_actor_key,'deviceRef',v_operation.verified_device_id,
-    'financialMode','cloud','total',v_sale.total,'folio',v_sale.folio);
+    'financialMode','cloud','total',v_sale.total,'folio',v_sale.folio,
+    'inventoryDisposition',case
+      when p_order.stock_reservation_status='expired'
+        and not exists(select 1 from public.ecommerce_order_inventory_reservations r
+          where r.license_id=p_order.license_id and r.order_id=p_order.id and r.status='reserved')
+        then 'sale_effects_applied_reservation_expired'
+      when p_order.stock_reservation_status='released' then 'sale_effects_applied_reservation_released'
+      else 'reservation_consumed_by_conversion' end);
 end;
 $function$;
 revoke all on function private.pos_ecom_review_cloud_proof_v1(public.ecommerce_orders,text,text)
   from public, anon, authenticated, service_role;
+
+-- A verified Cloud sale can finish its order lifecycle after the real
+-- reservation expiry job has released the hold. The sale and FIN01 proof are
+-- already durable; conversion must not recreate or consume that reservation.
+-- Keep the standard reservation guard for every other transition.
+create or replace function private.ecommerce_require_fulfillment_reservation_trigger()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+declare
+  v_requires_reservation boolean;
+  v_operational_transition boolean;
+  v_cloud_sale_proof jsonb;
+begin
+  v_operational_transition := (
+    new.status = 'converted_to_sale'
+    or (new.fulfillment_status is distinct from old.fulfillment_status
+      and new.fulfillment_status is not null
+      and new.fulfillment_status <> 'cancelled')
+  );
+  if not v_operational_transition then return new; end if;
+  v_requires_reservation := private.ecommerce_reservation_feature_enabled(new.license_id)
+    and exists (
+      select 1 from public.ecommerce_order_inventory_reservations r
+       where r.order_id = new.id and r.license_id = new.license_id
+    );
+  if v_requires_reservation
+     and (old.stock_reservation_status <> 'reserved'
+       or coalesce(old.stock_reservation_phase, 'checkout') <> 'fulfillment'
+       or old.fulfillment_hold_expires_at is null
+       or old.fulfillment_hold_expires_at <= now()) then
+    if old.stock_reservation_status = 'expired'
+       and not exists(select 1 from public.ecommerce_order_inventory_reservations r
+         where r.license_id=old.license_id and r.order_id=old.id and r.status='reserved')
+       and old.pos_financial_review->>'state' = 'cloud_active'
+       and new.pos_financial_review->>'state' = 'cloud_sale_confirmed'
+       and new.status = 'converted_to_sale'
+       and new.pos_conversion_status = 'completed'
+       and new.converted_sale_id = old.pos_conversion_sale_id then
+      v_cloud_sale_proof := private.pos_ecom_review_cloud_proof_v1(old,
+        new.pos_financial_review #>> '{terminalResolution,financialKey}',
+        new.pos_financial_review #>> '{terminalResolution,requestHash}');
+      if v_cloud_sale_proof is not null
+         and v_cloud_sale_proof->>'inventoryDisposition'='sale_effects_applied_reservation_expired'
+         and new.pos_financial_review = old.pos_financial_review ||
+           jsonb_build_object('state','cloud_sale_confirmed','terminalResolution',v_cloud_sale_proof) then
+        return new;
+      end if;
+    end if;
+    raise exception 'ECOMMERCE_FULFILLMENT_RESERVATION_REQUIRED' using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$function$;
 
 -- The order row is the serialization point. This marker is intentionally
 -- stored on that row: a stale MVCC snapshot cannot miss an independently
@@ -704,6 +767,54 @@ $function$;
 revoke all on function private.pos_ecom_assert_no_protected_sale_v1(uuid,text,text,text,text,jsonb,text,uuid,text)
   from public, anon, authenticated, service_role;
 
+-- Shadow is evidence of a Local sale, never Cloud financial authority. Keep
+-- its immutable outbox/Local receipt intact when its linked order is held,
+-- while preventing the remote shadow projection from mutating that order's
+-- sale history. This also catches old writers that omit ecommerce metadata
+-- but reuse the protected sale, draft, conversion key, or generation.
+create function private.pos_ecom_shadow_sale_guard_v1()
+returns trigger
+language plpgsql
+set search_path = ''
+as $function$
+begin
+  if tg_op = 'DELETE' then
+    if old.source_mode = 'shadow' then
+      perform private.pos_ecom_assert_no_protected_sale_v1(
+        old.license_id, old.id, old.local_sale_id, old.idempotency_key,
+        old.ecommerce_order_id::text, to_jsonb(old), old.actor_key,
+        old.device_id, 'shadow'
+      );
+    end if;
+    return old;
+  end if;
+
+  if tg_op = 'UPDATE' then
+    if old.source_mode = 'shadow' then
+      perform private.pos_ecom_assert_no_protected_sale_v1(
+        old.license_id, old.id, old.local_sale_id, old.idempotency_key,
+        old.ecommerce_order_id::text, to_jsonb(old), old.actor_key,
+        old.device_id, 'shadow'
+      );
+    end if;
+  end if;
+
+  if new.source_mode = 'shadow' then
+    perform private.pos_ecom_assert_no_protected_sale_v1(
+      new.license_id, new.id, new.local_sale_id, new.idempotency_key,
+      new.ecommerce_order_id::text, to_jsonb(new), new.actor_key,
+      new.device_id, 'shadow'
+    );
+  end if;
+  return new;
+end;
+$function$;
+revoke all on function private.pos_ecom_shadow_sale_guard_v1()
+  from public, anon, authenticated, service_role;
+create trigger zz_pos_ecom_shadow_sale_guard_v1
+before insert or update or delete on public.pos_sales
+for each row execute function private.pos_ecom_shadow_sale_guard_v1();
+
 do $financial$
 declare
   v_oid regprocedure := 'private.r2b_authorize_sale_financial_request_v1(text,text,text,text,text,jsonb,jsonb,jsonb,text,text,text)'::regprocedure;
@@ -744,6 +855,7 @@ declare
   v_device text;
   v_operation public.pos_financial_operations%rowtype;
   v_proof jsonb;
+  v_expired_reservation boolean := false;
 begin
   v_auth := private.ecommerce_pos_draft_authorize_v1(
     p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,
@@ -801,7 +913,8 @@ begin
       'contractVersion',2,'orderId',v_order.id,'orderStatus',v_order.status,
       'conversionStatus','completed','convertedSaleId',v_order.converted_sale_id,
       'convertedAt',v_order.converted_at,'conversionKey',v_order.pos_conversion_key,
-      'generation',p_generation,'state','cloud_sale_confirmed');
+      'generation',p_generation,'state','cloud_sale_confirmed',
+      'inventoryDisposition',v_order.pos_financial_review #>> '{terminalResolution,inventoryDisposition}');
   end if;
   -- Serialize with cancellation/update of the existing sale before testing
   -- the current positive proof; an absent or conflicting sale cannot close.
@@ -812,18 +925,22 @@ begin
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
   end if;
 
-  -- Never recreate an expired/released reservation. Existing positive sale
-  -- and receipt survive; explicit reconciliation is needed in this case.
-  if exists (select 1 from public.ecommerce_order_inventory_reservations r
-    where r.license_id=v_license_id and r.order_id=v_order.id)
-    and (v_order.stock_reservation_status is distinct from 'reserved'
-      or v_order.stock_reservation_phase is distinct from 'fulfillment'
-      or v_order.fulfillment_hold_expires_at is null
-      or v_order.fulfillment_hold_expires_at <= now()
-      or exists (select 1 from public.ecommerce_order_inventory_reservations r
-        where r.license_id=v_license_id and r.order_id=v_order.id
-          and (r.status is distinct from 'reserved'
-            or r.reservation_phase is distinct from 'fulfillment'))) then
+  -- Expiry is inventory lifecycle evidence, not financial rollback. Finish
+  -- the already-paid sale without rebuilding or consuming the old reservation.
+  v_expired_reservation := v_order.stock_reservation_status='expired'
+    and not exists(select 1 from public.ecommerce_order_inventory_reservations r
+      where r.license_id=v_license_id and r.order_id=v_order.id and r.status='reserved');
+  if not v_expired_reservation
+     and exists (select 1 from public.ecommerce_order_inventory_reservations r
+       where r.license_id=v_license_id and r.order_id=v_order.id)
+     and (v_order.stock_reservation_status is distinct from 'reserved'
+       or v_order.stock_reservation_phase is distinct from 'fulfillment'
+       or v_order.fulfillment_hold_expires_at is null
+       or v_order.fulfillment_hold_expires_at <= now()
+       or exists (select 1 from public.ecommerce_order_inventory_reservations r
+         where r.license_id=v_license_id and r.order_id=v_order.id
+           and (r.status is distinct from 'reserved'
+             or r.reservation_phase is distinct from 'fulfillment'))) then
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_SALE_RECONCILIATION_REQUIRED',
       'La venta Cloud está confirmada; la reserva requiere conciliación.',
       jsonb_build_object('saleConfirmed',true,'generation',p_generation));
@@ -831,9 +948,11 @@ begin
 
   -- The proof requires preparing; the established helper is consequently
   -- a no-op here, preserving its contract without a trigger bypass.
-  perform private.ecommerce_ensure_pos_preparing_fulfillment_v1(v_order,
-    v_auth->>'actor_type',coalesce(nullif(v_auth->>'staff_user_id',''),v_device),
-    v_auth->>'actor_label');
+  if not v_expired_reservation then
+    perform private.ecommerce_ensure_pos_preparing_fulfillment_v1(v_order,
+      v_auth->>'actor_type',coalesce(nullif(v_auth->>'staff_user_id',''),v_device),
+      v_auth->>'actor_label');
+  end if;
   update public.ecommerce_orders
     set status='converted_to_sale', converted_sale_id=v_order.pos_conversion_sale_id,
         converted_at=now(), pos_conversion_status='completed',
@@ -849,14 +968,16 @@ begin
     'Pedido convertido en venta de Punto de Venta',
     jsonb_build_object('saleId',v_order.pos_conversion_sale_id,
       'conversionKey',v_order.pos_conversion_key,'deviceRole',v_auth->>'device_role',
-      'actorLabel',v_auth->>'actor_label'));
+      'actorLabel',v_auth->>'actor_label',
+      'inventoryDisposition',v_proof->>'inventoryDisposition'));
   perform private.broadcast_ecommerce_order_change_v1(v_license_id,v_order.id,
     'converted_to_sale','order_converted_to_pos_sale');
   return jsonb_build_object('success',true,'changed',true,'idempotent',false,
     'contractVersion',2,'orderId',v_order.id,'orderStatus','converted_to_sale',
     'conversionStatus','completed','convertedSaleId',v_order.pos_conversion_sale_id,
     'convertedAt',now(),'conversionKey',v_order.pos_conversion_key,
-    'generation',p_generation,'state','cloud_sale_confirmed');
+    'generation',p_generation,'state','cloud_sale_confirmed',
+    'inventoryDisposition',v_proof->>'inventoryDisposition');
 end;
 $function$;
 revoke all on function public.ecommerce_resolve_pos_cloud_sale_v1(text,text,text,text,uuid,uuid,uuid,text,text)

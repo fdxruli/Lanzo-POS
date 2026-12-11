@@ -524,8 +524,21 @@ const prepareExpiredHistoricalFixture = (orderId) => {
   });
   assert.equal(prepared.success, true, 'historical fixture must be prepared before expiring its claim');
   psql(['-c', `update public.ecommerce_orders set pos_claimed_at=now()-interval '2 minutes',
-    pos_claim_expires_at=now()-interval '1 minute'
+    pos_claim_expires_at=now()-interval '1 minute',
+    fulfillment_hold_expires_at=now()-interval '1 second'
     where id=${uuid(orderId)} and pos_draft_status='prepared'`]);
+  psql(['-c', 'select private.ecommerce_expire_abandoned_stock_reservations()']);
+  const expiredReservation = JSON.parse(psql(['-c', `select jsonb_build_object(
+    'stockReservationStatus',stock_reservation_status,
+    'reservationCount',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id),
+    'expiredReservationCount',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id and r.status='expired'),
+    'reservedReservationCount',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id and r.status='reserved'))::text
+    from public.ecommerce_orders o where id=${uuid(orderId)}`]));
+  assert.equal(expiredReservation.stockReservationStatus, 'expired',
+    'real reservation expiry lifecycle must transition the prepared ecommerce hold');
+  assert.ok(expiredReservation.reservationCount > 0);
+  assert.equal(expiredReservation.expiredReservationCount, expiredReservation.reservationCount);
+  assert.equal(expiredReservation.reservedReservationCount, 0);
   return { orderId, draftId };
 };
 const orderIdFor = (suffix) => `ef000000-0000-4000-8000-00000000012${suffix}`;
@@ -777,6 +790,8 @@ try {
       assert.equal(historicalBeforeEffects.fin01, 0);
       assert.ok(historicalBeforeEffects.reservations.length > 0,
         'accepted historical order keeps its original fulfillment reservation');
+      assert.ok(historicalBeforeEffects.reservations.every(reservation => reservation.status === 'expired'),
+        'the historical fixture must use the real lifecycle to expire every original fulfillment reservation');
 
       await page.getByRole('button', { name: 'Dejar pendiente y continuar vendiendo' }).click();
       await page.getByRole('button', { name: 'Proteger y continuar' }).click();
@@ -792,7 +807,8 @@ try {
         'generation',pos_financial_review_generation,'state',pos_financial_review->>'state',
         'financialMode',pos_financial_review->>'financialMode','dispatchAuthorized',false,
         'claimExpired',pos_claim_expires_at<=now(),'draftStatus',pos_draft_status,
-        'conversionStatus',pos_conversion_status,'convertedSaleId',converted_sale_id)::text
+        'conversionStatus',pos_conversion_status,'stockReservationStatus',stock_reservation_status,
+        'convertedSaleId',converted_sale_id)::text
         from public.ecommerce_orders where id=${uuid(historicalOrderId)}`]));
       const historicalAfterEffects = historicalEffects();
       const historicalAfterIdentity = historicalIdentity();
@@ -803,6 +819,7 @@ try {
       assert.equal(historicalAfterProtection.claimExpired, true);
       assert.equal(historicalAfterProtection.draftStatus, 'prepared');
       assert.equal(historicalAfterProtection.conversionStatus, 'idle');
+      assert.equal(historicalAfterProtection.stockReservationStatus, 'expired');
       assert.equal(historicalAfterProtection.convertedSaleId, null);
       assert.deepEqual(historicalAfterEffects, historicalBeforeEffects);
       assert.deepEqual(historicalAfterIdentity, historicalBeforeIdentity,
@@ -813,6 +830,39 @@ try {
         assert.equal(persisted.ecommerceFinancialReview.state, 'review_protected');
         assert.equal(persisted.ecommerceFinancialReview.financialMode, 'unknown');
       }
+
+      const priorFinancialReviewReads = callsFor('ecommerce_get_pos_financial_review_v1')
+        .filter(call => call.orderId === historicalOrderId).length;
+      await page.reload();
+      await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+        'historical review application reopened');
+      assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+      await waitFor(async () => {
+        const restored = await page.evaluate(draftId => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
+        return restored?.active?.ecommerceFinancialReviewGeneration === historicalAfterProtection.generation
+          && restored?.durable?.ecommerceFinancialReviewGeneration === historicalAfterProtection.generation;
+      }, 'protected historical review restored from Dexie after application reload');
+      const historicalReloaded = await page.evaluate(draftId => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
+      for (const persisted of [historicalReloaded.active, historicalReloaded.durable]) {
+        assert.equal(persisted.isLockedForCheckout, true);
+        assert.equal(persisted.ecommerceFinancialReviewState, 'review_protected');
+        assert.equal(persisted.ecommerceFinancialReviewGeneration, historicalAfterProtection.generation);
+        assert.equal(persisted.ecommerceFinancialReviewFence, null);
+      }
+      await page.evaluate(draftId => globalThis.loyR3POS.switchOrder(draftId), historicalDraftId);
+      await waitFor(async () => (await readUiEvidence()).activeOrder?.id === historicalDraftId,
+        'parked historical review reopened in the POS');
+      const inspectReview = page.getByRole('button', { name: 'Consultar estado financiero' });
+      await inspectReview.waitFor({ state: 'visible' });
+      await inspectReview.click();
+      await waitFor(() => callsFor('ecommerce_get_pos_financial_review_v1')
+        .filter(call => call.orderId === historicalOrderId).length > priorFinancialReviewReads,
+      'reopened review queried from the tenant-scoped server RPC');
+      const restoredReviewRead = callsFor('ecommerce_get_pos_financial_review_v1')
+        .filter(call => call.orderId === historicalOrderId).at(-1);
+      assert.equal(restoredReviewRead.response?.success, true);
+      assert.equal(restoredReviewRead.response?.protected, true);
+      assert.equal(restoredReviewRead.response?.generation, historicalAfterProtection.generation);
 
       const cartAfterProtection = await readUiEvidence();
       assert.ok(cartAfterProtection.activeOrder.id.startsWith('sal_'));
@@ -909,8 +959,9 @@ try {
       )));
       await page.screenshot({ path: join(output, 'loy-r4-historical-review-and-independent-sales.png'), fullPage: true });
       evidence.steps.push({ name: 'Historical review stays parked while two independent UI sales persist',
-        status: 'PASS', claimExpired: true, multipleSalesEnabled: false, historicalOrderId,
-        historicalAfterProtection, historicalLocal, historicalEffects: historicalAfterEffects,
+        status: 'PASS', claimExpired: true, reservationExpiredByLifecycle: true, multipleSalesEnabled: false, historicalOrderId,
+        historicalAfterProtection, historicalLocal, historicalReloaded, restoredReviewRead,
+        historicalEffects: historicalAfterEffects,
         independentSaleIds, independentSales, parkedAfterSales });
       break causalScenario;
     }

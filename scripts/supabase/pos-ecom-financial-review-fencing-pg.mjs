@@ -34,10 +34,10 @@ const reviewRejected = result => { assertRejected(result); assert.equal(result.c
 const evidence = {
   candidate: process.env.CANDIDATE || null, database: process.env.PGDATABASE,
   status: 'FAIL', cases: {}, limitations: [
-    'Cloud active protocol restricted to explicitly enrolled, never-claimed orders; no successor generation, Local exclusion or frontend integration.',
-    'Historical protection races remain distinct from active-generation terminal close races.',
-    'Positive resolution limited to paid Cloud inventory cashier with original reserved identity.',
-    'Receipt test covers a pre-protection FIN01 operation, not a superseded dispatch generation.'
+    'Successor generation admission remains disabled. The local fence covers current-version Dexie writers only; it cannot fence a disconnected legacy PWA with a separate local database.',
+    'A missing Shadow row is not evidence that no Local sale occurred; protected ecommerce Shadow writes are rejected and the immutable Local receipt/outbox requires operator reconciliation.',
+    'Positive Cloud resolution is limited to the paid inventory cashier with its original reserved identity. Cloud credit and no-inventory ecommerce dispatch are not admitted by this protocol.',
+    'No superseded dispatch generation is created, so late callbacks from a successor generation remain untested and must remain rejected by the single-generation order fence.'
   ]
 };
 const record = (id, detail) => { evidence.cases[id] = detail; console.log(id + ' ' + JSON.stringify(detail)); };
@@ -159,6 +159,13 @@ const events = f => json("select jsonb_build_object(" +
   "'batchConsumed',(select count(*) from public.pos_sync_events where license_id="+q(tenant)+" and entity_id="+q(f.batch)+" and metadata->>'transition'='consumed'))::text");
 const rejectedWriter = expression => "do $guard$ declare detail text; begin perform " + expression +
   "; raise exception 'EXPECTED_FENCING_REJECTION'; exception when sqlstate 'P0001' then " +
+  "get stacked diagnostics detail=pg_exception_detail; " +
+  "if sqlerrm <> 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' or detail is distinct from 'POS_ECOM_FINANCIAL_REVIEW_PROTECTED_V1' then raise; end if; end; $guard$;";
+const rejectedShadowInsert = f => "do $guard$ declare detail text; begin " +
+  "insert into public.pos_sales(id,license_id,local_sale_id,source_mode,sales_channel,ecommerce_order_id,idempotency_key,metadata) values (" +
+  [q('ecom-review-shadow-blocked-' + f.label),q(tenant),q(f.draft),"'shadow'","'ecommerce'",q(f.id),q('ecom-review-shadow-key-' + f.label),
+    q(JSON.stringify({ origin: 'ecommerce', ecommerceOrderId: f.id })) + '::jsonb'].join(',') +
+  "); raise exception 'EXPECTED_FENCING_REJECTION'; exception when sqlstate 'P0001' then " +
   "get stacked diagnostics detail=pg_exception_detail; " +
   "if sqlerrm <> 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' or detail is distinct from 'POS_ECOM_FINANCIAL_REVIEW_PROTECTED_V1' then raise; end if; end; $guard$;";
 const hold = (app, action) => "begin; set local application_name=" + q(app) + ";" + action + ";select pg_sleep(6);commit;";
@@ -344,6 +351,11 @@ try {
   await sql(rejectedWriter(financial(reserved, false, 1).execute));
   assert.deepEqual(await counts(reserved), reservedEffects);
   record('legacy-v1', { status: 'PASS', exactGuardError: true, noFinancialEffects: true });
+  await sql(rejectedShadowInsert(reserved));
+  assert.equal(await sql("select count(*) from public.pos_sales where license_id="+q(tenant)+" and id="+q('ecom-review-shadow-blocked-'+reserved.label)), '0');
+  assert.deepEqual(await counts(reserved), reservedEffects);
+  record('protected-shadow-replication', { status: 'PASS', localEvidenceRemainsAuthoritative: true,
+    serverShadowWriteDenied: true, noFinancialOrInventoryEffects: true });
 
   // Use real, freshly authenticated admin terminals in the disposable clone.
   // The older staff fixture was not authorized for the ecommerce RPC; an
@@ -572,14 +584,15 @@ try {
   record('SQL-08',{status:'PARTIAL',scope:'pre-protection receipt and FIN01 replay after positive resolution',originalReceiptPreserved:true,noNewEffects:true});
   record('SQL-10',{status:'PASS',scope:'paid inventory Cloud cashier, original reserved attempt',concurrentPositiveResolution:true,wrongGenerationDenied:true,wrongHashDenied:true,wrongDeviceTenantDenied:true,terminalAlternateKeyDenied:true,terminalEvents});
 
-  // Use the actual reservation finalizer invoked by cron, not a recreated hold.
+  // Expire through the same batch lifecycle entry point invoked by cron; do
+  // not recreate a hold after the financial sale has already committed.
   const expiredOp=financial(expiredSale);
   const expiredReceipt=await json('select ('+expiredOp.execute+"->'payload')::text");
   assert.equal(expiredReceipt.success,true);
   const expiredProtection=await protect(expiredSale);
   assert.equal(expiredProtection.success,true);
   await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id="+q(expiredSale.id));
-  await sql("select private.ecommerce_finalize_order_stock_reservations("+q(expiredSale.id)+","+q(tenant)+",'expired',"+q('ecom-review-expiry:'+expiredSale.id)+")");
+  assert.equal(Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()')),1);
   const expiredBefore=await counts(expiredSale);
   const expiredOrder=await order(expiredSale);
   assert.equal(expiredOrder.stock_reservation_status,'expired');
@@ -589,13 +602,81 @@ try {
   assert.equal(expiredBefore.batch.stock,16);
   assert.ok(expiredBefore.reservations.every(r=>r.status==='expired'));
   const pending=await resolveCloud(expiredSale,expiredProtection.generation,expiredOp);
-  assertRejected(pending);
-  assert.equal(pending.code,'ECOMMERCE_POS_CLOUD_SALE_RECONCILIATION_REQUIRED');
-  assert.deepEqual(await counts(expiredSale),expiredBefore);
-  assert.deepEqual(await order(expiredSale),expiredOrder);
-  assert.deepEqual(await events(expiredSale),{conversion:0,productConsumed:0,batchConsumed:0});
+  assert.equal(pending.success,true,JSON.stringify(pending));
+  assert.equal(pending.state,'cloud_sale_confirmed');
+  assert.equal(pending.inventoryDisposition,'sale_effects_applied_reservation_expired');
+  const expiredAfter=await counts(expiredSale);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) assert.deepEqual(expiredAfter[field],expiredBefore[field],field);
+  assert.equal(expiredAfter.stock.stock,expiredBefore.stock.stock);
+  assert.equal(expiredAfter.batch.stock,expiredBefore.batch.stock);
+  assert.deepEqual(expiredAfter.reservations,expiredBefore.reservations);
+  const expiredTerminalOrder=await order(expiredSale);
+  assert.equal(expiredTerminalOrder.status,'converted_to_sale');
+  assert.equal(expiredTerminalOrder.pos_conversion_status,'completed');
+  assert.equal(expiredTerminalOrder.converted_sale_id,expiredSale.draft);
+  assert.equal(expiredTerminalOrder.stock_reservation_status,'expired');
+  assert.equal(expiredTerminalOrder.pos_financial_review.terminalResolution.inventoryDisposition,
+    'sale_effects_applied_reservation_expired');
+  assert.deepEqual(await events(expiredSale),{conversion:1,productConsumed:0,batchConsumed:0});
+  assert.equal((await resolveCloud(expiredSale,expiredProtection.generation,expiredOp)).idempotent,true);
+  assert.deepEqual(await counts(expiredSale),expiredAfter);
+  assert.deepEqual(await order(expiredSale),expiredTerminalOrder);
   assert.deepEqual(await json('select ('+expiredOp.receipt+" #> '{payload,result}')::text"),expiredReceipt);
-  record('expired-reservation',{status:'PASS',salePreserved:true,reservationNotRecreated:true,terminalResolutionDenied:true});
+  record('expired-reservation',{status:'PASS',expiryLifecycle:'private.ecommerce_expire_abandoned_stock_reservations',salePreserved:true,
+    receiptPreserved:true,reservationNotRecreated:true,noDuplicateFinancialOrInventoryEffects:true,
+    terminalResolution:'cloud_sale_confirmed',inventoryDisposition:pending.inventoryDisposition,idempotentReplay:true});
+
+  // Reproduce the second real incident shape on a disposable order: accepted
+  // and prepared, claim and fulfillment hold both expired, conversion still
+  // idle, the old local attempt fails before FIN01, and its outcome remains
+  // unknown. Never run this against a historical production order.
+  const expiredIdle=await setup(fixture(17,'expired-idle-history'),'idle');
+  await expire(expiredIdle);
+  await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id="+q(expiredIdle.id));
+  assert.equal(Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()')),1);
+  const expiredIdleOrder=await order(expiredIdle);
+  assert.equal(expiredIdleOrder.status,'accepted');
+  assert.equal(expiredIdleOrder.pos_draft_status,'prepared');
+  assert.equal(expiredIdleOrder.pos_conversion_status,'idle');
+  assert.equal(expiredIdleOrder.stock_reservation_status,'expired');
+  assert.ok(expiredIdleOrder.pos_claim_expires_at && Date.parse(expiredIdleOrder.pos_claim_expires_at)<=Date.now());
+  const expiredIdleBefore=await counts(expiredIdle);
+  assert.equal(expiredIdleBefore.stock.committed,0);
+  assert.equal(expiredIdleBefore.batch.committed,0);
+  assert.ok(expiredIdleBefore.reservations.length>0);
+  assert.ok(expiredIdleBefore.reservations.every(r=>r.status==='expired'));
+  const incompleteAttempt=await begin(expiredIdle);
+  assert.equal(incompleteAttempt.success,false,JSON.stringify(incompleteAttempt));
+  const noFinance=await json("select jsonb_build_object("+
+    "'operations',(select count(*) from public.pos_financial_operations where license_id="+q(tenant)+" and (canonical_request #>> '{sale,id}'="+q(expiredIdle.draft)+" or idempotency_key="+q(expiredIdle.key)+")),"+
+    "'sales',(select count(*) from public.pos_sales where license_id="+q(tenant)+" and (id="+q(expiredIdle.draft)+" or local_sale_id="+q(expiredIdle.draft)+" or ecommerce_order_id="+q(expiredIdle.id)+")))::text");
+  assert.deepEqual(noFinance,{operations:0,sales:0});
+  const protectedIdleHistory=await protect(expiredIdle,A,null);
+  assert.equal(protectedIdleHistory.success,true,JSON.stringify(protectedIdleHistory));
+  assert.equal(protectedIdleHistory.financialMode,'unknown');
+  assert.equal(protectedIdleHistory.originalConversionAttemptId,null);
+  assert.deepEqual(await counts(expiredIdle),expiredIdleBefore);
+  const restoredReview=await readReview(expiredIdle);
+  assert.equal(restoredReview.protected,true);
+  assert.equal(restoredReview.generation,protectedIdleHistory.generation);
+  assert.equal(restoredReview.originalConversionAttemptId,null);
+  const beforeIndependent=await counts(expiredIdle);
+  const independentReplay=await sql(ordinary.replace(/^\\set ON_ERROR_STOP on\s*/m, '')
+    .replaceAll('lab-ordinary','ecom-review-expired-history-independent')
+    .replaceAll('synthetic ordinary product','ecom review expired history independent product')
+    .replaceAll('Synthetic ordinary product','Ecom review expired history independent product'));
+  assert.match(independentReplay,/PASS_ORDINARY_SALE_AND_REPLAY/);
+  const afterIndependent=await counts(expiredIdle);
+  assert.deepEqual(afterIndependent.stock,beforeIndependent.stock);
+  assert.deepEqual(afterIndependent.batch,beforeIndependent.batch);
+  assert.deepEqual(afterIndependent.reservations,beforeIndependent.reservations);
+  assert.equal((await order(expiredIdle)).pos_financial_review_generation,protectedIdleHistory.generation);
+  record('expired-claim-and-reservation-idle-incident',{status:'PASS',
+    lifecycle:'private.ecommerce_expire_abandoned_stock_reservations',claimExpired:true,reservationExpired:true,
+    conversionIdle:true,localAttemptIncomplete:true,noFin01OrSale:true,financialMode:'unknown',
+    originalAttemptNotFabricated:true,reservationPreserved:true,independentSaleReplay:true,
+    noEffectsOnProtectedOrder:true});
+
   // A new protocol must be explicitly enabled by the server, never by
   // client mode/version. No production enrollment exists in the migration.
   const freshClosed=await setup(fixture(7,'active-close-first'),'fresh');

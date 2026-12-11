@@ -130,6 +130,28 @@ export const isParkedEcommerceFinancialReview = order => {
     && order.ecommerceFinancialReviewState === 'review_protected');
 };
 
+// Local acquisition fence written before asking the server to protect an
+// uncertain legacy order. It is durable in SALES and blocks this client from
+// creating a Local sale while the remote result is pending or its local
+// projection is being repaired. It is not evidence that PostgreSQL protected
+// the order and never authorizes a checkout or a terminal resolution.
+export const isPendingEcommerceFinancialReviewFence = order => {
+  const fence = order?.ecommerceFinancialReviewFence;
+  return Boolean(order?.origin === 'ecommerce'
+    && fence?.version === 1
+    && fence.kind === 'historical_review_protection_pending'
+    && fence.state === 'server_protection_pending'
+    && samePresent(fence.orderId, order.id, `ecom-${order.ecommerceOrderId}`)
+    && samePresent(fence.ecommerceOrderId, order.ecommerceOrderId)
+    && samePresent(fence.licenseIdentity, order.ecommerceLicenseIdentity)
+    && present(fence.tenantOpaqueId) && present(fence.tenantDatabaseName)
+    && present(fence.actorKey) && present(fence.deviceRef)
+    && present(fence.createdAt)
+    && order.status === 'open'
+    && !order.ecommerceCloudAuthorityGeneration
+    && !order.ecommerceFinancialReviewGeneration);
+};
+
 // `createOrder()` keeps an empty, unsaved POS placeholder in the session.
 // It is usable as the next cart, but it must not consume the single
 // commercial-order slot while an ecommerce order is being prepared or a
@@ -155,7 +177,8 @@ export const isEmptyUncommittedCommercialCart = order => Boolean(
 
 export const isCommerciallyParkedCheckout = order => isCheckoutPendingReview(order)
   || isParkedCloudEcommerceReview(order)
-  || isParkedEcommerceFinancialReview(order);
+  || isParkedEcommerceFinancialReview(order)
+  || isPendingEcommerceFinancialReviewFence(order);
 export const countCommercialOrders = orders => Array.from(orders.values()).filter(order => (
   !isCommerciallyParkedCheckout(order) && !isEmptyUncommittedCommercialCart(order)
 )).length;
@@ -246,7 +269,8 @@ export const releaseCheckoutWithoutIntent = async ({ db, stores, orderId, attemp
 export const bindCheckoutFinancialIntent = async ({ sales, intent, binding, actorHandle }) => {
   actorHandle.assertCurrent('pos');
   const order = await sales.get(binding.orderId);
-  if (!ownsDurableCheckout(order, binding.attemptId, actorHandle)
+  if (order?.ecommerceFinancialReviewFence || order?.ecommerceFinancialReviewPersistencePending === true
+      || !ownsDurableCheckout(order, binding.attemptId, actorHandle)
       || intent.requestPayload?.sale?.local_sale_id !== binding.orderId
       || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) {
     throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
@@ -263,7 +287,8 @@ export const bindCheckoutFinancialIntent = async ({ sales, intent, binding, acto
 export const bindCloudEcommerceFinancialIntent = async ({ sales, intent, binding, actorHandle }) => {
   actorHandle.assertCurrent('pos');
   const order = await sales.get(binding.orderId);
-  if (!matchesCloudEcommerceIntent(order, intent, actorHandle)
+  if (order?.ecommerceFinancialReviewFence || order?.ecommerceFinancialReviewPersistencePending === true
+      || !matchesCloudEcommerceIntent(order, intent, actorHandle)
     || binding.attemptId !== order.checkoutAttemptId
     || order.ecommerceCloudAuthorityState !== 'cloud_preparing'
     || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) {

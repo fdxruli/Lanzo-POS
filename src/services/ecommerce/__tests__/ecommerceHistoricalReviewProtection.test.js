@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   state: null,
+  durableRow: null,
   get: vi.fn(),
   update: vi.fn(),
   put: vi.fn(),
@@ -84,6 +85,12 @@ const createDurableOrder = (order) => ({
   status: 'open'
 });
 
+const persistDurableUpdate = async (id, updates) => {
+  if (mocks.durableRow?.id !== id) return 0;
+  mocks.durableRow = { ...mocks.durableRow, ...updates };
+  return 1;
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   const order = createOrder();
@@ -92,9 +99,17 @@ beforeEach(() => {
     currentOrderId: order.id,
     createOrder: mocks.createOrder
   };
-  mocks.get.mockResolvedValue(createDurableOrder(order));
-  mocks.update.mockResolvedValue(1);
-  mocks.put.mockResolvedValue(order.id);
+  mocks.durableRow = createDurableOrder(order);
+  mocks.get.mockImplementation(async (id) => mocks.durableRow?.id === id ? { ...mocks.durableRow } : null);
+  mocks.update.mockImplementation(async (id, updates) => {
+    if (mocks.durableRow?.id !== id) return 0;
+    mocks.durableRow = { ...mocks.durableRow, ...updates };
+    return 1;
+  });
+  mocks.put.mockImplementation(async (row) => {
+    mocks.durableRow = { ...row };
+    return row.id;
+  });
   mocks.createOrder.mockImplementation(() => {
     mocks.state = { ...mocks.state, currentOrderId: 'new-commercial-order' };
     return 'new-commercial-order';
@@ -125,6 +140,8 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
       ecommerceFinancialReviewGeneration: 'review-generation-1',
       ecommerceCheckoutGateStatus: 'blocked'
     }));
+    expect(mocks.durableRow.ecommerceFinancialReviewFence).toBeNull();
+    expect(mocks.durableRow.ecommerceFinancialReview).toMatchObject({ state: 'review_protected' });
     expect(mocks.state.activeOrders.get(order.id).ecommerceFinancialReview).toMatchObject({
       state: 'review_protected',
       financialMode: 'unknown',
@@ -134,9 +151,68 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
     expect(mocks.createOrder).toHaveBeenCalledTimes(1);
   });
 
+  it('acquires the durable Local fence before sending the protection request', async () => {
+    const order = mocks.state.activeOrders.get('ecom-order-1');
+    let finishRemote;
+    mocks.protectRemote.mockImplementation(() => new Promise(resolve => { finishRemote = resolve; }));
+
+    const pendingProtection = protectHistoricalEcommerceFinancialReview({ orderId: order.id });
+    await vi.waitFor(() => expect(mocks.protectRemote).toHaveBeenCalledTimes(1));
+
+    expect(mocks.durableRow).toMatchObject({
+      status: 'open',
+      isLockedForCheckout: true,
+      ecommerceFinancialReviewPersistencePending: true,
+      ecommerceFinancialReviewFence: {
+        kind: 'historical_review_protection_pending',
+        state: 'server_protection_pending',
+        orderId: order.id,
+        ecommerceOrderId: order.ecommerceOrderId,
+        licenseIdentity: 'license:test-license',
+        actorKey: 'admin:device-a',
+        deviceRef: 'device-a'
+      }
+    });
+    expect(mocks.durableRow.ecommerceFinancialReviewGeneration).toBeUndefined();
+
+    finishRemote({
+      success: true, orderId: order.ecommerceOrderId, generation: 'review-generation-1',
+      state: 'review_protected', financialMode: 'unknown', dispatchAuthorized: false,
+      terminalResolutionAuthorized: false
+    });
+    await expect(pendingProtection).resolves.toMatchObject({ success: true });
+  });
+
+  it('retains the durable fence when the server protection result is unresolved', async () => {
+    const order = mocks.state.activeOrders.get('ecom-order-1');
+    mocks.protectRemote.mockResolvedValue({ success: false, code: 'NETWORK_OUTCOME_UNKNOWN' });
+
+    const result = await protectHistoricalEcommerceFinancialReview({ orderId: order.id });
+
+    expect(result).toMatchObject({ success: false, code: 'NETWORK_OUTCOME_UNKNOWN' });
+    expect(mocks.durableRow.ecommerceFinancialReviewFence).toMatchObject({
+      state: 'server_protection_pending', orderId: order.id
+    });
+    expect(mocks.state.activeOrders.get(order.id)).toMatchObject({
+      isLockedForCheckout: true, ecommerceFinancialReviewPersistencePending: true
+    });
+    expect(mocks.createOrder).not.toHaveBeenCalled();
+  });
+
+  it('leaves an already bound FIN01 intent with its receipt recovery owner', async () => {
+    const order = mocks.state.activeOrders.get('ecom-order-1');
+    mocks.durableRow = { ...mocks.durableRow, checkoutFinancialIntentId: 'intent-existing' };
+
+    const result = await protectHistoricalEcommerceFinancialReview({ orderId: order.id });
+
+    expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_SALE_VERIFICATION_PENDING' });
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.protectRemote).not.toHaveBeenCalled();
+  });
+
   it('keeps the active in-memory order blocked if local durable persistence fails', async () => {
     const order = mocks.state.activeOrders.get('ecom-order-1');
-    mocks.update.mockResolvedValue(0);
+    mocks.update.mockImplementationOnce(persistDurableUpdate).mockImplementationOnce(async () => 0);
 
     const result = await protectHistoricalEcommerceFinancialReview({ orderId: order.id });
 
@@ -152,7 +228,8 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
 
   it('retries an idempotently protected order until local review state is durable', async () => {
     const order = mocks.state.activeOrders.get('ecom-order-1');
-    mocks.update.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    mocks.update.mockImplementationOnce(persistDurableUpdate).mockImplementationOnce(async () => 0)
+      .mockImplementationOnce(persistDurableUpdate).mockImplementationOnce(persistDurableUpdate);
     const first = await protectHistoricalEcommerceFinancialReview({ orderId: order.id });
     expect(first).toMatchObject({ success: false, protected: true });
 
@@ -167,7 +244,7 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
   it('retries a released server order without a cleared claim token', async () => {
     const order = createOrder({ ecommerceRemoteDraftStatus: 'released' });
     mocks.state = { ...mocks.state, activeOrders: new Map([[order.id, order]]) };
-    mocks.get.mockResolvedValue(createDurableOrder(order));
+    mocks.durableRow = createDurableOrder(order);
     mocks.protectRemote
       .mockResolvedValueOnce({ success: false, code: 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID' })
       .mockResolvedValueOnce({
@@ -236,7 +313,7 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
 
   it('keeps a rehydrated review blocked when its durable row cannot be updated', async () => {
     const order = mocks.state.activeOrders.get('ecom-order-1');
-    mocks.update.mockResolvedValue(0);
+    mocks.update.mockImplementationOnce(persistDurableUpdate).mockImplementationOnce(async () => 0);
     const financialReview = {
       orderId: order.ecommerceOrderId, ecommerceOrderId: order.ecommerceOrderId,
       generation: 'server-review-generation', state: 'review_protected', financialMode: 'unknown',

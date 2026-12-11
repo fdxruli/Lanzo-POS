@@ -6,6 +6,7 @@ import {
   checkoutAttemptFields,
   countCommercialOrders,
   isParkedEcommerceFinancialReview,
+  isPendingEcommerceFinancialReviewFence,
   preferredCommercialOrderId,
   releaseCheckoutWithoutIntent
 } from '../checkoutAttemptRecovery';
@@ -58,6 +59,26 @@ describe('durable checkout recovery transaction', () => {
     expect(preferredCommercialOrderId(orders)).toBe('commercial');
     expect(preferredCommercialOrderId(new Map([[review.id, review]]))).toBeNull();
     expect(isParkedEcommerceFinancialReview({ ...review, ecommerceFinancialReviewGeneration: 'other' })).toBe(false);
+  });
+
+  it('parks a pending historical protection fence without treating it as server proof', () => {
+    const pending = {
+      id: 'ecom-order-209', origin: 'ecommerce', ecommerceOrderId: 'order-209',
+      ecommerceLicenseIdentity: 'license-a', status: 'open', isLockedForCheckout: true,
+      ecommerceFinancialReviewPersistencePending: true,
+      ecommerceFinancialReviewFence: {
+        version: 1, kind: 'historical_review_protection_pending', state: 'server_protection_pending',
+        orderId: 'ecom-order-209', ecommerceOrderId: 'order-209', licenseIdentity: 'license-a',
+        actorKey: 'admin:a', deviceRef: 'device-a', tenantOpaqueId: 'tenant-a',
+        tenantDatabaseName: 'tenant-a-db', createdAt: '2026-12-10T12:00:00Z'
+      }
+    };
+    const orders = new Map([[pending.id, pending], ['commercial', { id: 'commercial' }]]);
+
+    expect(isPendingEcommerceFinancialReviewFence(pending)).toBe(true);
+    expect(isParkedEcommerceFinancialReview(pending)).toBe(false);
+    expect(countCommercialOrders(orders)).toBe(1);
+    expect(preferredCommercialOrderId(orders)).toBe('commercial');
   });
 
   it('keeps an empty generated POS cart available without charging it a commercial slot', () => {

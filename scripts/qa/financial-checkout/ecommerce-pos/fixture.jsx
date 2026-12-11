@@ -218,6 +218,7 @@ const safeOrder = (order) => order ? ({
   ecommerceFinancialReviewGeneration: order.ecommerceFinancialReviewGeneration || null,
   ecommerceFinancialReviewState: order.ecommerceFinancialReviewState || null,
   ecommerceFinancialReview: order.ecommerceFinancialReview || null,
+  ecommerceFinancialReviewFence: order.ecommerceFinancialReviewFence || null,
   ecommerceFinancialReviewPersistencePending: order.ecommerceFinancialReviewPersistencePending === true
 }) : null;
 

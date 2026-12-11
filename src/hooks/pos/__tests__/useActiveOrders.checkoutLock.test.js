@@ -130,6 +130,54 @@ beforeEach(() => {
 });
 
 describe('useActiveOrders checkout lock persistence', () => {
+  it('blocks direct save and close writers when the durable ecommerce review fence is present', async () => {
+    const activeOrder = { ...dbState.sales.get('order-a'), isSaved: true };
+    const protectedRow = {
+      ...dbState.sales.get('order-a'), origin: 'ecommerce', ecommerceOrderId: 'remote-order-a',
+      ecommerceLicenseIdentity: 'license-a', isLockedForCheckout: true,
+      ecommerceFinancialReviewPersistencePending: true,
+      ecommerceFinancialReviewFence: {
+        version: 1, kind: 'historical_review_protection_pending', state: 'server_protection_pending',
+        orderId: 'order-a', ecommerceOrderId: 'remote-order-a', licenseIdentity: 'license-a',
+        actorKey: 'admin:device-a', deviceRef: 'device-a', tenantOpaqueId: 'tenant-a',
+        tenantDatabaseName: 'tenant-a-db', createdAt: '2026-12-10T12:00:00.000Z'
+      }
+    };
+    dbState.sales.set(activeOrder.id, protectedRow);
+    useActiveOrders.setState({ activeOrders: new Map([[activeOrder.id, activeOrder]]), currentOrderId: activeOrder.id });
+
+    await expect(useActiveOrders.getState().saveOrderAsOpen(activeOrder.id, activeOrder)).resolves.toMatchObject({
+      success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
+    });
+    await expect(useActiveOrders.getState().closeOrder(activeOrder.id, { paymentMethod: 'cash' }))
+      .rejects.toThrow('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+    expect(dbState.sales.get(activeOrder.id)).toEqual(protectedRow);
+  });
+
+  it('does not release a saved reservation when the durable ecommerce review fence races pause cleanup', async () => {
+    const activeOrder = { ...dbState.sales.get('order-a'), origin: 'ecommerce', items: [] };
+    const protectedRow = {
+      ...dbState.sales.get('order-a'), origin: 'ecommerce', ecommerceOrderId: 'remote-order-a',
+      ecommerceLicenseIdentity: 'license-a', isLockedForCheckout: true,
+      items: [{ id: 'product-1', quantity: 1, inventoryReservation: { source: 'table' } }],
+      ecommerceFinancialReviewPersistencePending: true,
+      ecommerceFinancialReviewFence: {
+        version: 1, kind: 'historical_review_protection_pending', state: 'server_protection_pending',
+        orderId: 'order-a', ecommerceOrderId: 'remote-order-a', licenseIdentity: 'license-a',
+        actorKey: 'admin:device-a', deviceRef: 'device-a', tenantOpaqueId: 'tenant-a',
+        tenantDatabaseName: 'tenant-a-db', createdAt: '2026-12-10T12:00:00.000Z'
+      }
+    };
+    dbState.sales.set(activeOrder.id, protectedRow);
+    useActiveOrders.setState({ activeOrders: new Map([[activeOrder.id, activeOrder]]), currentOrderId: activeOrder.id });
+
+    await expect(useActiveOrders.getState().pauseOrder(activeOrder.id)).resolves.toMatchObject({
+      success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
+    });
+
+    expect(dbState.sales.get(activeOrder.id)).toEqual(protectedRow);
+  });
+
   it.each(['loadOpenOrder', 'loadOrdersFromDB'])(
     '%s derives protection from the durable draft even when the lock flag is missing',
     async (load) => {

@@ -923,8 +923,14 @@ export const salesRepository = {
                 if (existing?.ecommerceCloudAuthorityGeneration || existing?.checkoutEcommerceReview
                     || existing?.ecommerceFinancialReviewGeneration
                     || existing?.ecommerceFinancialReview?.state === 'review_protected'
+                    || existing?.ecommerceFinancialReviewFence
+                    || existing?.ecommerceFinancialReviewPersistencePending === true
                     || existing?.checkoutFinancialIntentId || existing?.checkoutFinancialIdempotencyKey) {
-                    throw new Error('CHECKOUT_FINANCIAL_PENDING');
+                    throw new Error(existing?.ecommerceFinancialReviewFence
+                        || existing?.ecommerceFinancialReviewPersistencePending === true
+                        || existing?.ecommerceFinancialReview?.state === 'review_protected'
+                        || existing?.ecommerceFinancialReviewGeneration
+                        ? 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' : 'CHECKOUT_FINANCIAL_PENDING');
                 }
                 if (sale.localCommitBinding && existing?.checkoutActorKey &&
                     existing.checkoutActorKey !== sale.localCommitBinding.actorKey) {

@@ -12,7 +12,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { getEcommerceCheckoutInitiation } from '../../hooks/pos/ecommerceCheckoutInitiationSingleFlight';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
-import { isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, preferredCommercialOrderId } from '../../services/financial/checkoutAttemptRecovery';
+import { isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, preferredCommercialOrderId } from '../../services/financial/checkoutAttemptRecovery';
 import {
   ECOMMERCE_CONVERSION_STATUS,
   ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION
@@ -169,7 +169,7 @@ const getOperationalStatusCopy = (order = {}) => (
 const hasVerifiedRemoteState = (order = {}) => Boolean(order.ecommerceRemoteStateVerifiedAt);
 
 const hasLostRemoteClaim = (order = {}) => {
-  if (isParkedEcommerceFinancialReview(order)) return false;
+  if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) return false;
   if (order.ecommerceCloudAuthorityGeneration) return false;
   if (!hasVerifiedRemoteState(order)) return false;
   if (['none', 'released'].includes(order.ecommerceRemoteDraftStatus)) return true;
@@ -208,7 +208,8 @@ const getDraftExitState = ({
   isPaymentModalOpen = false
 } = {}) => {
   if (order.ecommerceCloudAuthorityGeneration) return { claimLost: false, financialReviewProtected: false, canProtectReview: false, canRelease: false };
-  const financialReviewProtected = isParkedEcommerceFinancialReview(order);
+  const financialReviewProtected = isParkedEcommerceFinancialReview(order)
+    || isPendingEcommerceFinancialReviewFence(order);
   const claimLost = hasLostRemoteClaim(order);
   const hasCreatedSale = Boolean(
     order.ecommerceRemoteConvertedSaleId
@@ -254,6 +255,9 @@ const getBlockedMessage = (order = {}, {
   }
   if (isParkedEcommerceFinancialReview(order)) {
     return 'El resultado financiero histórico sigue siendo desconocido. El pedido está protegido; no vuelvas a cobrarlo.';
+  }
+  if (isPendingEcommerceFinancialReviewFence(order)) {
+    return 'La protección financiera de este pedido aún se está verificando. El bloqueo local durable impide iniciar otro cobro en este dispositivo.';
   }
   if (order.ecommerceInventoryStatus !== 'ready') {
     return order.ecommerceInventoryError?.message || 'Resuelve el inventario antes de cobrar.';
@@ -782,7 +786,7 @@ export default function EcommercePosConversionPanel({
       const { protectHistoricalEcommerceFinancialReview } = await import('../../services/ecommerce/ecommerceHistoricalReviewProtection');
       const result = await protectHistoricalEcommerceFinancialReview({ orderId });
       if (!result.success) {
-        showMessageModal('El servidor conserva la protección, pero la copia local aún no está guardada. No continúes este pedido ni actualices la aplicación.', null, { type: 'warning' });
+        showMessageModal('No se confirmó la protección financiera en el servidor. Este dispositivo conserva la valla local durable para impedir otro cobro en este pedido; vuelve a intentar la verificación. Las ventas independientes siguen disponibles.', null, { type: 'warning' });
         return;
       }
       showMessageModal('La protección financiera incierta quedó guardada localmente. Puedes continuar en otra orden comercial.', null, { type: 'success' });
@@ -792,10 +796,6 @@ export default function EcommercePosConversionPanel({
   };
 
   const handleContinueCommercially = () => {
-    if (order?.ecommerceFinancialReviewPersistencePending === true) {
-      showMessageModal('Guarda la protección local antes de cambiar de orden o continuar con otra venta.', null, { type: 'warning' });
-      return;
-    }
     const state = useActiveOrders.getState();
     const commercialOrderId = preferredCommercialOrderId(state.activeOrders);
     if (commercialOrderId) {
@@ -938,9 +938,11 @@ export default function EcommercePosConversionPanel({
         <div className="ecommerce-conversion-panel__pending" role="status">
           <p>
             <ShieldAlert size={18} aria-hidden="true" />
-            <span>{order.ecommerceFinancialReviewPersistencePending === true
-              ? 'El servidor protegió la revisión, pero la copia local aún no quedó guardada. No cambies de orden ni actualices la aplicación hasta completar el guardado.'
-              : 'Resultado financiero desconocido. La revisión permanece protegida y apartada; no se liberó ninguna reserva ni se habilitará otro cobro.'}</span>
+            <span>{isPendingEcommerceFinancialReviewFence(order)
+              ? 'La revisión está apartada mientras se confirma su protección financiera. El bloqueo local durable impide otro cobro de este pedido; puedes continuar en una venta independiente.'
+              : order.ecommerceFinancialReviewPersistencePending === true
+                ? 'El servidor protegió la revisión, pero la copia local aún no quedó confirmada. El pedido conserva su valla local y sigue apartado.'
+                : 'Resultado financiero desconocido. La revisión permanece protegida y apartada; no se liberó ninguna reserva ni se habilitará otro cobro.'}</span>
           </p>
           <div className="ecommerce-conversion-panel__actions">
             {order.ecommerceFinancialReviewPersistencePending === true && (
@@ -953,10 +955,11 @@ export default function EcommercePosConversionPanel({
                 {draftAction === 'persist_review'
                   ? <LoaderCircle className="ecommerce-conversion-panel__spinner" size={18} aria-hidden="true" />
                   : <RefreshCw size={18} aria-hidden="true" />}
-                <span>{draftAction === 'persist_review' ? 'Guardando protección…' : 'Reintentar guardado local'}</span>
+                <span>{draftAction === 'persist_review' ? 'Verificando protección…' : isPendingEcommerceFinancialReviewFence(order)
+                  ? 'Reintentar protección financiera' : 'Reintentar guardado local'}</span>
               </button>
             )}
-            <button
+            {isParkedEcommerceFinancialReview(order) && <button
               type="button"
               className="ecommerce-conversion-panel__button ecommerce-conversion-panel__button--primary"
               onClick={handleInspectHistoricalReview}
@@ -966,12 +969,10 @@ export default function EcommercePosConversionPanel({
                 ? <LoaderCircle className="ecommerce-conversion-panel__spinner" size={18} aria-hidden="true" />
                 : <RefreshCw size={18} aria-hidden="true" />}
               <span>{draftAction === 'inspect_review' ? 'Consultando FIN01…' : 'Consultar estado financiero'}</span>
+            </button>}
+            <button type="button" className="ecommerce-conversion-panel__button" onClick={handleContinueCommercially}>
+              Continuar en carrito comercial
             </button>
-            {order.ecommerceFinancialReviewPersistencePending !== true && (
-              <button type="button" className="ecommerce-conversion-panel__button" onClick={handleContinueCommercially}>
-                Continuar en carrito comercial
-              </button>
-            )}
             {financialInspection && (
               <p className="ecommerce-conversion-panel__message" role="status">
                 <ShieldAlert size={17} aria-hidden="true" />

@@ -301,6 +301,35 @@ describe('immutable Shadow messages', () => {
     expect(mocks.markFailed).not.toHaveBeenCalled();
   });
 
+  it('holds a Local Shadow message for review when the server protects its ecommerce order', async () => {
+    const original = {
+      sale: {
+        id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a',
+        ecommerce_order_id: 'order-a', metadata: { originDeviceRef: 'device-a', ecommerceOrderId: 'order-a' }
+      },
+      items: [{ id: 'line-original', quantity: 1 }],
+      payments: [{ id: 'payment-original', amount: 100 }],
+      idempotencyKey: 'shadow-key-a'
+    };
+    setOperation(original);
+    mocks.mapShadowPayload.mockReturnValue(original);
+    mocks.upsertSaleShadow.mockRejectedValue(Object.assign(
+      new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'),
+      { code: 'P0001', details: 'POS_ECOM_FINANCIAL_REVIEW_PROTECTED_V1' }
+    ));
+
+    const result = await salesCloudShadowService.syncSaleShadowAfterLocalCommit(sale());
+
+    expect(result).toMatchObject({
+      success: false, pending: true, blocked: true, reason: 'SHADOW_ECOMMERCE_REVIEW_REQUIRED'
+    });
+    expect(mocks.markConflict).toHaveBeenCalledWith('shadow-key-a', expect.objectContaining({
+      code: 'SHADOW_ECOMMERCE_REVIEW_REQUIRED', serverCode: 'P0001'
+    }), expect.objectContaining({ licenseKey: 'license-a' }));
+    expect(mocks.markFailed).not.toHaveBeenCalled();
+    expect(mocks.completeShadowClaim).not.toHaveBeenCalled();
+  });
+
   it('does not send an old pending sale snapshot after a local cancellation', async () => {
     const original = {
       sale: { id: 'sale-a', status: 'closed', total: 100, origin_actor_key: 'admin:actor-a', metadata: { originDeviceRef: 'device-a' } },

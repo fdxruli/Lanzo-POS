@@ -374,7 +374,9 @@ export const processSaleCore = async ({
         if (activeOrderId) {
             persistedOrder = await loadData(STORES.SALES, activeOrderId);
             if (persistedOrder?.ecommerceFinancialReviewGeneration
-                || persistedOrder?.ecommerceFinancialReview?.state === 'review_protected') {
+                || persistedOrder?.ecommerceFinancialReview?.state === 'review_protected'
+                || persistedOrder?.ecommerceFinancialReviewFence
+                || persistedOrder?.ecommerceFinancialReviewPersistencePending === true) {
                 return withFinancialFailure({
                     success: false,
                     code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
