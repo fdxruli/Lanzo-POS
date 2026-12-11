@@ -2,6 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import CajaHistoryList from '../CajaHistoryList';
 
 afterEach(() => {
@@ -387,6 +388,52 @@ describe('CajaHistoryList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ver vista local' }));
     expect(screen.getByText('Local')).toBeVisible();
     expect(sessionStorage.getItem('lanzo:caja-history-source:v1')).toBeNull();
+  });
+
+  it('restores the Cloud history preference after navigating away and returning with the same verified scope', async () => {
+    const scope = JSON.stringify(['license-a', 'admin', 'admin:a', 'actor-a']);
+    const readCashHistory = vi.fn().mockResolvedValue({
+      success: true,
+      cashSessions: [{ ...baseSession, id: 'cloud-cut', responsable_apertura: 'Cloud' }]
+    });
+    function CajaRoute() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <CajaHistoryList
+            historial={[{ ...baseSession, id: 'local-cut', responsable_apertura: 'Local' }]}
+            isCloudCash
+            readCashHistory={readCashHistory}
+            historyPreferenceScope={scope}
+          />
+          <button type="button" onClick={() => navigate('/configuracion')}>Abrir Configuración</button>
+        </>
+      );
+    }
+    function SettingsRoute() {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate('/caja')}>Volver a Caja</button>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/caja']}>
+        <Routes>
+          <Route path="/caja" element={<CajaRoute />} />
+          <Route path="/configuracion" element={<SettingsRoute />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByText('Cloud')).toBeVisible();
+    expect(readCashHistory).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir Configuración' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Volver a Caja' }));
+
+    expect(await screen.findByText('Cloud')).toBeVisible();
+    expect(readCashHistory).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('status')).toHaveTextContent('Consulta Cloud completa y vigente');
+    expect(sessionStorage.getItem('lanzo:caja-history-source:v1')).not.toContain('cloud-cut');
   });
 
   it('does not restore a Cloud source preference for a different actor scope', async () => {
