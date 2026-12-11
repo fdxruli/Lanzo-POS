@@ -23,8 +23,28 @@ const warnUnavailableOffline = (surfaceName) => {
  * asset take down the Local shell. Optional resource failures degrade to an
  * empty surface; required routes continue through their normal error boundary.
  */
-export function createOptionalAdminLazy(importer, { surfaceName = 'Optional admin surface' } = {}) {
+export function createOptionalAdminLazy(importer, {
+  surfaceName = 'Optional admin surface',
+  onAvailabilityChange
+} = {}) {
+  const reportAvailability = (availability) => {
+    try {
+      onAvailabilityChange?.(availability);
+    } catch {
+      // Optional surface reporting must never affect application startup.
+    }
+  };
+
+  const unavailableModule = () => {
+    reportAvailability('unavailable');
+    return EMPTY_OPTIONAL_MODULE;
+  };
+
   return lazy(async () => {
+    // Let React commit the Suspense fallback before notifying shell subscribers.
+    await Promise.resolve();
+    reportAvailability('loading');
+
     try {
       await prepareAdminLazyRoute();
     } catch {
@@ -33,13 +53,15 @@ export function createOptionalAdminLazy(importer, { surfaceName = 'Optional admi
     }
 
     try {
-      return await importer();
+      const module = await importer();
+      reportAvailability('available');
+      return module;
     } catch (error) {
       if (!isRecoverableAdminStartupError(error)) throw error;
 
       if (isBrowserOffline()) {
         warnUnavailableOffline(surfaceName);
-        return EMPTY_OPTIONAL_MODULE;
+        return unavailableModule();
       }
 
       let recoveryResult;
@@ -47,7 +69,7 @@ export function createOptionalAdminLazy(importer, { surfaceName = 'Optional admi
         recoveryResult = await recoverAdminLazyRoute({ error });
       } catch {
         Logger.warn(`[${surfaceName}] Falló la recuperación de un recurso opcional.`);
-        return EMPTY_OPTIONAL_MODULE;
+        return unavailableModule();
       }
 
       if (recoveryResult?.status === 'reloading') {
@@ -56,11 +78,11 @@ export function createOptionalAdminLazy(importer, { surfaceName = 'Optional admi
 
       if (recoveryResult?.status === 'offline' || isBrowserOffline()) {
         warnUnavailableOffline(surfaceName);
-        return EMPTY_OPTIONAL_MODULE;
+        return unavailableModule();
       }
 
       Logger.warn(`[${surfaceName}] No se pudo recuperar el recurso opcional.`);
-      return EMPTY_OPTIONAL_MODULE;
+      return unavailableModule();
     }
   });
 }

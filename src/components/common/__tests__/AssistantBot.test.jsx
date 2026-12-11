@@ -9,6 +9,12 @@ import { getBotScreen } from '../../../config/botKnowledge';
 import * as engine from '../../../utils/botIntelligence';
 import { GLOBAL_ALERT } from '../../../config/botContext';
 import { BotScreenProvider, usePublishBotScreen } from '../../../hooks/useBotScreenContext';
+import {
+  closeGlobalShellTools,
+  createGlobalShellToolContext,
+  GLOBAL_SHELL_TOOLS,
+  requestGlobalShellTool
+} from '../globalShellTools';
 
 const mocks = vi.hoisted(() => ({ role: 'admin', allowed: true }));
 vi.mock('../../../hooks/pos/useActiveOrders', () => ({ useActiveOrders: (fn) => fn({ activeOrders: new Map() }) }));
@@ -36,14 +42,14 @@ class TestWorker {
   }
 }
 beforeEach(() => { workerCreations = 0; workerInstances = []; vi.stubGlobal('Worker', TestWorker); mocks.role = 'admin'; mocks.allowed = true; Element.prototype.scrollIntoView = vi.fn(); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); closeGlobalShellTools(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('AssistantBot question path', () => {
-  it('uses the floating launcher as the only normal close and restores focus after Escape', async () => {
+  it('opens with its launcher, offers a header close, and restores focus after Escape', async () => {
     vi.stubGlobal('requestAnimationFrame', callback => setTimeout(callback, 0));
     mount(); openBot();
     expect(screen.getByRole('heading', { name: 'Lanzó Bot' })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Cerrar asistente' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cerrar asistente' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Cerrar Lanzó Bot' })).toBeVisible();
     const panel = screen.getByRole('region', { name: 'Lanzó Bot' });
     fireEvent.keyDown(panel, { key: 'Escape', code: 'Escape' });
@@ -58,7 +64,7 @@ describe('AssistantBot question path', () => {
     await waitFor(() => expect(workerInstances[1].terminated).toBe(true));
   });
 
-  it('offers a temporary header close only when the Android visual viewport indicates keyboard', async () => {
+  it('keeps a header close while adapting to the Android visual viewport keyboard', async () => {
     vi.stubGlobal('requestAnimationFrame', callback => setTimeout(callback, 0));
     vi.stubGlobal('innerHeight', 844);
     const handlers = new Map();
@@ -70,7 +76,7 @@ describe('AssistantBot question path', () => {
     vi.stubGlobal('visualViewport', viewport);
     mount('/productos?tab=batches'); openBot();
     expect(await screen.findByText('Productos e inventario · Gestionar lotes')).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Cerrar asistente' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cerrar asistente' })).toBeVisible();
     act(() => { viewport.height = 480; handlers.get('resize')(); });
     expect(document.querySelector('.lanzo-bot-container')).toHaveClass('keyboard-open');
     expect(document.querySelector('.lanzo-bot-container').style.getPropertyValue('--bot-keyboard-inset')).toBe('364px');
@@ -78,7 +84,7 @@ describe('AssistantBot question path', () => {
     expect(screen.getByRole('textbox', { name: 'Pregunta para el asistente' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Enviar pregunta' })).toBeInTheDocument();
     act(() => { viewport.height = 844; handlers.get('resize')(); });
-    expect(screen.queryByRole('button', { name: 'Cerrar asistente' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cerrar asistente' })).toBeVisible();
     act(() => { viewport.height = 480; handlers.get('resize')(); });
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar asistente' }));
     expect(screen.getByRole('button', { name: 'Abrir Lanzó Bot' })).toBeVisible();
@@ -90,7 +96,7 @@ describe('AssistantBot question path', () => {
     const context = await screen.findByText('Productos e inventario · Gestionar lotes');
     expect(context).toHaveAttribute('title', 'Productos e inventario · Gestionar lotes');
     expect(context).toHaveClass('bot-subtitle');
-    expect(screen.queryByRole('button', { name: 'Cerrar asistente' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cerrar asistente' })).toBeVisible();
   });
 
   it('keeps the legacy close for a dismissible global notice without a floating launcher', () => {
@@ -161,6 +167,56 @@ describe('AssistantBot question path', () => {
   });
   it('does not create a worker for the closed launcher', () => {
     mount(); expect(screen.getByRole('button', { name: 'Abrir Lanzó Bot' })).toBeVisible(); expect(workerCreations).toBe(0);
+  });
+
+  it('opens from the shared shell action without mounting a second floating launcher', async () => {
+    vi.stubGlobal('requestAnimationFrame', callback => setTimeout(callback, 0));
+    render(<MemoryRouter><AssistantBot showLauncher={false} /></MemoryRouter>);
+    expect(screen.queryByRole('button', { name: 'Abrir Lanzó Bot' })).not.toBeInTheDocument();
+    expect(document.querySelector('.lanzo-bot-container')).not.toBeInTheDocument();
+
+    act(() => requestGlobalShellTool(
+      GLOBAL_SHELL_TOOLS.assistant,
+      createGlobalShellToolContext({ generation: 1, actorType: 'admin' }, '/', '')
+    ));
+
+    expect(await screen.findByRole('region', { name: 'Lanzó Bot' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Cerrar asistente' })).toBeVisible();
+  });
+
+  it('consumes an assistant request created before the component mounts', async () => {
+    vi.stubGlobal('requestAnimationFrame', callback => setTimeout(callback, 0));
+    const actor = { generation: 1, actorType: 'admin' };
+    act(() => requestGlobalShellTool(
+      GLOBAL_SHELL_TOOLS.assistant,
+      createGlobalShellToolContext(actor, '/', '')
+    ));
+
+    render(<MemoryRouter><AssistantBot showLauncher={false} /></MemoryRouter>);
+
+    expect(await screen.findByRole('region', { name: 'Lanzó Bot' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Cerrar asistente' })).toBeVisible();
+  });
+
+  it('focuses the opened panel and restores focus to a visible shell launcher on close', async () => {
+    vi.stubGlobal('requestAnimationFrame', callback => setTimeout(callback, 0));
+    const actor = { generation: 1, actorType: 'admin' };
+    render(
+      <MemoryRouter>
+        <button type="button" data-global-shell-tool={GLOBAL_SHELL_TOOLS.assistant}>Herramienta Lanzó Bot</button>
+        <AssistantBot showLauncher={false} />
+      </MemoryRouter>
+    );
+
+    act(() => requestGlobalShellTool(
+      GLOBAL_SHELL_TOOLS.assistant,
+      createGlobalShellToolContext(actor, '/', '')
+    ));
+
+    const panel = await screen.findByRole('region', { name: 'Lanzó Bot' });
+    await waitFor(() => expect(panel).toHaveFocus());
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar asistente' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Herramienta Lanzó Bot' })).toHaveFocus());
   });
 
   it('suggestion → worker client → visible response (transport fixture)', async () => {

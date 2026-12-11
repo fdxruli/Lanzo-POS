@@ -1396,9 +1396,9 @@
 .admin-cash-audit-comment { margin: .7rem 0; padding: .7rem; color: var(--text-dark); background: var(--light-background); border-radius: 8px; line-height: 1.5; overflow-wrap: anywhere; }
 .admin-cash-audit-choice, .admin-cash-audit-form, .admin-cash-audit-confirm { display: grid; gap: .75rem; }
 .admin-cash-audit-choice button { display: flex; align-items: center; gap: .5rem; min-height: 48px; padding: .75rem; background: var(--card-background-color); border: 1px solid var(--primary-color); border-radius: 8px; color: var(--text-dark); font-weight: 700; text-align: left; cursor: pointer; }
-.admin-cash-audit-form label { display: grid; gap: .35rem; color: var(--text-dark); font-weight: 700; }
-.admin-cash-audit-form label span { color: var(--error-color); font-size: .75rem; }
-.admin-cash-audit-form input, .admin-cash-audit-form select, .admin-cash-audit-form textarea { width: 100%; padding: .65rem; border: 1px solid var(--border-color); border-radius: 7px; background: var(--card-background-color); color: var(--text-dark); }
+.admin-cash-audit-form > label { display: grid; gap: .35rem; color: var(--text-dark); font-weight: 700; }
+.admin-cash-audit-form__required { color: var(--error-color); font-size: .75rem; }
+.admin-cash-audit-form > label > :is(input, select, textarea) { width: 100%; padding: .65rem; border: 1px solid var(--border-color); border-radius: 7px; background: var(--card-background-color); color: var(--text-dark); }
 .admin-cash-audit-difference { margin: 0; padding: .7rem; border-radius: 8px; background: var(--light-background); }
 .admin-cash-audit-details summary { cursor: pointer; color: var(--primary-color); font-weight: 700; }
 .admin-cash-audit-stream { max-height: 150px; overflow: auto; margin-top: .5rem; border-left: 2px solid var(--border-color); padding-left: .65rem; }

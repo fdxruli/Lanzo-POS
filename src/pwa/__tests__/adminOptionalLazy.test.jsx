@@ -2,9 +2,19 @@
 import { grantTestActor } from '../../services/auth/__tests__/actorAccessTestHarness';
 import React, { Suspense } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router-dom';
 import CommercialAIAgentsRoute from '../../components/ai/CommercialAIAgentsRoute';
+import {
+  closeGlobalShellTools,
+  consumeGlobalShellToolRequest,
+  createGlobalShellToolContext,
+  getGlobalShellToolsSnapshot,
+  GLOBAL_SHELL_TOOLS,
+  requestGlobalShellTool,
+  setGlobalShellAssistantAvailability,
+  subscribeGlobalShellTools
+} from '../../components/common/globalShellTools';
 
 const mocks = vi.hoisted(() => ({
   prepare: vi.fn(),
@@ -66,15 +76,35 @@ function TestLayout({ AssistantBot, showAssistantBot = true }) {
   );
 }
 
+function RequestAwareAssistant() {
+  const shellTools = React.useSyncExternalStore(
+    subscribeGlobalShellTools,
+    getGlobalShellToolsSnapshot,
+    getGlobalShellToolsSnapshot
+  );
+  const [open, setOpen] = React.useState(false);
+  React.useEffect(() => {
+    const request = shellTools.request;
+    if (request?.tool !== GLOBAL_SHELL_TOOLS.assistant) return;
+    setOpen(true);
+    consumeGlobalShellToolRequest(request.id, GLOBAL_SHELL_TOOLS.assistant);
+  }, [shellTools.request]);
+  return open ? <section role="region" aria-label="Lanzó Bot">AssistantBot</section> : null;
+}
+
 function renderLayout({
   importer,
   online = true,
   showAssistantBot = true,
+  onAvailabilityChange,
   route = <main data-testid="main-route">POS route</main>,
   initialPath = '/',
 }) {
   vi.stubGlobal('navigator', { onLine: online });
-  const AssistantBot = createOptionalAdminLazy(importer, { surfaceName: 'AssistantBot' });
+  const AssistantBot = createOptionalAdminLazy(importer, {
+    surfaceName: 'AssistantBot',
+    onAvailabilityChange
+  });
 
   return render(
     <GlobalErrorBoundary>
@@ -98,6 +128,8 @@ function renderLayout({
 
 describe('optional admin lazy surfaces', () => {
   beforeEach(() => {
+    closeGlobalShellTools();
+    setGlobalShellAssistantAvailability('available');
     mocks.prepare.mockReset().mockResolvedValue(undefined);
     mocks.recover.mockReset().mockResolvedValue({ status: 'preserved' });
     mocks.warn.mockReset();
@@ -112,6 +144,8 @@ describe('optional admin lazy surfaces', () => {
 
   afterEach(() => {
     cleanup();
+    closeGlobalShellTools();
+    setGlobalShellAssistantAvailability('available');
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -122,6 +156,55 @@ describe('optional admin lazy surfaces', () => {
     expect(await screen.findByTestId('assistant')).toBeInTheDocument();
     expect(screen.getByTestId('main-route')).toBeInTheDocument();
     expect(screen.queryByTestId('global-error')).not.toBeInTheDocument();
+  });
+
+  it('retains one opening request while the optional module is suspended, then consumes it after resolution', async () => {
+    let resolveImport;
+    const importer = vi.fn(() => new Promise((resolve) => { resolveImport = resolve; }));
+    const actor = mocks.actorSnapshot;
+    const context = createGlobalShellToolContext(actor, '/', '');
+
+    renderLayout({
+      importer,
+      onAvailabilityChange: setGlobalShellAssistantAvailability
+    });
+    expect(await screen.findByTestId('main-route')).toBeInTheDocument();
+    await waitFor(() => expect(importer).toHaveBeenCalledOnce());
+    expect(getGlobalShellToolsSnapshot().assistantAvailability).toBe('loading');
+
+    act(() => requestGlobalShellTool(GLOBAL_SHELL_TOOLS.assistant, context));
+    expect(getGlobalShellToolsSnapshot().request).toMatchObject({
+      tool: GLOBAL_SHELL_TOOLS.assistant,
+      ...context
+    });
+
+    await act(async () => resolveImport({ default: RequestAwareAssistant }));
+
+    expect(await screen.findByRole('region', { name: 'Lanzó Bot' })).toBeVisible();
+    expect(getGlobalShellToolsSnapshot().request).toBeNull();
+    expect(getGlobalShellToolsSnapshot().assistantAvailability).toBe('available');
+  });
+
+  it('reports an unavailable optional module and clears the pending request without reloading the app', async () => {
+    const context = createGlobalShellToolContext(mocks.actorSnapshot, '/', '');
+    const availability = vi.fn(setGlobalShellAssistantAvailability);
+    act(() => requestGlobalShellTool(GLOBAL_SHELL_TOOLS.assistant, context));
+
+    renderLayout({
+      importer: vi.fn().mockRejectedValue(new Error('Unable to preload CSS for /assets/AssistantBot-test.css')),
+      online: false,
+      onAvailabilityChange: availability
+    });
+
+    await waitFor(() => expect(getGlobalShellToolsSnapshot().assistantAvailability).toBe('unavailable'));
+    expect(getGlobalShellToolsSnapshot().request).toBeNull();
+    expect(getGlobalShellToolsSnapshot().feedback).toMatchObject({
+      kind: 'unavailable',
+      ...context
+    });
+    expect(availability).toHaveBeenCalledWith('loading');
+    expect(availability).toHaveBeenCalledWith('unavailable');
+    expect(screen.getByTestId('main-route')).toBeInTheDocument();
   });
 
   it('OFFLINE-LAZY-02 skips a missing AssistantBot CSS asset offline and keeps the route mounted', async () => {

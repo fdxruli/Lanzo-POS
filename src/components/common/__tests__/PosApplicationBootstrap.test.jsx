@@ -57,6 +57,11 @@ import {
 } from '../../../services/db/tenantRuntimeRouter';
 import { CURRENT_NATIVE_DATABASE_VERSION } from '../../../services/db/databaseSchema';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
+import {
+  createGlobalShellToolContext,
+  GLOBAL_SHELL_TOOLS,
+  requestGlobalShellTool
+} from '../globalShellTools';
 import { localTenantAccessController } from '../../../services/tenant/localTenantPolicy';
 import { readTenantRuntimeTrace, stopTenantRuntimeTrace } from '../../../services/diagnostics/tenantRuntimeTrace';
 
@@ -200,10 +205,35 @@ describe('PosApplicationBootstrap initial recovery shell', () => {
       });
 
       const actorGeneration = actorRuntimeController.getState().generation;
-      fireEvent.click(screen.getByLabelText('Diagnóstico de conexión'));
+      const diagnosticSummary = screen.getByLabelText('Diagnóstico de conexión');
+      fireEvent.click(diagnosticSummary);
+      act(() => vi.advanceTimersByTime(16));
+      expect(diagnosticSummary).toHaveFocus();
       fireEvent.click(screen.getByRole('button', { name: 'Iniciar captura' }));
       fireEvent.click(screen.getByRole('button', { name: 'Detener captura' }));
       expect(readTenantRuntimeTrace()).toEqual([]);
+      expect(document.querySelector('.tenant-runtime-trace')).toHaveProperty('open', true);
+      act(() => vi.advanceTimersByTime(16));
+      expect(diagnosticSummary).toHaveFocus();
+      fireEvent.keyDown(diagnosticSummary, { key: 'Escape', code: 'Escape' });
+      expect(document.querySelector('.tenant-runtime-trace')).toHaveProperty('open', false);
+      act(() => requestGlobalShellTool(
+        GLOBAL_SHELL_TOOLS.diagnostics,
+        createGlobalShellToolContext(actorRuntimeController.getState(), '/', '')
+      ));
+      expect(document.querySelector('.tenant-runtime-trace')).toHaveProperty('open', true);
+
+      const modal = document.createElement('div');
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      const modalAction = document.createElement('button');
+      modal.appendChild(modalAction);
+      document.body.appendChild(modal);
+      modalAction.focus();
+      fireEvent.keyDown(modalAction, { key: 'Escape', code: 'Escape' });
+      expect(document.querySelector('.tenant-runtime-trace')).toHaveProperty('open', true);
+      modal.remove();
+
       fireEvent.click(screen.getByRole('button', { name: 'Iniciar captura' }));
       expect(getActiveTenantRuntime()).toEqual(runtime);
       expect(getTenantRuntimeReadiness()).toEqual({ ready: true, runtime });

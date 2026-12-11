@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { X, Send, Sparkles, Lightbulb, ArrowUpRight, LayoutGrid, MessageCircle } from 'lucide-react';
 import { GLOBAL_ALERT, acknowledgeGlobalAlert } from '../../config/botContext';
@@ -12,9 +12,18 @@ import { isCloudPosSyncEnabled } from '../../services/sync/syncConstants';
 import { useBotAssistant } from '../../hooks/useBotAssistant';
 import { useBotScreenContext } from '../../hooks/useBotScreenContext';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
+import {
+  consumeGlobalShellToolRequest,
+  createGlobalShellToolContext,
+  focusGlobalShellLauncher,
+  focusGlobalShellSurface,
+  getGlobalShellToolsSnapshot,
+  GLOBAL_SHELL_TOOLS,
+  subscribeGlobalShellTools
+} from './globalShellTools';
 import './AssistantBot.css';
 
-const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppressed = false }) => {
+const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppressed = false, showLauncher = true }) => {
   const location = useLocation();
   const navigate = useNavigate();
   const actor = useActorRuntimeSnapshot();
@@ -37,6 +46,12 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const contextKey = `${location.pathname}${location.search}:${localTab}:${actor.generation}:${actor.tenant?.generation}:${actor.tenant?.opaqueId}:${enabled}`;
+  const shellToolContext = createGlobalShellToolContext(actor, location.pathname, location.search);
+  const shellTools = useSyncExternalStore(
+    subscribeGlobalShellTools,
+    getGlobalShellToolsSnapshot,
+    getGlobalShellToolsSnapshot
+  );
   const showAlert = globalAlertEligible && !dismissed;
   const motorEnabled = enabled && open && !showAlert && !isSuppressed;
   const { askBot, screen, error: workerError } = useBotAssistant(contextKey, motorEnabled, { pathname: location.pathname, search: location.search, tab: localTab, businessType, actorType: actor.actorType, cloud, online });
@@ -50,6 +65,37 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
   const launcherRef = useRef(null);
   const panelRef = useRef(null);
   const panelOpen = open || showAlert;
+  const closeRevision = useRef(shellTools.closeRevision);
+
+  const schedulePanelFocus = useCallback(
+    () => focusGlobalShellSurface(() => panelRef.current),
+    []
+  );
+
+  useEffect(() => {
+    if (closeRevision.current !== shellTools.closeRevision) {
+      closeRevision.current = shellTools.closeRevision;
+      pending.current = null;
+      setOpen(false);
+    }
+
+    const request = shellTools.request;
+    if (!request) return;
+    if (request.actorScopeKey !== shellToolContext.actorScopeKey
+      || request.routeKey !== shellToolContext.routeKey) {
+      return;
+    }
+
+    if (request.tool === GLOBAL_SHELL_TOOLS.assistant) {
+      if (enabled && !isSuppressed) {
+        if (panelOpen) schedulePanelFocus();
+        else setOpen(true);
+      }
+      consumeGlobalShellToolRequest(request.id, GLOBAL_SHELL_TOOLS.assistant);
+    } else if (request.tool === GLOBAL_SHELL_TOOLS.diagnostics) {
+      setOpen(false);
+    }
+  }, [shellTools.request, shellTools.closeRevision, shellToolContext.actorScopeKey, shellToolContext.routeKey, enabled, isSuppressed, panelOpen, schedulePanelFocus]);
 
   useEffect(() => {
     if (!motorEnabled) return;
@@ -73,8 +119,9 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
     if (history && !showResources) history.scrollTop = history.scrollHeight;
   }, [messages, busy, showResources]);
   useEffect(() => {
-    // Focus the panel without summoning the phone keyboard automatically.
-    if (panelOpen) panelRef.current?.focus();
+    if (!panelOpen) return;
+    // The menu restores its focus during close; focus the panel afterward without opening the phone keyboard.
+    focusGlobalShellSurface(() => panelRef.current);
   }, [panelOpen]);
 
   useEffect(() => {
@@ -103,7 +150,7 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
     }
     pending.current = null;
     setOpen(false);
-    requestAnimationFrame(() => launcherRef.current?.focus());
+    focusGlobalShellLauncher(GLOBAL_SHELL_TOOLS.assistant);
   };
   const send = useCallback(async (raw, { retry = false } = {}) => {
     const text = (raw ?? input).trim();
@@ -141,15 +188,15 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
     setOpen(false);
     navigate(action.path);
   };
-  if (isSuppressed || (!enabled && !showAlert)) return null;
+  if (isSuppressed || (!enabled && !showAlert) || (!panelOpen && !showLauncher)) return null;
   const suggestions = screen.guides.slice(0, 3);
   const quickActions = [...new Map((screen.actions || [])
     .filter(action => actionAllowed(action.path) && action.path !== location.pathname + location.search)
     .map(action => [action.path, action])).values()].slice(0, 4);
   return (
-    <div ref={containerRef} className={`lanzo-bot-container ${panelOpen ? 'open' : 'closed'} ${hasItems && location.pathname === '/' ? 'has-items' : ''} ${keyboardOpen && panelOpen ? 'keyboard-open' : ''} ${showAlert ? 'alert-active' : ''}`}>
+    <div ref={containerRef} className={`lanzo-bot-container ${panelOpen ? 'open' : 'closed'} ${showLauncher ? 'has-launcher' : ''} ${showLauncher && hasItems && location.pathname === '/' ? 'has-items' : ''} ${keyboardOpen && panelOpen ? 'keyboard-open' : ''} ${showAlert ? 'alert-active' : ''}`}>
       {panelOpen && (
-        <section id="lanzo-bot-panel" ref={panelRef} tabIndex={-1} className="lanzo-bot-card" role="region" aria-label="Lanzó Bot" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}>
+        <section id="lanzo-bot-panel" ref={panelRef} tabIndex={-1} className="lanzo-bot-card" role="region" aria-label="Lanzó Bot" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }}>
           <div className="bot-header">
             <div className="bot-heading">
               {showAlert ? (
@@ -162,14 +209,20 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
                 </div>
               )}
             </div>
-            {(showAlert || keyboardOpen) && (
-              <button type="button" className="close-btn" onClick={close} aria-label="Cerrar asistente" disabled={showAlert && (GLOBAL_ALERT.isDismissible === false || GLOBAL_ALERT.severity === 'critical')}><X size={20} aria-hidden="true" /></button>
-            )}
+            <button
+              type="button"
+              className="close-btn"
+              onClick={close}
+              aria-label="Cerrar asistente"
+              disabled={showAlert && (GLOBAL_ALERT.isDismissible === false || GLOBAL_ALERT.severity === 'critical')}
+            >
+              <X size={20} aria-hidden="true" />
+            </button>
           </div>
           <div className="bot-body">
             {showAlert ? <div className="alert-content">
               <p className="alert-text">{GLOBAL_ALERT.message}</p>
-              <button type="button" className="action-btn" onClick={() => { acknowledgeGlobalAlert(GLOBAL_ALERT); setDismissed(true); setOpen(false); }}>Entendido</button>
+              <button type="button" className="action-btn" onClick={() => { acknowledgeGlobalAlert(GLOBAL_ALERT); setDismissed(true); setOpen(false); focusGlobalShellLauncher(GLOBAL_SHELL_TOOLS.assistant); }}>Entendido</button>
               {actionAllowed(GLOBAL_ALERT.actionLink) && <button type="button" className="action-btn action-btn--secondary" onClick={() => { acknowledgeGlobalAlert(GLOBAL_ALERT); setDismissed(true); navigateAction({ path: GLOBAL_ALERT.actionLink }); }}>{GLOBAL_ALERT.actionLabel}</button>}
             </div> : <>
               <p className="chat-context-note">{businessLabel} · {cloud ? 'Nube' : 'Free / Local'} · {online ? 'Con conexión' : 'Sin conexión'}</p>
@@ -225,7 +278,7 @@ const AssistantBot = ({ enabled = true, globalAlertEligible = false, isSuppresse
           </div>
         </section>
       )}
-      {!showAlert && <button ref={launcherRef} type="button" className="lanzo-bot-fab" title={open ? 'Cerrar asistente' : 'Abrir asistente'} aria-label={open ? 'Cerrar Lanzó Bot' : 'Abrir Lanzó Bot'} aria-controls={panelOpen ? 'lanzo-bot-panel' : undefined} aria-expanded={panelOpen} onClick={() => open ? close() : setOpen(true)}>{open ? <X size={22} aria-hidden="true" /> : <img src="/boticon.svg" alt="" width="28" height="28" />}</button>}
+      {!showAlert && showLauncher && <button ref={launcherRef} data-global-shell-tool={GLOBAL_SHELL_TOOLS.assistant} type="button" className="lanzo-bot-fab" title={open ? 'Cerrar asistente' : 'Abrir asistente'} aria-label={open ? 'Cerrar Lanzó Bot' : 'Abrir Lanzó Bot'} aria-controls={panelOpen ? 'lanzo-bot-panel' : undefined} aria-expanded={panelOpen} onClick={() => open ? close() : setOpen(true)}>{open ? <X size={22} aria-hidden="true" /> : <img src="/boticon.svg" alt="" width="28" height="28" />}</button>}
     </div>
   );
 };

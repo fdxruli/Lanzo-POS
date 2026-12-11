@@ -6,6 +6,83 @@
   margin-bottom: var(--ui-space-lg);
 }
 
+.audit-modal__next-shift-fund {
+  min-width: 0;
+}
+
+.audit-modal__next-shift-fund .form-label {
+  margin-bottom: 0;
+}
+
+.audit-modal__field-help {
+  margin: 0;
+  color: var(--ui-text-muted, var(--text-light));
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.audit-modal__money-input {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 48px;
+  border: 1px solid var(--ui-border-control, var(--border-color));
+  border-radius: var(--ui-radius-sm, 8px);
+  background: var(--ui-bg-control, var(--card-background-color));
+  color: var(--text-dark);
+}
+
+.audit-modal__money-input:focus-within {
+  border-color: var(--ui-focus-color);
+  outline: 2px solid var(--ui-focus-color);
+  outline-offset: 2px;
+  background: var(--card-background-color);
+}
+
+.audit-modal__money-input > span {
+  flex: 0 0 auto;
+  padding-inline-start: 0.85rem;
+  color: var(--ui-text-muted, var(--text-light));
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+
+.audit-modal__money-input .audit-modal__money-input-control {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 0.65rem 0.85rem 0.65rem 0.4rem;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--text-dark);
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+  text-align: end;
+  box-shadow: none;
+}
+
+.audit-modal__money-input .audit-modal__money-input-control:focus,
+.audit-modal__money-input .audit-modal__money-input-control:focus-visible {
+  border: 0;
+  outline: 0;
+  outline-offset: 0;
+  box-shadow: none;
+}
+
+.audit-modal__money-input:has(input:disabled) {
+  background: var(--light-background);
+  opacity: 0.7;
+}
+
+.audit-modal__field-error {
+  margin: 0;
+  color: var(--error-color);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
 .audit-modal__context {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

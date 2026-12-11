@@ -21,6 +21,24 @@
     min-height: 0;
 }
 
+.global-shell-tool-feedback {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 12px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--card-background-color);
+    color: var(--text-color);
+    font-size: 0.875rem;
+}
+
+.global-shell-tool-feedback .ui-button {
+    min-height: 44px;
+}
+
 .business-timezone-notice {
     display: flex;
     flex: 0 0 auto;
