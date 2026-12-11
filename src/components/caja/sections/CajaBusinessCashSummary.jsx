@@ -1,5 +1,6 @@
 import { AlertTriangle, Building2, Clock3, UserRound, UsersRound } from 'lucide-react';
 import { Money } from '../../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import {
   buildBusinessCashSummary,
   getCashSessionAge,
@@ -10,7 +11,7 @@ import { getCashSessionAttentionDomId } from '../../../services/cash/cashSession
 import { areCashStationsEquivalent, isCanonicalCashStation, isLocalStationKey } from '../../../services/cash/cashStation';
 import { formatBusinessInstant } from '../../../utils/businessTime';
 
-const formatMoney = (value) => `$${Money.toNumber(value || 0).toFixed(2)}`;
+const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value || 0), 'Dato no disponible');
 
 const getResponsibleName = (session = {}) => (
   session.responsible_name ||
@@ -24,10 +25,13 @@ const getResponsibleName = (session = {}) => (
 const getOpenedAt = (session = {}) => session.opened_at || session.fecha_apertura;
 
 const formatOpenedAt = (value, timeZone) => {
-  if (!value) return 'Hora de apertura no disponible';
+  if (value === null || value === undefined || value === '') return 'Fecha de apertura no disponible';
+  const openedAt = Date.parse(value);
+  if (!Number.isFinite(openedAt)) return 'Fecha de apertura inválida';
+  if (openedAt > Date.now()) return 'Fecha de apertura inconsistente';
   const formatted = formatBusinessInstant(value, timeZone);
   return !formatted
-    ? 'Hora de apertura no disponible'
+    ? 'Fecha de apertura inválida'
     : formatted;
 };
 
@@ -69,6 +73,12 @@ const CajaBusinessCashSummary = ({
     && getStationIdentity(session)
     && areCashStationsEquivalent(getStationIdentity(session), activeStationId)
   )) || null;
+  const currentSessionId = cajaActual?.id || cajaActual?.cash_session_id || null;
+  const visibleSessions = currentStationSession
+    ? summary.sessions.filter((session) => String(session.id || session.cash_session_id) !== String(currentStationSession.id || currentStationSession.cash_session_id))
+    : summary.sessions;
+  const isMyCurrentSession = Boolean(currentSessionId && currentStationSession
+    && String(currentSessionId) === String(currentStationSession.id || currentStationSession.cash_session_id));
 
   return (
     <section className="caja-card business-cash-card" aria-labelledby="business-cash-title">
@@ -81,7 +91,7 @@ const CajaBusinessCashSummary = ({
           </div>
         </div>
         <span className="items-count">
-          {summary.openCount} {summary.openCount === 1 ? 'estación abierta' : 'estaciones abiertas'}
+          {summary.openCount} {summary.openCount === 1 ? 'turno abierto' : 'turnos abiertos'}
         </span>
       </div>
 
@@ -96,36 +106,33 @@ const CajaBusinessCashSummary = ({
       )}
 
       <div className="business-cash-current-station" role="status">
-        <strong>Esta estación</strong>
+        <strong>{isMyCurrentSession ? 'Mi turno' : 'Esta estación'}</strong>
         {currentStationSession ? (
           <p>
-            Turno abierto desde {formatOpenedAt(getOpenedAt(currentStationSession), businessTimezone)}.
+            {isMyCurrentSession ? 'Tu turno está abierto desde ' : 'Hay un turno abierto desde '}{formatOpenedAt(getOpenedAt(currentStationSession), businessTimezone)}.
             {' '}Efectivo esperado: {formatMoney(getExpectedCash(currentStationSession))}.
-            {' '}Nombre de estación: {getCashSessionStationLabel(currentStationSession)}.
+            {' '}Estación: {getCashSessionStationLabel(currentStationSession)}.
           </p>
         ) : activeStationVerified ? (
-          <p>No tienes turno abierto en esta estación. El nombre de estación no está disponible.</p>
+          <p>No hay turno abierto en esta estación.</p>
         ) : (
-          <p>Identidad de estación no verificada; no se puede confirmar el estado de un turno en esta estación.</p>
+          <p>No se pudo verificar la estación actual; no se puede confirmar si tiene turno abierto.</p>
         )}
       </div>
 
       <div className="business-cash-list" aria-label="Cajas abiertas por estación física">
-        <h3>Detalle por estación</h3>
-        {summary.sessions.map((session) => {
+        <h3>Otros turnos abiertos</h3>
+        {visibleSessions.map((session) => {
           const age = getCashSessionAge(getOpenedAt(session));
           const isStaff = isStaffCashSession(session);
           const type = isStaff ? 'Staff' : 'Admin';
           const sessionId = session.id || session.cash_session_id;
           const sessionStationId = getStationIdentity(session);
-          const belongsToCurrentStation = Boolean(
-            (cajaActual?.id || cajaActual?.cash_session_id)
-              && String(sessionId) === String(cajaActual.id || cajaActual.cash_session_id)
-            || activeStationId && sessionStationId && areCashStationsEquivalent(sessionStationId, activeStationId)
-          );
-          const stationRelationship = belongsToCurrentStation
-            ? 'Esta estación'
-            : activeStationVerified
+          const sameStation = Boolean(activeStationId && sessionStationId
+            && areCashStationsEquivalent(sessionStationId, activeStationId));
+          const stationRelationship = sameStation
+            ? 'Misma estación · otro turno'
+            : activeStationVerified && sessionStationId
               ? 'Otra estación'
               : 'Relación de estación no verificada';
           const isAttentionTarget = Boolean(attentionSessionId && String(sessionId) === String(attentionSessionId));
@@ -171,8 +178,10 @@ const CajaBusinessCashSummary = ({
             </article>
           );
         })}
-        {summary.openCount === 0 && (
-          <p className="business-cash-empty"><UsersRound size={17} aria-hidden="true" />No hay cajas abiertas en este momento.</p>
+        {visibleSessions.length === 0 && (
+          <p className="business-cash-empty"><UsersRound size={17} aria-hidden="true" />
+            {currentStationSession ? 'No hay otros turnos abiertos para mostrar.' : 'No hay turnos abiertos en este momento.'}
+          </p>
         )}
       </div>
     </section>

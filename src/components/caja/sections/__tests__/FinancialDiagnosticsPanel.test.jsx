@@ -198,13 +198,32 @@ describe('FinancialDiagnosticsPanel', () => {
     await screen.findByText('Venta de cajero');
     expect(screen.getByRole('button', { name: 'Consultar recibo' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Reintentar actualización local' })).toBeDisabled();
-    expect(screen.getByText('Requiere iniciar sesión con el actor de origen.')).toBeTruthy();
+    expect(screen.getAllByText('Inicia sesión con el actor de origen para habilitar esta acción.')).toHaveLength(2);
     expect(document.body.textContent).not.toContain('transient-only');
     expect(document.body.textContent).not.toContain('requestPayload');
     fireEvent.click(await screen.findByRole('button', { name: 'Solicitar soporte' }));
     expect(await screen.findByText(`El servidor confirmó la recepción. Folio: ${TICKET_ID}.`)).toBeVisible();
     expect(fixtures.receipt).not.toHaveBeenCalled();
     expect(fixtures.projection).not.toHaveBeenCalled();
+  });
+
+  it('places a state-specific explanation beside each disabled recovery action', async () => {
+    const row = diagnostic({
+      financialStatus: 'BLOCKED',
+      projectionStatus: 'FAILED',
+      allowedActions: { refreshReceipt: false, retryProjection: false, copyDiagnostic: true, requiresOriginActorLogin: false }
+    });
+    fixtures.list.mockResolvedValue([row]);
+    fixtures.summary.mockResolvedValue(attentionSummary());
+    render(<FinancialDiagnosticsPanel enabled />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revisar detalles' }));
+
+    const receipt = await screen.findByRole('button', { name: 'Consultar recibo' });
+    const projection = screen.getByRole('button', { name: 'Reintentar actualización local' });
+    expect(receipt).toBeDisabled();
+    expect(document.getElementById(receipt.getAttribute('aria-describedby'))).toHaveTextContent('El estado requiere revisión financiera');
+    expect(projection).toBeDisabled();
+    expect(document.getElementById(projection.getAttribute('aria-describedby'))).toHaveTextContent('La actualización local solo está disponible después de confirmar la operación.');
   });
 
   it('explains a confirmed receipt and verifies the local projection state', async () => {

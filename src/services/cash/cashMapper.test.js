@@ -62,6 +62,16 @@ describe('cashMapper cloud opening contract', () => {
     expect(local.sales_count).toBe(expected);
   });
 
+  it.each([
+    ['zero', { sales_total: 0 }, null, '0'],
+    ['available', { sales_total: '74.25' }, null, '74.25'],
+    ['missing but cached', {}, { sales_total: '50' }, '50'],
+    ['missing with no cached value', {}, null, null]
+  ])('preserves the authoritative sales total when it is %s', (_label, source, existing, expected) => {
+    const local = cloudCashSessionToLocal({ id: 'cash-sales-total', status: 'open', ...source }, existing);
+    expect(local.sales_total).toBe(expected);
+  });
+
   it('preserves server-provided station labels for Caja presentation', () => {
     const local = cloudCashSessionToLocal({
       id: 'cash-labeled',

@@ -86,6 +86,7 @@ export const cloudCashSessionToLocal = (session = {}, existing = null) => {
     existing?.opening_device_name,
     existing?.openingDeviceName
   );
+  const salesTotal = session.sales_total ?? session.salesTotal ?? existing?.sales_total ?? existing?.salesTotal;
   const local = {
     ...(existing || {}),
     id: session.id,
@@ -111,6 +112,7 @@ export const cloudCashSessionToLocal = (session = {}, existing = null) => {
     entradas_efectivo: asStringAmount(session.cash_entries_total),
     salidas_efectivo: asStringAmount(session.cash_exits_total),
     total_teorico_cloud: asStringAmount(session.expected_cash_total),
+    sales_total: salesTotal === null || salesTotal === undefined ? null : asStringAmount(salesTotal),
     sales_count: session.sales_count ?? session.salesCount ?? existing?.sales_count ?? existing?.salesCount ?? null,
     diferencia: session.cash_difference === null || session.cash_difference === undefined
       ? null

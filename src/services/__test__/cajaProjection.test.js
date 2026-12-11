@@ -2,11 +2,50 @@ import Dexie from 'dexie';
 import { IDBKeyRange, indexedDB } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  calculateCommercialTicketSummary,
   calculateSessionTotals,
+  commercialTicketSummaryFromAggregate,
   loadCashSessionProjection,
   normalizeSaleMovements,
   resolveCashSessionAmounts
 } from '../cajaProjection';
+
+describe('calculateCommercialTicketSummary', () => {
+  it('counts each closed commercial sale once across payment methods and layaway conversion', () => {
+    const summary = calculateCommercialTicketSummary([
+      {
+        id: 'sale-mixed', status: 'closed', total: '20.00', paymentMethod: 'mixed',
+        payments: [{ method: 'cash', amount: '10' }, { method: 'card', amount: '10' }]
+      },
+      { id: 'sale-layaway', status: 'closed', total: '30.00', isLayawayConversion: true, paymentMethod: 'layaway_completed' },
+      { id: 'sale-credit', status: 'closed', total: '24.00', paymentMethod: 'credit', payments: [{ method: 'credit', amount: '24' }] },
+      { id: 'cancelled-sale', status: 'cancelled', total: '900.00' },
+      { id: 'deleted-sale', status: 'closed', total: '700.00', deletedAt: '2026-06-14T14:00:00.000Z' }
+    ]);
+
+    expect(summary).toMatchObject({ status: 'available', saleCount: 3, totalAmount: '74' });
+    expect(Number(summary.averageAmount)).toBeCloseTo(74 / 3, 8);
+  });
+
+  it('returns unavailable for closed sales with missing, invalid, or conflicting identity data', () => {
+    expect(calculateCommercialTicketSummary([{ status: 'closed', total: '10' }]).status).toBe('unavailable');
+    expect(calculateCommercialTicketSummary([{ id: 'sale-invalid', status: 'closed', total: 'NaN' }]).status).toBe('unavailable');
+    expect(calculateCommercialTicketSummary([
+      { id: 'same-sale', status: 'closed', total: '10' },
+      { id: 'same-sale', status: 'closed', total: '11' }
+    ]).status).toBe('unavailable');
+  });
+
+  it('reports no sales without manufacturing an average and validates Cloud aggregates', () => {
+    expect(calculateCommercialTicketSummary([{ id: 'cancelled', status: 'cancelled', total: '100' }]))
+      .toMatchObject({ status: 'no_sales', saleCount: 0, averageAmount: null });
+    expect(commercialTicketSummaryFromAggregate('100', 4))
+      .toMatchObject({ status: 'available', saleCount: 4, averageAmount: '25' });
+    expect(commercialTicketSummaryFromAggregate('0', 0).status).toBe('no_sales');
+    expect(commercialTicketSummaryFromAggregate('1', 0).status).toBe('unavailable');
+    expect(commercialTicketSummaryFromAggregate(null, 1).status).toBe('unavailable');
+  });
+});
 
 describe('loadCashSessionProjection', () => {
   let testDb;
@@ -46,6 +85,41 @@ describe('loadCashSessionProjection', () => {
         total: '125'
       }
     ])).toEqual({ ventasContado: '125', abonosFiado: '0' });
+  });
+
+  it('attaches commercial ticket stats to the existing session projection without enumerating new totals', async () => {
+    await testDb.table('sales').bulkPut([
+      {
+        id: 'ticket-cash-mixed', cash_session_id: cashSession.id, timestamp: '2026-06-14T11:00:00.000Z',
+        status: 'closed', total: '20', paymentMethod: 'mixed',
+        payments: [{ method: 'cash', amount: '10' }, { method: 'card', amount: '10' }]
+      },
+      {
+        id: 'ticket-layaway', cash_session_id: cashSession.id, timestamp: '2026-06-14T12:00:00.000Z',
+        status: 'closed', total: '30', isLayawayConversion: true, paymentMethod: 'layaway_completed'
+      },
+      {
+        id: 'ticket-card', cash_session_id: cashSession.id, timestamp: '2026-06-14T13:00:00.000Z',
+        status: 'closed', total: '24', paymentMethod: 'card'
+      },
+      {
+        id: 'ticket-cancelled', cash_session_id: cashSession.id, timestamp: '2026-06-14T14:00:00.000Z',
+        status: 'cancelled', total: '900', paymentMethod: 'cash'
+      }
+    ]);
+    await testDb.table('movimientos_caja').bulkPut([
+      { id: 'ticket-movement-1', cash_session_id: cashSession.id, tipo: 'entrada', monto: '500' },
+      { id: 'ticket-movement-2', cash_session_id: cashSession.id, tipo: 'salida', monto: '80' }
+    ]);
+
+    const projection = await loadCashSessionProjection(testDb, cashSession);
+
+    expect(projection.totals.commercialTicket).toMatchObject({
+      status: 'available', saleCount: 3, totalAmount: '74'
+    });
+    expect(Number(projection.totals.commercialTicket.averageAmount)).toBeCloseTo(74 / 3, 8);
+    expect(Object.keys(projection.totals)).not.toContain('commercialTicket');
+    expect(projection.movements.length).toBeGreaterThan(3);
   });
 
   it.each([

@@ -1,4 +1,5 @@
 import { Money } from '../../utils/moneyMath';
+import { isCanonicalCashStation, isLocalStationKey } from './cashStation';
 
 const OPEN_STATUSES = new Set(['open', 'abierta']);
 const HOUR_MS = 60 * 60 * 1000;
@@ -51,7 +52,13 @@ export const getCashSessionStationLabel = (session = {}) => (
     session.metadata?.openedByDeviceName,
     session.metadata?.opening_device_name,
     session.metadata?.openingDeviceName
-  ) || 'Estación financiera sin nombre'
+  ) || (
+    [session.cashStationId, session.cash_station_id, session.localStationKey, session.local_station_key,
+      session.metadata?.cashStationId, session.metadata?.cash_station_id]
+      .some((identity) => isCanonicalCashStation(identity) || isLocalStationKey(identity))
+      ? 'Estación identificada · sin nombre personalizado'
+      : 'Estación no verificada'
+  )
 );
 
 export const isOpenBusinessCashSession = (session = {}) => (
@@ -132,16 +139,28 @@ export const buildBusinessCashSummary = (openSessions = [], currentCashSession =
 };
 
 export const getCashSessionAge = (openedAt, now = Date.now()) => {
+  if (openedAt === null || openedAt === undefined || openedAt === '') {
+    return { level: 'unknown', label: 'Fecha de apertura no disponible', detail: 'No se recibió la fecha y hora de apertura.' };
+  }
   const openedTime = Date.parse(openedAt || '');
-  if (Number.isNaN(openedTime) || openedTime > now) {
-    return { level: 'unknown', label: 'Fecha de apertura no disponible' };
+  if (!Number.isFinite(openedTime)) {
+    return { level: 'unknown', label: 'Fecha de apertura inválida', detail: 'La fecha y hora recibidas no se pueden interpretar.' };
+  }
+  if (openedTime > now) {
+    return { level: 'unknown', label: 'Fecha de apertura inconsistente', detail: 'La fecha de apertura está en el futuro.' };
   }
 
-  const hours = Math.max(0, Math.floor((now - openedTime) / HOUR_MS));
+  const elapsedMs = now - openedTime;
+  const minutes = Math.floor(elapsedMs / 60000);
+  const hours = Math.floor(elapsedMs / HOUR_MS);
   const days = Math.floor(hours / 24);
-  const label = days > 0
-    ? `Abierta hace ${days} ${days === 1 ? 'día' : 'días'}`
-    : `Abierta hace ${Math.max(hours, 1)} h`;
+  const label = minutes < 1
+    ? 'Recién abierta'
+    : minutes < 60
+      ? `Abierta hace ${minutes} min`
+      : days > 0
+        ? `Abierta hace ${days} ${days === 1 ? 'día' : 'días'}`
+        : `Abierta hace ${hours} h`;
 
   if (hours >= CASH_SESSION_AGE_THRESHOLDS_HOURS.review) {
     return { level: 'review', label: 'Requiere revisión', durationLabel: label, detail: `${label}. Esta caja lleva varios días abierta.` };
@@ -152,5 +171,5 @@ export const getCashSessionAge = (openedAt, now = Date.now()) => {
   if (hours >= CASH_SESSION_AGE_THRESHOLDS_HOURS.warning) {
     return { level: 'warning', label, durationLabel: label, detail: 'Caja abierta por más de 12 horas.' };
   }
-  return { level: 'normal', label, durationLabel: label };
+  return { level: 'normal', label, durationLabel: label, detail: label };
 };

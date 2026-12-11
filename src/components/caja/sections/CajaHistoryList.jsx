@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -9,9 +9,69 @@ import {
   UserRound
 } from 'lucide-react';
 import { Money } from '../../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { formatBusinessInstant } from '../../../utils/businessTime';
 import { getCashStatusLabel } from './cashStatusLabel';
+
+const HISTORY_PREFERENCE_KEY = 'lanzo:caja-history-source:v1';
+
+const hashScope = (scope) => {
+  if (!scope) return null;
+  let first = 2166136261;
+  let second = 2246822519;
+  const value = String(scope);
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    first = Math.imul(first ^ code, 16777619);
+    second = Math.imul(second ^ code, 3266489917);
+  }
+  return `${(first >>> 0).toString(36)}${(second >>> 0).toString(36)}`;
+};
+
+const readCloudPreference = (scopeHash) => {
+  if (!scopeHash) return false;
+  try {
+    const preference = JSON.parse(globalThis.sessionStorage?.getItem(HISTORY_PREFERENCE_KEY) || 'null');
+    return preference?.version === 1
+      && preference?.scopeHash === scopeHash
+      && preference?.source === 'cloud';
+  } catch {
+    return false;
+  }
+};
+
+const writeCloudPreference = (scopeHash) => {
+  if (!scopeHash) return;
+  try {
+    globalThis.sessionStorage?.setItem(HISTORY_PREFERENCE_KEY, JSON.stringify({
+      version: 1,
+      scopeHash,
+      source: 'cloud'
+    }));
+  } catch {
+    // A blocked session storage leaves the preference local to this render.
+  }
+};
+
+const clearCloudPreference = (scopeHash) => {
+  if (!scopeHash) return;
+  try {
+    const preference = JSON.parse(globalThis.sessionStorage?.getItem(HISTORY_PREFERENCE_KEY) || 'null');
+    if (preference?.scopeHash === scopeHash) globalThis.sessionStorage?.removeItem(HISTORY_PREFERENCE_KEY);
+  } catch {
+    // A blocked session storage does not prevent switching to the local view.
+  }
+};
+
+const amountOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  try {
+    return Money.init(value);
+  } catch {
+    return null;
+  }
+};
 
 const CajaHistoryList = ({
   historial: localHistory,
@@ -21,13 +81,20 @@ const CajaHistoryList = ({
   isCloudCash = false,
   isReadOnly = false,
   readCashHistory = null,
+  historyPreferenceScope = null,
   businessTimezone = null
 }) => {
   const [paginaActual, setPaginaActual] = useState(1);
   const [cloudHistory, setCloudHistory] = useState(null);
   const [loadingCloud, setLoadingCloud] = useState(false);
+  const [preferCloud, setPreferCloud] = useState(false);
   const [cloudIncomplete, setCloudIncomplete] = useState(false);
   const [historyMessage, setHistoryMessage] = useState('');
+  const preferenceScopeHash = useMemo(() => hashScope(historyPreferenceScope), [historyPreferenceScope]);
+  const requestSequenceRef = useRef(0);
+  const loadingCloudRef = useRef(false);
+  const currentScopeHashRef = useRef(preferenceScopeHash);
+  currentScopeHashRef.current = preferenceScopeHash;
   const historial = useMemo(() => cloudHistory ?? localHistory ?? [], [cloudHistory, localHistory]);
 
   const historialOrdenado = useMemo(() => [...historial].sort((left, right) => {
@@ -40,15 +107,21 @@ const CajaHistoryList = ({
     return String(left.id || '').localeCompare(String(right.id || ''));
   }), [historial]);
 
-  const loadCloudHistory = async () => {
-    if (!readCashHistory || loadingCloud || isReadOnly) return;
+  const loadCloudHistory = useCallback(async ({ persistPreference = true } = {}) => {
+    if (!readCashHistory || loadingCloudRef.current || isReadOnly) return;
+    const requestSequence = ++requestSequenceRef.current;
+    const requestScopeHash = preferenceScopeHash;
+    loadingCloudRef.current = true;
     setLoadingCloud(true);
-    setCloudHistory(null);
-    setCloudIncomplete(false);
     setPaginaActual(1);
-    setHistoryMessage('');
+    setHistoryMessage('Consultando historial Cloud…');
+    if (persistPreference) {
+      setPreferCloud(true);
+      writeCloudPreference(requestScopeHash);
+    }
     try {
       const response = await readCashHistory();
+      if (requestSequence !== requestSequenceRef.current || requestScopeHash !== currentScopeHashRef.current) return;
       if (response?.success !== true || !Array.isArray(response.cashSessions)) {
         throw new Error(response?.message || 'No se pudo consultar el historial Cloud.');
       }
@@ -61,21 +134,63 @@ const CajaHistoryList = ({
         response.omittedCount ? `${response.omittedCount} sesiones sin identidad financiera verificable no se muestran.` : ''
       ].filter(Boolean).join(' '));
     } catch (error) {
+      if (requestSequence !== requestSequenceRef.current || requestScopeHash !== currentScopeHashRef.current) return;
       setHistoryMessage(error?.message || 'No se pudo consultar el historial Cloud.');
     } finally {
-      setLoadingCloud(false);
+      if (requestSequence === requestSequenceRef.current) {
+        loadingCloudRef.current = false;
+        setLoadingCloud(false);
+      }
     }
+  }, [isReadOnly, preferenceScopeHash, readCashHistory]);
+
+  useEffect(() => {
+    requestSequenceRef.current += 1;
+    loadingCloudRef.current = false;
+    setLoadingCloud(false);
+    setCloudHistory(null);
+    setCloudIncomplete(false);
+    setPaginaActual(1);
+    const shouldPreferCloud = Boolean(isCloudCash && readCloudPreference(preferenceScopeHash));
+    setPreferCloud(shouldPreferCloud);
+    setHistoryMessage('');
+    if (shouldPreferCloud && readCashHistory && !isReadOnly) {
+      void loadCloudHistory({ persistPreference: false });
+    }
+  }, [isCloudCash, isReadOnly, loadCloudHistory, preferenceScopeHash, readCashHistory]);
+
+  const showLocalHistory = () => {
+    requestSequenceRef.current += 1;
+    loadingCloudRef.current = false;
+    setLoadingCloud(false);
+    setCloudHistory(null);
+    setCloudIncomplete(false);
+    setPreferCloud(false);
+    setPaginaActual(1);
+    clearCloudPreference(preferenceScopeHash);
+    setHistoryMessage('Vista local de los cortes disponibles.');
   };
 
   const historyControls = isCloudCash && (
     <div className="cash-opening-notice">
       <div>
-        <p>{cloudHistory === null ? 'Vista local de los cortes disponibles (puede estar incompleta).' : cloudIncomplete ? 'Consulta Cloud parcial al momento de la lectura.' : 'Consulta Cloud al momento de la lectura.'}</p>
+        <p>{cloudHistory === null
+          ? preferCloud
+            ? 'Preferencia Cloud activa. Se muestra la vista local mientras se consulta o si Cloud no está disponible.'
+            : 'Vista local de los cortes disponibles (puede estar incompleta).'
+          : cloudIncomplete ? 'Consulta Cloud parcial al momento de la lectura.' : 'Consulta Cloud al momento de la lectura.'}</p>
         {historyMessage && <p role="status">{historyMessage}</p>}
         {readCashHistory && (
-          <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={loadCloudHistory} disabled={loadingCloud || isReadOnly}>
-            {loadingCloud ? 'Consultando…' : isReadOnly ? 'Cloud no disponible' : 'Consultar historial Cloud'}
-          </button>
+          <div className="cash-history-controls">
+            <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={() => loadCloudHistory()} disabled={loadingCloud || isReadOnly}>
+              {loadingCloud ? 'Consultando…' : isReadOnly ? 'Cloud no disponible' : cloudHistory === null ? 'Consultar historial Cloud' : 'Actualizar historial Cloud'}
+            </button>
+            {cloudHistory !== null && (
+              <button type="button" className="ui-button ui-button--ghost ui-button--sm" onClick={showLocalHistory}>
+                Ver vista local
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
@@ -88,9 +203,10 @@ const CajaHistoryList = ({
     return historialPaginado.map((c) => {
       const rawDifference = c.diferencia ?? c.cash_difference;
       const countedAmount = c.monto_cierre ?? c.closing_counted_amount;
-      const hasPhysicalCount = countedAmount !== null && countedAmount !== undefined;
-      const hasDeterminedDifference = hasPhysicalCount && rawDifference !== null && rawDifference !== undefined;
-      const diffSafe = Money.init(rawDifference ?? 0);
+      const countedSafe = amountOrNull(countedAmount);
+      const hasCountValue = countedAmount !== null && countedAmount !== undefined && countedAmount !== '';
+      const hasPhysicalCount = hasCountValue && countedSafe !== null;
+      const diffSafe = amountOrNull(rawDifference);
       const openingDifference = c.diferencia_apertura ?? c.opening_difference;
       const openingCounted = c.monto_conteo_inicial ?? c.opening_counted_amount;
       const openingSuggested = c.monto_fondo_sugerido ?? c.opening_suggested_amount;
@@ -113,6 +229,23 @@ const CajaHistoryList = ({
         || staffUserId
         || String(c.actorKey || c.actor_key || '').startsWith('staff:')
       );
+      const sessionStatus = String(c.estado || c.status || '').toLowerCase();
+      const isClosedSession = sessionStatus === 'cerrada' || sessionStatus === 'closed';
+      const isOpenSession = sessionStatus === 'abierta' || sessionStatus === 'open';
+      const hasDeterminedDifference = hasPhysicalCount && diffSafe !== null;
+      const differenceDisplay = !hasCountValue
+        ? isClosedSession
+          ? 'Diferencia no determinada'
+          : isOpenSession
+            ? 'Pendiente de conteo'
+            : 'Dato no disponible'
+        : !hasPhysicalCount
+          ? 'Dato no disponible'
+        : !hasDeterminedDifference
+          ? 'Dato no disponible'
+          : diffSafe.eq(0)
+            ? `Caja cuadrada · ${formatCurrencyMXN(0)}`
+            : `${diffSafe.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatCurrencyMXN(Money.toNumber(diffSafe.abs()))}`;
 
       return {
         id: c.id,
@@ -142,16 +275,20 @@ const CajaHistoryList = ({
         hasPhysicalCount,
         hasDeterminedDifference,
         cierre: hasPhysicalCount
-          ? `$${Money.toNumber(countedAmount).toFixed(2)}`
-          : 'No disponible',
-        dif: hasDeterminedDifference
-          ? `${diffSafe.gt(0) ? '+' : diffSafe.lt(0) ? '-' : ''}$${Money.toNumber(diffSafe.abs()).toFixed(2)}`
-          : 'No determinada',
-        statusLabel: !hasPhysicalCount
-          ? 'Sin conteo'
+          ? formatCurrencyMXN(Money.toNumber(countedSafe), 'Dato no disponible')
+          : !hasCountValue && isOpenSession ? 'Pendiente de conteo' : 'Dato no disponible',
+        dif: differenceDisplay,
+        statusLabel: !hasCountValue
+          ? isClosedSession
+            ? 'Cierre sin conteo'
+            : isOpenSession
+              ? 'Pendiente de conteo'
+              : 'Dato no disponible'
+          : !hasPhysicalCount
+            ? 'Dato no disponible'
           : !hasDeterminedDifference
-            ? 'Diferencia no determinada'
-            : diffSafe.eq(0) ? 'Cuadrada' : 'Descuadre',
+            ? 'Dato no disponible'
+            : diffSafe.eq(0) ? 'Caja cuadrada' : diffSafe.gt(0) ? 'Sobrante' : 'Faltante',
         difTone: !hasDeterminedDifference || diffSafe.eq(0)
           ? 'neutral'
           : diffSafe.gt(0)
@@ -231,11 +368,11 @@ const CajaHistoryList = ({
                   <div className="history-technical-meta">
                     <span>Abierta: {c.aperturaDetalle}</span>
                     <span>Cerrada: {c.cierreDetalle}</span>
-                    <span>Fondo inicial: {c.fondoInicial !== null && c.fondoInicial !== undefined ? `$${Money.toNumber(c.fondoInicial).toFixed(2)}` : 'No disponible'}</span>
-                    <span>Contado al abrir: {c.aperturaContada !== null && c.aperturaContada !== undefined ? `$${Money.toNumber(c.aperturaContada).toFixed(2)}` : 'No disponible'}</span>
-                    <span>Fondo de referencia al abrir: {c.aperturaSugerida !== null && c.aperturaSugerida !== undefined ? `$${Money.toNumber(c.aperturaSugerida).toFixed(2)}` : 'No disponible'}</span>
-                    <span>Diferencia de apertura respecto al fondo de referencia: {c.diferenciaApertura !== null && c.diferenciaApertura !== undefined ? `$${Money.toNumber(c.diferenciaApertura).toFixed(2)}` : 'No calculada'}</span>
-                    <span>Fondo declarado para el siguiente turno: {c.fondoSiguiente !== null && c.fondoSiguiente !== undefined ? `$${Money.toNumber(c.fondoSiguiente).toFixed(2)}` : 'No declarado'}</span>
+                    <span>Fondo inicial: {c.fondoInicial !== null && c.fondoInicial !== undefined ? formatCurrencyMXN(Money.toNumber(c.fondoInicial), 'Dato no disponible') : 'Dato no disponible'}</span>
+                    <span>Contado al abrir: {c.aperturaContada !== null && c.aperturaContada !== undefined ? formatCurrencyMXN(Money.toNumber(c.aperturaContada), 'Dato no disponible') : 'Dato no disponible'}</span>
+                    <span>Fondo de referencia al abrir: {c.aperturaSugerida !== null && c.aperturaSugerida !== undefined ? formatCurrencyMXN(Money.toNumber(c.aperturaSugerida), 'Dato no disponible') : 'Dato no disponible'}</span>
+                    <span>Diferencia de apertura respecto al fondo de referencia: {c.diferenciaApertura !== null && c.diferenciaApertura !== undefined ? formatCurrencyMXN(Money.toNumber(c.diferenciaApertura), 'Dato no disponible') : 'Dato no disponible'}</span>
+                    <span>Fondo declarado para el siguiente turno: {c.fondoSiguiente !== null && c.fondoSiguiente !== undefined ? formatCurrencyMXN(Money.toNumber(c.fondoSiguiente), 'Dato no disponible') : 'No declarado'}</span>
                     {c.comentarios && <span>Comentarios: {c.comentarios}</span>}
                   </div>
               </details>

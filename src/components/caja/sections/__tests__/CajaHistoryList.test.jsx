@@ -4,7 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CajaHistoryList from '../CajaHistoryList';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+});
 
 const baseSession = {
   id: 'closed-cash',
@@ -26,7 +29,7 @@ describe('CajaHistoryList', () => {
     expect(screen.getByText('Estado: cerrada')).toBeVisible();
     expect(screen.queryByText('Estado: closed')).not.toBeInTheDocument();
     expect(screen.getByText('Efectivo contado: $100.00')).toBeVisible();
-    expect(screen.getByText('Diferencia: $0.00')).toBeVisible();
+    expect(screen.getByText('Diferencia: Caja cuadrada · $0.00')).toBeVisible();
     expect(session.estado).toBe(state.estado);
   });
   it('distinguishes local and Cloud history and navigates past 100 cuts', async () => {
@@ -73,10 +76,10 @@ describe('CajaHistoryList', () => {
       closingMode: 'admin_unverified'
     }]} />);
 
-    expect(screen.getByText('Sin conteo')).toBeVisible();
-    expect(screen.getByText('Efectivo contado: No disponible')).toBeVisible();
-    expect(screen.getByText('Diferencia: No determinada')).toBeVisible();
-    expect(screen.queryByText('Cuadrada')).not.toBeInTheDocument();
+    expect(screen.getByText('Cierre sin conteo')).toBeVisible();
+    expect(screen.getByText('Efectivo contado: Dato no disponible')).toBeVisible();
+    expect(screen.getByText('Diferencia: Diferencia no determinada')).toBeVisible();
+    expect(screen.queryByText('Caja cuadrada')).not.toBeInTheDocument();
   });
 
   it('keeps zero as a valid audited physical count', () => {
@@ -87,9 +90,9 @@ describe('CajaHistoryList', () => {
       closingMode: 'admin_audited'
     }]} />);
 
-    expect(screen.getByText('Cuadrada')).toBeVisible();
+    expect(screen.getByText('Caja cuadrada')).toBeVisible();
     expect(screen.getByText('Efectivo contado: $0.00')).toBeVisible();
-    const difference = screen.getByText('Diferencia: $0.00');
+    const difference = screen.getByText('Diferencia: Caja cuadrada · $0.00');
     expect(difference).toHaveClass('history-difference', 'neutral');
     expect(difference).not.toHaveClass('positive', 'negative');
   });
@@ -107,18 +110,18 @@ describe('CajaHistoryList', () => {
     }]} />);
 
     fireEvent.click(screen.getByText('Detalles'));
-    expect(screen.getByText('Contado al abrir: $1000.00')).toBeVisible();
+    expect(screen.getByText('Contado al abrir: $1,000.00')).toBeVisible();
     expect(screen.getByText('Fondo de referencia al abrir: $0.00')).toBeVisible();
-    expect(screen.getByText('Diferencia de apertura respecto al fondo de referencia: $1000.00')).toBeVisible();
+    expect(screen.getByText('Diferencia de apertura respecto al fondo de referencia: $1,000.00')).toBeVisible();
     expect(screen.getByText('Efectivo contado: $140.00')).toBeVisible();
     expect(screen.getByText('Fondo declarado para el siguiente turno: $50.00')).toBeVisible();
   });
 
   it.each([
-    ['one-cent shortage', '-0.01', '99.99', '-$0.01', 'negative'],
-    ['fifty-cent shortage', '-0.50', '99.50', '-$0.50', 'negative'],
-    ['one-cent surplus', '0.01', '100.01', '+$0.01', 'positive'],
-    ['fifty-cent surplus', '0.50', '100.50', '+$0.50', 'positive']
+    ['one-cent shortage', '-0.01', '99.99', 'Faltante · $0.01', 'negative'],
+    ['fifty-cent shortage', '-0.50', '99.50', 'Faltante · $0.50', 'negative'],
+    ['one-cent surplus', '0.01', '100.01', 'Sobrante · $0.01', 'positive'],
+    ['fifty-cent surplus', '0.50', '100.50', 'Sobrante · $0.50', 'positive']
   ])('flags a %s as a real discrepancy', (_label, difference, counted, formattedDifference, tone) => {
     render(<CajaHistoryList historial={[{
       ...baseSession,
@@ -127,7 +130,7 @@ describe('CajaHistoryList', () => {
       closingMode: 'admin_audited'
     }]} />);
 
-    expect(screen.getByText('Descuadre')).toBeVisible();
+    expect(screen.getByText(formattedDifference.startsWith('Faltante') ? 'Faltante' : 'Sobrante')).toBeVisible();
     expect(screen.getByText(`Diferencia: ${formattedDifference}`)).toHaveClass('history-difference', tone);
   });
 
@@ -140,8 +143,8 @@ describe('CajaHistoryList', () => {
       closingMode: 'admin_audited'
     }]} />);
 
-    expect(screen.getByText('Descuadre')).toBeVisible();
-    expect(screen.getByText('Diferencia: +$2.00')).toHaveClass('history-difference', 'positive');
+    expect(screen.getByText('Sobrante')).toBeVisible();
+    expect(screen.getByText('Diferencia: Sobrante · $2.00')).toHaveClass('history-difference', 'positive');
 
     rerender(<CajaHistoryList historial={[{
       ...baseSession,
@@ -151,8 +154,8 @@ describe('CajaHistoryList', () => {
       closingMode: 'admin_audited'
     }]} />);
 
-    expect(screen.getByText('Descuadre')).toBeVisible();
-    expect(screen.getByText('Diferencia: -$2.00')).toHaveClass('history-difference', 'negative');
+    expect(screen.getByText('Faltante')).toBeVisible();
+    expect(screen.getByText('Diferencia: Faltante · $2.00')).toHaveClass('history-difference', 'negative');
   });
 
   it('sorts available Cloud sessions by close time before pagination, with a deterministic ID tie-break', async () => {
@@ -192,12 +195,58 @@ describe('CajaHistoryList', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
     await waitFor(() => expect(readCashHistory).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar historial Cloud' }));
     await waitFor(() => expect(readCashHistory).toHaveBeenCalledTimes(2));
 
     expect(readCashHistory).toHaveBeenCalledTimes(2);
     expect(view.container.querySelectorAll('.history-item')).toHaveLength(5);
   });
+
+  it('restores only the Cloud source preference for the same actor scope without storing history rows', async () => {
+    const scope = JSON.stringify(['license-a', 'admin', 'admin:a']);
+    const localRows = [{ ...baseSession, id: 'local-cut', responsable_apertura: 'Local' }];
+    const cloudRows = [{ ...baseSession, id: 'cloud-cut', responsable_apertura: 'Cloud' }];
+    const readCashHistory = vi.fn().mockResolvedValue({ success: true, cashSessions: cloudRows });
+    const firstView = render(
+      <CajaHistoryList historial={localRows} isCloudCash readCashHistory={readCashHistory} historyPreferenceScope={scope} />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(readCashHistory).toHaveBeenCalledTimes(1));
+    const storedPreference = sessionStorage.getItem('lanzo:caja-history-source:v1');
+    expect(storedPreference).toContain('"source":"cloud"');
+    expect(storedPreference).not.toContain('license-a');
+    expect(storedPreference).not.toContain('admin:a');
+    expect(storedPreference).not.toContain('cloud-cut');
+    firstView.unmount();
+
+    render(
+      <CajaHistoryList historial={localRows} isCloudCash readCashHistory={readCashHistory} historyPreferenceScope={scope} />
+    );
+    await waitFor(() => expect(readCashHistory).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('Cloud')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Ver vista local' }));
+    expect(screen.getByText('Local')).toBeVisible();
+    expect(sessionStorage.getItem('lanzo:caja-history-source:v1')).toBeNull();
+  });
+
+  it('does not restore a Cloud source preference for a different actor scope', async () => {
+    const readCashHistory = vi.fn();
+    sessionStorage.setItem('lanzo:caja-history-source:v1', JSON.stringify({
+      version: 1, scopeHash: 'another-scope', source: 'cloud'
+    }));
+
+    render(<CajaHistoryList
+      historial={[]}
+      isCloudCash
+      readCashHistory={readCashHistory}
+      historyPreferenceScope={JSON.stringify(['license-a', 'staff', 'staff:b'])}
+    />);
+
+    expect(readCashHistory).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Consultar historial Cloud' })).toBeEnabled();
+  });
+
   it('shows a safe station label without exposing technical identifiers', () => {
     render(<CajaHistoryList historial={[{
       ...baseSession,

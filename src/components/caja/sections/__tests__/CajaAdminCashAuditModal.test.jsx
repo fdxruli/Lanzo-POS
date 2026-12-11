@@ -38,7 +38,8 @@ describe('CajaAdminCashAuditModal', () => {
   it('loads one selected session on demand and renders movements/events', async () => {
     const { getDetail } = renderModal();
     await screen.findByText('Caja sintetica');
-    expect(screen.getByText('Estación financiera sin nombre')).toBeVisible();
+    expect(screen.getByText('Estación identificada · sin nombre personalizado')).toBeVisible();
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Pendiente de conteo');
     expect(screen.getByText('Dispositivo registrado')).toBeVisible();
     expect(screen.queryByText('cash_station_device_550e8400-e29b-41d4-a716-446655440000')).not.toBeInTheDocument();
     expect(getDetail).toHaveBeenCalledTimes(1);
@@ -109,7 +110,7 @@ describe('CajaAdminCashAuditModal', () => {
     });
     await screen.findByText('Caja sintetica');
     expect(within(screen.getByText('Fondo de referencia al abrir').parentElement).getByText('$0.00')).toBeVisible();
-    expect(within(screen.getByText('Diferencia de apertura respecto al fondo de referencia').parentElement).getByText('$1000.00')).toBeVisible();
+    expect(within(screen.getByText('Diferencia de apertura respecto al fondo de referencia').parentElement).getByText('Sobrante · $1,000.00')).toBeVisible();
     expect(screen.getByText(`Movimientos (${count}) y eventos (1)`)).toBeVisible();
   });
 
@@ -135,12 +136,12 @@ describe('CajaAdminCashAuditModal', () => {
     renderModal();
     await screen.findByText('Caja sintetica');
     fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
-    expect(screen.getByRole('button', { name: /revisar confirmacion/i })).toBeDisabled();
-    expect(screen.getByText('Diferencia orientativa:').parentElement).toHaveTextContent('No calculada');
+    expect(screen.getByRole('button', { name: /revisar confirmación/i })).toBeDisabled();
+    expect(screen.getByText('Diferencia orientativa:').parentElement).toHaveTextContent('Pendiente de conteo');
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1180' } });
-    expect(screen.getByText(/\$-16\.00/)).toBeVisible();
+    expect(screen.getByText(/Faltante · \$16\.00/)).toBeVisible();
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
-    expect(screen.getByRole('button', { name: /revisar confirmacion/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /revisar confirmación/i })).toBeEnabled();
   });
 
   it('sends the denomination total to PRO close and preserves the count after an authoritative totals change', async () => {
@@ -184,7 +185,7 @@ describe('CajaAdminCashAuditModal', () => {
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
     expect(screen.getByText('Total contado').nextElementSibling).toHaveTextContent('$355.50');
 
-    fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
+    fireEvent.click(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirmar cierre administrativo/i }));
     await waitFor(() => expect(closeAdmin).toHaveBeenCalledTimes(1));
     expect(closeAdmin.mock.calls[0][0]).toMatchObject({
@@ -196,11 +197,11 @@ describe('CajaAdminCashAuditModal', () => {
     expect(await screen.findByText(/efectivo esperado cambió/i)).toBeVisible();
     expect(screen.getByRole('radio', { name: 'Conteo por denominaciones' })).toBeChecked();
     expect(screen.getByLabelText('Cantidad de piezas: Moneda de 50 centavos')).toHaveValue('1');
-    expect(screen.getByText(/Diferencia orientativa/i)).toHaveTextContent('$-0.50');
+    expect(screen.getByText(/Diferencia orientativa/i)).toHaveTextContent('Faltante · $0.50');
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Cantidad de piezas: Moneda de 50 centavos' }), { target: { value: '2' } });
     expect(screen.getByText('Total contado').nextElementSibling).toHaveTextContent('$356.00');
-    fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
+    fireEvent.click(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirmar cierre administrativo/i }));
 
     await waitFor(() => expect(closeAdmin).toHaveBeenCalledTimes(2));
@@ -217,8 +218,8 @@ describe('CajaAdminCashAuditModal', () => {
     renderModal();
     await screen.findByText('Caja sintetica');
     fireEvent.click(screen.getByText(/no existe un conteo/i));
-    expect(screen.getByText(/Conteo: No disponible/i)).toBeVisible();
-    expect(screen.getByText(/Diferencia: No determinada/i)).toBeVisible();
+    expect(screen.getByText(/Este cierre no afirma cuánto efectivo existía físicamente/)).toBeVisible();
+    expect(screen.getByText(/Conteo: No disponible\. Diferencia: No determinada\./)).toBeVisible();
     expect(screen.queryByLabelText(/efectivo contado/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/\$-1196\.00/)).not.toBeInTheDocument();
   });
@@ -228,9 +229,9 @@ describe('CajaAdminCashAuditModal', () => {
     await screen.findByText('Caja sintetica');
     fireEvent.click(screen.getByText(/no existe un conteo/i));
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'historical_test' } });
-    expect(screen.getByRole('button', { name: /revisar confirmacion/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i })).toBeDisabled();
     fireEvent.change(screen.getByLabelText(/comentarios/i), { target: { value: 'No existe conteo fisico verificable.' } });
-    fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
+    fireEvent.click(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirmar cierre administrativo/i }));
     await waitFor(() => expect(closeAdmin).toHaveBeenCalledWith(expect.objectContaining({ closingMode: 'admin_unverified', countedAmount: null, nextShiftFund: null })));
   });
@@ -256,7 +257,7 @@ describe('CajaAdminCashAuditModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1180' } });
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
-    fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
+    fireEvent.click(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirmar cierre administrativo/i }));
 
     await waitFor(() => expect(closeAdmin).toHaveBeenCalledTimes(1));
@@ -264,11 +265,11 @@ describe('CajaAdminCashAuditModal', () => {
     expect(firstAttempt).toMatchObject({ expectedVersion: 4 });
     expect(screen.getByText(/actualizamos los datos/i)).toBeVisible();
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByText(/\$1200\.00/)).toBeVisible();
-    expect(screen.getByText(/\$-20\.00/)).toBeVisible();
-    expect(screen.getByRole('button', { name: /revisar confirmacion/i })).toBeEnabled();
+    expect(screen.getByText(/\$1,200\.00/)).toBeVisible();
+    expect(screen.getByText(/Faltante · \$20\.00/)).toBeVisible();
+    expect(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i })).toBeEnabled();
 
-    fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
+    fireEvent.click(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirmar cierre administrativo/i }));
 
     await waitFor(() => expect(closeAdmin).toHaveBeenCalledTimes(2));
@@ -301,18 +302,18 @@ describe('CajaAdminCashAuditModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1180' } });
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
-    fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
+    fireEvent.click(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirmar cierre administrativo/i }));
 
     await waitFor(() => expect(closeAdmin).toHaveBeenCalledTimes(1));
     const firstAttempt = closeAdmin.mock.calls[0][0];
     expect(screen.getByText(/efectivo esperado cambió/i)).toBeVisible();
-    expect(screen.getByText(/\$1210\.00/)).toBeVisible();
-    expect(screen.getByText(/\$-30\.00/)).toBeVisible();
-    expect(screen.getByRole('button', { name: /revisar confirmacion/i })).toBeEnabled();
+    expect(screen.getByText(/\$1,210\.00/)).toBeVisible();
+    expect(screen.getByText(/Faltante · \$30\.00/)).toBeVisible();
+    expect(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i })).toBeEnabled();
     expect(onClose).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
+    fireEvent.click(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirmar cierre administrativo/i }));
 
     await waitFor(() => expect(closeAdmin).toHaveBeenCalledTimes(2));
@@ -334,7 +335,7 @@ describe('CajaAdminCashAuditModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1196' } });
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
-    fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
+    fireEvent.click(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i }));
 
     const submitButton = screen.getByRole('button', { name: /confirmar cierre administrativo/i });
     fireEvent.click(submitButton);
@@ -365,7 +366,7 @@ describe('CajaAdminCashAuditModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Conté físicamente esta caja' }));
     fireEvent.change(screen.getByLabelText(/efectivo contado/i), { target: { value: '1196' } });
     fireEvent.change(screen.getByLabelText(/^motivo/i), { target: { value: 'operational_error' } });
-    fireEvent.click(screen.getByRole('button', { name: /revisar confirmacion/i }));
+    fireEvent.click(screen.getByRole('button', { name: /revisar confirmaci[oó]n/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirmar cierre administrativo/i }));
 
     expect(await screen.findByText('El servidor rechazó el cierre.')).toBeVisible();

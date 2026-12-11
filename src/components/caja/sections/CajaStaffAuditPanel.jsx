@@ -12,11 +12,12 @@ import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { formatBusinessInstant } from '../../../utils/businessTime';
 
-const formatMoney = (value) => `$${Money.toNumber(value || 0).toFixed(2)}`;
+const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value ?? 0), 'Dato no disponible');
 
 const formatDate = (value, timeZone) => {
-  if (!value) return 'N/A';
-  return formatBusinessInstant(value, timeZone) || 'N/A';
+  if (value === null || value === undefined || value === '') return 'Fecha no disponible';
+  if (!Number.isFinite(Date.parse(value))) return 'Fecha inválida';
+  return formatBusinessInstant(value, timeZone) || 'Fecha inválida';
 };
 
 const getResponsibleName = (session = {}) => (
@@ -164,7 +165,7 @@ const CajaStaffAuditPanel = ({
 
   const refreshAudit = async (append = false) => {
     if (!listCashSessionsForAudit || isRefreshing) return;
-    if (append && (auditPage?.nextOffset == null || auditPage.filterKey !== filterKey || isReadOnly)) return;
+    if (append && (auditPage?.nextOffset === null || auditPage?.nextOffset === undefined || auditPage.filterKey !== filterKey || isReadOnly)) return;
     setIsRefreshing(true);
     setMessage('');
     if (!append) setAuditPage(null);
@@ -300,10 +301,18 @@ const CajaStaffAuditPanel = ({
             const statusTone = statusLabel === 'abierta' ? 'success' : 'neutral';
             const rawDifference = session.diferencia ?? session.cash_difference;
             const countedAmount = session.monto_cierre ?? session.closing_counted_amount;
-            const awaitingCount = statusLabel === 'abierta' && (countedAmount == null || countedAmount === '');
-            const difference = awaitingCount || rawDifference == null || rawDifference === ''
+            const awaitingCount = statusLabel === 'abierta' && (countedAmount === null || countedAmount === undefined || countedAmount === '');
+            const difference = awaitingCount || rawDifference === null || rawDifference === undefined || rawDifference === ''
               ? null
               : Money.init(rawDifference);
+            const hasSessionCount = countedAmount !== null && countedAmount !== undefined && countedAmount !== '';
+            const differenceLabel = difference
+              ? `${difference.eq(0) ? 'Caja cuadrada' : difference.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatMoney(difference.abs())}`
+              : awaitingCount
+                ? 'Pendiente de conteo'
+                : statusLabel === 'cerrada' && !hasSessionCount
+                  ? 'Cierre sin conteo: Diferencia no determinada'
+                  : 'Dato no disponible';
             const movementCount = getMovementCount(session);
             const cashSales = session.ventas_efectivo ?? session.cash_sales_total;
 
@@ -331,9 +340,8 @@ const CajaStaffAuditPanel = ({
                   <span className="staff-audit-primary-field staff-audit-primary-field--difference">
                     <small>Diferencia de cierre</small>
                     <strong className={!difference || difference.eq(0) ? '' : difference.gt(0) ? 'amount positive' : 'amount negative'}>
-                      {difference ? formatMoney(difference) : 'No calculada'}
+                      {differenceLabel}
                     </strong>
-                    {awaitingCount && <small>Pendiente de conteo físico</small>}
                   </span>
                   <span className="staff-audit-primary-field">
                     <small>Movimientos</small>
@@ -368,7 +376,7 @@ const CajaStaffAuditPanel = ({
         )}
       </div>
 
-      {auditPage?.nextOffset != null && auditPage.filterKey === filterKey && !isReadOnly && (
+      {auditPage?.nextOffset !== null && auditPage?.nextOffset !== undefined && auditPage.filterKey === filterKey && !isReadOnly && (
         <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={() => refreshAudit(true)} disabled={isRefreshing}>
           {isRefreshing ? 'Cargando…' : 'Cargar más cajas'}
         </button>

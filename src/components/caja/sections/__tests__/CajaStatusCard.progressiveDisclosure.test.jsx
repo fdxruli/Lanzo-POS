@@ -53,6 +53,7 @@ describe('CajaStatusCard progressive disclosure', () => {
     );
 
     expect(screen.getByText(/Efectivo te.rico de mi caja/)).toBeVisible();
+    expect(screen.getByText(/Fecha y hora de apertura:/)).toBeVisible();
     expect(screen.getByText(/Advertencia de integridad hist.rica/)).toBeVisible();
     expect(screen.getByText('Fondo inicial')).not.toBeVisible();
     expect(screen.getByRole('button', { name: 'Respaldo' })).not.toBeVisible();

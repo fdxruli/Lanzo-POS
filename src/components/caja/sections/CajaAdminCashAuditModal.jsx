@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ClipboardCheck, LoaderCircle, X } from 'lucide-react';
 import { Money } from '../../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { generateIdempotencyKey } from '../../../services/sync/idempotency';
 import { isCanonicalCashStation } from '../../../services/cash/cashStation';
-import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+import { getCashSessionAge, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { getOpeningDeviceLabel } from '../../../services/cash/cashDeviceLabel';
+import { formatBusinessInstant } from '../../../utils/businessTime';
 import CashDenominationCounter from '../modals/CashDenominationCounter';
 import { getCashMovementPresentation } from './cashMovementPresentation';
 
@@ -17,12 +19,29 @@ const REASONS = [
   ['other', 'Otro']
 ];
 
-const formatMoney = (amount) => `$${Money.toNumber(amount ?? 0).toFixed(2)}`;
-const date = (value) => value ? new Date(value).toLocaleString() : 'No disponible';
+const formatMoney = (amount) => formatCurrencyMXN(Money.toNumber(amount ?? 0), 'Dato no disponible');
+const date = (value, timeZone) => {
+  if (value === null || value === undefined || value === '') return 'Fecha no disponible';
+  if (!Number.isFinite(Date.parse(value))) return 'Fecha inválida';
+  return formatBusinessInstant(value, timeZone) || 'Fecha inválida';
+};
+const openingDate = (value, timeZone) => {
+  const age = getCashSessionAge(value);
+  return age.level === 'unknown' ? age.label : date(value, timeZone);
+};
 const age = (value) => {
-  if (!value) return 'No disponible';
-  const hours = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 3600000));
-  return hours < 24 ? `${hours} h` : `${Math.floor(hours / 24)} d`;
+  const sessionAge = getCashSessionAge(value);
+  return sessionAge.durationLabel || sessionAge.label;
+};
+const formatDifference = (amount) => {
+  if (amount === null || amount === undefined || amount === '') return 'Dato no disponible';
+  try {
+    const difference = Money.init(amount);
+    if (difference.eq(0)) return `Caja cuadrada · ${formatMoney(0)}`;
+    return `${difference.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatMoney(Money.toNumber(difference.abs()))}`;
+  } catch {
+    return 'Dato no disponible';
+  }
 };
 const sessionExpected = (session) => session?.expected_cash_total ?? session?.total_teorico_cloud ?? 0;
 const nullableMoney = (value, fallback) => (
@@ -44,7 +63,8 @@ const CajaAdminCashAuditModal = ({
   onClose,
   getCashSessionDetailForAudit,
   cerrarCajaAdministrativamente,
-  isReadOnly = false
+  isReadOnly = false,
+  businessTimezone = null
 }) => {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -107,6 +127,20 @@ const CajaAdminCashAuditModal = ({
   const nextFund = useMemo(() => Money.init(nextShiftFund || 0), [nextShiftFund]);
   const difference = useMemo(() => Money.subtract(counted, expected), [counted, expected]);
   const hasPhysicalCount = countedAmount !== '' && countedAmount !== null && countedAmount !== undefined;
+  const sessionCounted = session?.closing_counted_amount ?? session?.monto_cierre;
+  const openingDifference = openingSession?.opening_difference ?? openingSession?.diferencia_apertura;
+  const sessionDifference = session?.cash_difference ?? session?.diferencia;
+  const sessionStatus = String(session?.status ?? session?.estado ?? '').toLowerCase();
+  const sessionIsClosed = sessionStatus === 'closed' || sessionStatus === 'cerrada';
+  const sessionIsOpen = sessionStatus === 'open' || sessionStatus === 'abierta';
+  const sessionHasPhysicalCount = sessionCounted !== null && sessionCounted !== undefined && sessionCounted !== '';
+  const sessionClosingDifference = sessionHasPhysicalCount
+    ? formatDifference(sessionDifference)
+    : sessionIsOpen
+      ? 'Pendiente de conteo'
+      : sessionIsClosed
+        ? 'Cierre sin conteo: Diferencia no determinada'
+        : 'Dato no disponible';
   const unverified = mode === 'admin_unverified';
   const audited = mode === 'admin_audited';
   const requiresComment = unverified || reasonCode === 'other';
@@ -211,7 +245,7 @@ const CajaAdminCashAuditModal = ({
                 {closingActorName && <DetailValue label="Cierre ejecutado por">{closingActorName}</DetailValue>}
                 <DetailValue label="Identidad">{session.cash_identity_state === 'legacy' ? 'Legacy' : 'Canónica'}</DetailValue>
                 <DetailValue label="Dispositivo de apertura">{getOpeningDeviceLabel(session)}</DetailValue>
-                <DetailValue label="Abierta">{date(session.opened_at || session.fecha_apertura)}</DetailValue>
+                <DetailValue label="Abierta">{openingDate(session.opened_at || session.fecha_apertura, businessTimezone)}</DetailValue>
                 <DetailValue label="Antigüedad">{age(session.opened_at || session.fecha_apertura)}</DetailValue>
                 <DetailValue label="Efectivo esperado">{formatMoney(expected)}</DetailValue>
                 <DetailValue label="Ventas registradas">{session.sales_count ?? 'No disponible'}</DetailValue>
@@ -220,12 +254,14 @@ const CajaAdminCashAuditModal = ({
                 <DetailValue label="Fondo inicial">{formatMoney(session.opening_amount ?? session.monto_inicial)}</DetailValue>
                 <DetailValue label="Efectivo contado al abrir">{nullableMoney(session.opening_counted_amount ?? session.monto_conteo_inicial, 'No contado')}</DetailValue>
                 <DetailValue label="Fondo de referencia al abrir">{nullableMoney(openingSession.opening_suggested_amount ?? openingSession.monto_fondo_sugerido, 'No disponible')}</DetailValue>
-                <DetailValue label="Diferencia de apertura respecto al fondo de referencia">{nullableMoney(openingSession.opening_difference ?? openingSession.diferencia_apertura, 'No calculada')}</DetailValue>
+                <DetailValue label="Diferencia de apertura respecto al fondo de referencia">{openingDifference === null || openingDifference === undefined
+                  ? 'Dato no disponible'
+                  : formatDifference(openingDifference)}</DetailValue>
                 <DetailValue label="Ventas efectivo">{formatMoney(session.cash_sales_total ?? session.ventas_efectivo)}</DetailValue>
                 <DetailValue label="Abonos">{formatMoney(session.customer_payments_total ?? session.abonos_fiado)}</DetailValue>
                 <DetailValue label="Entradas / Salidas">{formatMoney(session.cash_entries_total ?? session.entradas_efectivo)} / {formatMoney(session.cash_exits_total ?? session.salidas_efectivo)}</DetailValue>
                 <DetailValue label="Efectivo contado al cerrar">{nullableMoney(session.closing_counted_amount ?? session.monto_cierre, 'No contado')}</DetailValue>
-                <DetailValue label="Diferencia de cierre">{nullableMoney(session.cash_difference ?? session.diferencia, 'No calculada')}</DetailValue>
+                <DetailValue label="Diferencia de cierre">{sessionClosingDifference}</DetailValue>
                 <DetailValue label="Fondo declarado para el siguiente turno">{nullableMoney(session.next_shift_fund ?? session.monto_fondo_siguiente_turno, 'No declarado')}</DetailValue>
               </div>
               {(session.audit_comments || session.comentarios_auditoria) && (
@@ -239,11 +275,11 @@ const CajaAdminCashAuditModal = ({
                     <p key={movement.id} className={`movement-${presentation.tone}`}>
                       <strong>{presentation.amount}</strong> · {presentation.title} · {presentation.paymentSummary || presentation.badge}
                       {presentation.secondaryReference && <> · {presentation.secondaryReference}</>}
-                      {' '}· {date(movement.created_at || movement.fecha)}
+                      {' '}· {date(movement.created_at || movement.fecha, businessTimezone)}
                     </p>
                   );
                 })}</div>
-                <div className="admin-cash-audit-stream">{detail.auditEvents?.map((event) => <p key={event.id}><strong>{event.event_type}</strong> · {event.actor_name || 'Sistema'} · {date(event.created_at)}</p>)}</div>
+                <div className="admin-cash-audit-stream">{detail.auditEvents?.map((event) => <p key={event.id}><strong>{event.event_type}</strong> · {event.actor_name || 'Sistema'} · {date(event.created_at, businessTimezone)}</p>)}</div>
               </details>
               {isReadOnly ? <div className="caja-modal__notice caja-modal__notice--warning"><AlertTriangle size={18} /><p>El cierre administrativo requiere conexión. Esta caja solo puede revisarse sin conexión.</p></div> : !mode ? (
                 <div className="admin-cash-audit-choice">
@@ -258,7 +294,7 @@ const CajaAdminCashAuditModal = ({
                   <p>Caja: {session.responsible_name || session.responsable_apertura}</p>
                   <p>Tipo: {audited ? 'Cierre administrativo auditado' : 'Cierre administrativo sin conteo'}</p>
                   <p>Esperado: {formatMoney(expected)}</p>
-                  <p>{audited ? `Contado: ${formatMoney(counted)} · Diferencia: ${formatMoney(difference)}` : 'Conteo físico: No disponible · Diferencia: No determinada'}</p>
+                  <p>{audited ? `Contado: ${formatMoney(counted)} · ${formatDifference(difference)}` : 'Conteo físico: No disponible · Cierre administrativo sin conteo: Diferencia no determinada'}</p>
                   <p>Motivo: {REASONS.find(([code]) => code === reasonCode)?.[1]}</p>
                   <div className="caja-modal__actions"><button type="button" className="caja-modal__button caja-modal__button--secondary" onClick={() => setConfirming(false)} disabled={submitting || operationPending}>Volver</button><button type="button" className="caja-modal__button caja-modal__button--primary" onClick={submit} disabled={submitting || operationPending}>{submitting ? 'Cerrando...' : operationPending ? 'Operación en verificación' : 'Confirmar cierre administrativo'}</button></div>
                 </div>
@@ -282,11 +318,11 @@ const CajaAdminCashAuditModal = ({
                     />
                     <label>Fondo declarado para el siguiente turno<input aria-label="Fondo para el siguiente turno" type="number" min="0" step="0.01" value={nextShiftFund} onChange={(event) => setNextShiftFund(event.target.value)} /></label>
                     <small>$0.00 significa «No se deja fondo para el siguiente turno».</small>
-                    <p className="admin-cash-audit-difference">Diferencia orientativa: <strong>{hasPhysicalCount ? formatMoney(difference) : 'No calculada'}</strong></p>
+                    <p className="admin-cash-audit-difference">Diferencia orientativa: <strong>{hasPhysicalCount ? formatDifference(difference) : 'Pendiente de conteo'}</strong></p>
                   </> : <div className="caja-modal__notice caja-modal__notice--warning"><AlertTriangle size={18} /><p>Este cierre no afirma cuánto efectivo existía físicamente. Conteo: No disponible. Diferencia: No determinada.</p></div>}
                   <label>Motivo<select value={reasonCode} onChange={(event) => setReasonCode(event.target.value)}><option value="">Selecciona un motivo</option>{REASONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
                   <label>Comentarios {requiresComment && <span>Obligatorio</span>}<textarea rows="3" value={comments} onChange={(event) => setComments(event.target.value)} placeholder="Documenta el cierre administrativo" /></label>
-                  <div className="caja-modal__actions"><button type="button" className="caja-modal__button caja-modal__button--secondary" onClick={() => onClose()}>Cancelar</button><button type="button" className="caja-modal__button caja-modal__button--primary" disabled={!canContinue} onClick={() => setConfirming(true)}>Revisar confirmacion</button></div>
+                  <div className="caja-modal__actions"><button type="button" className="caja-modal__button caja-modal__button--secondary" onClick={() => onClose()}>Cancelar</button><button type="button" className="caja-modal__button caja-modal__button--primary" disabled={!canContinue} onClick={() => setConfirming(true)}>Revisar confirmación</button></div>
                 </div>
               )}
             </>

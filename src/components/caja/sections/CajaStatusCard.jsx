@@ -16,7 +16,10 @@ import { Money } from '../../../utils/moneyMath';
 import { resolveCashSessionAmounts } from '../../../services/cajaProjection';
 import { hasHistoricalIntegrityWarning } from '../../../services/layawayFinancialProjection';
 import { formatBusinessInstant } from '../../../utils/businessTime';
-import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
+import { getCashSessionAge, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+
+const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value ?? 0), 'Dato no disponible');
 
 const CajaStatusCard = ({
   cajaActual,
@@ -50,6 +53,13 @@ const CajaStatusCard = ({
   const ventasTurnoSafe = Money.init(cashAmounts?.ventasContado || 0);
   const abonosTurnoSafe = Money.init(cashAmounts?.abonosFiado || 0);
   const salidasTotalesSafe = Money.init(cashAmounts?.salidasEfectivo || 0);
+  const openedAt = cajaActual?.fecha_apertura || cajaActual?.opened_at || null;
+  const openedAtTime = openedAt ? Date.parse(openedAt) : Number.NaN;
+  const openedAtAge = getCashSessionAge(openedAt);
+  const openedAtIsValid = Boolean(openedAt && Number.isFinite(openedAtTime) && openedAtAge.level !== 'unknown');
+  const openedAtText = openedAtIsValid
+    ? formatBusinessInstant(openedAt, businessTimezone) || 'Fecha de apertura inválida'
+    : openedAtAge.label;
   const reconciliation = cashAmounts?.reconciliation || null;
   const unlinkedTechnicalPaymentsCount = Number(reconciliation?.unlinkedTechnicalPayments?.length || 0);
   const missingCashMovementRecords = reconciliation?.paymentsWithMissingCashMovementRecord || [];
@@ -99,7 +109,7 @@ const CajaStatusCard = ({
           <p role="status">Saldo pendiente de verificación en Cloud.</p>
         ) : (
           <>
-            <strong className="cash-hero-amount">${Money.toNumber(totalEnCajaSafe).toFixed(2)}</strong>
+            <strong className="cash-hero-amount">{formatMoney(totalEnCajaSafe)}</strong>
             <div className="liquidity-progress">
               <div className="liquidity-header">
                 <span>% del límite sugerido de efectivo</span>
@@ -121,7 +131,7 @@ const CajaStatusCard = ({
                 />
               </div>
               <p className="liquidity-limit">
-                Límite sugerido: ${maxCashThreshold.toLocaleString()}
+                Límite sugerido: {formatMoney(maxCashThreshold)}
               </p>
             </div>
           </>
@@ -131,7 +141,9 @@ const CajaStatusCard = ({
       <div className="status-meta" aria-label="Datos del turno">
         <span><MapPin size={14} aria-hidden="true" />Estación: {getCashSessionStationLabel(cajaActual)}</span>
         {responsibleName && <span><UserRound size={14} aria-hidden="true" />Responsable: {responsibleName}</span>}
-        {cajaActual?.fecha_apertura && <span><Clock3 size={14} aria-hidden="true" />Inicio: {formatBusinessInstant(cajaActual.fecha_apertura, businessTimezone)}</span>}
+        <span><Clock3 size={14} aria-hidden="true" />Fecha y hora de apertura: {openedAtIsValid
+          ? <time dateTime={new Date(openedAtTime).toISOString()}>{openedAtText}</time>
+          : openedAtText}</span>
         {lastSyncTime && <span><Activity size={14} aria-hidden="true" />Sincronización: {formatBusinessInstant(lastSyncTime, businessTimezone, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>}
         {lastActivity && <span className="activity-indicator">Actividad reciente: {formatBusinessInstant(lastActivity, businessTimezone, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>}
       </div>
@@ -140,7 +152,7 @@ const CajaStatusCard = ({
         <div className="status-badges status-alerts" aria-label="Alertas de Caja">
           {isReadOnly && showReadOnlyStatus && <span className="ui-badge ui-badge--warning status-badge warning"><ShieldCheck size={14} aria-hidden="true" />Solo consulta</span>}
           {!cashAwaitingVerification && excesoLiquidez && (
-            <span className="ui-badge ui-badge--danger status-badge danger" title={`Excede el límite sugerido de $${maxCashThreshold.toLocaleString()}`}>
+            <span className="ui-badge ui-badge--danger status-badge danger" title={`Excede el límite sugerido de ${formatMoney(maxCashThreshold)}`}>
               <AlertTriangle size={14} aria-hidden="true" />Exceso de liquidez
             </span>
           )}
@@ -163,19 +175,19 @@ const CajaStatusCard = ({
           </div>
           <div className="caja-integrity-warning__summary">
             {unlinkedTechnicalPaymentsCount > 0 && (
-              <span>Pagos sin vínculo técnico: {unlinkedTechnicalPaymentsCount} por ${Money.toNumber(reconciliation.unlinkedTechnicalPaymentsAmount).toFixed(2)}</span>
+              <span>Pagos sin vínculo técnico: {unlinkedTechnicalPaymentsCount} por {formatMoney(reconciliation.unlinkedTechnicalPaymentsAmount)}</span>
             )}
             {missingCashMovementRecords.length > 0 && (
-              <span>Pagos con movimiento de Caja no localizado: {missingCashMovementRecords.length} por ${Money.toNumber(missingCashMovementRecordsAmount).toFixed(2)}</span>
+              <span>Pagos con movimiento de Caja no localizado: {missingCashMovementRecords.length} por {formatMoney(missingCashMovementRecordsAmount)}</span>
             )}
             {invalidCashMovementLinks.length > 0 && (
-              <span>Pagos con vínculo de Caja inválido: {invalidCashMovementLinks.length} por ${Money.toNumber(reconciliation.paymentsWithInvalidCashMovementLinkAmount).toFixed(2)}</span>
+              <span>Pagos con vínculo de Caja inválido: {invalidCashMovementLinks.length} por {formatMoney(reconciliation.paymentsWithInvalidCashMovementLinkAmount)}</span>
             )}
             {Number(reconciliation.probableLegacyCashBackingAmount || 0) > 0 && (
-              <span>Probable respaldo en movimientos históricos: ${Money.toNumber(reconciliation.probableLegacyCashBackingAmount).toFixed(2)}</span>
+              <span>Probable respaldo en movimientos históricos: {formatMoney(reconciliation.probableLegacyCashBackingAmount)}</span>
             )}
             {Number(reconciliation.unverifiedHistoricalPaymentsAmount || 0) > 0 && (
-              <strong>Monto sin respaldo verificable: ${Money.toNumber(reconciliation.unverifiedHistoricalPaymentsAmount).toFixed(2)}</strong>
+              <strong>Monto sin respaldo verificable: {formatMoney(reconciliation.unverifiedHistoricalPaymentsAmount)}</strong>
             )}
           </div>
         </div>
@@ -199,14 +211,14 @@ const CajaStatusCard = ({
                 </button>
               </div>
               <strong className="amount neutral">
-                ${Money.toNumber(cashAmounts?.fondoInicial || 0).toFixed(2)}
+                {formatMoney(cashAmounts?.fondoInicial || 0)}
               </strong>
             </div>
 
             <div className="cash-metric">
               <span className="cash-metric-label">Ventas en efectivo</span>
               <strong className="amount positive">
-                + ${Money.toNumber(ventasTurnoSafe).toFixed(2)}
+                + {formatMoney(ventasTurnoSafe)}
               </strong>
             </div>
 
@@ -214,7 +226,7 @@ const CajaStatusCard = ({
               <div className="cash-metric">
                 <span className="cash-metric-label">Abonos</span>
                 <strong className="amount warning">
-                  + ${Money.toNumber(abonosTurnoSafe).toFixed(2)}
+                  + {formatMoney(abonosTurnoSafe)}
                 </strong>
               </div>
             )}
@@ -223,28 +235,28 @@ const CajaStatusCard = ({
               <>
                 <div className="cash-metric">
                   <span className="cash-metric-label">Cobros de apartados respaldados por Caja</span>
-                  <strong className="amount warning">+ ${Money.toNumber(reconciliation.layawayCashCollected ?? reconciliation.layawayPaymentsCollected).toFixed(2)}</strong>
+                  <strong className="amount warning">+ {formatMoney(reconciliation.layawayCashCollected ?? reconciliation.layawayPaymentsCollected)}</strong>
                 </div>
                 <div className="cash-metric">
                   <span className="cash-metric-label">Cobros de clientes / fiado</span>
-                  <strong className="amount positive">+ ${Money.toNumber(reconciliation.customerCreditCollections).toFixed(2)}</strong>
+                  <strong className="amount positive">+ {formatMoney(reconciliation.customerCreditCollections)}</strong>
                 </div>
                 <div className="cash-metric">
                   <span className="cash-metric-label">Entradas manuales y ajustes</span>
-                  <strong className="amount positive">+ ${Money.toNumber(Money.add(reconciliation.manualEntries, reconciliation.positiveAdjustments)).toFixed(2)}</strong>
+                  <strong className="amount positive">+ {formatMoney(Money.add(reconciliation.manualEntries, reconciliation.positiveAdjustments))}</strong>
                 </div>
               </>
             ) : (
               <div className="cash-metric">
                 <span className="cash-metric-label">Entradas</span>
-                <strong className="amount positive">+ ${Money.toNumber(entradasTotalesSafe).toFixed(2)}</strong>
+                <strong className="amount positive">+ {formatMoney(entradasTotalesSafe)}</strong>
               </div>
             )}
 
             <div className="cash-metric">
               <span className="cash-metric-label">Salidas</span>
               <strong className="amount negative">
-                - ${Money.toNumber(salidasTotalesSafe).toFixed(2)}
+                - {formatMoney(salidasTotalesSafe)}
               </strong>
             </div>
           </div>
@@ -252,20 +264,20 @@ const CajaStatusCard = ({
           {reconciliation && (
             <div className="cash-breakdown" aria-label="Conciliación de ingresos">
               <p className="cash-breakdown-heading">Conciliación de ingresos</p>
-              <div className="cash-metric"><span className="cash-metric-label">Ventas reconocidas</span><strong className="amount positive">${Money.toNumber(reconciliation.recognizedSales).toFixed(2)}</strong></div>
-              <div className="cash-metric"><span className="cash-metric-label">Apartados entregados</span><strong className="amount positive">${Money.toNumber(reconciliation.layawayCompletedRevenue).toFixed(2)}</strong></div>
-              <div className="cash-metric"><span className="cash-metric-label">Anticipos pendientes</span><strong className="amount warning">${Money.toNumber(reconciliation.layawayPendingAdvances).toFixed(2)}</strong></div>
-              <div className="cash-metric"><span className="cash-metric-label">Ganancia bruta reconocida (apartados)</span><strong className="amount positive">${Money.toNumber(reconciliation.layawayCompletedGrossProfit).toFixed(2)}</strong></div>
-              <div className="cash-metric"><span className="cash-metric-label">Diferencia sin clasificar</span><strong className="amount neutral">${Money.toNumber(reconciliation.unclassifiedDifference).toFixed(2)}</strong></div>
+              <div className="cash-metric"><span className="cash-metric-label">Ventas reconocidas</span><strong className="amount positive">{formatMoney(reconciliation.recognizedSales)}</strong></div>
+              <div className="cash-metric"><span className="cash-metric-label">Apartados entregados</span><strong className="amount positive">{formatMoney(reconciliation.layawayCompletedRevenue)}</strong></div>
+              <div className="cash-metric"><span className="cash-metric-label">Anticipos pendientes</span><strong className="amount warning">{formatMoney(reconciliation.layawayPendingAdvances)}</strong></div>
+              <div className="cash-metric"><span className="cash-metric-label">Ganancia bruta reconocida (apartados)</span><strong className="amount positive">{formatMoney(reconciliation.layawayCompletedGrossProfit)}</strong></div>
+              <div className="cash-metric"><span className="cash-metric-label">Diferencia sin clasificar</span><strong className="amount neutral">{formatMoney(reconciliation.unclassifiedDifference)}</strong></div>
               {hasIntegrityWarning && (
                 <details className="caja-subdisclosure">
                   <summary>Ver detalles técnicos de integridad</summary>
                   <div className="caja-integrity-details" role="status">
-                    {unlinkedTechnicalPaymentsCount > 0 && <span>Pagos sin vínculo técnico: {unlinkedTechnicalPaymentsCount} por ${Money.toNumber(reconciliation.unlinkedTechnicalPaymentsAmount).toFixed(2)}</span>}
-                    {missingCashMovementRecords.length > 0 && <span>Pagos con movimiento de Caja no localizado: {missingCashMovementRecords.length} por ${Money.toNumber(missingCashMovementRecordsAmount).toFixed(2)}</span>}
-                    {invalidCashMovementLinks.length > 0 && <span>Pagos con vínculo de Caja inválido: {invalidCashMovementLinks.length} por ${Money.toNumber(reconciliation.paymentsWithInvalidCashMovementLinkAmount).toFixed(2)}</span>}
-                    {Number(reconciliation.probableLegacyCashBackingAmount || 0) > 0 && <span>Probable respaldo en movimientos históricos: ${Money.toNumber(reconciliation.probableLegacyCashBackingAmount).toFixed(2)}</span>}
-                    {Number(reconciliation.unverifiedHistoricalPaymentsAmount || 0) > 0 && <strong>Monto sin respaldo verificable: ${Money.toNumber(reconciliation.unverifiedHistoricalPaymentsAmount).toFixed(2)}</strong>}
+                    {unlinkedTechnicalPaymentsCount > 0 && <span>Pagos sin vínculo técnico: {unlinkedTechnicalPaymentsCount} por {formatMoney(reconciliation.unlinkedTechnicalPaymentsAmount)}</span>}
+                    {missingCashMovementRecords.length > 0 && <span>Pagos con movimiento de Caja no localizado: {missingCashMovementRecords.length} por {formatMoney(missingCashMovementRecordsAmount)}</span>}
+                    {invalidCashMovementLinks.length > 0 && <span>Pagos con vínculo de Caja inválido: {invalidCashMovementLinks.length} por {formatMoney(reconciliation.paymentsWithInvalidCashMovementLinkAmount)}</span>}
+                    {Number(reconciliation.probableLegacyCashBackingAmount || 0) > 0 && <span>Probable respaldo en movimientos históricos: {formatMoney(reconciliation.probableLegacyCashBackingAmount)}</span>}
+                    {Number(reconciliation.unverifiedHistoricalPaymentsAmount || 0) > 0 && <strong>Monto sin respaldo verificable: {formatMoney(reconciliation.unverifiedHistoricalPaymentsAmount)}</strong>}
                     <span>Los movimientos históricos no fueron modificados ni vinculados automáticamente.</span>
                   </div>
                 </details>

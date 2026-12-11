@@ -3,6 +3,7 @@ import CashOpeningForm from '../CashOpeningForm';
 import { getCashMode } from '../../../services/cash/cashActor';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { Money } from '../../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 
 const previousResponsibleName = (session = {}) => (
   session.responsable_apertura
@@ -33,7 +34,7 @@ export default function CajaOpeningPanel({ aperturaPendiente, onOpen, cashActor 
           <p>
             Referencia del turno anterior en <strong>{getCashSessionStationLabel(previousShiftClose)}</strong>.
             {' '}Responsable: <strong>{previousResponsibleName(previousShiftClose)}</strong>.
-            {' '}El fondo declarado fue <strong>${Money.toNumber(previousCloseFund || 0).toFixed(2)}</strong>;
+            {' '}El fondo declarado fue <strong>{formatCurrencyMXN(Money.toNumber(previousCloseFund || 0))}</strong>;
             {' '}cuenta el efectivo físico recibido. Esta referencia no confirma una entrega física.
           </p>
         </div>

@@ -33,11 +33,13 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     );
 
     expect(screen.getByText('Cajas abiertas por estación')).toBeVisible();
-    expect(screen.getByText('2 estaciones abiertas')).toBeVisible();
-    expect(screen.getByText('Caja mostrador')).toBeVisible();
+    expect(screen.getByText('2 turnos abiertos')).toBeVisible();
+    expect(document.querySelector('.business-cash-current-station')).toHaveTextContent('Caja mostrador');
     expect(screen.getByText('Terminal 2')).toBeVisible();
-    expect(screen.getByText('$150.00')).toBeVisible();
+    expect(document.querySelector('.business-cash-current-station')).toHaveTextContent('$150.00');
     expect(screen.getByText('$275.00')).toBeVisible();
+    expect(screen.getByText('Mi turno')).toBeVisible();
+    expect(screen.getByText('Relación de estación no verificada')).toBeVisible();
     expect(screen.getByText(/Cada caja mantiene su efectivo por separado/)).toBeVisible();
     expect(screen.queryByText('$425.00')).not.toBeInTheDocument();
     expect(screen.queryByText('Resumen consolidado')).not.toBeInTheDocument();
@@ -87,9 +89,9 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     const currentStation = document.querySelector('.business-cash-current-station');
     expect(currentStation).toHaveTextContent('Esta estación');
     expect(currentStation).toHaveTextContent('Efectivo esperado: $25.00');
-    expect(screen.getByText('Chrome/Linux')).toBeVisible();
+    expect(screen.queryByText('Chrome/Linux')).not.toBeInTheDocument();
     expect(screen.getByText('Otra estación').closest('article')).toHaveTextContent('Chrome/Android');
-    expect(screen.getByText('$25.00')).toBeVisible();
+    expect(currentStation).toHaveTextContent('$25.00');
     expect(screen.getByText('$50.00')).toBeVisible();
     expect(screen.queryByText('$75.00')).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain(currentStationId);
@@ -99,9 +101,31 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
   it('states when station identity cannot be verified and does not invent a station name', () => {
     render(<CajaBusinessCashSummary adminOpenSessions={[{ id: 'cash-legacy', status: 'open', expected_cash_total: '25' }]} />);
 
-    expect(screen.getByText(/Identidad de estación no verificada/)).toBeVisible();
+    expect(screen.getByText(/No se pudo verificar la estación actual/)).toBeVisible();
     expect(screen.getByText(/Relación de estación no verificada/)).toBeVisible();
-    expect(screen.getByText('Estación financiera sin nombre')).toBeVisible();
+    expect(screen.getByText('Estación no verificada')).toBeVisible();
     expect(document.body.textContent).not.toContain('Chrome/');
+  });
+
+  it('hides the current session from the secondary list but keeps another turn at the same station', () => {
+    const stationId = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
+    render(
+      <CajaBusinessCashSummary
+        cajaActual={{ id: 'current-turn', cash_station_id: stationId }}
+        currentStationId={stationId}
+        currentStationIdentityVerified
+        adminOpenSessions={[
+          { id: 'current-turn', status: 'open', cash_station_id: stationId, expected_cash_total: '25' },
+          { id: 'same-station-next-turn', status: 'open', cash_station_id: stationId, expected_cash_total: '50' },
+          { id: 'other-station', status: 'open', cash_station_id: 'cash_station_device_650e8400-e29b-41d4-a716-446655440001', expected_cash_total: '75' }
+        ]}
+      />
+    );
+
+    expect(screen.getByText('3 turnos abiertos')).toBeVisible();
+    expect(screen.getByText('Mi turno')).toBeVisible();
+    expect(screen.getByText('Misma estación · otro turno').closest('article')).toHaveTextContent('$50.00');
+    expect(screen.getByText('Otra estación').closest('article')).toHaveTextContent('$75.00');
+    expect(document.querySelectorAll('.business-cash-session')).toHaveLength(2);
   });
 });
