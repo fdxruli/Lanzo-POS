@@ -3,6 +3,9 @@ import {
   addBusinessCalendarDays,
   businessDateKeyToStart,
   formatBusinessInstant,
+  formatBusinessInstantForDisplay,
+  getBusinessInstantDateTimeValue,
+  getBusinessInstantStatus,
   getBusinessDateKey,
   startOfBusinessDay
 } from '../businessTime';
@@ -33,6 +36,33 @@ describe('business time', () => {
     expect(formatBusinessInstant(instant, 'not-a-timezone')).toBe(
       new Intl.DateTimeFormat('es-MX').format(new Date(instant))
     );
+  });
+
+  it('shows a complete instant in the business timezone without relying on browser-local time', () => {
+    const instant = '2026-12-08T21:58:04.000Z';
+    expect(formatBusinessInstantForDisplay(instant, 'America/Merida')).toBe('08/12/2026, 15:58:04');
+    expect(formatBusinessInstantForDisplay(instant, 'Asia/Tokyo')).toBe('09/12/2026, 06:58:04');
+    expect(getBusinessInstantDateTimeValue(instant)).toBe(instant);
+    expect(formatBusinessInstantForDisplay(Date.parse(instant), 'America/Merida')).toBe('08/12/2026, 15:58:04');
+  });
+
+  it('keeps date-only records as dates and does not invent a clock time', () => {
+    expect(formatBusinessInstantForDisplay('2026-12-08', 'America/Merida')).toBe('08/12/2026');
+    expect(getBusinessInstantDateTimeValue('2026-12-08')).toBe('2026-12-08');
+    expect(formatBusinessInstantForDisplay('2026-02-30', 'America/Merida')).toBeNull();
+  });
+
+  it('distinguishes missing, invalid, future and valid timestamps', () => {
+    const now = Date.parse('2026-12-08T21:58:04.000Z');
+    expect(getBusinessInstantStatus(null, now)).toBe('missing');
+    expect(getBusinessInstantStatus('', now)).toBe('missing');
+    expect(getBusinessInstantStatus('2026-12-08', now)).toBe('valid');
+    expect(getBusinessInstantStatus('not-a-timestamp', now)).toBe('invalid');
+    expect(getBusinessInstantStatus('2026-02-30', now)).toBe('invalid');
+    expect(getBusinessInstantStatus('2026-02-30T21:58:04.000Z', now)).toBe('invalid');
+    expect(formatBusinessInstantForDisplay('2026-02-30T21:58:04.000Z', 'America/Merida')).toBeNull();
+    expect(getBusinessInstantStatus('2026-12-08T21:58:05.000Z', now)).toBe('future');
+    expect(getBusinessInstantStatus('2026-12-08T21:58:04.000Z', now)).toBe('valid');
   });
 
   it('groups transaction instants under the business calendar date', () => {

@@ -30,9 +30,91 @@ vi.mock('../../../../services/layawayFinancialProjection', () => ({
 
 import CajaStatusCard from '../CajaStatusCard';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe('CajaStatusCard progressive disclosure', () => {
+  it('renders the complete opening instant in the business timezone', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T00:00:00.000Z'));
+    render(
+      <CajaStatusCard
+        cajaActual={{ id: 'cash-time', monto_inicial: '100', fecha_apertura: '2026-12-08T21:58:04.000Z' }}
+        totalesTurno={{ ventasContado: '0', abonosFiado: '0' }}
+        porcentajeLiquidez={0}
+        businessTimezone="America/Merida"
+        CAJA_CONFIG={{ MAX_CASH_THRESHOLD: 50000 }}
+      />
+    );
+
+    const time = screen.getByText('08/12/2026, 15:58:04', { selector: 'time' });
+    expect(time).toHaveAttribute('datetime', '2026-12-08T21:58:04.000Z');
+    expect(screen.getByText(/Fecha y hora de apertura:/)).toBeVisible();
+  });
+
+  it.each([
+    [null, 'Fecha de apertura no disponible'],
+    ['', 'Fecha de apertura no disponible'],
+    ['invalid', 'Fecha de apertura inválida'],
+    ['2026-02-30', 'Fecha de apertura inválida'],
+    ['2026-02-30T21:58:04.000Z', 'Fecha de apertura inválida']
+  ])('shows the authoritative opening-date status for %s', (openedAt, expectedLabel) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T21:58:04.000Z'));
+    render(
+      <CajaStatusCard
+        cajaActual={{ id: 'cash-opening-status', fecha_apertura: openedAt }}
+        totalesTurno={{ ventasContado: '0', abonosFiado: '0' }}
+        porcentajeLiquidez={0}
+        businessTimezone="America/Merida"
+        CAJA_CONFIG={{ MAX_CASH_THRESHOLD: 50000 }}
+      />
+    );
+
+    expect(screen.getByText(expectedLabel)).toBeVisible();
+    expect(document.querySelector('.status-meta time')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Abierta hace/)).not.toBeInTheDocument();
+  });
+
+  it('marks a future opening as inconsistent while retaining the semantic timestamp', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T21:58:04.000Z'));
+    render(
+      <CajaStatusCard
+        cajaActual={{ id: 'cash-future', fecha_apertura: '2026-12-08T21:58:05.000Z' }}
+        totalesTurno={{ ventasContado: '0', abonosFiado: '0' }}
+        porcentajeLiquidez={0}
+        businessTimezone="America/Merida"
+        CAJA_CONFIG={{ MAX_CASH_THRESHOLD: 50000 }}
+      />
+    );
+
+    expect(document.querySelector('.caja-business-instant--future'))
+      .toHaveTextContent('Fecha de apertura inconsistente');
+    expect(screen.getByText('08/12/2026, 15:58:05', { selector: 'time' }))
+      .toHaveAttribute('datetime', '2026-12-08T21:58:05.000Z');
+    expect(screen.queryByText(/Abierta hace/)).not.toBeInTheDocument();
+  });
+
+  it('keeps a valid date-only opening date without inventing a time', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T21:58:04.000Z'));
+    render(
+      <CajaStatusCard
+        cajaActual={{ id: 'cash-date-only', fecha_apertura: '2026-12-08' }}
+        totalesTurno={{ ventasContado: '0', abonosFiado: '0' }}
+        porcentajeLiquidez={0}
+        businessTimezone="America/Merida"
+        CAJA_CONFIG={{ MAX_CASH_THRESHOLD: 50000 }}
+      />
+    );
+
+    expect(screen.getByText('08/12/2026', { selector: 'time' }))
+      .toHaveAttribute('datetime', '2026-12-08');
+  });
+
   it('keeps the hero and integrity warning visible while detailed metrics stay collapsed', () => {
     const onEditarFondoInicial = vi.fn();
     render(

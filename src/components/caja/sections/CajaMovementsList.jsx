@@ -9,7 +9,7 @@ import {
   SlidersHorizontal,
   WalletCards
 } from 'lucide-react';
-import { formatBusinessInstant } from '../../../utils/businessTime';
+import BusinessInstantValue from '../BusinessInstantValue';
 import { saleMatchesReference } from '../../../services/sales/saleReference';
 import {
   getCashMovementPresentation,
@@ -56,18 +56,16 @@ const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCa
         paymentSummary: presentation.paymentSummary,
         salesChannel: presentation.salesChannel,
         monto: presentation.amount,
-        hora: mov.fecha ? formatBusinessInstant(mov.fecha, businessTimezone, {
-          hour: '2-digit', minute: '2-digit', second: '2-digit'
-        }) || '' : '',
+        occurredAt: mov.fecha || mov.created_at || null,
         actor: mov.actor || mov.actorName || mov.audit?.actor || null,
         origen: mov.origen || mov.source || mov.metadata?.source || (mov.cloudCash || isCloudCash ? 'cloud' : 'local'),
-        staff: mov.staffUserId || mov.staff_user_id ? String(mov.staffUserId || mov.staff_user_id).slice(0, 8) : null,
+        staff: mov.staffUserId || mov.staff_user_id ? String(mov.staffUserId || mov.staff_user_id) : null,
         actorKey: mov.actorKey || mov.actor_key || null,
         badge: presentation.badge,
         tone: presentation.tone
       };
     });
-  }, [movimientos, filtroTipo, busqueda, isCloudCash, businessTimezone]);
+  }, [movimientos, filtroTipo, busqueda, isCloudCash]);
 
   const handleLimpiarFiltros = () => {
     setFiltroTipo('todos');
@@ -149,7 +147,7 @@ const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCa
                 <div className="movement-details">
                   {mov.secondaryReference && <small className="movement-reference-secondary">{mov.secondaryReference}</small>}
                   {mov.paymentSummary && <small className="movement-payment-summary">{mov.paymentSummary}</small>}
-                  <small>{mov.hora}</small>
+                  <small className="movement-timestamp">Fecha y hora: <BusinessInstantValue value={mov.occurredAt} timeZone={businessTimezone} /></small>
                   {mov.actor && <small>Responsable: {mov.actor}</small>}
                   {mov.badge && <span className="ui-badge ui-badge--neutral ui-badge--sm movement-badge">{mov.badge}</span>}
                   {mov.salesChannel === 'ecommerce' && <span className="ui-badge ui-badge--info ui-badge--sm movement-badge">Ecommerce</span>}
@@ -158,9 +156,14 @@ const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCa
                   <details className="movement-technical-details">
                     <summary>Detalles</summary>
                     <div className="movement-technical-meta">
-                      {mov.staff && <small>Staff ID: {mov.staff}</small>}
-                      {mov.actorKey && <small>Actor key: {mov.actorKey}</small>}
                       {mov.origen && <small>Origen: {mov.origen}</small>}
+                      {(mov.staff || mov.actorKey) && (
+                        <details className="movement-support-identifiers">
+                          <summary>Identificadores para soporte</summary>
+                          {mov.staff && <small>ID de personal: {mov.staff}</small>}
+                          {mov.actorKey && <small>Clave interna de actor: {mov.actorKey}</small>}
+                        </details>
+                      )}
                      </div>
                   </details>
                 )}

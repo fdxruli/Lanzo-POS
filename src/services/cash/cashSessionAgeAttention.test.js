@@ -111,4 +111,14 @@ describe('getAgedOpenCashSessions', () => {
       session('already-old', 100, { opened_at: 'not-a-date' })
     ], now)).toBeNull();
   });
+
+  it('does not schedule an age transition for an impossible calendar timestamp', () => {
+    const calendarNow = Date.parse('2026-03-02T12:00:00.000Z');
+    const invalidCalendar = session('invalid-calendar', 0, {
+      opened_at: '2026-02-30T08:00:00.000Z'
+    });
+
+    expect(getNextCashSessionAgeTransitionAt([invalidCalendar], calendarNow)).toBeNull();
+    expect(getAgedOpenCashSessions([invalidCalendar], calendarNow)).toEqual([]);
+  });
 });
