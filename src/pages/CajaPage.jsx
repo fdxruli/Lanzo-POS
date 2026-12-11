@@ -398,6 +398,7 @@ export default function CajaPage() {
     financialCode,
     isRetrying,
     cashActor,
+    cashHistoryPreferenceScope,
     adminCashSessions,
     legacyAdminCashSessions,
     readCashHistory,
@@ -1878,7 +1879,7 @@ export default function CajaPage() {
           </header>
         )}
         <section className="ui-section caja-grid caja-grid--opening" role="main" aria-label="Resolución financiera">
-          <CajaPostDowngradeReconciliationPanel />
+          <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
           {networkUnavailable ? (
             <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
           ) : handoffRequired ? (
@@ -1920,8 +1921,8 @@ export default function CajaPage() {
               businessTimezone={businessTimezone}
             />
           )}
-          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
-          <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
+          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
+          <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />
           <FinancialDiagnosticsPanel
             enabled={Boolean(isCloudCash)}
             onFinancialIntentUpdated={handleFinancialIntentUpdated}
@@ -1943,6 +1944,7 @@ export default function CajaPage() {
             getCashSessionDetailForAudit={getCashSessionDetailForAudit}
             cerrarCajaAdministrativamente={cerrarCajaAdministrativamente}
             isReadOnly={isCloudCashReadOnly}
+            businessTimezone={businessTimezone}
           />
         </section>
       </main>
@@ -1958,7 +1960,7 @@ export default function CajaPage() {
           </div>
         </header>
       <section className="ui-section caja-grid caja-grid--opening" role="main" aria-label="Apertura de Caja">
-        <CajaPostDowngradeReconciliationPanel />
+        <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
         {networkUnavailable && (
           <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
         )}
@@ -1981,8 +1983,8 @@ export default function CajaPage() {
             attentionSessionId={attentionSessionId}
           />
         )}
-        <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
-        <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
+        <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
+        <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />
         <FinancialDiagnosticsPanel
           enabled={Boolean(isCloudCash)}
           onFinancialIntentUpdated={handleFinancialIntentUpdated}
@@ -2004,6 +2006,7 @@ export default function CajaPage() {
           getCashSessionDetailForAudit={getCashSessionDetailForAudit}
           cerrarCajaAdministrativamente={cerrarCajaAdministrativamente}
           isReadOnly={isCloudCashReadOnly}
+          businessTimezone={businessTimezone}
         />
       </section>
       </main>
@@ -2022,7 +2025,7 @@ export default function CajaPage() {
         </header>
       )}
       <section className="ui-section caja-grid" role="main" aria-label="Gestion de Caja">
-        <CajaPostDowngradeReconciliationPanel />
+        <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
         {networkUnavailable && (
           <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
         )}
@@ -2123,6 +2126,7 @@ export default function CajaPage() {
             <CajaLegacyCashTransition
               sessions={legacyAdminCashSessions}
               isReadOnly={isCloudCashReadOnly}
+              businessTimezone={businessTimezone}
               onAdopt={handleAdoptLegacyCashSession}
               onReview={(session) => setReviewCashSessionId(session.id)}
             />
@@ -2157,7 +2161,7 @@ export default function CajaPage() {
           className="caja-section-panel caja-section-panel--list"
         >
           {visibleVisitedSections.has('historial') && (
-            <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} businessTimezone={businessTimezone} />
+            <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />
           )}
         </div>
 
@@ -2268,6 +2272,7 @@ export default function CajaPage() {
           getCashSessionDetailForAudit={getCashSessionDetailForAudit}
           cerrarCajaAdministrativamente={cerrarCajaAdministrativamente}
           isReadOnly={isCloudCashReadOnly}
+          businessTimezone={businessTimezone}
         />
 
         <ResumenEstadisticoModal

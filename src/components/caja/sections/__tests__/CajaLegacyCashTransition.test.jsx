@@ -35,7 +35,7 @@ describe('CajaLegacyCashTransition', () => {
     expect(screen.getByText(/Dispositivo original: Chrome en Android/)).toBeInTheDocument();
     expect(screen.getByText(/Dispositivo original: Chrome en Linux/)).toBeInTheDocument();
     expect(screen.getByText(/\$75\.00/)).toBeInTheDocument();
-    expect(screen.getByText(/\$1196\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/^Administrador · \$1,196\.00$/)).toBeInTheDocument();
     expect(screen.queryByText(/device-android/)).not.toBeInTheDocument();
     expect(screen.queryByText(/device-linux/)).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Continuar esta caja' })).toHaveLength(2);

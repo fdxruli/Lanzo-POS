@@ -41,7 +41,7 @@ describe('CashDenominationCounter', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar que no hay efectivo físico' }));
     expect(screen.getByText('Total contado').nextElementSibling).toHaveTextContent('$0.00');
-    expect(screen.getByText('Faltante').nextElementSibling).toHaveTextContent('−$25.00');
+    expect(screen.getByText('Faltante').nextElementSibling).toHaveTextContent(/^\$25\.00$/);
     expect(onChange).toHaveBeenLastCalledWith('0');
 
     setPieces('Billete de $20', 1);
@@ -88,13 +88,13 @@ describe('CashDenominationCounter', () => {
 
     expect(screen.getByText('Subtotal billetes').nextElementSibling).toHaveTextContent('$340.00');
     expect(screen.getByText('Total contado').nextElementSibling).toHaveTextContent('$355.50');
-    expect(screen.getByText('Diferencia').nextElementSibling).toHaveTextContent('$0.00');
+    expect(screen.getByText('Caja cuadrada').nextElementSibling).toHaveTextContent(/^\$0\.00$/);
     expect(onChange).toHaveBeenLastCalledWith('355.5');
 
     setPieces('Moneda de 50 centavos', '');
     expect(screen.getByText('Total contado').nextElementSibling).toHaveTextContent('$355.00');
     expect(screen.getByText('Faltante')).toBeVisible();
-    expect(screen.getByText('Faltante').nextElementSibling).toHaveTextContent('−$0.50');
+    expect(screen.getByText('Faltante').nextElementSibling).toHaveTextContent(/^\$0\.50$/);
     expect(onChange).toHaveBeenLastCalledWith('355');
 
     fireEvent.click(screen.getByRole('radio', { name: 'Total manual' }));

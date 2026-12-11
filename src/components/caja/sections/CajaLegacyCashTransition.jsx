@@ -1,10 +1,16 @@
 import { History, ShieldAlert } from 'lucide-react';
 import { Money } from '../../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
+import { formatBusinessInstant } from '../../../utils/businessTime';
 import { getOpeningDeviceLabel } from '../../../services/cash/cashDeviceLabel';
 
-const formatDate = (value) => (value ? new Date(value).toLocaleString() : 'Fecha no disponible');
+const formatDate = (value, timeZone) => {
+  if (value === null || value === undefined || value === '') return 'Fecha de apertura no disponible';
+  if (!Number.isFinite(Date.parse(value))) return 'Fecha de apertura inválida';
+  return formatBusinessInstant(value, timeZone) || 'Fecha de apertura inválida';
+};
 
-export default function CajaLegacyCashTransition({ sessions = [], isReadOnly = false, onAdopt, onReview }) {
+export default function CajaLegacyCashTransition({ sessions = [], isReadOnly = false, onAdopt, onReview, businessTimezone = null }) {
   if (!sessions.length) return null;
 
   return (
@@ -21,8 +27,8 @@ export default function CajaLegacyCashTransition({ sessions = [], isReadOnly = f
         {sessions.map((session) => (
           <article key={session.id} className="caja-history-item">
             <div>
-              <strong>{session.responsible_name || 'Administrador'} · ${Money.toNumber(session.expected_cash_total || 0).toFixed(2)}</strong>
-              <small>Abierta: {formatDate(session.opened_at)} · Dispositivo original: {getOpeningDeviceLabel(session)}</small>
+              <strong>{session.responsible_name || 'Administrador'} · {formatCurrencyMXN(Money.toNumber(session.expected_cash_total || 0))}</strong>
+              <small>Abierta: {formatDate(session.opened_at, businessTimezone)} · Dispositivo original: {getOpeningDeviceLabel(session)}</small>
             </div>
             <div className="ui-section__actions">
               <button type="button" className="ui-button ui-button--secondary btn btn-secondary" onClick={() => onReview?.(session)}>

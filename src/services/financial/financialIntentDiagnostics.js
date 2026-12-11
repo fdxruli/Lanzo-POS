@@ -260,6 +260,40 @@ export const getFinancialIntentOperationalGuidance = (diagnostic = {}) => {
   return null;
 };
 
+/** Presentation-only explanation for an action that the DTO says is disabled. */
+export const getFinancialDiagnosticActionGuidance = (diagnostic = {}, action, { busy = false } = {}) => {
+  const actions = diagnostic.allowedActions || diagnostic.actionCandidates || {};
+  const actionAllowed = action === 'receipt' ? actions.refreshReceipt : actions.retryProjection;
+  if (busy && actionAllowed) return 'Espera a que termine la acción financiera en curso.';
+  if (actionAllowed) return null;
+  if (actions.requiresOriginActorLogin) {
+    return 'Inicia sesión con el actor de origen para habilitar esta acción.';
+  }
+  if (String(diagnostic.recoveryLeaseState || '').toUpperCase() === 'ACTIVE') {
+    return 'Hay una verificación en curso. Espera a que termine antes de intentar esta acción.';
+  }
+
+  const status = String(diagnostic.financialStatus || '').toUpperCase();
+  const projection = String(diagnostic.projectionStatus || '').toUpperCase();
+  if (action === 'receipt') {
+    if (status === 'CONFLICT' || status === 'BLOCKED') {
+      return 'El estado requiere revisión financiera; consultar el recibo no está habilitado.';
+    }
+    if (status === 'ABORTED') return 'La operación terminó antes del envío; no hay un recibo que consultar.';
+    return `El diagnóstico no habilita consultar el recibo para el estado ${status || 'sin estado'}. Revisa el detalle.`;
+  }
+  if (status === 'COMPLETED' && ['APPLIED', 'NOT_REQUIRED'].includes(projection)) {
+    return 'La actualización local ya está aplicada o no es necesaria.';
+  }
+  if (status !== 'COMPLETED') {
+    return 'La actualización local solo está disponible después de confirmar la operación.';
+  }
+  if (!['PENDING', 'FAILED'].includes(projection)) {
+    return 'El estado actual no requiere una actualización local.';
+  }
+  return 'La actualización local no está disponible para este actor; revisa el detalle.';
+};
+
 export const buildFinancialDiagnosticText = (diagnostic, {
   appVersion = null,
   tenantOpaqueId = null,

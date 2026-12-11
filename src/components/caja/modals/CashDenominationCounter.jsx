@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Money } from '../../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import './CashDenominationCounter.css';
 
 const DENOMINATION_GROUPS = [
@@ -41,7 +42,7 @@ const DENOMINATION_GROUPS = [
   }
 ];
 
-const formatMoney = (amount) => `$${Money.toNumber(amount).toFixed(2)}`;
+const formatMoney = (amount) => formatCurrencyMXN(Money.toNumber(amount), 'Dato no disponible');
 
 const calculateGroupTotal = (group, counts) => group.denominations.reduce(
   (subtotal, denomination) => Money.add(
@@ -255,11 +256,8 @@ const CashDenominationCounter = ({
               <div>
                 {difference ? (
                   <>
-                    <span>{difference.gt(0) ? 'Sobrante' : difference.lt(0) ? 'Faltante' : 'Diferencia'}</span>
-                    <strong>
-                      {difference.gt(0) ? '+' : difference.lt(0) ? '−' : ''}
-                      {formatMoney(difference.abs())}
-                    </strong>
+                    <span>{difference.gt(0) ? 'Sobrante' : difference.lt(0) ? 'Faltante' : 'Caja cuadrada'}</span>
+                    <strong>{formatMoney(difference.abs())}</strong>
                   </>
                 ) : (
                   <><span>Diferencia</span><strong>No determinada</strong></>

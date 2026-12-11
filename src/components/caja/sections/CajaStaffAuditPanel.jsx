@@ -12,11 +12,21 @@ import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { formatBusinessInstant } from '../../../utils/businessTime';
 
-const formatMoney = (value) => `$${Money.toNumber(value || 0).toFixed(2)}`;
+const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value ?? 0), 'Dato no disponible');
+
+const amountOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  try {
+    return Money.init(value);
+  } catch {
+    return null;
+  }
+};
 
 const formatDate = (value, timeZone) => {
-  if (!value) return 'N/A';
-  return formatBusinessInstant(value, timeZone) || 'N/A';
+  if (value === null || value === undefined || value === '') return 'Fecha no disponible';
+  if (!Number.isFinite(Date.parse(value))) return 'Fecha inválida';
+  return formatBusinessInstant(value, timeZone) || 'Fecha inválida';
 };
 
 const getResponsibleName = (session = {}) => (
@@ -164,7 +174,7 @@ const CajaStaffAuditPanel = ({
 
   const refreshAudit = async (append = false) => {
     if (!listCashSessionsForAudit || isRefreshing) return;
-    if (append && (auditPage?.nextOffset == null || auditPage.filterKey !== filterKey || isReadOnly)) return;
+    if (append && (auditPage?.nextOffset === null || auditPage?.nextOffset === undefined || auditPage.filterKey !== filterKey || isReadOnly)) return;
     setIsRefreshing(true);
     setMessage('');
     if (!append) setAuditPage(null);
@@ -300,10 +310,31 @@ const CajaStaffAuditPanel = ({
             const statusTone = statusLabel === 'abierta' ? 'success' : 'neutral';
             const rawDifference = session.diferencia ?? session.cash_difference;
             const countedAmount = session.monto_cierre ?? session.closing_counted_amount;
-            const awaitingCount = statusLabel === 'abierta' && (countedAmount == null || countedAmount === '');
-            const difference = awaitingCount || rawDifference == null || rawDifference === ''
-              ? null
-              : Money.init(rawDifference);
+            const hasCountValue = countedAmount !== null && countedAmount !== undefined && countedAmount !== '';
+            const countedSafe = amountOrNull(countedAmount);
+            const hasSessionCount = Boolean(countedSafe && countedSafe.gte(0));
+            const sessionStatus = String(session.status ?? session.estado ?? '').toLowerCase();
+            const isOpenSession = sessionStatus === 'open' || sessionStatus === 'abierta';
+            const isClosedSession = sessionStatus === 'closed' || sessionStatus === 'cerrada';
+            const closingMode = String(session.closingMode ?? session.closing_mode ?? '').toLowerCase();
+            const isExplicitUnverifiedClose = isClosedSession && closingMode === 'admin_unverified' && !hasCountValue;
+            const awaitingCount = isOpenSession && !hasCountValue;
+            const differenceSafe = hasSessionCount ? amountOrNull(rawDifference) : null;
+            const difference = differenceSafe;
+            const differenceLabel = difference
+              ? `${difference.eq(0) ? 'Caja cuadrada' : difference.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatMoney(difference.abs())}`
+              : awaitingCount
+                ? 'Pendiente de conteo'
+                : isExplicitUnverifiedClose
+                  ? 'Cierre sin conteo · Diferencia no determinada'
+                  : 'Dato no disponible';
+            const countDisplay = hasSessionCount
+              ? formatMoney(countedSafe)
+              : !hasCountValue && isOpenSession
+                ? 'Pendiente de conteo'
+                : isExplicitUnverifiedClose
+                  ? 'No contado'
+                  : 'Dato no disponible';
             const movementCount = getMovementCount(session);
             const cashSales = session.ventas_efectivo ?? session.cash_sales_total;
 
@@ -331,9 +362,8 @@ const CajaStaffAuditPanel = ({
                   <span className="staff-audit-primary-field staff-audit-primary-field--difference">
                     <small>Diferencia de cierre</small>
                     <strong className={!difference || difference.eq(0) ? '' : difference.gt(0) ? 'amount positive' : 'amount negative'}>
-                      {difference ? formatMoney(difference) : 'No calculada'}
+                      {differenceLabel}
                     </strong>
-                    {awaitingCount && <small>Pendiente de conteo físico</small>}
                   </span>
                   <span className="staff-audit-primary-field">
                     <small>Movimientos</small>
@@ -352,6 +382,7 @@ const CajaStaffAuditPanel = ({
                     <summary>Detalles</summary>
                     <div className="staff-audit-secondary">
                       <span><small>Cierre</small><strong>{formatDate(session.fecha_cierre, businessTimezone)}</strong></span>
+                      <span><small>Conteo físico</small><strong>{countDisplay}</strong></span>
                       <span><small>Monto inicial</small><strong>{formatCurrencyMXN(Money.toNumber(session.monto_inicial))}</strong></span>
                       <span><small>Ventas en efectivo netas</small><strong>{formatCurrencyMXN(cashSales, 'No disponible')}</strong></span>
                       <span><small>Entradas</small><strong>{formatMoney(session.entradas_efectivo)}</strong></span>
@@ -368,7 +399,7 @@ const CajaStaffAuditPanel = ({
         )}
       </div>
 
-      {auditPage?.nextOffset != null && auditPage.filterKey === filterKey && !isReadOnly && (
+      {auditPage?.nextOffset !== null && auditPage?.nextOffset !== undefined && auditPage.filterKey === filterKey && !isReadOnly && (
         <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={() => refreshAudit(true)} disabled={isRefreshing}>
           {isRefreshing ? 'Cargando…' : 'Cargar más cajas'}
         </button>

@@ -1,4 +1,5 @@
 import { Money } from '../../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { getExplicitSalePaymentRows, normalizeRestaurantSplitPaymentMethod } from '../../../services/sales/paymentMethodContract';
 import {
   getSaleDisplayReference,
@@ -31,7 +32,11 @@ const PAYMENT_METHOD_LABELS = Object.freeze({
   mixed: 'Pago mixto'
 });
 
-const formatAmount = (amount, prefix = '') => `${prefix}$${Money.toNumber(amount).toFixed(2)}`;
+const formatAmount = (amount, prefix = '') => {
+  const value = Money.init(amount);
+  const sign = prefix || (value.lt(0) ? '−' : '');
+  return `${sign}${formatCurrencyMXN(Money.toNumber(value.abs()))}`;
+};
 
 const getPaymentSummary = (sale, type) => {
   if (!sale || typeof sale !== 'object') {

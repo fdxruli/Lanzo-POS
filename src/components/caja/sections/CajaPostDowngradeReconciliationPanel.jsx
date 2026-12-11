@@ -4,20 +4,19 @@ import { useAppStore } from '../../../store/useAppStore';
 import { getLicenseKeyFromDetails } from '../../../services/sync/syncConstants';
 import { postDowngradeCashReconciliation } from '../../../services/cash/postDowngradeCashReconciliation';
 import usePostDowngradeCashPending from '../../../hooks/usePostDowngradeCashPending';
+import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
+import { formatBusinessInstant } from '../../../utils/businessTime';
 import CajaAdminCashAuditModal from './CajaAdminCashAuditModal';
 
-const formatMoney = (value) => {
-  const parsed = Number(value ?? 0);
-  return Number.isFinite(parsed) ? `$${parsed.toFixed(2)}` : '$0.00';
+const formatMoney = (value) => formatCurrencyMXN(value ?? 0, 'Dato no disponible');
+
+const formatDate = (value, timeZone) => {
+  if (value === null || value === undefined || value === '') return 'Fecha no disponible';
+  if (!Number.isFinite(Date.parse(value))) return 'Fecha inválida';
+  return formatBusinessInstant(value, timeZone) || 'Fecha inválida';
 };
 
-const formatDate = (value) => {
-  if (!value) return 'No disponible';
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? 'No disponible' : parsed.toLocaleString();
-};
-
-const CajaPostDowngradeReconciliationPanel = () => {
+const CajaPostDowngradeReconciliationPanel = ({ businessTimezone = null }) => {
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const licenseKey = useMemo(() => getLicenseKeyFromDetails(licenseDetails), [licenseDetails]);
   const {
@@ -114,7 +113,7 @@ const CajaPostDowngradeReconciliationPanel = () => {
                     <span className="caja-post-downgrade__device">
                       {session.opening_device_name || 'Dispositivo no disponible'}
                     </span>
-                    <span className="caja-post-downgrade__date">Abierta: {formatDate(session.opened_at)}</span>
+                    <span className="caja-post-downgrade__date">Abierta: {formatDate(session.opened_at, businessTimezone)}</span>
                   </div>
                   <div className="caja-post-downgrade__amount">
                     <small>Efectivo esperado</small>
@@ -167,6 +166,7 @@ const CajaPostDowngradeReconciliationPanel = () => {
         getCashSessionDetailForAudit={getDetail}
         cerrarCajaAdministrativamente={closeCashSession}
         isReadOnly={!online}
+        businessTimezone={businessTimezone}
       />
     </section>
   );

@@ -3,6 +3,7 @@ import { actorRuntimeController } from '../../../services/auth/actorRuntimeContr
 import { useActorRuntimeSnapshot } from '../../../services/auth/useActorRuntimeSnapshot';
 import {
   buildFinancialDiagnosticText,
+  getFinancialDiagnosticActionGuidance,
   getFinancialIntentOperationalGuidance
 } from '../../../services/financial/financialIntentDiagnostics';
 import {
@@ -383,6 +384,15 @@ const FinancialDiagnosticsPanel = ({
           const feedback = actionFeedback[diagnostic.intentId];
           const needsSupport = isSupportUncertain(diagnostic, feedback);
           const operationalGuidance = getFinancialIntentOperationalGuidance(diagnostic);
+          const receiptDisabled = !diagnostic.allowedActions.refreshReceipt || Boolean(busyIntentId);
+          const projectionDisabled = !diagnostic.allowedActions.retryProjection || Boolean(busyIntentId);
+          const receiptHelp = receiptDisabled
+            ? getFinancialDiagnosticActionGuidance(diagnostic, 'receipt', { busy: Boolean(busyIntentId) })
+            : null;
+          const projectionHelp = projectionDisabled
+            ? getFinancialDiagnosticActionGuidance(diagnostic, 'projection', { busy: Boolean(busyIntentId) })
+            : null;
+          const actionHelpPrefix = `financial-action-${String(diagnostic.intentId).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
           return (
             <article key={diagnostic.intentId} className="financial-diagnostics__item">
               <div>
@@ -406,9 +416,26 @@ const FinancialDiagnosticsPanel = ({
               <div className="financial-diagnostics__actions">
                 <button type="button" onClick={() => setSelectedId(diagnostic.intentId)}>Ver detalle</button>
                 <button type="button" onClick={() => handleCopy(diagnostic)}>Copiar diagnóstico</button>
-                <button type="button" disabled={!diagnostic.allowedActions.refreshReceipt || Boolean(busyIntentId)} onClick={() => handleReceipt(diagnostic)}>Consultar recibo</button>
-                <button type="button" disabled={!diagnostic.allowedActions.retryProjection || Boolean(busyIntentId)} onClick={() => handleProjection(diagnostic)}>Reintentar actualización local</button>
-                {diagnostic.allowedActions.requiresOriginActorLogin && <small>Requiere iniciar sesión con el actor de origen.</small>}
+                <div className="financial-diagnostics__action">
+                  <button
+                    type="button"
+                    disabled={receiptDisabled}
+                    aria-describedby={receiptHelp ? `${actionHelpPrefix}-receipt-help` : undefined}
+                    title={receiptHelp || undefined}
+                    onClick={() => handleReceipt(diagnostic)}
+                  >Consultar recibo</button>
+                  {receiptHelp && <small id={`${actionHelpPrefix}-receipt-help`}>{receiptHelp}</small>}
+                </div>
+                <div className="financial-diagnostics__action">
+                  <button
+                    type="button"
+                    disabled={projectionDisabled}
+                    aria-describedby={projectionHelp ? `${actionHelpPrefix}-projection-help` : undefined}
+                    title={projectionHelp || undefined}
+                    onClick={() => handleProjection(diagnostic)}
+                  >Reintentar actualización local</button>
+                  {projectionHelp && <small id={`${actionHelpPrefix}-projection-help`}>{projectionHelp}</small>}
+                </div>
               </div>
             </article>
           );

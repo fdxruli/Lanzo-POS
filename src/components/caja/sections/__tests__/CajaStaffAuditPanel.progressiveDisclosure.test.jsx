@@ -43,8 +43,7 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
     expect(screen.getByText('Apertura')).toBeVisible();
     expect(screen.getByText('$3,450.00')).toBeVisible();
     expect(screen.getByText('Diferencia de cierre')).toBeVisible();
-    expect(screen.getByText('No calculada')).toBeVisible();
-    expect(screen.getByText('Pendiente de conteo físico')).toBeVisible();
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Pendiente de conteo');
     expect(screen.queryByText('$0.00')).not.toBeInTheDocument();
     expect(screen.getByText('18')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Revisar' })).toBeVisible();
@@ -96,7 +95,7 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
     await screen.findByText(/^Actualizado:/);
     expect(screen.getByRole('article').querySelector('.staff-audit-item-header strong')).toHaveTextContent('Chrome en Linux');
     expect(screen.getByText('Responsable: Administradora')).toBeVisible();
-    expect(screen.getByText('No calculada')).toBeVisible();
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Pendiente de conteo');
     expect(screen.getByText('Efectivo esperado').parentElement).toHaveTextContent('$1,135.00');
 
     const details = screen.getByText('Detalles');
@@ -152,15 +151,68 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
       }
     ]} />);
 
-    expect(screen.getByText('No calculada')).toBeVisible();
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Pendiente de conteo');
     expect(screen.getByText('Movimientos').parentElement).toHaveTextContent('No disponible');
     expect(screen.queryByText('0')).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Filtrar auditoria por estado'), { target: { value: 'closed' } });
     expect(screen.getByText('Responsable: Administradora')).toBeVisible();
-    expect(screen.getByText('$0.00')).toBeVisible();
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Caja cuadrada · $0.00');
     expect(screen.getByText('0')).toBeVisible();
     expect(screen.getByText(/según el resumen de la sesión/i)).toBeVisible();
+  });
+
+  it('does not infer a no-count closure from missing historical fields', () => {
+    render(<CajaStaffAuditPanel adminCashSessions={[{
+      ...staffSession,
+      id: 'legacy-closed-session',
+      status: 'closed',
+      fecha_cierre: '2026-08-26T12:00:00.000Z',
+      monto_cierre: null,
+      diferencia: null
+    }]} />);
+
+    fireEvent.change(screen.getByLabelText('Filtrar auditoria por estado'), { target: { value: 'closed' } });
+
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Dato no disponible');
+    fireEvent.click(screen.getByText('Detalles'));
+    expect(screen.getByText('Conteo físico').parentElement).toHaveTextContent('Dato no disponible');
+  });
+
+  it('labels only an explicit administrative unverified close as not counted', () => {
+    render(<CajaStaffAuditPanel adminCashSessions={[{
+      ...staffSession,
+      id: 'unverified-closed-session',
+      status: 'closed',
+      closing_mode: 'admin_unverified',
+      fecha_cierre: '2026-08-26T12:00:00.000Z',
+      monto_cierre: null,
+      diferencia: null
+    }]} />);
+
+    fireEvent.change(screen.getByLabelText('Filtrar auditoria por estado'), { target: { value: 'closed' } });
+
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Cierre sin conteo · Diferencia no determinada');
+    fireEvent.click(screen.getByText('Detalles'));
+    expect(screen.getByText('Conteo físico').parentElement).toHaveTextContent('No contado');
+  });
+
+  it('marks an invalid historical difference unavailable even when the physical count is zero', () => {
+    render(<CajaStaffAuditPanel adminCashSessions={[{
+      ...staffSession,
+      id: 'invalid-difference-session',
+      status: 'closed',
+      closing_mode: 'admin_audited',
+      fecha_cierre: '2026-08-26T12:00:00.000Z',
+      monto_cierre: '0',
+      diferencia: 'invalid'
+    }]} />);
+
+    fireEvent.change(screen.getByLabelText('Filtrar auditoria por estado'), { target: { value: 'closed' } });
+
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Dato no disponible');
+    fireEvent.click(screen.getByText('Detalles'));
+    expect(screen.getByText('Conteo físico').parentElement).toHaveTextContent('$0.00');
   });
 
   it('loads more than 100 sessions with the same query and rejects overlap', async () => {
