@@ -565,6 +565,9 @@ body:has(.app-layout:not(.app-layout--not-found)) .tenant-runtime-trace:not([ope
     inset-inline-start: max(0.75rem, var(--safe-area-left));
     inset-inline-end: auto;
     bottom: var(--mobile-navigation-clearance);
+    max-width: min(26rem, calc(
+      100vw - var(--safe-area-left) - var(--safe-area-right) - 1.5rem
+    ));
     max-height: min(60dvh, 30rem, calc(100dvh - var(--safe-area-top) - var(--mobile-navigation-clearance) - 1rem));
   }
 
