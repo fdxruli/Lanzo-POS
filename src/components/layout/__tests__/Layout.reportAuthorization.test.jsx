@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
+import {
+  closeGlobalShellTools,
+  createGlobalShellToolContext,
+  GLOBAL_SHELL_TOOLS,
+  requestGlobalShellTool,
+  setGlobalShellAssistantAvailability
+} from '../../common/globalShellTools';
 
 const mocks = vi.hoisted(() => ({
   runtime: null,
@@ -235,6 +242,8 @@ const renderLayout = () => render(renderLayoutTree());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  closeGlobalShellTools();
+  setGlobalShellAssistantAvailability('available');
   Object.keys(mocks.runtimeMounts).forEach((key) => {
     mocks.runtimeMounts[key] = 0;
     mocks.runtimeUnmounts[key] = 0;
@@ -252,10 +261,34 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  closeGlobalShellTools();
+  setGlobalShellAssistantAvailability('available');
   localStorage.clear();
 });
 
 describe('Layout report authorization', () => {
+  it.each([
+    ['loading', 'Abriendo Lanzó Bot…', 'Cancelar apertura'],
+    ['unavailable', 'Lanzó Bot no está disponible temporalmente.', 'Cerrar aviso de Lanzó Bot']
+  ])('keeps assistant %s feedback in the content column on the POS route', (availability, message, action) => {
+    requestGlobalShellTool(
+      GLOBAL_SHELL_TOOLS.assistant,
+      createGlobalShellToolContext(mocks.runtime, '/', '')
+    );
+    setGlobalShellAssistantAvailability(availability);
+
+    renderLayout();
+
+    const feedback = screen.getByRole('status');
+    const contentWrapper = document.querySelector('.app-layout > .content-wrapper');
+    expect(feedback).toHaveTextContent(message);
+    expect(feedback).toHaveAttribute('aria-live', 'polite');
+    expect(feedback.parentElement).toBe(contentWrapper);
+    expect(contentWrapper).toHaveClass('content-wrapper--pos');
+    expect(document.querySelector('.app-layout > .global-shell-tool-feedback')).toBeNull();
+    expect(within(feedback).getByRole('button', { name: action })).toBeVisible();
+  });
+
   it.each(['restaurante', 'apparel'])('shows the general timezone notice for %s businesses', async (businessType) => {
     const user = userEvent.setup();
     mocks.app.licenseDetails = { license_key: 'TEST-PROFILE' };

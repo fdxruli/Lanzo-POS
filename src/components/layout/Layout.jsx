@@ -248,12 +248,12 @@ function LayoutContent() {
 
       <LocalInventoryOperationalAlertsRuntime />
       <Navbar isSuppressed={isNotFoundPage} />
-      <GlobalShellToolFeedback context={globalShellToolContext} />
       <EcommerceOrdersRuntime />
       <EcommercePublishedStockAlertRuntime />
       <EcommerceCatalogSyncRuntime />
 
       <div className={`content-wrapper ${isPosPage ? 'content-wrapper--pos' : ''} ${isNotFoundPage ? 'content-wrapper--not-found' : ''}`.trim()}>
+        <GlobalShellToolFeedback context={globalShellToolContext} />
         {shouldShowTicker && <Ticker isSuppressed={isNotFoundPage} />}
         <PostDowngradeRecoveryBanner isSuppressed={isNotFoundPage} />
         <CloudProtocolUpdateNotice isSuppressed={isNotFoundPage} />
