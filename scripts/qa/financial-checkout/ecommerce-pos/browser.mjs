@@ -586,6 +586,27 @@ const clickPrepare = async (page, suffix, { allowProtectedReview = false } = {})
   await waitFor(async () => await checkout.isEnabled(), `checkout enabled for ${suffix}`);
   return checkout;
 };
+const protectExpiredHistoricalReviewFromInbox = async (page, suffix) => {
+  const targetOrderId = orderIdFor(suffix.slice(-1));
+  if (new URL(page.url()).pathname !== '/pedidos-online') {
+    await page.goto(`${origin}/pedidos-online`);
+  }
+  await page.getByRole('button', {
+    name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`)
+  }).click();
+  await page.getByRole('dialog').waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Proteger revisión y continuar vendiendo' })
+    .waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Proteger revisión y continuar vendiendo' }).click();
+  await page.getByRole('button', { name: 'Proteger y continuar' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Proteger y continuar' }).click();
+  await waitFor(() => new URL(page.url()).pathname === '/', 'historical review protected from the ecommerce inbox');
+  await waitFor(async () => page.evaluate((expectedId) => {
+    const local = globalThis.loyR3POS.readOrderEvidence(`ecom-${expectedId}`);
+    return Promise.resolve(local).then(value => value.active?.ecommerceFinancialReviewState === 'review_protected'
+      && value.durable?.ecommerceFinancialReviewState === 'review_protected');
+  }, targetOrderId), 'remote-only expired review durably fenced before commercial continuation');
+};
 const releasePreparedDraft = async (page, suffix) => {
   const orderId = orderIdFor(suffix.slice(-1));
   if (new URL(page.url()).pathname !== '/pedidos-online') await page.goto(`${origin}/pedidos-online`);
@@ -750,16 +771,12 @@ try {
       const commercialCountBefore = await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode());
       assert.equal(commercialCountBefore, 0,
         'the fixture must remove only its seeded stale cart after the Store page rehydrates');
-      await clickPrepare(page, '0', { allowProtectedReview: true });
-      await waitFor(async () => await page.getByRole('button', {
-        name: 'Dejar pendiente y continuar vendiendo'
-      }).count() === 1, 'historical expired claim can be parked from the POS');
-      assert.equal(await page.getByRole('button', { name: 'Cobrar pedido' }).count(), 0,
-        'an expired historical claim must remain blocked from checkout');
+      await protectExpiredHistoricalReviewFromInbox(page, '0');
       const expiredClaimRead = callsFor('ecommerce_get_pos_conversion_state')
         .filter((call) => call.orderId === historicalOrderId).at(-1);
       assert.equal(expiredClaimRead?.response?.success, true);
-      assert.equal(expiredClaimRead?.response?.claimOwned, true);
+      assert.equal(expiredClaimRead?.response?.claimOwned, false,
+        'remote-only historical protection must not reuse the expired claim token');
       assert.equal(expiredClaimRead?.response?.claimValid, false);
       assert.equal(expiredClaimRead?.response?.draftStatus, 'prepared');
       const historicalIdentity = () => JSON.parse(psql(['-c', `select
@@ -854,6 +871,8 @@ try {
         'parked historical review reopened in the POS');
       const inspectReview = page.getByRole('button', { name: 'Consultar estado financiero' });
       await inspectReview.waitFor({ state: 'visible' });
+      assert.equal(await page.getByRole('button', { name: 'Cobrar pedido' }).count(), 0,
+        'the re-opened historical review cannot be checked out as a Local sale');
       await inspectReview.click();
       await waitFor(() => callsFor('ecommerce_get_pos_financial_review_v1')
         .filter(call => call.orderId === historicalOrderId).length > priorFinancialReviewReads,

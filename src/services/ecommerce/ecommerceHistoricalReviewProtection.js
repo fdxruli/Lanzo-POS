@@ -1,4 +1,5 @@
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
+import { useAppStore } from '../../store/useAppStore';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import {
   detachProtectedEcommerceReviewCheckoutOwnership,
@@ -17,6 +18,7 @@ import {
   getEcommercePosConversionRemoteState,
   protectEcommercePosFinancialReview
 } from './ecommercePosConversionServiceBase';
+import { getEcommerceOrder } from './ecommerceOrderServiceBase';
 import { getEcommercePosContextIdentity } from './ecommercePosDraftServiceBase';
 
 const REVIEW_GATE_MESSAGE = 'El resultado financiero anterior sigue incierto. El pedido permanece protegido y no se iniciará otro cobro.';
@@ -80,22 +82,98 @@ const findOpenCommercialOrderId = (orders, reviewOrderId) => {
   return preferredCommercialOrderId(candidates);
 };
 
+const buildExpiredRemoteReviewCandidate = ({ order, licenseIdentity }) => {
+  if (!order?.id || order.status !== 'accepted'
+    || order.posDraft?.status !== 'prepared'
+    || order.stockReservation?.status !== 'expired'
+    || !Array.isArray(order.items)) return null;
+
+  const createdAt = order.timestamps?.createdAt || new Date().toISOString();
+  return {
+    id: `ecom-${order.id}`,
+    origin: 'ecommerce',
+    ecommerceOrderId: order.id,
+    ecommerceOrderCode: order.code || null,
+    ecommerceLicenseIdentity: licenseIdentity,
+    ecommerceDraftStatus: 'prepared',
+    ecommerceClaimToken: null,
+    ecommerceOperationalStatus: order.fulfillment?.internalStatus || 'accepted',
+    ecommerceConversionStatus: order.posConversion?.status || 'idle',
+    ecommerceStockReservationStatus: order.stockReservation.status,
+    expectedSubtotal: order.totals?.subtotal ?? 0,
+    expectedDeliveryFee: order.totals?.deliveryFee ?? 0,
+    expectedDiscountTotal: order.totals?.discountTotal ?? 0,
+    expectedTaxTotal: order.totals?.taxTotal ?? 0,
+    expectedTotal: order.totals?.total ?? 0,
+    currency: order.totals?.currency || 'MXN',
+    items: order.items.map((item) => {
+      const productId = item.sourceProductId || item.publishedProductId || item.id;
+      const lineId = `ecom-${order.id}-${item.id}`;
+      return {
+        id: productId,
+        productId,
+        lineId,
+        uniqueLineId: lineId,
+        ecommerceOrderItemId: item.id,
+        productName: item.productName,
+        name: item.productName,
+        price: item.unitPrice,
+        quantity: item.quantity,
+        ecommerceSnapshotName: item.productName,
+        ecommerceSnapshotPrice: item.unitPrice,
+        ecommerceOptions: item.options || {},
+        origin: 'ecommerce',
+        needsInventoryResolution: true,
+        batchId: undefined
+      };
+    }),
+    total: order.totals?.total ?? 0,
+    status: SALE_STATUS.OPEN,
+    timestamp: createdAt,
+    createdAt,
+    checkoutDraft: true,
+    isSaved: false
+  };
+};
+
 /**
  * Fence this client's Local writer durably before asking the server to protect
  * an uncertain legacy order. The fence remains if the server response is
  * ambiguous. This never releases a claim/reservation, creates a FIN01 identity,
  * resolves the review, or dispatches a sale.
  */
-export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}) {
+export async function protectHistoricalEcommerceFinancialReview({ orderId, remoteOrder } = {}) {
   let actorHandle;
   try {
     actorHandle = actorRuntimeController.capture('pos');
-    const initial = useActiveOrders.getState().activeOrders.get(orderId);
+    let initial = useActiveOrders.getState().activeOrders.get(orderId);
+    let isRemoteCandidate = false;
+    const licenseIdentity = getEcommercePosContextIdentity();
+    if (!initial && remoteOrder) {
+      if (actorHandle.actorType !== 'admin') {
+        return { success: false, code: 'ECOMMERCE_POS_DRAFT_PERMISSION_DENIED' };
+      }
+      if (!remoteOrder.id || orderId !== `ecom-${remoteOrder.id}`) {
+        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      }
+      const refreshed = await getEcommerceOrder({
+        licenseDetails: useAppStore.getState().licenseDetails,
+        orderId: remoteOrder.id
+      });
+      actorHandle.assertCurrent('pos');
+      if (refreshed?.success !== true || refreshed.order?.id !== remoteOrder.id) {
+        return { success: false, code: refreshed?.code || 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      }
+      initial = buildExpiredRemoteReviewCandidate({ order: refreshed.order, licenseIdentity });
+      isRemoteCandidate = Boolean(initial);
+      if (!initial || initial.id !== orderId) {
+        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      }
+    }
     if (!initial || initial.origin !== 'ecommerce' || !initial.ecommerceOrderId
       || initial.ecommerceCloudAuthorityGeneration) {
       return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
     }
-    const licenseIdentity = getEcommercePosContextIdentity();
     if (!licenseIdentity || (initial.ecommerceLicenseIdentity && initial.ecommerceLicenseIdentity !== licenseIdentity)) {
       return { success: false, code: 'ECOMMERCE_REVIEW_TENANT_MISMATCH' };
     }
@@ -109,6 +187,36 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
     if (hasCheckoutWriterInFlight(actorHandle)) return { success: false, code: 'CHECKOUT_PROCESSING' };
 
     const sales = db.table(STORES.SALES);
+    const persistedAtStart = await sales.get(orderId);
+    actorHandle.assertCurrent('pos');
+    if (!useActiveOrders.getState().activeOrders.has(orderId) && persistedAtStart) {
+      if (!matchesReviewOrder(persistedAtStart, initial, licenseIdentity)) {
+        return { success: false, code: 'ECOMMERCE_SALE_VERIFICATION_PENDING' };
+      }
+      initial = persistedAtStart;
+      isRemoteCandidate = false;
+    }
+
+    let preverifiedRemoteState = null;
+    if (isRemoteCandidate) {
+      preverifiedRemoteState = await getEcommercePosConversionRemoteState({ order: initial });
+      actorHandle.assertCurrent('pos');
+      const claimExpiresAt = Date.parse(preverifiedRemoteState.claimExpiresAt || '');
+      const expiredPreparedClaim = preverifiedRemoteState.success === true
+        && preverifiedRemoteState.orderId === initial.ecommerceOrderId
+        && preverifiedRemoteState.orderStatus === 'accepted'
+        && preverifiedRemoteState.draftStatus === 'prepared'
+        && preverifiedRemoteState.claimOwned === false
+        && preverifiedRemoteState.claimValid === false
+        && Number.isFinite(claimExpiresAt)
+        && claimExpiresAt <= Date.now()
+        && ['idle', 'reserved'].includes(preverifiedRemoteState.conversionStatus)
+        && !preverifiedRemoteState.convertedSaleId;
+      if (!expiredPreparedClaim) {
+        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      }
+    }
+
     const protectedAt = new Date().toISOString();
     const proposedFence = buildReviewFence({ order: initial, actorHandle, licenseIdentity, createdAt: protectedAt });
     let acquiredFence = null;
@@ -167,17 +275,17 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
 
     useActiveOrders.setState(state => {
       const current = state.activeOrders.get(orderId);
-      if (!current || current.origin !== 'ecommerce' || current.id !== initial.id
+      if (current && (current.origin !== 'ecommerce' || current.id !== initial.id
         || current.ecommerceOrderId !== initial.ecommerceOrderId
         || (current.ecommerceLicenseIdentity && current.ecommerceLicenseIdentity !== licenseIdentity)
-        || current.ecommerceCloudAuthorityGeneration) return state;
+        || current.ecommerceCloudAuthorityGeneration)) return state;
       const activeOrders = new Map(state.activeOrders);
       activeOrders.set(orderId, {
-        ...current,
+        ...(current || initial),
         status: SALE_STATUS.OPEN,
         ecommerceLicenseIdentity: licenseIdentity,
         isLockedForCheckout: true,
-        lockedAt: current.lockedAt || protectedAt,
+        lockedAt: current?.lockedAt || protectedAt,
         ecommerceFinancialReviewFence: acquiredFence,
         ecommerceFinancialReviewPersistencePending: true,
         ecommerceCheckoutGateStatus: 'blocked',
@@ -193,7 +301,8 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId } = {}
     // Retry with a null token only after the original claim failed; PostgreSQL
     // still requires admin authority and verifies that no newer claim exists.
     if (protectedState.code === 'ECOMMERCE_POS_DRAFT_TOKEN_INVALID') {
-      const remoteState = await getEcommercePosConversionRemoteState({ order: initial });
+      const remoteState = preverifiedRemoteState
+        || await getEcommercePosConversionRemoteState({ order: initial });
       actorHandle.assertCurrent('pos');
       const adminCanProtectWithoutClaim = useActiveOrders.getState().activeOrders.get(orderId)
         && actorHandle.actorType === 'admin'

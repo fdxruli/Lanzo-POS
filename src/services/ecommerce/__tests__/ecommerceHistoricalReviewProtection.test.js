@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   update: vi.fn(),
   put: vi.fn(),
+  getRemoteOrder: vi.fn(),
   protectRemote: vi.fn(),
   remoteState: null,
   createOrder: vi.fn()
@@ -27,6 +28,10 @@ vi.mock('../../../store/useAppStore', () => ({
 
 vi.mock('../ecommercePosDraftServiceBase', () => ({
   getEcommercePosContextIdentity: () => 'license:test-license'
+}));
+
+vi.mock('../ecommerceOrderServiceBase', () => ({
+  getEcommerceOrder: (...args) => mocks.getRemoteOrder(...args)
 }));
 
 vi.mock('../../auth/actorRuntimeController', () => ({
@@ -283,6 +288,106 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
 
     expect(result.success).toBe(true);
     expect(mocks.protectRemote).toHaveBeenNthCalledWith(2, { order, claimTokenOverride: null });
+  });
+
+  it('durably fences an expired remote preparation before protecting it without a claim token', async () => {
+    const remoteOrder = {
+      id: 'order-remote-expired',
+      code: 'EC-REMOTE-EXPIRED',
+      status: 'accepted',
+      fulfillmentMethod: 'pickup',
+      timestamps: { createdAt: '2026-12-10T10:00:00.000Z' },
+      totals: { subtotal: 10, total: 10, currency: 'MXN' },
+      items: [{
+        id: 'item-remote-1', sourceProductId: 'product-remote-1', productName: 'Producto histórico',
+        quantity: 1, unitPrice: 10, lineTotal: 10
+      }],
+      posDraft: { status: 'prepared', draftId: 'ecom-order-remote-expired', expiresAt: '2020-01-01T00:00:00.000Z' },
+      posConversion: { status: 'idle' },
+      stockReservation: { status: 'expired' }
+    };
+    const orderId = `ecom-${remoteOrder.id}`;
+    mocks.state = { ...mocks.state, activeOrders: new Map(), currentOrderId: null };
+    mocks.durableRow = null;
+    mocks.remoteState = {
+      success: true,
+      orderId: remoteOrder.id,
+      orderStatus: 'accepted',
+      draftStatus: 'prepared',
+      claimOwned: false,
+      claimValid: false,
+      claimExpiresAt: '2020-01-01T00:00:00.000Z',
+      conversionStatus: 'idle',
+      convertedSaleId: null
+    };
+    mocks.getRemoteOrder.mockResolvedValue({ success: true, order: remoteOrder });
+
+    const result = await protectHistoricalEcommerceFinancialReview({ orderId, remoteOrder });
+
+    expect(result).toMatchObject({ success: true, generation: 'review-generation-1' });
+    expect(mocks.get).toHaveBeenCalledWith(orderId);
+    expect(mocks.getRemoteOrder).toHaveBeenCalledWith({
+      licenseDetails: { license_key: 'test-license' },
+      orderId: remoteOrder.id
+    });
+    expect(mocks.durableRow).toMatchObject({
+      id: orderId,
+      ecommerceOrderId: remoteOrder.id,
+      ecommerceClaimToken: null,
+      isLockedForCheckout: true,
+      ecommerceFinancialReviewFence: null,
+      ecommerceFinancialReviewState: 'review_protected'
+    });
+    expect(mocks.protectRemote).toHaveBeenCalledWith({
+      order: expect.objectContaining({
+        id: orderId,
+        ecommerceOrderId: remoteOrder.id,
+        ecommerceClaimToken: null,
+        ecommerceDraftStatus: 'prepared'
+      })
+    });
+    expect(mocks.durableRow.checkoutFinancialIntentId).toBeUndefined();
+    expect(mocks.durableRow.checkoutFinancialIdempotencyKey).toBeUndefined();
+    expect(mocks.state.activeOrders.get(orderId)).toMatchObject({
+      isLockedForCheckout: true,
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: { financialMode: 'unknown' }
+    });
+    expect(mocks.state.currentOrderId).toBe('new-commercial-order');
+  });
+
+  it('refuses a remote preparation whose claim has not expired before writing any Local fence', async () => {
+    const remoteOrder = {
+      id: 'order-remote-live',
+      status: 'accepted',
+      items: [],
+      totals: { total: 0 },
+      posDraft: { status: 'prepared' },
+      posConversion: { status: 'idle' },
+      stockReservation: { status: 'expired' }
+    };
+    const orderId = `ecom-${remoteOrder.id}`;
+    mocks.state = { ...mocks.state, activeOrders: new Map(), currentOrderId: null };
+    mocks.durableRow = null;
+    mocks.remoteState = {
+      success: true,
+      orderId: remoteOrder.id,
+      orderStatus: 'accepted',
+      draftStatus: 'prepared',
+      claimOwned: false,
+      claimValid: false,
+      claimExpiresAt: '2999-01-01T00:00:00.000Z',
+      conversionStatus: 'idle',
+      convertedSaleId: null
+    };
+    mocks.getRemoteOrder.mockResolvedValue({ success: true, order: remoteOrder });
+
+    const result = await protectHistoricalEcommerceFinancialReview({ orderId, remoteOrder });
+
+    expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' });
+    expect(mocks.put).not.toHaveBeenCalled();
+    expect(mocks.protectRemote).not.toHaveBeenCalled();
+    expect(mocks.state.activeOrders.has(orderId)).toBe(false);
   });
 
   it('restores a server-protected historical review and selects a commercial order', async () => {

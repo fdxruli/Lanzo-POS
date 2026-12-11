@@ -15,6 +15,7 @@ import {
   RefreshCw,
   ReceiptText,
   Search,
+  ShieldAlert,
   ShoppingBag,
   SlidersHorizontal,
   Store,
@@ -560,6 +561,7 @@ function OrderDetail({
   onRevalidateStock,
   onReject,
   onPrepare,
+  onProtectExpiredReview,
   onRelease,
   canPrepareInPos,
   isAdmin,
@@ -570,6 +572,18 @@ function OrderDetail({
   onVerifyFinancialState,
   onFulfillmentTerminalSuccess
 }) {
+  const [currentTime, setCurrentTime] = useState(0);
+  const claimExpiry = order?.posDraft?.expiresAt;
+
+  useEffect(() => {
+    const expiresAt = Date.parse(claimExpiry || '');
+    const delay = Number.isFinite(expiresAt)
+      ? Math.min(2_147_483_647, Math.max(0, expiresAt - Date.now()))
+      : 0;
+    const timer = setTimeout(() => setCurrentTime(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [claimExpiry, order?.id]);
+
   if (!order && !loading && !error) return null;
 
   const posDraftStatus = order?.posDraft?.status || 'none';
@@ -609,6 +623,8 @@ function OrderDetail({
   const posConversion = order?.posConversion;
   const stockReservation = order?.stockReservation || {};
   const reservationExpired = stockReservation.status === 'expired';
+  const claimExpiresAt = Date.parse(order?.posDraft?.expiresAt || '');
+  const preparedClaimExpired = Number.isFinite(claimExpiresAt) && claimExpiresAt <= currentTime;
   const hasCheckoutReservation = stockReservation.status === 'reserved' && stockReservation.phase === 'checkout';
   const hasFulfillmentReservation = stockReservation.status === 'reserved' && stockReservation.phase === 'fulfillment';
 
@@ -808,6 +824,19 @@ function OrderDetail({
                   {actionLoading === 'revalidate-stock' ? 'Revalidando…' : 'Revalidar stock y reservar nuevamente'}
                 </button>
               )}
+
+              {order.status === 'accepted' && reservationExpired && preparedClaimExpired
+                && posDraftStatus === 'prepared' && canPrepareInPos && isAdmin && (
+                  <button
+                    type="button"
+                    className="ui-button ui-button--secondary"
+                    onClick={onProtectExpiredReview}
+                    disabled={Boolean(posActionLoading) || loading}
+                  >
+                    <ShieldAlert size={17} />
+                    {posActionLoading === 'protect_review' ? 'Protegiendo revisión…' : 'Proteger revisión y continuar vendiendo'}
+                  </button>
+                )}
 
               {order.status === 'accepted' && !reservationExpired && canPrepareInPos && ['none', 'released'].includes(posDraftStatus) && (
                 <button
@@ -1145,6 +1174,68 @@ export default function EcommerceOrdersPage() {
     }
   };
 
+  const handleProtectExpiredHistoricalReview = async () => {
+    const visibleOrder = selectedOrder;
+    const claimExpiresAt = Date.parse(visibleOrder?.posDraft?.expiresAt || '');
+    if (!visibleOrder?.id || selectedLoading || actionLoading || posAction
+      || !isAdmin || visibleOrder.status !== 'accepted'
+      || visibleOrder.posDraft?.status !== 'prepared'
+      || visibleOrder.stockReservation?.status !== 'expired'
+      || !Number.isFinite(claimExpiresAt) || claimExpiresAt > Date.now()) return;
+
+    const requestScope = {
+      orderId: visibleOrder.id,
+      licenseIdentity: selectedOrderLicenseIdentity,
+      actorIdentity: selectedOrderActorIdentity
+    };
+    const confirmed = await showConfirmModal(
+      'El claim del borrador y su reserva de inventario vencieron. Esta acción conservará el pedido para revisión financiera sin reactivar el claim, liberar ni recrear reservas, iniciar un cobro o resolver el resultado. Después podrás continuar en un carrito comercial independiente.',
+      {
+        title: 'Proteger revisión histórica',
+        type: 'warning',
+        confirmButtonText: 'Proteger y continuar',
+        cancelButtonText: 'Volver'
+      }
+    );
+    const latest = useAppStore.getState();
+    if (!confirmed
+      || latest.selectedEcommerceOrder?.id !== requestScope.orderId
+      || latest.selectedEcommerceOrderLicenseIdentity !== requestScope.licenseIdentity
+      || latest.selectedEcommerceOrderActorIdentity !== requestScope.actorIdentity) return;
+
+    const localOrderId = getEcommercePosDraftId(visibleOrder.id);
+    setPosAction({ type: 'protect_review', orderId: visibleOrder.id });
+    try {
+      const { protectHistoricalEcommerceFinancialReview } = await import('../services/ecommerce/ecommerceHistoricalReviewProtection');
+      const result = await protectHistoricalEcommerceFinancialReview({
+        orderId: localOrderId,
+        remoteOrder: visibleOrder
+      });
+      const current = useAppStore.getState();
+      if (current.selectedEcommerceOrder?.id !== requestScope.orderId
+        || current.selectedEcommerceOrderLicenseIdentity !== requestScope.licenseIdentity
+        || current.selectedEcommerceOrderActorIdentity !== requestScope.actorIdentity) return;
+      if (result?.success !== true) {
+        const suffix = result?.code ? ` (${result.code})` : '';
+        const message = result?.protected === true
+          ? 'El servidor protegió la revisión, pero falta confirmar su persistencia local. El pedido conserva una valla durable; vuelve a verificarlo antes de continuar.'
+          : `No se pudo proteger la revisión. El pedido permanece sin despacho mientras se verifica su estado${suffix}.`;
+        showMessageModal(message, null, { type: 'warning' });
+        await openOrder?.(visibleOrder.id, { force: true, markSeen: false });
+        return;
+      }
+
+      navigate('/');
+      showMessageModal(
+        'Revisión protegida con resultado financiero desconocido. No se modificó la reserva ni se inició una venta; ya puedes vender desde el carrito comercial independiente.',
+        null,
+        { type: 'success' }
+      );
+    } finally {
+      setPosAction((current) => current?.orderId === visibleOrder.id ? null : current);
+    }
+  };
+
   const handleRevalidateStock = async () => {
     const visibleOrderId = selectedOrder?.id;
     if (!visibleOrderId || selectedLoading || actionLoading) return;
@@ -1320,6 +1411,7 @@ export default function EcommerceOrdersPage() {
           if (!selectedLoading && !actionLoading) setDialogMode('reject');
         }}
         onPrepare={handlePrepareInPos}
+        onProtectExpiredReview={handleProtectExpiredHistoricalReview}
         onRelease={handleReleaseDraft}
         onFulfillmentTerminalSuccess={handleFulfillmentTerminalSuccess}
       />
