@@ -48,6 +48,47 @@ describe('CajaAdminCashAuditModal', () => {
     expect(screen.getByText(/OPENED/)).toBeVisible();
   });
 
+  it.each([
+    ['unknown', undefined, 'Dato no disponible'],
+    ['explicitly unverified', 'admin_unverified', 'No contado']
+  ])('distinguishes a closed session with missing count when its mode is %s', async (_label, closingMode, countLabel) => {
+    renderModal({
+      getCashSessionDetailForAudit: vi.fn().mockResolvedValue({
+        ...detail,
+        cashSession: {
+          ...detail.cashSession,
+          status: 'closed',
+          closing_mode: closingMode,
+          closing_counted_amount: null,
+          cash_difference: null
+        }
+      })
+    });
+
+    await screen.findByText('Caja sintetica');
+    expect(screen.getByText('Efectivo contado al cerrar').parentElement).toHaveTextContent(countLabel);
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Diferencia no determinada');
+  });
+
+  it('keeps an explicit zero count and marks an invalid difference unavailable', async () => {
+    renderModal({
+      getCashSessionDetailForAudit: vi.fn().mockResolvedValue({
+        ...detail,
+        cashSession: {
+          ...detail.cashSession,
+          status: 'closed',
+          closing_mode: 'admin_audited',
+          closing_counted_amount: '0',
+          cash_difference: 'not-a-number'
+        }
+      })
+    });
+
+    await screen.findByText('Caja sintetica');
+    expect(screen.getByText('Efectivo contado al cerrar').parentElement).toHaveTextContent('$0.00');
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Dato no disponible');
+  });
+
   it('uses the shared cash effect and explicit payment details in the admin movement stream', async () => {
     renderModal({
       getCashSessionDetailForAudit: vi.fn().mockResolvedValue({

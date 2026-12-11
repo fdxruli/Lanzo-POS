@@ -1,4 +1,5 @@
 import { isCanonicalCashStation, isLocalStationKey } from './cashStation';
+import { Money } from '../../utils/moneyMath';
 
 export const CASH_SYNC_STATUS = Object.freeze({
   LOCAL: 'local',
@@ -25,6 +26,24 @@ const firstIdentifier = (...values) => values.map(asIdentifier).find(Boolean) ||
 const firstSafeLabel = (...values) => values.find((value) => (
   typeof value === 'string' && value.trim().length > 0
 ))?.trim() || null;
+
+const normalizeCommercialSalesAggregate = (totalValue, countValue) => {
+  if ((typeof totalValue !== 'number' && typeof totalValue !== 'string')
+    || (typeof countValue !== 'number' && typeof countValue !== 'string')) return null;
+
+  const totalText = String(totalValue).trim();
+  const countText = String(countValue).trim();
+  if (!/^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(totalText) || !/^\d+$/.test(countText)) return null;
+
+  try {
+    const total = Money.init(totalText);
+    const count = Number(countText);
+    if (total.lt(0) || !Number.isSafeInteger(count) || (count === 0 && !total.eq(0))) return null;
+    return { total: Money.toExactString(total), count };
+  } catch {
+    return null;
+  }
+};
 
 const normalizeStatus = (status) => {
   if (status === 'open') return 'abierta';
@@ -86,7 +105,14 @@ export const cloudCashSessionToLocal = (session = {}, existing = null) => {
     existing?.opening_device_name,
     existing?.openingDeviceName
   );
-  const salesTotal = session.sales_total ?? session.salesTotal ?? existing?.sales_total ?? existing?.salesTotal;
+  // Cloud writes and returns these fields together on the same cash-session row.
+  // An absent or partial response is unknown; never join one side to a cached version.
+  const hasSnakeCaseSalesAggregate = Object.prototype.hasOwnProperty.call(session, 'sales_total')
+    || Object.prototype.hasOwnProperty.call(session, 'sales_count');
+  const salesAggregate = normalizeCommercialSalesAggregate(
+    hasSnakeCaseSalesAggregate ? session.sales_total : session.salesTotal,
+    hasSnakeCaseSalesAggregate ? session.sales_count : session.salesCount
+  );
   const local = {
     ...(existing || {}),
     id: session.id,
@@ -112,8 +138,8 @@ export const cloudCashSessionToLocal = (session = {}, existing = null) => {
     entradas_efectivo: asStringAmount(session.cash_entries_total),
     salidas_efectivo: asStringAmount(session.cash_exits_total),
     total_teorico_cloud: asStringAmount(session.expected_cash_total),
-    sales_total: salesTotal === null || salesTotal === undefined ? null : asStringAmount(salesTotal),
-    sales_count: session.sales_count ?? session.salesCount ?? existing?.sales_count ?? existing?.salesCount ?? null,
+    sales_total: salesAggregate?.total ?? null,
+    sales_count: salesAggregate?.count ?? null,
     diferencia: session.cash_difference === null || session.cash_difference === undefined
       ? null
       : asStringAmount(session.cash_difference),

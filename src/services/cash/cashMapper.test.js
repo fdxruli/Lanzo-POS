@@ -53,23 +53,32 @@ describe('cashMapper cloud opening contract', () => {
   });
 
   it.each([
-    ['zero', { sales_count: 0 }, null, 0],
-    ['available', { sales_count: 1 }, null, 1],
-    ['missing but cached', {}, { sales_count: 3 }, 3],
-    ['missing with no cached value', {}, null, null]
-  ])('preserves the authoritative sales count when it is %s', (_label, source, existing, expected) => {
-    const local = cloudCashSessionToLocal({ id: 'cash-sales-count', status: 'open', ...source }, existing);
-    expect(local.sales_count).toBe(expected);
+    ['first complete response', { sales_total: '300', sales_count: 3 }, { sales_total: '50', sales_count: 1 }, '300', 3],
+    ['new complete response', { sales_total: '500', sales_count: 4 }, { sales_total: '300', sales_count: 3 }, '500', 4],
+    ['zero total with tickets', { sales_total: '0', sales_count: 4 }, null, '0', 4],
+    ['confirmed no sales', { sales_total: 0, sales_count: 0 }, null, '0', 0],
+    ['same-response aliases', { salesTotal: '74.25', salesCount: '3' }, null, '74.25', 3]
+  ])('maps a coherent Cloud sales aggregate pair for %s', (_label, source, existing, total, count) => {
+    const local = cloudCashSessionToLocal({ id: 'cash-sales-pair', status: 'open', ...source }, existing);
+    expect(local.sales_total).toBe(total);
+    expect(local.sales_count).toBe(count);
   });
 
   it.each([
-    ['zero', { sales_total: 0 }, null, '0'],
-    ['available', { sales_total: '74.25' }, null, '74.25'],
-    ['missing but cached', {}, { sales_total: '50' }, '50'],
-    ['missing with no cached value', {}, null, null]
-  ])('preserves the authoritative sales total when it is %s', (_label, source, existing, expected) => {
-    const local = cloudCashSessionToLocal({ id: 'cash-sales-total', status: 'open', ...source }, existing);
-    expect(local.sales_total).toBe(expected);
+    ['a refreshed count without a total', { sales_count: 4 }, { sales_total: '300', sales_count: 3 }],
+    ['an empty total', { sales_total: '', sales_count: 4 }, { sales_total: '300', sales_count: 3 }],
+    ['a whitespace-only total', { sales_total: '  ', sales_count: 4 }, null],
+    ['a total without a count', { sales_total: '300' }, null],
+    ['an invalid total', { sales_total: 'NaN', sales_count: 3 }, null],
+    ['a negative total', { sales_total: '-1', sales_count: 3 }, null],
+    ['a fractional count', { sales_total: '300', sales_count: '3.5' }, null],
+    ['a positive total with zero tickets', { sales_total: '300', sales_count: 0 }, null],
+    ['an omitted current pair', {}, { sales_total: '300', sales_count: 3 }],
+    ['mixed field aliases', { sales_total: '500', salesCount: 4 }, { sales_total: '300', sales_count: 3 }]
+  ])('marks %s unavailable instead of mixing cached components', (_label, source, existing) => {
+    const local = cloudCashSessionToLocal({ id: 'cash-sales-pair', status: 'open', ...source }, existing);
+    expect(local.sales_total).toBeNull();
+    expect(local.sales_count).toBeNull();
   });
 
   it('preserves server-provided station labels for Caja presentation', () => {

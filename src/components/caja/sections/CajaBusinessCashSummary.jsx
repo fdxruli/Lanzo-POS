@@ -48,6 +48,66 @@ const getStationIdentity = (session = {}) => [
   session.metadata?.cash_station_id
 ].find((value) => isCanonicalCashStation(value) || isLocalStationKey(value)) || null;
 
+const getSessionId = (session = {}) => session.id || session.cash_session_id || null;
+
+const CashSessionCard = ({
+  session,
+  stationRelationship,
+  businessTimezone,
+  isReadOnly,
+  onReviewSession,
+  attentionSessionId,
+  isCurrentSession = false
+}) => {
+  const age = getCashSessionAge(getOpenedAt(session));
+  const type = isStaffCashSession(session) ? 'Staff' : 'Admin';
+  const sessionId = getSessionId(session);
+  const isAttentionTarget = Boolean(attentionSessionId && String(sessionId) === String(attentionSessionId));
+  const needsReview = age.level === 'important' || age.level === 'review';
+  const ageLabel = age.level === 'important'
+    ? `Requiere revisión · ${age.label}`
+    : age.level === 'review'
+      ? `Revisión prioritaria · ${age.durationLabel}`
+      : age.label;
+
+  return (
+    <article
+      key={sessionId || session.id}
+      id={getCashSessionAttentionDomId(sessionId) || undefined}
+      tabIndex={isAttentionTarget ? -1 : undefined}
+      className={[
+        'business-cash-session',
+        isCurrentSession ? 'business-cash-session--current' : '',
+        needsReview ? 'business-cash-session--needs-review' : '',
+        age.level === 'review' ? 'business-cash-session--review' : '',
+        isAttentionTarget ? 'business-cash-session--attention-target' : ''
+      ].filter(Boolean).join(' ')}
+    >
+      <div>
+        <strong>{stationRelationship}</strong>
+        <span className="business-cash-session-meta">{getCashSessionStationLabel(session)}</span>
+        <span className="business-cash-session-meta"><UserRound size={13} aria-hidden="true" />{type}</span>
+        <span className="business-cash-session-meta">Responsable: {getResponsibleName(session)}</span>
+        <span className="business-cash-session-meta">Abierta: {formatOpenedAt(getOpenedAt(session), businessTimezone)}</span>
+      </div>
+      <div className="business-cash-session-value">
+        <strong>{formatMoney(getExpectedCash(session))}</strong>
+        <span>Efectivo esperado</span>
+        <span>Estado: Abierta</span>
+        <span className={['business-cash-age', `business-cash-age--${age.level}`].join(' ')} title={age.detail || age.label}>
+          {age.level !== 'normal' && <AlertTriangle size={13} aria-hidden="true" />}
+          <Clock3 size={13} aria-hidden="true" />{ageLabel}
+        </span>
+      </div>
+      {onReviewSession && (
+        <button type="button" className="business-cash-review" onClick={() => onReviewSession(session)} disabled={isReadOnly}>
+          {isReadOnly ? 'Sin conexión' : 'Revisar'}
+        </button>
+      )}
+    </article>
+  );
+};
+
 const CajaBusinessCashSummary = ({
   adminOpenSessions = [],
   cajaActual = null,
@@ -59,26 +119,28 @@ const CajaBusinessCashSummary = ({
   businessTimezone = null
 }) => {
   const summary = buildBusinessCashSummary(adminOpenSessions, cajaActual);
-  const activeStationId = currentStationId || getStationIdentity(cajaActual || {});
+  const currentSessionId = getSessionId(cajaActual || {});
+  const currentActorSession = currentSessionId
+    ? summary.sessions.find((session) => String(getSessionId(session)) === String(currentSessionId)) || null
+    : null;
+  const activeStationId = currentStationId || getStationIdentity(currentActorSession || cajaActual || {});
   const activeStationVerified = Boolean(
-    currentStationIdentityVerified
-    || isCanonicalCashStation(activeStationId)
-    || isLocalStationKey(activeStationId)
+    activeStationId && (
+      currentStationIdentityVerified
+      || isCanonicalCashStation(activeStationId)
+      || isLocalStationKey(activeStationId)
+    )
   );
-  const currentStationSession = summary.sessions.find((session) => (
-    (cajaActual?.id || cajaActual?.cash_session_id)
-      && String(session.id || session.cash_session_id) === String(cajaActual.id || cajaActual.cash_session_id)
-  ) || (
-    activeStationId
-    && getStationIdentity(session)
-    && areCashStationsEquivalent(getStationIdentity(session), activeStationId)
-  )) || null;
-  const currentSessionId = cajaActual?.id || cajaActual?.cash_session_id || null;
-  const visibleSessions = currentStationSession
-    ? summary.sessions.filter((session) => String(session.id || session.cash_session_id) !== String(currentStationSession.id || currentStationSession.cash_session_id))
-    : summary.sessions;
-  const isMyCurrentSession = Boolean(currentSessionId && currentStationSession
-    && String(currentSessionId) === String(currentStationSession.id || currentStationSession.cash_session_id));
+  const currentActorSessionId = getSessionId(currentActorSession || {});
+  const visibleSessions = summary.sessions.filter((session) => (
+    !currentActorSessionId || String(getSessionId(session)) !== String(currentActorSessionId)
+  ));
+  const sessionsAtStation = activeStationId
+    ? summary.sessions.filter((session) => (
+      getStationIdentity(session)
+      && areCashStationsEquivalent(getStationIdentity(session), activeStationId)
+    ))
+    : [];
 
   return (
     <section className="caja-card business-cash-card" aria-labelledby="business-cash-title">
@@ -105,28 +167,32 @@ const CajaBusinessCashSummary = ({
         </div>
       )}
 
-      <div className="business-cash-current-station" role="status">
-        <strong>{isMyCurrentSession ? 'Mi turno' : 'Esta estación'}</strong>
-        {currentStationSession ? (
-          <p>
-            {isMyCurrentSession ? 'Tu turno está abierto desde ' : 'Hay un turno abierto desde '}{formatOpenedAt(getOpenedAt(currentStationSession), businessTimezone)}.
-            {' '}Efectivo esperado: {formatMoney(getExpectedCash(currentStationSession))}.
-            {' '}Estación: {getCashSessionStationLabel(currentStationSession)}.
-          </p>
-        ) : activeStationVerified ? (
-          <p>No hay turno abierto en esta estación.</p>
-        ) : (
-          <p>No se pudo verificar la estación actual; no se puede confirmar si tiene turno abierto.</p>
-        )}
-      </div>
+      {!currentActorSession && (
+        <div className="business-cash-current-station" role="status">
+          <strong>Esta estación</strong>
+          {activeStationVerified
+            ? sessionsAtStation.length > 0
+              ? <p>Hay {sessionsAtStation.length} {sessionsAtStation.length === 1 ? 'turno abierto' : 'turnos abiertos'} en esta estación. Cada sesión se muestra por separado.</p>
+              : <p>No hay sesiones abiertas vinculadas a esta estación. Las sesiones sin relación verificada se muestran aparte.</p>
+            : <p>No se pudo verificar la estación actual. Los turnos se muestran individualmente, sin atribuirlos a ella.</p>}
+        </div>
+      )}
+
+      {currentActorSession && (
+        <CashSessionCard
+          session={currentActorSession}
+          stationRelationship="Mi turno"
+          businessTimezone={businessTimezone}
+          isReadOnly={isReadOnly}
+          onReviewSession={onReviewSession}
+          attentionSessionId={attentionSessionId}
+          isCurrentSession
+        />
+      )}
 
       <div className="business-cash-list" aria-label="Cajas abiertas por estación física">
-        <h3>Otros turnos abiertos</h3>
+        <h3>{currentActorSession ? 'Otros turnos abiertos' : 'Turnos abiertos'}</h3>
         {visibleSessions.map((session) => {
-          const age = getCashSessionAge(getOpenedAt(session));
-          const isStaff = isStaffCashSession(session);
-          const type = isStaff ? 'Staff' : 'Admin';
-          const sessionId = session.id || session.cash_session_id;
           const sessionStationId = getStationIdentity(session);
           const sameStation = Boolean(activeStationId && sessionStationId
             && areCashStationsEquivalent(sessionStationId, activeStationId));
@@ -135,52 +201,21 @@ const CajaBusinessCashSummary = ({
             : activeStationVerified && sessionStationId
               ? 'Otra estación'
               : 'Relación de estación no verificada';
-          const isAttentionTarget = Boolean(attentionSessionId && String(sessionId) === String(attentionSessionId));
-          const needsReview = age.level === 'important' || age.level === 'review';
-          const ageLabel = age.level === 'important'
-            ? 'Requiere revisión · ' + age.label
-            : age.level === 'review'
-              ? 'Revisión prioritaria · ' + age.durationLabel
-              : age.label;
           return (
-            <article
-              key={sessionId}
-              id={getCashSessionAttentionDomId(sessionId)}
-              tabIndex={isAttentionTarget ? -1 : undefined}
-              className={[
-                'business-cash-session',
-                needsReview ? 'business-cash-session--needs-review' : '',
-                age.level === 'review' ? 'business-cash-session--review' : '',
-                isAttentionTarget ? 'business-cash-session--attention-target' : ''
-              ].filter(Boolean).join(' ')}
-            >
-              <div>
-                <strong>{stationRelationship}</strong>
-                <span className="business-cash-session-meta">{getCashSessionStationLabel(session)}</span>
-                <span className="business-cash-session-meta"><UserRound size={13} aria-hidden="true" />{type}</span>
-                <span className="business-cash-session-meta">Responsable: {getResponsibleName(session)}</span>
-                <span className="business-cash-session-meta">Abierta: {formatOpenedAt(getOpenedAt(session), businessTimezone)}</span>
-              </div>
-              <div className="business-cash-session-value">
-                <strong>{formatMoney(getExpectedCash(session))}</strong>
-                <span>Efectivo esperado</span>
-                <span>Estado: Abierta</span>
-                <span className={['business-cash-age', 'business-cash-age--' + age.level].join(' ')} title={age.detail || age.label}>
-                  {age.level !== 'normal' && <AlertTriangle size={13} aria-hidden="true" />}
-                  <Clock3 size={13} aria-hidden="true" />{ageLabel}
-                </span>
-              </div>
-              {onReviewSession && (
-                <button type="button" className="business-cash-review" onClick={() => onReviewSession(session)} disabled={isReadOnly}>
-                  {isReadOnly ? 'Sin conexión' : 'Revisar'}
-                </button>
-              )}
-            </article>
+            <CashSessionCard
+              key={getSessionId(session) || session.id}
+              session={session}
+              stationRelationship={stationRelationship}
+              businessTimezone={businessTimezone}
+              isReadOnly={isReadOnly}
+              onReviewSession={onReviewSession}
+              attentionSessionId={attentionSessionId}
+            />
           );
         })}
         {visibleSessions.length === 0 && (
           <p className="business-cash-empty"><UsersRound size={17} aria-hidden="true" />
-            {currentStationSession ? 'No hay otros turnos abiertos para mostrar.' : 'No hay turnos abiertos en este momento.'}
+            {currentActorSession ? 'No hay otros turnos abiertos para mostrar.' : 'No hay turnos abiertos en este momento.'}
           </p>
         )}
       </div>

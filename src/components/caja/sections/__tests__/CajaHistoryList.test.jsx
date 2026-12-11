@@ -44,7 +44,7 @@ describe('CajaHistoryList', () => {
     expect(screen.getByText(/vista local de los cortes/i)).toBeVisible();
     expect(screen.getByText('Responsable 49')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
-    await screen.findByText('Historial Cloud consultado.');
+    await screen.findByRole('status').then((status) => expect(status).toHaveTextContent('Consulta Cloud completa y vigente al momento de la lectura.'));
     for (let index = 0; index < 10; index += 1) {
       fireEvent.click(screen.getByRole('button', { name: 'Página siguiente' }));
     }
@@ -60,6 +60,74 @@ describe('CajaHistoryList', () => {
     expect(screen.queryByText('No hay historial de cortes registrados.')).not.toBeInTheDocument();
   });
 
+  it('falls back to local history after a Cloud refresh fails and keeps a visible local-view action', async () => {
+    const localRows = [{ ...baseSession, id: 'local-cut', responsable_apertura: 'Corte local' }];
+    const cloudRows = [{ ...baseSession, id: 'cloud-cut', responsable_apertura: 'Corte Cloud' }];
+    const readCashHistory = vi.fn()
+      .mockResolvedValueOnce({ success: true, cashSessions: cloudRows })
+      .mockRejectedValueOnce(new Error('Conexión interrumpida'));
+    render(<CajaHistoryList historial={localRows} isCloudCash readCashHistory={readCashHistory} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByText('Corte Cloud')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar historial Cloud' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Cloud no disponible. Se muestra la vista local');
+    expect(screen.getByText('Corte local')).toBeVisible();
+    expect(screen.queryByText('Corte Cloud')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Ver vista local' }));
+    expect(screen.getByText('Corte local')).toBeVisible();
+  });
+
+  it('offers the local view after the first Cloud request fails', async () => {
+    const localRows = [{ ...baseSession, id: 'local-cut', responsable_apertura: 'Corte local' }];
+    const readCashHistory = vi.fn().mockRejectedValue(new Error('Sin conexión'));
+    render(<CajaHistoryList historial={localRows} isCloudCash readCashHistory={readCashHistory} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Cloud no disponible. Se muestra la vista local');
+    expect(screen.getByText('Corte local')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Ver vista local' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Vista local de los cortes disponibles.');
+  });
+
+  it('keeps partial-coverage messaging on a successful Cloud read', async () => {
+    const readCashHistory = vi.fn().mockResolvedValue({
+      success: true, cashSessions: [], syncDeferred: true, omittedCount: 2
+    });
+    render(<CajaHistoryList historial={[]} isCloudCash readCashHistory={readCashHistory} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Consulta Cloud parcial');
+    expect(screen.getByRole('status')).toHaveTextContent('2 sesiones sin identidad financiera verificable no se muestran.');
+  });
+
+  it('does not let a late Cloud response replace history after the actor scope changes', async () => {
+    let resolveRead;
+    const readCashHistory = vi.fn(() => new Promise((resolve) => { resolveRead = resolve; }));
+    const localRows = [{ ...baseSession, id: 'new-scope-cut', responsable_apertura: 'Corte del actor nuevo' }];
+    const view = render(<CajaHistoryList
+      historial={[{ ...baseSession, id: 'old-scope-cut', responsable_apertura: 'Corte del actor anterior' }]}
+      isCloudCash
+      readCashHistory={readCashHistory}
+      historyPreferenceScope="license-a|admin|admin:a"
+    />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(readCashHistory).toHaveBeenCalledTimes(1));
+    view.rerender(<CajaHistoryList
+      historial={localRows}
+      isCloudCash
+      readCashHistory={readCashHistory}
+      historyPreferenceScope="license-b|staff|staff:b"
+    />);
+    resolveRead({ success: true, cashSessions: [{ ...baseSession, id: 'stale-cut', responsable_apertura: 'Corte obsoleto' }] });
+
+    expect(await screen.findByText('Corte del actor nuevo')).toBeVisible();
+    expect(screen.queryByText('Corte obsoleto')).not.toBeInTheDocument();
+    expect(screen.queryByText('Corte del actor anterior')).not.toBeInTheDocument();
+  });
+
   it('does not offer a Cloud query when read only', () => {
     const readCashHistory = vi.fn();
     render(<CajaHistoryList historial={[]} isCloudCash isReadOnly readCashHistory={readCashHistory} />);
@@ -68,7 +136,15 @@ describe('CajaHistoryList', () => {
     expect(readCashHistory).not.toHaveBeenCalled();
   });
 
-  it('does not present an unverified closure as a zero-difference closure', () => {
+  it('does not query Cloud in Free Local mode', () => {
+    const readCashHistory = vi.fn();
+    render(<CajaHistoryList historial={[]} readCashHistory={readCashHistory} />);
+
+    expect(readCashHistory).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /historial cloud/i })).not.toBeInTheDocument();
+  });
+
+  it('uses an explicit unverified-close mode for the no-count label', () => {
     render(<CajaHistoryList historial={[{
       ...baseSession,
       monto_cierre: null,
@@ -77,9 +153,30 @@ describe('CajaHistoryList', () => {
     }]} />);
 
     expect(screen.getByText('Cierre sin conteo')).toBeVisible();
-    expect(screen.getByText('Efectivo contado: Dato no disponible')).toBeVisible();
+    expect(screen.getByText('Efectivo contado: No contado')).toBeVisible();
     expect(screen.getByText('Diferencia: Diferencia no determinada')).toBeVisible();
     expect(screen.queryByText('Caja cuadrada')).not.toBeInTheDocument();
+  });
+
+  it('leaves a historical closure with unknown mode and missing count unavailable', () => {
+    render(<CajaHistoryList historial={[{ ...baseSession, monto_cierre: null, diferencia: null }]} />);
+
+    expect(screen.getByText('Dato no disponible', { selector: '.status-badge' })).toBeVisible();
+    expect(screen.getByText('Efectivo contado: Dato no disponible')).toBeVisible();
+    expect(screen.getByText('Diferencia: Diferencia no determinada')).toBeVisible();
+  });
+
+  it('marks an invalid closing difference unavailable while retaining a confirmed zero count', () => {
+    render(<CajaHistoryList historial={[{
+      ...baseSession,
+      monto_cierre: '0',
+      diferencia: 'invalid',
+      closing_mode: 'admin_audited'
+    }]} />);
+
+    expect(screen.getByText('Efectivo contado: $0.00')).toBeVisible();
+    expect(screen.getByText('Dato no disponible', { selector: '.status-badge' })).toBeVisible();
+    expect(screen.getByText('Diferencia: Dato no disponible')).toBeVisible();
   });
 
   it('keeps zero as a valid audited physical count', () => {

@@ -86,16 +86,29 @@ const CajaHistoryList = ({
 }) => {
   const [paginaActual, setPaginaActual] = useState(1);
   const [cloudHistory, setCloudHistory] = useState(null);
+  const [cloudHistoryScopeHash, setCloudHistoryScopeHash] = useState(null);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [preferCloud, setPreferCloud] = useState(false);
   const [cloudIncomplete, setCloudIncomplete] = useState(false);
+  const [cloudUnavailable, setCloudUnavailable] = useState(false);
   const [historyMessage, setHistoryMessage] = useState('');
-  const preferenceScopeHash = useMemo(() => hashScope(historyPreferenceScope), [historyPreferenceScope]);
+  const preferenceScopeHash = useMemo(() => hashScope(JSON.stringify([
+    historyPreferenceScope,
+    isReadOnly ? 'read_only' : 'authorized'
+  ])), [historyPreferenceScope, isReadOnly]);
   const requestSequenceRef = useRef(0);
   const loadingCloudRef = useRef(false);
+  const activeRequestScopeHashRef = useRef(null);
   const currentScopeHashRef = useRef(preferenceScopeHash);
   currentScopeHashRef.current = preferenceScopeHash;
-  const historial = useMemo(() => cloudHistory ?? localHistory ?? [], [cloudHistory, localHistory]);
+  const scopedCloudHistory = isCloudCash && !isReadOnly && cloudHistoryScopeHash === preferenceScopeHash
+    ? cloudHistory
+    : null;
+  const isLoadingCurrentCloudHistory = loadingCloud
+    && activeRequestScopeHashRef.current === preferenceScopeHash
+    && isCloudCash
+    && !isReadOnly;
+  const historial = useMemo(() => scopedCloudHistory ?? localHistory ?? [], [localHistory, scopedCloudHistory]);
 
   const historialOrdenado = useMemo(() => [...historial].sort((left, right) => {
     const leftClosedAt = Date.parse(left.fecha_cierre || left.closed_at || '');
@@ -108,11 +121,16 @@ const CajaHistoryList = ({
   }), [historial]);
 
   const loadCloudHistory = useCallback(async ({ persistPreference = true } = {}) => {
-    if (!readCashHistory || loadingCloudRef.current || isReadOnly) return;
+    if (!readCashHistory || loadingCloudRef.current || isReadOnly || !isCloudCash) return;
     const requestSequence = ++requestSequenceRef.current;
     const requestScopeHash = preferenceScopeHash;
     loadingCloudRef.current = true;
+    activeRequestScopeHashRef.current = requestScopeHash;
     setLoadingCloud(true);
+    setCloudHistory(null);
+    setCloudHistoryScopeHash(null);
+    setCloudIncomplete(false);
+    setCloudUnavailable(false);
     setPaginaActual(1);
     setHistoryMessage('Consultando historial Cloud…');
     if (persistPreference) {
@@ -126,30 +144,44 @@ const CajaHistoryList = ({
         throw new Error(response?.message || 'No se pudo consultar el historial Cloud.');
       }
       setCloudHistory(response.cashSessions);
+      setCloudHistoryScopeHash(requestScopeHash);
       const incomplete = Boolean(response.syncDeferred || response.omittedCount);
       setCloudIncomplete(incomplete);
       setHistoryMessage([
-        incomplete ? 'Historial Cloud parcial; no se confirmó su integridad.' : 'Historial Cloud consultado.',
+        incomplete
+          ? 'Consulta Cloud parcial; su cobertura no está completa al momento de la lectura.'
+          : 'Consulta Cloud completa y vigente al momento de la lectura.',
         response.syncDeferred ? 'Existen cambios todavía pendientes de sincronización.' : '',
         response.omittedCount ? `${response.omittedCount} sesiones sin identidad financiera verificable no se muestran.` : ''
       ].filter(Boolean).join(' '));
     } catch (error) {
       if (requestSequence !== requestSequenceRef.current || requestScopeHash !== currentScopeHashRef.current) return;
-      setHistoryMessage(error?.message || 'No se pudo consultar el historial Cloud.');
+      setCloudHistory(null);
+      setCloudHistoryScopeHash(null);
+      setCloudIncomplete(false);
+      setCloudUnavailable(true);
+      setHistoryMessage([
+        'Cloud no disponible. Se muestra la vista local, que puede estar incompleta.',
+        error?.message || ''
+      ].filter(Boolean).join(' '));
     } finally {
       if (requestSequence === requestSequenceRef.current) {
         loadingCloudRef.current = false;
+        activeRequestScopeHashRef.current = null;
         setLoadingCloud(false);
       }
     }
-  }, [isReadOnly, preferenceScopeHash, readCashHistory]);
+  }, [isCloudCash, isReadOnly, preferenceScopeHash, readCashHistory]);
 
   useEffect(() => {
     requestSequenceRef.current += 1;
     loadingCloudRef.current = false;
+    activeRequestScopeHashRef.current = null;
     setLoadingCloud(false);
     setCloudHistory(null);
+    setCloudHistoryScopeHash(null);
     setCloudIncomplete(false);
+    setCloudUnavailable(false);
     setPaginaActual(1);
     const shouldPreferCloud = Boolean(isCloudCash && readCloudPreference(preferenceScopeHash));
     setPreferCloud(shouldPreferCloud);
@@ -162,9 +194,12 @@ const CajaHistoryList = ({
   const showLocalHistory = () => {
     requestSequenceRef.current += 1;
     loadingCloudRef.current = false;
+    activeRequestScopeHashRef.current = null;
     setLoadingCloud(false);
     setCloudHistory(null);
+    setCloudHistoryScopeHash(null);
     setCloudIncomplete(false);
+    setCloudUnavailable(false);
     setPreferCloud(false);
     setPaginaActual(1);
     clearCloudPreference(preferenceScopeHash);
@@ -174,24 +209,38 @@ const CajaHistoryList = ({
   const historyControls = isCloudCash && (
     <div className="cash-opening-notice">
       <div>
-        <p>{cloudHistory === null
-          ? preferCloud
-            ? 'Preferencia Cloud activa. Se muestra la vista local mientras se consulta o si Cloud no está disponible.'
-            : 'Vista local de los cortes disponibles (puede estar incompleta).'
-          : cloudIncomplete ? 'Consulta Cloud parcial al momento de la lectura.' : 'Consulta Cloud al momento de la lectura.'}</p>
+        <p>{scopedCloudHistory !== null
+          ? cloudIncomplete
+            ? 'Consulta Cloud parcial; su cobertura no está completa al momento de la lectura.'
+            : 'Consulta Cloud completa y vigente al momento de la lectura.'
+          : isReadOnly
+            ? 'Cloud no disponible para esta sesión. Se muestra la vista local, que puede estar incompleta.'
+            : isLoadingCurrentCloudHistory
+              ? 'Consulta Cloud en curso. Se muestra la vista local mientras llega la respuesta.'
+              : cloudUnavailable
+                ? 'Cloud no disponible. Se muestra la vista local, que puede estar incompleta.'
+                : preferCloud
+                  ? 'Preferencia Cloud activa; la vista local se muestra mientras Cloud no confirma los datos.'
+                  : 'Vista local de los cortes disponibles (puede estar incompleta).'}</p>
         {historyMessage && <p role="status">{historyMessage}</p>}
-        {readCashHistory && (
-          <div className="cash-history-controls">
-            <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={() => loadCloudHistory()} disabled={loadingCloud || isReadOnly}>
-              {loadingCloud ? 'Consultando…' : isReadOnly ? 'Cloud no disponible' : cloudHistory === null ? 'Consultar historial Cloud' : 'Actualizar historial Cloud'}
+        <div className="cash-history-controls">
+          {readCashHistory && (
+            <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={() => loadCloudHistory()} disabled={isLoadingCurrentCloudHistory || isReadOnly}>
+              {isLoadingCurrentCloudHistory
+                ? 'Consultando…'
+                : isReadOnly
+                  ? 'Cloud no disponible'
+                  : scopedCloudHistory !== null
+                    ? 'Actualizar historial Cloud'
+                    : cloudUnavailable ? 'Reintentar historial Cloud' : 'Consultar historial Cloud'}
             </button>
-            {cloudHistory !== null && (
-              <button type="button" className="ui-button ui-button--ghost ui-button--sm" onClick={showLocalHistory}>
-                Ver vista local
-              </button>
-            )}
-          </div>
-        )}
+          )}
+          {(scopedCloudHistory !== null || preferCloud) && (
+            <button type="button" className="ui-button ui-button--ghost ui-button--sm" onClick={showLocalHistory}>
+              Ver vista local
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -205,7 +254,7 @@ const CajaHistoryList = ({
       const countedAmount = c.monto_cierre ?? c.closing_counted_amount;
       const countedSafe = amountOrNull(countedAmount);
       const hasCountValue = countedAmount !== null && countedAmount !== undefined && countedAmount !== '';
-      const hasPhysicalCount = hasCountValue && countedSafe !== null;
+      const hasPhysicalCount = hasCountValue && countedSafe !== null && countedSafe.gte(0);
       const diffSafe = amountOrNull(rawDifference);
       const openingDifference = c.diferencia_apertura ?? c.opening_difference;
       const openingCounted = c.monto_conteo_inicial ?? c.opening_counted_amount;
@@ -232,6 +281,8 @@ const CajaHistoryList = ({
       const sessionStatus = String(c.estado || c.status || '').toLowerCase();
       const isClosedSession = sessionStatus === 'cerrada' || sessionStatus === 'closed';
       const isOpenSession = sessionStatus === 'abierta' || sessionStatus === 'open';
+      const closingMode = String(c.closingMode ?? c.closing_mode ?? '').toLowerCase();
+      const isExplicitUnverifiedClose = isClosedSession && closingMode === 'admin_unverified';
       const hasDeterminedDifference = hasPhysicalCount && diffSafe !== null;
       const differenceDisplay = !hasCountValue
         ? isClosedSession
@@ -276,10 +327,14 @@ const CajaHistoryList = ({
         hasDeterminedDifference,
         cierre: hasPhysicalCount
           ? formatCurrencyMXN(Money.toNumber(countedSafe), 'Dato no disponible')
-          : !hasCountValue && isOpenSession ? 'Pendiente de conteo' : 'Dato no disponible',
+          : !hasCountValue && isOpenSession
+            ? 'Pendiente de conteo'
+            : !hasCountValue && isExplicitUnverifiedClose
+              ? 'No contado'
+              : 'Dato no disponible',
         dif: differenceDisplay,
         statusLabel: !hasCountValue
-          ? isClosedSession
+          ? isExplicitUnverifiedClose
             ? 'Cierre sin conteo'
             : isOpenSession
               ? 'Pendiente de conteo'

@@ -43,10 +43,20 @@ const formatDifference = (amount) => {
     return 'Dato no disponible';
   }
 };
+const amountOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  try {
+    return Money.init(value);
+  } catch {
+    return null;
+  }
+};
 const sessionExpected = (session) => session?.expected_cash_total ?? session?.total_teorico_cloud ?? 0;
-const nullableMoney = (value, fallback) => (
-  value === null || value === undefined ? fallback : formatMoney(value)
-);
+const nullableMoney = (value, fallback) => {
+  if (value === null || value === undefined || value === '') return fallback;
+  const amount = amountOrNull(value);
+  return amount ? formatMoney(amount) : 'Dato no disponible';
+};
 const sessionStation = (session) => [
   session?.cash_station_id,
   session?.cashStationId,
@@ -128,19 +138,32 @@ const CajaAdminCashAuditModal = ({
   const difference = useMemo(() => Money.subtract(counted, expected), [counted, expected]);
   const hasPhysicalCount = countedAmount !== '' && countedAmount !== null && countedAmount !== undefined;
   const sessionCounted = session?.closing_counted_amount ?? session?.monto_cierre;
+  const sessionCountedSafe = amountOrNull(sessionCounted);
   const openingDifference = openingSession?.opening_difference ?? openingSession?.diferencia_apertura;
   const sessionDifference = session?.cash_difference ?? session?.diferencia;
   const sessionStatus = String(session?.status ?? session?.estado ?? '').toLowerCase();
   const sessionIsClosed = sessionStatus === 'closed' || sessionStatus === 'cerrada';
   const sessionIsOpen = sessionStatus === 'open' || sessionStatus === 'abierta';
-  const sessionHasPhysicalCount = sessionCounted !== null && sessionCounted !== undefined && sessionCounted !== '';
+  const sessionClosingMode = String(session?.closing_mode ?? session?.closingMode ?? '').toLowerCase();
+  const sessionCountIsPresent = sessionCounted !== null && sessionCounted !== undefined && sessionCounted !== '';
+  const sessionHasPhysicalCount = Boolean(sessionCountedSafe && sessionCountedSafe.gte(0));
+  const sessionCountDisplay = sessionHasPhysicalCount
+    ? formatMoney(sessionCountedSafe)
+    : sessionIsOpen && !sessionCountIsPresent
+      ? 'Pendiente de conteo'
+      : sessionIsClosed && sessionClosingMode === 'admin_unverified'
+        && !sessionCountIsPresent
+        ? 'No contado'
+        : 'Dato no disponible';
   const sessionClosingDifference = sessionHasPhysicalCount
     ? formatDifference(sessionDifference)
-    : sessionIsOpen
-      ? 'Pendiente de conteo'
-      : sessionIsClosed
-        ? 'Cierre sin conteo: Diferencia no determinada'
-        : 'Dato no disponible';
+    : sessionCountIsPresent
+      ? 'Dato no disponible'
+      : sessionIsOpen
+        ? 'Pendiente de conteo'
+        : sessionIsClosed
+          ? 'Diferencia no determinada'
+          : 'Dato no disponible';
   const unverified = mode === 'admin_unverified';
   const audited = mode === 'admin_audited';
   const requiresComment = unverified || reasonCode === 'other';
@@ -260,7 +283,7 @@ const CajaAdminCashAuditModal = ({
                 <DetailValue label="Ventas efectivo">{formatMoney(session.cash_sales_total ?? session.ventas_efectivo)}</DetailValue>
                 <DetailValue label="Abonos">{formatMoney(session.customer_payments_total ?? session.abonos_fiado)}</DetailValue>
                 <DetailValue label="Entradas / Salidas">{formatMoney(session.cash_entries_total ?? session.entradas_efectivo)} / {formatMoney(session.cash_exits_total ?? session.salidas_efectivo)}</DetailValue>
-                <DetailValue label="Efectivo contado al cerrar">{nullableMoney(session.closing_counted_amount ?? session.monto_cierre, 'No contado')}</DetailValue>
+                <DetailValue label="Efectivo contado al cerrar">{sessionCountDisplay}</DetailValue>
                 <DetailValue label="Diferencia de cierre">{sessionClosingDifference}</DetailValue>
                 <DetailValue label="Fondo declarado para el siguiente turno">{nullableMoney(session.next_shift_fund ?? session.monto_fondo_siguiente_turno, 'No declarado')}</DetailValue>
               </div>

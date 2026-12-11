@@ -41,6 +41,8 @@ describe('calculateCommercialTicketSummary', () => {
       .toMatchObject({ status: 'no_sales', saleCount: 0, averageAmount: null });
     expect(commercialTicketSummaryFromAggregate('100', 4))
       .toMatchObject({ status: 'available', saleCount: 4, averageAmount: '25' });
+    expect(commercialTicketSummaryFromAggregate('0', 3))
+      .toMatchObject({ status: 'available', saleCount: 3, totalAmount: '0', averageAmount: '0' });
     expect(commercialTicketSummaryFromAggregate('0', 0).status).toBe('no_sales');
     expect(commercialTicketSummaryFromAggregate('1', 0).status).toBe('unavailable');
     expect(commercialTicketSummaryFromAggregate(null, 1).status).toBe('unavailable');
@@ -627,6 +629,29 @@ describe('loadCashSessionProjection', () => {
       ventasContado: '100',
       abonosFiado: '0'
     });
+  });
+
+  it('keeps the commercial ticket average independent from cash entries, exits, and adjustments', async () => {
+    await testDb.table('sales').add({
+      id: 'commercial-sale',
+      cash_session_id: cashSession.id,
+      timestamp: '2026-06-14T12:00:00.000Z',
+      status: 'closed',
+      paymentMethod: 'mixed',
+      total: '300',
+      payments: [{ method: 'cash', amount: '100' }, { method: 'card', amount: '200' }]
+    });
+
+    const initial = await loadCashSessionProjection(testDb, cashSession);
+    await testDb.table('movimientos_caja').bulkAdd([
+      { id: 'cash-entry', cash_session_id: cashSession.id, tipo: 'entrada', monto: '80' },
+      { id: 'cash-exit', cash_session_id: cashSession.id, tipo: 'salida', monto: '40' },
+      { id: 'cash-adjustment', cash_session_id: cashSession.id, tipo: 'ajuste_entrada', monto: '10' }
+    ]);
+    const afterCashMovements = await loadCashSessionProjection(testDb, cashSession);
+
+    expect(initial.totals.commercialTicket).toMatchObject({ status: 'available', saleCount: 1, averageAmount: '300' });
+    expect(afterCashMovements.totals.commercialTicket).toEqual(initial.totals.commercialTicket);
   });
 
   it('conserva el recibo original de caja al mover una cancelación financiera a la papelera', async () => {

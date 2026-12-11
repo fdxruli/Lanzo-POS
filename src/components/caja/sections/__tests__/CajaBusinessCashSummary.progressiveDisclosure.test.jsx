@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CajaBusinessCashSummary from '../CajaBusinessCashSummary';
 
@@ -34,11 +34,10 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
 
     expect(screen.getByText('Cajas abiertas por estación')).toBeVisible();
     expect(screen.getByText('2 turnos abiertos')).toBeVisible();
-    expect(document.querySelector('.business-cash-current-station')).toHaveTextContent('Caja mostrador');
+    expect(screen.getByText('Mi turno').closest('article')).toHaveTextContent('Caja mostrador');
     expect(screen.getByText('Terminal 2')).toBeVisible();
-    expect(document.querySelector('.business-cash-current-station')).toHaveTextContent('$150.00');
+    expect(screen.getByText('Mi turno').closest('article')).toHaveTextContent('$150.00');
     expect(screen.getByText('$275.00')).toBeVisible();
-    expect(screen.getByText('Mi turno')).toBeVisible();
     expect(screen.getByText('Relación de estación no verificada')).toBeVisible();
     expect(screen.getByText(/Cada caja mantiene su efectivo por separado/)).toBeVisible();
     expect(screen.queryByText('$425.00')).not.toBeInTheDocument();
@@ -72,7 +71,7 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     expect(onReviewSession).toHaveBeenCalledWith(session);
   });
 
-  it('separates the verified current station from another station without combining cash', () => {
+  it('keeps sessions at the verified current station visible without treating a station as actor identity', () => {
     const currentStationId = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
     const otherStationId = 'cash_station_device_650e8400-e29b-41d4-a716-446655440001';
     render(
@@ -87,11 +86,9 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     );
 
     const currentStation = document.querySelector('.business-cash-current-station');
-    expect(currentStation).toHaveTextContent('Esta estación');
-    expect(currentStation).toHaveTextContent('Efectivo esperado: $25.00');
-    expect(screen.queryByText('Chrome/Linux')).not.toBeInTheDocument();
+    expect(currentStation).toHaveTextContent('Hay 1 turno abierto en esta estación');
+    expect(screen.getByText('Misma estación · otro turno').closest('article')).toHaveTextContent('Chrome/Linux');
     expect(screen.getByText('Otra estación').closest('article')).toHaveTextContent('Chrome/Android');
-    expect(currentStation).toHaveTextContent('$25.00');
     expect(screen.getByText('$50.00')).toBeVisible();
     expect(screen.queryByText('$75.00')).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain(currentStationId);
@@ -126,6 +123,50 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     expect(screen.getByText('Mi turno')).toBeVisible();
     expect(screen.getByText('Misma estación · otro turno').closest('article')).toHaveTextContent('$50.00');
     expect(screen.getByText('Otra estación').closest('article')).toHaveTextContent('$75.00');
+    expect(document.querySelectorAll('.business-cash-session')).toHaveLength(3);
+  });
+
+  it('preserves the own current turn and an older other-actor turn at the same station', () => {
+    const stationId = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
+    const currentTurn = {
+      id: 'current-actor-turn',
+      status: 'open',
+      actor_key: 'admin:current',
+      cash_station_id: stationId,
+      responsible_name: 'Responsable actual',
+      opened_at: new Date(Date.now() - 73 * 60 * 60 * 1000).toISOString(),
+      expected_cash_total: '25'
+    };
+    const otherActorTurn = {
+      id: 'other-actor-turn',
+      status: 'open',
+      actor_key: 'admin:other',
+      cash_station_id: stationId,
+      responsible_name: 'Responsable anterior',
+      opened_at: new Date(Date.now() - 74 * 60 * 60 * 1000).toISOString(),
+      expected_cash_total: '50'
+    };
+    const onReviewSession = vi.fn();
+    render(<CajaBusinessCashSummary
+      cajaActual={currentTurn}
+      currentStationId={stationId}
+      currentStationIdentityVerified
+      adminOpenSessions={[otherActorTurn, currentTurn]}
+      attentionSessionId="other-actor-turn"
+      onReviewSession={onReviewSession}
+    />);
+
+    const ownCard = screen.getByText('Mi turno').closest('article');
+    const otherCard = screen.getByText('Misma estación · otro turno').closest('article');
+    expect(ownCard).toHaveTextContent('Responsable actual');
+    expect(ownCard).toHaveTextContent('Revisión prioritaria');
+    expect(otherCard).toHaveTextContent('Responsable anterior');
+    expect(otherCard).toHaveClass('business-cash-session--attention-target');
+    expect(otherCard).toHaveTextContent('Revisión prioritaria');
     expect(document.querySelectorAll('.business-cash-session')).toHaveLength(2);
+    expect(document.querySelectorAll('[id="cash-session-attention-other-actor-turn"]')).toHaveLength(1);
+
+    fireEvent.click(within(otherCard).getByRole('button', { name: 'Revisar' }));
+    expect(onReviewSession).toHaveBeenCalledWith(otherActorTurn);
   });
 });
