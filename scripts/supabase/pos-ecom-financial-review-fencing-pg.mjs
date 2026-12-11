@@ -36,7 +36,7 @@ const evidence = {
   status: 'FAIL', cases: {}, limitations: [
     'Successor generation admission requires a terminal no-dispatch proof, the same authenticated actor/device, and an unexpired original claim and inventory reservation. The current-client fence cannot stop a disconnected legacy PWA with a separate local database.',
     'A missing Shadow row is not evidence that no Local sale occurred; protected ecommerce Shadow writes are rejected and the immutable Local receipt/outbox requires operator reconciliation.',
-    'Positive Cloud resolution is limited to the paid inventory cashier with its original reserved identity. Cloud credit and no-inventory ecommerce dispatch are not admitted by this protocol.',
+    'Positive Cloud resolution is limited to inventory cashier and credit sales with their original reserved identity. No-inventory ecommerce dispatch is not admitted by this protocol.',
     'Unknown historical Local outcomes cannot be rolled into a Cloud successor; keep those orders protected and use operator review while independent sales continue.'
   ]
 };
@@ -140,13 +140,40 @@ const financial = (f, disguise = false, version = 2, key = f.key) => {
   const base = [q(key), digest, "'sale.cashier_inventory'", payload];
   const execute = rpc('pos_execute_financial_operation_v' + version, A, ...base, ...(version === 2 ? [q(contract) + '::jsonb'] : []));
   const receipt = rpc('pos_get_financial_operation_receipt_v2', A, q(key), digest, q(contract) + '::jsonb');
-  return { execute, receipt, digest, key, payload };
+  return { execute, receipt, digest, key, payload, operationType: 'sale.cashier_inventory' };
+};
+const creditFinancial = (f, generation, customerId, amountPaid = 0, initialMethod = 'cash') => {
+  const balanceDue = 10 - amountPaid;
+  const requestValue = {
+    cash_session_id: 'lab-cash-a', customer_id: customerId,
+    sale: {
+      id: f.draft, local_sale_id: f.draft, sales_channel: 'ecommerce',
+      ecommerce_order_id: f.id, customer_id: customerId,
+      subtotal: 10, total: 10, payment_method: amountPaid > 0 ? 'mixed_credit' : 'credit',
+      amount_paid: amountPaid, balance_due: balanceDue, change_amount: 0,
+      metadata: { ecommerceOrderId: f.id, ecommerceConversionKey: f.key }
+    },
+    items: [{ id: f.draft + '-line', product_id: f.product, batch_id: f.batch,
+      ecommerce_order_item_id: f.item, product_name: 'Synthetic credit product', quantity: 1,
+      unit_price: 10, line_subtotal: 10, line_total: 10 }],
+    payments: amountPaid > 0 ? [{ id: f.draft + '-payment', method: initialMethod, amount: amountPaid,
+      received_amount: amountPaid, change_amount: 0 }] : []
+  };
+  const payload = q(JSON.stringify(requestValue)) + '::jsonb';
+  const key = f.key + ':' + generation;
+  const digest = "private.financial_operation_hash('sale.credit',private.canonical_financial_request_v1('sale.credit'," + payload + ")," +
+    q(actor) + ",'lab-cash-a','lab-station-a')";
+  const execute = rpc('pos_execute_financial_operation_v2', A, q(key), digest, q('sale.credit'), payload, q(contract) + '::jsonb');
+  const receipt = rpc('pos_get_financial_operation_receipt_v2', A, q(key), digest, q(contract) + '::jsonb');
+  return { operationType: 'sale.credit', requestValue, payload, key, digest, execute, receipt };
 };
 const activeKey = (f,n=1)=>f.key+':'+uid(900+n);
 const activeOp=(f,n=1)=>financial(f,false,2,activeKey(f,n));
-const acquireExpr=(f,op,auth=A)=>rpc('ecommerce_acquire_pos_cloud_authority_v1',auth,q(f.id),q(op.key),op.digest,op.payload);
+const acquireExpr=(f,op,auth=A)=>rpc('ecommerce_acquire_pos_cloud_authority_v1',auth,q(f.id),q(op.key),op.digest,op.payload,q(op.operationType||'sale.cashier_inventory'));
 const acquire=(f,op,auth=A)=>json('select '+acquireExpr(f,op,auth)+'::text');
-const executeActive=(f,gen,op,auth=A)=>rpc('ecommerce_execute_pos_cloud_authority_v1',auth,q(f.id),q(gen),q(op.key),op.digest,op.payload,q(contract)+'::jsonb');
+const prepareExpr=(f,auth=A)=>rpc('ecommerce_prepare_pos_cloud_authority_v1',auth,q(f.id));
+const prepare=(f,auth=A)=>json('select '+prepareExpr(f,auth)+'::text');
+const executeActive=(f,gen,op,auth=A)=>rpc('ecommerce_execute_pos_cloud_authority_v1',auth,q(f.id),q(gen),q(op.key),op.digest,op.payload,q(contract)+'::jsonb',q(op.operationType||'sale.cashier_inventory'));
 const closeExpr=(f,gen,op,auth=A)=>rpc('ecommerce_close_pos_cloud_authority_v1',auth,q(f.id),q(gen),q(op.key),op.digest);
 const closeActive=(f,gen,op,auth=A)=>json('select '+closeExpr(f,gen,op,auth)+'::text');
 const resolveCloudExpr = (f,generation,op,auth=A,hash=op.digest) =>
@@ -246,7 +273,7 @@ try {
     success: true, contractVersion: 1, historicalReviewProtection: true,
     protectedCloudR2bDispatchDenied: true, cloudNewDispatchAuthorized: false,
     localWriterExclusion: false, terminalResolution: true, cloudPositiveResolution: true,
-    cloudPositiveResolutionOperations: ['sale.cashier_inventory'],
+    cloudPositiveResolutionOperations: ['sale.cashier_inventory','sale.credit'],
     cloudPositiveResolutionRequiresReservedPreparing: true, cloudActiveProtocolInstalled:true, cloudPreparationProtocolInstalled:true,
     cloudActiveProtocolEnrolled:false,cloudSuccessorGeneration:true,
     cloudSuccessorRequiresTerminalNoDispatchProof:true,cloudSuccessorRequiresSameActorAndDevice:true,
@@ -692,16 +719,19 @@ try {
   const earlyClosed=await setup(fixture(11,'early-close'),'fresh');
   const earlyPaid=await setup(fixture(12,'early-paid'),'fresh');
   assert.equal((await order(freshClosed)).pos_cloud_pristine,true);
-  const opClosed=activeOp(freshClosed);
-  assert.equal((await acquire(freshClosed,opClosed)).code,'ECOMMERCE_POS_CLOUD_AUTHORITY_DISABLED');
+  assert.equal((await acquire(freshClosed,activeOp(freshClosed))).code,'ECOMMERCE_POS_CLOUD_AUTHORITY_DISABLED');
   await sql("insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id) values ("+q(tenant)+")");
   assert.equal((await call('ecommerce_pos_financial_review_capabilities_v1',A)).cloudActiveProtocolEnrolled,true);
+  const initialClosedGeneration=await prepare(freshClosed);
+  assert.equal(initialClosedGeneration.success,true,JSON.stringify(initialClosedGeneration));
+  await sql("insert into public.pos_customers(id,license_id,name,credit_limit) values ('ecom-review-credit-successor-customer',"+q(tenant)+",'Synthetic successor credit customer',100)");
+  const opClosed=creditFinancial(freshClosed,initialClosedGeneration.generation,'ecom-review-credit-successor-customer');
   const activePerms=await json("select jsonb_build_object("+
     "'anonEnrollment',has_table_privilege('anon','private.pos_ecom_cloud_authority_enrollment_v1','INSERT'),"+
     "'anonContext',has_table_privilege('anon','private.pos_ecom_cloud_dispatch_context_v1','INSERT'),"+
     "'authContext',has_table_privilege('authenticated','private.pos_ecom_cloud_dispatch_context_v1','INSERT'),"+
     "'anonCloseProof',has_function_privilege('anon','private.pos_ecom_cloud_negative_proof_v1(public.ecommerce_orders)','EXECUTE'),"+
-    "'anonAcquire',has_function_privilege('anon','public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb)','EXECUTE'))::text");
+    "'anonAcquire',has_function_privilege('anon','public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb,text)','EXECUTE'))::text");
   assert.deepEqual(activePerms,{anonEnrollment:false,anonContext:false,authContext:false,anonCloseProof:false,anonAcquire:true});
   evidence.activePermissions=activePerms;
   assert.equal((await order(oldAttempt)).pos_cloud_pristine,false);
@@ -739,6 +769,8 @@ try {
   reviewRejected(await cancel(freshClosed));
   reviewRejected(await release(freshClosed));
   reviewRejected(await acquire(freshClosed,activeOp(freshClosed,2)));
+  reviewRejected(await json('select '+executeActive(freshClosed,genClosed.generation,
+    {...opClosed,operationType:'sale.cashier_inventory'})+'::text'));
   const rejectActive=async (gen,op,auth=A)=>reviewRejected(await json('select '+executeActive(freshClosed,gen,op,auth)+'::text'));
   await rejectActive(uid(999),opClosed);
   await rejectActive(genClosed.generation,{...opClosed,key:activeKey(freshClosed,2)});
@@ -764,6 +796,7 @@ try {
   assert.equal(negativeOrder.pos_financial_review_generation,genClosed.generation);
   assert.equal(negativeOrder.pos_financial_review.terminalResolution.financialKey,opClosed.key);
   assert.equal(negativeOrder.pos_financial_review.terminalResolution.kind,'cloud_closed_without_dispatch');
+  assert.equal(negativeOrder.pos_financial_review.terminalResolution.operationType,'sale.credit');
   assert.equal((await closeActive(freshClosed,genClosed.generation,opClosed)).idempotent,true);
   await sql(rejectedWriter(executeActive(freshClosed,genClosed.generation,opClosed)));
   reviewRejected(await acquire(freshClosed,activeOp(freshClosed,3)));
@@ -771,12 +804,29 @@ try {
   assert.deepEqual(await events(freshClosed),{conversion:0,productConsumed:0,batchConsumed:0});
   record('SQL-06',{status:'PASS',scope:'enrolled fresh Cloud negative close before FIN01 exists',actualConcurrentConnections:true,lateDispatchDenied:true,noFinancialEffects:true,terminalGenerationRetained:true});
 
+  const successorDiagnostic=await json("select jsonb_build_object("+
+    "'eligible',private.pos_ecom_cloud_successor_eligible_v1(o),"+
+    "'state',o.pos_financial_review->>'state',"+
+    "'terminalKind',o.pos_financial_review #>> '{terminalResolution,kind}',"+
+    "'terminalGenerationMatches',o.pos_financial_review #>> '{terminalResolution,generation}'=o.pos_financial_review_generation::text,"+
+    "'terminalAttemptMatches',o.pos_financial_review #>> '{terminalResolution,attemptId}'=o.pos_conversion_attempt_id,"+
+    "'terminalIdentityMatches',o.pos_financial_review #>> '{terminalResolution,financialKey}'=o.pos_financial_review->>'financialKey' and o.pos_financial_review #>> '{terminalResolution,requestHash}'=o.pos_financial_review->>'requestHash' and o.pos_financial_review #>> '{terminalResolution,saleId}'=o.pos_conversion_sale_id,"+
+    "'terminalHashShape',coalesce(o.pos_financial_review->>'requestHash' ~ '^sha256:[0-9a-f]{64}$',false),"+
+    "'digestShape',coalesce(o.pos_financial_review->>'requestDigest' ~ '^[0-9a-f]{64}$',false),"+
+    "'conversionIdentity',o.pos_conversion_sale_id=o.pos_draft_id and o.pos_conversion_key='ecommerce:'||o.id::text and o.pos_financial_review->>'originalConversionAttemptId'=o.pos_conversion_attempt_id and o.pos_financial_review->>'originalConversionSaleId'=o.pos_conversion_sale_id and o.pos_financial_review->>'originalConversionKey'=o.pos_conversion_key,"+
+    "'stageReady',o.status='accepted' and o.fulfillment_status='preparing' and o.pos_draft_status='prepared' and o.pos_conversion_status='reserved' and o.converted_sale_id is null,"+
+    "'actorDeviceMatches',o.pos_claim_actor_ref=o.pos_financial_review->>'protectedByDeviceRef' and o.pos_conversion_actor_ref=o.pos_claim_actor_ref,"+
+    "'claimLive',o.pos_claim_token is not null and o.pos_claim_expires_at>now(),"+
+    "'reservationLive',o.stock_reservation_status='reserved' and o.stock_reservation_phase='fulfillment' and o.fulfillment_hold_expires_at>now() and exists(select 1 from public.ecommerce_order_inventory_reservations r where r.license_id=o.license_id and r.order_id=o.id and r.status='reserved') and not exists(select 1 from public.ecommerce_order_inventory_reservations r where r.license_id=o.license_id and r.order_id=o.id and r.status is distinct from 'reserved'),"+
+    "'financialEffectsAbsent',not exists(select 1 from public.pos_financial_operations f where f.license_id=o.license_id and (f.idempotency_key=o.pos_financial_review->>'financialKey' or f.canonical_request #>> '{sale,id}'=o.pos_conversion_sale_id)),"+
+    "'saleAndIdempotencyAbsent',not exists(select 1 from public.pos_idempotency_keys k where k.license_id=o.license_id and k.idempotency_key in (o.pos_conversion_key,o.pos_financial_review->>'financialKey')) and not exists(select 1 from public.pos_sales s where s.license_id=o.license_id and (s.id=o.pos_conversion_sale_id or s.local_sale_id=o.pos_conversion_sale_id or s.ecommerce_order_id=o.id))"+
+    ")::text from public.ecommerce_orders o where o.license_id="+q(tenant)+" and o.id="+q(freshClosed.id));
   const successorPrepareExpr=f=>rpc('ecommerce_prepare_pos_cloud_authority_v1',A,q(f.id));
   const [successorRace]=await race('successor-vs-late-callback',
     'select '+successorPrepareExpr(freshClosed)+'::text',
     rejectedWriter(opClosed.execute));
   const successor=successorRace[0];
-  assert.equal(successor.success,true,JSON.stringify(successor));
+  assert.equal(successor.success,true,JSON.stringify({successor,successorDiagnostic}));
   assert.equal(successor.idempotent,false);
   assert.notEqual(successor.generation,genClosed.generation);
   assert.notEqual(successor.attemptId,genClosed.attemptId);
@@ -785,11 +835,13 @@ try {
   assert.equal(successor.predecessorAttemptId,genClosed.attemptId);
   assert.equal(successor.predecessorFinancialKey,opClosed.key);
   assert.equal(successor.predecessorRequestHash,await sql('select '+opClosed.digest));
+  assert.equal(successor.predecessorOperationType,'sale.credit');
   assert.equal(successor.predecessorTerminalResolution.kind,'cloud_closed_without_dispatch');
-  const archived=await json("select jsonb_build_object('generation',generation,'state',state,'attemptId',attempt_id,'saleId',sale_id,'conversionKey',conversion_key,'financialKey',financial_key,'requestHash',request_hash,'requestDigest',request_digest,'terminalResolution',terminal_resolution)::text from private.pos_ecom_cloud_authority_history_v1 where license_id="+q(tenant)+" and order_id="+q(freshClosed.id));
+  const archived=await json("select jsonb_build_object('generation',generation,'state',state,'attemptId',attempt_id,'saleId',sale_id,'conversionKey',conversion_key,'financialKey',financial_key,'requestHash',request_hash,'requestDigest',request_digest,'operationType',operation_type,'terminalResolution',terminal_resolution)::text from private.pos_ecom_cloud_authority_history_v1 where license_id="+q(tenant)+" and order_id="+q(freshClosed.id));
   assert.deepEqual(archived,{generation:genClosed.generation,state:'cloud_closed_without_dispatch',attemptId:genClosed.attemptId,
     saleId:freshClosed.draft,conversionKey:freshClosed.key,financialKey:opClosed.key,
     requestHash:await sql('select '+opClosed.digest),requestDigest:negativeOrder.pos_financial_review.requestDigest,
+    operationType:'sale.credit',
     terminalResolution:negativeOrder.pos_financial_review.terminalResolution});
   const successorOrder=await order(freshClosed);
   assert.equal(successorOrder.pos_financial_review_generation,successor.generation);
@@ -801,6 +853,7 @@ try {
   const currentAuthority=await call('ecommerce_get_pos_cloud_authority_v1',A,q(freshClosed.id),q(successor.generation),q(successor.claimToken));
   assert.equal(currentAuthority.previousGenerations.length,1);
   assert.equal(currentAuthority.previousGenerations[0].generation,genClosed.generation);
+  assert.equal(currentAuthority.previousGenerations[0].operationType,'sale.credit');
   reviewRejected(await json('select '+executeActive(freshClosed,genClosed.generation,opClosed)+'::text'));
   reviewRejected(await acquire(freshClosed,opClosed));
   assert.equal((await json('select '+successorPrepareExpr(freshClosed)+'::text')).generation,successor.generation);
@@ -822,6 +875,75 @@ try {
   record('cloud-generation-successor',{status:'PASS',actualConcurrentConnections:true,previousGenerationArchived:true,
     originalKHPreserved:true,lateCallbackDenied:true,sameClaimAndReservation:true,successorSaleAppliedOnce:true,
     receiptAndTerminalProofPreserved:true});
+
+  const creditFull=await setup(fixture(18,'active-credit-full'),'fresh');
+  const creditMixed=await setup(fixture(19,'active-credit-mixed'),'fresh');
+  const creditCard=await setup(fixture(20,'active-credit-card'),'fresh');
+  await sql("insert into public.pos_customers(id,license_id,name,credit_limit) values "+
+    "('ecom-review-credit-full-customer',"+q(tenant)+",'Synthetic full credit customer',100),"+
+    "('ecom-review-credit-mixed-customer',"+q(tenant)+",'Synthetic mixed credit customer',100),"+
+    "('ecom-review-credit-card-customer',"+q(tenant)+",'Synthetic credit card customer',100)");
+  const verifyCreditSale=async (f,customerId,amountPaid,kind,initialMethod='cash')=>{
+    const prepared=await prepare(f);
+    assert.equal(prepared.success,true,JSON.stringify(prepared));
+    const op=creditFinancial(f,prepared.generation,customerId,amountPaid,initialMethod);
+    const bound=await acquire(f,op);
+    assert.equal(bound.success,true,JSON.stringify(bound));
+    assert.equal(bound.generation,prepared.generation);
+    const before=await counts(f);
+    const response=await json('select ('+executeActive(f,prepared.generation,op)+"->'payload')::text");
+    assert.equal(response.success,true,JSON.stringify(response));
+    assert.equal(response.sale.credit_effect_status,'applied');
+    assert.equal(response.sale.inventory_effect_status,'applied');
+    const terminal=await resolveCloud(f,prepared.generation,op);
+    assert.equal(terminal.success,true,JSON.stringify(terminal));
+    assert.equal(terminal.state,'cloud_sale_confirmed');
+    const replay=await json('select ('+op.receipt+" #> '{payload,result}')::text");
+    assert.deepEqual(replay,response,'receipt recovery must return the original credit sale');
+    assert.equal((await resolveCloud(f,prepared.generation,op)).idempotent,true);
+    const after=await counts(f);
+    assert.equal(after.sales,before.sales+1);
+    const paymentCount=amountPaid>0?1:0;
+    const cashCount=amountPaid>0&&initialMethod==='cash'?1:0;
+    assert.equal(after.payments,before.payments+paymentCount);
+    assert.equal(after.cash,before.cash+cashCount);
+    assert.equal(after.inventory,before.inventory+1);
+    assert.equal(after.fin01,before.fin01+1);
+    assert.equal(after.stock.stock,before.stock.stock-1);
+    assert.equal(after.batch.stock,before.batch.stock-1);
+    const durable=await json("select jsonb_build_object("+
+      "'saleCount',(select count(*) from public.pos_sales where license_id="+q(tenant)+" and ecommerce_order_id="+q(f.id)+"),"+
+      "'sale',(select jsonb_build_object('customerId',s.customer_id,'paymentStatus',s.payment_status,'paid',s.amount_paid,'balance',s.balance_due,"+
+        "'inventory',s.inventory_effect_status,'credit',s.credit_effect_status,'chargeId',s.credit_ledger_charge_id,'paymentId',s.credit_ledger_payment_id) from public.pos_sales s where s.license_id="+q(tenant)+" and s.id="+q(f.draft)+"),"+
+      "'chargeCount',(select count(*) from public.pos_customer_ledger where license_id="+q(tenant)+" and sale_id="+q(f.draft)+" and type='CHARGE' and deleted_at is null),"+
+      "'paymentLedgerCount',(select count(*) from public.pos_customer_ledger where license_id="+q(tenant)+" and sale_id="+q(f.draft)+" and type='PAYMENT' and deleted_at is null),"+
+      "'cashMovementCount',(select count(*) from public.pos_cash_movements where license_id="+q(tenant)+" and sale_id="+q(f.draft)+" and source='sale_credit_payment'),"+
+      "'operationCount',(select count(*) from public.pos_financial_operations where license_id="+q(tenant)+" and idempotency_key="+q(op.key)+" and status='completed'))::text");
+    assert.equal(durable.saleCount,1);
+    assert.equal(durable.sale.customerId,customerId);
+    assert.equal(durable.sale.paymentStatus,amountPaid>0?'partial':'credit_pending');
+    assert.equal(durable.sale.paid,amountPaid);
+    assert.equal(durable.sale.balance,10-amountPaid);
+    assert.equal(durable.sale.inventory,'applied');
+    assert.equal(durable.sale.credit,'applied');
+    assert.equal(durable.chargeCount,1);
+    assert.equal(durable.paymentLedgerCount,paymentCount);
+    assert.equal(durable.cashMovementCount,cashCount);
+    assert.equal(durable.operationCount,1);
+    const restored=await order(f);
+    assert.equal(restored.pos_financial_review.state,'cloud_sale_confirmed');
+    assert.equal(restored.pos_financial_review.terminalResolution.operationType,'sale.credit');
+    assert.ok(restored.pos_financial_review.terminalResolution.creditLedgerChargeId);
+    if(amountPaid>0) assert.ok(restored.pos_financial_review.terminalResolution.creditLedgerPaymentId);
+    else assert.equal(restored.pos_financial_review.terminalResolution.creditLedgerPaymentId,null);
+    record('cloud-credit-'+kind,{status:'PASS',operationType:'sale.credit',customerBound:true,
+      amountPaid,balanceDue:10-amountPaid,chargeAndOptionalPaymentAppliedOnce:true,
+      inventoryAppliedOnce:true,receiptRecoveredWithoutDispatch:true,terminalProofBoundToOperationType:true,
+      durable:durable.sale});
+  };
+  await verifyCreditSale(creditFull,'ecom-review-credit-full-customer',0,'full');
+  await verifyCreditSale(creditMixed,'ecom-review-credit-mixed-customer',5,'mixed-cash');
+  await verifyCreditSale(creditCard,'ecom-review-credit-card-customer',5,'mixed-card','card');
 
   const paidBefore=await counts(freshPaid),opPaid=activeOp(freshPaid);
   const genPaid=await acquire(freshPaid,opPaid);
@@ -864,8 +986,6 @@ try {
   assert.equal(await sql('select count(*) from private.pos_ecom_cloud_authority_history_v1 where order_id='+q(freshPaid.id)),'0');
   record('SQL-08',{status:'PASS',scope:'receipt after active generation terminal positive resolution; confirmed sales cannot have successors',noNewEffects:true});
   record('cloud-active-first-dispatch',{status:'PASS',immutableKH:true,wrongGenerationDenied:true,rawRequestChangeDenied:true,legacyDenied:true,disabledByDefault:true,noContextLeak:true});
-  const prepareExpr=(f,auth=A)=>rpc('ecommerce_prepare_pos_cloud_authority_v1',auth,q(f.id));
-  const prepare=(f,auth=A)=>json('select '+prepareExpr(f,auth)+'::text');
   const closePreparationExpr=(f,generation)=>rpc('ecommerce_close_pos_cloud_preparation_v1',A,q(f.id),q(generation));
   const readDetail=f=>json("select public.ecommerce_admin_get_order('lab-license-a','lab-device-a','lab-device-token-a',"+q(f.id)+",'lab-admin-session')::text");
   assert.equal((await readDetail(earlyClosed)).order.cloudPreparationRequired,true);

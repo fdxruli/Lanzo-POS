@@ -93,6 +93,7 @@ create table private.pos_ecom_cloud_dispatch_context_v1 (
   device_id uuid not null,
   financial_key text not null,
   request_hash text not null,
+  operation_type text not null check (operation_type in ('sale.cashier_inventory','sale.credit')),
   primary key (transaction_id,license_id,order_id)
 );
 alter table private.pos_ecom_cloud_dispatch_context_v1 enable row level security;
@@ -115,16 +116,23 @@ create table private.pos_ecom_cloud_authority_history_v1 (
   financial_key text,
   request_hash text,
   request_digest text,
+  operation_type text,
   terminal_resolution jsonb not null check ((jsonb_typeof(terminal_resolution)='object') is true),
   protected_at timestamptz not null,
   closed_at timestamptz not null,
   archived_at timestamptz not null default now(),
   primary key (license_id,order_id,generation),
   unique (license_id,generation),
-  check (((state='cloud_closed_before_binding' and financial_key is null and request_hash is null and request_digest is null)
+  check (((state='cloud_closed_before_binding' and financial_key is null and request_hash is null and request_digest is null and operation_type is null)
     or (state='cloud_closed_without_dispatch' and nullif(financial_key,'') is not null
       and request_hash is not null and request_hash ~ '^sha256:[0-9a-f]{64}$'
-      and request_digest is not null and request_digest ~ '^[0-9a-f]{64}$')) is true),
+      and request_digest is not null and request_digest ~ '^[0-9a-f]{64}$'
+      and operation_type in ('sale.cashier_inventory','sale.credit')
+      and terminal_resolution->>'operationType'=operation_type
+      and terminal_resolution->>'financialKey'=financial_key
+      and terminal_resolution->>'requestHash'=request_hash
+      and terminal_resolution->>'requestDigest'=request_digest
+      and terminal_resolution->>'saleId'=sale_id)) is true),
   check ((terminal_resolution->>'kind'=state and terminal_resolution->>'generation'=generation::text
     and terminal_resolution->>'attemptId'=attempt_id) is true)
 );
@@ -194,6 +202,8 @@ begin
     'generation',p_order.pos_financial_review_generation,
     'financialKey',p_order.pos_financial_review->>'financialKey',
     'requestHash',p_order.pos_financial_review->>'requestHash',
+    'requestDigest',p_order.pos_financial_review->>'requestDigest',
+    'operationType',p_order.pos_financial_review->>'operationType',
     'saleId',p_order.pos_conversion_sale_id,'attemptId',p_order.pos_conversion_attempt_id,
     'closedAt',now());
 end;
@@ -221,6 +231,9 @@ as $function$
       or (p_order.pos_financial_review->>'state'='cloud_closed_without_dispatch'
         and p_order.pos_financial_review #>> '{terminalResolution,financialKey}'=p_order.pos_financial_review->>'financialKey'
         and p_order.pos_financial_review #>> '{terminalResolution,requestHash}'=p_order.pos_financial_review->>'requestHash'
+        and p_order.pos_financial_review #>> '{terminalResolution,requestDigest}'=p_order.pos_financial_review->>'requestDigest'
+        and p_order.pos_financial_review #>> '{terminalResolution,operationType}'=p_order.pos_financial_review->>'operationType'
+        and p_order.pos_financial_review->>'operationType' in ('sale.cashier_inventory','sale.credit')
         and p_order.pos_financial_review #>> '{terminalResolution,saleId}'=p_order.pos_conversion_sale_id
         and p_order.pos_financial_review #>> '{terminalResolution,closedAt}' is not null
         and p_order.pos_financial_review->>'financialKey'='ecommerce:'||p_order.id::text||':'||p_order.pos_financial_review_generation::text
@@ -268,6 +281,11 @@ as $function$
 declare
   v_operation public.pos_financial_operations%rowtype;
   v_sale public.pos_sales%rowtype;
+  v_charge public.pos_customer_ledger%rowtype;
+  v_payment public.pos_customer_ledger%rowtype;
+  v_customer_id text;
+  v_amount_paid numeric;
+  v_cash_paid numeric;
 begin
   if p_order.pos_financial_review_generation is null
      or p_order.pos_financial_review->>'state' not in ('review_protected','cloud_active')
@@ -293,11 +311,10 @@ begin
   end if;
   select * into v_operation from public.pos_financial_operations f
    where f.license_id = p_order.license_id and f.idempotency_key = p_financial_key;
-  -- Narrow initial positive-resolution contract: paid inventory cashier
-  -- operations. Credit and cashier-without-inventory need their own proof.
   if v_operation.id is null or v_operation.status is distinct from 'completed'
      or v_operation.completed_at is null
-     or v_operation.operation_type is distinct from 'sale.cashier_inventory'
+     or v_operation.operation_type not in ('sale.cashier_inventory','sale.credit')
+     or p_order.pos_financial_review->>'operationType' is distinct from v_operation.operation_type
      or v_operation.request_hash is distinct from p_request_hash
      or v_operation.verified_actor_key is distinct from p_order.pos_financial_review->>'protectedByActorKey'
      or v_operation.verified_device_id::text is distinct from p_order.pos_conversion_actor_ref
@@ -310,6 +327,20 @@ begin
      or v_operation.response_payload #>> '{sale,source_mode}' is distinct from 'cloud_committed'
      or (v_operation.response_payload #>> '{sale,total}')::numeric is distinct from p_order.total then
     return null;
+  end if;
+  if v_operation.operation_type='sale.credit' then
+    v_customer_id:=nullif(btrim(v_operation.canonical_request->>'customer_id'),'');
+    v_amount_paid:=nullif(v_operation.canonical_request #>> '{sale,amount_paid}','')::numeric;
+    if v_customer_id is null
+       or v_operation.canonical_request #>> '{sale,customer_id}' is distinct from v_customer_id
+       or v_amount_paid is null or v_amount_paid<0 or v_amount_paid>=p_order.total
+       or (v_operation.canonical_request #>> '{sale,balance_due}')::numeric + v_amount_paid is distinct from p_order.total
+       or v_operation.canonical_request #>> '{sale,payment_method}' is distinct from case when v_amount_paid=0 then 'credit' else 'mixed_credit' end
+       or v_operation.response_payload #>> '{sale,customer_id}' is distinct from v_customer_id
+       or v_operation.response_payload #>> '{sale,credit_effect_status}' is distinct from 'applied'
+       or v_operation.response_payload #>> '{sale,credit_ledger_charge_id}' is null then
+      return null;
+    end if;
   end if;
   select * into v_sale from public.pos_sales s
    where s.license_id = p_order.license_id and s.id = p_order.pos_conversion_sale_id;
@@ -327,12 +358,8 @@ begin
         or v_operation.response_payload #>> '{sale,metadata,cloudAuthorityGeneration}' is distinct from p_order.pos_financial_review_generation::text))
      or v_sale.status is distinct from 'closed' or v_sale.deleted_at is not null
      or v_sale.cancelled_at is not null or v_sale.total is distinct from p_order.total
-     or v_sale.payment_status is distinct from 'paid'
-     or v_sale.amount_paid is distinct from v_sale.total or v_sale.balance_due is distinct from 0::numeric
      or v_sale.inventory_effect_status is distinct from 'applied'
      or nullif(v_sale.folio, '') is null
-     or (select coalesce(sum(p.amount),0) from public.pos_sale_payments p
-           where p.license_id = v_sale.license_id and p.sale_id = v_sale.id) is distinct from v_sale.total
      or exists (select 1 from public.pos_sales s where s.license_id = p_order.license_id
           and s.ecommerce_order_id = p_order.id and s.id <> v_sale.id)
      or exists (select 1 from public.pos_financial_operations f where f.license_id = p_order.license_id
@@ -341,12 +368,76 @@ begin
           and f.canonical_request #>> '{sale,id}' = v_sale.id) then
     return null;
   end if;
+  if v_operation.operation_type='sale.cashier_inventory' then
+    if v_sale.payment_status is distinct from 'paid'
+       or v_sale.amount_paid is distinct from v_sale.total or v_sale.balance_due is distinct from 0::numeric
+       or (select coalesce(sum(p.amount),0) from public.pos_sale_payments p
+             where p.license_id=v_sale.license_id and p.sale_id=v_sale.id) is distinct from v_sale.total then
+      return null;
+    end if;
+  else
+    select * into v_charge from public.pos_customer_ledger l
+     where l.license_id=v_sale.license_id and l.id=v_sale.credit_ledger_charge_id;
+    select * into v_payment from public.pos_customer_ledger l
+     where l.license_id=v_sale.license_id and l.id=v_sale.credit_ledger_payment_id;
+    select coalesce(sum(p.amount),0),coalesce(sum(p.amount) filter(where p.method='cash'),0)
+      into v_amount_paid,v_cash_paid
+      from public.pos_sale_payments p where p.license_id=v_sale.license_id and p.sale_id=v_sale.id;
+    if v_sale.customer_id is distinct from v_customer_id
+       or v_sale.credit_effect_status is distinct from 'applied'
+       or v_sale.payment_status is distinct from case when v_amount_paid>0 then 'partial' else 'credit_pending' end
+       or v_sale.payment_method is distinct from case when v_amount_paid>0 then 'mixed_credit' else 'credit' end
+       or v_sale.amount_paid is distinct from v_amount_paid
+       or v_sale.balance_due is distinct from (v_sale.total-v_amount_paid)
+       or v_amount_paid is distinct from (v_operation.canonical_request #>> '{sale,amount_paid}')::numeric
+       or v_sale.credit_ledger_charge_id is null
+       or v_charge.id is null or v_charge.type is distinct from 'CHARGE'
+       or v_charge.customer_id is distinct from v_customer_id or v_charge.sale_id is distinct from v_sale.id
+       or v_charge.amount is distinct from v_sale.total or v_charge.deleted_at is not null
+       or v_charge.idempotency_key is distinct from v_operation.legacy_idempotency_key||':ledger_charge'
+       or v_sale.customer_ledger_id is distinct from v_charge.id
+       or v_operation.response_payload #>> '{sale,credit_ledger_charge_id}' is distinct from v_charge.id
+       or v_operation.response_payload #>> '{ledger_charge,id}' is distinct from v_charge.id
+       or (select count(*) from public.pos_customer_ledger l where l.license_id=v_sale.license_id
+            and l.sale_id=v_sale.id and l.customer_id=v_customer_id and l.type='CHARGE' and l.deleted_at is null)<>1
+       or (v_amount_paid>0 and (v_sale.credit_ledger_payment_id is null
+         or v_payment.id is null or v_payment.type is distinct from 'PAYMENT'
+         or v_payment.customer_id is distinct from v_customer_id or v_payment.sale_id is distinct from v_sale.id
+         or v_payment.amount is distinct from -v_amount_paid or v_payment.deleted_at is not null
+         or v_payment.idempotency_key is distinct from v_operation.legacy_idempotency_key||':ledger_payment'
+         or not (v_payment.allocation_payload @> jsonb_build_array(jsonb_build_object(
+           'sale_id',v_sale.id,'charge_ledger_id',v_charge.id,'amount',v_amount_paid)))
+         or v_operation.response_payload #>> '{sale,credit_ledger_payment_id}' is distinct from v_payment.id
+         or v_operation.response_payload #>> '{ledger_payment,id}' is distinct from v_payment.id
+         or (select count(*) from public.pos_customer_ledger l where l.license_id=v_sale.license_id
+              and l.sale_id=v_sale.id and l.customer_id=v_customer_id and l.type='PAYMENT' and l.deleted_at is null)<>1))
+       or (v_amount_paid=0 and (v_sale.credit_ledger_payment_id is not null or v_payment.id is not null
+         or exists(select 1 from public.pos_customer_ledger l where l.license_id=v_sale.license_id
+           and l.sale_id=v_sale.id and l.customer_id=v_customer_id and l.type='PAYMENT' and l.deleted_at is null)
+         or exists(select 1 from public.pos_sale_payments p where p.license_id=v_sale.license_id and p.sale_id=v_sale.id)))
+       or (v_amount_paid>0 and exists(select 1 from public.pos_sale_payments p where p.license_id=v_sale.license_id
+         and p.sale_id=v_sale.id and (p.amount<=0 or p.customer_ledger_id is distinct from v_payment.id)))
+       or (v_amount_paid>0 and v_operation.response_payload #>> '{sale,credit_ledger_payment_id}' is distinct from v_payment.id)
+       or (select count(*) from public.pos_cash_movements m where m.license_id=v_sale.license_id
+         and m.sale_id=v_sale.id and m.source='sale_credit_payment')<>case when v_cash_paid>0 then 1 else 0 end
+       or (v_cash_paid>0 and (v_sale.cash_effect_status is distinct from 'applied'
+         or not exists(select 1 from public.pos_cash_movements m where m.license_id=v_sale.license_id
+           and m.id=v_sale.cash_movement_id and m.sale_id=v_sale.id and m.customer_ledger_id=v_payment.id
+           and m.type='abono_cliente' and m.source='sale_credit_payment' and m.amount=v_cash_paid)))
+       or (v_cash_paid=0 and (v_sale.cash_effect_status is distinct from 'not_required'
+         or v_sale.cash_movement_id is not null)) then
+      return null;
+    end if;
+  end if;
   return jsonb_build_object('kind','cloud_sale_confirmed',
     'operationId',v_operation.id,'financialKey',v_operation.idempotency_key,
     'requestHash',v_operation.request_hash,'saleId',v_sale.id,
+    'requestDigest',p_order.pos_financial_review->>'requestDigest',
     'attemptId',p_order.pos_conversion_attempt_id,'conversionKey',p_order.pos_conversion_key,
     'actorKey',v_operation.verified_actor_key,'deviceRef',v_operation.verified_device_id,
-    'financialMode','cloud','total',v_sale.total,'folio',v_sale.folio,
+    'financialMode','cloud','operationType',v_operation.operation_type,'total',v_sale.total,'folio',v_sale.folio,
+    'customerId',v_sale.customer_id,'creditLedgerChargeId',v_sale.credit_ledger_charge_id,
+    'creditLedgerPaymentId',v_sale.credit_ledger_payment_id,
     'inventoryDisposition',case
       when p_order.stock_reservation_status='expired'
         and not exists(select 1 from public.ecommerce_order_inventory_reservations r
@@ -455,6 +546,7 @@ begin
          'predecessorFinancialKey',old.pos_financial_review->>'financialKey',
          'predecessorRequestHash',old.pos_financial_review->>'requestHash',
          'predecessorRequestDigest',old.pos_financial_review->>'requestDigest',
+         'predecessorOperationType',old.pos_financial_review->>'operationType',
          'protectedAt',new.pos_financial_review->'protectedAt',
          'protectedByActorKey',old.pos_financial_review->>'protectedByActorKey',
          'protectedByDeviceRef',old.pos_financial_review->>'protectedByDeviceRef',
@@ -477,6 +569,7 @@ begin
            and h.financial_key is not distinct from old.pos_financial_review->>'financialKey'
            and h.request_hash is not distinct from old.pos_financial_review->>'requestHash'
            and h.request_digest is not distinct from old.pos_financial_review->>'requestDigest'
+           and h.operation_type is not distinct from old.pos_financial_review->>'operationType'
            and h.terminal_resolution=old.pos_financial_review->'terminalResolution') then
       return new;
     end if;
@@ -767,7 +860,7 @@ begin
     'historicalReviewProtection', true, 'protectedCloudR2bDispatchDenied', true,
     'cloudNewDispatchAuthorized', false, 'localWriterExclusion', false,
     'terminalResolution', true, 'cloudPositiveResolution', true,
-    'cloudPositiveResolutionOperations', jsonb_build_array('sale.cashier_inventory'),
+    'cloudPositiveResolutionOperations', jsonb_build_array('sale.cashier_inventory','sale.credit'),
     'cloudPositiveResolutionRequiresReservedPreparing', true,
     'cloudActiveProtocolInstalled', true,
     'cloudPreparationProtocolInstalled', true,
@@ -884,7 +977,7 @@ begin
       -- 6C re-enters 6B with the exact derived cashier_core suffix.
       if v_order.pos_financial_review->>'state'='cloud_active'
          and v_order.pos_financial_review->>'financialMode'='cloud'
-         and p_operation_type='sale.cashier_inventory'
+        and p_operation_type in ('sale.cashier_inventory','sale.credit')
          and p_sale_id=v_order.pos_conversion_sale_id
          and p_local_sale_id=v_order.pos_conversion_sale_id
          and p_ecommerce_order_id=v_order.id::text
@@ -902,10 +995,13 @@ begin
              and c.actor_key=p_actor_key and c.device_id=p_device_id
              and c.financial_key=v_order.pos_financial_review->>'financialKey'
              and c.request_hash=v_order.pos_financial_review->>'requestHash'
-             and f.status='processing' and f.operation_type='sale.cashier_inventory'
+             and f.status='processing' and f.operation_type=c.operation_type
+             and c.operation_type=p_operation_type
              and f.verified_actor_key=p_actor_key and f.verified_device_id=p_device_id
              and f.canonical_request #>> '{sale,id}'=p_sale_id
-             and p_financial_key in (f.legacy_idempotency_key,f.legacy_idempotency_key||':cashier_core'))
+             and ((p_operation_type='sale.cashier_inventory'
+                 and p_financial_key in (f.legacy_idempotency_key,f.legacy_idempotency_key||':cashier_core'))
+               or (p_operation_type='sale.credit' and p_financial_key=f.legacy_idempotency_key)))
          then continue;
       end if;
       raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
@@ -1272,13 +1368,14 @@ begin
       v_attempt:=extensions.gen_random_uuid()::text;
       insert into private.pos_ecom_cloud_authority_history_v1(
         license_id,order_id,generation,state,actor_key,device_id,attempt_id,sale_id,conversion_key,
-        financial_key,request_hash,request_digest,terminal_resolution,protected_at,closed_at)
+        financial_key,request_hash,request_digest,operation_type,terminal_resolution,protected_at,closed_at)
       values(v_license,v_order.id,v_order.pos_financial_review_generation,
         v_order.pos_financial_review->>'state',v_actor,v_device,v_order.pos_conversion_attempt_id,
         v_order.pos_conversion_sale_id,v_order.pos_conversion_key,
         nullif(v_order.pos_financial_review->>'financialKey',''),
         nullif(v_order.pos_financial_review->>'requestHash',''),
         nullif(v_order.pos_financial_review->>'requestDigest',''),
+        nullif(v_order.pos_financial_review->>'operationType',''),
         v_order.pos_financial_review->'terminalResolution',
         (v_order.pos_financial_review->>'protectedAt')::timestamptz,
         (v_order.pos_financial_review #>> '{terminalResolution,closedAt}')::timestamptz);
@@ -1293,6 +1390,7 @@ begin
           'predecessorFinancialKey',v_order.pos_financial_review->>'financialKey',
           'predecessorRequestHash',v_order.pos_financial_review->>'requestHash',
           'predecessorRequestDigest',v_order.pos_financial_review->>'requestDigest',
+          'predecessorOperationType',v_order.pos_financial_review->>'operationType',
           'protectedAt',now(),'protectedByActorKey',v_actor,'protectedByDeviceRef',v_device,
           'originalConversionAttemptId',v_attempt,'originalConversionSaleId',v_order.pos_conversion_sale_id,
           'originalConversionKey',v_order.pos_conversion_key,
@@ -1306,6 +1404,7 @@ begin
         'predecessorFinancialKey',v_order.pos_financial_review->>'financialKey',
         'predecessorRequestHash',v_order.pos_financial_review->>'requestHash',
         'predecessorRequestDigest',v_order.pos_financial_review->>'requestDigest',
+        'predecessorOperationType',v_order.pos_financial_review->>'operationType',
         'predecessorTerminalResolution',v_order.pos_financial_review->'terminalResolution');
     end if;
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
@@ -1417,10 +1516,12 @@ begin
     'conversionStartedAt',v_order.pos_conversion_started_at,
     'convertedSaleId',v_order.converted_sale_id,'convertedAt',v_order.converted_at,
     'financialKey',v_order.pos_financial_review->>'financialKey','requestHash',v_order.pos_financial_review->>'requestHash',
+    'operationType',v_order.pos_financial_review->>'operationType',
     'previousGenerations',coalesce((select jsonb_agg(jsonb_build_object(
       'generation',h.generation,'state',h.state,'actorKey',h.actor_key,'deviceRef',h.device_id,
       'attemptId',h.attempt_id,'saleId',h.sale_id,'conversionKey',h.conversion_key,
       'financialKey',h.financial_key,'requestHash',h.request_hash,'requestDigest',h.request_digest,
+      'operationType',h.operation_type,
       'terminalResolution',h.terminal_resolution,'protectedAt',h.protected_at,'closedAt',h.closed_at,
       'archivedAt',h.archived_at) order by h.archived_at,h.generation)
       from private.pos_ecom_cloud_authority_history_v1 h
@@ -1444,7 +1545,8 @@ grant execute on function public.ecommerce_get_pos_cloud_authority_v1(text,text,
 -- A separate raw request digest binds noncanonical execution metadata too.
 create function public.ecommerce_acquire_pos_cloud_authority_v1(
   p_license_key text,p_device_fingerprint text,p_security_token text,p_staff_session_token text,
-  p_order_id uuid,p_financial_key text,p_request_hash text,p_request jsonb
+  p_order_id uuid,p_financial_key text,p_request_hash text,p_request jsonb,
+  p_operation_type text default 'sale.cashier_inventory'
 ) returns jsonb language plpgsql security definer set search_path=''
 as $function$
 declare
@@ -1466,6 +1568,12 @@ begin
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_AUTHORITY_DISABLED');
   end if;
   perform private.assert_cloud_sales_inventory_enabled(v_context);
+  if p_operation_type='sale.credit' then
+    perform private.assert_cloud_sales_credit_enabled(v_context);
+    perform private.assert_pos_permission(v_context,'customers');
+  elsif p_operation_type is distinct from 'sale.cashier_inventory' then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_INVALID_ARGUMENT');
+  end if;
   perform private.assert_pos_permission(v_context,'pos');
   if p_order_id is null or p_financial_key is null
      or p_financial_key !~ ('^ecommerce:'||p_order_id::text||':[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
@@ -1480,7 +1588,18 @@ begin
      or p_request ? 'restaurant_settlement' then
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_INVALID_ARGUMENT');
   end if;
-  v_canonical:=private.canonical_financial_request_v1('sale.cashier_inventory',p_request);
+  v_canonical:=private.canonical_financial_request_v1(p_operation_type,p_request);
+  if p_operation_type='sale.credit' and (
+       nullif(v_canonical->>'customer_id','') is null
+       or v_canonical #>> '{sale,customer_id}' is distinct from v_canonical->>'customer_id'
+       or v_canonical #>> '{sale,payment_method}' not in ('credit','mixed_credit')
+       or coalesce((v_canonical #>> '{sale,amount_paid}')::numeric,0)<0
+       or coalesce((v_canonical #>> '{sale,balance_due}')::numeric,0)<=0
+       or (coalesce((v_canonical #>> '{sale,amount_paid}')::numeric,0)
+         + coalesce((v_canonical #>> '{sale,balance_due}')::numeric,0)) is distinct from (v_canonical #>> '{sale,total}')::numeric
+     ) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_INVALID_ARGUMENT');
+  end if;
   v_digest:=private.pos_ecom_cloud_request_digest_v1(p_request);
   v_station:=private.resolve_financial_cash_station_v1(v_license,v_device);
   select * into v_cash from public.pos_cash_sessions c
@@ -1488,7 +1607,7 @@ begin
   if v_cash.id is null or v_cash.status is distinct from 'open' or v_station is null
      or v_cash.cash_station_id is distinct from v_station
      or v_cash.actor_key is distinct from v_actor
-     or p_request_hash is distinct from private.financial_operation_hash('sale.cashier_inventory',v_canonical,v_actor,v_cash.id,v_station) then
+     or p_request_hash is distinct from private.financial_operation_hash(p_operation_type,v_canonical,v_actor,v_cash.id,v_station) then
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_AUTHORITY_INVALID_FINANCIAL_IDENTITY');
   end if;
   perform private.lock_financial_operation_v1(v_license,p_financial_key);
@@ -1505,6 +1624,7 @@ begin
        and v_order.stock_reservation_status='reserved'
        and v_order.stock_reservation_phase='fulfillment'
        and v_order.fulfillment_hold_expires_at>now()
+       and p_operation_type in ('sale.cashier_inventory','sale.credit')
        and (v_canonical #>> '{sale,total}')::numeric=v_order.total
        and not exists(select 1 from public.pos_financial_operations f where f.license_id=v_license
          and (f.idempotency_key=p_financial_key or f.canonical_request #>> '{sale,id}'=v_draft))
@@ -1512,7 +1632,8 @@ begin
        and not exists(select 1 from public.pos_sales s where s.license_id=v_license and
          (s.id=v_draft or s.local_sale_id=v_draft or s.ecommerce_order_id=p_order_id)) then
       update public.ecommerce_orders set pos_financial_review=v_order.pos_financial_review||jsonb_build_object(
-        'state','cloud_active','financialKey',p_financial_key,'requestHash',p_request_hash,'requestDigest',v_digest)
+        'state','cloud_active','financialKey',p_financial_key,'requestHash',p_request_hash,
+        'requestDigest',v_digest,'operationType',p_operation_type)
         where id=p_order_id and license_id=v_license;
       return jsonb_build_object('success',true,'idempotent',false,'generation',v_order.pos_financial_review_generation,
         'attemptId',v_order.pos_conversion_attempt_id,'claimToken',v_order.pos_claim_token,'financialKey',p_financial_key);
@@ -1521,6 +1642,7 @@ begin
        and v_order.pos_financial_review->>'financialKey'=p_financial_key
        and v_order.pos_financial_review->>'requestHash'=p_request_hash
        and v_order.pos_financial_review->>'requestDigest'=v_digest
+       and v_order.pos_financial_review->>'operationType'=p_operation_type
        and v_order.pos_financial_review->>'protectedByActorKey'=v_actor
        and v_order.pos_financial_review->>'protectedByDeviceRef'=v_device::text then
       return jsonb_build_object('success',true,'idempotent',true,'generation',v_order.pos_financial_review_generation,
@@ -1557,21 +1679,23 @@ begin
     pos_financial_review=jsonb_build_object('state','cloud_active','financialMode','cloud',
       'freshCloudProtocol',true,'protectedAt',now(),'protectedByActorKey',v_actor,'protectedByDeviceRef',v_device,
       'originalConversionAttemptId',v_attempt,'originalConversionSaleId',v_draft,'originalConversionKey',v_key,
-      'financialKey',p_financial_key,'requestHash',p_request_hash,'requestDigest',v_digest,'terminalResolution',null)
+      'financialKey',p_financial_key,'requestHash',p_request_hash,'requestDigest',v_digest,
+      'operationType',p_operation_type,'terminalResolution',null)
     where id=p_order_id and license_id=v_license;
   return jsonb_build_object('success',true,'idempotent',false,'generation',v_generation,
     'attemptId',v_attempt,'claimToken',v_token,'financialKey',p_financial_key);
 end;
 $function$;
-revoke all on function public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb) to anon,authenticated,service_role;
+revoke all on function public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb,text) from public,anon,authenticated,service_role;
+grant execute on function public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb,text) to anon,authenticated,service_role;
 
 -- The admission context is inserted before FIN01 without any order lock;
 -- the effective R2B writer validates it under the order lock against the
 -- real processing FIN01 record. A late request cannot race past closure.
 create function public.ecommerce_execute_pos_cloud_authority_v1(
   p_license_key text,p_device_fingerprint text,p_security_token text,p_staff_session_token text,
-  p_order_id uuid,p_generation uuid,p_financial_key text,p_request_hash text,p_request jsonb,p_sync_contract jsonb
+  p_order_id uuid,p_generation uuid,p_financial_key text,p_request_hash text,p_request jsonb,p_sync_contract jsonb,
+  p_operation_type text default 'sale.cashier_inventory'
 ) returns jsonb language plpgsql security definer set search_path=''
 as $function$
 declare v_auth jsonb; v_order public.ecommerce_orders%rowtype; v_license uuid; v_device uuid; v_actor text;
@@ -1588,20 +1712,24 @@ begin
      or v_order.pos_financial_review->>'protectedByDeviceRef' is distinct from v_device::text
      or v_order.pos_financial_review->>'financialKey' is distinct from p_financial_key
      or v_order.pos_financial_review->>'requestHash' is distinct from p_request_hash
+     or v_order.pos_financial_review->>'operationType' is distinct from p_operation_type
+     or p_operation_type not in ('sale.cashier_inventory','sale.credit')
      or v_order.pos_financial_review->>'requestDigest' is distinct from private.pos_ecom_cloud_request_digest_v1(p_request)
      or not exists(select 1 from private.pos_ecom_cloud_authority_enrollment_v1 e where e.license_id=v_license) then
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
   end if;
-  insert into private.pos_ecom_cloud_dispatch_context_v1 values(v_tx,v_license,p_order_id,p_generation,v_actor,v_device,p_financial_key,p_request_hash);
+  insert into private.pos_ecom_cloud_dispatch_context_v1(
+    transaction_id,license_id,order_id,generation,actor_key,device_id,financial_key,request_hash,operation_type)
+  values(v_tx,v_license,p_order_id,p_generation,v_actor,v_device,p_financial_key,p_request_hash,p_operation_type);
   v_request:=jsonb_set(p_request,'{sale,metadata,cloudAuthorityGeneration}',to_jsonb(p_generation::text),true);
   v_result:=public.pos_execute_financial_operation_v2(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,
-    p_financial_key,p_request_hash,'sale.cashier_inventory',v_request,p_sync_contract);
+    p_financial_key,p_request_hash,p_operation_type,v_request,p_sync_contract);
   delete from private.pos_ecom_cloud_dispatch_context_v1 where transaction_id=v_tx and license_id=v_license and order_id=p_order_id;
   return v_result;
 end;
 $function$;
-revoke all on function public.ecommerce_execute_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text,jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.ecommerce_execute_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text,jsonb,jsonb) to anon,authenticated,service_role;
+revoke all on function public.ecommerce_execute_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text,jsonb,jsonb,text) from public,anon,authenticated,service_role;
+grant execute on function public.ecommerce_execute_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text,jsonb,jsonb,text) to anon,authenticated,service_role;
 
 create function public.ecommerce_close_pos_cloud_authority_v1(
   p_license_key text,p_device_fingerprint text,p_security_token text,p_staff_session_token text,

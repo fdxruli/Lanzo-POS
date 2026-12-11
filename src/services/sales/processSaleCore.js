@@ -87,6 +87,21 @@ const CLOUD_INVENTORY_AUTHORITATIVE_MODES = new Set([
     'cloud_credit_inventory'
 ]);
 
+const isProtectedEcommerceCheckoutReady = ({
+    order,
+    isEcommerceSale,
+    checkoutAttemptId,
+    cloudCashierDecision
+} = {}) => !order?.ecommerceCloudAuthorityGeneration || Boolean(
+    isEcommerceSale && checkoutAttemptId
+    && order.checkoutAttemptId === checkoutAttemptId
+    && order.checkoutCloudAuthorityVersion === 1
+    && order.ecommercePaymentConfirmedAt
+    && order.ecommerceConversionStatus === 'processing_sale'
+    && cloudCashierDecision?.useCloud === true
+    && CLOUD_INVENTORY_AUTHORITATIVE_MODES.has(cloudCashierDecision.mode)
+);
+
 const LOCAL_STATION_KEY_PREFIX = 'local:device:';
 const CREDIT_SALES_PERMISSION_DENIED_CODE = 'POS_PERMISSION_DENIED:pos_credit_sales';
 const CREDIT_SALES_PERMISSION_DENIED_MESSAGE = 'Tu usuario no tiene autorización para generar saldos pendientes mediante ventas.';
@@ -445,11 +460,8 @@ export const processSaleCore = async ({
             return { useCloud: false, reason: 'decision_error' };
         });
 
-        if (protectedCloudEcommerce && (!isEcommerceSale || !checkoutAttemptId
-            || persistedOrder.checkoutAttemptId !== checkoutAttemptId
-            || persistedOrder.checkoutCloudAuthorityVersion !== 1 || !persistedOrder.ecommercePaymentConfirmedAt
-            || persistedOrder.ecommerceConversionStatus !== 'processing_sale'
-            || !cloudCashierDecision?.useCloud || cloudCashierDecision.mode !== 'cloud_cashier_inventory')) {
+        if (!isProtectedEcommerceCheckoutReady({ order: persistedOrder, isEcommerceSale, checkoutAttemptId,
+            cloudCashierDecision })) {
             return withFinancialFailure({ success: false, code: 'ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED',
                 message: 'El pedido exige su cobro Cloud autorizado. No se registró otra venta.' });
         }
@@ -1165,6 +1177,7 @@ export const processSaleCore = async ({
 export const processSaleCoreInternals = Object.freeze({
     getEcommerceCheckout,
     sanitizePaymentData,
+    isProtectedEcommerceCheckoutReady,
     applyAndValidateEcommerceSnapshot,
     getLineId,
     toCents,

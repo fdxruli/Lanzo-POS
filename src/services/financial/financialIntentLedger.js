@@ -1454,7 +1454,8 @@ const bindRemoteCloudEcommerceAuthority = async ({ intentId, orderId, leaseId, h
     handle.assertCurrent('pos');
     const { data, error } = await supabaseClient.rpc('ecommerce_acquire_pos_cloud_authority_v1', {
       ...auth, p_order_id: order.ecommerceOrderId,
-      p_financial_key: intent.idempotencyKey, p_request_hash: intent.requestHash, p_request: intent.requestPayload
+      p_financial_key: intent.idempotencyKey, p_request_hash: intent.requestHash,
+      p_request: intent.requestPayload, p_operation_type: intent.operationType
     });
     if (error) throw error;
     return typeof data === 'string' ? JSON.parse(data) : data;

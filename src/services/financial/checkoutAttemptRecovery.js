@@ -62,20 +62,40 @@ export const ownsDurableCloudEcommerceCheckout = (order, attemptId, handle) => B
 );
 
 export const matchesCloudEcommerceIntentIdentity = (order, intent, handle) => Boolean(
-  ownsDurableCloudEcommerceCheckout(order, order?.checkoutAttemptId, handle)
-  && present(order.ecommercePaymentConfirmedAt)
-  && intent?.operationType === 'sale.cashier_inventory'
-  && intent.idempotencyKey === cloudEcommerceFinancialKey(order)
-  && intent.requestPayload?.sale?.id === order.id
-  && intent.requestPayload?.sale?.local_sale_id === order.id
-  && intent.requestPayload?.sale?.sales_channel === 'ecommerce'
-  && intent.requestPayload?.sale?.ecommerce_order_id === order.ecommerceOrderId
-  && intent.requestPayload?.sale?.metadata?.ecommerceConversionKey === `ecommerce:${order.ecommerceOrderId}`
-  && !Object.hasOwn(intent.requestPayload?.sale?.metadata || {}, 'cloudAuthorityGeneration')
-  && !intent.requestPayload?.restaurant_settlement
-  && intent.originActorKey === handle.actorKey && intent.originDeviceRef === handle.deviceRef
-  && intent.originTenantOpaqueId === handle.tenant.opaqueId
-  && intent.originTenantDatabaseName === handle.tenant.databaseName
+  (() => {
+    const request = intent?.requestPayload || {};
+    const sale = request.sale || {};
+    const metadata = sale.metadata && typeof sale.metadata === 'object' ? sale.metadata : {};
+    const validInventoryCash = intent?.operationType === 'sale.cashier_inventory'
+      && metadata.cloudInventoryEffects === true;
+    const total = Number(sale.total);
+    const amountPaid = Number(sale.amount_paid);
+    const balanceDue = Number(sale.balance_due);
+    const customerId = String(request.customer_id || '').trim();
+    const validCredit = intent?.operationType === 'sale.credit'
+      && metadata.cloudInventoryEffects === true
+      && customerId.length > 0
+      && String(sale.customer_id || '').trim() === customerId
+      && ['credit', 'mixed_credit'].includes(sale.payment_method)
+      && Number.isFinite(total) && total > 0
+      && Number.isFinite(amountPaid) && amountPaid >= 0
+      && Number.isFinite(balanceDue) && balanceDue > 0
+      && Math.abs((amountPaid + balanceDue) - total) <= 0.005;
+    return ownsDurableCloudEcommerceCheckout(order, order?.checkoutAttemptId, handle)
+      && present(order.ecommercePaymentConfirmedAt)
+      && (validInventoryCash || validCredit)
+      && intent.idempotencyKey === cloudEcommerceFinancialKey(order)
+      && sale.id === order.id
+      && sale.local_sale_id === order.id
+      && sale.sales_channel === 'ecommerce'
+      && sale.ecommerce_order_id === order.ecommerceOrderId
+      && metadata.ecommerceConversionKey === `ecommerce:${order.ecommerceOrderId}`
+      && !Object.hasOwn(metadata, 'cloudAuthorityGeneration')
+      && !request.restaurant_settlement
+      && intent.originActorKey === handle.actorKey && intent.originDeviceRef === handle.deviceRef
+      && intent.originTenantOpaqueId === handle.tenant.opaqueId
+      && intent.originTenantDatabaseName === handle.tenant.databaseName;
+  })()
 );
 
 export const matchesCloudEcommerceIntent = (order, intent, handle) => Boolean(

@@ -187,11 +187,17 @@ export const salesCloudRepository = {
   },
 
   async createProtectedCloudEcommerceSale({ licenseKey, sale, items = [], payments = [], cashSessionId = null,
-    restaurantSettlement = null, idempotencyKey, actorHandle, project, checkoutBinding }) {
-    if (restaurantSettlement || !checkoutBinding) throw new Error('ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED');
+    restaurantSettlement = null, idempotencyKey, actorHandle, project, checkoutBinding,
+    operationType = 'sale.cashier_inventory', customerId = null }) {
+    if (restaurantSettlement || !checkoutBinding
+      || !['sale.cashier_inventory', 'sale.credit'].includes(operationType)
+      || (operationType === 'sale.credit' && !customerId)) {
+      throw new Error('ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED');
+    }
     const result = await executeNewCloudEcommerceFinancialIntent({
-      operationType: 'sale.cashier_inventory',
-      request: { sale, items, payments, cash_session_id: cashSessionId, customer_id: null },
+      operationType,
+      request: { sale, items, payments, cash_session_id: cashSessionId,
+        customer_id: operationType === 'sale.credit' ? customerId : null },
       licenseKey, idempotencyKey, cashSessionId, actorHandle, project, checkoutBinding
     });
     return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };

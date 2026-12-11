@@ -1207,7 +1207,7 @@ export const salesCloudCashierService = {
     const createsNewDebt = hasNewCreditBalance({ sale: sale || {}, paymentData, total });
     const inventoryEnabled = isCloudSalesInventoryEnabled(details);
     const protectedCloudEcommerce = Boolean(restaurantOrder?.ecommerceCloudAuthorityGeneration);
-    if (protectedCloudEcommerce && (creditSale || createsNewDebt || !inventoryEnabled
+    if (protectedCloudEcommerce && (!inventoryEnabled || creditSale !== createsNewDebt
       || !ownsDurableCloudEcommerceCheckout(restaurantOrder, checkoutBinding?.attemptId, actorHandle)
       || checkoutBinding?.orderId !== sale.id || restaurantOrder.id !== sale.id
       || !restaurantOrder.ecommercePaymentConfirmedAt || restaurantOrder.ecommerceConversionStatus !== 'processing_sale')) {
@@ -1227,7 +1227,7 @@ export const salesCloudCashierService = {
       actorHandle.assertCurrent('pos');
     }
 
-    if (createsNewDebt) assertCreditSalesPermission(actorHandle);
+    if (creditSale) assertCreditSalesPermission(actorHandle);
 
     if (!context.online) throw friendlyCloudCashierError(new Error('OFFLINE'));
 
@@ -1305,13 +1305,16 @@ export const salesCloudCashierService = {
         }
       }
       actorHandle.assertCurrent('pos');
-      if (createsNewDebt) assertCreditSalesPermission(actorHandle);
+      if (creditSale) assertCreditSalesPermission(actorHandle);
       checkoutAttemptId = markCheckoutFinancialDispatch({ orderId: sale.id, handle: actorHandle });
       const response = await createSale.call(salesCloudRepository, {
         licenseKey: context.licenseKey,
         ...payload,
         cashSessionId: paymentData.cashSessionId || paymentData.cash_session_id || null,
         customerId: payload.customerId || paymentData.customerId || sale?.customerId || null,
+        operationType: protectedCloudEcommerce
+          ? (creditSale ? 'sale.credit' : 'sale.cashier_inventory')
+          : undefined,
         restaurantSettlement,
         idempotencyKey,
         actorHandle,

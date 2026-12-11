@@ -442,6 +442,89 @@ it('archives an exact unbound predecessor before persisting a successor generati
   }
 });
 
+it('archives a prepared credit intent only when its customer, inventory and balance identity match', async () => {
+  const database = new Dexie('lanzo-cloud-credit-successor-' + crypto.randomUUID());
+  database.version(1).stores({ sales: 'id,status', financial_intents: 'id,idempotencyKey', transaction_log: '++id', menu: 'id', product_batches: 'id' });
+  await database.open();
+  dbState.realDatabase = database;
+  const handle = { actorKey: 'admin:cloud-credit-test', deviceRef: 'local-device', tenant: { opaqueId: 'tenant-credit', databaseName: 'db-credit' }, assertCurrent: vi.fn() };
+  const actor = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(handle);
+  const orderUuid = 'order-credit-a';
+  const orderId = `ecom-${orderUuid}`;
+  const conversionKey = `ecommerce:${orderUuid}`;
+  const oldGeneration = 'generation-credit-a';
+  const oldAttempt = 'attempt-credit-a';
+  const financialKey = `${conversionKey}:${oldGeneration}`;
+  const requestHash = `sha256:${'a'.repeat(64)}`;
+  const terminalResolution = {
+    kind: 'cloud_closed_without_dispatch', generation: oldGeneration, attemptId: oldAttempt,
+    closedAt: '2026-12-11T10:00:00.000Z', saleId: orderId, financialKey, requestHash,
+    operationType: 'sale.credit'
+  };
+  const draft = {
+    id: orderId, origin: 'ecommerce', ecommerceOrderId: orderUuid,
+    ecommerceLicenseIdentity: 'context-credit', ecommerceClaimToken: 'token-credit',
+    ecommerceCloudAuthorityGeneration: 'generation-credit-b', ecommerceCloudAuthorityState: 'cloud_preparing',
+    ecommerceCloudAuthorityDeviceRef: 'server-device', ecommerceConversionAttemptId: 'attempt-credit-b',
+    ecommerceConversionActorIdentity: handle.actorKey, ecommerceRemoteConversionStatus: 'reserved',
+    ecommerceCheckoutGateStatus: 'blocked', expectedTotal: 10,
+    items: [{ id: 'product-credit', quantity: 1, price: 10 }]
+  };
+  const old = {
+    ...draft, ecommerceCloudAuthorityGeneration: oldGeneration,
+    ecommerceCloudAuthorityState: terminalResolution.kind, ecommerceConversionAttemptId: oldAttempt,
+    ecommerceCloudTerminalResolution: terminalResolution, ecommerceCloudLocalDeviceRef: handle.deviceRef,
+    ecommerceCloudTenantOpaqueId: handle.tenant.opaqueId, ecommerceCloudTenantDatabaseName: handle.tenant.databaseName,
+    ecommerceCloudAuthorityHistory: [], ecommerceConversionStatus: 'error', ecommerceCloudBoundRequestHash: requestHash,
+    checkoutFinancialIntentId: 'intent-credit-a', checkoutFinancialIdempotencyKey: financialKey,
+    checkoutAttemptId: 'checkout-credit-a', status: 'open', checkoutDraft: true,
+    isLockedForCheckout: true, total: 10
+  };
+  const requestPayload = {
+    customer_id: 'customer-credit-a',
+    sale: {
+      id: orderId, local_sale_id: orderId, sales_channel: 'ecommerce', ecommerce_order_id: orderUuid,
+      total: 10, amount_paid: 3, balance_due: 7, payment_method: 'mixed_credit', customer_id: 'wrong-customer',
+      metadata: { ecommerceConversionKey: conversionKey, cloudInventoryEffects: true, cloudCreditEffects: true }
+    }
+  };
+  const intent = {
+    id: 'intent-credit-a', idempotencyKey: financialKey, requestHash, operationType: 'sale.credit',
+    requestPayload, status: 'PREPARED', dispatchAttemptCount: 0,
+    firstDispatchAt: null, lastDispatchAt: null, recoveryLeaseId: null, recoveryLeaseUntil: null,
+    originActorKey: handle.actorKey, originDeviceRef: handle.deviceRef,
+    originTenantOpaqueId: handle.tenant.opaqueId, originTenantDatabaseName: handle.tenant.databaseName
+  };
+  try {
+    await database.table('sales').put(old);
+    await database.table('financial_intents').put(intent);
+    useActiveOrders.setState({ activeOrders: new Map([[old.id, old]]), currentOrderId: old.id });
+
+    await expect(useActiveOrders.getState().persistEcommerceCloudPreparation(draft, handle, {
+      generation: oldGeneration, attemptId: oldAttempt, financialKey, requestHash, requestDigest: 'b'.repeat(64), terminalResolution
+    })).resolves.toMatchObject({ success: false, code: 'ECOMMERCE_POS_DRAFT_REMOTE_CONFLICT' });
+    expect((await database.table('sales').get(orderId)).ecommerceCloudAuthorityGeneration).toBe(oldGeneration);
+
+    requestPayload.sale.customer_id = requestPayload.customer_id;
+    await database.table('financial_intents').update(intent.id, { requestPayload });
+    const result = await useActiveOrders.getState().persistEcommerceCloudPreparation(draft, handle, {
+      generation: oldGeneration, attemptId: oldAttempt, financialKey, requestHash, requestDigest: 'b'.repeat(64), terminalResolution
+    });
+    expect(result).toMatchObject({ success: true, order: {
+      ecommerceCloudAuthorityGeneration: 'generation-credit-b',
+      ecommerceCloudAuthorityHistory: [expect.objectContaining({
+        generation: oldGeneration, financialKey, requestHash, terminalResolution,
+        intentId: intent.id
+      })]
+    } });
+  } finally {
+    actor.mockRestore();
+    dbState.realDatabase = null;
+    database.close();
+    await database.delete();
+  }
+});
+
 it('does not manufacture a local successor draft when the predecessor SALES evidence is missing', async () => {
   const database = new Dexie('lanzo-cloud-successor-missing-' + crypto.randomUUID());
   database.version(1).stores({ sales: 'id,status', financial_intents: 'id,idempotencyKey', transaction_log: '++id', menu: 'id', product_batches: 'id' });

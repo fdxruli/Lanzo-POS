@@ -859,7 +859,7 @@ it('recognizes Cloud confirmation when a real same-session refresh removes POS',
 });
 
 describe('protected Cloud ecommerce allocation', () => {
-  const setup = async () => {
+  const setup = async (operationType = SALE_OPERATION) => {
     const ecommerceOrderId = '5a4e815d-380f-4fda-bd53-dc63403a4270';
     const generation = '9afd2bf5-677f-4c7a-836a-077fb671ca95';
     const orderId = 'ecom-' + ecommerceOrderId, attemptId = 'local-attempt', conversionAttemptId = 'remote-attempt';
@@ -868,7 +868,14 @@ describe('protected Cloud ecommerce allocation', () => {
     const idempotencyKey = conversionKey + ':' + generation;
     const request = saleRequest();
     request.sale = { ...request.sale, id: orderId, local_sale_id: orderId, sales_channel: 'ecommerce',
-      ecommerce_order_id: ecommerceOrderId, metadata: { ecommerceConversionKey: conversionKey } };
+      ecommerce_order_id: ecommerceOrderId,
+      ...(operationType === 'sale.credit' ? { customer_id: 'checkout-credit-customer', payment_method: 'credit',
+        amount_paid: '0', balance_due: '10' } : {}),
+      metadata: { ecommerceConversionKey: conversionKey, cloudInventoryEffects: true } };
+    if (operationType === 'sale.credit') {
+      request.customer_id = 'checkout-credit-customer';
+      request.payments = [];
+    }
     await runtime.database.table('sales').add({
       id: orderId, status: 'open', origin: 'ecommerce', checkoutDraft: true, isLockedForCheckout: true,
       ecommerceOrderId, ecommerceLicenseIdentity: 'context-a', ecommerceClaimToken: 'token-a',
@@ -893,11 +900,12 @@ describe('protected Cloud ecommerce allocation', () => {
       expect(sale.checkoutFinancialIntentId).toBe(row.id);
       expect(args.p_request_hash).toBe(row.requestHash);
       expect(args.p_request).toEqual(row.requestPayload);
+      expect(args.p_operation_type).toBe(operationType);
       return { data: { success: true, generation, attemptId: conversionAttemptId,
         claimToken: 'token-a', financialKey: idempotencyKey }, error: null };
     });
     runtime.execute.mockResolvedValue({ success: true, sale: { id: orderId } });
-    return { operationType: SALE_OPERATION, request, licenseKey: 'fixture-license', idempotencyKey,
+    return { operationType, request, licenseKey: 'fixture-license', idempotencyKey,
       cashSessionId: 'session-a', actorHandle: handle, projectionRequired: false,
       checkoutBinding: { orderId, attemptId } };
   };
@@ -918,6 +926,24 @@ describe('protected Cloud ecommerce allocation', () => {
       ecommerceCloudAuthorityState: 'cloud_active', checkoutFinancialIntentId: row.id,
       ecommerceCloudBoundRequestHash: row.requestHash
     });
+  });
+  it('binds and dispatches credit ecommerce with the same sale.credit identity', async () => {
+    const options = await setup('sale.credit');
+    const result = await executeNewCloudEcommerceFinancialIntent(options);
+    expect(result.response.success).toBe(true);
+    expect(runtime.bind).toHaveBeenCalledOnce();
+    expect(runtime.bind.mock.calls[0][0]).toMatchObject({
+      p_operation_type: 'sale.credit',
+      p_request: expect.objectContaining({ customer_id: 'checkout-credit-customer',
+        sale: expect.objectContaining({ payment_method: 'credit', amount_paid: '0', balance_due: '10' }) })
+    });
+    const row = await runtime.database.table('financial_intents').where('idempotencyKey').equals(options.idempotencyKey).first();
+    expect(row).toMatchObject({ operationType: 'sale.credit', status: 'COMPLETED' });
+    expect(dedicatedCalls()).toHaveLength(1);
+    expect(dedicatedCalls()[0].args.p_operation_type).toBe('sale.credit');
+    expect(dedicatedCalls()[0].args.p_request_hash).toBe(row.requestHash);
+    expect(dedicatedCalls()[0].args.p_request).toEqual(row.requestPayload);
+    expect(executeCalls()).toHaveLength(0);
   });
   it('parks only an owner-verified uncertain Cloud attempt, without mutating FIN01 or admitting another dispatch', async () => {
     const options = await setup();
@@ -967,7 +993,7 @@ describe('protected Cloud ecommerce allocation', () => {
       status: 'PREPARED', dispatchAttemptCount: 0 });
   });
   it('rebinds and explicitly resumes the same prepared Cloud intent after a lost binding response', async () => {
-    const options = await setup();
+    const options = await setup('sale.credit');
     const originalBind = runtime.bind.getMockImplementation();
     runtime.bind.mockImplementationOnce(async args => {
       await originalBind(args); // The server accepted the binding; its response is lost.

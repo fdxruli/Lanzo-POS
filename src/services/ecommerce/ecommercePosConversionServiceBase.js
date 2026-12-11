@@ -587,7 +587,7 @@ export async function getEcommerceFinancialIntent(order = {}) {
     if (intent.originActorKey !== actor.actorKey
       || intent.originTenantOpaqueId !== actor.tenant?.opaqueId
       || intent.originTenantDatabaseName !== actor.tenant?.databaseName
-      || (order.ecommerceCloudAuthorityGeneration && (intent.operationType !== 'sale.cashier_inventory'
+      || (order.ecommerceCloudAuthorityGeneration && (!['sale.cashier_inventory', 'sale.credit'].includes(intent.operationType)
         || actor.deviceRef !== order.ecommerceCloudLocalDeviceRef || intent.originDeviceRef !== actor.deviceRef
         || actor.actorKey !== order.ecommerceConversionActorIdentity
         || order.ecommerceLicenseIdentity !== getEcommercePosContextIdentity()))) {

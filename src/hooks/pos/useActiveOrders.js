@@ -575,6 +575,23 @@ export const useActiveOrders = create(
           if (predecessor.financialKey) {
             const payload = intent?.requestPayload || {};
             const sale = payload.sale || {};
+            const metadata = sale.metadata && typeof sale.metadata === 'object' ? sale.metadata : {};
+            const total = Number(sale.total);
+            const amountPaid = Number(sale.amount_paid);
+            const balanceDue = Number(sale.balance_due);
+            const customerId = String(payload.customer_id || '').trim();
+            const validInventoryCash = intent?.operationType === 'sale.cashier_inventory'
+              && metadata.cloudInventoryEffects === true;
+            const validInventoryCredit = intent?.operationType === 'sale.credit'
+              && metadata.cloudInventoryEffects === true
+              && metadata.cloudCreditEffects === true
+              && customerId.length > 0
+              && String(sale.customer_id || '').trim() === customerId
+              && ['credit', 'mixed_credit'].includes(sale.payment_method)
+              && Number.isFinite(total) && total > 0
+              && Number.isFinite(amountPaid) && amountPaid >= 0
+              && Number.isFinite(balanceDue) && balanceDue > 0
+              && Math.abs((amountPaid + balanceDue) - total) <= 0.005;
             if (row.ecommerceConversionStatus !== 'error'
               || row.checkoutFinancialIdempotencyKey !== predecessor.financialKey
               || row.ecommerceCloudBoundRequestHash !== predecessor.requestHash
@@ -583,11 +600,12 @@ export const useActiveOrders = create(
               || intent.recoveryLeaseId || intent.recoveryLeaseUntil
               || intent.idempotencyKey !== predecessor.financialKey
               || intent.requestHash !== predecessor.requestHash
-              || intent.operationType !== 'sale.cashier_inventory'
+              || (!validInventoryCash && !validInventoryCredit)
               || sale.id !== row.id || sale.local_sale_id !== row.id
               || sale.sales_channel !== 'ecommerce' || sale.ecommerce_order_id !== row.ecommerceOrderId
-              || sale.metadata?.ecommerceConversionKey !== `ecommerce:${row.ecommerceOrderId}`
-              || Object.hasOwn(sale.metadata || {}, 'cloudAuthorityGeneration')
+              || metadata.ecommerceConversionKey !== `ecommerce:${row.ecommerceOrderId}`
+              || Object.hasOwn(metadata, 'cloudAuthorityGeneration')
+              || payload.restaurant_settlement
               || intent.originActorKey !== handle.actorKey || intent.originDeviceRef !== handle.deviceRef
               || intent.originTenantOpaqueId !== handle.tenant.opaqueId
               || intent.originTenantDatabaseName !== handle.tenant.databaseName) return null;

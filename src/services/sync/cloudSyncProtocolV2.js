@@ -863,7 +863,8 @@ export const executeCloudEcommerceAuthorityRpc = ({ client, authArgs, orderId, g
   client, authArgs, rpcName: 'ecommerce_execute_pos_cloud_authority_v1',
   family: 'financial_operations',
   params: { p_order_id: orderId, p_generation: generation, p_financial_key: intent.idempotencyKey,
-    p_request_hash: intent.requestHash, p_request: intent.requestPayload },
+    p_request_hash: intent.requestHash, p_request: intent.requestPayload,
+    p_operation_type: intent.operationType },
   expectedIdempotencyKey: intent.idempotencyKey, expectedRequestHash: intent.requestHash,
   actorHandle, beforeFinancialDispatch, onValidatedFinancialResponse
 }, false);
