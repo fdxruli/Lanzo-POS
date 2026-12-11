@@ -307,6 +307,8 @@ begin
      or p_order.pos_financial_review->>'originalConversionAttemptId' is distinct from p_order.pos_conversion_attempt_id
      or p_order.pos_financial_review->>'originalConversionSaleId' is distinct from p_order.pos_conversion_sale_id
      or p_order.pos_financial_review->>'originalConversionKey' is distinct from p_order.pos_conversion_key
+     or p_order.pos_financial_review->>'financialKey' is distinct from p_financial_key
+     or p_order.pos_financial_review->>'requestHash' is distinct from p_request_hash
      or p_order.pos_conversion_actor_ref is distinct from p_order.pos_financial_review->>'protectedByDeviceRef'
      or p_order.pos_claim_actor_ref is distinct from p_order.pos_conversion_actor_ref
      or nullif(p_financial_key, '') is null or p_request_hash is null then
@@ -523,7 +525,9 @@ returns trigger
 language plpgsql
 set search_path = ''
 as $function$
-declare v_proof jsonb;
+declare
+  v_proof jsonb;
+  v_proof_order public.ecommerce_orders%rowtype;
 begin
   if tg_op = 'DELETE' then
     if old.pos_financial_review_generation is not null then
@@ -585,7 +589,17 @@ begin
   if old.pos_financial_review_generation is not null
      and old.pos_financial_review->>'state' in ('review_protected','cloud_active')
      and new.pos_financial_review->>'state' = 'cloud_sale_confirmed' then
-    v_proof := private.pos_ecom_review_cloud_proof_v1(old,
+    v_proof_order := old;
+    if old.pos_financial_review->>'state'='review_protected' then
+      -- A historical hold does not invent K/H. At resolution time, bind the
+      -- caller's original receipt identity only for the trigger's independent
+      -- recomputation of the durable FIN01 and sale proof.
+      v_proof_order.pos_financial_review := old.pos_financial_review || jsonb_build_object(
+        'financialKey',new.pos_financial_review #>> '{terminalResolution,financialKey}',
+        'requestHash',new.pos_financial_review #>> '{terminalResolution,requestHash}',
+        'operationType',new.pos_financial_review #>> '{terminalResolution,operationType}');
+    end if;
+    v_proof := private.pos_ecom_review_cloud_proof_v1(v_proof_order,
       new.pos_financial_review #>> '{terminalResolution,financialKey}',
       new.pos_financial_review #>> '{terminalResolution,requestHash}');
     if v_proof is not null
@@ -1113,6 +1127,7 @@ declare
   v_device text;
   v_operation public.pos_financial_operations%rowtype;
   v_proof jsonb;
+  v_proof_order public.ecommerce_orders%rowtype;
   v_expired_reservation boolean := false;
 begin
   v_auth := private.ecommerce_pos_draft_authorize_v1(
@@ -1178,7 +1193,18 @@ begin
   -- the current positive proof; an absent or conflicting sale cannot close.
   perform 1 from public.pos_sales s where s.license_id=v_license_id
     and s.id=v_order.pos_conversion_sale_id for update;
-  v_proof := private.pos_ecom_review_cloud_proof_v1(v_order,p_financial_key,p_request_hash);
+  v_proof_order := v_order;
+  if v_order.pos_financial_review->>'state'='review_protected' then
+    if v_order.pos_financial_review->>'financialMode' is distinct from 'unknown'
+       or v_order.pos_conversion_key is distinct from p_financial_key
+       or v_operation.operation_type not in ('sale.cashier_inventory','sale.credit') then
+      return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+    end if;
+    v_proof_order.pos_financial_review := v_order.pos_financial_review || jsonb_build_object(
+      'financialKey',v_operation.idempotency_key,'requestHash',v_operation.request_hash,
+      'operationType',v_operation.operation_type);
+  end if;
+  v_proof := private.pos_ecom_review_cloud_proof_v1(v_proof_order,p_financial_key,p_request_hash);
   if v_proof is null then
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
   end if;
