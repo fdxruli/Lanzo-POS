@@ -44,6 +44,21 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     expect(screen.queryByText('Resumen consolidado')).not.toBeInTheDocument();
   });
 
+  it('shows each open session timestamp in business time and does not invent a time for date-only records', () => {
+    render(<CajaBusinessCashSummary
+      businessTimezone="America/Merida"
+      adminOpenSessions={[
+        { id: 'with-time', status: 'open', device_name: 'Caja con hora', opened_at: '2026-12-08T21:58:04.000Z' },
+        { id: 'date-only', status: 'open', device_name: 'Caja solo fecha', opened_at: '2026-12-08' }
+      ]}
+    />);
+
+    const values = [...document.querySelectorAll('.business-cash-session-details time')];
+    expect(values.map((time) => time.textContent)).toEqual(['08/12/2026, 15:58:04', '08/12/2026']);
+    expect(values[0]).toHaveAttribute('datetime', '2026-12-08T21:58:04.000Z');
+    expect(values[1]).toHaveAttribute('datetime', '2026-12-08');
+  });
+
   it('highlights the requested aged session and keeps the existing review action', () => {
     const session = {
       id: 'cash-target',

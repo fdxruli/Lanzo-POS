@@ -10,7 +10,8 @@ import { getCashStatusLabel } from './cashStatusLabel';
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
-import { formatBusinessInstant } from '../../../utils/businessTime';
+import BusinessInstantValue from '../BusinessInstantValue';
+import { getCashClosingModeLabel } from './cashClosingPresentation';
 
 const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value ?? 0), 'Dato no disponible');
 
@@ -24,9 +25,15 @@ const amountOrNull = (value) => {
 };
 
 const formatDate = (value, timeZone) => {
-  if (value === null || value === undefined || value === '') return 'Fecha no disponible';
-  if (!Number.isFinite(Date.parse(value))) return 'Fecha inválida';
-  return formatBusinessInstant(value, timeZone) || 'Fecha inválida';
+  return (
+    <BusinessInstantValue
+      value={value}
+      timeZone={timeZone}
+      missingText="Fecha no disponible"
+      invalidText="Fecha inválida"
+      futureText="Fecha futura"
+    />
+  );
 };
 
 const getResponsibleName = (session = {}) => (
@@ -293,7 +300,7 @@ const CajaStaffAuditPanel = ({
       </div>
 
       {lastUpdated && (
-        <p className="staff-audit-meta">Actualizado: {lastUpdated.toLocaleTimeString()}</p>
+        <p className="staff-audit-meta">Actualizado: {formatDate(lastUpdated, businessTimezone)}</p>
       )}
 
       <div className="staff-audit-list">
@@ -317,6 +324,9 @@ const CajaStaffAuditPanel = ({
             const isOpenSession = sessionStatus === 'open' || sessionStatus === 'abierta';
             const isClosedSession = sessionStatus === 'closed' || sessionStatus === 'cerrada';
             const closingMode = String(session.closingMode ?? session.closing_mode ?? '').toLowerCase();
+            const closingModeLabel = isClosedSession
+              ? getCashClosingModeLabel(closingMode)
+              : 'Cierre no registrado';
             const isExplicitUnverifiedClose = isClosedSession && closingMode === 'admin_unverified' && !hasCountValue;
             const awaitingCount = isOpenSession && !hasCountValue;
             const differenceSafe = hasSessionCount ? amountOrNull(rawDifference) : null;
@@ -341,7 +351,7 @@ const CajaStaffAuditPanel = ({
             return (
               <article key={session.id} className="staff-audit-item">
                 <div className="staff-audit-item-header">
-                  <div>
+                  <div className="staff-audit-item-identity">
                     <strong>{getCashSessionStationLabel(session)}</strong>
                     <span className="staff-audit-meta">Responsable: {getResponsibleName(session)}</span>
                   </div>
@@ -381,6 +391,7 @@ const CajaStaffAuditPanel = ({
                   <details className="caja-disclosure staff-audit-details">
                     <summary>Detalles</summary>
                     <div className="staff-audit-secondary">
+                      <span><small>Modalidad del cierre</small><strong>{closingModeLabel}</strong></span>
                       <span><small>Cierre</small><strong>{formatDate(session.fecha_cierre, businessTimezone)}</strong></span>
                       <span><small>Conteo físico</small><strong>{countDisplay}</strong></span>
                       <span><small>Monto inicial</small><strong>{formatCurrencyMXN(Money.toNumber(session.monto_inicial))}</strong></span>

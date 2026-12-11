@@ -16,14 +16,26 @@ const DATE_TIME_PARTS_FORMATTER_OPTIONS = Object.freeze({
 
 export const DEFAULT_BUSINESS_TIME_ZONE = 'America/Mexico_City';
 
+const TIME_ZONE_VALIDITY_CACHE_LIMIT = 64;
+const TIME_ZONE_VALIDITY_CACHE = new Map();
+
 export const isValidTimeZone = (timeZone) => {
   if (typeof timeZone !== 'string' || !timeZone.trim()) return false;
+  const normalized = timeZone.trim();
+  if (TIME_ZONE_VALIDITY_CACHE.has(normalized)) return TIME_ZONE_VALIDITY_CACHE.get(normalized);
+
+  let isValid = true;
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: timeZone.trim() });
-    return true;
+    new Intl.DateTimeFormat('en-US', { timeZone: normalized });
   } catch {
-    return false;
+    isValid = false;
   }
+
+  if (TIME_ZONE_VALIDITY_CACHE.size >= TIME_ZONE_VALIDITY_CACHE_LIMIT) {
+    TIME_ZONE_VALIDITY_CACHE.delete(TIME_ZONE_VALIDITY_CACHE.keys().next().value);
+  }
+  TIME_ZONE_VALIDITY_CACHE.set(normalized, isValid);
+  return isValid;
 };
 
 export const resolveBusinessTimeZone = (timeZone, fallback = DEFAULT_BUSINESS_TIME_ZONE) => (
@@ -149,6 +161,101 @@ export const formatBusinessInstant = (value, timeZone = null, options = {}, loca
     ...options,
     ...(isValidTimeZone(timeZone) ? { timeZone: timeZone.trim() } : {})
   }).format(date);
+};
+
+const DATE_ONLY_VALUE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_CALENDAR_DATE_PREFIX_PATTERN = /^(\d{4}-\d{2}-\d{2})(?=$|[Tt\s])/;
+const BUSINESS_INSTANT_FORMATTER_CACHE_LIMIT = 32;
+const BUSINESS_INSTANT_FORMATTER_CACHE = new Map();
+
+const parseCalendarDate = (value) => {
+  if (typeof value !== 'string' || !DATE_ONLY_VALUE_PATTERN.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? date : null;
+};
+
+const parseBusinessInstantRecord = (value, now = Date.now()) => {
+  const normalizedValue = typeof value === 'string' ? value.trim() : value;
+  if (normalizedValue === null || normalizedValue === undefined
+    || (typeof normalizedValue === 'string' && !normalizedValue)) {
+    return { status: 'missing', date: null, dateTime: null, dateOnly: false };
+  }
+
+  const dateOnly = typeof normalizedValue === 'string' && DATE_ONLY_VALUE_PATTERN.test(normalizedValue);
+  const calendarDatePrefix = typeof normalizedValue === 'string'
+    ? ISO_CALENDAR_DATE_PREFIX_PATTERN.exec(normalizedValue)?.[1]
+    : null;
+  if (calendarDatePrefix && !parseCalendarDate(calendarDatePrefix)) {
+    return { status: 'invalid', date: null, dateTime: null, dateOnly };
+  }
+
+  const date = dateOnly
+    ? parseCalendarDate(normalizedValue)
+    : normalizedValue instanceof Date ? normalizedValue : new Date(normalizedValue);
+  if (!date || !Number.isFinite(date.getTime())) {
+    return { status: 'invalid', date: null, dateTime: null, dateOnly };
+  }
+
+  const original = typeof normalizedValue === 'string' ? normalizedValue : null;
+  const dateTime = dateOnly
+    ? normalizedValue
+    : value instanceof Date
+      ? date.toISOString()
+      : typeof original === 'string' && original.includes('T')
+        ? original
+        : date.toISOString();
+  return {
+    status: date.getTime() > now ? 'future' : 'valid',
+    date,
+    dateTime,
+    dateOnly
+  };
+};
+
+export const getBusinessInstantStatus = (value, now = Date.now()) => (
+  parseBusinessInstantRecord(value, now).status
+);
+
+const formatBusinessInstantRecord = (record, timeZone = null, locale = 'es-MX') => {
+  if (!record.date || record.status === 'missing' || record.status === 'invalid') return null;
+  const normalizedTimeZone = record.dateOnly
+    ? 'UTC'
+    : isValidTimeZone(timeZone) ? timeZone.trim() : null;
+  const cacheKey = `${locale}|${record.dateOnly ? 'date' : 'date-time'}|${normalizedTimeZone || 'local'}`;
+  let formatter = BUSINESS_INSTANT_FORMATTER_CACHE.get(cacheKey);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      ...(record.dateOnly ? DATE_PARTS_FORMATTER_OPTIONS : DATE_TIME_PARTS_FORMATTER_OPTIONS),
+      ...(normalizedTimeZone ? { timeZone: normalizedTimeZone } : {})
+    });
+    if (BUSINESS_INSTANT_FORMATTER_CACHE.size >= BUSINESS_INSTANT_FORMATTER_CACHE_LIMIT) {
+      BUSINESS_INSTANT_FORMATTER_CACHE.delete(BUSINESS_INSTANT_FORMATTER_CACHE.keys().next().value);
+    }
+    BUSINESS_INSTANT_FORMATTER_CACHE.set(cacheKey, formatter);
+  }
+  return formatter.format(record.date);
+};
+
+export const getBusinessInstantPresentation = (value, timeZone = null, locale = 'es-MX', now = Date.now()) => {
+  const record = parseBusinessInstantRecord(value, now);
+  return {
+    status: record.status,
+    dateTime: record.dateTime,
+    formatted: formatBusinessInstantRecord(record, timeZone, locale)
+  };
+};
+
+/**
+ * Present an instant in the business timezone. A date-only value stays a
+ * calendar date so formatting cannot shift it across timezones or invent a
+ * clock time that the record does not contain.
+ */
+export const formatBusinessInstantForDisplay = (value, timeZone = null, locale = 'es-MX') => {
+  return getBusinessInstantPresentation(value, timeZone, locale).formatted;
+};
+
+export const getBusinessInstantDateTimeValue = (value) => {
+  return parseBusinessInstantRecord(value).dateTime;
 };
 
 export const formatBusinessDateKey = (dateKey, timeZone = null, options = {}) => {

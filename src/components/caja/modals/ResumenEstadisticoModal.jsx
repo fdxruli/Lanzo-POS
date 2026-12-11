@@ -102,7 +102,7 @@ const ResumenEstadisticoModal = ({
                 <p>Ventas por hora</p>
                 <strong>{formatMoney(resumenData.ventasPorHora)}</strong>
               </article>
-              <article>
+              <article className="caja-summary__metric--ticket">
                 <p>Ticket promedio comercial</p>
                 <strong aria-label={`Ticket promedio comercial: ${ticketAverage}`}>{ticketAverage}</strong>
                 <small>Promedio del importe total de ventas cerradas del turno, con todos los medios de pago.</small>

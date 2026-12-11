@@ -35,6 +35,18 @@ const renderModal = (overrides = {}) => {
 };
 
 describe('CajaAdminCashAuditModal', () => {
+  it('shows the complete opening, movement and audit event timestamps in business time', async () => {
+    renderModal({ businessTimezone: 'America/Merida' });
+    await screen.findByText('Caja sintetica');
+
+    const openedAt = document.querySelector('.admin-cash-audit-summary time');
+    expect(openedAt).toHaveTextContent('14/08/2026, 04:00:00');
+    expect(openedAt).toHaveAttribute('datetime', '2026-08-14T10:00:00.000Z');
+    fireEvent.click(screen.getByText(/movimientos \(1\)/i));
+    expect([...document.querySelectorAll('.admin-cash-audit-stream time')].map((time) => time.textContent))
+      .toEqual(['14/08/2026, 04:10:00', '14/08/2026, 04:00:00']);
+  });
+
   it('loads one selected session on demand and renders movements/events', async () => {
     const { getDetail } = renderModal();
     await screen.findByText('Caja sintetica');

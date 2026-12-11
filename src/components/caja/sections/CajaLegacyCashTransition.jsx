@@ -1,13 +1,19 @@
 import { History, ShieldAlert } from 'lucide-react';
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
-import { formatBusinessInstant } from '../../../utils/businessTime';
+import BusinessInstantValue from '../BusinessInstantValue';
 import { getOpeningDeviceLabel } from '../../../services/cash/cashDeviceLabel';
 
 const formatDate = (value, timeZone) => {
-  if (value === null || value === undefined || value === '') return 'Fecha de apertura no disponible';
-  if (!Number.isFinite(Date.parse(value))) return 'Fecha de apertura inválida';
-  return formatBusinessInstant(value, timeZone) || 'Fecha de apertura inválida';
+  return (
+    <BusinessInstantValue
+      value={value}
+      timeZone={timeZone}
+      missingText="Fecha de apertura no disponible"
+      invalidText="Fecha de apertura inválida"
+      futureText="Fecha de apertura futura"
+    />
+  );
 };
 
 export default function CajaLegacyCashTransition({ sessions = [], isReadOnly = false, onAdopt, onReview, businessTimezone = null }) {

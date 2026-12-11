@@ -3,7 +3,6 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import CajaMovementsList from '../CajaMovementsList';
-import { formatBusinessInstant } from '../../../../utils/businessTime';
 
 afterEach(cleanup);
 
@@ -91,15 +90,13 @@ describe('CajaMovementsList cash movement semantics', () => {
   it('shows a sale movement in the business timezone', () => {
     const timestamp = '2026-11-18T09:30:00.000Z';
     const timeZone = 'America/Merida';
-    const expectedTime = formatBusinessInstant(timestamp, timeZone, {
-      hour: '2-digit', minute: '2-digit', second: '2-digit'
-    });
     render(<CajaMovementsList
       movimientos={[{ id: 'cash-sale-time', tipo: 'venta', monto: '50', fecha: timestamp, concepto: 'FM-01-000013' }]}
       businessTimezone={timeZone}
     />);
 
-    expect(screen.getByText(expectedTime)).toBeVisible();
+    const movementTime = screen.getByText('18/11/2026, 03:30:00', { selector: 'time' });
+    expect(movementTime).toHaveAttribute('datetime', timestamp);
   });
 
   it('uses clear adjustment labels while preserving the internal movement type', () => {

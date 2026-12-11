@@ -113,6 +113,22 @@ describe('getCashSessionAge', () => {
     expect(getCashSessionAge('not-a-date', now).label).toBe('Fecha de apertura inválida');
     expect(getCashSessionAge(new Date(now + 1000).toISOString(), now).label).toBe('Fecha de apertura inconsistente');
   });
+
+  it('uses the strict business-instant calendar status without changing age thresholds', () => {
+    const calendarNow = Date.parse('2026-03-02T12:00:00.000Z');
+
+    expect(getCashSessionAge('  ', calendarNow).label).toBe('Fecha de apertura no disponible');
+    expect(getCashSessionAge('2026-02-30', calendarNow)).toMatchObject({
+      level: 'unknown',
+      label: 'Fecha de apertura inválida'
+    });
+    expect(getCashSessionAge('2026-02-30T08:00:00.000Z', calendarNow)).toMatchObject({
+      level: 'unknown',
+      label: 'Fecha de apertura inválida'
+    });
+    expect(getCashSessionAge('2026-03-02', calendarNow).level).toBe('warning');
+    expect(getCashSessionAge('2026-03-02T12:00:00.000Z', calendarNow).level).toBe('normal');
+  });
 });
 
 describe('canShowBusinessCashSummary', () => {

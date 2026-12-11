@@ -40,17 +40,24 @@ const CajaActionsCard = ({
         </div>
       </div>
 
-      <div className="cash-action-context">
-        <span>
-          <ShieldCheck size={15} aria-hidden="true" />
-          {isCloudCash ? 'Caja Nube' : 'Caja local'}
-        </span>
-        <span>
-          <UserRound size={15} aria-hidden="true" />
-          {actorLabel}{responsibleName ? ` - ${responsibleName}` : ''}
-        </span>
-        {estadoCaja && <span>Estado: {getCashStatusLabel(estadoCaja)}</span>}
-      </div>
+      <dl className="cash-action-context">
+        <div>
+          <dt>Modalidad de Caja</dt>
+          <dd><ShieldCheck size={15} aria-hidden="true" />{isCloudCash ? 'Caja Nube' : 'Caja local'}</dd>
+        </div>
+        <div>
+          <dt>Tipo de actor</dt>
+          <dd><UserRound size={15} aria-hidden="true" />{actorLabel}</dd>
+        </div>
+        <div>
+          <dt>Responsable</dt>
+          <dd>{responsibleName || 'Responsable no asignado'}</dd>
+        </div>
+        <div>
+          <dt>Estado del turno</dt>
+          <dd>{estadoCaja ? getCashStatusLabel(estadoCaja) : 'No disponible'}</dd>
+        </div>
+      </dl>
 
       {isReadOnly && showReadOnlyNotice && (
         <div className="ui-alert ui-alert--warning cash-opening-notice cash-opening-notice--warning">

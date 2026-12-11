@@ -141,7 +141,6 @@
   border: 0;
   color: var(--ui-text-muted);
 }
-.caja-page .caja-grid .liquidity-bar { background: var(--ui-bg-muted); }
 .caja-page .caja-grid .cash-breakdown {
   display: grid;
   grid-template-columns: repeat(2, minmax(0,1fr));
@@ -164,9 +163,42 @@
 /* Acciones operativas, jerarquía y áreas táctiles. */
 .caja-page .caja-grid .actions-card { gap: .85rem; }
 .caja-page .caja-grid .cash-action-context {
-  flex-wrap: wrap;
-  gap: .45rem .8rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .6rem .8rem;
+  margin: 0;
   color: var(--ui-text-muted);
+}
+.caja-page .caja-grid .cash-action-context > div {
+  display: grid;
+  align-content: start;
+  gap: .2rem;
+  min-width: 0;
+}
+.caja-page .caja-grid .cash-action-context dt {
+  color: var(--ui-text-muted);
+  font-size: .72rem;
+  font-weight: 700;
+}
+.caja-page .caja-grid .cash-action-context dd {
+  display: flex;
+  align-items: flex-start;
+  gap: .38rem;
+  min-width: 0;
+  margin: 0;
+  color: var(--ui-text-strong);
+  font-size: .82rem;
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.caja-page .caja-grid .cash-action-context dd > svg { flex: 0 0 auto; margin-top: .08rem; }
+.caja-page .caja-grid .cash-history-status { min-width: 0; }
+.caja-page .caja-grid .cash-history-status > p { margin: 0; line-height: 1.4; }
+.caja-page .caja-grid .cash-history-status__detail {
+  margin-top: .25rem !important;
+  color: var(--ui-text-muted);
+  font-size: .82rem;
 }
 .caja-page .caja-grid .actions-grid { gap: .7rem; }
 .caja-page .caja-grid .btn-audit {
@@ -222,7 +254,19 @@
 .caja-page .caja-grid .movement-details {
   flex-wrap: wrap;
   color: var(--ui-text-muted);
+  font-size: .76rem;
+  line-height: 1.4;
 }
+.caja-page .caja-grid .movement-details .movement-timestamp { flex-basis: 100%; font-variant-numeric: tabular-nums; }
+.caja-page .caja-grid .movement-details .history-responsible {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: .28rem;
+  min-width: 0;
+}
+.caja-page .caja-grid .movement-details .history-responsible > svg { flex: 0 0 auto; margin-top: .12rem; }
+.caja-page .caja-grid .movement-details .history-responsible > small { flex: 0 0 auto; font-size: inherit; }
+.caja-page .caja-grid .movement-details .history-responsible > strong { min-width: 0; color: var(--ui-text-strong); font-weight: 600; overflow-wrap: anywhere; }
 .caja-page .caja-grid .history-content { min-width: 0; }
 .caja-page .caja-grid .history-technical-details,
 .caja-page .caja-grid .caja-subdisclosure,
@@ -268,6 +312,52 @@
   border-bottom: 1px solid var(--ui-border-color);
   border-radius: 0;
 }
+.caja-page .caja-grid .business-cash-session-identity {
+  display: grid;
+  gap: .45rem;
+  min-width: 0;
+}
+.caja-page .caja-grid .business-cash-session-identity > strong {
+  color: var(--ui-text-strong);
+  font-size: .86rem;
+  overflow-wrap: anywhere;
+}
+.caja-page .caja-grid .business-cash-session-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .45rem .75rem;
+  min-width: 0;
+  margin: 0;
+}
+.caja-page .caja-grid .business-cash-session-details > div { display: grid; gap: .14rem; min-width: 0; }
+.caja-page .caja-grid .business-cash-session-details dt {
+  color: var(--ui-text-muted);
+  font-size: .69rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.caja-page .caja-grid .business-cash-session-details dd {
+  display: flex;
+  align-items: flex-start;
+  gap: .25rem;
+  min-width: 0;
+  margin: 0;
+  color: var(--ui-text);
+  font-size: .78rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.caja-page .caja-grid .business-cash-session-details dd > svg { flex: 0 0 auto; margin-top: .08rem; }
+.caja-page .caja-grid .business-cash-age {
+  display: flex;
+  align-items: flex-start;
+  gap: .28rem;
+  min-width: 0;
+  color: var(--ui-text-muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.caja-page .caja-grid .business-cash-age > svg { flex: 0 0 auto; margin-top: .08rem; }
 .caja-page .caja-grid .business-cash-session--needs-review {
   padding-inline: .65rem;
   background: var(--ui-bg-warning-soft);
@@ -275,10 +365,15 @@
 }
 .caja-page .caja-grid .business-cash-session--review { border-left-color: var(--ui-border-danger); }
 .caja-page .caja-grid .business-cash-session-value {
+  display: grid;
+  align-content: start;
+  gap: .2rem;
   text-align: right;
   align-items: end;
   min-width: 0;
 }
+.caja-page .caja-grid .business-cash-session-value > span { min-width: 0; overflow-wrap: anywhere; }
+.caja-page .caja-grid .business-cash-session-value__label { color: var(--ui-text-muted); font-size: .76rem; }
 .caja-page .caja-grid .business-cash-session-value > strong {
   font-size: 1.1rem;
   color: var(--ui-text-strong);
@@ -294,6 +389,34 @@
   border-color: var(--ui-border-selected);
   border-radius: var(--ui-radius-sm);
 }
+.caja-page .caja-grid .staff-audit-item-header > .staff-audit-item-identity {
+  display: grid;
+  flex: 1 1 auto;
+  gap: .22rem;
+  min-width: 0;
+}
+.caja-page .caja-grid .staff-audit-item-header > .staff-audit-item-identity > strong { line-height: 1.35; }
+.caja-page .caja-grid .staff-audit-item-header > .status-badge { flex: 0 0 auto; }
+.caja-page .caja-grid .staff-audit-item-header > .staff-audit-item-identity > .staff-audit-meta {
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.caja-page .caja-grid .history-technical-meta > span { min-width: 0; overflow-wrap: anywhere; }
+.caja-page .caja-grid .history-technical-meta > span > small {
+  display: block;
+  color: var(--ui-text-muted);
+  font-size: .68rem;
+  font-weight: 700;
+}
+.caja-page .caja-grid .history-technical-meta > span > strong { color: var(--ui-text-strong); font-weight: 650; }
+.caja-page .caja-grid .movement-support-identifiers { display: grid; gap: .25rem; }
+.caja-page .caja-grid .movement-support-identifiers > summary {
+  min-height: 40px;
+  color: var(--ui-text-brand);
+  font-weight: 700;
+  cursor: pointer;
+}
+.caja-page .caja-grid .movement-support-identifiers > small { overflow-wrap: anywhere; }
 .caja-page .caja-grid .business-cash-review:hover:not(:disabled) { background: var(--ui-bg-selected); }
 /* Cajas del plan anterior: lista compacta que evita desplazar todo el módulo. */
 .caja-page .caja-grid .caja-post-downgrade-reconciliation {
@@ -485,7 +608,7 @@
   .caja-page .caja-grid { gap: 1.5rem; padding: 1rem 1.5rem 2.5rem; }
   .caja-page .caja-grid .caja-post-downgrade__list { grid-template-columns: repeat(2, minmax(0,1fr)); column-gap: 1.5rem; }
   .caja-page .caja-grid .cash-breakdown { grid-template-columns: repeat(3, minmax(0,1fr)); }
-  .caja-page .caja-grid .business-cash-session { grid-template-columns: minmax(0,1fr) auto auto; align-items: center; }
+  .caja-page .caja-grid .business-cash-session { grid-template-columns: minmax(0,1fr) minmax(11rem,.75fr) auto; align-items: start; }
   .caja-page .caja-grid .business-cash-review { grid-column: auto; }
 }
 @media (min-width: 900px) {
@@ -512,6 +635,11 @@
   }
   .caja-modal--admin-audit .admin-cash-audit-summary,
   .caja-modal--admin-audit .admin-cash-audit-totals { grid-template-columns: 1fr; }
+}
+@media (max-width: 420px) {
+  .caja-page .caja-grid .business-cash-session-details,
+  .caja-page .caja-grid .staff-audit-primary,
+  .caja-page .caja-grid .staff-audit-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media print {
   .caja-page .caja-grid .caja-section-navigation,

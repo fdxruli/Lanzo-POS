@@ -17,7 +17,8 @@ import { resolveCashSessionAmounts } from '../../../services/cajaProjection';
 import { hasHistoricalIntegrityWarning } from '../../../services/layawayFinancialProjection';
 import { formatBusinessInstant } from '../../../utils/businessTime';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
-import { getCashSessionAge, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+import BusinessInstantValue from '../BusinessInstantValue';
 
 const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value ?? 0), 'Dato no disponible');
 
@@ -54,12 +55,6 @@ const CajaStatusCard = ({
   const abonosTurnoSafe = Money.init(cashAmounts?.abonosFiado || 0);
   const salidasTotalesSafe = Money.init(cashAmounts?.salidasEfectivo || 0);
   const openedAt = cajaActual?.fecha_apertura || cajaActual?.opened_at || null;
-  const openedAtTime = openedAt ? Date.parse(openedAt) : Number.NaN;
-  const openedAtAge = getCashSessionAge(openedAt);
-  const openedAtIsValid = Boolean(openedAt && Number.isFinite(openedAtTime) && openedAtAge.level !== 'unknown');
-  const openedAtText = openedAtIsValid
-    ? formatBusinessInstant(openedAt, businessTimezone) || 'Fecha de apertura inválida'
-    : openedAtAge.label;
   const reconciliation = cashAmounts?.reconciliation || null;
   const unlinkedTechnicalPaymentsCount = Number(reconciliation?.unlinkedTechnicalPayments?.length || 0);
   const missingCashMovementRecords = reconciliation?.paymentsWithMissingCashMovementRecord || [];
@@ -141,9 +136,13 @@ const CajaStatusCard = ({
       <div className="status-meta" aria-label="Datos del turno">
         <span><MapPin size={14} aria-hidden="true" />Estación: {getCashSessionStationLabel(cajaActual)}</span>
         {responsibleName && <span><UserRound size={14} aria-hidden="true" />Responsable: {responsibleName}</span>}
-        <span><Clock3 size={14} aria-hidden="true" />Fecha y hora de apertura: {openedAtIsValid
-          ? <time dateTime={new Date(openedAtTime).toISOString()}>{openedAtText}</time>
-          : openedAtText}</span>
+        <span><Clock3 size={14} aria-hidden="true" />Fecha y hora de apertura: <BusinessInstantValue
+          value={openedAt}
+          timeZone={businessTimezone}
+          missingText="Fecha de apertura no disponible"
+          invalidText="Fecha de apertura inválida"
+          futureText="Fecha de apertura inconsistente"
+        /></span>
         {lastSyncTime && <span><Activity size={14} aria-hidden="true" />Sincronización: {formatBusinessInstant(lastSyncTime, businessTimezone, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>}
         {lastActivity && <span className="activity-indicator">Actividad reciente: {formatBusinessInstant(lastActivity, businessTimezone, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>}
       </div>

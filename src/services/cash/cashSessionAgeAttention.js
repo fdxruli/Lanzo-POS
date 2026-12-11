@@ -4,6 +4,7 @@ import {
   getCashSessionAge,
   isOpenBusinessCashSession
 } from './businessCashSummary';
+import { getBusinessInstantStatus } from '../../utils/businessTime';
 
 const HOUR_MS = 60 * 60 * 1000;
 const OPENED_AT_FIELDS = ['opened_at', 'fecha_apertura'];
@@ -11,6 +12,10 @@ const OPENED_AT_FIELDS = ['opened_at', 'fecha_apertura'];
 const getOpenedAt = (session = {}) => OPENED_AT_FIELDS
   .map((field) => session[field])
   .find((value) => value);
+
+const getOpenedAtTimestamp = (value) => (
+  value instanceof Date ? value.getTime() : new Date(value).getTime()
+);
 
 const getSessionActorKey = (session = {}) => session.actor_key || session.actorKey || null;
 const getSessionId = (session = {}) => session.id || session.cash_session_id || null;
@@ -72,7 +77,7 @@ export const getAgedOpenCashSessions = (sessions = [], now = Date.now()) => (
       const levelRank = { review: 0, important: 1 };
       const levelDifference = levelRank[left.age.level] - levelRank[right.age.level];
       if (levelDifference !== 0) return levelDifference;
-      return Date.parse(getOpenedAt(left.session)) - Date.parse(getOpenedAt(right.session));
+      return getOpenedAtTimestamp(getOpenedAt(left.session)) - getOpenedAtTimestamp(getOpenedAt(right.session));
     })
 );
 
@@ -82,8 +87,10 @@ export const getNextCashSessionAgeTransitionAt = (sessions = [], now = Date.now(
   const transitions = sessions
     .filter(isOpenBusinessCashSession)
     .flatMap((session) => {
-      const openedAt = Date.parse(getOpenedAt(session) || '');
-      if (Number.isNaN(openedAt) || openedAt > now) return [];
+      const openedAtValue = getOpenedAt(session);
+      if (getBusinessInstantStatus(openedAtValue, now) !== 'valid') return [];
+      const openedAt = getOpenedAtTimestamp(openedAtValue);
+      if (!Number.isFinite(openedAt) || openedAt > now) return [];
       return thresholds
         .map((threshold) => openedAt + threshold)
         .filter((transitionAt) => transitionAt > now);

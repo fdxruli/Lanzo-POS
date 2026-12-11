@@ -86,7 +86,7 @@ describe('CajaMovementsList ecommerce traceability', () => {
     expect(screen.queryByText('Ecommerce')).not.toBeInTheDocument();
   });
 
-  it('keeps technical movement traceability behind Detalles', () => {
+  it('keeps support identifiers behind a second, explicit disclosure', () => {
     render(<CajaMovementsList movimientos={[{
       id: 'mov-traceable',
       tipo: 'entrada',
@@ -98,9 +98,14 @@ describe('CajaMovementsList ecommerce traceability', () => {
       origen: 'cash_rpc'
     }]} />);
 
-    expect(screen.getByText('Actor key: staff:traceable')).not.toBeVisible();
+    expect(screen.getByText('Clave interna de actor: staff:traceable')).not.toBeVisible();
+    expect(screen.getByText('ID de personal: staff-123456789')).not.toBeVisible();
     fireEvent.click(screen.getByText('Detalles'));
-    expect(screen.getByText('Actor key: staff:traceable')).toBeVisible();
+    expect(screen.getByText('Origen: cash_rpc')).toBeVisible();
+    expect(screen.getByText('Clave interna de actor: staff:traceable')).not.toBeVisible();
+    fireEvent.click(screen.getByText('Identificadores para soporte'));
+    expect(screen.getByText('Clave interna de actor: staff:traceable')).toBeVisible();
+    expect(screen.getByText('ID de personal: staff-123456789')).toBeVisible();
     expect(screen.getByText('Origen: cash_rpc')).toBeVisible();
   });
 });
