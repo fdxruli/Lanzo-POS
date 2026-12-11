@@ -57,7 +57,8 @@ export function useLayawayFlow({
 
     const blockEcommerceLayaway = useCallback(() => {
         const activeOrder = selectCurrentOrder(useActiveOrders.getState());
-        if (!isEcommercePosEffectBlocked(activeOrder)) return null;
+        // Checkout authorization is not authority to create a separate layaway.
+        if (!isEcommercePosEffectBlocked(activeOrder, 'layaway')) return null;
 
         showMessageModal(ECOMMERCE_POS_CHECKOUT_MESSAGE, null, { type: 'warning' });
         return getEcommercePosBlockedResult();

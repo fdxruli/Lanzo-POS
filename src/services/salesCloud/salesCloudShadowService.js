@@ -50,6 +50,9 @@ const isValidDurableShadowOperation = (operation, saleId, licenseKey) => Boolean
 export const isShadowIdempotencyConflict = (error) => /IDEMPOTENCY_CONFLICT|PAYLOAD_HASH_MISMATCH|SHADOW_(?:SALE_IDENTITY|DEPENDENCY|ACK_IDENTITY)_CONFLICT/i.test(
   `${error?.code || ''} ${error?.message || ''}`
 );
+const isEcommerceReviewRequired = (error) => /ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED/.test(
+  `${error?.code || ''} ${error?.message || ''} ${error?.details || ''} ${error?.hint || ''}`
+);
 
 const getContext = async () => {
   const state = useAppStore.getState();
@@ -442,6 +445,14 @@ export const salesCloudShadowService = {
           serverCode: error?.code || null
         }, { licenseKey: context.licenseKey, claimToken: operation.claimToken });
         return { success: false, pending: true, blocked: true, reason: 'SHADOW_REMOTE_IDEMPOTENCY_CONFLICT' };
+      }
+      if (isEcommerceReviewRequired(error)) {
+        await syncOutboxService.markConflict(operation.id, {
+          code: 'SHADOW_ECOMMERCE_REVIEW_REQUIRED',
+          serverCode: error?.code || null,
+          serverMessage: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
+        }, { licenseKey: context.licenseKey, claimToken: operation.claimToken });
+        return { success: false, pending: true, blocked: true, reason: 'SHADOW_ECOMMERCE_REVIEW_REQUIRED' };
       }
       await syncOutboxService.markFailed(operation.id, error, {
         retry: error?.retryable !== false && error?.code !== '23505'

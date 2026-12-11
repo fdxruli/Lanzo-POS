@@ -19,6 +19,7 @@ const store = vi.hoisted(() => ({
   getRemoteOrder: vi.fn(),
   claimRemoteDraft: vi.fn(),
   confirmRemoteDraft: vi.fn(),
+  protectHistoricalReview: vi.fn(),
   queryCatalogProduct: vi.fn(),
   catalogRuntime: { ready: true, runtime: { opaqueId: 'tenant-a', databaseName: 'db-a', generation: 1 } },
   posCatalogItems: [],
@@ -37,6 +38,10 @@ vi.mock('../../store/useAppStore', () => ({
 vi.mock('../../services/ecommerce/ecommercePosDraftService', () => ({
   getEcommercePosDraftId: (id) => `ecom-${id}`,
   prepareEcommerceOrderPosDraft: store.preparePosDraft
+}));
+
+vi.mock('../../services/ecommerce/ecommerceHistoricalReviewProtection', () => ({
+  protectHistoricalEcommerceFinancialReview: store.protectHistoricalReview
 }));
 
 vi.mock('../../services/ecommerce/ecommerceOrderService', () => ({
@@ -199,6 +204,8 @@ beforeEach(() => {
   store.getRemoteOrder.mockReset();
   store.claimRemoteDraft.mockReset();
   store.confirmRemoteDraft.mockReset();
+  store.protectHistoricalReview.mockReset();
+  store.protectHistoricalReview.mockResolvedValue({ success: true, generation: 'review-generation-1' });
   store.queryCatalogProduct.mockReset();
   store.catalogRuntime = { ready: true, runtime: { opaqueId: 'tenant-a', databaseName: 'db-a', generation: 1 } };
   store.posCatalogItems = [];
@@ -304,6 +311,57 @@ describe('EcommerceOrdersPage', () => {
     };
     renderPage();
     expect(screen.queryByRole('button', { name: /Preparar en Punto de Venta/i })).not.toBeInTheDocument();
+  });
+
+  it('offers an admin a fenced review action for an accepted order with expired claim and reservation', async () => {
+    const order = selectedOrder(orderId, 'accepted');
+    order.posDraft = {
+      status: 'prepared',
+      draftId: `ecom-${orderId}`,
+      expiresAt: '2020-01-01T00:00:00.000Z',
+      isClaimedByCurrentActor: false,
+      claimToken: null
+    };
+    order.stockReservation = { status: 'expired', phase: 'fulfillment' };
+    order.posConversion = { status: 'idle' };
+    store.state = { ...baseState(), selectedEcommerceOrder: order };
+
+    renderPreparationFlow();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Proteger revisión y continuar vendiendo' }));
+    await waitFor(() => expect(store.protectHistoricalReview).toHaveBeenCalledWith({
+      orderId: `ecom-${orderId}`,
+      remoteOrder: order
+    }));
+    expect(store.showConfirmModal).toHaveBeenCalledWith(
+      expect.stringContaining('sin reactivar el claim'),
+      expect.objectContaining({
+        title: 'Proteger revisión histórica',
+        confirmButtonText: 'Proteger y continuar'
+      })
+    );
+    await screen.findByTestId('prepared-pos-route');
+    expect(screen.getByTestId('location')).toHaveTextContent('/');
+    expect(store.showMessageModal).toHaveBeenCalledWith(
+      expect.stringContaining('resultado financiero desconocido'), null, { type: 'success' }
+    );
+  });
+
+  it('does not offer historical protection while a prepared claim is still live', () => {
+    const order = selectedOrder(orderId, 'accepted');
+    order.posDraft = {
+      status: 'prepared',
+      draftId: `ecom-${orderId}`,
+      expiresAt: '2999-01-01T00:00:00.000Z',
+      isClaimedByCurrentActor: false,
+      claimToken: null
+    };
+    order.stockReservation = { status: 'expired', phase: 'fulfillment' };
+    store.state = { ...baseState(), selectedEcommerceOrder: order };
+
+    renderPage();
+
+    expect(screen.queryByRole('button', { name: 'Proteger revisión y continuar vendiendo' })).not.toBeInTheDocument();
   });
 
   it('prepares an accepted order from the real store action using the canonical product ID when POS has no catalog page loaded', async () => {

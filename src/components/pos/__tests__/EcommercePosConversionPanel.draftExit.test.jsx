@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   recover: vi.fn(),
   verifyRemote: vi.fn(),
+  inspect: vi.fn(),
+  protectReview: vi.fn(),
   retryConfirmation: vi.fn(),
   showConfirmModal: vi.fn(),
   showMessageModal: vi.fn()
@@ -49,9 +51,21 @@ vi.mock('../../../services/ecommerce/ecommercePosCheckoutConversion', () => ({
 
 vi.mock('../../../services/ecommerce/ecommercePosConversionService', () => ({
   ECOMMERCE_REMOTE_CONTRACT_PENDING: 'ECOMMERCE_REMOTE_CONVERSION_CONTRACT_PENDING',
+  getEcommerceActorIdentity: () => 'admin:device-a',
+  getEcommerceClaimIdentity: () => 'claim-test',
   getEcommercePosConversionRemoteState: mocks.verifyRemote,
+  inspectEcommercePosOrderFinancialState: mocks.inspect,
   recoverEcommercePosConversion: mocks.recover,
-  retryEcommerceConversionConfirmation: mocks.retryConfirmation
+  retryEcommerceConversionConfirmation: mocks.retryConfirmation,
+  updateEcommerceConversionState: vi.fn()
+}));
+
+vi.mock('../../../services/ecommerce/ecommercePosDraftService', () => ({
+  getEcommercePosContextIdentity: () => 'ecomctx-test'
+}));
+
+vi.mock('../../../services/ecommerce/ecommerceHistoricalReviewProtection', () => ({
+  protectHistoricalEcommerceFinancialReview: mocks.protectReview
 }));
 
 vi.mock('../../../services/utils', () => ({
@@ -64,7 +78,8 @@ import EcommercePosConversionPanel from '../EcommercePosConversionPanel';
 const createOrder = (overrides = {}) => ({
   id: 'ecom-order-local',
   origin: 'ecommerce',
-  ecommerceOrderId: '179f7296-e6c5-4501-9cd8-bee392071233',
+  ecommerceOrderId: 'order-local',
+  ecommerceLicenseIdentity: 'ecomctx-test',
   ecommerceDraftStatus: 'prepared',
   ecommerceInventoryStatus: 'pending',
   ecommerceRemoteContractVersion: 2,
@@ -92,6 +107,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.appState = { licenseDetails: { license_key: 'test-license' } };
   mocks.recover.mockResolvedValue({ success: true });
+  mocks.inspect.mockResolvedValue({ classification: 'indeterminate', message: 'El pedido permanece protegido.' });
+  mocks.protectReview.mockResolvedValue({ success: true, generation: 'review-generation-1' });
   mocks.verifyRemote.mockResolvedValue({
     success: true,
     contractVersion: 2,
@@ -119,6 +136,7 @@ describe('EcommercePosConversionPanel draft exit actions', () => {
       />
     );
 
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Liberar del Punto de Venta' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Liberar del Punto de Venta' }));
 
     await waitFor(() => {
@@ -135,7 +153,7 @@ describe('EcommercePosConversionPanel draft exit actions', () => {
     );
   });
 
-  it('removes only the stale local copy after an administrative release', async () => {
+  it('keeps a released but financially unresolved order available for protection', async () => {
     const order = createOrder({
       ecommerceRemoteDraftStatus: 'released',
       ecommerceRemoteClaimOwned: false,
@@ -153,19 +171,88 @@ describe('EcommercePosConversionPanel draft exit actions', () => {
     );
 
     expect(screen.queryByRole('button', { name: 'Cobrar pedido' })).not.toBeInTheDocument();
-    expect(screen.getByText('Liberado en otro dispositivo')).toBeInTheDocument();
+    expect(screen.getByText('Reserva ecommerce liberada')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Retirar de este dispositivo' }));
+    expect(screen.queryByRole('button', { name: 'Retirar de este dispositivo' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Dejar pendiente y continuar vendiendo' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Dejar pendiente y continuar vendiendo' }));
 
     await waitFor(() => {
-      expect(mocks.activeState.removeEcommerceDraftLocal).toHaveBeenCalledWith(order.id);
+      expect(mocks.protectReview).toHaveBeenCalledWith({ orderId: order.id });
     });
     expect(mocks.activeState.releaseEcommerceDraft).not.toHaveBeenCalled();
-    expect(onDraftRemoved).toHaveBeenCalledTimes(1);
+    expect(mocks.activeState.removeEcommerceDraftLocal).not.toHaveBeenCalled();
+    expect(onDraftRemoved).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes an expired claim from a release and offers safe historical protection', async () => {
+    const order = createOrder({
+      ecommerceRemoteDraftStatus: 'prepared',
+      ecommerceRemoteClaimOwned: false,
+      ecommerceRemoteClaimValid: false,
+      ecommerceRemoteClaimExpiresAt: '2026-12-01T00:00:00.000Z',
+      ecommerceClaimToken: 'expired-claim'
+    });
+    setActiveOrder(order);
+
+    render(<EcommercePosConversionPanel order={order} onCheckout={vi.fn()} />);
+
+    expect(screen.getByText('Reserva ecommerce vencida')).toBeInTheDocument();
+    expect(screen.getByText(/vencimiento no demuestra que el cobro haya tenido rollback/i)).toBeInTheDocument();
+    expect(screen.queryByText('Liberado en otro dispositivo')).not.toBeInTheDocument();
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Dejar pendiente y continuar vendiendo' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Dejar pendiente y continuar vendiendo' }));
+    await waitFor(() => expect(mocks.protectReview).toHaveBeenCalledWith({ orderId: order.id }));
     expect(mocks.showMessageModal).toHaveBeenCalledWith(
-      'Copia local retirada. El pedido sigue disponible en la bandeja para prepararlo nuevamente.',
+      expect.stringContaining('Revisión protegida con resultado financiero desconocido'),
       null,
       { type: 'success' }
     );
+  });
+
+  it('uses an explicit read-only inspection flow for an already protected history', async () => {
+    const order = createOrder({
+      ecommerceLicenseIdentity: 'ecomctx-test',
+      ecommerceClaimToken: 'historic-claim',
+      ecommerceFinancialReviewGeneration: 'review-generation-1',
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1,
+        kind: 'historical_protection',
+        orderId: 'ecom-order-local',
+        ecommerceOrderId: 'order-local',
+        licenseIdentity: 'ecomctx-test',
+        generation: 'review-generation-1',
+        state: 'review_protected',
+        financialMode: 'unknown',
+        terminalResolution: null,
+        protectedAt: '2026-12-09T12:00:00.000Z',
+        protectedByActorKey: 'admin:device-a',
+        protectedByDeviceRef: 'device-a'
+      }
+    });
+    setActiveOrder(order);
+    mocks.inspect.mockResolvedValue({
+      classification: 'receipt_confirmed',
+      message: 'FIN01 confirmó el recibo del intento original.'
+    });
+
+    render(<EcommercePosConversionPanel order={order} onCheckout={vi.fn()} />);
+
+    expect(screen.getByText(/Resultado financiero desconocido/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cobrar pedido' })).not.toBeInTheDocument();
+    expect(mocks.recover).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar estado financiero' }));
+
+    await waitFor(() => expect(mocks.inspect).toHaveBeenCalledWith({
+      order: {
+        id: order.ecommerceOrderId,
+        posDraft: { draftId: order.id, claimToken: order.ecommerceClaimToken }
+      },
+      licenseDetails: mocks.appState.licenseDetails
+    }));
+    expect(screen.getByText(/receipt_confirmed:/)).toBeInTheDocument();
+    expect(screen.getByText(/la revisión no se resolvió ni se modificó/i)).toBeInTheDocument();
   });
 });

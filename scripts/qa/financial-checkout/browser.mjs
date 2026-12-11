@@ -435,9 +435,37 @@ try {
 
     await shadowContext.setOffline(false);
     shadowRetry.directPendingRetry = await shadowPage.evaluate(() => globalThis.financialQA.retryPendingShadowSales());
-    shadowRetry.afterDirectRetryA = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleAAfterLostResponse.sale.id);
-    shadowRetry.afterDirectRetryB = await shadowPage.evaluate(id => globalThis.financialQA.shadowDetails(id), shadowRetry.saleBBeforeReconnect.sale.id);
-    assert.equal(shadowRetry.directPendingRetry.failed, 2);
+    // The immediate post-commit path and the explicit retry can contend for
+    // the same durable claim on reconnect. The return counter belongs only
+    // to the caller; require both actual first attempts and durable backoffs.
+    const shadowSaleIds = [shadowRetry.saleAAfterLostResponse.sale.id, shadowRetry.saleBBeforeReconnect.sale.id];
+    await shadowPage.waitForFunction(async ids => {
+      const states = await Promise.all(ids.map(id => globalThis.financialQA.shadowDetails(id)));
+      return states.every(state => state.sale?.cloudSalesSyncStatus === 'pending'
+        && state.outbox.length === 1 && state.outbox[0].status === 'pending'
+        && state.outbox[0].attempts === 1 && state.outbox[0].nextRetryAt
+        && state.transport.shadowAttempts[state.outbox[0].idempotencyKey] === 1);
+    }, shadowSaleIds, { timeout: 10000 });
+    [shadowRetry.afterDirectRetryA, shadowRetry.afterDirectRetryB] = await shadowPage.evaluate(ids =>
+      Promise.all(ids.map(id => globalThis.financialQA.shadowDetails(id))), shadowSaleIds);
+    assert.equal(shadowRetry.directPendingRetry.success, true);
+    assert.equal(shadowRetry.directPendingRetry.synced, 0);
+    assert.equal(shadowRetry.directPendingRetry.blocked, 0);
+    assert.ok(shadowRetry.directPendingRetry.failed >= 0 && shadowRetry.directPendingRetry.failed <= 2);
+    for (const [state, before] of [
+      [shadowRetry.afterDirectRetryA, shadowRetry.saleAAfterLostResponse.details],
+      [shadowRetry.afterDirectRetryB, shadowRetry.saleBBeforeReconnect.details]
+    ]) {
+      assert.equal(state.sale.cloudSalesSyncStatus, 'pending');
+      assert.equal(state.outbox.length, 1);
+      assert.equal(state.outbox[0].status, 'pending');
+      assert.equal(state.outbox[0].attempts, 1);
+      assert.ok(state.outbox[0].nextRetryAt);
+      assert.equal(state.outbox[0].idempotencyKey, before.outbox[0].idempotencyKey);
+      assert.deepEqual(state.outbox[0].payload, before.outbox[0].payload);
+      assert.equal(state.transport.shadowAttempts[state.outbox[0].idempotencyKey], 1);
+    }
+    assert.equal(new Set(shadowRetry.afterDirectRetryA.transport.shadowRemoteKeys).size, 2);
     assert.equal(shadowRetry.afterDirectRetryA.outbox.length, 1);
     assert.equal(shadowRetry.afterDirectRetryA.outbox[0].actorOwnershipStatus, 'bound', 'Recovered A must retain its original durable actor before Outbox dispatch');
     assert.equal(shadowRetry.afterDirectRetryA.outbox[0].originActorKey, 'admin:qa');

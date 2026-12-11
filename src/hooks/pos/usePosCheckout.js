@@ -10,7 +10,7 @@ import { db, STORES } from '../../services/db/dexie';
 import { SALE_STATUS } from '../../services/sales/financialStats';
 import { normalizeCartItems } from '../../utils/cartLineIdentity';
 import { resolveImmutableOrderCreatedAt } from '../../services/sales/stableSaleTimestamp';
-import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, isCheckoutSaleIntent, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, isCheckoutSaleIntent, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { salesCloudShadowService } from '../../services/salesCloud/salesCloudShadowService';
 import { useActiveOrders } from './useActiveOrders';
@@ -129,6 +129,8 @@ const readOwnedEcommerceFinancialAttempt = async (snapshot) => {
     const durable = await db.table(STORES.SALES).get(snapshot.orderId);
     const checkout = active?.ecommerceCheckoutSnapshot || {};
     const conversionKey = checkout.ecommerceConversionKey;
+    const financialKey = active?.ecommerceCloudAuthorityGeneration
+        ? `ecommerce:${active.ecommerceOrderId}:${active.ecommerceCloudAuthorityGeneration}` : conversionKey;
     const claimIdentity = checkout.ecommerceClaimIdentity || null;
     // The ecommerce gate verifies the FIN01 result before control returns
     // here. An uncertain intent therefore commonly reaches this handler after
@@ -167,7 +169,7 @@ const readOwnedEcommerceFinancialAttempt = async (snapshot) => {
 
     const intent = await db.table(STORES.FINANCIAL_INTENTS)
         .where('idempotencyKey')
-        .equals(conversionKey)
+        .equals(financialKey)
         .first();
     actorHandle.assertCurrent('pos');
     const intentOrderId = intent?.requestPayload?.sale?.ecommerce_order_id
@@ -177,7 +179,7 @@ const readOwnedEcommerceFinancialAttempt = async (snapshot) => {
         || intent.requestPayload?.sale?.local_sale_id !== snapshot.orderId
         || String(intentOrderId || '') !== String(active.ecommerceOrderId)
         || intent.requestPayload?.sale?.metadata?.ecommerceConversionKey !== conversionKey
-        || intent.idempotencyKey !== conversionKey
+        || intent.idempotencyKey !== financialKey
         || intent.originActorKey !== actorHandle.actorKey
         || intent.originTenantOpaqueId !== actorHandle.tenant?.opaqueId
         || intent.originTenantDatabaseName !== actorHandle.tenant?.databaseName
@@ -256,6 +258,7 @@ const preserveDispatchedEcommerceFinancialAttempt = async (snapshot, result) => 
 };
 
 const parkDurablePendingEcommerceCheckout = async (snapshot, result) => {
+    if (useActiveOrders.getState().activeOrders.get(snapshot.orderId)?.ecommerceCloudAuthorityGeneration) return false;
     if (result.saleId !== snapshot.orderId || !result.financialIntentId || !result.financialIdempotencyKey) return false;
     const evidence = await readOwnedEcommerceFinancialAttempt(snapshot);
     if (!evidence
@@ -959,6 +962,31 @@ export function usePosCheckout({
         if (!existingSnapshot) return null;
 
         if (existingSnapshot.orderId !== expectedOrderId) {
+            // Only a durable, explicitly parked review can detach the old
+            // modal owner. This is not unlock/cancel or a new payment.
+            if (existingSnapshot.localCommitUncertain && !processInFlightRef.current) {
+                const handle = actorRuntimeController.capture('pos');
+                const parked = await db.table(STORES.SALES).get(existingSnapshot.orderId);
+                handle.assertCurrent('pos');
+                const historicalReview = parked?.ecommerceFinancialReview;
+                const ownsHistoricalReview = isParkedEcommerceFinancialReview(parked)
+                    && historicalReview.protectedByActorKey === handle.actorKey
+                    && historicalReview.protectedByDeviceRef === handle.deviceRef
+                    && historicalReview.tenantOpaqueId === handle.tenant?.opaqueId
+                    && historicalReview.tenantDatabaseName === handle.tenant?.databaseName;
+                const ownsCheckoutParking = parked?.checkoutAttemptId === existingSnapshot.checkoutAttemptId
+                    && parked?.checkoutActorKey === handle.actorKey
+                    && parked?.checkoutDeviceRef === handle.deviceRef
+                    && parked?.checkoutTenantOpaqueId === handle.tenant?.opaqueId
+                    && parked?.checkoutTenantDatabaseName === handle.tenant?.databaseName;
+                if (checkoutSnapshotRef.current === existingSnapshot
+                    && !processInFlightRef.current && isCommerciallyParkedCheckout(parked)
+                    && (ownsHistoricalReview || ownsCheckoutParking)) {
+                    forgetPrepaymentCheckout(existingSnapshot.orderId, existingSnapshot.checkoutAttemptId);
+                    checkoutSnapshotRef.current = null;
+                    return null;
+                }
+            }
             return buildCheckoutAlreadyActiveResult(existingSnapshot);
         }
 

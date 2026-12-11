@@ -134,6 +134,26 @@ const makeUnsentShadowOperation = (sale, overrides = {}) => {
 };
 
 describe('cancelSaleCore', () => {
+  it('keeps an unknown ecommerce financial review intact and prevents local cancellation effects', async () => {
+    const sale = makeSale({
+      status: 'open', origin: 'ecommerce', ecommerceOrderId: 'remote-order-1',
+      ecommerceFinancialReviewGeneration: 'review-generation-1',
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: { state: 'review_protected', financialMode: 'unknown' }
+    });
+    const db = makeDb([sale]);
+    const deps = makeDeps(db);
+
+    const result = await cancelSaleCore({ saleId: sale.id, currentSales: [sale] }, deps);
+
+    expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' });
+    expect(db.maps[STORES.SALES].get(sale.id)).toMatchObject({ status: 'open', ecommerceFinancialReviewGeneration: 'review-generation-1' });
+    expect(db.maps[STORES.INVENTORY_EVENTS].size).toBe(0);
+    expect(db.maps[STORES.TRANSACTION_LOG].size).toBe(0);
+    expect(db.maps[STORES.MOVIMIENTOS_CAJA].size).toBe(0);
+    expect(deps.restoreStockFromCancellation).not.toHaveBeenCalled();
+  });
+
   it.each(['pending', 'synced', 'failed'])('does not locally cancel a Shadow sale with %s replication state', async (cloudSalesSyncStatus) => {
     const sale = makeSale({ cloudSalesSyncStatus, sourceMode: 'shadow', total: '20' });
     const db = makeDb([sale]);

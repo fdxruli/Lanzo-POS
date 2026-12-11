@@ -34,6 +34,13 @@ import {
 
 const OPEN_FULFILLMENT_STATUS = 'open';
 const TABLE_ORDER_TYPE = 'table';
+const hasEcommerceFinancialReviewWriteBlock = (sale) => Boolean(sale?.origin === 'ecommerce'
+  && (sale.ecommerceCloudAuthorityGeneration
+    || sale.checkoutEcommerceReview
+    || sale.ecommerceFinancialReviewFence
+    || sale.ecommerceFinancialReviewPersistencePending === true
+    || sale.ecommerceFinancialReviewGeneration
+    || sale.ecommerceFinancialReview?.state === 'review_protected'));
 
 const toFiniteNumber = (value) => {
   const parsed = Number(value);
@@ -840,6 +847,9 @@ export const createOrderActions = (set, get) => ({
         const state = get();
         const activeOrderId = orderId;
         const currentOrder = orderSnapshot || (orderId ? state.activeOrders.get(orderId) || null : null);
+        if (hasEcommerceFinancialReviewWriteBlock(currentOrder)) {
+          return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        }
         if (isRestaurantCloudTableShadow(currentOrder) || isRestaurantCloudTableShadow(state.activeOrders.get(orderId))) {
           return restaurantCloudTableBlockedResult();
         }
@@ -865,6 +875,11 @@ export const createOrderActions = (set, get) => ({
               if (activeOrderId) {
                 const durableOrder = await salesTable.get(activeOrderId);
                 assertRestaurantCloudTableEditable(durableOrder);
+                if (hasEcommerceFinancialReviewWriteBlock(durableOrder)) {
+                  const error = new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+                  error.code = 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED';
+                  throw error;
+                }
                 if (durableOrder?.isLockedForCheckout) throw new Error('ORDER_CHECKOUT_LOCKED');
               }
 
@@ -881,6 +896,11 @@ export const createOrderActions = (set, get) => ({
 
               if (isSavedOrder && activeOrderId) {
                 existingSale = await salesTable.get(activeOrderId);
+                if (hasEcommerceFinancialReviewWriteBlock(existingSale)) {
+                  const error = new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+                  error.code = 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED';
+                  throw error;
+                }
                 if (!existingSale) throw new Error('La orden activa ya no existe.');
                 if (existingSale.status !== SALE_STATUS.OPEN) throw new Error('La orden activa ya no está abierta.');
                 if (compareOrderVersions(existingSale, currentOrder) > 0) {

@@ -9,6 +9,16 @@ export const getRemoteOwnershipFailureFields = ({
   if (remote.success !== true) return ['remote.success'];
 
   const failedFields = [];
+  if (order.ecommerceCloudAuthorityGeneration) {
+    if (remote.cloudAuthorityGeneration !== order.ecommerceCloudAuthorityGeneration) failedFields.push('cloudAuthorityGeneration');
+    if (remote.cloudPreparationAuthorized !== true || remote.cloudAuthorityState !== 'cloud_preparing') failedFields.push('cloudPreparationAuthorized');
+    if (remote.draftStatus !== 'prepared' || remote.draftId !== order.id) failedFields.push('draftId');
+    if (remote.conversionStatus !== 'reserved' || remote.conversionOwned !== true
+      || remote.conversionAttemptId !== order.ecommerceConversionAttemptId
+      || remote.reservedSaleId !== order.id) failedFields.push('conversionReservation');
+    if (remote.conversionKey !== `ecommerce:${order.ecommerceOrderId}`) failedFields.push('conversionKey');
+    return failedFields;
+  }
   if (remote.claimOwned !== true) failedFields.push('claimOwned');
   if (remote.claimValid !== true) failedFields.push('claimValid');
   if (remote.draftStatus !== 'prepared') failedFields.push('draftStatus');

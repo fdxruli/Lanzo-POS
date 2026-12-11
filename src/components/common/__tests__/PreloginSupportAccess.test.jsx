@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TELEGRAM_CONTACT_BASE_URL } from '../../../services/support/telegramContact';
+import { TELEGRAM_CONTACT_BASE_URL } from '../../../services/support/telegramContactReference';
 
 const copy = vi.hoisted(() => vi.fn());
 vi.mock('../../../services/support/supportContact', async (importOriginal) => ({

@@ -1,4 +1,4 @@
-import { isCheckoutPendingReview } from '../../services/financial/checkoutAttemptRecovery';
+import { isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview } from '../../services/financial/checkoutAttemptRecovery';
 import { useState } from 'react';
 import { Star, Plus, Check } from 'lucide-react';
 import './OrderTabs.css';
@@ -50,7 +50,8 @@ const OrderTabs = ({
             displayName = `Orden #${shortId}`;
           }
 
-          if (isCheckoutPendingReview(order)) displayName += ' · Cobro pendiente';
+          if (isParkedEcommerceFinancialReview(order)) displayName += ' · Revisión financiera';
+          else if (isCommerciallyParkedCheckout(order)) displayName += ' · Cobro pendiente';
 
           return (
             <button

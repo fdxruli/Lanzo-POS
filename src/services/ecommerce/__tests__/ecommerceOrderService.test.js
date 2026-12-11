@@ -29,6 +29,7 @@ import {
   ecommerceOrderServiceInternals,
   listEcommerceOrders,
   markEcommerceOrderSeen,
+  prepareEcommerceCloudAuthority,
   rejectEcommerceOrder,
   releaseEcommerceOrderPosDraft
 } from '../ecommerceOrderService';
@@ -518,5 +519,53 @@ describe('ecommerceOrderService', () => {
       message: 'No se pudo completar la acción sobre el pedido.'
     });
     expect(JSON.stringify(failed)).not.toContain('secret_table');
+  });
+
+  it('accepts an unbound terminal predecessor only with matching generation proof', async () => {
+    const predecessorGeneration = '22222222-2222-4222-8222-222222222222';
+    const predecessorAttemptId = '33333333-3333-4333-8333-333333333333';
+    mocks.rpc.mockResolvedValue({ data: {
+      success: true, state: 'cloud_preparing', orderId: orderDetail.id,
+      draftId: `ecom-${orderDetail.id}`, generation: '44444444-4444-4444-8444-444444444444',
+      attemptId: '55555555-5555-4555-8555-555555555555',
+      claimToken: '66666666-6666-4666-8666-666666666666', actorKey: 'admin:1',
+      deviceRef: '77777777-7777-4777-8777-777777777777',
+      predecessorGeneration, predecessorAttemptId,
+      predecessorFinancialKey: null, predecessorRequestHash: null, predecessorRequestDigest: null,
+      predecessorTerminalResolution: { kind: 'cloud_closed_before_binding',
+        generation: predecessorGeneration, attemptId: predecessorAttemptId,
+        closedAt: '2026-12-11T10:00:00.000Z' }
+    }, error: null });
+
+    const result = await prepareEcommerceCloudAuthority({ licenseDetails, orderId: orderDetail.id });
+
+    expect(result).toMatchObject({ success: true, predecessorGeneration, predecessorAttemptId,
+      predecessorTerminalResolution: { kind: 'cloud_closed_before_binding' } });
+    expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_prepare_pos_cloud_authority_v1', expect.objectContaining({
+      p_order_id: orderDetail.id, p_license_key: 'license-fixture'
+    }));
+  });
+
+  it('rejects a bound predecessor whose terminal proof does not preserve its K/H and digest', async () => {
+    const predecessorGeneration = '22222222-2222-4222-8222-222222222222';
+    const predecessorAttemptId = '33333333-3333-4333-8333-333333333333';
+    mocks.rpc.mockResolvedValue({ data: {
+      success: true, state: 'cloud_preparing', orderId: orderDetail.id,
+      draftId: `ecom-${orderDetail.id}`, generation: '44444444-4444-4444-8444-444444444444',
+      attemptId: '55555555-5555-4555-8555-555555555555',
+      claimToken: '66666666-6666-4666-8666-666666666666', actorKey: 'admin:1',
+      deviceRef: '77777777-7777-4777-8777-777777777777',
+      predecessorGeneration, predecessorAttemptId,
+      predecessorFinancialKey: `ecommerce:${orderDetail.id}:${predecessorGeneration}`,
+      predecessorRequestHash: `sha256:${'a'.repeat(64)}`, predecessorRequestDigest: 'bad-digest',
+      predecessorTerminalResolution: { kind: 'cloud_closed_without_dispatch',
+        generation: predecessorGeneration, attemptId: predecessorAttemptId,
+        saleId: `ecom-${orderDetail.id}`,
+        financialKey: `ecommerce:${orderDetail.id}:${predecessorGeneration}`,
+        requestHash: `sha256:${'a'.repeat(64)}`, closedAt: '2026-12-11T10:00:00.000Z' }
+    }, error: null });
+
+    await expect(prepareEcommerceCloudAuthority({ licenseDetails, orderId: orderDetail.id }))
+      .resolves.toMatchObject({ success: false, code: 'INVALID_RPC_RESPONSE' });
   });
 });

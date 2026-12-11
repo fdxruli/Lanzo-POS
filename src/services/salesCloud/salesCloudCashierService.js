@@ -4,7 +4,7 @@ import {
   getFinancialIntent,
   getFinancialIntentByIdempotencyKey
 } from '../financial/financialIntentLedger';
-import { isReleasedCheckoutIntent } from '../financial/checkoutAttemptRecovery';
+import { cloudEcommerceFinancialKey, ownsDurableCloudEcommerceCheckout, isReleasedCheckoutIntent } from '../financial/checkoutAttemptRecovery';
 import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
 import Logger from '../Logger';
 import { getStableDeviceId } from '../supabase';
@@ -1206,6 +1206,13 @@ export const salesCloudCashierService = {
       || isCreditLikePaymentMethod(sale?.paymentMethod || sale?.payment_method);
     const createsNewDebt = hasNewCreditBalance({ sale: sale || {}, paymentData, total });
     const inventoryEnabled = isCloudSalesInventoryEnabled(details);
+    const protectedCloudEcommerce = Boolean(restaurantOrder?.ecommerceCloudAuthorityGeneration);
+    if (protectedCloudEcommerce && (!inventoryEnabled || creditSale !== createsNewDebt
+      || !ownsDurableCloudEcommerceCheckout(restaurantOrder, checkoutBinding?.attemptId, actorHandle)
+      || checkoutBinding?.orderId !== sale.id || restaurantOrder.id !== sale.id
+      || !restaurantOrder.ecommercePaymentConfirmedAt || restaurantOrder.ecommerceConversionStatus !== 'processing_sale')) {
+      throw Object.assign(new Error('ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED'), { code: 'ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED' });
+    }
     const directPartial = sale?.metadata?.directPartialInventoryAuthorization || null;
     if (directPartial) {
       if (creditSale || createsNewDebt || !inventoryEnabled
@@ -1220,7 +1227,7 @@ export const salesCloudCashierService = {
       actorHandle.assertCurrent('pos');
     }
 
-    if (createsNewDebt) assertCreditSalesPermission(actorHandle);
+    if (creditSale) assertCreditSalesPermission(actorHandle);
 
     if (!context.online) throw friendlyCloudCashierError(new Error('OFFLINE'));
 
@@ -1236,7 +1243,7 @@ export const salesCloudCashierService = {
       ? mapLocalCreditCheckoutToCloudSale({ sale, processedItems, paymentData, total, inventoryEnabled, productCatalog, batchCatalog })
       : mapLocalCheckoutToCloudSale({ sale, processedItems, paymentData, total, inventoryEnabled, productCatalog, batchCatalog });
 
-    let idempotencyKey = buildCloudSaleIdempotencyKey({
+    let idempotencyKey = (protectedCloudEcommerce ? cloudEcommerceFinancialKey(restaurantOrder) : null) || buildCloudSaleIdempotencyKey({
       sale,
       payload,
       deviceId: context.deviceId
@@ -1287,7 +1294,7 @@ export const salesCloudCashierService = {
         };
       }
 
-      const createSale = creditSale
+      const createSale = protectedCloudEcommerce ? salesCloudRepository.createProtectedCloudEcommerceSale : creditSale
         ? salesCloudRepository.createCloudCreditSale
         : (inventoryEnabled ? salesCloudRepository.createCloudCashierInventorySale : salesCloudRepository.createCloudCashierSale);
 
@@ -1298,13 +1305,16 @@ export const salesCloudCashierService = {
         }
       }
       actorHandle.assertCurrent('pos');
-      if (createsNewDebt) assertCreditSalesPermission(actorHandle);
+      if (creditSale) assertCreditSalesPermission(actorHandle);
       checkoutAttemptId = markCheckoutFinancialDispatch({ orderId: sale.id, handle: actorHandle });
       const response = await createSale.call(salesCloudRepository, {
         licenseKey: context.licenseKey,
         ...payload,
         cashSessionId: paymentData.cashSessionId || paymentData.cash_session_id || null,
         customerId: payload.customerId || paymentData.customerId || sale?.customerId || null,
+        operationType: protectedCloudEcommerce
+          ? (creditSale ? 'sale.credit' : 'sale.cashier_inventory')
+          : undefined,
         restaurantSettlement,
         idempotencyKey,
         actorHandle,
@@ -1357,7 +1367,8 @@ export const salesCloudCashierService = {
       const mapped = friendlyCloudCashierError(error);
       if (error.isFinancialOperationAmbiguous) Object.assign(mapped, {
         isFinancialOperationAmbiguous: true, financialIntentId: error.financialIntentId,
-        financialIdempotencyKey: error.financialIdempotencyKey, financialStatus: error.financialStatus
+        financialIdempotencyKey: error.financialIdempotencyKey, financialStatus: error.financialStatus,
+        financialResponseValidated: error.financialResponseValidated === true
       });
       throw mapped;
     }

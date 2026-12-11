@@ -80,6 +80,12 @@ vi.mock('../../../services/ecommerce/ecommercePosConversionService', () => ({
   updateEcommerceConversionState: (...args) => mocks.updateConversion(...args)
 }));
 
+vi.mock('../../../services/ecommerce/ecommercePosConversionState', () => ({
+  getEcommerceActorIdentity: vi.fn(() => 'admin:device'),
+  getEcommerceClaimIdentity: vi.fn(() => 'claim-1'),
+  updateEcommerceConversionState: (...args) => mocks.updateConversion(...args)
+}));
+
 vi.mock('../../../services/ecommerce/ecommercePosDraftService', () => ({
   canPrepareEcommercePosDraft: vi.fn(() => true),
   getEcommercePosContextIdentity: vi.fn(() => 'context-1')
@@ -94,10 +100,8 @@ import { ECOMMERCE_CONVERSION_STATUS } from '../../../services/ecommerce/ecommer
 import { ecommercePosActiveOrderGuardsInternals } from '../../../services/ecommerce/installEcommercePosActiveOrderGuards';
 import { localTenantAccessController } from '../../../services/tenant/localTenantPolicy';
 import { ecommerceCheckoutInitiationSingleFlightInternals } from '../ecommerceCheckoutInitiationSingleFlight';
-import {
-  ecommercePosCheckoutGateInternals,
-  useEcommercePosCheckoutGate
-} from '../useEcommercePosCheckoutGate';
+import { ecommercePosCheckoutGateInternals } from '../useEcommercePosCheckoutGateRuntime';
+import { useEcommercePosCheckoutGate } from '../useEcommercePosCheckoutGate';
 import { useEcommercePosCheckoutSingleFlight } from '../useEcommercePosCheckoutSingleFlight';
 
 const createDeferred = () => {

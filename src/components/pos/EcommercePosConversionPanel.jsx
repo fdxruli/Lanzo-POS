@@ -12,6 +12,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { getEcommerceCheckoutInitiation } from '../../hooks/pos/ecommerceCheckoutInitiationSingleFlight';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
+import { isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, preferredCommercialOrderId } from '../../services/financial/checkoutAttemptRecovery';
 import {
   ECOMMERCE_CONVERSION_STATUS,
   ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION
@@ -26,6 +27,7 @@ import {
   getEcommerceActorIdentity,
   getEcommerceClaimIdentity,
   getEcommercePosConversionRemoteState,
+  inspectEcommercePosOrderFinancialState,
   recoverEcommercePosConversion,
   retryEcommerceConversionConfirmation,
   updateEcommerceConversionState
@@ -65,6 +67,8 @@ const hasPaymentModalOwnership = (order = {}, orderId = null, paymentModalOwner 
 
 const getRemoteVerificationScope = (order = {}) => ({
   orderId: order.id || null,
+  cloudGeneration: order.ecommerceCloudAuthorityGeneration || null,
+  cloudState: order.ecommerceCloudAuthorityState || null,
   ecommerceOrderId: order.ecommerceOrderId || null,
   ecommerceLicenseIdentity: order.ecommerceLicenseIdentity || null,
   claimIdentity: getEcommerceClaimIdentity(order),
@@ -99,11 +103,18 @@ const sameRemoteVerificationScope = (expected, order = {}) => {
   return Object.keys(expected).every((key) => Object.is(expected[key], current[key]));
 };
 
+const cloudRemoteFields = (order = {}) => ({
+  cloudAuthorityGeneration: order?.ecommerceRemoteCloudAuthorityGeneration,
+  cloudAuthorityState: order?.ecommerceRemoteCloudAuthorityState,
+  cloudPreparationAuthorized: order?.ecommerceRemoteCloudPreparationAuthorized === true
+});
+
 const isSameOwnedRemoteReservation = (order = {}) => {
   const authority = getEcommerceCheckoutAuthority({
     order,
     remote: {
       success: hasVerifiedRemoteState(order),
+      ...cloudRemoteFields(order),
       claimOwned: order.ecommerceRemoteClaimOwned,
       claimValid: order.ecommerceRemoteClaimValid,
       draftStatus: order.ecommerceRemoteDraftStatus,
@@ -158,17 +169,47 @@ const getOperationalStatusCopy = (order = {}) => (
 const hasVerifiedRemoteState = (order = {}) => Boolean(order.ecommerceRemoteStateVerifiedAt);
 
 const hasLostRemoteClaim = (order = {}) => {
+  if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) return false;
+  if (order.ecommerceCloudAuthorityGeneration) return false;
   if (!hasVerifiedRemoteState(order)) return false;
   if (['none', 'released'].includes(order.ecommerceRemoteDraftStatus)) return true;
   return order.ecommerceRemoteClaimOwned === false || order.ecommerceRemoteClaimValid === false;
+};
+
+const getRemoteClaimLossMessage = (order = {}) => {
+  if (order.ecommerceRemoteDraftStatus === 'released') {
+    return 'El pedido aparece liberado en la bandeja. Eso solo describe la reserva ecommerce; verifica la evidencia financiera antes de prepararlo otra vez.';
+  }
+  if (order.ecommerceRemoteDraftStatus === 'none') {
+    return 'El servidor confirma que no hay un claim POS vigente. Esto no verifica qué ocurrió con FIN01; conserva la revisión antes de preparar o cobrar otra vez.';
+  }
+  const expiresAt = Date.parse(order.ecommerceRemoteClaimExpiresAt || '');
+  if (order.ecommerceRemoteClaimValid === false && Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+    return 'La reserva ecommerce venció. El vencimiento no demuestra que el cobro haya tenido rollback; protege la revisión antes de intentar otro cobro.';
+  }
+  return 'Este dispositivo no acredita una reserva ecommerce vigente. Eso no confirma que se liberó el pedido ni que no exista un efecto financiero.';
+};
+
+const getRemoteClaimLossHeading = (order = {}) => {
+  if (order.ecommerceRemoteDraftStatus === 'released') return 'Reserva ecommerce liberada';
+  if (order.ecommerceRemoteDraftStatus === 'none') return 'Sin claim POS vigente';
+  const expiresAt = Date.parse(order.ecommerceRemoteClaimExpiresAt || '');
+  if (order.ecommerceRemoteClaimValid === false && Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+    return 'Reserva ecommerce vencida';
+  }
+  return 'Reserva vencida o no verificada';
 };
 
 const getDraftExitState = ({
   order = {},
   isBusy = false,
   isCheckingRemote = false,
-  isConfirmationPending = false
+  isConfirmationPending = false,
+  isPaymentModalOpen = false
 } = {}) => {
+  if (order.ecommerceCloudAuthorityGeneration) return { claimLost: false, financialReviewProtected: false, canProtectReview: false, canRelease: false };
+  const financialReviewProtected = isParkedEcommerceFinancialReview(order)
+    || isPendingEcommerceFinancialReviewFence(order);
   const claimLost = hasLostRemoteClaim(order);
   const hasCreatedSale = Boolean(
     order.ecommerceRemoteConvertedSaleId
@@ -188,10 +229,11 @@ const getDraftExitState = ({
     || checkoutOwned
     || prepaymentNeedsReconciliation
   );
-
   return {
     claimLost,
-    canRemoveLocal: claimLost && !actionBlocked,
+    financialReviewProtected,
+    canProtectReview: claimLost && !financialReviewProtected && !isBusy
+      && !isCheckingRemote && !isConfirmationPending && !hasCreatedSale && !isPaymentModalOpen,
     canRelease: Boolean(
       !claimLost
       && !actionBlocked
@@ -209,13 +251,27 @@ const getBlockedMessage = (order = {}, {
   ownsPaymentModal = false
 } = {}) => {
   if (hasLostRemoteClaim(order)) {
-    return 'Este pedido fue liberado desde otro dispositivo. Retira la copia local para continuar usando el Punto de Venta.';
+    return getRemoteClaimLossMessage(order);
+  }
+  if (isParkedEcommerceFinancialReview(order)) {
+    return 'El resultado financiero histórico sigue siendo desconocido. El pedido está protegido; no vuelvas a cobrarlo.';
+  }
+  if (isPendingEcommerceFinancialReviewFence(order)) {
+    return 'La protección financiera de este pedido aún se está verificando. El bloqueo local durable impide iniciar otro cobro en este dispositivo.';
   }
   if (order.ecommerceInventoryStatus !== 'ready') {
     return order.ecommerceInventoryError?.message || 'Resuelve el inventario antes de cobrar.';
   }
   if (order.ecommerceCheckoutGateCode === ECOMMERCE_REMOTE_CONTRACT_PENDING) {
     return 'El cobro seguirá bloqueado hasta aplicar y validar el contrato remoto de conversión.';
+  }
+  if (order.ecommerceCloudAuthorityGeneration) {
+    if (order.ecommercePaymentConfirmedAt) return 'El intento financiero permanece protegido. Verifica FIN01 sin volver a cobrar.';
+    if (isCheckingRemote) return 'Comprobando autoridad Cloud…';
+    if (order.ecommerceRemoteCloudPreparationAuthorized === true
+      && order.ecommerceRemoteCloudAuthorityGeneration === order.ecommerceCloudAuthorityGeneration
+      && order.ecommerceRemoteCloudAuthorityState === 'cloud_preparing') return null;
+    return 'No se ha acreditado la preparación Cloud original. El pedido permanece protegido.';
   }
   if (order.ecommerceRemoteConversionStatus === 'reserved') {
     const localAttempt = order.ecommerceConversionAttemptId;
@@ -260,6 +316,7 @@ const getBlockedMessage = (order = {}, {
       order,
       remote: {
         success: true,
+        ...cloudRemoteFields(order),
         claimOwned: order.ecommerceRemoteClaimOwned,
         claimValid: order.ecommerceRemoteClaimValid,
         draftStatus: order.ecommerceRemoteDraftStatus,
@@ -292,6 +349,8 @@ export default function EcommercePosConversionPanel({
   const [isCheckingRemote, setIsCheckingRemote] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [draftAction, setDraftAction] = useState(null);
+  const [parkingEligibility, setParkingEligibility] = useState(null);
+  const [financialInspection, setFinancialInspection] = useState(null);
   const checkSequenceRef = useRef(0);
   const orderId = order?.id || null;
 
@@ -309,6 +368,7 @@ export default function EcommercePosConversionPanel({
     order,
     remote: {
       success: hasVerifiedRemoteState(order),
+      ...cloudRemoteFields(order),
       claimOwned: order?.ecommerceRemoteClaimOwned,
       claimValid: order?.ecommerceRemoteClaimValid,
       draftStatus: order?.ecommerceRemoteDraftStatus,
@@ -336,13 +396,52 @@ export default function EcommercePosConversionPanel({
     && !ownsPaymentModal
   );
   const requiresFinancialVerification = Boolean(
-    !isConfirmationPending
-    && (conversionStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
+    !isParkedEcommerceFinancialReview(order)
+    && !isConfirmationPending
+    && ((order?.ecommerceCloudAuthorityGeneration && order?.ecommercePaymentConfirmedAt)
+      || conversionStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
       || (conversionStatus === ECOMMERCE_CONVERSION_STATUS.ERROR
         && (order?.ecommerceConversionRecoveryFromStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
           || order?.ecommerceConversionError?.code?.startsWith('ECOMMERCE_FINANCIAL_')
           || order?.ecommerceConversionError?.code === ECOMMERCE_SALE_VERIFICATION_PENDING)))
   );
+
+  const parkingAttempt = order?.checkoutAttemptId;
+  const parkingCandidate = Boolean(order?.ecommerceCloudAuthorityGeneration && order?.ecommercePaymentConfirmedAt
+    && parkingAttempt && requiresFinancialVerification && !isParkedCloudEcommerceReview(order)
+    && !ownsPaymentModal && !hasLiveInitiation && !isRetrying && !isCheckingRemote);
+  useEffect(() => {
+    let cancelled = false;
+    setFinancialInspection(null);
+    setParkingEligibility(null);
+    if (parkingCandidate) {
+      void import('../../services/ecommerce/ecommerceCloudReviewParking').then(({ reviewCloudEcommerceParking }) => reviewCloudEcommerceParking({ orderId, attemptId: parkingAttempt })).catch(() => ({ success: false })).then(result => {
+        if (!cancelled) setParkingEligibility({ ...result, orderId, attemptId: parkingAttempt });
+      });
+    }
+    return () => { cancelled = true; };
+  }, [parkingCandidate, orderId, parkingAttempt, conversionStatus]);
+
+  useEffect(() => {
+    setFinancialInspection(null);
+  }, [orderId, order?.ecommerceFinancialReviewGeneration]);
+
+  const handleParkReview = async () => {
+    if (!parkingCandidate || draftAction || !parkingEligibility?.success
+      || parkingEligibility.orderId !== orderId || parkingEligibility.attemptId !== parkingAttempt) return;
+    setDraftAction('park_review');
+    try {
+      const { reviewCloudEcommerceParking } = await import('../../services/ecommerce/ecommerceCloudReviewParking');
+      const result = await reviewCloudEcommerceParking({ orderId, attemptId: parkingAttempt, inspectOnly: false });
+      if (!result.success) {
+        setParkingEligibility(null);
+        showMessageModal('No se pudo acreditar el apartamiento. El pedido sigue protegido (' + result.code + ').', null, { type: 'warning' });
+      }
+    } catch {
+      setParkingEligibility(null);
+      showMessageModal('No se pudo verificar el apartamiento. El pedido sigue protegido.', null, { type: 'warning' });
+    } finally { setDraftAction(null); }
+  };
 
   const verifyRemoteState = useCallback(async () => {
     if (!orderId) return null;
@@ -370,6 +469,20 @@ export default function EcommercePosConversionPanel({
       return { ...result, stale: true };
     }
 
+    if (result.success === true && result.financialReview) {
+      const { restoreProtectedEcommerceFinancialReview } = await import('../../services/ecommerce/ecommerceHistoricalReviewProtection');
+      const restored = await restoreProtectedEcommerceFinancialReview({ orderId, financialReview: result.financialReview });
+      if (!restored.success) {
+        updateEcommerceConversionState(orderId, latestOrder.ecommerceConversionStatus, {
+          ecommerceCheckoutGateStatus: 'blocked',
+          ecommerceCheckoutGateCode: restored.code || 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+          ecommerceCheckoutGateMessage: 'El servidor conserva una revisión financiera incierta. No se iniciará otro cobro.'
+        });
+      }
+      setIsCheckingRemote(false);
+      return { ...result, historicalReviewRestored: restored.success === true, restorationCode: restored.code || null };
+    }
+
     if (result.success === false) {
       const diagnostic = buildEcommerceCheckoutDiagnostic({
         phase: 'panel_remote_verification', order: latestOrder, remote: result,
@@ -377,10 +490,16 @@ export default function EcommercePosConversionPanel({
       });
       updateEcommerceConversionState(orderId, latestOrder.ecommerceConversionStatus, {
         ecommerceRemoteContractVersion: result.remoteContractVersion || 0,
+        ...(latestOrder.ecommerceCloudAuthorityGeneration ? {
+          ecommerceRemoteCloudAuthorityGeneration: null,
+          ecommerceRemoteCloudAuthorityState: null,
+          ecommerceRemoteCloudPreparationAuthorized: false
+        } : {}),
         ecommerceRemoteDraftStatus: null,
         ecommerceRemoteStateVerifiedAt: null,
         ecommerceRemoteClaimOwned: false,
         ecommerceRemoteClaimValid: false,
+        ecommerceRemoteClaimExpiresAt: null,
         ecommerceRemoteConversionStatus: 'unknown',
         ecommerceRemoteConversionKey: null,
         ecommerceRemoteResponseCode: result.code || null,
@@ -405,11 +524,17 @@ export default function EcommercePosConversionPanel({
     });
     updateEcommerceConversionState(orderId, latestOrder.ecommerceConversionStatus, {
       ecommerceRemoteContractVersion: result.remoteContractVersion || 0,
+      ...(latestOrder.ecommerceCloudAuthorityGeneration ? {
+        ecommerceRemoteCloudAuthorityGeneration: result.cloudAuthorityGeneration || null,
+        ecommerceRemoteCloudAuthorityState: result.cloudAuthorityState || null,
+        ecommerceRemoteCloudPreparationAuthorized: result.cloudPreparationAuthorized === true
+      } : {}),
       ecommerceRemoteOrderStatus: result.orderStatus || null,
       ecommerceRemoteDraftStatus: result.draftStatus || null,
       ecommerceRemoteStateVerifiedAt: new Date().toISOString(),
       ecommerceRemoteClaimOwned: result.claimOwned === true,
       ecommerceRemoteClaimValid: result.claimValid === true,
+      ecommerceRemoteClaimExpiresAt: result.claimExpiresAt || null,
       ecommerceRemoteConversionStatus: result.conversionStatus || 'idle',
       ecommerceRemoteConversionOwned: result.conversionOwned === true,
       ecommerceRemoteConversionAttemptId: result.conversionAttemptId || null,
@@ -442,16 +567,31 @@ export default function EcommercePosConversionPanel({
     const recoverAndVerify = async () => {
       const liveOrder = useActiveOrders.getState().activeOrders.get(orderId);
       if (!liveOrder || liveOrder.origin !== 'ecommerce') return;
+      if (isParkedEcommerceFinancialReview(liveOrder)) return;
 
       // Recovery is for interrupted attempts. Running it while the payment modal
       // still owns the checkout can cancel the reservation that checkout needs.
       if (isPaymentModalOpen || getEcommerceCheckoutInitiation(orderId)) return;
 
-      await recoverEcommercePosConversion({ orderId });
+      // Read the tenant-scoped review before legacy recovery can make a
+      // transition. A remotely protected historical order is read-only.
+      const preflight = await verifyRemoteState();
+      if (!active) return;
+      if (preflight?.financialReview || isParkedEcommerceFinancialReview(
+        useActiveOrders.getState().activeOrders.get(orderId)
+      )) return;
+
+      const orderBeforeRecovery = useActiveOrders.getState().activeOrders.get(orderId);
+      const statusBeforeRecovery = orderBeforeRecovery?.ecommerceConversionStatus || ECOMMERCE_CONVERSION_STATUS.IDLE;
+      const recovery = await recoverEcommercePosConversion({ orderId });
       if (!active) return;
 
       const latestOrder = useActiveOrders.getState().activeOrders.get(orderId);
       const latestStatus = latestOrder?.ecommerceConversionStatus || ECOMMERCE_CONVERSION_STATUS.IDLE;
+      // The first remote read is required before recovery so a historical
+      // server hold cannot be missed. A second read is useful only when
+      // recovery actually changed the order's state.
+      if (recovery?.changed !== true && latestStatus === statusBeforeRecovery) return;
       if (
         latestOrder
         && latestOrder.ecommerceInventoryStatus === 'ready'
@@ -477,6 +617,7 @@ export default function EcommercePosConversionPanel({
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const liveOrder = useActiveOrders.getState().activeOrders.get(orderId);
       if (!liveOrder || liveOrder.origin !== 'ecommerce') return;
+      if (isParkedEcommerceFinancialReview(liveOrder)) return;
       if (isPaymentModalOpen || getEcommerceCheckoutInitiation(orderId)) return;
       void verifyRemoteState();
     };
@@ -491,11 +632,18 @@ export default function EcommercePosConversionPanel({
 
   const checkoutEnabled = useMemo(() => (
     order?.ecommerceDraftStatus === 'prepared'
+    && !isParkedEcommerceFinancialReview(order)
     && order?.ecommerceInventoryStatus === 'ready'
     && order?.ecommerceRemoteContractVersion >= ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION
-    && order?.ecommerceRemoteClaimOwned === true
-    && order?.ecommerceRemoteClaimValid === true
-    && order?.ecommerceRemoteConversionStatus === 'idle'
+    && (order?.ecommerceCloudAuthorityGeneration
+      ? order.ecommerceRemoteCloudPreparationAuthorized === true
+        && order.ecommerceRemoteCloudAuthorityGeneration === order.ecommerceCloudAuthorityGeneration
+        && order.ecommerceRemoteCloudAuthorityState === 'cloud_preparing'
+        && !order.ecommercePaymentConfirmedAt
+        && order.isLockedForCheckout !== true
+      : order?.ecommerceRemoteClaimOwned === true
+        && order?.ecommerceRemoteClaimValid === true
+        && order?.ecommerceRemoteConversionStatus === 'idle')
     && !order?.ecommerceRemoteConvertedSaleId
     && !order?.ecommerceConvertedSaleId
     && !isConfirmationPending
@@ -507,15 +655,18 @@ export default function EcommercePosConversionPanel({
     order,
     isBusy,
     isCheckingRemote,
-    isConfirmationPending
-  }), [isBusy, isCheckingRemote, isConfirmationPending, order]);
+    isConfirmationPending,
+    isPaymentModalOpen
+  }), [isBusy, isCheckingRemote, isConfirmationPending, isPaymentModalOpen, order]);
   const blockedMessage = getBlockedMessage(order, {
     isCheckingRemote,
     isAcquisitionInProgress: isStarting,
     ownsPaymentModal
   });
   const panelHeading = draftExitState.claimLost
-    ? 'Liberado en otro dispositivo'
+    ? getRemoteClaimLossHeading(order)
+    : (draftExitState.financialReviewProtected
+      ? 'Revisión histórica protegida'
     : (ownsPaymentModal
       ? 'Cobro en curso'
       : (isStarting
@@ -528,7 +679,7 @@ export default function EcommercePosConversionPanel({
               ? 'Comprobando propiedad…'
               : (canResumePrepayment
                 ? 'Reanudar cobro'
-                : (checkoutEnabled ? 'Listo para cobrar' : 'Revisión necesaria')))))));
+                : (checkoutEnabled ? 'Listo para cobrar' : 'Revisión necesaria'))))))));
 
   const handleRetryConfirmation = async () => {
     if (isRetrying || !orderId) return;
@@ -541,7 +692,17 @@ export default function EcommercePosConversionPanel({
   };
 
   const handleRecoverFinancialAttempt = async () => {
-    if (isRetrying || !orderId) return;
+    if (isRetrying || !orderId || isParkedEcommerceFinancialReview(order)) return;
+    const confirmed = await showConfirmModal(
+      'Primero se consultará el recibo original. Solo si la intención sigue en PREPARED, no tuvo intentos de despacho y FIN01 responde NOT_FOUND, se reanudará el mismo pedido con su clave y solicitud originales.',
+      {
+        title: 'Verificar o recuperar FIN01',
+        type: 'warning',
+        confirmButtonText: 'Verificar intento original',
+        cancelButtonText: 'Volver'
+      }
+    );
+    if (!confirmed) return;
     setIsRetrying(true);
     try {
       const result = await recoverEcommercePosConversion({
@@ -554,6 +715,96 @@ export default function EcommercePosConversionPanel({
     } finally {
       setIsRetrying(false);
     }
+  };
+
+  const handleProtectHistoricalReview = async () => {
+    if (!draftExitState.canProtectReview || isPaymentModalOpen || draftAction || !orderId) return;
+    const confirmed = await showConfirmModal(
+      'El resultado financiero no está confirmado. Esta acción protegerá el pedido sin liberar su reserva ni iniciar o resolver una venta. Después podrás continuar en un carrito independiente.',
+      {
+        title: 'Dejar pendiente y continuar vendiendo',
+        type: 'warning',
+        confirmButtonText: 'Proteger y continuar',
+        cancelButtonText: 'Volver'
+      }
+    );
+    if (!confirmed) return;
+
+    setDraftAction('protect_review');
+    try {
+      const { protectHistoricalEcommerceFinancialReview } = await import('../../services/ecommerce/ecommerceHistoricalReviewProtection');
+      const result = await protectHistoricalEcommerceFinancialReview({ orderId });
+      if (result.protected === true) {
+        showMessageModal('El servidor protegió la revisión, pero falta persistir la protección local. No continúes este pedido ni repitas el cobro; restaura la protección desde este terminal autorizado.', null, { type: 'warning' });
+        return;
+      }
+      if (!result.success) {
+        const suffix = result.code ? ` (${result.code})` : '';
+        showMessageModal(`No se pudo proteger la revisión. El pedido permanece bloqueado mientras se verifica el estado${suffix}.`, null, { type: 'warning' });
+        return;
+      }
+      showMessageModal('Revisión protegida con resultado financiero desconocido. No se liberó la reserva ni se inició otro cobro. Ya puedes continuar en el carrito comercial independiente.', null, { type: 'success' });
+    } finally {
+      setDraftAction(null);
+    }
+  };
+
+  const handleInspectHistoricalReview = async () => {
+    if (!draftExitState.financialReviewProtected || draftAction || !orderId) return;
+    setDraftAction('inspect_review');
+    setFinancialInspection(null);
+    try {
+      const activeOrder = useActiveOrders.getState().activeOrders.get(orderId);
+      if (!activeOrder || !isParkedEcommerceFinancialReview(activeOrder)) return;
+      const result = await inspectEcommercePosOrderFinancialState({
+        order: {
+          id: activeOrder.ecommerceOrderId,
+          posDraft: {
+            draftId: activeOrder.id,
+            claimToken: activeOrder.ecommerceClaimToken
+          }
+        },
+        licenseDetails
+      });
+      setFinancialInspection(result);
+    } catch {
+      setFinancialInspection({
+        classification: 'indeterminate',
+        message: 'No se pudo consultar FIN01. El pedido permanece protegido y no se iniciará otro cobro.'
+      });
+    } finally {
+      setDraftAction(null);
+    }
+  };
+
+  const handleRepairHistoricalReview = async () => {
+    if (!draftExitState.financialReviewProtected
+      || order.ecommerceFinancialReviewPersistencePending !== true
+      || draftAction || !orderId) return;
+    setDraftAction('persist_review');
+    try {
+      const { protectHistoricalEcommerceFinancialReview } = await import('../../services/ecommerce/ecommerceHistoricalReviewProtection');
+      const result = await protectHistoricalEcommerceFinancialReview({ orderId });
+      if (!result.success) {
+        showMessageModal('No se confirmó la protección financiera en el servidor. Este dispositivo conserva la valla local durable para impedir otro cobro en este pedido; vuelve a intentar la verificación. Las ventas independientes siguen disponibles.', null, { type: 'warning' });
+        return;
+      }
+      showMessageModal('La protección financiera incierta quedó guardada localmente. Puedes continuar en otra orden comercial.', null, { type: 'success' });
+    } finally {
+      setDraftAction(null);
+    }
+  };
+
+  const handleContinueCommercially = () => {
+    const state = useActiveOrders.getState();
+    const commercialOrderId = preferredCommercialOrderId(state.activeOrders);
+    if (commercialOrderId) {
+      state.switchOrder(commercialOrderId);
+    } else if (!state.createOrder()) {
+      showMessageModal('No hay espacio para otra orden comercial. Termina la orden activa sin modificar esta revisión protegida.', null, { type: 'warning' });
+      return;
+    }
+    navigate('/pos');
   };
 
   const handleReleaseDraft = async () => {
@@ -590,7 +841,12 @@ export default function EcommercePosConversionPanel({
           )
         ) {
           showMessageModal(
-            'El pedido ya fue liberado desde otro dispositivo. Retira la copia local para continuar.',
+            getRemoteClaimLossMessage({
+              ...liveOrder,
+              ecommerceRemoteDraftStatus: refreshed.draftStatus || null,
+              ecommerceRemoteClaimValid: refreshed.claimValid === true,
+              ecommerceRemoteClaimExpiresAt: refreshed.claimExpiresAt || null
+            }),
             null,
             { type: 'warning' }
           );
@@ -607,38 +863,6 @@ export default function EcommercePosConversionPanel({
     }
   };
 
-  const handleRemoveLocalDraft = async () => {
-    if (!draftExitState.canRemoveLocal || draftAction || !orderId) return;
-    const confirmed = await showConfirmModal(
-      'La reserva ya fue liberada en otro dispositivo. Esta acción solo retirará la copia local y no cambiará el pedido online.',
-      {
-        title: 'Retirar copia local',
-        type: 'warning',
-        confirmButtonText: 'Retirar de este dispositivo',
-        cancelButtonText: 'Volver'
-      }
-    );
-    if (!confirmed) return;
-
-    setDraftAction('remove');
-    try {
-      const result = useActiveOrders.getState().removeEcommerceDraftLocal(orderId);
-      if (result?.success === false) {
-        showMessageModal('No se pudo retirar la copia local del pedido.', null, { type: 'error' });
-        return;
-      }
-
-      onDraftRemoved?.();
-      showMessageModal(
-        'Copia local retirada. El pedido sigue disponible en la bandeja para prepararlo nuevamente.',
-        null,
-        { type: 'success' }
-      );
-    } finally {
-      setDraftAction(null);
-    }
-  };
-
   if (!order || order.origin !== 'ecommerce') return null;
 
   return (
@@ -648,14 +872,14 @@ export default function EcommercePosConversionPanel({
           <span>Estado del cobro</span>
           <strong>
             {draftExitState.claimLost
-              ? 'Liberado en otro dispositivo'
+              ? getRemoteClaimLossHeading(order)
               : panelHeading}
           </strong>
         </summary>
         <div className="ecommerce-conversion-panel__status-grid">
           <div>
             <span className="ecommerce-conversion-panel__label">Pedido</span>
-            <strong>{draftExitState.claimLost ? 'Copia local' : 'Preparado'}</strong>
+            <strong>{draftExitState.financialReviewProtected ? 'Revisión protegida' : draftExitState.claimLost ? 'Copia local' : 'Preparado'}</strong>
           </div>
           <div>
             <span className="ecommerce-conversion-panel__label">Inventario</span>
@@ -672,7 +896,7 @@ export default function EcommercePosConversionPanel({
         </div>
       </details>
 
-      {blockedMessage && !isConfirmationPending && !draftExitState.claimLost && (
+      {blockedMessage && !isConfirmationPending && !draftExitState.claimLost && !draftExitState.financialReviewProtected && (
         <p className="ecommerce-conversion-panel__message" role="status">
           <ShieldAlert size={17} aria-hidden="true" />
           <span>{blockedMessage}</span>
@@ -683,22 +907,22 @@ export default function EcommercePosConversionPanel({
         <div className="ecommerce-conversion-panel__stale" role="alert">
           <p>
             <ShieldAlert size={18} aria-hidden="true" />
-            <span>
-              Este pedido fue liberado desde otro dispositivo. La copia que ves ya no puede cobrarse ni liberar la reserva remota.
-            </span>
+            <span>{getRemoteClaimLossMessage(order)}</span>
           </p>
           <div className="ecommerce-conversion-panel__actions">
-            <button
-              type="button"
-              className="ecommerce-conversion-panel__button ecommerce-conversion-panel__button--danger"
-              onClick={handleRemoveLocalDraft}
-              disabled={!draftExitState.canRemoveLocal || Boolean(draftAction)}
-            >
-              {draftAction === 'remove'
-                ? <LoaderCircle className="ecommerce-conversion-panel__spinner" size={18} aria-hidden="true" />
-                : <XCircle size={18} aria-hidden="true" />}
-              <span>{draftAction === 'remove' ? 'Retirando…' : 'Retirar de este dispositivo'}</span>
-            </button>
+            {draftExitState.canProtectReview && (
+              <button
+                type="button"
+                className="ecommerce-conversion-panel__button ecommerce-conversion-panel__button--primary"
+                onClick={handleProtectHistoricalReview}
+                disabled={Boolean(draftAction)}
+              >
+                {draftAction === 'protect_review'
+                  ? <LoaderCircle className="ecommerce-conversion-panel__spinner" size={18} aria-hidden="true" />
+                  : <ShieldAlert size={18} aria-hidden="true" />}
+                <span>{draftAction === 'protect_review' ? 'Protegiendo…' : 'Dejar pendiente y continuar vendiendo'}</span>
+              </button>
+            )}
             <button
               type="button"
               className="ecommerce-conversion-panel__button"
@@ -708,6 +932,55 @@ export default function EcommercePosConversionPanel({
               <RefreshCw size={18} aria-hidden="true" />
               <span>Ver pedido en bandeja</span>
             </button>
+          </div>
+        </div>
+      ) : draftExitState.financialReviewProtected ? (
+        <div className="ecommerce-conversion-panel__pending" role="status">
+          <p>
+            <ShieldAlert size={18} aria-hidden="true" />
+            <span>{isPendingEcommerceFinancialReviewFence(order)
+              ? 'La revisión está apartada mientras se confirma su protección financiera. El bloqueo local durable impide otro cobro de este pedido; puedes continuar en una venta independiente.'
+              : order.ecommerceFinancialReviewPersistencePending === true
+                ? 'El servidor protegió la revisión, pero la copia local aún no quedó confirmada. El pedido conserva su valla local y sigue apartado.'
+                : 'Resultado financiero desconocido. La revisión permanece protegida y apartada; no se liberó ninguna reserva ni se habilitará otro cobro.'}</span>
+          </p>
+          <div className="ecommerce-conversion-panel__actions">
+            {order.ecommerceFinancialReviewPersistencePending === true && (
+              <button
+                type="button"
+                className="ecommerce-conversion-panel__button ecommerce-conversion-panel__button--primary"
+                onClick={handleRepairHistoricalReview}
+                disabled={Boolean(draftAction)}
+              >
+                {draftAction === 'persist_review'
+                  ? <LoaderCircle className="ecommerce-conversion-panel__spinner" size={18} aria-hidden="true" />
+                  : <RefreshCw size={18} aria-hidden="true" />}
+                <span>{draftAction === 'persist_review' ? 'Verificando protección…' : isPendingEcommerceFinancialReviewFence(order)
+                  ? 'Reintentar protección financiera' : 'Reintentar guardado local'}</span>
+              </button>
+            )}
+            {isParkedEcommerceFinancialReview(order) && <button
+              type="button"
+              className="ecommerce-conversion-panel__button ecommerce-conversion-panel__button--primary"
+              onClick={handleInspectHistoricalReview}
+              disabled={Boolean(draftAction)}
+            >
+              {draftAction === 'inspect_review'
+                ? <LoaderCircle className="ecommerce-conversion-panel__spinner" size={18} aria-hidden="true" />
+                : <RefreshCw size={18} aria-hidden="true" />}
+              <span>{draftAction === 'inspect_review' ? 'Consultando FIN01…' : 'Consultar estado financiero'}</span>
+            </button>}
+            <button type="button" className="ecommerce-conversion-panel__button" onClick={handleContinueCommercially}>
+              Continuar en carrito comercial
+            </button>
+            {financialInspection && (
+              <p className="ecommerce-conversion-panel__message" role="status">
+                <ShieldAlert size={17} aria-hidden="true" />
+                <span>
+                  <strong>{financialInspection.classification || 'indeterminate'}:</strong> {financialInspection.message} La consulta fue de solo lectura; la revisión no se resolvió ni se modificó.
+                </span>
+              </p>
+            )}
           </div>
         </div>
       ) : isConfirmationPending ? (
@@ -794,6 +1067,13 @@ export default function EcommercePosConversionPanel({
                 : <RefreshCw size={18} aria-hidden="true" />}
               <span>{isRetrying ? 'Verificando FIN01…' : 'Verificar o recuperar FIN01'}</span>
             </button>
+            {parkingCandidate && parkingEligibility?.success && parkingEligibility.orderId === orderId
+              && parkingEligibility.attemptId === parkingAttempt && (
+                <button type="button" className="ecommerce-conversion-panel__button" onClick={handleParkReview} disabled={Boolean(draftAction)}>
+                  Dejar pendiente y continuar vendiendo
+                </button>
+            )}
+            {isParkedCloudEcommerceReview(order) && <span>Revisión apartada: el pedido sigue protegido. No repitas el cobro.</span>}
           </div>
         </div>
       ) : ownsPaymentModal ? (
@@ -817,7 +1097,9 @@ export default function EcommercePosConversionPanel({
             <span>
               {isStarting
                 ? 'Iniciando cobro…'
-                : (isBusy || isCheckingRemote ? STATUS_COPY[conversionStatus] || 'Comprobando…' : 'Cobrar pedido')}
+                : (isBusy
+                  ? STATUS_COPY[conversionStatus] || 'Cobro en curso…'
+                  : (isCheckingRemote ? 'Verificando…' : 'Cobrar pedido'))}
             </span>
           </button>
           {draftExitState.canRelease && (

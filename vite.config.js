@@ -17,9 +17,8 @@ const ADMIN_LOCAL_OFFLINE_GLOB_PATTERNS = Object.freeze([
 const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'index.html',
   'manifest.webmanifest',
-  'pwa-192x192.png',
-  // The 512px install icon remains in the manifest and is fetched online at
-  // install time; it is not part of the offline application startup closure.
+  // Manifest icons remain deploy assets and load during online installation;
+  // they are not part of the offline application startup closure.
   'logIcon.svg',
   'assets/index-*.{js,css}',
   'assets/App-*.{js,css}',
@@ -42,7 +41,7 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/ErrorBoundary-*.{js,css}',
   'assets/IncidentRecoveryPanel-*.{js,css}',
   'assets/IncidentReportForm-*.{js,css}',
-  'assets/telegramContact-*.js',
+  'assets/telegramContactReference-*.js',
   'assets/{big,businessType,ecommerceWholesalePricing,pharmacyComposition}-*.js',
   'assets/IncidentErrorBoundary-*.{js,css}',
   // Shared shell dependencies emitted by Vite's independent QA HTML entry.
@@ -53,7 +52,6 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/recoveryContext-*.js',
   'assets/storageManager-*.js',
   'assets/salesCloudShadowService-*.js',
-  'assets/index.esm-*.js',
   'assets/posSyncBootstrapAutoCoordinator-*.js',
   'assets/customerSyncHandler-*.js',
   'assets/customerCreditSyncHandler-*.js',
@@ -67,7 +65,8 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/incidentCapture-*.js',
   'assets/IncidentReportEntry-*.js',
   'assets/localTenantGuard-*.js',
-  'assets/DevConsole-*.{js,css}',
+  // The developer console is optional UI. PosApplicationBootstrap loads it
+  // behind a suspense/error boundary so offline startup does not depend on it.
   'assets/mobileZoomGuard-*.js',
   ...ADMIN_LOCAL_OFFLINE_GLOB_PATTERNS,
 ]);
@@ -170,7 +169,16 @@ export default defineConfig(() => ({
 
   build: {
     target: 'esnext',
-    minify: 'esbuild',
+    // Terser keeps the reviewed offline cache under its fixed byte budget as
+    // the statically linked Local POS shell grows; the budget itself stays
+    // unchanged and diagnostics remain present in production output.
+    minify: 'terser',
+    terserOptions: {
+      module: true,
+      compress: { passes: 3 },
+      mangle: { toplevel: true },
+    },
+    cssMinify: 'lightningcss',
     cssCodeSplit: true,
     chunkSizeWarningLimit: 1000,
 

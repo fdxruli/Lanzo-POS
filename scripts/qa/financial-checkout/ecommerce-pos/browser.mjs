@@ -16,11 +16,14 @@ const database = process.env.PGDATABASE || 'pr338_integrated_fixture';
 const psqlBin = process.env.PSQL_BIN;
 const causalReproOnly = process.env.LOY_R6_CAUSAL_ONLY === 'true';
 const acquisitionReproOnly = process.env.LOY_R7_CAUSAL_ONLY === 'true';
-assert.ok(!(causalReproOnly && acquisitionReproOnly), 'Only one causal reproduction mode may run at a time');
+const cloudAuthorityOnly = process.env.LOY_CLOUD_AUTHORITY_ONLY === 'true';
+assert.ok([causalReproOnly, acquisitionReproOnly, cloudAuthorityOnly].filter(Boolean).length <= 1, 'Only one integration mode may run at a time');
+if (cloudAuthorityOnly) assert.equal(database, 'pos_ecom_cloud_browser');
 assert.ok(psqlBin, 'PSQL_BIN must point to the disposable PostgreSQL wrapper');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only loopback PostgreSQL is permitted');
 assert.ok(
-  ['pr338_integrated_fixture', 'loy_r6_causal_base', 'loy_r7_causal_base'].includes(database),
+  (['pr338_integrated_fixture', 'loy_r6_causal_base', 'loy_r7_causal_base'].includes(database) && !cloudAuthorityOnly)
+    || (cloudAuthorityOnly && database === 'pos_ecom_cloud_browser'),
   'Only the candidate or BASE disposable financial fixture is permitted'
 );
 await mkdir(output, { recursive: true });
@@ -35,6 +38,15 @@ const uuid = (value) => `${sqlQuote(value)}::uuid`;
 const jsonb = (value) => `${sqlQuote(JSON.stringify(value))}::jsonb`;
 const textArray = (value = []) => `ARRAY[${value.map(sqlQuote).join(',')}]::text[]`;
 const fixtureSql = resolve(root, 'supabase/tests/fixtures/loy-r3/ecommerce-pos-orders.sql');
+if (cloudAuthorityOnly) {
+  // Apply before the new orders are inserted: never manufacture pristine
+  // status or enroll a real business. This clone contains synthetic data only.
+  assert.equal(psql(['-c', 'select current_database()']), 'pos_ecom_cloud_browser');
+  execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f',
+    resolve(root, 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql')], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+  });
+}
 execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', fixtureSql], {
   encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
 });
@@ -118,13 +130,23 @@ assert.deepEqual(storeInboxSqlContract, {
   markOrderSeenErrorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c'
 }, 'Store inbox and its authorization dependencies must match effective Production SQL');
 
+if (cloudAuthorityOnly) {
+  psql(['-c', `begin;
+    insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at)
+    values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,now())
+    on conflict (license_id) do update set protocol=2,activated_at=now();
+    insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id)
+    values ('00000000-0000-0000-0000-000000000001');
+    commit;`]);
+}
 const policy = JSON.parse(psql(['-c', `select jsonb_build_object(
   'business',(select business_name from public.business_profiles where license_id='00000000-0000-0000-0000-000000000001'),
   'protocol',(select protocol from private.pos_fin01_qa_pilots_v2 where license_id='00000000-0000-0000-0000-000000000001'),
   'activatedAt',(select activated_at from private.pos_fin01_qa_pilots_v2 where license_id='00000000-0000-0000-0000-000000000001'))::text` ]));
 assert.equal(policy.business, 'FARMACIA MUSE QA — synthetic LOY R3');
-assert.equal(policy.protocol, 1);
-assert.equal(policy.activatedAt, null);
+assert.equal(policy.protocol, cloudAuthorityOnly ? 2 : 1);
+if (cloudAuthorityOnly) assert.ok(policy.activatedAt);
+else assert.equal(policy.activatedAt, null);
 
 const quoteAuth = (args) => [
   sqlQuote(args.p_license_key), sqlQuote(args.p_device_fingerprint), sqlQuote(args.p_security_token), sqlQuote(args.p_staff_session_token)
@@ -140,6 +162,16 @@ const rpcSql = (name, args) => {
       return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
     case 'ecommerce_admin_get_order':
       return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
+    case 'ecommerce_prepare_pos_cloud_authority_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
+    case 'ecommerce_get_pos_cloud_authority_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_generation)},${uuid(args.p_claim_token)})::text`;
+    case 'ecommerce_acquire_pos_cloud_authority_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)},${jsonb(args.p_request)})::text`;
+    case 'ecommerce_execute_pos_cloud_authority_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_generation)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)},${jsonb(args.p_request)},${jsonb(args.p_sync_contract)})::text`;
+    case 'ecommerce_resolve_pos_cloud_sale_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${uuid(args.p_generation)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)})::text`;
     case 'ecommerce_admin_claim_pos_draft':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_request_key)})::text`;
     case 'ecommerce_admin_confirm_pos_draft':
@@ -147,6 +179,10 @@ const rpcSql = (name, args) => {
     case 'ecommerce_admin_release_pos_draft':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${sqlQuote(args.p_reason)})::text`;
     case 'ecommerce_get_pos_conversion_state':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)})::text`;
+    case 'ecommerce_get_pos_financial_review_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
+    case 'ecommerce_protect_pos_financial_review_v1':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)})::text`;
     case 'ecommerce_begin_pos_conversion':
     case 'ecommerce_complete_pos_conversion':
@@ -192,7 +228,8 @@ const safeRpcCall = (name, args) => ({
     : null,
   securityTokenProvided: Boolean(args.p_security_token),
   staffSessionTokenProvided: Boolean(args.p_staff_session_token),
-  idempotencyKey: args.p_idempotency_key || null,
+  idempotencyKey: args.p_idempotency_key || args.p_financial_key || null,
+  generation: args.p_generation || null,
   requestHash: args.p_request_hash || null,
   operationType: args.p_operation_type || null,
   requestContract: args.p_requested_contract ?? null,
@@ -237,7 +274,7 @@ const exposeFinancialIntentPreparation = {
       assert.match(source, /let installed = false;/, 'The causal probe must inspect the real installer lifecycle');
       return `${source}\nglobalThis.__loyR6GuardInstallerInstalled = () => installed;\n`;
     }
-    if (file.endsWith('/src/hooks/pos/useEcommercePosCheckoutGate.js')) {
+    if (file.endsWith('/src/hooks/pos/useEcommercePosCheckoutGateRuntime.js')) {
       const saleResultLine = 'const saleResult = await checkout.handleProcessOrder(ecommercePaymentData, false, null, paymentOwner);';
       assert.equal(source.split(saleResultLine).length - 1, 1, 'The integrated probe must observe the real checkout callback result');
       return source.replace(saleResultLine, `${saleResultLine}\n    globalThis.__loyR3RawSaleResult = saleResult;\n    globalThis.__loyR3SaleExecutionMode = saleExecutionMode;`);
@@ -455,11 +492,60 @@ const prepareFixtureClaim = (orderId, requestKey) => {
   assert.equal(prepared.success, true, 'synthetic security order must be prepared by the deployed confirm RPC');
   return { claimToken, draftId };
 };
+const prepareExpiredHistoricalFixture = (orderId) => {
+  const itemId = 'ef000000-0000-4000-8000-000000000140';
+  psql(['-c', `insert into public.ecommerce_orders
+    (id,portal_id,license_id,customer_name,customer_phone,subtotal,total)
+    values (${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
+      '00000000-0000-0000-0000-000000000001','LOY R3 historical review','9610000120',10,10);
+    insert into public.ecommerce_order_items
+      (id,order_id,portal_id,license_id,published_product_id,source_product_id,product_name,unit_price,quantity,line_total)
+    values (${uuid(itemId)},${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
+      '00000000-0000-0000-0000-000000000001','ef000000-0000-4000-8000-000000000111',
+      'loy-r3-product-cancel','LOY R3 cancel product',10,1,10);`]);
+  const accepted = callFixtureRpcDirectly('ecommerce_admin_accept_order', {
+    ...labAdminAuth, p_order_id: orderId
+  });
+  assert.equal(accepted.success, true, 'synthetic historical review order must be accepted');
+  psql(['-c', `update public.ecommerce_orders set pos_draft_status='released'
+    where id=${uuid(orderId)} and license_id='00000000-0000-0000-0000-000000000001'
+      and status='accepted' and pos_draft_status='none'`]);
+  assert.equal(psql(['-c', `select pos_cloud_pristine::text from public.ecommerce_orders where id=${uuid(orderId)}`]), 'false',
+    'the legacy claim fixture must be permanently outside fresh Cloud admission');
+  const claim = callFixtureRpcDirectly('ecommerce_admin_claim_pos_draft', {
+    ...labAdminAuth, p_order_id: orderId, p_request_key: 'loy-r4-expired-historical-claim'
+  });
+  assert.equal(claim.success, true, 'legacy claim must remain available to this synthetic historical row');
+  const claimToken = claim.order?.posDraft?.claimToken;
+  assert.ok(claimToken);
+  const draftId = `ecom-${orderId}`;
+  const prepared = callFixtureRpcDirectly('ecommerce_admin_confirm_pos_draft', {
+    ...labAdminAuth, p_order_id: orderId, p_claim_token: claimToken, p_draft_id: draftId
+  });
+  assert.equal(prepared.success, true, 'historical fixture must be prepared before expiring its claim');
+  psql(['-c', `update public.ecommerce_orders set pos_claimed_at=now()-interval '2 minutes',
+    pos_claim_expires_at=now()-interval '1 minute',
+    fulfillment_hold_expires_at=now()-interval '1 second'
+    where id=${uuid(orderId)} and pos_draft_status='prepared'`]);
+  psql(['-c', 'select private.ecommerce_expire_abandoned_stock_reservations()']);
+  const expiredReservation = JSON.parse(psql(['-c', `select jsonb_build_object(
+    'stockReservationStatus',stock_reservation_status,
+    'reservationCount',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id),
+    'expiredReservationCount',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id and r.status='expired'),
+    'reservedReservationCount',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id and r.status='reserved'))::text
+    from public.ecommerce_orders o where id=${uuid(orderId)}`]));
+  assert.equal(expiredReservation.stockReservationStatus, 'expired',
+    'real reservation expiry lifecycle must transition the prepared ecommerce hold');
+  assert.ok(expiredReservation.reservationCount > 0);
+  assert.equal(expiredReservation.expiredReservationCount, expiredReservation.reservationCount);
+  assert.equal(expiredReservation.reservedReservationCount, 0);
+  return { orderId, draftId };
+};
 const orderIdFor = (suffix) => `ef000000-0000-4000-8000-00000000012${suffix}`;
 const orderCustomerFor = (suffix) => ({
-  '1': 'cancel', '2': 'escape', '3': 'reload', '4': 'sale', '5': 'pending', '6': 'finalize'
+  '0': 'historical review', '1': 'cancel', '2': 'escape', '3': 'reload', '4': 'sale', '5': 'pending', '6': 'finalize'
 })[suffix.slice(-1)];
-const clickPrepare = async (page, suffix) => {
+const clickPrepare = async (page, suffix, { allowProtectedReview = false } = {}) => {
   const targetOrderId = orderIdFor(suffix.slice(-1));
   if (new URL(page.url()).pathname !== '/pedidos-online') {
     await page.goto(`${origin}/pedidos-online`);
@@ -489,8 +575,60 @@ const clickPrepare = async (page, suffix) => {
   await page.getByRole('button', { name: 'Resolver inventario' }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Resolver inventario' }).click();
   const checkout = page.getByRole('button', { name: 'Cobrar pedido' });
+  if (allowProtectedReview) {
+    const pendingReview = page.getByRole('button', { name: 'Dejar pendiente y continuar vendiendo' });
+    const checkoutAvailable = async () => await checkout.count() === 1 && await checkout.isEnabled();
+    const protectedReviewVisible = async () => await pendingReview.count() === 1;
+    await waitFor(async () => await checkoutAvailable() || await protectedReviewVisible(),
+      `protected review or checkout state loaded for ${suffix}`);
+    if (await protectedReviewVisible()) return null;
+  }
   await waitFor(async () => await checkout.isEnabled(), `checkout enabled for ${suffix}`);
   return checkout;
+};
+const protectExpiredHistoricalReviewFromInbox = async (page, suffix) => {
+  const targetOrderId = orderIdFor(suffix.slice(-1));
+  if (new URL(page.url()).pathname !== '/pedidos-online') {
+    await page.goto(`${origin}/pedidos-online`);
+  }
+  await page.getByRole('button', {
+    name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`)
+  }).click();
+  await page.getByRole('dialog').waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Proteger revisión y continuar vendiendo' })
+    .waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Proteger revisión y continuar vendiendo' }).click();
+  await page.getByRole('button', { name: 'Proteger y continuar' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Proteger y continuar' }).click();
+  await waitFor(() => new URL(page.url()).pathname === '/', 'historical review protected from the ecommerce inbox');
+  await waitFor(async () => page.evaluate((expectedId) => {
+    const local = globalThis.loyR3POS.readOrderEvidence(`ecom-${expectedId}`);
+    return Promise.resolve(local).then(value => value.active?.ecommerceFinancialReviewState === 'review_protected'
+      && value.durable?.ecommerceFinancialReviewState === 'review_protected');
+  }, targetOrderId), 'remote-only expired review durably fenced before commercial continuation');
+};
+const releasePreparedDraft = async (page, suffix) => {
+  const orderId = orderIdFor(suffix.slice(-1));
+  if (new URL(page.url()).pathname !== '/pedidos-online') await page.goto(`${origin}/pedidos-online`);
+  await page.getByRole('button', {
+    name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`)
+  }).click();
+  const detail = page.getByRole('dialog');
+  await detail.waitFor({ state: 'visible' });
+  await detail.getByRole('button', { name: 'Liberar borrador' }).click();
+  const confirmRelease = page.locator('#message-modal .btn-confirm');
+  await confirmRelease.waitFor({ state: 'visible' });
+  const priorCalls = callsFor('ecommerce_admin_release_pos_draft').length;
+  await confirmRelease.click();
+  await waitFor(() => callsFor('ecommerce_admin_release_pos_draft').slice(priorCalls).some((call) => (
+    call.orderId === orderId && call.response?.success === true
+  )), `remote prepared draft ${suffix} released`);
+  await waitFor(() => psql(['-c', `select pos_draft_status from public.ecommerce_orders where id='${orderId}'`]) === 'released',
+    `prepared draft ${suffix} released in PostgreSQL`);
+  await waitFor(() => page.evaluate((draftId) => !globalThis.loyR3POS.getOrder(draftId), `ecom-${orderId}`),
+    `released draft ${suffix} removed locally`);
+  await detail.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' }).click();
+  await detail.waitFor({ state: 'detached' });
 };
 const openPayment = async (page, suffix) => {
   const checkout = await clickPrepare(page, suffix);
@@ -513,7 +651,8 @@ const evidence = {
   business: policy.business,
   fin01ActiveProtocol: policy.protocol,
   storeInboxSqlContract,
-  server: 'PostgreSQL 17 disposable loopback; Store RPC, financial negotiation, legacy FIN01 writer and receipt served by the actual SQL functions.',
+  server: cloudAuthorityOnly ? 'PostgreSQL 17 dedicated clone; candidate Cloud authority, FIN01 v2 and receipt are real SQL RPCs.'
+    : 'PostgreSQL 17 disposable loopback; Store RPC, financial negotiation, legacy FIN01 writer and receipt served by the actual SQL functions.',
   ui: 'Actual EcommerceOrdersPage and EcommerceOrdersRuntime for Store acceptance and preparation; then PosPage, usePos, PosPageContent, EcommercePosConversionPanel and PaymentModal. Confirmation, ownership, receipt, finalization and sales/FIN01 services are unmocked.',
   status: 'NOT RUN',
   steps: []
@@ -534,6 +673,321 @@ try {
   evidence.bootstrap = bootstrapEvidence;
 
   causalScenario: {
+    if (cloudAuthorityOnly) {
+      const initialCommercialCount = await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode());
+      assert.equal(initialCommercialCount, 0,
+        'the synthetic Cloud checkout starts without a commercial cart consuming the single-order allowance');
+      const orderId = orderIdFor('4'), saleId = 'ecom-' + orderId;
+      const readEffects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+        'order',(select jsonb_build_object('generation',pos_financial_review_generation,'state',pos_financial_review->>'state',
+          'financialKey',pos_financial_review->>'financialKey','requestHash',pos_financial_review->>'requestHash',
+          'convertedSaleId',converted_sale_id,'conversionStatus',pos_conversion_status) from public.ecommerce_orders where id=${uuid(orderId)}),
+        'sales',(select count(*) from public.pos_sales where id=${sqlQuote(saleId)}),
+        'payments',(select count(*) from public.pos_sale_payments where sale_id=${sqlQuote(saleId)}),
+        'cash',(select count(*) from public.pos_cash_movements where sale_id=${sqlQuote(saleId)}),
+        'stock',(select stock from public.pos_products where id='loy-r3-product-sale'),
+        'committed',(select committed_stock from public.pos_products where id='loy-r3-product-sale'),
+        'otherReservations',(select coalesce(jsonb_agg(to_jsonb(r) order by r.order_id),'[]'::jsonb)
+          from public.ecommerce_order_inventory_reservations r
+          where r.order_id in (${uuid(orderIdFor('7'))},${uuid(orderIdFor('8'))},${uuid(orderIdFor('9'))})),
+        'inventory',(select count(*) from public.pos_inventory_movements where sale_id=${sqlQuote(saleId)}),
+        'fin01',(select count(*) from public.pos_financial_operations where idempotency_key like ${sqlQuote('ecommerce:'+orderId+':%')}),
+        'folio',(select folio from public.pos_sales where id=${sqlQuote(saleId)}),
+        'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id=${uuid(orderId)}),
+        'consumed',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id=${uuid(orderId)} and transition='consumed'))::text`]));
+      await openPayment(page, '124');
+      const before = readEffects(), prepayment = await readUiEvidence();
+      assert.equal(before.order.state, 'cloud_preparing');
+      assert.ok(before.order.generation);
+      assert.equal(prepayment.durableOrder.ecommerceCloudAuthorityGeneration, before.order.generation);
+      assert.equal(before.order.financialKey, null);
+      assert.equal(before.reservation, 'reserved');
+      // The three additional LOY R4 orders reserve the same product.
+      assert.equal(Number(before.committed), 4);
+      assert.equal(before.otherReservations.length, 3);
+      assert.ok(before.otherReservations.every(row => row.status === 'reserved'));
+      assert.equal(prepayment.intents.filter(x=>x.ecommerceOrderId===orderId).length,0);
+      for (const field of ['sales','payments','cash','inventory','fin01']) assert.equal(Number(before[field]),0,field);
+      assert.equal(callsFor('ecommerce_acquire_pos_cloud_authority_v1').length,0);
+      assert.equal(callsFor('ecommerce_execute_pos_cloud_authority_v1').length,0);
+      // A real user confirmation drives the normal POS writer. The bridge
+      // deliberately loses the resolver response after the SQL commit.
+      await control({ action: 'armTransportFailure', name: 'ecommerce_resolve_pos_cloud_sale_v1', phase: 'after' });
+      await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+      await waitFor(() => readEffects().order.state==='cloud_sale_confirmed', 'Cloud financial sale and positive resolution',30000);
+      const confirmed = readEffects();
+      for (const field of ['sales','payments','cash','inventory','fin01','consumed']) assert.equal(Number(confirmed[field]),1,field);
+      assert.equal(confirmed.stock, before.stock - 1);
+      assert.equal(Number(confirmed.committed), Number(before.committed) - 1);
+      assert.equal(Number(confirmed.committed), 3);
+      assert.deepEqual(confirmed.otherReservations, before.otherReservations,
+        'Cloud payment must not modify reservations of other orders for the same product');
+      assert.ok(confirmed.folio);
+      assert.equal(confirmed.reservation,'consumed');
+      assert.equal(confirmed.order.convertedSaleId,saleId);
+      assert.equal(confirmed.order.generation,before.order.generation);
+      const binds=callsFor('ecommerce_acquire_pos_cloud_authority_v1'), writes=callsFor('ecommerce_execute_pos_cloud_authority_v1');
+      assert.equal(binds.length,1); assert.equal(writes.length,1);
+      assert.equal(writes[0].generation,before.order.generation);
+      assert.equal(writes[0].idempotencyKey,confirmed.order.financialKey);
+      assert.equal(writes[0].requestHash,confirmed.order.requestHash);
+      assert.equal(binds[0].requestHash,writes[0].requestHash);
+      for (const forbidden of ['ecommerce_admin_claim_pos_draft','ecommerce_begin_pos_conversion',
+        'ecommerce_complete_pos_conversion','pos_execute_financial_operation_v1','pos_execute_financial_operation_v2']) {
+        assert.equal(callsFor(forbidden).length,0,forbidden);
+      }
+      await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 20000 });
+      const dismissReceipt = page.getByRole('button', { name: 'Ahora no', exact: true });
+      if (await dismissReceipt.isVisible().catch(() => false)) {
+        await dismissReceipt.click();
+        await dismissReceipt.waitFor({ state: 'detached', timeout: 12000 });
+      }
+      const retry = page.getByRole('button', { name: 'Reintentar confirmación' });
+      if (await retry.isVisible()) await retry.click();
+      await waitFor(async () => await page.evaluate(id => !globalThis.loyR3POS.getOrder(id),saleId),
+        'receipt-only recovery and local finalization',20000);
+      assert.deepEqual(readEffects(),confirmed);
+      assert.equal(callsFor('ecommerce_execute_pos_cloud_authority_v1').length,1);
+      const after = await readUiEvidence(), intent = after.intents.find(x=>x.ecommerceOrderId===orderId);
+      assert.equal(intent?.status,'COMPLETED');
+      assert.equal(intent?.projectionStatus,'APPLIED');
+      assert.equal(intent?.dispatchAttemptCount,1);
+      assert.equal(intent?.idempotencyKey,confirmed.order.financialKey);
+      assert.equal(intent?.requestHash,confirmed.order.requestHash);
+      evidence.steps.push({ name:'Protected Cloud checkout, FIN01 v2 and recovery after resolver response loss',
+        status:'PASS', before, prepayment, confirmed, intent, after });
+
+      // The historical scenario uses a separate accepted order whose claim is
+      // expired before the browser opens it. The POS must protect that review,
+      // keep its reservation and evidence unchanged, and sell from a single
+      // independent commercial cart twice through the real UI.
+      const historicalOrderId = orderIdFor('0');
+      const historicalDraftId = `ecom-${historicalOrderId}`;
+      prepareExpiredHistoricalFixture(historicalOrderId);
+      await page.goto(`${origin}/pedidos-online`);
+      await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+        'historical Store fixture boot');
+      assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+      const commercialCountBefore = await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode());
+      assert.equal(commercialCountBefore, 0,
+        'the fixture must remove only its seeded stale cart after the Store page rehydrates');
+      await protectExpiredHistoricalReviewFromInbox(page, '0');
+      const expiredClaimRead = callsFor('ecommerce_get_pos_conversion_state')
+        .filter((call) => call.orderId === historicalOrderId).at(-1);
+      assert.equal(expiredClaimRead?.response?.success, true);
+      assert.equal(expiredClaimRead?.response?.claimOwned, false,
+        'remote-only historical protection must not reuse the expired claim token');
+      assert.equal(expiredClaimRead?.response?.claimValid, false);
+      assert.equal(expiredClaimRead?.response?.draftStatus, 'prepared');
+      const historicalIdentity = () => JSON.parse(psql(['-c', `select
+        (to_jsonb(o)-'pos_financial_review_generation'-'pos_financial_review'-'updated_at')::text
+        from public.ecommerce_orders o where o.id=${uuid(historicalOrderId)}`]));
+      const historicalEffects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+        'sales',(select count(*) from public.pos_sales where ecommerce_order_id=${uuid(historicalOrderId)}),
+        'payments',(select count(*) from public.pos_sale_payments p join public.pos_sales s
+          on s.license_id=p.license_id and s.id=p.sale_id where s.ecommerce_order_id=${uuid(historicalOrderId)}),
+        'cash',(select count(*) from public.pos_cash_movements m join public.pos_sales s
+          on s.license_id=m.license_id and s.id=m.sale_id where s.ecommerce_order_id=${uuid(historicalOrderId)}),
+        'inventory',(select count(*) from public.pos_inventory_movements m join public.pos_sales s
+          on s.license_id=m.license_id and s.id=m.sale_id where s.ecommerce_order_id=${uuid(historicalOrderId)}),
+        'fin01',(select count(*) from public.pos_financial_operations f where f.license_id='00000000-0000-0000-0000-000000000001'
+          and (f.idempotency_key like ${sqlQuote(`ecommerce:${historicalOrderId}:%`)}
+            or f.canonical_request #>> '{sale,ecommerce_order_id}'=${sqlQuote(historicalOrderId)})),
+        'reservations',(select coalesce(jsonb_agg(to_jsonb(r)),'[]'::jsonb)
+          from public.ecommerce_order_inventory_reservations r where r.order_id=${uuid(historicalOrderId)}),
+        'reservationEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events
+          where order_id=${uuid(historicalOrderId)}),
+        'events',(select count(*) from public.ecommerce_order_events where order_id=${uuid(historicalOrderId)}))::text` ]));
+      const historicalBeforeIdentity = historicalIdentity();
+      const historicalBeforeEffects = historicalEffects();
+      assert.equal(historicalBeforeEffects.sales, 0);
+      assert.equal(historicalBeforeEffects.payments, 0);
+      assert.equal(historicalBeforeEffects.cash, 0);
+      assert.equal(historicalBeforeEffects.inventory, 0);
+      assert.equal(historicalBeforeEffects.fin01, 0);
+      assert.ok(historicalBeforeEffects.reservations.length > 0,
+        'accepted historical order keeps its original fulfillment reservation');
+      assert.ok(historicalBeforeEffects.reservations.every(reservation => reservation.status === 'expired'),
+        'the historical fixture must use the real lifecycle to expire every original fulfillment reservation');
+
+      const historicalProtectionCall = callsFor('ecommerce_protect_pos_financial_review_v1')
+        .filter((call) => call.orderId === historicalOrderId).at(-1);
+      assert.equal(historicalProtectionCall?.response?.success, true);
+      const historicalAfterProtection = JSON.parse(psql(['-c', `select jsonb_build_object(
+        'generation',pos_financial_review_generation,'state',pos_financial_review->>'state',
+        'financialMode',pos_financial_review->>'financialMode','dispatchAuthorized',false,
+        'claimExpired',pos_claim_expires_at<=now(),'draftStatus',pos_draft_status,
+        'conversionStatus',pos_conversion_status,'stockReservationStatus',stock_reservation_status,
+        'convertedSaleId',converted_sale_id)::text
+        from public.ecommerce_orders where id=${uuid(historicalOrderId)}`]));
+      const historicalAfterEffects = historicalEffects();
+      const historicalAfterIdentity = historicalIdentity();
+      const historicalLocal = await page.evaluate((draftId) => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
+      assert.equal(historicalAfterProtection.state, 'review_protected');
+      assert.equal(historicalAfterProtection.financialMode, 'unknown');
+      assert.equal(historicalAfterProtection.dispatchAuthorized, false);
+      assert.equal(historicalAfterProtection.claimExpired, true);
+      assert.equal(historicalAfterProtection.draftStatus, 'prepared');
+      assert.equal(historicalAfterProtection.conversionStatus, 'idle');
+      assert.equal(historicalAfterProtection.stockReservationStatus, 'expired');
+      assert.equal(historicalAfterProtection.convertedSaleId, null);
+      assert.deepEqual(historicalAfterEffects, historicalBeforeEffects);
+      assert.deepEqual(historicalAfterIdentity, historicalBeforeIdentity,
+        'historical order, ownership, conversion and fulfillment reservation remain unchanged');
+      for (const persisted of [historicalLocal.active, historicalLocal.durable]) {
+        assert.equal(persisted.isLockedForCheckout, true);
+        assert.equal(persisted.ecommerceFinancialReviewGeneration, historicalAfterProtection.generation);
+        assert.equal(persisted.ecommerceFinancialReview.state, 'review_protected');
+        assert.equal(persisted.ecommerceFinancialReview.financialMode, 'unknown');
+      }
+
+      const priorFinancialReviewReads = callsFor('ecommerce_get_pos_financial_review_v1')
+        .filter(call => call.orderId === historicalOrderId).length;
+      await page.reload();
+      await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+        'historical review application reopened');
+      assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+      await waitFor(async () => {
+        const restored = await page.evaluate(draftId => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
+        return restored?.active?.ecommerceFinancialReviewGeneration === historicalAfterProtection.generation
+          && restored?.durable?.ecommerceFinancialReviewGeneration === historicalAfterProtection.generation;
+      }, 'protected historical review restored from Dexie after application reload');
+      const historicalReloaded = await page.evaluate(draftId => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
+      for (const persisted of [historicalReloaded.active, historicalReloaded.durable]) {
+        assert.equal(persisted.isLockedForCheckout, true);
+        assert.equal(persisted.ecommerceFinancialReviewState, 'review_protected');
+        assert.equal(persisted.ecommerceFinancialReviewGeneration, historicalAfterProtection.generation);
+        assert.equal(persisted.ecommerceFinancialReviewFence, null);
+      }
+      await page.evaluate(draftId => globalThis.loyR3POS.switchOrder(draftId), historicalDraftId);
+      await waitFor(async () => (await readUiEvidence()).activeOrder?.id === historicalDraftId,
+        'parked historical review reopened in the POS');
+      const inspectReview = page.getByRole('button', { name: 'Consultar estado financiero' });
+      await inspectReview.waitFor({ state: 'visible' });
+      assert.equal(await page.getByRole('button', { name: 'Cobrar pedido' }).count(), 0,
+        'the re-opened historical review cannot be checked out as a Local sale');
+      await inspectReview.click();
+      await waitFor(() => callsFor('ecommerce_get_pos_financial_review_v1')
+        .filter(call => call.orderId === historicalOrderId).length > priorFinancialReviewReads,
+      'reopened review queried from the tenant-scoped server RPC');
+      const restoredReviewRead = callsFor('ecommerce_get_pos_financial_review_v1')
+        .filter(call => call.orderId === historicalOrderId).at(-1);
+      assert.equal(restoredReviewRead.response?.success, true);
+      assert.equal(restoredReviewRead.response?.protected, true);
+      assert.equal(restoredReviewRead.response?.generation, historicalAfterProtection.generation);
+
+      const reviewedOrders = await readUiEvidence();
+      const independentPlaceholders = reviewedOrders.activeOrders.filter(order => (
+        order.isEmptyPlaceholder && order.ecommerceOrderId == null
+      ));
+      assert.equal(independentPlaceholders.length, 1,
+        'reviewing the parked order leaves exactly one independent commercial cart available');
+      const independentPlaceholder = independentPlaceholders[0];
+      await page.evaluate(id => globalThis.loyR3POS.switchOrder(id), independentPlaceholder.id);
+      await waitFor(async () => (await readUiEvidence()).activeOrder?.id === independentPlaceholder.id,
+        'operator returns from the historical review to the independent commercial cart');
+      const cartAfterProtection = await readUiEvidence();
+      assert.equal(cartAfterProtection.activeOrder.id, independentPlaceholder.id);
+      assert.notEqual(cartAfterProtection.activeOrder.origin, 'ecommerce');
+      assert.equal(cartAfterProtection.activeOrder.ecommerceOrderId ?? null, null);
+      assert.equal(cartAfterProtection.activeOrder.items.length, 0);
+      assert.equal(cartAfterProtection.commercialOrderCount, 0,
+        'an empty generated placeholder stays available without consuming the commercial-order limit');
+      assert.ok(cartAfterProtection.activeOrders.some(order => (
+        order.id === cartAfterProtection.activeOrder.id && order.isEmptyPlaceholder
+      )));
+      const startingProduct = JSON.parse(psql(['-c', `select jsonb_build_object(
+        'stock',stock,'committed',committed_stock)
+        from public.pos_products where license_id='00000000-0000-0000-0000-000000000001'
+          and id='loy-r3-product-cancel'` ]));
+      const independentSaleIds = [];
+      for (let saleIndex = 0; saleIndex < 2; saleIndex += 1) {
+        await page.locator('#pos-product-search').fill('LOY R3 cancel product');
+        const productCard = page.getByRole('button', { name: /LOY R3 cancel product precio 10/i });
+        await waitFor(async () => await productCard.count() === 1, 'independent product available in the POS catalog');
+        await productCard.click();
+        await waitFor(async () => page.evaluate(() => {
+          const order = globalThis.loyR3POS.getCurrentOrder();
+          return order?.origin !== 'ecommerce' && order?.items?.length === 1 && order?.total === 10;
+        }), `independent cart ${saleIndex + 1} prepared through the POS catalog`);
+        const commercialCart = await page.evaluate(() => globalThis.loyR3POS.getCurrentOrder());
+        assert.ok(commercialCart.id.startsWith('sal_'));
+        assert.notEqual(commercialCart.origin, 'ecommerce');
+        assert.equal(commercialCart.ecommerceOrderId ?? null, null);
+        assert.equal(await page.evaluate(() => globalThis.loyR3POS.readEvidence().then(x => x.commercialOrderCount)), 1);
+        await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
+        await page.locator('#payment-modal').waitFor({ state: 'visible', timeout: 12000 });
+        assert.equal((await page.locator('#payment-total').innerText()).replace(/[^0-9.]/g, ''), '10');
+        const saleId = commercialCart.id;
+        independentSaleIds.push(saleId);
+        await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+        await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 30000 });
+        await waitFor(async () => page.evaluate(expectedSaleId => {
+          const result = globalThis.__loyR3PaymentProcessResult;
+          return result?.success === true && result.saleId === expectedSaleId;
+        }, saleId), `independent sale ${saleIndex + 1} committed for its checkout attempt`);
+        const dismissReceipt = page.getByRole('button', { name: 'Ahora no', exact: true });
+        await dismissReceipt.waitFor({ state: 'visible', timeout: 12000 });
+        await dismissReceipt.click();
+        await dismissReceipt.waitFor({ state: 'detached', timeout: 12000 });
+        if (saleIndex === 0) {
+          await waitFor(async () => page.evaluate(() => {
+            const evidence = globalThis.loyR3POS.readEvidence();
+            return Promise.resolve(evidence).then(value => value.commercialOrderCount === 0
+              && value.activeOrder?.origin !== 'ecommerce'
+              && (value.activeOrder?.items || []).length === 0
+              && value.activeOrders.some(order => order.id === value.activeOrder?.id && order.isEmptyPlaceholder));
+          }), 'first sale completes and leaves an empty placeholder outside the commercial limit');
+        }
+      }
+      const independentIdsSql = independentSaleIds.map(sqlQuote).join(',');
+      const independentSales = JSON.parse(psql(['-c', `select jsonb_build_object(
+        'saleCount',(select count(*) from public.pos_sales where license_id='00000000-0000-0000-0000-000000000001'
+          and id in (${independentIdsSql}) and ecommerce_order_id is null and status='closed'
+          and source_mode='cloud_committed'),
+        'payments',(select count(*) from public.pos_sale_payments where license_id='00000000-0000-0000-0000-000000000001'
+          and sale_id in (${independentIdsSql})),
+        'cash',(select count(*) from public.pos_cash_movements where license_id='00000000-0000-0000-0000-000000000001'
+          and sale_id in (${independentIdsSql})),
+        'inventory',(select count(*) from public.pos_inventory_movements where license_id='00000000-0000-0000-0000-000000000001'
+          and sale_id in (${independentIdsSql})),
+        'fin01',(select count(*) from public.pos_financial_operations f where f.license_id='00000000-0000-0000-0000-000000000001'
+          and f.status='completed' and f.canonical_request #>> '{sale,id}' in (${independentIdsSql})),
+        'uniqueFolios',(select count(distinct folio) from public.pos_sales where license_id='00000000-0000-0000-0000-000000000001'
+          and id in (${independentIdsSql}) and nullif(folio,'') is not null),
+        'stock',(select stock from public.pos_products where license_id='00000000-0000-0000-0000-000000000001'
+          and id='loy-r3-product-cancel'),
+        'committed',(select committed_stock from public.pos_products where license_id='00000000-0000-0000-0000-000000000001'
+          and id='loy-r3-product-cancel'))::text` ]));
+      assert.equal(independentSales.saleCount, 2);
+      assert.equal(independentSales.payments, 2);
+      assert.equal(independentSales.cash, 2);
+      assert.equal(independentSales.inventory, 2);
+      assert.equal(independentSales.fin01, 2);
+      assert.equal(independentSales.uniqueFolios, 2);
+      assert.equal(independentSales.stock, startingProduct.stock - 2);
+      assert.equal(independentSales.committed, startingProduct.committed,
+        'the independent sales must not consume the parked order reservation');
+      assert.deepEqual(historicalEffects(), historicalBeforeEffects);
+      assert.deepEqual(historicalIdentity(), historicalBeforeIdentity);
+      const parkedAfterSales = await page.evaluate((draftId) => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
+      assert.equal(parkedAfterSales.durable.ecommerceFinancialReviewGeneration, historicalAfterProtection.generation);
+      assert.equal(parkedAfterSales.durable.ecommerceFinancialReviewState, 'review_protected');
+      const afterIndependentSales = await readUiEvidence();
+      assert.equal(afterIndependentSales.commercialOrderCount, 0,
+        'completed independent sales leave only an empty placeholder and the separately parked review');
+      assert.ok(afterIndependentSales.activeOrder?.id.startsWith('sal_'));
+      assert.ok(afterIndependentSales.activeOrders.some(order => (
+        order.id === afterIndependentSales.activeOrder.id && order.isEmptyPlaceholder
+      )));
+      await page.screenshot({ path: join(output, 'loy-r4-historical-review-and-independent-sales.png'), fullPage: true });
+      evidence.steps.push({ name: 'Historical review stays parked while two independent UI sales persist',
+        status: 'PASS', claimExpired: true, reservationExpiredByLifecycle: true, multipleSalesEnabled: false, historicalOrderId,
+        historicalAfterProtection, historicalLocal, historicalReloaded, restoredReviewRead,
+        historicalEffects: historicalAfterEffects,
+        independentSaleIds, independentSales, parkedAfterSales });
+      break causalScenario;
+    }
     if (causalReproOnly) {
       assert.equal(bootstrapEvidence.tenantStatusBeforeRuntimeImport, 'locked');
       assert.equal(bootstrapEvidence.guardInstalledBeforeGrant, false);
@@ -766,31 +1220,46 @@ try {
   const divergentOrderId = orderIdFor('4');
   const beginBeforeDivergence = callsFor('ecommerce_begin_pos_conversion').length;
   const financialWritesBeforeDivergence = callsFor('pos_execute_financial_operation_v1').length;
-  await clickPrepare(page, '124');
-  const divergenceFixture = await page.evaluate((draftId) => (
-    globalThis.loyR3POS.createLocalPrepaymentWithRemoteIdle(draftId)
-  ), `ecom-${divergentOrderId}`);
-  await page.getByRole('button', { name: 'Pago pendiente' }).waitFor({ state: 'visible' });
-  const divergenceText = await page.locator('.ecommerce-conversion-panel').innerText();
-  const divergentEvidence = await readUiEvidence();
-  assert.equal(divergenceFixture.remoteStatus, 'idle');
-  assert.match(divergenceText, /conversionStatus/);
-  assert.doesNotMatch(divergenceText, /Reanudar cobro|procesado por otro dispositivo o intento/i);
-  assert.equal(await page.locator('#payment-modal').isVisible().catch(() => false), false);
-  assert.equal(divergentEvidence.activeOrder.ecommerceConversionStatus, 'payment_pending');
-  assert.equal(divergentEvidence.activeOrder.ecommerceRemoteConversionStatus, 'idle');
-  assert.equal(divergentEvidence.activeOrder.isLockedForCheckout, true);
-  assert.equal(divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
-    `ecommerce:${divergentOrderId}`);
-  assert.equal(divergentEvidence.durableOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
-    divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey);
-  assert.equal(callsFor('ecommerce_begin_pos_conversion').length, beginBeforeDivergence);
-  assert.equal(callsFor('pos_execute_financial_operation_v1').length, financialWritesBeforeDivergence);
-  assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${divergentOrderId}'`]), 'idle');
-  evidence.steps.push({ name: 'local prepayment with remote idle stays locked and cannot resume', status: 'PASS',
-    local: divergentEvidence.activeOrder, durable: divergentEvidence.durableOrder,
-    remoteStatus: divergenceFixture.remoteStatus, visibleDiagnostic: divergenceText,
-    conversionBegins: 0, financialWrites: 0 });
+  const isolatedDivergenceContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  let divergencePage;
+  try {
+    await isolatedDivergenceContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', {
+      configurable: true, value: true
+    }));
+    await isolatedDivergenceContext.route((url) => url.origin !== origin, (route) => route.abort());
+    divergencePage = await isolatedDivergenceContext.newPage();
+    await divergencePage.goto(`${origin}/pedidos-online`);
+    await waitFor(() => divergencePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+      'isolated prepayment divergence fixture boot');
+    assert.equal(await divergencePage.evaluate(() => globalThis.loyR3POSError), undefined);
+    await clickPrepare(divergencePage, '124');
+    const divergenceFixture = await divergencePage.evaluate((draftId) => (
+      globalThis.loyR3POS.createLocalPrepaymentWithRemoteIdle(draftId)
+    ), `ecom-${divergentOrderId}`);
+    await divergencePage.getByRole('button', { name: 'Pago pendiente' }).waitFor({ state: 'visible' });
+    const divergenceText = await divergencePage.locator('.ecommerce-conversion-panel').innerText();
+    const divergentEvidence = await divergencePage.evaluate(() => globalThis.loyR3POS.readEvidence());
+    assert.equal(divergenceFixture.remoteStatus, 'idle');
+    assert.match(divergenceText, /conversionStatus/);
+    assert.doesNotMatch(divergenceText, /Reanudar cobro|procesado por otro dispositivo o intento/i);
+    assert.equal(await divergencePage.locator('#payment-modal').isVisible().catch(() => false), false);
+    assert.equal(divergentEvidence.activeOrder.ecommerceConversionStatus, 'payment_pending');
+    assert.equal(divergentEvidence.activeOrder.ecommerceRemoteConversionStatus, 'idle');
+    assert.equal(divergentEvidence.activeOrder.isLockedForCheckout, true);
+    assert.equal(divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+      `ecommerce:${divergentOrderId}`);
+    assert.equal(divergentEvidence.durableOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey,
+      divergentEvidence.activeOrder.ecommerceCheckoutSnapshot.ecommerceConversionKey);
+    assert.equal(callsFor('ecommerce_begin_pos_conversion').length, beginBeforeDivergence);
+    assert.equal(callsFor('pos_execute_financial_operation_v1').length, financialWritesBeforeDivergence);
+    assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${divergentOrderId}'`]), 'idle');
+    evidence.steps.push({ name: 'local prepayment with remote idle stays locked and cannot resume', status: 'PASS',
+      local: divergentEvidence.activeOrder, durable: divergentEvidence.durableOrder,
+      remoteStatus: divergenceFixture.remoteStatus, visibleDiagnostic: divergenceText,
+      conversionBegins: 0, financialWrites: 0 });
+  } finally {
+    await isolatedDivergenceContext.close();
+  }
 
   const firstWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   const firstConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
@@ -861,6 +1330,7 @@ try {
       after: { visiblePanel: afterAcquisitionPanel, localOrder: beforeCancel.activeOrder,
         modalVisible: true, screenshot: 'loy-r7-candidate-modal-after-reservation.png' }
     } });
+  assert.equal(await page.evaluate(() => globalThis.loyR3POS.seedStaleTarget()), 'loy-r3-stale-target');
   await page.evaluate(() => globalThis.loyR3POS.switchOrder(globalThis.loyR3POS.staleTargetId));
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
   await waitFor(async () => (await page.locator('.payment-inline-message').innerText()).includes('otro intento'), 'stale confirm result visible');
@@ -888,6 +1358,9 @@ try {
     staleTarget: 'loy-r3-stale-target', staleMessage: staleVisibleMessage,
     afterStaleDismiss: protectedAfterStaleDismiss, after: cancelled.activeOrder });
   evidence.steps.push({ name: 'UI cancel before dispatch', status: 'PASS', after: cancelled.activeOrder });
+  await releasePreparedDraft(page, '121');
+  assert.equal(await page.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode()), 0,
+    'releasing the cancelled prepared draft and synthetic stale target restores the single-cart allowance');
 
   await openPayment(page, '122');
   const writerCountBeforeEscape = callsFor('pos_execute_financial_operation_v1').length;
@@ -899,6 +1372,7 @@ try {
   assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('2')}'`]), 'idle');
   assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('2')}'`]), 'idle');
   evidence.steps.push({ name: 'Escape before dispatch', status: 'PASS', after: escaped.activeOrder });
+  await releasePreparedDraft(page, '122');
 
   await openPayment(page, '123');
   const beforeReload = await readUiEvidence();
@@ -1052,6 +1526,11 @@ try {
     'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id='${finalizeOrderId}'))::text` ]));
   assert.equal(Number(pendingState.sale), 1);
   assert.equal(pendingState.conversion, 'reserved');
+  const dismissReceipt = page.getByRole('button', { name: 'Ahora no', exact: true });
+  if (await dismissReceipt.isVisible().catch(() => false)) {
+    await dismissReceipt.click();
+    await dismissReceipt.waitFor({ state: 'detached', timeout: 12000 });
+  }
   await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
   await waitFor(async () => psql(['-c', `select (
     (select status = 'consumed' from public.ecommerce_order_inventory_reservations where order_id='${finalizeOrderId}')
@@ -1215,7 +1694,7 @@ try {
 
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
   evidence.status = 'PASS';
-  const evidenceFilename = causalReproOnly
+  const evidenceFilename = cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));
@@ -1232,7 +1711,7 @@ try {
     await page.screenshot({ path: join(output, screenshotFilename), fullPage: true }).catch(() => {});
   }
   evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
-  const evidenceFilename = causalReproOnly
+  const evidenceFilename = cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));

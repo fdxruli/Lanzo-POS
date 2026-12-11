@@ -32,10 +32,9 @@ import {
   buildSupportMailtoUrl
 } from '../services/support/supportContact';
 import {
-  createTelegramContact,
   TELEGRAM_CONTACT_BASE_URL,
   TELEGRAM_CONTACT_INTENT
-} from '../services/support/telegramContact';
+} from '../services/support/telegramContactReference';
 import {
   ABOUT_LICENSE_STATE,
   resolveAboutContactActions,
@@ -333,22 +332,31 @@ export default function AboutPage() {
     window.location.href = buildSupportMailtoUrl(payload);
   };
 
-  const handleOpenTelegramPreview = (action, triggerElement) => {
+  const handleOpenTelegramPreview = async (action, triggerElement) => {
     if (action?.kind !== 'telegram') return;
 
     telegramTriggerRef.current = triggerElement || document.activeElement;
-
-    const contact = createTelegramContact(action.intent, {
-      isAuthorizedCommercialAdmin,
-      licenseState: aboutLicenseState,
-      planName: currentPlanName,
-      workMode: selectedWorkflow,
-      businessName: companyProfile?.name
-        || companyProfile?.business_name
-        || companyProfile?.commercial_name
-    });
-
-    setTelegramPreview({ ...contact, label: action.label });
+    try {
+      const { createTelegramContact } = await import('../services/support/telegramContact');
+      const contact = createTelegramContact(action.intent, {
+        isAuthorizedCommercialAdmin,
+        licenseState: aboutLicenseState,
+        planName: currentPlanName,
+        workMode: selectedWorkflow,
+        businessName: companyProfile?.name
+          || companyProfile?.business_name
+          || companyProfile?.commercial_name
+      });
+      setTelegramPreview({ ...contact, label: action.label });
+    } catch {
+      setTelegramPreview({
+        label: action.label,
+        username: 'LanzoPOS_Oficial',
+        message: 'No se pudo preparar el borrador. Conecta a internet y vuelve a intentarlo. No se envió ninguna información.',
+        url: TELEGRAM_CONTACT_BASE_URL,
+        preparationUnavailable: true
+      });
+    }
   };
 
   const renderContactAction = (action, className) => {

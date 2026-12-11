@@ -1,7 +1,15 @@
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkoutAttemptFields, releaseCheckoutWithoutIntent, bindCheckoutFinancialIntent } from '../checkoutAttemptRecovery';
+import {
+  bindCheckoutFinancialIntent,
+  checkoutAttemptFields,
+  countCommercialOrders,
+  isParkedEcommerceFinancialReview,
+  isPendingEcommerceFinancialReviewFence,
+  preferredCommercialOrderId,
+  releaseCheckoutWithoutIntent
+} from '../checkoutAttemptRecovery';
 
 const stores = { SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' };
 const actorHandle = { actorKey: 'admin:a', generation: 1, deviceRef: 'device-a',
@@ -31,6 +39,71 @@ beforeEach(async () => {
 });
 afterEach(async () => { await db.delete(); });
 describe('durable checkout recovery transaction', () => {
+  it('counts a server-protected historical review outside commercial slots and never selects it as a fallback cart', () => {
+    const review = {
+      id: 'ecom-order-209', origin: 'ecommerce', ecommerceOrderId: 'order-209',
+      ecommerceLicenseIdentity: 'license-a', ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReviewGeneration: 'generation-a',
+      ecommerceFinancialReview: {
+        version: 1, kind: 'historical_protection', state: 'review_protected',
+        financialMode: 'unknown', terminalResolution: null,
+        orderId: 'ecom-order-209', ecommerceOrderId: 'order-209', generation: 'generation-a',
+        licenseIdentity: 'license-a', protectedAt: '2026-12-10T12:00:00Z',
+        protectedByActorKey: 'admin:a', protectedByDeviceRef: 'device-a'
+      }
+    };
+    const orders = new Map([[review.id, review], ['commercial', { id: 'commercial' }]]);
+
+    expect(isParkedEcommerceFinancialReview(review)).toBe(true);
+    expect(countCommercialOrders(orders)).toBe(1);
+    expect(preferredCommercialOrderId(orders)).toBe('commercial');
+    expect(preferredCommercialOrderId(new Map([[review.id, review]]))).toBeNull();
+    expect(isParkedEcommerceFinancialReview({ ...review, ecommerceFinancialReviewGeneration: 'other' })).toBe(false);
+  });
+
+  it('parks a pending historical protection fence without treating it as server proof', () => {
+    const pending = {
+      id: 'ecom-order-209', origin: 'ecommerce', ecommerceOrderId: 'order-209',
+      ecommerceLicenseIdentity: 'license-a', status: 'open', isLockedForCheckout: true,
+      ecommerceFinancialReviewPersistencePending: true,
+      ecommerceFinancialReviewFence: {
+        version: 1, kind: 'historical_review_protection_pending', state: 'server_protection_pending',
+        orderId: 'ecom-order-209', ecommerceOrderId: 'order-209', licenseIdentity: 'license-a',
+        actorKey: 'admin:a', deviceRef: 'device-a', tenantOpaqueId: 'tenant-a',
+        tenantDatabaseName: 'tenant-a-db', createdAt: '2026-12-10T12:00:00Z'
+      }
+    };
+    const orders = new Map([[pending.id, pending], ['commercial', { id: 'commercial' }]]);
+
+    expect(isPendingEcommerceFinancialReviewFence(pending)).toBe(true);
+    expect(isParkedEcommerceFinancialReview(pending)).toBe(false);
+    expect(countCommercialOrders(orders)).toBe(1);
+    expect(preferredCommercialOrderId(orders)).toBe('commercial');
+  });
+
+  it('keeps an empty generated POS cart available without charging it a commercial slot', () => {
+    const emptyPlaceholder = {
+      id: 'sal_m0jg1z00_3b12f1df', items: [], isSaved: false, total: 0,
+      customer: null, tableData: null, folio: null
+    };
+
+    expect(countCommercialOrders(new Map([[emptyPlaceholder.id, emptyPlaceholder]]))).toBe(0);
+    expect(preferredCommercialOrderId(new Map([[emptyPlaceholder.id, emptyPlaceholder]])))
+      .toBe(emptyPlaceholder.id);
+    for (const meaningfulEmptyCart of [
+      { ...emptyPlaceholder, isSaved: true },
+      { ...emptyPlaceholder, customer: { id: 'customer-a' } },
+      { ...emptyPlaceholder, tableData: { id: 'table-a' } },
+      { ...emptyPlaceholder, isLockedForCheckout: true },
+      { ...emptyPlaceholder, checkoutAttemptId: 'attempt-a' },
+      { ...emptyPlaceholder, total: 1 },
+      { ...emptyPlaceholder, id: 'legacy-empty-cart' }
+    ]) {
+      expect(countCommercialOrders(new Map([[meaningfulEmptyCart.id, meaningfulEmptyCart]])))
+        .toBe(1);
+    }
+  });
+
   it('recovers a confirmed-in-UI attempt before FIN01 allocation and fences late allocation', async () => {
     expect(await release()).toEqual({ outcome: 'released' });
     expect(await sales.get(orderId)).toMatchObject({ isLockedForCheckout: false, checkoutAttemptId: null, items: [{ id: 'product-a', quantity: 1 }] });

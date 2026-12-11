@@ -60,7 +60,7 @@ const runtime = vi.hoisted(() => {
     rows,
     table,
     db: {
-      table: () => table,
+      table: name => name === 'sales' ? { get: async () => undefined } : table,
       transaction: async (...args) => args.at(-1)()
     },
     handle: null,
@@ -77,7 +77,7 @@ const runtime = vi.hoisted(() => {
 });
 
 vi.mock('../../db/dexie', () => ({
-  STORES: { FINANCIAL_INTENTS: 'financial_intents' },
+  STORES: { FINANCIAL_INTENTS: 'financial_intents', SALES: 'sales' },
   db: runtime.db
 }));
 vi.mock('../../auth/actorRuntimeController', () => ({
@@ -341,7 +341,7 @@ describe('financial intent ledger', () => {
     runtime.stationState = async () => ({ cash_station: { id: 'station-a' }, station_open_cash_session: { id: 'cash-a' } });
     const intent = await createOpenIntent({ operationType: 'sale.credit', cashSessionId: 'cash-a', request: {
       cash_session_id: 'cash-a', customer_id: 'customer-1',
-      sale: { id: 'sale-1', total: '10', subtotal: '10', amount_paid: '0', balance_due: '10', payment_method: 'credit' },
+      sale: { id: 'sale-1', sales_channel: 'local', total: '10', subtotal: '10', amount_paid: '0', balance_due: '10', payment_method: 'credit' },
       items: [{ product_id: 'product-1', quantity: '1', unit_price: '10', line_total: '10' }], payments: []
     } });
     const original = { success: true, sale: { id: 'sale-1' }, customer: {

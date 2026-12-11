@@ -4,6 +4,16 @@ import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const oauthModule = vi.hoisted(() => ({ loads: 0 }));
+
+vi.mock('@react-oauth/google', () => {
+  oauthModule.loads += 1;
+  return {
+    GoogleOAuthProvider: ({ children }) => children,
+    useGoogleLogin: () => vi.fn()
+  };
+});
+
 describe('PosApplicationBootstrap cold administrative import', () => {
   afterEach(async () => {
     const { closeTenantRuntime } = await import('../../../services/db/tenantRuntimeRouter');
@@ -32,6 +42,7 @@ describe('PosApplicationBootstrap cold administrative import', () => {
       ReadyApplication: expect.any(Function)
     });
 
+    expect(oauthModule.loads).toBe(0);
     expect(router.getActiveTenantRuntime()).toBeNull();
     expect(open).not.toHaveBeenCalled();
     expect(nativeOpen).not.toHaveBeenCalled();
@@ -41,6 +52,7 @@ describe('PosApplicationBootstrap cold administrative import', () => {
 
   it('installs ecommerce checkout guards after tenant grant when the runtime imports while locked', async () => {
     vi.resetModules();
+    oauthModule.loads = 0;
     const { initializeLocalTenantGuard, getLocalTenantGuardState } = await import('../../../services/tenant/localTenantGuard');
     const { localTenantAccessController } = await import('../../../services/tenant/localTenantPolicy');
     initializeLocalTenantGuard('ready_runtime_loading');

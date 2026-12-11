@@ -3,6 +3,7 @@ import { getDevConsolePreference, subscribeDevConsolePreference, setDevConsoleVi
 import { Bell, Bot, Bug, FileText, ShieldCheck } from 'lucide-react';
 import { useFeatureConfig } from '../../hooks/useFeatureConfig';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
+import { countCommercialOrders } from '../../services/financial/checkoutAttemptRecovery';
 import { CASH_OPENING_POLICY } from '../../services/cashOpeningPolicyService.js';
 import { isCloudCashSyncEnabled } from '../../services/sync/syncConstants.js';
 import { getNotificationCapabilities } from '../../services/notifications/notificationCapabilities.js';
@@ -45,7 +46,7 @@ function OperationalSettingsContent() {
   const cashOpeningPolicy = useAppStore((state) => state.cashOpeningPolicy);
   const setCashOpeningPolicy = useAppStore((state) => state.setCashOpeningPolicy);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
-  const activeOrdersCount = useActiveOrders((state) => state.activeOrders.size);
+  const activeOrdersCount = useActiveOrders((state) => countCommercialOrders(state.activeOrders));
   const features = useFeatureConfig();
 
   const hasMultipleActiveOrders = activeOrdersCount > 1;

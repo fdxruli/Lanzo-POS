@@ -87,6 +87,21 @@ const CLOUD_INVENTORY_AUTHORITATIVE_MODES = new Set([
     'cloud_credit_inventory'
 ]);
 
+const isProtectedEcommerceCheckoutReady = ({
+    order,
+    isEcommerceSale,
+    checkoutAttemptId,
+    cloudCashierDecision
+} = {}) => !order?.ecommerceCloudAuthorityGeneration || Boolean(
+    isEcommerceSale && checkoutAttemptId
+    && order.checkoutAttemptId === checkoutAttemptId
+    && order.checkoutCloudAuthorityVersion === 1
+    && order.ecommercePaymentConfirmedAt
+    && order.ecommerceConversionStatus === 'processing_sale'
+    && cloudCashierDecision?.useCloud === true
+    && CLOUD_INVENTORY_AUTHORITATIVE_MODES.has(cloudCashierDecision.mode)
+);
+
 const LOCAL_STATION_KEY_PREFIX = 'local:device:';
 const CREDIT_SALES_PERMISSION_DENIED_CODE = 'POS_PERMISSION_DENIED:pos_credit_sales';
 const CREDIT_SALES_PERMISSION_DENIED_MESSAGE = 'Tu usuario no tiene autorización para generar saldos pendientes mediante ventas.';
@@ -373,6 +388,16 @@ export const processSaleCore = async ({
         let persistedOrder;
         if (activeOrderId) {
             persistedOrder = await loadData(STORES.SALES, activeOrderId);
+            if (persistedOrder?.ecommerceFinancialReviewGeneration
+                || persistedOrder?.ecommerceFinancialReview?.state === 'review_protected'
+                || persistedOrder?.ecommerceFinancialReviewFence
+                || persistedOrder?.ecommerceFinancialReviewPersistencePending === true) {
+                return withFinancialFailure({
+                    success: false,
+                    code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+                    message: 'El pedido ecommerce conserva una revisión financiera incierta y no puede iniciar otro cobro.'
+                });
+            }
             if (isRestaurantCloudTableTerminal(persistedOrder)) {
                 return withFinancialFailure(restaurantCloudTableTerminalBlockedResult(persistedOrder));
             }
@@ -407,6 +432,7 @@ export const processSaleCore = async ({
 
         const ecommerceCheckout = getEcommerceCheckout(paymentData);
         const isEcommerceSale = Boolean(ecommerceCheckout);
+        const protectedCloudEcommerce = Boolean(persistedOrder?.ecommerceCloudAuthorityGeneration);
         const safePaymentData = sanitizePaymentData(paymentData);
         const productMap = new Map(allProducts.map(p => [p.id, p]));
         const special = itemsToProcess.find((item) => {
@@ -433,6 +459,12 @@ export const processSaleCore = async ({
             Logger.warn('No se pudo determinar la autoridad de checkout:', decisionError);
             return { useCloud: false, reason: 'decision_error' };
         });
+
+        if (!isProtectedEcommerceCheckoutReady({ order: persistedOrder, isEcommerceSale, checkoutAttemptId,
+            cloudCashierDecision })) {
+            return withFinancialFailure({ success: false, code: 'ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED',
+                message: 'El pedido exige su cobro Cloud autorizado. No se registró otra venta.' });
+        }
 
         if (cloudCashierDecision?.reason === 'decision_error') {
             return withFinancialFailure({
@@ -849,7 +881,7 @@ export const processSaleCore = async ({
                     paymentData: { ...safePaymentData, saleDiscount: saleDiscountAudit },
                     total: Money.toExactString(totalNum),
                     restaurantOrder: restaurantCheckoutOrder,
-                    ...(persistedOrder?.checkoutRecoveryVersion === 1 ? { checkoutBinding: { orderId: activeOrderId, attemptId: checkoutAttemptId } } : {}),
+                    ...(persistedOrder?.checkoutRecoveryVersion === 1 || protectedCloudEcommerce ? { checkoutBinding: { orderId: activeOrderId, attemptId: checkoutAttemptId } } : {}),
                     productCatalog: allProducts,
                     batchCatalog: batchesMap
                 });
@@ -875,14 +907,18 @@ export const processSaleCore = async ({
             let authorityCurrent = true;
             try { actorContext?.assertCurrent?.('pos'); } catch { authorityCurrent = false; }
             if (cloudResult.projectionDeferred || !authorityCurrent) return {
-                success: true, saleId: sale.id, cloudCommitted: true,
+                success: false, saleId: sale.id, code: 'CLOUD_COMMIT_UNCERTAIN', retryable: false,
+                cloudCommitted: true,
                 cloudSaleId: cloudResult.response?.sale?.id || null,
-                financialIntentId: cloudResult.financialIntentId, projectionPending: Boolean(cloudResult.projectionDeferred),
+                financialIntentId: cloudResult.financialIntentId,
+                financialIdempotencyKey: cloudResult.idempotencyKey || null,
+                projectionPending: Boolean(cloudResult.projectionDeferred),
+                actorAuthorityPending: !authorityCurrent,
                 restaurantSettlement: cloudResult.restaurantSettlement || null,
                 atomicRestaurantSettlement: cloudResult.atomicRestaurantSettlement === true,
-                ...createFinancialNotificationResult({ financialResult: {
-                    status: 'success', saleId: sale.id, sourceMode: 'cloud_committed', cloudCommitted: true
-                } })
+                financialResult: {
+                    status: 'unknown', saleId: sale.id, sourceMode: 'cloud_uncertain', cloudCommitted: true
+                }
             };
 
             let postEffectsFailed = false;
@@ -1141,6 +1177,7 @@ export const processSaleCore = async ({
 export const processSaleCoreInternals = Object.freeze({
     getEcommerceCheckout,
     sanitizePaymentData,
+    isProtectedEcommerceCheckoutReady,
     applyAndValidateEcommerceSnapshot,
     getLineId,
     toCents,

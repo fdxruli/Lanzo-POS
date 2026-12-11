@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 const fixture = vi.hoisted(() => ({ database: null, handle: null, rpc: vi.fn() }));
 vi.mock('../../../src/services/db/dexie', () => ({
-  STORES: { FINANCIAL_INTENTS: 'financial_intents' },
+  STORES: { FINANCIAL_INTENTS: 'financial_intents', SALES: 'sales' },
   db: {
     table: name => fixture.database.table(name),
     transaction: (...args) => fixture.database.transaction(...args),
@@ -31,7 +31,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 
 beforeEach(async () => {
   fixture.database = new Dexie(`f012-${crypto.randomUUID()}`);
-  fixture.database.version(1).stores({ financial_intents: 'id, &idempotencyKey, originActorKey' });
+  fixture.database.version(1).stores({ financial_intents: 'id, &idempotencyKey, originActorKey', sales: 'id,status' });
   await fixture.database.open();
   fixture.handle = {
     actorKey: 'admin:f012-a', actorId: 'f012-a', actorType: 'admin', sessionId: 'f012-session',
@@ -55,7 +55,7 @@ afterAll(() => {
 const runExecutor = factory => Promise.resolve().then(factory);
 const observe = operation => observeFinancialExecution(operation, { runExecutor });
 const options = () => ({
-  operationType: 'sale.cashier_inventory', request: { sale: { id: 'f012a-sale', total: '10' }, items: [], payments: [], cash_session_id: 'f012-cash' },
+  operationType: 'sale.cashier_inventory', request: { sale: { id: 'f012a-sale', sales_channel: 'local', total: '10' }, items: [], payments: [], cash_session_id: 'f012-cash' },
   licenseKey: 'f012-fixture', cashSessionId: 'f012-cash', actorHandle: fixture.handle,
   idempotencyKey: 'f012a-stable-key', projectionRequired: false,
   timeouts: { DISPATCH_MS: 20, RECEIPT_MS: 200, PREFLIGHT_MS: 1000 }, leaseMs: 120000,
@@ -63,6 +63,10 @@ const options = () => ({
 const receipts = (receipt = { status: 'PROCESSING' }, execute = async () => ({ data: { success: true }, error: null })) => {
   fixture.rpc.mockImplementation(async name => {
     if (name === 'pos_get_cash_station_state') return { data: { cash_station: { id: 'f012-station' }, station_open_cash_session: { id: 'f012-cash' } }, error: null };
+    if (name === 'pos_fin01_sync_contract_v1') return { data: {
+      contract_version: 2, tenant_id: 'f012-tenant', server_status: 'UPDATE_REQUIRED',
+      reason: 'QA_PILOT_NOT_ENABLED', active_protocol: 1
+    }, error: null };
     if (name === 'pos_get_financial_operation_receipt') {
       if (receipt instanceof Error) throw receipt;
       return { data: typeof receipt === 'function' ? await receipt() : receipt, error: null };

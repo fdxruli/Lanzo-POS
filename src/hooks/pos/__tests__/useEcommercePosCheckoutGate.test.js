@@ -1,13 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-  updateConversion: vi.fn(),
-  showMessage: vi.fn(),
-  state: {
+const mocks = vi.hoisted(() => {
+  const state = {
     currentOrderId: 'ecom-order-1',
     activeOrders: new Map()
-  }
-}));
+  };
+  return {
+    updateConversion: vi.fn((orderId, status, values = {}) => {
+      const order = state.activeOrders.get(orderId);
+      if (!order) return null;
+      state.activeOrders.set(orderId, { ...order, ecommerceConversionStatus: status, ...values });
+      return state.activeOrders.get(orderId);
+    }),
+    showMessage: vi.fn(),
+    completeConversion: vi.fn(),
+    finalizeConversion: vi.fn(),
+    findSale: vi.fn(),
+    getRemoteState: vi.fn(),
+    persistMetadata: vi.fn(),
+    revalidateInventory: vi.fn(),
+    shouldUseCloudCashierSale: vi.fn(),
+    state
+  };
+});
 
 vi.mock('../useActiveOrders', () => ({
   useActiveOrders: {
@@ -16,7 +31,11 @@ vi.mock('../useActiveOrders', () => ({
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
-  useAppStore: { getState: () => ({}) }
+  useAppStore: { getState: () => ({
+    licenseDetails: { license_key: 'license-1' },
+    currentDeviceRole: 'admin',
+    currentStaffUser: null
+  }) }
 }));
 
 vi.mock('../../../services/utils', () => ({
@@ -25,7 +44,7 @@ vi.mock('../../../services/utils', () => ({
 
 vi.mock('../../../services/salesCloud/salesCloudCashierService', () => ({
   salesCloudCashierService: {
-    shouldUseCloudCashierSale: vi.fn()
+    shouldUseCloudCashierSale: (...args) => mocks.shouldUseCloudCashierSale(...args)
   }
 }));
 
@@ -33,13 +52,20 @@ vi.mock('../../../services/ecommerce/ecommercePosConversionService', () => ({
   ECOMMERCE_SALE_READ_FAILED: 'ECOMMERCE_SALE_READ_FAILED',
   ECOMMERCE_SALE_VERIFICATION_PENDING: 'ECOMMERCE_SALE_VERIFICATION_PENDING',
   cancelEcommercePosConversionRemote: vi.fn(),
-  completeEcommercePosConversionRemote: vi.fn(),
-  finalizeEcommerceConversionLocally: vi.fn(),
-  findEcommerceSale: vi.fn(),
+  completeEcommercePosConversionRemote: (...args) => mocks.completeConversion(...args),
+  finalizeEcommerceConversionLocally: (...args) => mocks.finalizeConversion(...args),
+  findEcommerceSale: (...args) => mocks.findSale(...args),
   getEcommerceActorIdentity: vi.fn(() => 'admin:device'),
   getEcommerceClaimIdentity: vi.fn(() => 'claim-1'),
-  getEcommercePosConversionRemoteState: vi.fn(),
+  getEcommercePosConversionRemoteState: (...args) => mocks.getRemoteState(...args),
+  persistEcommerceCheckoutMetadata: (...args) => mocks.persistMetadata(...args),
   recoverEcommercePosConversion: vi.fn(),
+  updateEcommerceConversionState: (...args) => mocks.updateConversion(...args)
+}));
+
+vi.mock('../../../services/ecommerce/ecommercePosConversionState', () => ({
+  getEcommerceActorIdentity: vi.fn(() => 'admin:device'),
+  getEcommerceClaimIdentity: vi.fn(() => 'claim-1'),
   updateEcommerceConversionState: (...args) => mocks.updateConversion(...args)
 }));
 
@@ -50,11 +76,11 @@ vi.mock('../../../services/ecommerce/ecommercePosDraftService', () => ({
 
 vi.mock('../../../services/ecommerce/ecommercePosInventoryResolution', () => ({
   ECOMMERCE_INVENTORY_STALE_RESPONSE: 'STALE_RESPONSE',
-  revalidateEcommerceDraftInventory: vi.fn()
+  revalidateEcommerceDraftInventory: (...args) => mocks.revalidateInventory(...args)
 }));
 
-import { ECOMMERCE_CONVERSION_STATUS } from '../../../services/ecommerce/ecommercePosCheckoutConversion';
-import { ecommercePosCheckoutGateInternals } from '../useEcommercePosCheckoutGate';
+import { buildEcommerceCheckoutSnapshot, ECOMMERCE_CONVERSION_STATUS } from '../../../services/ecommerce/ecommercePosCheckoutConversion';
+import { createEcommercePosCheckoutGate, ecommercePosCheckoutGateInternals } from '../useEcommercePosCheckoutGateRuntime';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -156,5 +182,110 @@ describe('useEcommercePosCheckoutGate internals', () => {
     const patch = mocks.updateConversion.mock.calls[0][2];
     expect(patch).not.toHaveProperty('ecommerceCheckoutSnapshot');
     expect(patch).not.toHaveProperty('ecommerceConversionAttemptId');
+  });
+
+  it('holds online completion when a confirmed cloud sale still needs local projection', async () => {
+    const orderId = 'ecom-order-1';
+    const actorIdentity = 'admin:device';
+    const order = {
+      id: orderId,
+      origin: 'ecommerce',
+      items: [{
+        id: 'product-1',
+        lineId: 'line-1',
+        ecommerceOrderItemId: 'order-item-1',
+        quantity: 1,
+        price: 100,
+        ecommerceSnapshotPrice: 100,
+        needsInventoryResolution: false,
+        inventoryResolution: { status: 'resolved', mode: 'stock', requiredInventoryQuantity: 1 }
+      }],
+      revision: 1,
+      updatedAt: '2026-07-12T05:00:00.000Z',
+      ecommerceOrderId: 'online-ecom-order-1',
+      ecommerceOrderCode: 'WEB-1',
+      ecommerceLicenseIdentity: 'context-1',
+      ecommerceDraftStatus: 'prepared',
+      ecommerceClaimToken: 'claim-1',
+      ecommerceInventoryStatus: 'ready',
+      ecommerceInventoryResolvedAt: '2026-07-12T05:00:00.000Z',
+      ecommerceInventoryResolutionVersion: 1,
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.IDLE,
+      ecommerceConversionAttemptId: 'attempt-1',
+      ecommerceConversionActorIdentity: actorIdentity,
+      ecommerceCheckoutLockAttemptId: 'attempt-1',
+      ecommerceCheckoutLockActorIdentity: actorIdentity,
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1',
+      ecommerceCheckoutLifecycleVersion: 1,
+      ecommerceRemoteConversionStatus: 'reserved',
+      isLockedForCheckout: true,
+      expectedSubtotal: 100,
+      expectedDeliveryFee: 0,
+      expectedDiscountTotal: 0,
+      expectedTaxTotal: 0,
+      expectedTotal: 100,
+      currency: 'MXN'
+    };
+    const snapshotResult = buildEcommerceCheckoutSnapshot(order, {
+      contextIdentity: 'context-1',
+      permissionsAllowed: true,
+      claimOwned: true,
+      remoteContractVersion: 2,
+      actorIdentity,
+      claimIdentity: 'claim-1'
+    });
+    expect(snapshotResult.eligible).toBe(true);
+    order.ecommerceCheckoutSnapshot = snapshotResult.snapshot;
+    order.ecommerceConversionStatus = ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING;
+    mocks.state.activeOrders = new Map([[orderId, order]]);
+    mocks.state.currentOrderId = orderId;
+    mocks.getRemoteState.mockResolvedValue({
+      success: true,
+      remoteContractVersion: 2,
+      draftStatus: 'prepared',
+      draftId: orderId,
+      claimOwned: true,
+      claimValid: true,
+      conversionStatus: 'reserved',
+      conversionOwned: true,
+      conversionAttemptId: 'attempt-1',
+      reservedSaleId: orderId,
+      conversionKey: snapshotResult.snapshot.ecommerceConversionKey,
+      convertedSaleId: null
+    });
+    mocks.findSale.mockResolvedValue(null);
+    mocks.revalidateInventory.mockResolvedValue({ success: true });
+    mocks.persistMetadata.mockResolvedValue(true);
+    mocks.shouldUseCloudCashierSale.mockResolvedValue({ useCloud: true, mode: 'cloud' });
+
+    const checkout = {
+      handleProcessOrder: vi.fn().mockResolvedValue({
+        success: true,
+        saleId: orderId,
+        financialIntentId: 'intent-1',
+        cloudCommitted: true,
+        projectionPending: true
+      })
+    };
+    const gate = createEcommercePosCheckoutGate({ checkout });
+    const result = await gate.handleProcessOrder({ paymentMethod: 'cash', amountPaid: 100 });
+
+    expect(result).toMatchObject({
+      success: false,
+      code: 'ECOMMERCE_FINANCIAL_PROJECTION_PENDING',
+      saleVerificationPending: true,
+      preserveEcommerceReservation: true,
+      financialIntentId: 'intent-1',
+      saleId: orderId
+    });
+    expect(mocks.completeConversion).not.toHaveBeenCalled();
+    expect(mocks.finalizeConversion).not.toHaveBeenCalled();
+    expect(mocks.state.activeOrders.get(orderId)).toMatchObject({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.ERROR,
+      ecommerceCheckoutGateStatus: 'blocked',
+      ecommerceRemoteConversionStatus: 'reserved',
+      ecommerceConversionAttemptId: 'attempt-1',
+      ecommerceCheckoutSnapshot: snapshotResult.snapshot
+    });
   });
 });

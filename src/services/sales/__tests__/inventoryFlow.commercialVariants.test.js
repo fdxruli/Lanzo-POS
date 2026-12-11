@@ -308,6 +308,43 @@ describe('Apparel sale and cancellation through processSaleCore and Dexie', () =
     closeTestTenantRuntime();
   });
 
+  it('does not cancel or reverse inventory while historical review protection is pending', async () => {
+    const protectedOrder = {
+      id: 'ecommerce-review-pending',
+      origin: 'ecommerce',
+      ecommerceOrderId: 'remote-order-pending',
+      ecommerceLicenseIdentity: 'license:test',
+      status: 'open',
+      items: [{ id: 'product-a', quantity: 1, stockDeducted: 1 }],
+      total: 10,
+      ecommerceFinancialReviewPersistencePending: true,
+      ecommerceFinancialReviewFence: {
+        version: 1, kind: 'historical_review_protection_pending', state: 'server_protection_pending',
+        orderId: 'ecommerce-review-pending', ecommerceOrderId: 'remote-order-pending',
+        licenseIdentity: 'license:test', actorKey: 'admin:device-a', deviceRef: 'device-a',
+        tenantOpaqueId: 'tenant-a', tenantDatabaseName: 'tenant-a-db',
+        createdAt: '2026-12-10T12:00:00.000Z'
+      }
+    };
+    await db.table(STORES.SALES).put(protectedOrder);
+    const restoreStockFromCancellation = vi.fn();
+
+    const result = await cancelSaleCore({
+      saleId: protectedOrder.id,
+      currentSales: [protectedOrder],
+      restoreStock: true
+    }, {
+      db, STORES, restoreStockFromCancellation, generateId: () => 'should-not-create',
+      assertActorCurrent: vi.fn(), Logger: { error: vi.fn() }
+    });
+
+    expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' });
+    expect((await db.table(STORES.SALES).get(protectedOrder.id)).status).toBe('open');
+    expect(restoreStockFromCancellation).not.toHaveBeenCalled();
+    expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(0);
+    expect(await db.table(STORES.TRANSACTION_LOG).count()).toBe(0);
+  });
+
   it('persists exact variant consumption and cancellation, blocks repeat restore, and rejects an exhausted size', async () => {
     const product = dexieProduct('shirt');
     const batches = [

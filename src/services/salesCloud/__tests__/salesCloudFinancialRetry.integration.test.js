@@ -803,6 +803,7 @@ describe('active-order cloud retry transport', () => {
 it.each(['event', 'hydration'])('recovers a lost V1 Cloud response and finalizes the next cart (%s)', async recoveryPath => {
   const scenario = runtime.recoveryScenario = { dispatches: [], receipts: [] };
   const { recoverFinancialIntent } = await import('../../financial/financialIntentRecovery');
+  const { countCommercialOrders } = await import('../../financial/checkoutAttemptRecovery');
   const state = () => useActiveOrders.getState();
   const attempt = 'attempt-lost-v1';
   await runtime.database.table('sales').put({
@@ -828,12 +829,16 @@ it.each(['event', 'hydration'])('recovers a lost V1 Cloud response and finalizes
   // The hook normally persists this marker after validating the uncertain result.
   await runtime.database.table('sales').update(orderId, { checkoutParkedAttemptId: attempt });
   await state().loadOrdersFromDB();
-  const orderB = state().createOrder();
+  // Hydration opens a reusable empty cart beside the parked checkout. It does
+  // not consume commercial capacity until it contains a saleable order.
+  const orderB = state().currentOrderId;
   expect(orderB).toBeTruthy();
-  expect(state().createOrder()).toBeNull();
+  expect(countCommercialOrders(state().activeOrders)).toBe(0);
   state().updateOrder(orderB, {
     items: request.processedItems, total: 10
   });
+  expect(countCommercialOrders(state().activeOrders)).toBe(1);
+  expect(state().createOrder()).toBeNull();
   const cartB = state().activeOrders.get(orderB);
   scenario.receiptAvailable = true;
   const recover = () => recoverFinancialIntent({

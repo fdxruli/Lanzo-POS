@@ -1,12 +1,15 @@
-import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import '../../../../src/index.css';
+import '../../../../src/styles/design-tokens.css';
+import '../../../../src/styles/buttons.css';
+import '../../../../src/styles/ui-modal.css';
 import EcommerceOrdersRoute from '../../../../src/components/ecommerce/orders/EcommerceOrdersRoute';
 import EcommerceOrdersPage from '../../../../src/pages/EcommerceOrdersPage';
 import PosPage from '../../../../src/pages/PosPage';
+import MessageModal from '../../../../src/components/common/MessageModal';
 import { useAppStore } from '../../../../src/store/useAppStore';
 import { useActiveOrders } from '../../../../src/hooks/pos/useActiveOrders';
-import { usePosCatalogStore } from '../../../../src/store/usePosCatalogStore';
 import { db, STORES } from '../../../../src/services/db/dexie';
 import { getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
 import {
@@ -30,6 +33,15 @@ import {
 import { buildEcommerceCheckoutSnapshot } from '../../../../src/services/ecommerce/ecommercePosCheckoutConversion';
 import { canPrepareEcommercePosDraft, getEcommercePosContextIdentity } from '../../../../src/services/ecommerce/ecommercePosDraftService';
 import { buildEcommerceCheckoutDiagnostic, getEcommerceCheckoutAuthority, getRemoteOwnershipFailureMessage } from '../../../../src/services/ecommerce/ecommercePosOwnershipDiagnostics';
+import * as checkoutAttemptRecovery from '../../../../src/services/financial/checkoutAttemptRecovery';
+
+// The historical bootstrap reproduction injects this fixture into a pre-PR
+// checkout module, which predates the commercial-cart helpers below. That
+// mode records bootstrap behavior only; the candidate run uses production
+// helpers for all cart-count assertions.
+const isEmptyUncommittedCommercialCart = checkoutAttemptRecovery.isEmptyUncommittedCommercialCart || (() => false);
+const isCommerciallyParkedCheckout = checkoutAttemptRecovery.isCommerciallyParkedCheckout || (() => false);
+const countCommercialOrders = checkoutAttemptRecovery.countCommercialOrders || (orders => orders.size);
 
 const licenseKey = 'lab-license-a';
 const tenantId = '00000000-0000-0000-0000-000000000001';
@@ -143,6 +155,9 @@ const makeProduct = (id, name) => ({
   batchManagement: { enabled: false },
   isActive: true,
   status: 'active',
+  syncStatus: 'synced',
+  serverVersion: 1,
+  lastSyncedAt: '2026-12-04T00:00:00.000Z',
   categoryId: null,
   createdAt: '2026-12-04T00:00:00.000Z',
   updatedAt: '2026-12-04T00:00:00.000Z'
@@ -158,6 +173,7 @@ const renderFixture = () => {
         <Route path="/" element={<PosPage />} />
         <Route path="/pedidos-online" element={<EcommerceOrdersRoute><EcommerceOrdersPage /></EcommerceOrdersRoute>} />
       </Routes>
+      <MessageModal />
     </BrowserRouter>
   );
 };
@@ -168,6 +184,8 @@ const safeOrder = (order) => order ? ({
   origin: order.origin,
   ecommerceOrderId: order.ecommerceOrderId,
   ecommerceDraftStatus: order.ecommerceDraftStatus,
+  ...(order.ecommerceCloudAuthorityGeneration ? { ecommerceCloudAuthorityGeneration: order.ecommerceCloudAuthorityGeneration,
+    ecommerceCloudAuthorityState: order.ecommerceCloudAuthorityState } : {}),
   ecommerceCheckoutInitiationStatus: order.ecommerceCheckoutInitiationStatus || null,
   ecommerceLicenseIdentity: order.ecommerceLicenseIdentity,
   ecommerceClaimIdentity: getEcommerceClaimIdentity(order),
@@ -196,20 +214,25 @@ const safeOrder = (order) => order ? ({
   checkoutAttemptId: order.checkoutAttemptId,
   checkoutFinancialIntentId: order.checkoutFinancialIntentId || null,
   checkoutFinancialIdempotencyKey: order.checkoutFinancialIdempotencyKey || null,
-  checkoutParkedAttemptId: order.checkoutParkedAttemptId || null
+  checkoutParkedAttemptId: order.checkoutParkedAttemptId || null,
+  ecommerceFinancialReviewGeneration: order.ecommerceFinancialReviewGeneration || null,
+  ecommerceFinancialReviewState: order.ecommerceFinancialReviewState || null,
+  ecommerceFinancialReview: order.ecommerceFinancialReview || null,
+  ecommerceFinancialReviewFence: order.ecommerceFinancialReviewFence || null,
+  ecommerceFinancialReviewPersistencePending: order.ecommerceFinancialReviewPersistencePending === true
 }) : null;
 
 async function readEvidence() {
   const sales = db.table(STORES.SALES);
   const financialIntents = db.table(STORES.FINANCIAL_INTENTS);
-  const { activeOrder, durable, intents } = await db.transaction('r', sales, financialIntents, async () => {
+  const { activeOrder, activeOrders, durable, intents } = await db.transaction('r', sales, financialIntents, async () => {
     const state = useActiveOrders.getState();
     const activeOrder = state.activeOrders.get(state.currentOrderId) || null;
     const [durable, intents] = await Promise.all([
       activeOrder?.id ? sales.get(activeOrder.id) : null,
       financialIntents.toArray()
     ]);
-    return { activeOrder, durable, intents };
+    return { activeOrder, activeOrders: new Map(state.activeOrders), durable, intents };
   });
   const relevant = intents.filter((intent) => (
     String(intent.requestPayload?.sale?.ecommerce_order_id || '').startsWith('ef000000-0000-4000-8000-00000000012')
@@ -222,6 +245,8 @@ async function readEvidence() {
     requestContractVersion: intent.requestContractVersion,
     operationType: intent.operationType,
     status: intent.status,
+    ...(intent.idempotencyKey?.startsWith('ecommerce:') && intent.idempotencyKey.split(':').length===3
+      ? { projectionStatus: intent.projectionStatus } : {}),
     dispatchAttemptCount: intent.dispatchAttemptCount,
     originActorKey: intent.originActorKey,
     saleId: intent.requestPayload?.sale?.id || null,
@@ -243,7 +268,33 @@ async function readEvidence() {
     cashChecks: globalThis.__loyR3CashChecks || [],
     cashErrors: globalThis.__loyR3CashErrors || [],
     activeOrder: safeOrder(activeOrder),
+    activeOrders: Array.from(activeOrders.values()).map((order) => ({
+      id: order.id,
+      origin: order.origin ?? null,
+      isSaved: order.isSaved ?? null,
+      itemCount: Array.isArray(order.items) ? order.items.length : null,
+      total: order.total ?? null,
+      hasCustomer: Boolean(order.customer?.id),
+      hasTable: Boolean(order.tableData),
+      orderType: order.orderType ?? null,
+      status: order.status ?? null,
+      checkoutDraft: order.checkoutDraft === true,
+      isLockedForCheckout: order.isLockedForCheckout === true,
+      hasFolio: Boolean(order.folio),
+      hasCheckoutAttempt: Boolean(order.checkoutAttemptId),
+      ecommerceOrderId: order.ecommerceOrderId ?? null,
+      ecommerceCloudAuthorityState: order.ecommerceCloudAuthorityState ?? null,
+      checkoutFinancialIntentId: order.checkoutFinancialIntentId ?? null,
+      checkoutParkedAttemptId: order.checkoutParkedAttemptId ?? null,
+      isEmptyPlaceholder: isEmptyUncommittedCommercialCart(order),
+      isParked: isCommerciallyParkedCheckout(order)
+    })),
+    selectedEcommerceOrderId: useAppStore.getState().selectedEcommerceOrder?.id || null,
     durableOrder: durable ? safeOrder(durable) : null,
+    commercialOrderCount: countCommercialOrders(activeOrders),
+    parkedReviews: Array.from(activeOrders.values())
+      .filter((order) => order?.ecommerceFinancialReviewState === 'review_protected')
+      .map(safeOrder),
     intents: relevant,
     rpcFailures: [...rpcFailures]
   };
@@ -326,8 +377,7 @@ const boot = async () => {
   const grantedActor = await authenticateFixtureAdmin();
   if (grantedActor?.status !== 'granted') throw new Error('Synthetic Admin authentication did not grant ActorRuntime.');
   const staleTargetId = 'loy-r3-stale-target';
-  const activeOrders = new Map(useActiveOrders.getState().activeOrders);
-  activeOrders.set(staleTargetId, {
+  const createStaleTarget = () => ({
     id: staleTargetId,
     items: [],
     total: 10,
@@ -335,7 +385,6 @@ const boot = async () => {
     isLockedForCheckout: false,
     createdAt: '2026-12-04T00:00:00.000Z'
   });
-  useActiveOrders.setState({ activeOrders });
   if (!supabaseClient) throw new Error('Synthetic Supabase RPC client unavailable');
   supabaseClient.rpc = rpc;
   bootStage = 'render_store_routes';
@@ -349,6 +398,29 @@ const boot = async () => {
     getLastInitiationResult: () => globalThis.__loyR3CheckoutInitiationResult || null,
     getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
+    setSingleCommercialOrderMode() {
+      useAppStore.setState({ enableMultipleOrders: false });
+      const state = useActiveOrders.getState();
+      const activeOrders = new Map(state.activeOrders);
+      activeOrders.delete(staleTargetId);
+      useActiveOrders.setState({
+        activeOrders,
+        currentOrderId: activeOrders.has(state.currentOrderId) ? state.currentOrderId : null,
+        isCurrentOrderLocked: false
+      });
+      return countCommercialOrders(activeOrders);
+    },
+    seedStaleTarget() {
+      const activeOrders = new Map(useActiveOrders.getState().activeOrders);
+      activeOrders.set(staleTargetId, createStaleTarget());
+      useActiveOrders.setState({ activeOrders });
+      return staleTargetId;
+    },
+    async readOrderEvidence(orderId) {
+      const active = useActiveOrders.getState().activeOrders.get(orderId) || null;
+      const durable = await db.table(STORES.SALES).get(orderId);
+      return { active: safeOrder(active), durable: durable ? safeOrder(durable) : null };
+    },
     switchOrder: (orderId) => useActiveOrders.getState().switchOrder(orderId),
     async createLocalPrepaymentWithRemoteIdle(orderId) {
       const active = useActiveOrders.getState().activeOrders.get(orderId);

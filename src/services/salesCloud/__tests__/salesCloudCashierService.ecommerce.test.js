@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   createCloudCashierSale: vi.fn(),
   createCloudCashierInventorySale: vi.fn(),
   createCloudCreditSale: vi.fn(),
+  createProtectedCloudEcommerceSale: vi.fn(),
   createCloudSplitTableSale: vi.fn(),
   executeFinancialOperation: vi.fn(),
   markProjectionApplied: vi.fn(),
@@ -129,6 +130,7 @@ vi.mock('../salesCloudRepository', () => ({
     createCloudCashierSale: (...args) => mocks.createCloudCashierSale(...args),
     createCloudCashierInventorySale: (...args) => mocks.createCloudCashierInventorySale(...args),
     createCloudCreditSale: (...args) => mocks.createCloudCreditSale(...args),
+    createProtectedCloudEcommerceSale: (...args) => mocks.createProtectedCloudEcommerceSale(...args),
     createCloudSplitTableSale: (...args) => mocks.createCloudSplitTableSale(...args)
   }
 }));
@@ -676,6 +678,68 @@ it('keeps an authorized debt creating sale on the Cloud credit path', async () =
   expect(mocks.actorHandle.assertCurrent).toHaveBeenCalledWith('pos_credit_sales');
   expect(mocks.createCloudCreditSale).toHaveBeenCalledOnce();
 });
+
+  it('routes a reserved ecommerce credit conversion through the protected sale.credit writer', async () => {
+    const handle = mocks.actorHandle;
+    Object.assign(handle, {
+      actorKey: 'admin:actor-a', generation: 3, deviceRef: 'device-a',
+      tenant: { opaqueId: 'tenant-a', databaseName: 'LanzoDB_tenant-a' }
+    });
+    const ecommerceOrderId = '5a4e815d-380f-4fda-bd53-dc63403a4270';
+    const orderId = `ecom-${ecommerceOrderId}`;
+    const attemptId = 'checkout-attempt-a';
+    const order = {
+      id: orderId, status: 'open', origin: 'ecommerce', checkoutDraft: true, isLockedForCheckout: true,
+      ecommerceOrderId, ecommerceCloudAuthorityGeneration: '9afd2bf5-677f-4c7a-836a-077fb671ca95',
+      ecommerceCloudAuthorityState: 'cloud_active', ecommerceCloudAuthorityDeviceRef: 'device-a',
+      ecommerceCloudLocalDeviceRef: 'device-a', ecommerceCloudTenantOpaqueId: 'tenant-a',
+      ecommerceCloudTenantDatabaseName: 'LanzoDB_tenant-a', ecommerceConversionAttemptId: 'conversion-a',
+      ecommerceConversionActorIdentity: 'admin:actor-a', ecommerceCanonicalCheckoutAttemptId: attemptId,
+      ecommerceCheckoutLockAttemptId: 'conversion-a', ecommerceCheckoutLockActorIdentity: 'admin:actor-a',
+      ecommerceConversionStatus: 'processing_sale', ecommercePaymentConfirmedAt: '2026-12-10T12:00:00.000Z',
+      ecommerceClaimToken: 'claim-a', ecommerceLicenseIdentity: 'license-context-a', checkoutCloudAuthorityVersion: 1,
+      checkoutAttemptId: attemptId, checkoutActorKey: 'admin:actor-a', checkoutActorGeneration: 3,
+      checkoutDeviceRef: 'device-a', checkoutTenantOpaqueId: 'tenant-a', checkoutTenantDatabaseName: 'LanzoDB_tenant-a',
+      ecommerceCheckoutSnapshot: { ecommerceOrderId, ecommerceConversionKey: `ecommerce:${ecommerceOrderId}`,
+        ecommerceActorIdentity: 'admin:actor-a', ecommerceLicenseIdentity: 'license-context-a' }
+    };
+    const sale = { ...makeSale(), id: orderId, paymentMethod: 'credit', abono: '0.00', saldoPendiente: '10.00',
+      metadata: { origin: 'ecommerce', ecommerceOrderId, ecommerceConversionKey: `ecommerce:${ecommerceOrderId}` } };
+    const paymentData = { paymentMethod: 'credit', amountPaid: 0, saldoPendiente: '10.00', customerId: 'customer-1',
+      cashSessionId: 'cash-session-1' };
+    const response = { ...makeResponse(), sale: { ...makeResponse().sale, credit_effect_status: 'applied',
+      inventory_effect_status: 'applied', payment_status: 'credit_pending', amount_paid: 0, balance_due: 10 } };
+    mocks.createProtectedCloudEcommerceSale.mockImplementation((options) => projectResponse(options, response, 'sale.credit'));
+
+    await expect(salesCloudCashierService.processCloudCashierSale({
+      sale: { ...sale, paymentMethod: 'cash', saldoPendiente: '1.00' }, processedItems: sale.items,
+      paymentData: { ...paymentData, paymentMethod: 'cash', amountPaid: 9, saldoPendiente: '1.00' },
+      total: '10.00', restaurantOrder: order, checkoutBinding: { orderId, attemptId }
+    })).rejects.toMatchObject({ code: 'ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED' });
+    expect(mocks.createProtectedCloudEcommerceSale).not.toHaveBeenCalled();
+    await expect(salesCloudCashierService.processCloudCashierSale({
+      sale: { ...sale, paymentMethod: 'credit', saldoPendiente: '0.00' }, processedItems: sale.items,
+      paymentData: { ...paymentData, paymentMethod: 'credit', amountPaid: 10, saldoPendiente: '0.00' },
+      total: '10.00', restaurantOrder: order, checkoutBinding: { orderId, attemptId }
+    })).rejects.toMatchObject({ code: 'ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED' });
+    expect(mocks.createProtectedCloudEcommerceSale).not.toHaveBeenCalled();
+
+    const result = await salesCloudCashierService.processCloudCashierSale({
+      sale, processedItems: sale.items, paymentData, total: '10.00', restaurantOrder: order,
+      checkoutBinding: { orderId, attemptId }
+    });
+
+    expect(result).toMatchObject({ success: true, creditSale: true, inventoryEnabled: true });
+    expect(mocks.createProtectedCloudEcommerceSale).toHaveBeenCalledOnce();
+    expect(mocks.createProtectedCloudEcommerceSale.mock.calls[0][0]).toMatchObject({
+      operationType: 'sale.credit', customerId: 'customer-1',
+      idempotencyKey: `ecommerce:${ecommerceOrderId}:${order.ecommerceCloudAuthorityGeneration}`,
+      checkoutBinding: { orderId, attemptId },
+      sale: { payment_method: 'credit', payment_status: 'credit_pending', customer_id: 'customer-1', amount_paid: 0, balance_due: 10 }
+    });
+    expect(mocks.createCloudCreditSale).not.toHaveBeenCalled();
+    expect(mocks.createCloudCashierInventorySale).not.toHaveBeenCalled();
+  });
 
 it('rechecks a cloud credit grant immediately before dispatch', async () => {
   let creditChecks = 0;

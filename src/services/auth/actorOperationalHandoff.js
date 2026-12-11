@@ -4,6 +4,7 @@ import {
   actorRuntimeController,
   ActorRuntimeError
 } from './actorRuntimeController';
+import { isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
 
 export const ACTOR_HANDOFF_PENDING_OPERATIONS = 'ACTOR_HANDOFF_PENDING_OPERATIONS';
 export const ACTOR_HANDOFF_CHECKOUT_OWNED = 'ACTOR_HANDOFF_CHECKOUT_OWNED';
@@ -93,7 +94,7 @@ export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null } =
   }
 
   const lockedSales = await operationalDb.table(operationalStores.SALES)
-    .filter((sale) => sale?.isLockedForCheckout === true)
+    .filter((sale) => sale?.isLockedForCheckout === true && !isParkedEcommerceFinancialReview(sale))
     .toArray();
   const persistedIds = new Set(lockedSales.map((sale) => sale.id).filter(Boolean));
   let changed = false;
@@ -148,6 +149,35 @@ export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null } =
   if (changed) notifyActorOperationalActivity();
 
   return getActorCheckoutOwnerships();
+};
+
+// Historical unknown holds remain locked in SALES for financial safety, but
+// that durable review is not an in-flight checkout. Drop only the in-memory
+// actor ownership after verifying the persisted marker and confirming that no
+// tenant checkout writer is active. This permits a safe PWA restart without
+// unlocking or changing the protected row.
+export const detachProtectedEcommerceReviewCheckoutOwnership = async ({
+  orderId,
+  generation,
+  actorHandle
+} = {}) => {
+  if (!orderId || !generation || !actorHandle || typeof actorHandle.assertCurrent !== 'function'
+    || !operationalDb || !operationalStores?.SALES) return false;
+  actorHandle.assertCurrent('pos');
+  const sale = await operationalDb.table(operationalStores.SALES).get(orderId);
+  actorHandle.assertCurrent('pos');
+  if (sale?.isLockedForCheckout !== true
+    || sale.ecommerceFinancialReviewGeneration !== generation
+    || !isParkedEcommerceFinancialReview(sale)) return false;
+  if (getPendingActorOperations().some(operation => (
+    operation.tenantOpaqueId === actorHandle.tenant?.opaqueId
+    && ['sales.processSale', 'activeOrders.lockOrderForCheckout'].includes(operation.label)
+  ))) return false;
+
+  const ownership = checkoutOwnership.get(orderId);
+  if (ownership && ownership.tenantOpaqueId !== actorHandle.tenant?.opaqueId) return false;
+  if (ownership && checkoutOwnership.delete(orderId)) notifyActorOperationalActivity();
+  return true;
 };
 
 export const assertActorOperationalHandoffClear = ({ tenant = null, actorKey = null } = {}) => {

@@ -31,6 +31,7 @@ on:
       - 'src/services/salesCloud/**'
       - 'scripts/fin01/run-shadow-replication-tests.mjs'
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
+      - 'scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs'
       - 'supabase/tests/fixtures/pr338-real-financial/**'
       - 'scripts/supabase/pharmacy_stage3_deferred_pg_regression.py'
       - 'supabase/tests/fixtures/pharmacy-stage3-current-financial/**'
@@ -92,6 +93,7 @@ jobs:
             src/hooks/pos/__tests__/useEcommercePosCheckoutSingleFlight.test.jsx \
             src/hooks/pos/__tests__/checkoutUnmountRecovery.test.jsx \
             src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
+            src/hooks/pos/__tests__/useLayawayFlow.ecommerce.test.jsx \
             src/services/ecommerce/__tests__/ecommercePosDraftService.test.js \
             src/services/ecommerce/__tests__/ecommercePosDraftConfigurationDisplay.test.js \
             src/services/ecommerce/__tests__/installEcommercePosActiveOrderGuards.test.js \
@@ -189,10 +191,25 @@ jobs:
           SH
           chmod +x "$PSQL_BIN"
           npm ci
-          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod --loy-credit-refund --loy-fix-r2 --loy-reservation-conversion
+          node --check scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs
+          node scripts/supabase/restaurant-real-financial-lab.mjs --isolated-fixture --loy-fix-prod --loy-credit-refund --loy-fix-r2 --loy-reservation-conversion --pos-ecom-review-fence
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - name: Apply ecommerce fencing and combined FAR/FEFO acceptance in a disposable PostgreSQL clone
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pos_ecom_recovery_fence
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          POS_ECOM_REVIEW_EVIDENCE: ${{ runner.temp }}/checkout-postgres/pos-ecom-review
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pos_ecom_recovery_fence pos_ecom_cloud_browser
+          node scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs --isolated-fixture
       - name: Detect pharmacy ecommerce F02 contract changes
         id: pharmacy_ecommerce_f02_contract
         if: github.event_name == 'pull_request'
@@ -243,6 +260,21 @@ jobs:
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
           echo "FINANCIAL_QA_PLAYWRIGHT=$FINANCIAL_QA_PLAYWRIGHT" >> "$GITHUB_ENV"
           echo "FINANCIAL_QA_CHROMIUM=$FINANCIAL_QA_CHROMIUM" >> "$GITHUB_ENV"
+      - name: Exercise protected Cloud ecommerce checkout against candidate PostgreSQL
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pos_ecom_cloud_browser
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/cloud-authority-browser
+          LOY_CLOUD_AUTHORITY_ONLY: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; const e=JSON.parse(readFileSync(process.env.LOY_R4_INTEGRATION_EVIDENCE+"/cloud-authority-browser.json","utf8")); if(e.status!=="PASS"||e.candidate!==process.env.CANDIDATE) process.exit(1)'
       - name: Checkout the pre-PR-639 BASE for the retained bootstrap reproduction
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4

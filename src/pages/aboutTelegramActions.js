@@ -1,4 +1,4 @@
-import { TELEGRAM_CONTACT_INTENT } from '../services/support/telegramContact.js';
+import { TELEGRAM_CONTACT_INTENT } from '../services/support/telegramContactReference.js';
 import { getLicenseStatusPresentation } from '../utils/licenseStatusPresentation.js';
 
 export const ABOUT_LICENSE_STATE = Object.freeze({

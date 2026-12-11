@@ -7,7 +7,16 @@ import {
   DATABASE_PREPARATION_TIMEOUT_MS,
   getLocalDatabaseActivitySnapshot
 } from '../../services/db/databaseRuntime';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react';
 import { Check, Copy, Mail, RotateCw } from 'lucide-react';
 import DatabaseRecoveryGate from './DatabaseRecoveryGate';
 import TenantRuntimeTracePanel from './TenantRuntimeTracePanel';
@@ -93,9 +102,14 @@ export const runStorageManagerBestEffort = (storageManager) => {
 };
 
 export const loadPosReadyRuntime = async () => {
+  const DevConsole = lazy(() => import('../debug/DevConsole').catch((error) => {
+    Logger.warn('[Boot] La consola de diagnóstico opcional no está disponible.', {
+      message: error?.message || 'unknown'
+    });
+    return { default: () => null };
+  }));
   const [
     { default: App },
-    { GoogleOAuthProvider },
     { createBrowserRouter, RouterProvider, useRouteError, useLocation },
     { default: ErrorBoundary },
     { startPosSyncAutoBootstrap },
@@ -105,13 +119,11 @@ export const loadPosReadyRuntime = async () => {
     { installDevConsolePreferences },
     { useAppStore },
     { evaluateSettingsAccess },
-    { default: DevConsole },
     { storageManager },
     { setAdminServiceWorkerReloadGuard },
     { getActorCheckoutOwnerships, getPendingActorOperations }
   ] = await Promise.all([
     import('../../App.jsx'),
-    import('@react-oauth/google'),
     import('react-router-dom'),
     import('./ErrorBoundary'),
     import('../../services/sync/posSyncBootstrapAutoCoordinator'),
@@ -121,7 +133,6 @@ export const loadPosReadyRuntime = async () => {
     import('../../services/devConsolePreferences'),
     import('../../store/useAppStore'),
     import('../../services/auth/settingsAccessPolicy'),
-    import('../debug/DevConsole'),
     import('../../services/storageManager'),
     import('../../pwa/adminServiceWorker'),
     import('../../services/auth/actorOperationalHandoff')
@@ -163,11 +174,11 @@ export const loadPosReadyRuntime = async () => {
     return (
       <>
         <App />
-        {DevConsole ? (
-          <ErrorBoundary>
+        <ErrorBoundary>
+          <Suspense fallback={null}>
             <DevConsole isSuppressed={isAdminNotFoundPathForDebugConsole(pathname)} />
-          </ErrorBoundary>
-        ) : null}
+          </Suspense>
+        </ErrorBoundary>
       </>
     );
   }
@@ -182,13 +193,9 @@ export const loadPosReadyRuntime = async () => {
 
   function PosReadyApplication() {
     return (
-      <>
-        <GoogleOAuthProvider clientId={import.meta.env.VITE_GOOGLE_CLIENT_ID || ''}>
-          <ErrorBoundary recoverySurface="application">
-            <RouterProvider router={router} />
-          </ErrorBoundary>
-        </GoogleOAuthProvider>
-      </>
+      <ErrorBoundary recoverySurface="application">
+        <RouterProvider router={router} />
+      </ErrorBoundary>
     );
   }
 

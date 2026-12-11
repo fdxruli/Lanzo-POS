@@ -10,7 +10,7 @@ import {
   copyTextToClipboard,
   getSupportEmail
 } from '../../services/support/supportContact';
-import { buildTelegramSupportTarget, TELEGRAM_USERNAME } from '../../services/support/telegramContact';
+import { buildTelegramSupportTarget, TELEGRAM_USERNAME } from '../../services/support/telegramContactReference';
 import './IncidentReportForm.css';
 
 const getOnlineState = () => {

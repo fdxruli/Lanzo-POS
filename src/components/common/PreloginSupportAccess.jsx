@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, HelpCircle, Mail, MessageCircle, X } from 'lucide-react';
 import { buildSupportMailtoUrl, copyTextToClipboard, getSupportEmail } from '../../services/support/supportContact';
-import { buildTelegramSupportTarget } from '../../services/support/telegramContact';
+import { buildTelegramSupportTarget } from '../../services/support/telegramContactReference';
 import './PreloginSupportAccess.css';
 
 // Callers supply a fixed screen label only. No account, device or error context.

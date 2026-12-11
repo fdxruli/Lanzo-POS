@@ -149,6 +149,33 @@ describe('useLayawayFlow ecommerce guard', () => {
     expect(deps.closeModal).not.toHaveBeenCalled();
   });
 
+  it('does not treat authorized ecommerce checkout as layaway authorization', async () => {
+    const deps = makeDeps();
+    const { result } = renderLayawayHook(deps);
+    const order = mocks.activeState.activeOrders.get(mocks.activeState.currentOrderId);
+    order.ecommerceCheckoutGateStatus = 'authorized';
+
+    let initiation;
+    act(() => {
+      initiation = result.current.handleInitiateLayaway();
+    });
+    expect(initiation).toMatchObject({ success: false, code: ECOMMERCE_POS_CHECKOUT_NOT_ENABLED });
+    expect(deps.openModal).not.toHaveBeenCalled();
+
+    // Even a stale modal callback must not initiate financial effects.
+    let confirmation;
+    await act(async () => {
+      confirmation = await result.current.handleConfirmLayaway({
+        initialPayment: 10, deadline: '2026-07-20', expectedCashSessionId: 'caja-1'
+      });
+    });
+    expect(confirmation).toMatchObject({ success: false, code: ECOMMERCE_POS_CHECKOUT_NOT_ENABLED });
+    expect(mocks.createLayaway).not.toHaveBeenCalled();
+    expect(deps.clearOrder).not.toHaveBeenCalled();
+    expect(deps.closeModal).not.toHaveBeenCalled();
+    expect(mocks.prepareCustomerMessageOutbox).not.toHaveBeenCalled();
+  });
+
   it('preserves the normal POS layaway flow', async () => {
     setActiveOrder(undefined);
     const deps = makeDeps();

@@ -1,4 +1,4 @@
-import { isCheckoutPendingReview, isDirectCheckoutDraft } from '../../services/financial/checkoutAttemptRecovery';
+import { isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft } from '../../services/financial/checkoutAttemptRecovery';
 // src/components/pos/PosPageContent.jsx
 import PropTypes from 'prop-types';
 import ProductMenu from './ProductMenu';
@@ -41,9 +41,9 @@ const ActiveOrderControls = ({ directRecoveryOnly }) => {
     const enableMultipleOrders = useAppStore((state) => state.enableMultipleOrders);
     const [isPausing, setIsPausing] = useState(false);
     const orders = Array.from(activeOrders.values());
-    const hasPendingReview = orders.some(isCheckoutPendingReview);
-    const canCreateOrder = (enableMultipleOrders && !directRecoveryOnly)
-        || !orders.some(order => !isCheckoutPendingReview(order));
+    const hasPendingReview = orders.some(isCommerciallyParkedCheckout);
+    const commercialCount = countCommercialOrders(activeOrders);
+    const canCreateOrder = commercialCount === 0 || (enableMultipleOrders && !directRecoveryOnly && commercialCount < 10);
     const shouldShowOrderTabs = hasPendingReview || activeOrders.size > 1 || (activeOrders.size >= 1 && enableMultipleOrders);
 
     if (directRecoveryOnly && !hasPendingReview) return null;

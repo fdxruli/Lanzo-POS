@@ -61,6 +61,40 @@ const createCheckout = (overrides = {}) => ({
 });
 
 describe('processSaleCore ecommerce snapshot', () => {
+  it.each(['cloud_cashier_inventory', 'cloud_credit_inventory'])(
+    'admits the protected ecommerce flow for %s', (mode) => {
+      const order = {
+        id: 'ecom-order-1', ecommerceCloudAuthorityGeneration: 'generation-a',
+        checkoutAttemptId: 'attempt-a', checkoutCloudAuthorityVersion: 1,
+        ecommercePaymentConfirmedAt: '2026-12-10T12:00:00.000Z',
+        ecommerceConversionStatus: 'processing_sale'
+      };
+
+      expect(processSaleCoreInternals.isProtectedEcommerceCheckoutReady({
+        order, isEcommerceSale: true, checkoutAttemptId: 'attempt-a',
+        cloudCashierDecision: { useCloud: true, mode }
+      })).toBe(true);
+    }
+  );
+
+  it('keeps protected ecommerce out of credit mode without Cloud inventory', () => {
+    const order = {
+      id: 'ecom-order-1', ecommerceCloudAuthorityGeneration: 'generation-a',
+      checkoutAttemptId: 'attempt-a', checkoutCloudAuthorityVersion: 1,
+      ecommercePaymentConfirmedAt: '2026-12-10T12:00:00.000Z',
+      ecommerceConversionStatus: 'processing_sale'
+    };
+
+    expect(processSaleCoreInternals.isProtectedEcommerceCheckoutReady({
+      order, isEcommerceSale: true, checkoutAttemptId: 'attempt-a',
+      cloudCashierDecision: { useCloud: true, mode: 'cloud_credit' }
+    })).toBe(false);
+    expect(processSaleCoreInternals.isProtectedEcommerceCheckoutReady({
+      order, isEcommerceSale: true, checkoutAttemptId: 'stale-attempt',
+      cloudCashierDecision: { useCloud: true, mode: 'cloud_credit_inventory' }
+    })).toBe(false);
+  });
+
   it('replaces catalog-facing prices with accepted immutable prices', () => {
     const items = createItems();
     const financials = processSaleCoreInternals.applyAndValidateEcommerceSnapshot({

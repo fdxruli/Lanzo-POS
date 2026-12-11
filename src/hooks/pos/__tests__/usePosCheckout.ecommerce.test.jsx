@@ -284,13 +284,14 @@ beforeEach(() => {
     isCurrentOrderLocked: false,
     updateOrderItems: vi.fn(),
     saveOrderAsOpen: vi.fn().mockResolvedValue({ success: true }),
-    lockOrderForCheckout: vi.fn(async (orderId) => {
+    lockOrderForCheckout: vi.fn(async (orderId, { checkoutAttemptId = null } = {}) => {
       const order = mocks.activeState.activeOrders.get(orderId);
       if (!order || order.isLockedForCheckout) {
         return { success: false, reason: 'La orden ya está siendo cobrada desde otro dispositivo.' };
       }
       const lockedOrder = {
         ...order,
+        checkoutAttemptId,
         isLockedForCheckout: true,
         lockedAt: '2026-07-11T12:00:00.000Z'
       };
@@ -1113,6 +1114,109 @@ it.each(['LOCAL_COMMIT_UNCERTAIN', 'CLOUD_COMMIT_UNCERTAIN'])('retains the check
   expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
   expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(true);
   hook.unmount();
+});
+
+it('detaches a locally uncertain legacy ecommerce checkout only for its durably protected reviewer', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  const orderA = makeOrder({ id: 'ecom-order-a', isSaved: false, tableData: null });
+  const orderB = makeOrder({ id: 'order-b' });
+  setOrders([orderA, orderB]);
+  const deps = makeDeps();
+  const hook = renderHook(() => usePosCheckout(deps.args));
+  const { checkoutAttemptId } = await initiateCheckout(hook.result, { expectedOrderId: orderA.id });
+  mocks.processSale.mockResolvedValueOnce({ success: false, code: 'LOCAL_COMMIT_UNCERTAIN', retryable: false });
+  await act(async () => {
+    await hook.result.current.handleProcessOrder({ paymentMethod: 'efectivo', amountPaid: 20 });
+  });
+
+  const actor = actorRuntimeController.capture('pos');
+  const review = {
+    version: 1,
+    kind: 'historical_protection',
+    orderId: orderA.id,
+    ecommerceOrderId: 'order-a',
+    licenseIdentity: 'license-a',
+    generation: 'historical-generation-a',
+    state: 'review_protected',
+    financialMode: 'unknown',
+    terminalResolution: null,
+    protectedAt: new Date().toISOString(),
+    protectedByActorKey: actor.actorKey,
+    protectedByDeviceRef: actor.deviceRef,
+    tenantOpaqueId: actor.tenant.opaqueId,
+    tenantDatabaseName: actor.tenant.databaseName
+  };
+  mocks.sales.set(orderA.id, {
+    ...mocks.sales.get(orderA.id),
+    origin: 'ecommerce',
+    ecommerceOrderId: 'order-a',
+    ecommerceLicenseIdentity: 'license-a',
+    ecommerceFinancialReviewGeneration: review.generation,
+    ecommerceFinancialReviewState: 'review_protected',
+    ecommerceFinancialReview: review
+  });
+  switchToOrder(orderB);
+
+  const startB = await initiateCheckout(hook.result, { expectedOrderId: orderB.id });
+
+  expect(startB).toMatchObject({ success: true, orderId: orderB.id });
+  expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
+  expect(mocks.sales.get(orderA.id)).toMatchObject({
+    isLockedForCheckout: true,
+    checkoutAttemptId,
+    ecommerceFinancialReviewGeneration: review.generation
+  });
+  // The uncertain legacy modal owner has been detached before opening B; its
+  // late payment callback must no longer be accepted as the current attempt.
+  expect(hook.result.current.isCurrentPaymentAttempt()).toBe(false);
+});
+
+it('does not detach an uncertain legacy ecommerce checkout protected by another actor', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  const orderA = makeOrder({ id: 'ecom-order-a', isSaved: false, tableData: null });
+  const orderB = makeOrder({ id: 'order-b' });
+  setOrders([orderA, orderB]);
+  const deps = makeDeps();
+  const hook = renderHook(() => usePosCheckout(deps.args));
+  const { checkoutAttemptId } = await initiateCheckout(hook.result, { expectedOrderId: orderA.id });
+  mocks.processSale.mockResolvedValueOnce({ success: false, code: 'LOCAL_COMMIT_UNCERTAIN', retryable: false });
+  await act(async () => {
+    await hook.result.current.handleProcessOrder({ paymentMethod: 'efectivo', amountPaid: 20 });
+  });
+
+  const actor = actorRuntimeController.capture('pos');
+  const review = {
+    version: 1,
+    kind: 'historical_protection',
+    orderId: orderA.id,
+    ecommerceOrderId: 'order-a',
+    licenseIdentity: 'license-a',
+    generation: 'historical-generation-a',
+    state: 'review_protected',
+    financialMode: 'unknown',
+    terminalResolution: null,
+    protectedAt: new Date().toISOString(),
+    protectedByActorKey: 'admin:other-actor',
+    protectedByDeviceRef: actor.deviceRef,
+    tenantOpaqueId: actor.tenant.opaqueId,
+    tenantDatabaseName: actor.tenant.databaseName
+  };
+  mocks.sales.set(orderA.id, {
+    ...mocks.sales.get(orderA.id),
+    origin: 'ecommerce',
+    ecommerceOrderId: 'order-a',
+    ecommerceLicenseIdentity: 'license-a',
+    ecommerceFinancialReviewGeneration: review.generation,
+    ecommerceFinancialReviewState: 'review_protected',
+    ecommerceFinancialReview: review
+  });
+  switchToOrder(orderB);
+
+  const startB = await initiateCheckout(hook.result, { expectedOrderId: orderB.id });
+
+  expect(startB).toMatchObject({ success: false, code: 'POS_CHECKOUT_ALREADY_ACTIVE_FOR_ANOTHER_ORDER' });
+  expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
+  expect(mocks.sales.get(orderA.id)).toMatchObject({ isLockedForCheckout: true, checkoutAttemptId });
 });
 
 it.each([

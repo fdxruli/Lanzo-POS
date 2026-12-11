@@ -149,6 +149,46 @@ it('rejects another owner of an open checkout before any financial write', async
   expect(await db.table('transaction_log').count()).toBe(0);
 });
 
+it('rejects a historically protected ecommerce review before any financial write', async () => {
+  await db.table('sales').update('order-a', {
+    origin: 'ecommerce', ecommerceOrderId: 'remote-order-a',
+    ecommerceFinancialReviewGeneration: 'review-generation-a',
+    ecommerceFinancialReviewState: 'review_protected',
+    ecommerceFinancialReview: { state: 'review_protected', financialMode: 'unknown' }
+  });
+
+  const result = await run(execute);
+
+  expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' });
+  expect((await db.table('sales').get('order-a')).status).toBe('open');
+  expect((await db.table('menu').get('p')).stock).toBe(10);
+  expect(await db.table('transaction_log').count()).toBe(0);
+});
+
+it('rejects a pending historical review fence before any Local financial write', async () => {
+  await db.table('sales').update('order-a', {
+    origin: 'ecommerce', ecommerceOrderId: 'remote-order-a',
+    ecommerceLicenseIdentity: 'license:test',
+    isLockedForCheckout: true,
+    ecommerceFinancialReviewPersistencePending: true,
+    ecommerceFinancialReviewFence: {
+      version: 1, kind: 'historical_review_protection_pending',
+      state: 'server_protection_pending', orderId: 'order-a',
+      ecommerceOrderId: 'remote-order-a', licenseIdentity: 'license:test',
+      actorKey: handle.actorKey, deviceRef: handle.deviceRef,
+      tenantOpaqueId: handle.tenant.opaqueId, tenantDatabaseName: handle.tenant.databaseName,
+      createdAt: new Date().toISOString()
+    }
+  });
+
+  const result = await run(execute);
+
+  expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' });
+  expect((await db.table('sales').get('order-a')).status).toBe('open');
+  expect((await db.table('menu').get('p')).stock).toBe(10);
+  expect(await db.table('transaction_log').count()).toBe(0);
+});
+
 
 it.each(['before', 'after'])('preserves the local boundary with a real same-session permission refresh: %s', async moment => {
   const binding = authority.getState();

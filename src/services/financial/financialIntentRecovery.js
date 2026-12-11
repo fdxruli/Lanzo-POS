@@ -16,6 +16,16 @@ import {
 import { applyFinancialProjection } from './financialProjectionRegistry';
 import { FINANCIAL_RECEIPT_CLASSIFICATION, classifyFinancialReceipt } from './financialReceiptClassifier';
 
+const dispatchWithCheckoutReviewGuard = async (dispatch) => {
+  try {
+    return await dispatch();
+  } catch (error) {
+    if (error?.localCheckoutDispatchGuard === true
+        && error?.code === 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED') return null;
+    throw error;
+  }
+};
+
 const completedPayload = (receipt) => receipt?.result || receipt?.response || receipt;
 const receiptStatus = (receipt) => String(receipt?.status || '').toUpperCase();
 const isProjectionRepair = (intent) => (
@@ -58,6 +68,7 @@ export const recoverFinancialIntent = async ({
   allowLayawayPaymentDispatch = false,
   confirmedCreditRefundRequest = null,
   candidateIntent = null,
+  cloudAuthority = null,
   executionScope = null
 } = {}) => {
   let intent = await getFinancialIntent(intentId);
@@ -149,19 +160,24 @@ export const recoverFinancialIntent = async ({
             ))) {
             return { intentId, outcome: 'awaiting_refund_confirmation' };
           }
-          const execution = await executePreparedFinancialIntentForRecovery({ intentId, licenseKey, actorHandle, recoveryLeaseId: claim.recoveryLeaseId, executionScope });
+          const execution = await dispatchWithCheckoutReviewGuard(() =>
+            executePreparedFinancialIntentForRecovery({
+              intentId, licenseKey, actorHandle, recoveryLeaseId: claim.recoveryLeaseId, executionScope, cloudAuthority
+            }));
+          if (!execution) return { intentId, outcome: 'checkout_dispatch_review_required' };
           const completed = await getFinancialIntent(intentId);
           const projection = await recoverProjectionOnly({ intent: completed, actorHandle, project, recoveryLeaseId: claim.recoveryLeaseId });
           return { ...execution, outcome: 'first_dispatch', projection };
         }
         if (intent.status === FINANCIAL_INTENT_STATUS.BLOCKED && explicitRetry) {
-          const execution = await executeBlockedFinancialIntentForRecovery({
+          const execution = await dispatchWithCheckoutReviewGuard(() => executeBlockedFinancialIntentForRecovery({
             intentId,
             licenseKey,
             actorHandle,
             recoveryLeaseId: claim.recoveryLeaseId,
             executionScope
-          });
+          }));
+          if (!execution) return { intentId, outcome: 'checkout_dispatch_review_required' };
           const completed = await getFinancialIntent(intentId);
           const projection = await recoverProjectionOnly({ intent: completed, actorHandle, project, recoveryLeaseId: claim.recoveryLeaseId });
           return { ...execution, outcome: 'blocked_redispatch', projection };
@@ -192,6 +208,7 @@ export const recoverFinancialIntent = async ({
 };
 
 const explicitRetryFailure = ({ intent, result }) => {
+  if (result?.outcome === 'checkout_dispatch_review_required') return 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED';
   if (result?.outcome === 'lease_held') return 'FINANCIAL_RECOVERY_LEASE_HELD';
   if (intent?.status === FINANCIAL_INTENT_STATUS.CONFLICT || result?.outcome === 'receipt_conflict') {
     return 'IDEMPOTENCY_CONFLICT';

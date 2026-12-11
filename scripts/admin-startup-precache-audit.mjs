@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const STARTUP_ASSET_PATTERN = /["'](assets\/[^"']+\.(?:js|css))["']/g;
+const OPTIONAL_STARTUP_ASSET_PREFIXES = Object.freeze(['assets/DevConsole-']);
 
 export const CORE_LOCAL_ROUTE_PREFIXES = Object.freeze([
   'PosPage',
@@ -21,6 +22,12 @@ export function extractReferencedStartupAssets(source = '') {
   )].sort();
 }
 
+export function extractRequiredStartupAssets(source = '') {
+  return extractReferencedStartupAssets(source).filter((asset) => (
+    !OPTIONAL_STARTUP_ASSET_PREFIXES.some((prefix) => asset.startsWith(prefix))
+  ));
+}
+
 export function extractPrecachedAssetUrls(workerSource = '') {
   return [...new Set(
     Array.from(
@@ -34,7 +41,7 @@ export function findMissingStartupPrecacheAssets({
   bootstrapSource = '',
   workerSource = '',
 } = {}) {
-  const referenced = extractReferencedStartupAssets(bootstrapSource);
+  const referenced = extractRequiredStartupAssets(bootstrapSource);
   const precached = new Set(extractPrecachedAssetUrls(workerSource));
   return referenced.filter((asset) => !precached.has(asset));
 }
@@ -172,7 +179,7 @@ export async function auditAdminStartupPrecache({ outDir }) {
     readFile(workerPath, 'utf8'),
   ]);
 
-  const referenced = extractReferencedStartupAssets(bootstrapSource);
+  const referenced = extractRequiredStartupAssets(bootstrapSource);
   const coreLocalRouteAssets = extractCoreLocalRouteAssets(appSource);
 
   await Promise.all([

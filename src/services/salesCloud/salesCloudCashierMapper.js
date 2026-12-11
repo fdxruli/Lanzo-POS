@@ -74,8 +74,12 @@ const getSaleTraceability = (sale = {}) => {
     sale.metadata?.ecommerceOrderCode,
     sale.metadata?.ecommerce_order_code
   );
-  const salesChannel = firstText(sale.salesChannel, sale.sales_channel)
-    || (ecommerceOrderId || ecommerceOrderCode ? 'ecommerce' : 'local');
+  const explicitChannel = firstText(sale.salesChannel, sale.sales_channel);
+  const ecommerce = ecommerceOrderId || ecommerceOrderCode
+    || [sale.origin, sale.metadata?.origin, sale.salesChannel, sale.sales_channel]
+      .some(value => String(value ?? '').trim().toLowerCase() === 'ecommerce')
+    || sale.metadata?.ecommerceConversionKey || sale.metadata?.ecommerce_conversion_key;
+  const salesChannel = ecommerce ? 'ecommerce' : (explicitChannel || 'local');
   return { salesChannel, ecommerceOrderId, ecommerceOrderCode };
 };
 

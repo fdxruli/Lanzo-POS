@@ -22,7 +22,7 @@ import {
 import { applyFinancialProjection } from '../financial/financialProjectionRegistry';
 import { isCreditRefundRollbackCode } from '../financial/checkoutRollbackEvidence';
 import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
-import { executeNewFinancialIntent, FINANCIAL_INTENT_STATUS, getFinancialIntent, getFinancialIntentByIdempotencyKey } from '../financial/financialIntentLedger';
+import { executeNewFinancialIntent, executeNewCloudEcommerceFinancialIntent, FINANCIAL_INTENT_STATUS, getFinancialIntent, getFinancialIntentByIdempotencyKey } from '../financial/financialIntentLedger';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { CLOUD_SYNC_CAPABILITIES, callCloudSnapshotRpc, negotiateCloudSnapshotContract, requireCloudSnapshotContract } from '../sync/cloudSyncProtocolV2';
 
@@ -183,6 +183,23 @@ export const salesCloudRepository = {
 
   async createCloudCashierInventorySale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
     const result = await executeNewFinancialIntent({ operationType: 'sale.cashier_inventory', request: { sale: sale || {}, items: Array.isArray(items) ? items : [], payments: Array.isArray(payments) ? payments : [], cash_session_id: cashSessionId, customer_id: null, ...(restaurantSettlement ? { restaurant_settlement: restaurantSettlement } : {}) }, licenseKey, idempotencyKey, cashSessionId, actorHandle, project, ...(checkoutBinding ? { checkoutBinding } : {}) });
+    return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };
+  },
+
+  async createProtectedCloudEcommerceSale({ licenseKey, sale, items = [], payments = [], cashSessionId = null,
+    restaurantSettlement = null, idempotencyKey, actorHandle, project, checkoutBinding,
+    operationType = 'sale.cashier_inventory', customerId = null }) {
+    if (restaurantSettlement || !checkoutBinding
+      || !['sale.cashier_inventory', 'sale.credit'].includes(operationType)
+      || (operationType === 'sale.credit' && !customerId)) {
+      throw new Error('ECOMMERCE_CLOUD_CHECKOUT_AUTHORITY_REQUIRED');
+    }
+    const result = await executeNewCloudEcommerceFinancialIntent({
+      operationType,
+      request: { sale, items, payments, cash_session_id: cashSessionId,
+        customer_id: operationType === 'sale.credit' ? customerId : null },
+      licenseKey, idempotencyKey, cashSessionId, actorHandle, project, checkoutBinding
+    });
     return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };
   },
 
