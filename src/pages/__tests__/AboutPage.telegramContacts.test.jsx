@@ -101,13 +101,13 @@ describe('AboutPage Telegram actions', () => {
 
   afterEach(() => cleanup());
 
-  it('previews the current Local team request and opens Telegram share options with an explicit recipient choice', () => {
+  it('previews the current Local team request and opens Telegram share options with an explicit recipient choice', async () => {
     renderPage();
     fireEvent.click(screen.getByRole('button', { name: /Trabajo con un equipo/ }));
     fireEvent.click(screen.getByRole('button', { name: /Solicitar Lanzo Nube/ }));
 
-    const dialog = screen.getByRole('dialog');
-    const message = screen.getByLabelText(/Mensaje para revisar antes de compartir/);
+    const dialog = await screen.findByRole('dialog');
+    const message = await screen.findByLabelText(/Mensaje para revisar antes de compartir/);
     const telegramLink = screen.getByRole('link', { name: /Abrir opciones para compartir el mensaje en Telegram/ });
     const telegramUrl = new URL(telegramLink.href);
 
@@ -124,11 +124,11 @@ describe('AboutPage Telegram actions', () => {
     expect(screen.getByRole('button', { name: 'Cerrar vista previa' })).toHaveFocus();
   });
 
-  it('rebuilds the preview after changing from team to solo and restores focus on close', () => {
+  it('rebuilds the preview after changing from team to solo and restores focus on close', async () => {
     renderPage();
     fireEvent.click(screen.getByRole('button', { name: /Trabajo con un equipo/ }));
     fireEvent.click(screen.getByRole('button', { name: /Consultar requisitos/ }));
-    expect(screen.getByLabelText(/Mensaje para revisar antes de compartir/).value)
+    expect((await screen.findByLabelText(/Mensaje para revisar antes de compartir/)).value)
       .toContain('Trabajo con un equipo.');
 
     fireEvent.click(screen.getByRole('button', { name: 'Volver' }));
@@ -136,7 +136,7 @@ describe('AboutPage Telegram actions', () => {
     const soloAction = screen.getByRole('button', { name: /Consultar Lanzo Nube/ });
     fireEvent.click(soloAction);
 
-    const message = screen.getByLabelText(/Mensaje para revisar antes de compartir/);
+    const message = await screen.findByLabelText(/Mensaje para revisar antes de compartir/);
     expect(message.value).toContain('Vendo desde un equipo.');
     expect(message.value).not.toContain('Trabajo con un equipo.');
     fireEvent.click(screen.getByRole('button', { name: 'Volver' }));
@@ -174,17 +174,17 @@ describe('AboutPage Telegram actions', () => {
     expect(screen.queryByRole('button', { name: /Consultar renovación/ })).not.toBeInTheDocument();
   });
 
-  it('shows reactivation only for a confirmed expired Cloud licence', () => {
+  it('shows reactivation only for a confirmed expired Cloud licence', async () => {
     setCloudLicense('expired', false);
     renderPage();
 
     expect(screen.getByText('Vencido')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Atajos de Lanzo Nube' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Consultar reactivación/ }));
-    expect(screen.getByRole('dialog')).toHaveTextContent('aparece vencido');
+    expect(await screen.findByRole('dialog')).toHaveTextContent('aparece vencido');
   });
 
-  it('shows grace as a continuity question, not as active or new activation', () => {
+  it('shows grace as a continuity question, not as active or new activation', async () => {
     setCloudLicense('grace_period', true);
     renderPage();
 
@@ -198,12 +198,12 @@ describe('AboutPage Telegram actions', () => {
     expect(screen.queryByRole('button', { name: /Solicitar Lanzo Nube/ })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Consultar situación del plan/ }));
-    const preview = screen.getByRole('dialog');
+    const preview = await screen.findByRole('dialog');
     expect(preview).toHaveTextContent(/dar continuidad al servicio/i);
     expect(preview).not.toHaveTextContent(/contratar Lanzo Nube/i);
   });
 
-  it('uses conservative support when the license status is unknown and closes with Escape', () => {
+  it('uses conservative support when the license status is unknown and closes with Escape', async () => {
     setCloudLicense('pending', true);
     renderPage();
 
@@ -214,18 +214,19 @@ describe('AboutPage Telegram actions', () => {
     expect(screen.getByRole('button', { name: 'Contactar soporte' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Atajos de Lanzo Nube' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Contactar soporte' }));
+    await screen.findByRole('dialog');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('keeps the Local plan unchanged when working offline and shows no send confirmation', () => {
+  it('keeps the Local plan unchanged when working offline and shows no send confirmation', async () => {
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
     const initialLicense = structuredClone(state.store.licenseDetails);
     renderPage();
     fireEvent.click(screen.getByRole('button', { name: /Vendo desde un equipo/ }));
     fireEvent.click(screen.getByRole('button', { name: /Consultar Lanzo Nube/ }));
 
-    expect(screen.getByRole('dialog')).toHaveTextContent('Abrir Telegram no confirma su recepción');
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Abrir Telegram no confirma su recepción');
     expect(state.store.licenseDetails).toEqual(initialLicense);
     expect(screen.queryByText(/mensaje enviado/i)).not.toBeInTheDocument();
   });

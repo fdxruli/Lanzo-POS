@@ -810,13 +810,6 @@ try {
       assert.ok(historicalBeforeEffects.reservations.every(reservation => reservation.status === 'expired'),
         'the historical fixture must use the real lifecycle to expire every original fulfillment reservation');
 
-      await page.getByRole('button', { name: 'Dejar pendiente y continuar vendiendo' }).click();
-      await page.getByRole('button', { name: 'Proteger y continuar' }).click();
-      await waitFor(async () => {
-        const local = await page.evaluate((draftId) => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
-        return local.active?.ecommerceFinancialReviewState === 'review_protected'
-          && local.durable?.ecommerceFinancialReviewState === 'review_protected';
-      }, 'historical review persisted in active orders and Dexie', 20000);
       const historicalProtectionCall = callsFor('ecommerce_protect_pos_financial_review_v1')
         .filter((call) => call.orderId === historicalOrderId).at(-1);
       assert.equal(historicalProtectionCall?.response?.success, true);

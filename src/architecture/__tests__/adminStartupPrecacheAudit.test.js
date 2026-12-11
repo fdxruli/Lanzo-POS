@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   extractCoreLocalRouteAssets,
   extractPrecachedAssetUrls,
+  extractRequiredStartupAssets,
   extractReferencedStartupAssets,
   extractViteDependencyMap,
   findMissingCoreLocalRoutePrecacheAssets,
@@ -37,6 +38,21 @@ describe('administrative startup precache audit', () => {
     expect(extractReferencedStartupAssets(bootstrapSource)).toEqual([
       'assets/App-current.js',
       'assets/DevConsole-current.css',
+      'assets/productStoreRecoveryGuard-current.js',
+      'assets/useInventoryCatalogStore-current.js',
+    ]);
+  });
+
+  it('excludes only the optional developer console from the required offline startup closure', () => {
+    expect(extractRequiredStartupAssets(bootstrapSource)).toEqual([
+      'assets/App-current.js',
+      'assets/productStoreRecoveryGuard-current.js',
+      'assets/useInventoryCatalogStore-current.js',
+    ]);
+    expect(findMissingStartupPrecacheAssets({
+      bootstrapSource,
+      workerSource: 'precacheAndRoute([{revision:null,url:"assets/App-current.js"}]);',
+    })).toEqual([
       'assets/productStoreRecoveryGuard-current.js',
       'assets/useInventoryCatalogStore-current.js',
     ]);

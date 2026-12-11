@@ -149,7 +149,7 @@ describe('AboutPage confirmed Local experience', () => {
     const request = screen.getByRole('button', { name: 'Solicitar Lanzo Nube' });
     expect(request).toHaveFocus();
     await user.keyboard('{Enter}');
-    expect(screen.getByRole('dialog')).toHaveTextContent('Revisa el mensaje antes de continuar');
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Revisa el mensaje antes de continuar');
     await user.keyboard('{Escape}');
     expect(request).toHaveFocus();
     expect(state.store.licenseDetails).toEqual(initialLicense);

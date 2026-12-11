@@ -180,6 +180,17 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     expect(bootstrap).toMatch(/recovery\.status !== DATABASE_RECOVERY_STATUS\.READY/);
   });
 
+  it('keeps optional developer diagnostics out of the offline startup contract', async () => {
+    const [bootstrap, config] = await Promise.all([
+      readProjectFile('src/components/common/PosApplicationBootstrap.jsx'),
+      readProjectFile('vite.config.js'),
+    ]);
+
+    expect(bootstrap).toContain("lazy(() => import('../debug/DevConsole').catch(");
+    expect(bootstrap).toContain('<Suspense fallback={null}>');
+    expect(config).not.toContain("'assets/DevConsole-*.{js,css}'");
+  });
+
   itWithAdminBuild('generates a valid Lanzo POS manifest without injecting it into dist HTML', async () => {
     const [html, manifestSource] = await Promise.all([
       readProjectFile('dist/index.html'),
@@ -293,8 +304,9 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     expect(joined).toMatch(/assets\/useMessageStore-.*\.js/);
     expect(joined).toMatch(/assets\/useInventoryCatalogStore-.*\.js/);
     expect(joined).toMatch(/assets\/productStoreRecoveryGuard-.*\.js/);
-    expect(joined).toMatch(/assets\/DevConsole-.*\.js/);
-    expect(joined).toMatch(/assets\/DevConsole-.*\.css/);
+    expect(joined).not.toMatch(/assets\/DevConsole-.*\.(?:js|css)/);
+    expect(emittedAssets.some((asset) => /^assets\/DevConsole-.*\.js$/.test(asset))).toBe(true);
+    expect(emittedAssets.some((asset) => /^assets\/DevConsole-.*\.css$/.test(asset))).toBe(true);
 
     const localStartupPrefixes = [
       'PosPage-',

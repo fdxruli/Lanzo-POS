@@ -65,7 +65,8 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/incidentCapture-*.js',
   'assets/IncidentReportEntry-*.js',
   'assets/localTenantGuard-*.js',
-  'assets/DevConsole-*.{js,css}',
+  // The developer console is optional UI. PosApplicationBootstrap loads it
+  // behind a suspense/error boundary so offline startup does not depend on it.
   'assets/mobileZoomGuard-*.js',
   ...ADMIN_LOCAL_OFFLINE_GLOB_PATTERNS,
 ]);
