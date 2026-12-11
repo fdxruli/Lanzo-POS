@@ -41,7 +41,14 @@ import {
   isTenantRuntimeTraceActive,
   subscribeTenantRuntimeTrace
 } from '../../services/diagnostics/tenantRuntimeTrace';
-import { GLOBAL_SHELL_TOOLS, requestGlobalShellTool } from '../common/globalShellTools';
+import {
+  closeGlobalShellTools,
+  createGlobalShellToolContext,
+  getGlobalShellToolsSnapshot,
+  GLOBAL_SHELL_TOOLS,
+  requestGlobalShellTool,
+  subscribeGlobalShellTools
+} from '../common/globalShellTools';
 import './Navbar.css';
 import './NavbarEcommerce.css';
 
@@ -79,6 +86,11 @@ function Navbar({ isSuppressed = false } = {}) {
     isTenantRuntimeTraceActive,
     () => false
   );
+  const globalShellTools = useSyncExternalStore(
+    subscribeGlobalShellTools,
+    getGlobalShellToolsSnapshot,
+    getGlobalShellToolsSnapshot
+  );
   const isActiveStaff = actorRuntime?.status === 'granted' && actorRuntime?.actorType === 'staff';
   const postDowngradeCash = usePostDowngradeCashPending();
   const canReadReports = canReadSalesReports(actorRuntime || {});
@@ -108,7 +120,10 @@ function Navbar({ isSuppressed = false } = {}) {
     ? `Caja, ${cashPendingCount} cajas anteriores pendientes de conciliación`
     : 'Caja';
 
-  const toggleMenu = () => setIsMobileMenuOpen((prev) => !prev);
+  const toggleMenu = () => {
+    if (!isMobileMenuOpen) closeGlobalShellTools();
+    setIsMobileMenuOpen((prev) => !prev);
+  };
   const closeMenu = () => setIsMobileMenuOpen(false);
 
   const resetDrawerGesture = () => {
@@ -321,6 +336,7 @@ function Navbar({ isSuppressed = false } = {}) {
   const hasMenuAction = updateAvailable || isInstallable;
   const installButtonLabel = isIOS ? 'Instalar App (iOS)' : 'Instalar App';
   const showAssistantTool = actorRuntime?.status === 'granted' && showAssistantBot;
+  const assistantUnavailable = globalShellTools.assistantAvailability === 'unavailable';
   const showDiagnosticsTool = traceActive || canStartTenantRuntimeTrace(actorRuntime);
 
   const getDesktopClass = ({ isActive }) => (
@@ -379,10 +395,15 @@ function Navbar({ isSuppressed = false } = {}) {
     closeMenu();
   };
 
-  const openGlobalTool = (tool, event) => {
-    const trigger = event.currentTarget;
+  const globalShellToolContext = createGlobalShellToolContext(
+    actorRuntime,
+    location.pathname,
+    location.search
+  );
+
+  const openGlobalTool = (tool) => {
     closeMenu();
-    requestGlobalShellTool(tool, trigger);
+    requestGlobalShellTool(tool, globalShellToolContext);
   };
 
   const renderGlobalTools = (surface) => (
@@ -394,13 +415,20 @@ function Navbar({ isSuppressed = false } = {}) {
             <button
               type="button"
               className="global-tools__action"
-              onClick={(event) => openGlobalTool(GLOBAL_SHELL_TOOLS.assistant, event)}
+              data-global-shell-tool={GLOBAL_SHELL_TOOLS.assistant}
+              onClick={() => openGlobalTool(GLOBAL_SHELL_TOOLS.assistant)}
               aria-controls="lanzo-bot-panel"
+              aria-busy={globalShellTools.assistantAvailability === 'loading'}
+              disabled={assistantUnavailable}
             >
               <Sparkles size={20} aria-hidden="true" />
               <span className="global-tools__copy">
                 <span className="global-tools__label">Lanzó Bot</span>
-                <span className="global-tools__description">Ayuda contextual y accesos autorizados</span>
+                <span className="global-tools__description">
+                  {assistantUnavailable
+                    ? 'No disponible temporalmente; el resto del POS sigue disponible'
+                    : 'Ayuda contextual y accesos autorizados'}
+                </span>
               </span>
             </button>
           )}
@@ -408,7 +436,9 @@ function Navbar({ isSuppressed = false } = {}) {
             <button
               type="button"
               className={`global-tools__action${traceActive ? ' is-active' : ''}`}
-              onClick={(event) => openGlobalTool(GLOBAL_SHELL_TOOLS.diagnostics, event)}
+              data-global-shell-tool={GLOBAL_SHELL_TOOLS.diagnostics}
+              onClick={() => openGlobalTool(GLOBAL_SHELL_TOOLS.diagnostics)}
+              aria-controls="tenant-runtime-trace-panel"
               aria-label={traceActive ? 'Abrir diagnóstico de conexión. Captura activa.' : 'Abrir diagnóstico de conexión'}
             >
               <Activity size={20} aria-hidden="true" />
@@ -496,23 +526,38 @@ function Navbar({ isSuppressed = false } = {}) {
           <span>Ventas</span>
         </NavLink>
 
-        <button
-          ref={menuButtonRef}
-          type="button"
-          className={`bottom-nav-item ${isMobileMenuOpen || isSectionFromMenu ? 'active' : ''} ${isBackupLoading ? 'disabled' : ''}`}
-          onClick={handleProtectedMenuToggle}
-          disabled={isBackupLoading}
-          aria-expanded={isMobileMenuOpen}
-          aria-controls="mobile-main-menu"
-          aria-label={isMobileMenuOpen ? 'Cerrar menú principal' : 'Abrir menú principal'}
-        >
-          {isMobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
-          <span>Menú</span>
-          {hasMenuAction && <span style={menuBadgeStyle} aria-hidden="true" />}
-          {hasMenuAction && (
-            <span className="sr-only">Hay acciones pendientes en el menú</span>
-          )}
-        </button>
+        {isBackupLoading && traceActive ? (
+          <button
+            type="button"
+            className="bottom-nav-item bottom-nav-item--trace-active"
+            data-global-shell-tool={GLOBAL_SHELL_TOOLS.diagnostics}
+            onClick={() => openGlobalTool(GLOBAL_SHELL_TOOLS.diagnostics)}
+            aria-controls="tenant-runtime-trace-panel"
+            aria-label="Abrir diagnóstico de conexión. Captura activa."
+            title="Captura diagnóstica activa"
+          >
+            <Activity size={22} aria-hidden="true" />
+            <span>Diagnóstico</span>
+          </button>
+        ) : (
+          <button
+            ref={menuButtonRef}
+            type="button"
+            className={`bottom-nav-item ${isMobileMenuOpen || isSectionFromMenu ? 'active' : ''} ${isBackupLoading ? 'disabled' : ''}`}
+            onClick={handleProtectedMenuToggle}
+            disabled={isBackupLoading}
+            aria-expanded={isMobileMenuOpen}
+            aria-controls="mobile-main-menu"
+            aria-label={isMobileMenuOpen ? 'Cerrar menú principal' : 'Abrir menú principal'}
+          >
+            {isMobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
+            <span>Menú</span>
+            {hasMenuAction && <span style={menuBadgeStyle} aria-hidden="true" />}
+            {hasMenuAction && (
+              <span className="sr-only">Hay acciones pendientes en el menú</span>
+            )}
+          </button>
+        )}
       </nav>
 
       <button

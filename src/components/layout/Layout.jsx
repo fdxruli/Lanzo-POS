@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { ADMIN_ROUTE_PATHS, isAdminNotFoundPath } from '../../router/adminRoutePaths';
@@ -45,6 +45,17 @@ import { getLicenseStatusPresentation } from '../../utils/licenseStatusPresentat
 import { isValidBusinessTimezone } from '../../utils/layawayCalendar';
 import { createOptionalAdminLazy } from '../../pwa/adminOptionalLazy';
 import { BotScreenProvider } from '../../hooks/useBotScreenContext';
+import {
+  cancelGlobalShellToolFeedback,
+  consumeGlobalShellToolRequest,
+  createGlobalShellToolContext,
+  focusGlobalShellLauncher,
+  getGlobalShellToolsSnapshot,
+  reconcileGlobalShellToolContext,
+  setGlobalShellAssistantAvailability,
+  subscribeGlobalShellTools,
+  GLOBAL_SHELL_TOOLS
+} from '../common/globalShellTools';
 import './Layout.css';
 
 registerActorOperationalActiveOrders({ useActiveOrders, db, STORES });
@@ -60,8 +71,60 @@ registerActorOperationalOrderStore({
 
 const AssistantBot = createOptionalAdminLazy(
   () => import('../common/AssistantBot'),
-  { surfaceName: 'AssistantBot' }
+  {
+    surfaceName: 'AssistantBot',
+    onAvailabilityChange: setGlobalShellAssistantAvailability
+  }
 );
+
+function GlobalShellToolFeedback({ context }) {
+  const shellTools = useSyncExternalStore(
+    subscribeGlobalShellTools,
+    getGlobalShellToolsSnapshot,
+    getGlobalShellToolsSnapshot
+  );
+  const request = shellTools.request;
+  const requestMatches = request?.tool === GLOBAL_SHELL_TOOLS.assistant
+    && request.actorScopeKey === context.actorScopeKey
+    && request.routeKey === context.routeKey;
+  const feedback = shellTools.feedback?.actorScopeKey === context.actorScopeKey
+    && shellTools.feedback?.routeKey === context.routeKey
+    ? shellTools.feedback
+    : null;
+
+  if (!requestMatches && !feedback) return null;
+
+  return (
+    <aside className="global-shell-tool-feedback" role="status" aria-live="polite">
+      <span>
+        {requestMatches
+          ? 'Abriendo Lanzó Bot…'
+          : 'Lanzó Bot no está disponible temporalmente. El resto del POS sigue disponible.'}
+      </span>
+      {requestMatches ? (
+        <button
+          type="button"
+          className="ui-button ui-button--ghost"
+          onClick={() => {
+            consumeGlobalShellToolRequest(request.id, GLOBAL_SHELL_TOOLS.assistant);
+            focusGlobalShellLauncher(GLOBAL_SHELL_TOOLS.assistant);
+          }}
+        >
+          Cancelar apertura
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="ui-button ui-button--ghost"
+          aria-label="Cerrar aviso de Lanzó Bot"
+          onClick={() => cancelGlobalShellToolFeedback(feedback.id)}
+        >
+          Cerrar
+        </button>
+      )}
+    </aside>
+  );
+}
 
 function LayoutContent() {
   const loadStats = useStatsStore((state) => state.loadStats);
@@ -79,7 +142,8 @@ function LayoutContent() {
   const currentStaffUser = useAppStore((state) => state.currentStaffUser);
   const actorRuntime = useActorRuntimeSnapshot();
   const canReadReports = canReadSalesReports(actorRuntime);
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
   const [noticeRevision, setNoticeRevision] = useState(0);
   const [dismissedTimezoneNoticeKey, setDismissedTimezoneNoticeKey] = useState(null);
   const isPosPage = pathname === '/';
@@ -94,6 +158,19 @@ function LayoutContent() {
     : null;
   const showBusinessTimezoneNotice = needsBusinessTimezone
     && dismissedTimezoneNoticeKey !== timezoneNoticeScopeKey;
+  const globalShellToolContext = useMemo(
+    () => createGlobalShellToolContext(actorRuntime, location.pathname, location.search),
+    [actorRuntime, location.pathname, location.search]
+  );
+  const assistantEnabled = actorRuntime.status === 'granted' && showAssistantBot;
+
+  useEffect(() => {
+    reconcileGlobalShellToolContext({
+      ...globalShellToolContext,
+      assistantEnabled,
+      isSuppressed: isNotFoundPage
+    });
+  }, [globalShellToolContext, assistantEnabled, isNotFoundPage]);
 
   const effectiveLicenseStatus = getLicenseStatusPresentation({
     ...licenseDetails,
@@ -171,6 +248,7 @@ function LayoutContent() {
 
       <LocalInventoryOperationalAlertsRuntime />
       <Navbar isSuppressed={isNotFoundPage} />
+      <GlobalShellToolFeedback context={globalShellToolContext} />
       <EcommerceOrdersRuntime />
       <EcommercePublishedStockAlertRuntime />
       <EcommerceCatalogSyncRuntime />

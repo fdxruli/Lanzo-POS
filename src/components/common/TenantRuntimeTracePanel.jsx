@@ -11,9 +11,18 @@ import {
   subscribeTenantRuntimeTrace
 } from '../../services/diagnostics/tenantRuntimeTrace';
 import { copyTextToClipboard } from '../../services/support/supportContact';
-import { GLOBAL_SHELL_TOOL_REQUEST, GLOBAL_SHELL_TOOLS } from './globalShellTools';
+import {
+  consumeGlobalShellToolRequest,
+  createGlobalShellToolContext,
+  focusGlobalShellLauncher,
+  focusGlobalShellSurface,
+  getGlobalShellToolsSnapshot,
+  GLOBAL_SHELL_TOOLS,
+  subscribeGlobalShellTools
+} from './globalShellTools';
 
 const formatTrace = () => JSON.stringify(readTenantRuntimeTrace(), null, 2);
+const focusRefOnNextFrame = (ref) => focusGlobalShellSurface(() => ref.current);
 
 function ActiveTraceControls({ onStop }) {
   const [consultation, setConsultation] = useState(0);
@@ -47,78 +56,77 @@ export default function TenantRuntimeTracePanel() {
   const actor = useActorRuntimeSnapshot();
   const [open, setOpen] = useState(false);
   const summaryRef = useRef(null);
-  const launcherRef = useRef(null);
+  const shellToolContext = createGlobalShellToolContext(actor, '', '');
+  const shellTools = useSyncExternalStore(
+    subscribeGlobalShellTools,
+    getGlobalShellToolsSnapshot,
+    getGlobalShellToolsSnapshot
+  );
+  const closeRevision = useRef(shellTools.closeRevision);
   const active = useSyncExternalStore(
     subscribeTenantRuntimeTrace, isTenantRuntimeTraceActive, () => false
   );
   const canStartCapture = canStartTenantRuntimeTrace(actor);
 
   useEffect(() => {
-    const handleToolRequest = (event) => {
-      if (event.detail?.tool === GLOBAL_SHELL_TOOLS.diagnostics) {
-        launcherRef.current = event.detail.trigger || null;
-        setOpen(true);
-      } else if (event.detail?.tool === GLOBAL_SHELL_TOOLS.assistant) {
-        setOpen(false);
-      }
-    };
-    window.addEventListener(GLOBAL_SHELL_TOOL_REQUEST, handleToolRequest);
-    return () => window.removeEventListener(GLOBAL_SHELL_TOOL_REQUEST, handleToolRequest);
-  }, []);
+    if (closeRevision.current !== shellTools.closeRevision) {
+      closeRevision.current = shellTools.closeRevision;
+      setOpen(false);
+    }
+
+    const request = shellTools.request;
+    if (!request) return;
+    if (request.actorScopeKey !== shellToolContext.actorScopeKey) {
+      return;
+    }
+
+    if (request.tool === GLOBAL_SHELL_TOOLS.diagnostics) {
+      if (open) focusRefOnNextFrame(summaryRef);
+      else setOpen(true);
+      consumeGlobalShellToolRequest(request.id, GLOBAL_SHELL_TOOLS.diagnostics);
+    } else if (request.tool === GLOBAL_SHELL_TOOLS.assistant) {
+      setOpen(false);
+    }
+  }, [shellTools.request, shellTools.closeRevision, shellToolContext.actorScopeKey, open]);
 
   useEffect(() => {
-    if (open) requestAnimationFrame(() => summaryRef.current?.focus());
+    if (open) focusRefOnNextFrame(summaryRef);
   }, [open]);
 
   const start = () => {
     if (canStartTenantRuntimeTrace(actorRuntimeController.getState())) startTenantRuntimeTrace();
   };
 
-  const restoreLauncherFocus = () => {
-    requestAnimationFrame(() => {
-      const launcher = launcherRef.current;
-      const launcherIsAvailable = launcher?.isConnected
-        && !launcher.disabled
-        && !launcher.closest('[inert]')
-        && !launcher.closest('[aria-hidden="true"]')
-        && getComputedStyle(launcher).display !== 'none'
-        && getComputedStyle(launcher).visibility !== 'hidden';
-      if (launcherIsAvailable) {
-        launcher.focus();
-        return;
-      }
-      document.querySelector('.mobile-bottom-nav [aria-controls="mobile-main-menu"]')?.focus();
-    });
-  };
-
   const stopCapture = () => {
     stopTenantRuntimeTrace();
-    restoreLauncherFocus();
+    focusRefOnNextFrame(summaryRef);
   };
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const closeOnEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      restoreLauncherFocus();
-    };
-    document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
-  }, [open]);
+  const close = () => {
+    setOpen(false);
+    focusGlobalShellLauncher(GLOBAL_SHELL_TOOLS.diagnostics);
+  };
+
+  const handlePanelKeyDown = (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  };
 
   if (!active && !canStartCapture) return null;
 
   return (
     <details
+      id="tenant-runtime-trace-panel"
       className={`tenant-runtime-trace${active ? ' is-active' : ''}`}
       open={open}
+      onKeyDown={handlePanelKeyDown}
       onClick={(event) => {
         if (!summaryRef.current?.contains(event.target)) return;
         event.preventDefault();
-        setOpen((current) => !current);
+        if (open) close();
+        else setOpen(true);
       }}
     >
       <summary

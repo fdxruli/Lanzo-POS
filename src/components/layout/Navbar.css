@@ -81,6 +81,11 @@
   background-color: var(--brand-accent-soft);
 }
 
+.bottom-nav-item--trace-active {
+  color: var(--ui-text-brand, var(--brand-accent-text));
+  background-color: var(--ui-bg-brand-soft, var(--brand-accent-soft));
+}
+
 .bottom-nav-item.active svg {
   transform: translateY(-2px);
   stroke-width: 2.5px;
