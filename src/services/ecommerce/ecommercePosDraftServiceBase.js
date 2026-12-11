@@ -3,7 +3,11 @@ import { useAppStore } from '../../store/useAppStore';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { getTenantRuntimeReadiness } from '../db/tenantRuntimeRouter';
 import { queryPosCatalogProductById } from '../products/productCatalogQueryService';
-import { countCommercialOrders, isCommerciallyParkedCheckout } from '../financial/checkoutAttemptRecovery';
+import {
+  countCommercialOrders,
+  isCommerciallyParkedCheckout,
+  isParkedCloudEcommerceReview
+} from '../financial/checkoutAttemptRecovery';
 import {
   claimEcommerceOrderPosDraft,
   confirmEcommerceOrderPosDraft,
@@ -19,6 +23,43 @@ const CATALOG_READ_FAILED = 'ECOMMERCE_POS_DRAFT_CATALOG_READ_FAILED';
 const REMOTE_CONFLICT = 'ECOMMERCE_POS_DRAFT_REMOTE_CONFLICT';
 const preparePromises = new Map();
 const releaseRecoveryClaims = new Map();
+const isAbsent = value => value === null || value === undefined;
+
+const matchesCloudSuccessorPredecessor = (order, predecessor, handle) => Boolean(
+  order?.origin === 'ecommerce' && predecessor?.generation
+  && order.ecommerceCloudAuthorityGeneration === predecessor.generation
+  && order.ecommerceConversionAttemptId === predecessor.attemptId
+  && order.ecommerceOrderId && order.id === `ecom-${order.ecommerceOrderId}`
+  && order.ecommerceConversionActorIdentity === handle?.actorKey
+  && order.ecommerceCloudLocalDeviceRef === handle?.deviceRef
+  && order.ecommerceCloudTenantOpaqueId === handle?.tenant?.opaqueId
+  && order.ecommerceCloudTenantDatabaseName === handle?.tenant?.databaseName
+  && !order.ecommercePaymentConfirmedAt && !order.ecommerceConvertedSaleId
+  && !isParkedCloudEcommerceReview(order)
+  && (order.ecommerceCloudAuthorityState === predecessor.terminalResolution?.kind
+    || (predecessor.financialKey
+      ? order.ecommerceCloudAuthorityState === 'cloud_active'
+      : order.ecommerceCloudAuthorityState === 'cloud_preparing'))
+  && (order.ecommerceCloudAuthorityState !== predecessor.terminalResolution?.kind
+    || sameCloudTerminalProof(order.ecommerceCloudTerminalResolution, predecessor.terminalResolution))
+  && ['cloud_preparing','cloud_active','error','idle'].includes(order.ecommerceConversionStatus)
+  && predecessor.terminalResolution?.generation === predecessor.generation
+  && predecessor.terminalResolution?.attemptId === predecessor.attemptId
+  && ['cloud_closed_before_binding','cloud_closed_without_dispatch'].includes(predecessor.terminalResolution?.kind)
+  && Number.isFinite(Date.parse(predecessor.terminalResolution.closedAt || ''))
+  && (predecessor.terminalResolution.kind === 'cloud_closed_without_dispatch'
+    ? predecessor.financialKey === `ecommerce:${order.ecommerceOrderId}:${predecessor.generation}`
+      && predecessor.terminalResolution.financialKey === predecessor.financialKey
+      && predecessor.terminalResolution.requestHash === predecessor.requestHash
+      && predecessor.terminalResolution.saleId === order.id
+      && /^sha256:[0-9a-f]{64}$/.test(predecessor.requestHash || '')
+      && /^[0-9a-f]{64}$/.test(predecessor.requestDigest || '')
+      && order.checkoutFinancialIdempotencyKey === predecessor.financialKey
+      && order.ecommerceCloudBoundRequestHash === predecessor.requestHash
+    : isAbsent(predecessor.financialKey) && isAbsent(predecessor.requestHash) && isAbsent(predecessor.requestDigest)
+      && !order.checkoutFinancialIntentId && !order.checkoutFinancialIdempotencyKey
+      && !order.checkoutAttemptId && order.isLockedForCheckout !== true)
+);
 
 const stableHash = (value) => {
   const text = String(value || '');
@@ -90,6 +131,16 @@ const needsInventoryResolution = (product = {}) => Boolean(
   product.batch_management?.enabled ||
   product.expirationMode === 'batch' ||
   product.expiration_mode === 'batch'
+);
+
+const sameCloudTerminalProof = (local, remote) => (
+  local?.kind === remote?.kind
+  && local?.generation === remote?.generation
+  && local?.attemptId === remote?.attemptId
+  && local?.closedAt === remote?.closedAt
+  && local?.financialKey === remote?.financialKey
+  && local?.requestHash === remote?.requestHash
+  && local?.saleId === remote?.saleId
 );
 
 export const mapEcommerceOrderToPosDraft = ({ order, products, licenseIdentity, claimToken }) => {
@@ -342,6 +393,8 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
   }
   let cloudAuthority = null;
   let cloudHandle = null;
+  let predecessor = null;
+  let successor = false;
   if (cloudRequired) {
     try {
       cloudHandle = actorRuntimeController.capture('pos');
@@ -354,9 +407,22 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
     if (!isContextCurrent()) return { ...staleResult(), preserveEcommerceReservation: true, cloudPreparationPending: true };
     if (cloudAuthority.success !== true) return cloudAuthority;
     if (cloudAuthority.actorKey !== cloudHandle.actorKey || !cloudHandle.deviceRef) return conflictResult('El actor Cloud no coincide con el contexto local.');
+    predecessor = cloudAuthority.predecessorGeneration ? {
+      generation: cloudAuthority.predecessorGeneration,
+      attemptId: cloudAuthority.predecessorAttemptId,
+      financialKey: cloudAuthority.predecessorFinancialKey,
+      requestHash: cloudAuthority.predecessorRequestHash,
+      requestDigest: cloudAuthority.predecessorRequestDigest,
+      terminalResolution: cloudAuthority.predecessorTerminalResolution
+    } : null;
+    successor = Boolean(existing && predecessor
+      && matchesCloudSuccessorPredecessor(existing, predecessor, cloudHandle));
+    if (predecessor && existing?.ecommerceCloudAuthorityGeneration === predecessor.generation && !successor) {
+      return conflictResult('La generación anterior conserva una escritura local pendiente; continúa con revisión antes de reabrirla.');
+    }
     if (existing && (existing.ecommerceCloudAuthorityGeneration !== cloudAuthority.generation
       || existing.ecommerceConversionAttemptId !== cloudAuthority.attemptId
-      || existing.ecommerceClaimToken !== cloudAuthority.claimToken)) {
+      || existing.ecommerceClaimToken !== cloudAuthority.claimToken) && !successor) {
       return conflictResult('El borrador local no coincide con la generación Cloud original.');
     }
     // The server performed claim/confirm/begin in one transaction. Its
@@ -559,7 +625,7 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
         ecommerceRemoteConversionStatus: 'reserved',
         ecommerceCheckoutGateStatus: 'blocked',
         ecommerceCheckoutGateCode: 'ECOMMERCE_CLOUD_CHECKOUT_INTEGRATION_PENDING'
-      }, cloudHandle);
+      }, cloudHandle, successor ? predecessor : null);
       cloudHandle.assertCurrent('pos');
       if (!isContextCurrent()) return { ...staleResult(), preserveEcommerceReservation: true, cloudPreparationPending: true };
       if (persisted?.success !== true) return failAfterClaim(persisted || conflictResult(), 'local_prepare_failed');

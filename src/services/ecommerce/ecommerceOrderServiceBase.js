@@ -508,12 +508,38 @@ export async function prepareEcommerceCloudAuthority({ licenseDetails, orderId }
     });
     if (payload.success === false) return payload;
     const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+    const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+    const absent = value => value === null || value === undefined;
+    const predecessorGeneration = payload.predecessorGeneration || null;
+    const predecessorTerminalResolution = payload.predecessorTerminalResolution || null;
     if (payload.success !== true || payload.state !== 'cloud_preparing'
       || payload.orderId !== orderId || payload.draftId !== `ecom-${orderId}`
       || !uuid(payload.generation) || !uuid(payload.attemptId) || !uuid(payload.claimToken)
-      || !uuid(payload.deviceRef) || !payload.actorKey) return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+      || !uuid(payload.deviceRef) || !payload.actorKey
+      || (predecessorGeneration && (!uuid(predecessorGeneration) || !uuid(payload.predecessorAttemptId)
+        || predecessorTerminalResolution?.generation !== predecessorGeneration
+        || predecessorTerminalResolution?.attemptId !== payload.predecessorAttemptId
+        || !['cloud_closed_before_binding','cloud_closed_without_dispatch'].includes(predecessorTerminalResolution?.kind)
+        || !Number.isFinite(Date.parse(predecessorTerminalResolution?.closedAt || ''))
+        || (predecessorTerminalResolution.kind === 'cloud_closed_before_binding'
+          && (!absent(payload.predecessorFinancialKey) || !absent(payload.predecessorRequestHash)
+            || !absent(payload.predecessorRequestDigest)))
+        || (predecessorTerminalResolution.kind === 'cloud_closed_without_dispatch'
+          && (payload.predecessorFinancialKey !== `ecommerce:${orderId}:${predecessorGeneration}`
+            || predecessorTerminalResolution.financialKey !== payload.predecessorFinancialKey
+            || predecessorTerminalResolution.requestHash !== payload.predecessorRequestHash
+            || predecessorTerminalResolution.saleId !== payload.draftId
+            || !/^sha256:[0-9a-f]{64}$/.test(payload.predecessorRequestHash || '')
+            || !digest(payload.predecessorRequestDigest)))))) {
+      return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+    }
     return { success: true, generation: payload.generation, attemptId: payload.attemptId,
-      claimToken: payload.claimToken, actorKey: payload.actorKey, deviceRef: payload.deviceRef };
+      claimToken: payload.claimToken, actorKey: payload.actorKey, deviceRef: payload.deviceRef,
+      predecessorGeneration, predecessorAttemptId: payload.predecessorAttemptId || null,
+      predecessorFinancialKey: payload.predecessorFinancialKey || null,
+      predecessorRequestHash: payload.predecessorRequestHash || null,
+      predecessorRequestDigest: payload.predecessorRequestDigest || null,
+      predecessorTerminalResolution };
   } catch (error) {
     const code = error?.code || error?.message || 'ECOMMERCE_ORDER_ACTION_FAILED';
     return { success: false, code, message: getEcommerceOrderErrorMessage(error) };

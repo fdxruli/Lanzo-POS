@@ -1,5 +1,7 @@
 import { useActiveOrders } from './useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
+import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
+import { db, STORES } from '../../services/db/dexie';
 import { isParkedEcommerceFinancialReview } from '../../services/financial/checkoutAttemptRecovery';
 import { showMessageModal } from '../../services/utils';
 import { salesCloudCashierService } from '../../services/salesCloud/salesCloudCashierService';
@@ -91,6 +93,55 @@ const isEcommerceOrder = (order) => order?.origin === 'ecommerce';
 const cloudPreparationFailure = (code, message) => {
   showMessageModal(message, null, { type: 'warning' });
   return { success: false, code, message, preserveEcommerceReservation: true };
+};
+
+const persistClosedCloudPreparation = async ({ order, actorHandle, terminalResolution }) => {
+  const sales = db.table(STORES.SALES);
+  const patch = {
+    ecommerceCloudAuthorityState: 'cloud_closed_before_binding',
+    ecommerceCloudTerminalResolution: terminalResolution,
+    ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.ERROR,
+    ecommerceCheckoutGateStatus: 'blocked',
+    ecommerceCheckoutGateCode: 'ECOMMERCE_CLOUD_PREPARATION_CLOSED',
+    ecommerceConversionError: { code: 'ECOMMERCE_CLOUD_PREPARATION_CLOSED' },
+    updatedAt: new Date().toISOString()
+  };
+  const saved = await db.transaction('rw', sales, async () => {
+    actorHandle.assertCurrent('pos');
+    const row = await sales.get(order.id);
+    actorHandle.assertCurrent('pos');
+    if (!row || row.origin !== 'ecommerce' || row.id !== order.id
+      || row.ecommerceOrderId !== order.ecommerceOrderId
+      || row.ecommerceLicenseIdentity !== order.ecommerceLicenseIdentity
+      || row.ecommerceCloudAuthorityGeneration !== order.ecommerceCloudAuthorityGeneration
+      || row.ecommerceConversionAttemptId !== order.ecommerceConversionAttemptId
+      || row.ecommerceConversionActorIdentity !== actorHandle.actorKey
+      || row.ecommerceCloudLocalDeviceRef !== actorHandle.deviceRef
+      || row.ecommerceCloudTenantOpaqueId !== actorHandle.tenant?.opaqueId
+      || row.ecommerceCloudTenantDatabaseName !== actorHandle.tenant?.databaseName
+      || row.ecommerceClaimToken !== order.ecommerceClaimToken
+      || row.ecommerceCloudAuthorityState !== 'cloud_preparing'
+      || row.ecommercePaymentConfirmedAt || row.checkoutFinancialIntentId
+      || row.checkoutFinancialIdempotencyKey || row.ecommerceCloudBoundRequestHash) return false;
+    await sales.update(order.id, patch);
+    actorHandle.assertCurrent('pos');
+    return true;
+  });
+  if (!saved) return false;
+  actorHandle.assertCurrent('pos');
+  let updated = false;
+  useActiveOrders.setState(state => {
+    const current = state.activeOrders.get(order.id);
+    if (!current || current.ecommerceCloudAuthorityGeneration !== order.ecommerceCloudAuthorityGeneration
+      || current.ecommerceConversionAttemptId !== order.ecommerceConversionAttemptId
+      || current.ecommerceConversionActorIdentity !== actorHandle.actorKey
+      || current.ecommerceCloudLocalDeviceRef !== actorHandle.deviceRef) return state;
+    const activeOrders = new Map(state.activeOrders);
+    activeOrders.set(order.id, { ...current, ...patch });
+    updated = true;
+    return { activeOrders };
+  });
+  return updated;
 };
 
 const blockForHistoricalFinancialReview = async ({ orderId, remote } = {}) => {
@@ -1062,8 +1113,29 @@ export function createEcommercePosCheckoutGate({ checkout }) {
     }
 
     if (order.ecommerceCloudAuthorityGeneration) {
-      if (order.ecommercePaymentConfirmedAt || await conversionService.getEcommerceFinancialIntent(order)) {
+      if (order.ecommercePaymentConfirmedAt) {
         return cloudPreparationFailure('ECOMMERCE_CLOUD_PAYMENT_REVIEW_REQUIRED', 'El pago confirmado permanece protegido; verifica FIN01.');
+      }
+      const financialIntent = await conversionService.getEcommerceFinancialIntent(order);
+      if (financialIntent) {
+        return cloudPreparationFailure('ECOMMERCE_CLOUD_PAYMENT_REVIEW_REQUIRED', 'FIN01 conserva una identidad de cobro. Verifica su estado antes de cerrar o reintentar.');
+      }
+      if (order.ecommerceCloudAuthorityState !== 'cloud_preparing'
+        || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey
+        || order.ecommerceCloudBoundRequestHash) {
+        return cloudPreparationFailure('ECOMMERCE_CLOUD_PAYMENT_REVIEW_REQUIRED', 'La autoridad Cloud ya no es una preparación sin K/H y permanece protegida.');
+      }
+      if (!isAttemptOwner(orderId, ownedAttemptId) || !isCheckoutTargetStillActive({ orderId })) return buildStaleAttemptResult();
+      const terminal = await conversionService.closeEcommerceCloudPreparation({ order });
+      if (terminal?.success !== true) {
+        return cloudPreparationFailure(terminal?.code || 'ECOMMERCE_CLOUD_PREPARATION_CLOSE_PENDING', 'No se pudo cerrar la preparación Cloud. Conservamos el pedido y su reserva para reintentar con la misma generación.');
+      }
+      if (!isAttemptOwner(orderId, ownedAttemptId) || !isCheckoutTargetStillActive({ orderId })) return buildStaleAttemptResult();
+      const handle = actorRuntimeController.capture('pos');
+      handle.assertCurrent('pos');
+      if (!await persistClosedCloudPreparation({ order, actorHandle: handle,
+        terminalResolution: terminal.terminalResolution })) {
+        return cloudPreparationFailure('ECOMMERCE_CLOUD_PREPARATION_PERSIST_PENDING', 'La autoridad Cloud quedó cerrada, pero no se pudo guardar la prueba local. Reabre el mismo pedido para reconciliarla.');
       }
       if (!isAttemptOwner(orderId, ownedAttemptId) || !isCheckoutTargetStillActive({ orderId })) return buildStaleAttemptResult();
       return closeCanonical({ ...requestedOwner, expectedOrderId: orderId, expectedCheckoutAttemptId }, ...closeArgs.slice(1));

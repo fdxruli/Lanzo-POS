@@ -62,7 +62,7 @@ vi.mock('../../../services/db/dexie', () => {
   };
 
   return {
-    STORES: { SALES: 'sales', TRANSACTION_LOG: 'transaction_log', MENU: 'menu', PRODUCT_BATCHES: 'product_batches' },
+    STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents', TRANSACTION_LOG: 'transaction_log', MENU: 'menu', PRODUCT_BATCHES: 'product_batches' },
     db: {
       transaction: vi.fn(async (...args) => dbState.realDatabase ? dbState.realDatabase.transaction(...args) : args.at(-1)()),
       table: vi.fn((storeName) => {
@@ -335,7 +335,7 @@ it('retains a pending direct checkout while allowing only one commercial cart ac
 
 it('persists and recovers the protected Cloud preparation in real IndexedDB and refuses generic checkout and cleanup', async () => {
   const database = new Dexie('lanzo-cloud-preparation-' + crypto.randomUUID());
-  database.version(1).stores({ sales: 'id,status', transaction_log: '++id', menu: 'id', product_batches: 'id' });
+  database.version(1).stores({ sales: 'id,status', financial_intents: 'id,idempotencyKey', transaction_log: '++id', menu: 'id', product_batches: 'id' });
   await database.open();
   dbState.realDatabase = database;
   const handle = { actorKey: 'admin:cloud-test', deviceRef: 'local-device', tenant: { opaqueId: 'tenant-test', databaseName: 'db-test' }, assertCurrent: vi.fn() };
@@ -375,6 +375,102 @@ it('persists and recovers the protected Cloud preparation in real IndexedDB and 
     expect(await useActiveOrders.getState().releaseEcommerceDraft(draft.id)).toMatchObject({ success: false });
     await expect(useActiveOrders.getState().cancelOrder(draft.id)).rejects.toThrow('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
     expect(await database.table('sales').get(draft.id)).toEqual(saved);
+  } finally {
+    actor.mockRestore();
+    dbState.realDatabase = null;
+    database.close();
+    await database.delete();
+  }
+});
+
+it('archives an exact unbound predecessor before persisting a successor generation', async () => {
+  const database = new Dexie('lanzo-cloud-successor-' + crypto.randomUUID());
+  database.version(1).stores({ sales: 'id,status', financial_intents: 'id,idempotencyKey', transaction_log: '++id', menu: 'id', product_batches: 'id' });
+  await database.open();
+  dbState.realDatabase = database;
+  const handle = { actorKey: 'admin:cloud-test', deviceRef: 'local-device', tenant: { opaqueId: 'tenant-test', databaseName: 'db-test' }, assertCurrent: vi.fn() };
+  const actor = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(handle);
+  const draft = {
+    id: 'ecom-order-a', origin: 'ecommerce', ecommerceOrderId: 'order-a',
+    ecommerceLicenseIdentity: 'context-a', ecommerceDraftStatus: 'prepared',
+    ecommerceClaimToken: 'token-a', ecommerceCloudAuthorityGeneration: 'generation-b',
+    ecommerceCloudAuthorityState: 'cloud_preparing', ecommerceCloudAuthorityDeviceRef: 'server-device',
+    ecommerceConversionAttemptId: 'attempt-b', ecommerceConversionActorIdentity: handle.actorKey,
+    ecommerceRemoteConversionStatus: 'reserved', ecommerceCheckoutGateStatus: 'blocked',
+    expectedTotal: 10, items: [{ id: 'product-1', quantity: 1, price: 10 }]
+  };
+  const predecessor = {
+    generation: 'generation-a', attemptId: 'attempt-a', financialKey: null,
+    requestHash: null, requestDigest: null,
+    terminalResolution: { kind: 'cloud_closed_before_binding', generation: 'generation-a',
+      attemptId: 'attempt-a', closedAt: '2026-12-11T10:00:00.000Z' }
+  };
+  const old = {
+    ...draft, ecommerceCloudAuthorityGeneration: predecessor.generation,
+    ecommerceCloudAuthorityState: 'cloud_closed_before_binding',
+    ecommerceConversionAttemptId: predecessor.attemptId,
+    ecommerceCloudTerminalResolution: predecessor.terminalResolution,
+    ecommerceConversionStatus: 'error', ecommerceCloudLocalDeviceRef: handle.deviceRef,
+    ecommerceCloudTenantOpaqueId: handle.tenant.opaqueId,
+    ecommerceCloudTenantDatabaseName: handle.tenant.databaseName,
+    ecommerceCloudAuthorityHistory: [], status: 'open', checkoutDraft: true,
+    isLockedForCheckout: false, total: 10
+  };
+  try {
+    await database.table('sales').put(old);
+    useActiveOrders.setState({ activeOrders: new Map([[old.id, old]]), currentOrderId: old.id });
+    const result = await useActiveOrders.getState().persistEcommerceCloudPreparation(draft, handle, predecessor);
+    expect(result).toMatchObject({ success: true, order: {
+      ecommerceCloudAuthorityGeneration: 'generation-b',
+      ecommerceConversionAttemptId: 'attempt-b',
+      ecommerceCloudAuthorityHistory: [expect.objectContaining({
+        generation: 'generation-a', state: 'cloud_closed_before_binding',
+        attemptId: 'attempt-a', financialKey: null, requestHash: null,
+        terminalResolution: predecessor.terminalResolution
+      })]
+    } });
+    expect(await database.table('sales').get(old.id)).toMatchObject({
+      ecommerceCloudAuthorityGeneration: 'generation-b',
+      ecommerceConversionAttemptId: 'attempt-b',
+      ecommerceCloudAuthorityHistory: [expect.objectContaining({ generation: 'generation-a' })]
+    });
+  } finally {
+    actor.mockRestore();
+    dbState.realDatabase = null;
+    database.close();
+    await database.delete();
+  }
+});
+
+it('does not manufacture a local successor draft when the predecessor SALES evidence is missing', async () => {
+  const database = new Dexie('lanzo-cloud-successor-missing-' + crypto.randomUUID());
+  database.version(1).stores({ sales: 'id,status', financial_intents: 'id,idempotencyKey', transaction_log: '++id', menu: 'id', product_batches: 'id' });
+  await database.open();
+  dbState.realDatabase = database;
+  const handle = { actorKey: 'admin:cloud-test', deviceRef: 'local-device', tenant: { opaqueId: 'tenant-test', databaseName: 'db-test' }, assertCurrent: vi.fn() };
+  const actor = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(handle);
+  const draft = {
+    id: 'ecom-order-missing', origin: 'ecommerce', ecommerceOrderId: 'order-missing',
+    ecommerceLicenseIdentity: 'context-a', ecommerceClaimToken: 'token-a',
+    ecommerceCloudAuthorityGeneration: 'generation-b', ecommerceCloudAuthorityState: 'cloud_preparing',
+    ecommerceCloudAuthorityDeviceRef: 'server-device', ecommerceConversionAttemptId: 'attempt-b',
+    ecommerceConversionActorIdentity: handle.actorKey, expectedTotal: 10,
+    items: [{ id: 'product-1', quantity: 1, price: 10 }]
+  };
+  const predecessor = { generation: 'generation-a', attemptId: 'attempt-a', financialKey: null,
+    requestHash: null, requestDigest: null,
+    terminalResolution: { kind: 'cloud_closed_before_binding', generation: 'generation-a',
+      attemptId: 'attempt-a', closedAt: '2026-12-11T10:00:00.000Z' } };
+  const old = { ...draft, ecommerceCloudAuthorityGeneration: predecessor.generation,
+    ecommerceConversionAttemptId: predecessor.attemptId, ecommerceCloudAuthorityState: 'cloud_preparing',
+    ecommerceCloudLocalDeviceRef: handle.deviceRef, ecommerceCloudTenantOpaqueId: handle.tenant.opaqueId,
+    ecommerceCloudTenantDatabaseName: handle.tenant.databaseName, status: 'open', checkoutDraft: true,
+    isLockedForCheckout: false };
+  try {
+    useActiveOrders.setState({ activeOrders: new Map([[old.id, old]]), currentOrderId: old.id });
+    await expect(useActiveOrders.getState().persistEcommerceCloudPreparation(draft, handle, predecessor))
+      .resolves.toMatchObject({ success: false, code: 'ECOMMERCE_POS_DRAFT_REMOTE_CONFLICT' });
+    expect(await database.table('sales').count()).toBe(0);
   } finally {
     actor.mockRestore();
     dbState.realDatabase = null;

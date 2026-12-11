@@ -40,6 +40,7 @@ export const ECOMMERCE_SALE_READ_FAILED = 'ECOMMERCE_SALE_READ_FAILED';
 export const ECOMMERCE_SALE_VERIFICATION_PENDING = 'ECOMMERCE_SALE_VERIFICATION_PENDING';
 
 const SALE_VERIFICATION_PENDING_MESSAGE = 'No se pudo confirmar todavía si la venta fue registrada. El pedido permanece reservado para evitar un cobro duplicado.';
+const isAbsent = value => value === null || value === undefined;
 
 const getLicenseKey = (licenseDetails = {}) => (
   licenseDetails.license_key
@@ -597,6 +598,56 @@ export async function getEcommerceFinancialIntent(order = {}) {
   }
 
   return intent;
+}
+
+// A payment-modal cancellation may terminalize an unbound Cloud preparation.
+// It cannot close a bound K/H attempt: those remain governed by receipt and
+// explicit recovery contracts, even when the local ledger is unavailable.
+export async function closeEcommerceCloudPreparation({
+  order,
+  licenseDetails = useAppStore.getState().licenseDetails
+} = {}) {
+  const blocked = { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+  try {
+    const handle = actorRuntimeController.capture('pos');
+    handle.assertCurrent('pos');
+    if (order?.origin !== 'ecommerce'
+      || order.ecommerceCloudAuthorityState !== 'cloud_preparing'
+      || isAbsent(order.ecommerceCloudAuthorityGeneration)
+      || isAbsent(order.ecommerceConversionAttemptId)
+      || order.ecommercePaymentConfirmedAt
+      || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey
+      || order.ecommerceCloudBoundRequestHash
+      || order.id !== `ecom-${order.ecommerceOrderId}`
+      || order.ecommerceConversionActorIdentity !== handle.actorKey
+      || order.ecommerceCloudLocalDeviceRef !== handle.deviceRef
+      || order.ecommerceCloudTenantOpaqueId !== handle.tenant?.opaqueId
+      || order.ecommerceCloudTenantDatabaseName !== handle.tenant?.databaseName) return blocked;
+    const intent = await getEcommerceFinancialIntent(order);
+    handle.assertCurrent('pos');
+    if (intent) return blocked;
+    const auth = await buildAuthArgs(licenseDetails);
+    handle.assertCurrent('pos');
+    const payload = await callConversionRpc('ecommerce_close_pos_cloud_preparation_v1', {
+      ...auth, p_order_id: order.ecommerceOrderId,
+      p_generation: order.ecommerceCloudAuthorityGeneration
+    });
+    handle.assertCurrent('pos');
+    const proof = payload?.terminalResolution;
+    if (payload?.success !== true
+      || payload.generation !== order.ecommerceCloudAuthorityGeneration
+      || payload.attemptId !== order.ecommerceConversionAttemptId
+      || payload.state !== 'cloud_closed_before_binding'
+      || proof?.kind !== payload.state || proof?.generation !== payload.generation
+      || proof?.attemptId !== payload.attemptId
+      || !Number.isFinite(Date.parse(proof?.closedAt || ''))
+      || !isAbsent(proof?.saleId) || !isAbsent(proof?.financialKey)
+      || !isAbsent(proof?.requestHash)) return blocked;
+    return { success: true, idempotent: payload.idempotent === true,
+      generation: payload.generation, attemptId: payload.attemptId, terminalResolution: proof };
+  } catch (error) {
+    return { success: false, code: error?.code || 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+  }
 }
 
 export async function finalizeEcommerceConversionLocally({ orderId, saleId } = {}) {

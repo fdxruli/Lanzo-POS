@@ -41,6 +41,11 @@ vi.mock('../../db/tenantRuntimeRouter', () => ({
   getTenantRuntimeReadiness: mocks.tenantReadiness
 }));
 
+vi.mock('../../db/dexie', () => ({
+  db: { table: vi.fn() },
+  STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' }
+}));
+
 vi.mock('../../../hooks/pos/useActiveOrders', () => ({
   useActiveOrders: { getState: () => mocks.activeState }
 }));
@@ -552,7 +557,7 @@ describe('protected Cloud preparation consumer', () => {
       ecommerceConversionAttemptId: 'attempt-cloud', ecommerceClaimToken: 'token-cloud',
       ecommerceConversionActorIdentity: 'staff:staff-1', ecommerceCloudAuthorityDeviceRef: 'device-cloud',
       ecommerceCheckoutGateStatus: 'blocked', ecommerceRemoteConversionStatus: 'reserved'
-    }), mocks.cloudHandle);
+    }), mocks.cloudHandle, null);
     expect(mocks.claim).not.toHaveBeenCalled();
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(mocks.release).not.toHaveBeenCalled();

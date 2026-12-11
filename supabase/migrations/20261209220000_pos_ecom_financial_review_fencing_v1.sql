@@ -1,8 +1,8 @@
 begin;
 
--- POS-ECOM-RECOVERY-PR-A / A1 protection and positive Cloud resolution checkpoint.
--- Historical holds and a disabled-by-default, fresh-order-only Cloud protocol.
--- No historical backfill, no successor generation admission, no Local exclusion.
+-- POS-ECOM-RECOVERY-PR-A / Cloud review, terminal proof and successor authority history.
+-- Historical holds remain protected; enrollment stays disabled by default.
+-- No historical backfill and no claim of exclusion for disconnected legacy Local writers.
 set local lock_timeout = '5s';
 
 alter table public.ecommerce_orders
@@ -98,6 +98,53 @@ create table private.pos_ecom_cloud_dispatch_context_v1 (
 alter table private.pos_ecom_cloud_dispatch_context_v1 enable row level security;
 revoke all on private.pos_ecom_cloud_dispatch_context_v1 from public,anon,authenticated,service_role;
 
+-- A successor may replace the current order pointer only after a terminal
+-- no-dispatch proof. Keep the completed authority identity outside the live
+-- row so callbacks from an older generation remain auditable. This records
+-- authority metadata only; FIN01 remains the sole financial ledger.
+create table private.pos_ecom_cloud_authority_history_v1 (
+  license_id uuid not null,
+  order_id uuid not null,
+  generation uuid not null,
+  state text not null check (state in ('cloud_closed_before_binding','cloud_closed_without_dispatch')),
+  actor_key text not null,
+  device_id uuid not null,
+  attempt_id text not null,
+  sale_id text not null,
+  conversion_key text not null,
+  financial_key text,
+  request_hash text,
+  request_digest text,
+  terminal_resolution jsonb not null check ((jsonb_typeof(terminal_resolution)='object') is true),
+  protected_at timestamptz not null,
+  closed_at timestamptz not null,
+  archived_at timestamptz not null default now(),
+  primary key (license_id,order_id,generation),
+  unique (license_id,generation),
+  check (((state='cloud_closed_before_binding' and financial_key is null and request_hash is null and request_digest is null)
+    or (state='cloud_closed_without_dispatch' and nullif(financial_key,'') is not null
+      and request_hash is not null and request_hash ~ '^sha256:[0-9a-f]{64}$'
+      and request_digest is not null and request_digest ~ '^[0-9a-f]{64}$')) is true),
+  check ((terminal_resolution->>'kind'=state and terminal_resolution->>'generation'=generation::text
+    and terminal_resolution->>'attemptId'=attempt_id) is true)
+);
+alter table private.pos_ecom_cloud_authority_history_v1 enable row level security;
+revoke all on private.pos_ecom_cloud_authority_history_v1 from public,anon,authenticated,service_role;
+create index ix_pos_ecom_cloud_authority_history_order_v1
+  on private.pos_ecom_cloud_authority_history_v1(license_id,order_id,archived_at,generation);
+
+create function private.pos_ecom_cloud_authority_history_immutable_v1()
+returns trigger language plpgsql set search_path=''
+as $function$
+begin
+  raise exception 'POS_ECOM_CLOUD_AUTHORITY_HISTORY_IMMUTABLE' using errcode='P0001';
+end;
+$function$;
+revoke all on function private.pos_ecom_cloud_authority_history_immutable_v1() from public,anon,authenticated,service_role;
+create trigger pos_ecom_cloud_authority_history_immutable_v1
+before update or delete on private.pos_ecom_cloud_authority_history_v1
+for each row execute function private.pos_ecom_cloud_authority_history_immutable_v1();
+
 -- Sticky provenance: only orders inserted after installation and never
 -- previously acquired by POS are eligible. A released legacy claim cannot
 -- turn an order pristine again. Existing rows default false; no backfill.
@@ -152,6 +199,62 @@ begin
 end;
 $function$;
 revoke all on function private.pos_ecom_cloud_negative_proof_v1(public.ecommerce_orders) from public,anon,authenticated,service_role;
+
+-- Recompute a closed no-dispatch state before a successor is admitted. A
+-- terminal JSON marker alone cannot erase a later FIN01 write, Shadow row,
+-- expired claim, or expired/released inventory reservation.
+create function private.pos_ecom_cloud_successor_eligible_v1(p_order public.ecommerce_orders)
+returns boolean language sql stable set search_path=''
+as $function$
+  select p_order.pos_financial_review_generation is not null
+    and p_order.pos_financial_review->>'state' in ('cloud_closed_before_binding','cloud_closed_without_dispatch')
+    and p_order.pos_financial_review->>'financialMode'='cloud'
+    and p_order.pos_financial_review->>'freshCloudProtocol'='true'
+    and p_order.pos_financial_review #>> '{terminalResolution,kind}'=p_order.pos_financial_review->>'state'
+    and p_order.pos_financial_review #>> '{terminalResolution,generation}'=p_order.pos_financial_review_generation::text
+    and p_order.pos_financial_review #>> '{terminalResolution,attemptId}'=p_order.pos_conversion_attempt_id
+    and ((p_order.pos_financial_review->>'state'='cloud_closed_before_binding'
+        and p_order.pos_financial_review->>'financialKey' is null
+        and p_order.pos_financial_review->>'requestHash' is null
+        and p_order.pos_financial_review->>'requestDigest' is null
+        and p_order.pos_financial_review #>> '{terminalResolution,saleId}' is null)
+      or (p_order.pos_financial_review->>'state'='cloud_closed_without_dispatch'
+        and p_order.pos_financial_review #>> '{terminalResolution,financialKey}'=p_order.pos_financial_review->>'financialKey'
+        and p_order.pos_financial_review #>> '{terminalResolution,requestHash}'=p_order.pos_financial_review->>'requestHash'
+        and p_order.pos_financial_review #>> '{terminalResolution,saleId}'=p_order.pos_conversion_sale_id
+        and p_order.pos_financial_review #>> '{terminalResolution,closedAt}' is not null
+        and p_order.pos_financial_review->>'financialKey'='ecommerce:'||p_order.id::text||':'||p_order.pos_financial_review_generation::text
+        and p_order.pos_financial_review->>'financialKey' is not null
+        and p_order.pos_financial_review->>'requestHash' ~ '^sha256:[0-9a-f]{64}$'
+        and p_order.pos_financial_review->>'requestDigest' ~ '^[0-9a-f]{64}$'))
+    and p_order.pos_financial_review->>'originalConversionAttemptId'=p_order.pos_conversion_attempt_id
+    and p_order.pos_financial_review->>'originalConversionSaleId'=p_order.pos_conversion_sale_id
+    and p_order.pos_financial_review->>'originalConversionKey'=p_order.pos_conversion_key
+    and p_order.pos_conversion_sale_id=p_order.pos_draft_id
+    and p_order.pos_conversion_key='ecommerce:'||p_order.id::text
+    and p_order.status='accepted' and p_order.fulfillment_status='preparing'
+    and p_order.pos_draft_status='prepared' and p_order.pos_conversion_status='reserved'
+    and p_order.converted_sale_id is null
+    and p_order.pos_claim_token is not null and p_order.pos_claim_expires_at>now()
+    and p_order.pos_claim_actor_ref=p_order.pos_financial_review->>'protectedByDeviceRef'
+    and p_order.pos_conversion_actor_ref=p_order.pos_claim_actor_ref
+    and p_order.stock_reservation_status='reserved' and p_order.stock_reservation_phase='fulfillment'
+    and p_order.fulfillment_hold_expires_at>now()
+    and exists(select 1 from public.ecommerce_order_inventory_reservations r
+      where r.license_id=p_order.license_id and r.order_id=p_order.id and r.status='reserved')
+    and not exists(select 1 from public.ecommerce_order_inventory_reservations r
+      where r.license_id=p_order.license_id and r.order_id=p_order.id and r.status is distinct from 'reserved')
+    and not exists(select 1 from public.pos_financial_operations f where f.license_id=p_order.license_id
+      and (f.idempotency_key=p_order.pos_financial_review->>'financialKey'
+        or f.canonical_request #>> '{sale,id}'=p_order.pos_conversion_sale_id))
+    and not exists(select 1 from public.pos_idempotency_keys k where k.license_id=p_order.license_id
+      and k.idempotency_key in (p_order.pos_conversion_key,p_order.pos_financial_review->>'financialKey'))
+    and not exists(select 1 from public.pos_sales s where s.license_id=p_order.license_id
+      and (s.id=p_order.pos_conversion_sale_id or s.local_sale_id=p_order.pos_conversion_sale_id
+        or s.ecommerce_order_id=p_order.id));
+$function$;
+revoke all on function private.pos_ecom_cloud_successor_eligible_v1(public.ecommerce_orders)
+  from public,anon,authenticated,service_role;
 
 -- Only positive proof, never infer non-dispatch from a missing row.
 -- The caller locks K/FIN01, then order, then the already committed sale.
@@ -329,6 +432,55 @@ begin
       raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' using errcode = 'P0001';
     end if;
     return old;
+  end if;
+  if old.pos_financial_review_generation is not null
+     and old.pos_financial_review->>'state' in ('cloud_closed_before_binding','cloud_closed_without_dispatch')
+     and new.pos_financial_review->>'state'='cloud_preparing' then
+    -- Rollover is allowed only after the previous generation has a recomputed
+    -- terminal no-dispatch proof and was archived in the append-only history.
+    -- The order, claim, attempt sale id and inventory reservation remain the
+    -- same; only generation/attempt identity advances.
+    if private.pos_ecom_cloud_successor_eligible_v1(old)
+       and new.pos_financial_review_generation is not null
+       and new.pos_financial_review_generation is distinct from old.pos_financial_review_generation
+       and new.pos_conversion_attempt_id is distinct from old.pos_conversion_attempt_id
+       and new.pos_conversion_attempt_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       and new.pos_conversion_started_at=now()
+       and (new.pos_financial_review->>'protectedAt')::timestamptz between (old.pos_financial_review->>'protectedAt')::timestamptz and now()
+       and new.pos_financial_review=jsonb_build_object(
+         'state','cloud_preparing','financialMode','cloud','freshCloudProtocol',true,
+         'successorOfGeneration',old.pos_financial_review_generation,
+         'predecessorTerminalResolution',old.pos_financial_review->'terminalResolution',
+         'predecessorAttemptId',old.pos_conversion_attempt_id,
+         'predecessorFinancialKey',old.pos_financial_review->>'financialKey',
+         'predecessorRequestHash',old.pos_financial_review->>'requestHash',
+         'predecessorRequestDigest',old.pos_financial_review->>'requestDigest',
+         'protectedAt',new.pos_financial_review->'protectedAt',
+         'protectedByActorKey',old.pos_financial_review->>'protectedByActorKey',
+         'protectedByDeviceRef',old.pos_financial_review->>'protectedByDeviceRef',
+         'originalConversionAttemptId',new.pos_conversion_attempt_id,
+         'originalConversionSaleId',old.pos_conversion_sale_id,
+         'originalConversionKey',old.pos_conversion_key,
+         'financialKey',null,'requestHash',null,'requestDigest',null,'terminalResolution',null)
+       and (to_jsonb(new)-array['public_order_code','pos_financial_review','updated_at',
+           'pos_financial_review_generation','pos_conversion_attempt_id','pos_conversion_started_at'])
+         =(to_jsonb(old)-array['public_order_code','pos_financial_review','updated_at',
+           'pos_financial_review_generation','pos_conversion_attempt_id','pos_conversion_started_at'])
+       and exists(select 1 from private.pos_ecom_cloud_authority_history_v1 h
+         where h.license_id=old.license_id and h.order_id=old.id
+           and h.generation=old.pos_financial_review_generation
+           and h.state=old.pos_financial_review->>'state'
+           and h.actor_key=old.pos_financial_review->>'protectedByActorKey'
+           and h.device_id=(old.pos_financial_review->>'protectedByDeviceRef')::uuid
+           and h.attempt_id=old.pos_conversion_attempt_id and h.sale_id=old.pos_conversion_sale_id
+           and h.conversion_key=old.pos_conversion_key
+           and h.financial_key is not distinct from old.pos_financial_review->>'financialKey'
+           and h.request_hash is not distinct from old.pos_financial_review->>'requestHash'
+           and h.request_digest is not distinct from old.pos_financial_review->>'requestDigest'
+           and h.terminal_resolution=old.pos_financial_review->'terminalResolution') then
+      return new;
+    end if;
+    raise exception 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' using errcode='P0001';
   end if;
   if old.pos_financial_review_generation is not null
      and old.pos_financial_review->>'state' in ('review_protected','cloud_active')
@@ -614,13 +766,16 @@ begin
   return jsonb_build_object('success', true, 'contractVersion', 1,
     'historicalReviewProtection', true, 'protectedCloudR2bDispatchDenied', true,
     'cloudNewDispatchAuthorized', false, 'localWriterExclusion', false,
-    'terminalResolution', false, 'cloudPositiveResolution', true,
+    'terminalResolution', true, 'cloudPositiveResolution', true,
     'cloudPositiveResolutionOperations', jsonb_build_array('sale.cashier_inventory'),
     'cloudPositiveResolutionRequiresReservedPreparing', true,
     'cloudActiveProtocolInstalled', true,
     'cloudPreparationProtocolInstalled', true,
     'cloudActiveProtocolEnrolled', exists(select 1 from private.pos_ecom_cloud_authority_enrollment_v1 e where e.license_id=(v_auth->>'license_id')::uuid),
-    'cloudSuccessorGeneration', false,
+    'cloudSuccessorGeneration', true,
+    'cloudSuccessorRequiresTerminalNoDispatchProof', true,
+    'cloudSuccessorRequiresSameActorAndDevice', true,
+    'cloudSuccessorRequiresLiveClaimAndReservation', true,
     'commercialContinuationEnabled', false);
 end;
 $function$;
@@ -1053,9 +1208,11 @@ create function public.ecommerce_prepare_pos_cloud_authority_v1(
 as $function$
 declare
   v_auth jsonb; v_context jsonb; v_order public.ecommerce_orders%rowtype;
+  v_observed public.ecommerce_orders%rowtype;
   v_license uuid; v_device uuid; v_actor text; v_generation uuid;
   v_attempt text; v_draft text:='ecom-'||p_order_id::text;
   v_key text:='ecommerce:'||p_order_id::text; v_token uuid; v_result jsonb;
+  v_locked_previous_key text; v_previous_state text;
 begin
   v_auth:=private.ecommerce_pos_draft_authorize_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,'ecommerce_prepare_pos_cloud_authority_v1');
   if coalesce((v_auth->>'success')::boolean,false) is false then return v_auth; end if;
@@ -1068,6 +1225,21 @@ begin
   end if;
   perform private.assert_cloud_sales_inventory_enabled(v_context);
   perform private.assert_pos_permission(v_context,'pos');
+  -- A bound terminal generation must be fenced on its original K before the
+  -- order lock. If another writer closes it concurrently, this request can
+  -- safely observe and archive that exact terminal generation.
+  select * into v_observed from public.ecommerce_orders o
+    where o.license_id=v_license and o.id=p_order_id;
+  v_previous_state:=v_observed.pos_financial_review->>'state';
+  if v_previous_state in ('cloud_active','cloud_closed_without_dispatch') then
+    v_locked_previous_key:=v_observed.pos_financial_review->>'financialKey';
+    if nullif(v_locked_previous_key,'') is null then
+      return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_RESULT_REVIEW_REQUIRED');
+    end if;
+    perform private.lock_financial_operation_v1(v_license,v_locked_previous_key);
+    perform 1 from public.pos_financial_operations f
+      where f.license_id=v_license and f.idempotency_key=v_locked_previous_key for update;
+  end if;
   select * into v_order from public.ecommerce_orders o where o.license_id=v_license and o.id=p_order_id for update;
   if v_order.id is null then return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND'); end if;
   if v_order.pos_financial_review_generation is not null then
@@ -1077,7 +1249,64 @@ begin
       return jsonb_build_object('success',true,'idempotent',true,'state','cloud_preparing',
         'generation',v_order.pos_financial_review_generation,'attemptId',v_order.pos_conversion_attempt_id,
         'claimToken',v_order.pos_claim_token,'orderId',v_order.id,'draftId',v_order.pos_draft_id,
-        'actorKey',v_actor,'deviceRef',v_device);
+        'actorKey',v_actor,'deviceRef',v_device,
+        'predecessorGeneration',v_order.pos_financial_review->>'successorOfGeneration',
+        'predecessorAttemptId',v_order.pos_financial_review->>'predecessorAttemptId',
+        'predecessorFinancialKey',v_order.pos_financial_review->>'predecessorFinancialKey',
+        'predecessorRequestHash',v_order.pos_financial_review->>'predecessorRequestHash',
+        'predecessorRequestDigest',v_order.pos_financial_review->>'predecessorRequestDigest',
+        'predecessorTerminalResolution',v_order.pos_financial_review->'predecessorTerminalResolution');
+    end if;
+    if v_order.pos_financial_review->>'state' in ('cloud_closed_before_binding','cloud_closed_without_dispatch')
+       and v_order.pos_financial_review->>'protectedByActorKey'=v_actor
+       and v_order.pos_financial_review->>'protectedByDeviceRef'=v_device::text then
+      if v_order.pos_financial_review->>'state'='cloud_closed_without_dispatch'
+         and (v_locked_previous_key is distinct from v_order.pos_financial_review->>'financialKey'
+           or v_observed.pos_financial_review_generation is distinct from v_order.pos_financial_review_generation) then
+        return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CLOUD_RESULT_REVIEW_REQUIRED');
+      end if;
+      if not private.pos_ecom_cloud_successor_eligible_v1(v_order) then
+        return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+      end if;
+      v_generation:=extensions.gen_random_uuid();
+      v_attempt:=extensions.gen_random_uuid()::text;
+      insert into private.pos_ecom_cloud_authority_history_v1(
+        license_id,order_id,generation,state,actor_key,device_id,attempt_id,sale_id,conversion_key,
+        financial_key,request_hash,request_digest,terminal_resolution,protected_at,closed_at)
+      values(v_license,v_order.id,v_order.pos_financial_review_generation,
+        v_order.pos_financial_review->>'state',v_actor,v_device,v_order.pos_conversion_attempt_id,
+        v_order.pos_conversion_sale_id,v_order.pos_conversion_key,
+        nullif(v_order.pos_financial_review->>'financialKey',''),
+        nullif(v_order.pos_financial_review->>'requestHash',''),
+        nullif(v_order.pos_financial_review->>'requestDigest',''),
+        v_order.pos_financial_review->'terminalResolution',
+        (v_order.pos_financial_review->>'protectedAt')::timestamptz,
+        (v_order.pos_financial_review #>> '{terminalResolution,closedAt}')::timestamptz);
+      update public.ecommerce_orders set
+        pos_conversion_attempt_id=v_attempt,
+        pos_conversion_started_at=now(),
+        pos_financial_review_generation=v_generation,
+        pos_financial_review=jsonb_build_object('state','cloud_preparing','financialMode','cloud',
+          'freshCloudProtocol',true,'successorOfGeneration',v_order.pos_financial_review_generation,
+          'predecessorTerminalResolution',v_order.pos_financial_review->'terminalResolution',
+          'predecessorAttemptId',v_order.pos_conversion_attempt_id,
+          'predecessorFinancialKey',v_order.pos_financial_review->>'financialKey',
+          'predecessorRequestHash',v_order.pos_financial_review->>'requestHash',
+          'predecessorRequestDigest',v_order.pos_financial_review->>'requestDigest',
+          'protectedAt',now(),'protectedByActorKey',v_actor,'protectedByDeviceRef',v_device,
+          'originalConversionAttemptId',v_attempt,'originalConversionSaleId',v_order.pos_conversion_sale_id,
+          'originalConversionKey',v_order.pos_conversion_key,
+          'financialKey',null,'requestHash',null,'requestDigest',null,'terminalResolution',null)
+        where license_id=v_license and id=p_order_id;
+      return jsonb_build_object('success',true,'idempotent',false,'state','cloud_preparing',
+        'generation',v_generation,'attemptId',v_attempt,'claimToken',v_order.pos_claim_token,
+        'orderId',v_order.id,'draftId',v_order.pos_draft_id,'actorKey',v_actor,'deviceRef',v_device,
+        'predecessorGeneration',v_order.pos_financial_review_generation,
+        'predecessorAttemptId',v_order.pos_conversion_attempt_id,
+        'predecessorFinancialKey',v_order.pos_financial_review->>'financialKey',
+        'predecessorRequestHash',v_order.pos_financial_review->>'requestHash',
+        'predecessorRequestDigest',v_order.pos_financial_review->>'requestDigest',
+        'predecessorTerminalResolution',v_order.pos_financial_review->'terminalResolution');
     end if;
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
   end if;
@@ -1124,6 +1353,7 @@ create function public.ecommerce_close_pos_cloud_preparation_v1(
 ) returns jsonb language plpgsql security definer set search_path=''
 as $function$
 declare v_auth jsonb; v_order public.ecommerce_orders%rowtype;
+  v_terminal jsonb;
 begin
   v_auth:=private.ecommerce_pos_draft_authorize_v1(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,'ecommerce_close_pos_cloud_preparation_v1');
   if coalesce((v_auth->>'success')::boolean,false) is false then return v_auth; end if;
@@ -1137,17 +1367,21 @@ begin
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
   end if;
   if v_order.pos_financial_review->>'state'='cloud_closed_before_binding' then
-    return jsonb_build_object('success',true,'idempotent',true,'generation',p_generation,'state','cloud_closed_before_binding');
+    return jsonb_build_object('success',true,'idempotent',true,'generation',p_generation,
+      'attemptId',v_order.pos_conversion_attempt_id,'state','cloud_closed_before_binding',
+      'terminalResolution',v_order.pos_financial_review->'terminalResolution');
   end if;
   if v_order.pos_financial_review->>'state' is distinct from 'cloud_preparing' then
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
   end if;
+  v_terminal:=jsonb_build_object('kind','cloud_closed_before_binding','generation',p_generation,
+      'attemptId',v_order.pos_conversion_attempt_id,'closedAt',now());
   update public.ecommerce_orders set pos_financial_review=v_order.pos_financial_review||jsonb_build_object(
-    'state','cloud_closed_before_binding','terminalResolution',jsonb_build_object(
-      'kind','cloud_closed_before_binding','generation',p_generation,
-      'attemptId',v_order.pos_conversion_attempt_id,'closedAt',now()))
+    'state','cloud_closed_before_binding','terminalResolution',v_terminal)
     where id=p_order_id and license_id=v_order.license_id;
-  return jsonb_build_object('success',true,'idempotent',false,'generation',p_generation,'state','cloud_closed_before_binding');
+  return jsonb_build_object('success',true,'idempotent',false,'generation',p_generation,
+    'attemptId',v_order.pos_conversion_attempt_id,'state','cloud_closed_before_binding',
+    'terminalResolution',v_terminal);
 end;
 $function$;
 revoke all on function public.ecommerce_close_pos_cloud_preparation_v1(text,text,text,text,uuid,uuid) from public,anon,authenticated,service_role;
@@ -1183,6 +1417,15 @@ begin
     'conversionStartedAt',v_order.pos_conversion_started_at,
     'convertedSaleId',v_order.converted_sale_id,'convertedAt',v_order.converted_at,
     'financialKey',v_order.pos_financial_review->>'financialKey','requestHash',v_order.pos_financial_review->>'requestHash',
+    'previousGenerations',coalesce((select jsonb_agg(jsonb_build_object(
+      'generation',h.generation,'state',h.state,'actorKey',h.actor_key,'deviceRef',h.device_id,
+      'attemptId',h.attempt_id,'saleId',h.sale_id,'conversionKey',h.conversion_key,
+      'financialKey',h.financial_key,'requestHash',h.request_hash,'requestDigest',h.request_digest,
+      'terminalResolution',h.terminal_resolution,'protectedAt',h.protected_at,'closedAt',h.closed_at,
+      'archivedAt',h.archived_at) order by h.archived_at,h.generation)
+      from private.pos_ecom_cloud_authority_history_v1 h
+      where h.license_id=v_license and h.order_id=v_order.id),'[]'::jsonb),
+    'successorOfGeneration',v_order.pos_financial_review->>'successorOfGeneration',
     'preparationEligible',(
       v_order.pos_financial_review->>'state'='cloud_preparing'
       and v_order.status='accepted' and v_order.fulfillment_status='preparing'
@@ -1385,7 +1628,10 @@ begin
     return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
   end if;
   if v_order.pos_financial_review->>'state'='cloud_closed_without_dispatch' then
-    return jsonb_build_object('success',true,'idempotent',true,'generation',p_generation,'state','cloud_closed_without_dispatch');
+    return jsonb_build_object('success',true,'idempotent',true,'generation',p_generation,
+      'attemptId',v_order.pos_conversion_attempt_id,'state','cloud_closed_without_dispatch',
+      'financialKey',p_financial_key,'requestHash',p_request_hash,
+      'terminalResolution',v_order.pos_financial_review->'terminalResolution');
   end if;
   v_proof:=private.pos_ecom_cloud_negative_proof_v1(v_order);
   if v_proof is null then
@@ -1394,14 +1640,17 @@ begin
   update public.ecommerce_orders set pos_financial_review=v_order.pos_financial_review||
     jsonb_build_object('state','cloud_closed_without_dispatch','terminalResolution',v_proof)
     where id=p_order_id and license_id=v_license;
-  return jsonb_build_object('success',true,'idempotent',false,'generation',p_generation,'state','cloud_closed_without_dispatch');
+  return jsonb_build_object('success',true,'idempotent',false,'generation',p_generation,
+    'attemptId',v_order.pos_conversion_attempt_id,'state','cloud_closed_without_dispatch',
+    'financialKey',p_financial_key,'requestHash',p_request_hash,'terminalResolution',v_proof);
 end;
 $function$;
 revoke all on function public.ecommerce_close_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text) from public,anon,authenticated,service_role;
 grant execute on function public.ecommerce_close_pos_cloud_authority_v1(text,text,text,text,uuid,uuid,text,text) to anon,authenticated,service_role;
 
--- Negative closure retains the order and generation. No successor admission,
--- no Local exclusion, no Shadow contract change and no enrollment by default.
+-- Negative closure retains its generation in immutable history before a safe
+-- successor can be admitted. No Local exclusion, Shadow effects or enrollment
+-- for disconnected legacy clients are claimed by this migration.
 -- Legacy unprotected orders retain their existing behavior. A protected
 -- Local sale may still exist on a disconnected old PWA; the server never
 -- treats a missing sale as proof that such a writer has been excluded.

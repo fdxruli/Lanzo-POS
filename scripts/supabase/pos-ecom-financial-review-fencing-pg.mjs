@@ -34,10 +34,10 @@ const reviewRejected = result => { assertRejected(result); assert.equal(result.c
 const evidence = {
   candidate: process.env.CANDIDATE || null, database: process.env.PGDATABASE,
   status: 'FAIL', cases: {}, limitations: [
-    'Successor generation admission remains disabled. The local fence covers current-version Dexie writers only; it cannot fence a disconnected legacy PWA with a separate local database.',
+    'Successor generation admission requires a terminal no-dispatch proof, the same authenticated actor/device, and an unexpired original claim and inventory reservation. The current-client fence cannot stop a disconnected legacy PWA with a separate local database.',
     'A missing Shadow row is not evidence that no Local sale occurred; protected ecommerce Shadow writes are rejected and the immutable Local receipt/outbox requires operator reconciliation.',
     'Positive Cloud resolution is limited to the paid inventory cashier with its original reserved identity. Cloud credit and no-inventory ecommerce dispatch are not admitted by this protocol.',
-    'No superseded dispatch generation is created, so late callbacks from a successor generation remain untested and must remain rejected by the single-generation order fence.'
+    'Unknown historical Local outcomes cannot be rolled into a Cloud successor; keep those orders protected and use operator review while independent sales continue.'
   ]
 };
 const record = (id, detail) => { evidence.cases[id] = detail; console.log(id + ' ' + JSON.stringify(detail)); };
@@ -245,10 +245,12 @@ try {
   assert.deepEqual(cap, {
     success: true, contractVersion: 1, historicalReviewProtection: true,
     protectedCloudR2bDispatchDenied: true, cloudNewDispatchAuthorized: false,
-    localWriterExclusion: false, terminalResolution: false, cloudPositiveResolution: true,
+    localWriterExclusion: false, terminalResolution: true, cloudPositiveResolution: true,
     cloudPositiveResolutionOperations: ['sale.cashier_inventory'],
     cloudPositiveResolutionRequiresReservedPreparing: true, cloudActiveProtocolInstalled:true, cloudPreparationProtocolInstalled:true,
-    cloudActiveProtocolEnrolled:false,cloudSuccessorGeneration:false,commercialContinuationEnabled: false
+    cloudActiveProtocolEnrolled:false,cloudSuccessorGeneration:true,
+    cloudSuccessorRequiresTerminalNoDispatchProof:true,cloudSuccessorRequiresSameActorAndDevice:true,
+    cloudSuccessorRequiresLiveClaimAndReservation:true,commercialContinuationEnabled: false
   });
   evidence.capabilities = cap;
   evidence.preSetupCapabilityAuthorized = capabilities.success === true;
@@ -767,7 +769,59 @@ try {
   reviewRejected(await acquire(freshClosed,activeOp(freshClosed,3)));
   assert.deepEqual(await counts(freshClosed),acquireBefore);
   assert.deepEqual(await events(freshClosed),{conversion:0,productConsumed:0,batchConsumed:0});
-  record('SQL-06',{status:'PASS',scope:'enrolled fresh Cloud negative close before FIN01 exists',actualConcurrentConnections:true,lateDispatchDenied:true,noFinancialEffects:true,terminalGenerationRetained:true,successorNotEnabled:true});
+  record('SQL-06',{status:'PASS',scope:'enrolled fresh Cloud negative close before FIN01 exists',actualConcurrentConnections:true,lateDispatchDenied:true,noFinancialEffects:true,terminalGenerationRetained:true});
+
+  const successorPrepareExpr=f=>rpc('ecommerce_prepare_pos_cloud_authority_v1',A,q(f.id));
+  const [successorRace]=await race('successor-vs-late-callback',
+    'select '+successorPrepareExpr(freshClosed)+'::text',
+    rejectedWriter(opClosed.execute));
+  const successor=successorRace[0];
+  assert.equal(successor.success,true,JSON.stringify(successor));
+  assert.equal(successor.idempotent,false);
+  assert.notEqual(successor.generation,genClosed.generation);
+  assert.notEqual(successor.attemptId,genClosed.attemptId);
+  assert.equal(successor.claimToken,genClosed.claimToken);
+  assert.equal(successor.predecessorGeneration,genClosed.generation);
+  assert.equal(successor.predecessorAttemptId,genClosed.attemptId);
+  assert.equal(successor.predecessorFinancialKey,opClosed.key);
+  assert.equal(successor.predecessorRequestHash,await sql('select '+opClosed.digest));
+  assert.equal(successor.predecessorTerminalResolution.kind,'cloud_closed_without_dispatch');
+  const archived=await json("select jsonb_build_object('generation',generation,'state',state,'attemptId',attempt_id,'saleId',sale_id,'conversionKey',conversion_key,'financialKey',financial_key,'requestHash',request_hash,'requestDigest',request_digest,'terminalResolution',terminal_resolution)::text from private.pos_ecom_cloud_authority_history_v1 where license_id="+q(tenant)+" and order_id="+q(freshClosed.id));
+  assert.deepEqual(archived,{generation:genClosed.generation,state:'cloud_closed_without_dispatch',attemptId:genClosed.attemptId,
+    saleId:freshClosed.draft,conversionKey:freshClosed.key,financialKey:opClosed.key,
+    requestHash:await sql('select '+opClosed.digest),requestDigest:negativeOrder.pos_financial_review.requestDigest,
+    terminalResolution:negativeOrder.pos_financial_review.terminalResolution});
+  const successorOrder=await order(freshClosed);
+  assert.equal(successorOrder.pos_financial_review_generation,successor.generation);
+  assert.equal(successorOrder.pos_financial_review.state,'cloud_preparing');
+  assert.equal(successorOrder.pos_conversion_attempt_id,successor.attemptId);
+  assert.equal(successorOrder.pos_conversion_sale_id,freshClosed.draft);
+  assert.equal(successorOrder.pos_financial_review.successorOfGeneration,genClosed.generation);
+  assert.deepEqual(await counts(freshClosed),acquireBefore);
+  const currentAuthority=await call('ecommerce_get_pos_cloud_authority_v1',A,q(freshClosed.id),q(successor.generation),q(successor.claimToken));
+  assert.equal(currentAuthority.previousGenerations.length,1);
+  assert.equal(currentAuthority.previousGenerations[0].generation,genClosed.generation);
+  reviewRejected(await json('select '+executeActive(freshClosed,genClosed.generation,opClosed)+'::text'));
+  reviewRejected(await acquire(freshClosed,opClosed));
+  assert.equal((await json('select '+successorPrepareExpr(freshClosed)+'::text')).generation,successor.generation);
+  const successorOp=financial(freshClosed,false,2,freshClosed.key+':'+successor.generation);
+  const successorBound=await acquire(freshClosed,successorOp);
+  assert.equal(successorBound.success,true,JSON.stringify(successorBound));
+  assert.equal(successorBound.generation,successor.generation);
+  assert.equal(successorBound.attemptId,successor.attemptId);
+  const successorBeforeSale=await counts(freshClosed);
+  const successorReceipt=await json('select ('+executeActive(freshClosed,successor.generation,successorOp)+"->'payload')::text");
+  assert.equal(successorReceipt.success,true,JSON.stringify(successorReceipt));
+  assert.equal((await resolveCloud(freshClosed,successor.generation,successorOp)).success,true);
+  const successorAfterSale=await counts(freshClosed);
+  for(const field of ['sales','payments','cash','inventory','fin01']) assert.equal(successorAfterSale[field],successorBeforeSale[field]+1,field);
+  assert.equal(successorAfterSale.stock.stock,successorBeforeSale.stock.stock-1);
+  assert.deepEqual(await events(freshClosed),{conversion:1,productConsumed:1,batchConsumed:1});
+  assert.equal((await order(freshClosed)).pos_financial_review.state,'cloud_sale_confirmed');
+  assert.equal(await sql('select count(*) from private.pos_ecom_cloud_authority_history_v1 where order_id='+q(freshClosed.id)),'1');
+  record('cloud-generation-successor',{status:'PASS',actualConcurrentConnections:true,previousGenerationArchived:true,
+    originalKHPreserved:true,lateCallbackDenied:true,sameClaimAndReservation:true,successorSaleAppliedOnce:true,
+    receiptAndTerminalProofPreserved:true});
 
   const paidBefore=await counts(freshPaid),opPaid=activeOp(freshPaid);
   const genPaid=await acquire(freshPaid,opPaid);
@@ -806,9 +860,10 @@ try {
   assert.deepEqual(await counts(freshPaid),paidTerminal);
   assert.equal(await sql('select count(*) from private.pos_ecom_cloud_dispatch_context_v1'),'0');
   record('SQL-07',{status:'PASS',scope:'enrolled fresh Cloud dispatch wins negative close then positive resolution',actualConcurrentConnections:true,before:paidBefore,after:paidAfter,terminal:paidTerminal,receiptPreserved:true});
-  record('SQL-08',{status:'PARTIAL',scope:'receipt after active generation terminal positive resolution; successor generation deliberately not admitted',noNewEffects:true});
+  reviewRejected(await call('ecommerce_prepare_pos_cloud_authority_v1',A,q(freshPaid.id)));
+  assert.equal(await sql('select count(*) from private.pos_ecom_cloud_authority_history_v1 where order_id='+q(freshPaid.id)),'0');
+  record('SQL-08',{status:'PASS',scope:'receipt after active generation terminal positive resolution; confirmed sales cannot have successors',noNewEffects:true});
   record('cloud-active-first-dispatch',{status:'PASS',immutableKH:true,wrongGenerationDenied:true,rawRequestChangeDenied:true,legacyDenied:true,disabledByDefault:true,noContextLeak:true});
-  record('cloud-successor',{status:'BLOCKED',reason:'new generation admission after terminal closure requires separate historical retention and Local rollout proof'});
   const prepareExpr=(f,auth=A)=>rpc('ecommerce_prepare_pos_cloud_authority_v1',auth,q(f.id));
   const prepare=(f,auth=A)=>json('select '+prepareExpr(f,auth)+'::text');
   const closePreparationExpr=(f,generation)=>rpc('ecommerce_close_pos_cloud_preparation_v1',A,q(f.id),q(generation));
@@ -853,10 +908,29 @@ try {
   reviewRejected(lateBinding[0]);
   assert.equal((await order(earlyClosed)).pos_financial_review.state,'cloud_closed_before_binding');
   assert.equal((await json('select '+closePreparationExpr(earlyClosed,early.generation)+'::text')).idempotent,true);
-  reviewRejected(await prepare(earlyClosed));
   await sql(rejectedWriter(earlyOp.execute));
   assert.deepEqual(await counts(earlyClosed),earlyBefore);
-  record('cloud-preparation-close',{status:'PASS',actualConcurrentConnections:true,noKHAtAcquisition:true,lostResponseReplay:true,legacyClaimDenied:true,earlyDispatchDenied:true,lateBindingDenied:true,noEffects:true});
+  const firstSuccessor=await prepare(earlyClosed);
+  assert.equal(firstSuccessor.success,true,JSON.stringify(firstSuccessor));
+  assert.notEqual(firstSuccessor.generation,early.generation);
+  assert.notEqual(firstSuccessor.attemptId,early.attemptId);
+  assert.equal(firstSuccessor.claimToken,early.claimToken);
+  assert.equal(firstSuccessor.predecessorGeneration,early.generation);
+  assert.equal(firstSuccessor.predecessorTerminalResolution.kind,'cloud_closed_before_binding');
+  const firstSuccessorHistory=await json("select jsonb_build_object('generation',generation,'state',state,'attemptId',attempt_id,'financialKey',financial_key,'requestHash',request_hash,'requestDigest',request_digest)::text from private.pos_ecom_cloud_authority_history_v1 where order_id="+q(earlyClosed.id));
+  assert.deepEqual(firstSuccessorHistory,{generation:early.generation,state:'cloud_closed_before_binding',attemptId:early.attemptId,financialKey:null,requestHash:null,requestDigest:null});
+  const firstSuccessorAuthority=await call('ecommerce_get_pos_cloud_authority_v1',A,q(earlyClosed.id),q(firstSuccessor.generation),q(firstSuccessor.claimToken));
+  assert.equal(firstSuccessorAuthority.previousGenerations.length,1);
+  await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id="+q(earlyClosed.id));
+  assert.equal(Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()')),1);
+  const afterExpiry=await order(earlyClosed);
+  assert.equal(afterExpiry.stock_reservation_status,'expired');
+  const historyCountBeforeExpiryRetry=await sql('select count(*) from private.pos_ecom_cloud_authority_history_v1 where order_id='+q(earlyClosed.id));
+  reviewRejected(await prepare(earlyClosed));
+  assert.equal((await order(earlyClosed)).pos_financial_review_generation,firstSuccessor.generation);
+  assert.equal(await sql('select count(*) from private.pos_ecom_cloud_authority_history_v1 where order_id='+q(earlyClosed.id)),historyCountBeforeExpiryRetry);
+  await assert.rejects(sql('update private.pos_ecom_cloud_authority_history_v1 set state=state where order_id='+q(earlyClosed.id)),/POS_ECOM_CLOUD_AUTHORITY_HISTORY_IMMUTABLE/);
+  record('cloud-preparation-close-and-successor',{status:'PASS',actualConcurrentConnections:true,noKHAtAcquisition:true,lostResponseReplay:true,legacyClaimDenied:true,earlyDispatchDenied:true,lateBindingDenied:true,successorGenerationCreated:true,previousGenerationArchived:true,claimIdentityRetained:true,expiredReservationDeniesNextSuccessor:true,historyImmutable:true,noFinancialEffects:true});
 
   const prepareBefore=await counts(earlyPaid);
   const prepared=await prepare(earlyPaid);

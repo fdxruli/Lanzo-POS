@@ -483,7 +483,7 @@ export const useActiveOrders = create(
 
     // Persist a protected Cloud preparation without reserving stock again.
     // Remote acquisition is already committed; failures never release it.
-    persistEcommerceCloudPreparation: async (draft, capturedHandle = null) => {
+    persistEcommerceCloudPreparation: async (draft, capturedHandle = null, predecessor = null) => {
       const handle = capturedHandle || actorRuntimeController.capture('pos');
       handle.assertCurrent('pos');
       const matches = row => row?.origin === 'ecommerce'
@@ -503,21 +503,141 @@ export const useActiveOrders = create(
         || draft.id !== `ecom-${draft.ecommerceOrderId}`
         || !Array.isArray(draft.items) || !draft.items.length) return conflict;
       const existing = get().activeOrders.get(draft.id);
-      if (existing && !matches(existing)) return conflict;
+      const activeIsPredecessor = Boolean(predecessor?.generation
+        && existing?.origin === 'ecommerce'
+        && existing.ecommerceCloudAuthorityGeneration === predecessor.generation
+        && existing.ecommerceConversionAttemptId === predecessor.attemptId
+        && existing.ecommerceOrderId === draft.ecommerceOrderId
+        && existing.ecommerceLicenseIdentity === draft.ecommerceLicenseIdentity
+        && existing.ecommerceConversionActorIdentity === handle.actorKey
+        && existing.ecommerceCloudLocalDeviceRef === handle.deviceRef
+        && existing.ecommerceCloudAuthorityDeviceRef === draft.ecommerceCloudAuthorityDeviceRef
+        && existing.ecommerceCloudTenantOpaqueId === handle.tenant.opaqueId
+        && existing.ecommerceCloudTenantDatabaseName === handle.tenant.databaseName
+        && existing.ecommerceClaimToken === draft.ecommerceClaimToken
+        && existing.status === SALE_STATUS.OPEN && existing.checkoutDraft === true
+        && !existing.ecommercePaymentConfirmedAt && !existing.ecommerceConvertedSaleId
+        && !isParkedCloudEcommerceReview(existing)
+        && predecessor.terminalResolution?.generation === predecessor.generation
+        && predecessor.terminalResolution?.attemptId === predecessor.attemptId
+        && ['cloud_closed_before_binding','cloud_closed_without_dispatch'].includes(predecessor.terminalResolution?.kind));
+      if (existing && !matches(existing) && !activeIsPredecessor) return conflict;
       const commercialLimit = useAppStore.getState().enableMultipleOrders === true ? 10 : 1;
       if (!existing && countCommercialOrders(get().activeOrders) >= commercialLimit) return conflict;
-      const sales = db.table(STORES.SALES);
-      const persisted = await db.transaction('rw', sales, async () => {
+      const sales = db.table(STORES.SALES), intents = db.table(STORES.FINANCIAL_INTENTS);
+      let succeededAsSuccessor = false;
+      const persisted = await db.transaction('rw', sales, intents, async () => {
         handle.assertCurrent('pos');
         const row = await sales.get(draft.id);
         handle.assertCurrent('pos');
         if (row) {
-          if (!matches(row) || row.status !== SALE_STATUS.OPEN
-            || row.checkoutDraft !== true || hasCheckoutProtection(row)
-            || row.ecommercePaymentConfirmedAt
-            || row.ecommerceCloudAuthorityState !== 'cloud_preparing') return null;
-          return row;
+          if (matches(row) && row.status === SALE_STATUS.OPEN
+            && row.checkoutDraft === true && !hasCheckoutProtection(row)
+            && !row.ecommercePaymentConfirmedAt
+            && row.ecommerceCloudAuthorityState === 'cloud_preparing') return row;
+
+          const samePredecessor = Boolean(predecessor?.generation
+            && row.origin === 'ecommerce'
+            && row.ecommerceCloudAuthorityGeneration === predecessor.generation
+            && row.ecommerceConversionAttemptId === predecessor.attemptId
+            && row.ecommerceOrderId === draft.ecommerceOrderId
+            && row.ecommerceLicenseIdentity === draft.ecommerceLicenseIdentity
+            && row.ecommerceConversionActorIdentity === handle.actorKey
+            && row.ecommerceCloudLocalDeviceRef === handle.deviceRef
+            && row.ecommerceCloudAuthorityDeviceRef === draft.ecommerceCloudAuthorityDeviceRef
+            && row.ecommerceCloudTenantOpaqueId === handle.tenant.opaqueId
+            && row.ecommerceCloudTenantDatabaseName === handle.tenant.databaseName
+            && row.ecommerceClaimToken === draft.ecommerceClaimToken
+            && row.status === SALE_STATUS.OPEN && row.checkoutDraft === true
+            && (row.ecommerceCloudAuthorityState === predecessor.terminalResolution?.kind
+              || (predecessor.financialKey
+                ? row.ecommerceCloudAuthorityState === 'cloud_active'
+                : row.ecommerceCloudAuthorityState === 'cloud_preparing'))
+            && (row.ecommerceCloudAuthorityState !== predecessor.terminalResolution?.kind
+              || (row.ecommerceCloudTerminalResolution?.kind === predecessor.terminalResolution?.kind
+                && row.ecommerceCloudTerminalResolution?.generation === predecessor.terminalResolution?.generation
+                && row.ecommerceCloudTerminalResolution?.attemptId === predecessor.terminalResolution?.attemptId
+                && row.ecommerceCloudTerminalResolution?.closedAt === predecessor.terminalResolution?.closedAt
+                && row.ecommerceCloudTerminalResolution?.financialKey === predecessor.terminalResolution?.financialKey
+                && row.ecommerceCloudTerminalResolution?.requestHash === predecessor.terminalResolution?.requestHash
+                && row.ecommerceCloudTerminalResolution?.saleId === predecessor.terminalResolution?.saleId))
+            && !row.ecommercePaymentConfirmedAt && !row.ecommerceConvertedSaleId
+            && !isParkedCloudEcommerceReview(row)
+            && predecessor.terminalResolution?.generation === predecessor.generation
+            && predecessor.terminalResolution?.attemptId === predecessor.attemptId
+            && predecessor.terminalResolution?.saleId === (predecessor.financialKey ? row.id : undefined)
+            && predecessor.terminalResolution?.financialKey === (predecessor.financialKey || undefined)
+            && predecessor.terminalResolution?.requestHash === (predecessor.requestHash || undefined)
+            && ['cloud_closed_before_binding','cloud_closed_without_dispatch'].includes(predecessor.terminalResolution?.kind));
+          if (!samePredecessor) return null;
+
+          const intent = row.checkoutFinancialIntentId ? await intents.get(row.checkoutFinancialIntentId) : null;
+          if (predecessor.financialKey) {
+            const payload = intent?.requestPayload || {};
+            const sale = payload.sale || {};
+            if (row.ecommerceConversionStatus !== 'error'
+              || row.checkoutFinancialIdempotencyKey !== predecessor.financialKey
+              || row.ecommerceCloudBoundRequestHash !== predecessor.requestHash
+              || !intent || intent.status !== 'PREPARED' || intent.dispatchAttemptCount !== 0
+              || intent.firstDispatchAt !== null || intent.lastDispatchAt !== null
+              || intent.recoveryLeaseId || intent.recoveryLeaseUntil
+              || intent.idempotencyKey !== predecessor.financialKey
+              || intent.requestHash !== predecessor.requestHash
+              || intent.operationType !== 'sale.cashier_inventory'
+              || sale.id !== row.id || sale.local_sale_id !== row.id
+              || sale.sales_channel !== 'ecommerce' || sale.ecommerce_order_id !== row.ecommerceOrderId
+              || sale.metadata?.ecommerceConversionKey !== `ecommerce:${row.ecommerceOrderId}`
+              || Object.hasOwn(sale.metadata || {}, 'cloudAuthorityGeneration')
+              || intent.originActorKey !== handle.actorKey || intent.originDeviceRef !== handle.deviceRef
+              || intent.originTenantOpaqueId !== handle.tenant.opaqueId
+              || intent.originTenantDatabaseName !== handle.tenant.databaseName) return null;
+          } else if (predecessor.terminalResolution?.kind !== 'cloud_closed_before_binding'
+            || row.checkoutFinancialIntentId || row.checkoutFinancialIdempotencyKey
+            || row.checkoutAttemptId || row.isLockedForCheckout === true || intent) {
+            return null;
+          }
+
+          const historyEntry = {
+            generation: predecessor.generation,
+            state: predecessor.terminalResolution.kind,
+            attemptId: predecessor.attemptId,
+            saleId: row.id,
+            conversionKey: `ecommerce:${row.ecommerceOrderId}`,
+            financialKey: predecessor.financialKey || null,
+            requestHash: predecessor.requestHash || null,
+            requestDigest: predecessor.requestDigest || null,
+            terminalResolution: predecessor.terminalResolution,
+            intentId: intent?.id || null,
+            archivedAt: predecessor.terminalResolution.closedAt || new Date().toISOString()
+          };
+          const history = Array.isArray(row.ecommerceCloudAuthorityHistory)
+            ? row.ecommerceCloudAuthorityHistory : [];
+          if (history.some(entry => entry.generation === predecessor.generation)) return null;
+          const next = {
+            ...row, ...draft, ...clearedCheckoutAttempt,
+            status: SALE_STATUS.OPEN, checkoutDraft: true, isLockedForCheckout: false,
+            ecommerceCloudAuthorityHistory: [...history, historyEntry],
+            ecommerceCloudAuthorityState: 'cloud_preparing', ecommerceCloudBoundRequestHash: null,
+            ecommercePaymentConfirmedAt: null, ecommerceConversionStatus: 'idle',
+            ecommerceConversionStartedAt: null, ecommerceConversionError: null,
+            ecommerceCheckoutSnapshot: null, ecommerceCanonicalCheckoutAttemptId: null,
+            ecommerceCheckoutLockAttemptId: null, ecommerceCheckoutLockActorIdentity: null,
+            ecommerceCheckoutGateStatus: 'blocked',
+            ecommerceCheckoutGateCode: 'ECOMMERCE_CLOUD_CHECKOUT_INTEGRATION_PENDING',
+            ecommerceCheckoutInitiationStatus: null, ecommerceCheckoutLifecycleVersion: null,
+            ecommerceRemoteConversionAttemptId: null, ecommerceRemoteReservedSaleId: null,
+            ecommerceRemoteConversionStartedAt: null, ecommerceRemoteConversionKey: null,
+            updatedAt: new Date().toISOString()
+          };
+          handle.assertCurrent('pos');
+          if (await sales.update(draft.id, next) !== 1) return null;
+          succeededAsSuccessor = true;
+          return next;
         }
+        // A predecessor was already durably exposed to the operator. If its
+        // SALES row is missing, do not turn a server successor into a fresh
+        // local draft and discard the only local copy of its K/H evidence.
+        if (predecessor) return null;
         const timestamp = new Date().toISOString();
         const next = {
           ...getDurableCheckoutDraftFields({ ...draft, total: draft.expectedTotal, createdAt: timestamp,
@@ -537,7 +657,23 @@ export const useActiveOrders = create(
       if (!persisted) return conflict;
       const state = get();
       const current = state.activeOrders.get(draft.id);
-      if (current && (!matches(current) || hasCheckoutProtection(current) || current.ecommercePaymentConfirmedAt)) return conflict;
+      const currentIsPredecessor = Boolean(succeededAsSuccessor && predecessor
+        && current?.ecommerceCloudAuthorityGeneration === predecessor.generation
+        && current?.ecommerceConversionAttemptId === predecessor.attemptId
+        && current?.id === draft.id
+        && current?.ecommerceOrderId === draft.ecommerceOrderId
+        && current?.ecommerceLicenseIdentity === draft.ecommerceLicenseIdentity
+        && current?.ecommerceConversionActorIdentity === handle.actorKey
+        && current?.ecommerceCloudLocalDeviceRef === handle.deviceRef
+        && current?.ecommerceCloudAuthorityDeviceRef === draft.ecommerceCloudAuthorityDeviceRef
+        && current?.ecommerceCloudTenantOpaqueId === handle.tenant?.opaqueId
+        && current?.ecommerceCloudTenantDatabaseName === handle.tenant?.databaseName
+        && current?.ecommerceClaimToken === draft.ecommerceClaimToken
+        && current?.status === SALE_STATUS.OPEN && current?.checkoutDraft === true
+        && !current?.ecommercePaymentConfirmedAt && !isParkedCloudEcommerceReview(current));
+      if (current && ((!matches(current) && !currentIsPredecessor)
+        || (hasCheckoutProtection(current) && !currentIsPredecessor)
+        || current.ecommercePaymentConfirmedAt)) return conflict;
       if (!current && countCommercialOrders(state.activeOrders) >= commercialLimit) return conflict;
       const order = hydrateOpenSale(persisted);
       const activeOrders = new Map(state.activeOrders);

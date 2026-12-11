@@ -104,6 +104,7 @@ import {
 import {
   ECOMMERCE_SALE_READ_FAILED,
   ECOMMERCE_SALE_VERIFICATION_PENDING,
+  closeEcommerceCloudPreparation,
   getEcommerceActorIdentity,
   getEcommerceFinancialIntent,
   inspectEcommercePosOrderFinancialState,
@@ -232,6 +233,59 @@ beforeEach(() => {
       };
     }
     throw new Error(`Unexpected RPC: ${name}`);
+  });
+});
+
+describe('closeEcommerceCloudPreparation', () => {
+  it('closes only the exact unbound Cloud generation and validates its terminal proof', async () => {
+    const order = createOrder({
+      ecommerceCloudAuthorityGeneration: '22222222-2222-4222-8222-222222222222',
+      ecommerceCloudAuthorityState: 'cloud_preparing',
+      ecommerceCloudAuthorityDeviceRef: 'server-device',
+      ecommerceCloudLocalDeviceRef: 'device-a',
+      ecommerceCloudTenantOpaqueId: 'tenant-a',
+      ecommerceCloudTenantDatabaseName: 'lanzo-tenant-a',
+      ecommerceConversionAttemptId: '33333333-3333-4333-8333-333333333333',
+      ecommerceConversionActorIdentity: 'admin:device'
+    });
+    configureState(order);
+    mocks.rpc.mockResolvedValueOnce({ data: {
+      success: true, idempotent: false, state: 'cloud_closed_before_binding',
+      generation: order.ecommerceCloudAuthorityGeneration,
+      attemptId: order.ecommerceConversionAttemptId,
+      terminalResolution: { kind: 'cloud_closed_before_binding',
+        generation: order.ecommerceCloudAuthorityGeneration,
+        attemptId: order.ecommerceConversionAttemptId,
+        closedAt: '2026-12-11T10:00:00.000Z' }
+    }, error: null });
+
+    const result = await closeEcommerceCloudPreparation({ order });
+
+    expect(result).toMatchObject({ success: true, terminalResolution: {
+      kind: 'cloud_closed_before_binding', generation: order.ecommerceCloudAuthorityGeneration
+    } });
+    expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_close_pos_cloud_preparation_v1', expect.objectContaining({
+      p_order_id: order.ecommerceOrderId,
+      p_generation: order.ecommerceCloudAuthorityGeneration
+    }));
+  });
+
+  it('keeps a payment-confirmed generation protected instead of closing it', async () => {
+    const order = createOrder({
+      ecommerceCloudAuthorityGeneration: '22222222-2222-4222-8222-222222222222',
+      ecommerceCloudAuthorityState: 'cloud_preparing',
+      ecommerceCloudLocalDeviceRef: 'device-a',
+      ecommerceCloudTenantOpaqueId: 'tenant-a',
+      ecommerceCloudTenantDatabaseName: 'lanzo-tenant-a',
+      ecommerceConversionActorIdentity: 'admin:device',
+      ecommercePaymentConfirmedAt: '2026-12-11T09:00:00.000Z'
+    });
+    configureState(order);
+
+    await expect(closeEcommerceCloudPreparation({ order })).resolves.toMatchObject({
+      success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
+    });
+    expect(mocks.rpc).not.toHaveBeenCalledWith('ecommerce_close_pos_cloud_preparation_v1', expect.anything());
   });
 });
 
