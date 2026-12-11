@@ -661,7 +661,11 @@ try {
   assert.equal(restoredReview.generation,protectedIdleHistory.generation);
   assert.equal(restoredReview.originalConversionAttemptId,null);
   const beforeIndependent=await counts(expiredIdle);
-  const independentReplay=await sql(ordinary.replace(/^\\set ON_ERROR_STOP on\s*/m, '')
+  const ordinaryV2=ordinary
+    .replaceAll('public.pos_execute_financial_operation_v1(', 'public.pos_execute_financial_operation_v2(')
+    .replaceAll('::jsonb);', '::jsonb,'+q(contract)+'::jsonb);');
+  assert.equal((ordinaryV2.match(/public\.pos_execute_financial_operation_v2\(/g)||[]).length,2);
+  const independentReplay=await sql(ordinaryV2.replace(/^\\set ON_ERROR_STOP on\s*/m, '')
     .replaceAll('lab-ordinary','ecom-review-expired-history-independent')
     .replaceAll('synthetic ordinary product','ecom review expired history independent product')
     .replaceAll('Synthetic ordinary product','Ecom review expired history independent product'));
