@@ -286,6 +286,8 @@ declare
   v_customer_id text;
   v_amount_paid numeric;
   v_cash_paid numeric;
+  v_expected_payment_method text;
+  v_expected_payment_status text;
 begin
   if p_order.pos_financial_review_generation is null
      or p_order.pos_financial_review->>'state' not in ('review_protected','cloud_active')
@@ -331,11 +333,12 @@ begin
   if v_operation.operation_type='sale.credit' then
     v_customer_id:=nullif(btrim(v_operation.canonical_request->>'customer_id'),'');
     v_amount_paid:=nullif(v_operation.canonical_request #>> '{sale,amount_paid}','')::numeric;
+    v_expected_payment_method := case when v_amount_paid=0 then 'credit' else 'mixed_credit' end;
     if v_customer_id is null
        or v_operation.canonical_request #>> '{sale,customer_id}' is distinct from v_customer_id
        or v_amount_paid is null or v_amount_paid<0 or v_amount_paid>=p_order.total
        or (v_operation.canonical_request #>> '{sale,balance_due}')::numeric + v_amount_paid is distinct from p_order.total
-       or v_operation.canonical_request #>> '{sale,payment_method}' is distinct from case when v_amount_paid=0 then 'credit' else 'mixed_credit' end
+       or v_operation.canonical_request #>> '{sale,payment_method}' is distinct from v_expected_payment_method
        or v_operation.response_payload #>> '{sale,customer_id}' is distinct from v_customer_id
        or v_operation.response_payload #>> '{sale,credit_effect_status}' is distinct from 'applied'
        or v_operation.response_payload #>> '{sale,credit_ledger_charge_id}' is null then
@@ -383,10 +386,12 @@ begin
     select coalesce(sum(p.amount),0),coalesce(sum(p.amount) filter(where p.method='cash'),0)
       into v_amount_paid,v_cash_paid
       from public.pos_sale_payments p where p.license_id=v_sale.license_id and p.sale_id=v_sale.id;
+    v_expected_payment_method := case when v_amount_paid>0 then 'mixed_credit' else 'credit' end;
+    v_expected_payment_status := case when v_amount_paid>0 then 'partial' else 'credit_pending' end;
     if v_sale.customer_id is distinct from v_customer_id
        or v_sale.credit_effect_status is distinct from 'applied'
-       or v_sale.payment_status is distinct from case when v_amount_paid>0 then 'partial' else 'credit_pending' end
-       or v_sale.payment_method is distinct from case when v_amount_paid>0 then 'mixed_credit' else 'credit' end
+       or v_sale.payment_status is distinct from v_expected_payment_status
+       or v_sale.payment_method is distinct from v_expected_payment_method
        or v_sale.amount_paid is distinct from v_amount_paid
        or v_sale.balance_due is distinct from (v_sale.total-v_amount_paid)
        or v_amount_paid is distinct from (v_operation.canonical_request #>> '{sale,amount_paid}')::numeric
