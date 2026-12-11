@@ -13,6 +13,35 @@ const setPieces = (label, value) => {
 };
 
 describe('AuditModal assisted cash count', () => {
+  it('associates the next-shift fund help and preserves the physical cash limit validation', async () => {
+    render(
+      <AuditModal
+        show
+        onClose={vi.fn()}
+        onConfirmAudit={vi.fn()}
+        caja={{ id: 'cash-owner' }}
+        calcularTeorico={vi.fn().mockResolvedValue('100')}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByLabelText(/Fondo declarado para el siguiente turno/)).toBeVisible());
+    const fund = screen.getByLabelText(/Fondo declarado para el siguiente turno/);
+    expect(fund).toHaveAttribute('aria-describedby', expect.stringContaining('audit-next-shift-fund-help'));
+    expect(screen.getByText('Referencia para la próxima apertura.')).toBeVisible();
+    expect(screen.getByText(/Escribe 0 si no dejas fondo/)).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText(/Monto físico total/), { target: { value: '100' } });
+    fireEvent.change(fund, { target: { value: '101' } });
+    expect(fund).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('no puede ser mayor al monto físico total');
+    expect(screen.getByRole('button', { name: /verificar cuadre/i })).toBeDisabled();
+
+    fireEvent.change(fund, { target: { value: '0' } });
+    expect(fund).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /verificar cuadre/i })).toBeEnabled();
+  });
+
   it('passes the exact denomination total into the existing close confirmation', async () => {
     const onConfirmAudit = vi.fn();
     const calcularTeorico = vi.fn().mockResolvedValue('355.50');

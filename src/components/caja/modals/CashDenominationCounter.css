@@ -86,7 +86,9 @@
 .cash-count__manual-input:focus-within {
   background: var(--card-background-color);
   border-color: var(--ui-focus-color);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus-color) 22%, transparent);
+  outline: 2px solid var(--ui-focus-color);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 
 .cash-count__manual-input > span {
@@ -110,10 +112,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-.cash-count__manual-input input:focus {
+.cash-count__manual-input input.cash-count__manual-input-control:focus,
+.cash-count__manual-input input.cash-count__manual-input-control:focus-visible {
   border: 0;
   box-shadow: none;
   outline: 0;
+  outline-offset: 0;
 }
 
 .cash-count__manual-input input:disabled,

@@ -589,9 +589,7 @@
   border-color: var(--ui-border-color);
   border-radius: var(--ui-radius-sm);
 }
-.caja-modal--admin-audit .admin-cash-audit-form input,
-.caja-modal--admin-audit .admin-cash-audit-form select,
-.caja-modal--admin-audit .admin-cash-audit-form textarea {
+.caja-modal--admin-audit .admin-cash-audit-form > label > :is(input, select, textarea) {
   min-height: 44px;
   color: var(--ui-text);
   background: var(--ui-bg-control);

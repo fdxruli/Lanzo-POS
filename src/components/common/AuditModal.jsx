@@ -152,31 +152,35 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
               onCountsChange={setDenominationCounts}
             />
 
-            <div className="form-group">
+            <div className="form-group audit-modal__next-shift-fund">
               <label className="form-label" htmlFor="audit-next-shift-fund">
-                <span style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>Fondo declarado para el siguiente turno ($)</span>
-                  <span style={{ color: 'var(--text-light)', fontSize: '0.85rem' }}>
-                    Referencia para la próxima apertura
-                  </span>
-                </span>
+                Fondo declarado para el siguiente turno (MXN)
               </label>
-              <input
-                id="audit-next-shift-fund"
-                type="number"
-                className="form-input"
-                style={{ fontSize: '1.2rem', textAlign: 'center', fontWeight: 'bold' }}
-                value={montoFondoSiguienteTurno}
-                onChange={(e) => setMontoFondoSiguienteTurno(e.target.value)}
-                step="0.01"
-                min="0"
-                disabled={isProcessing}
-                placeholder="Importe explícito"
-              />
-              <small>El siguiente responsable contará y confirmará el efectivo recibido. Escribe 0 si no dejas fondo.</small>
+              <p id="audit-next-shift-fund-help" className="audit-modal__field-help">
+                Referencia para la próxima apertura.
+              </p>
+              <div className="audit-modal__money-input">
+                <span aria-hidden="true">$</span>
+                <input
+                  id="audit-next-shift-fund"
+                  type="number"
+                  className="form-input audit-modal__money-input-control"
+                  value={montoFondoSiguienteTurno}
+                  onChange={(e) => setMontoFondoSiguienteTurno(e.target.value)}
+                  step="0.01"
+                  min="0"
+                  disabled={isProcessing}
+                  placeholder="Importe explícito"
+                  aria-describedby={`audit-next-shift-fund-help audit-next-shift-fund-guidance${montoFondoSiguienteTurno && fondoMayorQueFisico ? ' audit-next-shift-fund-error' : ''}`}
+                  aria-invalid={Boolean(montoFondoSiguienteTurno && fondoMayorQueFisico)}
+                />
+              </div>
+              <small id="audit-next-shift-fund-guidance" className="audit-modal__field-help">
+                El siguiente responsable contará y confirmará el efectivo recibido. Escribe 0 si no dejas fondo.
+              </small>
               {montoFondoSiguienteTurno && fondoMayorQueFisico && (
-                <small style={{ color: 'var(--error-color)', display: 'block', marginTop: '8px' }}>
-                  ⚠️ El fondo siguiente no puede ser mayor al monto físico total.
+                <small id="audit-next-shift-fund-error" className="audit-modal__field-error" role="alert">
+                  El fondo siguiente no puede ser mayor al monto físico total.
                 </small>
               )}
             </div>

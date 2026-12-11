@@ -169,6 +169,7 @@ const CashDenominationCounter = ({
             <span aria-hidden="true">$</span>
             <input
               id={inputId}
+              className="cash-count__manual-input-control"
               type="number"
               value={value ?? ''}
               onChange={(event) => {

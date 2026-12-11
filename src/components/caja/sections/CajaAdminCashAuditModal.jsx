@@ -354,7 +354,7 @@ const CajaAdminCashAuditModal = ({
                     <p className="admin-cash-audit-difference">Diferencia orientativa: <strong>{hasPhysicalCount ? formatDifference(difference) : 'Pendiente de conteo'}</strong></p>
                   </> : <div className="caja-modal__notice caja-modal__notice--warning"><AlertTriangle size={18} /><p>Este cierre no afirma cuánto efectivo existía físicamente. Conteo: No disponible. Diferencia: No determinada.</p></div>}
                   <label>Motivo<select value={reasonCode} onChange={(event) => setReasonCode(event.target.value)}><option value="">Selecciona un motivo</option>{REASONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
-                  <label>Comentarios {requiresComment && <span>Obligatorio</span>}<textarea rows="3" value={comments} onChange={(event) => setComments(event.target.value)} placeholder="Documenta el cierre administrativo" /></label>
+                  <label>Comentarios {requiresComment && <span className="admin-cash-audit-form__required">Obligatorio</span>}<textarea rows="3" value={comments} onChange={(event) => setComments(event.target.value)} placeholder="Documenta el cierre administrativo" /></label>
                   <div className="caja-modal__actions"><button type="button" className="caja-modal__button caja-modal__button--secondary" onClick={() => onClose()}>Cancelar</button><button type="button" className="caja-modal__button caja-modal__button--primary" disabled={!canContinue} onClick={() => setConfirming(true)}>Revisar confirmación</button></div>
                 </div>
               )}
