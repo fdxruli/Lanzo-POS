@@ -1043,6 +1043,9 @@ try {
   assert.deepEqual(firstSuccessorHistory,{generation:early.generation,state:'cloud_closed_before_binding',attemptId:early.attemptId,financialKey:null,requestHash:null,requestDigest:null});
   const firstSuccessorAuthority=await call('ecommerce_get_pos_cloud_authority_v1',A,q(earlyClosed.id),q(firstSuccessor.generation),q(firstSuccessor.claimToken));
   assert.equal(firstSuccessorAuthority.previousGenerations.length,1);
+  const closeSuccessor=await json('select '+closePreparationExpr(earlyClosed,firstSuccessor.generation)+'::text');
+  assert.equal(closeSuccessor.success,true,JSON.stringify(closeSuccessor));
+  assert.equal((await order(earlyClosed)).pos_financial_review.state,'cloud_closed_before_binding');
   await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id="+q(earlyClosed.id));
   assert.equal(Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()')),1);
   const afterExpiry=await order(earlyClosed);
