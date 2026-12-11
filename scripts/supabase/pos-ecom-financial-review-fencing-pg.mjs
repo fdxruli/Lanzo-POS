@@ -20,8 +20,6 @@ const json = async statement => {
   const result = await sql(statement);
   return JSON.parse(result.split('\n').filter(Boolean).at(-1));
 };
-const seedV2FixtureRows = statement => sql('begin; insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at) values (' +
-  q(tenant) + ',pg_current_xact_id(),2,now()); ' + statement + '; commit;');
 const A = "'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session'";
 const B = "'lab-license-a','ecom-review-terminal-b','ecom-review-device-token-b','ecom-review-terminal-session-b'";
 const foreign = "'lab-license-b','ecom-review-foreign-terminal','ecom-review-foreign-device-token','ecom-review-foreign-session'";
@@ -513,6 +511,11 @@ try {
   const holdWins = await setup(fixture(4, 'hold-wins'), 'reserved');
   const dispatchWins = await setup(fixture(5, 'dispatch-wins'), 'reserved');
   const expiredSale = await setup(fixture(6, 'expired-sale'), 'reserved');
+  await sql("insert into public.pos_customers(id,license_id,name,credit_limit) values "+
+    "('ecom-review-credit-successor-customer',"+q(tenant)+",'Synthetic successor credit customer',100),"+
+    "('ecom-review-credit-full-customer',"+q(tenant)+",'Synthetic full credit customer',100),"+
+    "('ecom-review-credit-mixed-customer',"+q(tenant)+",'Synthetic mixed credit customer',100),"+
+    "('ecom-review-credit-card-customer',"+q(tenant)+",'Synthetic credit card customer',100)");
   await sql("insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at) values (" + q(tenant) + ",pg_current_xact_id(),2,now())");
   const holdBefore = await counts(holdWins);
   const [holdResult] = await race('hold-first', 'select ' + protectExpr(holdWins) + '::text', rejectedWriter(financial(holdWins).execute));
@@ -726,7 +729,6 @@ try {
   assert.equal((await call('ecommerce_pos_financial_review_capabilities_v1',A)).cloudActiveProtocolEnrolled,true);
   const initialClosedGeneration=await prepare(freshClosed);
   assert.equal(initialClosedGeneration.success,true,JSON.stringify(initialClosedGeneration));
-  await seedV2FixtureRows("insert into public.pos_customers(id,license_id,name,credit_limit) values ('ecom-review-credit-successor-customer',"+q(tenant)+",'Synthetic successor credit customer',100)");
   const opClosed=creditFinancial(freshClosed,initialClosedGeneration.generation,'ecom-review-credit-successor-customer');
   const activePerms=await json("select jsonb_build_object("+
     "'anonEnrollment',has_table_privilege('anon','private.pos_ecom_cloud_authority_enrollment_v1','INSERT'),"+
@@ -881,10 +883,6 @@ try {
   const creditFull=await setup(fixture(18,'active-credit-full'),'fresh');
   const creditMixed=await setup(fixture(19,'active-credit-mixed'),'fresh');
   const creditCard=await setup(fixture(20,'active-credit-card'),'fresh');
-  await seedV2FixtureRows("insert into public.pos_customers(id,license_id,name,credit_limit) values "+
-    "('ecom-review-credit-full-customer',"+q(tenant)+",'Synthetic full credit customer',100),"+
-    "('ecom-review-credit-mixed-customer',"+q(tenant)+",'Synthetic mixed credit customer',100),"+
-    "('ecom-review-credit-card-customer',"+q(tenant)+",'Synthetic credit card customer',100)");
   const verifyCreditSale=async (f,customerId,amountPaid,kind,initialMethod='cash')=>{
     const prepared=await prepare(f);
     assert.equal(prepared.success,true,JSON.stringify(prepared));
