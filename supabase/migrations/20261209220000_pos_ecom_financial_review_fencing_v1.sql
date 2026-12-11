@@ -643,10 +643,12 @@ begin
          (new.pos_financial_review->>'state'='cloud_active'
           and new.pos_financial_review = old.pos_financial_review||jsonb_build_object(
             'state','cloud_active','financialKey',new.pos_financial_review->>'financialKey',
-            'requestHash',new.pos_financial_review->>'requestHash','requestDigest',new.pos_financial_review->>'requestDigest')
+            'requestHash',new.pos_financial_review->>'requestHash','requestDigest',new.pos_financial_review->>'requestDigest',
+            'operationType',new.pos_financial_review->>'operationType')
           and new.pos_financial_review->>'financialKey'='ecommerce:'||old.id::text||':'||old.pos_financial_review_generation::text
           and new.pos_financial_review->>'requestHash' ~ '^sha256:[0-9a-f]{64}$'
-          and new.pos_financial_review->>'requestDigest' ~ '^[0-9a-f]{64}$')
+          and new.pos_financial_review->>'requestDigest' ~ '^[0-9a-f]{64}$'
+          and new.pos_financial_review->>'operationType' in ('sale.cashier_inventory','sale.credit'))
          or (new.pos_financial_review->>'state'='cloud_closed_before_binding'
           and new.pos_financial_review=old.pos_financial_review||jsonb_build_object(
             'state','cloud_closed_before_binding','terminalResolution',jsonb_build_object(
