@@ -288,6 +288,7 @@ declare
   v_cash_paid numeric;
   v_expected_payment_method text;
   v_expected_payment_status text;
+  v_expected_cash_movement_count integer;
 begin
   if p_order.pos_financial_review_generation is null
      or p_order.pos_financial_review->>'state' not in ('review_protected','cloud_active')
@@ -388,6 +389,7 @@ begin
       from public.pos_sale_payments p where p.license_id=v_sale.license_id and p.sale_id=v_sale.id;
     v_expected_payment_method := case when v_amount_paid>0 then 'mixed_credit' else 'credit' end;
     v_expected_payment_status := case when v_amount_paid>0 then 'partial' else 'credit_pending' end;
+    v_expected_cash_movement_count := case when v_cash_paid>0 then 1 else 0 end;
     if v_sale.customer_id is distinct from v_customer_id
        or v_sale.credit_effect_status is distinct from 'applied'
        or v_sale.payment_status is distinct from v_expected_payment_status
@@ -424,7 +426,7 @@ begin
          and p.sale_id=v_sale.id and (p.amount<=0 or p.customer_ledger_id is distinct from v_payment.id)))
        or (v_amount_paid>0 and v_operation.response_payload #>> '{sale,credit_ledger_payment_id}' is distinct from v_payment.id)
        or (select count(*) from public.pos_cash_movements m where m.license_id=v_sale.license_id
-         and m.sale_id=v_sale.id and m.source='sale_credit_payment')<>case when v_cash_paid>0 then 1 else 0 end
+         and m.sale_id=v_sale.id and m.source='sale_credit_payment') is distinct from v_expected_cash_movement_count
        or (v_cash_paid>0 and (v_sale.cash_effect_status is distinct from 'applied'
          or not exists(select 1 from public.pos_cash_movements m where m.license_id=v_sale.license_id
            and m.id=v_sale.cash_movement_id and m.sale_id=v_sale.id and m.customer_ledger_id=v_payment.id
