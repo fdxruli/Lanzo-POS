@@ -461,6 +461,35 @@ export async function completeEcommercePosConversionRemote({
       return { success: false, code: error?.code || 'ECOMMERCE_REMOTE_CONFIRMATION_FAILED' };
     }
   }
+  const hasHistoricalProtection = Boolean(order?.ecommerceFinancialReviewGeneration
+    || order?.ecommerceFinancialReview?.generation
+    || order?.ecommerceFinancialReviewState === 'review_protected'
+    || order?.ecommerceFinancialReview?.state === 'review_protected');
+  if (hasHistoricalProtection) {
+    return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+  }
+  // Legacy ecommerce checkout may have already committed a Cloud sale before
+  // its order conversion was finalized. In that case complete only the
+  // server-side order reconciliation; never dispatch or project financial
+  // effects again. Local and Shadow sales keep their established contract.
+  if (order?.ecommerceOrderId && saleId) {
+    try {
+      const actorHandle = actorRuntimeController.capture('pos');
+      const existingSale = await db.table(STORES.SALES).get(saleId);
+      actorHandle.assertCurrent('pos');
+      if (existingSale?.id === saleId
+        && existingSale.ecommerceOrderId === order.ecommerceOrderId
+        && (existingSale.salesChannel || existingSale.sales_channel) === 'ecommerce'
+        && (existingSale.sourceMode || existingSale.source_mode) === 'cloud_committed') {
+        return reconcileEcommercePosFinancialSaleRemote({
+          orderId: order.ecommerceOrderId,
+          licenseDetails
+        });
+      }
+    } catch (error) {
+      return { success: false, code: error?.code || ECOMMERCE_REMOTE_CONFIRMATION_FAILED };
+    }
+  }
   const payload = await callReservationRpc({
     rpcName: 'ecommerce_complete_pos_conversion',
     order,
@@ -490,6 +519,48 @@ export async function completeEcommercePosConversionRemote({
     convertedAt: payload.convertedAt || null,
     conversionKey: payload.conversionKey || conversionKey
   };
+}
+
+/**
+ * Positive reconciliation of the server's already completed FIN01 sale.
+ * The request carries no K/H, claim token, generation, or sale payload; the
+ * server reads and proves those original identities under its lock order.
+ */
+export async function reconcileEcommercePosFinancialSaleRemote({
+  orderId,
+  licenseDetails = useAppStore.getState().licenseDetails
+} = {}) {
+  if (!orderId) return { success: false, code: 'ECOMMERCE_ORDER_ID_REQUIRED' };
+  try {
+    const actorHandle = actorRuntimeController.capture('pos');
+    const authArgs = await buildAuthArgs(licenseDetails);
+    actorHandle.assertCurrent('pos');
+    const result = await callConversionRpc('ecommerce_reconcile_pos_financial_sale_v1', {
+      ...authArgs,
+      p_order_id: orderId
+    });
+    actorHandle.assertCurrent('pos');
+    if (result.success !== true) return result;
+    if (result.orderId !== orderId || result.conversionStatus !== 'completed'
+      || !result.convertedSaleId || !result.saleFolio) {
+      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+    }
+    return {
+      success: true,
+      changed: result.changed === true,
+      idempotent: result.idempotent === true,
+      orderId: result.orderId,
+      orderStatus: result.orderStatus,
+      conversionStatus: result.conversionStatus,
+      convertedSaleId: result.convertedSaleId,
+      saleFolio: result.saleFolio,
+      financialOperationId: result.financialOperationId || null,
+      inventoryDisposition: result.inventoryDisposition || null,
+      reviewGeneration: result.reviewGeneration || null
+    };
+  } catch (error) {
+    return { success: false, code: error?.code || ECOMMERCE_REMOTE_CONFIRMATION_FAILED };
+  }
 }
 
 const getSaleConversionKey = (sale = {}) => (

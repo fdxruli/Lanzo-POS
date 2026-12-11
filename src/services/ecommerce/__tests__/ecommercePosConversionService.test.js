@@ -105,6 +105,7 @@ import {
   ECOMMERCE_SALE_READ_FAILED,
   ECOMMERCE_SALE_VERIFICATION_PENDING,
   closeEcommerceCloudPreparation,
+  completeEcommercePosConversionRemote,
   getEcommerceActorIdentity,
   getEcommerceFinancialIntent,
   inspectEcommercePosOrderFinancialState,
@@ -993,5 +994,48 @@ describe('durable ecommerce checkout ownership', () => {
       blocked: true,
       code: 'ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH'
     });
+  });
+
+  it('reconciles an exact existing legacy Cloud sale without sending financial authority', async () => {
+    const order = createOrder();
+    mocks.getSale.mockResolvedValue({
+      id: 'ecom-order-1',
+      ecommerceOrderId: 'order-1',
+      salesChannel: 'ecommerce',
+      sourceMode: 'cloud_committed'
+    });
+    mocks.rpc.mockResolvedValueOnce({ data: {
+      success: true, changed: true, orderId: 'order-1', orderStatus: 'converted_to_sale',
+      conversionStatus: 'completed', convertedSaleId: 'ecom-order-1', saleFolio: 'V-000066'
+    }, error: null });
+
+    await expect(completeEcommercePosConversionRemote({ order, saleId: 'ecom-order-1' })).resolves.toMatchObject({
+      success: true, changed: true, convertedSaleId: 'ecom-order-1', saleFolio: 'V-000066'
+    });
+
+    expect(mocks.getSale).toHaveBeenCalledWith('ecom-order-1');
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('ecommerce_reconcile_pos_financial_sale_v1', {
+      p_license_key: 'LIC-1',
+      p_device_fingerprint: 'device-a',
+      p_security_token: 'security-token',
+      p_staff_session_token: null,
+      p_order_id: 'order-1'
+    });
+  });
+
+  it('does not reuse the legacy reconciliation route after a new review generation protects the order', async () => {
+    const order = createOrder({
+      ecommerceFinancialReviewGeneration: 'review-generation-1',
+      ecommerceFinancialReviewState: 'review_protected'
+    });
+    mocks.getSale.mockResolvedValue({
+      id: 'ecom-order-1', ecommerceOrderId: 'order-1',
+      salesChannel: 'ecommerce', sourceMode: 'cloud_committed'
+    });
+
+    await expect(completeEcommercePosConversionRemote({ order, saleId: 'ecom-order-1' })).resolves.toMatchObject({
+      success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
+    });
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 });

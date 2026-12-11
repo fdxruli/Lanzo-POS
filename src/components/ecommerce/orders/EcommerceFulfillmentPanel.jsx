@@ -68,7 +68,11 @@ const getPanelContextIdentity = (state = {}) => {
   ].join(':');
 };
 
-export default function EcommerceFulfillmentPanel({ onTerminalSuccess } = {}) {
+export default function EcommerceFulfillmentPanel({
+  onTerminalSuccess,
+  financiallyBlocked = false,
+  financialBlockMessage = 'La revisión financiera protege este pedido.'
+} = {}) {
   const pendingRef = useRef(null);
   const loadEpochRef = useRef(0);
   const mountedRef = useRef(true);
@@ -242,7 +246,7 @@ export default function EcommerceFulfillmentPanel({ onTerminalSuccess } = {}) {
 
   const fulfillment = operationalOrder?.fulfillment;
   const runTransition = async (action, operationToRetry = null) => {
-    if (pendingRef.current || !operationalOrder || !fulfillment) return;
+    if (pendingRef.current || financiallyBlocked || !operationalOrder || !fulfillment) return;
     if (!operationToRetry && action.destructive && !globalThis.confirm?.('¿Cancelar este pedido? Esta acción no se puede deshacer desde la bandeja.')) {
       return;
     }
@@ -376,7 +380,7 @@ export default function EcommerceFulfillmentPanel({ onTerminalSuccess } = {}) {
           }}
           maxLength={280}
           rows={3}
-          disabled={Boolean(pendingTransition) || actions.length === 0}
+          disabled={financiallyBlocked || Boolean(pendingTransition) || actions.length === 0}
           placeholder="Ejemplo: Tu pedido estará listo en aproximadamente 15 minutos."
         />
         <small>{publicMessage.length}/280</small>
@@ -391,7 +395,9 @@ export default function EcommerceFulfillmentPanel({ onTerminalSuccess } = {}) {
         </div>
       ) : null}
 
-      {retryOperation ? (
+      {financiallyBlocked ? (
+        <p className="ecommerce-fulfillment-terminal" role="status">{financialBlockMessage}</p>
+      ) : retryOperation ? (
         <button
           type="button"
           className="ui-button ui-button--secondary"
@@ -405,7 +411,7 @@ export default function EcommerceFulfillmentPanel({ onTerminalSuccess } = {}) {
         </button>
       ) : null}
 
-      {actions.length > 0 ? (
+      {!financiallyBlocked && actions.length > 0 ? (
         <div className="ecommerce-fulfillment-actions">
           {actions.map((action) => (
             <button
@@ -426,14 +432,14 @@ export default function EcommerceFulfillmentPanel({ onTerminalSuccess } = {}) {
             </button>
           ))}
         </div>
-      ) : (
+      ) : !financiallyBlocked ? (
         <p className="ecommerce-fulfillment-terminal">
           {paymentRequired
             ? 'Registra el pago en Punto de Venta antes de completar el pedido.'
             : 'Este estado no tiene acciones operativas disponibles.'}
         </p>
-      )}
-      {paymentRequired && actions.length > 0 && (
+      ) : null}
+      {!financiallyBlocked && paymentRequired && actions.length > 0 && (
         <p className="ecommerce-fulfillment-terminal">
           El pedido seguirá en este estado hasta que el pago quede registrado.
         </p>

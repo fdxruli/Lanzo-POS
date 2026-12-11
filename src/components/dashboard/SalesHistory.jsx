@@ -19,6 +19,7 @@ import {
 } from '../../services/reports/salesHistoryExport';
 import {
   getSaleDisplayReference,
+  getSaleOperationalFolio,
   getSaleSecondaryReference,
   isEcommerceSale,
   saleMatchesReference
@@ -684,6 +685,9 @@ export default function SalesHistory({
             const initialAmounts = getSaleInitialFinancialAmounts(sale);
             const paymentStatusLabel = getSalePaymentStatusLabel(sale);
             const ecommerce = isEcommerceSale(sale);
+            const financialFolio = sale.folio || sale.cloudFolio || sale.cloud_folio
+              || sale.localFolio || sale.local_folio || null;
+            const operationalFolio = getSaleOperationalFolio(sale);
             const renderSaleItem = (item, index) => {
               const costMissing = isCostMissing(item.cost);
               const fallbackKey = isPharmacyBusiness
@@ -770,10 +774,13 @@ export default function SalesHistory({
                       )
                     )}
 
-                    {(technicalSaleReference || items.some((item) => getItemTechnicalReference(item) || getItemRecordedAmount(item) !== '')) && (
+                    {(technicalSaleReference || financialFolio || operationalFolio
+                      || items.some((item) => getItemTechnicalReference(item) || getItemRecordedAmount(item) !== '')) && (
                       <details className="sales-history-reconciliation-details">
                         <summary>Referencias para conciliación</summary>
                         <div className="sales-history-reconciliation-body">
+                          {ecommerce && financialFolio && <p>Folio financiero original: <code>{financialFolio}</code></p>}
+                          {operationalFolio && <p>Folio operativo POS: <code>{operationalFolio}</code></p>}
                           {technicalSaleReference && (
                             <p>Operación/venta: <code>{technicalSaleReference}</code></p>
                           )}

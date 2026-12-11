@@ -19,7 +19,7 @@ import {
   protectEcommercePosFinancialReview
 } from './ecommercePosConversionServiceBase';
 import { getEcommerceOrder } from './ecommerceOrderServiceBase';
-import { getEcommercePosContextIdentity } from './ecommercePosDraftServiceBase';
+import { getEcommercePosContextIdentity, getEcommercePosDraftId } from './ecommercePosDraftServiceBase';
 
 const REVIEW_GATE_MESSAGE = 'El resultado financiero anterior sigue incierto. El pedido permanece protegido y no se iniciará otro cobro.';
 
@@ -487,20 +487,46 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
  * The read is license-scoped by PostgreSQL. It restores only the historical
  * review marker locally; it cannot dispatch, resolve, release, or unpark it.
  */
-export async function restoreProtectedEcommerceFinancialReview({ orderId, financialReview } = {}) {
+export async function restoreProtectedEcommerceFinancialReview({ orderId, financialReview, remoteOrder } = {}) {
   let actorHandle;
   try {
     actorHandle = actorRuntimeController.capture('pos');
-    const initial = useActiveOrders.getState().activeOrders.get(orderId);
+    let initial = useActiveOrders.getState().activeOrders.get(orderId);
     const licenseIdentity = getEcommercePosContextIdentity();
-    if (!initial || initial.origin !== 'ecommerce' || !initial.ecommerceOrderId
-      || initial.ecommerceCloudAuthorityGeneration || !licenseIdentity
-      || !financialReview || financialReview.orderId !== initial.ecommerceOrderId
-      || financialReview.ecommerceOrderId !== initial.ecommerceOrderId
+    const ecommerceOrderId = financialReview?.orderId || remoteOrder?.id || initial?.ecommerceOrderId;
+    if (!ecommerceOrderId || !licenseIdentity
+      || !financialReview || financialReview.orderId !== ecommerceOrderId
+      || financialReview.ecommerceOrderId !== ecommerceOrderId
       || !financialReview.generation || financialReview.state !== 'review_protected'
       || financialReview.financialMode !== 'unknown'
       || financialReview.dispatchAuthorized !== false
       || financialReview.terminalResolutionAuthorized !== false) {
+      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+    }
+    const refreshed = await getEcommerceOrder({
+      licenseDetails: useAppStore.getState().licenseDetails,
+      orderId: ecommerceOrderId
+    });
+    actorHandle.assertCurrent('pos');
+    const durableReview = refreshed?.order?.financialStatus?.review;
+    if (refreshed?.success !== true || refreshed.order?.id !== ecommerceOrderId
+      || refreshed.order.financialStatus?.financialState !== 'review_protected'
+      || durableReview?.generation !== financialReview.generation
+      || durableReview?.state !== 'review_protected'
+      || durableReview?.financialMode !== 'unknown') {
+      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+    }
+    if (!initial && remoteOrder) {
+      if (orderId !== getEcommercePosDraftId(ecommerceOrderId)) {
+        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      }
+      initial = buildExpiredRemoteReviewCandidate({ order: refreshed.order, licenseIdentity });
+      if (!initial || initial.id !== orderId) {
+        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      }
+    }
+    if (!initial || initial.origin !== 'ecommerce' || !initial.ecommerceOrderId
+      || initial.ecommerceOrderId !== ecommerceOrderId || initial.ecommerceCloudAuthorityGeneration) {
       return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
     }
     if (initial.ecommerceFinancialReviewGeneration

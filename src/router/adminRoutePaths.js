@@ -1,4 +1,5 @@
 export const ADMIN_ROUTE_PATHS = Object.freeze({
+  pos: '/',
   urgentRenewal: '/renovacion-urgente',
   cashRegister: 'caja',
   orders: 'pedidos',
@@ -24,8 +25,7 @@ const absoluteRoutePaths = Object.values(ADMIN_ROUTE_PATHS).map((path) => (
 ));
 
 export const ADMIN_VALID_ROUTE_PATHS = Object.freeze([
-  '/',
-  ...absoluteRoutePaths,
+  ...new Set(['/', ...absoluteRoutePaths]),
 ]);
 
 const normalizePathname = (pathname) => {

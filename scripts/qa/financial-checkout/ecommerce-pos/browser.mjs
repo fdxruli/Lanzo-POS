@@ -876,6 +876,19 @@ try {
       assert.equal(restoredReviewRead.response?.protected, true);
       assert.equal(restoredReviewRead.response?.generation, historicalAfterProtection.generation);
 
+      await page.setViewportSize({ width: 905, height: 428 });
+      const protectedReviewViewport = await page.evaluate(() => ({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        documentWidth: document.documentElement.scrollWidth,
+        bodyWidth: document.body.scrollWidth
+      }));
+      assert.deepEqual([protectedReviewViewport.width, protectedReviewViewport.height], [905, 428]);
+      assert.ok(protectedReviewViewport.documentWidth <= protectedReviewViewport.width,
+        `protected POS review overflows the 905x428 viewport: ${JSON.stringify(protectedReviewViewport)}`);
+      evidence.steps.push({ name: 'Protected review at 905x428 desktop viewport',
+        status: 'PASS', viewport: protectedReviewViewport });
+
       const reviewedOrders = await readUiEvidence();
       const independentPlaceholders = reviewedOrders.activeOrders.filter(order => (
         order.isEmptyPlaceholder && order.ecommerceOrderId == null
@@ -896,6 +909,16 @@ try {
       assert.ok(cartAfterProtection.activeOrders.some(order => (
         order.id === cartAfterProtection.activeOrder.id && order.isEmptyPlaceholder
       )));
+      const commercialCartViewport = await page.evaluate(() => ({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        documentWidth: document.documentElement.scrollWidth,
+        bodyWidth: document.body.scrollWidth
+      }));
+      assert.ok(commercialCartViewport.documentWidth <= commercialCartViewport.width,
+        `commercial POS cart overflows the 905x428 viewport: ${JSON.stringify(commercialCartViewport)}`);
+      evidence.steps.push({ name: 'Commercial POS cart at 905x428 desktop viewport',
+        status: 'PASS', viewport: commercialCartViewport });
       const startingProduct = JSON.parse(psql(['-c', `select jsonb_build_object(
         'stock',stock,'committed',committed_stock)
         from public.pos_products where license_id='00000000-0000-0000-0000-000000000001'

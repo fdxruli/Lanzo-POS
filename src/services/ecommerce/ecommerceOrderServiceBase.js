@@ -99,7 +99,8 @@ const normalizeOrderSummary = (order = {}) => ({
   stockReservationStatus: safeText(order.stockReservationStatus, 'not_applicable'),
   stockReservationPhase: safeText(order.stockReservationPhase) || null,
   checkoutReservationExpiresAt: order.checkoutReservationExpiresAt || null,
-  fulfillmentHoldExpiresAt: order.fulfillmentHoldExpiresAt || null
+  fulfillmentHoldExpiresAt: order.fulfillmentHoldExpiresAt || null,
+  financialStatus: normalizeFinancialStatus(order.financialStatus)
 });
 
 const normalizeCounts = (counts = {}) => ({
@@ -158,6 +159,63 @@ const normalizeStockReservation = (reservation = {}) => ({
   fulfillmentHoldExpiresAt: reservation?.fulfillmentHoldExpiresAt || null,
   fulfillmentHoldMinutes: Math.max(0, Math.floor(safeNumber(reservation?.fulfillmentHoldMinutes))) || null
 });
+
+const FINANCIAL_STATES = new Set([
+  'not_started', 'financial_operation_resolved', 'financial_result_unknown',
+  'review_protected', 'sale_confirmed_pending_reconciliation', 'converted_sale'
+]);
+const CLAIM_STATES = new Set(['none', 'active', 'expired']);
+const RESERVATION_STATES = new Set(['not_applicable', 'pending', 'reserved', 'released', 'failed', 'expired', 'active']);
+const OPERATION_STATES = new Set(['processing', 'completed', 'cancelled', 'failed', 'aborted', 'blocked', 'conflict']);
+
+const normalizeProtectedReview = (review = {}) => {
+  if (review?.state !== 'review_protected' || review?.financialMode !== 'unknown') return null;
+  return {
+    orderId: safeText(review.orderId),
+    ecommerceOrderId: safeText(review.ecommerceOrderId),
+    generation: safeText(review.generation),
+    state: 'review_protected',
+    financialMode: 'unknown',
+    protectedAt: review.protectedAt || null,
+    protectedByActorKey: safeText(review.protectedByActorKey) || null,
+    protectedByDeviceRef: safeText(review.protectedByDeviceRef) || null,
+    originalConversionAttemptId: safeText(review.originalConversionAttemptId) || null,
+    originalConversionSaleId: safeText(review.originalConversionSaleId) || null,
+    originalDraftId: safeText(review.originalDraftId) || null,
+    dispatchAuthorized: false,
+    terminalResolutionAuthorized: false,
+    terminalResolution: null
+  };
+};
+
+const normalizeFinancialStatus = (financial = {}) => {
+  const financialState = FINANCIAL_STATES.has(financial.financialState)
+    ? financial.financialState
+    : 'not_started';
+  return {
+    claimState: CLAIM_STATES.has(financial.claimState) ? financial.claimState : 'none',
+    reservationState: RESERVATION_STATES.has(financial.reservationState)
+      ? financial.reservationState
+      : 'not_applicable',
+    financialState,
+    reconciliationAuthorized: financial.reconciliationAuthorized === true,
+    reviewProtected: financial.reviewProtected === true || financialState === 'review_protected',
+    reviewGeneration: safeText(financial.reviewGeneration) || null,
+    reviewProtectedAt: financial.reviewProtectedAt || null,
+    conversionState: safeText(financial.conversionState, 'idle'),
+    operationState: OPERATION_STATES.has(financial.operationState) ? financial.operationState : null,
+    operationResolved: financial.operationResolved === true,
+    saleId: safeText(financial.saleId) || null,
+    saleFolio: safeText(financial.saleFolio) || null,
+    financialOperationId: safeText(financial.financialOperationId) || null,
+    salePaymentStatus: safeText(financial.salePaymentStatus) || null,
+    saleTotal: financial.saleTotal === null || financial.saleTotal === undefined
+      ? null
+      : safeNumber(financial.saleTotal),
+    evidenceAt: financial.evidenceAt || null,
+    review: normalizeProtectedReview(financial.review)
+  };
+};
 
 const normalizeOrderDeliveryAddress = (value) => {
   if (!isEcommerceDeliveryAddressRecord(value)) return null;
@@ -233,6 +291,7 @@ const normalizeDetail = (order = {}) => {
       convertedAt: order.posConversion?.convertedAt || null
     },
     stockReservation: normalizeStockReservation(order.stockReservation),
+    financialStatus: normalizeFinancialStatus(order.financialStatus),
     fulfillment: normalizeFulfillment(order.fulfillment)
   };
 };
@@ -491,6 +550,7 @@ export const ecommerceOrderServiceInternals = Object.freeze({
   normalizeOrderSummary,
   normalizeDetail,
   normalizeStockReservation,
+  normalizeFinancialStatus,
   normalizeFulfillment,
   normalizeCounts,
   normalizePagination

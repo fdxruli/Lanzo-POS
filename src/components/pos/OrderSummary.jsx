@@ -43,6 +43,12 @@ import { getProductUnitShortLabel, resolveProductSaleUnit } from '../../utils/pr
 import { formatSelectedModifiersForDisplay } from '../../utils/restaurantModifierDisplay';
 import { canPerformRefunds } from '../../services/auth/salesPermissionPolicy';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
+import {
+  isParkedCloudEcommerceReview,
+  isParkedEcommerceFinancialReview,
+  isPendingEcommerceFinancialReviewFence
+} from '../../services/financial/checkoutAttemptRecovery';
+import { describeCheckoutRecoveryState } from '../../hooks/pos/checkoutRecoveryStatus';
 import { handlePosActorAuthorityError } from '../../hooks/pos/posActorAuthorityUi';
 import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnapshot';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
@@ -195,6 +201,44 @@ export default function OrderSummary({
     && protectedIntent?.idempotencyKey === checkoutKey && actorRuntime?.status === 'granted'
     ? protectedIntent?.requestPayload : null;
   const protectedSale = protectedRequest?.sale;
+  const isFinancialReviewParked = isParkedEcommerceFinancialReview(currentOrder)
+    || isParkedCloudEcommerceReview(currentOrder);
+  const isFinancialReviewProtectionPending = isPendingEcommerceFinancialReviewFence(currentOrder);
+  const checkoutRecovery = describeCheckoutRecoveryState(protectedIntent);
+  const checkoutNotice = !isCheckoutLocked ? null : isFinancialReviewParked
+    ? {
+      title: 'Revisión financiera protegida',
+      message: 'Este pedido está apartado para revisión. No agregues productos ni inicies otro cobro; consulta o restaura la revisión desde Pedidos en línea.'
+    }
+    : isFinancialReviewProtectionPending
+      ? {
+        title: 'Confirmando la protección del pedido',
+        message: 'El servidor está confirmando la revisión financiera. Conserva este pedido sin cambios y no inicies otro cobro.'
+      }
+    : protectedIntent?.status === 'COMPLETED'
+      ? {
+        title: 'Cobro confirmado; recupera el recibo original',
+        message: checkoutRecovery?.message || 'El cobro ya está confirmado. Recupera el recibo original antes de continuar; no vuelvas a cobrar este pedido.'
+      }
+      : ['DISPATCHING', 'PENDING_RECEIPT'].includes(protectedIntent?.status)
+        ? {
+          title: 'Resultado pendiente de confirmación',
+          message: checkoutRecovery?.message || 'Estamos consultando el resultado del cobro. Mantén este pedido sin cambios y no vuelvas a cobrar.'
+        }
+        : ['BLOCKED', 'CONFLICT'].includes(protectedIntent?.status)
+          ? {
+            title: 'Resultado incierto; el pedido sigue bloqueado',
+            message: checkoutRecovery?.message || 'Revisa el intento financiero original antes de continuar. No repitas el cobro.'
+          }
+          : protectedIntent?.status === 'PREPARED'
+            ? {
+              title: 'Cobro en preparación',
+              message: 'La operación financiera está activa. El pedido no se puede editar mientras termina la solicitud.'
+            }
+            : {
+              title: 'Confirmando el cobro',
+              message: 'La operación financiera está en curso. Conserva este pedido sin cambios hasta recibir el resultado.'
+            };
   const isOriginTable = isOriginRestaurantTable(currentOrder);
   const tableActionPending = useRef(false);
   const [isTableActionPending, setIsTableActionPending] = useState(false);
@@ -574,10 +618,10 @@ export default function OrderSummary({
         </div>
       )}
 
-      {isCheckoutLocked && (
+      {isCheckoutLocked && checkoutNotice && (
         <aside className="checkout-protected-notice" role="status" aria-live="polite">
-          <strong>Pedido protegido; verifica el cobro antes de continuar</strong>
-          <p>No agregues productos ni vuelvas a cobrar este pedido. Usa «Verificar estado del cobro» para consultar el resultado original.</p>
+          <strong>{checkoutNotice.title}</strong>
+          <p>{checkoutNotice.message}</p>
           {checkoutAttemptId && <p>Intento de cobro <code>{checkoutAttemptId}</code></p>}
           {checkoutIntentId && <p>Operación financiera <code>{checkoutIntentId}</code></p>}
           {protectedSale && (

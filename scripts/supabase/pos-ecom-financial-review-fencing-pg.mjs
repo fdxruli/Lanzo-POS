@@ -20,6 +20,16 @@ const json = async statement => {
   const result = await sql(statement);
   return JSON.parse(result.split('\n').filter(Boolean).at(-1));
 };
+const extractFunctionDefinition = (source, prefix, label) => {
+  const start = source.indexOf(prefix);
+  assert.ok(start >= 0, label + ' source anchor drift');
+  const tail = source.slice(start);
+  const delimiter = tail.match(/\bas (\$\w*\$)/i);
+  assert.ok(delimiter, label + ' function delimiter missing');
+  const end = tail.indexOf(delimiter[1] + ';') + delimiter[1].length + 1;
+  assert.ok(end > delimiter.index, label + ' function end missing');
+  return tail.slice(0, end);
+};
 const A = "'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session'";
 const B = "'lab-license-a','ecom-review-terminal-b','ecom-review-device-token-b','ecom-review-terminal-session-b'";
 const foreign = "'lab-license-b','ecom-review-foreign-terminal','ecom-review-foreign-device-token','ecom-review-foreign-session'";
@@ -46,6 +56,7 @@ const assertEndpoint = await sql("select host(inet_server_addr()) || '|' || curr
 assert.match(assertEndpoint, /^127\.0\.0\.1\|pos_ecom_recovery_fence\|17[0-9]{4}$/);
 
 const migration = 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql';
+const correctiveMigration = 'supabase/migrations/20261211190000_pos_ecom_reconciliation_guards_v1.sql';
 const baseline = 'supabase/tests/loy_residual_reservation_sale_test.sql';
 const baselineSql = await readFile(baseline, 'utf8');
 const seedAnchor = '  insert into private.pos_fin01_qa_pilots_v2';
@@ -97,7 +108,12 @@ const setup = async (f, mode) => {
   return f;
 };
 const expire = f => sql("update public.ecommerce_orders set pos_claimed_at=now()-interval '1 hour',pos_claim_expires_at=now()-interval '30 minutes' where id=" + q(f.id));
+const expireReservation = async f => {
+  await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id=" + q(f.id));
+  return Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()'));
+};
 const order = f => json('select to_jsonb(o)::text from public.ecommerce_orders o where id=' + q(f.id));
+const fulfillmentVersion = async f => Number((await order(f)).fulfillment_version);
 const originalOrder = async f => json("select (to_jsonb(o)-'pos_financial_review_generation'-'pos_financial_review'-'updated_at')::text from public.ecommerce_orders o where id=" + q(f.id));
 const protectExpr = (f, auth = A, token = f.token) => rpc('ecommerce_protect_pos_financial_review_v1', auth, q(f.id), q(token));
 const protect = (f, auth = A, token = f.token) => json('select ' + protectExpr(f, auth, token) + '::text');
@@ -184,6 +200,56 @@ const events = f => json("select jsonb_build_object(" +
   "'conversion',(select count(*) from public.ecommerce_order_events where license_id="+q(tenant)+" and order_id="+q(f.id)+" and event_type='order_converted_to_pos_sale'),"+
   "'productConsumed',(select count(*) from public.pos_sync_events where license_id="+q(tenant)+" and entity_id="+q(f.product)+" and metadata->>'transition'='consumed'),"+
   "'batchConsumed',(select count(*) from public.pos_sync_events where license_id="+q(tenant)+" and entity_id="+q(f.batch)+" and metadata->>'transition'='consumed'))::text");
+const reconcileExpr = (f, auth = A) => rpc('ecommerce_reconcile_pos_financial_sale_v1', auth, q(f.id));
+const reconcile = (f, auth = A) => json('select ' + reconcileExpr(f, auth) + '::text');
+const financialSnapshot = async (f, auth = A) => {
+  const authorization = await json('select private.ecommerce_pos_draft_authorize_v1(' +
+    auth + ",'ecommerce_reconcile_pos_financial_sale_v1')::text");
+  assert.equal(authorization.success, true, JSON.stringify(authorization));
+  return json('select private.pos_ecom_order_financial_snapshot_v1(' +
+    [q(f.id), q(tenant), q(JSON.stringify(authorization)) + '::jsonb'].join(',') + ')::text');
+};
+const updateFulfillment = (f, transition, version, key) => call(
+  'ecommerce_admin_update_order_fulfillment', A, q(f.id), q(transition), String(version) + '::bigint', q(key), 'NULL'
+);
+const diagnoseFulfillmentFailure = async f => {
+  const signature = 'public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)';
+  const definition = await sql("select pg_get_functiondef('" + signature + "'::regprocedure)");
+  const anchor = "return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');";
+  assert.equal(definition.split(anchor).length, 2, 'Expected candidate fulfillment error mapping');
+  const diagnosticDefinition = definition.replace(anchor,
+    "return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',null," +
+      "jsonb_build_object('diagnosticSqlstate',SQLSTATE,'diagnosticMessage',SQLERRM));");
+  await sql(diagnosticDefinition);
+  try {
+    return await updateFulfillment(f, 'ready', await fulfillmentVersion(f), 'legacy-after-reconcile-diagnostic');
+  } finally {
+    await sql(definition);
+  }
+};
+const fulfillmentRouteProbe = f => sql("begin;create temp table pos_ecom_fulfillment_probe_result(result text);" +
+  "do $probe$ declare v_auth jsonb;v_order public.ecommerce_orders%rowtype;v_state text;v_message text;" +
+  "v_actor_ref text;v_version bigint;begin begin " +
+  "v_auth:=private.ecommerce_orders_authorize_v1('lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session','ecommerce_admin_update_order_fulfillment');" +
+  "select o.* into v_order from public.ecommerce_orders o where o.id=" + q(f.id) + " for update;" +
+  "v_actor_ref:=coalesce(nullif(v_auth->>'staff_user_id',''),nullif(v_auth->>'device_id',''));" +
+  "v_version:=v_order.fulfillment_version+1;" +
+  "update public.ecommerce_orders set fulfillment_status='ready',fulfillment_version=v_version," +
+  "fulfillment_updated_at=now(),public_status_message=null,updated_at=now() where id=v_order.id returning * into v_order;" +
+  "insert into private.ecommerce_order_fulfillment_events(order_id,portal_id,license_id,version,from_status,to_status,event_key,public_message,actor_type,actor_staff_id) values (" +
+  "v_order.id,v_order.portal_id,v_order.license_id,v_version,'preparing','ready','legacy-after-reconcile',null,v_auth->>'actor_type',v_actor_ref);" +
+  "insert into public.ecommerce_order_events(order_id,portal_id,license_id,event_type,actor_type,actor_ref,message,payload) values (" +
+  "v_order.id,v_order.portal_id,v_order.license_id,'order_fulfillment_ready',v_auth->>'actor_type',v_actor_ref,'Pedido listo'," +
+  "jsonb_strip_nulls(jsonb_build_object('fromStatus','preparing','toStatus','ready','version',v_version,'actorLabel',v_auth->>'actor_label','publicMessage',null,'financialStateUnchanged',true)));" +
+  "perform private.broadcast_ecommerce_order_change_v1(v_order.license_id,v_order.id,v_order.status,'order_fulfillment_ready');" +
+  "insert into pg_temp.pos_ecom_fulfillment_probe_result values('ok');" +
+  "exception when others then get stacked diagnostics v_state=returned_sqlstate,v_message=message_text;" +
+  "insert into pg_temp.pos_ecom_fulfillment_probe_result values(v_state||':'||v_message);end;end $probe$;" +
+  "select result from pg_temp.pos_ecom_fulfillment_probe_result;rollback;");
+const revalidateExpr = f => 'public.ecommerce_admin_revalidate_order_stock(' + [
+  q('lab-license-a'), q('lab-device-a'), q('lab-device-token-a'), q(f.id), q('lab-admin-session')
+].join(',') + ')';
+const revalidate = f => json('select ' + revalidateExpr(f) + '::text');
 const rejectedWriter = expression => "do $guard$ declare detail text; begin perform " + expression +
   "; raise exception 'EXPECTED_FENCING_REJECTION'; exception when sqlstate 'P0001' then " +
   "get stacked diagnostics detail=pg_exception_detail; " +
@@ -262,6 +328,84 @@ try {
   const legacy = await psql('-f', baseline);
   assert.match(legacy.stderr, /PASS: authoritative checkout/);
   record('legacy-positive-finalization', { status: 'PASS', scope: 'unprotected legacy path only' });
+
+  // Reproduce the legacy positive-sale state before installing the corrective
+  // candidate: FIN01 completed once, the original claim and reservation then
+  // expired, and the order still lacks a modern protection generation.
+  const legacyPaid = await setup(fixture(21, 'legacy-positive-reconcile'), 'reserved');
+  assert.equal((await order(legacyPaid)).fulfillment_status, 'preparing');
+  // This pilot is confined to the disposable PostgreSQL clone and exists only
+  // long enough to create the synthetic, already-committed v2 FIN01 receipt.
+  // Remove it immediately so the rest of the fixture starts with enrollment
+  // disabled, as production does.
+  await sql("insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at) values (" +
+    q(tenant) + ",pg_current_xact_id(),2,now())");
+  assert.equal(await sql("select protocol::text||'|'||(activated_at is not null)::text from private.pos_fin01_qa_pilots_v2 where license_id=" + q(tenant)), '2|true');
+  const legacyOp = financial(legacyPaid);
+  const legacyReceipt = await json('select (' + legacyOp.execute + "->'payload')::text");
+  assert.equal(legacyReceipt.success, true, JSON.stringify(legacyReceipt));
+  await sql("delete from private.pos_fin01_qa_pilots_v2 where license_id=" + q(tenant));
+  await expire(legacyPaid);
+  assert.equal(await expireReservation(legacyPaid), 1);
+  const legacyPaidOrder = await order(legacyPaid);
+  assert.equal(legacyPaidOrder.status, 'accepted');
+  assert.equal(legacyPaidOrder.pos_conversion_status, 'reserved');
+  assert.equal(legacyPaidOrder.converted_sale_id, null);
+  assert.equal(legacyPaidOrder.pos_financial_review_generation, null);
+  assert.equal(legacyPaidOrder.stock_reservation_status, 'expired');
+  const legacyPaidEffects = await counts(legacyPaid);
+  assert.equal(legacyPaidEffects.reservations.length, 1);
+  assert.equal(legacyPaidEffects.reservations[0].status, 'expired');
+
+  // The isolated ecommerce fixture seeds the private revalidation worker but
+  // omits its public RPC. Load the exact installed source and verify its
+  // production fingerprint so the candidate patch exercises the real path.
+  const fulfillmentHoldSource = await readFile(
+    'supabase/migrations/20260910075733_ecommerce_phase3_fulfillment_reservation_hold_r1.sql', 'utf8');
+  await sql(extractFunctionDefinition(fulfillmentHoldSource,
+    'create or replace function public.ecommerce_admin_revalidate_order_stock(', 'Public stock-revalidation'));
+  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_revalidate_order_stock(text,text,text,uuid,text)'::regprocedure"),
+    '6006a327a1d9abdc67388b1e4d208e8b', 'Public revalidation source must match the installed production definition');
+
+  // The test harness also omits the authorized admin inbox RPC. Add the exact
+  // installed source so the migration can safely extend its allowlisted DTO.
+  const inboxSource = await readFile(
+    'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql', 'utf8');
+  await sql(extractFunctionDefinition(inboxSource,
+    'create or replace function public.ecommerce_admin_list_orders(', 'Admin inbox list'));
+  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer)'::regprocedure"),
+    '4ad9f533fbb0f501d76786a3b3551582', 'Admin inbox source must match the installed production definition');
+
+  // The generic ecommerce fixture omits the installed fulfillment RPC. Load
+  // its exact migration source so lifecycle and trigger fencing are exercised
+  // through the same public writer used by the inbox.
+  const fulfillmentSource = await readFile(
+    'supabase/migrations/20260829024753_ecom_order_lifecycle_stabilization_v1.sql', 'utf8');
+  await sql(extractFunctionDefinition(fulfillmentSource,
+    'create or replace function public.ecommerce_admin_update_order_fulfillment(', 'Order fulfillment transition'));
+  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)'::regprocedure"),
+    '0cdf004598d2be174a6f014dfc1b230f', 'Fulfillment source must match the installed production definition');
+
+  // The baseline ecommerce fixture omits this lifecycle helper even though
+  // the installed fulfillment RPC calls it. Seed its exact production body
+  // and permissions so the public writer runs through its real transition.
+  const fulfillmentStateMachine = await readFile(
+    'supabase/migrations/20260713000133_ecom_orders_2_fulfillment_state_machine.sql', 'utf8');
+  await sql(extractFunctionDefinition(fulfillmentStateMachine,
+    'create or replace function private.ecommerce_fulfillment_transition_allowed_v1(', 'Fulfillment transition state machine'));
+  await sql('revoke all on function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) from public,anon,authenticated,service_role;' +
+    'alter function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) owner to postgres;');
+  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='private.ecommerce_fulfillment_transition_allowed_v1(text,text,text)'::regprocedure"),
+    '574d287f60f8bfb98befe06cf17c9e73', 'Fulfillment transition helper must match the installed production definition');
+
+  await psql('-f', correctiveMigration);
+  assert.equal(await sql("select position('pos_ecom_order_has_financial_conflict_v1' in prosrc)>0 from pg_proc where oid='public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)'::regprocedure"),
+    't', 'Fulfillment must translate an incompatible financial-state rejection');
+  record('corrective-migration-installed-in-fixture', {
+    status: 'PASS', migration: correctiveMigration,
+    saleCreatedBeforeCandidate: true, claimExpired: true, reservationExpired: true,
+    generationlessLegacyOrder: true
+  });
 
   const capabilities = await call('ecommerce_pos_financial_review_capabilities_v1', A);
   // Feature is seeded by the real setup below; verify authorized capabilities
@@ -406,6 +550,122 @@ try {
     assert.equal((await call('ecommerce_pos_financial_review_capabilities_v1',auth)).success,true,'Terminal must reach the authorized ecommerce boundary');
   };
   await verifyAuth(B,tenant,uid(81),actor);
+  const legacySnapshot = await financialSnapshot(legacyPaid,A);
+  assert.equal(legacySnapshot.financialState,'sale_confirmed_pending_reconciliation');
+  assert.equal(legacySnapshot.claimState,'expired');
+  assert.equal(legacySnapshot.reservationState,'expired');
+  assert.equal(legacySnapshot.saleId,legacyPaid.draft);
+  assert.ok(legacySnapshot.saleFolio);
+  assert.equal(legacySnapshot.salePaymentStatus,'paid');
+  assert.equal(legacySnapshot.reconciliationAuthorized,true);
+  assert.equal(JSON.stringify(legacySnapshot).includes('requestHash'),false);
+  assert.equal(JSON.stringify(legacySnapshot).includes('financialKey'),false);
+
+  const legacyBefore = await counts(legacyPaid);
+  reviewRejected(await complete(legacyPaid));
+  reviewRejected(await protect(legacyPaid,A,null));
+  reviewRejected(await claim(legacyPaid));
+  const revalidationDenied = await revalidate(legacyPaid);
+  reviewRejected(revalidationDenied);
+  const prepareDenied = await call('ecommerce_admin_confirm_pos_draft',A,q(legacyPaid.id),q(legacyPaid.token),q(legacyPaid.draft));
+  reviewRejected(prepareDenied);
+  const releaseDenied = await release(legacyPaid);
+  reviewRejected(releaseDenied);
+  const fulfillmentDenied = await updateFulfillment(legacyPaid,'ready',await fulfillmentVersion(legacyPaid),'legacy-before-reconcile');
+  reviewRejected(fulfillmentDenied);
+  assert.deepEqual(await counts(legacyPaid),legacyBefore);
+  assert.deepEqual(await order(legacyPaid),legacyPaidOrder);
+
+  const [legacyResolutionRace,legacyRevalidationRace] = await race(
+    'legacy-positive-resolve-vs-revalidate',
+    'select '+reconcileExpr(legacyPaid,B)+'::text',
+    'select '+revalidateExpr(legacyPaid)+'::text'
+  );
+  assert.equal(legacyResolutionRace[0].success,true,JSON.stringify(legacyResolutionRace[0]));
+  assert.equal(legacyResolutionRace[0].changed,true);
+  assert.equal(legacyRevalidationRace[0].success,false,JSON.stringify(legacyRevalidationRace[0]));
+  assert.deepEqual(await counts(legacyPaid),legacyBefore);
+  const audit = await json("select jsonb_build_object('kind',resolver_kind,'originalDevice',original_device_id,'resolverDevice',resolver_device_id,'generation',review_generation,'proof',proof_kind)::text from private.pos_ecom_sale_reconciliation_audit_v1 where license_id="+q(tenant)+" and order_id="+q(legacyPaid.id));
+  assert.deepEqual(audit,{kind:'admin_cross_device',originalDevice:deviceA,resolverDevice:uid(81),generation:null,proof:'legacy_generationless'});
+  const resolvedOrder = await order(legacyPaid);
+  assert.equal(resolvedOrder.status,'converted_to_sale');
+  assert.equal(resolvedOrder.pos_conversion_status,'completed');
+  assert.equal(resolvedOrder.converted_sale_id,legacyPaid.draft);
+  assert.equal(resolvedOrder.stock_reservation_status,'expired');
+  assert.deepEqual((await counts(legacyPaid)).reservations,legacyPaidEffects.reservations);
+  const originalFolio = (await json("select jsonb_build_object('id',id,'folio',folio,'status',status)::text from public.pos_sales where license_id="+q(tenant)+" and id="+q(legacyPaid.draft))).folio;
+  assert.equal(legacyResolutionRace[0].saleFolio,originalFolio);
+  const idempotentLegacyReplay = await reconcile(legacyPaid,B);
+  assert.equal(idempotentLegacyReplay.success,true,JSON.stringify(idempotentLegacyReplay));
+  assert.equal(idempotentLegacyReplay.idempotent,true);
+  assert.equal((await reconcile(legacyPaid,foreign)).success,false);
+  assert.deepEqual(await counts(legacyPaid),legacyBefore);
+  assert.deepEqual((await order(legacyPaid)).pos_financial_review_generation,null);
+  assert.equal(await fulfillmentRouteProbe(legacyPaid),'ok','Post-reconciliation fulfillment transition must complete without side effects');
+  const fulfillmentAfterReconcile = await updateFulfillment(legacyPaid,'ready',await fulfillmentVersion(legacyPaid),'legacy-after-reconcile');
+  if (!fulfillmentAfterReconcile.success) {
+    const diagnostic = await diagnoseFulfillmentFailure(legacyPaid);
+    assert.fail('Post-reconciliation fulfillment RPC failed: ' + JSON.stringify(diagnostic));
+  }
+  assert.equal(fulfillmentAfterReconcile.success,true,JSON.stringify(fulfillmentAfterReconcile));
+  const afterFulfillment = await counts(legacyPaid);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) assert.deepEqual(afterFulfillment[field],legacyBefore[field],field);
+  assert.deepEqual(afterFulfillment.reservations,legacyPaidEffects.reservations);
+  record('REC-07-legacy-positive-reconciliation',{status:'PASS',sale:legacyPaid.draft,folio:originalFolio,
+    originalReceiptPreserved:true,adminCrossDeviceAuthorized:true,originalDeviceRetained:true,
+    claimAndReservationRemainExpired:true,zeroNewFinancialOrInventoryEffects:true,
+    rejectedActions:['protection','claim','preparation','release','revalidation','legacy-finalization','fulfillment-before-reconciliation'],
+    actualConcurrentResolutionVsRevalidation:true,idempotentReplay:true,postSaleFulfillmentContinues:true});
+  const protectVsRevalidate = await setup(fixture(23,'protect-vs-revalidate'),'idle');
+  await expire(protectVsRevalidate);
+  assert.equal(await expireReservation(protectVsRevalidate),1);
+  const protectRaceEffects = await counts(protectVsRevalidate);
+  const [protectRaceWinner,protectRaceContender] = await race(
+    'protection-vs-revalidation',
+    'select '+protectExpr(protectVsRevalidate,A,null)+'::text',
+    'select '+revalidateExpr(protectVsRevalidate)+'::text'
+  );
+  assert.equal(protectRaceWinner[0].success,true,JSON.stringify(protectRaceWinner[0]));
+  assert.equal(protectRaceContender[0].success,false,JSON.stringify(protectRaceContender[0]));
+  assert.equal(protectRaceContender[0].code,reviewCode);
+  assert.equal((await order(protectVsRevalidate)).stock_reservation_status,'expired');
+  assert.deepEqual(await counts(protectVsRevalidate),protectRaceEffects);
+  record('REC-08-protection-vs-revalidation-race',{status:'PASS',actualConcurrentConnections:true,
+    protectionWon:true,revalidationRejected:true,reservationHistoryUnchanged:true,noFinancialEffects:true});
+
+  const normalRevalidation = await setup(fixture(22,'normal-revalidation'),'fresh');
+  assert.equal(await expireReservation(normalRevalidation),1);
+  const normalBefore = await counts(normalRevalidation);
+  const normalRevalidated = await revalidate(normalRevalidation);
+  assert.equal(normalRevalidated.success,true,JSON.stringify(normalRevalidated));
+  assert.equal((await order(normalRevalidation)).stock_reservation_status,'reserved');
+  const normalAfter = await counts(normalRevalidation);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) assert.deepEqual(normalAfter[field],normalBefore[field],field);
+  record('REC-08-normal-order-remains-revalidatable',{status:'PASS',expiredReservationRevalidated:true,noFinancialEffects:true});
+
+  const shadowAfterExpiry = await setup(fixture(24,'shadow-after-expiry'),'idle');
+  assert.equal(await expireReservation(shadowAfterExpiry),1);
+  await sql('update public.ecommerce_orders set pos_conversion_sale_id='+q(shadowAfterExpiry.draft)+
+    ',pos_conversion_key='+q(shadowAfterExpiry.key)+' where id='+q(shadowAfterExpiry.id));
+  await sql('insert into public.pos_sales(id,license_id,local_sale_id,source_mode,sales_channel,ecommerce_order_id,idempotency_key,status,metadata) values ('+
+    [q(shadowAfterExpiry.draft),q(tenant),q(shadowAfterExpiry.draft),"'shadow'","'ecommerce'",q(shadowAfterExpiry.id),
+      q('ecom-review-shadow-'+shadowAfterExpiry.label),"'closed'",
+      q(JSON.stringify({origin:'ecommerce',ecommerceOrderId:shadowAfterExpiry.id,ecommerceConversionKey:shadowAfterExpiry.key}))+'::jsonb'].join(',')+
+    ')');
+  const shadowEffectsBeforeFulfillment = await counts(shadowAfterExpiry);
+  const shadowFulfillment = await updateFulfillment(shadowAfterExpiry,'ready',await fulfillmentVersion(shadowAfterExpiry),'shadow-after-expiry-fulfillment');
+  assert.equal(shadowFulfillment.success,true,JSON.stringify(shadowFulfillment));
+  const shadowAfter = await order(shadowAfterExpiry);
+  assert.equal(shadowAfter.fulfillment_status,'ready');
+  assert.equal(shadowAfter.stock_reservation_status,'expired');
+  const shadowEffectsAfterFulfillment = await counts(shadowAfterExpiry);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) {
+    assert.deepEqual(shadowEffectsAfterFulfillment[field],shadowEffectsBeforeFulfillment[field],field);
+  }
+  assert.deepEqual(shadowEffectsAfterFulfillment.reservations,shadowEffectsBeforeFulfillment.reservations);
+  record('REC-08-shadow-fulfillment-after-expiry',{status:'PASS',existingShadowSaleRetained:true,
+    expiredReservationNotRecreated:true,fulfillmentProgressed:true,noCloudFinancialOrInventoryEffects:true});
+
   const readByOtherAdminDevice = await readReview(idle, B);
   assert.deepEqual(readByOtherAdminDevice, {
     success: true, orderId: idle.id, protected: true, generation: protectedIdle.generation,
@@ -440,13 +700,14 @@ try {
   assert.equal((await readReview(expiredCrossDevice, A)).generation, protectedExpired.generation);
   record('expired-claim-cross-device-admin-hold', { status: 'PASS', noNewClaim: true, noFinancialEffects: true });
   await verifyAuth(foreign,foreignTenant,uid(83),'admin:'+uid(84));
+  const effectsBeforeRediscovery = await counts(reserved);
   const rediscoveredReserved = await protect(reserved, B);
   assert.equal(rediscoveredReserved.success, true, JSON.stringify(rediscoveredReserved));
   assert.equal(rediscoveredReserved.changed, false);
   assert.equal(rediscoveredReserved.idempotent, true);
   assert.equal(rediscoveredReserved.generation, protectedReserved.generation);
   assert.deepEqual(await originalOrder(reserved), reservedBefore);
-  assert.deepEqual(await counts(reserved), reservedEffects);
+  assert.deepEqual(await counts(reserved), effectsBeforeRediscovery);
   record('protected-review-idempotent-cross-device-read', { status: 'PASS', sameGeneration: true, noMutation: true });
   // Effective admin authentication requires exactly one active owner. A new
   // authorized owner on the original device may rediscover an existing hold,
@@ -455,6 +716,7 @@ try {
   await sql("begin;update public.license_admin_users set is_owner=false where id="+q(originalAdmin)+";" +
     "insert into public.license_admin_users(id,license_id,username,display_name,password_hash,is_owner,is_active) values ("+q(uid(91))+","+q(tenant)+",'ecom-review-other','Synthetic successor owner',extensions.crypt('fixture-only',extensions.gen_salt('bf')),true,true);" +
     "insert into public.license_admin_sessions(id,license_id,admin_user_id,device_id,session_token_hash,expires_at) values ("+q(uid(92))+","+q(tenant)+","+q(uid(91))+","+q(deviceA)+",extensions.crypt('ecom-review-other-session',extensions.gen_salt('bf')),now()+interval '1 day');commit;");
+  const effectsBeforeSuccessorRediscovery = await counts(reserved);
   try {
     await verifyAuth(otherActor,tenant,deviceA,'admin:'+uid(91));
     const rediscoveredByNewAdmin = await protect(reserved,otherActor);
@@ -468,7 +730,7 @@ try {
   }
   await verifyAuth(A,tenant,deviceA,actor);
   assert.deepEqual(await originalOrder(reserved), reservedBefore);
-  assert.deepEqual(await counts(reserved), reservedEffects);
+  assert.deepEqual(await counts(reserved), effectsBeforeSuccessorRediscovery);
   record('SQL-11', { status: 'PASS', authenticatedActorsVerified: true, wrongDevice: true, wrongTenant: true, wrongToken: true,
     actorCase: 'authorized successor admin re-discovered the existing hold without changing its generation or owner' });
 
@@ -510,7 +772,7 @@ try {
 
   const holdWins = await setup(fixture(4, 'hold-wins'), 'reserved');
   const dispatchWins = await setup(fixture(5, 'dispatch-wins'), 'reserved');
-  const expiredSale = await setup(fixture(6, 'expired-sale'), 'reserved');
+  const expiredSale = await setup(fixture(6, 'expired-sale'), 'fresh');
   await sql("insert into public.pos_customers(id,license_id,name,credit_limit) values "+
     "('ecom-review-credit-successor-customer',"+q(tenant)+",'Synthetic successor credit customer',100),"+
     "('ecom-review-credit-full-customer',"+q(tenant)+",'Synthetic full credit customer',100),"+
@@ -531,7 +793,7 @@ try {
   const [dispatchResult, protectionResult] = await race('dispatch-first', 'select (' + op.execute + "->'payload')::text", 'select ' + protectExpr(dispatchWins) + '::text');
   const receipt = dispatchResult[0];
   assert.equal(receipt.success, true, JSON.stringify(receipt));
-  assert.equal(protectionResult[0].success, true);
+  reviewRejected(protectionResult[0]);
   const after = await counts(dispatchWins);
   for (const field of ['sales', 'payments', 'cash', 'inventory', 'fin01']) assert.equal(after[field], before[field] + 1, field);
   assert.equal(after.stock.stock, before.stock.stock - 1);
@@ -544,7 +806,11 @@ try {
   assert.equal(after.folios.find(x=>x.sequence_name==='sale').current_value,
     before.folios.find(x=>x.sequence_name==='sale').current_value+1);
   assert.deepEqual(await events(dispatchWins),{conversion:0,productConsumed:0,batchConsumed:0});
-  assert.equal((await order(dispatchWins)).pos_financial_review_generation, protectionResult[0].generation);
+  const unresolvedOrder = await order(dispatchWins);
+  assert.equal(unresolvedOrder.pos_financial_review_generation, null,
+    'A newly created review generation must not wrap an already completed legacy sale');
+  assert.equal(unresolvedOrder.pos_conversion_status, 'reserved');
+  assert.equal(unresolvedOrder.converted_sale_id, null);
   const linkedSale = await json("select jsonb_build_object('id',id,'folio',folio,'total',total,'ecommerceOrderId',ecommerce_order_id,'status',status)::text from public.pos_sales where license_id=" + q(tenant) + " and id=" + q(dispatchWins.draft));
   assert.equal(linkedSale.ecommerceOrderId, dispatchWins.id);
   assert.equal(linkedSale.total, 10);
@@ -556,75 +822,34 @@ try {
   reviewRejected(await complete(dispatchWins));
   reviewRejected(await cancel(dispatchWins));
   assert.deepEqual(await counts(dispatchWins), after);
-  const generation=protectionResult[0].generation;
-  const pendingOrder=await order(dispatchWins);
-  assert.ok(pendingOrder.public_order_code,'generated public code exists before terminal transition');
-  assert.equal(pendingOrder.pos_conversion_status,'reserved');
-  assert.equal(pendingOrder.pos_financial_review.state,'review_protected');
-  assert.equal(pendingOrder.converted_sale_id,null);
-  assert.equal(pendingOrder.stock_reservation_status,'reserved');
-  reviewRejected(await resolveCloud(dispatchWins,uid(999),op));
-  reviewRejected(await resolveCloud(dispatchWins,generation,op,B));
-  assert.equal((await resolveCloud(dispatchWins,generation,op,foreign)).code,'ECOMMERCE_ORDER_NOT_FOUND');
-  reviewRejected(await resolveCloud(dispatchWins,generation,op,A,q('sha256:'+'0'.repeat(64))));
-  reviewRejected(await resolveCloud(dispatchWins,generation,{...op,key:'wrong-financial-key'}));
-  assert.deepEqual(await counts(dispatchWins),after);
-  // Concurrent positive finalization, not negative terminal close.
-  const [winnerResolution,contenderResolution]=await race('positive-resolution',
-    'select '+resolveCloudExpr(dispatchWins,generation,op)+'::text',
-    'select '+resolveCloudExpr(dispatchWins,generation,op)+'::text');
-  assert.equal(winnerResolution[0].success,true,JSON.stringify(winnerResolution[0]));
-  assert.equal(winnerResolution[0].changed,true);
-  assert.equal(contenderResolution[0].success,true,JSON.stringify(contenderResolution[0]));
-  assert.equal(contenderResolution[0].idempotent,true);
-  const terminal=await counts(dispatchWins);
-  for(const field of ['sales','payments','cash','inventory','fin01','folios']) assert.deepEqual(terminal[field],after[field],field);
-  assert.equal(terminal.stock.stock,after.stock.stock);
-  assert.equal(terminal.batch.stock,after.batch.stock);
-  assert.equal(terminal.stock.committed,before.stock.committed-1);
-  assert.equal(terminal.batch.committed,before.batch.committed-1);
-  assert.equal(terminal.reservations.length,after.reservations.length);
-  for(const reservation of terminal.reservations){
-    assert.equal(reservation.status,'consumed');
-    assert.ok(reservation.consumed_at);
-    assert.equal(reservation.released_at,null);
-    assert.ok(after.reservations.some(r=>r.id===reservation.id&&r.quantity===reservation.quantity));
-  }
-  const terminalEvents=await events(dispatchWins);
-  assert.deepEqual(terminalEvents,{conversion:1,productConsumed:1,batchConsumed:1});
-  const finalOrder=await order(dispatchWins);
-  assert.equal(finalOrder.pos_financial_review_generation,generation);
-  assert.equal(finalOrder.pos_financial_review.state,'cloud_sale_confirmed');
-  assert.equal(finalOrder.pos_financial_review.financialMode,'unknown');
-  assert.equal(finalOrder.pos_financial_review.terminalResolution.financialMode,'cloud');
-  assert.equal(finalOrder.pos_financial_review.terminalResolution.financialKey,op.key);
-  assert.equal(finalOrder.pos_financial_review.terminalResolution.saleId,dispatchWins.draft);
-  assert.equal(finalOrder.pos_financial_review.terminalResolution.attemptId,dispatchWins.attempt);
-  assert.equal(finalOrder.status,'converted_to_sale');
-  assert.equal(finalOrder.public_order_code,pendingOrder.public_order_code);
-  assert.equal(finalOrder.order_number,pendingOrder.order_number);
-  assert.equal(finalOrder.pos_conversion_status,'completed');
-  assert.equal(finalOrder.converted_sale_id,dispatchWins.draft);
-  assert.equal(finalOrder.stock_reservation_status,'consumed');
-  assert.equal((await resolveCloud(dispatchWins,generation,op)).idempotent,true);
+  reviewRejected(await claim(dispatchWins));
+
+  // The completed legacy sale is not wrapped in a new protection generation.
+  // The generationless, expired-reservation positive path is exercised above
+  // using the exact REC-07 history; this race proves the protection boundary.
   assert.deepEqual(await json('select ('+op.receipt+" #> '{payload,result}')::text"),receipt);
   assert.deepEqual(await json('select ('+op.execute+"->'payload')::text"),receipt);
   await sql(rejectedWriter(financial(dispatchWins,true,2,'ecom-review-terminal-alternate-key').execute));
   reviewRejected(await cancel(dispatchWins));
   reviewRejected(await claim(dispatchWins));
-  assert.deepEqual(await counts(dispatchWins),terminal);
-  assert.deepEqual(await events(dispatchWins),terminalEvents);
-  record('SQL-07',{status:'PARTIAL',scope:'dispatch wins against protection then verified positive resolution; negative close not implemented',actualConcurrentConnections:true,linkedSale,before,after,terminal,terminalEvents});
-  record('SQL-08',{status:'PARTIAL',scope:'pre-protection receipt and FIN01 replay after positive resolution',originalReceiptPreserved:true,noNewEffects:true});
-  record('SQL-10',{status:'PASS',scope:'paid inventory Cloud cashier, original reserved attempt',concurrentPositiveResolution:true,wrongGenerationDenied:true,wrongHashDenied:true,wrongDeviceTenantDenied:true,terminalAlternateKeyDenied:true,terminalEvents});
+  assert.deepEqual(await counts(dispatchWins),after);
+  assert.deepEqual(await events(dispatchWins),{conversion:0,productConsumed:0,batchConsumed:0});
+  record('REC-08-dispatch-wins-protection-is-denied',{status:'PASS',actualConcurrentConnections:true,
+    newReviewGenerationDenied:true,originalSaleAndFolioPreserved:true,
+    idempotentReceiptReplay:true,zeroAdditionalEffects:true});
+  record('SQL-08',{status:'PASS',scope:'pre-reconciliation receipt and FIN01 replay',originalReceiptPreserved:true,noNewEffects:true});
 
-  // Expire through the same batch lifecycle entry point invoked by cron; do
-  // not recreate a hold after the financial sale has already committed.
-  const expiredOp=financial(expiredSale);
-  const expiredReceipt=await json('select ('+expiredOp.execute+"->'payload')::text");
+  // Exercise modern positive Cloud resolution when the reservation expires
+  // after FIN01 has committed, using its acquired generation and proof.
+  assert.equal(await sql("select count(*) from private.pos_ecom_cloud_authority_enrollment_v1 where license_id="+q(tenant)), '0');
+  await sql("insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id) values ("+q(tenant)+")");
+  const expiredOp=activeOp(expiredSale);
+  const expiredGeneration=await acquire(expiredSale,expiredOp);
+  assert.equal(expiredGeneration.success,true,JSON.stringify(expiredGeneration));
+  expiredSale.token=expiredGeneration.claimToken;
+  expiredSale.attempt=expiredGeneration.attemptId;
+  const expiredReceipt=await json('select ('+executeActive(expiredSale,expiredGeneration.generation,expiredOp)+"->'payload')::text");
   assert.equal(expiredReceipt.success,true);
-  const expiredProtection=await protect(expiredSale);
-  assert.equal(expiredProtection.success,true);
   await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id="+q(expiredSale.id));
   assert.equal(Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()')),1);
   const expiredBefore=await counts(expiredSale);
@@ -635,7 +860,7 @@ try {
   assert.equal(expiredBefore.stock.stock,16);
   assert.equal(expiredBefore.batch.stock,16);
   assert.ok(expiredBefore.reservations.every(r=>r.status==='expired'));
-  const pending=await resolveCloud(expiredSale,expiredProtection.generation,expiredOp);
+  const pending=await resolveCloud(expiredSale,expiredGeneration.generation,expiredOp);
   assert.equal(pending.success,true,JSON.stringify(pending));
   assert.equal(pending.state,'cloud_sale_confirmed');
   assert.equal(pending.inventoryDisposition,'sale_effects_applied_reservation_expired');
@@ -652,7 +877,7 @@ try {
   assert.equal(expiredTerminalOrder.pos_financial_review.terminalResolution.inventoryDisposition,
     'sale_effects_applied_reservation_expired');
   assert.deepEqual(await events(expiredSale),{conversion:1,productConsumed:0,batchConsumed:0});
-  assert.equal((await resolveCloud(expiredSale,expiredProtection.generation,expiredOp)).idempotent,true);
+  assert.equal((await resolveCloud(expiredSale,expiredGeneration.generation,expiredOp)).idempotent,true);
   assert.deepEqual(await counts(expiredSale),expiredAfter);
   assert.deepEqual(await order(expiredSale),expiredTerminalOrder);
   assert.deepEqual(await json('select ('+expiredOp.receipt+" #> '{payload,result}')::text"),expiredReceipt);
@@ -725,7 +950,6 @@ try {
   const earlyPaid=await setup(fixture(12,'early-paid'),'fresh');
   assert.equal((await order(freshClosed)).pos_cloud_pristine,true);
   assert.equal((await acquire(freshClosed,activeOp(freshClosed))).code,'ECOMMERCE_POS_CLOUD_AUTHORITY_DISABLED');
-  await sql("insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id) values ("+q(tenant)+")");
   assert.equal((await call('ecommerce_pos_financial_review_capabilities_v1',A)).cloudActiveProtocolEnrolled,true);
   const initialClosedGeneration=await prepare(freshClosed);
   assert.equal(initialClosedGeneration.success,true,JSON.stringify(initialClosedGeneration));
@@ -764,10 +988,10 @@ try {
   assert.equal(activeOrder.pos_financial_review.originalConversionAttemptId,genClosed.attemptId);
   assert.equal(activeOrder.pos_financial_review.requestHash,await sql('select '+opClosed.digest));
   freshClosed.token=genClosed.claimToken;freshClosed.attempt=genClosed.attemptId;
-  const legacySnapshot=await json("select public.ecommerce_admin_get_order('lab-license-a','lab-device-a','lab-device-token-a',"+q(freshClosed.id)+",'lab-admin-session')::text");
-  assert.equal(legacySnapshot.success,true,JSON.stringify(legacySnapshot));
-  assert.equal(legacySnapshot.order.posDraft.isClaimedByCurrentActor,false);
-  assert.equal(legacySnapshot.order.posDraft.claimToken,undefined);
+  const activeCloudOrderSnapshot=await json("select public.ecommerce_admin_get_order('lab-license-a','lab-device-a','lab-device-token-a',"+q(freshClosed.id)+",'lab-admin-session')::text");
+  assert.equal(activeCloudOrderSnapshot.success,true,JSON.stringify(activeCloudOrderSnapshot));
+  assert.equal(activeCloudOrderSnapshot.order.posDraft.isClaimedByCurrentActor,false);
+  assert.equal(activeCloudOrderSnapshot.order.posDraft.claimToken,undefined);
   reviewRejected(await claim(freshClosed));
   reviewRejected(await begin(freshClosed));
   reviewRejected(await cancel(freshClosed));
