@@ -890,6 +890,8 @@ try {
     const bound=await acquire(f,op);
     assert.equal(bound.success,true,JSON.stringify(bound));
     assert.equal(bound.generation,prepared.generation);
+    f.token=bound.claimToken;
+    f.attempt=bound.attemptId;
     const before=await counts(f);
     const response=await json('select ('+executeActive(f,prepared.generation,op)+"->'payload')::text");
     assert.equal(response.success,true,JSON.stringify(response));
