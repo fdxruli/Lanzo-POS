@@ -1,4 +1,5 @@
 import { Money } from '../../utils/moneyMath';
+import { getBusinessInstantStatus } from '../../utils/businessTime';
 import { isCanonicalCashStation, isLocalStationKey } from './cashStation';
 
 const OPEN_STATUSES = new Set(['open', 'abierta']);
@@ -139,15 +140,20 @@ export const buildBusinessCashSummary = (openSessions = [], currentCashSession =
 };
 
 export const getCashSessionAge = (openedAt, now = Date.now()) => {
-  if (openedAt === null || openedAt === undefined || openedAt === '') {
+  const instantStatus = getBusinessInstantStatus(openedAt, now);
+  if (instantStatus === 'missing') {
     return { level: 'unknown', label: 'Fecha de apertura no disponible', detail: 'No se recibió la fecha y hora de apertura.' };
   }
-  const openedTime = Date.parse(openedAt || '');
-  if (!Number.isFinite(openedTime)) {
+  if (instantStatus === 'invalid') {
     return { level: 'unknown', label: 'Fecha de apertura inválida', detail: 'La fecha y hora recibidas no se pueden interpretar.' };
   }
-  if (openedTime > now) {
+  if (instantStatus === 'future') {
     return { level: 'unknown', label: 'Fecha de apertura inconsistente', detail: 'La fecha de apertura está en el futuro.' };
+  }
+
+  const openedTime = openedAt instanceof Date ? openedAt.getTime() : new Date(openedAt).getTime();
+  if (!Number.isFinite(openedTime)) {
+    return { level: 'unknown', label: 'Fecha de apertura inválida', detail: 'La fecha y hora recibidas no se pueden interpretar.' };
   }
 
   const elapsedMs = now - openedTime;

@@ -39,4 +39,17 @@ describe('BusinessInstantValue', () => {
 
     expect(screen.getByText('08/12/2026', { selector: 'time' })).toHaveAttribute('datetime', '2026-12-08');
   });
+
+  it('does not let the runtime normalize an impossible ISO calendar date', () => {
+    render(
+      <div>
+        <BusinessInstantValue value="2026-02-30" invalidText="Fecha de apertura inválida" />
+        <BusinessInstantValue value="2026-02-30T21:58:04.000Z" invalidText="Instante inválido" />
+      </div>
+    );
+
+    expect(screen.getByText('Fecha de apertura inválida')).toBeVisible();
+    expect(screen.getByText('Instante inválido')).toBeVisible();
+    expect(document.querySelectorAll('time')).toHaveLength(0);
+  });
 });

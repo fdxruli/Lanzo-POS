@@ -56,8 +56,11 @@ describe('business time', () => {
     const now = Date.parse('2026-12-08T21:58:04.000Z');
     expect(getBusinessInstantStatus(null, now)).toBe('missing');
     expect(getBusinessInstantStatus('', now)).toBe('missing');
+    expect(getBusinessInstantStatus('2026-12-08', now)).toBe('valid');
     expect(getBusinessInstantStatus('not-a-timestamp', now)).toBe('invalid');
     expect(getBusinessInstantStatus('2026-02-30', now)).toBe('invalid');
+    expect(getBusinessInstantStatus('2026-02-30T21:58:04.000Z', now)).toBe('invalid');
+    expect(formatBusinessInstantForDisplay('2026-02-30T21:58:04.000Z', 'America/Merida')).toBeNull();
     expect(getBusinessInstantStatus('2026-12-08T21:58:05.000Z', now)).toBe('future');
     expect(getBusinessInstantStatus('2026-12-08T21:58:04.000Z', now)).toBe('valid');
   });

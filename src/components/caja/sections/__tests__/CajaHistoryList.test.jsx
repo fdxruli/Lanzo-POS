@@ -206,7 +206,16 @@ describe('CajaHistoryList', () => {
     ['admin_audited', 'Cierre administrativo auditado'],
     ['admin_unverified', 'Cierre administrativo sin conteo'],
     [null, 'Modalidad no disponible'],
-    ['future_contract_value', 'Modalidad no reconocida']
+    [undefined, 'Modalidad no disponible'],
+    ['', 'Modalidad no disponible'],
+    ['null', 'Modalidad no disponible'],
+    ['undefined', 'Modalidad no disponible'],
+    [' ADMIN_AUDITED ', 'Cierre administrativo auditado'],
+    ['future_contract_value', 'Modalidad no reconocida'],
+    ['constructor', 'Modalidad no reconocida'],
+    ['__proto__', 'Modalidad no reconocida'],
+    ['toString', 'Modalidad no reconocida'],
+    [{}, 'Modalidad no disponible']
   ])('shows supported closing mode %s without inferring it from the count', (closingMode, label) => {
     render(<CajaHistoryList historial={[{ ...baseSession, closing_mode: closingMode }]} />);
 

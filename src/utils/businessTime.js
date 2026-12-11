@@ -164,6 +164,7 @@ export const formatBusinessInstant = (value, timeZone = null, options = {}, loca
 };
 
 const DATE_ONLY_VALUE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_CALENDAR_DATE_PREFIX_PATTERN = /^(\d{4}-\d{2}-\d{2})(?=$|[Tt\s])/;
 const BUSINESS_INSTANT_FORMATTER_CACHE_LIMIT = 32;
 const BUSINESS_INSTANT_FORMATTER_CACHE = new Map();
 
@@ -174,21 +175,30 @@ const parseCalendarDate = (value) => {
 };
 
 const parseBusinessInstantRecord = (value, now = Date.now()) => {
-  if (value === null || value === undefined || (typeof value === 'string' && !value.trim())) {
+  const normalizedValue = typeof value === 'string' ? value.trim() : value;
+  if (normalizedValue === null || normalizedValue === undefined
+    || (typeof normalizedValue === 'string' && !normalizedValue)) {
     return { status: 'missing', date: null, dateTime: null, dateOnly: false };
   }
 
-  const dateOnly = typeof value === 'string' && DATE_ONLY_VALUE_PATTERN.test(value);
+  const dateOnly = typeof normalizedValue === 'string' && DATE_ONLY_VALUE_PATTERN.test(normalizedValue);
+  const calendarDatePrefix = typeof normalizedValue === 'string'
+    ? ISO_CALENDAR_DATE_PREFIX_PATTERN.exec(normalizedValue)?.[1]
+    : null;
+  if (calendarDatePrefix && !parseCalendarDate(calendarDatePrefix)) {
+    return { status: 'invalid', date: null, dateTime: null, dateOnly };
+  }
+
   const date = dateOnly
-    ? parseCalendarDate(value)
-    : value instanceof Date ? value : new Date(value);
+    ? parseCalendarDate(normalizedValue)
+    : normalizedValue instanceof Date ? normalizedValue : new Date(normalizedValue);
   if (!date || !Number.isFinite(date.getTime())) {
     return { status: 'invalid', date: null, dateTime: null, dateOnly };
   }
 
-  const original = typeof value === 'string' ? value.trim() : null;
+  const original = typeof normalizedValue === 'string' ? normalizedValue : null;
   const dateTime = dateOnly
-    ? value
+    ? normalizedValue
     : value instanceof Date
       ? date.toISOString()
       : typeof original === 'string' && original.includes('T')
