@@ -321,6 +321,8 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     expect(joined).not.toMatch(/ScannerModal/);
     expect(joined).not.toMatch(/PublicStorePage|PublicStoreHomePage|PublicLanzoLandingPage|PublicOrderTrackingPage/);
     expect(inventory.uniqueUrls).not.toContain('build-info.json');
+    expect(inventory.uniqueUrls.some((url) => /^assets\/index\.esm-/.test(url))).toBe(false);
+    expect(inventory.uniqueUrls.some((url) => /^assets\/telegramContact-[^.]+\.js$/.test(url))).toBe(false);
     const botWorkers = inventory.uniqueUrls.filter(url => /bot\.worker-.*\.js$/.test(url));
     expect(botWorkers).toHaveLength(1);
     expect(inventory.uniqueUrls.filter(url => /\.worker-/.test(url))).toEqual(botWorkers);

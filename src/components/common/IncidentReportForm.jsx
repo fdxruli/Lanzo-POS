@@ -15,7 +15,7 @@ import {
   buildTelegramSupportTarget,
   TELEGRAM_CHANNEL_DIRECT_MESSAGES_STATUS,
   TELEGRAM_USERNAME
-} from '../../services/support/telegramContact';
+} from '../../services/support/telegramContactReference';
 import './IncidentReportForm.css';
 
 const REPORT_REFERENCE_PATTERN = /^IR-[A-F0-9]{16}$/;

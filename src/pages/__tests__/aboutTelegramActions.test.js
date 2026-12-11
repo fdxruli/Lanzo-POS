@@ -4,7 +4,7 @@ import {
   resolveAboutContactActions,
   resolveAboutLicenseState
 } from '../aboutTelegramActions';
-import { TELEGRAM_CONTACT_INTENT } from '../../services/support/telegramContact';
+import { TELEGRAM_CONTACT_INTENT } from '../../services/support/telegramContactReference';
 import { createEffectiveLicenseValidationEvidence, getLicenseStatusPresentation } from '../../utils/licenseStatusPresentation';
 
 const activeLicense = (overrides = {}) => ({

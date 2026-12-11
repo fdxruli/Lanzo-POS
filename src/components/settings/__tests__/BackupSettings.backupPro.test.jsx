@@ -71,6 +71,11 @@ vi.mock('../../../services/utils', () => ({
   showConfirmModal: vi.fn()
 }));
 
+vi.mock('../GoogleDriveSettingsPanel', async () => {
+  const { default: GoogleDriveSettings } = await import('../GoogleDriveSettings');
+  return { default: GoogleDriveSettings };
+});
+
 vi.mock('react-hot-toast', () => ({
   default: Object.assign(vi.fn(), {
     success: vi.fn(),
@@ -78,7 +83,10 @@ vi.mock('react-hot-toast', () => ({
   })
 }));
 
-vi.mock('@react-oauth/google', () => ({ useGoogleLogin: () => vi.fn() }));
+vi.mock('@react-oauth/google', () => ({
+  GoogleOAuthProvider: ({ children }) => children,
+  useGoogleLogin: () => vi.fn()
+}));
 
 describe('BackupSettings copy by license mode', () => {
   afterEach(cleanup);

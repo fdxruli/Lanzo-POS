@@ -46,7 +46,7 @@ vi.mock('../../../services/support/supportContact', () => ({
   buildSupportMailtoUrl: ({ to, subject, body }) => `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
 }));
 
-vi.mock('../../../services/support/telegramContact', () => ({
+vi.mock('../../../services/support/telegramContactReference', () => ({
   TELEGRAM_CHANNEL_DIRECT_MESSAGES_STATUS: 'unverified',
   TELEGRAM_USERNAME: 'LanzoPOS_Oficial',
   buildTelegramSupportTarget: () => ({

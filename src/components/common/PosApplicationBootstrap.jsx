@@ -95,7 +95,6 @@ export const runStorageManagerBestEffort = (storageManager) => {
 export const loadPosReadyRuntime = async () => {
   const [
     { default: App },
-    { GoogleOAuthProvider },
     { createBrowserRouter, RouterProvider, useRouteError, useLocation },
     { default: ErrorBoundary },
     { startPosSyncAutoBootstrap },
@@ -111,7 +110,6 @@ export const loadPosReadyRuntime = async () => {
     { getActorCheckoutOwnerships, getPendingActorOperations }
   ] = await Promise.all([
     import('../../App.jsx'),
-    import('@react-oauth/google'),
     import('react-router-dom'),
     import('./ErrorBoundary'),
     import('../../services/sync/posSyncBootstrapAutoCoordinator'),
@@ -182,13 +180,9 @@ export const loadPosReadyRuntime = async () => {
 
   function PosReadyApplication() {
     return (
-      <>
-        <GoogleOAuthProvider clientId={import.meta.env.VITE_GOOGLE_CLIENT_ID || ''}>
-          <ErrorBoundary recoverySurface="application">
-            <RouterProvider router={router} />
-          </ErrorBoundary>
-        </GoogleOAuthProvider>
-      </>
+      <ErrorBoundary recoverySurface="application">
+        <RouterProvider router={router} />
+      </ErrorBoundary>
     );
   }
 

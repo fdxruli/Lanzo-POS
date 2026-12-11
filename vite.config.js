@@ -41,7 +41,7 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/ErrorBoundary-*.{js,css}',
   'assets/IncidentRecoveryPanel-*.{js,css}',
   'assets/IncidentReportForm-*.{js,css}',
-  'assets/telegramContact-*.js',
+  'assets/telegramContactReference-*.js',
   'assets/{big,businessType,ecommerceWholesalePricing,pharmacyComposition}-*.js',
   'assets/IncidentErrorBoundary-*.{js,css}',
   // Shared shell dependencies emitted by Vite's independent QA HTML entry.
@@ -52,7 +52,6 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/recoveryContext-*.js',
   'assets/storageManager-*.js',
   'assets/salesCloudShadowService-*.js',
-  'assets/index.esm-*.js',
   'assets/posSyncBootstrapAutoCoordinator-*.js',
   'assets/customerSyncHandler-*.js',
   'assets/customerCreditSyncHandler-*.js',
@@ -178,6 +177,7 @@ export default defineConfig(() => ({
       compress: { passes: 3 },
       mangle: { toplevel: true },
     },
+    cssMinify: 'lightningcss',
     cssCodeSplit: true,
     chunkSizeWarningLimit: 1000,
 

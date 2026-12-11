@@ -13,7 +13,7 @@ import { useBackupManager } from '../../hooks/useBackupManager';
 import * as googleDriveService from '../../services/googleDriveService';
 import { useAppStore } from '../../store/useAppStore';
 import { showConfirmModal } from '../../services/utils';
-import GoogleDriveSettings from './GoogleDriveSettings';
+import GoogleDriveSettingsPanel from './GoogleDriveSettingsPanel';
 import NoPermission from '../common/NoPermission';
 import DataPortabilitySettings from './DataPortabilitySettings';
 import {
@@ -639,11 +639,11 @@ function LocalBackupSettings({
     }
   };
 
-  const connection = <GoogleDriveSettings mode="connection" disabled={status.busy || restoreActionPending || MANUAL_BACKUP_ACTIVE_PHASES.includes(manualBackupPhase)} />;
+  const connection = <GoogleDriveSettingsPanel mode="connection" disabled={status.busy || restoreActionPending || MANUAL_BACKUP_ACTIVE_PHASES.includes(manualBackupPhase)} />;
   const recovery = isAdmin && (
     <section className="backup-settings-card backup-recovery" aria-label="Recuperar información">
       <CardHeading Icon={RotateCcw} title="Recuperar información" description="Elige una copia, introduce su PIN y revisa los datos antes de restaurar." />
-      <GoogleDriveSettings mode="recovery" disabled={status.busy || MANUAL_BACKUP_ACTIVE_PHASES.includes(manualBackupPhase)}
+      <GoogleDriveSettingsPanel mode="recovery" disabled={status.busy || MANUAL_BACKUP_ACTIVE_PHASES.includes(manualBackupPhase)}
         onBusyChange={onDriveBusyChange} onBackupDownloaded={(file) => clearRestore(file)} />
       <RestoreBackupPanel
           isAdmin={isAdmin}
