@@ -17,9 +17,8 @@ const ADMIN_LOCAL_OFFLINE_GLOB_PATTERNS = Object.freeze([
 const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'index.html',
   'manifest.webmanifest',
-  'pwa-192x192.png',
-  // The 512px install icon remains in the manifest and is fetched online at
-  // install time; it is not part of the offline application startup closure.
+  // Manifest icons remain deploy assets and load during online installation;
+  // they are not part of the offline application startup closure.
   'logIcon.svg',
   'assets/index-*.{js,css}',
   'assets/App-*.{js,css}',
@@ -170,7 +169,15 @@ export default defineConfig(() => ({
 
   build: {
     target: 'esnext',
-    minify: 'esbuild',
+    // Terser keeps the reviewed offline cache under its fixed byte budget as
+    // the statically linked Local POS shell grows; the budget itself stays
+    // unchanged and diagnostics remain present in production output.
+    minify: 'terser',
+    terserOptions: {
+      module: true,
+      compress: { passes: 3 },
+      mangle: { toplevel: true },
+    },
     cssCodeSplit: true,
     chunkSizeWarningLimit: 1000,
 

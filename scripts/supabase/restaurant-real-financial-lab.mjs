@@ -319,6 +319,7 @@ if (process.argv.includes('--loy-reservation-conversion')) {
     ...['ecommerce_reserve_order_item_stock', 'ecommerce_hold_order_reservations_for_fulfillment',
       'ecommerce_revalidate_order_stock_for_fulfillment', 'ecommerce_finalize_order_stock_reservations',
       'ecommerce_require_fulfillment_reservation_trigger'].map(name => definition(holds,name)),
+    definition(holds,'ecommerce_expire_abandoned_stock_reservations'),
     definition(holds,'ecommerce_order_pos_snapshot_v1'),
     definition(conversion,'ecommerce_ensure_pos_preparing_fulfillment_v1'),
     definition(singleAuthorization,'ecommerce_admin_claim_pos_draft_authorized_v1'),

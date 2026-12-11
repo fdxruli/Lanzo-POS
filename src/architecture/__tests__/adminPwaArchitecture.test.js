@@ -234,13 +234,19 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
   });
 
   itWithAdminBuild('keeps the reviewed administrative offline precache within the legacy production envelope', async () => {
-    const inventory = await precacheInventory();
+    const [inventory, manifestSource] = await Promise.all([
+      precacheInventory(),
+      readProjectFile('dist/manifest.webmanifest'),
+    ]);
     const bytes = inventory.files.reduce((total, file) => total + file.bytes, 0);
     const javascriptCount = inventory.files.filter((file) => file.extension === '.js').length;
+    const manifest = JSON.parse(manifestSource);
 
     expect(bytes).toBeLessThanOrEqual(MAX_ADMIN_PRECACHE_BYTES);
     expect(javascriptCount).toBeLessThanOrEqual(MAX_ADMIN_OFFLINE_JAVASCRIPT);
     expect(inventory.urls).toHaveLength(inventory.uniqueUrls.length);
+    expect(manifest.icons.some((icon) => icon.src === '/pwa-192x192.png')).toBe(true);
+    expect(inventory.uniqueUrls).not.toContain('pwa-192x192.png');
   });
 
   itWithAdminBuild('precaches the emitted Supabase chunk variants within the existing per-file limit and excludes incident-lab assets', async () => {
