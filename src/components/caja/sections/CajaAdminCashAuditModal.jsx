@@ -6,7 +6,7 @@ import { generateIdempotencyKey } from '../../../services/sync/idempotency';
 import { isCanonicalCashStation } from '../../../services/cash/cashStation';
 import { getCashSessionAge, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { getOpeningDeviceLabel } from '../../../services/cash/cashDeviceLabel';
-import { formatBusinessInstant } from '../../../utils/businessTime';
+import BusinessInstantValue from '../BusinessInstantValue';
 import CashDenominationCounter from '../modals/CashDenominationCounter';
 import { getCashMovementPresentation } from './cashMovementPresentation';
 
@@ -20,14 +20,24 @@ const REASONS = [
 ];
 
 const formatMoney = (amount) => formatCurrencyMXN(Money.toNumber(amount ?? 0), 'Dato no disponible');
-const date = (value, timeZone) => {
-  if (value === null || value === undefined || value === '') return 'Fecha no disponible';
-  if (!Number.isFinite(Date.parse(value))) return 'Fecha inválida';
-  return formatBusinessInstant(value, timeZone) || 'Fecha inválida';
-};
+const date = (value, timeZone) => (
+  <BusinessInstantValue
+    value={value}
+    timeZone={timeZone}
+    missingText="Fecha no disponible"
+    invalidText="Fecha inválida"
+    futureText="Fecha futura"
+  />
+);
 const openingDate = (value, timeZone) => {
   const age = getCashSessionAge(value);
-  return age.level === 'unknown' ? age.label : date(value, timeZone);
+  return age.level === 'unknown' ? <BusinessInstantValue
+    value={value}
+    timeZone={timeZone}
+    missingText="Fecha de apertura no disponible"
+    invalidText="Fecha de apertura inválida"
+    futureText="Fecha de apertura inconsistente"
+  /> : date(value, timeZone);
 };
 const age = (value) => {
   const sessionAge = getCashSessionAge(value);

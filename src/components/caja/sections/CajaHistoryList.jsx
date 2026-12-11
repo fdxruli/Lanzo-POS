@@ -11,7 +11,8 @@ import {
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
-import { formatBusinessInstant } from '../../../utils/businessTime';
+import BusinessInstantValue from '../BusinessInstantValue';
+import { getCashClosingModeLabel } from './cashClosingPresentation';
 import { getCashStatusLabel } from './cashStatusLabel';
 
 const HISTORY_PREFERENCE_KEY = 'lanzo:caja-history-source:v1';
@@ -132,7 +133,7 @@ const CajaHistoryList = ({
     setCloudIncomplete(false);
     setCloudUnavailable(false);
     setPaginaActual(1);
-    setHistoryMessage('Consultando historial Cloud…');
+    setHistoryMessage('');
     if (persistPreference) {
       setPreferCloud(true);
       writeCloudPreference(requestScopeHash);
@@ -148,9 +149,6 @@ const CajaHistoryList = ({
       const incomplete = Boolean(response.syncDeferred || response.omittedCount);
       setCloudIncomplete(incomplete);
       setHistoryMessage([
-        incomplete
-          ? 'Consulta Cloud parcial; su cobertura no está completa al momento de la lectura.'
-          : 'Consulta Cloud completa y vigente al momento de la lectura.',
         response.syncDeferred ? 'Existen cambios todavía pendientes de sincronización.' : '',
         response.omittedCount ? `${response.omittedCount} sesiones sin identidad financiera verificable no se muestran.` : ''
       ].filter(Boolean).join(' '));
@@ -160,10 +158,10 @@ const CajaHistoryList = ({
       setCloudHistoryScopeHash(null);
       setCloudIncomplete(false);
       setCloudUnavailable(true);
-      setHistoryMessage([
-        'Cloud no disponible. Se muestra la vista local, que puede estar incompleta.',
-        error?.message || ''
-      ].filter(Boolean).join(' '));
+      const detail = String(error?.message || '').trim();
+      setHistoryMessage(detail && !/^(cloud no disponible|no se pudo consultar el historial cloud)/i.test(detail)
+        ? `Detalle de consulta: ${detail}`
+        : '');
     } finally {
       if (requestSequence === requestSequenceRef.current) {
         loadingCloudRef.current = false;
@@ -203,26 +201,33 @@ const CajaHistoryList = ({
     setPreferCloud(false);
     setPaginaActual(1);
     clearCloudPreference(preferenceScopeHash);
-    setHistoryMessage('Vista local de los cortes disponibles.');
+    setHistoryMessage('');
   };
 
+  const historyStatusLabel = scopedCloudHistory !== null
+    ? cloudIncomplete
+      ? 'Consulta Cloud parcial; su cobertura no está completa al momento de la lectura.'
+      : 'Consulta Cloud completa y vigente al momento de la lectura.'
+    : isReadOnly
+      ? 'Cloud no disponible para esta sesión. Se muestra la vista local, que puede estar incompleta.'
+      : isLoadingCurrentCloudHistory
+        ? 'Consulta Cloud en curso. Se muestra la vista local mientras llega la respuesta.'
+        : cloudUnavailable
+          ? 'Cloud no disponible. Se muestra la vista local, que puede estar incompleta.'
+          : preferCloud
+            ? 'Preferencia Cloud activa; la vista local se muestra mientras Cloud no confirma los datos.'
+            : 'Vista local de los cortes disponibles (puede estar incompleta).';
+  const historyNoticeClass = scopedCloudHistory !== null && !cloudIncomplete
+    ? 'cash-opening-notice'
+    : 'cash-opening-notice cash-opening-notice--warning';
+
   const historyControls = isCloudCash && (
-    <div className="cash-opening-notice">
+    <div className={historyNoticeClass}>
       <div>
-        <p>{scopedCloudHistory !== null
-          ? cloudIncomplete
-            ? 'Consulta Cloud parcial; su cobertura no está completa al momento de la lectura.'
-            : 'Consulta Cloud completa y vigente al momento de la lectura.'
-          : isReadOnly
-            ? 'Cloud no disponible para esta sesión. Se muestra la vista local, que puede estar incompleta.'
-            : isLoadingCurrentCloudHistory
-              ? 'Consulta Cloud en curso. Se muestra la vista local mientras llega la respuesta.'
-              : cloudUnavailable
-                ? 'Cloud no disponible. Se muestra la vista local, que puede estar incompleta.'
-                : preferCloud
-                  ? 'Preferencia Cloud activa; la vista local se muestra mientras Cloud no confirma los datos.'
-                  : 'Vista local de los cortes disponibles (puede estar incompleta).'}</p>
-        {historyMessage && <p role="status">{historyMessage}</p>}
+        <div className="cash-history-status" role="status" aria-live="polite" aria-atomic="true">
+          <p>{historyStatusLabel}</p>
+          {historyMessage && <p className="cash-history-status__detail">{historyMessage}</p>}
+        </div>
         <div className="cash-history-controls">
           {readCashHistory && (
             <button type="button" className="ui-button ui-button--secondary ui-button--sm" onClick={() => loadCloudHistory()} disabled={isLoadingCurrentCloudHistory || isReadOnly}>
@@ -260,6 +265,7 @@ const CajaHistoryList = ({
       const openingCounted = c.monto_conteo_inicial ?? c.opening_counted_amount;
       const openingSuggested = c.monto_fondo_sugerido ?? c.opening_suggested_amount;
       const nextShiftFund = c.monto_fondo_siguiente_turno ?? c.next_shift_fund;
+      const closingModeValue = c.closingMode ?? c.closing_mode;
       const staffUserId = c.staffUserId || c.staff_user_id || null;
       const responsible = c.responsable_apertura
         || c.responsibleName
@@ -269,8 +275,6 @@ const CajaHistoryList = ({
         || 'Responsable no asignado';
       const openedAt = c.fecha_apertura || c.opened_at || null;
       const closedAt = c.fecha_cierre || c.closed_at || null;
-      const opened = openedAt ? new Date(openedAt) : null;
-      const closed = closedAt ? new Date(closedAt) : null;
       const isCloudSession = Boolean(c.cloudCash || isCloudCash);
       const isStaffSession = Boolean(
         c.deviceRole === 'staff'
@@ -300,24 +304,9 @@ const CajaHistoryList = ({
 
       return {
         id: c.id,
-        cierrePrincipal: closed && !Number.isNaN(closed.getTime())
-          ? formatBusinessInstant(closed, businessTimezone, {
-            year: 'numeric', month: '2-digit', day: '2-digit',
-            hour: '2-digit', minute: '2-digit', second: '2-digit'
-          })
-          : 'Fecha de cierre no disponible',
-        aperturaDetalle: opened && !Number.isNaN(opened.getTime())
-          ? formatBusinessInstant(opened, businessTimezone, {
-            year: 'numeric', month: '2-digit', day: '2-digit',
-            hour: '2-digit', minute: '2-digit', second: '2-digit'
-          })
-          : 'Fecha de apertura no disponible',
-        cierreDetalle: closed && !Number.isNaN(closed.getTime())
-          ? formatBusinessInstant(closed, businessTimezone, {
-            year: 'numeric', month: '2-digit', day: '2-digit',
-            hour: '2-digit', minute: '2-digit', second: '2-digit'
-          })
-          : 'Fecha de cierre no disponible',
+        openedAt,
+        closedAt,
+        closingModeLabel: getCashClosingModeLabel(closingModeValue),
         estado: c.estado || c.status || 'cerrada',
         station: getCashSessionStationLabel(c),
         responsible,
@@ -357,7 +346,7 @@ const CajaHistoryList = ({
         comentarios: c.comentarios_auditoria || c.audit_comments || ''
       };
     });
-  }, [historialOrdenado, paginaActual, itemsPerPage, isCloudCash, businessTimezone]);
+  }, [historialOrdenado, paginaActual, itemsPerPage, isCloudCash]);
 
   const totalPaginas = Math.ceil(historialOrdenado.length / itemsPerPage);
 
@@ -405,7 +394,7 @@ const CajaHistoryList = ({
             </span>
             <div className="history-content">
               <div className="movement-header">
-                <strong className="movement-title">Cierre: {c.cierrePrincipal}</strong>
+                <strong className="movement-title">Cierre: <BusinessInstantValue value={c.closedAt} timeZone={businessTimezone} missingText="Fecha de cierre no disponible" invalidText="Fecha de cierre inválida" futureText="Fecha de cierre futura" /></strong>
                 <span className={`ui-badge ${c.isCuadrada ? 'ui-badge--success' : !c.hasDeterminedDifference ? 'ui-badge--neutral' : 'ui-badge--danger'} status-badge ${c.isCuadrada ? 'success' : !c.hasDeterminedDifference ? 'neutral' : 'error'}`}>
                   {c.statusLabel}
                 </span>
@@ -415,14 +404,15 @@ const CajaHistoryList = ({
                 <span>Estado: {getCashStatusLabel(c.estado)}</span>
                 <span>Efectivo contado: {c.cierre}</span>
                 <span className={`history-difference ${c.difTone}`}>Diferencia: {c.dif}</span>
-                <span><UserRound size={12} aria-hidden="true" /> {c.responsible}</span>
+                <span className="history-responsible"><UserRound size={12} aria-hidden="true" /> <small>Responsable de apertura</small><strong>{c.responsible}</strong></span>
                 <span>{c.actor}</span>
               </div>
               <details className="history-technical-details">
                   <summary>Detalles</summary>
                   <div className="history-technical-meta">
-                    <span>Abierta: {c.aperturaDetalle}</span>
-                    <span>Cerrada: {c.cierreDetalle}</span>
+                    <span><small>Modalidad del cierre</small><strong>{c.closingModeLabel}</strong></span>
+                    <span><small>Fecha y hora de apertura</small><strong><BusinessInstantValue value={c.openedAt} timeZone={businessTimezone} missingText="Fecha de apertura no disponible" invalidText="Fecha de apertura inválida" futureText="Fecha de apertura futura" /></strong></span>
+                    <span><small>Fecha y hora de cierre</small><strong><BusinessInstantValue value={c.closedAt} timeZone={businessTimezone} missingText="Fecha de cierre no disponible" invalidText="Fecha de cierre inválida" futureText="Fecha de cierre futura" /></strong></span>
                     <span>Fondo inicial: {c.fondoInicial !== null && c.fondoInicial !== undefined ? formatCurrencyMXN(Money.toNumber(c.fondoInicial), 'Dato no disponible') : 'Dato no disponible'}</span>
                     <span>Contado al abrir: {c.aperturaContada !== null && c.aperturaContada !== undefined ? formatCurrencyMXN(Money.toNumber(c.aperturaContada), 'Dato no disponible') : 'Dato no disponible'}</span>
                     <span>Fondo de referencia al abrir: {c.aperturaSugerida !== null && c.aperturaSugerida !== undefined ? formatCurrencyMXN(Money.toNumber(c.aperturaSugerida), 'Dato no disponible') : 'Dato no disponible'}</span>

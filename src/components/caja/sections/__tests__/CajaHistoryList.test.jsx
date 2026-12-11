@@ -42,9 +42,13 @@ describe('CajaHistoryList', () => {
     const readCashHistory = vi.fn().mockResolvedValue({ success: true, cashSessions: rows });
     render(<CajaHistoryList historial={rows.slice(0, 50)} isCloudCash readCashHistory={readCashHistory} />);
     expect(screen.getByText(/vista local de los cortes/i)).toBeVisible();
+    expect(screen.getByRole('status').closest('.cash-opening-notice')).toHaveClass('cash-opening-notice--warning');
     expect(screen.getByText('Responsable 49')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
-    await screen.findByRole('status').then((status) => expect(status).toHaveTextContent('Consulta Cloud completa y vigente al momento de la lectura.'));
+    const cloudStatus = await screen.findByRole('status');
+    expect(cloudStatus).toHaveTextContent('Consulta Cloud completa y vigente al momento de la lectura.');
+    expect(cloudStatus.textContent.match(/Consulta Cloud completa y vigente al momento de la lectura\./g)).toHaveLength(1);
+    expect(cloudStatus.closest('.cash-opening-notice')).not.toHaveClass('cash-opening-notice--warning');
     for (let index = 0; index < 10; index += 1) {
       fireEvent.click(screen.getByRole('button', { name: 'Página siguiente' }));
     }
@@ -88,7 +92,7 @@ describe('CajaHistoryList', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Cloud no disponible. Se muestra la vista local');
     expect(screen.getByText('Corte local')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Ver vista local' }));
-    expect(screen.getByRole('status')).toHaveTextContent('Vista local de los cortes disponibles.');
+    expect(screen.getByRole('status')).toHaveTextContent('Vista local de los cortes disponibles (puede estar incompleta).');
   });
 
   it('keeps partial-coverage messaging on a successful Cloud read', async () => {
@@ -98,8 +102,11 @@ describe('CajaHistoryList', () => {
     render(<CajaHistoryList historial={[]} isCloudCash readCashHistory={readCashHistory} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
-    expect(await screen.findByRole('status')).toHaveTextContent('Consulta Cloud parcial');
-    expect(screen.getByRole('status')).toHaveTextContent('2 sesiones sin identidad financiera verificable no se muestran.');
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('Consulta Cloud parcial');
+    expect(status.textContent.match(/Consulta Cloud parcial/g)).toHaveLength(1);
+    expect(status).toHaveTextContent('2 sesiones sin identidad financiera verificable no se muestran.');
+    expect(status.closest('.cash-opening-notice')).toHaveClass('cash-opening-notice--warning');
   });
 
   it('does not let a late Cloud response replace history after the actor scope changes', async () => {
@@ -192,6 +199,52 @@ describe('CajaHistoryList', () => {
     const difference = screen.getByText('Diferencia: Caja cuadrada · $0.00');
     expect(difference).toHaveClass('history-difference', 'neutral');
     expect(difference).not.toHaveClass('positive', 'negative');
+  });
+
+  it.each([
+    ['normal', 'Cierre ordinario'],
+    ['admin_audited', 'Cierre administrativo auditado'],
+    ['admin_unverified', 'Cierre administrativo sin conteo'],
+    [null, 'Modalidad no disponible'],
+    ['future_contract_value', 'Modalidad no reconocida']
+  ])('shows supported closing mode %s without inferring it from the count', (closingMode, label) => {
+    render(<CajaHistoryList historial={[{ ...baseSession, closing_mode: closingMode }]} />);
+
+    fireEvent.click(screen.getByText('Detalles'));
+    expect(screen.getByText(label)).toBeVisible();
+  });
+
+  it('keeps an explicitly counted zero visible when the closing mode is unknown', () => {
+    render(<CajaHistoryList historial={[{
+      ...baseSession,
+      closing_mode: 'future_contract_value',
+      monto_cierre: '0',
+      diferencia: '0'
+    }]} />);
+
+    fireEvent.click(screen.getByText('Detalles'));
+    expect(screen.getByText('Modalidad no reconocida')).toBeVisible();
+    expect(screen.getByText('Efectivo contado: $0.00')).toBeVisible();
+    expect(screen.getByText('Diferencia: Caja cuadrada · $0.00')).toBeVisible();
+  });
+
+  it('shows historical opening and closing timestamps in the business timezone and preserves date-only values', () => {
+    render(<CajaHistoryList historial={[{
+      ...baseSession,
+      fecha_apertura: '2026-12-08T21:58:04.000Z',
+      fecha_cierre: '2026-12-09',
+      monto_cierre: '10',
+      diferencia: '0'
+    }]} businessTimezone="America/Merida" />);
+
+    const closeInstant = document.querySelector('.movement-title time');
+    expect(closeInstant).toHaveTextContent('09/12/2026');
+    expect(closeInstant).toHaveAttribute('datetime', '2026-12-09');
+    fireEvent.click(screen.getByText('Detalles'));
+    const times = [...document.querySelectorAll('.history-technical-meta time')];
+    expect(times.map((time) => time.textContent)).toEqual(['08/12/2026, 15:58:04', '09/12/2026']);
+    expect(times[0]).toHaveAttribute('datetime', '2026-12-08T21:58:04.000Z');
+    expect(times[1]).toHaveAttribute('datetime', '2026-12-09');
   });
 
   it('keeps opening confirmation and next-shift fund separate in the session detail', () => {

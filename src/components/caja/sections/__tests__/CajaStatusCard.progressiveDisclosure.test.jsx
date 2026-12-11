@@ -33,6 +33,22 @@ import CajaStatusCard from '../CajaStatusCard';
 afterEach(cleanup);
 
 describe('CajaStatusCard progressive disclosure', () => {
+  it('renders the complete opening instant in the business timezone', () => {
+    render(
+      <CajaStatusCard
+        cajaActual={{ id: 'cash-time', monto_inicial: '100', fecha_apertura: '2026-12-08T21:58:04.000Z' }}
+        totalesTurno={{ ventasContado: '0', abonosFiado: '0' }}
+        porcentajeLiquidez={0}
+        businessTimezone="America/Merida"
+        CAJA_CONFIG={{ MAX_CASH_THRESHOLD: 50000 }}
+      />
+    );
+
+    const time = screen.getByText('08/12/2026, 15:58:04', { selector: 'time' });
+    expect(time).toHaveAttribute('datetime', '2026-12-08T21:58:04.000Z');
+    expect(screen.getByText(/Fecha y hora de apertura:/)).toBeVisible();
+  });
+
   it('keeps the hero and integrity warning visible while detailed metrics stay collapsed', () => {
     const onEditarFondoInicial = vi.fn();
     render(

@@ -9,7 +9,7 @@ import {
 } from '../../../services/cash/businessCashSummary';
 import { getCashSessionAttentionDomId } from '../../../services/cash/cashSessionAgeAttention';
 import { areCashStationsEquivalent, isCanonicalCashStation, isLocalStationKey } from '../../../services/cash/cashStation';
-import { formatBusinessInstant } from '../../../utils/businessTime';
+import BusinessInstantValue from '../BusinessInstantValue';
 
 const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value || 0), 'Dato no disponible');
 
@@ -25,14 +25,15 @@ const getResponsibleName = (session = {}) => (
 const getOpenedAt = (session = {}) => session.opened_at || session.fecha_apertura;
 
 const formatOpenedAt = (value, timeZone) => {
-  if (value === null || value === undefined || value === '') return 'Fecha de apertura no disponible';
-  const openedAt = Date.parse(value);
-  if (!Number.isFinite(openedAt)) return 'Fecha de apertura inválida';
-  if (openedAt > Date.now()) return 'Fecha de apertura inconsistente';
-  const formatted = formatBusinessInstant(value, timeZone);
-  return !formatted
-    ? 'Fecha de apertura inválida'
-    : formatted;
+  return (
+    <BusinessInstantValue
+      value={value}
+      timeZone={timeZone}
+      missingText="Fecha de apertura no disponible"
+      invalidText="Fecha de apertura inválida"
+      futureText="Fecha de apertura inconsistente"
+    />
+  );
 };
 
 const getExpectedCash = (session = {}) => (
@@ -60,7 +61,7 @@ const CashSessionCard = ({
   isCurrentSession = false
 }) => {
   const age = getCashSessionAge(getOpenedAt(session));
-  const type = isStaffCashSession(session) ? 'Staff' : 'Admin';
+  const type = isStaffCashSession(session) ? 'Staff' : 'Administrador';
   const sessionId = getSessionId(session);
   const isAttentionTarget = Boolean(attentionSessionId && String(sessionId) === String(attentionSessionId));
   const needsReview = age.level === 'important' || age.level === 'review';
@@ -83,16 +84,30 @@ const CashSessionCard = ({
         isAttentionTarget ? 'business-cash-session--attention-target' : ''
       ].filter(Boolean).join(' ')}
     >
-      <div>
+      <div className="business-cash-session-identity">
         <strong>{stationRelationship}</strong>
-        <span className="business-cash-session-meta">{getCashSessionStationLabel(session)}</span>
-        <span className="business-cash-session-meta"><UserRound size={13} aria-hidden="true" />{type}</span>
-        <span className="business-cash-session-meta">Responsable: {getResponsibleName(session)}</span>
-        <span className="business-cash-session-meta">Abierta: {formatOpenedAt(getOpenedAt(session), businessTimezone)}</span>
+        <dl className="business-cash-session-details">
+          <div>
+            <dt>Estación</dt>
+            <dd>{getCashSessionStationLabel(session)}</dd>
+          </div>
+          <div>
+            <dt>Tipo de actor</dt>
+            <dd><UserRound size={13} aria-hidden="true" />{type}</dd>
+          </div>
+          <div>
+            <dt>Responsable</dt>
+            <dd>{getResponsibleName(session)}</dd>
+          </div>
+          <div>
+            <dt>Fecha y hora de apertura</dt>
+            <dd>{formatOpenedAt(getOpenedAt(session), businessTimezone)}</dd>
+          </div>
+        </dl>
       </div>
       <div className="business-cash-session-value">
         <strong>{formatMoney(getExpectedCash(session))}</strong>
-        <span>Efectivo esperado</span>
+        <span className="business-cash-session-value__label">Efectivo esperado</span>
         <span>Estado: Abierta</span>
         <span className={['business-cash-age', `business-cash-age--${age.level}`].join(' ')} title={age.detail || age.label}>
           {age.level !== 'normal' && <AlertTriangle size={13} aria-hidden="true" />}

@@ -10,6 +10,7 @@
   flex-wrap: wrap;
   gap: 0.45rem;
   min-width: 0;
+  width: 100%;
   margin: 0;
   padding: 0;
   border: 0;
@@ -18,7 +19,7 @@
 .cash-count__mode legend {
   width: 100%;
   margin-bottom: 0.4rem;
-  color: var(--text-light);
+  color: var(--ui-text-muted, var(--text-light));
   font-size: 0.76rem;
   font-weight: 750;
 }
@@ -29,13 +30,14 @@
   gap: 0.45rem;
   min-height: 42px;
   padding: 0.45rem 0.7rem;
-  color: var(--text-dark);
+  color: var(--ui-text-strong, var(--text-dark));
   background: var(--light-background);
   border: 1px solid var(--border-color);
   border-radius: 999px;
   font-size: 0.78rem;
   font-weight: 700;
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 
 .cash-count__mode-option.is-active {
@@ -45,13 +47,15 @@
 }
 
 .cash-count__mode-option input {
+  flex: 0 0 auto;
   width: 1rem;
   height: 1rem;
   margin: 0;
   accent-color: var(--primary-color);
 }
 
-.cash-count__mode-option:focus-within {
+.cash-count__mode-option:focus-within,
+.cash-count__mode-option:focus-visible {
   outline: 3px solid color-mix(in srgb, var(--ui-focus-color) 28%, transparent);
   outline-offset: 2px;
 }
@@ -63,7 +67,7 @@
 }
 
 .cash-count__manual > label {
-  color: var(--text-dark);
+  color: var(--ui-text-strong, var(--text-dark));
   font-size: 0.78rem;
   font-weight: 800;
 }
@@ -86,6 +90,7 @@
 }
 
 .cash-count__manual-input > span {
+  flex: 0 0 auto;
   font-size: 1.05rem;
   font-weight: 850;
 }
@@ -155,8 +160,8 @@
 
 .cash-count__denomination > label {
   min-height: 1.8em;
-  color: var(--text-dark);
-  font-size: 0.69rem;
+  color: var(--ui-text-strong, var(--text-dark));
+  font-size: 0.75rem;
   font-weight: 750;
   line-height: 1.25;
   overflow-wrap: anywhere;
@@ -172,8 +177,8 @@
 .cash-count__quantity input {
   width: 100%;
   min-width: 0;
-  min-height: 40px;
-  padding: 0.4rem;
+  min-height: 44px;
+  padding: 0.55rem 0.4rem;
   color: var(--text-dark);
   background: var(--card-background-color);
   border: 1px solid var(--border-color);
@@ -190,13 +195,13 @@
 }
 
 .cash-count__quantity > span {
-  color: var(--text-light);
-  font-size: 0.62rem;
+  color: var(--ui-text-muted, var(--text-light));
+  font-size: 0.68rem;
 }
 
 .cash-count__denomination small {
-  color: var(--text-light);
-  font-size: 0.64rem;
+  color: var(--ui-text-muted, var(--text-light));
+  font-size: 0.69rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -237,6 +242,7 @@
 .cash-count__result {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
   gap: 0.5rem;
   padding: 0.75rem;
   background: color-mix(in srgb, var(--primary-color) 8%, var(--card-background-color));
@@ -276,6 +282,7 @@
   align-content: center;
   gap: 0.25rem;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .cash-count__result > div + div {
@@ -284,7 +291,7 @@
 }
 
 .cash-count__result span {
-  color: var(--text-light);
+  color: var(--ui-text-muted, var(--text-light));
   font-size: 0.67rem;
   font-weight: 700;
 }
@@ -297,7 +304,7 @@
 
 .cash-count__hint {
   margin: -0.35rem 0 0;
-  color: var(--text-light);
+  color: var(--ui-text-muted, var(--text-light));
   font-size: 0.7rem;
   line-height: 1.4;
 }

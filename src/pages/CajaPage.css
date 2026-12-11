@@ -342,49 +342,50 @@
   justify-content: space-between;
   gap: 1rem;
   margin-bottom: 0.45rem;
-  color: rgba(255, 255, 255, 0.72);
-  font-size: 0.72rem;
+  color: var(--ui-text-muted);
+  font-size: 0.78rem;
 }
 
 .caja-grid .liquidity-value.safe {
-  color: #70f0cb;
+  color: var(--ui-text-success);
 }
 
 .caja-grid .liquidity-value.warning {
-  color: #ffd56a;
+  color: var(--ui-text-warning);
 }
 
 .caja-grid .liquidity-value.danger {
-  color: #ff91a4;
+  color: var(--ui-text-danger);
 }
 
 .caja-grid .liquidity-bar {
   height: 0.5rem;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.13);
+  background: var(--ui-bg-muted);
   border-radius: 999px;
 }
 
 .caja-grid .liquidity-fill {
   width: var(--liquidity-width, 0%);
   height: 100%;
-  background: #4ce0b7;
+  background: var(--ui-text-success);
   border-radius: inherit;
   transition: width 300ms ease, background-color 300ms ease;
 }
 
 .caja-grid .liquidity-fill.warning {
-  background: var(--warning-color);
+  background: var(--ui-text-warning);
 }
 
 .caja-grid .liquidity-fill.danger {
-  background: var(--error-color);
+  background: var(--ui-text-danger);
 }
 
 .caja-grid .liquidity-limit {
   margin: 0.4rem 0 0;
-  color: rgba(255, 255, 255, 0.5);
-  font-size: 0.66rem;
+  color: var(--ui-text-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
 }
 
 /* Cash metrics */
@@ -1364,19 +1365,18 @@
 .caja-grid .business-cash-components span { grid-template-columns: minmax(0, 1fr) auto; align-items: center; text-transform: none; }
 .caja-grid .business-cash-list { display: grid; gap: 0.55rem; }
 .caja-grid .business-cash-list h3 { margin: 0; color: var(--text-dark); font-size: 0.9rem; }
-.caja-grid .business-cash-session { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.75rem 0; border-top: 1px solid var(--border-color); }
+.caja-grid .business-cash-session { gap: 0.75rem; padding: 0.75rem 0; border-top: 1px solid var(--border-color); }
 .caja-grid .business-cash-session--needs-review { padding-inline: 0.65rem; border-inline-start: 3px solid var(--ui-border-warning, var(--error-color)); border-radius: 8px; background: var(--ui-bg-warning-soft, var(--light-background)); }
 .caja-grid .business-cash-session--review { border-inline-start-color: var(--ui-border-danger, var(--error-color)); }
 .caja-grid .business-cash-session--attention-target { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .caja-grid .business-cash-session--attention-target:focus { outline: 3px solid var(--primary-color); }
 .caja-grid .business-cash-session > div { display: grid; gap: 0.25rem; min-width: 0; }
 .caja-grid .business-cash-session > div > strong { color: var(--text-dark); overflow-wrap: anywhere; }
-.caja-grid .business-cash-session-meta, .caja-grid .business-cash-age { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--text-light); font-size: 0.72rem; }
-.caja-grid .business-cash-session-value { text-align: right; align-items: end; flex: 0 0 auto; }
+.caja-grid .business-cash-age { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--text-light); font-size: 0.72rem; }
+.caja-grid .business-cash-session-value { text-align: right; }
 .caja-grid .business-cash-age--warning { color: var(--ui-text-warning); }
 .caja-grid .business-cash-age--important, .caja-grid .business-cash-age--review { color: var(--ui-text-danger); font-weight: 700; }
 .caja-grid .business-cash-empty { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; color: var(--text-light); font-size: 0.8rem; }
-.caja-grid .business-cash-session { grid-template-columns: minmax(0, 1fr) auto auto; }
 .caja-grid .business-cash-review { min-height: 36px; padding: 0.45rem 0.7rem; border: 1px solid var(--primary-color); border-radius: 7px; color: var(--primary-color); background: transparent; font-weight: 700; cursor: pointer; }
 .caja-grid .business-cash-review:disabled { opacity: .55; cursor: not-allowed; }
 .caja-grid .caja-session-age-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem; padding: .75rem; border: 1px solid var(--ui-border-warning, var(--border-color)); border-radius: 10px; background: var(--ui-bg-warning-soft, var(--light-background)); color: var(--text-dark); }
@@ -1562,7 +1562,6 @@
     flex-direction: column;
   }
   .admin-cash-audit-summary, .admin-cash-audit-totals { grid-template-columns: 1fr; }
-  .caja-grid .business-cash-session { grid-template-columns: 1fr auto; }
   .caja-grid .business-cash-review { grid-column: 1 / -1; }
 }
 
