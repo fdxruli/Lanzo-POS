@@ -876,8 +876,19 @@ try {
       assert.equal(restoredReviewRead.response?.protected, true);
       assert.equal(restoredReviewRead.response?.generation, historicalAfterProtection.generation);
 
+      const reviewedOrders = await readUiEvidence();
+      const independentPlaceholders = reviewedOrders.activeOrders.filter(order => (
+        order.isEmptyPlaceholder && order.ecommerceOrderId == null
+      ));
+      assert.equal(independentPlaceholders.length, 1,
+        'reviewing the parked order leaves exactly one independent commercial cart available');
+      const independentPlaceholder = independentPlaceholders[0];
+      await page.evaluate(id => globalThis.loyR3POS.switchOrder(id), independentPlaceholder.id);
+      await waitFor(async () => (await readUiEvidence()).activeOrder?.id === independentPlaceholder.id,
+        'operator returns from the historical review to the independent commercial cart');
       const cartAfterProtection = await readUiEvidence();
-      assert.ok(cartAfterProtection.activeOrder.id.startsWith('sal_'));
+      assert.equal(cartAfterProtection.activeOrder.id, independentPlaceholder.id);
+      assert.notEqual(cartAfterProtection.activeOrder.origin, 'ecommerce');
       assert.equal(cartAfterProtection.activeOrder.ecommerceOrderId ?? null, null);
       assert.equal(cartAfterProtection.activeOrder.items.length, 0);
       assert.equal(cartAfterProtection.commercialOrderCount, 0,
