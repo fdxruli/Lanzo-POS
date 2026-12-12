@@ -38,12 +38,13 @@ const uuid = (value) => `${sqlQuote(value)}::uuid`;
 const jsonb = (value) => `${sqlQuote(JSON.stringify(value))}::jsonb`;
 const textArray = (value = []) => `ARRAY[${value.map(sqlQuote).join(',')}]::text[]`;
 const fixtureSql = resolve(root, 'supabase/tests/fixtures/loy-r3/ecommerce-pos-orders.sql');
+let candidateFenceInstalled = false;
 if (cloudAuthorityOnly) {
   // Run against the exact candidate migration when CI built this fixture after
   // the PostgreSQL acceptance. Standalone historical reproductions still apply
   // the installed fencing migration before seeding synthetic orders.
   assert.equal(psql(['-c', 'select current_database()']), 'pos_ecom_cloud_browser');
-  const candidateFenceInstalled = psql(['-c',
+  candidateFenceInstalled = psql(['-c',
     "select to_regclass('private.pos_ecom_conversion_cancel_tx_v1') is not null"]) === 't';
   if (!candidateFenceInstalled) {
     execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f',
@@ -59,7 +60,10 @@ const storeInboxFunctionMigration = resolve(root,
   'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql');
 const storeInboxGrantMigration = resolve(root,
   'supabase/migrations/20260910212349_ecommerce_phase3_admin_inbox_anon_rpc_grants_r1.sql');
-for (const migration of [storeInboxFunctionMigration, storeInboxGrantMigration]) {
+const storeInboxMigrations = candidateFenceInstalled
+  ? [storeInboxGrantMigration]
+  : [storeInboxFunctionMigration, storeInboxGrantMigration];
+for (const migration of storeInboxMigrations) {
   execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', migration], {
     encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
   });
