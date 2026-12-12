@@ -922,7 +922,8 @@ try {
         'reviewing the parked order leaves exactly one independent commercial cart available');
       const independentPlaceholder = independentPlaceholders[0];
       const navigationEffectsBefore = historicalEffects();
-      const navigationWriterCallsBefore = callsFor('pos_execute_financial_operation_v1').length;
+      const navigationWriterCallsBefore = ['pos_execute_financial_operation_v1', 'pos_execute_financial_operation_v2']
+        .map(name => callsFor(name).length);
       const navigationBeginCallsBefore = callsFor('ecommerce_begin_pos_conversion').length;
       const navigationReviewBefore = await page.evaluate(draftId => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
       await page.locator('.floating-pos-bar .cart-btn').click();
@@ -945,7 +946,8 @@ try {
         'navigation preserves the durable protected review');
       assert.deepEqual(historicalEffects(), navigationEffectsBefore,
         'navigation creates no sale, payment, cash, inventory, FIN01 or reservation effects');
-      assert.equal(callsFor('pos_execute_financial_operation_v1').length, navigationWriterCallsBefore);
+      assert.deepEqual(['pos_execute_financial_operation_v1', 'pos_execute_financial_operation_v2']
+        .map(name => callsFor(name).length), navigationWriterCallsBefore);
       assert.equal(callsFor('ecommerce_begin_pos_conversion').length, navigationBeginCallsBefore);
       evidence.steps.push({ name: 'Continue to commercial cart by button', status: 'PASS',
         route: new URL(page.url()).pathname, commercialOrderId: independentPlaceholder.id,
