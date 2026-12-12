@@ -701,8 +701,7 @@ do $legacy_completion_marker_patch$
 declare
   v_oid regprocedure := 'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure;
   v_definition text := pg_catalog.pg_get_functiondef(v_oid);
-  v_update_anchor constant text := $anchor$  update public.ecommerce_orders
-  set status = 'converted_to_sale',$anchor$;
+  v_update_anchor constant text := $anchor$  update public.ecommerce_orders$anchor$;
   v_update_patch constant text := $patch$  if private.pos_ecom_legacy_sale_completion_allowed_v1(v_order,p_auth,p_claim_token,
       p_draft_id,p_attempt_id,p_sale_id,p_conversion_key) then
     insert into private.pos_ecom_legacy_sale_completion_tx_v1(
@@ -713,14 +712,11 @@ declare
       p_claim_token,p_conversion_key,p_attempt_id,p_auth->>'actor_key',(p_auth->>'device_id')::uuid;
   end if;
 $patch$;
-  v_cleanup_anchor constant text := $anchor$  where id = v_order.id;
-
-  insert into public.ecommerce_order_events($anchor$;
+  v_cleanup_anchor constant text := $anchor$  where id = v_order.id;$anchor$;
   v_cleanup_patch constant text := $patch$  where id = v_order.id;
   delete from private.pos_ecom_legacy_sale_completion_tx_v1
    where transaction_id=pg_current_xact_id() and license_id=v_order.license_id and order_id=v_order.id;
-
-  insert into public.ecommerce_order_events($patch$;
+$patch$;
 begin
   if (select md5(prosrc) from pg_catalog.pg_proc where oid=v_oid) is distinct from '6373367f7039384e780804215abcd879'
      or pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_update_anchor))<>2
