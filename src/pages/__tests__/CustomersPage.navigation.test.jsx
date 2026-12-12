@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -10,6 +11,7 @@ const customersPageStyles = readSource('../CustomersPage.css');
 const sharedTabsStyles = readSource('../../styles/ui-tabs.css');
 
 const state = vi.hoisted(() => ({
+  historyTest: false,
   paymentTest: false,
   localPayment: false,
   cashSession: null,
@@ -39,7 +41,7 @@ vi.mock('../../components/customers/CustomerForm', () => ({
 }));
 
 vi.mock('../../components/customers/CustomerList', () => ({
-  default: ({ customers, onAbonar, localPendingCustomerIds }) => <div data-testid="customer-list">Directorio de clientes {customers.map(customer => <span key={customer.id}>{customer.phone}</span>)}{state.paymentTest && customers[0] && <button onClick={() => onAbonar(customers[0])}>{localPendingCustomerIds.includes(customers[0].id) ? 'Verificar abono controlado' : 'Abonar controlado'}</button>}</div>
+  default: ({ customers, onAbonar, onViewHistory, localPendingCustomerIds }) => <div data-testid="customer-list">Directorio de clientes {customers.map(customer => <span key={customer.id}>{customer.phone}</span>)}{state.historyTest && customers.map(customer => <button key={customer.id} onClick={(event) => onViewHistory(customer, event.currentTarget)}>Historial {customer.name}</button>)}{state.paymentTest && customers[0] && <button onClick={() => onAbonar(customers[0])}>{localPendingCustomerIds.includes(customers[0].id) ? 'Verificar abono controlado' : 'Abonar controlado'}</button>}</div>
 }));
 
 vi.mock('../../components/settings/CustomerMessageTemplatesSettings', () => ({
@@ -56,7 +58,7 @@ vi.mock('../../components/settings/CustomerMessageAutomationSettings', () => ({
   }
 }));
 
-vi.mock('../../components/customers/PurchaseHistoryModal', () => ({ default: () => null }));
+vi.mock('../../components/customers/PurchaseHistoryModal', () => ({ default: ({ show, onClose }) => state.historyTest && show ? <div role="dialog"><button onClick={onClose}>Cerrar historial</button></div> : null }));
 vi.mock('../../components/customers/AbonoModal', () => ({
   default: ({ show, cloudAllocationStatus, authoritativePendingSales, customer, onReloadPendingSales, onConfirmAbono, pendingCloudPayment, onRecoverPending }) => state.paymentTest && show ? (
     <div data-testid="abono-read-state">
@@ -227,6 +229,7 @@ describe('CustomersPage navigation', () => {
     customerCreditRepository.localPaymentConfirmation.listLocalPaymentConfirmations.mockReset().mockResolvedValue([]);
     customerCreditRepository.localPaymentConfirmation.getLocalPaymentConfirmation.mockReset().mockResolvedValue(null);
     customerCreditRepository.getPendingCloudPayment.mockReset().mockResolvedValue(null);
+    state.historyTest = false;
     state.paymentTest = false;
     state.localPayment = false;
     state.cloud = true;
@@ -271,6 +274,23 @@ describe('CustomersPage navigation', () => {
     expect(screen.queryByText('Clientes excedidos')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Volver a cargar' }));
     expect(await screen.findByTestId('customer-list')).toBeInTheDocument();
+  });
+
+  it('restores focus to the opening customer or the customer view if it disappears', async () => {
+    state.historyTest = true;
+    customerRepository.listCustomersPage.mockResolvedValueOnce({ data: [
+      { id: 'a', name: 'Ana', debt: 0 }, { id: 'b', name: 'Beto', debt: 0 }
+    ], hasMore: false });
+    const user = userEvent.setup();
+    renderPage('/clientes');
+    const trigger = await screen.findByRole('button', { name: 'Historial Beto' });
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: 'Cerrar historial' }));
+    expect(trigger).toHaveFocus();
+    await user.click(trigger);
+    trigger.remove();
+    await user.click(screen.getByRole('button', { name: 'Cerrar historial' }));
+    expect(screen.getByRole('main', { name: 'Clientes' })).toHaveFocus();
   });
 
   it('refreshes the phone in the open list when synchronization commits customer changes', async () => {

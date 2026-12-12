@@ -87,7 +87,7 @@ export default function CloudPurchaseHistory(props) {
   return <CloudHistory key={context} {...props} actor={actor} context={context} />;
 }
 
-function CloudHistory({ show, onClose, customer, actor, context }) {
+function CloudHistory({ show, onClose, customer, actor, context, titleId }) {
   const [financial, setFinancial] = useState({ loading: true, summary: null, error: false });
   const [financialRetry, setFinancialRetry] = useState(0);
   const [history, setHistory] = useState({ rows: [], loading: false, error: null, queried: false, hasMore: false, uncertain: false, range: null });
@@ -168,7 +168,7 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
   if (!show || !customer) return null;
   return <div className="ui-modal purchase-history-modal-overlay" onClick={onClose}>
     <div className="ui-modal__content history-modal-content purchase-history-modal" onClick={(e) => e.stopPropagation()}>
-      <div className="purchase-history-modal-header"><div><h2 className="purchase-history-modal-title">Historial del Cliente</h2><p className="purchase-history-modal-subtitle">{customer.name}</p></div><button className="purchase-history-close-button" onClick={onClose} aria-label="Cerrar">&times;</button></div>
+      <div className="purchase-history-modal-header"><div><h2 id={titleId} className="purchase-history-modal-title">Historial del Cliente</h2><p className="purchase-history-modal-subtitle">{customer.name}</p></div><button className="purchase-history-close-button" onClick={onClose} aria-label="Cerrar">&times;</button></div>
       <div className="stats-grid">
         <div className="stat-card"><span className="stat-label">Compras válidas cargadas</span><span className="stat-value">{history.queried && total ? money(total.toString()) : '—'}</span></div>
         <div className="stat-card"><span className="stat-label">Ticket promedio cargado</span><span className="stat-value">{history.queried && total && validSales.length ? money(total.div(validSales.length).toString()) : '—'}</span></div>
@@ -179,7 +179,7 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
         {canRead && history.range && <p>{history.hasMore || history.uncertain ? 'Período parcialmente cargado' : 'Período consultado completo'}: {new Date(history.range.from).toLocaleDateString('es-MX')} – {new Date(history.range.to).toLocaleDateString('es-MX')}. Hay períodos anteriores sin consultar. Los importes corresponden solo a las ventas cargadas.</p>}
         {history.error && <p role="alert">{history.periodChanged ? 'El período cambió durante la consulta. Reinícialo para obtener una cobertura coherente.' : history.error} <button onClick={retry}>{history.periodChanged ? 'Reiniciar período' : 'Reintentar'}</button></p>}
       </div>
-      {canRead && <div className="history-toolbar"><div className="filter-group">{[['all', 'Todos'], ['fiado', 'Fiados'], ['paid', 'Pagados']].map(([value, label]) => <button key={value} className={`filter-chip ${filter === value ? 'active' : ''}`} onClick={() => setFilter(value)}>{label}</button>)}</div></div>}
+      {canRead && <div className="history-toolbar"><div className="filter-group">{[['all', 'Todos'], ['fiado', 'Fiados'], ['paid', 'Pagados']].map(([value, label]) => <button key={value} className={`filter-chip ${filter === value ? 'active' : ''}`} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}</div></div>}
       <div className="history-toolbar history-ledger-toolbar"><div className="history-ledger-content"><strong className="history-ledger-title">{summary?.readOnly === true ? 'Crédito local sin conexión' : 'Crédito cloud'}</strong>
         {actor.status !== 'granted' ? <p>Crédito no disponible sin una sesión activa.</p> : financial.loading ? <p>Cargando crédito…</p> : financial.error ? <p role="alert">No se pudo consultar el crédito. <button onClick={() => setFinancialRetry((n) => n + 1)}>Reintentar</button></p> : <>
           {summary?.readOnly === true ? <p>Datos locales disponibles en este dispositivo; pueden estar desactualizados y su cobertura es limitada.</p> : summary?.ledger_reconciliation_complete !== true && <p>Movimientos disponibles; el ledger histórico no está completo.</p>}
@@ -194,14 +194,14 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
       {canRead && <div className="history-list-container">
         {history.loading && <div className="loading-state">Cargando transacciones…</div>}
         {!history.loading && !history.error && history.queried && shown.length === 0 && <div className="empty-state"><p>{history.hasMore || history.uncertain ? 'Sin resultados en la parte cargada del período.' : 'Sin transacciones confirmadas para este filtro en el período consultado.'}</p></div>}
-        {shown.map((sale) => {
+        {shown.map((sale, index) => {
           const isCredit = isCreditPaymentMethod(sale.paymentMethod);
           const isCancelled = cancelled(sale);
           const paymentStatus = String(sale.paymentStatus || '').toLowerCase();
           const paymentLabel = paymentStatus === 'paid' ? 'Liquidada' : ['partial', 'partially_paid'].includes(paymentStatus) ? 'Pago parcial' : paymentStatus ? 'Pago pendiente' : 'Estado de pago no disponible';
           return <div key={sale.id} className={`history-item ${isCredit ? 'type-fiado' : 'type-sale'} ${expanded === sale.id ? 'expanded' : ''}`}>
-            <div className="history-item-header" onClick={() => setExpanded(expanded === sale.id ? null : sale.id)}><div className="info-col"><div className="info-top"><span className="sale-id">{getSaleDisplayReference(sale) || 'Referencia no disponible'}</span><span className={`badge ${isCredit || isCancelled || paymentStatus !== 'paid' ? 'badge-fiado' : 'badge-paid'}`}>{isCancelled ? 'CANCELADA' : isCredit ? 'CRÉDITO' : sale.paymentStatus === 'paid' ? 'PAGADO' : (sale.paymentStatus || 'VENTA')}</span></div><div className="info-sub">{sale.timestamp ? new Date(sale.timestamp).toLocaleString('es-MX') : 'Fecha no disponible'}{!isCancelled ? ` · ${paymentLabel}` : ''}</div></div><div className="amount-col"><span className="amount">{money(sale.total)}</span></div></div>
-            {expanded === sale.id && <div className="history-item-details"><ul className="item-list">{(sale.items || []).length === 0 && <li>Detalle de productos no disponible.</li>}{(sale.items || []).map((item, index) => <li key={`${item.id || 'item'}-${index}`} className="detail-row"><span>{item.quantity}x {item.name}</span><span>{money(lineAmount(item))}</span></li>)}</ul>
+            <button type="button" className="history-item-header history-item-toggle" aria-expanded={expanded === sale.id} aria-controls={expanded === sale.id ? `${titleId}-sale-${index}` : undefined} onClick={() => setExpanded(expanded === sale.id ? null : sale.id)}><span className="info-col"><span className="info-top"><span className="sale-id">{getSaleDisplayReference(sale) || 'Referencia no disponible'}</span><span className={`badge ${isCredit || isCancelled || paymentStatus !== 'paid' ? 'badge-fiado' : 'badge-paid'}`}>{isCancelled ? 'CANCELADA' : isCredit ? 'CRÉDITO' : sale.paymentStatus === 'paid' ? 'PAGADO' : (sale.paymentStatus || 'VENTA')}</span></span><span className="info-sub">{sale.timestamp ? new Date(sale.timestamp).toLocaleString('es-MX') : 'Fecha no disponible'}{!isCancelled ? ` · ${paymentLabel}` : ''}</span></span><span className="amount-col"><span className="amount">{money(sale.total)}</span></span></button>
+            {expanded === sale.id && <div id={`${titleId}-sale-${index}`} className="history-item-details"><ul className="item-list">{(sale.items || []).length === 0 && <li>Detalle de productos no disponible.</li>}{(sale.items || []).map((item, index) => <li key={`${item.id || 'item'}-${index}`} className="detail-row"><span>{item.quantity}x {item.name}</span><span>{money(lineAmount(item))}</span></li>)}</ul>
               {isCredit && <div className="fiado-breakdown"><div className="breakdown-row"><span>Abono inicial:</span><span>{money(sale.abono)}</span></div><div className="breakdown-row"><span>Fiado original:</span><span>{money(sale.originalBalanceDue)}</span></div><div className="breakdown-row"><span>Abonos asignados:</span><span>{money(sale.assignedPaymentsTotal)}</span></div><div className="breakdown-row total-debt"><span>Saldo vigente:</span><span>{sale.saldoPendiente === null || sale.saldoPendiente === undefined ? 'Sin conciliar por nota' : money(sale.saldoPendiente)}</span></div></div>}
               <small className="transaction-hash">ID: {sale.id}{sale.folio && sale.folio !== getSaleDisplayReference(sale) ? ` · Folio financiero: ${sale.folio}` : ''}</small></div>}
           </div>;

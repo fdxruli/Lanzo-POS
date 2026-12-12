@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const io = vi.hoisted(() => ({
@@ -258,6 +259,25 @@ describe('Cloud purchase history', () => {
     expect(screen.getByText('LOCAL')).toBeTruthy();
     expect(screen.getByText('Deuda Actual').nextElementSibling.textContent).toBe('—');
     expect(screen.queryByText('Crédito cloud')).toBeNull();
+  });
+  it('supports keyboard expansion and filters in Cloud without focusing ledger rows', async () => {
+    const user = userEvent.setup();
+    render(<PurchaseHistoryModal {...props} />);
+    const row = await screen.findByRole('button', { name: /FM-01-000044/ });
+    row.focus();
+    await user.keyboard('{Enter}');
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Producto QA', { exact: false })).toBeTruthy();
+    await user.keyboard(' ');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(row);
+    const ledger = screen.getByRole('region', { name: 'Movimientos del ledger de crédito' });
+    expect(ledger.querySelector('button')).toBeNull();
+    const filter = screen.getByRole('button', { name: 'Fiados' });
+    filter.focus();
+    await user.keyboard('{Enter}');
+    expect(filter.getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(filter);
   });
   it('keeps Free Local on IndexedDB without requesting commercial Cloud history', async () => {
     io.local.mockResolvedValue([{ id: 'local', total: 20, items: [], paymentMethod: 'cash', timestamp: '2026-01-01' }]);
