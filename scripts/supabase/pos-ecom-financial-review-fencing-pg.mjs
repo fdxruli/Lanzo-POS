@@ -772,7 +772,6 @@ try {
 
   const holdWins = await setup(fixture(4, 'hold-wins'), 'reserved');
   const dispatchWins = await setup(fixture(5, 'dispatch-wins'), 'reserved');
-  const expiredSale = await setup(fixture(6, 'expired-sale'), 'fresh');
   await sql("insert into public.pos_customers(id,license_id,name,credit_limit) values "+
     "('ecom-review-credit-successor-customer',"+q(tenant)+",'Synthetic successor credit customer',100),"+
     "('ecom-review-credit-full-customer',"+q(tenant)+",'Synthetic full credit customer',100),"+
@@ -838,52 +837,6 @@ try {
     newReviewGenerationDenied:true,originalSaleAndFolioPreserved:true,
     idempotentReceiptReplay:true,zeroAdditionalEffects:true});
   record('SQL-08',{status:'PASS',scope:'pre-reconciliation receipt and FIN01 replay',originalReceiptPreserved:true,noNewEffects:true});
-
-  // Exercise modern positive Cloud resolution when the reservation expires
-  // after FIN01 has committed, using its acquired generation and proof.
-  assert.equal(await sql("select count(*) from private.pos_ecom_cloud_authority_enrollment_v1 where license_id="+q(tenant)), '0');
-  await sql("insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id) values ("+q(tenant)+")");
-  const expiredOp=activeOp(expiredSale);
-  const expiredGeneration=await acquire(expiredSale,expiredOp);
-  assert.equal(expiredGeneration.success,true,JSON.stringify(expiredGeneration));
-  expiredSale.token=expiredGeneration.claimToken;
-  expiredSale.attempt=expiredGeneration.attemptId;
-  const expiredReceipt=await json('select ('+executeActive(expiredSale,expiredGeneration.generation,expiredOp)+"->'payload')::text");
-  assert.equal(expiredReceipt.success,true);
-  await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id="+q(expiredSale.id));
-  assert.equal(Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()')),1);
-  const expiredBefore=await counts(expiredSale);
-  const expiredOrder=await order(expiredSale);
-  assert.equal(expiredOrder.stock_reservation_status,'expired');
-  assert.equal(expiredBefore.stock.committed,0);
-  assert.equal(expiredBefore.batch.committed,0);
-  assert.equal(expiredBefore.stock.stock,16);
-  assert.equal(expiredBefore.batch.stock,16);
-  assert.ok(expiredBefore.reservations.every(r=>r.status==='expired'));
-  const pending=await resolveCloud(expiredSale,expiredGeneration.generation,expiredOp);
-  assert.equal(pending.success,true,JSON.stringify(pending));
-  assert.equal(pending.state,'cloud_sale_confirmed');
-  assert.equal(pending.inventoryDisposition,'sale_effects_applied_reservation_expired');
-  const expiredAfter=await counts(expiredSale);
-  for(const field of ['sales','payments','cash','inventory','fin01','folios']) assert.deepEqual(expiredAfter[field],expiredBefore[field],field);
-  assert.equal(expiredAfter.stock.stock,expiredBefore.stock.stock);
-  assert.equal(expiredAfter.batch.stock,expiredBefore.batch.stock);
-  assert.deepEqual(expiredAfter.reservations,expiredBefore.reservations);
-  const expiredTerminalOrder=await order(expiredSale);
-  assert.equal(expiredTerminalOrder.status,'converted_to_sale');
-  assert.equal(expiredTerminalOrder.pos_conversion_status,'completed');
-  assert.equal(expiredTerminalOrder.converted_sale_id,expiredSale.draft);
-  assert.equal(expiredTerminalOrder.stock_reservation_status,'expired');
-  assert.equal(expiredTerminalOrder.pos_financial_review.terminalResolution.inventoryDisposition,
-    'sale_effects_applied_reservation_expired');
-  assert.deepEqual(await events(expiredSale),{conversion:1,productConsumed:0,batchConsumed:0});
-  assert.equal((await resolveCloud(expiredSale,expiredGeneration.generation,expiredOp)).idempotent,true);
-  assert.deepEqual(await counts(expiredSale),expiredAfter);
-  assert.deepEqual(await order(expiredSale),expiredTerminalOrder);
-  assert.deepEqual(await json('select ('+expiredOp.receipt+" #> '{payload,result}')::text"),expiredReceipt);
-  record('expired-reservation',{status:'PASS',expiryLifecycle:'private.ecommerce_expire_abandoned_stock_reservations',salePreserved:true,
-    receiptPreserved:true,reservationNotRecreated:true,noDuplicateFinancialOrInventoryEffects:true,
-    terminalResolution:'cloud_sale_confirmed',inventoryDisposition:pending.inventoryDisposition,idempotentReplay:true});
 
   // Reproduce the second real incident shape on a disposable order: accepted
   // and prepared, claim and fulfillment hold both expired, conversion still

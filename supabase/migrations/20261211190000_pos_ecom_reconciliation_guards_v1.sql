@@ -204,6 +204,129 @@ revoke all on function private.pos_ecom_fulfillment_advance_projection_v1(
   public.ecommerce_orders,public.ecommerce_orders
 ) from public, anon, authenticated, service_role;
 
+-- The installed Cloud protocol performs its authenticated claim, preparation
+-- and conversion reservation while holding the order row, then binds its
+-- first generation in a final UPDATE. Keep that one authorized projection
+-- distinct from later attempts to re-reserve a financially fenced order.
+create table private.pos_ecom_initial_cloud_authority_tx_v1 (
+  transaction_id xid8 not null,
+  license_id uuid not null,
+  order_id uuid not null,
+  generation uuid not null,
+  target_state text not null check (target_state in ('cloud_preparing','cloud_active')),
+  actor_key text not null,
+  device_id uuid not null,
+  attempt_id text not null,
+  sale_id text not null,
+  conversion_key text not null,
+  financial_key text,
+  request_hash text,
+  request_digest text,
+  operation_type text,
+  primary key (transaction_id,license_id,order_id),
+  check ((target_state='cloud_preparing' and financial_key is null and request_hash is null
+      and request_digest is null and operation_type is null)
+    or (target_state='cloud_active' and financial_key is not null and request_hash is not null
+      and request_digest is not null and operation_type is not null))
+);
+alter table private.pos_ecom_initial_cloud_authority_tx_v1 enable row level security;
+revoke all on private.pos_ecom_initial_cloud_authority_tx_v1
+  from public,anon,authenticated,service_role;
+
+create function private.pos_ecom_initial_cloud_authority_write_v1(
+  p_old public.ecommerce_orders,p_new public.ecommerce_orders
+) returns boolean language plpgsql volatile security definer set search_path=''
+as $function$
+declare v_auth record; v_expected_review jsonb;
+begin
+  select * into v_auth from private.pos_ecom_initial_cloud_authority_tx_v1 a
+   where a.transaction_id=pg_current_xact_id()
+     and a.license_id=p_old.license_id and a.order_id=p_old.id;
+  if not found then return false; end if;
+  if p_old.pos_financial_review_generation is not null or p_old.pos_financial_review is not null
+     or p_old.pos_cloud_pristine is not false
+     or p_old.status is distinct from 'accepted'
+     or p_old.fulfillment_status is distinct from 'preparing'
+     or p_old.pos_draft_status is distinct from 'prepared'
+     or p_old.pos_conversion_status is distinct from 'reserved'
+     or p_new.pos_financial_review_generation is distinct from v_auth.generation
+     or p_new.pos_cloud_pristine is not false
+     or p_new.status is distinct from 'accepted'
+     or p_new.fulfillment_status is distinct from p_old.fulfillment_status
+     or p_new.pos_draft_status is distinct from 'prepared'
+     or p_new.pos_draft_id is distinct from v_auth.sale_id
+     or p_new.pos_claim_actor_ref is distinct from v_auth.device_id::text
+     or p_new.pos_conversion_actor_ref is distinct from v_auth.device_id::text
+     or p_new.pos_conversion_attempt_id is distinct from v_auth.attempt_id
+     or p_new.pos_conversion_sale_id is distinct from v_auth.sale_id
+     or p_new.pos_conversion_key is distinct from v_auth.conversion_key
+     or p_new.pos_conversion_status is distinct from 'reserved'
+     or p_new.converted_sale_id is not null
+     or p_new.pos_financial_review->>'state' is distinct from v_auth.target_state
+     or p_new.pos_financial_review->>'financialMode' is distinct from 'cloud'
+     or p_new.pos_financial_review->>'freshCloudProtocol' is distinct from 'true'
+     or p_new.pos_financial_review->>'protectedByActorKey' is distinct from v_auth.actor_key
+     or p_new.pos_financial_review->>'protectedByDeviceRef' is distinct from v_auth.device_id::text
+     or p_new.pos_financial_review->>'originalConversionAttemptId' is distinct from v_auth.attempt_id
+     or p_new.pos_financial_review->>'originalConversionSaleId' is distinct from v_auth.sale_id
+     or p_new.pos_financial_review->>'originalConversionKey' is distinct from v_auth.conversion_key
+     or (p_new.pos_financial_review->>'protectedAt')::timestamptz is distinct from now()
+     or p_new.stock_reservation_status is distinct from 'reserved'
+     or p_new.stock_reservation_phase is distinct from 'fulfillment'
+     or p_new.stock_reservation_expires_at is distinct from p_old.stock_reservation_expires_at
+     or p_new.fulfillment_hold_expires_at is distinct from p_old.fulfillment_hold_expires_at
+     or p_new.fulfillment_hold_expires_at is null or p_new.fulfillment_hold_expires_at<=now()
+     or p_new.pos_conversion_key is distinct from 'ecommerce:'||p_old.id::text
+     or p_new.pos_conversion_sale_id is distinct from 'ecom-'||p_old.id::text
+     or p_new.pos_financial_review_generation is null
+     or (to_jsonb(p_new)-array['public_order_code','pos_financial_review_generation',
+           'pos_financial_review','updated_at'])
+       is distinct from (to_jsonb(p_old)-array['public_order_code','pos_financial_review_generation',
+           'pos_financial_review','updated_at']) then
+    return false;
+  end if;
+  if v_auth.target_state='cloud_preparing' then
+    v_expected_review:=jsonb_build_object('state','cloud_preparing','financialMode','cloud',
+      'freshCloudProtocol',true,'protectedAt',now(),'protectedByActorKey',v_auth.actor_key,
+      'protectedByDeviceRef',v_auth.device_id,'originalConversionAttemptId',v_auth.attempt_id,
+      'originalConversionSaleId',v_auth.sale_id,'originalConversionKey',v_auth.conversion_key,
+      'financialKey',null,'requestHash',null,'requestDigest',null,'terminalResolution',null);
+  else
+    if v_auth.financial_key is distinct from v_auth.conversion_key||':'||v_auth.generation::text
+       or v_auth.request_hash !~ '^sha256:[0-9a-f]{64}$'
+       or v_auth.request_digest !~ '^[0-9a-f]{64}$'
+       or v_auth.operation_type not in ('sale.cashier_inventory','sale.credit') then
+      return false;
+    end if;
+    v_expected_review:=jsonb_build_object('state','cloud_active','financialMode','cloud',
+      'freshCloudProtocol',true,'protectedAt',now(),'protectedByActorKey',v_auth.actor_key,
+      'protectedByDeviceRef',v_auth.device_id,'originalConversionAttemptId',v_auth.attempt_id,
+      'originalConversionSaleId',v_auth.sale_id,'originalConversionKey',v_auth.conversion_key,
+      'financialKey',v_auth.financial_key,'requestHash',v_auth.request_hash,
+      'requestDigest',v_auth.request_digest,'operationType',v_auth.operation_type,
+      'terminalResolution',null);
+  end if;
+  if p_new.pos_financial_review is distinct from v_expected_review
+     or not exists(select 1 from public.ecommerce_order_inventory_reservations r
+       where r.license_id=p_old.license_id and r.order_id=p_old.id and r.status='reserved')
+     or exists(select 1 from public.pos_sales s where s.license_id=p_old.license_id
+       and (s.id=v_auth.sale_id or s.local_sale_id=v_auth.sale_id or s.ecommerce_order_id=p_old.id))
+     or exists(select 1 from public.pos_financial_operations f where f.license_id=p_old.license_id
+       and (f.idempotency_key=v_auth.financial_key
+         or f.canonical_request #>> '{sale,id}'=v_auth.sale_id)) then
+    return false;
+  end if;
+  if exists(select 1 from public.pos_idempotency_keys k where k.license_id=p_old.license_id
+       and k.idempotency_key in (v_auth.financial_key,v_auth.conversion_key)) then
+    return false;
+  end if;
+  return true;
+end;
+$function$;
+revoke all on function private.pos_ecom_initial_cloud_authority_write_v1(
+  public.ecommerce_orders,public.ecommerce_orders
+) from public,anon,authenticated,service_role;
+
 -- Recheck durable financial evidence after the established tenant-scoped
 -- order FOR UPDATE and before any idempotent success or new lifecycle write.
 -- The helper is VOLATILE so a caller that waited on the row lock observes a
@@ -602,6 +725,10 @@ begin
        =(to_jsonb(old)-array['public_order_code','pos_financial_review_generation','pos_financial_review','pos_cloud_pristine']) then
     return new;
   end if;
+  if old.pos_financial_review_generation is null
+     and private.pos_ecom_initial_cloud_authority_write_v1(old,new) then
+    return new;
+  end if;
   if old.pos_financial_review_generation is not null
      or not private.pos_ecom_order_blocks_reservation_v1(old) then
     return new;
@@ -698,6 +825,57 @@ revoke all on function private.pos_ecom_legacy_reconciliation_guard_v1()
 create trigger ac_pos_ecom_legacy_reconciliation_guard_v1
   before update or delete on public.ecommerce_orders
   for each row execute function private.pos_ecom_legacy_reconciliation_guard_v1();
+
+-- Add a transaction-scoped marker only at the exact initial generation bind
+-- in the installed Cloud RPCs. Their auth, K/H checks, live-reservation checks
+-- and order-row locks remain the authority; this marker only lets the row
+-- trigger recognize that exact already-authorized projection.
+do $initial_cloud_authority_patch$
+declare
+  v_prepare_oid regprocedure:='public.ecommerce_prepare_pos_cloud_authority_v1(text,text,text,text,uuid)'::regprocedure;
+  v_acquire_oid regprocedure:='public.ecommerce_acquire_pos_cloud_authority_v1(text,text,text,text,uuid,text,text,jsonb,text)'::regprocedure;
+  v_prepare_definition text:=pg_get_functiondef(v_prepare_oid);
+  v_acquire_definition text:=pg_get_functiondef(v_acquire_oid);
+  v_prepare_before constant text:=$anchor$  update public.ecommerce_orders set pos_financial_review_generation=v_generation,
+    pos_financial_review=jsonb_build_object('state','cloud_preparing',$anchor$;
+  v_acquire_before constant text:=$anchor$  update public.ecommerce_orders set pos_financial_review_generation=v_generation,
+    pos_financial_review=jsonb_build_object('state','cloud_active',$anchor$;
+  v_prepare_after constant text:=$anchor$    where id=p_order_id and license_id=v_license;
+  return jsonb_build_object('success',true,'idempotent',false,'state','cloud_preparing',$anchor$;
+  v_acquire_after constant text:=$anchor$    where id=p_order_id and license_id=v_license;
+  return jsonb_build_object('success',true,'idempotent',false,'generation',v_generation,$anchor$;
+begin
+  if (select md5(prosrc) from pg_proc where oid=v_prepare_oid) is distinct from '8d29d7a66ca2f10312bf65454e6f0c0c'
+     or cardinality(string_to_array(v_prepare_definition,v_prepare_before))<>2
+     or cardinality(string_to_array(v_prepare_definition,v_prepare_after))<>2
+     or (select md5(prosrc) from pg_proc where oid=v_acquire_oid) is distinct from '9b8088fbb06af57c1ded1dc34b4e0031'
+     or cardinality(string_to_array(v_acquire_definition,v_acquire_before))<>2
+     or cardinality(string_to_array(v_acquire_definition,v_acquire_after))<>2 then
+    raise exception 'POS_ECOM_INITIAL_CLOUD_AUTHORITY_DEFINITION_DRIFT';
+  end if;
+  v_prepare_definition:=replace(v_prepare_definition,v_prepare_before,$patch$  insert into private.pos_ecom_initial_cloud_authority_tx_v1(
+    transaction_id,license_id,order_id,generation,target_state,actor_key,device_id,attempt_id,sale_id,conversion_key)
+  values(pg_current_xact_id(),v_license,p_order_id,v_generation,'cloud_preparing',v_actor,v_device,v_attempt,v_draft,v_key);
+$patch$||v_prepare_before);
+  v_prepare_definition:=replace(v_prepare_definition,v_prepare_after,$patch$    where id=p_order_id and license_id=v_license;
+  delete from private.pos_ecom_initial_cloud_authority_tx_v1
+   where transaction_id=pg_current_xact_id() and license_id=v_license and order_id=p_order_id;
+  return jsonb_build_object('success',true,'idempotent',false,'state','cloud_preparing',$patch$);
+  execute v_prepare_definition;
+
+  v_acquire_definition:=replace(v_acquire_definition,v_acquire_before,$patch$  insert into private.pos_ecom_initial_cloud_authority_tx_v1(
+    transaction_id,license_id,order_id,generation,target_state,actor_key,device_id,attempt_id,sale_id,conversion_key,
+    financial_key,request_hash,request_digest,operation_type)
+  values(pg_current_xact_id(),v_license,p_order_id,v_generation,'cloud_active',v_actor,v_device,v_attempt,v_draft,v_key,
+    p_financial_key,p_request_hash,v_digest,p_operation_type);
+$patch$||v_acquire_before);
+  v_acquire_definition:=replace(v_acquire_definition,v_acquire_after,$patch$    where id=p_order_id and license_id=v_license;
+  delete from private.pos_ecom_initial_cloud_authority_tx_v1
+   where transaction_id=pg_current_xact_id() and license_id=v_license and order_id=p_order_id;
+  return jsonb_build_object('success',true,'idempotent',false,'generation',v_generation,$patch$);
+  execute v_acquire_definition;
+end;
+$initial_cloud_authority_patch$;
 
 -- The reservation-expiry exception is still a positive-sale-only lifecycle
 -- completion. It does not mark or recreate old reservation rows.
