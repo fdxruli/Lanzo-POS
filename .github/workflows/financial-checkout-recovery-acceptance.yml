@@ -432,7 +432,7 @@ jobs:
           assert.equal(runSql("select md5(prosrc) from pg_proc where oid='private.ecommerce_fulfillment_transition_allowed_v1(text,text,text)'::regprocedure", true),
             '574d287f60f8bfb98befe06cf17c9e73', 'Fulfillment helper source must match the installed definition');
           NODE
-          "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261211190000_pos_ecom_reconciliation_guards_v1.sql
+          "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261212131414_pos_ecom_reconciliation_guards_v1.sql
           node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r4-ecommerce-pos.json`, "utf8")); if (evidence.status !== "PASS") process.exit(1);'
       - name: Verify Shadow admission, compensation and causal replay in PostgreSQL 17
