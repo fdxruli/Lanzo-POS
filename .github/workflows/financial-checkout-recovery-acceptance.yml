@@ -363,6 +363,35 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { readFileSync } from 'node:fs';
 
+          const extractFunction = (source, signature, label) => {
+            const start = source.indexOf(signature);
+            assert.ok(start >= 0, `${label} source is missing`);
+            const tail = source.slice(start);
+            const delimiter = tail.match(/\bas (\$\w*\$)/i)?.[1];
+            assert.ok(delimiter, `${label} function delimiter is missing`);
+            const finish = tail.indexOf(`${delimiter};`) + delimiter.length + 1;
+            assert.ok(finish > delimiter.length, `${label} function is incomplete`);
+            return tail.slice(0, finish);
+          };
+
+          // The integrated clone has the order tables and private helpers but
+          // omits this installed public writer. Seed its exact versioned source
+          // and production ACL so the candidate migration can patch the real
+          // writer instead of weakening its source-drift check.
+          const fulfillmentRpcMigration = readFileSync(
+            'supabase/migrations/20260829024753_ecom_order_lifecycle_stabilization_v1.sql', 'utf8');
+          const fulfillmentRpc = extractFunction(fulfillmentRpcMigration,
+            'create or replace function public.ecommerce_admin_update_order_fulfillment(',
+            'Installed fulfillment RPC');
+          const psql = process.env.PSQL_BIN;
+          const database = process.env.PGDATABASE;
+          const runSql = (sql, quiet = false) => execFileSync(psql, [
+            '-d', database, ...(quiet ? ['-qAt'] : []), '-X', '-v', 'ON_ERROR_STOP=1', '-c', sql
+          ], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).trim();
+          runSql(`${fulfillmentRpc}\nrevoke all on function public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text) from public;\ngrant execute on function public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text) to anon,authenticated;\nalter function public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text) owner to postgres;`);
+          assert.equal(runSql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)'::regprocedure", true),
+            '0cdf004598d2be174a6f014dfc1b230f', 'Fulfillment RPC source must match the installed definition');
+
           const migration = readFileSync('supabase/migrations/20260713000133_ecom_orders_2_fulfillment_state_machine.sql', 'utf8');
           const prefix = 'create or replace function private.ecommerce_fulfillment_transition_allowed_v1(';
           const start = migration.indexOf(prefix);
@@ -373,11 +402,6 @@ jobs:
           const finish = tail.indexOf(`${delimiter};`) + delimiter.length + 1;
           assert.ok(finish > delimiter.length, 'Installed fulfillment transition helper is incomplete');
           const helper = tail.slice(0, finish);
-          const psql = process.env.PSQL_BIN;
-          const database = process.env.PGDATABASE;
-          const runSql = (sql, quiet = false) => execFileSync(psql, [
-            '-d', database, ...(quiet ? ['-qAt'] : []), '-X', '-v', 'ON_ERROR_STOP=1', '-c', sql
-          ], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).trim();
           runSql(`${helper}\nrevoke all on function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) from public,anon,authenticated,service_role;\nalter function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) owner to postgres;`);
           assert.equal(runSql("select md5(prosrc) from pg_proc where oid='private.ecommerce_fulfillment_transition_allowed_v1(text,text,text)'::regprocedure", true),
             '574d287f60f8bfb98befe06cf17c9e73', 'Fulfillment helper source must match the installed definition');
