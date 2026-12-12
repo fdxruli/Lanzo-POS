@@ -292,7 +292,11 @@ begin
       'originalConversionSaleId',v_auth.sale_id,'originalConversionKey',v_auth.conversion_key,
       'financialKey',null,'requestHash',null,'requestDigest',null,'terminalResolution',null);
   else
-    if v_auth.financial_key is distinct from v_auth.conversion_key||':'||v_auth.generation::text
+    if nullif(v_auth.financial_key,'') is null
+       or nullif(v_auth.request_hash,'') is null
+       or nullif(v_auth.request_digest,'') is null
+       or nullif(v_auth.operation_type,'') is null
+       or v_auth.financial_key !~ ('^ecommerce:'||p_old.id::text||':[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
        or v_auth.request_hash !~ '^sha256:[0-9a-f]{64}$'
        or v_auth.request_digest !~ '^[0-9a-f]{64}$'
        or v_auth.operation_type not in ('sale.cashier_inventory','sale.credit') then
