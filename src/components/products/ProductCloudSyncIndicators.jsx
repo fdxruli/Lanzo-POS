@@ -58,9 +58,22 @@ export const resolveProductImageCloudSyncBadge = (product = {}) => {
   };
 };
 
-export default function ProductCloudSyncIndicators({ product }) {
+export default function ProductCloudSyncIndicators({ product, cloudProductsEnabled = false }) {
   const productBadge = resolveProductCloudSyncBadge(product);
   const imageBadge = resolveProductImageCloudSyncBadge(product);
+  if (!cloudProductsEnabled) {
+    const unresolved = ['pending', 'error', 'conflict'].includes(product?.syncStatus)
+      || Boolean(product?.pendingOperationId);
+    const cloudHistory = Boolean(product?.serverVersion || product?.lastSyncedAt
+      || product?.pendingOperationId || product?.conflictReason);
+    if (!unresolved || !cloudHistory) return null;
+    return (
+      <span className={`product-cloud-sync-badge product-cloud-sync-badge--${productBadge.status}`}
+        title="Hay cambios o conflictos de sincronización anteriores; Cloud no está habilitado actualmente.">
+        Producto: Revisión Cloud pendiente
+      </span>
+    );
+  }
 
   return (
     <div className="product-cloud-sync-indicators" role="group" aria-label="Estado de producto e imagen en Cloud">

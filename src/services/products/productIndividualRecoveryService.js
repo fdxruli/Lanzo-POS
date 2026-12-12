@@ -575,12 +575,13 @@ export const assessIndividualProductRecovery = ({
 };
 
 const readCloudCatalogSnapshot = async (deps, licenseKey, categoriesOnly = false) => {
+  assertRecoveryCloudEnabled(deps, licenseKey);
   const actor = assertInspectionActor(deps);
   const actorHandle = deps.actorController.capture('products');
   const { products, batches, categories, snapshotReferenceChangeSeq } = await readProductCatalog({
     cloudRepository: deps.cloudRepository, licenseKey, actorHandle, categoriesOnly,
     assertContextCurrent: () => {
-      assertRecoveryTenant(deps, licenseKey);
+      assertRecoveryCloudEnabled(deps, licenseKey);
       assertInspectionActor(deps, actor.sessionId);
     }
   });
@@ -627,13 +628,27 @@ const readLocalProductSnapshot = async (deps, productId) => {
   return { product, localBatches, productTombstone, localCategory, localCategoryTombstone, localIngredients };
 };
 
+const assertRecoveryCloudEnabled = (deps, licenseKey) => {
+  assertRecoveryTenant(deps, licenseKey);
+  if (!deps.isCloudSyncEnabled(getCurrentState(deps)?.licenseDetails || {})) {
+    throw Object.assign(new Error('La sincronización Cloud de productos no está habilitada para este negocio.'), {
+      code: 'CLOUD_SYNC_DISABLED'
+    });
+  }
+};
+
 const readCloudSnapshot = async (deps, licenseKey) => {
+  assertRecoveryCloudEnabled(deps, licenseKey);
   const [catalog, portalResult] = await Promise.all([
     readCloudCatalogSnapshot(deps, licenseKey),
-    Promise.resolve().then(() => deps.getEcommercePortal())
+    Promise.resolve().then(() => {
+      assertRecoveryCloudEnabled(deps, licenseKey);
+      return deps.getEcommercePortal();
+    })
       .then((response) => ({ response }))
       .catch((error) => ({ error }))
   ]);
+  assertRecoveryCloudEnabled(deps, licenseKey);
   const portalResponse = portalResult.response;
   const portalEnvelopeComplete = portalResponse?.success === true
     && Object.prototype.hasOwnProperty.call(portalResponse || {}, 'portal')
@@ -694,11 +709,13 @@ const readCloudSnapshot = async (deps, licenseKey) => {
 
   let publicationResponse = null;
   let publicationError = null;
+  assertRecoveryCloudEnabled(deps, licenseKey);
   try {
     publicationResponse = await deps.listPublishedProducts();
   } catch (error) {
     publicationError = error;
   }
+  assertRecoveryCloudEnabled(deps, licenseKey);
   const publishedCount = publicationResponse?.publishedCount;
   const publicationsComplete = Array.isArray(publicationResponse?.products)
     && Number.isInteger(publishedCount)
@@ -761,23 +778,23 @@ const readOutbox = async (deps, licenseKey, productId, batches = [], categoryId 
   return [...productBatchCategoryRows, ...inventoryRows];
 };
 
-const loadAssessment = async (deps, { licenseKey, productId, requestedLicenseMatches, appState, actorSessionId }) => {
+const loadAssessment = async (deps, { licenseKey, productId, requestedLicenseMatches, actorSessionId }) => {
   if (!productId) throw Object.assign(new Error('PRODUCT_ID_REQUIRED'), { code: 'PRODUCT_ID_REQUIRED' });
-  assertRecoveryTenant(deps, licenseKey);
+  assertRecoveryCloudEnabled(deps, licenseKey);
   assertInspectionActor(deps, actorSessionId);
   const local = await readLocalProductSnapshot(deps, productId);
-  assertRecoveryTenant(deps, licenseKey);
+  assertRecoveryCloudEnabled(deps, licenseKey);
   assertInspectionActor(deps, actorSessionId);
   const cloud = await readCloudSnapshot(deps, licenseKey);
-  assertRecoveryTenant(deps, licenseKey);
+  assertRecoveryCloudEnabled(deps, licenseKey);
   const actor = assertInspectionActor(deps, actorSessionId);
   const outboxRows = local.product
     ? await readOutbox(deps, licenseKey, productId, local.localBatches, localCategoryId(local.product))
     : [];
-  assertRecoveryTenant(deps, licenseKey);
+  assertRecoveryCloudEnabled(deps, licenseKey);
   assertInspectionActor(deps, actorSessionId);
   const localOnlyInventoryEvents = await deps.listLocalOnlyInventoryEntries({ licenseKey });
-  assertRecoveryTenant(deps, licenseKey);
+  assertRecoveryCloudEnabled(deps, licenseKey);
   assertInspectionActor(deps, actorSessionId);
   const entities = [
     { entityType: SYNC_ENTITY_TYPES.PRODUCT, entityId: productId },
@@ -791,12 +808,12 @@ const loadAssessment = async (deps, { licenseKey, productId, requestedLicenseMat
       licenseKey, entityType, entityId
     })))).flat()
     : [];
-  assertRecoveryTenant(deps, licenseKey);
+  assertRecoveryCloudEnabled(deps, licenseKey);
   assertInspectionActor(deps, actorSessionId);
   const report = assessIndividualProductRecovery({
     licenseKey,
     requestedLicenseMatches,
-    cloudSyncEnabled: deps.isCloudSyncEnabled(appState?.licenseDetails || {}),
+    cloudSyncEnabled: deps.isCloudSyncEnabled(getCurrentState(deps)?.licenseDetails || {}),
     online: deps.isOnline(),
     lockSupported: deps.hasRecoveryLock(),
     actor,
@@ -930,7 +947,7 @@ const ensureRecoveryCategory = async ({ deps, licenseKey, local, cloud, actorHan
 
   const payload = categoryToCloudPayload(category);
   const idempotencyKey = categoryRecoveryIdempotencyKey(licenseKey, payload);
-  assertRecoveryTenant(deps, licenseKey);
+  assertRecoveryCloudEnabled(deps, licenseKey);
   assertInspectionActor(deps, actorSessionId);
   deps.assertMutationCurrent(actorHandle, requirements);
   let response = null;
@@ -1004,7 +1021,7 @@ const PARTIAL_CLOUD_WRITE_MESSAGE = 'HOLD: Cloud contiene el producto o alguno d
 
 const assertReconciliationContextCurrent = (deps, { licenseKey, actorSessionId, actorHandle, requirements }) => {
   try {
-    assertRecoveryTenant(deps, licenseKey);
+    assertRecoveryCloudEnabled(deps, licenseKey);
     assertInspectionActor(deps, actorSessionId);
     deps.assertMutationCurrent(actorHandle, requirements);
   } catch (cause) {
@@ -1312,6 +1329,7 @@ export const createProductIndividualRecoveryService = (overrides = {}) => {
     if (!context.licenseKey || !context.requestedLicenseMatches) {
       throw Object.assign(new Error('TENANT_CONTEXT_MISMATCH'), { code: 'TENANT_CONTEXT_MISMATCH' });
     }
+    if (reason !== 'archive_never_synced_batch') assertRecoveryCloudEnabled(deps, context.licenseKey);
     const actor = assertInspectionActor(deps);
     return deps.runWithTenantLease(
       { license_key: context.licenseKey },
@@ -1323,6 +1341,7 @@ export const createProductIndividualRecoveryService = (overrides = {}) => {
         if (!freshContext.requestedLicenseMatches) {
           throw Object.assign(new Error('TENANT_CONTEXT_MISMATCH'), { code: 'TENANT_CONTEXT_MISMATCH' });
         }
+        if (reason !== 'archive_never_synced_batch') assertRecoveryCloudEnabled(deps, context.licenseKey);
         assertInspectionActor(deps, actor.sessionId);
         return operation({ ...freshContext, licenseKey: context.licenseKey, actorSessionId: actor.sessionId });
       }
@@ -1408,8 +1427,8 @@ export const createProductIndividualRecoveryService = (overrides = {}) => {
         });
       } catch (error) {
         const code = error?.code || 'PRODUCT_RECOVERY_INSPECTION_FAILED';
-        const retryable = isTenantRuntimeFailure(code)
-          || error?.diagnostic?.isRetryable === true;
+        const retryable = code !== 'CLOUD_SYNC_DISABLED' && (isTenantRuntimeFailure(code)
+          || error?.diagnostic?.isRetryable === true);
         return {
           ...errorResult(error),
           retryable,
@@ -1474,7 +1493,7 @@ export const createProductIndividualRecoveryService = (overrides = {}) => {
             let response = null;
             let rpcError = null;
             if (!preflight.report.recovery.existingCloudComplete) {
-              assertRecoveryTenant(deps, context.licenseKey);
+              assertRecoveryCloudEnabled(deps, context.licenseKey);
               assertInspectionActor(deps, context.actorSessionId);
               deps.assertMutationCurrent(actorHandle, requirements);
               try {

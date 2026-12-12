@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProductList from '../ProductList';
+import { useAppStore } from '../../../store/useAppStore';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
 import Dexie from 'dexie';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
@@ -96,7 +97,6 @@ vi.mock('../WasteModal', () => ({ default: () => null }));
 vi.mock('../InventoryEntryModal', () => ({ default: ({ product }) => (
   <div role="dialog" aria-label="Recepción de medicamento">Formulario para {product.name}</div>
 ) }));
-vi.mock('../ProductCloudSyncIndicators', () => ({ default: () => null }));
 vi.mock('../IndividualProductRecoveryDialog', () => ({ default: ({ product, onClose }) => (
   <div role="dialog" aria-label="Recuperación individual para prueba">
     <span>Recuperar {product.id}</span>
@@ -114,6 +114,7 @@ afterEach(() => {
 
 beforeEach(() => {
   connection.attempt = null;
+  useAppStore.setState({ licenseDetails: null });
   mocks.catalogState.loadFirstPage.mockReset();
   mocks.catalogState.filters = { status: 'all', categoryId: null };
   mocks.catalogState.hasMore = false;
@@ -289,6 +290,7 @@ describe('ProductList batch-backed grocery details', () => {
   });
 
   it('offers a contextual verification action for an active unsynced product only', () => {
+    useAppStore.setState({ licenseDetails: { license_key: 'test', features: { cloud_pos_sync: true, cloud_products_sync: true } } });
     const local = { id: 'local-only', name: 'Algodón QA', isActive: true, syncStatus: 'local', stock: 17, price: 10, cost: 2 };
     const synced = { id: 'cloud-ready', name: 'Gasa ya sincronizada', isActive: true, syncStatus: 'synced', serverVersion: 1, lastSyncedAt: '2026-11-20T12:00:00Z' };
     render(<ProductList products={[local, synced]} categories={[]} isLoading={false} canManageProducts />);
@@ -297,6 +299,28 @@ describe('ProductList batch-backed grocery details', () => {
     expect(actions).toHaveLength(1);
     fireEvent.click(actions[0]);
     expect(screen.getByText('Recuperar local-only')).toBeInTheDocument();
+  });
+
+  it.each([[false, false], [true, false], [false, true]])('hides Cloud controls for capabilities %s/%s', (pos, products) => {
+    useAppStore.setState({ licenseDetails: { license_key: 'test', features: { cloud_pos_sync: pos, cloud_products_sync: products } } });
+    const local = { id: 'local-only', name: 'Algodón QA', isActive: true, syncStatus: 'local', stock: 17, price: 10, cost: 2 };
+    render(<ProductList products={[local]} categories={[]} isLoading={false} />);
+    expect(screen.getByText('Algodón QA')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Verificar Cloud' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Producto: No sincronizado')).not.toBeInTheDocument();
+  });
+
+  it('reacts to capability changes and requires both inspection permissions', () => {
+    const local = { id: 'local-only', name: 'Algodón QA', isActive: true, syncStatus: 'local', stock: 17 };
+    const props = { products: [local], categories: [], isLoading: false };
+    const { rerender } = render(<ProductList {...props} />);
+    expect(screen.queryByRole('button', { name: 'Verificar Cloud' })).not.toBeInTheDocument();
+    act(() => useAppStore.setState({ licenseDetails: { license_key: 'test', features: { cloud_pos_sync: true, cloud_products_sync: true } } }));
+    expect(screen.getByRole('button', { name: 'Verificar Cloud' })).toBeInTheDocument();
+    rerender(<ProductList {...props} canManageProducts={false} />);
+    expect(screen.queryByRole('button', { name: 'Verificar Cloud' })).not.toBeInTheDocument();
+    rerender(<ProductList {...props} canManageInventory={false} />);
+    expect(screen.queryByRole('button', { name: 'Verificar Cloud' })).not.toBeInTheDocument();
   });
 
   it('distinguishes explicit zero cost from unavailable cost', () => {
