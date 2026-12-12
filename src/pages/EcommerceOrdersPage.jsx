@@ -786,12 +786,13 @@ function OrderDetail({
               || ['reserved', 'completed'].includes(posConversion?.status)
               || order.status === 'converted_to_sale'
               || financialStatusLabel) && (
-              <DetailSection
-                title="Estado financiero"
-                summary={financialStatusLabel || financialOutcomeLabel(financialVerification?.outcome)}
-                variant="financial"
-                icon={ReceiptText}
-              >
+              <>
+                <DetailSection
+                  title="Estado financiero"
+                  summary={financialStatusLabel || financialOutcomeLabel(financialVerification?.outcome)}
+                  variant="financial"
+                  icon={ReceiptText}
+                >
                 {financialStatusLabel && <p><strong>{financialStatusLabel}</strong></p>}
                 {saleConfirmedPending && (
                   <p role="status">
@@ -848,14 +849,15 @@ function OrderDetail({
                   <ReceiptText size={16} />
                   {financialVerificationLoading ? 'Verificando recibo…' : 'Consultar intento local'}
                 </button>
+                </DetailSection>
                 {financialVerification?.message && (
-                  <p role="status" aria-live="polite">
+                  <p className="ecommerce-order-detail__financial-consultation" role="status" aria-live="polite">
                     {financialVerificationStale ? 'Consulta anterior; la referencia financiera cambió. ' : 'Última consulta de esta terminal. '}
                     {financialVerification.message}
                     {financialVerification.queriedAt && <> · {formatDate(financialVerification.queriedAt)}</>}
                   </p>
                 )}
-              </DetailSection>
+              </>
             )}
 
             {(hasCheckoutReservation || reservationExpired || hasFulfillmentReservation) && (

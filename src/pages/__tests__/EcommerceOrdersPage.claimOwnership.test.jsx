@@ -207,13 +207,12 @@ describe('EcommerceOrdersPage claim ownership', () => {
     }).order;
     renderOrder({ role: 'staff', order: detail });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Verificar estado financiero' }));
-
-    await waitFor(() => expect(mocks.inspectFinancialState).toHaveBeenCalledWith({
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar intento local' }));
+    expect(mocks.inspectFinancialState).toHaveBeenCalledWith({
       order: detail,
       licenseDetails: mocks.state.licenseDetails
-    }));
-    expect(await screen.findByText('El pedido permanece protegido desde el terminal autorizado.')).toBeInTheDocument();
+    });
+    expect(await screen.findByText(/El pedido permanece protegido desde el terminal autorizado/)).toBeInTheDocument();
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.releaseRemote).not.toHaveBeenCalled();
   });
