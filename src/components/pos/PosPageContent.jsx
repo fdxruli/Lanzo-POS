@@ -278,6 +278,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                     <ProductMenu
                         products={data.menuVisual}
                         readOnly={isRemoteTableReview || isCurrentOrderLocked}
+                        remoteTableReview={isRemoteTableReview}
                         categories={data.categories}
                         selectedCategoryId={data.activeCategoryId}
                         onSelectCategory={ui.handleSelectCategory}
@@ -303,6 +304,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                     />
                     <div className={`pos-summary-stack${features.hasTables ? ' pos-summary-stack--restaurant' : ''}${isEcommerceDraft ? ' pos-summary-stack--ecommerce' : ''}`}>
                         <OrderSummary
+                            checkoutPresentation={data.checkoutPresentation}
                             onOpenPayment={actions.handleInitiateCheckout}
                             onOpenSplit={isEcommerceDraft ? blockUnsupportedEcommerceAction : actions.handleOpenSplitBill}
                             onOpenLayaway={isEcommerceDraft ? blockUnsupportedEcommerceAction : actions.handleInitiateLayaway}
@@ -338,6 +340,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
             />
 
             <MobilePosCart
+                checkoutPresentation={data.checkoutPresentation}
                 isOpen={ui.isMobileCartOpen}
                 isPaymentModalOpen={ui.activeModal === 'payment'}
                 paymentModalOwner={paymentModalOwner}

@@ -151,7 +151,8 @@ export default function ProductMenu({
   activeViewKey,
   savedScrollPosition,
   onScrollPositionChange,
-  readOnly = false
+  readOnly = false,
+  remoteTableReview = false
 }) {
   const addSmartItem = useActiveOrders((state) => state.addSmartItem);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
@@ -711,7 +712,9 @@ export default function ProductMenu({
 
         {readOnly && (
           <p className="pos-menu-read-only-notice" role="status">
-            Esta mesa está en modo solo lectura. Cierra la revisión para agregar productos a otra orden.
+            {remoteTableReview
+              ? 'Esta mesa está en modo solo lectura. Cierra la revisión para agregar productos a otra orden.'
+              : 'Este pedido está protegido temporalmente y no se pueden agregar productos.'}
           </p>
         )}
         <div id="category-filters" className="category-filters" role="group" aria-label="Categorías de productos">

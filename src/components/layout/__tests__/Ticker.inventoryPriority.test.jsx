@@ -240,6 +240,20 @@ describe('Ticker Pro cloud inventory summary', () => {
     expect(mocks.app.openNotificationCenter).toHaveBeenCalledTimes(1);
   });
 
+  it('deduplicates equivalent summaries but keeps the unread count and other operational summaries', () => {
+    mocks.app.notifications = [
+      { id: 'critical', type: 'inventory', severity: 'critical' },
+      { id: 'warning', type: 'inventory', severity: 'warning' },
+      { id: 'cash', type: 'cash', severity: 'warning' }
+    ];
+    mocks.app.notificationsUnreadCount = 3;
+    renderTicker();
+    expect(screen.getAllByText(/Inventario requiere atención/)).toHaveLength(1);
+    expect(screen.getByText(/alerta de caja cloud/)).toBeInTheDocument();
+    expect(screen.getByText(/3 notificaciones nuevas/)).toBeInTheDocument();
+    expect(mocks.app.notifications).toHaveLength(3);
+  });
+
   it('uses the Inventory ticker preference independently from Operations', () => {
     mocks.app = {
       ...mocks.app,

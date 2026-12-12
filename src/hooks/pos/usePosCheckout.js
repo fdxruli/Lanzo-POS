@@ -1,5 +1,5 @@
 // src/hooks/pos/usePosCheckout.js
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { canCreateCreditSale } from '../../services/auth/salesPermissionPolicy';
 import { rememberPrepaymentCheckout, forgetPrepaymentCheckout, recoverPrepaymentCheckout, refreshPersistedActorCheckoutOwnership, getPendingActorOperations } from '../../services/auth/actorOperationalHandoff';
@@ -530,6 +530,9 @@ export function usePosCheckout({
     const checkoutSnapshotRef = useRef(null);
     const handleProcessOrderRef = useRef(null);
     const processInFlightRef = useRef(false);
+    // Presentation evidence is deliberately ephemeral: after a reload an
+    // unexplained lock must remain eligible for financial recovery.
+    const [checkoutPresentation, setCheckoutPresentation] = useState(null);
 
     const getLiveCheckoutTarget = useCallback(({
         expectedOrderId = null,
@@ -833,6 +836,7 @@ export function usePosCheckout({
         }
 
         snapshot.invalidated = true;
+        setCheckoutPresentation(current => current?.attemptId === snapshot.checkoutAttemptId ? null : current);
         snapshot.invalidationReason = reason;
 
         let releaseResult = { success: true, released: false, reason: 'release_not_requested' };
@@ -1388,6 +1392,7 @@ export function usePosCheckout({
             recoveryHandle: actorHandle
         };
         checkoutSnapshotRef.current = snapshot;
+        setCheckoutPresentation({ orderId: snapshot.orderId, attemptId: snapshot.checkoutAttemptId, phase: 'preparing', actorGeneration: actorHandle.generation, actorKey: actorHandle.actorKey });
         if (typeof mobileCart.closeCartForModalTransition === 'function') {
             mobileCart.closeCartForModalTransition();
         } else {
@@ -1597,8 +1602,13 @@ export function usePosCheckout({
         }
 
         const checkoutAttemptId = createCheckoutAttemptId();
+        const presentationActor = actorRuntimeController.capture('pos');
+        setCheckoutPresentation({ orderId: activeOrderId, attemptId: checkoutAttemptId, phase: 'preparing', actorGeneration: presentationActor.generation, actorKey: presentationActor.actorKey });
+        let preparationComplete = false;
+        try {
         const lockResult = await useActiveOrders.getState().lockOrderForCheckout(activeOrderId, { checkoutAttemptId });
         if (!lockResult.success) {
+            setCheckoutPresentation(current => current?.attemptId === checkoutAttemptId ? null : current);
             showMessageModal(`⚠️ No se puede iniciar el cobro: ${lockResult.reason}`, null, { type: 'warning' });
             return lockResult;
         }
@@ -1770,12 +1780,18 @@ export function usePosCheckout({
             modal.openModal('payment');
         }
 
+        preparationComplete = true;
         return {
             success: true,
             orderId: activeOrderId,
             checkoutAttemptId,
             origin: checkoutOrigin
         };
+        } finally {
+            if (!preparationComplete) {
+                setCheckoutPresentation(current => current?.attemptId === checkoutAttemptId ? null : current);
+            }
+        }
     }, [
         blockEcommerceCheckoutEffect,
         features?.hasLabFields,
@@ -1990,6 +2006,7 @@ export function usePosCheckout({
             if (!timestampResult.success) return timestampResult;
             snapshot.saleTimestamp = timestampResult.timestamp;
 
+            setCheckoutPresentation(current => current?.attemptId === snapshot.checkoutAttemptId ? { ...current, phase: 'processing' } : current);
             let result = await processSale({
                 order: snapshot.order,
                 paymentData: {
@@ -2282,8 +2299,12 @@ export function usePosCheckout({
     const safeHandleProcessOrder = useCallback(async (...args) => {
         if (processInFlightRef.current) return { success: false, code: 'CHECKOUT_PROCESSING' };
         processInFlightRef.current = true;
+        setCheckoutPresentation(current => current ? { ...current, phase: 'validating' } : current);
         try { return await runPosCheckoutOperation(handleProcessOrder, ...args); }
-        finally { processInFlightRef.current = false; }
+        finally {
+            processInFlightRef.current = false;
+            setCheckoutPresentation(null);
+        }
     }, [handleProcessOrder]);
     useEffect(() => {
         handleProcessOrderRef.current = safeHandleProcessOrder;
@@ -2384,6 +2405,13 @@ export function usePosCheckout({
     };
 
     return {
+        checkoutPresentation: checkoutPresentation && {
+            ...checkoutPresentation,
+            phase: checkoutPresentation.phase === 'preparing' && modal.activeModal === 'prescription'
+                ? 'prescription'
+                : checkoutPresentation.phase === 'preparing' && modal.activeModal === 'payment'
+                    ? 'confirmation' : checkoutPresentation.phase
+        },
         isCurrentPaymentAttempt,
         getPaymentModalOwner,
         isCurrentPrescriptionAttempt,

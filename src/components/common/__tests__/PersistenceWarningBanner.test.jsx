@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 const mocks = vi.hoisted(() => ({
   storage: { isVolatile: true, isCritical: false, persistenceState: 'denied', isRequestingPersistence: false },
   setStorageCritical: vi.fn(),
+  licenseDetails: null,
   setVolatileDismissed: vi.fn(),
   setBackupLoading: vi.fn()
 }));
@@ -16,6 +17,7 @@ vi.mock('../../../services/storageManager', () => ({ storageManager: { requestPe
 vi.mock('../../../store/useAppStore', () => ({
   useAppStore: (selector) => selector({
     isBackupLoading: false,
+    licenseDetails: mocks.licenseDetails,
     setBackupLoading: mocks.setBackupLoading,
     setStorageCritical: mocks.setStorageCritical,
     isVolatileDismissed: false,
@@ -32,10 +34,21 @@ const bannerCss = readFileSync('src/components/common/PersistenceWarningBanner.c
 afterEach(() => {
   cleanup();
   mocks.storage = { isVolatile: true, isCritical: false, persistenceState: 'denied', isRequestingPersistence: false };
+  mocks.licenseDetails = null;
   vi.clearAllMocks();
 });
 
 describe('PersistenceWarningBanner dismissal boundaries', () => {
+  it.each([
+    ['Local', { features: { cloud_pos_sync: false } }, /almacenados exclusivamente en este dispositivo/],
+    ['Cloud', { features: { cloud_pos_sync: true } }, /borradores y operaciones pendientes de sincronización/],
+    ['indeterminado', null, /datos guardados en este dispositivo, incluidos borradores/]
+  ])('explains storage risk for %s', (_mode, license, message) => {
+    mocks.licenseDetails = license;
+    render(<PersistenceWarningBanner />);
+    expect(screen.getByText(message)).toHaveTextContent('respaldos');
+    expect(screen.queryByText(/Tus datos viven solo/)).not.toBeInTheDocument();
+  });
   it('keeps a visible dismiss control and supports Escape when focus is inside the normal warning', () => {
     render(<PersistenceWarningBanner />);
     const close = screen.getByRole('button', { name: 'Cerrar aviso de almacenamiento' });

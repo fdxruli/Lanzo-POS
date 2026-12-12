@@ -89,6 +89,13 @@ afterEach(() => {
 });
 
 describe('ProductMenu stable real pagination', () => {
+  it('distinguishes a protected commercial order from a Cloud table review', () => {
+    const view = render(<ProductMenu {...defaultProps} readOnly />);
+    expect(screen.getByText(/Este pedido está protegido temporalmente/)).toBeInTheDocument();
+    expect(screen.queryByText(/Esta mesa está en modo solo lectura/)).not.toBeInTheDocument();
+    view.rerender(<ProductMenu {...defaultProps} readOnly remoteTableReview />);
+    expect(screen.getByText(/Esta mesa está en modo solo lectura/)).toBeInTheDocument();
+  });
   const getScrollContainer = (container) => container.querySelector('.pos-menu-scroll');
 
   const moveScroll = (scrollContainer, scrollTop) => {

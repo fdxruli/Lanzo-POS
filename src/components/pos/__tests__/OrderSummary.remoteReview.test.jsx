@@ -291,7 +291,7 @@ describe('remote table review closure', () => {
 
       render(<OrderSummary {...props} isMobileModal={isMobileModal} onOpenPayment={onOpenPayment} />);
 
-      expect(screen.getByRole('status')).toHaveTextContent('Confirmando el cobro');
+      expect(screen.getByRole('status')).toHaveTextContent('Pedido protegido; estado por verificar');
       expect(screen.getByText('financial-intent-reference-1')).toBeInTheDocument();
       expect(screen.getByText(/Las partidas no están disponibles en esta vista local/)).toBeInTheDocument();
       expect(screen.queryByText('Total')).not.toBeInTheDocument();
@@ -300,7 +300,45 @@ describe('remote table review closure', () => {
     }
   );
 
+  it.each([
+    ['preparing', 'Preparando el pago'],
+    ['prescription', 'Captura de receta'],
+    ['confirmation', 'Pago pendiente de confirmación'],
+    ['validating', 'Validando el pedido']
+  ])('shows %s only for the active owned attempt', (phase, title) => {
+    mocks.actor = { ...mocks.actor, actorKey: 'actor-a', generation: 3 };
+    const order = { id: 'ordinary', isLockedForCheckout: true, checkoutAttemptId: 'attempt', items: [{ id: 'p', name: 'Producto', price: 20, quantity: 1 }] };
+    mocks.state = { ...mocks.state, currentOrderId: order.id, activeOrders: new Map([[order.id, order]]) };
+    const presentation = { orderId: order.id, attemptId: 'attempt', actorKey: 'actor-a', actorGeneration: 3, phase };
+    const view = render(<OrderSummary {...props} showRestaurantActions={false} checkoutPresentation={presentation} />);
+    expect(screen.getByRole('status')).toHaveTextContent(title);
+    expect(screen.getByRole('button', { name: 'Pago en preparación' })).toBeDisabled();
+    expect(screen.queryByText('Verificar estado del cobro')).not.toBeInTheDocument();
+    view.rerender(<OrderSummary {...props} showRestaurantActions={false} checkoutPresentation={{ ...presentation, actorGeneration: 2 }} />);
+    expect(screen.getByRole('button', { name: 'Verificar estado del cobro' })).toBeEnabled();
+  });
+
+  it('retains recovery for a financial reference even with stale preparation evidence', () => {
+    mocks.actor = { ...mocks.actor, actorKey: 'actor-a', generation: 3 };
+    const order = { id: 'ordinary', isLockedForCheckout: true, checkoutAttemptId: 'attempt', checkoutFinancialIntentId: 'intent', items: [] };
+    mocks.state = { ...mocks.state, currentOrderId: order.id, activeOrders: new Map([[order.id, order]]) };
+    render(<OrderSummary {...props} checkoutPresentation={{ orderId: order.id, attemptId: 'attempt', actorKey: 'actor-a', actorGeneration: 3, phase: 'confirmation' }} />);
+    expect(screen.getByRole('button', { name: 'Verificar estado del cobro' })).toBeEnabled();
+  });
+
+  it('shows processing after the confirmed attempt starts and restores recovery if its live evidence is lost', () => {
+    mocks.actor = { ...mocks.actor, actorKey: 'actor-a', generation: 3 };
+    const order = { id: 'ordinary', isLockedForCheckout: true, checkoutAttemptId: 'attempt', checkoutSaleTimestamp: '2026-12-12T00:00:00Z', items: [] };
+    mocks.state = { ...mocks.state, currentOrderId: order.id, activeOrders: new Map([[order.id, order]]) };
+    const view = render(<OrderSummary {...props} checkoutPresentation={{ orderId: order.id, attemptId: 'attempt', actorKey: 'actor-a', actorGeneration: 3, phase: 'processing' }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Procesando el cobro');
+    expect(screen.getByRole('button', { name: 'Procesando el cobro' })).toBeDisabled();
+    view.rerender(<OrderSummary {...props} />);
+    expect(screen.getByRole('button', { name: 'Verificar estado del cobro' })).toBeEnabled();
+  });
+
   it('shows a durable historical review as parked instead of an active checkout', () => {
+    mocks.actor = { ...mocks.actor, actorKey: 'actor-a', generation: 3 };
     const protectedOrder = {
       id: 'ecom-historical-order',
       origin: 'ecommerce',
@@ -323,6 +361,7 @@ describe('remote table review closure', () => {
         protectedByDeviceRef: 'device-a'
       },
       isLockedForCheckout: true,
+      checkoutAttemptId: 'attempt',
       items: []
     };
     mocks.state = {
@@ -331,7 +370,7 @@ describe('remote table review closure', () => {
       activeOrders: new Map([[protectedOrder.id, protectedOrder]])
     };
 
-    render(<OrderSummary {...props} />);
+    render(<OrderSummary {...props} checkoutPresentation={{ orderId: protectedOrder.id, attemptId: 'attempt', actorKey: 'actor-a', actorGeneration: 3, phase: 'preparing' }} />);
 
     expect(screen.getByRole('status')).toHaveTextContent('Revisión financiera protegida');
     expect(screen.getByRole('status')).toHaveTextContent('No agregues productos ni inicies otro cobro');
