@@ -357,6 +357,7 @@ jobs:
           FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          "$PSQL_BIN" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261211190000_pos_ecom_reconciliation_guards_v1.sql
           node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r4-ecommerce-pos.json`, "utf8")); if (evidence.status !== "PASS") process.exit(1);'
       - name: Verify Shadow admission, compensation and causal replay in PostgreSQL 17
