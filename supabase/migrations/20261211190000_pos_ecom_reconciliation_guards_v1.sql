@@ -617,7 +617,9 @@ revoke all on function private.pos_ecom_existing_sale_proof_v1(public.ecommerce_
 
 -- Legacy conversion completion is allowed only for the exact original POS
 -- claim and its completed FIN01 proof while the fulfillment reservation is
--- live. Expired reservations use the separately audited reconciliation RPC.
+-- live. Once completed, only an exact same-device retry with the original
+-- consumed-reservation events may reach the RPC's existing idempotent return.
+-- Expired reservations use the separately audited reconciliation RPC.
 create function private.pos_ecom_legacy_sale_completion_allowed_v1(
   p_order public.ecommerce_orders,
   p_auth jsonb,
@@ -630,18 +632,15 @@ create function private.pos_ecom_legacy_sale_completion_allowed_v1(
 as $function$
 declare
   v_proof jsonb;
+  v_reservation_count bigint;
+  v_consumed_event_count bigint;
 begin
   if coalesce((p_auth->>'success')::boolean, false) is not true
      or p_auth->>'license_id' is distinct from p_order.license_id::text
      or nullif(p_auth->>'actor_key','') is null
      or nullif(p_auth->>'device_id','') is null
-     or p_order.status is distinct from 'accepted'
-     or p_order.fulfillment_status is distinct from 'preparing'
-     or p_order.pos_draft_status is distinct from 'prepared'
-     or p_order.pos_conversion_status is distinct from 'reserved'
      or p_order.pos_financial_review_generation is not null
      or p_order.pos_financial_review is not null
-     or p_order.converted_sale_id is not null
      or p_claim_token is null
      or p_order.pos_claim_token is distinct from p_claim_token
      or p_order.pos_claim_actor_ref is distinct from p_auth->>'device_id'
@@ -651,24 +650,64 @@ begin
      or p_order.pos_conversion_sale_id is distinct from p_sale_id
      or p_order.pos_conversion_key is distinct from p_conversion_key
      or p_order.pos_conversion_key is distinct from 'ecommerce:'||p_order.id::text
-     or p_order.pos_conversion_sale_id is distinct from 'ecom-'||p_order.id::text
-     or p_order.stock_reservation_status is distinct from 'reserved'
-     or p_order.stock_reservation_phase is distinct from 'fulfillment'
-     or p_order.fulfillment_hold_expires_at is null
-     or p_order.fulfillment_hold_expires_at <= now()
-     or not exists (select 1 from public.ecommerce_order_inventory_reservations r
-       where r.license_id=p_order.license_id and r.order_id=p_order.id and r.status='reserved') then
+     or p_order.pos_conversion_sale_id is distinct from 'ecom-'||p_order.id::text then
     return false;
   end if;
 
   v_proof := private.pos_ecom_existing_sale_proof_v1(p_order);
-  return v_proof is not null
-    and v_proof->>'saleId' is not distinct from p_sale_id
-    and v_proof->>'conversionKey' is not distinct from p_conversion_key
-    and v_proof->>'attemptId' is not distinct from p_attempt_id
-    and v_proof->>'actorKey' is not distinct from p_auth->>'actor_key'
-    and v_proof->>'deviceRef' is not distinct from p_auth->>'device_id'
-    and nullif(v_proof->>'operationId','') is not null;
+  if v_proof is null
+     or v_proof->>'saleId' is distinct from p_sale_id
+     or v_proof->>'conversionKey' is distinct from p_conversion_key
+     or v_proof->>'attemptId' is distinct from p_attempt_id
+     or v_proof->>'actorKey' is distinct from p_auth->>'actor_key'
+     or v_proof->>'deviceRef' is distinct from p_auth->>'device_id'
+     or nullif(v_proof->>'operationId','') is null then
+    return false;
+  end if;
+
+  if p_order.status='accepted'
+     and p_order.fulfillment_status='preparing'
+     and p_order.pos_draft_status='prepared'
+     and p_order.pos_conversion_status='reserved'
+     and p_order.converted_sale_id is null
+     and p_order.stock_reservation_status='reserved'
+     and p_order.stock_reservation_phase='fulfillment'
+     and p_order.fulfillment_hold_expires_at>now()
+     and exists (select 1 from public.ecommerce_order_inventory_reservations r
+       where r.license_id=p_order.license_id and r.order_id=p_order.id and r.status='reserved') then
+    return true;
+  end if;
+
+  -- This branch cannot authorize new work: the ordinary RPC immediately
+  -- returns its immutable already-converted response for this exact sale/key.
+  -- Require every original reservation's durable consumption event so a
+  -- caller cannot turn an expired or partially finalized hold into success.
+  if p_order.status='converted_to_sale'
+     and p_order.pos_conversion_status='completed'
+     and p_order.converted_sale_id=p_sale_id
+     and p_order.stock_reservation_status='consumed'
+     and p_order.stock_reservation_phase is null
+     and p_order.stock_reservation_expires_at is null
+     and p_order.fulfillment_hold_expires_at is null then
+    select count(*) into v_reservation_count
+      from public.ecommerce_order_inventory_reservations r
+     where r.license_id=p_order.license_id and r.order_id=p_order.id;
+    select count(*) into v_consumed_event_count
+      from public.ecommerce_order_inventory_reservations r
+      join public.ecommerce_order_inventory_reservation_events e
+        on e.reservation_id=r.id and e.order_id=r.order_id and e.license_id=r.license_id
+       and e.transition='consumed'
+       and e.idempotency_key='ecommerce:consume:'||p_sale_id||':'||r.id::text
+     where r.license_id=p_order.license_id and r.order_id=p_order.id
+       and r.status='consumed'
+       and r.metadata->>'finalizationKey'='ecommerce:consume:'||p_sale_id||':'||r.id::text;
+    return v_reservation_count>0
+      and v_reservation_count=v_consumed_event_count
+      and not exists(select 1 from public.ecommerce_order_inventory_reservations r
+        where r.license_id=p_order.license_id and r.order_id=p_order.id and r.status='reserved');
+  end if;
+
+  return false;
 end;
 $function$;
 revoke all on function private.pos_ecom_legacy_sale_completion_allowed_v1(
