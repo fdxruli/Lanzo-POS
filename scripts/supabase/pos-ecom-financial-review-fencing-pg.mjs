@@ -839,9 +839,13 @@ try {
   assert.equal(completedExistingSale.changed, true, JSON.stringify(completedExistingSale));
   assert.equal(completedExistingSale.convertedSaleId, dispatchWins.draft);
   const afterCompletion = await counts(dispatchWins);
-  for (const field of ['sales', 'payments', 'cash', 'inventory', 'fin01', 'folios', 'stock', 'batch']) {
+  for (const field of ['sales', 'payments', 'cash', 'inventory', 'fin01', 'folios']) {
     assert.deepEqual(afterCompletion[field], after[field], field + ' must not change during positive completion');
   }
+  assert.equal(afterCompletion.stock.stock, after.stock.stock, 'positive completion cannot move physical product stock again');
+  assert.equal(afterCompletion.batch.stock, after.batch.stock, 'positive completion cannot move physical batch stock again');
+  assert.equal(afterCompletion.stock.committed, after.stock.committed - 1, 'the original product reservation is released exactly once');
+  assert.equal(afterCompletion.batch.committed, after.batch.committed - 1, 'the original batch reservation is released exactly once');
   assert.ok(afterCompletion.reservations.length > 0);
   assert.ok(afterCompletion.reservations.every(reservation => reservation.status === 'consumed'));
   assert.deepEqual(await events(dispatchWins), { conversion: 1, productConsumed: 1, batchConsumed: 1 });
