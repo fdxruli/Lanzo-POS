@@ -1495,30 +1495,29 @@ try {
     and (select committed_stock = 0 from public.pos_products where id='loy-r3-product-reload')
   )`]) === 't', 'durable conversion finalization');
   } catch (error) {
-    const diagnostics = JSON.parse(psql(['-c', `with target as (
-      select o.*, private.ecommerce_pos_draft_authorize_v1(
+    const diagnostics = JSON.parse(psql(['-c', `with auth_context as (
+      select private.ecommerce_pos_draft_authorize_v1(
         'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
         'ecommerce_complete_pos_conversion'
       ) as auth
-      from public.ecommerce_orders o where o.id='${saleOrderId}'
     ) select jsonb_build_object(
-      'auth', jsonb_build_object('success',auth->>'success','licenseId',auth->>'license_id',
-        'actorKey',auth->>'actor_key','deviceId',auth->>'device_id'),
-      'order', jsonb_build_object('status',status,'fulfillmentStatus',fulfillment_status,
-        'draftStatus',pos_draft_status,'draftMatches',pos_draft_id='ecom-'||id::text,
-        'conversionStatus',pos_conversion_status,'conversionActorMatches',pos_conversion_actor_ref=auth->>'device_id',
-        'claimActorMatches',pos_claim_actor_ref=auth->>'device_id','attemptPresent',pos_conversion_attempt_id is not null,
-        'saleMatches',pos_conversion_sale_id='ecom-'||id::text,'conversionKeyMatches',pos_conversion_key='ecommerce:'||id::text,
-        'reviewGeneration',pos_financial_review_generation,'review',pos_financial_review,
-        'convertedSaleId',converted_sale_id,'reservationStatus',stock_reservation_status,
-        'reservationPhase',stock_reservation_phase,'holdExpiresAt',fulfillment_hold_expires_at,
-        'holdUnexpired',fulfillment_hold_expires_at>now()),
+      'auth', jsonb_build_object('success',auth_context.auth->>'success','licenseId',auth_context.auth->>'license_id',
+        'actorKey',auth_context.auth->>'actor_key','deviceId',auth_context.auth->>'device_id'),
+      'order', jsonb_build_object('status',o.status,'fulfillmentStatus',o.fulfillment_status,
+        'draftStatus',o.pos_draft_status,'draftMatches',o.pos_draft_id='ecom-'||o.id::text,
+        'conversionStatus',o.pos_conversion_status,'conversionActorMatches',o.pos_conversion_actor_ref=auth_context.auth->>'device_id',
+        'claimActorMatches',o.pos_claim_actor_ref=auth_context.auth->>'device_id','attemptPresent',o.pos_conversion_attempt_id is not null,
+        'saleMatches',o.pos_conversion_sale_id='ecom-'||o.id::text,'conversionKeyMatches',o.pos_conversion_key='ecommerce:'||o.id::text,
+        'reviewGeneration',o.pos_financial_review_generation,'review',o.pos_financial_review,
+        'convertedSaleId',o.converted_sale_id,'reservationStatus',o.stock_reservation_status,
+        'reservationPhase',o.stock_reservation_phase,'holdExpiresAt',o.fulfillment_hold_expires_at,
+        'holdUnexpired',o.fulfillment_hold_expires_at>now()),
       'reservationRows',(select count(*) from public.ecommerce_order_inventory_reservations r
-        where r.license_id=target.license_id and r.order_id=target.id and r.status='reserved'),
-      'existingSaleProof',private.pos_ecom_existing_sale_proof_v1(target),
-      'completionAllowed',private.pos_ecom_legacy_sale_completion_allowed_v1(target,auth,
-        pos_claim_token,pos_draft_id,pos_conversion_attempt_id,pos_conversion_sale_id,pos_conversion_key)
-    )::text from target` ]));
+        where r.license_id=o.license_id and r.order_id=o.id and r.status='reserved'),
+      'existingSaleProof',private.pos_ecom_existing_sale_proof_v1(o),
+      'completionAllowed',private.pos_ecom_legacy_sale_completion_allowed_v1(o,auth_context.auth,
+        o.pos_claim_token,o.pos_draft_id,o.pos_conversion_attempt_id,o.pos_conversion_sale_id,o.pos_conversion_key)
+    )::text from public.ecommerce_orders o cross join auth_context where o.id='${saleOrderId}'` ]));
     evidence.steps.push({ name: 'legacy live conversion guard diagnostics', status: 'FAIL', diagnostics });
     throw new Error(`${error.message}; diagnostics=${JSON.stringify(diagnostics)}`);
   }
