@@ -19,7 +19,7 @@ import PurchaseHistoryModal from '../PurchaseHistoryModal';
 const credit = { id: 'cloud-note', local_sale_id: 'local-note', original_balance_due: 60, assigned_payments_total: 5, current_balance_due: 55, credit_allocation_status: 'reconciled', amount_paid: 40 };
 const sale = { id: 'sal_mx6svdjj_9c6d268d', cloudSaleId: 'sal_mx6svdjj_9c6d268d', posFolio: 'FM-01-000044', folio: 'V-000044', total: 81, paymentMethod: 'cash', paymentStatus: 'paid', status: 'closed', timestamp: '2026-12-01T12:00:00Z', items: [{ id: 'item', name: 'Producto QA', quantity: 1, line_total: 81 }] };
 const creditSale = { id: 'cloud-note', cloudSaleId: 'cloud-note', posFolio: 'FM-01-000045', total: 100, paymentMethod: 'mixed_credit', paymentStatus: 'partial', status: 'closed', timestamp: '2026-12-01T11:00:00Z', items: [] };
-const page = (filters, rows = [], extra = {}) => ({ success: true, rows, raw: { date_range: { date_from: filters.dateFrom, date_to: filters.dateTo }, total_count: rows.length, has_more: false, offset: filters.offset, scope: filters.scope, ...extra } });
+const page = (filters, rows = [], extra = {}) => ({ success: true, rows, raw: { success: true, rows: rows.map((row) => ({ ...row, customer_id: row.customer_id ?? filters.customerId })), date_range: { date_from: filters.dateFrom, date_to: filters.dateTo }, total_count: rows.length, limit: 500, has_more: false, offset: filters.offset, scope: filters.scope, ...extra } });
 const props = { show: true, isCloudCredit: true, customer: { id: 'c', name: 'Cliente', debt: 999 }, onClose: vi.fn() };
 beforeEach(() => {
   io.actor = { status: 'granted', actorKey: 'admin:qa', actorId: 'admin', actorType: 'admin', sessionId: 'session', generation: 1, permissions: ['*'], tenant: { opaqueId: 'tenant-a', databaseName: 'tenant_a' } };
@@ -69,7 +69,7 @@ describe('Cloud purchase history', () => {
     expect(screen.queryByText('CANCEL-1')).toBeNull();
   });
   it('loads more pages and prior periods only on request and retains partial coverage', async () => {
-    io.history.mockImplementation(async (filters) => page(filters, filters.offset ? [creditSale] : [sale], { total_count: 2, has_more: filters.offset === 0 }));
+    io.history.mockImplementation(async (filters) => page(filters, filters.offset ? [creditSale] : [sale], { total_count: 2, limit: 1, has_more: filters.offset === 0 }));
     render(<PurchaseHistoryModal {...props} />);
     expect(await screen.findByText(/Período parcialmente cargado/)).toBeTruthy();
     fireEvent.click(screen.getByText('Cargar más del período'));
@@ -86,8 +86,8 @@ describe('Cloud purchase history', () => {
     expect(await screen.findByText(/Demasiadas consultas/)).toBeTruthy();
     expect(screen.queryByText(/Sin transacciones confirmadas/)).toBeNull();
     fireEvent.click(screen.getByText('Reintentar'));
-    expect(await screen.findByText(/Período parcialmente cargado/)).toBeTruthy();
-    expect(screen.getByText(/Sin resultados en la parte cargada/)).toBeTruthy();
+    expect(await screen.findByText(/No se pudo consultar el historial comercial/)).toBeTruthy();
+    expect(screen.queryByText(/Sin transacciones confirmadas/)).toBeNull();
   });
   it('uses mine scope for ordinary staff and makes no commercial request without reports permission', async () => {
     io.actor = { ...io.actor, actorType: 'staff', permissions: ['reports'] };
@@ -157,7 +157,7 @@ describe('Cloud purchase history', () => {
     io.actor = { ...io.actor, actorType: 'staff', permissions: ['reports'] };
     io.history.mockImplementation(async (filters) => page(filters, [sale], { scope: 'license' }));
     render(<PurchaseHistoryModal {...props} />);
-    expect(await screen.findByText(/No tienes permiso para consultar este historial comercial/)).toBeTruthy();
+    expect(await screen.findByText(/No se pudo consultar el historial comercial/)).toBeTruthy();
     expect(screen.queryByText('FM-01-000044')).toBeNull();
   });
   it('requests authorized license scope for staff with reports and audit permission', async () => {
@@ -189,6 +189,51 @@ describe('Cloud purchase history', () => {
     render(<PurchaseHistoryModal {...props} />);
     expect(await screen.findByText(/No se pudo consultar el crédito/)).toBeTruthy();
     expect(screen.getByText('Deuda Actual').nextElementSibling.textContent).toBe('—');
+  });
+  it('rejects contradictory total and has_more metadata, then retries with cache eviction', async () => {
+    const rows = Array.from({ length: 500 }, (_, i) => ({ ...sale, id: `sale-${i}`, cloudSaleId: `sale-${i}`, posFolio: `folio-${i}` }));
+    io.history.mockImplementationOnce(async (f) => page(f, rows, { total_count: 501, has_more: false }))
+      .mockImplementationOnce(async (f) => page(f, [sale]));
+    render(<PurchaseHistoryModal {...props} />);
+    expect(await screen.findByText(/No se pudo consultar el historial comercial/)).toBeTruthy();
+    expect(screen.queryByText('folio-0')).toBeNull();
+    expect(screen.queryByText(/Período consultado completo/)).toBeNull();
+    fireEvent.click(screen.getByText('Reintentar'));
+    expect(await screen.findByText('FM-01-000044')).toBeTruthy();
+    expect(io.history.mock.calls[1][1].discardCachedResponse).toBe(true);
+  });
+  it.each([
+    ['range', (p) => { p.raw.date_range.date_from = '2000-01-01T00:00:00Z'; }],
+    ['offset', (p) => { p.raw.offset = 99; }],
+    ['customer', (p) => { p.raw.rows[0].customer_id = 'other'; }],
+    ['identity', (p) => { p.raw.rows[0] = { customer_id: 'c' }; }],
+    ['success missing', (p) => { delete p.raw.success; }],
+    ['success false', (p) => { p.raw.success = false; }],
+    ['overlapping page', (p) => { p.raw.rows[0] = { ...sale, customer_id: 'c' }; p.rows[0] = sale; }],
+    ['scope', (p) => { p.raw.scope = 'mine'; }],
+    ['count drift', (p) => { p.raw.total_count = 3; p.raw.has_more = true; }]
+  ])('rejects incompatible %s without contaminating confirmed pages', async (_name, mutate) => {
+    io.history.mockImplementation(async (f) => {
+      const response = page(f, f.offset ? [creditSale] : [sale], { total_count: 2, limit: 1, has_more: f.offset === 0 });
+      if (f.offset) mutate(response);
+      return response;
+    });
+    render(<PurchaseHistoryModal {...props} />);
+    fireEvent.click(await screen.findByText('Cargar más del período'));
+    expect(await screen.findByText(/No se pudo consultar el historial comercial/)).toBeTruthy();
+    expect(screen.getByText('FM-01-000044')).toBeTruthy();
+    expect(screen.queryByText('FM-01-000045')).toBeNull();
+    expect(screen.queryByText(/Período consultado completo/)).toBeNull();
+  });
+  it('labels offline local credit and retains available ledger without claiming current Cloud debt', async () => {
+    io.summary.mockResolvedValue({ success: true, readOnly: true, customer: { debt: 123 }, ledgerEntries: [{ id: 'local-ledger', type: 'LOCAL', amount: 5 }] });
+    io.history.mockRejectedValue(new Error('REPORT_CACHE_UNAVAILABLE'));
+    render(<PurchaseHistoryModal {...props} />);
+    expect(await screen.findByText('Crédito local sin conexión')).toBeTruthy();
+    expect(screen.getByText(/cobertura es limitada/)).toBeTruthy();
+    expect(screen.getByText('LOCAL')).toBeTruthy();
+    expect(screen.getByText('Deuda Actual').nextElementSibling.textContent).toBe('—');
+    expect(screen.queryByText('Crédito cloud')).toBeNull();
   });
   it('keeps Free Local on IndexedDB without requesting commercial Cloud history', async () => {
     io.local.mockResolvedValue([{ id: 'local', total: 20, items: [], paymentMethod: 'cash', timestamp: '2026-01-01' }]);

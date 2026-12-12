@@ -458,6 +458,7 @@ export const cloudRequestManager = {
     dedupe = true,
     force = false,
     allowCache = true,
+    discardCachedResponse = false,
     tags = [],
     fn
   } = {}) {
@@ -476,6 +477,8 @@ export const cloudRequestManager = {
     // in-flight entry intentionally remains reachable by its caller so it
     // can settle, but it can no longer be deduped or write into this key.
     if (force) invalidateKey(requestKey);
+    // Discard only this cached payload; preserve in-flight deduplication and backoff.
+    if (discardCachedResponse && !force) cache.delete(requestKey);
 
     const time = now();
     cleanupCache(false);

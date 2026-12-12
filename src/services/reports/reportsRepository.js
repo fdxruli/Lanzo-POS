@@ -491,7 +491,7 @@ export const reportsRepository = {
     });
   },
 
-  async getSalesFinalHistory(filters = {}, { cacheContextKey = null, strictOfficial = false } = {}) {
+  async getSalesFinalHistory(filters = {}, { cacheContextKey = null, strictOfficial = false, discardCachedResponse = false } = {}) {
     const mode = getMode();
     if (strictOfficial && (!mode.cloudSalesFinal || !cacheContextKey)) {
       throw new Error('REPORT_OFFICIAL_CONTEXT_REQUIRED');
@@ -512,7 +512,7 @@ export const reportsRepository = {
       cacheEnabled: Boolean(cacheContextKey) && !strictOfficial,
       allowLocalFallback: false,
       reportMode: mode,
-      loader: () => reportsCloudRepository.getSalesFinalHistory({ licenseKey: mode.licenseKey, ...cloudFilters,
+      loader: () => reportsCloudRepository.getSalesFinalHistory({ licenseKey: mode.licenseKey, ...cloudFilters, discardCachedResponse,
         ...(cacheContextKey ? { requestContextKey: cacheContextKey } : {}) }),
       mapper: mapCloudFinalHistoryReport,
       localFallback: () => buildLocalSalesHistoryFallback(cloudFilters, [localHistoryWarning]),

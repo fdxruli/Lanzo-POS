@@ -16,6 +16,45 @@ const matching = (a, b) => {
   return getSaleIdentityReferences(b).some((ref) => refs.has(ref));
 };
 const money = (value) => formatMoneyValue(value);
+
+// Only verified RPC pages may contribute to a customer's history. Offset
+// pagination is not a snapshot; a changed count or overlapping pages signals
+// that this period must be retried rather than reported as complete.
+const validatePage = (result, request, customerId, requestedScope, previous) => {
+  const raw = result?.raw;
+  const invalid = () => { throw new Error('REPORT_INVALID_PAGE'); };
+  if (result?.success !== true || raw?.success !== true || !Array.isArray(raw.rows)
+      || !Array.isArray(result.rows) || raw.rows.length !== result.rows.length) invalid();
+  const scope = raw.scope === 'self' ? 'mine' : raw.scope;
+  if (!['mine', 'license'].includes(scope) || (requestedScope === 'mine' && scope !== 'mine')
+      || (previous && previous.scope !== scope)) invalid();
+  const range = raw.date_range;
+  if (!range || new Date(range.date_from).getTime() !== new Date(request.from).getTime()
+      || new Date(range.date_to).getTime() !== new Date(request.to).getTime()) invalid();
+  const { offset, limit, total_count: count, has_more: more } = raw;
+  if (!Number.isSafeInteger(offset) || offset !== request.offset || !Number.isSafeInteger(limit)
+      || limit < 1 || limit > PAGE_SIZE || !Number.isSafeInteger(count) || count < 0
+      || typeof more !== 'boolean' || offset > count || raw.rows.length > limit
+      || raw.rows.length !== Math.min(limit, count - offset)
+      || more !== (offset + limit < count)) invalid();
+  const pageRefs = new Set();
+  for (const [index, row] of raw.rows.entries()) {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || !result.rows[index] || typeof result.rows[index] !== 'object') invalid();
+    const refs = getSaleIdentityReferences(row);
+    const customerIds = [row.customer_id, row.customerId].filter((id) => id !== null && id !== undefined);
+    if (!refs.length || !matching(row, result.rows[index]) || !customerIds.length || customerIds.some((id) => String(id) !== String(customerId))
+        || refs.some((ref) => pageRefs.has(ref))) invalid();
+    refs.forEach((ref) => pageRefs.add(ref));
+  }
+  if (request.offset > 0) {
+    if (!previous || previous.from !== request.from || previous.to !== request.to
+        || previous.count !== count || previous.nextOffset !== offset
+        || [...pageRefs].some((ref) => previous.refs.has(ref))) invalid();
+  }
+  const refs = new Set(request.offset > 0 ? previous.refs : []);
+  pageRefs.forEach((ref) => refs.add(ref));
+  return { scope, from: request.from, to: request.to, count, nextOffset: offset + raw.rows.length, refs, more };
+};
 const lineAmount = (item) => {
   // The server line total includes the recorded discount. Never substitute a catalog price.
   if (item.line_total !== null && item.line_total !== undefined) return item.line_total;
@@ -57,6 +96,7 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
     return { from: new Date(end.getTime() - 365 * DAY).toISOString(), to: end.toISOString(), offset: 0, sequence: 0 };
   });
   const requestLock = useRef(false);
+  const verifiedPage = useRef(null);
   const canRead = canReadSalesReports(actor);
   const scope = getSalesFinalHistoryScope(actor);
 
@@ -82,36 +122,27 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
     try { handle = actorRuntimeController.capture(); } catch { setHistory((s) => ({ ...s, error: 'Sesión no disponible. Vuelve a iniciar sesión.' })); return undefined; }
     requestLock.current = true;
     setHistory((s) => ({ ...s, loading: true, error: null }));
-    reportsRepository.getSalesFinalHistory({ customerId: customer.id, scope, dateFrom: request.from, dateTo: request.to, limit: PAGE_SIZE, offset: request.offset }, { strictOfficial: true, cacheContextKey: context })
+    reportsRepository.getSalesFinalHistory({ customerId: customer.id, scope, dateFrom: request.from, dateTo: request.to, limit: PAGE_SIZE, offset: request.offset }, { strictOfficial: true, cacheContextKey: context, discardCachedResponse: Boolean(request.discardCachedResponse) })
       .then((result) => {
         handle.assertCurrent();
         if (!active) return;
-        if (result?.success !== true || !Array.isArray(result.rows)) throw new Error('REPORT_RPC_EXPLICITLY_FAILED');
-        const raw = result.raw || result;
-        const effectiveScope = raw.scope;
-        if (!['mine', 'self', 'license'].includes(effectiveScope) || (scope === 'mine' && effectiveScope === 'license')) throw new Error('REPORT_SCOPE_UNVERIFIED');
-        const count = raw.total_count ?? raw.totalCount;
-        const actualRange = raw.date_range || raw.dateRange;
-        const rangeMatches = actualRange && new Date(actualRange.date_from).getTime() === new Date(request.from).getTime() && new Date(actualRange.date_to).getTime() === new Date(request.to).getTime();
-        const offsetMatches = raw.offset !== undefined && Number(raw.offset) === request.offset;
-        const hasMetadata = Boolean(rangeMatches && offsetMatches) && (raw.has_more !== undefined || raw.hasMore !== undefined || (count !== null && count !== undefined && Number.isFinite(Number(count))));
-        const more = raw.has_more !== undefined ? Boolean(raw.has_more) : raw.hasMore !== undefined ? Boolean(raw.hasMore) : Number(count) > request.offset + result.rows.length;
-        if (more && result.rows.length === 0) throw new Error('REPORT_INCOMPLETE_PAGE');
+        const page = validatePage(result, request, customer.id, scope, verifiedPage.current);
+        verifiedPage.current = page;
         setHistory((s) => {
           const rows = [...s.rows];
           for (const row of result.rows) {
             const index = rows.findIndex((existing) => matching(existing, row));
             if (index === -1) rows.push(row); else rows[index] = row;
           }
-          return { rows, loading: false, error: null, queried: true, hasMore: more, uncertain: !hasMetadata, effectiveScope, range: { from: request.from, to: request.to }, pageLength: result.rows.length };
+          return { rows, loading: false, error: null, queried: true, hasMore: page.more, uncertain: false, invalidResponse: false, effectiveScope: page.scope, range: { from: request.from, to: request.to }, pageLength: result.rows.length };
         });
-      }).catch((error) => { if (active) { try { handle.assertCurrent(); setHistory((s) => ({ ...s, loading: false, error: errorText(error) })); } catch { /* stale actor */ } } })
+      }).catch((error) => { if (active) { try { handle.assertCurrent(); setHistory((s) => ({ ...s, loading: false, error: errorText(error), uncertain: true, invalidResponse: ['REPORT_INVALID_PAGE', 'REPORT_RPC_EXPLICITLY_FAILED'].includes(error?.message) })); } catch { /* stale actor */ } } })
       .finally(() => { if (active) requestLock.current = false; });
     return () => { active = false; requestLock.current = false; };
   }, [show, customer?.id, actor.status, canRead, scope, context, request]);
 
   const summary = financial.summary;
-  const creditRows = useMemo(() => summary?.sale_balances_authoritative === true && Array.isArray(summary.credit_sales) ? summary.credit_sales : [], [summary]);
+  const creditRows = useMemo(() => summary?.readOnly !== true && summary?.sale_balances_authoritative === true && Array.isArray(summary.credit_sales) ? summary.credit_sales : [], [summary]);
   const sales = useMemo(() => history.rows.map((sale) => {
     const credit = creditRows.find((row) => matching(row, sale));
     return { ...sale, abono: credit?.amount_paid, originalBalanceDue: credit?.original_balance_due,
@@ -126,10 +157,10 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
   const loadNext = (older = false) => {
     if (requestLock.current || history.loading) return;
     setRequest((r) => older
-      ? { from: new Date(new Date(r.from).getTime() - 365 * DAY).toISOString(), to: r.from, offset: 0, sequence: r.sequence + 1 }
-      : { ...r, offset: r.offset + (history.pageLength || 0), sequence: r.sequence + 1 });
+      ? { from: new Date(new Date(r.from).getTime() - 365 * DAY).toISOString(), to: r.from, offset: 0, discardCachedResponse: false, sequence: r.sequence + 1 }
+      : { ...r, offset: r.offset + (history.pageLength || 0), discardCachedResponse: false, sequence: r.sequence + 1 });
   };
-  const retry = () => { if (!requestLock.current) setRequest((r) => ({ ...r, sequence: r.sequence + 1 })); };
+  const retry = () => { if (!requestLock.current) setRequest((r) => ({ ...r, discardCachedResponse: Boolean(history.invalidResponse), sequence: r.sequence + 1 })); };
   if (!show || !customer) return null;
   return <div className="ui-modal purchase-history-modal-overlay" onClick={onClose}>
     <div className="ui-modal__content history-modal-content purchase-history-modal" onClick={(e) => e.stopPropagation()}>
@@ -137,7 +168,7 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
       <div className="stats-grid">
         <div className="stat-card"><span className="stat-label">Compras válidas cargadas</span><span className="stat-value">{history.queried && total ? money(total.toString()) : '—'}</span></div>
         <div className="stat-card"><span className="stat-label">Ticket promedio cargado</span><span className="stat-value">{history.queried && total && validSales.length ? money(total.div(validSales.length).toString()) : '—'}</span></div>
-        <div className="stat-card"><span className="stat-label">Deuda Actual</span><span className="stat-value">{money(summary?.customer?.debt)}</span></div>
+        <div className="stat-card"><span className="stat-label">Deuda Actual</span><span className="stat-value">{money(summary?.readOnly === true ? null : summary?.customer?.debt)}</span></div>
       </div>
       <div className="history-toolbar" role="status">
         {actor.status !== 'granted' ? 'Sesión no disponible. Vuelve a iniciar sesión.' : !canRead ? 'Sin permiso de reportes: solo se muestra información crediticia autorizada.' : (history.effectiveScope || scope) !== 'license' ? 'Alcance comercial: tus ventas.' : 'Alcance comercial: licencia autorizada.'}
@@ -145,9 +176,9 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
         {history.error && <p role="alert">{history.error} <button onClick={retry}>Reintentar</button></p>}
       </div>
       {canRead && <div className="history-toolbar"><div className="filter-group">{[['all', 'Todos'], ['fiado', 'Fiados'], ['paid', 'Pagados']].map(([value, label]) => <button key={value} className={`filter-chip ${filter === value ? 'active' : ''}`} onClick={() => setFilter(value)}>{label}</button>)}</div></div>}
-      <div className="history-toolbar history-ledger-toolbar"><div className="history-ledger-content"><strong className="history-ledger-title">Crédito cloud</strong>
+      <div className="history-toolbar history-ledger-toolbar"><div className="history-ledger-content"><strong className="history-ledger-title">{summary?.readOnly === true ? 'Crédito local sin conexión' : 'Crédito cloud'}</strong>
         {actor.status !== 'granted' ? <p>Crédito no disponible sin una sesión activa.</p> : financial.loading ? <p>Cargando crédito…</p> : financial.error ? <p role="alert">No se pudo consultar el crédito. <button onClick={() => setFinancialRetry((n) => n + 1)}>Reintentar</button></p> : <>
-          {summary?.ledger_reconciliation_complete !== true && <p>Movimientos disponibles; el ledger histórico no está completo.</p>}
+          {summary?.readOnly === true ? <p>Datos locales disponibles en este dispositivo; pueden estar desactualizados y su cobertura es limitada.</p> : summary?.ledger_reconciliation_complete !== true && <p>Movimientos disponibles; el ledger histórico no está completo.</p>}
           {ledger.length > 0 ? <div className="history-ledger-list" role="region" aria-label="Movimientos del ledger de crédito" tabIndex={0}>{ledger.map((entry) => {
             const createdAt = entry.created_at || entry.createdAt || entry.timestamp;
             const actorName = entry.actor_name || entry.actorName;
