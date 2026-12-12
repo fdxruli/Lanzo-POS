@@ -64,6 +64,26 @@ alter table private.pos_ecom_legacy_sale_completion_tx_v1 enable row level secur
 revoke all on private.pos_ecom_legacy_sale_completion_tx_v1
   from public, anon, authenticated, service_role;
 
+-- An ordinary, authorized pre-dispatch cancellation is still valid for an
+-- unsold order. The row trigger only accepts this exact transaction-scoped
+-- projection after the legacy cancel RPC has checked the claim and sale state.
+create table private.pos_ecom_conversion_cancel_tx_v1 (
+  transaction_id xid8 not null,
+  license_id uuid not null,
+  order_id uuid not null,
+  attempt_id text not null,
+  sale_id text not null,
+  conversion_key text not null,
+  conversion_actor_ref text not null,
+  claim_token uuid not null,
+  actor_key text not null,
+  device_id uuid not null,
+  primary key (transaction_id, license_id, order_id)
+);
+alter table private.pos_ecom_conversion_cancel_tx_v1 enable row level security;
+revoke all on private.pos_ecom_conversion_cancel_tx_v1
+  from public, anon, authenticated, service_role;
+
 create function private.pos_ecom_sale_reconciliation_audit_immutable_v1()
 returns trigger language plpgsql set search_path = ''
 as $function$
@@ -182,6 +202,61 @@ end;
 $function$;
 revoke all on function private.pos_ecom_order_has_financial_conflict_v1(public.ecommerce_orders)
   from public, anon, authenticated, service_role;
+
+create function private.pos_ecom_normal_cancel_projection_v1(
+  p_old public.ecommerce_orders,
+  p_new public.ecommerce_orders
+) returns boolean
+language plpgsql volatile security definer set search_path = ''
+as $function$
+declare
+  v_marker private.pos_ecom_conversion_cancel_tx_v1%rowtype;
+begin
+  select m.* into v_marker
+  from private.pos_ecom_conversion_cancel_tx_v1 m
+  where m.transaction_id=pg_current_xact_id()
+    and m.license_id=p_old.license_id and m.order_id=p_old.id
+  for update;
+  if not found then return false; end if;
+
+  if p_old.pos_financial_review_generation is not null
+     or p_old.pos_financial_review is not null
+     or private.pos_ecom_order_has_financial_conflict_v1(p_old)
+     or p_old.pos_conversion_status is distinct from 'reserved'
+     or p_new.pos_conversion_status is distinct from 'idle'
+     or p_old.pos_conversion_attempt_id is distinct from v_marker.attempt_id
+     or p_old.pos_conversion_sale_id is distinct from v_marker.sale_id
+     or p_old.pos_conversion_key is distinct from v_marker.conversion_key
+     or p_old.pos_conversion_actor_ref is distinct from v_marker.conversion_actor_ref
+     or p_old.pos_claim_token is distinct from v_marker.claim_token
+     or v_marker.transaction_id is distinct from pg_current_xact_id()
+     or v_marker.device_id::text is distinct from p_old.pos_conversion_actor_ref
+     or v_marker.actor_key = ''
+     or p_new.pos_conversion_attempt_id is not null
+     or p_new.pos_conversion_sale_id is not null
+     or p_new.pos_conversion_key is not null
+     or p_new.pos_conversion_actor_ref is not null
+     or p_new.pos_conversion_started_at is not null
+     or p_new.updated_at is distinct from now()
+     or (to_jsonb(p_new)-array['pos_conversion_status','pos_conversion_attempt_id',
+       'pos_conversion_sale_id','pos_conversion_key','pos_conversion_actor_ref',
+       'pos_conversion_started_at','updated_at'])
+       is distinct from
+       (to_jsonb(p_old)-array['pos_conversion_status','pos_conversion_attempt_id',
+       'pos_conversion_sale_id','pos_conversion_key','pos_conversion_actor_ref',
+       'pos_conversion_started_at','updated_at']) then
+    return false;
+  end if;
+
+  delete from private.pos_ecom_conversion_cancel_tx_v1
+   where transaction_id=v_marker.transaction_id
+     and license_id=v_marker.license_id and order_id=v_marker.order_id;
+  return true;
+end;
+$function$;
+revoke all on function private.pos_ecom_normal_cancel_projection_v1(
+  public.ecommerce_orders,public.ecommerce_orders
+) from public, anon, authenticated, service_role;
 
 -- Shadow-compatible fulfillment requires the installed canonical state
 -- machine, and is limited to the row projection produced by its RPC.
@@ -694,6 +769,33 @@ begin
 end;
 $lifecycle_financial_guard_patch$;
 
+-- Authorize the existing normal cancel only after its original claim and
+-- positive sale lookup prove that no sale was committed. The row marker is
+-- consumed by the trigger and cannot authorize direct updates or replay.
+do $normal_cancel_projection_patch$
+declare
+  v_oid regprocedure := 'public.ecommerce_cancel_pos_conversion(text,text,text,text,uuid,uuid,text,text,text,text)'::regprocedure;
+  v_definition text := pg_catalog.pg_get_functiondef(v_oid);
+  v_anchor constant text := $anchor$  update public.ecommerce_orders
+  set pos_conversion_status = 'idle',$anchor$;
+  v_patch constant text := $patch$  insert into private.pos_ecom_conversion_cancel_tx_v1(
+    transaction_id,license_id,order_id,attempt_id,sale_id,conversion_key,
+    conversion_actor_ref,claim_token,actor_key,device_id)
+  values(pg_current_xact_id(),v_order.license_id,v_order.id,
+    v_order.pos_conversion_attempt_id,v_order.pos_conversion_sale_id,v_order.pos_conversion_key,
+    v_order.pos_conversion_actor_ref,p_claim_token,p_auth->>'actor_key',(p_auth->>'device_id')::uuid);
+$patch$;
+begin
+  if cardinality(string_to_array(v_definition,v_anchor))<>2
+     or strpos(v_definition,'private.pos_ecom_order_has_financial_conflict_v1(v_order)')=0
+     or strpos(v_definition,'v_sale_check := private.ecommerce_pos_sale_lookup_v2(')=0
+     or strpos(v_definition,'pos_conversion_status = ''idle''')=0 then
+    raise exception 'POS_ECOM_NORMAL_CANCEL_DEFINITION_DRIFT';
+  end if;
+  execute replace(v_definition,v_anchor,v_patch||v_anchor);
+end;
+$normal_cancel_projection_patch$;
+
 -- Mark only the exact original completion request after the existing RPC has
 -- validated its locked claim and the FIN01 proof. The marker is consumed by
 -- the ecommerce row guard in this transaction and cannot authorize replay.
@@ -937,6 +1039,9 @@ begin
     return new;
   end if;
   if private.pos_ecom_legacy_completion_projection_valid_v1(old,new) then
+    return new;
+  end if;
+  if private.pos_ecom_normal_cancel_projection_v1(old,new) then
     return new;
   end if;
   if old.pos_financial_review_generation is not null
