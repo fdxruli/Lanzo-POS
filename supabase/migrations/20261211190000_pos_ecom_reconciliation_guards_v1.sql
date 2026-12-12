@@ -682,28 +682,70 @@ as $function$
 declare
   v_marker private.pos_ecom_legacy_sale_completion_tx_v1%rowtype;
   v_proof jsonb;
+  v_reservation_count bigint;
+  v_consumed_event_count bigint;
 begin
   select * into v_marker from private.pos_ecom_legacy_sale_completion_tx_v1 m
    where m.transaction_id=pg_current_xact_id()
      and m.license_id=p_old.license_id and m.order_id=p_old.id;
   if not found then return false; end if;
   v_proof := private.pos_ecom_existing_sale_proof_v1(p_old);
+  if v_proof is null
+     or v_proof->>'saleId' is distinct from v_marker.sale_id
+     or v_proof->>'operationId' is distinct from v_marker.operation_id::text
+     or v_proof->>'actorKey' is distinct from v_marker.actor_key
+     or v_proof->>'deviceRef' is distinct from v_marker.device_id::text
+     or p_old.pos_claim_token is distinct from v_marker.claim_token
+     or p_old.pos_claim_actor_ref is distinct from v_marker.device_id::text
+     or p_old.pos_conversion_actor_ref is distinct from v_marker.device_id::text
+     or p_old.pos_conversion_attempt_id is distinct from v_marker.attempt_id
+     or p_old.pos_conversion_sale_id is distinct from v_marker.sale_id
+     or p_old.pos_conversion_key is distinct from v_marker.conversion_key
+     or p_old.pos_financial_review_generation is not null
+     or p_old.pos_financial_review is not null then
+    return false;
+  end if;
+
+  -- The established AFTER conversion trigger consumes the live fulfillment
+  -- hold and updates the order's reservation summary in a nested UPDATE.
+  -- Accept only that exact second projection after every original reservation
+  -- has the corresponding server-created consumed event. Expired legacy holds
+  -- never enter this path and remain expired during reconciliation.
+  if p_old.status='converted_to_sale'
+     and p_old.pos_conversion_status='completed'
+     and p_old.converted_sale_id=v_marker.sale_id
+     and p_old.stock_reservation_status='reserved'
+     and p_new.status=p_old.status
+     and p_new.pos_conversion_status=p_old.pos_conversion_status
+     and p_new.converted_sale_id=p_old.converted_sale_id
+     and p_new.converted_at is not distinct from p_old.converted_at
+     and p_new.stock_reservation_status='consumed'
+     and p_new.stock_reservation_expires_at is null
+     and (to_jsonb(p_new)-array['public_order_code','stock_reservation_status',
+       'stock_reservation_expires_at','updated_at'])
+       =(to_jsonb(p_old)-array['public_order_code','stock_reservation_status',
+       'stock_reservation_expires_at','updated_at']) then
+    select count(*) into v_reservation_count
+      from public.ecommerce_order_inventory_reservations r
+     where r.license_id=p_old.license_id and r.order_id=p_old.id;
+    select count(*) into v_consumed_event_count
+      from public.ecommerce_order_inventory_reservations r
+      join public.ecommerce_order_inventory_reservation_events e
+        on e.reservation_id=r.id and e.order_id=r.order_id and e.license_id=r.license_id
+       and e.transition='consumed'
+       and e.idempotency_key='ecommerce:consume:'||v_marker.sale_id||':'||r.id::text
+     where r.license_id=p_old.license_id and r.order_id=p_old.id
+       and r.status='consumed' and r.consumed_at=now()
+       and r.metadata->>'finalizationKey'='ecommerce:consume:'||v_marker.sale_id||':'||r.id::text;
+    return v_reservation_count>0
+      and v_reservation_count=v_consumed_event_count
+      and not exists(select 1 from public.ecommerce_order_inventory_reservations r
+        where r.license_id=p_old.license_id and r.order_id=p_old.id and r.status='reserved');
+  end if;
+
   return p_old.status='accepted'
     and p_old.pos_draft_status='prepared'
     and p_old.pos_conversion_status='reserved'
-    and p_old.pos_financial_review_generation is null
-    and p_old.pos_financial_review is null
-    and p_old.pos_claim_token=v_marker.claim_token
-    and p_old.pos_claim_actor_ref=v_marker.device_id::text
-    and p_old.pos_conversion_actor_ref=v_marker.device_id::text
-    and p_old.pos_conversion_attempt_id=v_marker.attempt_id
-    and p_old.pos_conversion_sale_id=v_marker.sale_id
-    and p_old.pos_conversion_key=v_marker.conversion_key
-    and v_proof is not null
-    and v_proof->>'saleId'=v_marker.sale_id
-    and v_proof->>'operationId'=v_marker.operation_id::text
-    and v_proof->>'actorKey'=v_marker.actor_key
-    and v_proof->>'deviceRef'=v_marker.device_id::text
     and p_new.status='converted_to_sale'
     and p_new.converted_sale_id=v_marker.sale_id
     and p_new.converted_at=now()
