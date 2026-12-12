@@ -371,3 +371,18 @@
     gap: 8px;
   }
 }
+
+/* Keep focus rings inside scroll containers and visible in both themes. */
+.history-item-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.purchase-history-modal :is(button, [tabindex="0"]):focus-visible {
+  outline: 3px solid var(--brand-accent-text);
+  outline-offset: -3px;
+}
