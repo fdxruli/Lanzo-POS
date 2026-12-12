@@ -1488,11 +1488,40 @@ try {
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
   await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 20000 });
   await waitFor(() => Promise.resolve(callsFor('pos_execute_financial_operation_v1').length === preSaleWriterCount + 1), 'one FIN01 legacy dispatch');
-  await waitFor(() => psql(['-c', `select (
+  try {
+    await waitFor(() => psql(['-c', `select (
     (select status = 'consumed' from public.ecommerce_order_inventory_reservations where order_id='${saleOrderId}')
     and (select status = 'converted_to_sale' and pos_conversion_status = 'completed' from public.ecommerce_orders where id='${saleOrderId}')
     and (select committed_stock = 0 from public.pos_products where id='loy-r3-product-reload')
   )`]) === 't', 'durable conversion finalization');
+  } catch (error) {
+    const diagnostics = JSON.parse(psql(['-c', `with target as (
+      select o.*, private.ecommerce_pos_draft_authorize_v1(
+        'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
+        'ecommerce_complete_pos_conversion'
+      ) as auth
+      from public.ecommerce_orders o where o.id='${saleOrderId}'
+    ) select jsonb_build_object(
+      'auth', jsonb_build_object('success',auth->>'success','licenseId',auth->>'license_id',
+        'actorKey',auth->>'actor_key','deviceId',auth->>'device_id'),
+      'order', jsonb_build_object('status',status,'fulfillmentStatus',fulfillment_status,
+        'draftStatus',pos_draft_status,'draftMatches',pos_draft_id='ecom-'||id::text,
+        'conversionStatus',pos_conversion_status,'conversionActorMatches',pos_conversion_actor_ref=auth->>'device_id',
+        'claimActorMatches',pos_claim_actor_ref=auth->>'device_id','attemptPresent',pos_conversion_attempt_id is not null,
+        'saleMatches',pos_conversion_sale_id='ecom-'||id::text,'conversionKeyMatches',pos_conversion_key='ecommerce:'||id::text,
+        'reviewGeneration',pos_financial_review_generation,'review',pos_financial_review,
+        'convertedSaleId',converted_sale_id,'reservationStatus',stock_reservation_status,
+        'reservationPhase',stock_reservation_phase,'holdExpiresAt',fulfillment_hold_expires_at,
+        'holdUnexpired',fulfillment_hold_expires_at>now()),
+      'reservationRows',(select count(*) from public.ecommerce_order_inventory_reservations r
+        where r.license_id=target.license_id and r.order_id=target.id and r.status='reserved'),
+      'existingSaleProof',private.pos_ecom_existing_sale_proof_v1(target),
+      'completionAllowed',private.pos_ecom_legacy_sale_completion_allowed_v1(target,auth,
+        pos_claim_token,pos_draft_id,pos_conversion_attempt_id,pos_conversion_sale_id,pos_conversion_key)
+    )::text from target` ]));
+    evidence.steps.push({ name: 'legacy live conversion guard diagnostics', status: 'FAIL', diagnostics });
+    throw new Error(`${error.message}; diagnostics=${JSON.stringify(diagnostics)}`);
+  }
   const saleEvidence = JSON.parse(psql(['-c', `select jsonb_build_object(
     'sales',(select count(*) from public.pos_sales where license_id='00000000-0000-0000-0000-000000000001' and id='ecom-${saleOrderId}'),
     'payments',(select count(*) from public.pos_sale_payments where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
