@@ -405,6 +405,19 @@ jobs:
           assert.equal(runSql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_revalidate_order_stock(text,text,text,uuid,text)'::regprocedure", true),
             '6006a327a1d9abdc67388b1e4d208e8b', 'Stock-revalidation RPC source must match the installed definition');
 
+          // The combined clone omits the authorized inbox RPC as well. Seed
+          // its installed source and authenticated-only grant; the candidate
+          // migration still checks the exact source hash before extending its
+          // allowlisted response projection.
+          const inboxMigration = readFileSync(
+            'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql', 'utf8');
+          const inboxRpc = extractFunction(inboxMigration,
+            'create or replace function public.ecommerce_admin_list_orders(',
+            'Installed admin inbox RPC');
+          runSql(`${inboxRpc}\nrevoke all on function public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer) from public,anon;\ngrant execute on function public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer) to authenticated;\nalter function public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer) owner to postgres;`);
+          assert.equal(runSql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer)'::regprocedure", true),
+            '4ad9f533fbb0f501d76786a3b3551582', 'Admin inbox RPC source must match the installed definition');
+
           const migration = readFileSync('supabase/migrations/20260713000133_ecom_orders_2_fulfillment_state_machine.sql', 'utf8');
           const prefix = 'create or replace function private.ecommerce_fulfillment_transition_allowed_v1(';
           const start = migration.indexOf(prefix);
