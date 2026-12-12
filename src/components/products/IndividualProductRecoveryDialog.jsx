@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useAppStore } from '../../store/useAppStore';
+import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled } from '../../services/sync/syncConstants';
 import { productIndividualRecoveryService } from '../../services/products/productIndividualRecoveryService';
 import './IndividualProductRecoveryDialog.css';
 
@@ -19,47 +21,64 @@ const formatAttributes = (attributes) => {
   )).join(' · ');
 };
 
-export default function IndividualProductRecoveryDialog({ product, onClose }) {
+export default function IndividualProductRecoveryDialog({ product, onClose, expectedLicenseKey, canVerify = true }) {
+  const licenseKey = useAppStore((state) => getLicenseKeyFromDetails(state.licenseDetails));
+  const cloudEnabled = useAppStore((state) => isCloudProductsSyncEnabled(state.licenseDetails));
+  const originalLicenseKey = useRef(expectedLicenseKey ?? licenseKey);
+  const available = Boolean(canVerify && cloudEnabled && licenseKey && licenseKey === originalLicenseKey.current);
   const [report, setReport] = useState(null);
   const [operationResult, setOperationResult] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const requestId = useRef(0);
+  const savingRef = useRef(false);
+  const isAvailableNow = useCallback(() => {
+    const details = useAppStore.getState().licenseDetails;
+    return available && getLicenseKeyFromDetails(details) === originalLicenseKey.current
+      && isCloudProductsSyncEnabled(details);
+  }, [available]);
 
-  const verify = async () => {
+  const verify = useCallback(async () => {
+    if (!isAvailableNow() || savingRef.current) return;
+    const id = ++requestId.current;
+    setReport(null);
     setLoading(true);
-    setOperationResult(null);
-    const nextReport = await productIndividualRecoveryService.inspectProduct({ productId: product.id });
+    const nextReport = await productIndividualRecoveryService.inspectProduct({ productId: product.id, licenseKey });
+    if (id !== requestId.current || !isAvailableNow()) return;
     setReport(nextReport);
     setLoading(false);
-  };
+  }, [isAvailableNow, licenseKey, product.id]);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    productIndividualRecoveryService.inspectProduct({ productId: product.id }).then((nextReport) => {
-      if (!active) return;
-      setReport(nextReport);
+    if (!available) {
+      setReport(null);
       setLoading(false);
-    });
-    return () => { active = false; };
-  }, [product.id]);
+    } else {
+      void verify();
+    }
+    return () => { requestId.current += 1; };
+  }, [available, verify]);
 
   const handleRecover = async () => {
-    if (!report?.canRecover || saving) return;
+    if (!isAvailableNow() || !report?.canRecover || savingRef.current || loading) return;
+    savingRef.current = true;
     setSaving(true);
-    const result = await productIndividualRecoveryService.recoverProduct({ productId: product.id });
+    const id = ++requestId.current;
+    const result = await productIndividualRecoveryService.recoverProduct({ productId: product.id, licenseKey });
+    // Preserve uncertain outcomes of writes already dispatched.
     setOperationResult(result);
-    if (result?.success) {
-      const nextReport = await productIndividualRecoveryService.inspectProduct({ productId: product.id });
-      setReport(nextReport);
-    }
+    savingRef.current = false;
     setSaving(false);
+    if (id === requestId.current && result?.success && isAvailableNow()) await verify();
   };
 
   const handleRefresh = async () => {
-    if (loading || saving) return;
+    if (!isAvailableNow() || loading || savingRef.current || report?.code === 'CLOUD_SYNC_DISABLED') return;
+    setOperationResult(null);
     await verify();
   };
+
+  const capabilityBlocked = !available || report?.code === 'CLOUD_SYNC_DISABLED';
 
   return (
     <div className="ui-modal ui-modal--high individual-recovery-overlay" role="presentation">
@@ -84,7 +103,7 @@ export default function IndividualProductRecoveryDialog({ product, onClose }) {
           <section className="individual-recovery-product">
             <h3>{report?.product?.name || product.name}</h3>
             <p>ID original: <code>{product.id}</code></p>
-            {report?.product && (
+            {!capabilityBlocked && report?.product && (
               <div className="individual-recovery-facts">
                 <span>Local: {report.product.active ? 'Activo' : 'Inactivo'} · {localStatusLabel(report.product.localStatus)}</span>
                 <span>Cloud: {report.cloud.product === 'missing' ? 'Sin fuente con este ID' : report.cloud.product === 'verified' ? 'Producto y lotes coinciden' : 'Requiere conciliación'}</span>
@@ -114,9 +133,10 @@ export default function IndividualProductRecoveryDialog({ product, onClose }) {
             )}
           </section>
 
-          {loading && <p className="individual-recovery-state" role="status">Leyendo el catálogo local de esta sesión y comprobando Cloud…</p>}
+          {capabilityBlocked && <p className="individual-recovery-state" role="status">La verificación Cloud de productos no está disponible en el contexto actual. Cierra esta ventana para continuar.</p>}
+          {!capabilityBlocked && loading && <p className="individual-recovery-state" role="status">Leyendo el catálogo local de esta sesión y comprobando Cloud…</p>}
 
-          {!loading && report?.batches?.length > 0 && (
+          {!capabilityBlocked && !loading && report?.batches?.length > 0 && (
             <section className="individual-recovery-section" aria-labelledby="individual-recovery-batches-title">
               <h3 id="individual-recovery-batches-title">Lotes locales</h3>
               <ul className="individual-recovery-batches">
@@ -137,7 +157,7 @@ export default function IndividualProductRecoveryDialog({ product, onClose }) {
             </section>
           )}
 
-          {!loading && report?.issues?.length > 0 && (
+          {!capabilityBlocked && !loading && report?.issues?.length > 0 && (
             <section className="individual-recovery-blockers" aria-labelledby="individual-recovery-blockers-title">
               <h3 id="individual-recovery-blockers-title">Bloqueos comprobados</h3>
               {report.retryable && (
@@ -149,7 +169,7 @@ export default function IndividualProductRecoveryDialog({ product, onClose }) {
             </section>
           )}
 
-          {!loading && report?.canRecover && (
+          {!capabilityBlocked && !loading && report?.canRecover && (
             <div className="individual-recovery-ready" role="status">
               Se recuperará solo este producto y sus lotes no archivados. Se conservarán los IDs originales. Si falta su categoría en Cloud, se confirmará con el ID local antes de escribir el producto. Los lotes archivados o tombstones no se enviarán.
             </div>
@@ -166,10 +186,12 @@ export default function IndividualProductRecoveryDialog({ product, onClose }) {
 
         <footer className="individual-recovery-dialog__actions">
           <button type="button" className="ui-button ui-button--ghost" onClick={onClose} disabled={saving}>Cerrar</button>
-          <button type="button" className="ui-button ui-button--neutral" onClick={handleRefresh} disabled={loading || saving}>
-            {report?.retryable ? 'Reintentar verificación' : 'Volver a verificar'}
-          </button>
-          {report?.canRecover && !operationResult && (
+          {!capabilityBlocked && (
+            <button type="button" className="ui-button ui-button--neutral" onClick={handleRefresh} disabled={loading || saving}>
+              {report?.retryable ? 'Reintentar verificación' : 'Volver a verificar'}
+            </button>
+          )}
+          {!capabilityBlocked && report?.canRecover && !operationResult && (
             <button type="button" className="ui-button ui-button--primary" onClick={handleRecover} disabled={saving || loading}>
               {saving ? 'Recuperando…' : 'Confirmar recuperación'}
             </button>

@@ -360,6 +360,7 @@ const makeServiceHarness = ({
   licenseDetailsOverrides = {}
 } = {}) => {
   let currentLicenseKey = 'tenant-a';
+  let cloudEnabled = true;
   let currentActor = actorState || {
     status: 'granted', sessionId: 'session-1',
     permissions: canInventory ? ['products', 'inventory'] : ['products']
@@ -399,7 +400,7 @@ const makeServiceHarness = ({
   };
 
   const cloudRepository = {
-    negotiateSnapshotProtocol: async () => ({ supported: true }),
+    negotiateSnapshotProtocol: vi.fn(async () => ({ supported: true })),
     pullCatalogSnapshot: vi.fn(async ({ limit }) => {
       if (cloudReadFailure) throw new Error('Cloud read timed out');
       return {
@@ -490,7 +491,7 @@ const makeServiceHarness = ({
     runWithRecoveryLock: vi.fn(async ({ operation }) => operation({ locked: true })),
     captureMutation: vi.fn(() => ({ captured: true })),
     assertMutationCurrent: vi.fn(() => true),
-    isCloudSyncEnabled: () => true,
+    isCloudSyncEnabled: () => cloudEnabled,
     isOnline: () => true,
     hasRecoveryLock: () => true
   });
@@ -511,6 +512,7 @@ const makeServiceHarness = ({
     getRequestArgs: () => requestArgs,
     getCloud: () => ({ products: cloudProducts, batches: cloudBatches, categories: cloudCategories }),
     setLicenseKey: (licenseKey) => { currentLicenseKey = licenseKey; },
+    setCloudEnabled: (enabled) => { cloudEnabled = enabled; },
     setActor: (actor) => { currentActor = actor; },
     setProduct: (product) => { currentProduct = product; },
     setBatches: (batches) => { currentBatches = batches; },
@@ -522,6 +524,56 @@ const makeServiceHarness = ({
 
 describe('individual product recovery execution', () => {
   beforeEach(() => vi.restoreAllMocks());
+
+  it.each(['inspectProduct', 'recoverProduct'])('blocks %s before remote calls without capability', async (method) => {
+    const h = makeServiceHarness();
+    h.setCloudEnabled(false);
+    const result = await h.service[method]({ productId: 'local-product-1' });
+    expect(result).toMatchObject({ success: false, blocked: true, code: 'CLOUD_SYNC_DISABLED' });
+    expect(result.retryable).not.toBe(true);
+    expect(h.cloudRepository.negotiateSnapshotProtocol).not.toHaveBeenCalled();
+    expect(h.cloudRepository.pullCatalogSnapshot).not.toHaveBeenCalled();
+    expect(h.getEcommercePortal).not.toHaveBeenCalled();
+    expect(h.listPublishedProducts).not.toHaveBeenCalled();
+    expect(h.cloudRepository.upsertProduct).not.toHaveBeenCalled();
+    expect(h.cloudRepository.upsertCategory).not.toHaveBeenCalled();
+  });
+
+  it('stops before remote reads if capability is lost during local inspection', async () => {
+    const h = makeServiceHarness();
+    h.localRepository.getProductById.mockImplementationOnce(async () => {
+      h.setCloudEnabled(false);
+      return h.getProduct();
+    });
+    const result = await h.service.inspectProduct({ productId: 'local-product-1' });
+    expect(result).toMatchObject({ code: 'CLOUD_SYNC_DISABLED', retryable: false });
+    expect(h.cloudRepository.negotiateSnapshotProtocol).not.toHaveBeenCalled();
+    expect(h.getEcommercePortal).not.toHaveBeenCalled();
+  });
+
+  it('stops further reads when capability is lost during a Cloud read', async () => {
+    const h = makeServiceHarness();
+    h.cloudRepository.pullCatalogSnapshot.mockImplementationOnce(async () => {
+      h.setCloudEnabled(false);
+      return { success: true };
+    });
+    const result = await h.service.inspectProduct({ productId: 'local-product-1' });
+    expect(result).toMatchObject({ code: 'CLOUD_SYNC_DISABLED', retryable: false });
+    expect(h.cloudRepository.pullCatalogSnapshot).toHaveBeenCalledTimes(1);
+    expect(h.listPublishedProducts).not.toHaveBeenCalled();
+  });
+
+  it('retains HOLD if Cloud capability is lost after product dispatch', async () => {
+    const h = makeServiceHarness();
+    h.cloudRepository.upsertProduct.mockImplementationOnce(async () => {
+      h.setCloudEnabled(false);
+      return { success: true };
+    });
+    const result = await h.service.recoverProduct({ productId: 'local-product-1' });
+    expect(result).toMatchObject({ success: false, uncertain: true, code: 'PRODUCT_RECOVERY_CLOUD_OUTCOME_UNKNOWN' });
+    expect(h.localRepository.applyCloudCatalog).not.toHaveBeenCalled();
+    expect(h.cloudRepository.upsertProduct).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     [17, [baseBatch({ stock: 17 })], basePublication()],

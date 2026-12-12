@@ -78,8 +78,19 @@ describe('product cloud sync indicators', () => {
     });
   });
 
+  it('does not label a local-only product or image as unsynchronized', () => {
+    render(<ProductCloudSyncIndicators product={{ syncStatus: 'local', image: 'img-local' }} cloudProductsEnabled={false} />);
+    expect(screen.queryByRole('group')).not.toBeInTheDocument();
+    expect(screen.queryByText(/No sincronizado|Imagen: Pendiente/)).not.toBeInTheDocument();
+  });
+
+  it('preserves an unresolved historical Cloud conflict', () => {
+    render(<ProductCloudSyncIndicators product={{ ...syncedProduct, syncStatus: 'conflict', conflictReason: 'VERSION_CONFLICT' }} cloudProductsEnabled={false} />);
+    expect(screen.getByText('Producto: Revisión Cloud pendiente')).toBeInTheDocument();
+  });
+
   it('renders compact product and image states as separate accessible text', () => {
-    render(<ProductCloudSyncIndicators product={{
+    render(<ProductCloudSyncIndicators cloudProductsEnabled product={{
       ...syncedProduct,
       imageUrl: 'https://images.example.com/product.png'
     }} />);

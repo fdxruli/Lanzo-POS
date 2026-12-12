@@ -43,6 +43,7 @@ export default function ProductInventoryCard({
   canEditInactive,
   canWaste,
   showRecovery,
+  cloudProductsEnabled,
   reviewOnly,
   historicalCostReview,
   onEdit,
@@ -194,7 +195,7 @@ export default function ProductInventoryCard({
           </div>
           <p className="product-card-category">{categoryName}</p>
           {product.sku && presentation.canDisplaySKU && <p className="product-card-sku">SKU: {product.sku}</p>}
-          <ProductCloudSyncIndicators product={product} />
+          <ProductCloudSyncIndicators product={product} cloudProductsEnabled={cloudProductsEnabled} />
         </div>
       </header>
 
