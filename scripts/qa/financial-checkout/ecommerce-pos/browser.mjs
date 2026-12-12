@@ -419,6 +419,15 @@ server = createServer(async (request, response) => {
       for await (const chunk of request) body += chunk;
       const { name, args = {}, actorKey } = JSON.parse(body || '{}');
       const call = { ...safeRpcCall(name, args), actorKey };
+      if (name === 'ecommerce_complete_pos_conversion') {
+        call.requestMatches = JSON.parse(psql(['-c', `select jsonb_build_object(
+          'claimMatch',o.pos_claim_token=${uuid(args.p_claim_token)},
+          'draftMatch',o.pos_draft_id=${sqlQuote(args.p_draft_id)},
+          'attemptMatch',o.pos_conversion_attempt_id=${sqlQuote(args.p_attempt_id)},
+          'saleMatch',o.pos_conversion_sale_id=${sqlQuote(args.p_sale_id)},
+          'keyMatch',o.pos_conversion_key=${sqlQuote(args.p_conversion_key)})::text
+          from public.ecommerce_orders o where o.id=${uuid(args.p_order_id)}` ]));
+      }
       rpcCalls.push(call);
       if (actorKey !== 'admin:00000000-0000-0000-0000-0000000000aa') {
         return writeJson(response, { error: { code: 'QA_ACTOR_CREDENTIAL_MISMATCH', message: 'Synthetic fixture actor mismatch.' } });
@@ -1659,6 +1668,12 @@ try {
         from pg_temp.pos_ecom_completion_update_probe;
       rollback;` ]));
     diagnostics.transactionDiagnostics = transactionDiagnostics;
+    const completionRpc = callsFor('ecommerce_complete_pos_conversion').at(-1);
+    diagnostics.completionRpc = {
+      responseCode: completionRpc?.response?.code || null,
+      sqlDispatched: completionRpc?.sqlDispatched === true,
+      requestMatches: completionRpc?.requestMatches || null
+    };
     evidence.steps.push({ name: 'legacy live conversion guard diagnostics', status: 'FAIL', diagnostics });
     throw new Error(`${error.message}; diagnostics=${JSON.stringify(diagnostics)}`);
   }
