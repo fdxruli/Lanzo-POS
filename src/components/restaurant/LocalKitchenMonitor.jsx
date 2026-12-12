@@ -1,7 +1,7 @@
 import { usePublishBotScreen } from '../../hooks/useBotScreenContext';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Clock, Flame, CheckCircle, History, RefreshCw, ChefHat, UtensilsCrossed, User, Store, AlertTriangle, StickyNote, X } from 'lucide-react';
-import { saveDataSafe, STORES, getOrdersSince } from '../../services/database';
+import { getLocalKitchenOrdersSince, updateLocalKitchenStatus } from '../../services/restaurant/localKitchenService';
 import { showConfirmModal, showMessageModal } from '../../services/utils';
 import { formatSelectedModifiersForDisplay } from '../../utils/restaurantModifierDisplay';
 import Logger from '../../services/Logger';
@@ -118,16 +118,19 @@ export default function LocalKitchenMonitor() {
   const [isLoading, setIsLoading] = useState(true);
   const prevOrdersLength = useRef(0);
   const audioPlayer = useRef(null);
+  const requestSequence = useRef(0);
 
   const playNotificationSound = useCallback(() => {
     if (audioPlayer.current) audioPlayer.current.play().catch(() => Logger.info('Interacción requerida para audio'));
   }, []);
 
   const fetchOrders = useCallback(async () => {
+    const sequence = ++requestSequence.current;
     try {
       const yesterday = new Date();
       yesterday.setHours(yesterday.getHours() - 24);
-      const activeOrders = await getOrdersSince(yesterday.toISOString());
+      const activeOrders = await getLocalKitchenOrdersSince(yesterday.toISOString());
+      if (sequence !== requestSequence.current) return;
       activeOrders.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
       const pendingCount = activeOrders.filter((order) => ['pending', 'open'].includes(order.fulfillmentStatus || 'pending')).length;
       const readyCount = activeOrders.filter((order) => order.fulfillmentStatus === 'ready').length;
@@ -138,31 +141,28 @@ export default function LocalKitchenMonitor() {
       else setFilter('history');
       setOrders(activeOrders);
     } catch (error) {
+      if (sequence !== requestSequence.current) return;
+      setOrders([]);
       Logger.error('Error cargando pedidos:', error);
     } finally {
-      setIsLoading(false);
+      if (sequence === requestSequence.current) setIsLoading(false);
     }
   }, [playNotificationSound]);
 
   useEffect(() => {
     fetchOrders();
     const interval = setInterval(fetchOrders, 10000);
-    return () => clearInterval(interval);
+    return () => { requestSequence.current += 1; clearInterval(interval); };
   }, [fetchOrders]);
 
   const handleAdvanceStatus = async (order) => {
     const currentStatus = order.fulfillmentStatus || 'pending';
     const nextStatus = ['pending', 'open'].includes(currentStatus) ? 'ready' : 'completed';
-    const updatedOrders = orders.map((item) => item.timestamp === order.timestamp ? { ...item, fulfillmentStatus: nextStatus } : item);
-    setOrders(updatedOrders);
-    const pendingCount = updatedOrders.filter((item) => ['pending', 'open'].includes(item.fulfillmentStatus || 'pending')).length;
-    const readyCount = updatedOrders.filter((item) => item.fulfillmentStatus === 'ready').length;
-    if (pendingCount > 0) setFilter('pending');
-    else if (readyCount > 0) setFilter('ready');
-    else setFilter('history');
-    const result = await saveDataSafe(STORES.SALES, { ...order, fulfillmentStatus: nextStatus });
-    if (!result.success) {
-      showMessageModal(`Error al guardar: ${result.error?.message}`);
+    try {
+      await updateLocalKitchenStatus(order.id, currentStatus, nextStatus);
+      fetchOrders();
+    } catch (error) {
+      showMessageModal(`Error al guardar: ${error.message}`);
       fetchOrders();
     }
   };
@@ -174,10 +174,13 @@ export default function LocalKitchenMonitor() {
       cancelButtonText: 'Cancelar'
     }))) return;
 
-    const result = await saveDataSafe(STORES.SALES, { ...order, fulfillmentStatus: 'cancelled' });
-    if (result.success) {
+    try {
+      await updateLocalKitchenStatus(order.id, order.fulfillmentStatus, 'cancelled');
       fetchOrders();
       showMessageModal('Comanda rechazada en cocina', null, { type: 'success' });
+    } catch (error) {
+      showMessageModal(`Error al guardar: ${error.message}`);
+      fetchOrders();
     }
   };
 

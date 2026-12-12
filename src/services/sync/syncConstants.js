@@ -214,7 +214,7 @@ export const isRestaurantOrdersCloudEnabled = (licenseDetails = {}) => {
   const features = getPlanFeaturesFromLicenseDetails(licenseDetails);
   return isFeatureEnabled(features, 'cloud_pos_sync')
     && isFeatureEnabled(features, 'cloud_sales_sync_base')
-    && features?.restaurant_orders_cloud !== false;
+    && isFeatureEnabled(features, 'restaurant_orders_cloud');
 };
 
 export const isCloudSalesCashierEnabled = (licenseDetails = {}) => {

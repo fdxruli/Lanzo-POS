@@ -57,6 +57,16 @@ describe('Etapa 3: receta y saldo transaccional Local', () => {
     expect(() => attachPharmacyDispensations(cart, products, { lines: { 0: rx() } }, { hasLabFields: true }))
       .toThrow('PHARMACY_PRESCRIPTION_REQUIRED');
   });
+  it('mantiene restricciones históricas sin depender de la capacidad de presentación', () => {
+    const legacy = { id: 'old', requiresPrescription: true };
+    const cart = [{ id: 'regular', quantity: 1 }, { id: 'old', quantity: 1 }];
+    const products = new Map([['regular', { id: 'regular' }], ['old', legacy]]);
+    expect(() => attachPharmacyDispensations(cart, products, null, { hasLabFields: false }))
+      .toThrow('PHARMACY_PRESCRIPTION_REQUIRED');
+    const result = attachPharmacyDispensations(cart, products, { lines: { 1: rx() } }, { hasLabFields: false });
+    expect(result[0].pharmacyDispensationV1).toBeUndefined();
+    expect(result[1].pharmacyDispensationV1).toBeDefined();
+  });
   it('rechaza medicamento sin sellado declarado', () => {
     expect(() => validatePharmacyLine(rx({ stampDeclared: false }), 8, { antibiotic: true }))
       .toThrow('PHARMACY_PRESCRIPTION_STAMP_REQUIRED');

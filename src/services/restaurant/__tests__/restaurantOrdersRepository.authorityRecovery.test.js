@@ -71,6 +71,18 @@ describe('restaurant RPC authority recovery', () => {
     expect(mocks.rpc).toHaveBeenCalledTimes(1);
   });
 
+  it('uses only the versioned server contract for an explicit Cloud edit', async () => {
+    await restaurantOrdersRepository.upsertRestaurantOrder({
+      licenseKey: 'lic-1', order: { localOrderId: 'table-1' }, items: [{ localLineId: 'line-1' }],
+      expectedParentVersion: '2026-09-29T12:01:00.123456Z', idempotencyKey: 'edit-key'
+    });
+    expect(mocks.rpc).toHaveBeenCalledOnce();
+    expect(mocks.rpc).toHaveBeenCalledWith('pos_upsert_restaurant_order_versioned_v1', expect.objectContaining({
+      p_order: { localOrderId: 'table-1', expectedParentVersion: '2026-09-29T12:01:00.123456Z' },
+      p_items: [{ localLineId: 'line-1' }], p_idempotency_key: 'edit-key'
+    }));
+  });
+
   it.each(['DEVICE_TOKEN_INVALID', 'DEVICE_TOKEN_REQUIRED', 'DEVICE_NOT_ALLOWED'])('reports an unsuccessful %s RPC payload without replacing or retrying it', async (code) => {
     const result = { success: false, code, message: code };
     mocks.rpc.mockResolvedValue({ data: result, error: null });

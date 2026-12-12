@@ -73,6 +73,42 @@ const makeDeps = (overrides = {}) => {
 };
 
 describe('processSaleCore', () => {
+    it('keeps an ecommerce sale completed and outside the kitchen even with stale kitchen fields', async () => {
+        const historic = { id: 'ecom', timestamp: '2026-10-01T10:00:00.000Z', status: 'open', origin: 'ecommerce',
+            orderType: 'table', fulfillmentStatus: 'pending', kitchenOrigin: 'local' };
+        const deps = makeDeps();
+        const originalLoad = deps.loadData;
+        deps.loadData = vi.fn(async (store, id) => store === 'sales' ? historic : originalLoad(store, id));
+        const result = await processSaleCore(makeParams({
+            activeOrderId: 'ecom', saleTimestamp: historic.timestamp,
+            order: [{ id: 'prod-1', lineId: 'line-1', quantity: 1, price: 10 }],
+            features: { hasKDS: true }, paymentData: { paymentMethod: 'tarjeta', amountPaid: 10,
+                __ecommerceCheckout: { origin: 'ecommerce', ecommerceOrderId: 'ecom-id', snapshot: {
+                    expectedSubtotal: 10, expectedDeliveryFee: 0, expectedDiscountTotal: 0, expectedTaxTotal: 0, expectedTotal: 10,
+                    lines: [{ lineId: 'line-1', productId: 'prod-1', quantity: 1, unitPriceSnapshot: 10, lineTotalSnapshot: 10 }]
+                } }
+            }
+        }), deps);
+        expect(result).toMatchObject({ success: true });
+        const saved = deps.executeSaleTransactionSafe.mock.calls[0][0];
+        expect(saved).toMatchObject({ salesChannel: 'ecommerce', fulfillmentStatus: 'completed' });
+        expect(saved.kitchenOrigin).toBeUndefined();
+        expect(saved.orderType).toBeUndefined();
+    });
+    it.each([{}, { kitchenOrigin: 'local' }, { kitchenDispatch: { authority: 'cloud', state: 'intent' } }])('preserves historical kitchen provenance during settlement (%j)', async (evidence) => {
+        const historic = { id: 'historic', timestamp: '2026-10-01T10:00:00.000Z', status: 'open', orderType: 'table', fulfillmentStatus: 'ready',
+            ...evidence };
+        const deps = makeDeps();
+        const originalLoad = deps.loadData;
+        deps.loadData = vi.fn(async (store, id) => store === 'sales' ? historic : originalLoad(store, id));
+        const result = await processSaleCore(makeParams({ activeOrderId: 'historic', saleTimestamp: '2026-10-01T10:00:00.000Z', features: { hasKDS: true } }), deps);
+        expect(result).toMatchObject({ success: true });
+        const saved = deps.executeSaleTransactionSafe.mock.calls[0][0];
+        expect(saved.kitchenOrigin).toBe(evidence.kitchenOrigin);
+        expect(saved.kitchenDispatch).toEqual(evidence.kitchenDispatch);
+        expect(saved.fulfillmentStatus).toBe('ready');
+        expect(saved.orderType).toBe('table');
+    });
     it.each([
         ['projection', true, false],
         ['actor authority', false, true]

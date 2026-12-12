@@ -2,6 +2,8 @@
 import { useMemo } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { normalizeBusinessType, normalizeBusinessTypes } from '../utils/businessType';
+import { getPlanFeaturesFromLicenseDetails, isFeatureEnabled } from '../services/sync/syncConstants';
+import { resolveCommercialTier } from '../services/license/commercialTier';
 
 /**
  * CONFIGURACIÓN CENTRAL DE REGLAS DE NEGOCIO
@@ -19,32 +21,24 @@ const RUBRO_FEATURES = {
   'otro': ['bulk', 'expiry', 'lots', 'suppliers']
 };
 
-const FEATURE_TIERS = {
-  'recipes': 'pro',
-  'modifiers': 'pro',
-  'variants': 'pro',
-  'wholesale': 'pro',
-  'suppliers': 'pro',
-  'lab_fields': 'pro',
-  'daily_pricing': 'pro',
-  'preparation_stations': 'pro'
-};
-
 const EMPTY_ARRAY = [];
 
-const buildFeatureFlags = (rubros, licenseTier) => {
+// The seven other formerly tier-gated local features have no verified server
+// entitlement contract. Preserve their local availability by business type.
+const buildFeatureFlags = (rubros, licenseDetails) => {
   const enabledFeatures = new Set();
   const lockedFeatures = new Set();
+  const commercialFeatures = getPlanFeaturesFromLicenseDetails(licenseDetails);
 
   rubros.forEach((rubro) => {
     const featuresForRubro = RUBRO_FEATURES[rubro];
     if (!featuresForRubro) return;
 
     featuresForRubro.forEach((feature) => {
-      const requiredTier = FEATURE_TIERS[feature] || 'free';
-      if (requiredTier === 'free' || (requiredTier === 'pro' && licenseTier === 'pro')) {
+      if (feature !== 'preparation_stations' ||
+          (licenseDetails?.valid === true && isFeatureEnabled(commercialFeatures, feature))) {
         enabledFeatures.add(feature);
-      } else if (requiredTier === 'pro') {
+      } else {
         lockedFeatures.add(feature);
       }
     });
@@ -96,18 +90,18 @@ export function useFeatureConfig(specificRubro = null) {
     const typesToEvaluate = specificRubro
       ? (companyRubros.includes(normalizedSpecificRubro) ? [normalizedSpecificRubro] : [])
       : companyRubros;
-    const licenseTier = (licenseDetails && licenseDetails.valid) ? 'pro' : 'free';
     const getFeaturesForRubro = (rubro) => {
       const normalizedRubro = normalizeBusinessType(rubro, null);
       const rubros = normalizedRubro && companyRubros.includes(normalizedRubro)
         ? [normalizedRubro]
         : [];
-      return buildFeatureFlags(rubros, licenseTier);
+      return buildFeatureFlags(rubros, licenseDetails);
     };
 
     return {
       activeRubros: typesToEvaluate,
-      ...buildFeatureFlags(typesToEvaluate, licenseTier),
+      commercialTier: resolveCommercialTier(licenseDetails),
+      ...buildFeatureFlags(typesToEvaluate, licenseDetails),
       getFeaturesForRubro,
     };
   }, [businessTypes, licenseDetails, specificRubro]);

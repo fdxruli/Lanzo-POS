@@ -31,6 +31,7 @@ import {
   isRestaurantCloudTableShadow,
   restaurantCloudTableBlockedResult
 } from '../services/restaurant/restaurantCloudTableGuards';
+import { isUnclaimedKitchenDraft } from '../services/restaurant/kitchenAccess';
 
 const OPEN_FULFILLMENT_STATUS = 'open';
 const TABLE_ORDER_TYPE = 'table';
@@ -872,8 +873,9 @@ export const createOrderActions = (set, get) => ({
             async () => {
               const salesTable = db.table(STORES.SALES);
               let existingSale = null;
+              let durableOrder = null;
               if (activeOrderId) {
-                const durableOrder = await salesTable.get(activeOrderId);
+                durableOrder = await salesTable.get(activeOrderId);
                 assertRestaurantCloudTableEditable(durableOrder);
                 if (hasEcommerceFinancialReviewWriteBlock(durableOrder)) {
                   const error = new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
@@ -881,6 +883,12 @@ export const createOrderActions = (set, get) => ({
                   throw error;
                 }
                 if (durableOrder?.isLockedForCheckout) throw new Error('ORDER_CHECKOUT_LOCKED');
+                if (!isSavedOrder && durableOrder && !isUnclaimedKitchenDraft(durableOrder) &&
+                    durableOrder.tableTabCleanup?.status !== 'pending') {
+                  const error = new Error('La mesa existente debe cargarse antes de actualizarse.');
+                  error.code = 'TABLE_RELOAD_REQUIRED';
+                  throw error;
+                }
               }
 
               // A successful table save may outlive the actor that was closing
@@ -906,6 +914,7 @@ export const createOrderActions = (set, get) => ({
                 if (compareOrderVersions(existingSale, currentOrder) > 0) {
                   throw new Error('La orden fue actualizada en otro dispositivo. Recarga antes de guardar.');
                 }
+                saveOptions.assertKitchenOriginal?.(existingSale);
 
                 const previousReservedItems = getSellableItems(existingSale.items);
                 if (previousReservedItems.length > 0) {
@@ -983,14 +992,26 @@ export const createOrderActions = (set, get) => ({
                 total: calculateOrderTotalExact(committedCurrentItems),
                 status: SALE_STATUS.OPEN,
                 orderType: TABLE_ORDER_TYPE,
-                fulfillmentStatus: saveOptions.tableTabCleanup
-                  ? 'pending' : existingSale?.fulfillmentStatus || OPEN_FULFILLMENT_STATUS,
+                fulfillmentStatus: isSavedOrder ? existingSale?.fulfillmentStatus || OPEN_FULFILLMENT_STATUS
+                  : saveOptions.kitchenDispatchAuthorized ? 'pending' : OPEN_FULFILLMENT_STATUS,
+                ...(!isSavedOrder && isUnclaimedKitchenDraft(durableOrder) && saveOptions.kitchenOrigin
+                  ? { kitchenOrigin: saveOptions.kitchenOrigin } : {}),
+                ...(!isSavedOrder && isUnclaimedKitchenDraft(durableOrder) && saveOptions.kitchenDispatch
+                  ? { kitchenDispatch: saveOptions.kitchenDispatch } : {}),
+                ...(saveOptions.kitchenCloudReceipt ? {
+                  restaurantOrderId: saveOptions.kitchenCloudReceipt.id,
+                  restaurantCloudExpectedVersion: saveOptions.kitchenCloudReceipt.updatedAt,
+                  cloudRestaurantOrderUpdatedAt: saveOptions.kitchenCloudReceipt.updatedAt,
+                  cloudRestaurantOrderServerVersion: saveOptions.kitchenCloudReceipt.serverVersion
+                } : {}),
                 ...(saveOptions.tableTabCleanup ? { tableTabCleanup: { ...saveOptions.tableTabCleanup } } : {}),
                 tableData: finalTableData,
                 checkoutDraft: false
               };
 
+              saveOptions.assertKitchenContext?.();
               await salesTable.put(openSaleRecord);
+              saveOptions.assertKitchenContext?.();
               assertActorCurrent();
               return currentSaleId;
             }

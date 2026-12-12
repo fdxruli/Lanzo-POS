@@ -70,8 +70,7 @@ export const prescriptionDocumentKey = (rx) => [
   String(rx?.issuedOn || '').trim()
 ].join('|');
 
-export const attachPharmacyDispensations = (processedItems, productMap, form, features) => {
-  if (!features?.hasLabFields) return processedItems;
+export const attachPharmacyDispensations = (processedItems, productMap, form) => {
   return processedItems.map((item, index) => {
     const product = productMap.get(item.parentId || item.productId || item.id) || item;
     const policy = pharmacyPrescriptionRequirement(product);

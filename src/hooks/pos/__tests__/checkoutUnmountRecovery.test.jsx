@@ -61,6 +61,7 @@ afterEach(() => vi.restoreAllMocks());
 afterAll(async () => { await db.delete(); });
 
 it('recovers only cancellation of the same prepayment attempt after POS unmount', async () => {
+  await db.table('menu').update('p', { requiresPrescription: true });
   const first = mount(undefined, { hasLabFields: true });
   await act(async () => { expect(await first.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
   expect(first.modal.openModal).toHaveBeenCalledWith('prescription');

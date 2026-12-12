@@ -41,9 +41,20 @@ import {
   notificationNotRequested
 } from '../customerMessaging/index.js';
 import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
+import { kitchenAuthority, isUnclaimedKitchenDraft } from '../restaurant/kitchenAccess';
 import { snapshotSaleItemsWithLaboratory } from './laboratorySaleSnapshot';
 
 const LABORATORY_SNAPSHOT_READ_TIMEOUT_MS = 100;
+
+// Carry only existing kitchen provenance through settlement. Financial source
+// is independent of kitchen authority and cannot recreate lost evidence.
+const kitchenProvenanceSnapshot = (order = {}) => Object.fromEntries([
+    'orderType', 'tableData', 'restaurantOrderId', 'cloudRestaurantOrderId', 'cloudOrderId',
+    'restaurantCloudHydrated', 'reservationAuthority', 'restaurantCloudExpectedVersion',
+    'cloudRestaurantOrderUpdatedAt', 'cloudRestaurantOrderServerVersion', 'restaurantCloudTerminalState',
+    'restaurantCloudTerminalPaymentStatus', 'cloudRestaurantTerminalUpdatedAt', 'cloudRestaurantTerminalServerVersion',
+    'restaurantCloudLicenseKey', 'restaurantCloudTenantId', 'restaurantCancellationCleanupPending'
+].filter(key => Object.prototype.hasOwnProperty.call(order, key)).map(key => [key, order[key]]));
 
 const readLaboratorySnapshotRows = () => {
     const rowsPromise = laboratoryRepository.list({ includeArchived: true }).catch(() => []);
@@ -448,7 +459,7 @@ export const processSaleCore = async ({
 
         // El formulario no es autoridad. Las restricciones se revalidan con
         // catálogo persistido, y Cloud también las valida al insertar cada línea.
-        const pharmacyRequiresRx = Boolean(features?.hasLabFields && itemsToProcess.some(item =>
+        const pharmacyRequiresRx = Boolean(itemsToProcess.some(item =>
             pharmacyPrescriptionRequirement(productMap.get(item.parentId || item.productId || item.id) || item).required
         ));
 
@@ -727,7 +738,7 @@ export const processSaleCore = async ({
             laboratorySnapshotRows
         );
         const processedItems = attachPharmacyDispensations(
-            saleItemsWithLaboratorySnapshots, productMap, tempPrescriptionData, features
+            saleItemsWithLaboratorySnapshots, productMap, tempPrescriptionData
         );
 
         const stableSaleTimestamp = await resolveStableSaleTimestamp({
@@ -809,7 +820,11 @@ export const processSaleCore = async ({
             };
         }, { received: Money.init(0), change: Money.init(0) });
 
+        const newLocalKitchenSale = features.hasKDS && !isEcommerceSale &&
+            isUnclaimedKitchenDraft(persistedOrder) &&
+            kitchenAuthority(useAppStore.getState().companyProfile?.business_type, useAppStore.getState().licenseDetails) === 'local';
         const sale = {
+            ...(!isEcommerceSale ? kitchenProvenanceSnapshot(persistedOrder || {}) : {}),
             id: saleId,
             timestamp: stableSaleTimestamp,
             salesChannel: isEcommerceSale ? 'ecommerce' : 'local',
@@ -845,9 +860,14 @@ export const processSaleCore = async ({
             dueDate: safePaymentData.dueDate ? new Date(safePaymentData.dueDate).toISOString() : null,
             creditStatus: safePaymentData.paymentMethod === 'fiado' ? 'VIGENTE' : null,
             status: SALE_STATUS.CLOSED,
-            fulfillmentStatus: features.hasKDS && !isEcommerceSale ? 'pending' : 'completed',
+            fulfillmentStatus: isEcommerceSale ? 'completed' : persistedOrder?.fulfillmentStatus || (newLocalKitchenSale ? 'pending' : 'completed'),
+            ...(!isEcommerceSale && persistedOrder?.kitchenOrigin ? { kitchenOrigin: persistedOrder.kitchenOrigin }
+                : newLocalKitchenSale ? { kitchenOrigin: 'local' } : {}),
+            ...(!isEcommerceSale && persistedOrder?.kitchenDispatch ? { kitchenDispatch: persistedOrder.kitchenDispatch } : {}),
             prescriptionDetails: tempPrescriptionData || null,
             metadata: {
+                ...(!isEcommerceSale && persistedOrder?.metadata?.restaurantCloudHydration
+                    ? { restaurantCloudHydration: persistedOrder.metadata.restaurantCloudHydration } : {}),
                 discount: saleDiscountAudit,
                 discountTotal,
                 lineDiscountTotal: Money.toExactString(financialTotals.lineDiscountTotal),

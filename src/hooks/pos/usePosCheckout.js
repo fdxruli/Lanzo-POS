@@ -1716,9 +1716,22 @@ export function usePosCheckout({
             console.info('[CAD.5 FEFO] Advertencias preventivas de selección:', fefoValidation.warnings);
         }
 
+        // The visible catalog can be filtered or paginated. Read the selected
+        // products from the local catalog before deciding which lines need Rx.
+        let selectedProducts;
+        try {
+            const ids = [...new Set(lockedItemsToProcess.map(item => item.parentId || item.productId || item.id).filter(Boolean))];
+            selectedProducts = (await db.table(STORES.MENU).bulkGet(ids)).filter(Boolean);
+        } catch (error) {
+            await invalidateCheckoutSnapshot(snapshot, { releaseLock: true, reason: 'pharmacy_catalog_unavailable' });
+            showMessageModal('No se pudo verificar el catálogo para el cobro. Intenta de nuevo.', null, { type: 'warning' });
+            return { success: false, code: 'CHECKOUT_CATALOG_UNAVAILABLE' };
+        }
+
         snapshot.order = deepClone(lockedOrder.items);
         snapshot.total = Number(lockedOrder.total);
         snapshot.tableData = deepClone(lockedOrder.tableData ?? null);
+        snapshot.selectedProducts = selectedProducts;
 
         const beforeModalTargetError = await revalidateCheckoutTarget({
             expectedOrderId: activeOrderId,
@@ -1730,10 +1743,10 @@ export function usePosCheckout({
 
         // Conservar el índice de la línea congelada del checkout, incluso en
         // carritos mixtos. No depender de flags legacy del snapshot del carrito.
-        const itemsRequiring = features?.hasLabFields
-            ? lockedItemsToProcess.map((item, index) => {
+        const itemsRequiring = lockedItemsToProcess.map((item, index) => {
                 const productId = item.parentId || item.productId || item.id;
-                const catalogProduct = posSearch.menuVisual.find(product => product.id === productId) || item;
+                const catalogProduct = selectedProducts.find(product => product.id === productId)
+                    || posSearch.menuVisual.find(product => product.id === productId) || item;
                 const policy = pharmacyPrescriptionRequirement(catalogProduct);
                 return policy.required ? {
                     ...item,
@@ -1741,8 +1754,7 @@ export function usePosCheckout({
                     prescriptionOrderIndex: index,
                     rxAntibiotic: policy.antibiotic
                 } : null;
-            }).filter(Boolean)
-            : [];
+            }).filter(Boolean);
 
         prescription.setTempPrescriptionData(null);
         if (typeof mobileCart.closeCartForModalTransition === 'function') {
@@ -1990,7 +2002,7 @@ export function usePosCheckout({
                       || null
                 },
                 total: snapshot.total,
-                allProducts: posSearch.menuVisual,
+                allProducts: [...new Map([...posSearch.menuVisual, ...(snapshot.selectedProducts || [])].map(product => [product.id, product])).values()],
                 features,
                 companyName: useAppStore.getState().companyProfile?.name || 'Tu Negocio',
                 tempPrescriptionData: prescription.tempPrescriptionData,
