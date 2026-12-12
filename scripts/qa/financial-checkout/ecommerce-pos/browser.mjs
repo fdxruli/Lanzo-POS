@@ -116,7 +116,7 @@ const storeInboxSqlContract = JSON.parse(psql(['-c', `select jsonb_build_object(
     where p.oid = 'private.ecommerce_orders_error_v1(text,text,jsonb)'::regprocedure))::text` ]));
 assert.deepEqual(storeInboxSqlContract, {
   adminListOrders: {
-    sourceHash: '4ad9f533fbb0f501d76786a3b3551582',
+    sourceHash: candidateFenceInstalled ? '0d53d41a0545d3f4ef68c21acc5e6b7f' : '4ad9f533fbb0f501d76786a3b3551582',
     owner: 'postgres',
     securityDefiner: true,
     emptySearchPath: true,
@@ -137,7 +137,12 @@ assert.deepEqual(storeInboxSqlContract, {
   markOrderSeenAuthorizationSourceHash: 'c4523685ca44ee2e0e7279e947e4e272',
   markOrderSeenBroadcastSourceHash: 'd8a47b0b4f22f0667dc55719580f8570',
   markOrderSeenErrorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c'
-}, 'Store inbox and its authorization dependencies must match effective Production SQL');
+}, 'Store inbox implementation and authorization metadata must match the effective fixture revision');
+if (candidateFenceInstalled) {
+  assert.equal(psql(['-c', `select position('private.pos_ecom_order_financial_snapshot_v1' in prosrc)>0
+    from pg_proc where oid='public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer)'::regprocedure`]),
+  't', 'Candidate inbox must project the durable financial snapshot');
+}
 
 if (cloudAuthorityOnly) {
   psql(['-c', `begin;
