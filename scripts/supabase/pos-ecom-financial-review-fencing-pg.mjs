@@ -903,6 +903,7 @@ try {
   const earlyPaid=await setup(fixture(12,'early-paid'),'fresh');
   assert.equal((await order(freshClosed)).pos_cloud_pristine,true);
   assert.equal((await acquire(freshClosed,activeOp(freshClosed))).code,'ECOMMERCE_POS_CLOUD_AUTHORITY_DISABLED');
+  await sql("insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id) values ("+q(tenant)+")");
   assert.equal((await call('ecommerce_pos_financial_review_capabilities_v1',A)).cloudActiveProtocolEnrolled,true);
   const initialClosedGeneration=await prepare(freshClosed);
   assert.equal(initialClosedGeneration.success,true,JSON.stringify(initialClosedGeneration));
