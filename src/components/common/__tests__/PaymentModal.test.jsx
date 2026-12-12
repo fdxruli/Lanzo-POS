@@ -78,6 +78,51 @@ const startFiadoCheckout = async ({ total = 100, creditLimit = 0, debt = 500 } =
 };
 
 describe('PaymentModal', () => {
+  it('mantiene la preferencia al seleccionar, cambiar y quitar cliente y la transmite al cobrar', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: false });
+    mocks.loadData.mockResolvedValue([
+      { id: 'a', name: 'Cliente Alfa', phone: '111' },
+      { id: 'b', name: 'Cliente Beta', phone: '222' }
+    ]);
+    render(<PaymentModal show onClose={vi.fn()} onConfirm={onConfirm} total={20} />);
+
+    const receipt = screen.getByRole('checkbox', { name: 'Ofrecer comprobante como imagen al terminar' });
+    expect(receipt).toBeVisible();
+    expect(receipt).toBeChecked();
+    receipt.focus();
+    expect(receipt).toHaveFocus();
+    await user.keyboard(' ');
+    expect(receipt).not.toBeChecked();
+    const customer = screen.getByLabelText('Asignar a Cliente (Opcional):');
+    await user.type(customer, 'Alfa');
+    await user.click(await screen.findByText('Cliente Alfa (111)'));
+    expect(receipt).toBeVisible();
+    expect(receipt).not.toBeChecked();
+    await user.clear(customer);
+    await user.type(customer, 'Beta');
+    await user.click(await screen.findByText('Cliente Beta (222)'));
+    expect(receipt).not.toBeChecked();
+    await user.clear(customer);
+    expect(receipt).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ customerId: null, sendReceipt: false })));
+  });
+
+  it('restablece la preferencia por defecto al abrir un nuevo cobro', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    mocks.loadData.mockResolvedValue([]);
+    const props = { onClose: vi.fn(), onConfirm, total: 20 };
+    const { rerender } = render(<PaymentModal {...props} show />);
+    await user.click(screen.getByRole('checkbox', { name: 'Ofrecer comprobante como imagen al terminar' }));
+    rerender(<PaymentModal {...props} show={false} />);
+    rerender(<PaymentModal {...props} show />);
+    expect(screen.getByRole('checkbox', { name: 'Ofrecer comprobante como imagen al terminar' })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ sendReceipt: true })));
+  });
+
   it('muestra los cuatro métodos de pago principales al abrir', async () => {
     mocks.loadData.mockResolvedValue([]);
     render(<PaymentModal show onClose={vi.fn()} onConfirm={vi.fn()} total={150} />);
