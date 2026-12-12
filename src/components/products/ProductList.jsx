@@ -1,5 +1,7 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { getProductAlerts } from '../../services/utils';
+import { useAppStore } from '../../store/useAppStore';
+import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled } from '../../services/sync/syncConstants';
 import { useFeatureConfig } from '../../hooks/useFeatureConfig';
 import { useInventoryCatalogStore } from '../../store/useInventoryCatalogStore';
 import { useCatalogReconnect } from '../../hooks/useCatalogReconnect';
@@ -58,6 +60,11 @@ const PRODUCT_SEARCH_TIMEOUT_MS = 15000;
 
 export default function ProductList({ products, categories = [], isLoading, onEdit, onDelete, onToggleStatus, onManageBatches, onOpenDailyPrice, canManageProducts = true, canManageInventory = true, canDeleteProducts = true, reviewOnly = false, historicalCostReview = false }) {
   const features = useFeatureConfig();
+  const licenseKey = useAppStore((state) => getLicenseKeyFromDetails(state.licenseDetails));
+  const cloudProductsEnabled = useAppStore((state) => Boolean(
+    getLicenseKeyFromDetails(state.licenseDetails) && isCloudProductsSyncEnabled(state.licenseDetails)
+  ));
+  const canVerifyCloud = cloudProductsEnabled && canManageProducts && canManageInventory && !reviewOnly;
   const isPharmacyBusiness = features.activeRubros?.includes('farmacia') === true;
   const { rows: laboratories, identity: laboratoryCatalogIdentity } = usePharmacyLaboratoryCatalog(isPharmacyBusiness);
   const laboratoriesById = useMemo(() => {
@@ -592,7 +599,8 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                   activeRubros: features.activeRubros || [],
                   getFeaturesForRubro: features.getFeaturesForRubro
                 }) && canManageInventory && isActive}
-                showRecovery={!reviewOnly && isActive && canManageProducts && (
+                cloudProductsEnabled={cloudProductsEnabled}
+                showRecovery={canVerifyCloud && isActive && (
                   item.syncStatus !== 'synced' || !item.serverVersion || !item.lastSyncedAt
                 )}
                 reviewOnly={reviewOnly}
@@ -603,7 +611,9 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                 onManageBatches={onManageBatches}
                 onOpenWaste={handleOpenWaste}
                 onOpenInventoryEntry={setProductForInventoryEntry}
-                onOpenRecovery={setProductForRecovery}
+                onOpenRecovery={(product) => {
+                  if (canVerifyCloud) setProductForRecovery({ product, licenseKey });
+                }}
               />
             );
           })}
@@ -620,7 +630,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
 
       <WasteModal show={showWaste} onClose={handleCloseWaste} product={productForWaste} onConfirm={handleWasteConfirmed} />
       {productForInventoryEntry && <InventoryEntryModal key={productForInventoryEntry.id} product={productForInventoryEntry} onClose={() => setProductForInventoryEntry(null)} onCompleted={refreshData} />}
-      {productForRecovery && <IndividualProductRecoveryDialog product={productForRecovery} onClose={() => setProductForRecovery(null)} />}
+      {productForRecovery && <IndividualProductRecoveryDialog key={productForRecovery.product.id} product={productForRecovery.product} expectedLicenseKey={productForRecovery.licenseKey} canVerify={canVerifyCloud} onClose={() => setProductForRecovery(null)} />}
     </div>
   );
 }

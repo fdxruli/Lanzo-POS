@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useId } from 'react';
 import { queryByIndex, STORES } from '../../services/database';
 import './PurchaseHistoryModal.css';
 import Logger from '../../services/Logger';
@@ -41,17 +41,62 @@ export function CloudHistoryLoader({ load = loadCloudHistory, ...props }) {
   if (Component) return <Component {...props} />;
   return <div className="ui-modal purchase-history-modal-overlay" onClick={props.onClose}>
     <div className="ui-modal__content history-modal-content purchase-history-modal" onClick={(event) => event.stopPropagation()}>
-      <div className="purchase-history-modal-header"><h2 className="purchase-history-modal-title">Historial del Cliente</h2><button className="purchase-history-close-button" onClick={props.onClose} aria-label="Cerrar">&times;</button></div>
+      <div className="purchase-history-modal-header"><h2 id={props.titleId} className="purchase-history-modal-title">Historial del Cliente</h2><button className="purchase-history-close-button" onClick={props.onClose} aria-label="Cerrar">&times;</button></div>
       {failed ? <p role="alert">No se pudo cargar el historial Cloud. Comprueba la conexión. <button onClick={() => setAttempt((value) => value + 1)}>Reintentar</button></p> : <p role="status">Cargando historial…</p>}
     </div>
   </div>;
 }
 
 export default function PurchaseHistoryModal(props) {
-  return props.isCloudCredit ? <CloudHistoryLoader {...props} /> : <LocalPurchaseHistory {...props} />;
+  const dialogRef = useRef(null);
+  const closeRef = useRef(props.onClose);
+  closeRef.current = props.onClose;
+  const titleId = useId();
+  const open = Boolean(props.show && props.customer);
+
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    const dialog = dialogRef.current;
+    const focusClose = () => dialog.querySelector('.purchase-history-close-button')?.focus();
+    const focusables = () => [...dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((element) => !element.matches(':disabled, [hidden]') && !element.closest('[hidden], [inert], [aria-hidden="true"]') && [...function* () { for (let node = element; node && node !== dialog; node = node.parentElement) yield node; }()].every((node) => getComputedStyle(node).visibility !== 'hidden' && getComputedStyle(node).display !== 'none'));
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current();
+      } else if (event.key === 'Tab') {
+        const items = focusables();
+        const index = items.indexOf(document.activeElement);
+        if (!items.length) { event.preventDefault(); dialog.focus(); }
+        else if (index < 0 || (event.shiftKey && index === 0) || (!event.shiftKey && index === items.length - 1)) {
+          event.preventDefault();
+          (event.shiftKey ? items[items.length - 1] : items[0]).focus();
+        }
+      }
+    };
+    const onFocus = (event) => { if (!dialog.contains(event.target)) focusClose(); };
+    const observer = new MutationObserver(() => {
+      if (!dialog.contains(document.activeElement)) focusClose();
+    });
+    focusClose();
+    document.addEventListener('focusin', onFocus);
+    dialog.addEventListener('keydown', onKeyDown);
+    observer.observe(dialog, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('focusin', onFocus);
+      dialog.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  if (!open) return null;
+  return <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
+    {props.isCloudCredit ? <CloudHistoryLoader {...props} titleId={titleId} /> : <LocalPurchaseHistory {...props} titleId={titleId} />}
+  </div>;
 }
 
-function LocalPurchaseHistory({ show, onClose, customer }) {
+function LocalPurchaseHistory({ show, onClose, customer, titleId }) {
   const actorRuntime = useActorRuntimeSnapshot();
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const companyProfile = useAppStore((state) => state.companyProfile);
@@ -180,10 +225,10 @@ function LocalPurchaseHistory({ show, onClose, customer }) {
         {/* HEADER */}
         <div className="purchase-history-modal-header">
           <div>
-            <h2 className="purchase-history-modal-title">Historial del Cliente</h2>
+            <h2 id={titleId} className="purchase-history-modal-title">Historial del Cliente</h2>
             <p className="purchase-history-modal-subtitle">{customer.name}</p>
           </div>
-          <button className="purchase-history-close-button" onClick={onClose}>&times;</button>
+          <button className="purchase-history-close-button" onClick={onClose} aria-label="Cerrar">&times;</button>
         </div>
 
         {/* RESUMEN FINANCIERO (TARJETAS) */}
@@ -207,18 +252,21 @@ function LocalPurchaseHistory({ show, onClose, customer }) {
           <div className="filter-group">
             <button
               className={`filter-chip ${filterType === 'all' ? 'active' : ''}`}
+              aria-pressed={filterType === 'all'}
               onClick={() => setFilterType('all')}
             >
               Todos ({sales.length})
             </button>
             <button
               className={`filter-chip ${filterType === 'fiado' ? 'active' : ''}`}
+              aria-pressed={filterType === 'fiado'}
               onClick={() => setFilterType('fiado')}
             >
               Fiados
             </button>
             <button
               className={`filter-chip ${filterType === 'paid' ? 'active' : ''}`}
+              aria-pressed={filterType === 'paid'}
               onClick={() => setFilterType('paid')}
             >
               Pagados
@@ -277,7 +325,7 @@ function LocalPurchaseHistory({ show, onClose, customer }) {
               <p>No se encontraron movimientos con este filtro.</p>
             </div>
           ) : (
-            filteredSales.map(sale => {
+            filteredSales.map((sale, index) => {
               const isFiado = isCreditPaymentMethod(sale.paymentMethod ?? sale.payment_method);
               const isExpanded = expandedSaleId === sale.id;
               const dateObj = new Date(sale.timestamp);
@@ -286,38 +334,37 @@ function LocalPurchaseHistory({ show, onClose, customer }) {
                 <div
                   key={sale.id}
                   className={`history-item ${isFiado ? 'type-fiado' : 'type-sale'} ${isExpanded ? 'expanded' : ''}`}
-                  onClick={() => toggleDetails(sale.id)}
                 >
                   {/* Cabecera de la Fila (Siempre visible) */}
-                  <div className="history-item-header">
-                    <div className="date-col">
+                  <button type="button" className="history-item-header history-item-toggle" onClick={() => toggleDetails(sale.id)} aria-expanded={isExpanded} aria-controls={isExpanded ? `${titleId}-sale-${index}` : undefined}>
+                    <span className="date-col">
                       <span className="day">{dateObj.getDate()}</span>
                       <span className="month">{dateObj.toLocaleString('es-MX', { month: 'short' })}</span>
-                    </div>
+                    </span>
 
-                    <div className="info-col">
-                      <div className="info-top">
+                    <span className="info-col">
+                      <span className="info-top">
                         <span className="sale-id">#{sale.id ? sale.id.toString().slice(-4) : '---'}</span>
                         {isFiado ? (
                           <span className="badge badge-fiado">CRÉDITO</span>
                         ) : (
                           <span className="badge badge-paid">PAGADO</span>
                         )}
-                      </div>
-                      <div className="info-sub">
+                      </span>
+                      <span className="info-sub">
                         {sale.items.length} productos • {dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </div>
-                    </div>
+                      </span>
+                    </span>
 
-                    <div className="amount-col">
+                    <span className="amount-col">
                       <span className="amount">{formatMoneyValue(sale.total)}</span>
                       <ChevronIcon expanded={isExpanded} />
-                    </div>
-                  </div>
+                    </span>
+                  </button>
 
                   {/* Detalles Desplegables */}
                   {isExpanded && (
-                    <div className="history-item-details" onClick={(e) => e.stopPropagation()}>
+                    <div id={`${titleId}-sale-${index}`} className="history-item-details">
                       <div className="details-divider"></div>
                       <ul className="item-list">
                         {sale.items.map((item, idx) => (

@@ -190,7 +190,7 @@ const CustomerCard = memo(({
                     <button
                         type="button"
                         className="ui-button ui-button--ghost ui-button--sm btn-icon-text"
-                        onClick={() => onViewHistory(customer)}
+                        onClick={(event) => onViewHistory(customer, event.currentTarget)}
                         title="Ver historial"
                     >
                         <History size={16} aria-hidden="true" />

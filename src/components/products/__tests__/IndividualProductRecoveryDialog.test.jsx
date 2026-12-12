@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -15,6 +15,9 @@ vi.mock('../../../services/products/productIndividualRecoveryService', () => ({
 }));
 
 import IndividualProductRecoveryDialog from '../IndividualProductRecoveryDialog';
+import { useAppStore } from '../../../store/useAppStore';
+
+const license = (enabled) => ({ license_key: 'tenant-a', features: { cloud_pos_sync: enabled, cloud_products_sync: enabled } });
 
 const product = { id: 'local-product-1', name: 'Algodón QA' };
 const report = (canRecover = true) => ({
@@ -40,6 +43,7 @@ afterEach(() => cleanup());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useAppStore.setState({ licenseDetails: license(true) });
   mocks.inspectProduct.mockResolvedValue(report(true));
   mocks.recoverProduct.mockResolvedValue({
     success: true,
@@ -50,11 +54,38 @@ beforeEach(() => {
 });
 
 describe('IndividualProductRecoveryDialog', () => {
+  it('does not inspect or offer retry without Cloud capability', () => {
+    useAppStore.setState({ licenseDetails: license(false) });
+    render(<IndividualProductRecoveryDialog product={product} onClose={vi.fn()} />);
+    expect(screen.getByText(/no está disponible en el contexto actual/)).toBeInTheDocument();
+    expect(mocks.inspectProduct).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /verificar|recuperación/i })).not.toBeInTheDocument();
+  });
+
+  it('invalidates an eligible report on loss of capability with the same license', async () => {
+    render(<IndividualProductRecoveryDialog product={product} onClose={vi.fn()} />);
+    await screen.findByRole('button', { name: 'Confirmar recuperación' });
+    act(() => useAppStore.setState({ licenseDetails: license(false) }));
+    expect(screen.queryByRole('button', { name: 'Confirmar recuperación' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /verificar/i })).not.toBeInTheDocument();
+    expect(mocks.recoverProduct).not.toHaveBeenCalled();
+  });
+
+  it('retains HOLD from a dispatched recovery when capability is lost', async () => {
+    let finish;
+    mocks.recoverProduct.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    render(<IndividualProductRecoveryDialog product={product} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirmar recuperación' }));
+    act(() => useAppStore.setState({ licenseDetails: license(false) }));
+    await act(async () => finish({ success: false, uncertain: true, message: 'Conciliación pendiente' }));
+    expect(screen.getByText('Resultado incierto · HOLD')).toBeInTheDocument();
+    expect(mocks.inspectProduct).toHaveBeenCalledTimes(1);
+  });
   it('runs a read-only verification for the exact selected product and shows its original lot', async () => {
     render(<IndividualProductRecoveryDialog product={product} onClose={vi.fn()} />);
 
     expect(await screen.findByText('QA-LOTE-ALGODON-1')).toBeInTheDocument();
-    expect(mocks.inspectProduct).toHaveBeenCalledWith({ productId: 'local-product-1' });
+    expect(mocks.inspectProduct).toHaveBeenCalledWith({ productId: 'local-product-1', licenseKey: 'tenant-a' });
     expect(screen.getByText(/La verificación no escribe datos/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Confirmar recuperación' })).toBeInTheDocument();
   });
@@ -159,7 +190,7 @@ describe('IndividualProductRecoveryDialog', () => {
     await screen.findByRole('button', { name: 'Confirmar recuperación' });
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar recuperación' }));
 
-    await waitFor(() => expect(mocks.recoverProduct).toHaveBeenCalledWith({ productId: 'local-product-1' }));
+    await waitFor(() => expect(mocks.recoverProduct).toHaveBeenCalledWith({ productId: 'local-product-1', licenseKey: 'tenant-a' }));
     expect(await screen.findByText('Recuperación verificada')).toBeInTheDocument();
     expect(screen.getByText('Producto y lote verificados en Cloud.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Confirmar recuperación' })).not.toBeInTheDocument();

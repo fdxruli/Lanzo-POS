@@ -1,6 +1,6 @@
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/CustomersPage.jsx
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import CustomerForm from '../components/customers/CustomerForm';
 import CustomerList from '../components/customers/CustomerList';
@@ -829,7 +829,21 @@ export default function CustomersPage() {
     }
   };
 
-  const handleViewHistory = (customer) => {
+  const historyTriggerRef = useRef(null);
+  const historyWasOpenRef = useRef(false);
+  const customersMainRef = useRef(null);
+  useLayoutEffect(() => {
+    if (historyWasOpenRef.current && !isHistoryModalOpen) {
+      const trigger = historyTriggerRef.current;
+      if (trigger?.isConnected && !trigger.disabled && !trigger.closest('[hidden], [inert], [aria-hidden="true"]') && [...function* () { for (let node = trigger; node; node = node.parentElement) yield node; }()].every((node) => getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden')) trigger.focus();
+      if (document.activeElement !== trigger) customersMainRef.current?.focus();
+      historyTriggerRef.current = null;
+    }
+    historyWasOpenRef.current = isHistoryModalOpen;
+  }, [isHistoryModalOpen]);
+
+  const handleViewHistory = (customer, trigger) => {
+    historyTriggerRef.current = trigger;
     setSelectedCustomer(customer);
     setIsHistoryModalOpen(true);
   };
@@ -1266,7 +1280,7 @@ export default function CustomersPage() {
 
   return (
     <>
-      <main className="ui-page customers-page" aria-label="Clientes">
+      <main ref={customersMainRef} tabIndex={-1} className="ui-page customers-page" aria-label="Clientes">
         <section className="ui-section customers-tabs-section" aria-label="Secciones de clientes">
           <div className="tabs-container customers-tabs" role="tablist" aria-label="Navegación de clientes" aria-orientation="horizontal">
             {visibleCustomerTabs.map(({ key, label, proFeature }, index) => (
