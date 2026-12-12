@@ -220,10 +220,34 @@ describe('Cloud purchase history', () => {
     });
     render(<PurchaseHistoryModal {...props} />);
     fireEvent.click(await screen.findByText('Cargar más del período'));
-    expect(await screen.findByText(/No se pudo consultar el historial comercial/)).toBeTruthy();
+    expect(await screen.findByText(/No se pudo consultar el historial comercial|El período cambió durante la consulta/)).toBeTruthy();
     expect(screen.getByText('FM-01-000044')).toBeTruthy();
     expect(screen.queryByText('FM-01-000045')).toBeNull();
     expect(screen.queryByText(/Período consultado completo/)).toBeNull();
+  });
+  it('restarts a period after a persistent count change without mixing its old rows or losing other periods', async () => {
+    const old = { ...sale, id: 'old-period-sale', cloudSaleId: 'old-period-sale', posFolio: 'ANTERIOR-OBSOLETA' };
+    const replacement = { ...sale, id: 'replacement', cloudSaleId: 'replacement', posFolio: 'ANTERIOR-NUEVA' };
+    let calls = 0;
+    io.history.mockImplementation(async (f) => {
+      calls += 1;
+      if (calls === 1) return page(f, [sale]);
+      if (calls === 2) return page(f, [old], { total_count: 2, limit: 1, has_more: true });
+      if (calls === 3) return page(f, [creditSale], { total_count: 3, limit: 1, has_more: true });
+      return page(f, calls === 4 ? [replacement] : [creditSale], { total_count: 3, limit: 1, has_more: true });
+    });
+    render(<PurchaseHistoryModal {...props} />);
+    fireEvent.click(await screen.findByText('Consultar período anterior'));
+    fireEvent.click(await screen.findByText('Cargar más del período'));
+    fireEvent.click(await screen.findByText('Reiniciar período'));
+    expect(await screen.findByText('ANTERIOR-NUEVA')).toBeTruthy();
+    expect(screen.queryByText('ANTERIOR-OBSOLETA')).toBeNull();
+    expect(screen.getByText('FM-01-000044')).toBeTruthy();
+    expect(io.history.mock.calls[3][0].offset).toBe(0);
+    expect(io.history.mock.calls[3][1].discardCachedResponse).toBe(true);
+    fireEvent.click(screen.getByText('Cargar más del período'));
+    expect(await screen.findByText('FM-01-000045')).toBeTruthy();
+    expect(io.history.mock.calls[4][1].discardCachedResponse).toBe(true);
   });
   it('labels offline local credit and retains available ledger without claiming current Cloud debt', async () => {
     io.summary.mockResolvedValue({ success: true, readOnly: true, customer: { debt: 123 }, ledgerEntries: [{ id: 'local-ledger', type: 'LOCAL', amount: 5 }] });

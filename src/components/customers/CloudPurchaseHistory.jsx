@@ -48,8 +48,10 @@ const validatePage = (result, request, customerId, requestedScope, previous) => 
   }
   if (request.offset > 0) {
     if (!previous || previous.from !== request.from || previous.to !== request.to
-        || previous.count !== count || previous.nextOffset !== offset
-        || [...pageRefs].some((ref) => previous.refs.has(ref))) invalid();
+        || previous.nextOffset !== offset) invalid();
+    if (previous.count !== count || [...pageRefs].some((ref) => previous.refs.has(ref))) {
+      throw new Error('REPORT_PERIOD_CHANGED');
+    }
   }
   const refs = new Set(request.offset > 0 ? previous.refs : []);
   pageRefs.forEach((ref) => refs.add(ref));
@@ -129,14 +131,16 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
         const page = validatePage(result, request, customer.id, scope, verifiedPage.current);
         verifiedPage.current = page;
         setHistory((s) => {
-          const rows = [...s.rows];
-          for (const row of result.rows) {
+          const periodKey = `${request.from}/${request.to}`;
+          const rows = request.restart ? s.rows.filter((row) => row.historyPeriodKey !== periodKey) : [...s.rows];
+          for (const source of result.rows) {
+            const row = { ...source, historyPeriodKey: periodKey };
             const index = rows.findIndex((existing) => matching(existing, row));
             if (index === -1) rows.push(row); else rows[index] = row;
           }
-          return { rows, loading: false, error: null, queried: true, hasMore: page.more, uncertain: false, invalidResponse: false, effectiveScope: page.scope, range: { from: request.from, to: request.to }, pageLength: result.rows.length };
+          return { rows, loading: false, error: null, queried: true, hasMore: page.more, uncertain: false, invalidResponse: false, periodChanged: false, effectiveScope: page.scope, range: { from: request.from, to: request.to }, pageLength: result.rows.length };
         });
-      }).catch((error) => { if (active) { try { handle.assertCurrent(); setHistory((s) => ({ ...s, loading: false, error: errorText(error), uncertain: true, invalidResponse: ['REPORT_INVALID_PAGE', 'REPORT_RPC_EXPLICITLY_FAILED'].includes(error?.message) })); } catch { /* stale actor */ } } })
+      }).catch((error) => { if (active) { try { handle.assertCurrent(); setHistory((s) => ({ ...s, loading: false, error: errorText(error), uncertain: true, invalidResponse: ['REPORT_INVALID_PAGE', 'REPORT_RPC_EXPLICITLY_FAILED', 'REPORT_PERIOD_CHANGED'].includes(error?.message), periodChanged: error?.message === 'REPORT_PERIOD_CHANGED' })); } catch { /* stale actor */ } } })
       .finally(() => { if (active) requestLock.current = false; });
     return () => { active = false; requestLock.current = false; };
   }, [show, customer?.id, actor.status, canRead, scope, context, request]);
@@ -158,9 +162,9 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
     if (requestLock.current || history.loading) return;
     setRequest((r) => older
       ? { from: new Date(new Date(r.from).getTime() - 365 * DAY).toISOString(), to: r.from, offset: 0, discardCachedResponse: false, sequence: r.sequence + 1 }
-      : { ...r, offset: r.offset + (history.pageLength || 0), discardCachedResponse: false, sequence: r.sequence + 1 });
+      : { ...r, offset: r.offset + (history.pageLength || 0), restart: false, discardCachedResponse: Boolean(r.refreshPeriod), sequence: r.sequence + 1 });
   };
-  const retry = () => { if (!requestLock.current) setRequest((r) => ({ ...r, discardCachedResponse: Boolean(history.invalidResponse), sequence: r.sequence + 1 })); };
+  const retry = () => { if (!requestLock.current) setRequest((r) => ({ ...r, offset: history.periodChanged ? 0 : r.offset, restart: Boolean(history.periodChanged || r.restart), refreshPeriod: Boolean(history.periodChanged || r.refreshPeriod), discardCachedResponse: Boolean(history.invalidResponse), sequence: r.sequence + 1 })); };
   if (!show || !customer) return null;
   return <div className="ui-modal purchase-history-modal-overlay" onClick={onClose}>
     <div className="ui-modal__content history-modal-content purchase-history-modal" onClick={(e) => e.stopPropagation()}>
@@ -173,7 +177,7 @@ function CloudHistory({ show, onClose, customer, actor, context }) {
       <div className="history-toolbar" role="status">
         {actor.status !== 'granted' ? 'Sesión no disponible. Vuelve a iniciar sesión.' : !canRead ? 'Sin permiso de reportes: solo se muestra información crediticia autorizada.' : (history.effectiveScope || scope) !== 'license' ? 'Alcance comercial: tus ventas.' : 'Alcance comercial: licencia autorizada.'}
         {canRead && history.range && <p>{history.hasMore || history.uncertain ? 'Período parcialmente cargado' : 'Período consultado completo'}: {new Date(history.range.from).toLocaleDateString('es-MX')} – {new Date(history.range.to).toLocaleDateString('es-MX')}. Hay períodos anteriores sin consultar. Los importes corresponden solo a las ventas cargadas.</p>}
-        {history.error && <p role="alert">{history.error} <button onClick={retry}>Reintentar</button></p>}
+        {history.error && <p role="alert">{history.periodChanged ? 'El período cambió durante la consulta. Reinícialo para obtener una cobertura coherente.' : history.error} <button onClick={retry}>{history.periodChanged ? 'Reiniciar período' : 'Reintentar'}</button></p>}
       </div>
       {canRead && <div className="history-toolbar"><div className="filter-group">{[['all', 'Todos'], ['fiado', 'Fiados'], ['paid', 'Pagados']].map(([value, label]) => <button key={value} className={`filter-chip ${filter === value ? 'active' : ''}`} onClick={() => setFilter(value)}>{label}</button>)}</div></div>}
       <div className="history-toolbar history-ledger-toolbar"><div className="history-ledger-content"><strong className="history-ledger-title">{summary?.readOnly === true ? 'Crédito local sin conexión' : 'Crédito cloud'}</strong>
