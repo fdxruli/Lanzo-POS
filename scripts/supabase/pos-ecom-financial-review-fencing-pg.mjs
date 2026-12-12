@@ -329,6 +329,48 @@ try {
   assert.match(legacy.stderr, /PASS: authoritative checkout/);
   record('legacy-positive-finalization', { status: 'PASS', scope: 'unprotected legacy path only' });
 
+  // Seed the exact installed dependencies omitted by the combined fixture
+  // before cloning the browser database, so both candidates share the same
+  // source fingerprints without copying synthetic sales or reservations.
+  const fulfillmentHoldSource = await readFile(
+    'supabase/migrations/20260910075733_ecommerce_phase3_fulfillment_reservation_hold_r1.sql', 'utf8');
+  await sql(extractFunctionDefinition(fulfillmentHoldSource,
+    'create or replace function public.ecommerce_admin_revalidate_order_stock(', 'Public stock-revalidation'));
+  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_revalidate_order_stock(text,text,text,uuid,text)'::regprocedure"),
+    '6006a327a1d9abdc67388b1e4d208e8b', 'Public revalidation source must match the installed production definition');
+
+  const inboxSource = await readFile(
+    'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql', 'utf8');
+  await sql(extractFunctionDefinition(inboxSource,
+    'create or replace function public.ecommerce_admin_list_orders(', 'Admin inbox list'));
+  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer)'::regprocedure"),
+    '4ad9f533fbb0f501d76786a3b3551582', 'Admin inbox source must match the installed production definition');
+
+  const fulfillmentSource = await readFile(
+    'supabase/migrations/20260829024753_ecom_order_lifecycle_stabilization_v1.sql', 'utf8');
+  await sql(extractFunctionDefinition(fulfillmentSource,
+    'create or replace function public.ecommerce_admin_update_order_fulfillment(', 'Order fulfillment transition'));
+  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)'::regprocedure"),
+    '0cdf004598d2be174a6f014dfc1b230f', 'Fulfillment RPC source must match the installed definition');
+
+  const fulfillmentStateMachine = await readFile(
+    'supabase/migrations/20260713000133_ecom_orders_2_fulfillment_state_machine.sql', 'utf8');
+  await sql(extractFunctionDefinition(fulfillmentStateMachine,
+    'create or replace function private.ecommerce_fulfillment_transition_allowed_v1(', 'Fulfillment transition state machine'));
+  await sql('revoke all on function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) from public,anon,authenticated,service_role;' +
+    'alter function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) owner to postgres;');
+  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='private.ecommerce_fulfillment_transition_allowed_v1(text,text,text)'::regprocedure"),
+    '574d287f60f8bfb98befe06cf17c9e73', 'Fulfillment transition helper must match the installed production definition');
+
+  if (process.env.POS_ECOM_CREATE_BROWSER_CLONE === 'true') {
+    assert.equal(await sql("select count(*) from pg_database where datname='pos_ecom_cloud_browser'"), '0',
+      'The isolated browser fixture must not replace an existing database');
+    await exec(process.env.PSQL_BIN, [
+      '-X', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', process.env.PGPORT || '5432',
+      '-d', 'postgres', '-c', 'create database pos_ecom_cloud_browser template pos_ecom_recovery_fence'
+    ], { maxBuffer: 1024 * 1024 });
+  }
+
   // Reproduce the legacy positive-sale state before installing the corrective
   // candidate: FIN01 completed once, the original claim and reservation then
   // expired, and the order still lacks a modern protection generation.
@@ -357,57 +399,13 @@ try {
   assert.equal(legacyPaidEffects.reservations.length, 1);
   assert.equal(legacyPaidEffects.reservations[0].status, 'expired');
 
-  // The isolated ecommerce fixture seeds the private revalidation worker but
-  // omits its public RPC. Load the exact installed source and verify its
-  // production fingerprint so the candidate patch exercises the real path.
-  const fulfillmentHoldSource = await readFile(
-    'supabase/migrations/20260910075733_ecommerce_phase3_fulfillment_reservation_hold_r1.sql', 'utf8');
-  await sql(extractFunctionDefinition(fulfillmentHoldSource,
-    'create or replace function public.ecommerce_admin_revalidate_order_stock(', 'Public stock-revalidation'));
-  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_revalidate_order_stock(text,text,text,uuid,text)'::regprocedure"),
-    '6006a327a1d9abdc67388b1e4d208e8b', 'Public revalidation source must match the installed production definition');
-
-  // The test harness also omits the authorized admin inbox RPC. Add the exact
-  // installed source so the migration can safely extend its allowlisted DTO.
-  const inboxSource = await readFile(
-    'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql', 'utf8');
-  await sql(extractFunctionDefinition(inboxSource,
-    'create or replace function public.ecommerce_admin_list_orders(', 'Admin inbox list'));
-  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer)'::regprocedure"),
-    '4ad9f533fbb0f501d76786a3b3551582', 'Admin inbox source must match the installed production definition');
-
-  // The generic ecommerce fixture omits the installed fulfillment RPC. Load
-  // its exact migration source so lifecycle and trigger fencing are exercised
-  // through the same public writer used by the inbox.
-  const fulfillmentSource = await readFile(
-    'supabase/migrations/20260829024753_ecom_order_lifecycle_stabilization_v1.sql', 'utf8');
-  await sql(extractFunctionDefinition(fulfillmentSource,
-    'create or replace function public.ecommerce_admin_update_order_fulfillment(', 'Order fulfillment transition'));
-  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)'::regprocedure"),
-    '0cdf004598d2be174a6f014dfc1b230f', 'Fulfillment source must match the installed production definition');
-
-  // The baseline ecommerce fixture omits this lifecycle helper even though
-  // the installed fulfillment RPC calls it. Seed its exact production body
-  // and permissions so the public writer runs through its real transition.
-  const fulfillmentStateMachine = await readFile(
-    'supabase/migrations/20260713000133_ecom_orders_2_fulfillment_state_machine.sql', 'utf8');
-  await sql(extractFunctionDefinition(fulfillmentStateMachine,
-    'create or replace function private.ecommerce_fulfillment_transition_allowed_v1(', 'Fulfillment transition state machine'));
-  await sql('revoke all on function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) from public,anon,authenticated,service_role;' +
-    'alter function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) owner to postgres;');
-  assert.equal(await sql("select md5(prosrc) from pg_proc where oid='private.ecommerce_fulfillment_transition_allowed_v1(text,text,text)'::regprocedure"),
-    '574d287f60f8bfb98befe06cf17c9e73', 'Fulfillment transition helper must match the installed production definition');
-
   await psql('-f', correctiveMigration);
   if (process.env.POS_ECOM_CREATE_BROWSER_CLONE === 'true') {
-    assert.equal(await sql("select count(*) from pg_database where datname='pos_ecom_cloud_browser'"), '0',
-      'The isolated candidate browser fixture must not replace an existing database');
     await exec(process.env.PSQL_BIN, [
-      '-X', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', process.env.PGPORT || '5432',
-      '-d', 'postgres', '-c', 'create database pos_ecom_cloud_browser template pos_ecom_recovery_fence'
+      '-d', 'pos_ecom_cloud_browser', '-X', '-v', 'ON_ERROR_STOP=1', '-f', correctiveMigration
     ], { maxBuffer: 1024 * 1024 });
     record('candidate-browser-clone', {
-      status: 'PASS', database: 'pos_ecom_cloud_browser',
+      status: 'PASS', database: 'pos_ecom_cloud_browser', migration: correctiveMigration,
       correctiveMigrationInstalled: true, productionEnrollmentDisabled: true
     });
   }
