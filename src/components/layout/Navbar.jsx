@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useAppStore } from '../../store/useAppStore';
-import { useFeatureConfig } from '../../hooks/useFeatureConfig';
 import usePersistentStorage from '../../hooks/usePersistentStorage';
 import { useBackupRiskStore } from '../../services/BackupRiskEvaluator';
 import { canAccessEcommerceOrders } from '../../services/ecommerce/ecommerceOrderCapabilities';
@@ -11,6 +10,7 @@ import { useSettingsAccess } from '../../services/auth/useSettingsAccess';
 import { canReadSalesReports } from '../../services/auth/salesPermissionPolicy';
 import { useActorAccess } from '../../services/auth/useActorAccess';
 import { ROUTE_PERMISSIONS } from '../../services/auth/routePermissions';
+import { kitchenAuthority } from '../../services/restaurant/kitchenAccess';
 import { getCommercialAIAgentAccessState } from '../../services/auth/aiAgentAuthorization';
 import usePostDowngradeCashPending from '../../hooks/usePostDowngradeCashPending';
 import Logo from '../common/Logo';
@@ -58,8 +58,6 @@ function Navbar({ isSuppressed = false } = {}) {
   const drawerRef = useRef(null);
   const closeButtonRef = useRef(null);
   const drawerGestureRef = useRef(null);
-  const features = useFeatureConfig();
-
   const { isVolatile } = usePersistentStorage();
   const isVolatileDismissed = useAppStore((state) => state.isVolatileDismissed);
   const setVolatileDismissed = useAppStore((state) => state.setVolatileDismissed);
@@ -75,6 +73,8 @@ function Navbar({ isSuppressed = false } = {}) {
   const runUpdate = useAppStore((state) => state.runUpdate);
   const requestInstall = useAppStore((state) => state.requestInstall);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
+  const kitchenBusinessTypes = useAppStore((state) => state.companyProfile?.business_type);
+  const kitchenAvailable = kitchenAuthority(kitchenBusinessTypes, licenseDetails) !== 'unavailable';
   const showAssistantBot = useAppStore((state) => state.showAssistantBot);
   const ecommerceNewCount = useAppStore((state) => state.ecommerceOrderCounts?.new || 0);
   const settingsAccess = useSettingsAccess();
@@ -293,7 +293,7 @@ function Navbar({ isSuppressed = false } = {}) {
       icon: <Sparkles size={21} />,
       proBadge: !commercialAIAgentAccess.canEnter
     }] : []),
-    ...(features.hasKDS ? [{
+    ...(kitchenAvailable ? [{
       to: '/pedidos',
       label: 'Monitor Cocina',
       description: 'Seguimiento de pedidos activos',
@@ -778,7 +778,7 @@ function Navbar({ isSuppressed = false } = {}) {
             )}
           </NavLink>
 
-          {features.hasKDS && isRouteAllowed('/pedidos') && (
+          {kitchenAvailable && isRouteAllowed('/pedidos') && (
             <NavLink
               to="/pedidos"
               className={getDesktopClass}

@@ -5,6 +5,7 @@ import { usePosCatalogStore } from '../../store/usePosCatalogStore';
 import { broadcastDBChange } from '../../services/products/productCatalogEvents';
 import { selectCurrentOrder, useActiveOrders } from './useActiveOrders';
 import { processSale } from '../../services/salesService';
+import { pharmacyPrescriptionRequirement } from '../../services/pharmacy/pharmacyDispensation';
 import { validateCartCheckoutPriority } from '../../services/sales/localCartPriority';
 import Logger from '../../services/Logger';
 import { showMessageModal } from '../../services/utils';
@@ -107,12 +108,11 @@ export function useCheckoutFlow({
 
         closeMobileCart?.();
 
-        const itemsRequiring = features?.hasLabFields
-            ? itemsToProcess.filter(item =>
-                item.requiresPrescription ||
-                (item.prescriptionType && item.prescriptionType !== 'otc')
-            )
-            : [];
+        const catalog = usePosCatalogStore.getState().items || [];
+        const itemsRequiring = itemsToProcess.filter(item => {
+            const id = item.parentId || item.productId || item.id;
+            return pharmacyPrescriptionRequirement(catalog.find(product => product.id === id) || item).required;
+        });
 
         if (itemsRequiring.length > 0) {
             // Nota: necesitamos pasar los items al modal de prescripción

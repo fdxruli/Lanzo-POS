@@ -1,6 +1,7 @@
 // src/hooks/useTableManagement.js
 import { useCallback } from 'react';
 import { useAppStore } from '../../store/useAppStore';
+import { kitchenAuthority } from '../../services/restaurant/kitchenAccess';
 import { splitOpenTableOrder } from '../../services/salesService';
 import { splitRequiresCashSessionCompatibility } from '../../services/sales/splitOrderContract';
 import Logger from '../../services/Logger';
@@ -280,7 +281,9 @@ export function useTableManagement({
             durableOrderId = currentOrderState?.id || durableOrderId;
             saveActor.assertCurrent();
             const result = await saveOrderAsOpen(durableOrderId, currentOrderState, {
-                tableTabCleanup: { status: 'pending', actorKey: saveActor.actorKey, createdAt: new Date().toISOString() }
+                tableTabCleanup: { status: 'pending', actorKey: saveActor.actorKey, createdAt: new Date().toISOString() },
+                kitchenOrigin: kitchenAuthority(useAppStore.getState().companyProfile?.business_type,
+                    useAppStore.getState().licenseDetails) === 'local' ? 'local' : 'cloud'
             });
             if (result.success) {
                 const orderId = result.id || durableOrderId;

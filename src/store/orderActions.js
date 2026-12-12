@@ -985,6 +985,7 @@ export const createOrderActions = (set, get) => ({
                 orderType: TABLE_ORDER_TYPE,
                 fulfillmentStatus: saveOptions.tableTabCleanup
                   ? 'pending' : existingSale?.fulfillmentStatus || OPEN_FULFILLMENT_STATUS,
+                ...(saveOptions.kitchenOrigin ? { kitchenOrigin: existingSale?.kitchenOrigin || saveOptions.kitchenOrigin } : {}),
                 ...(saveOptions.tableTabCleanup ? { tableTabCleanup: { ...saveOptions.tableTabCleanup } } : {}),
                 tableData: finalTableData,
                 checkoutDraft: false

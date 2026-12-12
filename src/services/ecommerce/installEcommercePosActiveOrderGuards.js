@@ -623,10 +623,10 @@ export function installEcommercePosActiveOrderGuards() {
       if (isEcommercePosDraft(order)) return false;
       return originalUpdateOrderItems(orderId, updater);
     },
-    saveOrderAsOpen: async (orderId, orderSnapshot = null) => {
+    saveOrderAsOpen: async (orderId, orderSnapshot = null, ...options) => {
       const order = resolveOrder(orderId, orderSnapshot);
       if (isEcommercePosEffectBlocked(order, 'save_open')) return getEcommercePosBlockedResult(order);
-      return originalSaveOrderAsOpen(orderId, orderSnapshot);
+      return originalSaveOrderAsOpen(orderId, orderSnapshot, ...options);
     },
     pauseOrder: async (orderId) => {
       const order = resolveOrder(orderId);

@@ -279,14 +279,15 @@ describe('installEcommercePosActiveOrderGuards', () => {
 
     const updater = vi.fn();
     mocks.state.updateOrderItems(normalOrder.id, updater);
-    await mocks.state.saveOrderAsOpen(normalOrder.id, normalOrder);
+    const options = { kitchenOrigin: 'local', tableTabCleanup: { status: 'pending' } };
+    await mocks.state.saveOrderAsOpen(normalOrder.id, normalOrder, options);
     await mocks.state.pauseOrder(normalOrder.id);
     await mocks.state.closeOrder(normalOrder.id, { paymentMethod: 'tarjeta' });
     await mocks.state.lockOrderForCheckout(normalOrder.id);
     await mocks.state.removeOrder(normalOrder.id);
 
     expect(mocks.updateOrderItems).toHaveBeenCalledWith(normalOrder.id, updater);
-    expect(mocks.saveOrderAsOpen).toHaveBeenCalledWith(normalOrder.id, normalOrder);
+    expect(mocks.saveOrderAsOpen).toHaveBeenCalledWith(normalOrder.id, normalOrder, options);
     expect(mocks.pauseOrder).toHaveBeenCalledWith(normalOrder.id);
     expect(mocks.closeOrder).toHaveBeenCalledWith(normalOrder.id, { paymentMethod: 'tarjeta' });
     expect(mocks.lockOrderForCheckout).toHaveBeenCalledWith(normalOrder.id);

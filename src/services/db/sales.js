@@ -3,7 +3,7 @@ import { getPharmacyClassification } from '../../utils/pharmacyClassification';
 import { isPharmacyCloudAuthorityRequired, POS_SYNC_STORES } from '../sync/syncConstants';
 import { buildShadowSaleRecord } from '../salesCloud/salesShadowEvents';
 import { db, STORES } from './dexie';
-import { validateLocalPharmacyDispensations } from '../pharmacy/pharmacyDispensation';
+import { attachPharmacyDispensations, pharmacyPrescriptionRequirement, validateLocalPharmacyDispensations } from '../pharmacy/pharmacyDispensation';
 import {
     handleDexieError,
     DatabaseError,
@@ -676,10 +676,17 @@ const processSaleWithinTransaction = async ({
         || product.deletedAt || product.deleted_at || product.deletedTimestamp || product.deleted_timestamp)) {
         throw buildInventoryError('SALE_PRODUCT_UNAVAILABLE');
     }
+    // Revalidate the persisted catalog inside the same transaction, including
+    // split sales. The caller's cart and display flags are not authority.
+    const productMap = new Map(products.map(product => [product.id, product]));
+    const lines = Object.fromEntries((sale.items || []).map((item, index) => [index, item.pharmacyDispensationV1]));
+    attachPharmacyDispensations(sale.items || [], productMap, { lines });
+    await validateLocalPharmacyDispensations(sale, tables.sales);
     if (pharmacyCloudAuthority) {
         if (products.some(product => {
             const classification = getPharmacyClassification(product);
-            return classification.recorded && classification.kind === 'medicine';
+            return (classification.recorded && classification.kind === 'medicine')
+                || pharmacyPrescriptionRequirement(product).required;
         })) {
             throw new Error('PHARMACY_CLOUD_AUTHORITY_REQUIRED');
         }
@@ -939,7 +946,6 @@ export const salesRepository = {
                 if (sale.localCheckoutAttemptId && existing?.checkoutAttemptId !== sale.localCheckoutAttemptId) {
                     throw new Error('LOCAL_CHECKOUT_ATTEMPT_MISMATCH');
                 }
-                await validateLocalPharmacyDispensations(sale, tables.sales);
                 const result = await processSaleWithinTransaction({ sale, deductions, tables, pharmacyCloudAuthority });
                 // Still inside Dexie's transaction: a failed check rolls back
                 // the sale, stock, ledger, folio and log together.
@@ -949,6 +955,7 @@ export const salesRepository = {
 
         } catch (error) {
             if (String(error?.code || '').startsWith('ACTOR_')) throw error;
+            if (String(error?.message || '').startsWith('PHARMACY_')) throw error;
             if (error?.isInventoryError) {
                 return {
                     success: false,
@@ -1100,6 +1107,7 @@ export const salesRepository = {
         } catch (error) {
             if (authorityError) throw authorityError;
             if (String(error?.code || '').startsWith('ACTOR_')) throw error;
+            if (String(error?.message || '').startsWith('PHARMACY_')) throw error;
             if (error?.isInventoryError || (error?.message && error.message.includes('STOCK_INSUFFICIENT'))) {
                 return {
                     success: false,

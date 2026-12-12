@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   cloudCashierEnabled: false,
   cloudCreditEnabled: false,
   sales: new Map(),
+  catalog: new Map(),
   intents: new Map(),
   logs: [],
   salesUnavailable: false
@@ -52,10 +53,11 @@ vi.mock('../../../services/utils', () => ({
 }));
 
 vi.mock('../../../services/db/dexie', () => ({
-  STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'intents', TRANSACTION_LOG: 'transaction_log' },
+  STORES: { SALES: 'sales', MENU: 'menu', FINANCIAL_INTENTS: 'intents', TRANSACTION_LOG: 'transaction_log' },
   db: {
     transaction: vi.fn(async (...args) => args.at(-1)()),
     table: vi.fn((name) => ({
+      bulkGet: vi.fn(async (ids) => ids.map(id => mocks.catalog.get(id))),
       get: vi.fn(async (id) => {
         if (name === 'sales' && mocks.salesUnavailable) throw new Error('IndexedDB unavailable');
         return (name === 'intents' ? mocks.intents : mocks.sales).get(id) || null;
@@ -272,6 +274,7 @@ const mountRealToastLayer = async () => {
 };
 
 beforeEach(() => {
+  mocks.catalog.clear();
   grantTestActor({ permissions: ['pos'] });
   vi.clearAllMocks();
   // clearAllMocks preserves pending mockResolvedValueOnce results from an
@@ -651,6 +654,18 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       items: controlledOrder.items
     });
     expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it('requests a prescription from the persisted catalog even when the item is absent from the visible page', async () => {
+    const order = makeOrder({ items: [{ id: 'old-medicine', quantity: 1, price: 20 }] });
+    setOrders([order]);
+    mocks.catalog.set('old-medicine', { id: 'old-medicine', requiresPrescription: true });
+    const deps = makeDeps({ hasLabFields: false });
+    deps.args.pos.order = order.items;
+    deps.args.posSearch.menuVisual = [];
+    const { result } = renderHook(() => usePosCheckout(deps.args));
+    await initiateCheckout(result);
+    expect(deps.modal.openModal).toHaveBeenCalledWith('prescription');
   });
 
   it('blocks stale quick caja submit, releases A once and never unlocks B', async () => {
