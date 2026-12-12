@@ -205,10 +205,10 @@ jobs:
           PGDATABASE: pos_ecom_recovery_fence
           PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
           POS_ECOM_REVIEW_EVIDENCE: ${{ runner.temp }}/checkout-postgres/pos-ecom-review
+          POS_ECOM_CREATE_BROWSER_CLONE: 'true'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pos_ecom_recovery_fence pos_ecom_cloud_browser
           node scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs --isolated-fixture
       - name: Detect pharmacy ecommerce F02 contract changes
         id: pharmacy_ecommerce_f02_contract

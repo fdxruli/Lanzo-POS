@@ -399,6 +399,18 @@ try {
     '574d287f60f8bfb98befe06cf17c9e73', 'Fulfillment transition helper must match the installed production definition');
 
   await psql('-f', correctiveMigration);
+  if (process.env.POS_ECOM_CREATE_BROWSER_CLONE === 'true') {
+    assert.equal(await sql("select count(*) from pg_database where datname='pos_ecom_cloud_browser'"), '0',
+      'The isolated candidate browser fixture must not replace an existing database');
+    await exec(process.env.PSQL_BIN, [
+      '-X', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', process.env.PGPORT || '5432',
+      '-d', 'postgres', '-c', 'create database pos_ecom_cloud_browser template pos_ecom_recovery_fence'
+    ], { maxBuffer: 1024 * 1024 });
+    record('candidate-browser-clone', {
+      status: 'PASS', database: 'pos_ecom_cloud_browser',
+      correctiveMigrationInstalled: true, productionEnrollmentDisabled: true
+    });
+  }
   assert.equal(await sql("select position('pos_ecom_order_has_financial_conflict_v1' in prosrc)>0 from pg_proc where oid='public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)'::regprocedure"),
     't', 'Fulfillment must translate an incompatible financial-state rejection');
   record('corrective-migration-installed-in-fixture', {

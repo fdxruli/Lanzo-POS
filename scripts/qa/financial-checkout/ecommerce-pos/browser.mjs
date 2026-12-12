@@ -39,13 +39,18 @@ const jsonb = (value) => `${sqlQuote(JSON.stringify(value))}::jsonb`;
 const textArray = (value = []) => `ARRAY[${value.map(sqlQuote).join(',')}]::text[]`;
 const fixtureSql = resolve(root, 'supabase/tests/fixtures/loy-r3/ecommerce-pos-orders.sql');
 if (cloudAuthorityOnly) {
-  // Apply before the new orders are inserted: never manufacture pristine
-  // status or enroll a real business. This clone contains synthetic data only.
+  // Run against the exact candidate migration when CI built this fixture after
+  // the PostgreSQL acceptance. Standalone historical reproductions still apply
+  // the installed fencing migration before seeding synthetic orders.
   assert.equal(psql(['-c', 'select current_database()']), 'pos_ecom_cloud_browser');
-  execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f',
-    resolve(root, 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql')], {
-    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
-  });
+  const candidateFenceInstalled = psql(['-c',
+    "select to_regclass('private.pos_ecom_conversion_cancel_tx_v1') is not null"]) === 't';
+  if (!candidateFenceInstalled) {
+    execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f',
+      resolve(root, 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql')], {
+      encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+    });
+  }
 }
 execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', fixtureSql], {
   encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
