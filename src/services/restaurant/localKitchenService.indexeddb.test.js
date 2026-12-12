@@ -48,10 +48,16 @@ describe('kitchen Dexie transactions', () => {
       { id: 'review', orderType: 'table', fulfillmentStatus: 'pending' },
       { id: 'ordinary', fulfillmentStatus: 'pending' },
       { id: 'uncertain', kitchenDispatch: { authority: 'cloud', state: 'intent' }, fulfillmentStatus: 'pending' },
+      { id: 'counter', timestamp: '2026-10-01T14:20:00Z', salesChannel: 'local', status: 'closed', fulfillmentStatus: 'pending',
+        items: [{ id: 'dish', name: 'Sopa', quantity: 1, price: 35 }], total: '35', subtotal: '35',
+        paymentMethod: 'efectivo', postEffectsCompleted: true, syncStatus: 'PENDING' },
+      { id: 'ordinary-sale', timestamp: '2026-10-01T15:20:00Z', salesChannel: 'local', status: 'closed', fulfillmentStatus: 'completed',
+        items: [{ id: 'bread', quantity: 1, price: 35 }], total: '35', paymentMethod: 'efectivo', postEffectsCompleted: true },
       { id: 'cloud', restaurantOrderId: 'remote', fulfillmentStatus: 'pending' },
       { id: 'local', kitchenOrigin: 'local', fulfillmentStatus: 'pending' }
     ]);
-    expect((await getKitchenOrdersForReview()).map(x => x.id).sort()).toEqual(['review', 'uncertain']);
+    expect((await getKitchenOrdersForReview()).map(x => x.id).sort()).toEqual(['counter', 'review', 'uncertain']);
+    await expect(updateLocalKitchenStatus('counter', 'pending', 'ready')).rejects.toThrow();
     await expect(updateLocalKitchenStatus('review', 'pending', 'ready')).rejects.toThrow();
     await expect(updateLocalKitchenStatus('cloud', 'pending', 'ready')).rejects.toThrow();
   });

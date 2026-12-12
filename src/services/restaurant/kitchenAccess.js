@@ -40,6 +40,12 @@ export const classifyKitchenOrder = (sale = {}) => {
   if (cloudIntent) return 'review';
   if (unsupportedLocalDispatch) return 'review';
   if (localEvidence) return 'local';
+  // BASE processSaleCore persisted restaurant counter sales as closed, local
+  // sales with pending fulfillment. Pending alone is shared by other models;
+  // the closed sale shape and its commercial lines identify that old writer.
+  if (sale.salesChannel === 'local' && sale.status === 'closed' && status === 'pending' &&
+      Array.isArray(sale.items) && sale.items.length > 0 && sale.id && sale.timestamp &&
+      sale.paymentMethod && sale.total !== undefined && sale.postEffectsCompleted !== undefined) return 'review';
   // Historical table records with an explicit preparation state are evidence
   // of a comanda, but not of its authority. Open alone may be a draft.
   if (sale.orderType === 'table' && ['pending', 'ready', 'cancelled'].includes(status)) return 'review';

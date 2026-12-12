@@ -34,6 +34,10 @@ import { recoverRestaurantFalseTerminalMarker } from '../../services/restaurant/
 import { getRestaurantCloudTableState } from '../../services/restaurant/restaurantActiveTables';
 import { isRestaurantCloudTableShadow, isRestaurantCloudTableTerminal, restaurantCloudTableBlockedResult, restaurantCloudTableTerminalBlockedResult } from '../../services/restaurant/restaurantCloudTableGuards';
 import { RESTAURANT_CLOUD_STATUS_EVENT } from '../../services/restaurant/restaurantCloudStatusSummary';
+import { preflightCloudRestaurantOrderSettlement, sameRestaurantVersion, hasCompleteRestaurantCommercialSnapshot } from '../../services/restaurant/restaurantSplitCloudPreflight';
+import { stableRestaurantSplitCommercialStringify } from '../../services/restaurant/restaurantSplitCommercialSnapshot';
+import { withOrderTotals } from '../../services/sales/orderTotals';
+import { generateIdempotencyKey } from '../../services/sync/idempotency';
 
 const EMPTY_ORDER = [];
 const durableTableCleanupPending = (id, recoveryRequired = false) => ({
@@ -187,6 +191,7 @@ export function useTableManagement({
         if (!features?.hasTables) return;
 
         let durableOrderId = selectCurrentOrder(useActiveOrders.getState())?.id || null;
+        let cloudEditCommitted = false;
         try {
             const saveActor = actorRuntimeController.capture();
             const kitchenState = useAppStore.getState();
@@ -211,8 +216,12 @@ export function useTableManagement({
             const isNewKitchenOrder = !isUpdating && isUnclaimedKitchenDraft(durableBeforeSave);
             const previousOrigin = classifyKitchenOrder(durableBeforeSave || {});
             const dispatchAuthority = isNewKitchenOrder ? availableAuthority
-                : previousOrigin === availableAuthority && (previousOrigin !== 'cloud' ||
-                    durableBeforeSave?.kitchenDispatch?.state === 'confirmed') ? availableAuthority : 'unavailable';
+                : previousOrigin === availableAuthority ? availableAuthority : 'unavailable';
+            if (isUpdating && ((previousOrigin !== 'local' && previousOrigin !== 'cloud') ||
+                (previousOrigin === 'cloud' && (availableAuthority !== 'cloud' || isRestaurantCloudTableShadow(durableBeforeSave))))) {
+                showMessageModal('No se pudo confirmar la autoridad de esta comanda. Actualiza la mesa antes de modificarla.', null, { type: 'warning' });
+                return { success: false, code: 'KITCHEN_EDIT_AUTHORITY_REQUIRED' };
+            }
 
             if (!currentTableData || currentTableData.trim() === '') {
                 const promptedName = await showInputPromptModal({
@@ -237,6 +246,9 @@ export function useTableManagement({
                 return blockEcommerceRestaurantEffect();
             }
 
+            let cloudReceipt = null;
+            let assertKitchenOriginal = null;
+            let assertKitchenEditCurrent = assertKitchenContext;
             if (isUpdating && dispatchAuthority === 'cloud' && currentOrderState?.id) {
                 try {
                     const response = await getRestaurantOrderCloudStatusSnapshot({
@@ -244,9 +256,40 @@ export function useTableManagement({
                         localOrderId: currentOrderState.id,
                         force: true
                     });
-                    saveActor.assertCurrent();
+                    assertKitchenContext();
                     const authorityResult = response?.success === false && handlePosActorAuthorityError(response, 'save_table');
                     if (authorityResult) return authorityResult;
+                    const localVersions = [durableBeforeSave?.restaurantCloudExpectedVersion, durableBeforeSave?.cloudRestaurantOrderUpdatedAt].filter(Boolean);
+                    const remoteVersion = response?.order?.updatedAt ?? response?.order?.updated_at;
+                    const localServerVersion = durableBeforeSave?.cloudRestaurantOrderServerVersion;
+                    const remoteServerVersion = response?.order?.serverVersion ?? response?.order?.server_version;
+                    if (!localVersions.length || !remoteVersion || localVersions.some(version => !sameRestaurantVersion(version, remoteVersion)) ||
+                        (localServerVersion !== null && localServerVersion !== undefined &&
+                            (remoteServerVersion === null || remoteServerVersion === undefined || Number(localServerVersion) !== Number(remoteServerVersion))) ||
+                        response?.success !== true || response?.found !== true) {
+                        showMessageModal('No se pudo confirmar la versión Cloud de esta mesa. Actualízala antes de editar.', null, { type: 'warning' });
+                        return { success: false, code: 'RESTAURANT_ORDER_VERSION_REQUIRED' };
+                    }
+                    const preflight = await preflightCloudRestaurantOrderSettlement({
+                        licenseKey: capturedLicenseKey, parentOrderId: durableOrderId, parentSale: durableBeforeSave,
+                        actorHandle: saveActor, permission: 'pos',
+                        repository: { getRestaurantOrderByLocalOrder: async () => response }
+                    });
+                    assertKitchenContext();
+                    if (!preflight.success) {
+                        showMessageModal(preflight.code === 'RESTAURANT_ORDER_COMMERCIAL_CONFLICT'
+                            ? 'La cuenta Cloud no coincide con la mesa local. Actualízala antes de editar.'
+                            : 'No se pudo verificar la mesa Cloud. La mesa local no cambió; actualiza antes de continuar.', null, { type: 'warning' });
+                        return preflight;
+                    }
+                    const original = stableRestaurantSplitCommercialStringify(durableBeforeSave);
+                    assertKitchenOriginal = (current) => {
+                        if (!current || stableRestaurantSplitCommercialStringify(current) !== original) {
+                            throw Object.assign(new Error('La mesa cambió. Actualízala antes de editar.'), { code: 'RESTAURANT_ORDER_VERSION_CONFLICT' });
+                        }
+                    };
+                    assertKitchenOriginal(await db.table(STORES.SALES).get(durableOrderId));
+                    assertKitchenContext();
                     const summary = response?.summary || {};
 
                     if (response?.success !== false && response?.order && summary.hasCancelledItems) {
@@ -294,28 +337,76 @@ export function useTableManagement({
                             useActiveOrders.getState().updateOrderItems(currentOrderState.id, reconciliation.kept);
                         }
                     }
+                    const draftSnapshot = stableRestaurantSplitCommercialStringify(currentOrderState);
+                    assertKitchenEditCurrent = () => {
+                        assertKitchenContext();
+                        const live = selectCurrentOrder(useActiveOrders.getState());
+                        if (!live || stableRestaurantSplitCommercialStringify(live) !== draftSnapshot) {
+                            throw Object.assign(new Error('La mesa cambió. Actualízala antes de editar.'), { code: 'RESTAURANT_ORDER_VERSION_CONFLICT' });
+                        }
+                    };
+                    // Match useOrderDiscountRuntime: normalize the active draft,
+                    // then retain metadata owned by the durable table.
+                    const normalizedDraft = withOrderTotals({ ...currentOrderState,
+                        saleDiscount: currentOrderState.saleDiscount || currentOrderState.metadata?.discount || null });
+                    const proposed = { ...durableBeforeSave, ...normalizedDraft, metadata: durableBeforeSave.metadata };
+                    if (!hasCompleteRestaurantCommercialSnapshot(proposed)) {
+                        showMessageModal('La cuenta contiene datos de precio o descuento inconsistentes. Revísala antes de editar.', null, { type: 'warning' });
+                        return { success: false, code: 'RESTAURANT_ORDER_COMMERCIAL_CONFLICT' };
+                    }
+                    const idempotencyKey = generateIdempotencyKey({ entityType: 'restaurant_order', operation: 'upsert',
+                        entityId: durableOrderId, deviceId: saveActor.deviceRef, prefix: 'restaurant' });
+                    const receipt = await restaurantOrdersRepository.upsertRestaurantOrderFromLocalSale({
+                        licenseKey: capturedLicenseKey, sale: proposed,
+                        expectedParentVersion: preflight.parentExpectedVersion, idempotencyKey, assertKitchenContext: assertKitchenEditCurrent
+                    });
+                    assertKitchenEditCurrent();
+                    const remoteOrder = receipt?.order;
+                    if (receipt?.success !== true || !remoteOrder || String(remoteOrder.id) !== String(preflight.cloudOrderId) ||
+                        String(remoteOrder.localOrderId ?? remoteOrder.local_order_id) !== String(durableOrderId) ||
+                        receipt.idempotency_key !== idempotencyKey ||
+                        !Number.isSafeInteger(Number(remoteOrder.serverVersion)) || Number(remoteOrder.serverVersion) <= Number(remoteServerVersion || 0) ||
+                        !sameRestaurantVersion(remoteOrder.updatedAt, remoteOrder.updatedAt) || sameRestaurantVersion(remoteOrder.updatedAt, remoteVersion)) {
+                        showMessageModal('No se pudo confirmar la edición Cloud. La mesa local no cambió; actualiza antes de reintentar.', null, { type: 'warning' });
+                        return { success: false, code: 'KITCHEN_CLOUD_EDIT_UNCONFIRMED' };
+                    }
+                    const confirmed = await preflightCloudRestaurantOrderSettlement({
+                        licenseKey: capturedLicenseKey, parentOrderId: durableOrderId, parentSale: proposed,
+                        actorHandle: saveActor, permission: 'pos',
+                        repository: { getRestaurantOrderByLocalOrder: async () => ({ success: true, found: true, order: remoteOrder }) }
+                    });
+                    assertKitchenEditCurrent();
+                    if (!confirmed.success || confirmed.cloudOrderId !== preflight.cloudOrderId) {
+                        showMessageModal('La respuesta Cloud requiere revisión. La mesa local no cambió; actualiza antes de continuar.', null, { type: 'warning' });
+                        return { success: false, code: 'KITCHEN_CLOUD_EDIT_UNCONFIRMED' };
+                    }
+                    cloudEditCommitted = true;
+                    cloudReceipt = { id: remoteOrder.id, updatedAt: remoteOrder.updatedAt, serverVersion: remoteOrder.serverVersion ?? null };
                 } catch (error) {
                     const handled = handlePosActorAuthorityError(error, 'save_table');
                     if (handled) return handled;
-                    Logger.warn('[REST.7] No se pudo verificar cocina antes de actualizar mesa:', error);
+                    Logger.warn('[REST.7] No se pudo confirmar la edición Cloud:', error);
+                    showMessageModal('No se pudo confirmar la edición Cloud. La mesa local no cambió; actualiza antes de reintentar.', null, { type: 'warning' });
+                    return { success: false, code: 'KITCHEN_CLOUD_EDIT_UNCONFIRMED' };
                 }
             }
 
             durableOrderId = currentOrderState?.id || durableOrderId;
-            assertKitchenContext();
+            assertKitchenEditCurrent();
             const result = await saveOrderAsOpen(durableOrderId, currentOrderState, {
                 tableTabCleanup: { status: 'pending', actorKey: saveActor.actorKey, createdAt: new Date().toISOString() },
                 kitchenDispatchAuthorized: dispatchAuthority !== 'unavailable',
                 ...(isNewKitchenOrder && dispatchAuthority === 'local' ? { kitchenOrigin: 'local' } : {}),
                 ...(isNewKitchenOrder && dispatchAuthority === 'cloud' ? { kitchenDispatch: { authority: 'cloud', state: 'intent' } } : {}),
-                assertKitchenContext
+                assertKitchenContext: assertKitchenEditCurrent,
+                ...(cloudReceipt ? { kitchenCloudReceipt: cloudReceipt, assertKitchenOriginal } : {})
             });
             if (result.success) {
                 const orderId = result.id || durableOrderId;
                 durableOrderId = orderId;
                 let cloudSyncResult = { skipped: true };
 
-                if (dispatchAuthority === 'cloud') {
+                if (dispatchAuthority === 'cloud' && !cloudReceipt) {
                     assertKitchenContext();
                     cloudSyncResult = await syncOpenRestaurantOrderToCloud(orderId, saveActor, assertKitchenContext, capturedLicenseKey);
                 }
@@ -347,7 +438,7 @@ export function useTableManagement({
                 }
 
                 if (dispatchAuthority === 'cloud') {
-                    if (cloudSyncResult?.success) {
+                    if (cloudReceipt || cloudSyncResult?.success) {
                         showMessageModal(isUpdating ? '✅ Mesa actualizada y enviada a cocina cloud.' : '✅ Pedido guardado y enviado a cocina cloud.');
                     } else {
                         showMessageModal(
@@ -367,10 +458,21 @@ export function useTableManagement({
             }
 
             const failedSaveAuthority = handlePosActorAuthorityError(result, 'save_table');
+            if (cloudEditCommitted) {
+                if (failedSaveAuthority) return { ...failedSaveAuthority, success: false, code: 'KITCHEN_CLOUD_EDIT_LOCAL_PENDING', cloudCommitted: true };
+                showMessageModal('La edición quedó en Cloud, pero no se pudo actualizar la mesa local. Actualiza la mesa antes de continuar.', null, { type: 'warning' });
+                return { success: false, code: 'KITCHEN_CLOUD_EDIT_LOCAL_PENDING', cloudCommitted: true };
+            }
             if (failedSaveAuthority) return failedSaveAuthority;
             showMessageModal(result.message || 'No se pudo guardar la orden abierta.', null, { type: 'error' });
             return result;
         } catch (error) {
+            if (cloudEditCommitted) {
+                const handled = handlePosActorAuthorityError(error, 'save_table');
+                if (handled) return { ...handled, success: false, code: 'KITCHEN_CLOUD_EDIT_LOCAL_PENDING', cloudCommitted: true };
+                showMessageModal('La edición quedó en Cloud, pero falta actualizar la mesa local. Actualiza antes de continuar.', null, { type: 'warning' });
+                return { success: false, code: 'KITCHEN_CLOUD_EDIT_LOCAL_PENDING', cloudCommitted: true };
+            }
             let durableSale = null;
             try { durableSale = durableOrderId ? await db.table(STORES.SALES).get(durableOrderId) : null; } catch { /* authority may also deny the read */ }
             const saved = durableSale?.tableTabCleanup?.status === 'pending';
@@ -387,10 +489,8 @@ export function useTableManagement({
         blockEcommerceRestaurantEffect,
         features?.hasTables,
         saveOrderAsOpen,
-        isCloudRestaurantOrdersEnabled,
         syncOpenRestaurantOrderToCloud,
-        fetchActiveTablesCount,
-        licenseDetails
+        fetchActiveTablesCount
     ]);
 
     const executeLoadOpenOrder = useCallback(async (orderId, silent = false) => {

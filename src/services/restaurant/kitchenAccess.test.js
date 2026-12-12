@@ -4,6 +4,17 @@ import { isRestaurantOrdersCloudEnabled } from '../sync/syncConstants';
 
 const free = { valid: true, plan_code: 'free_trial', features: {} };
 const pro = { valid: true, plan_code: 'pro_monthly', license_key: 'test', features: { cloud_pos_sync: true, cloud_sales_sync_base: true, restaurant_orders_cloud: true } };
+// Persisted shape emitted by processSaleCore on BASE for a direct restaurant sale.
+const historicalCounterSale = {
+  id: 'sal-2026', timestamp: '2026-10-01T14:20:00.000Z', salesChannel: 'local',
+  ecommerceOrderId: null, ecommerceOrderCode: null,
+  items: [{ id: 'dish-1', name: 'Sopa', quantity: 2, price: 35, cost: 12, stockDeducted: 2 }],
+  subtotal: '70', discount: '0', discountTotal: '0', total: '70', customerId: null,
+  paymentMethod: 'efectivo', payments: [{ method: 'cash', amount: '70' }],
+  receivedAmount: '70', changeAmount: '0', abono: '70', saldoPendiente: '0',
+  status: 'closed', fulfillmentStatus: 'pending', postEffectsCompleted: true, syncStatus: 'PENDING',
+  metadata: { discount: null, discountTotal: '0', lineDiscountTotal: '0', subtotalAfterLineDiscounts: '70', discountScope: null }
+};
 
 describe('kitchen authority', () => {
   it('keeps local and cloud separate, including loss of context', () => {
@@ -37,6 +48,16 @@ describe('kitchen authority', () => {
     expect(isUnclaimedKitchenDraft({ checkoutDraft: true, restaurantOrderId: 'remote' })).toBe(false);
     expect(isUnclaimedKitchenDraft({ checkoutDraft: true, kitchenOrigin: 'local' })).toBe(false);
     expect(isUnclaimedKitchenDraft({ checkoutDraft: true })).toBe(true);
+  });
+  it('shows BASE direct restaurant sales only for protected review, including after sync', () => {
+    expect(classifyKitchenOrder(historicalCounterSale)).toBe('review');
+    expect(classifyKitchenOrder({ ...historicalCounterSale, syncStatus: 'SYNCED' })).toBe('review');
+    expect(isLocalPreparationOrder(historicalCounterSale)).toBe(false);
+    expect(classifyKitchenOrder({ ...historicalCounterSale, fulfillmentStatus: 'completed' })).toBe('not_kitchen');
+    expect(classifyKitchenOrder({ ...historicalCounterSale, salesChannel: 'ecommerce', ecommerceOrderId: 'ecom-1' })).toBe('not_kitchen');
+    expect(classifyKitchenOrder({ ...historicalCounterSale, restaurantOrderId: 'remote' })).toBe('cloud');
+    expect(classifyKitchenOrder({ ...historicalCounterSale, kitchenOrigin: 'local', restaurantOrderId: 'remote' })).toBe('review');
+    expect(classifyKitchenOrder({ ...historicalCounterSale, paymentMethod: undefined })).toBe('not_kitchen');
   });
   it.each([[true, true], ['true', true], [false, false], ['false', false], [null, false], [undefined, false]])('requires explicit restaurant entitlement %s', (value, expected) => {
     expect(isRestaurantOrdersCloudEnabled({ features: { ...pro.features, restaurant_orders_cloud: value } })).toBe(expected);

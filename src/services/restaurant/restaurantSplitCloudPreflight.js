@@ -140,6 +140,17 @@ const localSnapshotIsComplete = (sale, payload) => {
   return true;
 };
 
+// Validate the proposed edit before sending it; no remote state is inferred.
+export const hasCompleteRestaurantCommercialSnapshot = (sale) => {
+  try {
+    const payload = buildRestaurantOrderPayloadFromOpenSale({ sale });
+    const lineIds = payload.items.map(item => item.localLineId);
+    return new Set(lineIds).size === lineIds.length && localSnapshotIsComplete(sale, payload);
+  } catch {
+    return false;
+  }
+};
+
 const validTimestampToken = (value) => (
   typeof value === 'string'
   && value.length > 0
@@ -155,6 +166,10 @@ const timestampRank = (value) => {
   return BigInt(Math.floor(Date.parse(value) / 1000)) * 1000000000n
     + BigInt(fraction.padEnd(9, '0').slice(0, 9));
 };
+
+export const sameRestaurantVersion = (left, right) => (
+  validTimestampToken(left) && validTimestampToken(right) && timestampRank(left) === timestampRank(right)
+);
 
 const compareLine = (expected, actual) => {
   const expectedModifiers = expected.selectedModifiers;

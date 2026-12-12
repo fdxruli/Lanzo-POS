@@ -914,6 +914,7 @@ export const createOrderActions = (set, get) => ({
                 if (compareOrderVersions(existingSale, currentOrder) > 0) {
                   throw new Error('La orden fue actualizada en otro dispositivo. Recarga antes de guardar.');
                 }
+                saveOptions.assertKitchenOriginal?.(existingSale);
 
                 const previousReservedItems = getSellableItems(existingSale.items);
                 if (previousReservedItems.length > 0) {
@@ -997,6 +998,12 @@ export const createOrderActions = (set, get) => ({
                   ? { kitchenOrigin: saveOptions.kitchenOrigin } : {}),
                 ...(!isSavedOrder && isUnclaimedKitchenDraft(durableOrder) && saveOptions.kitchenDispatch
                   ? { kitchenDispatch: saveOptions.kitchenDispatch } : {}),
+                ...(saveOptions.kitchenCloudReceipt ? {
+                  restaurantOrderId: saveOptions.kitchenCloudReceipt.id,
+                  restaurantCloudExpectedVersion: saveOptions.kitchenCloudReceipt.updatedAt,
+                  cloudRestaurantOrderUpdatedAt: saveOptions.kitchenCloudReceipt.updatedAt,
+                  cloudRestaurantOrderServerVersion: saveOptions.kitchenCloudReceipt.serverVersion
+                } : {}),
                 ...(saveOptions.tableTabCleanup ? { tableTabCleanup: { ...saveOptions.tableTabCleanup } } : {}),
                 tableData: finalTableData,
                 checkoutDraft: false

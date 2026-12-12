@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildRestaurantOrderPayloadFromOpenSale } from '../restaurantOrderMapper';
 import { buildRestaurantOrderLineCommercialSnapshot } from '../restaurantSplitCommercialSnapshot';
-import { preflightCloudRestaurantOrderSplit } from '../restaurantSplitCloudPreflight';
+import { preflightCloudRestaurantOrderSplit, sameRestaurantVersion, hasCompleteRestaurantCommercialSnapshot } from '../restaurantSplitCloudPreflight';
 
 const VERSION = '2026-09-28T16:05:05.123456Z';
 
@@ -63,6 +63,16 @@ const runPreflight = (sale = buildSale(), order = buildCloudOrder(sale), respons
 };
 
 describe('preflightCloudRestaurantOrderSplit', () => {
+  it('compares equivalent timestamp representations without losing microsecond precision', () => {
+    expect(sameRestaurantVersion('2026-09-28T16:05:05.123456Z', '2026-09-28T16:05:05.123456+00:00')).toBe(true);
+    expect(sameRestaurantVersion('2026-09-28T16:05:05.123456Z', '2026-09-28T16:05:05.123457Z')).toBe(false);
+    expect(sameRestaurantVersion('invalid', 'invalid')).toBe(false);
+  });
+  it('rejects duplicate line identities before dispatching a proposed edit', () => {
+    const sale = buildSale();
+    sale.items = [sale.items[0], { ...sale.items[0] }];
+    expect(hasCompleteRestaurantCommercialSnapshot(sale)).toBe(false);
+  });
   it.each(['restaurantCloudExpectedVersion', 'cloudRestaurantOrderUpdatedAt'])('refreshes stale %s after kitchen delivery without mutating the local account', async (field) => {
     const sale = buildSale({ [field]: '2026-09-27T10:00:00.000001Z' });
     const original = structuredClone(sale);

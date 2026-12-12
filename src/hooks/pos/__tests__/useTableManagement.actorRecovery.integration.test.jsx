@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
   database: null, appState: null, storage: new Map(), storageSuspended: false, cloudUpsert: vi.fn(), cloudLookup: vi.fn(),
-  reportAuthority: vi.fn(), processSale: vi.fn(), showMessage: vi.fn(), cloudEnabled: true
+  reportAuthority: vi.fn(), processSale: vi.fn(), showMessage: vi.fn(), cloudEnabled: true, cloudStatus: vi.fn()
 }));
 vi.mock('../../../services/db/dexie', () => ({
   STORES: { SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches',
@@ -69,7 +69,7 @@ vi.mock('../../../services/sync/syncConstants', async (importOriginal) => ({
   isRestaurantOrdersCloudEnabled: () => fixture.cloudEnabled, isCloudSalesCashierEnabled: () => false
 }));
 vi.mock('../../restaurant/useRestaurantOrderCloudStatus', () => ({
-  getRestaurantOrderCloudStatusSnapshot: async () => ({ skipped: true })
+  getRestaurantOrderCloudStatusSnapshot: (...args) => fixture.cloudStatus(...args)
 }));
 vi.mock('../../../services/restaurant/restaurantOrdersRepository', () => ({
   restaurantOrdersRepository: { upsertRestaurantOrderFromLocalSale: (...args) => fixture.cloudUpsert(...args),
@@ -99,6 +99,7 @@ import { useTableManagement } from '../useTableManagement';
 import { usePosCheckout } from '../usePosCheckout';
 import { ensureOrderDiscountRuntime } from '../useOrderDiscountRuntime';
 import { showInputPromptModal } from '../../../components/common/InputPromptModal';
+import { buildRestaurantOrderPayloadFromOpenSale } from '../../../services/restaurant/restaurantOrderMapper';
 
 const grantActor = (actorId = 'owner-a') => {
   actorRuntimeController.lock('test_reauthenticate');
@@ -147,6 +148,7 @@ beforeEach(async () => {
   fixture.reportAuthority.mockImplementation((error) => ['ACTOR_CONTEXT_LOCKED', 'ACTOR_CONTEXT_STALE',
     'DEVICE_TOKEN_INVALID'].includes(error?.code));
   fixture.cloudLookup.mockReset().mockResolvedValue({ success: true, found: false });
+  fixture.cloudStatus.mockReset().mockResolvedValue({ skipped: true });
   fixture.cloudUpsert.mockImplementation(async () => {
     actorRuntimeController.lock('DEVICE_TOKEN_INVALID');
     return { success: false, code: 'DEVICE_TOKEN_INVALID' };
@@ -158,6 +160,138 @@ afterEach(async () => {
 });
 
 describe('Mini-phase 3B.0 saved table authority recovery', () => {
+  const acceptedCloudEdit = (sale, idempotencyKey) => {
+    const payload = buildRestaurantOrderPayloadFromOpenSale({ sale });
+    return { success: true, idempotency_key: idempotencyKey, order: { ...payload.order,
+      id: 'remote-table', paymentStatus: 'unpaid', updatedAt: '2026-09-29T12:02:00.123456Z', serverVersion: 5,
+      items: payload.items.map(item => ({ ...item, status: 'pending' })) } };
+  };
+  const prepareHistoricalCloudEdit = async () => {
+    const version = '2026-09-29T12:01:00.123456Z';
+    const base = selectCurrentOrder(useActiveOrders.getState());
+    const original = { ...base, isSaved: true, status: 'open', orderType: 'table', fulfillmentStatus: 'pending',
+      subtotal: '300', discountTotal: '0', total: '300', currency: 'MXN', restaurantOrderId: 'remote-table',
+      cloudRestaurantOrderUpdatedAt: version, cloudRestaurantOrderServerVersion: 4,
+      items: [{ ...base.items[0], inventoryReservation: { source: 'table', committedQuantity: 1 } }] };
+    await db.table(STORES.SALES).put(original);
+    await db.table(STORES.MENU).update('burger', { committedStock: 1 });
+    const payload = buildRestaurantOrderPayloadFromOpenSale({ sale: original });
+    const remote = { ...payload.order, id: 'remote-table', status: 'pending', fulfillmentStatus: 'pending',
+      paymentStatus: 'unpaid', updatedAt: version, serverVersion: 4,
+      items: payload.items.map(item => ({ ...item, status: 'pending' })) };
+    fixture.cloudStatus.mockResolvedValue({ success: true, found: true, order: remote, summary: { hasCancelledItems: false } });
+    const edited = { ...original, items: [{ ...original.items[0], quantity: 2 }], total: 600 };
+    useActiveOrders.setState({ activeOrders: new Map([['table-a', edited]]), currentOrderId: 'table-a' });
+    return { original, remote, version };
+  };
+
+  it('edits a verified historical Cloud table through the versioned contract before changing local reservations', async () => {
+    const { original, version } = await prepareHistoricalCloudEdit();
+    let transmitted;
+    fixture.cloudUpsert.mockImplementation(async ({ expectedParentVersion, sale, idempotencyKey }) => {
+      transmitted = buildRestaurantOrderPayloadFromOpenSale({ sale });
+      expect(expectedParentVersion).toBe(version);
+      expect(sale.items[0].quantity).toBe(2);
+      expect(sale).toMatchObject({ subtotal: 600, total: 600, discountTotal: 0 });
+      expect(await db.table(STORES.SALES).get('table-a')).toEqual(original);
+      expect((await db.table(STORES.MENU).get('burger')).committedStock).toBe(1);
+      return acceptedCloudEdit(sale, idempotencyKey);
+    });
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    let result;
+    await act(async () => { result = await hook.result.current.handleSaveAsOpen(); });
+    expect(result).toMatchObject({ success: true });
+    expect(fixture.cloudUpsert).toHaveBeenCalledOnce();
+    expect(await db.table(STORES.SALES).get('table-a')).toMatchObject({ total: 600, restaurantOrderId: 'remote-table',
+      cloudRestaurantOrderUpdatedAt: '2026-09-29T12:02:00.123456Z', cloudRestaurantOrderServerVersion: 5 });
+    expect((await db.table(STORES.MENU).get('burger')).committedStock).toBe(2);
+    const persistedPayload = buildRestaurantOrderPayloadFromOpenSale({ sale: await db.table(STORES.SALES).get('table-a') });
+    expect(persistedPayload.order.total).toBe(transmitted.order.total);
+    expect(persistedPayload.order.subtotal).toBe(transmitted.order.subtotal);
+    expect(persistedPayload.items[0].lineTotal).toBe(transmitted.items[0].lineTotal);
+  });
+
+  it.each(['stale version', 'offline', 'different tenant', 'server conflict', 'owner denied', 'unknown result', 'receipt mismatch'])
+  ('does not alter a historical table or reservations when Cloud edit is %s', async (scenario) => {
+    const { original, remote } = await prepareHistoricalCloudEdit();
+    if (scenario === 'stale version') remote.updatedAt = '2026-09-29T12:01:00.123457Z';
+    if (scenario === 'offline') fixture.cloudStatus.mockResolvedValue({ success: false, code: 'OFFLINE' });
+    if (scenario === 'different tenant') remote.tenantOpaqueId = 'other-tenant';
+    if (scenario === 'server conflict') fixture.cloudUpsert.mockResolvedValue({ success: false, code: 'RESTAURANT_ORDER_VERSION_CONFLICT' });
+    if (scenario === 'owner denied') fixture.cloudUpsert.mockRejectedValue(Object.assign(new Error('RESTAURANT_TABLE_OWNER_REQUIRED'), { code: 'RESTAURANT_TABLE_OWNER_REQUIRED' }));
+    if (scenario === 'unknown result') fixture.cloudUpsert.mockRejectedValue(new Error('network lost'));
+    if (scenario === 'receipt mismatch') fixture.cloudUpsert.mockImplementation(async ({ sale, idempotencyKey }) => {
+      const receipt = acceptedCloudEdit(sale, idempotencyKey);
+      receipt.order.total = 1;
+      return receipt;
+    });
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    let result;
+    await act(async () => { result = await hook.result.current.handleSaveAsOpen(); });
+    expect(result.success).toBe(false);
+    expect(await db.table(STORES.SALES).get('table-a')).toEqual(original);
+    expect((await db.table(STORES.MENU).get('burger')).committedStock).toBe(1);
+    if (['stale version', 'offline', 'different tenant'].includes(scenario)) expect(fixture.cloudUpsert).not.toHaveBeenCalled();
+  });
+
+  it('does not write the local table when the license changes during an explicit Cloud edit', async () => {
+    const { original } = await prepareHistoricalCloudEdit();
+    fixture.cloudUpsert.mockImplementation(async () => {
+      fixture.appState.licenseDetails = { valid: true, plan_code: 'free_trial' };
+      return { success: true, order: { id: 'remote-table', localOrderId: 'table-a',
+        updatedAt: '2026-09-29T12:02:00.123456Z', serverVersion: 5 } };
+    });
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    let result;
+    await act(async () => { result = await hook.result.current.handleSaveAsOpen(); });
+    expect(result.success).toBe(false);
+    expect(await db.table(STORES.SALES).get('table-a')).toEqual(original);
+    expect((await db.table(STORES.MENU).get('burger')).committedStock).toBe(1);
+    expect(fixture.cloudUpsert).toHaveBeenCalledOnce();
+  });
+
+  it('does not dispatch or touch reservations if the actor changes during the Cloud lookup', async () => {
+    const { original, remote } = await prepareHistoricalCloudEdit();
+    fixture.cloudStatus.mockImplementation(async () => {
+      grantActor('owner-b');
+      return { success: true, found: true, order: remote, summary: { hasCancelledItems: false } };
+    });
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    let result;
+    await act(async () => { result = await hook.result.current.handleSaveAsOpen(); });
+    expect(result.success).toBe(false);
+    expect(fixture.cloudUpsert).not.toHaveBeenCalled();
+    expect(await db.table(STORES.SALES).get('table-a')).toEqual(original);
+    expect((await db.table(STORES.MENU).get('burger')).committedStock).toBe(1);
+  });
+
+  it('blocks inconsistent proposed prices before sending anything to Cloud', async () => {
+    const { original } = await prepareHistoricalCloudEdit();
+    const current = selectCurrentOrder(useActiveOrders.getState());
+    const edited = { ...current, items: [{ ...current.items[0], unitPrice: 1 }] };
+    useActiveOrders.setState({ activeOrders: new Map([['table-a', edited]]), currentOrderId: 'table-a' });
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    let result;
+    await act(async () => { result = await hook.result.current.handleSaveAsOpen(); });
+    expect(result).toMatchObject({ success: false, code: 'RESTAURANT_ORDER_COMMERCIAL_CONFLICT' });
+    expect(fixture.cloudUpsert).not.toHaveBeenCalled();
+    expect(await db.table(STORES.SALES).get('table-a')).toEqual(original);
+    expect((await db.table(STORES.MENU).get('burger')).committedStock).toBe(1);
+  });
+
+  it('reports a confirmed Cloud edit if local inventory cannot commit, without silently saving the table', async () => {
+    const { original } = await prepareHistoricalCloudEdit();
+    await db.table(STORES.MENU).update('burger', { stock: 1 });
+    fixture.cloudUpsert.mockImplementation(async ({ sale, idempotencyKey }) => acceptedCloudEdit(sale, idempotencyKey));
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    let result;
+    await act(async () => { result = await hook.result.current.handleSaveAsOpen(); });
+    expect(result).toMatchObject({ success: false, code: 'KITCHEN_CLOUD_EDIT_LOCAL_PENDING', cloudCommitted: true });
+    expect(fixture.cloudUpsert).toHaveBeenCalledOnce();
+    expect(await db.table(STORES.SALES).get('table-a')).toEqual(original);
+    expect((await db.table(STORES.MENU).get('burger')).committedStock).toBe(1);
+    expect(fixture.showMessage).toHaveBeenCalledWith(expect.stringContaining('Cloud'), null, expect.any(Object));
+  });
   it('persists local origin only for a new local comanda', async () => {
     fixture.cloudEnabled = false;
     fixture.appState.licenseDetails = { valid: true, plan_code: 'free_trial' };
