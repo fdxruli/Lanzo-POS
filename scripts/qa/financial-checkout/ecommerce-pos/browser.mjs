@@ -1888,7 +1888,7 @@ try {
   await page.goto(`${origin}/pedidos-online`);
   await page.getByRole('button', { name: /Abrir .* de LOY R3 pending/ }).click();
   await page.getByRole('dialog').waitFor({ state: 'visible' });
-  const verifyFinancialState = page.getByRole('button', { name: 'Verificar estado financiero' });
+  const verifyFinancialState = page.getByRole('button', { name: 'Consultar intento local' });
   await verifyFinancialState.waitFor({ state: 'visible' });
   const detailWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   const detailConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;
