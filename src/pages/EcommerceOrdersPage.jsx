@@ -1333,6 +1333,7 @@ export default function EcommerceOrdersPage() {
       'El claim del borrador y su reserva de inventario vencieron. Esta acción conservará el pedido para revisión financiera sin reactivar el claim, liberar ni recrear reservas, iniciar un cobro o resolver el resultado. Después podrás continuar en un carrito comercial independiente.',
       {
         title: 'Proteger revisión histórica',
+        initialFocus: 'cancel', cancelOnEscape: true,
         type: 'warning',
         confirmButtonText: 'Proteger y continuar',
         cancelButtonText: 'Volver'
@@ -1566,6 +1567,7 @@ export default function EcommerceOrdersPage() {
       `FIN01 confirma la venta existente${visibleOrder.financialStatus?.saleFolio ? ` ${visibleOrder.financialStatus.saleFolio}` : ''}. Esta acción solo finalizará la conciliación del pedido online; no crea una venta, cobra, mueve inventario ni cambia el folio.`,
       {
         title: 'Conciliar venta existente',
+        initialFocus: 'cancel', cancelOnEscape: true,
         type: 'warning',
         confirmButtonText: 'Conciliar sin volver a cobrar',
         cancelButtonText: 'Volver'
