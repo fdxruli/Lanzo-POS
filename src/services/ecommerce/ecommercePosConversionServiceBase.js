@@ -468,11 +468,23 @@ export async function completeEcommercePosConversionRemote({
   if (hasHistoricalProtection) {
     return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
   }
+  const legacyCheckoutStillOwnsReservation = (
+    order?.ecommerceRemoteConversionOwned === true
+    && order?.ecommerceRemoteConversionStatus === 'reserved'
+  ) || [
+    ECOMMERCE_CONVERSION_STATUS.VALIDATING,
+    ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+    ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE,
+    ECOMMERCE_CONVERSION_STATUS.SALE_CREATED,
+    ECOMMERCE_CONVERSION_STATUS.CONFIRMATION_PENDING
+  ].includes(order?.ecommerceConversionStatus);
   // Legacy ecommerce checkout may have already committed a Cloud sale before
   // its order conversion was finalized. In that case complete only the
   // server-side order reconciliation; never dispatch or project financial
-  // effects again. Local and Shadow sales keep their established contract.
-  if (order?.ecommerceOrderId && saleId) {
+  // effects again. A live checkout reservation remains on the established
+  // completion RPC; only a detached historical sale uses positive recovery.
+  // Local and Shadow sales keep their established contract.
+  if (!legacyCheckoutStillOwnsReservation && order?.ecommerceOrderId && saleId) {
     try {
       const actorHandle = actorRuntimeController.capture('pos');
       const existingSale = await db.table(STORES.SALES).get(saleId);

@@ -997,7 +997,12 @@ describe('durable ecommerce checkout ownership', () => {
   });
 
   it('reconciles an exact existing legacy Cloud sale without sending financial authority', async () => {
-    const order = createOrder();
+    const order = createOrder({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.IDLE,
+      ecommerceConversionAttemptId: null,
+      ecommerceRemoteClaimOwned: false,
+      ecommerceRemoteConversionOwned: false
+    });
     mocks.getSale.mockResolvedValue({
       id: 'ecom-order-1',
       ecommerceOrderId: 'order-1',
@@ -1021,6 +1026,28 @@ describe('durable ecommerce checkout ownership', () => {
       p_staff_session_token: null,
       p_order_id: 'order-1'
     });
+  });
+
+  it('completes the live legacy reservation through its original RPC after FIN01 commits', async () => {
+    const order = createOrder({ ecommerceRemoteConversionOwned: true });
+    mocks.getSale.mockResolvedValue({
+      id: 'ecom-order-1', ecommerceOrderId: 'order-1',
+      salesChannel: 'ecommerce', sourceMode: 'cloud_committed'
+    });
+    mocks.rpc.mockResolvedValueOnce({ data: {
+      success: true, changed: true, orderId: 'order-1', orderStatus: 'converted_to_sale',
+      conversionStatus: 'completed', convertedSaleId: 'ecom-order-1', contractVersion: 2
+    }, error: null });
+
+    await expect(completeEcommercePosConversionRemote({ order, saleId: 'ecom-order-1' })).resolves.toMatchObject({
+      success: true, changed: true, conversionStatus: 'completed', convertedSaleId: 'ecom-order-1'
+    });
+
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('ecommerce_complete_pos_conversion', expect.objectContaining({
+      p_order_id: 'order-1', p_claim_token: 'claim-token', p_attempt_id: 'attempt-1',
+      p_sale_id: 'ecom-order-1', p_conversion_key: 'ecommerce:order-1', p_draft_id: 'ecom-order-1'
+    }));
+    expect(mocks.rpc).not.toHaveBeenCalledWith('ecommerce_reconcile_pos_financial_sale_v1', expect.anything());
   });
 
   it('does not reuse the legacy reconciliation route after a new review generation protects the order', async () => {
