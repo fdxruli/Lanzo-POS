@@ -172,6 +172,8 @@ const rpcSql = (name, args) => {
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_generation)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)},${jsonb(args.p_request)},${jsonb(args.p_sync_contract)})::text`;
     case 'ecommerce_resolve_pos_cloud_sale_v1':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${uuid(args.p_generation)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)})::text`;
+    case 'ecommerce_reconcile_pos_financial_sale_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
     case 'ecommerce_admin_claim_pos_draft':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_request_key)})::text`;
     case 'ecommerce_admin_confirm_pos_draft':
