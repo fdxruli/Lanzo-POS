@@ -783,7 +783,7 @@ declare
     conversion_actor_ref,claim_token,actor_key,device_id)
   values(pg_current_xact_id(),v_order.license_id,v_order.id,
     v_order.pos_conversion_attempt_id,v_order.pos_conversion_sale_id,v_order.pos_conversion_key,
-    v_order.pos_conversion_actor_ref,p_claim_token,p_auth->>'actor_key',(p_auth->>'device_id')::uuid);
+    v_order.pos_conversion_actor_ref,p_claim_token,v_auth->>'actor_key',(v_auth->>'device_id')::uuid);
 $patch$;
 begin
   if cardinality(string_to_array(v_definition,v_anchor))<>2
