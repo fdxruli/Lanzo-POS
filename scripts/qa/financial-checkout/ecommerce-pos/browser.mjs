@@ -1526,6 +1526,69 @@ try {
       'completionAllowed',private.pos_ecom_legacy_sale_completion_allowed_v1(o,auth_context.auth,
         o.pos_claim_token,o.pos_draft_id,o.pos_conversion_attempt_id,o.pos_conversion_sale_id,o.pos_conversion_key)
     )::text from public.ecommerce_orders o cross join auth_context where o.id='${saleOrderId}'` ]));
+    const projectionDiagnostics = JSON.parse(psql(['-c', `begin;
+      create temporary table pos_ecom_completion_projection_probe(
+        initial_projection_valid boolean,nested_projection_valid boolean);
+      with auth_context as (
+        select private.ecommerce_pos_draft_authorize_v1(
+          'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
+          'ecommerce_complete_pos_conversion') as auth
+      ), order_context as (
+        select o,auth_context.auth as auth,private.pos_ecom_existing_sale_proof_v1(o) as proof
+          from public.ecommerce_orders o cross join auth_context where o.id='${saleOrderId}'
+      )
+      insert into private.pos_ecom_legacy_sale_completion_tx_v1(
+        transaction_id,license_id,order_id,sale_id,operation_id,claim_token,conversion_key,
+        attempt_id,actor_key,device_id)
+        select pg_current_xact_id(),(o).license_id,(o).id,(o).pos_conversion_sale_id,
+          (proof->>'operationId')::uuid,(o).pos_claim_token,(o).pos_conversion_key,
+          (o).pos_conversion_attempt_id,auth->>'actor_key',(auth->>'device_id')::uuid
+          from order_context;
+      with order_context as (
+        select o from public.ecommerce_orders o where o.id='${saleOrderId}'
+      )
+      insert into pg_temp.pos_ecom_completion_projection_probe(initial_projection_valid)
+      select private.pos_ecom_legacy_completion_projection_valid_v1(
+        oc.o,jsonb_populate_record(oc.o,to_jsonb(oc.o)||jsonb_build_object(
+          'status','converted_to_sale','converted_sale_id',(oc.o).pos_conversion_sale_id,
+          'converted_at',now(),'pos_conversion_status','completed',
+          'pos_visibility_status','archived','updated_at',now())))
+        from order_context oc;
+      update public.ecommerce_order_inventory_reservations r
+         set status='consumed',consumed_at=now(),updated_at=now(),
+             metadata=r.metadata||jsonb_build_object('finalizationKey',
+               'ecommerce:consume:'||(select o.pos_conversion_sale_id from public.ecommerce_orders o where o.id='${saleOrderId}')||':'||r.id::text)
+       where r.order_id='${saleOrderId}' and r.status='reserved';
+      insert into public.ecommerce_order_inventory_reservation_events(
+        reservation_id,order_id,portal_id,license_id,transition,idempotency_key,payload)
+      select r.id,r.order_id,r.portal_id,r.license_id,'consumed',
+        'ecommerce:consume:'||o.pos_conversion_sale_id||':'||r.id::text,'{}'::jsonb
+        from public.ecommerce_order_inventory_reservations r
+        join public.ecommerce_orders o on o.id=r.order_id and o.license_id=r.license_id
+       where r.order_id='${saleOrderId}' and r.status='consumed'
+         and r.metadata->>'finalizationKey'='ecommerce:consume:'||o.pos_conversion_sale_id||':'||r.id::text;
+      with order_context as (
+        select o,jsonb_populate_record(o,to_jsonb(o)||jsonb_build_object(
+          'status','converted_to_sale','converted_sale_id',o.pos_conversion_sale_id,
+          'converted_at',now(),'pos_conversion_status','completed',
+          'pos_visibility_status','archived','updated_at',now())) as converted
+          from public.ecommerce_orders o where o.id='${saleOrderId}'
+      )
+      update pg_temp.pos_ecom_completion_projection_probe p
+         set nested_projection_valid=private.pos_ecom_legacy_completion_projection_valid_v1(
+           oc.converted,jsonb_populate_record(oc.converted,to_jsonb(oc.converted)||jsonb_build_object(
+             'stock_reservation_status','consumed','stock_reservation_expires_at',null,'updated_at',now())))
+        from order_context oc;
+      select jsonb_build_object(
+        'initialProjectionValid',initial_projection_valid,
+        'reservationProjectionValid',nested_projection_valid,
+        'consumedReservations',(select count(*) from public.ecommerce_order_inventory_reservations r
+          where r.order_id='${saleOrderId}' and r.status='consumed'),
+        'consumedEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events e
+          where e.order_id='${saleOrderId}' and e.transition='consumed'))::text
+        from pg_temp.pos_ecom_completion_projection_probe;
+      rollback;` ]));
+    diagnostics.projectionDiagnostics = projectionDiagnostics;
     evidence.steps.push({ name: 'legacy live conversion guard diagnostics', status: 'FAIL', diagnostics });
     throw new Error(`${error.message}; diagnostics=${JSON.stringify(diagnostics)}`);
   }
