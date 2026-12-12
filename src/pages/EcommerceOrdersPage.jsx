@@ -228,6 +228,7 @@ function OrderCard({ order, onOpen }) {
   const financialLabel = getFinancialStatusLabel(financialStatus);
   const financiallyBlocked = isFinanciallyBlocked(order);
   const reservationExpired = order.stockReservationStatus === 'expired';
+  const convertedSale = order.status === 'converted_to_sale' || financialStatus.financialState === 'converted_sale';
   const checkoutReservation = order.stockReservationStatus === 'reserved' && order.stockReservationPhase === 'checkout';
   const fulfillmentReservation = order.stockReservationStatus === 'reserved' && order.stockReservationPhase === 'fulfillment';
 
@@ -252,7 +253,8 @@ function OrderCard({ order, onOpen }) {
         {(reservationExpired || checkoutReservation || fulfillmentReservation) && (
           <small className="ecommerce-order-card__reservation">
             {reservationExpired
-              ? `Reserva expirada${financiallyBlocked ? ' · no revalidar mientras se revisa la venta' : ' · requiere revalidación'}`
+              ? convertedSale ? 'Reserva histórica vencida · venta conciliada'
+                : `Reserva expirada${financiallyBlocked ? ' · no revalidar mientras se revisa la venta' : ' · requiere revalidación'}`
               : checkoutReservation
                 ? `Reserva activa hasta: ${formatDate(order.checkoutReservationExpiresAt)}`
                 : `Stock retenido hasta: ${formatDate(order.fulfillmentHoldExpiresAt)}`}
@@ -604,7 +606,7 @@ function DetailSection({ title, summary, variant = 'default', icon: Icon, childr
   );
 }
 
-function OrderDetail({
+export function OrderDetail({
   order,
   loading,
   error,
@@ -684,6 +686,7 @@ function OrderDetail({
     && financialStatus.reviewProtected === true && financialStatus.review;
   const stockReservation = order?.stockReservation || {};
   const reservationExpired = stockReservation.status === 'expired';
+  const convertedSale = order?.status === 'converted_to_sale' || financialStatus.financialState === 'converted_sale';
   const claimExpiresAt = Date.parse(order?.posDraft?.expiresAt || '');
   const preparedClaimExpired = Number.isFinite(claimExpiresAt) && claimExpiresAt <= currentTime;
   const hasCheckoutReservation = stockReservation.status === 'reserved' && stockReservation.phase === 'checkout';
@@ -849,7 +852,6 @@ function OrderDetail({
                   <ReceiptText size={16} />
                   {financialVerificationLoading ? 'Verificando recibo…' : 'Consultar intento local'}
                 </button>
-                </DetailSection>
                 {financialVerification?.message && (
                   <p className="ecommerce-order-detail__financial-consultation" role="status" aria-live="polite">
                     {financialVerificationStale ? 'Consulta anterior; la referencia financiera cambió. ' : 'Última consulta de esta terminal. '}
@@ -857,16 +859,19 @@ function OrderDetail({
                     {financialVerification.queriedAt && <> · {formatDate(financialVerification.queriedAt)}</>}
                   </p>
                 )}
+                </DetailSection>
               </>
             )}
 
             {(hasCheckoutReservation || reservationExpired || hasFulfillmentReservation) && (
-              <DetailSection title="Reserva de inventario" variant="fulfillment" icon={PackageCheck}>
+              <DetailSection title="Reserva de inventario" variant="reservation" icon={PackageCheck}>
                 {hasCheckoutReservation && (
                   <p>Reserva activa hasta: <strong>{formatDate(stockReservation.checkoutExpiresAt)}</strong><br />Fase: Esperando aceptación</p>
                 )}
                 {reservationExpired && (
-                  <p><strong>Reserva expirada</strong><br />{financiallyBlocked
+                  <p><strong>{convertedSale ? 'Reserva histórica vencida · venta conciliada' : 'Reserva expirada'}</strong><br />{convertedSale
+                    ? 'Se conserva el historial de la reserva original.'
+                    : financiallyBlocked
                     ? 'Se conserva el historial de la reserva. No se reactivará mientras la venta o la revisión financiera siga bloqueada.'
                     : 'El stock debe verificarse nuevamente antes de aceptar o continuar.'}</p>
                 )}
