@@ -566,10 +566,17 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
       .find((blocker) => blocker.state === 'blocked');
     fireEvent.click(await screen.findByRole('button', { name: 'Editar Producto Uno' }));
     await screen.findByRole('dialog', { name: 'Editar producto' });
+    // The editor renders before its initialization effect has populated the form.
+    await waitFor(() => {
+      expect(screen.getByLabelText('Nombre público *')).toHaveValue(publishedProduct.publicName);
+      expect(screen.getByRole('button', { name: 'Guardar producto' })).not.toBeDisabled();
+    });
     fireEvent.change(screen.getByLabelText('Nombre público *'), {
       target: { value: 'Nombre pendiente' }
     });
-    await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' })); });
+    // fireEvent already wraps the event in act; wait for observable router/UI state
+    // instead of awaiting a second async act around the navigation.
+    fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' }));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/portal-online');
       expect(getBlockedNavigation()?.location.pathname).toBe('/productos');
@@ -578,7 +585,7 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
     expect(router.state.location.pathname).toBe('/portal-online');
     expect(screen.getByLabelText('Nombre público *')).toHaveValue('Nombre pendiente');
 
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continuar editando' })); });
+    fireEvent.click(screen.getByRole('button', { name: 'Continuar editando' }));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/portal-online');
       expect(getBlockedNavigation()).toBeUndefined();
@@ -586,7 +593,7 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
     });
     expect(screen.getByLabelText('Nombre público *')).toHaveValue('Nombre pendiente');
 
-    await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' })); });
+    fireEvent.click(screen.getByRole('link', { name: 'Ir a Productos' }));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/portal-online');
       expect(getBlockedNavigation()?.location.pathname).toBe('/productos');
@@ -594,9 +601,11 @@ describe('EcommercePortalSettings + EcommerceProductPublishModal catalog lifecyc
     expect(await screen.findByRole('button', { name: 'Salir sin guardar' })).toBeInTheDocument();
     expect(screen.getByLabelText('Nombre público *')).toHaveValue('Nombre pendiente');
 
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Salir sin guardar' })); });
-    await waitFor(() => expect(router.state.location.pathname).toBe('/productos'));
-    expect(screen.queryByText('¿Salir sin guardar?')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Salir sin guardar' }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/productos');
+      expect(screen.queryByText('¿Salir sin guardar?')).not.toBeInTheDocument();
+    });
   });
 
   it('allows React Router navigation with an unchanged catalog editor', async () => {
