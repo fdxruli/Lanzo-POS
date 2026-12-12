@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   activeState: null,
   appState: null,
-  navigate: vi.fn(),
   recover: vi.fn(),
   verifyRemote: vi.fn(),
   inspect: vi.fn(),
@@ -14,10 +14,6 @@ const mocks = vi.hoisted(() => ({
   retryConfirmation: vi.fn(),
   showConfirmModal: vi.fn(),
   showMessageModal: vi.fn()
-}));
-
-vi.mock('react-router-dom', () => ({
-  useNavigate: () => mocks.navigate
 }));
 
 vi.mock('../../../hooks/pos/ecommerceCheckoutInitiationSingleFlight', () => ({
@@ -98,6 +94,7 @@ const setActiveOrder = (order) => {
   mocks.activeState = {
     activeOrders: new Map([[order.id, order]]),
     updateOrder: vi.fn(),
+    switchOrder: vi.fn(),
     releaseEcommerceDraft: vi.fn().mockResolvedValue({ success: true }),
     removeEcommerceDraftLocal: vi.fn().mockReturnValue({ success: true })
   };
@@ -122,13 +119,24 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
+const renderInRouter = (element) => render(
+  <MemoryRouter initialEntries={['/']}>
+    <Routes><Route path="*" element={element} /></Routes>
+  </MemoryRouter>
+);
+
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{location.pathname}</output>;
+}
+
 describe('EcommercePosConversionPanel draft exit actions', () => {
   it('releases an owned ecommerce draft from the POS panel', async () => {
     const order = createOrder();
     setActiveOrder(order);
     const onDraftRemoved = vi.fn();
 
-    render(
+    renderInRouter(
       <EcommercePosConversionPanel
         order={order}
         onCheckout={vi.fn()}
@@ -162,7 +170,7 @@ describe('EcommercePosConversionPanel draft exit actions', () => {
     setActiveOrder(order);
     const onDraftRemoved = vi.fn();
 
-    render(
+    renderInRouter(
       <EcommercePosConversionPanel
         order={order}
         onCheckout={vi.fn()}
@@ -195,7 +203,7 @@ describe('EcommercePosConversionPanel draft exit actions', () => {
     });
     setActiveOrder(order);
 
-    render(<EcommercePosConversionPanel order={order} onCheckout={vi.fn()} />);
+    renderInRouter(<EcommercePosConversionPanel order={order} onCheckout={vi.fn()} />);
 
     expect(screen.getByText('Reserva ecommerce vencida')).toBeInTheDocument();
     expect(screen.getByText(/vencimiento no demuestra que el cobro haya tenido rollback/i)).toBeInTheDocument();
@@ -238,7 +246,7 @@ describe('EcommercePosConversionPanel draft exit actions', () => {
       message: 'FIN01 confirmó el recibo del intento original.'
     });
 
-    render(<EcommercePosConversionPanel order={order} onCheckout={vi.fn()} />);
+    renderInRouter(<EcommercePosConversionPanel order={order} onCheckout={vi.fn()} />);
 
     expect(screen.getByText(/Resultado financiero desconocido/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cobrar pedido' })).not.toBeInTheDocument();
@@ -254,5 +262,57 @@ describe('EcommercePosConversionPanel draft exit actions', () => {
     }));
     expect(screen.getByText(/receipt_confirmed:/)).toBeInTheDocument();
     expect(screen.getByText(/la revisión no se resolvió ni se modificó/i)).toBeInTheDocument();
+  });
+
+  it('returns to the selected commercial cart through the canonical POS route', async () => {
+    const protectedOrder = createOrder({
+      ecommerceFinancialReviewGeneration: 'review-generation-1',
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1,
+        kind: 'historical_protection',
+        orderId: 'ecom-order-local',
+        ecommerceOrderId: 'order-local',
+        licenseIdentity: 'ecomctx-test',
+        state: 'review_protected',
+        financialMode: 'unknown',
+        generation: 'review-generation-1',
+        terminalResolution: null,
+        protectedAt: '2026-12-11T12:00:00.000Z',
+        protectedByActorKey: 'admin:device-a',
+        protectedByDeviceRef: 'device-a'
+      }
+    });
+    const commercialOrder = { id: 'commercial-cart-1', status: 'open', items: [] };
+    const switchOrder = vi.fn((orderId) => { mocks.activeState.currentOrderId = orderId; });
+    mocks.activeState = {
+      activeOrders: new Map([[protectedOrder.id, protectedOrder], [commercialOrder.id, commercialOrder]]),
+      switchOrder,
+      updateOrder: vi.fn(),
+      releaseEcommerceDraft: vi.fn(),
+      removeEcommerceDraftLocal: vi.fn()
+    };
+
+    render(
+      <MemoryRouter initialEntries={['/ecommerce-draft']}>
+        <Routes>
+          <Route path="/ecommerce-draft" element={<>
+            <EcommercePosConversionPanel order={protectedOrder} onCheckout={vi.fn()} />
+            <LocationProbe />
+          </>} />
+          <Route path="/" element={<>
+            <output data-testid="commercial-pos-cart">{mocks.activeState.currentOrderId}</output>
+            <LocationProbe />
+          </>} />
+          <Route path="*" element={<div data-testid="not-found-route">404</div>} />
+        </Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar en carrito comercial' }));
+
+    expect(switchOrder).toHaveBeenCalledWith(commercialOrder.id);
+    expect(mocks.activeState.currentOrderId).toBe(commercialOrder.id);
+    expect(screen.getByTestId('location')).toHaveTextContent('/');
+    expect(screen.queryByTestId('not-found-route')).not.toBeInTheDocument();
   });
 });

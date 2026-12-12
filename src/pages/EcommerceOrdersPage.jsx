@@ -28,7 +28,10 @@ import {
   canPrepareEcommerceOrderInPos
 } from '../services/ecommerce/ecommerceOrderCapabilities';
 import { releaseEcommerceOrderPosDraft } from '../services/ecommerce/ecommerceOrderService';
-import { inspectEcommercePosOrderFinancialState } from '../services/ecommerce/ecommercePosConversionService';
+import {
+  inspectEcommercePosOrderFinancialState,
+  reconcileEcommercePosFinancialSaleRemote
+} from '../services/ecommerce/ecommercePosConversionService';
 import { isEcommerceFulfillmentPaymentRequired } from '../services/ecommerce/ecommerceOrderFulfillmentService';
 import {
   getEcommercePosDraftId,
@@ -128,6 +131,51 @@ const fulfillmentLabel = (method) => (
   method === 'delivery' ? 'Entrega a domicilio' : 'Recoger en el negocio'
 );
 
+const FINANCIAL_ACTION_BLOCK_STATES = new Set([
+  'financial_result_unknown', 'review_protected',
+  'sale_confirmed_pending_reconciliation'
+]);
+
+const isFinanciallyBlocked = (order = {}) => {
+  const financial = order?.financialStatus || {};
+  return financial.reviewProtected === true
+    || FINANCIAL_ACTION_BLOCK_STATES.has(financial.financialState)
+    || ['blocked', 'conflict', 'processing'].includes(financial.operationState);
+};
+
+const getFinancialStatusLabel = (financial = {}) => {
+  switch (financial.financialState) {
+    case 'review_protected': return 'Revisión financiera protegida';
+    case 'sale_confirmed_pending_reconciliation': return `Venta confirmada · conciliar${financial.saleFolio ? ` · ${financial.saleFolio}` : ''}`;
+    case 'converted_sale': return `Venta convertida${financial.saleFolio ? ` · ${financial.saleFolio}` : ''}`;
+    case 'financial_result_unknown': return 'Resultado financiero desconocido';
+    case 'financial_operation_resolved': return 'Operación financiera resuelta';
+    default: return null;
+  }
+};
+
+const getFinancialContextKey = (order = {}, licenseIdentity = '', actorIdentity = '') => {
+  const financial = order.financialStatus || {};
+  return JSON.stringify([
+    order.id || '', actorIdentity || '', licenseIdentity || '',
+    financial.saleId || order.posConversion?.convertedSaleId || order.posDraft?.draftId || '',
+    financial.reviewGeneration || financial.review?.generation || '',
+    financial.financialState || '', financial.operationState || '',
+    order.posConversion?.status || ''
+  ]);
+};
+
+const FINANCIAL_OUTCOME_LABELS = Object.freeze({
+  indeterminate: 'Sin confirmación concluyente',
+  receipt_confirmed: 'Recibo original confirmado',
+  intent_dispatched: 'Cobro enviado; recibo pendiente',
+  prepared_without_dispatch: 'Preparado; sin despacho',
+  prepayment_without_intent: 'Checkout sin pago iniciado'
+});
+
+const financialOutcomeLabel = (outcome) => FINANCIAL_OUTCOME_LABELS[outcome]
+  || (outcome ? 'Estado consultado' : 'Sin consulta en esta terminal');
+
 const getFulfillmentStatus = (order = {}) => (
   order.fulfillmentStatus || order.fulfillment?.internalStatus || order.fulfillment?.status || ''
 );
@@ -176,6 +224,9 @@ function useMediaQuery(query) {
 
 function OrderCard({ order, onOpen }) {
   const itemCount = Number(order.itemCount || 0);
+  const financialStatus = order.financialStatus || {};
+  const financialLabel = getFinancialStatusLabel(financialStatus);
+  const financiallyBlocked = isFinanciallyBlocked(order);
   const reservationExpired = order.stockReservationStatus === 'expired';
   const checkoutReservation = order.stockReservationStatus === 'reserved' && order.stockReservationPhase === 'checkout';
   const fulfillmentReservation = order.stockReservationStatus === 'reserved' && order.stockReservationPhase === 'fulfillment';
@@ -201,12 +252,13 @@ function OrderCard({ order, onOpen }) {
         {(reservationExpired || checkoutReservation || fulfillmentReservation) && (
           <small className="ecommerce-order-card__reservation">
             {reservationExpired
-              ? 'Reserva expirada · requiere revalidación'
+              ? `Reserva expirada${financiallyBlocked ? ' · no revalidar mientras se revisa la venta' : ' · requiere revalidación'}`
               : checkoutReservation
                 ? `Reserva activa hasta: ${formatDate(order.checkoutReservationExpiresAt)}`
                 : `Stock retenido hasta: ${formatDate(order.fulfillmentHoldExpiresAt)}`}
           </small>
         )}
+        {financialLabel && <small className="ecommerce-order-card__financial-status">{financialLabel}</small>}
         <strong className="ecommerce-order-card__total">{formatMoney(order.total, order.currency)}</strong>
       </button>
     </li>
@@ -562,12 +614,15 @@ function OrderDetail({
   onReject,
   onPrepare,
   onProtectExpiredReview,
+  onRestoreReview,
+  onReconcileFinancialSale,
   onRelease,
   canPrepareInPos,
   isAdmin,
   actionLoading,
   posActionLoading,
   financialVerification,
+  financialVerificationStale,
   financialVerificationLoading,
   onVerifyFinancialState,
   onFulfillmentTerminalSuccess
@@ -621,6 +676,12 @@ function OrderDetail({
       ? 'Registrado en Punto de Venta'
       : 'Pendiente al entregar';
   const posConversion = order?.posConversion;
+  const financialStatus = order?.financialStatus || {};
+  const financiallyBlocked = isFinanciallyBlocked(order);
+  const financialStatusLabel = getFinancialStatusLabel(financialStatus);
+  const saleConfirmedPending = financialStatus.financialState === 'sale_confirmed_pending_reconciliation';
+  const protectedReview = financialStatus.financialState === 'review_protected'
+    && financialStatus.reviewProtected === true && financialStatus.review;
   const stockReservation = order?.stockReservation || {};
   const reservationExpired = stockReservation.status === 'expired';
   const claimExpiresAt = Date.parse(order?.posDraft?.expiresAt || '');
@@ -707,7 +768,7 @@ function OrderDetail({
                 {Number(order.totals?.discountTotal || 0) !== 0 && <div><dt>Descuento</dt><dd>-{formatMoney(order.totals.discountTotal, order.totals.currency)}</dd></div>}
                 {Number(order.totals?.taxTotal || 0) !== 0 && <div><dt>Impuestos</dt><dd>{formatMoney(order.totals.taxTotal, order.totals.currency)}</dd></div>}
                 <div className="is-total"><dt>Total</dt><dd>{formatMoney(order.totals?.total, order.totals?.currency)}</dd></div>
-                <div><dt>Pago</dt><dd>{paymentLabel}</dd></div>
+                <div><dt>Pago comercial del pedido</dt><dd>{paymentLabel}</dd></div>
                 {posConversion && (
                   <div>
                     <dt>Conversión POS</dt>
@@ -723,14 +784,62 @@ function OrderDetail({
 
             {(order.posDraft?.status === 'prepared'
               || ['reserved', 'completed'].includes(posConversion?.status)
-              || order.status === 'converted_to_sale') && (
-              <DetailSection
-                title="Estado financiero"
-                summary={financialVerification?.outcome || 'Sin verificar en esta terminal'}
-                variant="financial"
-                icon={ReceiptText}
-              >
-                <p>La consulta usa las referencias originales del pedido y del intento FIN01. No vuelve a reservar inventario ni inicia un cobro.</p>
+              || order.status === 'converted_to_sale'
+              || financialStatusLabel) && (
+              <>
+                <DetailSection
+                  title="Estado financiero"
+                  summary={financialStatusLabel || financialOutcomeLabel(financialVerification?.outcome)}
+                  variant="financial"
+                  icon={ReceiptText}
+                >
+                {financialStatusLabel && <p><strong>{financialStatusLabel}</strong></p>}
+                {saleConfirmedPending && (
+                  <p role="status">
+                    FIN01 acredita la venta asociada como pagada. El estado comercial de pago del pedido se conserva por separado; no vuelvas a cobrar ni revalides esta reserva.
+                    {financialStatus.saleFolio && <> Folio original: <strong>{financialStatus.saleFolio}</strong>.</>}
+                  </p>
+                )}
+                {protectedReview && (
+                  <p role="status">La revisión histórica conserva su generación y las referencias originales. Restaurarla en esta terminal solo recupera la vista local; no crea una autorización de cobro.</p>
+                )}
+                <dl className="ecommerce-order-detail__definition-list">
+                  <div><dt>Claim POS</dt><dd>{financialStatus.claimState === 'active' ? 'Vigente' : financialStatus.claimState === 'expired' ? 'Vencido' : 'Sin claim'}</dd></div>
+                  <div><dt>Reserva de inventario</dt><dd>{financialStatus.reservationState === 'active' ? 'Vigente' : financialStatus.reservationState === 'expired' ? 'Vencida' : financialStatus.reservationState}</dd></div>
+                  {financialStatus.operationState && <div><dt>Operación financiera</dt><dd>{financialStatus.operationResolved ? `Resuelta · ${financialStatus.operationState}` : financialStatus.operationState}</dd></div>}
+                </dl>
+                {financialStatus.saleFolio && financialStatus.salePaymentStatus && (
+                  <dl className="ecommerce-order-detail__definition-list">
+                    <div><dt>Venta POS</dt><dd>{financialStatus.saleId || 'Venta existente'}</dd></div>
+                    <div><dt>Folio financiero original</dt><dd>{financialStatus.saleFolio}</dd></div>
+                    <div><dt>Pago de la venta POS</dt><dd>{financialStatus.salePaymentStatus === 'paid' ? 'Pagado' : financialStatus.salePaymentStatus}</dd></div>
+                    {financialStatus.saleTotal !== null && <div><dt>Total FIN01</dt><dd>{formatMoney(financialStatus.saleTotal, order.totals?.currency)}</dd></div>}
+                    {financialStatus.evidenceAt && <div><dt>Confirmado en</dt><dd>{formatDate(financialStatus.evidenceAt)}</dd></div>}
+                  </dl>
+                )}
+                <p>La consulta de esta terminal es temporal y de solo lectura; no vuelve a reservar inventario ni inicia un cobro.</p>
+                {saleConfirmedPending && financialStatus.reconciliationAuthorized === true && (
+                  <button
+                    type="button"
+                    className="ui-button ui-button--primary"
+                    onClick={onReconcileFinancialSale}
+                    disabled={Boolean(actionLoading) || Boolean(posActionLoading) || loading}
+                  >
+                    <CheckCircle2 size={16} />
+                    {posActionLoading === 'reconcile-financial-sale' ? 'Conciliando venta existente…' : 'Conciliar venta existente'}
+                  </button>
+                )}
+                {protectedReview && canPrepareInPos && (
+                  <button
+                    type="button"
+                    className="ui-button ui-button--secondary"
+                    onClick={onRestoreReview}
+                    disabled={Boolean(posActionLoading) || loading}
+                  >
+                    <Archive size={16} />
+                    {posActionLoading === 'restore-review' ? 'Restaurando revisión…' : 'Restaurar revisión en esta terminal'}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="ui-button ui-button--secondary"
@@ -738,12 +847,17 @@ function OrderDetail({
                   disabled={financialVerificationLoading || loading}
                 >
                   <ReceiptText size={16} />
-                  {financialVerificationLoading ? 'Verificando recibo…' : 'Verificar estado financiero'}
+                  {financialVerificationLoading ? 'Verificando recibo…' : 'Consultar intento local'}
                 </button>
+                </DetailSection>
                 {financialVerification?.message && (
-                  <p role="status" aria-live="polite">{financialVerification.message}</p>
+                  <p className="ecommerce-order-detail__financial-consultation" role="status" aria-live="polite">
+                    {financialVerificationStale ? 'Consulta anterior; la referencia financiera cambió. ' : 'Última consulta de esta terminal. '}
+                    {financialVerification.message}
+                    {financialVerification.queriedAt && <> · {formatDate(financialVerification.queriedAt)}</>}
+                  </p>
                 )}
-              </DetailSection>
+              </>
             )}
 
             {(hasCheckoutReservation || reservationExpired || hasFulfillmentReservation) && (
@@ -752,7 +866,9 @@ function OrderDetail({
                   <p>Reserva activa hasta: <strong>{formatDate(stockReservation.checkoutExpiresAt)}</strong><br />Fase: Esperando aceptación</p>
                 )}
                 {reservationExpired && (
-                  <p><strong>Reserva expirada</strong><br />El stock debe verificarse nuevamente antes de aceptar o continuar.</p>
+                  <p><strong>Reserva expirada</strong><br />{financiallyBlocked
+                    ? 'Se conserva el historial de la reserva. No se reactivará mientras la venta o la revisión financiera siga bloqueada.'
+                    : 'El stock debe verificarse nuevamente antes de aceptar o continuar.'}</p>
                 )}
                 {hasFulfillmentReservation && (
                   <p>Reserva confirmada<br />Retención de stock hasta: <strong>{formatDate(stockReservation.fulfillmentHoldExpiresAt)}</strong></p>
@@ -760,7 +876,13 @@ function OrderDetail({
               </DetailSection>
             )}
 
-            <EcommerceFulfillmentPanel onTerminalSuccess={onFulfillmentTerminalSuccess} />
+            <EcommerceFulfillmentPanel
+              financiallyBlocked={financiallyBlocked}
+              financialBlockMessage={saleConfirmedPending
+                ? 'La venta POS ya está pagada. Concilia la venta existente antes de continuar con el pedido.'
+                : 'La revisión financiera protege este pedido. No cambies su fulfillment ni su reserva.'}
+              onTerminalSuccess={onFulfillmentTerminalSuccess}
+            />
 
             <DetailSection
               title="Historial"
@@ -791,7 +913,7 @@ function OrderDetail({
                   Abrir WhatsApp <ExternalLink size={16} />
                 </a>
               )}
-              {['new', 'seen'].includes(order.status) && (
+              {!financiallyBlocked && ['new', 'seen'].includes(order.status) && (
                 <>
                   <button
                     type="button"
@@ -813,7 +935,7 @@ function OrderDetail({
                 </>
               )}
 
-              {order.status === 'accepted' && reservationExpired && (
+              {order.status === 'accepted' && reservationExpired && !financiallyBlocked && (
                 <button
                   type="button"
                   className="ui-button ui-button--primary"
@@ -825,7 +947,7 @@ function OrderDetail({
                 </button>
               )}
 
-              {order.status === 'accepted' && reservationExpired && preparedClaimExpired
+              {order.status === 'accepted' && reservationExpired && preparedClaimExpired && !financiallyBlocked
                 && posDraftStatus === 'prepared' && canPrepareInPos && isAdmin && (
                   <button
                     type="button"
@@ -838,7 +960,7 @@ function OrderDetail({
                   </button>
                 )}
 
-              {order.status === 'accepted' && !reservationExpired && canPrepareInPos && ['none', 'released'].includes(posDraftStatus) && (
+              {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && ['none', 'released'].includes(posDraftStatus) && (
                 <button
                   type="button"
                   className="ui-button ui-button--primary"
@@ -852,7 +974,7 @@ function OrderDetail({
                 </button>
               )}
 
-              {order.status === 'accepted' && !reservationExpired && canPrepareInPos && isClaimedByCurrentActor && (
+              {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && isClaimedByCurrentActor && (
                 <button
                   type="button"
                   className="ui-button ui-button--primary"
@@ -864,13 +986,13 @@ function OrderDetail({
                 </button>
               )}
 
-              {order.status === 'accepted' && !reservationExpired && canPrepareInPos && isClaimedByAnotherActor && (
+              {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && isClaimedByAnotherActor && (
                 <button type="button" className="ui-button ui-button--secondary" disabled>
                   En preparación en otro dispositivo
                 </button>
               )}
 
-              {order.status === 'accepted' && !reservationExpired && canPrepareInPos && isPreparedByCurrentActor && (
+              {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && isPreparedByCurrentActor && (
                 <>
                   <button
                     type="button"
@@ -892,7 +1014,7 @@ function OrderDetail({
                 </>
               )}
 
-              {order.status === 'accepted' && !reservationExpired && canPrepareInPos && isCloudPrepared && (
+              {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && isCloudPrepared && (
                 <button type="button" className="ui-button ui-button--primary" onClick={onPrepare}
                   disabled={Boolean(posActionLoading) || loading}>
                   <Store size={17} />
@@ -900,7 +1022,7 @@ function OrderDetail({
                 </button>
               )}
 
-              {order.status === 'accepted' && !reservationExpired && canPrepareInPos && isPreparedByAnotherActor && (
+              {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && isPreparedByAnotherActor && (
                 <>
                   <button type="button" className="ui-button ui-button--secondary" disabled>
                     Preparado en otro dispositivo
@@ -1038,6 +1160,17 @@ export default function EcommerceOrdersPage() {
     ...group,
     count: visibleOrders.filter((order) => getOrderGroup(order).key === group.key).length
   })), [visibleOrders]);
+  const selectedFinancialContextKey = selectedOrder
+    ? getFinancialContextKey(selectedOrder, selectedOrderLicenseIdentity, selectedOrderActorIdentity)
+    : null;
+  const scopedFinancialVerification = financialVerification
+    && financialVerification.orderId === selectedOrder?.id
+    && financialVerification.licenseIdentity === selectedOrderLicenseIdentity
+    && financialVerification.actorIdentity === selectedOrderActorIdentity
+    ? financialVerification
+    : null;
+  const financialVerificationStale = Boolean(scopedFinancialVerification
+    && scopedFinancialVerification.contextKey !== selectedFinancialContextKey);
 
   useEffect(() => {
     if (!canAccess) return;
@@ -1065,9 +1198,11 @@ export default function EcommerceOrdersPage() {
 
   useEffect(() => {
     financialVerificationRequestRef.current += 1;
-    setFinancialVerification(null);
     setFinancialVerificationLoadingOrderId(null);
-  }, [selectedOrder?.id, selectedOrderLicenseIdentity, selectedOrderActorIdentity]);
+  }, [selectedOrder?.id, selectedOrderLicenseIdentity, selectedOrderActorIdentity,
+    selectedOrder?.financialStatus?.saleId, selectedOrder?.financialStatus?.reviewGeneration,
+    selectedOrder?.financialStatus?.financialState, selectedOrder?.financialStatus?.operationState,
+    selectedOrder?.posConversion?.status]);
 
   useEffect(() => {
     const preferFirstMatch = Boolean(searchQuery.trim());
@@ -1139,7 +1274,7 @@ export default function EcommerceOrdersPage() {
 
   const handleConfirmAction = async (reason) => {
     const visibleOrderId = selectedOrder?.id;
-    if (!visibleOrderId || selectedLoading || actionLoading) return;
+    if (!visibleOrderId || selectedLoading || actionLoading || isFinanciallyBlocked(selectedOrder)) return;
 
     const result = dialogMode === 'reject'
       ? await rejectOrder?.(visibleOrderId, reason)
@@ -1149,7 +1284,7 @@ export default function EcommerceOrdersPage() {
 
   const handlePrepareInPos = async () => {
     const visibleOrder = selectedOrder;
-    if (!visibleOrder?.id || selectedLoading || actionLoading || posAction) return;
+    if (!visibleOrder?.id || selectedLoading || actionLoading || posAction || isFinanciallyBlocked(visibleOrder)) return;
     const visibleOrderId = visibleOrder.id;
     setPosAction({ type: 'prepare', orderId: visibleOrderId });
 
@@ -1178,6 +1313,7 @@ export default function EcommerceOrdersPage() {
     const visibleOrder = selectedOrder;
     const claimExpiresAt = Date.parse(visibleOrder?.posDraft?.expiresAt || '');
     if (!visibleOrder?.id || selectedLoading || actionLoading || posAction
+      || isFinanciallyBlocked(visibleOrder)
       || !isAdmin || visibleOrder.status !== 'accepted'
       || visibleOrder.posDraft?.status !== 'prepared'
       || visibleOrder.stockReservation?.status !== 'expired'
@@ -1238,7 +1374,7 @@ export default function EcommerceOrdersPage() {
 
   const handleRevalidateStock = async () => {
     const visibleOrderId = selectedOrder?.id;
-    if (!visibleOrderId || selectedLoading || actionLoading) return;
+    if (!visibleOrderId || selectedLoading || actionLoading || isFinanciallyBlocked(selectedOrder)) return;
     const result = await revalidateOrderStock?.(visibleOrderId);
     if (result?.success === false) {
       showMessageModal(result.message || 'No hay existencia disponible para aceptar este pedido.', null, { type: 'warning' });
@@ -1253,9 +1389,9 @@ export default function EcommerceOrdersPage() {
     const requestContext = {
       orderId: visibleOrder.id,
       licenseIdentity: selectedOrderLicenseIdentity,
-      actorIdentity: selectedOrderActorIdentity
+      actorIdentity: selectedOrderActorIdentity,
+      contextKey: getFinancialContextKey(visibleOrder, selectedOrderLicenseIdentity, selectedOrderActorIdentity)
     };
-    setFinancialVerification(null);
     setFinancialVerificationLoadingOrderId(visibleOrder.id);
 
     try {
@@ -1269,8 +1405,21 @@ export default function EcommerceOrdersPage() {
         || latest.selectedEcommerceOrder?.id !== requestContext.orderId
         || latest.selectedEcommerceOrderLicenseIdentity !== requestContext.licenseIdentity
         || latest.selectedEcommerceOrderActorIdentity !== requestContext.actorIdentity
+        || getFinancialContextKey(latest.selectedEcommerceOrder, latest.selectedEcommerceOrderLicenseIdentity,
+          latest.selectedEcommerceOrderActorIdentity) !== requestContext.contextKey
       ) return;
-      setFinancialVerification({ orderId: visibleOrder.id, ...result });
+      setFinancialVerification({
+        orderId: visibleOrder.id,
+        licenseIdentity: requestContext.licenseIdentity,
+        actorIdentity: requestContext.actorIdentity,
+        contextKey: requestContext.contextKey,
+        queriedAt: new Date().toISOString(),
+        outcome: result?.outcome || 'indeterminate',
+        protected: result?.protected === true,
+        message: result?.message && result.message !== 'indeterminate'
+          ? result.message
+          : 'No se pudo confirmar el resultado en esta consulta. El pedido conserva su protección.'
+      });
     } catch {
       const latest = useAppStore.getState();
       if (
@@ -1278,11 +1427,17 @@ export default function EcommerceOrdersPage() {
         && latest.selectedEcommerceOrder?.id === requestContext.orderId
         && latest.selectedEcommerceOrderLicenseIdentity === requestContext.licenseIdentity
         && latest.selectedEcommerceOrderActorIdentity === requestContext.actorIdentity
+        && getFinancialContextKey(latest.selectedEcommerceOrder, latest.selectedEcommerceOrderLicenseIdentity,
+          latest.selectedEcommerceOrderActorIdentity) === requestContext.contextKey
       ) {
         setFinancialVerification({
           orderId: visibleOrder.id,
           outcome: 'indeterminate',
           protected: true,
+          licenseIdentity: requestContext.licenseIdentity,
+          actorIdentity: requestContext.actorIdentity,
+          contextKey: requestContext.contextKey,
+          queriedAt: new Date().toISOString(),
           message: 'No se pudo completar la consulta desde esta terminal. El pedido permanece protegido.'
         });
       }
@@ -1303,7 +1458,7 @@ export default function EcommerceOrdersPage() {
 
   const handleReleaseDraft = async ({ administrative = false } = {}) => {
     const visibleOrder = selectedOrder;
-    if (!visibleOrder?.id || selectedLoading || actionLoading || posAction) return;
+    if (!visibleOrder?.id || selectedLoading || actionLoading || posAction || isFinanciallyBlocked(visibleOrder)) return;
 
     if (visibleOrder.cloudPreparationRequired === true) {
       showMessageModal('La preparación Cloud debe conservarse para revisión.', null, { type: 'warning' });
@@ -1366,6 +1521,79 @@ export default function EcommerceOrdersPage() {
     }
   };
 
+  const handleRestoreReview = async () => {
+    const visibleOrder = selectedOrder;
+    const review = visibleOrder?.financialStatus?.review;
+    if (!visibleOrder?.id || selectedLoading || actionLoading || posAction || !canPrepareInPos
+      || visibleOrder.financialStatus?.financialState !== 'review_protected' || !review) return;
+    const visibleOrderId = visibleOrder.id;
+    setPosAction({ type: 'restore-review', orderId: visibleOrderId });
+    try {
+      const { restoreProtectedEcommerceFinancialReview } = await import('../services/ecommerce/ecommerceHistoricalReviewProtection');
+      const result = await restoreProtectedEcommerceFinancialReview({
+        orderId: getEcommercePosDraftId(visibleOrderId),
+        financialReview: review,
+        remoteOrder: visibleOrder
+      });
+      if (useAppStore.getState().selectedEcommerceOrder?.id !== visibleOrderId) return;
+      if (result?.success !== true) {
+        showMessageModal('No se pudo restaurar la vista protegida en esta terminal. La generación de revisión del servidor permanece sin cambios.', null, { type: 'warning' });
+        return;
+      }
+      navigate('/');
+      showMessageModal('Revisión protegida restaurada en esta terminal. No se generó una autorización ni se inició un cobro.', null, { type: 'success' });
+    } finally {
+      setPosAction((current) => current?.orderId === visibleOrderId ? null : current);
+    }
+  };
+
+  const handleReconcileFinancialSale = async () => {
+    const visibleOrder = selectedOrder;
+    if (!visibleOrder?.id || selectedLoading || actionLoading || posAction
+      || visibleOrder.financialStatus?.financialState !== 'sale_confirmed_pending_reconciliation'
+      || visibleOrder.financialStatus?.reconciliationAuthorized !== true) return;
+    const scope = {
+      orderId: visibleOrder.id,
+      licenseIdentity: selectedOrderLicenseIdentity,
+      actorIdentity: selectedOrderActorIdentity
+    };
+    const confirmed = await showConfirmModal(
+      `FIN01 confirma la venta existente${visibleOrder.financialStatus?.saleFolio ? ` ${visibleOrder.financialStatus.saleFolio}` : ''}. Esta acción solo finalizará la conciliación del pedido online; no crea una venta, cobra, mueve inventario ni cambia el folio.`,
+      {
+        title: 'Conciliar venta existente',
+        type: 'warning',
+        confirmButtonText: 'Conciliar sin volver a cobrar',
+        cancelButtonText: 'Volver'
+      }
+    );
+    const latest = useAppStore.getState();
+    if (!confirmed || latest.selectedEcommerceOrder?.id !== scope.orderId
+      || latest.selectedEcommerceOrderLicenseIdentity !== scope.licenseIdentity
+      || latest.selectedEcommerceOrderActorIdentity !== scope.actorIdentity) return;
+
+    setPosAction({ type: 'reconcile-financial-sale', orderId: scope.orderId });
+    try {
+      const result = await reconcileEcommercePosFinancialSaleRemote({
+        orderId: scope.orderId,
+        licenseDetails: useAppStore.getState().licenseDetails
+      });
+      const current = useAppStore.getState();
+      if (current.selectedEcommerceOrder?.id !== scope.orderId
+        || current.selectedEcommerceOrderLicenseIdentity !== scope.licenseIdentity
+        || current.selectedEcommerceOrderActorIdentity !== scope.actorIdentity) return;
+      if (result?.success !== true) {
+        showMessageModal('No se pudo acreditar la conciliación positiva. El pedido y la venta conservan su estado; no se inició otro cobro.', null, { type: 'warning' });
+        await openOrder?.(scope.orderId, { force: true, markSeen: false });
+        return;
+      }
+      await openOrder?.(scope.orderId, { force: true, markSeen: false });
+      await refreshOrders?.({ background: true });
+      showMessageModal(`Venta existente conciliada con el pedido. Folio original ${result.saleFolio}. No se repitieron efectos financieros ni de inventario.`, null, { type: 'success' });
+    } finally {
+      setPosAction((current) => current?.orderId === scope.orderId ? null : current);
+    }
+  };
+
   return (
     <main className="ecommerce-orders-page">
       <OrdersInbox
@@ -1397,7 +1625,8 @@ export default function EcommerceOrdersPage() {
         error={selectedError}
         actionLoading={actionLoading}
         posActionLoading={posAction && posAction.orderId === selectedOrder?.id ? posAction.type : null}
-        financialVerification={financialVerification?.orderId === selectedOrder?.id ? financialVerification : null}
+        financialVerification={scopedFinancialVerification}
+        financialVerificationStale={financialVerificationStale}
         financialVerificationLoading={financialVerificationLoadingOrderId === selectedOrder?.id}
         onVerifyFinancialState={handleVerifyFinancialState}
         canPrepareInPos={canPrepareInPos}
@@ -1412,6 +1641,8 @@ export default function EcommerceOrdersPage() {
         }}
         onPrepare={handlePrepareInPos}
         onProtectExpiredReview={handleProtectExpiredHistoricalReview}
+        onRestoreReview={handleRestoreReview}
+        onReconcileFinancialSale={handleReconcileFinancialSale}
         onRelease={handleReleaseDraft}
         onFulfillmentTerminalSuccess={handleFulfillmentTerminalSuccess}
       />

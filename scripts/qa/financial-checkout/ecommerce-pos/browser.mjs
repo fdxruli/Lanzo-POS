@@ -38,14 +38,20 @@ const uuid = (value) => `${sqlQuote(value)}::uuid`;
 const jsonb = (value) => `${sqlQuote(JSON.stringify(value))}::jsonb`;
 const textArray = (value = []) => `ARRAY[${value.map(sqlQuote).join(',')}]::text[]`;
 const fixtureSql = resolve(root, 'supabase/tests/fixtures/loy-r3/ecommerce-pos-orders.sql');
+let candidateFenceInstalled = false;
 if (cloudAuthorityOnly) {
-  // Apply before the new orders are inserted: never manufacture pristine
-  // status or enroll a real business. This clone contains synthetic data only.
+  // Run against the exact candidate migration when CI built this fixture after
+  // the PostgreSQL acceptance. Standalone historical reproductions still apply
+  // the installed fencing migration before seeding synthetic orders.
   assert.equal(psql(['-c', 'select current_database()']), 'pos_ecom_cloud_browser');
-  execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f',
-    resolve(root, 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql')], {
-    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
-  });
+  candidateFenceInstalled = psql(['-c',
+    "select to_regclass('private.pos_ecom_conversion_cancel_tx_v1') is not null"]) === 't';
+  if (!candidateFenceInstalled) {
+    execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f',
+      resolve(root, 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql')], {
+      encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+    });
+  }
 }
 execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', fixtureSql], {
   encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
@@ -54,7 +60,10 @@ const storeInboxFunctionMigration = resolve(root,
   'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql');
 const storeInboxGrantMigration = resolve(root,
   'supabase/migrations/20260910212349_ecommerce_phase3_admin_inbox_anon_rpc_grants_r1.sql');
-for (const migration of [storeInboxFunctionMigration, storeInboxGrantMigration]) {
+const storeInboxMigrations = candidateFenceInstalled
+  ? [storeInboxGrantMigration]
+  : [storeInboxFunctionMigration, storeInboxGrantMigration];
+for (const migration of storeInboxMigrations) {
   execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', migration], {
     encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
   });
@@ -107,7 +116,7 @@ const storeInboxSqlContract = JSON.parse(psql(['-c', `select jsonb_build_object(
     where p.oid = 'private.ecommerce_orders_error_v1(text,text,jsonb)'::regprocedure))::text` ]));
 assert.deepEqual(storeInboxSqlContract, {
   adminListOrders: {
-    sourceHash: '4ad9f533fbb0f501d76786a3b3551582',
+    sourceHash: candidateFenceInstalled ? '0d53d41a0545d3f4ef68c21acc5e6b7f' : '4ad9f533fbb0f501d76786a3b3551582',
     owner: 'postgres',
     securityDefiner: true,
     emptySearchPath: true,
@@ -128,7 +137,12 @@ assert.deepEqual(storeInboxSqlContract, {
   markOrderSeenAuthorizationSourceHash: 'c4523685ca44ee2e0e7279e947e4e272',
   markOrderSeenBroadcastSourceHash: 'd8a47b0b4f22f0667dc55719580f8570',
   markOrderSeenErrorSourceHash: 'e2db799600a4941dc6b0aee8316ebd3c'
-}, 'Store inbox and its authorization dependencies must match effective Production SQL');
+}, 'Store inbox implementation and authorization metadata must match the effective fixture revision');
+if (candidateFenceInstalled) {
+  assert.equal(psql(['-c', `select position('private.pos_ecom_order_financial_snapshot_v1' in prosrc)>0
+    from pg_proc where oid='public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer)'::regprocedure`]),
+  't', 'Candidate inbox must project the durable financial snapshot');
+}
 
 if (cloudAuthorityOnly) {
   psql(['-c', `begin;
@@ -172,6 +186,8 @@ const rpcSql = (name, args) => {
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_generation)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)},${jsonb(args.p_request)},${jsonb(args.p_sync_contract)})::text`;
     case 'ecommerce_resolve_pos_cloud_sale_v1':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_claim_token)},${uuid(args.p_generation)},${sqlQuote(args.p_financial_key)},${sqlQuote(args.p_request_hash)})::text`;
+    case 'ecommerce_reconcile_pos_financial_sale_v1':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
     case 'ecommerce_admin_claim_pos_draft':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_request_key)})::text`;
     case 'ecommerce_admin_confirm_pos_draft':
@@ -237,7 +253,7 @@ const safeRpcCall = (name, args) => ({
   saleId: args.p_request?.sale?.id || args.p_sale_id || null,
   ecommerceOrderId: args.p_request?.sale?.ecommerce_order_id || args.p_request?.sale?.metadata?.ecommerceOrderId || null
 });
-const sensitiveEvidenceKeys = /(?:token|secret|password|credential|authorization|fingerprint|cookie|licensekey|sessionid)/i;
+const sensitiveEvidenceKeys = /(?:token|secret|password|credential|authorization|fingerprint|cookie|license(?:key|id|identity)?|session(?:id|token)?|financialkey|requesthash|requestdigest|idempotencykey|conversionkey|claim(?:token|identity)|generation|device(?:identity|id|ref)|actor(?:key|id)|proof)/i;
 const fixtureCredentials = ['lab-admin-session', 'lab-device-token-a', 'lab-license-a'];
 const sanitizeEvidenceValue = (value) => {
   if (Array.isArray(value)) return value.map(sanitizeEvidenceValue);
@@ -403,6 +419,15 @@ server = createServer(async (request, response) => {
       for await (const chunk of request) body += chunk;
       const { name, args = {}, actorKey } = JSON.parse(body || '{}');
       const call = { ...safeRpcCall(name, args), actorKey };
+      if (name === 'ecommerce_complete_pos_conversion') {
+        call.requestMatches = JSON.parse(psql(['-c', `select jsonb_build_object(
+          'claimMatch',o.pos_claim_token=${uuid(args.p_claim_token)},
+          'draftMatch',o.pos_draft_id=${sqlQuote(args.p_draft_id)},
+          'attemptMatch',o.pos_conversion_attempt_id=${sqlQuote(args.p_attempt_id)},
+          'saleMatch',o.pos_conversion_sale_id=${sqlQuote(args.p_sale_id)},
+          'keyMatch',o.pos_conversion_key=${sqlQuote(args.p_conversion_key)})::text
+          from public.ecommerce_orders o where o.id=${uuid(args.p_order_id)}` ]));
+      }
       rpcCalls.push(call);
       if (actorKey !== 'admin:00000000-0000-0000-0000-0000000000aa') {
         return writeJson(response, { error: { code: 'QA_ACTOR_CREDENTIAL_MISMATCH', message: 'Synthetic fixture actor mismatch.' } });
@@ -876,6 +901,19 @@ try {
       assert.equal(restoredReviewRead.response?.protected, true);
       assert.equal(restoredReviewRead.response?.generation, historicalAfterProtection.generation);
 
+      await page.setViewportSize({ width: 905, height: 428 });
+      const protectedReviewViewport = await page.evaluate(() => ({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        documentWidth: document.documentElement.scrollWidth,
+        bodyWidth: document.body.scrollWidth
+      }));
+      assert.deepEqual([protectedReviewViewport.width, protectedReviewViewport.height], [905, 428]);
+      assert.ok(protectedReviewViewport.documentWidth <= protectedReviewViewport.width,
+        `protected POS review overflows the 905x428 viewport: ${JSON.stringify(protectedReviewViewport)}`);
+      evidence.steps.push({ name: 'Protected review at 905x428 desktop viewport',
+        status: 'PASS', viewport: protectedReviewViewport });
+
       const reviewedOrders = await readUiEvidence();
       const independentPlaceholders = reviewedOrders.activeOrders.filter(order => (
         order.isEmptyPlaceholder && order.ecommerceOrderId == null
@@ -896,6 +934,17 @@ try {
       assert.ok(cartAfterProtection.activeOrders.some(order => (
         order.id === cartAfterProtection.activeOrder.id && order.isEmptyPlaceholder
       )));
+      const commercialCartViewport = await page.evaluate(() => ({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        documentWidth: document.documentElement.scrollWidth,
+        bodyWidth: document.body.scrollWidth
+      }));
+      assert.ok(commercialCartViewport.documentWidth <= commercialCartViewport.width,
+        `commercial POS cart overflows the 905x428 viewport: ${JSON.stringify(commercialCartViewport)}`);
+      evidence.steps.push({ name: 'Commercial POS cart at 905x428 desktop viewport',
+        status: 'PASS', viewport: commercialCartViewport });
+      await page.setViewportSize({ width: 1440, height: 1100 });
       const startingProduct = JSON.parse(psql(['-c', `select jsonb_build_object(
         'stock',stock,'committed',committed_stock)
         from public.pos_products where license_id='00000000-0000-0000-0000-000000000001'
@@ -1353,6 +1402,8 @@ try {
   assert.equal(cancelled.activeOrder.expectedTotal, 10);
   assert.equal(callsFor('pos_execute_financial_operation_v1').length, firstWriterCount);
   assert.equal(callsFor('ecommerce_cancel_pos_conversion').length, firstConversionCancelCount + 1);
+  assert.equal(callsFor('ecommerce_cancel_pos_conversion').at(-1)?.response?.success, true,
+    JSON.stringify(callsFor('ecommerce_cancel_pos_conversion').at(-1)?.response));
   assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('1')}'`]), 'idle');
   evidence.steps.push({ name: 'stale modal owner is visible and does not confirm or cancel', status: 'PASS', owner: beforeCancel.activeOrder,
     staleTarget: 'loy-r3-stale-target', staleMessage: staleVisibleMessage,
@@ -1446,11 +1497,187 @@ try {
   await page.getByRole('button', { name: 'Confirmar Pago' }).click();
   await page.locator('#payment-modal').waitFor({ state: 'detached', timeout: 20000 });
   await waitFor(() => Promise.resolve(callsFor('pos_execute_financial_operation_v1').length === preSaleWriterCount + 1), 'one FIN01 legacy dispatch');
-  await waitFor(() => psql(['-c', `select (
+  try {
+    await waitFor(() => psql(['-c', `select (
     (select status = 'consumed' from public.ecommerce_order_inventory_reservations where order_id='${saleOrderId}')
     and (select status = 'converted_to_sale' and pos_conversion_status = 'completed' from public.ecommerce_orders where id='${saleOrderId}')
     and (select committed_stock = 0 from public.pos_products where id='loy-r3-product-reload')
   )`]) === 't', 'durable conversion finalization');
+  } catch (error) {
+    const diagnostics = JSON.parse(psql(['-c', `with auth_context as (
+      select private.ecommerce_pos_draft_authorize_v1(
+        'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
+        'ecommerce_complete_pos_conversion'
+      ) as auth
+    ) select jsonb_build_object(
+      'auth', jsonb_build_object('success',auth_context.auth->>'success',
+        'actorAuthenticated',nullif(auth_context.auth->>'actor_key','') is not null,
+        'deviceAuthenticated',nullif(auth_context.auth->>'device_id','') is not null,
+        'tenantBound',auth_context.auth->>'license_id'='00000000-0000-0000-0000-000000000001'),
+      'order', jsonb_build_object('status',o.status,'fulfillmentStatus',o.fulfillment_status,
+        'draftStatus',o.pos_draft_status,'draftMatches',o.pos_draft_id='ecom-'||o.id::text,
+        'conversionStatus',o.pos_conversion_status,'conversionActorMatches',o.pos_conversion_actor_ref=auth_context.auth->>'device_id',
+        'claimActorMatches',o.pos_claim_actor_ref=auth_context.auth->>'device_id','attemptPresent',o.pos_conversion_attempt_id is not null,
+        'saleMatches',o.pos_conversion_sale_id='ecom-'||o.id::text,'conversionKeyMatches',o.pos_conversion_key='ecommerce:'||o.id::text,
+        'reviewGenerationPresent',o.pos_financial_review_generation is not null,
+        'reviewPresent',o.pos_financial_review is not null,
+        'convertedSaleId',o.converted_sale_id,'reservationStatus',o.stock_reservation_status,
+        'reservationPhase',o.stock_reservation_phase,
+        'holdUnexpired',o.fulfillment_hold_expires_at>now()),
+      'reservationRows',(select count(*) from public.ecommerce_order_inventory_reservations r
+        where r.license_id=o.license_id and r.order_id=o.id and r.status='reserved'),
+      'existingSaleProof',jsonb_build_object(
+        'present',private.pos_ecom_existing_sale_proof_v1(o) is not null,
+        'kind',private.pos_ecom_existing_sale_proof_v1(o)->>'kind',
+        'saleIdentityMatches',private.pos_ecom_existing_sale_proof_v1(o)->>'saleId'=o.pos_conversion_sale_id,
+        'operationIdPresent',nullif(private.pos_ecom_existing_sale_proof_v1(o)->>'operationId','') is not null,
+        'originalFolioPresent',nullif(private.pos_ecom_existing_sale_proof_v1(o)->>'folio','') is not null),
+      'completionAllowed',private.pos_ecom_legacy_sale_completion_allowed_v1(o,auth_context.auth,
+        o.pos_claim_token,o.pos_draft_id,o.pos_conversion_attempt_id,o.pos_conversion_sale_id,o.pos_conversion_key),
+      'completionFunctionMarkerPresent',strpos(pg_get_functiondef(
+        'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure),
+        'insert into private.pos_ecom_legacy_sale_completion_tx_v1')>0,
+      'completionMarkerBeforeOrderUpdate',strpos(pg_get_functiondef(
+        'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure),
+        'insert into private.pos_ecom_legacy_sale_completion_tx_v1')<strpos(pg_get_functiondef(
+        'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure),
+        'update public.ecommerce_orders'),
+      'completionMarkerCleanupPresent',strpos(pg_get_functiondef(
+        'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure),
+        'delete from private.pos_ecom_legacy_sale_completion_tx_v1')>0
+    )::text from public.ecommerce_orders o cross join auth_context where o.id='${saleOrderId}'` ]));
+    const projectionDiagnostics = JSON.parse(psql(['-c', `begin;
+      create temporary table pos_ecom_completion_projection_probe(
+        initial_projection_valid boolean,nested_projection_valid boolean);
+      with auth_context as (
+        select private.ecommerce_pos_draft_authorize_v1(
+          'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
+          'ecommerce_complete_pos_conversion') as auth
+      ), order_context as (
+        select o,auth_context.auth as auth,private.pos_ecom_existing_sale_proof_v1(o) as proof
+          from public.ecommerce_orders o cross join auth_context where o.id='${saleOrderId}'
+      )
+      insert into private.pos_ecom_legacy_sale_completion_tx_v1(
+        transaction_id,license_id,order_id,sale_id,operation_id,claim_token,conversion_key,
+        attempt_id,actor_key,device_id)
+        select pg_current_xact_id(),(o).license_id,(o).id,(o).pos_conversion_sale_id,
+          (proof->>'operationId')::uuid,(o).pos_claim_token,(o).pos_conversion_key,
+          (o).pos_conversion_attempt_id,auth->>'actor_key',(auth->>'device_id')::uuid
+          from order_context;
+      with order_context as (
+        select o from public.ecommerce_orders o where o.id='${saleOrderId}'
+      )
+      insert into pg_temp.pos_ecom_completion_projection_probe(initial_projection_valid)
+      select private.pos_ecom_legacy_completion_projection_valid_v1(
+        oc.o,jsonb_populate_record(oc.o,to_jsonb(oc.o)||jsonb_build_object(
+          'status','converted_to_sale','converted_sale_id',(oc.o).pos_conversion_sale_id,
+          'converted_at',now(),'pos_conversion_status','completed',
+          'pos_visibility_status','archived','updated_at',now())))
+        from order_context oc;
+      update public.ecommerce_order_inventory_reservations r
+         set status='consumed',consumed_at=now(),updated_at=now(),
+             metadata=r.metadata||jsonb_build_object('finalizationKey',
+               'ecommerce:consume:'||(select o.pos_conversion_sale_id from public.ecommerce_orders o where o.id='${saleOrderId}')||':'||r.id::text)
+       where r.order_id='${saleOrderId}' and r.status='reserved';
+      insert into public.ecommerce_order_inventory_reservation_events(
+        reservation_id,order_id,portal_id,license_id,transition,idempotency_key,payload)
+      select r.id,r.order_id,r.portal_id,r.license_id,'consumed',
+        'ecommerce:consume:'||o.pos_conversion_sale_id||':'||r.id::text,'{}'::jsonb
+        from public.ecommerce_order_inventory_reservations r
+        join public.ecommerce_orders o on o.id=r.order_id and o.license_id=r.license_id
+       where r.order_id='${saleOrderId}' and r.status='consumed'
+         and r.metadata->>'finalizationKey'='ecommerce:consume:'||o.pos_conversion_sale_id||':'||r.id::text;
+      with order_context as (
+        select o,jsonb_populate_record(o,to_jsonb(o)||jsonb_build_object(
+          'status','converted_to_sale','converted_sale_id',o.pos_conversion_sale_id,
+          'converted_at',now(),'pos_conversion_status','completed',
+          'pos_visibility_status','archived','updated_at',now())) as converted
+          from public.ecommerce_orders o where o.id='${saleOrderId}'
+      )
+      update pg_temp.pos_ecom_completion_projection_probe p
+         set nested_projection_valid=private.pos_ecom_legacy_completion_projection_valid_v1(
+           oc.converted,jsonb_populate_record(oc.converted,to_jsonb(oc.converted)||jsonb_build_object(
+             'stock_reservation_status','consumed','stock_reservation_expires_at',null,
+             'stock_reservation_phase',null,'fulfillment_hold_expires_at',null,'updated_at',now())))
+        from order_context oc;
+      select jsonb_build_object(
+        'initialProjectionValid',initial_projection_valid,
+        'reservationProjectionValid',nested_projection_valid,
+        'consumedReservations',(select count(*) from public.ecommerce_order_inventory_reservations r
+          where r.order_id='${saleOrderId}' and r.status='consumed'),
+        'consumedEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events e
+          where e.order_id='${saleOrderId}' and e.transition='consumed'))::text
+        from pg_temp.pos_ecom_completion_projection_probe;
+      rollback;` ]));
+    diagnostics.projectionDiagnostics = projectionDiagnostics;
+    const transactionDiagnostics = JSON.parse(psql(['-c', `begin;
+      create temporary table pos_ecom_completion_update_probe(
+        succeeded boolean,sqlstate text,context text);
+      with auth_context as (
+        select private.ecommerce_pos_draft_authorize_v1(
+          'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
+          'ecommerce_complete_pos_conversion') as auth
+      ), order_context as (
+        select o,auth_context.auth as auth,private.pos_ecom_existing_sale_proof_v1(o) as proof
+          from public.ecommerce_orders o cross join auth_context where o.id='${saleOrderId}'
+      )
+      insert into private.pos_ecom_legacy_sale_completion_tx_v1(
+        transaction_id,license_id,order_id,sale_id,operation_id,claim_token,conversion_key,
+        attempt_id,actor_key,device_id)
+      select pg_current_xact_id(),(o).license_id,(o).id,(o).pos_conversion_sale_id,
+        (proof->>'operationId')::uuid,(o).pos_claim_token,(o).pos_conversion_key,
+        (o).pos_conversion_attempt_id,auth->>'actor_key',(auth->>'device_id')::uuid
+        from order_context;
+      do $probe$
+      declare
+        v_order public.ecommerce_orders%rowtype;
+        v_auth jsonb;
+        v_sqlstate text;
+        v_context text;
+      begin
+        v_auth:=private.ecommerce_pos_draft_authorize_v1(
+          'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
+          'ecommerce_complete_pos_conversion');
+        select o.* into v_order from public.ecommerce_orders o
+         where o.id='${saleOrderId}' for update;
+        begin
+          update public.ecommerce_orders
+             set status='converted_to_sale',converted_sale_id=v_order.pos_conversion_sale_id,
+                 converted_at=now(),pos_conversion_status='completed',
+                 pos_visibility_status='archived',updated_at=now()
+           where id=v_order.id;
+          insert into public.ecommerce_order_events(
+            order_id,portal_id,license_id,event_type,actor_type,actor_ref,message,payload)
+          values(v_order.id,v_order.portal_id,v_order.license_id,'order_converted_to_pos_sale',
+            v_auth->>'actor_type',coalesce(nullif(v_auth->>'staff_user_id',''),v_auth->>'device_id'),
+            'Venta existente convertida desde el fixture de diagnóstico.',
+            jsonb_build_object('saleId',v_order.pos_conversion_sale_id,
+              'conversionKey',v_order.pos_conversion_key,'deviceRole',v_auth->>'device_role',
+              'actorLabel',v_auth->>'actor_label'));
+          perform private.broadcast_ecommerce_order_change_v1(
+            v_order.license_id,v_order.id,'converted_to_sale','order_converted_to_pos_sale');
+          insert into pg_temp.pos_ecom_completion_update_probe(succeeded) values(true);
+        exception when others then
+          get stacked diagnostics v_sqlstate=returned_sqlstate,v_context=pg_exception_context;
+          insert into pg_temp.pos_ecom_completion_update_probe(succeeded,sqlstate,context)
+          values(false,v_sqlstate,left(split_part(v_context,E'\\nSQL statement:',1),800));
+        end;
+      end
+      $probe$;
+      select jsonb_build_object('directProjectionEffectsSucceeded',succeeded,
+        'sqlstate',sqlstate,'context',context)::text
+        from pg_temp.pos_ecom_completion_update_probe;
+      rollback;` ]));
+    diagnostics.transactionDiagnostics = transactionDiagnostics;
+    const completionRpc = callsFor('ecommerce_complete_pos_conversion').at(-1);
+    diagnostics.completionRpc = {
+      responseCode: completionRpc?.response?.code || null,
+      sqlDispatched: completionRpc?.sqlDispatched === true,
+      requestMatches: completionRpc?.requestMatches || null
+    };
+    evidence.steps.push({ name: 'legacy live conversion guard diagnostics', status: 'FAIL', diagnostics });
+    throw new Error(`${error.message}; diagnostics=${JSON.stringify(diagnostics)}`);
+  }
   const saleEvidence = JSON.parse(psql(['-c', `select jsonb_build_object(
     'sales',(select count(*) from public.pos_sales where license_id='00000000-0000-0000-0000-000000000001' and id='ecom-${saleOrderId}'),
     'payments',(select count(*) from public.pos_sale_payments where license_id='00000000-0000-0000-0000-000000000001' and sale_id='ecom-${saleOrderId}'),
@@ -1661,7 +1888,7 @@ try {
   await page.goto(`${origin}/pedidos-online`);
   await page.getByRole('button', { name: /Abrir .* de LOY R3 pending/ }).click();
   await page.getByRole('dialog').waitFor({ state: 'visible' });
-  const verifyFinancialState = page.getByRole('button', { name: 'Verificar estado financiero' });
+  const verifyFinancialState = page.getByRole('button', { name: 'Consultar intento local' });
   await verifyFinancialState.waitFor({ state: 'visible' });
   const detailWriterCount = callsFor('pos_execute_financial_operation_v1').length;
   const detailConversionBeginCount = callsFor('ecommerce_begin_pos_conversion').length;

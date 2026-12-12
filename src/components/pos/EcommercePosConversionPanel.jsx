@@ -10,6 +10,7 @@ import {
   XCircle
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { ADMIN_ROUTE_PATHS } from '../../router/adminRoutePaths';
 import { getEcommerceCheckoutInitiation } from '../../hooks/pos/ecommerceCheckoutInitiationSingleFlight';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, preferredCommercialOrderId } from '../../services/financial/checkoutAttemptRecovery';
@@ -804,7 +805,7 @@ export default function EcommercePosConversionPanel({
       showMessageModal('No hay espacio para otra orden comercial. Termina la orden activa sin modificar esta revisión protegida.', null, { type: 'warning' });
       return;
     }
-    navigate('/pos');
+    navigate(ADMIN_ROUTE_PATHS.pos);
   };
 
   const handleReleaseDraft = async () => {

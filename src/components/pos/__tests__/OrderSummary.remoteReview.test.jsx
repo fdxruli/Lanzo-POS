@@ -62,6 +62,23 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('remote table review closure', () => {
+  it('keeps an ordinary open commercial cart in the normal checkout state', () => {
+    const order = {
+      id: 'commercial-cart-1', isSaved: false,
+      items: [{ id: 'product-1', name: 'Producto', price: 20, quantity: 1 }]
+    };
+    mocks.state = {
+      ...mocks.state, currentOrderId: order.id,
+      activeOrders: new Map([[order.id, order]])
+    };
+
+    render(<OrderSummary {...props} />);
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.queryByText('Pedido protegido')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cobrar' })).toBeEnabled();
+  });
+
   it('allows checkout without exposing actions that mutate a read-only cloud review', () => {
     render(<OrderSummary {...props} />);
     expect(screen.getByText(/Vista sincronizada de solo lectura/)).toBeInTheDocument();
@@ -243,6 +260,7 @@ describe('remote table review closure', () => {
 
     render(<OrderSummary {...props} />);
     expect(await screen.findByText('Cliente Cliente de prueba')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Resultado incierto; el pedido sigue bloqueado');
     expect(screen.getByText(/Motivo libre/)).toBeInTheDocument();
     expect(screen.getByText('Total protegido')).toHaveTextContent('$90');
     expect(screen.getByText('attempt-ref')).toBeInTheDocument();
@@ -252,7 +270,7 @@ describe('remote table review closure', () => {
   });
 
   it.each([['desktop', false], ['mobile', true]])(
-    'keeps checkout verification visible for an empty protected order on %s',
+    'keeps pending checkout confirmation visible for an empty order on %s',
     (_viewport, isMobileModal) => {
       const protectedOrder = {
         id: 'protected-order-1',
@@ -273,7 +291,7 @@ describe('remote table review closure', () => {
 
       render(<OrderSummary {...props} isMobileModal={isMobileModal} onOpenPayment={onOpenPayment} />);
 
-      expect(screen.getByRole('status')).toHaveTextContent('Pedido protegido');
+      expect(screen.getByRole('status')).toHaveTextContent('Confirmando el cobro');
       expect(screen.getByText('financial-intent-reference-1')).toBeInTheDocument();
       expect(screen.getByText(/Las partidas no están disponibles en esta vista local/)).toBeInTheDocument();
       expect(screen.queryByText('Total')).not.toBeInTheDocument();
@@ -281,4 +299,43 @@ describe('remote table review closure', () => {
       expect(onOpenPayment).toHaveBeenCalledOnce();
     }
   );
+
+  it('shows a durable historical review as parked instead of an active checkout', () => {
+    const protectedOrder = {
+      id: 'ecom-historical-order',
+      origin: 'ecommerce',
+      ecommerceOrderId: 'historical-order',
+      ecommerceLicenseIdentity: 'license-a',
+      ecommerceFinancialReviewGeneration: 'review-generation-1',
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1,
+        kind: 'historical_protection',
+        orderId: 'ecom-historical-order',
+        ecommerceOrderId: 'historical-order',
+        licenseIdentity: 'license-a',
+        generation: 'review-generation-1',
+        state: 'review_protected',
+        financialMode: 'unknown',
+        terminalResolution: null,
+        protectedAt: '2026-12-11T12:00:00.000Z',
+        protectedByActorKey: 'admin:device-a',
+        protectedByDeviceRef: 'device-a'
+      },
+      isLockedForCheckout: true,
+      items: []
+    };
+    mocks.state = {
+      ...mocks.state,
+      currentOrderId: protectedOrder.id,
+      activeOrders: new Map([[protectedOrder.id, protectedOrder]])
+    };
+
+    render(<OrderSummary {...props} />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Revisión financiera protegida');
+    expect(screen.getByRole('status')).toHaveTextContent('No agregues productos ni inicies otro cobro');
+    expect(screen.getByRole('button', { name: 'Verificar estado del cobro' })).toBeInTheDocument();
+    expect(screen.queryByText('Confirmando el cobro')).not.toBeInTheDocument();
+  });
 });

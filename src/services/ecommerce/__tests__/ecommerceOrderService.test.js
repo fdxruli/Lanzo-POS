@@ -66,6 +66,37 @@ beforeEach(() => {
 });
 
 describe('ecommerceOrderService', () => {
+  it('normalizes the financial inbox contract without exposing credentials or proof material', () => {
+    const result = ecommerceOrderServiceInternals.normalizeFinancialStatus({
+      claimState: 'expired', reservationState: 'expired',
+      financialState: 'sale_confirmed_pending_reconciliation',
+      reconciliationAuthorized: true, operationState: 'completed', operationResolved: true,
+      saleId: 'ecom-order-1', saleFolio: 'V-000066', salePaymentStatus: 'paid',
+      saleTotal: '25.00', evidenceAt: '2026-12-11T12:00:00.000Z',
+      financialKey: 'private-financial-key', requestHash: 'private-request-hash',
+      claimToken: 'private-claim-token', securityToken: 'private-device-token',
+      review: {
+        state: 'review_protected', financialMode: 'unknown', generation: 'review-generation-1',
+        orderId: '11111111-1111-4111-8111-111111111111',
+        ecommerceOrderId: '11111111-1111-4111-8111-111111111111',
+        protectedAt: '2026-12-11T12:00:00.000Z',
+        financialKey: 'private-financial-key', requestHash: 'private-request-hash',
+        terminalResolution: { proof: 'private-proof' }
+      }
+    });
+
+    expect(result).toMatchObject({
+      claimState: 'expired', reservationState: 'expired',
+      financialState: 'sale_confirmed_pending_reconciliation',
+      reconciliationAuthorized: true, operationState: 'completed', operationResolved: true,
+      saleId: 'ecom-order-1', saleFolio: 'V-000066', salePaymentStatus: 'paid', saleTotal: 25
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private-financial-key|private-request-hash|private-claim-token|private-device-token|private-proof/);
+    expect(result.review).not.toHaveProperty('financialKey');
+    expect(result.review).not.toHaveProperty('requestHash');
+    expect(result.review.terminalResolution).toBeNull();
+  });
+
   it('retries a temporary list network failure once and recovers without a final error log', async () => {
     mocks.rpc
       .mockResolvedValueOnce({ data: null, error: { message: 'TypeError: Failed to fetch', code: null } })

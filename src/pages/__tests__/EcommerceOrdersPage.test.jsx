@@ -20,6 +20,9 @@ const store = vi.hoisted(() => ({
   claimRemoteDraft: vi.fn(),
   confirmRemoteDraft: vi.fn(),
   protectHistoricalReview: vi.fn(),
+  restoreHistoricalReview: vi.fn(),
+  reconcileFinancialSale: vi.fn(),
+  inspectFinancialState: vi.fn(),
   queryCatalogProduct: vi.fn(),
   catalogRuntime: { ready: true, runtime: { opaqueId: 'tenant-a', databaseName: 'db-a', generation: 1 } },
   posCatalogItems: [],
@@ -41,7 +44,13 @@ vi.mock('../../services/ecommerce/ecommercePosDraftService', () => ({
 }));
 
 vi.mock('../../services/ecommerce/ecommerceHistoricalReviewProtection', () => ({
-  protectHistoricalEcommerceFinancialReview: store.protectHistoricalReview
+  protectHistoricalEcommerceFinancialReview: store.protectHistoricalReview,
+  restoreProtectedEcommerceFinancialReview: store.restoreHistoricalReview
+}));
+
+vi.mock('../../services/ecommerce/ecommercePosConversionService', () => ({
+  inspectEcommercePosOrderFinancialState: store.inspectFinancialState,
+  reconcileEcommercePosFinancialSaleRemote: store.reconcileFinancialSale
 }));
 
 vi.mock('../../services/ecommerce/ecommerceOrderService', () => ({
@@ -74,7 +83,7 @@ vi.mock('../../services/utils', () => ({
 }));
 
 vi.mock('../../components/ecommerce/orders/EcommerceFulfillmentPanel', () => ({
-  default: ({ onTerminalSuccess } = {}) => {
+  default: ({ onTerminalSuccess, financiallyBlocked = false, financialBlockMessage = '' } = {}) => {
     const order = store.state?.selectedEcommerceOrder;
     const fulfillment = order?.fulfillment || {};
     const isCompletionStage = (
@@ -84,7 +93,9 @@ vi.mock('../../components/ecommerce/orders/EcommerceFulfillmentPanel', () => ({
     const paymentRegistered = Boolean(fulfillment.paymentRegistered || order?.payment?.status === 'paid');
     return (
       <section data-testid="embedded-fulfillment-panel">
-        <button type="button">Marcar como listo</button>
+        {financiallyBlocked
+          ? <p role="status">{financialBlockMessage}</p>
+          : <button type="button">Marcar como listo</button>}
         {isCompletionStage && paymentRegistered && (
           <button type="button" onClick={() => onTerminalSuccess?.('completed', order)}>
             Completar pedido
@@ -190,6 +201,7 @@ const renderPreparationFlow = () => render(
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 beforeEach(() => {
@@ -205,7 +217,14 @@ beforeEach(() => {
   store.claimRemoteDraft.mockReset();
   store.confirmRemoteDraft.mockReset();
   store.protectHistoricalReview.mockReset();
+  store.restoreHistoricalReview.mockReset();
+  store.reconcileFinancialSale.mockReset();
   store.protectHistoricalReview.mockResolvedValue({ success: true, generation: 'review-generation-1' });
+  store.restoreHistoricalReview.mockResolvedValue({ success: true });
+  store.reconcileFinancialSale.mockResolvedValue({
+    success: true, orderId, conversionStatus: 'completed',
+    convertedSaleId: `ecom-${orderId}`, saleFolio: 'V-000066'
+  });
   store.queryCatalogProduct.mockReset();
   store.catalogRuntime = { ready: true, runtime: { opaqueId: 'tenant-a', databaseName: 'db-a', generation: 1 } };
   store.posCatalogItems = [];
@@ -362,6 +381,151 @@ describe('EcommerceOrdersPage', () => {
     renderPage();
 
     expect(screen.queryByRole('button', { name: 'Proteger revisión y continuar vendiendo' })).not.toBeInTheDocument();
+  });
+
+  it('keeps a durable protected review in the inbox and hides incompatible actions', () => {
+    const order = selectedOrder(orderId, 'accepted');
+    order.posDraft = {
+      status: 'prepared', draftId: `ecom-${orderId}`,
+      expiresAt: '2020-01-01T00:00:00.000Z', isClaimedByCurrentActor: false
+    };
+    order.stockReservation = { status: 'expired', phase: 'fulfillment' };
+    order.financialStatus = {
+      claimState: 'expired', reservationState: 'expired', financialState: 'review_protected',
+      reviewProtected: true, reviewGeneration: 'review-generation-1',
+      review: {
+        orderId, ecommerceOrderId: orderId, generation: 'review-generation-1',
+        state: 'review_protected', financialMode: 'unknown', dispatchAuthorized: false,
+        terminalResolutionAuthorized: false
+      }
+    };
+    const listRow = {
+      ...baseState().ecommerceOrders[0],
+      status: 'accepted', stockReservationStatus: 'expired',
+      financialStatus: order.financialStatus
+    };
+    store.state = {
+      ...baseState(), ecommerceOrders: [listRow], selectedEcommerceOrder: order
+    };
+
+    renderPage();
+
+    expect(screen.getByRole('dialog')).toHaveTextContent('Revisión financiera protegida');
+    expect(screen.getByText(/no revalidar mientras se revisa la venta/i)).toBeInTheDocument();
+    expect(screen.getByText('Claim POS')).toBeInTheDocument();
+    expect(screen.getByText('Vencido')).toBeInTheDocument();
+    expect(screen.getByText('Vencida')).toBeInTheDocument();
+    expect(screen.getAllByText('Reserva de inventario')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Restaurar revisión en esta terminal' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Revalidar stock y reservar nuevamente' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Proteger revisión y continuar vendiendo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Liberar borrador' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Marcar como listo' })).not.toBeInTheDocument();
+  });
+
+  it('shows a paid FIN01 sale separately from pending commercial payment and offers only authorized reconciliation', async () => {
+    const order = selectedOrder(orderId, 'accepted');
+    order.posDraft = {
+      status: 'prepared', draftId: `ecom-${orderId}`,
+      expiresAt: '2020-01-01T00:00:00.000Z', isClaimedByCurrentActor: false
+    };
+    order.posConversion = { status: 'reserved', convertedSaleId: null };
+    order.stockReservation = { status: 'expired', phase: 'fulfillment' };
+    order.financialStatus = {
+      claimState: 'expired', reservationState: 'expired',
+      financialState: 'sale_confirmed_pending_reconciliation',
+      reconciliationAuthorized: true, operationState: 'completed', operationResolved: true,
+      saleId: `ecom-${orderId}`, saleFolio: 'V-000066', salePaymentStatus: 'paid', saleTotal: 25,
+      evidenceAt: '2026-12-11T12:00:00.000Z'
+    };
+    const listRow = {
+      ...baseState().ecommerceOrders[0], status: 'accepted', stockReservationStatus: 'expired',
+      financialStatus: order.financialStatus
+    };
+    store.state = {
+      ...baseState(), ecommerceOrders: [listRow], selectedEcommerceOrder: order
+    };
+
+    renderPage();
+
+    expect(screen.getByRole('dialog')).toHaveTextContent('Venta confirmada · conciliar · V-000066');
+    expect(screen.getByText('Pago comercial del pedido').parentElement).toHaveTextContent('Pendiente al entregar');
+    expect(screen.getByText('Pago de la venta POS').parentElement).toHaveTextContent('Pagado');
+    expect(screen.getByText('Folio financiero original').parentElement).toHaveTextContent('V-000066');
+    expect(screen.getByText(/no vuelvas a cobrar ni revalides/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Revalidar stock y reservar nuevamente' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Proteger revisión y continuar vendiendo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Liberar borrador' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Marcar como listo' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Conciliar venta existente' }));
+    await waitFor(() => expect(store.reconcileFinancialSale).toHaveBeenCalledWith({
+      orderId, licenseDetails: store.state.licenseDetails
+    }));
+    expect(store.showConfirmModal).toHaveBeenCalledWith(
+      expect.stringContaining('no crea una venta, cobra, mueve inventario ni cambia el folio'),
+      expect.objectContaining({ confirmButtonText: 'Conciliar sin volver a cobrar' })
+    );
+  });
+
+  it('labels an earlier local financial query stale when the financial reference changes', async () => {
+    const order = selectedOrder(orderId, 'accepted');
+    order.posDraft = { status: 'prepared', draftId: `ecom-${orderId}` };
+    order.posConversion = { status: 'reserved' };
+    order.financialStatus = {
+      financialState: 'financial_result_unknown',
+      operationState: 'processing',
+      saleId: 'original-financial-reference',
+      reviewGeneration: 'review-generation-1'
+    };
+    store.state = {
+      ...baseState(), selectedEcommerceOrder: order,
+      selectedEcommerceOrderLicenseIdentity: 'license-a',
+      selectedEcommerceOrderActorIdentity: 'actor-a'
+    };
+    store.inspectFinancialState.mockResolvedValue({ outcome: 'indeterminate', message: 'indeterminate' });
+
+    const view = renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar intento local' }));
+    const queryStatus = () => screen.getAllByRole('status').find((element) => (
+      element.textContent.includes('No se pudo confirmar el resultado en esta consulta')
+    ));
+    await waitFor(() => expect(queryStatus()).toBeTruthy());
+    expect(queryStatus()).toHaveTextContent('No se pudo confirmar el resultado en esta consulta');
+    expect(screen.queryByText('indeterminate')).not.toBeInTheDocument();
+
+    store.state = {
+      ...store.state,
+      selectedEcommerceOrder: {
+        ...order,
+        financialStatus: { ...order.financialStatus, saleId: 'new-financial-reference' }
+      }
+    };
+    view.rerender(
+      <MemoryRouter initialEntries={['/pedidos-online']}>
+        <Routes>
+          <Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} />
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(queryStatus()).toHaveTextContent('Consulta anterior; la referencia financiera cambió.');
+    expect(queryStatus()).toHaveTextContent('No se pudo confirmar el resultado en esta consulta');
+  });
+
+  it('keeps the order detail compact at the 905 by 428 operator viewport', () => {
+    window.innerWidth = 905;
+    window.innerHeight = 428;
+    vi.stubGlobal('matchMedia', vi.fn((query) => ({
+      matches: query === '(min-width: 960px)' ? false : false,
+      addEventListener: vi.fn(), removeEventListener: vi.fn()
+    })));
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(orderId, 'accepted') };
+
+    renderPage();
+
+    expect(screen.getByRole('button', { name: /Cliente: Cliente/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: /Artículos y total: 1 artículo/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(window.matchMedia).toHaveBeenCalledWith('(min-width: 960px)');
   });
 
   it('prepares an accepted order from the real store action using the canonical product ID when POS has no catalog page loaded', async () => {

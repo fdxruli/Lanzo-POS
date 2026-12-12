@@ -399,6 +399,13 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
       protectedByDeviceRef: 'device-original', dispatchAuthorized: false,
       terminalResolutionAuthorized: false
     };
+    mocks.getRemoteOrder.mockResolvedValue({
+      success: true,
+      order: {
+        id: order.ecommerceOrderId,
+        financialStatus: { financialState: 'review_protected', review: financialReview }
+      }
+    });
 
     const result = await restoreProtectedEcommerceFinancialReview({ orderId: order.id, financialReview });
 
@@ -426,6 +433,13 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
       protectedByDeviceRef: 'device-original', dispatchAuthorized: false,
       terminalResolutionAuthorized: false
     };
+    mocks.getRemoteOrder.mockResolvedValue({
+      success: true,
+      order: {
+        id: order.ecommerceOrderId,
+        financialStatus: { financialState: 'review_protected', review: financialReview }
+      }
+    });
 
     const result = await restoreProtectedEcommerceFinancialReview({ orderId: order.id, financialReview });
 

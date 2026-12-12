@@ -205,10 +205,10 @@ jobs:
           PGDATABASE: pos_ecom_recovery_fence
           PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
           POS_ECOM_REVIEW_EVIDENCE: ${{ runner.temp }}/checkout-postgres/pos-ecom-review
+          POS_ECOM_CREATE_BROWSER_CLONE: 'true'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pos_ecom_recovery_fence pos_ecom_cloud_browser
           node scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs --isolated-fixture
       - name: Detect pharmacy ecommerce F02 contract changes
         id: pharmacy_ecommerce_f02_contract
@@ -357,6 +357,82 @@ jobs:
           FINANCIAL_QA_PLAYWRIGHT: ${{ runner.temp }}/financial-playwright/node_modules/playwright/index.mjs
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { readFileSync } from 'node:fs';
+
+          const extractFunction = (source, signature, label) => {
+            const start = source.indexOf(signature);
+            assert.ok(start >= 0, `${label} source is missing`);
+            const tail = source.slice(start);
+            const delimiter = tail.match(/\bas (\$\w*\$)/i)?.[1];
+            assert.ok(delimiter, `${label} function delimiter is missing`);
+            const finish = tail.indexOf(`${delimiter};`) + delimiter.length + 1;
+            assert.ok(finish > delimiter.length, `${label} function is incomplete`);
+            return tail.slice(0, finish);
+          };
+
+          // The integrated clone has the order tables and private helpers but
+          // omits this installed public writer. Seed its exact versioned source
+          // and production ACL so the candidate migration can patch the real
+          // writer instead of weakening its source-drift check.
+          const fulfillmentRpcMigration = readFileSync(
+            'supabase/migrations/20260829024753_ecom_order_lifecycle_stabilization_v1.sql', 'utf8');
+          const fulfillmentRpc = extractFunction(fulfillmentRpcMigration,
+            'create or replace function public.ecommerce_admin_update_order_fulfillment(',
+            'Installed fulfillment RPC');
+          const psql = process.env.PSQL_BIN;
+          const database = process.env.PGDATABASE;
+          const runSql = (sql, quiet = false) => execFileSync(psql, [
+            '-d', database, ...(quiet ? ['-qAt'] : []), '-X', '-v', 'ON_ERROR_STOP=1', '-c', sql
+          ], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).trim();
+          runSql(`${fulfillmentRpc}\nrevoke all on function public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text) from public;\ngrant execute on function public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text) to anon,authenticated;\nalter function public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text) owner to postgres;`);
+          assert.equal(runSql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)'::regprocedure", true),
+            '0cdf004598d2be174a6f014dfc1b230f', 'Fulfillment RPC source must match the installed definition');
+
+          // The legacy combined ecommerce fixture also omits the public
+          // stock-revalidation writer. Seed the installed implementation and
+          // its authenticated-only ACL so the candidate's transaction guard
+          // is exercised through the exact RPC used by production.
+          const revalidationMigration = readFileSync(
+            'supabase/migrations/20260910075733_ecommerce_phase3_fulfillment_reservation_hold_r1.sql', 'utf8');
+          const revalidationRpc = extractFunction(revalidationMigration,
+            'create or replace function public.ecommerce_admin_revalidate_order_stock(',
+            'Installed stock-revalidation RPC');
+          runSql(`${revalidationRpc}\nrevoke all on function public.ecommerce_admin_revalidate_order_stock(text,text,text,uuid,text) from public,anon;\ngrant execute on function public.ecommerce_admin_revalidate_order_stock(text,text,text,uuid,text) to authenticated;\nalter function public.ecommerce_admin_revalidate_order_stock(text,text,text,uuid,text) owner to postgres;`);
+          assert.equal(runSql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_revalidate_order_stock(text,text,text,uuid,text)'::regprocedure", true),
+            '6006a327a1d9abdc67388b1e4d208e8b', 'Stock-revalidation RPC source must match the installed definition');
+
+          // The combined clone omits the authorized inbox RPC as well. Seed
+          // its installed source and authenticated-only grant; the candidate
+          // migration still checks the exact source hash before extending its
+          // allowlisted response projection.
+          const inboxMigration = readFileSync(
+            'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql', 'utf8');
+          const inboxRpc = extractFunction(inboxMigration,
+            'create or replace function public.ecommerce_admin_list_orders(',
+            'Installed admin inbox RPC');
+          runSql(`${inboxRpc}\nrevoke all on function public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer) from public,anon;\ngrant execute on function public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer) to authenticated;\nalter function public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer) owner to postgres;`);
+          assert.equal(runSql("select md5(prosrc) from pg_proc where oid='public.ecommerce_admin_list_orders(text,text,text,text,text,integer,integer)'::regprocedure", true),
+            '4ad9f533fbb0f501d76786a3b3551582', 'Admin inbox RPC source must match the installed definition');
+
+          const migration = readFileSync('supabase/migrations/20260713000133_ecom_orders_2_fulfillment_state_machine.sql', 'utf8');
+          const prefix = 'create or replace function private.ecommerce_fulfillment_transition_allowed_v1(';
+          const start = migration.indexOf(prefix);
+          assert.ok(start >= 0, 'Installed fulfillment transition helper source is missing');
+          const tail = migration.slice(start);
+          const delimiter = tail.match(/\bas (\$\w*\$)/i)?.[1];
+          assert.ok(delimiter, 'Installed fulfillment transition helper delimiter is missing');
+          const finish = tail.indexOf(`${delimiter};`) + delimiter.length + 1;
+          assert.ok(finish > delimiter.length, 'Installed fulfillment transition helper is incomplete');
+          const helper = tail.slice(0, finish);
+          runSql(`${helper}\nrevoke all on function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) from public,anon,authenticated,service_role;\nalter function private.ecommerce_fulfillment_transition_allowed_v1(text,text,text) owner to postgres;`);
+          assert.equal(runSql("select md5(prosrc) from pg_proc where oid='private.ecommerce_fulfillment_transition_allowed_v1(text,text,text)'::regprocedure", true),
+            '574d287f60f8bfb98befe06cf17c9e73', 'Fulfillment helper source must match the installed definition');
+          NODE
+          "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261212131414_pos_ecom_reconciliation_guards_v1.sql
           node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           node --input-type=module -e 'import { readFileSync } from "node:fs"; const evidence = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/loy-r4-ecommerce-pos.json`, "utf8")); if (evidence.status !== "PASS") process.exit(1);'
       - name: Verify Shadow admission, compensation and causal replay in PostgreSQL 17
