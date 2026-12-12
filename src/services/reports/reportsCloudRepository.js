@@ -104,6 +104,7 @@ const cachedReportRpc = ({
   ttlMs = CLOUD_REQUEST_TTL.REPORTS,
   cooldownMs = CLOUD_REQUEST_COOLDOWN.REPORTS,
   force = false,
+  discardCachedResponse = false,
   fn
 }) => cloudRequestManager.request({
   rpcName,
@@ -115,6 +116,7 @@ const cachedReportRpc = ({
   ttlMs,
   cooldownMs,
   force,
+  discardCachedResponse,
   tags: buildReportTags(licenseKey, [cloudRequestTags.rpc(rpcName), ...tags]),
   fn
 });
@@ -195,7 +197,7 @@ export const reportsCloudRepository = {
     });
   },
 
-  async getSalesFinalHistory({ licenseKey, status = null, paymentMethod = null, search = null, laboratoryId = null, limit = 100, offset = 0, force = false, requestContextKey = null, ...filters } = {}) {
+  async getSalesFinalHistory({ licenseKey, status = null, paymentMethod = null, search = null, laboratoryId = null, limit = 100, offset = 0, force = false, discardCachedResponse = false, requestContextKey = null, ...filters } = {}) {
     assertSupabase();
     const baseArgs = await buildBaseRpcArgs(licenseKey);
     const params = {
@@ -216,6 +218,7 @@ export const reportsCloudRepository = {
       tags: [CLOUD_REQUEST_TAGS.SALES],
       ttlMs: CLOUD_REQUEST_TTL.MEDIUM,
       force,
+      discardCachedResponse,
       fn: () => callRpc('pos_get_sales_final_history_v2', { ...baseArgs, ...params })
     });
   },

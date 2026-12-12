@@ -8,7 +8,10 @@ import {
   isCloudSalesReportsFinalEnabled,
   isFeatureEnabled
 } from '../sync/syncConstants';
-import { reportsCloudRepository } from './reportsCloudRepository';
+const callCloudReport = async (method, args) => {
+  const { reportsCloudRepository } = await import('./reportsCloudRepository');
+  return reportsCloudRepository[method](args);
+};
 import { reportsLocalRepository } from './reportsLocalRepository';
 import { reportsMapper } from './reportsMapper';
 import { reportsCacheService } from './reportsCacheService';
@@ -173,7 +176,8 @@ export const withCacheFallback = async ({
     const payload = await loader();
     const mapped = mapper(payload, { mode: REPORT_SOURCE_MODES.CLOUD, stale: false });
     if (hasExplicitReportFailure(payload) || mapped?.success === false) {
-      throw new Error('REPORT_RPC_EXPLICITLY_FAILED');
+      const code = payload?.code || payload?.error?.code;
+      throw new Error(typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? code : 'REPORT_RPC_EXPLICITLY_FAILED');
     }
     if (cacheEnabled) {
       await reportsCacheService.saveSnapshot(reportType, filters, mapped, mapped.source, cacheContext);
@@ -460,7 +464,7 @@ export const reportsRepository = {
         cacheEnabled: !strictOfficial,
         allowLocalFallback: !strictOfficial,
         reportMode: mode,
-        loader: () => reportsCloudRepository.getSalesFinalOverview({ licenseKey: mode.licenseKey, ...cloudFilters,
+        loader: () => callCloudReport('getSalesFinalOverview', { licenseKey: mode.licenseKey, ...cloudFilters,
           ...(cacheContextKey ? { requestContextKey: cacheContextKey } : {}) }),
         mapper: mapCloudFinalReport,
         localFallback: () => reportsLocalRepository.getOverviewReport(filters),
@@ -480,7 +484,7 @@ export const reportsRepository = {
       filters: cloudFilters,
       cacheContext,
       reportMode: mode,
-      loader: () => reportsCloudRepository.getOverviewReport({ licenseKey: mode.licenseKey, ...cloudFilters }),
+      loader: () => callCloudReport('getOverviewReport', { licenseKey: mode.licenseKey, ...cloudFilters }),
       mapper: (payload, options = {}) => reportsMapper.normalizeCloudOverviewAsMixed(payload, { stale: Boolean(options.stale) }),
       localFallback: () => reportsLocalRepository.getOverviewReport(filters),
       offlineWarning: DEFAULT_OFFLINE_LOCAL_WARNING,
@@ -490,7 +494,7 @@ export const reportsRepository = {
     });
   },
 
-  async getSalesFinalHistory(filters = {}, { cacheContextKey = null, strictOfficial = false } = {}) {
+  async getSalesFinalHistory(filters = {}, { cacheContextKey = null, strictOfficial = false, discardCachedResponse = false } = {}) {
     const mode = getMode();
     if (strictOfficial && (!mode.cloudSalesFinal || !cacheContextKey)) {
       throw new Error('REPORT_OFFICIAL_CONTEXT_REQUIRED');
@@ -511,7 +515,7 @@ export const reportsRepository = {
       cacheEnabled: Boolean(cacheContextKey) && !strictOfficial,
       allowLocalFallback: false,
       reportMode: mode,
-      loader: () => reportsCloudRepository.getSalesFinalHistory({ licenseKey: mode.licenseKey, ...cloudFilters,
+      loader: () => callCloudReport('getSalesFinalHistory', { licenseKey: mode.licenseKey, ...cloudFilters, discardCachedResponse,
         ...(cacheContextKey ? { requestContextKey: cacheContextKey } : {}) }),
       mapper: mapCloudFinalHistoryReport,
       localFallback: () => buildLocalSalesHistoryFallback(cloudFilters, [localHistoryWarning]),
@@ -535,7 +539,7 @@ export const reportsRepository = {
       reportType: REPORT_TYPES.SALES_PROFIT,
       filters: cloudFilters,
       reportMode: mode,
-      loader: () => reportsCloudRepository.getSalesProfitReport({ licenseKey: mode.licenseKey, ...cloudFilters }),
+      loader: () => callCloudReport('getSalesProfitReport', { licenseKey: mode.licenseKey, ...cloudFilters }),
       mapper: mapCloudFinalReport,
       localFallback: () => buildLocalSalesProfitFallback(cloudFilters, [localProfitWarning]),
       offlineWarning: 'Sin conexión y sin snapshot cloud de utilidad previo. Se muestra detalle local estimado y no oficial.',
@@ -555,7 +559,7 @@ export const reportsRepository = {
       reportType: REPORT_TYPES.CASH,
       filters: cloudFilters,
       reportMode: mode,
-      loader: () => reportsCloudRepository.getCashReport({ licenseKey: mode.licenseKey, ...cloudFilters }),
+      loader: () => callCloudReport('getCashReport', { licenseKey: mode.licenseKey, ...cloudFilters }),
       mapper: mapCloudReport,
       localFallback: () => reportsLocalRepository.getCashReport(filters),
       offlineWarning: 'Sin conexion y sin snapshot cloud de caja previo. Se muestra caja local de este dispositivo.',
@@ -575,7 +579,7 @@ export const reportsRepository = {
       reportType: REPORT_TYPES.CUSTOMER_CREDIT,
       filters: cloudFilters,
       reportMode: mode,
-      loader: () => reportsCloudRepository.getCustomerCreditReport({ licenseKey: mode.licenseKey, ...cloudFilters }),
+      loader: () => callCloudReport('getCustomerCreditReport', { licenseKey: mode.licenseKey, ...cloudFilters }),
       mapper: mapCloudReport,
       localFallback: () => reportsLocalRepository.getCustomerCreditReport(filters),
       offlineWarning: 'Sin conexion y sin snapshot cloud de credito previo. Se muestra credito local de este dispositivo.',
@@ -595,7 +599,7 @@ export const reportsRepository = {
       reportType: REPORT_TYPES.PRODUCT_CATALOG,
       filters: cloudFilters,
       reportMode: mode,
-      loader: () => reportsCloudRepository.getProductCatalogReport({ licenseKey: mode.licenseKey, ...cloudFilters }),
+      loader: () => callCloudReport('getProductCatalogReport', { licenseKey: mode.licenseKey, ...cloudFilters }),
       mapper: mapCloudReport,
       localFallback: () => reportsLocalRepository.getProductCatalogReport(filters),
       offlineWarning: 'Sin conexion y sin snapshot cloud de catalogo previo. Se muestra catalogo local de este dispositivo.',
@@ -617,7 +621,7 @@ export const reportsRepository = {
         reportType: REPORT_TYPES.TIMESERIES,
         filters: cloudFilters,
         reportMode: mode,
-        loader: () => reportsCloudRepository.getSalesFinalTimeseries({ licenseKey: mode.licenseKey, ...cloudFilters }),
+        loader: () => callCloudReport('getSalesFinalTimeseries', { licenseKey: mode.licenseKey, ...cloudFilters }),
         mapper: mapCloudFinalReport,
         localFallback: () => reportsLocalRepository.getTimeseriesReport(filters),
         offlineWarning: 'Sin conexion y sin snapshot cloud final de series previo. Se muestran series locales no oficiales.',
@@ -641,7 +645,7 @@ export const reportsRepository = {
       reportType: REPORT_TYPES.TIMESERIES,
       filters: cloudFilters,
       reportMode: mode,
-      loader: () => reportsCloudRepository.getTimeseriesReport({ licenseKey: mode.licenseKey, ...cloudFilters }),
+      loader: () => callCloudReport('getTimeseriesReport', { licenseKey: mode.licenseKey, ...cloudFilters }),
       mapper: mapCloudReport,
       localFallback: () => reportsLocalRepository.getTimeseriesReport(filters),
       offlineWarning: 'Sin conexion y sin snapshot cloud de series previo. Se muestran series locales disponibles de este dispositivo.',
@@ -656,9 +660,9 @@ export const reportsRepository = {
     let payload;
 
     if (mode.cloudSalesFinal && mode.online && FINAL_SALES_EXPORT_TYPES.has(reportType)) {
-      payload = await reportsCloudRepository.exportSalesFinal({ licenseKey: mode.licenseKey, dataset: reportType, ...filters });
+      payload = await callCloudReport('exportSalesFinal', { licenseKey: mode.licenseKey, dataset: reportType, ...filters });
     } else if (mode.cloudReports && mode.online) {
-      payload = await reportsCloudRepository.exportReportData({ licenseKey: mode.licenseKey, reportType, ...filters });
+      payload = await callCloudReport('exportReportData', { licenseKey: mode.licenseKey, reportType, ...filters });
     } else if (reportType === 'product_inventory') {
       payload = await reportsLocalRepository.getProductCatalogReport(filters);
       payload.rows = payload.inventory || [];

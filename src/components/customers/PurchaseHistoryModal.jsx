@@ -22,7 +22,36 @@ const ChevronIcon = ({ expanded }) => (
 
 const EMPTY_HISTORY_ROWS = [];
 
-export default function PurchaseHistoryModal({ show, onClose, customer, isCloudCredit = false }) {
+const loadCloudHistory = () => import('./CloudPurchaseHistory');
+
+export function CloudHistoryLoader({ load = loadCloudHistory, ...props }) {
+  const [Component, setComponent] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!props.show) return undefined;
+    let active = true;
+    setFailed(false);
+    load().then((module) => {
+      if (active) setComponent(() => module.default);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [props.show, attempt, load]);
+  if (!props.show || !props.customer) return null;
+  if (Component) return <Component {...props} />;
+  return <div className="ui-modal purchase-history-modal-overlay" onClick={props.onClose}>
+    <div className="ui-modal__content history-modal-content purchase-history-modal" onClick={(event) => event.stopPropagation()}>
+      <div className="purchase-history-modal-header"><h2 className="purchase-history-modal-title">Historial del Cliente</h2><button className="purchase-history-close-button" onClick={props.onClose} aria-label="Cerrar">&times;</button></div>
+      {failed ? <p role="alert">No se pudo cargar el historial Cloud. Comprueba la conexión. <button onClick={() => setAttempt((value) => value + 1)}>Reintentar</button></p> : <p role="status">Cargando historial…</p>}
+    </div>
+  </div>;
+}
+
+export default function PurchaseHistoryModal(props) {
+  return props.isCloudCredit ? <CloudHistoryLoader {...props} /> : <LocalPurchaseHistory {...props} />;
+}
+
+function LocalPurchaseHistory({ show, onClose, customer }) {
   const actorRuntime = useActorRuntimeSnapshot();
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const companyProfile = useAppStore((state) => state.companyProfile);
@@ -33,7 +62,7 @@ export default function PurchaseHistoryModal({ show, onClose, customer, isCloudC
     || null;
   const businessIdentity = companyProfile?.id || companyProfile?.business_id || null;
   const historyScope = JSON.stringify([
-    Boolean(show), customer?.id || null, Boolean(isCloudCredit),
+    Boolean(show), customer?.id || null,
     actorRuntime.status || 'locked', actorRuntime.actorKey || null,
     actorRuntime.generation ?? null, actorRuntime.tenant?.opaqueId || null,
     actorRuntime.tenant?.databaseName || null, licenseIdentity, businessIdentity
@@ -87,30 +116,10 @@ export default function PurchaseHistoryModal({ show, onClose, customer, isCloudC
         actorHandle.assertCurrent();
         if (!isCurrentRequest()) return;
 
-        let nextSales = sortedSales;
-        if (isCloudCredit && summary?.sale_balances_authoritative === true) {
-          const localById = new Map(sortedSales.map(sale => [sale.id, sale]));
-          const cloudRows = (summary.credit_sales || []).map(cloud => {
-            const id = cloud.local_sale_id || cloud.id;
-            const local = localById.get(id) || {};
-            localById.delete(id);
-            return { ...local, id, total: cloud.total, abono: cloud.amount_paid,
-              paymentMethod: cloud.payment_method, timestamp: cloud.sold_at,
-              status: cloud.status, items: local.items || [],
-              originalBalanceDue: cloud.original_balance_due,
-              assignedPaymentsTotal: cloud.assigned_payments_total,
-              saldoPendiente: cloud.current_balance_due,
-              creditAllocationStatus: cloud.credit_allocation_status };
-          });
-          nextSales = [...cloudRows, ...Array.from(localById.values(), sale => ({ ...sale, saldoPendiente: null }))]
-            .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-        } else if (isCloudCredit) {
-          nextSales = sortedSales.map(sale => ({ ...sale, saldoPendiente: null }));
-        }
         const entries = summary?.ledger_entries || summary?.ledgerEntries || [];
         setHistoryState({
           scope,
-          sales: nextSales,
+          sales: sortedSales,
           ledgerEntries: Array.isArray(entries) ? entries : [],
           currentDebt: summary?.success === true && summary?.customer?.debt !== undefined
             ? summary.customer.debt : null,
@@ -130,7 +139,7 @@ export default function PurchaseHistoryModal({ show, onClose, customer, isCloudC
       setExpandedSaleId(null);
       setFilterType('all');
     };
-  }, [show, customer?.id, isCloudCredit, historyScope, actorRuntime.status]);
+  }, [show, customer?.id, historyScope, actorRuntime.status]);
 
   const historyMatchesCurrentScope = historyState.scope === historyScope;
   const sales = historyMatchesCurrentScope ? historyState.sales : EMPTY_HISTORY_ROWS;
@@ -217,11 +226,11 @@ export default function PurchaseHistoryModal({ show, onClose, customer, isCloudC
           </div>
         </div>
 
-        {(isCloudCredit || ledgerEntries.length > 0) && (
+        {(ledgerEntries.length > 0) && (
           <div className="history-toolbar history-ledger-toolbar">
             <div className="history-ledger-content">
               <strong className="history-ledger-title">
-                Ledger de credito{isCloudCredit ? ' cloud' : ''}
+                Ledger de credito
               </strong>
               {ledgerEntries.length === 0 ? (
                 <p className="history-ledger-empty">Sin movimientos de ledger registrados.</p>
@@ -331,16 +340,9 @@ export default function PurchaseHistoryModal({ show, onClose, customer, isCloudC
                             <span>Abono Inicial:</span>
                             <span>- {formatMoneyValue(sale.abono)}</span>
                           </div>
-                          {isCloudCredit && (
-                            <>
-                              <div className="breakdown-row"><span>Fiado original:</span><span>{formatMoneyValue(sale.originalBalanceDue)}</span></div>
-                              <div className="breakdown-row"><span>Abonos asignados:</span><span>{formatMoneyValue(sale.assignedPaymentsTotal)}</span></div>
-                            </>
-                          )}
                           <div className="breakdown-row total-debt">
-                            <span>{isCloudCredit ? 'Saldo vigente:' : 'Quedó a deber:'}</span>
-                            <span>{isCloudCredit && (sale.saldoPendiente === null || sale.saldoPendiente === undefined)
-                              ? 'Sin conciliar por nota' : formatMoneyValue(sale.saldoPendiente)}</span>
+                            <span>Quedó a deber:</span>
+                            <span>{formatMoneyValue(sale.saldoPendiente)}</span>
                           </div>
                         </div>
                       )}
