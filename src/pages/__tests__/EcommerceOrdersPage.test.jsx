@@ -468,6 +468,53 @@ describe('EcommerceOrdersPage', () => {
     );
   });
 
+  it('presents an expired reservation as historical after conversion while preserving fulfillment', () => {
+    const order = selectedOrder(orderId, 'converted_to_sale');
+    order.stockReservation = { status: 'expired', phase: 'fulfillment' };
+    order.posConversion = { status: 'completed', convertedSaleId: 'sale-original' };
+    order.financialStatus = { financialState: 'converted_sale', saleFolio: 'V-000066',
+      salePaymentStatus: 'paid', saleTotal: 25 };
+    store.state = { ...baseState(), selectedEcommerceOrder: order,
+      ecommerceOrders: [{ ...baseState().ecommerceOrders[0], status: order.status,
+        stockReservationStatus: 'expired', financialStatus: order.financialStatus }] };
+    renderPage();
+    expect(screen.getAllByText('Reserva histórica vencida · venta conciliada')).toHaveLength(2);
+    expect(screen.queryByText(/requiere revalidación/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/stock debe verificarse nuevamente/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Pago comercial del pedido').parentElement).toHaveTextContent('Pendiente al entregar');
+    expect(screen.getByText('Pago de la venta POS').parentElement).toHaveTextContent('Pagado');
+    expect(screen.getByRole('button', { name: 'Marcar como listo' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Revalidar stock/ })).not.toBeInTheDocument();
+  });
+
+  it('does not carry paid sale evidence or an asynchronous query into another protected order', async () => {
+    const paid = selectedOrder(orderId, 'converted_to_sale');
+    paid.financialStatus = { financialState: 'converted_sale', saleFolio: 'V-000066',
+      salePaymentStatus: 'paid', saleTotal: 25, operationState: 'completed' };
+    paid.posConversion = { status: 'completed' };
+    let resolveQuery;
+    store.inspectFinancialState.mockReturnValue(new Promise((resolve) => { resolveQuery = resolve; }));
+    store.state = { ...baseState(), selectedEcommerceOrder: paid,
+      selectedEcommerceOrderLicenseIdentity: 'license-a', selectedEcommerceOrderActorIdentity: 'actor-a' };
+    const view = renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar intento local' }));
+    const protectedOrder = selectedOrder(secondOrderId, 'accepted');
+    protectedOrder.totals = { ...protectedOrder.totals, total: 40 };
+    protectedOrder.financialStatus = { financialState: 'review_protected', reviewProtected: true,
+      reviewGeneration: 'other-generation', review: { state: 'review_protected' } };
+    store.state = { ...store.state, selectedEcommerceOrder: protectedOrder };
+    view.rerender(<MemoryRouter initialEntries={['/pedidos-online']}><Routes>
+      <Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} />
+    </Routes></MemoryRouter>);
+    resolveQuery({ outcome: 'receipt_confirmed', message: 'V-000066' });
+    await waitFor(() => expect(store.inspectFinancialState).toHaveBeenCalled());
+    expect(screen.getByRole('dialog')).toHaveTextContent('Revisión financiera protegida');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('V-000066');
+    expect(screen.queryByText('Pago de la venta POS')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total FIN01')).not.toBeInTheDocument();
+    expect(screen.queryByText('completed')).not.toBeInTheDocument();
+  });
+
   it('labels an earlier local financial query stale when the financial reference changes', async () => {
     const order = selectedOrder(orderId, 'accepted');
     order.posDraft = { status: 'prepared', draftId: `ecom-${orderId}` };

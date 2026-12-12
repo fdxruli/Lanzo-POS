@@ -921,9 +921,38 @@ try {
       assert.equal(independentPlaceholders.length, 1,
         'reviewing the parked order leaves exactly one independent commercial cart available');
       const independentPlaceholder = independentPlaceholders[0];
-      await page.evaluate(id => globalThis.loyR3POS.switchOrder(id), independentPlaceholder.id);
+      const navigationEffectsBefore = historicalEffects();
+      const navigationWriterCallsBefore = ['pos_execute_financial_operation_v1', 'pos_execute_financial_operation_v2']
+        .map(name => callsFor(name).length);
+      const navigationBeginCallsBefore = callsFor('ecommerce_begin_pos_conversion').length;
+      const navigationReviewBefore = await page.evaluate(draftId => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
+      await page.locator('.floating-pos-bar .cart-btn').click();
+      const continueCommercial = page.getByRole('button', { name: 'Continuar en carrito comercial', exact: true });
+      await continueCommercial.waitFor({ state: 'visible' });
+      assert.equal(await continueCommercial.isEnabled(), true);
+      await continueCommercial.click();
       await waitFor(async () => (await readUiEvidence()).activeOrder?.id === independentPlaceholder.id,
         'operator returns from the historical review to the independent commercial cart');
+      assert.equal(new URL(page.url()).pathname, '/', 'commercial cart uses canonical POS route');
+      assert.equal(await page.getByText('404', { exact: true }).count(), 0);
+      await page.locator('.mobile-pos-cart-modal .summary-close-btn').click();
+      await page.locator('.mobile-pos-cart-modal').waitFor({ state: 'detached' });
+      await page.locator('#pos-product-search').waitFor({ state: 'visible' });
+      await page.locator('#pos-product-search').fill('LOY R3 cancel product');
+      await page.getByRole('button', { name: /LOY R3 cancel product precio 10/i }).waitFor({ state: 'visible' });
+      await page.locator('#pos-product-search').fill('');
+      const navigationReviewAfter = await page.evaluate(draftId => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
+      assert.deepEqual(navigationReviewAfter.durable, navigationReviewBefore.durable,
+        'navigation preserves the durable protected review');
+      assert.deepEqual(historicalEffects(), navigationEffectsBefore,
+        'navigation creates no sale, payment, cash, inventory, FIN01 or reservation effects');
+      assert.deepEqual(['pos_execute_financial_operation_v1', 'pos_execute_financial_operation_v2']
+        .map(name => callsFor(name).length), navigationWriterCallsBefore);
+      assert.equal(callsFor('ecommerce_begin_pos_conversion').length, navigationBeginCallsBefore);
+      evidence.steps.push({ name: 'Continue to commercial cart by button', status: 'PASS',
+        route: new URL(page.url()).pathname, commercialOrderId: independentPlaceholder.id,
+        reviewGeneration: navigationReviewAfter.durable.ecommerceFinancialReviewGeneration,
+        financialEffects: navigationEffectsBefore });
       const cartAfterProtection = await readUiEvidence();
       assert.equal(cartAfterProtection.activeOrder.id, independentPlaceholder.id);
       assert.notEqual(cartAfterProtection.activeOrder.origin, 'ecommerce');
