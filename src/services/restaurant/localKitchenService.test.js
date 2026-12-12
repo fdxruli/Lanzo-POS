@@ -7,13 +7,14 @@ vi.mock('../db/dexie', () => {
   const table = {
     get: async () => { const sale = mocks.sale; mocks.afterRead?.(); return sale; },
     update: (...args) => mocks.update(...args),
-    where: () => ({ aboveOrEqual: () => ({ toArray: async () => [mocks.sale] }) })
+    where: () => ({ aboveOrEqual: () => ({ toArray: async () => [mocks.sale] }) }),
+    toArray: async () => { mocks.afterRead?.(); return [mocks.sale]; }
   };
   return { STORES: { SALES: 'sales' }, db: { table: () => table, transaction: async (_mode, _table, fn) => fn() } };
 });
 vi.mock('../../store/useAppStore', () => ({ useAppStore: { getState: () => mocks.state } }));
 vi.mock('../auth/actorAccessPolicy', () => ({ readActorAccess: () => mocks.actor }));
-import { updateLocalKitchenStatus, getLocalKitchenOrdersSince } from './localKitchenService';
+import { updateLocalKitchenStatus, getLocalKitchenOrdersSince, getKitchenOrdersForReview } from './localKitchenService';
 
 beforeEach(() => {
   mocks.sale = { id: 's1', kitchenOrigin: 'local', fulfillmentStatus: 'pending', total: 25 };
@@ -38,5 +39,10 @@ describe('local kitchen writes', () => {
     mocks.afterRead = () => { mocks.state.licenseDetails.valid = false; };
     await expect(updateLocalKitchenStatus('s1', 'pending', 'ready')).rejects.toThrow('KITCHEN_LOCAL_AUTHORITY_REQUIRED');
     expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it('rejects a review response captured under a different actor', async () => {
+    mocks.sale = { id: 'uncertain', orderType: 'table', fulfillmentStatus: 'pending' };
+    mocks.afterRead = () => { mocks.actor.runtimeSnapshot = { actorKey: 'admin:other', generation: 2 }; };
+    await expect(getKitchenOrdersForReview()).rejects.toThrow('KITCHEN_LOCAL_AUTHORITY_REQUIRED');
   });
 });

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
   database: null, appState: null, storage: new Map(), storageSuspended: false, cloudUpsert: vi.fn(), cloudLookup: vi.fn(),
-  reportAuthority: vi.fn(), processSale: vi.fn(), showMessage: vi.fn()
+  reportAuthority: vi.fn(), processSale: vi.fn(), showMessage: vi.fn(), cloudEnabled: true
 }));
 vi.mock('../../../services/db/dexie', () => ({
   STORES: { SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches',
@@ -66,7 +66,7 @@ vi.mock('../../../services/salesService', () => ({
 }));
 vi.mock('../../../services/sync/syncConstants', async (importOriginal) => ({
   ...await importOriginal(), getLicenseKeyFromDetails: () => 'license-a',
-  isRestaurantOrdersCloudEnabled: () => true, isCloudSalesCashierEnabled: () => false
+  isRestaurantOrdersCloudEnabled: () => fixture.cloudEnabled, isCloudSalesCashierEnabled: () => false
 }));
 vi.mock('../../restaurant/useRestaurantOrderCloudStatus', () => ({
   getRestaurantOrderCloudStatusSnapshot: async () => ({ skipped: true })
@@ -124,8 +124,9 @@ beforeEach(async () => {
   vi.clearAllMocks();
   fixture.storage.clear();
   fixture.storageSuspended = false;
-  fixture.appState = { enableMultipleOrders: true, companyProfile: { name: 'Lanzo' },
-    verifySessionIntegrity: vi.fn(async () => true), licenseDetails: { valid: true } };
+  fixture.cloudEnabled = true;
+  fixture.appState = { enableMultipleOrders: true, companyProfile: { name: 'Lanzo', business_type: ['food_service'] },
+    verifySessionIntegrity: vi.fn(async () => true), licenseDetails: { valid: true, plan_code: 'pro_monthly' } };
   fixture.database = new Dexie(`actor-table-recovery-${crypto.randomUUID()}`);
   fixture.database.version(1).stores({ sales: 'id,status', menu: 'id', product_batches: 'id,productId', customers: 'id' });
   await fixture.database.open();
@@ -157,6 +158,78 @@ afterEach(async () => {
 });
 
 describe('Mini-phase 3B.0 saved table authority recovery', () => {
+  it('persists local origin only for a new local comanda', async () => {
+    fixture.cloudEnabled = false;
+    fixture.appState.licenseDetails = { valid: true, plan_code: 'free_trial' };
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    await act(async () => { await hook.result.current.handleSaveAsOpen(); });
+    expect(await db.table(STORES.SALES).get('table-a')).toMatchObject({ kitchenOrigin: 'local', fulfillmentStatus: 'pending' });
+    expect(fixture.cloudUpsert).not.toHaveBeenCalled();
+  });
+
+  it('never treats unavailable authority as Cloud', async () => {
+    fixture.cloudEnabled = false;
+    fixture.appState.licenseDetails = { valid: true, plan_code: 'pro_monthly' };
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    await act(async () => { await hook.result.current.handleSaveAsOpen(); });
+    const sale = await db.table(STORES.SALES).get('table-a');
+    expect(sale.fulfillmentStatus).toBe('open');
+    expect(sale.kitchenOrigin).toBeUndefined();
+    expect(sale.kitchenDispatch).toBeUndefined();
+    expect(fixture.cloudUpsert).not.toHaveBeenCalled();
+  });
+
+  it('records Cloud intent before dispatch and confirms only the successful response', async () => {
+    fixture.cloudUpsert.mockImplementation(async () => {
+      expect(await db.table(STORES.SALES).get('table-a')).toMatchObject({ kitchenDispatch: { authority: 'cloud', state: 'intent' } });
+      return { success: true, order: { updatedAt: '2026-10-03T10:00:00.000Z' } };
+    });
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    await act(async () => { await hook.result.current.handleSaveAsOpen(); });
+    expect(await db.table(STORES.SALES).get('table-a')).toMatchObject({ kitchenOrigin: 'cloud', kitchenDispatch: { state: 'confirmed' } });
+  });
+
+  it('retains Cloud uncertainty when the license changes after dispatch', async () => {
+    fixture.cloudUpsert.mockImplementation(async () => {
+      fixture.appState.licenseDetails = { valid: true, plan_code: 'free_trial' };
+      return { success: true };
+    });
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    await act(async () => { await hook.result.current.handleSaveAsOpen(); });
+    const sale = await db.table(STORES.SALES).get('table-a');
+    expect(sale.kitchenOrigin).toBeUndefined();
+    expect(sale.kitchenDispatch).toMatchObject({ authority: 'cloud', state: 'intent' });
+  });
+
+  it('does not dispatch when the license changes after saving and before the Cloud request', async () => {
+    const table = db.table(STORES.SALES);
+    const originalGet = table.get.bind(table);
+    const read = vi.spyOn(table, 'get').mockImplementation(async id => {
+      const sale = await originalGet(id);
+      if (sale?.kitchenDispatch?.state === 'intent') fixture.appState.licenseDetails = { valid: true, plan_code: 'free_trial' };
+      return sale;
+    });
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    await act(async () => { await hook.result.current.handleSaveAsOpen(); });
+    expect(fixture.cloudUpsert).not.toHaveBeenCalled();
+    expect(await originalGet('table-a')).toMatchObject({ kitchenDispatch: { authority: 'cloud', state: 'intent' } });
+    read.mockRestore();
+  });
+
+  it.each([{}, { kitchenOrigin: 'local' }, { restaurantOrderId: 'remote' }])('does not reclassify or resend a historical table with evidence %j', async (evidence) => {
+    const current = selectCurrentOrder(useActiveOrders.getState());
+    const persisted = { ...current, isSaved: true, status: 'open', orderType: 'table', fulfillmentStatus: 'pending',
+      items: [{ ...current.items[0], inventoryReservation: { source: 'table' } }], ...evidence };
+    await db.table(STORES.SALES).put(persisted);
+    await db.table(STORES.MENU).update('burger', { committedStock: 1 });
+    useActiveOrders.setState({ activeOrders: new Map([['table-a', persisted]]), currentOrderId: 'table-a' });
+    const hook = renderHook(() => useTableManagement(tableDeps()));
+    await act(async () => { await hook.result.current.handleSaveAsOpen(); });
+    const saved = await db.table(STORES.SALES).get('table-a');
+    expect(saved.kitchenOrigin).toBe(evidence.kitchenOrigin);
+    expect(saved.kitchenDispatch).toBeUndefined();
+    expect(fixture.cloudUpsert).not.toHaveBeenCalled();
+  });
   it.each(['initial read', 'table prompt', 'cloud read', 'cloud response'])('rejects a late save %s before mutating the newly authenticated actor cart', async (phase) => {
     const fresh = { id: 'new-actor-cart', tableData: 'Mesa B', isSaved: false,
       items: [{ id: 'burger', lineId: 'fresh-burger', quantity: 2, price: 300 }], total: 600 };

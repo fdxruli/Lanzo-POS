@@ -31,6 +31,7 @@ import {
   isRestaurantCloudTableShadow,
   restaurantCloudTableBlockedResult
 } from '../services/restaurant/restaurantCloudTableGuards';
+import { isUnclaimedKitchenDraft } from '../services/restaurant/kitchenAccess';
 
 const OPEN_FULFILLMENT_STATUS = 'open';
 const TABLE_ORDER_TYPE = 'table';
@@ -872,8 +873,9 @@ export const createOrderActions = (set, get) => ({
             async () => {
               const salesTable = db.table(STORES.SALES);
               let existingSale = null;
+              let durableOrder = null;
               if (activeOrderId) {
-                const durableOrder = await salesTable.get(activeOrderId);
+                durableOrder = await salesTable.get(activeOrderId);
                 assertRestaurantCloudTableEditable(durableOrder);
                 if (hasEcommerceFinancialReviewWriteBlock(durableOrder)) {
                   const error = new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
@@ -881,6 +883,12 @@ export const createOrderActions = (set, get) => ({
                   throw error;
                 }
                 if (durableOrder?.isLockedForCheckout) throw new Error('ORDER_CHECKOUT_LOCKED');
+                if (!isSavedOrder && durableOrder && !isUnclaimedKitchenDraft(durableOrder) &&
+                    durableOrder.tableTabCleanup?.status !== 'pending') {
+                  const error = new Error('La mesa existente debe cargarse antes de actualizarse.');
+                  error.code = 'TABLE_RELOAD_REQUIRED';
+                  throw error;
+                }
               }
 
               // A successful table save may outlive the actor that was closing
@@ -983,15 +991,20 @@ export const createOrderActions = (set, get) => ({
                 total: calculateOrderTotalExact(committedCurrentItems),
                 status: SALE_STATUS.OPEN,
                 orderType: TABLE_ORDER_TYPE,
-                fulfillmentStatus: saveOptions.tableTabCleanup
-                  ? 'pending' : existingSale?.fulfillmentStatus || OPEN_FULFILLMENT_STATUS,
-                ...(saveOptions.kitchenOrigin ? { kitchenOrigin: existingSale?.kitchenOrigin || saveOptions.kitchenOrigin } : {}),
+                fulfillmentStatus: isSavedOrder ? existingSale?.fulfillmentStatus || OPEN_FULFILLMENT_STATUS
+                  : saveOptions.kitchenDispatchAuthorized ? 'pending' : OPEN_FULFILLMENT_STATUS,
+                ...(!isSavedOrder && isUnclaimedKitchenDraft(durableOrder) && saveOptions.kitchenOrigin
+                  ? { kitchenOrigin: saveOptions.kitchenOrigin } : {}),
+                ...(!isSavedOrder && isUnclaimedKitchenDraft(durableOrder) && saveOptions.kitchenDispatch
+                  ? { kitchenDispatch: saveOptions.kitchenDispatch } : {}),
                 ...(saveOptions.tableTabCleanup ? { tableTabCleanup: { ...saveOptions.tableTabCleanup } } : {}),
                 tableData: finalTableData,
                 checkoutDraft: false
               };
 
+              saveOptions.assertKitchenContext?.();
               await salesTable.put(openSaleRecord);
+              saveOptions.assertKitchenContext?.();
               assertActorCurrent();
               return currentSaleId;
             }

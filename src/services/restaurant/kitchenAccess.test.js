@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { kitchenAuthority, isLocalPreparationOrder } from './kitchenAccess';
+import { kitchenAuthority, isLocalPreparationOrder, classifyKitchenOrder, canDispatchCloudKitchen, isUnclaimedKitchenDraft } from './kitchenAccess';
 import { isRestaurantOrdersCloudEnabled } from '../sync/syncConstants';
 
 const free = { valid: true, plan_code: 'free_trial', features: {} };
@@ -12,6 +12,31 @@ describe('kitchen authority', () => {
     expect(kitchenAuthority(['abarrotes'], free)).toBe('unavailable');
     expect(kitchenAuthority(['food_service'], { ...pro, features: {} })).toBe('unavailable');
     expect(kitchenAuthority(['food_service'], { ...free, valid: false })).toBe('unavailable');
+    expect(kitchenAuthority(['food_service'], { ...free, features: { cloud_pos_sync: true } })).toBe('unavailable');
+    expect(kitchenAuthority(['food_service'], { valid: true, plan_code: 'basic_monthly' })).toBe('unavailable');
+    expect(kitchenAuthority(['food_service'], { valid: true, plan_code: 'free' })).toBe('local');
+  });
+  it('distinguishes historical evidence, uncertain dispatch and conflicts', () => {
+    expect(classifyKitchenOrder({ kitchenOrigin: 'local', fulfillmentStatus: 'open' })).toBe('local');
+    expect(classifyKitchenOrder({ restaurantCloudHydrated: true, fulfillmentStatus: 'pending' })).toBe('cloud');
+    expect(classifyKitchenOrder({ kitchenDispatch: { authority: 'cloud', state: 'intent' }, fulfillmentStatus: 'pending' })).toBe('review');
+    expect(classifyKitchenOrder({ kitchenOrigin: 'local', restaurantOrderId: 'remote', fulfillmentStatus: 'pending' })).toBe('review');
+    expect(classifyKitchenOrder({ kitchenOrigin: 'local', orderType: 'table', cloudOrderId: 'remote', fulfillmentStatus: 'pending' })).toBe('review');
+    expect(classifyKitchenOrder({ kitchenOrigin: 'local', cloudRestaurantTerminalUpdatedAt: '2026-10-01', fulfillmentStatus: 'pending' })).toBe('review');
+    expect(classifyKitchenOrder({ orderType: 'table', fulfillmentStatus: 'pending' })).toBe('review');
+    expect(classifyKitchenOrder({ orderType: 'table', fulfillmentStatus: 'open' })).toBe('not_kitchen');
+    expect(classifyKitchenOrder({ fulfillmentStatus: 'pending' })).toBe('not_kitchen');
+    expect(classifyKitchenOrder({ kitchenOrigin: 'local', salesChannel: 'ecommerce', fulfillmentStatus: 'pending' })).toBe('not_kitchen');
+    expect(classifyKitchenOrder({ kitchenOrigin: 'local', ecommerceCloudAuthorityGeneration: 1, fulfillmentStatus: 'pending' })).toBe('not_kitchen');
+    expect(classifyKitchenOrder({ kitchenDispatch: { authority: 'cloud', state: 'intent' } })).toBe('review');
+    expect(classifyKitchenOrder({ kitchenOrigin: 'local', fulfillmentStatus: 'invalid' })).toBe('review');
+    expect(canDispatchCloudKitchen({ kitchenOrigin: 'local', kitchenDispatch: { authority: 'cloud', state: 'intent' }, fulfillmentStatus: 'pending' })).toBe(false);
+    expect(canDispatchCloudKitchen({ kitchenDispatch: { authority: 'cloud', state: 'intent' }, fulfillmentStatus: 'pending' })).toBe(true);
+    expect(canDispatchCloudKitchen({ kitchenDispatch: { authority: 'cloud', state: 'intent' } })).toBe(false);
+    expect(canDispatchCloudKitchen({ restaurantOrderId: 'remote', kitchenDispatch: { authority: 'local', state: 'confirmed' }, fulfillmentStatus: 'pending' })).toBe(false);
+    expect(isUnclaimedKitchenDraft({ checkoutDraft: true, restaurantOrderId: 'remote' })).toBe(false);
+    expect(isUnclaimedKitchenDraft({ checkoutDraft: true, kitchenOrigin: 'local' })).toBe(false);
+    expect(isUnclaimedKitchenDraft({ checkoutDraft: true })).toBe(true);
   });
   it.each([[true, true], ['true', true], [false, false], ['false', false], [null, false], [undefined, false]])('requires explicit restaurant entitlement %s', (value, expected) => {
     expect(isRestaurantOrdersCloudEnabled({ features: { ...pro.features, restaurant_orders_cloud: value } })).toBe(expected);

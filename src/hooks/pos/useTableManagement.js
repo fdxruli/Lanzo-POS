@@ -1,7 +1,7 @@
 // src/hooks/useTableManagement.js
 import { useCallback } from 'react';
 import { useAppStore } from '../../store/useAppStore';
-import { kitchenAuthority } from '../../services/restaurant/kitchenAccess';
+import { kitchenAuthority, kitchenContextKey, classifyKitchenOrder, canDispatchCloudKitchen, isUnclaimedKitchenDraft } from '../../services/restaurant/kitchenAccess';
 import { splitOpenTableOrder } from '../../services/salesService';
 import { splitRequiresCashSessionCompatibility } from '../../services/sales/splitOrderContract';
 import Logger from '../../services/Logger';
@@ -110,8 +110,8 @@ export function useTableManagement({
         return result;
     }, []);
 
-    const syncOpenRestaurantOrderToCloud = useCallback(async (orderId, saveActor) => {
-        if (!isCloudRestaurantOrdersEnabled || !licenseKey) {
+    const syncOpenRestaurantOrderToCloud = useCallback(async (orderId, saveActor, assertKitchenContext, capturedLicenseKey) => {
+        if (!capturedLicenseKey) {
             return { skipped: true };
         }
 
@@ -121,47 +121,54 @@ export function useTableManagement({
 
         try {
             saveActor.assertCurrent();
+            assertKitchenContext();
             const sale = await db.table(STORES.SALES).get(orderId);
             saveActor.assertCurrent();
+            assertKitchenContext();
             if (!sale) {
                 return {
                     success: false,
                     message: 'No se encontró la venta local para enviar a cocina cloud.'
                 };
             }
+            if (!canDispatchCloudKitchen(sale)) {
+                return { success: false, message: 'La procedencia de la comanda requiere verificación.' };
+            }
 
             saveActor.assertCurrent();
+            assertKitchenContext();
             const response = await restaurantOrdersRepository.upsertRestaurantOrderFromLocalSale({
-                licenseKey,
-                sale
+                licenseKey: capturedLicenseKey,
+                sale,
+                assertKitchenContext
             });
             saveActor.assertCurrent();
+            assertKitchenContext();
             window.dispatchEvent(new CustomEvent(RESTAURANT_CLOUD_STATUS_EVENT));
 
-            if (response?.success === false) {
+            if (response?.success !== true) {
                 return {
                     success: false,
-                    message: response.message || response.code || 'No se pudo enviar a cocina cloud.',
+                    message: response?.message || response?.code || 'No se pudo confirmar el envío a cocina cloud.',
                     response
                 };
             }
 
             const remoteOrder = response?.order || response?.restaurantOrder || null;
             const remoteUpdatedAt = remoteOrder?.updatedAt || remoteOrder?.updated_at || null;
-            if (remoteUpdatedAt) {
-                try {
-                    saveActor.assertCurrent();
-                    await db.table(STORES.SALES).update(orderId, {
-                        updatedAt: remoteUpdatedAt,
-                        cloudRestaurantOrderUpdatedAt: remoteUpdatedAt,
-                        cloudRestaurantOrderServerVersion: remoteOrder?.serverVersion ?? remoteOrder?.server_version ?? null
-                    });
-                    saveActor.assertCurrent();
-                } catch (localTokenError) {
-                    if (localTokenError?.code?.startsWith('ACTOR_')) throw localTokenError;
-                    Logger.warn('[REST.2] La comanda cloud se guardó, pero no se pudo actualizar el token local:', localTokenError);
-                }
-            }
+            await db.transaction('rw', db.table(STORES.SALES), async () => {
+                saveActor.assertCurrent();
+                assertKitchenContext();
+                const current = await db.table(STORES.SALES).get(orderId);
+                if (!current || (current.kitchenOrigin && current.kitchenOrigin !== 'cloud')) throw new Error('KITCHEN_ORIGIN_CONFLICT');
+                await db.table(STORES.SALES).update(orderId, {
+                    kitchenOrigin: 'cloud', kitchenDispatch: { authority: 'cloud', state: 'confirmed' },
+                    ...(remoteUpdatedAt ? { updatedAt: remoteUpdatedAt, cloudRestaurantOrderUpdatedAt: remoteUpdatedAt,
+                        cloudRestaurantOrderServerVersion: remoteOrder?.serverVersion ?? remoteOrder?.server_version ?? null } : {})
+                });
+                saveActor.assertCurrent();
+                assertKitchenContext();
+            });
 
             return { success: true, response };
         } catch (error) {
@@ -172,7 +179,7 @@ export function useTableManagement({
                 message: error?.message || 'No se pudo enviar a cocina cloud.'
             };
         }
-    }, [isCloudRestaurantOrdersEnabled, licenseKey]);
+    }, []);
 
     const handleSaveAsOpen = useCallback(async () => {
         const blocked = blockEcommerceRestaurantEffect();
@@ -182,8 +189,16 @@ export function useTableManagement({
         let durableOrderId = selectCurrentOrder(useActiveOrders.getState())?.id || null;
         try {
             const saveActor = actorRuntimeController.capture();
+            const kitchenState = useAppStore.getState();
+            const capturedKitchenKey = kitchenContextKey(kitchenState);
+            const availableAuthority = kitchenAuthority(kitchenState.companyProfile?.business_type, kitchenState.licenseDetails);
+            const capturedLicenseKey = getLicenseKeyFromDetails(kitchenState.licenseDetails);
+            const assertKitchenContext = () => {
+                saveActor.assertCurrent();
+                if (kitchenContextKey(useAppStore.getState()) !== capturedKitchenKey) throw new Error('KITCHEN_CONTEXT_CHANGED');
+            };
             const durableBeforeSave = durableOrderId ? await db.table(STORES.SALES).get(durableOrderId) : null;
-            saveActor.assertCurrent();
+            assertKitchenContext();
             if (durableBeforeSave?.tableTabCleanup?.status === 'pending'
                 && !selectCurrentOrder(useActiveOrders.getState())?.isSaved) {
                 showMessageModal('La mesa ya quedó guardada. Vuelve a cargarla antes de editarla.', null, { type: 'warning' });
@@ -193,6 +208,11 @@ export function useTableManagement({
             let currentOrderState = selectCurrentOrder(useActiveOrders.getState());
             const currentTableData = currentOrderState?.tableData;
             const isUpdating = Boolean(currentOrderState?.isSaved);
+            const isNewKitchenOrder = !isUpdating && isUnclaimedKitchenDraft(durableBeforeSave);
+            const previousOrigin = classifyKitchenOrder(durableBeforeSave || {});
+            const dispatchAuthority = isNewKitchenOrder ? availableAuthority
+                : previousOrigin === availableAuthority && (previousOrigin !== 'cloud' ||
+                    durableBeforeSave?.kitchenDispatch?.state === 'confirmed') ? availableAuthority : 'unavailable';
 
             if (!currentTableData || currentTableData.trim() === '') {
                 const promptedName = await showInputPromptModal({
@@ -210,14 +230,17 @@ export function useTableManagement({
             }
 
             currentOrderState = selectCurrentOrder(useActiveOrders.getState());
+            if (!currentOrderState || currentOrderState.id !== durableOrderId) {
+                return { success: false, code: 'KITCHEN_ORDER_CONTEXT_CHANGED' };
+            }
             if (isEcommercePosEffectBlocked(currentOrderState)) {
                 return blockEcommerceRestaurantEffect();
             }
 
-            if (isUpdating && isCloudRestaurantOrdersEnabled && currentOrderState?.id) {
+            if (isUpdating && dispatchAuthority === 'cloud' && currentOrderState?.id) {
                 try {
                     const response = await getRestaurantOrderCloudStatusSnapshot({
-                        licenseDetails,
+                        licenseDetails: kitchenState.licenseDetails,
                         localOrderId: currentOrderState.id,
                         force: true
                     });
@@ -279,20 +302,22 @@ export function useTableManagement({
             }
 
             durableOrderId = currentOrderState?.id || durableOrderId;
-            saveActor.assertCurrent();
+            assertKitchenContext();
             const result = await saveOrderAsOpen(durableOrderId, currentOrderState, {
                 tableTabCleanup: { status: 'pending', actorKey: saveActor.actorKey, createdAt: new Date().toISOString() },
-                kitchenOrigin: kitchenAuthority(useAppStore.getState().companyProfile?.business_type,
-                    useAppStore.getState().licenseDetails) === 'local' ? 'local' : 'cloud'
+                kitchenDispatchAuthorized: dispatchAuthority !== 'unavailable',
+                ...(isNewKitchenOrder && dispatchAuthority === 'local' ? { kitchenOrigin: 'local' } : {}),
+                ...(isNewKitchenOrder && dispatchAuthority === 'cloud' ? { kitchenDispatch: { authority: 'cloud', state: 'intent' } } : {}),
+                assertKitchenContext
             });
             if (result.success) {
                 const orderId = result.id || durableOrderId;
                 durableOrderId = orderId;
                 let cloudSyncResult = { skipped: true };
 
-                if (isCloudRestaurantOrdersEnabled) {
-                    saveActor.assertCurrent();
-                    cloudSyncResult = await syncOpenRestaurantOrderToCloud(orderId, saveActor);
+                if (dispatchAuthority === 'cloud') {
+                    assertKitchenContext();
+                    cloudSyncResult = await syncOpenRestaurantOrderToCloud(orderId, saveActor, assertKitchenContext, capturedLicenseKey);
                 }
 
                 const cloudAuthority = handlePosActorAuthorityError(
@@ -321,18 +346,20 @@ export function useTableManagement({
                     Logger.warn('La mesa quedó guardada; se conserva el marcador de limpieza del pedido.');
                 }
 
-                if (isCloudRestaurantOrdersEnabled) {
+                if (dispatchAuthority === 'cloud') {
                     if (cloudSyncResult?.success) {
                         showMessageModal(isUpdating ? '✅ Mesa actualizada y enviada a cocina cloud.' : '✅ Pedido guardado y enviado a cocina cloud.');
                     } else {
                         showMessageModal(
-                            '⚠️ Pedido guardado localmente, pero no se pudo enviar a cocina cloud.',
+                            '⚠️ Mesa guardada, pero no se pudo confirmar el envío a cocina Cloud. Verifica su estado antes de reintentar.',
                             null,
                             { type: 'warning' }
                         );
                     }
-                } else {
+                } else if (dispatchAuthority === 'local') {
                     showMessageModal(isUpdating ? '✅ Mesa actualizada correctamente.' : '✅ Pedido guardado y enviado a cocina.');
+                } else {
+                    showMessageModal('Mesa guardada. La comanda no se envió a cocina; su autoridad requiere verificación.', null, { type: 'warning' });
                 }
 
                 await fetchActiveTablesCount();

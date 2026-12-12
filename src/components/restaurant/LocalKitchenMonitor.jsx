@@ -118,16 +118,19 @@ export default function LocalKitchenMonitor() {
   const [isLoading, setIsLoading] = useState(true);
   const prevOrdersLength = useRef(0);
   const audioPlayer = useRef(null);
+  const requestSequence = useRef(0);
 
   const playNotificationSound = useCallback(() => {
     if (audioPlayer.current) audioPlayer.current.play().catch(() => Logger.info('Interacción requerida para audio'));
   }, []);
 
   const fetchOrders = useCallback(async () => {
+    const sequence = ++requestSequence.current;
     try {
       const yesterday = new Date();
       yesterday.setHours(yesterday.getHours() - 24);
       const activeOrders = await getLocalKitchenOrdersSince(yesterday.toISOString());
+      if (sequence !== requestSequence.current) return;
       activeOrders.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
       const pendingCount = activeOrders.filter((order) => ['pending', 'open'].includes(order.fulfillmentStatus || 'pending')).length;
       const readyCount = activeOrders.filter((order) => order.fulfillmentStatus === 'ready').length;
@@ -138,16 +141,18 @@ export default function LocalKitchenMonitor() {
       else setFilter('history');
       setOrders(activeOrders);
     } catch (error) {
+      if (sequence !== requestSequence.current) return;
+      setOrders([]);
       Logger.error('Error cargando pedidos:', error);
     } finally {
-      setIsLoading(false);
+      if (sequence === requestSequence.current) setIsLoading(false);
     }
   }, [playNotificationSound]);
 
   useEffect(() => {
     fetchOrders();
     const interval = setInterval(fetchOrders, 10000);
-    return () => clearInterval(interval);
+    return () => { requestSequence.current += 1; clearInterval(interval); };
   }, [fetchOrders]);
 
   const handleAdvanceStatus = async (order) => {

@@ -10,7 +10,7 @@ import { useSettingsAccess } from '../../services/auth/useSettingsAccess';
 import { canReadSalesReports } from '../../services/auth/salesPermissionPolicy';
 import { useActorAccess } from '../../services/auth/useActorAccess';
 import { ROUTE_PERMISSIONS } from '../../services/auth/routePermissions';
-import { kitchenAuthority } from '../../services/restaurant/kitchenAccess';
+import { hasKitchenContext } from '../../services/restaurant/kitchenAccess';
 import { getCommercialAIAgentAccessState } from '../../services/auth/aiAgentAuthorization';
 import usePostDowngradeCashPending from '../../hooks/usePostDowngradeCashPending';
 import Logo from '../common/Logo';
@@ -74,7 +74,7 @@ function Navbar({ isSuppressed = false } = {}) {
   const requestInstall = useAppStore((state) => state.requestInstall);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const kitchenBusinessTypes = useAppStore((state) => state.companyProfile?.business_type);
-  const kitchenAvailable = kitchenAuthority(kitchenBusinessTypes, licenseDetails) !== 'unavailable';
+  const kitchenAvailable = hasKitchenContext(kitchenBusinessTypes, licenseDetails);
   const showAssistantBot = useAppStore((state) => state.showAssistantBot);
   const ecommerceNewCount = useAppStore((state) => state.ecommerceOrderCounts?.new || 0);
   const settingsAccess = useSettingsAccess();

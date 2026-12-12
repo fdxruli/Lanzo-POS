@@ -23,6 +23,7 @@ import { getOperationalStockSnapshot } from '../inventoryStock';
 import { isBatchExpiredForSale } from '../../utils/dateUtils';
 import { getIngredientDefaultUnit } from '../../utils/ingredientConfiguration';
 import { getDirectPartialRecipeSnapshot } from '../sales/directPartialAuthorization';
+import { kitchenAuthority, kitchenContextKey, isUnclaimedKitchenDraft } from '../restaurant/kitchenAccess';
 
 const LOCAL_STATION_KEY_PREFIX = 'local:device:';
 const isLocalStationKey = (value) => (
@@ -909,14 +910,25 @@ export const salesRepository = {
         try {
             const { useAppStore } = await import('../../store/useAppStore');
             const pharmacyCloudAuthority = isPharmacyCloudAuthorityRequired(useAppStore.getState().licenseDetails);
+            const kitchenState = useAppStore.getState();
+            const kitchenKey = kitchenContextKey(kitchenState);
             const lockedStoreNames = resolveRequiredStoreNames(sale);
             const dexieTablesToLock = lockedStoreNames.map(name => db.table(name));
 
             // TRANSACCIÓN ATÓMICA: Venta + Deltas en sync_outbox + Proyección local
             return await db.transaction('rw', dexieTablesToLock, async (transaction) => {
                 const tables = buildTransactionTables(lockedStoreNames);
+                const existingKitchenSale = await tables.sales.get(sale.id);
+                const newLocalKitchenSale = sale.kitchenOrigin === 'local' && isUnclaimedKitchenDraft(existingKitchenSale);
+                if (newLocalKitchenSale && kitchenAuthority(kitchenState.companyProfile?.business_type, kitchenState.licenseDetails) !== 'local') {
+                    delete sale.kitchenOrigin;
+                    sale.fulfillmentStatus = 'completed';
+                }
                 tables.shadowLicenseKey = shadowLicenseKey;
                 assertAuthorized?.();
+                if (newLocalKitchenSale && sale.kitchenOrigin === 'local' && kitchenContextKey(useAppStore.getState()) !== kitchenKey) {
+                    throw new Error('KITCHEN_CONTEXT_CHANGED');
+                }
                 const unsubscribe = subscribeAuthority?.(() => {
                     try { assertAuthorized(); }
                     catch { transaction.abort(); }
@@ -950,6 +962,9 @@ export const salesRepository = {
                 // Still inside Dexie's transaction: a failed check rolls back
                 // the sale, stock, ledger, folio and log together.
                 assertAuthorized?.();
+                if (newLocalKitchenSale && sale.kitchenOrigin === 'local' && kitchenContextKey(useAppStore.getState()) !== kitchenKey) {
+                    throw new Error('KITCHEN_CONTEXT_CHANGED');
+                }
                 return result;
             });
 

@@ -93,12 +93,14 @@ export const restaurantOrdersRepository = {
     if (response?.success === true) invalidateCloudCacheAfterRestaurantOrderMutation(licenseKey);
     return response;
   },
-  async upsertRestaurantOrder({ licenseKey, order, items = [], idempotencyKey = null }) {
+  async upsertRestaurantOrder({ licenseKey, order, items = [], idempotencyKey = null, assertKitchenContext = null }) {
     if (!licenseKey) throw new Error('LICENSE_KEY_REQUIRED');
     assertOnlineForMutation();
     const resolvedIdempotencyKey = idempotencyKey || generateIdempotencyKey({ entityType: SYNC_ENTITY_TYPES.RESTAURANT_ORDER, operation: SYNC_OPERATIONS.UPSERT, entityId: order?.localOrderId || order?.saleId || order?.id || 'new', prefix: 'restaurant' });
     const { args: baseArgs, actorHandle } = await buildBaseRpcArgs(licenseKey);
+    assertKitchenContext?.();
     const response = await callRpc('pos_upsert_restaurant_order', { ...baseArgs, p_order: order || {}, p_items: Array.isArray(items) ? items : [], p_idempotency_key: resolvedIdempotencyKey }, actorHandle);
+    assertKitchenContext?.();
     if (response?.success !== false) invalidateCloudCacheAfterRestaurantOrderMutation(licenseKey);
     return response;
   },
@@ -164,11 +166,12 @@ export const restaurantOrdersRepository = {
     if (response?.success !== false) invalidateCloudCacheAfterRestaurantOrderMutation(licenseKey);
     return response;
   },
-  async upsertRestaurantOrderFromLocalSale({ licenseKey, sale, idempotencyKey = null }) {
+  async upsertRestaurantOrderFromLocalSale({ licenseKey, sale, idempotencyKey = null, assertKitchenContext = null }) {
     if (!sale?.id) throw new Error('RESTAURANT_ORDER_SALE_REQUIRED');
     const [stationsResult, productsById] = await Promise.all([preparationStationsRepository.getPreparationStations({ licenseKey, includeInactive: false, force: false, useCloud: Boolean(licenseKey) }), getProductsById()]);
+    assertKitchenContext?.();
     const payload = buildRestaurantOrderPayloadFromOpenSale({ sale, stations: stationsResult?.stations || [], productsById });
-    return this.upsertRestaurantOrder({ licenseKey, order: payload.order, items: payload.items, idempotencyKey });
+    return this.upsertRestaurantOrder({ licenseKey, order: payload.order, items: payload.items, idempotencyKey, assertKitchenContext });
   }
 };
 
