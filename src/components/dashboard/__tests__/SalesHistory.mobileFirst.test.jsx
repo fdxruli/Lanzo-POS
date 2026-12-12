@@ -21,6 +21,7 @@ vi.mock('../../../services/reports/salesHistoryExport', () => ({
 }));
 vi.mock('../../../services/sales/saleReference', () => ({
   getSaleDisplayReference: (sale) => sale.folio || sale.id,
+  getSaleOperationalFolio: (sale) => sale.posFolio || sale.operationalFolio || null,
   getSaleSecondaryReference: () => '',
   isEcommerceSale: () => false,
   saleMatchesReference: () => false
