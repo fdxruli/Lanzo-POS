@@ -87,13 +87,13 @@ language sql stable security definer set search_path = ''
 as $function$
   select exists (
     select 1 from private.pos_ecom_sale_reconciliation_audit_v1 a
-    where a.license_id = p_order.license_id
-      and a.order_id = p_order.id
+    where a.license_id = (p_order).license_id
+      and a.order_id = (p_order).id
       and a.sale_id = p_sale_id
       and a.operation_id = p_operation_id
-      and a.original_attempt_id = p_order.pos_conversion_attempt_id
-      and a.original_device_id::text = p_order.pos_conversion_actor_ref
-      and a.review_generation is not distinct from p_order.pos_financial_review_generation
+      and a.original_attempt_id = (p_order).pos_conversion_attempt_id
+      and a.original_device_id::text = (p_order).pos_conversion_actor_ref
+      and a.review_generation is not distinct from (p_order).pos_financial_review_generation
       and a.transaction_id = case when p_require_current_transaction then pg_current_xact_id() else a.transaction_id end
       and a.resolver_actor_key <> ''
       and a.resolver_device_id is not null
@@ -106,25 +106,25 @@ revoke all on function private.pos_ecom_reconciliation_audit_valid_v1(
 create function private.pos_ecom_order_blocks_reservation_v1(p_order public.ecommerce_orders)
 returns boolean language sql stable security definer set search_path = ''
 as $function$
-  select coalesce(p_order.pos_financial_review_generation is not null
-    or p_order.pos_financial_review->>'state' in (
+  select coalesce((p_order).pos_financial_review_generation is not null
+    or (p_order).pos_financial_review->>'state' in (
       'review_protected','cloud_preparing','cloud_active','cloud_closed_before_binding',
       'cloud_closed_without_dispatch','cloud_sale_confirmed'
     )
-    or p_order.pos_conversion_status in ('reserved','completed')
-    or p_order.converted_sale_id is not null
+    or (p_order).pos_conversion_status in ('reserved','completed')
+    or (p_order).converted_sale_id is not null
     or exists (
       select 1 from public.pos_sales s
-      where s.license_id = p_order.license_id
-        and (s.ecommerce_order_id = p_order.id
-          or s.id = p_order.pos_conversion_sale_id
-          or s.local_sale_id = p_order.pos_conversion_sale_id)
+      where s.license_id = (p_order).license_id
+        and (s.ecommerce_order_id = (p_order).id
+          or s.id = (p_order).pos_conversion_sale_id
+          or s.local_sale_id = (p_order).pos_conversion_sale_id)
     )
     or exists (
       select 1 from public.pos_financial_operations f
-      where f.license_id = p_order.license_id
-        and (f.idempotency_key = p_order.pos_conversion_key
-          or f.canonical_request #>> '{sale,id}' = p_order.pos_conversion_sale_id)
+      where f.license_id = (p_order).license_id
+        and (f.idempotency_key = (p_order).pos_conversion_key
+          or f.canonical_request #>> '{sale,id}' = (p_order).pos_conversion_sale_id)
         and f.status not in ('cancelled','failed','aborted')
     ), false);
 $function$;
@@ -136,19 +136,19 @@ returns boolean language sql stable security definer set search_path = ''
 as $function$
   select exists (
     select 1 from public.pos_sales s
-    where s.license_id=p_order.license_id
-      and s.id=p_order.pos_conversion_sale_id
+    where s.license_id=(p_order).license_id
+      and s.id=(p_order).pos_conversion_sale_id
       and s.source_mode='shadow'
       and s.status='closed'
       and s.deleted_at is null
       and s.cancelled_at is null
-      and (s.ecommerce_order_id=p_order.id
-        or s.local_sale_id=p_order.pos_conversion_sale_id
-        or s.metadata->>'ecommerceConversionKey'=p_order.pos_conversion_key)
+      and (s.ecommerce_order_id=(p_order).id
+        or s.local_sale_id=(p_order).pos_conversion_sale_id
+        or s.metadata->>'ecommerceConversionKey'=(p_order).pos_conversion_key)
       and not exists (select 1 from public.pos_financial_operations f
-        where f.license_id=p_order.license_id
-          and (f.idempotency_key=p_order.pos_conversion_key
-            or f.canonical_request #>> '{sale,id}'=p_order.pos_conversion_sale_id)
+        where f.license_id=(p_order).license_id
+          and (f.idempotency_key=(p_order).pos_conversion_key
+            or f.canonical_request #>> '{sale,id}'=(p_order).pos_conversion_sale_id)
           and f.status in ('completed','processing','blocked','conflict'))
   );
 $function$;
@@ -205,17 +205,17 @@ create function private.pos_ecom_fulfillment_advance_projection_v1(
 ) returns boolean language sql stable security definer set search_path = ''
 as $function$
   select private.ecommerce_fulfillment_transition_allowed_v1(
-      p_old.fulfillment_status,p_new.fulfillment_status,p_old.fulfillment_method)
-    and p_new.fulfillment_version=p_old.fulfillment_version+1
-    and p_new.fulfillment_updated_at=now()
-    and p_new.updated_at=now()
-    and ((p_new.fulfillment_status in ('completed','cancelled') and p_new.pos_visibility_status='archived')
-      or (p_new.fulfillment_status not in ('completed','cancelled')
-        and p_new.pos_visibility_status is not distinct from p_old.pos_visibility_status))
-    and ((p_new.fulfillment_status='cancelled'
-        and p_new.cancelled_at is not distinct from coalesce(p_old.cancelled_at,now()))
-      or (p_new.fulfillment_status<>'cancelled'
-        and p_new.cancelled_at is not distinct from p_old.cancelled_at))
+      (p_old).fulfillment_status,(p_new).fulfillment_status,(p_old).fulfillment_method)
+    and (p_new).fulfillment_version=(p_old).fulfillment_version+1
+    and (p_new).fulfillment_updated_at=now()
+    and (p_new).updated_at=now()
+    and (((p_new).fulfillment_status in ('completed','cancelled') and (p_new).pos_visibility_status='archived')
+      or ((p_new).fulfillment_status not in ('completed','cancelled')
+        and (p_new).pos_visibility_status is not distinct from (p_old).pos_visibility_status))
+    and (((p_new).fulfillment_status='cancelled'
+        and (p_new).cancelled_at is not distinct from coalesce((p_old).cancelled_at,now()))
+      or ((p_new).fulfillment_status<>'cancelled'
+        and (p_new).cancelled_at is not distinct from (p_old).cancelled_at))
     and (to_jsonb(p_new)-array['public_order_code','fulfillment_status','fulfillment_version',
       'fulfillment_updated_at','public_status_message','cancelled_at','pos_visibility_status','updated_at'])
       =(to_jsonb(p_old)-array['public_order_code','fulfillment_status','fulfillment_version',
