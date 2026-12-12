@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
   retryCloudCloses: vi.fn(),
   persistShadowMessageForCommittedLocalSale: vi.fn(),
   processSale: vi.fn(),
+  showReceipt: vi.fn(),
+  prepareOutbox: vi.fn(),
   cloudCashierEnabled: false,
   cloudCreditEnabled: false,
   sales: new Map(),
@@ -113,6 +115,12 @@ vi.mock('../../../services/sync/syncConstants', async (importOriginal) => {
 
 vi.mock('../../../services/salesService', () => ({
   processSale: mocks.processSale
+}));
+
+vi.mock('../../../services/customerMessaging', async (importOriginal) => ({
+  ...await importOriginal(),
+  showCustomerMessageOutboxModal: mocks.showReceipt,
+  prepareCustomerMessageOutbox: mocks.prepareOutbox
 }));
 
 vi.mock('../../../services/salesCloud/salesCloudShadowService', () => ({
@@ -803,12 +811,41 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
 
     await initiateCheckout(result);
     await act(async () => {
-      await result.current.handleProcessOrder({ paymentMethod: 'efectivo', amountPaid: 20 });
+      await result.current.handleProcessOrder({ paymentMethod: 'efectivo', amountPaid: 20, sendReceipt: false });
     });
 
     expect(mocks.showMessageModal).toHaveBeenCalledWith('✅ ¡Venta registrada correctamente!');
     expect(deps.modal.closeModal).toHaveBeenCalled();
     expect(mocks.showMessageModal).toHaveBeenCalledTimes(1);
+    expect(mocks.processSale).toHaveBeenCalledWith(expect.objectContaining({ paymentData: expect.objectContaining({ sendReceipt: false }) }));
+    expect(mocks.showReceipt).not.toHaveBeenCalled();
+    expect(mocks.prepareOutbox).not.toHaveBeenCalled();
+  });
+
+  it('opens the prepared receipt without a duplicate success toast', async () => {
+    setOrders([makeOrder({ id: 'order-a' })]);
+    const deps = makeDeps();
+    const record = { id: 'receipt-1' };
+    mocks.processSale.mockResolvedValue({ success: true, saleId: 'sale-1', notificationResult: { status: 'ready', payload: {}, outboxRecord: record } });
+    const { result } = renderHook(() => usePosCheckout(deps.args));
+    await initiateCheckout(result);
+    await act(async () => {
+      await result.current.handleProcessOrder({ paymentMethod: 'tarjeta', sendReceipt: true });
+    });
+    expect(mocks.showReceipt).toHaveBeenCalledExactlyOnceWith(record, { title: 'Comprobante de venta' });
+    expect(mocks.showMessageModal).not.toHaveBeenCalled();
+    expect(mocks.prepareOutbox).not.toHaveBeenCalled();
+  });
+
+  it('configures the existing success toast for three seconds', async () => {
+    const success = vi.spyOn(toast, 'success').mockImplementation(() => 'toast-id');
+    try {
+      const { showMessageModal } = await vi.importActual('../../../services/utils');
+      showMessageModal('✅ ¡Venta registrada correctamente!');
+      expect(success).toHaveBeenCalledExactlyOnceWith('✅ ¡Venta registrada correctamente!', { duration: 3000 });
+    } finally {
+      success.mockRestore();
+    }
   });
 
   it('reports the rejection reason through the existing notification channel', async () => {
