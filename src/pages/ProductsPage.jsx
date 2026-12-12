@@ -33,6 +33,7 @@ import { useNavigationGuard } from '../hooks/useNavigationGuard';
 import { useActorAccess } from '../services/auth/useActorAccess';
 import { ADMIN_ROUTE_PATHS } from '../router/adminRoutePaths';
 import { actorRuntimeController } from '../services/auth/actorRuntimeController';
+import { getTenantRuntimeReadiness } from '../services/db/tenantRuntimeRouter';
 import { classifyActorAuthorityError } from '../services/auth/actorAuthorityErrors';
 import {
     clearProductFormDraft,
@@ -40,6 +41,11 @@ import {
     readProductFormDraft,
     saveProductFormDraft
 } from '../services/products/productFormDraftCache';
+
+const catalogRuntimeKey = () => {
+    const { ready, runtime } = getTenantRuntimeReadiness();
+    return ready && runtime ? `${runtime.opaqueId}:${runtime.generation}` : null;
+};
 
 const PRODUCT_FORM_EXIT_MESSAGE = 'Estás editando o creando un producto. Si sales ahora, los datos no guardados se perderán. ¿Seguro que quieres salir?';
 const PRODUCT_IMAGE_MIGRATION_SESSION_PREFIX = 'lanzo:product-image-migration:';
@@ -183,6 +189,109 @@ export default function ProductsPage() {
     const setFilters = useInventoryCatalogStore((state) => state.setFilters);
     const refreshData = useInventoryCatalogStore((state) => state.loadInitialProducts);
     const refreshCategories = useInventoryCatalogStore((state) => state.refreshCategories);
+    const refreshProductPages = useInventoryCatalogStore((state) => state.refreshCurrentPages);
+    const catalogEvidence = useInventoryCatalogStore((state) => state.catalogReadEvidence);
+    const catalogBusy = useInventoryCatalogStore((state) => state.isRefreshing || state.isLoadingInitial || state.isLoadingNextPage);
+    const [productRefreshNotice, setProductRefreshNotice] = useState(null);
+    const productRefreshOperation = useRef(null);
+    const productRefreshMounted = useRef(true);
+    const productRefreshRunning = useRef(false);
+    const productSaveSequence = useRef(0);
+    const productRefreshContext = useRef(productStatusContextKey);
+    const productRefreshPermission = useRef(canManageProducts);
+    productRefreshPermission.current = canManageProducts;
+    productRefreshContext.current = productStatusContextKey;
+
+    useEffect(() => {
+        productRefreshMounted.current = true;
+        return () => {
+            productRefreshMounted.current = false;
+            productRefreshOperation.current = null;
+        };
+    }, []);
+
+    const refreshSavedProductView = useCallback(async (operation) => {
+        if (!operation || productRefreshRunning.current || !productRefreshMounted.current
+            || productRefreshOperation.current !== operation
+            || productRefreshContext.current !== operation.contextKey || !productRefreshPermission.current
+            || actorRuntimeController.getState().generation !== operation.actorGeneration
+            || filters.productType !== operation.targetType) return;
+        const currentRuntime = catalogRuntimeKey();
+        if (!operation.runtime || currentRuntime !== operation.runtime) {
+            if (currentRuntime && operation.runtime) {
+                productRefreshOperation.current = null;
+                setProductRefreshNotice(null);
+            } else {
+                setProductRefreshNotice((notice) => notice?.operation === operation
+                    ? { ...notice, phase: operation.retrying ? 'failed' : 'pending' } : notice);
+            }
+            return;
+        }
+        productRefreshRunning.current = true;
+        setProductRefreshNotice((notice) => notice?.operation === operation ? { ...notice, phase: 'running' } : notice);
+        let outcome;
+        try {
+            outcome = await refreshProductPages({ includeCategories: false, detailed: true });
+        } catch (error) {
+            Logger.warn('[Products] No se pudo actualizar la lista de productos:', error);
+            outcome = { status: 'failed' };
+        } finally {
+            productRefreshRunning.current = false;
+            if (productRefreshMounted.current && productRefreshOperation.current && productRefreshOperation.current !== operation) {
+                setProductRefreshNotice((notice) => notice ? { ...notice, phase: 'waiting' } : notice);
+            }
+        }
+        if (!productRefreshMounted.current || productRefreshOperation.current !== operation
+            || productRefreshContext.current !== operation.contextKey
+            || actorRuntimeController.getState().generation !== operation.actorGeneration) return;
+        const completedRuntime = catalogRuntimeKey();
+        if (completedRuntime !== operation.runtime) {
+            if (completedRuntime) {
+                productRefreshOperation.current = null;
+                setProductRefreshNotice(null);
+            } else {
+                setProductRefreshNotice((notice) => notice?.operation === operation
+                    ? { ...notice, phase: operation.retrying ? 'failed' : 'pending' } : notice);
+            }
+            return;
+        }
+        const catalog = useInventoryCatalogStore.getState();
+        const evidence = catalog.catalogReadEvidence;
+        if (catalog.filters.productType === operation.targetType && evidence?.runtime === operation.runtime && evidence?.actorGeneration === operation.actorGeneration && evidence?.requestVersion === catalog.requestVersion && evidence?.epoch > operation.epoch && (!evidence.productId || evidence.productId === operation.productId)) {
+            productRefreshOperation.current = null;
+            setProductRefreshNotice(null);
+            return;
+        }
+        setProductRefreshNotice((notice) => notice?.operation === operation ? {
+            ...notice,
+            phase: outcome?.status === 'failed' || operation.retrying ? 'failed' : (outcome?.status === 'superseded' ? 'waiting' : 'pending')
+        } : notice);
+    }, [filters.productType, refreshProductPages]);
+
+    useEffect(() => {
+        const operation = productRefreshOperation.current;
+        if (!operation) return;
+        if (productRefreshContext.current !== operation.contextKey) {
+            productRefreshOperation.current = null;
+            setProductRefreshNotice(null);
+        } else if (catalogEvidence?.requestVersion === useInventoryCatalogStore.getState().requestVersion
+            && actorRuntimeController.getState().generation === operation.actorGeneration
+            && catalogRuntimeKey() === operation.runtime && catalogEvidence?.runtime === operation.runtime
+            && catalogEvidence?.actorGeneration === operation.actorGeneration
+            && filters.productType === operation.targetType
+            && catalogEvidence?.epoch > operation.epoch
+            && (!catalogEvidence.productId || catalogEvidence.productId === operation.productId)) {
+            productRefreshOperation.current = null;
+            setProductRefreshNotice(null);
+        }
+    }, [catalogEvidence, filters.productType, productStatusContextKey]);
+
+    useEffect(() => {
+        if (!catalogBusy && productRefreshNotice?.phase === 'waiting'
+            && filters.productType === productRefreshNotice.operation.targetType) {
+            void refreshSavedProductView(productRefreshNotice.operation);
+        }
+    }, [catalogBusy, filters.productType, productRefreshNotice, refreshSavedProductView]);
 
     const retryTenantVerification = useCallback(async ({ refreshCatalog = false } = {}) => {
         try {
@@ -746,6 +855,37 @@ export default function ProductsPage() {
     };
 
     const handleSaveProduct = async (productData, productToEdit, options = {}) => {
+        productRefreshOperation.current = null;
+        setProductRefreshNotice(null);
+        const saveSequence = ++productSaveSequence.current;
+        const saveActorGeneration = actorRuntimeController.getState().generation;
+        const saveRuntime = catalogRuntimeKey();
+        let confirmedSave = null;
+        let adjustmentAttempted = false;
+        const saveContextKey = productRefreshContext.current;
+        const isSaveCurrent = () => productRefreshMounted.current
+            && productSaveSequence.current === saveSequence
+            && productRefreshContext.current === saveContextKey
+            && actorRuntimeController.getState().generation === saveActorGeneration;
+        const settleStaleSave = async (result) => {
+            const valueDifference = Number(result?.inventoryValue || 0);
+            if (result?.success === true && !result?.partial && !result?.localReconciliationPending
+                && !PRODUCT_SAVE_RESULT_UNKNOWN_CODES.has(getProductSaveErrorCode(result, ''))
+                && valueDifference > 0 && !adjustmentAttempted) {
+                if (saveRuntime && catalogRuntimeKey() === saveRuntime
+                    && actorRuntimeController.getState().generation === saveActorGeneration) {
+                    adjustmentAttempted = true;
+                    try {
+                        await adjustInventoryValue(valueDifference);
+                    } catch (error) {
+                        Logger.error('[Products] Falló el ajuste de inventario posterior al guardado:', error);
+                    }
+                } else {
+                    Logger.warn('[Products] Ajuste de valor de inventario omitido por cambio de contexto tras el guardado.');
+                }
+            }
+            return { ...result, success: result?.success === true && !result?.partial && !PRODUCT_SAVE_RESULT_UNKNOWN_CODES.has(getProductSaveErrorCode(result, '')), messageHandled: true };
+        };
         setIsLoading(true);
         const presentSaveError = (result, fallbackCode = 'PRODUCT_SAVE_REJECTED') => {
             const code = getProductSaveErrorCode(result, fallbackCode);
@@ -777,6 +917,7 @@ export default function ProductsPage() {
                     cloudEnabled: cloudProductImagesEnabled
                 });
             } catch (error) {
+                if (!isSaveCurrent()) return { success: false, errorPresented: true };
                 const code = getProductSaveErrorCode(error, 'PRODUCT_IMAGE_PREPARATION_FAILED');
                 Logger.warn('[Products] Preparación de imagen de producto fallida.', {
                     stage: 'image_preparation',
@@ -788,8 +929,10 @@ export default function ProductsPage() {
                 return { success: false, errorPresented: true, code };
             }
 
+            if (!isSaveCurrent()) return { success: false, errorPresented: true };
             const productPayload = imagePreparation.productPayload;
             let result = await productRepository.saveProduct(productPayload, { existingProduct: productToEdit });
+            if (!isSaveCurrent()) return settleStaleSave(result);
             if (!result || typeof result !== 'object') return presentUnknownSaveResult();
 
             if (result?.code === 'PRODUCT_CATEGORY_RECOVERY_REQUIRED') {
@@ -818,6 +961,7 @@ export default function ProductsPage() {
                     };
                 }
 
+                if (!isSaveCurrent()) return { success: false, errorPresented: true };
                 const recovery = await productRepository.confirmLocalCategoryInCloud(categoryId);
                 if (!recovery?.success || recovery.category?.id !== categoryId) {
                     handleActionableError(recovery?.success === false ? recovery : {
@@ -827,7 +971,9 @@ export default function ProductsPage() {
                     return presentSaveError(recovery, 'PRODUCT_CATEGORY_CONFIRMATION_FAILED');
                 }
 
+                if (!isSaveCurrent()) return { success: false, errorPresented: true };
                 await refreshCategories();
+                if (!isSaveCurrent()) return { success: false, errorPresented: true };
                 broadcastDBChange({
                     action: 'category-cloud-confirmed',
                     categoryId,
@@ -835,9 +981,15 @@ export default function ProductsPage() {
                     timestamp: Date.now()
                 });
                 result = await productRepository.saveProduct(productPayload, { existingProduct: productToEdit });
+                if (!isSaveCurrent()) return settleStaleSave(result);
                 if (!result || typeof result !== 'object') return presentUnknownSaveResult();
             }
 
+            if (!productRefreshMounted.current || productSaveSequence.current !== saveSequence
+                || productRefreshContext.current !== saveContextKey
+                || actorRuntimeController.getState().generation !== saveActorGeneration) {
+                return settleStaleSave(result);
+            }
             const resultCode = getProductSaveErrorCode(result, '');
             if (PRODUCT_SAVE_RESULT_UNKNOWN_CODES.has(resultCode)) {
                 return presentUnknownSaveResult(resultCode);
@@ -854,6 +1006,8 @@ export default function ProductsPage() {
                 });
                 return { ...result, errorPresented: true };
             }
+
+            if (result?.success) confirmedSave = result;
 
             if (result?.success && result.localReconciliationPending) {
                 clearProductFormDraft(productFormDraftScope);
@@ -887,29 +1041,63 @@ export default function ProductsPage() {
             }
 
             if (result?.success) {
-                let refreshFailed = false;
-                try {
-                    if (await refreshData() === false) refreshFailed = true;
-                } catch (refreshError) {
-                    refreshFailed = true;
-                    Logger.warn('[Products] El producto se guardó, pero la lista local no se actualizó:', refreshError);
+                const productId = result.productId || productPayload.id || productToEdit?.id;
+                const operation = {
+                    productId,
+                    epoch: useInventoryCatalogStore.getState().catalogReadEpoch,
+                    contextKey: saveContextKey,
+                    actorGeneration: saveActorGeneration,
+                    runtime: saveRuntime,
+                    pending: result.pending,
+                    targetType: (productPayload.productType || productPayload.product_type || productToEdit?.productType) === 'ingredient' ? 'ingredient' : 'sellable'
+                };
+                if (productRefreshMounted.current && productSaveSequence.current === saveSequence
+                    && productRefreshContext.current === saveContextKey
+                    && actorRuntimeController.getState().generation === saveActorGeneration) {
+                    productRefreshOperation.current = operation;
+                    const catalog = useInventoryCatalogStore.getState();
+                    setProductRefreshNotice({ operation, phase: catalog.isRefreshing || catalog.isLoadingInitial || catalog.isLoadingNextPage || productRefreshRunning.current || filters.productType !== operation.targetType ? 'waiting' : 'running' });
+                    if (!catalog.isRefreshing && !catalog.isLoadingInitial && !catalog.isLoadingNextPage && !productRefreshRunning.current && filters.productType === operation.targetType) {
+                        void refreshSavedProductView(operation);
+                    }
                 }
+                let categoryRefreshFailed = false;
                 try {
-                    if (await refreshCategories() === false) refreshFailed = true;
+                    if (await refreshCategories() === false) {
+                        Logger.warn('[Products] La actualización de categorías quedó pendiente.');
+                    }
                 } catch (refreshError) {
-                    refreshFailed = true;
-                    Logger.warn('[Products] El producto se guardó, pero las categorías locales no se actualizaron:', refreshError);
+                    categoryRefreshFailed = true;
+                    Logger.warn('[Products] No se pudieron actualizar las categorías:', refreshError);
                 }
 
                 const valueDifference = Number(result.inventoryValue || 0);
-                if (valueDifference > 0) await adjustInventoryValue(valueDifference);
+                if (!isSaveCurrent()) return settleStaleSave(result);
+                let inventoryAdjustmentFailed = false;
+                if (valueDifference > 0) {
+                    try {
+                        adjustmentAttempted = true;
+                        await adjustInventoryValue(valueDifference);
+                    } catch (adjustmentError) {
+                        inventoryAdjustmentFailed = true;
+                        Logger.error('[Products] El producto se guardó, pero falló el ajuste del valor de inventario:', adjustmentError);
+                    }
+                }
+
+                if (!productRefreshMounted.current || productSaveSequence.current !== saveSequence
+                    || productRefreshContext.current !== saveContextKey
+                    || actorRuntimeController.getState().generation !== saveActorGeneration) {
+                    return { success: true, pending: result.pending, messageHandled: true };
+                }
 
                 let successMessage = result.pending
                     ? (result.message || 'Producto guardado localmente. Se sincronizará al volver internet.')
                     : (productToEdit ? '¡Actualizado exitosamente!' : '¡Producto creado exitosamente!');
-
-                if (refreshFailed) {
-                    successMessage += '\n\nEl producto sí quedó guardado, pero la lista no pudo actualizarse. Verifica la sesión y sincroniza el catálogo antes de volver a editarlo.';
+                if (categoryRefreshFailed) {
+                    successMessage += '\n\nNo se pudieron actualizar las categorías.';
+                }
+                if (inventoryAdjustmentFailed) {
+                    successMessage += '\n\nEl producto se guardó, pero no se pudo actualizar el valor de inventario. Revisa el inventario; no vuelvas a guardar el producto.';
                 }
 
                 if (imagePreparation.requiresReselection) {
@@ -919,7 +1107,7 @@ export default function ProductsPage() {
                 const keepFormOpen = options.intent === 'save_and_add_another' || options.keepFormOpen;
                 if (!keepFormOpen) {
                     showMessageModal(successMessage, null, {
-                        type: imagePreparation.requiresReselection || refreshFailed ? 'warning' : 'success'
+                        type: imagePreparation.requiresReselection || inventoryAdjustmentFailed || categoryRefreshFailed ? 'warning' : 'success'
                     });
                 }
 
@@ -947,6 +1135,12 @@ export default function ProductsPage() {
             handleActionableError(result);
             return presentSaveError(result);
         } catch (error) {
+            if (!isSaveCurrent()) return settleStaleSave(confirmedSave);
+            if (confirmedSave) {
+                Logger.error('[Products] El producto se guardó, pero una operación posterior falló:', error);
+                showMessageModal('El producto se guardó, pero no se pudo completar una operación posterior. Revisa el catálogo y el inventario; no vuelvas a guardar el producto.', null, { type: 'warning' });
+                return { success: true, pending: confirmedSave.pending, messageHandled: true };
+            }
             const code = getProductSaveErrorCode(error, 'PRODUCT_SAVE_EXCEPTION');
             Logger.warn('[Products] Guardado de producto sin resultado confirmado.', {
                 stage: 'product_repository_call',
@@ -959,7 +1153,7 @@ export default function ProductsPage() {
             );
             return { success: false, errorPresented: true, outcome: 'unknown', code };
         } finally {
-            setIsLoading(false);
+            if (productRefreshMounted.current && productSaveSequence.current === saveSequence) setIsLoading(false);
         }
     };
 
@@ -1276,6 +1470,30 @@ export default function ProductsPage() {
             </section>
 
             <section className={`ui-section products-workspace${activeTab === 'categories' ? ' products-workspace--categories' : ''}${activeTab === 'batches' ? ' products-workspace--batches' : ''}${activeTab === 'add-product' ? ' products-workspace--form' : ''}`}>
+            {productRefreshNotice?.operation.contextKey === productStatusContextKey && canManageProducts
+                && productRefreshNotice.phase === 'pending' && (
+                <div className="ui-alert ui-alert--info" role="status">
+                    <div className="ui-alert__content">
+                        <p className="ui-alert__text">{productRefreshNotice.operation.pending
+                            ? 'Producto guardado localmente. La sincronización y la actualización de la lista están pendientes.'
+                            : 'Producto guardado correctamente. La actualización de la lista está pendiente.'}</p>
+                    </div>
+                    <button type="button" className="ui-button ui-button--ghost" disabled={catalogBusy || productRefreshRunning.current}
+                        onClick={() => void refreshSavedProductView(productRefreshNotice.operation)}>Actualizar lista</button>
+                </div>
+            )}
+            {productRefreshNotice?.operation.contextKey === productStatusContextKey && canManageProducts
+                && (productRefreshNotice.phase === 'failed' || (productRefreshNotice.phase === 'running' && productRefreshNotice.operation.retrying)) && (
+                <div className="ui-alert ui-alert--warning" role="alert">
+                    <div className="ui-alert__content">
+                        <p className="ui-alert__text">{productRefreshNotice.operation.pending
+                            ? 'El producto se guardó localmente y está pendiente de sincronización, pero no se pudo actualizar la lista. No necesitas guardar el producto nuevamente.'
+                            : 'El producto se guardó correctamente, pero no se pudo actualizar la lista. No necesitas guardar el producto nuevamente.'}</p>
+                    </div>
+                    <button type="button" className="ui-button ui-button--ghost" disabled={catalogBusy || productRefreshRunning.current}
+                        onClick={() => { productRefreshNotice.operation.retrying = true; void refreshSavedProductView(productRefreshNotice.operation); }}>Actualizar lista</button>
+                </div>
+            )}
             {activeTab === 'add-product' && canManageProducts && (
                 <ProductForm
                     key={`${productFormDraftScope || 'no-actor'}:${editingProduct?.id || 'new-product'}`}
