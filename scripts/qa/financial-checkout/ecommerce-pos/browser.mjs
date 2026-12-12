@@ -925,6 +925,7 @@ try {
       const navigationWriterCallsBefore = callsFor('pos_execute_financial_operation_v1').length;
       const navigationBeginCallsBefore = callsFor('ecommerce_begin_pos_conversion').length;
       const navigationReviewBefore = await page.evaluate(draftId => globalThis.loyR3POS.readOrderEvidence(draftId), historicalDraftId);
+      await page.locator('.floating-pos-bar .cart-btn').click();
       const continueCommercial = page.getByRole('button', { name: 'Continuar en carrito comercial', exact: true });
       await continueCommercial.waitFor({ state: 'visible' });
       assert.equal(await continueCommercial.isEnabled(), true);
@@ -933,6 +934,8 @@ try {
         'operator returns from the historical review to the independent commercial cart');
       assert.equal(new URL(page.url()).pathname, '/', 'commercial cart uses canonical POS route');
       assert.equal(await page.getByText('404', { exact: true }).count(), 0);
+      await page.locator('.mobile-pos-cart-modal .summary-close-btn').click();
+      await page.locator('.mobile-pos-cart-modal').waitFor({ state: 'detached' });
       await page.locator('#pos-product-search').waitFor({ state: 'visible' });
       await page.locator('#pos-product-search').fill('LOY R3 cancel product');
       await page.getByRole('button', { name: /LOY R3 cancel product precio 10/i }).waitFor({ state: 'visible' });
