@@ -117,7 +117,7 @@ const normalizeSalesFinalHistoryRow = (row = {}, mode = REPORT_SOURCE_MODES.CLOU
     name: pick(item, ['name', 'product_name', 'productName', 'description'], 'Producto'),
     quantity: toNumber(pick(item, ['quantity', 'qty'], 0), 0),
     cost: pick(item, ['cost', 'unit_cost', 'cost_snapshot'], null),
-    total: toNumber(pick(item, ['total', 'line_total', 'subtotal'], 0), 0),
+    total: toNumber(pick(item, ['total', 'line_total', 'subtotal'], null), null),
     ...(sourceMode === 'cloud_committed' ? projectCloudPharmacyCostAuthority(item) : {})
   }));
 

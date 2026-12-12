@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { queryByIndex, STORES } from '../../services/database';
 import './PurchaseHistoryModal.css';
+import CloudPurchaseHistory from './CloudPurchaseHistory';
 import Logger from '../../services/Logger';
 import { getSafeCustomerDebt, formatCustomerDebt } from '../../utils/customerUtils';
 import { customerCreditRepository } from '../../services/customerCredit/customerCreditRepository';
@@ -22,7 +23,11 @@ const ChevronIcon = ({ expanded }) => (
 
 const EMPTY_HISTORY_ROWS = [];
 
-export default function PurchaseHistoryModal({ show, onClose, customer, isCloudCredit = false }) {
+export default function PurchaseHistoryModal(props) {
+  return props.isCloudCredit ? <CloudPurchaseHistory {...props} /> : <LocalPurchaseHistory {...props} />;
+}
+
+function LocalPurchaseHistory({ show, onClose, customer, isCloudCredit = false }) {
   const actorRuntime = useActorRuntimeSnapshot();
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const companyProfile = useAppStore((state) => state.companyProfile);

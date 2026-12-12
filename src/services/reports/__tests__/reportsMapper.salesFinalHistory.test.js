@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { reportsMapper } from '../reportsMapper';
 
 describe('reportsMapper sales final history', () => {
+  it('preserves recorded line totals and leaves missing amounts unknown', () => {
+    const { rows } = reportsMapper.normalizeSalesFinalHistoryPayload({ rows: [{ id: 'sale', items: [
+      { product_name: 'Recorded', quantity: 2, line_total: 81, discount_amount: 9 },
+      { product_name: 'Unknown', quantity: 1 }
+    ] }] });
+    expect(rows[0].items[0]).toMatchObject({ name: 'Recorded', total: 81, line_total: 81, discount_amount: 9 });
+    expect(rows[0].items[1].total).toBeNull();
+  });
+
   it('preserves scope, range and authoritative page metadata for reconciliation', () => {
     const dateRange = {
       date_from: '2026-10-09T12:00:00.000Z',

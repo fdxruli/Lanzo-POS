@@ -99,6 +99,13 @@ describe('scoped official statistics repository', () => {
       .rejects.toThrow('REPORT_OFFICIAL_CONTEXT_REQUIRED');
   });
 
+  it('retains a rate-limit code from an explicitly unsuccessful RPC response', async () => {
+    mocks.rpc.mockResolvedValue({ data: { success: false, code: 'REPORT_RATE_LIMITED' }, error: null });
+    await expect(reportsRepository.getSalesFinalHistory({ ...range, scope: 'license' }, scoped)).rejects.toThrow('REPORT_RATE_LIMITED');
+    expect(mocks.local).not.toHaveBeenCalled();
+    expect(mocks.snapshot).not.toHaveBeenCalled();
+  });
+
   it('preserves Local overview behavior outside strict Cloud statistics', async () => {
     mocks.license = { license_key: 'local-license', features: {} };
     mocks.local.mockResolvedValue({ success: true, overview: { net_sales_total: 24 } });

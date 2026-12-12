@@ -173,7 +173,8 @@ export const withCacheFallback = async ({
     const payload = await loader();
     const mapped = mapper(payload, { mode: REPORT_SOURCE_MODES.CLOUD, stale: false });
     if (hasExplicitReportFailure(payload) || mapped?.success === false) {
-      throw new Error('REPORT_RPC_EXPLICITLY_FAILED');
+      const code = payload?.code || payload?.error?.code;
+      throw new Error(typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? code : 'REPORT_RPC_EXPLICITLY_FAILED');
     }
     if (cacheEnabled) {
       await reportsCacheService.saveSnapshot(reportType, filters, mapped, mapped.source, cacheContext);
