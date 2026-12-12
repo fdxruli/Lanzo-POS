@@ -729,6 +729,35 @@ begin
 end;
 $legacy_completion_marker_patch$;
 
+-- The legacy completion helper catches trigger exceptions. Keep its normal
+-- generic error for unrelated failures, while returning the durable financial
+-- fence when a protected or sold order caused the rejection.
+do $legacy_completion_error_mapping_patch$
+declare
+  v_oid regprocedure := 'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure;
+  v_definition text := pg_catalog.pg_get_functiondef(v_oid);
+  v_anchor constant text := $anchor$  when others then
+    return private.ecommerce_orders_error_v1(
+      'ECOMMERCE_POS_CONVERSION_FAILED',
+      'La venta fue registrada, pero no se pudo confirmar el pedido online.'
+    );$anchor$;
+  v_patch constant text := $patch$  when others then
+    if v_order.id is not null
+       and private.pos_ecom_order_has_financial_conflict_v1(v_order) then
+      return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+    end if;
+    return private.ecommerce_orders_error_v1(
+      'ECOMMERCE_POS_CONVERSION_FAILED',
+      'La venta fue registrada, pero no se pudo confirmar el pedido online.'
+    );$patch$;
+begin
+  if pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_anchor))<>2 then
+    raise exception 'POS_ECOM_LEGACY_COMPLETION_ERROR_MAPPING_DRIFT';
+  end if;
+  execute replace(v_definition,v_anchor,v_patch);
+end;
+$legacy_completion_error_mapping_patch$;
+
 -- Existing FIN01 writers already acquire the ecommerce row in the fixed
 -- K/operation/order sequence. For generationless history, block new writers
 -- once a linked sale or terminal/incompatible operation exists. The one
