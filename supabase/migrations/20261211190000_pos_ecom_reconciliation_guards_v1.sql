@@ -540,9 +540,9 @@ $function$;
 revoke all on function private.pos_ecom_existing_sale_proof_v1(public.ecommerce_orders)
   from public, anon, authenticated, service_role;
 
--- Legacy conversion completion is allowed only for the original, still-live
--- POS claim and its exact completed FIN01 proof. Expired reservations use the
--- separately audited historical reconciliation RPC instead.
+-- Legacy conversion completion is allowed only for the exact original POS
+-- claim and its completed FIN01 proof while the fulfillment reservation is
+-- live. Expired reservations use the separately audited reconciliation RPC.
 create function private.pos_ecom_legacy_sale_completion_allowed_v1(
   p_order public.ecommerce_orders,
   p_auth jsonb,
@@ -567,9 +567,8 @@ begin
      or p_order.pos_financial_review_generation is not null
      or p_order.pos_financial_review is not null
      or p_order.converted_sale_id is not null
+     or p_claim_token is null
      or p_order.pos_claim_token is distinct from p_claim_token
-     or p_order.pos_claim_expires_at is null
-     or p_order.pos_claim_expires_at <= now()
      or p_order.pos_claim_actor_ref is distinct from p_auth->>'device_id'
      or p_order.pos_conversion_actor_ref is distinct from p_auth->>'device_id'
      or p_order.pos_draft_id is distinct from p_draft_id
