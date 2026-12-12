@@ -43,6 +43,27 @@ revoke all on private.pos_ecom_sale_reconciliation_audit_v1 from public, anon, a
 create index pos_ecom_sale_reconciliation_audit_order_v1
   on private.pos_ecom_sale_reconciliation_audit_v1(license_id, order_id, created_at desc);
 
+-- The established POS checkout may finish its original order only when its
+-- exact original actor submits the already completed FIN01 sale while the
+-- fulfillment reservation is still live. This short-lived marker lets the
+-- row trigger distinguish that normal completion from later replay attempts.
+create table private.pos_ecom_legacy_sale_completion_tx_v1 (
+  transaction_id xid8 not null,
+  license_id uuid not null,
+  order_id uuid not null,
+  sale_id text not null,
+  operation_id uuid not null,
+  claim_token uuid not null,
+  conversion_key text not null,
+  attempt_id text not null,
+  actor_key text not null,
+  device_id uuid not null,
+  primary key (transaction_id, license_id, order_id)
+);
+alter table private.pos_ecom_legacy_sale_completion_tx_v1 enable row level security;
+revoke all on private.pos_ecom_legacy_sale_completion_tx_v1
+  from public, anon, authenticated, service_role;
+
 create function private.pos_ecom_sale_reconciliation_audit_immutable_v1()
 returns trigger language plpgsql set search_path = ''
 as $function$
@@ -331,43 +352,7 @@ revoke all on function private.pos_ecom_initial_cloud_authority_write_v1(
   public.ecommerce_orders,public.ecommerce_orders
 ) from public,anon,authenticated,service_role;
 
--- Recheck durable financial evidence after the established tenant-scoped
--- order FOR UPDATE and before any idempotent success or new lifecycle write.
--- The helper is VOLATILE so a caller that waited on the row lock observes a
--- concurrently committed FIN01/sale at READ COMMITTED.
-do $lifecycle_financial_guard_patch$
-declare
-  v_target record;
-  v_oid regprocedure;
-  v_definition text;
-  v_anchor constant text := $anchor$  if v_order.id is null then
-    return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND');
-  end if;$anchor$;
-  v_guard constant text := $guard$  if private.pos_ecom_order_has_financial_conflict_v1(v_order) then
-    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
-  end if;
-$guard$;
-begin
-  for v_target in select * from (values
-    ('private.ecommerce_admin_claim_pos_draft_authorized_v1(jsonb,uuid,text)', 'e1e597132d90bebd3df4972014a1ec64'),
-    ('private.ecommerce_admin_confirm_pos_draft_authorized_v1(jsonb,uuid,uuid,text)', '94b7aec41fcd18e6cf12170d9b4cafc1'),
-    ('private.ecommerce_begin_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)', 'b58fdb72d8c6e448518770f403adb251'),
-    ('private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)', '6373367f7039384e780804215abcd879'),
-    ('public.ecommerce_admin_release_pos_draft(text,text,text,text,uuid,uuid,text)', '8775c45d1fef1ed1f7c58afb9a50727d'),
-    ('public.ecommerce_cancel_pos_conversion(text,text,text,text,uuid,uuid,text,text,text,text)', '14b83c1046e16bb821871b6be7df24e2')
-  ) as targets(signature, body_md5) loop
-    v_oid := v_target.signature::regprocedure;
-    v_definition := pg_catalog.pg_get_functiondef(v_oid);
-    if (select md5(prosrc) from pg_catalog.pg_proc where oid=v_oid) is distinct from v_target.body_md5
-       or pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_anchor))<>2
-       or pg_catalog.strpos(v_definition,'for update;')=0
-       or pg_catalog.strpos(v_definition,'for update;')>pg_catalog.strpos(v_definition,v_anchor) then
-      raise exception 'POS_ECOM_LIFECYCLE_FINANCIAL_DEFINITION_DRIFT: %',v_oid;
-    end if;
-    execute replace(v_definition,v_anchor,v_anchor||v_guard);
-  end loop;
-end;
-$lifecycle_financial_guard_patch$;
+
 
 -- Fulfillment's legacy RPC catches all trigger exceptions. Preserve the
 -- specific financial fence result so the inbox can explain the blocked
@@ -555,6 +540,199 @@ $function$;
 revoke all on function private.pos_ecom_existing_sale_proof_v1(public.ecommerce_orders)
   from public, anon, authenticated, service_role;
 
+-- Legacy conversion completion is allowed only for the original, still-live
+-- POS claim and its exact completed FIN01 proof. Expired reservations use the
+-- separately audited historical reconciliation RPC instead.
+create function private.pos_ecom_legacy_sale_completion_allowed_v1(
+  p_order public.ecommerce_orders,
+  p_auth jsonb,
+  p_claim_token uuid,
+  p_draft_id text,
+  p_attempt_id text,
+  p_sale_id text,
+  p_conversion_key text
+) returns boolean language plpgsql volatile security definer set search_path = ''
+as $function$
+declare
+  v_proof jsonb;
+begin
+  if coalesce((p_auth->>'success')::boolean, false) is not true
+     or p_auth->>'license_id' is distinct from p_order.license_id::text
+     or nullif(p_auth->>'actor_key','') is null
+     or nullif(p_auth->>'device_id','') is null
+     or p_order.status is distinct from 'accepted'
+     or p_order.fulfillment_status is distinct from 'preparing'
+     or p_order.pos_draft_status is distinct from 'prepared'
+     or p_order.pos_conversion_status is distinct from 'reserved'
+     or p_order.pos_financial_review_generation is not null
+     or p_order.pos_financial_review is not null
+     or p_order.converted_sale_id is not null
+     or p_order.pos_claim_token is distinct from p_claim_token
+     or p_order.pos_claim_expires_at is null
+     or p_order.pos_claim_expires_at <= now()
+     or p_order.pos_claim_actor_ref is distinct from p_auth->>'device_id'
+     or p_order.pos_conversion_actor_ref is distinct from p_auth->>'device_id'
+     or p_order.pos_draft_id is distinct from p_draft_id
+     or p_order.pos_conversion_attempt_id is distinct from p_attempt_id
+     or p_order.pos_conversion_sale_id is distinct from p_sale_id
+     or p_order.pos_conversion_key is distinct from p_conversion_key
+     or p_order.pos_conversion_key is distinct from 'ecommerce:'||p_order.id::text
+     or p_order.pos_conversion_sale_id is distinct from 'ecom-'||p_order.id::text
+     or p_order.stock_reservation_status is distinct from 'reserved'
+     or p_order.stock_reservation_phase is distinct from 'fulfillment'
+     or p_order.fulfillment_hold_expires_at is null
+     or p_order.fulfillment_hold_expires_at <= now()
+     or not exists (select 1 from public.ecommerce_order_inventory_reservations r
+       where r.license_id=p_order.license_id and r.order_id=p_order.id and r.status='reserved') then
+    return false;
+  end if;
+
+  v_proof := private.pos_ecom_existing_sale_proof_v1(p_order);
+  return v_proof is not null
+    and v_proof->>'saleId' is not distinct from p_sale_id
+    and v_proof->>'conversionKey' is not distinct from p_conversion_key
+    and v_proof->>'attemptId' is not distinct from p_attempt_id
+    and v_proof->>'actorKey' is not distinct from p_auth->>'actor_key'
+    and v_proof->>'deviceRef' is not distinct from p_auth->>'device_id'
+    and nullif(v_proof->>'operationId','') is not null;
+end;
+$function$;
+revoke all on function private.pos_ecom_legacy_sale_completion_allowed_v1(
+  public.ecommerce_orders,jsonb,uuid,text,text,text,text
+) from public, anon, authenticated, service_role;
+
+create function private.pos_ecom_legacy_completion_projection_valid_v1(
+  p_old public.ecommerce_orders, p_new public.ecommerce_orders
+) returns boolean language plpgsql volatile security definer set search_path = ''
+as $function$
+declare
+  v_marker private.pos_ecom_legacy_sale_completion_tx_v1%rowtype;
+  v_proof jsonb;
+begin
+  select * into v_marker from private.pos_ecom_legacy_sale_completion_tx_v1 m
+   where m.transaction_id=pg_current_xact_id()
+     and m.license_id=p_old.license_id and m.order_id=p_old.id;
+  if not found then return false; end if;
+  v_proof := private.pos_ecom_existing_sale_proof_v1(p_old);
+  return p_old.status='accepted'
+    and p_old.pos_draft_status='prepared'
+    and p_old.pos_conversion_status='reserved'
+    and p_old.pos_financial_review_generation is null
+    and p_old.pos_financial_review is null
+    and p_old.pos_claim_token=v_marker.claim_token
+    and p_old.pos_claim_actor_ref=v_marker.device_id::text
+    and p_old.pos_conversion_actor_ref=v_marker.device_id::text
+    and p_old.pos_conversion_attempt_id=v_marker.attempt_id
+    and p_old.pos_conversion_sale_id=v_marker.sale_id
+    and p_old.pos_conversion_key=v_marker.conversion_key
+    and v_proof is not null
+    and v_proof->>'saleId'=v_marker.sale_id
+    and v_proof->>'operationId'=v_marker.operation_id::text
+    and v_proof->>'actorKey'=v_marker.actor_key
+    and v_proof->>'deviceRef'=v_marker.device_id::text
+    and p_new.status='converted_to_sale'
+    and p_new.converted_sale_id=v_marker.sale_id
+    and p_new.converted_at=now()
+    and p_new.pos_conversion_status='completed'
+    and p_new.pos_visibility_status='archived'
+    and p_new.pos_financial_review_generation is null
+    and p_new.pos_financial_review is null
+    and (to_jsonb(p_new)-array['public_order_code','status','converted_sale_id','converted_at',
+      'pos_conversion_status','pos_visibility_status','updated_at'])
+      =(to_jsonb(p_old)-array['public_order_code','status','converted_sale_id','converted_at',
+      'pos_conversion_status','pos_visibility_status','updated_at']);
+end;
+$function$;
+revoke all on function private.pos_ecom_legacy_completion_projection_valid_v1(
+  public.ecommerce_orders,public.ecommerce_orders
+) from public, anon, authenticated, service_role;
+
+-- Recheck durable financial evidence after the established tenant-scoped
+-- order FOR UPDATE and before any idempotent success or new lifecycle write.
+-- The helper is VOLATILE so a caller that waited on the row lock observes a
+-- concurrently committed FIN01/sale at READ COMMITTED.
+do $lifecycle_financial_guard_patch$
+declare
+  v_target record;
+  v_oid regprocedure;
+  v_definition text;
+  v_anchor constant text := $anchor$  if v_order.id is null then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_ORDER_NOT_FOUND');
+  end if;$anchor$;
+  v_guard constant text := $guard$  if private.pos_ecom_order_has_financial_conflict_v1(v_order) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+$guard$;
+  v_completion_guard constant text := $guard$  if private.pos_ecom_order_has_financial_conflict_v1(v_order)
+     and not private.pos_ecom_legacy_sale_completion_allowed_v1(v_order,p_auth,p_claim_token,
+       p_draft_id,p_attempt_id,p_sale_id,p_conversion_key) then
+    return private.ecommerce_orders_error_v1('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  end if;
+$guard$;
+begin
+  for v_target in select * from (values
+    ('private.ecommerce_admin_claim_pos_draft_authorized_v1(jsonb,uuid,text)', 'e1e597132d90bebd3df4972014a1ec64'),
+    ('private.ecommerce_admin_confirm_pos_draft_authorized_v1(jsonb,uuid,uuid,text)', '94b7aec41fcd18e6cf12170d9b4cafc1'),
+    ('private.ecommerce_begin_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)', 'b58fdb72d8c6e448518770f403adb251'),
+    ('private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)', '6373367f7039384e780804215abcd879'),
+    ('public.ecommerce_admin_release_pos_draft(text,text,text,text,uuid,uuid,text)', '8775c45d1fef1ed1f7c58afb9a50727d'),
+    ('public.ecommerce_cancel_pos_conversion(text,text,text,text,uuid,uuid,text,text,text,text)', '14b83c1046e16bb821871b6be7df24e2')
+  ) as targets(signature, body_md5) loop
+    v_oid := v_target.signature::regprocedure;
+    v_definition := pg_catalog.pg_get_functiondef(v_oid);
+    if (select md5(prosrc) from pg_catalog.pg_proc where oid=v_oid) is distinct from v_target.body_md5
+       or pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_anchor))<>2
+       or pg_catalog.strpos(v_definition,'for update;')=0
+       or pg_catalog.strpos(v_definition,'for update;')>pg_catalog.strpos(v_definition,v_anchor) then
+      raise exception 'POS_ECOM_LIFECYCLE_FINANCIAL_DEFINITION_DRIFT: %',v_oid;
+    end if;
+    if v_oid='private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure then
+      execute replace(v_definition,v_anchor,v_anchor||v_completion_guard);
+    else
+      execute replace(v_definition,v_anchor,v_anchor||v_guard);
+    end if;
+  end loop;
+end;
+$lifecycle_financial_guard_patch$;
+
+-- Mark only the exact original completion request after the existing RPC has
+-- validated its locked claim and the FIN01 proof. The marker is consumed by
+-- the ecommerce row guard in this transaction and cannot authorize replay.
+do $legacy_completion_marker_patch$
+declare
+  v_oid regprocedure := 'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure;
+  v_definition text := pg_catalog.pg_get_functiondef(v_oid);
+  v_update_anchor constant text := $anchor$  update public.ecommerce_orders
+  set status = 'converted_to_sale',$anchor$;
+  v_update_patch constant text := $patch$  if private.pos_ecom_legacy_sale_completion_allowed_v1(v_order,p_auth,p_claim_token,
+      p_draft_id,p_attempt_id,p_sale_id,p_conversion_key) then
+    insert into private.pos_ecom_legacy_sale_completion_tx_v1(
+      transaction_id,license_id,order_id,sale_id,operation_id,claim_token,conversion_key,
+      attempt_id,actor_key,device_id)
+    select pg_current_xact_id(),v_order.license_id,v_order.id,p_sale_id,
+      (private.pos_ecom_existing_sale_proof_v1(v_order)->>'operationId')::uuid,
+      p_claim_token,p_conversion_key,p_attempt_id,p_auth->>'actor_key',(p_auth->>'device_id')::uuid;
+  end if;
+$patch$;
+  v_cleanup_anchor constant text := $anchor$  where id = v_order.id;
+
+  insert into public.ecommerce_order_events($anchor$;
+  v_cleanup_patch constant text := $patch$  where id = v_order.id;
+  delete from private.pos_ecom_legacy_sale_completion_tx_v1
+   where transaction_id=pg_current_xact_id() and license_id=v_order.license_id and order_id=v_order.id;
+
+  insert into public.ecommerce_order_events($patch$;
+begin
+  if (select md5(prosrc) from pg_catalog.pg_proc where oid=v_oid) is distinct from '6373367f7039384e780804215abcd879'
+     or pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_update_anchor))<>2
+     or pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_cleanup_anchor))<>2 then
+    raise exception 'POS_ECOM_LEGACY_COMPLETION_MARKER_DEFINITION_DRIFT';
+  end if;
+  v_definition:=replace(v_definition,v_update_anchor,v_update_patch||v_update_anchor);
+  execute replace(v_definition,v_cleanup_anchor,v_cleanup_patch);
+end;
+$legacy_completion_marker_patch$;
+
 -- Existing FIN01 writers already acquire the ecommerce row in the fixed
 -- K/operation/order sequence. For generationless history, block new writers
 -- once a linked sale or terminal/incompatible operation exists. The one
@@ -731,6 +909,9 @@ begin
   end if;
   if old.pos_financial_review_generation is null
      and private.pos_ecom_initial_cloud_authority_write_v1(old,new) then
+    return new;
+  end if;
+  if private.pos_ecom_legacy_completion_projection_valid_v1(old,new) then
     return new;
   end if;
   if old.pos_financial_review_generation is not null
