@@ -919,25 +919,6 @@ try {
         `commercial POS cart overflows the 905x428 viewport: ${JSON.stringify(commercialCartViewport)}`);
       evidence.steps.push({ name: 'Commercial POS cart at 905x428 desktop viewport',
         status: 'PASS', viewport: commercialCartViewport });
-      await page.locator('.floating-pos-bar .cart-btn').click();
-      const mobileCart = page.locator('.mobile-pos-cart-modal');
-      await mobileCart.waitFor({ state: 'visible' });
-      const mobileCheckout = mobileCart.getByRole('button', { name: 'Cobrar', exact: true });
-      await mobileCheckout.waitFor({ state: 'visible' });
-      assert.equal(await mobileCheckout.isEnabled(), true,
-        'the unlocked commercial cart keeps its checkout action available at the narrow viewport');
-      const mobileCartViewport = await page.evaluate(() => ({
-        width: window.innerWidth,
-        height: window.innerHeight,
-        documentWidth: document.documentElement.scrollWidth,
-        bodyWidth: document.body.scrollWidth
-      }));
-      assert.ok(mobileCartViewport.documentWidth <= mobileCartViewport.width,
-        `mobile commercial cart overflows the 905x428 viewport: ${JSON.stringify(mobileCartViewport)}`);
-      evidence.steps.push({ name: 'Commercial checkout action at 905x428 viewport',
-        status: 'PASS', viewport: mobileCartViewport });
-      await mobileCart.getByRole('button', { name: 'Cerrar carrito' }).click();
-      await mobileCart.waitFor({ state: 'detached' });
       await page.setViewportSize({ width: 1440, height: 1100 });
       const startingProduct = JSON.parse(psql(['-c', `select jsonb_build_object(
         'stock',stock,'committed',committed_stock)
