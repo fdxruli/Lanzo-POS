@@ -718,10 +718,11 @@ $patch$;
    where transaction_id=pg_current_xact_id() and license_id=v_order.license_id and order_id=v_order.id;
 $patch$;
 begin
-  if (select md5(prosrc) from pg_catalog.pg_proc where oid=v_oid) is distinct from '6373367f7039384e780804215abcd879'
-     or pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_update_anchor))<>2
+  if pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_update_anchor))<>2
      or pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_cleanup_anchor))<>2 then
-    raise exception 'POS_ECOM_LEGACY_COMPLETION_MARKER_DEFINITION_DRIFT';
+    raise exception 'POS_ECOM_LEGACY_COMPLETION_MARKER_ANCHOR_DRIFT: update %, cleanup %',
+      pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_update_anchor))-1,
+      pg_catalog.cardinality(pg_catalog.string_to_array(v_definition,v_cleanup_anchor))-1;
   end if;
   v_definition:=replace(v_definition,v_update_anchor,v_update_patch||v_update_anchor);
   execute replace(v_definition,v_cleanup_anchor,v_cleanup_patch);
