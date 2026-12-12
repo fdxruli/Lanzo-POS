@@ -719,12 +719,16 @@ begin
      and p_new.pos_conversion_status=p_old.pos_conversion_status
      and p_new.converted_sale_id=p_old.converted_sale_id
      and p_new.converted_at is not distinct from p_old.converted_at
+     and p_old.stock_reservation_phase='fulfillment'
+     and p_old.fulfillment_hold_expires_at>now()
      and p_new.stock_reservation_status='consumed'
      and p_new.stock_reservation_expires_at is null
+     and p_new.stock_reservation_phase is null
+     and p_new.fulfillment_hold_expires_at is null
      and (to_jsonb(p_new)-array['public_order_code','stock_reservation_status',
-       'stock_reservation_expires_at','updated_at'])
+       'stock_reservation_expires_at','stock_reservation_phase','fulfillment_hold_expires_at','updated_at'])
        =(to_jsonb(p_old)-array['public_order_code','stock_reservation_status',
-       'stock_reservation_expires_at','updated_at']) then
+       'stock_reservation_expires_at','stock_reservation_phase','fulfillment_hold_expires_at','updated_at']) then
     select count(*) into v_reservation_count
       from public.ecommerce_order_inventory_reservations r
      where r.license_id=p_old.license_id and r.order_id=p_old.id;

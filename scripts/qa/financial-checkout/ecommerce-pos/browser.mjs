@@ -1597,7 +1597,8 @@ try {
       update pg_temp.pos_ecom_completion_projection_probe p
          set nested_projection_valid=private.pos_ecom_legacy_completion_projection_valid_v1(
            oc.converted,jsonb_populate_record(oc.converted,to_jsonb(oc.converted)||jsonb_build_object(
-             'stock_reservation_status','consumed','stock_reservation_expires_at',null,'updated_at',now())))
+             'stock_reservation_status','consumed','stock_reservation_expires_at',null,
+             'stock_reservation_phase',null,'fulfillment_hold_expires_at',null,'updated_at',now())))
         from order_context oc;
       select jsonb_build_object(
         'initialProjectionValid',initial_projection_valid,
