@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const shared = vi.hoisted(() => ({
   app: null,
   actorAccess: null,
+  features: { hasRecipes: false, hasVariants: false },
+  readiness: { ready: true, runtime: { opaqueId: 'tenant-test', generation: 1 } },
   catalog: null,
   stats: null,
   repository: {
@@ -26,17 +28,21 @@ const shared = vi.hoisted(() => ({
 vi.mock('../../store/useAppStore', () => ({
   useAppStore: (selector) => selector(shared.app)
 }));
+vi.mock('../../services/db/tenantRuntimeRouter', async (importOriginal) => ({
+  ...await importOriginal(),
+  getTenantRuntimeReadiness: () => shared.readiness
+}));
 vi.mock('../../services/auth/useActorAccess', () => ({
   useActorAccess: () => shared.actorAccess
 }));
 vi.mock('../../store/useInventoryCatalogStore', () => ({
-  useInventoryCatalogStore: (selector) => selector(shared.catalog)
+  useInventoryCatalogStore: Object.assign((selector) => selector(shared.catalog), { getState: () => shared.catalog })
 }));
 vi.mock('../../store/useStatsStore', () => ({
   useStatsStore: (selector) => selector(shared.stats)
 }));
 vi.mock('../../hooks/useFeatureConfig', () => ({
-  useFeatureConfig: () => ({ hasRecipes: false, hasVariants: false })
+  useFeatureConfig: () => shared.features
 }));
 vi.mock('../../hooks/useNavigationGuard', () => ({
   useNavigationGuard: () => ({ runWithoutBlocking: (callback) => callback() })
@@ -105,11 +111,13 @@ vi.mock('../../components/products/form-v2/ProductFormV2', async () => {
           <button type="button" onClick={() => onSave({
             id: productToEdit?.id || 'product-new',
             name: productName,
+            ...(productToEdit?.productType ? { productType: productToEdit.productType } : {}),
             description,
             categoryId: categoryId || productToEdit?.categoryId || ''
           }, productToEdit || null)}>
             Guardar producto
           </button>
+          <button type="button" onClick={() => onSave({ id: productToEdit?.id || 'product-new', name: productName }, productToEdit || null, { intent: 'save_and_add_another' })}>Guardar y agregar otro</button>
           <button type="button" onClick={() => onOpenCategoryManager((category) => setCategoryId(category.id))}>
             Administrar categorías del producto
           </button>
@@ -119,6 +127,11 @@ vi.mock('../../components/products/form-v2/ProductFormV2', async () => {
     }
   };
 });
+vi.mock('../../components/products/IngredientManager', () => ({
+  default: function MockIngredientManager({ onCreateIngredient }) {
+    return <button type="button" onClick={onCreateIngredient}>Crear insumo</button>;
+  }
+}));
 vi.mock('../../components/products/ProductList', () => ({
   default: function MockProductList({ onEdit, onToggleStatus, canManageProducts, products = [], reviewOnly = false, historicalCostReview = false }) {
     return (
@@ -213,6 +226,8 @@ const beginCreate = async (name) => {
 
 describe('ProductsPage category save flow', () => {
   beforeEach(() => {
+    shared.features = { hasRecipes: false, hasVariants: false };
+    shared.readiness = { ready: true, runtime: { opaqueId: 'tenant-test', generation: 1 } };
     shared.app = {
       companyProfile: { business_type: [] },
       licenseDetails: null,
@@ -228,7 +243,15 @@ describe('ProductsPage category save flow', () => {
       filters: { productType: 'sellable', categoryId: null },
       setFilters: vi.fn(),
       loadInitialProducts: vi.fn().mockResolvedValue(undefined),
-      refreshCategories: vi.fn().mockResolvedValue(undefined)
+      refreshCategories: vi.fn().mockResolvedValue(undefined),
+      catalogReadEpoch: 0,
+      requestVersion: 0,
+      refreshCurrentPages: vi.fn().mockImplementation(async () => {
+        shared.catalog.catalogReadEpoch += 1;
+        shared.catalog.requestVersion += 1;
+        shared.catalog.catalogReadEvidence = { epoch: shared.catalog.catalogReadEpoch, productId: null, runtime: 'tenant-test:1', actorGeneration: actorRuntimeController.getState().generation, requestVersion: shared.catalog.requestVersion };
+        return { status: 'completed' };
+      })
     };
     shared.stats = { adjustInventoryValue: vi.fn() };
     shared.repository.saveCategory.mockReset();
@@ -353,30 +376,328 @@ describe('ProductsPage category save flow', () => {
     expect(description).toHaveValue('Descripción conservada');
   });
 
-  it('reports a successful product save when the later list refresh fails', async () => {
-    let failRefresh = false;
-    shared.catalog.loadInitialProducts.mockImplementation(async () => {
-      if (failRefresh) throw new Error('tenant runtime temporarily unavailable');
-      return undefined;
-    });
-    shared.repository.saveProduct.mockResolvedValueOnce({
-      success: true,
-      productId: 'soap-qa',
-      inventoryValue: 0
-    });
+  it('keeps the save successful and offers a read-only retry when the product list fails', async () => {
+    shared.catalog.refreshCurrentPages.mockResolvedValueOnce({ status: 'failed' });
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa', inventoryValue: 0 });
     renderPage('/productos?tab=list');
     fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
     fireEvent.change(screen.getByLabelText('Descripción del producto'), { target: { value: 'Descripción guardada' } });
-    failRefresh = true;
-
     fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
 
-    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalledOnce());
-    const [message, , options] = shared.showMessageModal.mock.calls[0];
-    expect(message).toMatch(/actualizado exitosamente/i);
-    expect(message).toMatch(/sí quedó guardado, pero la lista no pudo actualizarse/i);
-    expect(options.type).toBe('warning');
-    expect(message).not.toMatch(/Error inesperado/i);
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent('No necesitas guardar el producto nuevamente');
+    expect(shared.showMessageModal).toHaveBeenCalledWith('¡Actualizado exitosamente!', null, { type: 'success' });
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar lista' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+    expect(shared.catalog.refreshCurrentPages).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves a confirmed save when the inventory value adjustment reports a failure', async () => {
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa', inventoryValue: 5 });
+    shared.stats.adjustInventoryValue.mockResolvedValueOnce({ status: 'failed' });
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalled());
+    expect(shared.showMessageModal.mock.calls[0][0]).toMatch(/producto se guardó.*valor de inventario/is);
+    expect(shared.showMessageModal.mock.calls[0][0]).not.toMatch(/no pudimos confirmar/i);
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+  });
+
+  it.each(['exception', 'unconfirmed'])('keeps a product save confirmed when the real stats write is %s', async (failure) => {
+    const dbModule = await import('../../services/db/index');
+    const saveSpy = vi.spyOn(dbModule, 'saveData');
+    if (failure === 'exception') saveSpy.mockRejectedValueOnce(new Error('stats persistence failed'));
+    else saveSpy.mockResolvedValueOnce(null);
+    const { useStatsStore: realStatsStore } = await vi.importActual('../../store/useStatsStore');
+    const stats = realStatsStore.getState().stats;
+    const previousValue = stats.inventoryValue;
+    stats.inventoryValue = 100;
+    shared.stats.adjustInventoryValue = realStatsStore.getState().adjustInventoryValue;
+    try {
+      shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa', inventoryValue: 5 });
+      renderPage('/productos?tab=list');
+      fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+      await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalled());
+      expect(saveSpy).toHaveBeenCalledOnce();
+      expect(shared.showMessageModal.mock.calls[0][0]).toMatch(/producto se guardó.*valor de inventario/is);
+      expect(shared.showMessageModal.mock.calls[0][0]).not.toMatch(/no pudimos confirmar/i);
+      expect(realStatsStore.getState().stats.inventoryValue).toBe(100);
+      expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+    } finally {
+      stats.inventoryValue = previousValue;
+      saveSpy.mockRestore();
+    }
+  });
+
+  it.each([{ status: 'applied' }, { status: 'skipped', reason: 'unknown_base' }])(
+    'does not report an adjustment failure for %o', async (adjustment) => {
+      shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa', inventoryValue: 5 });
+      shared.stats.adjustInventoryValue.mockResolvedValueOnce(adjustment);
+      renderPage('/productos?tab=list');
+      fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+      await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalled());
+      expect(shared.showMessageModal).toHaveBeenCalledWith('¡Actualizado exitosamente!', null, { type: 'success' });
+      expect(shared.stats.adjustInventoryValue).toHaveBeenCalledWith(5, { reportResult: true });
+    }
+  );
+
+  it('hides a product warning in Ingredients and restores a working retry on return', async () => {
+    shared.features.hasRecipes = true;
+    shared.catalog.setFilters.mockImplementation((filters) => { shared.catalog.filters = { ...shared.catalog.filters, ...filters }; });
+    shared.catalog.refreshCurrentPages.mockResolvedValueOnce({ status: 'failed' });
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    const view = renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    expect(await screen.findByRole('button', { name: 'Actualizar lista' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Ingredientes/Insumos' }));
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    expect(screen.queryByRole('button', { name: 'Actualizar lista' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Productos (Venta)' }));
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    const retry = await screen.findByRole('button', { name: 'Actualizar lista' });
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+    expect(shared.catalog.refreshCurrentPages).toHaveBeenCalledTimes(2);
+  });
+
+  it('scopes an ingredient warning to the ingredient view', async () => {
+    shared.features.hasRecipes = true;
+    shared.catalog.setFilters.mockImplementation((filters) => { shared.catalog.filters = { ...shared.catalog.filters, ...filters }; });
+    shared.catalog.refreshCurrentPages.mockResolvedValueOnce({ status: 'failed' });
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'product-new' });
+    const view = renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Ingredientes/Insumos' }));
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Crear insumo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    expect(await screen.findByRole('button', { name: 'Actualizar lista' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Productos (Venta)' }));
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    expect(screen.queryByRole('button', { name: 'Actualizar lista' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Ingredientes/Insumos' }));
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Actualizar lista' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+  });
+
+  it('clears a warning when reconciliation completes while its tab is hidden', async () => {
+    shared.catalog.refreshCurrentPages.mockResolvedValueOnce({ status: 'failed' });
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    const view = renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Categorias' }));
+    expect(screen.queryByRole('button', { name: 'Actualizar lista' })).not.toBeInTheDocument();
+    shared.catalog.requestVersion += 1;
+    shared.catalog.catalogReadEvidence = { epoch: 1, productId: 'soap-qa', runtime: 'tenant-test:1', actorGeneration: actorRuntimeController.getState().generation, requestVersion: shared.catalog.requestVersion };
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Productos (Venta)' }));
+    expect(screen.queryByRole('button', { name: 'Actualizar lista' })).not.toBeInTheDocument();
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the warning during a failed retry and coalesces repeated clicks', async () => {
+    const retry = createDeferred();
+    shared.catalog.refreshCurrentPages.mockResolvedValueOnce({ status: 'failed' }).mockReturnValueOnce(retry.promise);
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    const button = await screen.findByRole('button', { name: 'Actualizar lista' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(shared.catalog.refreshCurrentPages).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Actualizar lista' })).toBeDisabled();
+    await act(async () => retry.resolve({ status: 'failed' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('No necesitas guardar');
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+  });
+
+  it('removes the warning only after a later reconciliation for the saved product', async () => {
+    shared.catalog.refreshCurrentPages.mockResolvedValueOnce({ status: 'failed' });
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    const view = renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    shared.catalog.requestVersion += 1;
+    shared.catalog.catalogReadEvidence = { epoch: 0, productId: 'soap-qa', runtime: 'tenant-test:1', actorGeneration: actorRuntimeController.getState().generation, requestVersion: shared.catalog.requestVersion };
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    shared.catalog.catalogReadEvidence = { epoch: 1, productId: 'another', runtime: 'tenant-test:1', actorGeneration: actorRuntimeController.getState().generation, requestVersion: shared.catalog.requestVersion };
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    shared.catalog.catalogReadEvidence = { epoch: 2, productId: 'soap-qa', runtime: 'tenant-test:1', actorGeneration: actorRuntimeController.getState().generation, requestVersion: shared.catalog.requestVersion };
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  });
+
+  it('reports a category read failure without claiming the product list failed', async () => {
+    shared.catalog.refreshCategories.mockRejectedValueOnce(new Error('categories'));
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalled());
+    expect(shared.showMessageModal.mock.calls[0][0]).toMatch(/categorías/);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows creation success in Free Local without a list warning', async () => {
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'product-new' });
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Agregar Producto' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalledWith('¡Producto creado exitosamente!', null, { type: 'success' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an offline save pending instead of claiming Cloud confirmation', async () => {
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, pending: true, productId: 'product-new', message: 'Guardado localmente; sincronización pendiente.' });
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Agregar Producto' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalled());
+    expect(shared.showMessageModal.mock.calls[0][0]).toMatch(/sincronización pendiente/);
+    expect(shared.showMessageModal.mock.calls[0][0]).not.toMatch(/creado exitosamente/);
+  });
+
+  it('keeps the form open for save and add another without an obsolete warning', async () => {
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'product-new' });
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Agregar Producto' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar y agregar otro' }));
+    await waitFor(() => expect(shared.repository.saveProduct).toHaveBeenCalledOnce());
+    expect(screen.getByRole('heading', { name: 'Nuevo producto' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { success: false, code: 'PRODUCT_REJECTED', message: 'Rechazado' },
+    { success: false, partial: true, message: 'Aplicado parcialmente' }
+  ])('does not claim a rejected or partial save succeeded: %o', async (result) => {
+    shared.repository.saveProduct.mockResolvedValueOnce(result);
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.repository.saveProduct).toHaveBeenCalledOnce());
+    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalled());
+    expect(shared.showMessageModal.mock.calls.some(([message]) => /actualizado exitosamente/i.test(message))).toBe(false);
+    expect(shared.catalog.refreshCurrentPages).not.toHaveBeenCalled();
+  });
+
+  it('shows a pending catalog read as information and allows a later read-only retry', async () => {
+    shared.catalog.refreshCurrentPages.mockResolvedValueOnce({ status: 'pending' });
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('actualización de la lista está pendiente');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar lista' }));
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+  });
+
+  it('keeps recovery pending when the local runtime closes during a read', async () => {
+    const pending = createDeferred();
+    shared.catalog.refreshCurrentPages.mockReturnValueOnce(pending.promise);
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    const view = renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.catalog.refreshCurrentPages).toHaveBeenCalledOnce());
+    shared.readiness = { ready: false, runtime: null };
+    await act(async () => pending.resolve({ status: 'pending' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('actualización de la lista está pendiente');
+    expect(screen.getByRole('button', { name: 'Actualizar lista' })).toBeDisabled();
+    shared.readiness = { ready: true, runtime: { opaqueId: 'tenant-test', generation: 1 } };
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar lista' }));
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
+  });
+
+  it('waits for a concurrent catalog operation before requesting a fresh view', async () => {
+    shared.catalog.isRefreshing = true;
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    const view = renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.showMessageModal).toHaveBeenCalled());
+    expect(shared.catalog.refreshCurrentPages).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    shared.catalog.isRefreshing = false;
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    await waitFor(() => expect(shared.catalog.refreshCurrentPages).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('does not let an older refresh remove the warning for a later save', async () => {
+    const oldRefresh = createDeferred();
+    shared.catalog.refreshCurrentPages.mockReturnValueOnce(oldRefresh.promise).mockResolvedValueOnce({ status: 'failed' });
+    shared.repository.saveProduct.mockResolvedValue({ success: true, productId: 'product-new' });
+    renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Agregar Producto' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar y agregar otro' }));
+    await waitFor(() => expect(shared.catalog.refreshCurrentPages).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar y agregar otro' }));
+    await waitFor(() => expect(shared.repository.saveProduct).toHaveBeenCalledTimes(2));
+    await act(async () => oldRefresh.resolve({ status: 'completed' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No necesitas guardar');
+    expect(shared.catalog.refreshCurrentPages).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a refresh result after the business context changes', async () => {
+    const pending = createDeferred();
+    shared.catalog.refreshCurrentPages.mockReturnValueOnce(pending.promise);
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    const view = renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.catalog.refreshCurrentPages).toHaveBeenCalledOnce());
+    shared.app.companyProfile = { id: 'another-business', business_type: [] };
+    view.rerender(<MemoryRouter initialEntries={['/productos?tab=list']}><ProductsPage /></MemoryRouter>);
+    await act(async () => pending.resolve({ status: 'failed' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('applies the confirmed inventory adjustment once if the form unmounts during the save', async () => {
+    const pending = createDeferred();
+    shared.repository.saveProduct.mockReturnValueOnce(pending.promise);
+    const view = renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.repository.saveProduct).toHaveBeenCalledOnce());
+    view.unmount();
+    await act(async () => pending.resolve({ success: true, productId: 'soap-qa', inventoryValue: 12 }));
+    expect(shared.stats.adjustInventoryValue).toHaveBeenCalledOnce();
+    expect(shared.stats.adjustInventoryValue).toHaveBeenCalledWith(12, { reportResult: true });
+    expect(shared.showMessageModal).not.toHaveBeenCalled();
+  });
+
+  it('does not update an unmounted page when a refresh completes', async () => {
+    const pending = createDeferred();
+    shared.catalog.refreshCurrentPages.mockReturnValueOnce(pending.promise);
+    shared.repository.saveProduct.mockResolvedValueOnce({ success: true, productId: 'soap-qa' });
+    const view = renderPage('/productos?tab=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar Jabón QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }));
+    await waitFor(() => expect(shared.catalog.refreshCurrentPages).toHaveBeenCalledOnce());
+    view.unmount();
+    await act(async () => pending.resolve({ status: 'failed' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(shared.repository.saveProduct).toHaveBeenCalledOnce();
   });
 
   it('keeps a confirmed Cloud write pending until verification and catalog refresh, without inventory adjustment', async () => {

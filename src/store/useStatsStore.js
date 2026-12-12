@@ -256,25 +256,31 @@ export const useStatsStore = create((unsafeSet, get) => {
     }
   },
 
-  adjustInventoryValue: async (costDelta) => {
-    if (costDelta === 0) return;
+  adjustInventoryValue: async (costDelta, { reportResult = false } = {}) => {
+    if (costDelta === 0) return reportResult ? { status: 'skipped', reason: 'zero_delta' } : undefined;
 
     try {
       const currentStats = get().stats;
 
       if (currentStats.inventoryValue === null) {
         Logger.warn('Se omitio el ajuste de inventario porque el valor base es desconocido.');
-        return;
+        return reportResult ? { status: 'skipped', reason: 'unknown_base' } : undefined;
       }
 
       let newValue = Money.add(currentStats.inventoryValue, costDelta);
       if (newValue.lt(0)) newValue = Money.init(0);
 
       const finalValueNum = newValue.round(2).toNumber();
-      await saveData(STORES.STATS, { id: 'inventory_summary', value: finalValueNum });
+      const saved = await saveData(STORES.STATS, { id: 'inventory_summary', value: finalValueNum });
+      if (reportResult && saved?.success !== true) {
+        Logger.error('Error adjusting inventory: no se confirmó la escritura.');
+        return { status: 'failed' };
+      }
       set({ stats: { ...currentStats, inventoryValue: finalValueNum } });
+      return reportResult ? { status: 'applied' } : undefined;
     } catch (error) {
       Logger.error('Error adjusting inventory:', error);
+      return reportResult ? { status: 'failed' } : undefined;
     }
   },
 
