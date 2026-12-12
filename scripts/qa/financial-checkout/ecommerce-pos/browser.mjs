@@ -1524,7 +1524,18 @@ try {
         'operationIdPresent',nullif(private.pos_ecom_existing_sale_proof_v1(o)->>'operationId','') is not null,
         'originalFolioPresent',nullif(private.pos_ecom_existing_sale_proof_v1(o)->>'folio','') is not null),
       'completionAllowed',private.pos_ecom_legacy_sale_completion_allowed_v1(o,auth_context.auth,
-        o.pos_claim_token,o.pos_draft_id,o.pos_conversion_attempt_id,o.pos_conversion_sale_id,o.pos_conversion_key)
+        o.pos_claim_token,o.pos_draft_id,o.pos_conversion_attempt_id,o.pos_conversion_sale_id,o.pos_conversion_key),
+      'completionFunctionMarkerPresent',strpos(pg_get_functiondef(
+        'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure),
+        'insert into private.pos_ecom_legacy_sale_completion_tx_v1')>0,
+      'completionMarkerBeforeOrderUpdate',strpos(pg_get_functiondef(
+        'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure),
+        'insert into private.pos_ecom_legacy_sale_completion_tx_v1')<strpos(pg_get_functiondef(
+        'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure),
+        'update public.ecommerce_orders'),
+      'completionMarkerCleanupPresent',strpos(pg_get_functiondef(
+        'private.ecommerce_complete_pos_conversion_authorized_v1(jsonb,uuid,uuid,text,text,text,text)'::regprocedure),
+        'delete from private.pos_ecom_legacy_sale_completion_tx_v1')>0
     )::text from public.ecommerce_orders o cross join auth_context where o.id='${saleOrderId}'` ]));
     const projectionDiagnostics = JSON.parse(psql(['-c', `begin;
       create temporary table pos_ecom_completion_projection_probe(
@@ -1589,6 +1600,65 @@ try {
         from pg_temp.pos_ecom_completion_projection_probe;
       rollback;` ]));
     diagnostics.projectionDiagnostics = projectionDiagnostics;
+    const transactionDiagnostics = JSON.parse(psql(['-c', `begin;
+      create temporary table pos_ecom_completion_update_probe(
+        succeeded boolean,sqlstate text,context text);
+      with auth_context as (
+        select private.ecommerce_pos_draft_authorize_v1(
+          'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
+          'ecommerce_complete_pos_conversion') as auth
+      ), order_context as (
+        select o,auth_context.auth as auth,private.pos_ecom_existing_sale_proof_v1(o) as proof
+          from public.ecommerce_orders o cross join auth_context where o.id='${saleOrderId}'
+      )
+      insert into private.pos_ecom_legacy_sale_completion_tx_v1(
+        transaction_id,license_id,order_id,sale_id,operation_id,claim_token,conversion_key,
+        attempt_id,actor_key,device_id)
+      select pg_current_xact_id(),(o).license_id,(o).id,(o).pos_conversion_sale_id,
+        (proof->>'operationId')::uuid,(o).pos_claim_token,(o).pos_conversion_key,
+        (o).pos_conversion_attempt_id,auth->>'actor_key',(auth->>'device_id')::uuid
+        from order_context;
+      do $probe$
+      declare
+        v_order public.ecommerce_orders%rowtype;
+        v_auth jsonb;
+        v_sqlstate text;
+        v_context text;
+      begin
+        v_auth:=private.ecommerce_pos_draft_authorize_v1(
+          'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
+          'ecommerce_complete_pos_conversion');
+        select o.* into v_order from public.ecommerce_orders o
+         where o.id='${saleOrderId}' for update;
+        begin
+          update public.ecommerce_orders
+             set status='converted_to_sale',converted_sale_id=v_order.pos_conversion_sale_id,
+                 converted_at=now(),pos_conversion_status='completed',
+                 pos_visibility_status='archived',updated_at=now()
+           where id=v_order.id;
+          insert into public.ecommerce_order_events(
+            order_id,portal_id,license_id,event_type,actor_type,actor_ref,message,payload)
+          values(v_order.id,v_order.portal_id,v_order.license_id,'order_converted_to_pos_sale',
+            v_auth->>'actor_type',coalesce(nullif(v_auth->>'staff_user_id',''),v_auth->>'device_id'),
+            'Venta existente convertida desde el fixture de diagnóstico.',
+            jsonb_build_object('saleId',v_order.pos_conversion_sale_id,
+              'conversionKey',v_order.pos_conversion_key,'deviceRole',v_auth->>'device_role',
+              'actorLabel',v_auth->>'actor_label'));
+          perform private.broadcast_ecommerce_order_change_v1(
+            v_order.license_id,v_order.id,'converted_to_sale','order_converted_to_pos_sale');
+          insert into pg_temp.pos_ecom_completion_update_probe(succeeded) values(true);
+        exception when others then
+          get stacked diagnostics v_sqlstate=returned_sqlstate,v_context=pg_exception_context;
+          insert into pg_temp.pos_ecom_completion_update_probe(succeeded,sqlstate,context)
+          values(false,v_sqlstate,left(split_part(v_context,E'\\nSQL statement:',1),800));
+        end;
+      end
+      $probe$;
+      select jsonb_build_object('directProjectionEffectsSucceeded',succeeded,
+        'sqlstate',sqlstate,'context',context)::text
+        from pg_temp.pos_ecom_completion_update_probe;
+      rollback;` ]));
+    diagnostics.transactionDiagnostics = transactionDiagnostics;
     evidence.steps.push({ name: 'legacy live conversion guard diagnostics', status: 'FAIL', diagnostics });
     throw new Error(`${error.message}; diagnostics=${JSON.stringify(diagnostics)}`);
   }
