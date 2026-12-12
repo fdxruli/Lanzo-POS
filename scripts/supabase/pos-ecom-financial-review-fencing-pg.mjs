@@ -122,7 +122,7 @@ const claim = (f, auth = A) => call('ecommerce_admin_claim_pos_draft', auth, q(f
 const begin = f => call('ecommerce_begin_pos_conversion', A, q(f.id), q(f.token), q(f.draft), q(f.attempt), q(f.draft), q(f.key));
 const cancel = f => call('ecommerce_cancel_pos_conversion', A, q(f.id), q(f.token), q(f.attempt), q(f.draft), q(f.key), q('synthetic-cancel'));
 const release = f => call('ecommerce_admin_release_pos_draft', A, q(f.id), q(f.token), q('synthetic-release'));
-const complete = f => call('ecommerce_complete_pos_conversion', A, q(f.id), q(f.token), q(f.draft), q(f.attempt), q(f.draft), q(f.key));
+const complete = (f, auth = A) => call('ecommerce_complete_pos_conversion', auth, q(f.id), q(f.token), q(f.draft), q(f.attempt), q(f.draft), q(f.key));
 const counts = f => json("select jsonb_build_object(" +
   "'sales',(select count(*) from public.pos_sales where license_id=" + q(tenant) + ")," +
   "'payments',(select count(*) from public.pos_sale_payments where license_id=" + q(tenant) + ")," +
@@ -828,9 +828,30 @@ try {
   assert.deepEqual(recovered, receipt);
   assert.deepEqual(await json('select (' + op.execute + "->'payload')::text"), receipt);
   assert.deepEqual(await counts(dispatchWins), after);
-  reviewRejected(await complete(dispatchWins));
-  reviewRejected(await cancel(dispatchWins));
+  // The exact original device may finish the ecommerce link after its own
+  // matching FIN01 sale won the race. This is positive completion of the one
+  // existing sale, not a new dispatch; a successor device cannot inherit
+  // that authority from the persisted claim.
+  reviewRejected(await complete(dispatchWins, B));
   assert.deepEqual(await counts(dispatchWins), after);
+  const completedExistingSale = await complete(dispatchWins);
+  assert.equal(completedExistingSale.success, true, JSON.stringify(completedExistingSale));
+  assert.equal(completedExistingSale.changed, true, JSON.stringify(completedExistingSale));
+  assert.equal(completedExistingSale.convertedSaleId, dispatchWins.draft);
+  const afterCompletion = await counts(dispatchWins);
+  for (const field of ['sales', 'payments', 'cash', 'inventory', 'fin01', 'folios', 'stock', 'batch']) {
+    assert.deepEqual(afterCompletion[field], after[field], field + ' must not change during positive completion');
+  }
+  assert.ok(afterCompletion.reservations.length > 0);
+  assert.ok(afterCompletion.reservations.every(reservation => reservation.status === 'consumed'));
+  assert.deepEqual(await events(dispatchWins), { conversion: 1, productConsumed: 1, batchConsumed: 1 });
+  const completionReplay = await complete(dispatchWins);
+  assert.equal(completionReplay.success, true, JSON.stringify(completionReplay));
+  assert.equal(completionReplay.changed, false, JSON.stringify(completionReplay));
+  assert.equal(completionReplay.idempotent, true, JSON.stringify(completionReplay));
+  assert.deepEqual(await counts(dispatchWins), afterCompletion);
+  reviewRejected(await cancel(dispatchWins));
+  assert.deepEqual(await counts(dispatchWins), afterCompletion);
   reviewRejected(await claim(dispatchWins));
 
   // The completed legacy sale is not wrapped in a new protection generation.
@@ -841,11 +862,11 @@ try {
   await sql(rejectedWriter(financial(dispatchWins,true,2,'ecom-review-terminal-alternate-key').execute));
   reviewRejected(await cancel(dispatchWins));
   reviewRejected(await claim(dispatchWins));
-  assert.deepEqual(await counts(dispatchWins),after);
-  assert.deepEqual(await events(dispatchWins),{conversion:0,productConsumed:0,batchConsumed:0});
+  assert.deepEqual(await counts(dispatchWins),afterCompletion);
+  assert.deepEqual(await events(dispatchWins),{conversion:1,productConsumed:1,batchConsumed:1});
   record('REC-08-dispatch-wins-protection-is-denied',{status:'PASS',actualConcurrentConnections:true,
-    newReviewGenerationDenied:true,originalSaleAndFolioPreserved:true,
-    idempotentReceiptReplay:true,zeroAdditionalEffects:true});
+    newReviewGenerationDenied:true,originalDeviceCompletion:true,successorDeviceDenied:true,
+    originalSaleAndFolioPreserved:true,idempotentCompletionAndReceiptReplay:true,zeroAdditionalFinancialOrInventoryEffects:true});
   record('SQL-08',{status:'PASS',scope:'pre-reconciliation receipt and FIN01 replay',originalReceiptPreserved:true,noNewEffects:true});
 
   // Reproduce the second real incident shape on a disposable order: accepted
