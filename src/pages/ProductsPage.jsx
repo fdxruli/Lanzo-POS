@@ -876,7 +876,10 @@ export default function ProductsPage() {
                     && actorRuntimeController.getState().generation === saveActorGeneration) {
                     adjustmentAttempted = true;
                     try {
-                        await adjustInventoryValue(valueDifference);
+                        const adjustment = await adjustInventoryValue(valueDifference, { reportResult: true });
+                        if (adjustment?.status === 'failed') {
+                            Logger.error('[Products] Falló el ajuste de inventario posterior al guardado.');
+                        }
                     } catch (error) {
                         Logger.error('[Products] Falló el ajuste de inventario posterior al guardado:', error);
                     }
@@ -1077,7 +1080,8 @@ export default function ProductsPage() {
                 if (valueDifference > 0) {
                     try {
                         adjustmentAttempted = true;
-                        await adjustInventoryValue(valueDifference);
+                        const adjustment = await adjustInventoryValue(valueDifference, { reportResult: true });
+                        inventoryAdjustmentFailed = adjustment?.status === 'failed';
                     } catch (adjustmentError) {
                         inventoryAdjustmentFailed = true;
                         Logger.error('[Products] El producto se guardó, pero falló el ajuste del valor de inventario:', adjustmentError);
@@ -1366,6 +1370,17 @@ export default function ProductsPage() {
         });
     };
 
+    const refreshNoticeTarget = productRefreshNotice?.operation.targetType;
+    const formProductType = (editingProduct?.productType || editingProduct?.product_type) === 'ingredient' ? 'ingredient' : 'sellable';
+    const refreshNoticeCanRetry = Boolean(productRefreshNotice?.operation.runtime
+        && catalogRuntimeKey() === productRefreshNotice.operation.runtime
+        && runtimeState.generation === productRefreshNotice.operation.actorGeneration);
+    const refreshNoticeVisible = productRefreshNotice?.operation.contextKey === productStatusContextKey
+        && canManageProducts && filters.productType === refreshNoticeTarget
+        && ((activeTab === 'add-product' && formProductType === refreshNoticeTarget)
+            || (activeTab === 'view-products' && refreshNoticeTarget === 'sellable')
+            || (activeTab === 'ingredients' && refreshNoticeTarget === 'ingredient'));
+
     return (
         <>
             <main className="ui-page products-page" aria-label="Productos">
@@ -1470,7 +1485,7 @@ export default function ProductsPage() {
             </section>
 
             <section className={`ui-section products-workspace${activeTab === 'categories' ? ' products-workspace--categories' : ''}${activeTab === 'batches' ? ' products-workspace--batches' : ''}${activeTab === 'add-product' ? ' products-workspace--form' : ''}`}>
-            {productRefreshNotice?.operation.contextKey === productStatusContextKey && canManageProducts
+            {refreshNoticeVisible
                 && productRefreshNotice.phase === 'pending' && (
                 <div className="ui-alert ui-alert--info" role="status">
                     <div className="ui-alert__content">
@@ -1478,11 +1493,11 @@ export default function ProductsPage() {
                             ? 'Producto guardado localmente. La sincronización y la actualización de la lista están pendientes.'
                             : 'Producto guardado correctamente. La actualización de la lista está pendiente.'}</p>
                     </div>
-                    <button type="button" className="ui-button ui-button--ghost" disabled={catalogBusy || productRefreshRunning.current}
+                    <button type="button" className="ui-button ui-button--ghost" disabled={catalogBusy || productRefreshRunning.current || !refreshNoticeCanRetry}
                         onClick={() => void refreshSavedProductView(productRefreshNotice.operation)}>Actualizar lista</button>
                 </div>
             )}
-            {productRefreshNotice?.operation.contextKey === productStatusContextKey && canManageProducts
+            {refreshNoticeVisible
                 && (productRefreshNotice.phase === 'failed' || (productRefreshNotice.phase === 'running' && productRefreshNotice.operation.retrying)) && (
                 <div className="ui-alert ui-alert--warning" role="alert">
                     <div className="ui-alert__content">
@@ -1490,7 +1505,7 @@ export default function ProductsPage() {
                             ? 'El producto se guardó localmente y está pendiente de sincronización, pero no se pudo actualizar la lista. No necesitas guardar el producto nuevamente.'
                             : 'El producto se guardó correctamente, pero no se pudo actualizar la lista. No necesitas guardar el producto nuevamente.'}</p>
                     </div>
-                    <button type="button" className="ui-button ui-button--ghost" disabled={catalogBusy || productRefreshRunning.current}
+                    <button type="button" className="ui-button ui-button--ghost" disabled={catalogBusy || productRefreshRunning.current || !refreshNoticeCanRetry}
                         onClick={() => { productRefreshNotice.operation.retrying = true; void refreshSavedProductView(productRefreshNotice.operation); }}>Actualizar lista</button>
                 </div>
             )}
