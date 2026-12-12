@@ -41,6 +41,7 @@ import {
   notificationNotRequested
 } from '../customerMessaging/index.js';
 import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
+import { kitchenAuthority } from '../restaurant/kitchenAccess';
 import { snapshotSaleItemsWithLaboratory } from './laboratorySaleSnapshot';
 
 const LABORATORY_SNAPSHOT_READ_TIMEOUT_MS = 100;
@@ -448,7 +449,7 @@ export const processSaleCore = async ({
 
         // El formulario no es autoridad. Las restricciones se revalidan con
         // catálogo persistido, y Cloud también las valida al insertar cada línea.
-        const pharmacyRequiresRx = Boolean(features?.hasLabFields && itemsToProcess.some(item =>
+        const pharmacyRequiresRx = Boolean(itemsToProcess.some(item =>
             pharmacyPrescriptionRequirement(productMap.get(item.parentId || item.productId || item.id) || item).required
         ));
 
@@ -727,7 +728,7 @@ export const processSaleCore = async ({
             laboratorySnapshotRows
         );
         const processedItems = attachPharmacyDispensations(
-            saleItemsWithLaboratorySnapshots, productMap, tempPrescriptionData, features
+            saleItemsWithLaboratorySnapshots, productMap, tempPrescriptionData
         );
 
         const stableSaleTimestamp = await resolveStableSaleTimestamp({
@@ -846,6 +847,9 @@ export const processSaleCore = async ({
             creditStatus: safePaymentData.paymentMethod === 'fiado' ? 'VIGENTE' : null,
             status: SALE_STATUS.CLOSED,
             fulfillmentStatus: features.hasKDS && !isEcommerceSale ? 'pending' : 'completed',
+            ...(features.hasKDS && !isEcommerceSale ? { kitchenOrigin: persistedOrder?.kitchenOrigin ||
+                (kitchenAuthority(useAppStore.getState().companyProfile?.business_type,
+                    useAppStore.getState().licenseDetails) === 'local' ? 'local' : 'cloud') } : {}),
             prescriptionDetails: tempPrescriptionData || null,
             metadata: {
                 discount: saleDiscountAudit,

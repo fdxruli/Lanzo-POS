@@ -57,10 +57,11 @@ vi.mock('../../hooks/scanner/usePhysicalBarcodeScanner', () => ({
 }));
 
 vi.mock('../../services/db/dexie', () => ({
-  STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'intents', TRANSACTION_LOG: 'transaction_log' },
+  STORES: { SALES: 'sales', MENU: 'menu', FINANCIAL_INTENTS: 'intents', TRANSACTION_LOG: 'transaction_log' },
   db: {
     transaction: vi.fn(async (...args) => args.at(-1)()),
     table: vi.fn((name) => ({
+      bulkGet: vi.fn(async (ids) => ids.map(() => undefined)),
       get: vi.fn(async (id) => (name === 'intents' ? mocks.intents : mocks.sales).get(id) || null),
       filter: (predicate) => ({
         toArray: async () => (name === 'transaction_log' ? mocks.logs : [...mocks.sales.values()]).filter(predicate)
