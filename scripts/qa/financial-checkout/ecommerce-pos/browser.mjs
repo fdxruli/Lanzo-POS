@@ -1379,6 +1379,8 @@ try {
   assert.equal(cancelled.activeOrder.expectedTotal, 10);
   assert.equal(callsFor('pos_execute_financial_operation_v1').length, firstWriterCount);
   assert.equal(callsFor('ecommerce_cancel_pos_conversion').length, firstConversionCancelCount + 1);
+  assert.equal(callsFor('ecommerce_cancel_pos_conversion').at(-1)?.response?.success, true,
+    JSON.stringify(callsFor('ecommerce_cancel_pos_conversion').at(-1)?.response));
   assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('1')}'`]), 'idle');
   evidence.steps.push({ name: 'stale modal owner is visible and does not confirm or cancel', status: 'PASS', owner: beforeCancel.activeOrder,
     staleTarget: 'loy-r3-stale-target', staleMessage: staleVisibleMessage,

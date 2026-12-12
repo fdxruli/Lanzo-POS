@@ -238,11 +238,11 @@ begin
      or p_new.pos_conversion_actor_ref is not null
      or p_new.pos_conversion_started_at is not null
      or p_new.updated_at is distinct from now()
-     or (to_jsonb(p_new)-array['pos_conversion_status','pos_conversion_attempt_id',
+     or (to_jsonb(p_new)-array['public_order_code','pos_conversion_status','pos_conversion_attempt_id',
        'pos_conversion_sale_id','pos_conversion_key','pos_conversion_actor_ref',
        'pos_conversion_started_at','updated_at'])
        is distinct from
-       (to_jsonb(p_old)-array['pos_conversion_status','pos_conversion_attempt_id',
+       (to_jsonb(p_old)-array['public_order_code','pos_conversion_status','pos_conversion_attempt_id',
        'pos_conversion_sale_id','pos_conversion_key','pos_conversion_actor_ref',
        'pos_conversion_started_at','updated_at']) then
     return false;
