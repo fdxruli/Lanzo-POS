@@ -6,6 +6,9 @@ import DecodeHintType from '@zxing/library/es2015/core/DecodeHintType.js';
 import FormatException from '@zxing/library/es2015/core/FormatException.js';
 import NotFoundException from '@zxing/library/es2015/core/NotFoundException.js';
 import QRCodeWriter from '@zxing/library/es2015/core/qrcode/QRCodeWriter.js';
+import LegacyNotFoundException from '@zxing/library/esm/core/NotFoundException.js';
+import LegacyChecksumException from '@zxing/library/esm/core/ChecksumException.js';
+import LegacyFormatException from '@zxing/library/esm/core/FormatException.js';
 import { SupportedBrowserMultiFormatReader } from '../SupportedBrowserMultiFormatReader';
 import {
   createBinaryBitmapFromCanvas,
@@ -265,5 +268,13 @@ describe('useZxingScanner real pixel decode path', () => {
 
   it('does not classify an ordinary Error as recoverable', () => {
     expect(isRecoverableDecodeError(new Error('decoder broke'))).toBe(false);
+  });
+
+  it.each([
+    () => LegacyNotFoundException.getNotFoundInstance(),
+    () => LegacyChecksumException.getChecksumInstance(),
+    () => LegacyFormatException.getFormatInstance(),
+  ])('recognizes the same recoverable exception from the previous distribution', (createError) => {
+    expect(isRecoverableDecodeError(createError())).toBe(true);
   });
 });
