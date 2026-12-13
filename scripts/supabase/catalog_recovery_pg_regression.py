@@ -16,6 +16,7 @@ CORE = '20260624013300_fase2_productos_catalogo_cloud.sql'
 SYNC = '20260623192708_fase0_motor_sync_pro_base.sql'
 RBAC = '20260826010000_admin_staff_rbac_r2d_product_inventory_authority.sql'
 PHARMACY = '20261111230000_pharmacy_stage2_inventory_authority.sql'
+PHARMACY_F02 = '20261203195717_pharmacy_catalog_f02_labs.sql'
 TARGET = '20261123193853_recover_local_product_group.sql'
 
 
@@ -95,6 +96,10 @@ def fixture():
             if 'create table if not exists public.pos_sync_clients' in sync.lower() else
             sync[sync.lower().index('create sequence'):sync.lower().index('alter table public.pos_sync_events')],
         catalog[catalog.index('create table'):catalog.lower().index('alter table public.pos_categories')],
+        # The current F02 product serializer includes laboratory_id. Keep the
+        # disposable PostgreSQL schema aligned so recovery tests exercise the
+        # same complete product projection required by the client mapper.
+        'alter table public.pos_products add column laboratory_id text;',
         *(function(SYNC, f'private.{name}') for name in ['next_pos_change_seq', 'record_pos_sync_event']),
         *(function('20260623204031_fase1_clientes_directorio_cloud.sql', f'private.{name}')
           for name in ['complete_pos_idempotency', 'assert_cloud_pos_sync_enabled']),
@@ -105,10 +110,11 @@ def fixture():
         ]),
         *(function(CORE, f'private.{name}') for name in [
             'normalize_pos_product_name_key', 'normalize_pos_sku_key', 'normalize_pos_barcode_key',
-            'assert_cloud_products_sync_enabled', 'pos_product_to_jsonb', 'pos_product_batch_to_jsonb',
+            'assert_cloud_products_sync_enabled', 'pos_product_batch_to_jsonb',
             'recalculate_pos_product_projection', 'pos_category_to_jsonb', 'has_pos_permission',
             'assert_pos_products_read_permission'
         ]),
+        function(PHARMACY_F02, 'private.pos_product_to_jsonb'),
         function('20260630193600_fase_cad_6_2_shelf_life_initial_batch_regularization.sql', 'private.calculate_pos_shelf_life_target'),
         function(RBAC, 'public.pos_upsert_product_unlimited')
         .replace('public.pos_upsert_product_unlimited(', 'public.pos_upsert_product_legacy_r2d(', 1),
