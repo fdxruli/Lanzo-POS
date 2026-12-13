@@ -242,7 +242,9 @@ Las suites globales no se repitieron manualmente; se analizó el artefacto dispo
 
 **CI del HEAD auditado:** 27 aprobados, 1 omitido, 0 fallidos.
 
-**Estado de CI del cierre:** pendiente de GitHub Actions para el HEAD que se publique.
+**HEAD de código validado para PROD-11/12:** `9588301702c632ed462b73a17d03267a2161f879`.
+
+**Estado de CI del cierre:** **PASS — 7/7 workflows aprobados** en el HEAD de código indicado. El commit que registra este cierre cambia únicamente esta documentación.
 
 | Hallazgo | Causa y resolución | Estado |
 |---|---|---|
@@ -250,6 +252,7 @@ Las suites globales no se repitieron manualmente; se analizó el artefacto dispo
 | PROD-11 — categoría respondida como efectiva aunque su proyección quedó diferida | El gate ahora exige que la reconciliación local termine antes de presentar una categoría confirmada como aplicada. Una respuesta pendiente se informa como conciliación pendiente; no se reencola ni se reenvía. | **RESOLVED** |
 | PROD-11 — recepción confirmada sin conciliación coherente de evento/producto/lote | La proyección de producto y lote, el evento de inventario y su recibo/outbox se resuelven dentro de la misma transacción IndexedDB. Si una entidad requerida falta, se difiere, se rechaza o contradice una operación local posterior, la transacción revierte y conserva el recibo. Una proyección local posterior solo se acepta si está sincronizada y su versión acredita que es más nueva. El movimiento Cloud no se repite. | **RESOLVED** |
 | PROD-12 — cursor POS histórico vacío tratado como ausente | El validador descartaba `sortValue: ''`, valor que el propio cursor genera para `createdAt` ausente/nulo. Ahora diferencia cursor inexistente de cursor con fecha histórica vacía y exige un identificador válido. | **RESOLVED** |
+| Observaciones CI en `097dcf06` — recibo simulado y lectura outbox del fixture cursor | PR127 y los dos gates actor detectaron nueve observaciones candidato-only en `productSyncHandler.cursorSafety.test.jsx`. Se reprodujeron localmente: el lector de recibos nuevos no estaba aislado en una suite de seguridad de cursor y los ACK simulados omitían `idempotency_key`, obligatoria por contrato. El fixture ahora stubbea únicamente la consulta de conciliación no cubierta por esa suite y conserva el contrato de recibo; el archivo pasa 13/13 y PR127 pasa con 0 candidato-only. | **RESOLVED** |
 
 La conciliación Cloud se carga bajo demanda al entrar en una ruta autorizada online. No se incorporó al shell offline: el build conserva los recursos offline previos, y las mutaciones Cloud pendientes siguen esperando conectividad para su lectura/reconciliación.
 
@@ -259,11 +262,17 @@ La conciliación Cloud se carga bajo demanda al entrar en una ruta autorizada on
 |---|---|
 | Reproducción PROD-12 antes del arreglo | La navegación POS de `legacy-history` con páginas de 2 registros reiniciaba la paginación y vencía por loop; después del cambio recorre 6 registros exactamente una vez en 3 páginas y termina con `hasMore: false`. |
 | Suites focalizadas de outbox, recuperación, gate de categoría, pull, recibo y paginación IndexedDB | 6 archivos: **126 aprobadas, 1 omitida**. Incluyen conciliación de categoría desde lectura Cloud completa sin RPC, operación local posterior preservada, producto/lote diferidos y conciliados en un segundo pull sin duplicar movimiento, tenant/actor ajenos rechazados, recibo incompleto protegido y filtro de outbox por tenant/estado. |
+| Cursor de catálogo y recuperación programada | `productSyncHandler.cursorSafety.test.jsx`: **13/13 aprobadas** con el lector de recibos vacíos aislado y todos los ACK simulados asociados a su clave idempotente. `posSyncOrchestrator.realHandlers.test.js`: **19/19 aprobadas** después de esperar la llamada observable tras la importación dinámica de Cloud. |
 | Arquitectura PWA y recuperación de rutas | 2 archivos, **26/26 aprobadas** con ambos builds requeridos y artefactos presentes. |
 | ESLint de archivos afectados y `git diff --check` | Aprobados, sin errores. |
 | Build administrativo equivalente al workflow | `npm run build` aprobado con Node 24.22.3, `VITE_SUPABASE_URL=https://update-qa.invalid` y `VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-update-qa-public-key`. Postbuild: 28 recursos de inicio, 0 recursos de rutas Local dentro del shell, 4 recursos de bot y 27 dependencias estáticas verificadas. |
 | Build de tienda | `npm run build:store` aprobado. |
-| Presupuesto PWA comparable | BASE `b84f03d` bajo las mismas variables: 38 recursos, **6,593,607 bytes**. HEAD local del cierre: 38 recursos, **6,598,695 bytes** de 6,600,000; margen **1,305 bytes**. El nuevo chunk online de conciliación no se precachea en el shell. No se cambió el presupuesto ni los patrones de precache. |
-| GitHub Actions del HEAD final | Pendiente de ejecución tras publicar esta actualización. El HEAD auditado anterior tiene 27 aprobados, 1 omitido y 0 fallidos. |
+| Presupuesto PWA comparable | BASE `b84f03d` bajo las mismas variables: 38 recursos, **6,593,607 bytes**. El build administrativo equivalente al workflow mide 38 recursos, **6,598,695 bytes** de 6,600,000; margen **1,305 bytes**. Los commits posteriores `097dcf06` y `95883017` solo tocaron fixtures de prueba, por lo que el árbol de aplicación medido es el mismo. El chunk online de conciliación no se precachea. No se cambió el presupuesto ni los patrones. |
+| PR127 Global Comparison — run [49161438639](https://github.com/fdxruli/Lanzo-POS/actions/runs/49161438639), artefacto `16696084818` | **Aprobado**: 45 firmas exactas compartidas por referencia y candidato, 0 candidato-only, 0 fallos nuevos y 0 identidades semánticas pendientes. El artefacto del SHA intermedio `097dcf06` tenía 9 candidato-only; todas correspondían al fixture de cursor resuelto arriba. |
+| Shared Terminal Actor Runtime — run [49161438659](https://github.com/fdxruli/Lanzo-POS/actions/runs/49161438659), artefacto `16696879194` | **Aprobado**: gate diferencial BASE/candidato; 400 repeticiones enfocadas del candidato y ninguna regresión bloqueante repetida. |
+| Shared Terminal Actor Scoped Storage — run [49161438760](https://github.com/fdxruli/Lanzo-POS/actions/runs/49161438760), artefacto `16697826944` | **Aprobado**: gate diferencial BASE/candidato; los fallos candidatos restantes se reprodujeron en BASE o quedaron limpiados con evidencia focalizada. |
+| FREE Local Product Authority — run [49161438611](https://github.com/fdxruli/Lanzo-POS/actions/runs/49161438611) | **Aprobado**. |
+| Financial Checkout Recovery Acceptance — run [49161438716](https://github.com/fdxruli/Lanzo-POS/actions/runs/49161438716) | **Aprobado**, incluidos los jobs de integración local, fixture PostgreSQL y navegador offline. |
+| PWA update validation — run [49161438650](https://github.com/fdxruli/Lanzo-POS/actions/runs/49161438650); HOTFIX Dexie Recovery Validation — run [49161438722](https://github.com/fdxruli/Lanzo-POS/actions/runs/49161438722) | Ambos **aprobados**. |
 
 No hubo escrituras productivas, cambios de inventario, movimientos, migraciones ni nuevas consultas a Supabase. PRODUCT-CLOUD-CONSISTENCY-01 de Muse continúa **INCONCLUSIVE** con la evidencia previamente verificada; no se modificó ni se volvió a investigar. El margen de precache final es de 1,305 bytes y se mantiene como riesgo operativo a vigilar en builds posteriores.
