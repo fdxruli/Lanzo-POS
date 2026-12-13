@@ -495,6 +495,7 @@ const grant = (device, { permissions = ['*'], actorId = 'owner-a' } = {}) => {
     currentAdminUser: permissions.includes('*') ? { id: actorId } : null,
     currentStaffUser: permissions.includes('*') ? null : { id: actorId }
   });
+  useAppStore.setState({ appStatus: 'ready' });
   return actorRuntimeController.capture();
 };
 
@@ -582,7 +583,7 @@ describe('cloud layaway sync: confirmed server reads across separate actor/devic
   afterEach(async () => {
     await posSyncOrchestrator.stop({ preserveStatus: true });
     actorRuntimeController.lock('layaway_fixture_closed');
-    useAppStore.setState({ licenseDetails: null, currentDeviceRole: 'admin', currentAdminUser: null, currentStaffUser: null });
+    useAppStore.setState({ licenseDetails: null, currentDeviceRole: 'admin', currentAdminUser: null, currentStaffUser: null, appStatus: 'admin_login_required' });
     await closeTestTenantRuntime();
     vi.unstubAllEnvs();
     vi.clearAllMocks();

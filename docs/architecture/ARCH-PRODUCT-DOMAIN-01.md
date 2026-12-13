@@ -7,7 +7,7 @@
 - BASE productiva: `00575237a63b401c9ba200c9b50f3493f2e1241f`.
 - HEAD de código de producto: `ca29af575b8996c2ca5d6a976bc1ff4915ac6b83`.
 - HEAD del ajuste de fixture para autenticación y proyección de dos dispositivos: `25fe163afa204f4f6ef9d28068745c4efffd0b83`.
-- HEAD que incluye este informe: lo publica GitHub en el único PR de esta rama. No se copia dentro del propio commit para evitar una referencia autorreferencial; el PR registra el SHA completo.
+- HEAD exacto de entrega: el SHA completo del único PR #673; el PR y su estado registran el valor tras cada actualización de esta rama.
 - Estado general: **PARTIAL**. Las correcciones de Productos e Inventario pasan las pruebas focalizadas y ambos builds. El auditor PWA interactivo existente quedó bloqueado antes de abrir navegador porque requiere un chunk `AboutPage-*` que el build actual no genera. El estado de CI de GitHub se consulta al abrir el PR.
 - Migraciones: ninguna.
 - Datos productivos: ninguna escritura, ajuste, movimiento, backfill o reclasificación.
@@ -101,7 +101,7 @@ No se modificó el esquema IndexedDB. La lectura de lotes en POS ya era una lect
 - Catálogo Cloud/Local: `src/services/products/productRepository.js`, `productLocalRepository.js`, `productCloudRepository.js`, `productLocalCatalogRecovery.js`, `productMigrationService.js`, `productSyncHandler.js`, `productCategoryCloudGate.js`, `productIndividualRecoveryService.js` y `productMapper.js`.
 - Variantes, lotes y elegibilidad: `src/services/products/productDomainPolicy.js`, `commercialVariants.js`, `apparelSku.js`, `productBatchSummary.js`, `productMenuEligibility.js`, `productCatalogQueryService.js`, `productExpirationDateCorrectionCloudSync.js` y `productExpirationWasteCloudRepository.js`.
 - Superficies y alias: `src/hooks/useFeatureConfig.js`; componentes de formularios y lotes bajo `src/components/products/`; `src/store/useInventoryCatalogStore.js`, `src/store/usePosCatalogStore.js`; `src/utils/businessType.js`.
-- Se ampliaron pruebas focalizadas de autoridad, formularios, rubros, lotes, sincronización, recuperación, POS/Ecommerce y paginación IndexedDB. La lista completa queda en el diff del PR y en los commits `ca29af575b8996c2ca5d6a976bc1ff4915ac6b83` y `25fe163afa204f4f6ef9d28068745c4efffd0b83`.
+- Se ampliaron pruebas focalizadas de autoridad, formularios, rubros, lotes, sincronización, recuperación, POS/Ecommerce y paginación IndexedDB. La lista y los SHA completos quedan en el diff e historial del único PR #673.
 
 ## Validación ejecutada
 
@@ -115,6 +115,7 @@ Las suites focalizadas se solapan; sus conteos no se suman como una única suite
 | Lista de Productos, recepción farmacéutica desde la tarjeta y guardado de categoría | 3 archivos, 143 pruebas aprobadas. |
 | Paginación real IndexedDB y query service, incluido el fixture de 2,207 filas | 2 archivos, 25 pruebas aprobadas. |
 | Proyección de movimiento de inventario entre dispositivos y aplicación a IndexedDB | 1 archivo, 1 prueba aprobada después de representar inicio admin autenticado y autoridad Cloud en el fixture. |
+| Sincronización de apartados, caja, lifecycle, deferred reads y outbox | 6 archivos, 120 pruebas aprobadas. El fixture autentica actor admin y marca la sesión lista antes de ejercer el pull Cloud. |
 | Contrato Supabase F02: Node | 15 subpruebas aprobadas. |
 | Contrato F02 y flujos integrados de farmacia/backup/Ecommerce/sync | 19 archivos Vitest, 268 pruebas aprobadas y 1 omitida. |
 | Arquitectura administrativa PWA | 20 pruebas aprobadas. |
@@ -129,7 +130,7 @@ Build administrativo: el precache contiene 43 entradas y mide **3,671,572 bytes 
 
 La suite de navegador `node scripts/audit-admin-pwa.mjs` no completó por el chunk `AboutPage-*` ausente descrito arriba. No se abrió preview desde el entorno ni se contactó un servicio remoto. Supabase se verificó mediante contratos estáticos existentes; no se requirió migración ni lectura/escritura directa del proyecto productivo.
 
-En el primer HEAD de PR #673, los workflows focales y de calidad aprobaron; `FREE Local Product Authority Validation` falló en la proyección de dos dispositivos porque su helper no reflejaba un admin ya autenticado (`appStatus: ready` y `currentAdminUser`). Se corrigió el fixture en `25fe163afa204f4f6ef9d28068745c4efffd0b83` y esa integración pasó localmente (1/1). Los checks del HEAD actualizado se vuelven a ejecutar en el PR.
+La primera ejecución de CI de PR #673 detectó dos huecos de fixtures: la proyección de inventario entre dos dispositivos no representaba admin autenticado; tras corregirlo, la siguiente ejecución alcanzó el bloque de sincronización de apartados y mostró que su fixture tampoco acreditaba `currentAdminUser` ni `appStatus: ready`. La barrera Cloud rechazó el pull de Productos, como debía bajo ese contexto indeterminado, y por eso la expectativa indirecta de movimiento en caja falló. Se actualizaron ambos fixtures para representar la sesión Cloud admin válida. El comando completo de CI de lifecycle, lecturas diferidas, outbox, realtime y apartados pasó localmente: 6 archivos, 120 pruebas. La integración de dos dispositivos también pasó: 1/1. Las ejecuciones BASE y candidato observacionales de GitHub seguían en curso al preparar esta actualización; el estado final se informa con los checks del HEAD exacto del PR #673.
 
 ## QA diferencial para Nexo y Muse
 
