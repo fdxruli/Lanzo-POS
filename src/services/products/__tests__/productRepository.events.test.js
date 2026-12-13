@@ -763,10 +763,13 @@ describe('productRepository directed catalog events', () => {
     expect(mocks.savePreparedProductLocal).not.toHaveBeenCalled();
   });
 
-  it('aplica la comprobación Cloud a Apparel histórico por perfil único sin rubroContext', async () => {
+  it('aplica la comprobación Cloud a Apparel histórico con evidencia de variantes y sin rubroContext', async () => {
     mocks.cloudEnabled = true;
-    mocks.businessTypes = ['apparel'];
-    mocks.getProductById.mockResolvedValueOnce({ id: 'legacy-apparel', name: 'Playera heredada' });
+    mocks.businessTypes = ['food_service'];
+    mocks.getProductSnapshotById.mockResolvedValueOnce({
+      id: 'legacy-apparel', name: 'Playera heredada', hasVariants: true,
+      activeBatches: [{ id: 'historic-variant', attributes: { talla: 'L', color: 'Negro' } }]
+    });
     mocks.getBatchById.mockResolvedValueOnce(null);
     mocks.pullCatalogSnapshot.mockImplementation(async () => snapshotPage({ batches: [{ id: 'existing-batch', sku: 'LEGACY-TAKEN' }] }));
 

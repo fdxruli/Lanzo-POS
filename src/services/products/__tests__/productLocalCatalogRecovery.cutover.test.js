@@ -101,6 +101,7 @@ import { db } from '../../db/dexie';
 import { productLocalCatalogRecovery } from '../productLocalCatalogRecovery';
 import { productLocalRepository } from '../productLocalRepository';
 import { productMigrationService } from '../productMigrationService';
+import { batchToCloudPayload, productToCloudPayload } from '../productMapper';
 
 const licenseKey = 'CUTOVER';
 const createdAt = '2026-08-01T00:00:00.000Z';
@@ -113,8 +114,15 @@ const lot = (id) => ({
   createdAt, status: 'active', attributes: { size: 'M' }, syncStatus: 'local'
 });
 const asReceipt = ({ product, batches, idempotencyKey }) => ({
-  success: true, product: { ...product, server_version: 2 }, outcome: 'created',
-  batches: batches.map((batch) => ({ ...batch, server_version: 1 })), idempotency_key: idempotencyKey
+  success: true, outcome: 'created',
+  product: {
+    ...productToCloudPayload(product), license_id: licenseKey, laboratory_id: null,
+    requires_prescription: false, server_version: 2, deleted_at: null
+  },
+  batches: batches.map((batch) => ({
+    ...batchToCloudPayload(batch), license_id: licenseKey, server_version: 1, deleted_at: null
+  })),
+  idempotency_key: idempotencyKey
 });
 
 const seed = async (products) => {

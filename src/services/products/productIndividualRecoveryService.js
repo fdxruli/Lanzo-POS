@@ -32,6 +32,7 @@ import {
   fingerprint,
   hasExplicitTenantMismatch,
   isLocalWithoutCloudHistory,
+  productPayloadForRecoveryComparison,
   stableStringify
 } from './productRecoveryIdentity';
 import { isBatchArchived } from './batchStatus';
@@ -148,7 +149,7 @@ const localProjectionIssue = (product, submittedBatches) => {
 
 const checkProductPayload = (local, cloud) => {
   if (!local || !cloud) return false;
-  const expected = productToCloudPayload(local);
+  const expected = productPayloadForRecoveryComparison(local);
   const sameJsonValue = (left, right) => stableStringify(left ?? null) === stableStringify(right ?? null);
   return cloudProductId(cloud) === String(expected.id)
     && textEqual(categoryOfCloudProduct(cloud), expected.category_id)

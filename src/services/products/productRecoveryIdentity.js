@@ -44,11 +44,19 @@ const completeCloudPayloadMatches = (local, cloud, toPayload, fromCloud) => Bool
   && stableStringify(withoutCloudTimestamps(toPayload(local)))
     === stableStringify(withoutCloudTimestamps(toPayload(fromCloud(cloud, null))));
 
+export const productPayloadForRecoveryComparison = (product) => {
+  const payload = productToCloudPayload(product);
+  // The Cloud serializer always returns this nullable relation. Canonicalizing
+  // its absent Local value to null is comparison-only; it does not write Local.
+  if (payload.laboratory_id === undefined) payload.laboratory_id = null;
+  return payload;
+};
+
 // Compare the full writable catalog payload after the canonical Cloud-to-local mapping.
 // This tolerates mapper normalization (for example null optional arrays) while checking
 // quantities, attributes, metadata, and every other field that recovery writes.
 export const checkCompleteProductPayload = (local, cloud) => (
-  completeCloudPayloadMatches(local, cloud, productToCloudPayload, cloudProductToLocal)
+  completeCloudPayloadMatches(local, cloud, productPayloadForRecoveryComparison, cloudProductToLocal)
 );
 
 export const checkCompleteCategoryPayload = (local, cloud) => (

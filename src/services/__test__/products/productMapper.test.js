@@ -79,16 +79,15 @@ describe('cloudProductToLocal modifiers', () => {
   });
 
   it('normaliza NULL cloud a la representacion canónica local sin perder datos de sync', () => {
-    const result = cloudProductToLocal({
-      id: 'prod_1',
-      name: 'Producto Pro',
-      bulk_data: null,
-      conversion_factor: null,
-      batch_management: null,
-      recipe: null,
-      modifiers: null,
-      wholesale_tiers: null
-    }, {
+    const cloud = {
+      ...productToCloudPayload({ id: 'prod_1', name: 'Producto Pro' }),
+      license_id: 'tenant-1',
+      laboratory_id: null,
+      requires_prescription: false,
+      server_version: 10,
+      deleted_at: null
+    };
+    const result = cloudProductToLocal(cloud, {
       id: 'prod_1',
       name: 'Producto Pro',
       stock: 12,
@@ -109,7 +108,7 @@ describe('cloudProductToLocal modifiers', () => {
       recipe: [],
       modifiers: [],
       wholesaleTiers: [],
-      serverVersion: 9,
+      serverVersion: 10,
       syncStatus: 'synced',
       pendingOperationId: null,
       metadata: { source: 'legacy' },

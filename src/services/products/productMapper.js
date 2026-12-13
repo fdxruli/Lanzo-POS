@@ -99,10 +99,31 @@ const validateCloudProductProjection = (product) => {
   ]) {
     if (hasProjectedValue(product, keys)) validateBoolean(projectedValue(product, keys), field);
   }
+  const requiresPrescriptionKeys = ['requires_prescription', 'requiresPrescription'];
+  const hasRequiresPrescription = hasProjectedValue(product, requiresPrescriptionKeys);
+  const requiresPrescription = projectedValue(product, requiresPrescriptionKeys);
+  if (hasRequiresPrescription && requiresPrescription !== null && typeof requiresPrescription !== 'boolean') {
+    throw projectionFailure('requires_prescription');
+  }
   const activeStockStatus = projectedValue(product, ['active_stock_status', 'activeStockStatus']);
   if (hasProjectedValue(product, ['active_stock_status', 'activeStockStatus'])
     && (activeStockStatus === null || ![0, 1].includes(Number(activeStockStatus)))) throw projectionFailure('active_stock_status');
   if (hasProjectedValue(product, ['metadata']) && !isRecord(product.metadata)) throw projectionFailure('metadata');
+  const pharmacy = getPharmacyClassification(product);
+  if (pharmacy.recorded && (pharmacy.kind === 'other' || pharmacy.status === 'confirmed')) {
+    const compatible = pharmacyLegacyIndicators(product);
+    if (hasRequiresPrescription && requiresPrescription !== compatible.requiresPrescription) {
+      throw projectionFailure('requires_prescription');
+    }
+    const prescriptionTypeKeys = ['prescription_type', 'prescriptionType'];
+    if (hasProjectedValue(product, prescriptionTypeKeys)) {
+      const expectedPrescriptionType = compatible.prescriptionType ?? null;
+      const receivedPrescriptionType = projectedValue(product, prescriptionTypeKeys);
+      if ((receivedPrescriptionType || null) !== expectedPrescriptionType) {
+        throw projectionFailure('prescription_type');
+      }
+    }
+  }
   if (hasProjectedValue(product, ['name']) && (product.name === null || !String(product.name || '').trim())) {
     throw projectionFailure('name');
   }

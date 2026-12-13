@@ -21,6 +21,7 @@ const makeCollection = (source, predicates = [], maximum = Number.POSITIVE_INFIN
     mocks.limits.push(value);
     return makeCollection(source, predicates, value, reversed);
   },
+  count: async () => source.filter((row) => predicates.every((predicate) => predicate(row))).length,
   toArray: async () => {
     const result = [];
     const ordered = reversed ? [...source].reverse() : source;
@@ -33,6 +34,7 @@ const makeCollection = (source, predicates = [], maximum = Number.POSITIVE_INFIN
 });
 
 const table = {
+  count: async () => mocks.records.length,
   orderBy: () => makeCollection([...mocks.records].sort((left, right) => (
     (String(left.createdAt) < String(right.createdAt) ? -1 : String(left.createdAt) > String(right.createdAt) ? 1 : 0)
     || (String(left.id) < String(right.id) ? -1 : String(left.id) > String(right.id) ? 1 : 0)

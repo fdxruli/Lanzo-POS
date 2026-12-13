@@ -28,23 +28,39 @@ import { closeTestTenantRuntime, openTestTenantRuntime } from '../../../test/ten
 import { useAppStore } from '../../../store/useAppStore';
 import { syncMetaService } from '../../sync/syncMetaService';
 import { buildSnapshotContextId, durableSnapshotService } from '../../sync/durableSnapshotService';
-import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../sync/syncConstants';
+import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../sync/syncConstants';
 import { PRODUCT_CATALOG_LAST_SEQ_KEY } from '../productConstants';
 import { productLocalRepository } from '../productLocalRepository';
 import { productSyncHandler, pullCatalogChanges } from '../productSyncHandler';
+import { batchToCloudPayload, productToCloudPayload } from '../productMapper';
 
 const TEST_LICENSE_KEY = 'license-key-sha256:test-tenant-runtime-a';
 const OTHER_LICENSE_KEY = 'license-key-sha256:other-business';
 
 const cloudProduct = (id, name, serverVersion = 1) => ({
-  id,
-  name,
-  category_id: null,
-  price: 10,
-  cost: 4,
-  stock: 0,
-  is_active: true,
+  ...productToCloudPayload({
+    id, name, categoryId: null, price: 10, cost: 4, stock: 0, committedStock: 0,
+    trackStock: true, isActive: true
+  }),
+  license_id: TEST_LICENSE_KEY,
+  laboratory_id: null,
+  // The Cloud product serializer preserves the nullable SQL value when a
+  // legacy product has no pharmacy classification.
+  requires_prescription: null,
   server_version: serverVersion,
+  deleted_at: null,
+  created_at: '2026-11-01T10:00:00.000Z',
+  updated_at: '2026-11-01T10:00:00.000Z'
+});
+
+const cloudBatch = (id, productId, serverVersion = 1) => ({
+  ...batchToCloudPayload({
+    id, productId, stock: 0, committedStock: 0, cost: 4, price: 10,
+    trackStock: true, isActive: true, status: 'active'
+  }),
+  license_id: TEST_LICENSE_KEY,
+  server_version: serverVersion,
+  deleted_at: null,
   created_at: '2026-11-01T10:00:00.000Z',
   updated_at: '2026-11-01T10:00:00.000Z'
 });
@@ -72,6 +88,12 @@ const productOperation = (id, name = 'Producto propio') => ({
   entityId: id,
   operation: SYNC_OPERATIONS.UPSERT,
   payload: { product: { ...cloudProduct(id, name), name }, expectedVersion: null }
+});
+
+const seedPendingProductOperation = (operation) => db.table(POS_SYNC_STORES.OUTBOX).put({
+  ...operation,
+  status: OUTBOX_STATUS.PENDING,
+  attempts: 0
 });
 
 const grantProductActor = (sessionId = 'product-cursor-session') => {
@@ -124,7 +146,7 @@ describe('product sync read cursor safety', () => {
     ['terminal con compromiso histórico sin procedencia', 40, false]
   ])('retoma los eventos de reserva y liberación desde su cursor: %s', async (_terminal, cursor, known) => {
     const product = { ...cloudProduct('reserved-product', 'Producto reservado', 2), stock: 17, committed_stock: 1 };
-    const batch = { id: 'reserved-batch', product_id: product.id, stock: 17, committed_stock: 1, server_version: 2 };
+    const batch = { ...cloudBatch('reserved-batch', product.id, 2), stock: 17, committed_stock: 1 };
     if (cursor > 0) {
       const legacyCommitment = known ? 0 : 1;
       await db.table(STORES.MENU).put({
@@ -171,7 +193,9 @@ describe('product sync read cursor safety', () => {
       success: true, product: ownAck, latest_change_seq: 42
     });
 
-    await expect(productSyncHandler.pushOperation(productOperation('own-product-42', 'Escritura propia')))
+    const operation = productOperation('own-product-42', 'Escritura propia');
+    await seedPendingProductOperation(operation);
+    await expect(productSyncHandler.pushOperation(operation))
       .resolves.toMatchObject({ success: true, product: { id: 'own-product-42' } });
     expect(await syncMetaService.getMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, 0, { licenseKey: TEST_LICENSE_KEY })).toBe(40);
     expect(await productLocalRepository.getCatalogRecordForSync(SYNC_ENTITY_TYPES.PRODUCT, 'own-product-42'))
@@ -207,8 +231,14 @@ describe('product sync read cursor safety', () => {
     mocks.cloud.upsertProduct
       .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
       .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
-    const firstPush = productSyncHandler.pushOperation(productOperation('own-product-42', 'Primera operación'));
-    const secondPush = productSyncHandler.pushOperation(productOperation('own-product-43', 'Segunda operación'));
+    const firstOperation = productOperation('own-product-42', 'Primera operación');
+    const secondOperation = productOperation('own-product-43', 'Segunda operación');
+    await Promise.all([
+      seedPendingProductOperation(firstOperation),
+      seedPendingProductOperation(secondOperation)
+    ]);
+    const firstPush = productSyncHandler.pushOperation(firstOperation);
+    const secondPush = productSyncHandler.pushOperation(secondOperation);
     await vi.waitFor(() => expect(mocks.cloud.upsertProduct).toHaveBeenCalledTimes(2));
 
     resolveSecond({ success: true, product: cloudProduct('own-product-43', 'Segunda operación', 1), change_seq: 43 });

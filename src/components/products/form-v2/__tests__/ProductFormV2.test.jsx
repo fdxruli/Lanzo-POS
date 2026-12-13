@@ -582,7 +582,10 @@ describe('ProductFormV2', () => {
   it('normalizes existing produce unit sales to pieces', () => {
     renderForm({
       activeRubroContext: 'verduleria/fruteria',
-      productToEdit: { id: 'produce-unit', name: 'Aguacate', cost: 10, price: 20, saleType: 'unit', unit: 'kg' }
+      productToEdit: {
+        id: 'produce-unit', name: 'Aguacate', cost: 10, price: 20,
+        rubroContext: 'verduleria/fruteria', saleType: 'unit', unit: 'kg'
+      }
     });
 
     expect(screen.getByRole('radio', { name: /Por pieza/i })).toHaveAttribute('aria-checked', 'true');

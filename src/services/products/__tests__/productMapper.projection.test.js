@@ -94,6 +94,38 @@ describe('Cloud catalog projection field semantics', () => {
     expect(batch.syncStatus).toBe('synced');
   });
 
+  it('does not advance a new version when a required projection field is omitted', () => {
+    const partial = completeProduct({ server_version: 6 });
+    delete partial.requires_prescription;
+    const mapped = cloudProductToLocal(partial, {
+      id: 'product-projection', serverVersion: 5, price: 20, stock: 5,
+      syncStatus: 'synced', lastSyncedAt: '2026-12-02T00:00:00.000Z'
+    });
+
+    expect(mapped).toMatchObject({
+      serverVersion: 5, syncStatus: 'error', lastSyncedAt: null,
+      projectionStatus: 'partial', conflictReason: 'CLOUD_PARTIAL_PROJECTION'
+    });
+  });
+
+  it('preserves explicit SQL NULL for an unclassified historical product', () => {
+    const mapped = cloudProductToLocal(completeProduct({ requires_prescription: null }));
+
+    expect(mapped).toMatchObject({ syncStatus: 'synced', serverVersion: 5 });
+    expect(mapped.requiresPrescription).toBeUndefined();
+  });
+
+  it('rejects explicit NULL when a confirmed pharmacy class requires a prescription flag', () => {
+    expect(() => cloudProductToLocal(completeProduct({
+      metadata: {
+        phase: 'fase2_products_catalog',
+        pharmacy: { kind: 'medicine', status: 'confirmed', fraction: 'IV', antibiotic: false }
+      },
+      prescription_type: null,
+      requires_prescription: null
+    }))).toThrow(/PRODUCT_CLOUD_PROJECTION_.*requires_prescription/);
+  });
+
   it.each([
     ['product stock', () => cloudProductToLocal({ id: 'p', server_version: 6, stock: null })],
     ['product expiration mode', () => cloudProductToLocal({ id: 'p', server_version: 6, expiration_mode: null })],

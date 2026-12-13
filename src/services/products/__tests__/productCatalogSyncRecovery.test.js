@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { batchToCloudPayload, productToCloudPayload } from '../productMapper';
 
 const rows = {
   categories: new Map(),
@@ -65,15 +66,31 @@ beforeEach(() => {
   transactionImpl = async (...args) => args.at(-1)();
 });
 
+const cloudProduct = (product, serverVersion = 2) => ({
+  ...productToCloudPayload(product),
+  license_id: 'PHARMACY-TEST',
+  laboratory_id: product.laboratoryId ?? product.laboratory_id ?? null,
+  requires_prescription: product.requiresPrescription ?? product.requires_prescription ?? null,
+  server_version: serverVersion,
+  deleted_at: null
+});
+
+const cloudBatch = (batch, serverVersion = 1) => ({
+  ...batchToCloudPayload(batch),
+  license_id: 'PHARMACY-TEST',
+  server_version: serverVersion,
+  deleted_at: null
+});
+
 describe('product catalog snapshot application', () => {
   it('commits valid records and identifies one invalid legacy record without hiding it', async () => {
     const { productLocalRepository } = await import('../productLocalRepository');
     const result = await productLocalRepository.applyCloudCatalog({
       products: [
-        { id: 'legacy-1', name: 'Producto valido', price: 10, stock: 1, server_version: 2 },
+        cloudProduct({ id: 'legacy-1', name: 'Producto valido', price: 10, stock: 1 }),
         { name: 'Producto sin id', price: 10 }
       ],
-      batches: [{ id: 'batch-1', product_id: 'legacy-1', stock: 1, cost: 2, price: 10 }]
+      batches: [cloudBatch({ id: 'batch-1', product_id: 'legacy-1', stock: 1, cost: 2, price: 10 })]
     });
 
     expect(result).toMatchObject({ products: 1, batches: 1 });
@@ -91,7 +108,9 @@ describe('product catalog snapshot application', () => {
     const { getProductFormDefaults } = await import('../../../components/products/form-v2/config/productFormDefaults');
 
     await productLocalRepository.applyCloudCatalog({
-      products: [{ id: 'categorized-product', stock: 7, committed_stock: 0 }]
+      products: [cloudProduct({
+        id: 'categorized-product', name: 'Producto categorizado', categoryId: 'category-selected', stock: 7, committedStock: 0
+      })]
     });
 
     const reopenedProduct = rows.menu.get('categorized-product');
@@ -113,7 +132,10 @@ describe('product catalog snapshot application', () => {
 
     const { productLocalRepository } = await import('../productLocalRepository');
     const result = await productLocalRepository.applyCloudCatalog({
-      products: [{ id: 'medicine-1', name: 'Amoxicilina', stock: 10, server_version: 2 }]
+      products: [cloudProduct({
+        id: 'medicine-1', name: 'Amoxicilina', stock: 10,
+        metadata: { pharmacy: { kind: 'medicine', fraction: 'IV', status: 'confirmed' } }
+      })]
     });
     expect(result.deferredInventory).toBe(1);
     expect(rows.menu.get('medicine-1').stock).toBe(15);
@@ -132,7 +154,10 @@ describe('product catalog snapshot application', () => {
 
     const { productLocalRepository } = await import('../productLocalRepository');
     const result = await productLocalRepository.applyCloudCatalog({
-      products: [{ id: 'medicine-1', name: 'Amoxicilina', stock: 10, server_version: 2 }]
+      products: [cloudProduct({
+        id: 'medicine-1', name: 'Amoxicilina', stock: 10,
+        metadata: { pharmacy: { kind: 'medicine', fraction: 'IV', status: 'confirmed' } }
+      })]
     });
     expect(result.deferredInventory).toBe(1);
     expect(rows.menu.get('medicine-1').stock).toBe(18);
