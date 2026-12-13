@@ -6,7 +6,8 @@
 - Rama: `codex/arch-product-domain-01`.
 - BASE productiva: `00575237a63b401c9ba200c9b50f3493f2e1241f`.
 - HEAD auditado por la revisión independiente: `0279a8f392b0d2c61ba63f488666140d726d5aba`.
-- HEAD de implementación validada para este cierre: se registra en el PR #673 junto con la actualización focalizada; el commit final es solo documental respecto de ese árbol de código.
+- HEAD de implementación de producto validada: `44986d3e3152e679492a3904caa0727fff5b6b07`.
+- HEAD final de entrega: incluye únicamente el cierre del informe y el fixture del contrato de snapshot sobre la implementación indicada; SHA exacto disponible en el estado final del PR #673.
 - Workflow comparativo: referencia contractual `2f3457313b81f09937acab6fe4bac4399e79035f`; no sustituye a la BASE productiva indicada arriba.
 - Estado general de este cierre: **PARTIAL hasta que terminen los checks del HEAD actualizado**. Las 195 pruebas focalizadas, los checks PWA, ESLint y los builds locales pasan. El comparador de suites completas del HEAD auditado falló con 11 observaciones candidato-only; se identificaron y corrigieron sin relajar protecciones ni workflows. El comparador debe repetirse automáticamente en el mismo PR después de publicar el cierre.
 - Migraciones: ninguna.
@@ -121,6 +122,8 @@ Artefactos revisados antes de ejecutar suites nuevas: [comparación global run 4
 
 Los 38 errores compartidos entre BASE y candidato se mantienen como fallos preexistentes en el artefacto; incluyen el fallo Deno (`Deno is not defined`), que permanece fuera del alcance. Los 8 objetivos de Ecommerce/BFCache del gate focalizado aprobaron 50/50 repeticiones en BASE y candidato. El gate debe volver a ejecutar sobre la actualización publicada; hasta recibir ese resultado, CI diferencial se clasifica **BLOCKED** y el dictamen general permanece **PARTIAL**.
 
+En el primer check de `FREE Local Product Authority Validation` sobre `44986d3`, falló además `inventoryMovementDispatch.integration.test.jsx` porque el fixture inicial entregaba un producto Cloud versionado sin el contrato completo del serializer y la lectura local no lo proyectó. Las funciones backend `private.pos_product_to_jsonb` y `private.pos_product_batch_to_jsonb` incluyen esos campos (F02 añade `laboratory_id`); se completó el fixture y el test ahora pasa 1/1 localmente. Este hallazgo adicional queda **RESOLVED (fixture incompleto)**; el check de GitHub requiere rerun en el siguiente HEAD.
+
 ## Rendimiento medido
 
 El fixture IndexedDB representa 2,207 productos, con categorías, ingredientes, empates de timestamp, ids con diferencias de mayúsculas, campos `createdAt` ausentes/nulos y fechas legacy. BASE ejecutaba `MENU.toArray()` y materializaba las 2,207 filas antes de filtrar/paginar. En candidato, una página sin filtro de 50 recorre/materializa 51 filas (página + lookahead). Con filtro restrictivo de categoría, la consulta recorre 2,204 filas indexadas pero materializa solo las 3 elegibles y el lookahead; las 3 filas legacy no indexables se consideran por el fallback. Esto deja explícitos filas recorridas frente a materializadas y no atribuye porcentajes. La prueba verifica que registros visibles en BASE sigan apareciendo y que el cursor determinista `(createdAt,id)` no omita ni duplique empates.
@@ -147,7 +150,7 @@ Las suites focalizadas se solapan; sus conteos no se suman como una única suite
 | Batch, paginación POS, Ecommerce y flujo de ventas de variantes | 15 archivos, 175 pruebas aprobadas. |
 | Lista de Productos, recepción farmacéutica desde la tarjeta y guardado de categoría | 3 archivos, 143 pruebas aprobadas. |
 | Paginación real IndexedDB y query service, incluido el fixture de 2,207 filas | 2 archivos, 25 pruebas aprobadas. |
-| Proyección de movimiento de inventario entre dispositivos y aplicación a IndexedDB | 1 archivo, 1 prueba aprobada después de representar inicio admin autenticado y autoridad Cloud en el fixture. |
+| Proyección de movimiento de inventario entre dispositivos y aplicación a IndexedDB | 1 archivo, 1 prueba aprobada con sesión admin/Cloud y campos completos del serializer producto/lote F02 en el fixture. El RPC usa `private.pos_product_to_jsonb` y `private.pos_product_batch_to_jsonb`, que proyectan los campos completos. |
 | Sincronización de apartados, caja, lifecycle, deferred reads y outbox | 6 archivos, 120 pruebas aprobadas. El fixture autentica actor admin y marca la sesión lista antes de ejercer el pull Cloud. |
 | Contrato Supabase F02: Node | 15 subpruebas aprobadas. |
 | Contrato F02 y flujos integrados de farmacia/backup/Ecommerce/sync | 19 archivos Vitest, 268 pruebas aprobadas y 1 omitida. |
@@ -169,6 +172,7 @@ Las suites focalizadas se solapan; sus conteos no se suman como una única suite
 | `npm run build:store` | Aprobado. |
 | `npm run build:store:vercel` | Aprobado; staging local equivalente `dist-store` (11 archivos)→`store/dist` (12 archivos), copias idénticas byte a byte y sin violaciones de cumplimiento. No se desplegó. |
 | Contratos de compatibilidad FIN01 V2, Farmacia F01 y reservas/hold/proyección Ecommerce | 23/23 subpruebas Node aprobadas. |
+| Integración de dos dispositivos para movimiento de inventario y pull | 1/1 prueba aprobada tras alinear su respuesta simulada al contrato completo del serializer Cloud; incluye receipt, pull y verifica que no se repitan escrituras. |
 | Presupuesto offline administrativo | 43 entradas únicas, **3,688,558 bytes** de **6,600,000**; margen **2,911,442 bytes**. Medido sobre el build final con Node 24.22.3 y el mismo procedimiento de `adminPwaArchitecture.test.js`; no se compara con builds no equivalentes. |
 
 El postbuild encontró 0 archivos separados bajo los patrones de rutas Local principales; las rutas se sirven desde bundles iniciales/estáticos. Vite conserva warnings de patrones históricos `glob` sin archivos coincidentes y tamaño del bundle `useAppStore`; no se modificaron esos patrones, el presupuesto, lazy loading ni recursos offline.
