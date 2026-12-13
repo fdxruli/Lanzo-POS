@@ -392,6 +392,12 @@ describe('pharmacy Cloud receipt authority', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].payload).toMatchObject({ cloudInventoryEntry: true, entry: { batchId: null, quantity: 5 } });
     expect(rows[0].payload.cloudPharmacyReceipt).toBeUndefined();
+    const stagedEvent = await db.table(STORES.INVENTORY_EVENTS).get('inventory-entry:cloud-general-entry');
+    expect(stagedEvent).toMatchObject({
+      batchId: null, manufacturerBatchId: 'GENERAL', expiryDate: '2099-01-01',
+      synced: false, syncDisposition: 'cloud_authoritative'
+    });
+    expect(stagedEvent.requestHash).toBe(JSON.stringify({ ...rows[0].payload.entry, occurredAt: null }));
     await expect(addInventoryEntry({ ...entry, operationId: 'new-entry' }))
       .rejects.toMatchObject({ code: 'PHARMACY_RECEIPT_PENDING' });
 

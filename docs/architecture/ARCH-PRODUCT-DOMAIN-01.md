@@ -276,3 +276,21 @@ La conciliación Cloud se carga bajo demanda al entrar en una ruta autorizada on
 | PWA update validation — run [49161438650](https://github.com/fdxruli/Lanzo-POS/actions/runs/49161438650); HOTFIX Dexie Recovery Validation — run [49161438722](https://github.com/fdxruli/Lanzo-POS/actions/runs/49161438722) | Ambos **aprobados**. |
 
 No hubo escrituras productivas, cambios de inventario, movimientos, migraciones ni nuevas consultas a Supabase. PRODUCT-CLOUD-CONSISTENCY-01 de Muse continúa **INCONCLUSIVE** con la evidencia previamente verificada; no se modificó ni se volvió a investigar. El margen de precache final es de 1,305 bytes y se mantiene como riesgo operativo a vigilar en builds posteriores.
+
+## Cierre focalizado PROD-11A / PROD-11B
+
+| Hallazgo | Causa y resolución | Estado |
+|---|---|---|
+| PROD-11A — recepción Cloud que crea un lote nuevo | La solicitud conserva `batchId: null` y su `requestHash`; la conciliación ahora obtiene el lote canónico del recibo confirmado, verifica identidad de producto, movimiento, recibo, lote solicitado/definitivo, versiones, clasificación farmacéutica y caducidad. Si el contrato requiere lote, la lectura Cloud debe incluirlo. Producto, lote, evento y outbox se aplican en una única transacción IndexedDB; el evento recibe el ID canónico solo al confirmar el conjunto. Una respuesta incompleta conserva el recibo pendiente y no reenvía el movimiento. | **RESOLVED** |
+| PROD-11B — operación pendiente de otro actor | Un error de autorización de una operación ahora conserva esa fila y continúa con operaciones autorizadas, después de revalidar el contexto general. Los recibos confirmados permiten la restauración de la misma identidad estable de actor con permisos actuales, sin reasignar el origen ni relajar la generación para operaciones de otros actores. Un cambio de tenant, licencia o contexto general sigue abortando el recorrido. | **RESOLVED** |
+
+### Validación PROD-11A / PROD-11B
+
+- IndexedDB: suites de recuperación/conciliación, recepción de inventario, repositorio Cloud y handlers: **128 aprobadas, 1 omitida**. Incluyen aplicación inicial fallida, lectura sin lote, conciliación completa, preservación de `requestHash`, no reenvío/no movimiento duplicado, actor ajeno protegido, actor restaurado y detención al cambiar tenant.
+- ESLint de archivos afectados y `git diff --check`: aprobados.
+- `npm run build` con Node 24.22.3 y las variables sintéticas del workflow: aprobado; postbuild verificó 28 recursos iniciales y 27 dependencias estáticas del bot.
+- `npm run build:store`: aprobado.
+- Arquitectura PWA y recuperación de rutas con builds requeridos: **26/26 aprobadas**. Precache administrativo: 38 recursos, **6,598,695 / 6,600,000 bytes**, margen **1,305 bytes** (sin cambio frente a la medición comparable previa).
+- GitHub Actions del nuevo HEAD: se ejecutan al publicar la actualización del PR; no se declara resultado antes de su finalización.
+
+No hubo escrituras productivas ni migraciones. PROD-12 y las aprobaciones previas de PROD-06 a PROD-10 no se reabrieron.

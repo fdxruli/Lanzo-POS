@@ -385,6 +385,9 @@ export const addInventoryEntry = async ({
       previousStock = asNumber(product.stock, 0);
       newStock = projected.stock;
       batchResult = { id: updatedBatch.id, previousStock: previousBatchStock, newStock: updatedBatch.stock };
+      // For Cloud confirmations keep the submitted batch identity (including null
+      // for a server-created lot) immutable; reconciliation adopts the receipt's
+      // canonical batch id only after both Cloud projections are applied.
       if (!cloudConfirmation) entry.batchId = updatedBatch.id;
     } else {
       const updatedProduct = { ...product, stock: newStock, updatedAt: timestamp };
