@@ -5,6 +5,7 @@ import { checkoutAttemptFields } from '../../../services/financial/checkoutAttem
 import { configureActorOperationalPersistence } from '../../../services/auth/actorOperationalHandoff';
 import { db, STORES } from '../../../services/db/dexie';
 import { webcrypto } from 'node:crypto';
+import { useState } from 'react';
 import { financialRequestHashV1 } from '../../../services/financial/financialCanonicalV1';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   catalog: new Map(),
   intents: new Map(),
   logs: [],
+  intentReadGate: null,
   salesUnavailable: false
 }));
 
@@ -65,6 +67,14 @@ vi.mock('../../../services/db/dexie', () => ({
       filter: predicate => ({ toArray: async () => (
         name === 'transaction_log' ? mocks.logs : Array.from(mocks.sales.values())
       ).filter(predicate) }),
+      where: () => ({ anyOf: (types) => ({
+        filter: predicate => ({ toArray: async () => {
+          const gate = mocks.intentReadGate;
+          mocks.intentReadGate = null;
+          if (gate) await gate;
+          return Array.from(mocks.intents.values()).filter(intent => types.includes(intent.operationType)).filter(predicate);
+        } })
+      }) }),
       update: vi.fn(async (id, changes) => {
         const current = mocks.sales.get(id);
         if (!current) return 0;
@@ -254,6 +264,30 @@ const initiateCheckout = async (hookResult, options) => {
   return response;
 };
 
+const renderCheckoutWithModal = (deps) => renderHook(() => {
+  const [activeModal, setActiveModal] = useState(null);
+  const modal = {
+    activeModal,
+    openModal: name => setActiveModal(name),
+    closeModal: name => setActiveModal(current => !name || current === name ? null : current)
+  };
+  return { ...usePosCheckout({ ...deps.args, modal }), activeModal };
+});
+
+const needsOpening = () => Object.assign(new Error('Caja cerrada'), { code: 'CAJA_NEEDS_OPENING' });
+
+const beginQuickCaja = async (result, deps) => {
+  deps.pos.asegurarCajaAbierta.mockRejectedValueOnce(needsOpening());
+  await initiateCheckout(result);
+  let response;
+  await act(async () => {
+    response = await result.current.handleProcessOrder({ paymentMethod: 'efectivo' });
+  });
+  expect(response).toMatchObject({ code: 'CAJA_NEEDS_OPENING' });
+  expect(result.current.activeModal).toBe('quickCaja');
+  return response;
+};
+
 const getCheckoutAttemptId = (orderId) => {
   const call = mocks.activeState.lockOrderForCheckout.mock.calls.find(([calledOrderId]) => calledOrderId === orderId);
   expect(call).toBeDefined();
@@ -283,6 +317,7 @@ beforeEach(() => {
   mocks.sales.clear();
   mocks.intents.clear();
   mocks.logs = [];
+  mocks.intentReadGate = null;
   mocks.salesUnavailable = false;
   mocks.appState = {
     licenseDetails: { valid: true },
@@ -367,6 +402,191 @@ afterEach(() => {
 });
 
 describe('usePosCheckout ecommerce and stale lock ownership', () => {
+  it('shows real processing with an open Caja and falls back to recovery on an uncertain result', async () => {
+    setOrders([makeOrder()]);
+    const deps = makeDeps();
+    const sale = createDeferred();
+    mocks.processSale.mockReturnValueOnce(sale.promise);
+    const { result } = renderCheckoutWithModal(deps);
+    await initiateCheckout(result);
+    expect(result.current.checkoutPresentation?.phase).toBe('confirmation');
+    let pending;
+    await act(async () => { pending = result.current.handleProcessOrder({ paymentMethod: 'efectivo' }); });
+    await waitFor(() => expect(result.current.checkoutPresentation?.phase).toBe('processing'));
+    expect(mocks.processSale).toHaveBeenCalledOnce();
+    await act(async () => {
+      sale.resolve({ success: false, code: 'LOCAL_COMMIT_UNCERTAIN', retryable: false });
+      await pending;
+    });
+    expect(result.current.checkoutPresentation).toBeNull();
+    expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(true);
+  });
+
+  it('tracks prescription capture and removes its presentation when cancelled', async () => {
+    const order = makeOrder({ items: [{ id: 'controlled', quantity: 1, price: 20 }] });
+    setOrders([order]);
+    mocks.catalog.set('controlled', { id: 'controlled', requiresPrescription: true });
+    const deps = makeDeps();
+    const { result } = renderCheckoutWithModal(deps);
+    await initiateCheckout(result);
+    expect(result.current.activeModal).toBe('prescription');
+    expect(result.current.checkoutPresentation?.phase).toBe('prescription');
+    await act(async () => { await result.current.handlePaymentModalClose({ modalName: 'prescription' }); });
+    expect(result.current.checkoutPresentation).toBeNull();
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it.each([['Local', false], ['Cloud', true]])('keeps the %s prepayment presentation through validation, quick Caja and return to payment', async (_mode, cloud) => {
+    setOrders([makeOrder()]);
+    mocks.cloudCashierEnabled = cloud;
+    const deps = makeDeps();
+    const ensure = createDeferred();
+    deps.pos.asegurarCajaAbierta.mockReturnValueOnce(ensure.promise);
+    const { result } = renderCheckoutWithModal(deps);
+    const started = await initiateCheckout(result);
+    expect(result.current.checkoutPresentation).toMatchObject({ orderId: 'order-a', attemptId: started.checkoutAttemptId, phase: 'confirmation' });
+
+    let processing;
+    await act(async () => {
+      processing = result.current.handleProcessOrder({ paymentMethod: 'efectivo' });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.checkoutPresentation?.phase).toBe('validating'));
+    await act(async () => { ensure.reject(needsOpening()); await processing; });
+    expect(result.current.activeModal).toBe('quickCaja');
+    expect(result.current.checkoutPresentation?.phase).toBe('quickCaja');
+    expect(mocks.processSale).not.toHaveBeenCalled();
+
+    const opening = createDeferred();
+    deps.pos.abrirCaja.mockReturnValueOnce(opening.promise);
+    let submit;
+    await act(async () => { submit = result.current.handleQuickCajaSubmit({ openingAmount: 100 }); });
+    expect(result.current.checkoutPresentation?.phase).toBe('quickCaja');
+    await act(async () => { opening.resolve(true); await submit; });
+    expect(result.current.activeModal).toBe('payment');
+    expect(result.current.checkoutPresentation).toMatchObject({ attemptId: started.checkoutAttemptId, phase: 'confirmation' });
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite the return to payment when the first prepayment check completes late', async () => {
+    setOrders([makeOrder()]);
+    const deps = makeDeps();
+    const firstCheck = createDeferred();
+    mocks.intentReadGate = firstCheck.promise;
+    deps.pos.asegurarCajaAbierta.mockRejectedValueOnce(needsOpening());
+    const { result } = renderCheckoutWithModal(deps);
+    await initiateCheckout(result);
+    let process;
+    await act(async () => { process = result.current.handleProcessOrder({ paymentMethod: 'efectivo' }); });
+    await waitFor(() => expect(result.current.activeModal).toBe('quickCaja'));
+    await act(async () => { await result.current.handleQuickCajaSubmit({}); });
+    expect(result.current.activeModal).toBe('payment');
+    expect(result.current.checkoutPresentation?.phase).toBe('confirmation');
+    await act(async () => { firstCheck.resolve(); await process; });
+    expect(result.current.checkoutPresentation?.phase).toBe('confirmation');
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it('keeps the quick Caja presentation when opening fails and clears it on cancellation', async () => {
+    setOrders([makeOrder()]);
+    const deps = makeDeps();
+    deps.pos.abrirCaja.mockResolvedValueOnce(false);
+    const { result } = renderCheckoutWithModal(deps);
+    await beginQuickCaja(result, deps);
+    await act(async () => expect(await result.current.handleQuickCajaSubmit({})).toBe(false));
+    expect(result.current.checkoutPresentation?.phase).toBe('quickCaja');
+    await act(async () => { await result.current.handleQuickCajaClose(); });
+    expect(result.current.checkoutPresentation).toBeNull();
+    expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(false);
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it('clears prepayment presentation when an opened Caja cannot be verified', async () => {
+    setOrders([makeOrder()]);
+    const deps = makeDeps();
+    const { result } = renderCheckoutWithModal(deps);
+    await beginQuickCaja(result, deps);
+    deps.pos.asegurarCajaAbierta.mockRejectedValueOnce(new Error('No disponible'));
+    await act(async () => expect(await result.current.handleQuickCajaSubmit({})).toBe(false));
+    expect(result.current.checkoutPresentation).toBeNull();
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it('does not let a stale payment callback for A alter the presentation of B', async () => {
+    const a = makeOrder({ id: 'order-a' });
+    const b = makeOrder({ id: 'order-b' });
+    setOrders([a, b], a.id);
+    const deps = makeDeps();
+    const { result } = renderCheckoutWithModal(deps);
+    const startedA = await initiateCheckout(result);
+    await act(async () => { await result.current.handlePaymentModalClose(); });
+    switchToOrder(b);
+    const startedB = await initiateCheckout(result);
+    const before = result.current.checkoutPresentation;
+    let stale;
+    await act(async () => {
+      stale = await result.current.handleProcessOrder({ paymentMethod: 'tarjeta' }, false, null, {
+        expectedOrderId: a.id, expectedCheckoutAttemptId: startedA.checkoutAttemptId
+      });
+    });
+    expect(stale).toMatchObject({ staleAttempt: true });
+    expect(result.current.checkoutPresentation).toEqual(before);
+    expect(result.current.checkoutPresentation).toMatchObject({ orderId: b.id, attemptId: startedB.checkoutAttemptId, phase: 'confirmation' });
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it('does not let a delayed quick Caja response for A clear B', async () => {
+    const b = makeOrder({ id: 'order-b' });
+    setOrders([makeOrder(), b]);
+    const deps = makeDeps();
+    const opening = createDeferred();
+    deps.pos.abrirCaja.mockReturnValueOnce(opening.promise);
+    const { result } = renderCheckoutWithModal(deps);
+    await beginQuickCaja(result, deps);
+    let late;
+    await act(async () => { late = result.current.handleQuickCajaSubmit({}); });
+    await act(async () => { await result.current.handleQuickCajaClose(); });
+    switchToOrder(b);
+    const startedB = await initiateCheckout(result);
+    const before = result.current.checkoutPresentation;
+    await act(async () => { opening.resolve(true); await late; });
+    expect(result.current.checkoutPresentation).toEqual(before);
+    expect(result.current.checkoutPresentation).toMatchObject({ orderId: b.id, attemptId: startedB.checkoutAttemptId, phase: 'confirmation' });
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it('does not restore presentation when the actor changes during Caja opening', async () => {
+    setOrders([makeOrder()]);
+    const deps = makeDeps();
+    const opening = createDeferred();
+    deps.pos.abrirCaja.mockReturnValueOnce(opening.promise);
+    const { result } = renderCheckoutWithModal(deps);
+    await beginQuickCaja(result, deps);
+    let pending;
+    await act(async () => { pending = result.current.handleQuickCajaSubmit({}); });
+    grantTestActor({ actorId: 'another-actor', permissions: ['pos'] });
+    await act(async () => { opening.resolve(true); await pending; });
+    expect(result.current.checkoutPresentation).toBeNull();
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it.each(['intent', 'storage'])('falls back to recovery when %s evidence prevents proving prepayment', async (kind) => {
+    setOrders([makeOrder()]);
+    const deps = makeDeps();
+    const { result } = renderCheckoutWithModal(deps);
+    await beginQuickCaja(result, deps);
+    if (kind === 'intent') mocks.intents.set('intent', {
+      operationType: 'sale.cashier', status: 'PENDING_RECEIPT',
+      requestPayload: { sale: { local_sale_id: 'order-a' } }
+    });
+    else mocks.salesUnavailable = true;
+    let response;
+    await act(async () => { response = await result.current.handleQuickCajaSubmit({}); });
+    expect(response).toMatchObject({ success: false, code: 'CHECKOUT_PREPAYMENT_UNVERIFIED' });
+    expect(result.current.checkoutPresentation).toBeNull();
+    expect(result.current.activeModal).toBeNull();
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
   it('renders success, error, and warning messages in the app global toaster', async () => {
     await mountRealToastLayer();
     const { showMessageModal } = await vi.importActual('../../../services/utils');

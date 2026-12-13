@@ -1,7 +1,7 @@
 // src/hooks/scanner/useBarcodeScanner.js
 import { useRef, useCallback, useEffect, useState } from 'react';
-import BarcodeFormat from '@zxing/library/esm/core/BarcodeFormat.js';
-import DecodeHintType from '@zxing/library/esm/core/DecodeHintType.js';
+import BarcodeFormat from '@zxing/library/es2015/core/BarcodeFormat.js';
+import DecodeHintType from '@zxing/library/es2015/core/DecodeHintType.js';
 import { useZxingScanner } from './useZxingScanner';
 import { playBeep, playErrorBeep } from '../../services/audioBeep';
 import Logger from '../../services/Logger';

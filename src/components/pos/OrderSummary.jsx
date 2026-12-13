@@ -99,6 +99,7 @@ const renderModifierTags = (labels = [], keyPrefix = 'modifier') => (
 );
 
 export default function OrderSummary({
+  checkoutPresentation = null,
   onOpenPayment,
   onOpenSplit,
   onOpenLayaway,
@@ -205,6 +206,26 @@ export default function OrderSummary({
     || isParkedCloudEcommerceReview(currentOrder);
   const isFinancialReviewProtectionPending = isPendingEcommerceFinancialReviewFence(currentOrder);
   const checkoutRecovery = describeCheckoutRecoveryState(protectedIntent);
+  const presentation = checkoutPresentation?.orderId === currentOrderId
+    && checkoutPresentation?.attemptId === checkoutAttemptId
+    && !isFinancialReviewParked && !isFinancialReviewProtectionPending
+    && actorRuntime?.status === 'granted'
+    && Boolean(checkoutPresentation?.actorKey)
+    && Number.isInteger(checkoutPresentation?.actorGeneration)
+    && Boolean(checkoutPresentation?.actorSessionId && checkoutPresentation?.deviceRef
+      && checkoutPresentation?.tenantId && checkoutPresentation?.tenantDatabase)
+    && Number.isInteger(checkoutPresentation?.tenantGeneration)
+    && checkoutPresentation?.actorKey === actorRuntime.actorKey
+    && checkoutPresentation?.actorGeneration === actorRuntime.generation
+    && checkoutPresentation?.actorSessionId === actorRuntime.sessionId
+    && checkoutPresentation?.deviceRef === actorRuntime.deviceRef
+    && checkoutPresentation?.tenantId === actorRuntime.tenant?.opaqueId
+    && checkoutPresentation?.tenantDatabase === actorRuntime.tenant?.databaseName
+    && checkoutPresentation?.tenantGeneration === actorRuntime.tenant?.generation
+    && !checkoutIntentId && !checkoutKey
+    && (checkoutPresentation.phase === 'processing' || !currentOrder?.checkoutSaleTimestamp)
+    ? checkoutPresentation.phase : null;
+  const isPreparingCheckout = ['preparing', 'prescription', 'confirmation', 'validating', 'quickCaja'].includes(presentation);
   const checkoutNotice = !isCheckoutLocked ? null : isFinancialReviewParked
     ? {
       title: 'Revisión financiera protegida',
@@ -215,6 +236,22 @@ export default function OrderSummary({
         title: 'Confirmando la protección del pedido',
         message: 'El servidor está confirmando la revisión financiera. Conserva este pedido sin cambios y no inicies otro cobro.'
       }
+    : isPreparingCheckout
+      ? {
+        title: presentation === 'quickCaja' ? 'Apertura de caja pendiente'
+          : presentation === 'prescription' ? 'Captura de receta'
+          : presentation === 'confirmation' ? 'Pago pendiente de confirmación'
+            : presentation === 'validating' ? 'Validando el pedido' : 'Preparando el pago',
+        message: presentation === 'quickCaja'
+          ? 'Abre o cancela la apertura de caja para continuar. La venta aún no se ha confirmado.'
+          : presentation === 'prescription'
+          ? 'Completa o cancela la captura de receta. El pedido permanece protegido.'
+          : presentation === 'confirmation'
+            ? 'Revisa los datos y confirma el pago. El pedido permanece protegido.'
+            : 'El pedido permanece protegido mientras se realizan las verificaciones.'
+      }
+    : presentation === 'processing'
+      ? { title: 'Procesando el cobro', message: 'Mantén el pedido sin cambios mientras se obtiene el resultado.' }
     : protectedIntent?.status === 'COMPLETED'
       ? {
         title: 'Cobro confirmado; recupera el recibo original',
@@ -233,11 +270,11 @@ export default function OrderSummary({
           : protectedIntent?.status === 'PREPARED'
             ? {
               title: 'Cobro en preparación',
-              message: 'La operación financiera está activa. El pedido no se puede editar mientras termina la solicitud.'
+              message: 'Hay una intención financiera preparada. Verifica su estado antes de intentar otro cobro.'
             }
             : {
-              title: 'Confirmando el cobro',
-              message: 'La operación financiera está en curso. Conserva este pedido sin cambios hasta recibir el resultado.'
+              title: 'Pedido protegido; estado por verificar',
+              message: 'No se pudo determinar el estado del intento. Conserva este pedido sin cambios y verifica el cobro antes de volver a intentarlo.'
             };
   const isOriginTable = isOriginRestaurantTable(currentOrder);
   const tableActionPending = useRef(false);
@@ -622,7 +659,7 @@ export default function OrderSummary({
         <aside className="checkout-protected-notice" role="status" aria-live="polite">
           <strong>{checkoutNotice.title}</strong>
           <p>{checkoutNotice.message}</p>
-          {checkoutAttemptId && <p>Intento de cobro <code>{checkoutAttemptId}</code></p>}
+          {checkoutAttemptId && <p>Intento de checkout <code>{checkoutAttemptId}</code></p>}
           {checkoutIntentId && <p>Operación financiera <code>{checkoutIntentId}</code></p>}
           {protectedSale && (
             <div>
@@ -927,9 +964,10 @@ export default function OrderSummary({
                 type="button"
                 className="order-action-btn order-action-btn--primary"
                 onClick={onOpenPayment}
+                disabled={isPreparingCheckout || presentation === 'processing'}
               >
                 <CreditCard size={21} aria-hidden="true" />
-                <span>{isCheckoutLocked ? 'Verificar estado del cobro' : 'Cobrar'}</span>
+                <span>{isPreparingCheckout ? 'Pago en preparación' : presentation === 'processing' ? 'Procesando el cobro' : isCheckoutLocked ? 'Verificar estado del cobro' : 'Cobrar'}</span>
               </button>
               )}
 

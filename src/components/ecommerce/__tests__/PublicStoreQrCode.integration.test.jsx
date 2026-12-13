@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import BarcodeFormat from '@zxing/library/esm/core/BarcodeFormat.js';
-import QRCodeWriter from '@zxing/library/esm/core/qrcode/QRCodeWriter.js';
+import BarcodeFormat from '@zxing/library/es2015/core/BarcodeFormat.js';
+import QRCodeWriter from '@zxing/library/es2015/core/qrcode/QRCodeWriter.js';
 import { describe, expect, it } from 'vitest';
 import PublicStoreQrCode from '../PublicStoreQrCode';
 

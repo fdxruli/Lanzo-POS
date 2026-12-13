@@ -94,7 +94,8 @@ export function usePos() {
             toastMsg: pos.toastMsg,
             prescriptionItems: prescription.prescriptionItems,
             tempPrescriptionData: prescription.tempPrescriptionData,
-            paymentModalOwner: canonicalCheckout.getPaymentModalOwner()
+            paymentModalOwner: canonicalCheckout.getPaymentModalOwner(),
+            checkoutPresentation: canonicalCheckout.checkoutPresentation
         },
 
         ui: {

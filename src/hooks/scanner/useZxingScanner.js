@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import BinaryBitmap from '@zxing/library/esm/core/BinaryBitmap.js';
-import ChecksumException from '@zxing/library/esm/core/ChecksumException.js';
-import DecodeHintType from '@zxing/library/esm/core/DecodeHintType.js';
-import FormatException from '@zxing/library/esm/core/FormatException.js';
-import { HTMLCanvasElementLuminanceSource } from '@zxing/library/esm/browser/HTMLCanvasElementLuminanceSource.js';
-import HybridBinarizer from '@zxing/library/esm/core/common/HybridBinarizer.js';
-import NotFoundException from '@zxing/library/esm/core/NotFoundException.js';
+import BinaryBitmap from '@zxing/library/es2015/core/BinaryBitmap.js';
+import ChecksumException from '@zxing/library/es2015/core/ChecksumException.js';
+import DecodeHintType from '@zxing/library/es2015/core/DecodeHintType.js';
+import FormatException from '@zxing/library/es2015/core/FormatException.js';
+import { HTMLCanvasElementLuminanceSource } from '@zxing/library/es2015/browser/HTMLCanvasElementLuminanceSource.js';
+import HybridBinarizer from '@zxing/library/es2015/core/common/HybridBinarizer.js';
+import NotFoundException from '@zxing/library/es2015/core/NotFoundException.js';
 import { SupportedBrowserMultiFormatReader } from './SupportedBrowserMultiFormatReader';
 import { mapNormalizedRegionToSource } from '../../components/scanner/scannerGeometry';
 

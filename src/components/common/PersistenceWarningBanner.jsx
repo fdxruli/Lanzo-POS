@@ -19,6 +19,7 @@ import Logger from '../../services/Logger';
 import './PersistenceWarningBanner.css';
 import { downloadBackupSmart } from '../../services/dataTransfer';
 import { showMessageModal } from '../../services/utils';
+import { getPlanFeaturesFromLicenseDetails, isCloudPosSyncEnabled } from '../../services/sync/syncConstants';
 
 function detectBrowser() {
   const ua = navigator.userAgent;
@@ -96,6 +97,7 @@ export const PersistenceWarningBanner = ({ suppressSecondaryBanner = false } = {
   const setStorageCritical = useAppStore(state => state.setStorageCritical);
   const isVolatileDismissed = useAppStore(state => state.isVolatileDismissed);
   const setVolatileDismissed = useAppStore(state => state.setVolatileDismissed);
+  const licenseDetails = useAppStore(state => state.licenseDetails);
 
   // Capturar el evento de instalación PWA
   useEffect(() => {
@@ -144,6 +146,12 @@ export const PersistenceWarningBanner = ({ suppressSecondaryBanner = false } = {
   const instruction = INSTRUCTIONS[browser];
   const isDenied = persistenceState === 'denied' || persistenceState === 'unsupported';
   const canRetry = persistenceState === 'prompt' || persistenceState === 'unknown';
+  const cloudSync = getPlanFeaturesFromLicenseDetails(licenseDetails)?.cloud_pos_sync;
+  const storageMessage = isCloudPosSyncEnabled(licenseDetails)
+    ? 'Los datos locales, borradores y operaciones pendientes de sincronización pueden perderse si el navegador libera espacio. Mantén respaldos actualizados.'
+    : cloudSync === false || cloudSync === 'false'
+      ? 'Los datos almacenados exclusivamente en este dispositivo pueden borrarse si el navegador libera espacio. Mantén respaldos actualizados.'
+      : 'Los datos guardados en este dispositivo, incluidos borradores y operaciones pendientes, pueden borrarse si el navegador libera espacio. Mantén respaldos actualizados.';
 
   return (
     <div
@@ -164,7 +172,7 @@ export const PersistenceWarningBanner = ({ suppressSecondaryBanner = false } = {
         <div className="banner-text">
           <strong>Datos sin protección — Riesgo de pérdida</strong>
           <p>
-            Tus datos viven solo en este dispositivo y pueden borrarse si el navegador libera espacio.
+            {storageMessage}
             {isDenied && <> {instruction.icon} {instruction.steps}</>}
           </p>
         </div>

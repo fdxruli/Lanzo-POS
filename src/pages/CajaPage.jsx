@@ -2035,6 +2035,12 @@ export default function CajaPage() {
             <p>Los movimientos, la apertura y el cierre están bloqueados hasta confirmar el estado financiero. Puedes consultar el saldo, los movimientos y el historial. Revisa Diagnóstico financiero y sigue solo las acciones que estén habilitadas.</p>
           </div>
         )}
+        {!isCloudCashReadOnly && (isCashMovementScopePending || cashMovementState === 'checking_financial_intents') && (
+          <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="status">
+            <strong>Verificación de Caja pendiente</strong>
+            <p>Las acciones están bloqueadas mientras se verifica la identidad de la sesión y si hay operaciones financieras pendientes.</p>
+          </div>
+        )}
         {['receipt_pending', 'projection_pending', 'diagnostic_unavailable'].includes(cashMovementState)
           && !cashEntryModal.isOpen && !cashExitModal.isOpen && !cashAdjustmentModal.isOpen && (
           <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="alert">

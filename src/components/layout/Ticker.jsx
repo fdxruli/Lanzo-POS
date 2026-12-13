@@ -317,13 +317,17 @@ function buildSummaryMessages({
     });
   }
 
+  const isDistinctOperational = (notification) => (
+    notification.id !== licenseAlert?.id
+    && !messages.some((message) => message.text === getOperationalSummary(notification)?.text)
+  );
   const operationalWarning = unreadNotifications.find((notification) => (
     ['sync', 'cash', 'inventory'].includes(notification.type) &&
-    ['critical', 'warning'].includes(notification.severity)
+    ['critical', 'warning'].includes(notification.severity) && isDistinctOperational(notification)
   )) || unreadNotifications.find((notification) => (
     notification.type === 'system' &&
     ['critical', 'warning'].includes(notification.severity) &&
-    ['staff', 'sync', 'cash'].includes(notification.metadata?.category)
+    ['staff', 'sync', 'cash'].includes(notification.metadata?.category) && isDistinctOperational(notification)
   ));
 
   if (

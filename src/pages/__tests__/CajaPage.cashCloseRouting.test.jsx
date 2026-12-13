@@ -362,6 +362,16 @@ afterEach(() => {
 });
 
 describe('CajaPage cash close routing', () => {
+  it('explains the protected wait while financial intents are being checked', async () => {
+    const pending = deferred();
+    fixtures.listCashIntents.mockReturnValue(pending.promise);
+    renderCajaPage();
+    expect(screen.getByText('Verificación de Caja pendiente')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Corte de caja' })).toBeDisabled();
+    await act(async () => pending.resolve([]));
+    await waitForCashPageReady();
+    expect(screen.queryByText('Verificación de Caja pendiente')).not.toBeInTheDocument();
+  });
 
   it('sends one entry for repeated clicks while its response is delayed', async () => {
     const response = deferred();
