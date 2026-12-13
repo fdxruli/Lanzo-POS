@@ -59,13 +59,14 @@ const buildProductImageMetadata = (product = {}, imageUrl, imageRef) => {
   };
   const supplier = text(product.supplier);
   if (supplier) metadata.primary_supplier = supplier;
-  // Cloud pulls need this discriminator to keep Apparel-only batch rules scoped
-  // when the product is opened on a different device.
-  if (normalizeBusinessType(
+  // Product rubric is catalog data. Persist it with every Cloud product so a
+  // multi-rubric tenant never has to infer an individual product's rules.
+  const canonicalRubro = normalizeBusinessType(
     product.rubroContext ?? product.rubro_context ?? product.metadata?.rubro_context ?? product.metadata?.rubroContext,
     null
-  ) === CANONICAL_BUSINESS_TYPES.APPAREL) {
-    metadata.rubro_context = CANONICAL_BUSINESS_TYPES.APPAREL;
+  );
+  if (Object.values(CANONICAL_BUSINESS_TYPES).includes(canonicalRubro)) {
+    metadata.rubro_context = canonicalRubro;
   }
   if (product.pharmacy && typeof product.pharmacy === 'object') metadata.pharmacy = product.pharmacy;
   return metadata;
@@ -246,19 +247,20 @@ export const cloudProductToLocal = (product = {}, existing = null, overrides = {
     imageUrl: product.image_url || product.imageUrl || null,
     location: product.location || '',
     supplier: metadata.primary_supplier ?? existing?.supplier ?? '',
-    price: toNumber(product.price),
-    cost: toNumber(product.cost),
-    stock: toNumber(product.stock),
+    price: product.price === undefined || product.price === null
+      ? toNumber(existing?.price) : toNumber(product.price, existing?.price ?? 0),
+    cost: product.cost === undefined || product.cost === null
+      ? toNumber(existing?.cost) : toNumber(product.cost, existing?.cost ?? 0),
+    stock: product.stock === undefined || product.stock === null
+      ? toNumber(existing?.stock) : toNumber(product.stock, existing?.stock ?? 0),
     ...projectCommittedStock(product, existing),
-    minStock: product.min_stock ?? product.minStock ?? null,
-    maxStock: product.max_stock ?? product.maxStock ?? null,
-    trackStock: product.track_stock ?? product.trackStock ?? true,
+    minStock: product.min_stock ?? product.minStock ?? existing?.minStock ?? null,
+    maxStock: product.max_stock ?? product.maxStock ?? existing?.maxStock ?? null,
+    trackStock: product.track_stock ?? product.trackStock ?? existing?.trackStock ?? true,
     isActive: deletedAt ? false : (product.is_active ?? product.isActive ?? true),
     productType: product.product_type || product.productType || 'sellable',
     saleType: product.sale_type || product.saleType || 'unit',
-    rubroContext: cloudRubroContext === CANONICAL_BUSINESS_TYPES.APPAREL
-      ? CANONICAL_BUSINESS_TYPES.APPAREL
-      : existing?.rubroContext,
+    rubroContext: cloudRubroContext || existing?.rubroContext,
     ...complexFields,
     prescriptionType: compatible.prescriptionType,
     activeSubstance: product.active_substance ?? product.activeSubstance ?? undefined,
@@ -267,10 +269,10 @@ export const cloudProductToLocal = (product = {}, existing = null, overrides = {
       : (Object.hasOwn(product, 'laboratoryId') ? product.laboratoryId
         : (product.laboratory === existing?.laboratory ? existing?.laboratoryId : undefined)),
     requiresPrescription: compatible.requiresPrescription,
-    presentation: product.presentation ?? null,
-    expirationMode: product.expiration_mode || product.expirationMode || 'NONE',
-    shelfLifeValue: product.shelf_life_value ?? product.shelfLifeValue ?? null,
-    shelfLifeUnit: product.shelf_life_unit ?? product.shelfLifeUnit ?? null,
+    presentation: product.presentation ?? existing?.presentation ?? null,
+    expirationMode: product.expiration_mode || product.expirationMode || existing?.expirationMode || 'NONE',
+    shelfLifeValue: product.shelf_life_value ?? product.shelfLifeValue ?? existing?.shelfLifeValue ?? null,
+    shelfLifeUnit: product.shelf_life_unit ?? product.shelfLifeUnit ?? existing?.shelfLifeUnit ?? null,
     lowStockAlertStatus: product.low_stock_alert_status ?? product.lowStockAlertStatus ?? null,
     activeStockStatus: toNumber(product.active_stock_status ?? product.activeStockStatus),
     createdAt: pick(product, 'created_at', 'createdAt', existing?.createdAt || nowIso()),
@@ -341,24 +343,27 @@ export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) =
     productId: batch.product_id || batch.productId,
     sku: batch.sku || '',
     skuKey: batch.sku_key || batch.skuKey || '',
-    stock: toNumber(batch.stock),
+    stock: batch.stock === undefined || batch.stock === null
+      ? toNumber(existing?.stock) : toNumber(batch.stock, existing?.stock ?? 0),
     ...projectCommittedStock(batch, existing),
-    cost: toNumber(batch.cost),
+    cost: batch.cost === undefined || batch.cost === null
+      ? toNumber(existing?.cost) : toNumber(batch.cost, existing?.cost ?? 0),
     ...(metadata.farCostAuthorityV1 ? { costSource: metadata.farCostAuthorityV1.state === 'unknown'
       ? 'far_cost_unknown' : metadata.farCostAuthorityV1.state === 'zero_confirmed' ? 'far_cost_zero_confirmed' : 'receipt' } : {}),
-    price: toNumber(batch.price),
+    price: batch.price === undefined || batch.price === null
+      ? toNumber(existing?.price) : toNumber(batch.price, existing?.price ?? 0),
     trackStock: batch.track_stock ?? batch.trackStock ?? true,
     isActive: deletedAt ? false : (batch.is_active ?? batch.isActive ?? true),
-    status: batch.status || 'active',
+    status: batch.status || existing?.status || 'active',
     activeStockStatus: toNumber(batch.active_stock_status ?? batch.activeStockStatus),
-    expiryDate: batch.expiry_date || batch.expiryDate || null,
-    alertTargetDate: batch.alert_target_date || batch.alertTargetDate || null,
-    alertType: batch.alert_type || batch.alertType || null,
-    manufacturerBatchId: batch.manufacturer_batch_id || batch.manufacturerBatchId || null,
-    supplier: batch.supplier || null,
-    attributes: batch.attributes || null,
-    location: batch.location || null,
-    notes: batch.notes || null,
+    expiryDate: batch.expiry_date ?? batch.expiryDate ?? existing?.expiryDate ?? null,
+    alertTargetDate: batch.alert_target_date ?? batch.alertTargetDate ?? existing?.alertTargetDate ?? null,
+    alertType: batch.alert_type ?? batch.alertType ?? existing?.alertType ?? null,
+    manufacturerBatchId: batch.manufacturer_batch_id ?? batch.manufacturerBatchId ?? existing?.manufacturerBatchId ?? null,
+    supplier: batch.supplier ?? existing?.supplier ?? null,
+    attributes: batch.attributes ?? existing?.attributes ?? null,
+    location: batch.location ?? existing?.location ?? null,
+    notes: batch.notes ?? existing?.notes ?? null,
     updateGlobalPrice: batch.update_global_price === true || batch.updateGlobalPrice === true,
     createdAt: pick(batch, 'created_at', 'createdAt', existing?.createdAt || nowIso()),
     updatedAt: pick(batch, 'updated_at', 'updatedAt', nowIso()),

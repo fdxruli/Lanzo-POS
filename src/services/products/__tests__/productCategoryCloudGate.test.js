@@ -128,11 +128,22 @@ describe('product category Cloud gate', () => {
     }));
     expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
       { id: 'cat-qa', is_active: true },
-      expect.objectContaining({ beforeWrite: expect.any(Function) })
+      expect.objectContaining({
+        beforeWrite: expect.any(Function), acknowledgedMutationId: 'category-operation',
+        protectLocalChanges: true
+      })
     );
-    expect(mocks.markSynced).toHaveBeenCalledWith('category-operation', expect.objectContaining({ success: true }), {
-      licenseKey: 'qa-license'
-    });
+    expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'cat-qa' }),
+      expect.objectContaining({
+        acknowledgedOutbox: expect.objectContaining({
+          id: 'category-operation', idempotencyKey: 'category-operation',
+          licenseKey: 'qa-license', entityType: 'category', entityId: 'cat-qa',
+          result: expect.objectContaining({ success: true })
+        })
+      })
+    );
+    expect(mocks.markSynced).not.toHaveBeenCalled();
     expect(mocks.assertContextCurrent).toHaveBeenCalled();
   });
 
@@ -254,7 +265,10 @@ describe('product category Cloud gate', () => {
     }));
     expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'cat-legacy' }),
-      expect.objectContaining({ beforeWrite: expect.any(Function) })
+      expect.objectContaining({
+        beforeWrite: expect.any(Function), protectLocalChanges: true,
+        recoveryCategory: localCategory
+      })
     );
     expect(mocks.assertContextCurrent).toHaveBeenCalled();
   });
@@ -498,7 +512,10 @@ describe('product category Cloud gate', () => {
     expect(mocks.pullCatalogSnapshot).toHaveBeenCalledTimes(2);
     expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'cat-timeout' }),
-      expect.objectContaining({ beforeWrite: expect.any(Function) })
+      expect.objectContaining({
+        beforeWrite: expect.any(Function), protectLocalChanges: true,
+        recoveryCategory: localCategory
+      })
     );
   });
 
@@ -533,7 +550,10 @@ describe('product category Cloud gate', () => {
     ]);
     expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
       expect.objectContaining({ id: localCategory.id }),
-      expect.objectContaining({ beforeWrite: expect.any(Function) })
+      expect.objectContaining({
+        beforeWrite: expect.any(Function), protectLocalChanges: true,
+        recoveryCategory: localCategory
+      })
     );
   });
 

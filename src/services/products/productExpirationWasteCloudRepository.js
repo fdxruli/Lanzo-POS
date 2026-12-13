@@ -78,6 +78,9 @@ const callRpc = async (rpcName, args) => {
 
 const callCatalogMutationRpc = async (rpcName, licenseKey, args) => {
   const actorHandle = captureProductInventoryMutation({ inventory: true });
+  if (actorHandle.dataAuthorityMode !== 'cloud' || actorHandle.dataAuthorityLicenseKey !== licenseKey) {
+    throw new Error('PRODUCT_INVENTORY_CLOUD_AUTHORITY_UNAVAILABLE');
+  }
   assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
   const response = await callRpc(rpcName, args);
   assertProductInventoryMutationCurrent(actorHandle, { inventory: true });

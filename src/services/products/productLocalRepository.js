@@ -46,6 +46,7 @@ import {
   normalizePharmacyComposition
 } from '../pharmacy/pharmacyComposition';
 import { assertValidRecipeReferences, getIngredientDefaultUnit, getRecipeIngredientId } from '../../utils/ingredientConfiguration';
+import { resolveBusinessType } from '../../utils/businessType';
 
 const nowIso = () => new Date().toISOString();
 const isProtectedMedicine = (product) => {
@@ -77,6 +78,10 @@ const isDeletedCatalogRecord = (record) => Boolean(
   record?.deletedAt || record?.deletedTimestamp || record?.deleted_at || record?.deleted_timestamp
 );
 const isActiveCatalogRecord = (record) => record?.id && record.isActive !== false && !isDeletedCatalogRecord(record);
+const getCatalogServerVersion = (record) => {
+  const version = Number(record?.server_version ?? record?.serverVersion);
+  return Number.isSafeInteger(version) && version > 0 ? version : null;
+};
 
 const isUnsyncedCatalogRecord = (record) => {
   if (!record?.id || isDeletedCatalogRecord(record)) return false;
@@ -377,7 +382,7 @@ export const productLocalRepository = {
   },
 
   async prepareProduct(productData, existingProduct = null) {
-    productData = await normalizeProductPharmacyComposition(productData);
+    productData = { ...(await normalizeProductPharmacyComposition(productData)) };
     const classification = getPharmacyClassification(productData);
     if (classification.recorded && classification.status === 'confirmed') {
       productData = { ...productData, ...pharmacyLegacyIndicators(productData) };
@@ -388,6 +393,52 @@ export const productLocalRepository = {
         ? existingProduct
         : ((await loadData(STORES.MENU, existingProduct.id)) || existingProduct))
       : null;
+
+    if (editing) {
+      const persistedRubro = hydratedExisting?.rubroContext
+        ?? hydratedExisting?.rubro_context
+        ?? hydratedExisting?.metadata?.rubro_context
+        ?? hydratedExisting?.metadata?.rubroContext;
+      const hasPersistedRubro = String(persistedRubro ?? '').trim() !== '';
+      const persistedResolution = resolveBusinessType(persistedRubro);
+      const requestedResolution = resolveBusinessType(
+        productData.rubroContext ?? productData.rubro_context
+      );
+
+      const requestedRubro = productData.rubroContext ?? productData.rubro_context;
+      const requestsRubroChange = requestedResolution.status !== 'missing'
+        && (persistedResolution.status === 'unknown'
+          ? String(requestedRubro).trim() !== String(persistedRubro).trim()
+          : requestedResolution.status === 'unknown' || requestedResolution.value !== persistedResolution.value);
+      if (hasPersistedRubro && requestsRubroChange) {
+        const error = new Error('El rubro de un producto guardado no se cambia desde la edición ordinaria. Conserva sus datos y solicita una revisión del producto.');
+        error.code = 'PRODUCT_RUBRO_CHANGE_REQUIRES_REVIEW';
+        error.persistedRubro = persistedRubro;
+        error.requestedRubro = productData.rubroContext ?? productData.rubro_context ?? null;
+        throw error;
+      }
+
+      if (!hasPersistedRubro) {
+        // Older records have no evidence for an individual rubric. Editing
+        // them must not silently classify them from the current business profile.
+        delete productData.rubroContext;
+        delete productData.rubro_context;
+      } else if (persistedResolution.status === 'unknown') {
+        productData.rubroContext = persistedRubro;
+      } else {
+        productData.rubroContext = persistedResolution.value;
+      }
+    } else {
+      const requestedResolution = resolveBusinessType(
+        productData.rubroContext ?? productData.rubro_context
+      );
+      if (requestedResolution.status === 'missing' || requestedResolution.status === 'unknown') {
+        const error = new Error('Selecciona uno de los siete rubros disponibles antes de guardar el producto.');
+        error.code = 'PRODUCT_RUBRO_REQUIRED';
+        throw error;
+      }
+      productData.rubroContext = requestedResolution.value;
+    }
 
     if (productData.laboratoryId) {
       const lab = await laboratoryRepository.getById(productData.laboratoryId);
@@ -726,45 +777,47 @@ export const productLocalRepository = {
     });
   },
 
-  async applyCloudCategory(category, { beforeWrite = null } = {}) {
+  async applyCloudCategory(category, options = {}) {
     if (!category?.id) return null;
     await ensureOpen();
-    const existing = await db.table(STORES.CATEGORIES).get(category.id);
-    const local = cloudCategoryToLocal(category, existing);
-    // Callers performing an actor-bound Cloud mutation can revalidate their
-    // captured authority after this method's async reads and immediately
-    // before the Dexie write.
-    if (typeof beforeWrite === 'function') await beforeWrite();
-    await db.table(STORES.CATEGORIES).put(local);
-    return local;
+    const { recoveryCategory, ...catalogOptions } = options;
+    await productLocalRepository.applyCloudCatalog({ category }, {
+      ...catalogOptions,
+      ...(recoveryCategory ? { recovery: { store: STORES.CATEGORIES, record: recoveryCategory } } : {}),
+      protectLocalChanges: options.protectLocalChanges ?? true
+    });
+    return db.table(STORES.CATEGORIES).get(category.id);
   },
 
-  async applyCloudProduct(product) {
+  async applyCloudProduct(product, options = {}) {
     if (!product?.id) return null;
     await ensureOpen();
-    return db.transaction('rw', [db.table(STORES.MENU), db.table(STORES.PRODUCT_BATCHES), db.table(STORES.SALES)], async () => {
-      const existing = await db.table(STORES.MENU).get(product.id);
-      await db.table(STORES.MENU).put(cloudProductToLocal(product, existing));
-      await reconcileActiveTableReservations({ db, STORES });
-      return db.table(STORES.MENU).get(product.id);
+    await productLocalRepository.applyCloudCatalog({ product }, {
+      ...options,
+      protectLocalChanges: options.protectLocalChanges ?? true
     });
+    return db.table(STORES.MENU).get(product.id);
   },
 
-  async applyCloudBatch(batch) {
+  async applyCloudBatch(batch, options = {}) {
     if (!batch?.id) return null;
     await ensureOpen();
-    return db.transaction('rw', [db.table(STORES.MENU), db.table(STORES.PRODUCT_BATCHES), db.table(STORES.SALES)], async () => {
-      const existing = await db.table(STORES.PRODUCT_BATCHES).get(batch.id);
-      await db.table(STORES.PRODUCT_BATCHES).put(cloudBatchToLocal(batch, existing));
-      await reconcileActiveTableReservations({ db, STORES });
-      return db.table(STORES.PRODUCT_BATCHES).get(batch.id);
+    await productLocalRepository.applyCloudCatalog({ batch }, {
+      ...options,
+      protectLocalChanges: options.protectLocalChanges ?? true
     });
+    return db.table(STORES.PRODUCT_BATCHES).get(batch.id);
   },
 
   async applyCloudCatalog(response = {}, {
-    legacyReceipt = null, requireInventoryProjection = false, protectLocalChanges = false, recovery = null, actorHandle = null
+    legacyReceipt = null, requireInventoryProjection = false, protectLocalChanges = false, recovery = null,
+    actorHandle = null, beforeWrite = null, acknowledgedMutationId = null, acknowledgedOutbox = null
   } = {}) {
-    const applied = { categories: 0, activeIngredients: 0, products: 0, batches: 0, rejected: [], deferredInventory: 0 };
+    const applied = { categories: 0, activeIngredients: 0, products: 0, batches: 0, rejected: [], deferredInventory: 0, deferredCatalog: 0, staleRecords: 0 };
+    const assertCurrent = async () => {
+      if (typeof beforeWrite === 'function') await beforeWrite();
+      else actorHandle?.assertCurrent?.();
+    };
     const laboratoryRows = [...(response.laboratories || []), ...(response.laboratory ? [response.laboratory] : [])];
     const collections = [
       ...(laboratoryRows.length ? [['laboratory', STORES.LABORATORIES, laboratoryRows, cloudLaboratoryToLocal]] : []),
@@ -782,14 +835,15 @@ export const productLocalRepository = {
     }
 
     await ensureOpen();
-    actorHandle?.assertCurrent?.();
+    await assertCurrent();
     try {
       const stores = [STORES.ACTIVE_INGREDIENTS, STORES.CATEGORIES, STORES.MENU, STORES.PRODUCT_BATCHES, STORES.SALES,
         STORES.INVENTORY_EVENTS, POS_SYNC_STORES.OUTBOX];
       if (recovery || protectLocalChanges || laboratoryRows.length) stores.push(STORES.DELETED_MENU, STORES.DELETED_CATEGORIES);
       if (laboratoryRows.length) stores.push(STORES.LABORATORIES);
       await db.transaction('rw', stores, async () => {
-        actorHandle?.assertCurrent?.();
+        await assertCurrent();
+        let acknowledgedOperation = null;
         if (recovery) {
           const current = await db.table(recovery.store).get(recovery.record.id);
           const tombstone = await db.table(recovery.store === STORES.MENU
@@ -800,6 +854,32 @@ export const productLocalRepository = {
             || (currentBatches && JSON.stringify(currentBatches) !== JSON.stringify(recovery.batches))) {
             throw createProductCatalogSyncError('Los datos locales cambiaron durante la recuperación.', {
               code: 'PRODUCT_RECOVERY_LOCAL_CHANGED', phase: 'catalog_recovery_confirmation'
+            });
+          }
+        }
+        if (acknowledgedOutbox) {
+          const { id, licenseKey, entityType, entityId, idempotencyKey } = acknowledgedOutbox;
+          if (!id || !licenseKey || !entityType || !entityId || !idempotencyKey) {
+            throw createProductCatalogSyncError('No se pudo validar la identidad de la operación confirmada.', {
+              code: 'PRODUCT_CATALOG_ACK_IDENTITY_REQUIRED', phase: 'catalog_acknowledgement'
+            });
+          }
+          acknowledgedOperation = await db.table(POS_SYNC_STORES.OUTBOX).get(id);
+          const responseContainsAcknowledgedEntity = collections.some(([collectionType, , records]) => (
+            collectionType === entityType && records.some((record) => record?.id === entityId)
+          ));
+          const allowedStatuses = new Set([
+            OUTBOX_STATUS.PENDING, OUTBOX_STATUS.PROCESSING, OUTBOX_STATUS.FAILED, OUTBOX_STATUS.SYNCED
+          ]);
+          if (!responseContainsAcknowledgedEntity
+            || !acknowledgedOperation
+            || acknowledgedOperation.licenseKey !== licenseKey
+            || acknowledgedOperation.entityType !== entityType
+            || acknowledgedOperation.entityId !== entityId
+            || acknowledgedOperation.idempotencyKey !== idempotencyKey
+            || !allowedStatuses.has(acknowledgedOperation.status)) {
+            throw createProductCatalogSyncError('La operación pendiente cambió; conserva el registro para revisión.', {
+              code: 'PRODUCT_CATALOG_ACK_IDENTITY_CHANGED', phase: 'catalog_acknowledgement'
             });
           }
         }
@@ -814,7 +894,7 @@ export const productLocalRepository = {
         }
         for (const [entityType, store, records, mapper] of collections) {
           for (let index = 0; index < records.length; index += 1) {
-            actorHandle?.assertCurrent?.();
+            await assertCurrent();
             const record = records[index];
             const entityId = record?.id ?? null;
             const parentId = record?.product_id ?? record?.productId ?? null;
@@ -833,30 +913,64 @@ export const productLocalRepository = {
                 ? await activeIngredientRepository.getByNameKey(nameKey)
                 : (entityType === 'laboratory' && nameKey ? await laboratoryRepository.getByNameKey(nameKey) : null));
               if (entityType === 'laboratory') {
-                if (protectLocalChanges && existing?.pendingOperationId) {
+                const existingVersion = getCatalogServerVersion(existing);
+                const incomingVersion = getCatalogServerVersion(record);
+                const acknowledgedCurrentMutation = Boolean(acknowledgedMutationId && (
+                  existing?.pendingOperationId === acknowledgedMutationId
+                  || existing?.localMutationId === acknowledgedMutationId
+                ));
+                if (protectLocalChanges && !recovery && isUnsyncedCatalogRecord(existing) && !acknowledgedCurrentMutation) {
                   applied.deferredCatalog = (applied.deferredCatalog || 0) + 1;
                   continue;
                 }
-                await laboratoryRepository.applyCloudRecord(record, { localId: existing?.id !== record.id ? existing?.id : null, actorHandle });
+                if (existingVersion !== null && incomingVersion === null) {
+                  applied.deferredCatalog += 1;
+                  continue;
+                }
+                if (existingVersion !== null && incomingVersion !== null && incomingVersion < existingVersion) {
+                  applied.staleRecords += 1;
+                  continue;
+                }
+                await laboratoryRepository.applyCloudRecord(record, {
+                  localId: existing?.id !== record.id ? existing?.id : null,
+                  actorHandle,
+                  beforeWrite: assertCurrent
+                });
                 applied.laboratories = (applied.laboratories || 0) + 1;
                 continue;
               }
               if (protectLocalChanges) {
                 const productId = entityType === 'product' ? entityId : parentId;
-                const parent = parentId && await db.table(STORES.MENU).get(parentId);
+                const parent = entityType === 'product_batch' && parentId
+                  ? await db.table(STORES.MENU).get(parentId) : null;
                 const tombstone = entityType === 'category'
                   ? await db.table(STORES.DELETED_CATEGORIES).get(entityId)
                   : (productId && await db.table(STORES.DELETED_MENU).get(productId));
                 const incomingDeleted = isDeletedCatalogRecord(record);
                 const localDeleted = tombstone || isDeletedCatalogRecord(existing) || isDeletedCatalogRecord(parent);
-                if (isUnsyncedCatalogRecord(existing) || isUnsyncedCatalogRecord(parent)
-                  || existing?.deletionPending || (tombstone && tombstone.deletionPending !== false)
-                  || (localDeleted && !incomingDeleted)) {
+                const acknowledgedCurrentMutation = Boolean(acknowledgedMutationId && (
+                  existing?.pendingOperationId === acknowledgedMutationId
+                  || existing?.localMutationId === acknowledgedMutationId
+                ));
+                const pendingExisting = !recovery && isUnsyncedCatalogRecord(existing) && !acknowledgedCurrentMutation;
+                const deletionPending = (existing?.deletionPending || (tombstone && tombstone.deletionPending !== false))
+                  && !acknowledgedCurrentMutation;
+                if (pendingExisting || deletionPending
+                  || (localDeleted && !incomingDeleted && !acknowledgedCurrentMutation)) {
                   applied.deferredCatalog = (applied.deferredCatalog || 0) + 1;
                   continue;
                 }
-                if (localDeleted) continue;
-                if (Number(existing?.serverVersion || 0) > Number(record.server_version ?? record.serverVersion ?? 0)) continue;
+                if (localDeleted && !acknowledgedCurrentMutation) continue;
+              }
+              const existingVersion = getCatalogServerVersion(existing);
+              const incomingVersion = getCatalogServerVersion(record);
+              if (existingVersion !== null && incomingVersion === null) {
+                applied.deferredCatalog += 1;
+                continue;
+              }
+              if (existingVersion !== null && incomingVersion !== null && incomingVersion < existingVersion) {
+                applied.staleRecords += 1;
+                continue;
               }
               // An idempotent generic entry can return a projection older than a later sale or pull.
               if (requireInventoryProjection && !legacyReceipt && existing
@@ -911,12 +1025,14 @@ export const productLocalRepository = {
               if (entityType === 'active_ingredient') {
                 await activeIngredientRepository.applyCloudRecord(record, {
                   localId: existing?.id !== record.id ? existing?.id : null,
-                  actorHandle
+                  actorHandle,
+                  beforeWrite: assertCurrent
                 });
                 applied.activeIngredients += 1;
                 continue;
               }
               const local = mapper(record, existing);
+              await assertCurrent();
               await db.table(store).put(local);
               if (entityType === 'category') applied.categories += 1;
               if (entityType === 'product') applied.products += 1;
@@ -926,13 +1042,28 @@ export const productLocalRepository = {
             }
           }
         }
-        actorHandle?.assertCurrent?.();
+        await assertCurrent();
         if (recovery && (applied.rejected.length || applied.deferredInventory)) {
           throw new Error('PRODUCT_RECOVERY_LOCAL_CONFIRMATION_FAILED');
         }
         if ((legacyReceipt || requireInventoryProjection) && (applied.rejected.length || applied.deferredInventory)) {
           throw createProductCatalogSyncError('Se requiere revisión del inventario del medicamento.', {
             code: 'PHARMACY_INVENTORY_REVIEW_REQUIRED', phase: 'pharmacy_receipt_projection'
+          });
+        }
+        if (acknowledgedOutbox) {
+          const { id, entityType, entityId, result } = acknowledgedOutbox;
+          if (applied.rejected.some((entry) => entry.entityType === entityType && entry.entityId === entityId)) {
+            throw createProductCatalogSyncError('La confirmación del catálogo no se pudo aplicar localmente.', {
+              code: 'PRODUCT_CATALOG_ACK_PROJECTION_FAILED', phase: 'catalog_acknowledgement'
+            });
+          }
+          await db.table(POS_SYNC_STORES.OUTBOX).update(id, {
+            status: OUTBOX_STATUS.SYNCED,
+            result: result ?? null,
+            lastError: null,
+            updatedAt: nowIso(),
+            syncedAt: nowIso()
           });
         }
         if (optimisticBatch) {
@@ -942,7 +1073,7 @@ export const productLocalRepository = {
         }
         await reconcileActiveTableReservations({ db, STORES });
       });
-      actorHandle?.assertCurrent?.();
+      await assertCurrent();
     } catch (cause) {
       throw createProductCatalogSyncError(cause?.message, {
         code: typeof cause?.code === 'string' ? cause.code : 'PRODUCT_CATALOG_INDEXEDDB_APPLY_FAILED',

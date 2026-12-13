@@ -58,18 +58,20 @@ export const cloudLaboratoryToLocal = (row, existing = null, overrides = {}) => 
 
 async function persist(record, previous, mode, actorHandle) {
   await ensureOpen();
-  actorHandle.assertCurrent();
+  const assertCurrent = () => assertProductInventoryMutationCurrent(actorHandle, { products: true });
+  assertCurrent();
   const table = db.table(STORES.LABORATORIES);
   const persistIfCurrent = async (next) => {
-    actorHandle.assertCurrent();
+    assertCurrent();
     if (JSON.stringify(await table.get(record.id) || null) !== JSON.stringify(previous || null)) return false;
     const duplicate = await table.where('[businessKey+nameKey]').equals([mode.businessKey, record.nameKey]).first();
     if (duplicate && duplicate.id !== record.id) return false;
+    assertCurrent();
     await table.put(next);
-    actorHandle.assertCurrent();
+    assertCurrent();
     return true;
   };
-  if (!mode.cloudEnabled) {
+  if (actorHandle?.dataAuthorityMode === 'local') {
     const local = { ...record, syncStatus: PRODUCT_SYNC_STATUS.LOCAL, pendingOperationId: null, localMutationId: null };
     if (!await db.transaction('rw', table, () => persistIfCurrent(local))) return null;
     return local;
@@ -84,7 +86,7 @@ async function persist(record, previous, mode, actorHandle) {
     metadata: { source: 'laboratoryRepository' },
     localWrite: { tables: [table], apply: () => persistIfCurrent(pending) }
   });
-  actorHandle.assertCurrent();
+  assertCurrent();
   return outbox ? pending : null;
 }
 
@@ -120,7 +122,7 @@ export const laboratoryRepository = {
     const handle = captureProductInventoryMutation({ products: true });
     assertProductInventoryMutationCurrent(handle, { products: true });
     const existing = await this.getByNameKey(nameKey);
-    handle.assertCurrent();
+    assertProductInventoryMutationCurrent(handle, { products: true });
     if (existing) return existing;
     const now = nowIso();
     const record = { id: generateID('lab'), businessKey: mode.businessKey, name, nameKey,
@@ -139,7 +141,7 @@ export const laboratoryRepository = {
     const handle = captureProductInventoryMutation({ products: true });
     assertProductInventoryMutationCurrent(handle, { products: true });
     const previous = await this.getById(id);
-    handle.assertCurrent();
+    assertProductInventoryMutationCurrent(handle, { products: true });
     if (!previous) fail('PHARMACY_LABORATORY_REFERENCE_MISSING');
     if (previous.pendingOperationId) fail('PHARMACY_LABORATORY_PENDING');
     const { name, nameKey } = validateName(patch.name ?? previous.name);
@@ -158,7 +160,8 @@ export const laboratoryRepository = {
   },
   async ensureQueued(ids = [], { licenseKey, actorHandle } = {}) {
     const mode = getMode();
-    if (!mode.cloudEnabled || mode.licenseKey !== licenseKey) fail('PHARMACY_LABORATORY_TENANT_MISMATCH');
+    if (!mode.cloudEnabled || mode.licenseKey !== licenseKey
+      || actorHandle?.dataAuthorityMode !== 'cloud') fail('PHARMACY_LABORATORY_TENANT_MISMATCH');
     for (const id of [...new Set(ids.filter(Boolean))]) {
       const row = await this.getById(id);
       if (!row) fail('PHARMACY_LABORATORY_REFERENCE_MISSING');
@@ -167,16 +170,18 @@ export const laboratoryRepository = {
       if (!saved) fail('PHARMACY_LABORATORY_LOCAL_CHANGED');
     }
   },
-  async applyCloudRecord(cloudRow, { localId = null, actorHandle = null, expectedLocal = null } = {}) {
+  async applyCloudRecord(cloudRow, { localId = null, actorHandle = null, expectedLocal = null, beforeWrite = null } = {}) {
     const mode = getMode();
     await ensureOpen();
-    actorHandle?.assertCurrent?.();
+      if (typeof beforeWrite === 'function') await beforeWrite();
+      else actorHandle?.assertCurrent?.();
     if (!cloudRow?.id) fail('PHARMACY_LABORATORY_CLOUD_RECORD_INVALID');
     const id = cloudRow.id;
     const originalId = localId || cloudRow.client_id || id;
     const stores = [STORES.LABORATORIES, STORES.MENU, STORES.DELETED_MENU, POS_SYNC_STORES.OUTBOX];
     return db.transaction('rw', stores, async () => {
-      actorHandle?.assertCurrent?.();
+      if (typeof beforeWrite === 'function') await beforeWrite();
+      else actorHandle?.assertCurrent?.();
       const table = db.table(STORES.LABORATORIES);
       const original = await table.get(originalId);
       const existing = await table.get(id);
@@ -282,7 +287,8 @@ export const laboratoryRepository = {
           }
         }
       }
-      actorHandle?.assertCurrent?.();
+      if (typeof beforeWrite === 'function') await beforeWrite();
+      else actorHandle?.assertCurrent?.();
       return canonical;
     });
   }

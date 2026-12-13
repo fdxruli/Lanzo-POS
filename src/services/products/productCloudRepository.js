@@ -208,15 +208,15 @@ export const productCloudRepository = {
     });
   },
 
-  async recoverLocalProductGroup({ licenseKey, product, batches, idempotencyKey }) {
+  async recoverLocalProductGroup({ licenseKey, product, batches, idempotencyKey, actorHandle = null }) {
     return callCatalogMutationRpc('pos_recover_local_product_group_v1', licenseKey, {
       ...(await buildBaseRpcArgs(licenseKey)),
       p_product: product,
       p_batches: batches,
       p_idempotency_key: idempotencyKey
-    }, null, {
+    }, actorHandle, {
       products: true,
-      inventory: !product.server_version && (batches.length > 0 || hasInitialProductStock(product))
+      inventory: batches.length > 0 || hasInitialProductStock(product)
     });
   },
 

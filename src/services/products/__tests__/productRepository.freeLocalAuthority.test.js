@@ -426,7 +426,7 @@ describe('productRepository FREE/local authority', () => {
 
   it('translates an authoritative Cloud duplicate batch rejection into a useful message', async () => {
     mocks.state.licenseDetails = {
-      license_key: 'LANZO-PRO-REPOSITORY', plan_code: 'pro',
+      license_key: 'LANZO-PRO-REPOSITORY', valid: true, plan_code: 'pro',
       features: { cloud_pos_sync: true, cloud_products_sync: true }
     };
     mocks.actorCapture.mockReturnValue({ actorType: 'admin', actorId: 'admin', actorKey: 'admin:admin', generation: 1,
@@ -449,7 +449,7 @@ describe('productRepository FREE/local authority', () => {
 
   it('translates a raised PostgreSQL pharmacy identity exception into a useful message', async () => {
     mocks.state.licenseDetails = {
-      license_key: 'LANZO-PRO-REPOSITORY', plan_code: 'pro',
+      license_key: 'LANZO-PRO-REPOSITORY', valid: true, plan_code: 'pro',
       features: { cloud_pos_sync: true, cloud_products_sync: true }
     };
     mocks.actorCapture.mockReturnValue({ actorType: 'admin', actorId: 'admin', actorKey: 'admin:admin', generation: 1,

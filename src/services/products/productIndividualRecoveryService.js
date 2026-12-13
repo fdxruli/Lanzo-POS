@@ -38,6 +38,7 @@ import { isBatchArchived } from './batchStatus';
 import { PRODUCT_SYNC_STATUS } from './productConstants';
 import { notifyProductsChanged } from './productEvents';
 import { runWithProductCatalogRecoveryLock } from './productCatalogRecoveryLock';
+import { STORES } from '../db/dexie';
 
 export { buildIndividualRecoveryIdempotencyKey } from './productRecoveryIdentity';
 
@@ -1620,10 +1621,21 @@ export const createProductIndividualRecoveryService = (overrides = {}) => {
               localAfter = concurrentReconciliation.local;
               locallyReconciled = true;
             } else {
+              const assertCurrent = () => assertReconciliationContextCurrent(deps, {
+                licenseKey: context.licenseKey,
+                actorSessionId: context.actorSessionId,
+                actorHandle,
+                requirements
+              });
               applied = await deps.localRepository.applyCloudCatalog({
                 categories: categoryCheck.category ? [categoryCheck.category] : [],
                 product: cloudCheck.product,
                 batches: cloudCheck.batches
+              }, {
+                recovery: { store: STORES.MENU, record: before.local.product, batches: before.local.localBatches },
+                protectLocalChanges: true,
+                actorHandle,
+                beforeWrite: assertCurrent
               });
               if (applied?.rejected?.length || applied?.deferredInventory
                 || applied?.products !== 1 || applied?.batches !== initialBatches.length

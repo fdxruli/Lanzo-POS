@@ -44,7 +44,7 @@ vi.mock('../../auth/actorRuntimeController', async (importOriginal) => {
     actorRuntimeController: {
       ...actual.actorRuntimeController,
       capture: vi.fn(() => ({ assertCurrent: vi.fn() })),
-      getState: vi.fn(() => ({ permissions: ['products'] }))
+      getState: vi.fn(() => ({ status: 'granted', permissions: ['products'] }))
     }
   };
 });
@@ -145,6 +145,12 @@ describe('product sync repeated cutover safety', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getProductInventoryMutationRequirements.mockImplementation(() => []);
+    mocks.captureProductInventoryMutation.mockImplementation(() => ({
+      actorType: 'admin', actorId: 'admin-cutover-handler', actorKey: 'admin:cutover-handler', generation: 1,
+      dataAuthorityMode: 'cloud', dataAuthorityLicenseKey: 'CUTOVER-HANDLER',
+      assertCurrent: vi.fn()
+    }));
+    mocks.assertProductInventoryMutationCurrent.mockImplementation((handle) => handle?.assertCurrent?.());
     mocks.getState.mockReturnValue({
       canAccess: () => true,
       licenseDetails: { license_key: 'CUTOVER-HANDLER' }
@@ -274,8 +280,13 @@ describe('product sync repeated cutover safety', () => {
     await expect(productSyncHandler.pushOperation(receiptOperation)).resolves.toEqual(response);
     expect(mocks.addInventoryEntry.mock.calls.map(([entry]) => entry.idempotencyKey))
       .toEqual(['original-receipt', 'original-receipt']);
-    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, { requireInventoryProjection: true });
-    expect(mocks.markReceiptSynced).toHaveBeenCalledWith('original-receipt', response);
+    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, expect.objectContaining({
+      requireInventoryProjection: true, protectLocalChanges: true,
+      acknowledgedMutationId: 'original-receipt', beforeWrite: expect.any(Function)
+    }));
+    expect(mocks.markReceiptSynced).toHaveBeenCalledWith('original-receipt', response, {
+      beforeWrite: expect.any(Function)
+    });
     expect(mocks.setMeta).not.toHaveBeenCalled();
   });
 
@@ -292,8 +303,13 @@ describe('product sync repeated cutover safety', () => {
       expect(args).toMatchObject({ idempotencyKey: op.idempotencyKey, entry: op.payload.entry });
       expect(args.cloudPharmacyReceipt).toBeUndefined();
     }
-    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, { requireInventoryProjection: true });
-    expect(mocks.markReceiptSynced).toHaveBeenCalledWith(op.idempotencyKey, response);
+    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, expect.objectContaining({
+      requireInventoryProjection: true, protectLocalChanges: true,
+      acknowledgedMutationId: op.idempotencyKey, beforeWrite: expect.any(Function)
+    }));
+    expect(mocks.markReceiptSynced).toHaveBeenCalledWith(op.idempotencyKey, response, {
+      beforeWrite: expect.any(Function)
+    });
   });
 
   it('records a definitive validation rejection without applying a stock projection', async () => {
@@ -315,10 +331,15 @@ describe('product sync repeated cutover safety', () => {
     expect(mocks.addInventoryEntry).toHaveBeenCalledWith(expect.objectContaining({
       verifyLegacyPharmacyReceipt: true, idempotencyKey: 'original-receipt'
     }));
-    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, {
-      legacyReceipt: { productId: 'medicine-1', batchId: 'batch-1' }
+    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, expect.objectContaining({
+      legacyReceipt: { productId: 'medicine-1', batchId: 'batch-1' },
+      protectLocalChanges: true,
+      acknowledgedMutationId: 'original-receipt',
+      beforeWrite: expect.any(Function)
+    }));
+    expect(mocks.markReceiptSynced).toHaveBeenCalledWith('original-receipt', response, {
+      beforeWrite: expect.any(Function)
     });
-    expect(mocks.markReceiptSynced).toHaveBeenCalledWith('original-receipt', response);
   });
 
   it('does not advance the catalog cursor after deferring a pending pharmacy receipt', async () => {
@@ -351,8 +372,10 @@ describe('product sync repeated cutover safety', () => {
     })).resolves.toEqual(response);
 
     expect(mocks.assertProductInventoryOperationActorCurrent).not.toHaveBeenCalled();
-    expect(mocks.captureProductInventoryMutation).not.toHaveBeenCalled();
-    expect(mocks.upsertProduct).toHaveBeenCalledWith(expect.objectContaining({ actorHandle: null }));
+    expect(mocks.captureProductInventoryMutation).toHaveBeenCalledOnce();
+    expect(mocks.upsertProduct).toHaveBeenCalledWith(expect.objectContaining({
+      actorHandle: expect.objectContaining({ dataAuthorityMode: 'cloud', dataAuthorityLicenseKey: 'CUTOVER-HANDLER' })
+    }));
   });
 
   it('holds an explicit actor-bound product row when its origin is unresolved', async () => {
@@ -562,7 +585,9 @@ describe('product sync repeated cutover safety', () => {
     })).resolves.toEqual(response);
 
     expect(mocks.upsertProduct).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: 'operation-k' }));
-    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response);
+    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, expect.objectContaining({
+      protectLocalChanges: true, acknowledgedMutationId: 'operation-k', beforeWrite: expect.any(Function)
+    }));
   });
 
   it('holds a product outbox operation when Cloud does not confirm its selected category', async () => {
@@ -759,7 +784,9 @@ describe('product sync repeated cutover safety', () => {
     })).resolves.toEqual(response);
 
     expect(mocks.upsertProduct).toHaveBeenCalledTimes(1);
-    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response);
+    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, expect.objectContaining({
+      protectLocalChanges: true, acknowledgedMutationId: 'create-k', beforeWrite: expect.any(Function)
+    }));
   });
 
   it('allows a valid DELETE retry for the current local mutation', async () => {
@@ -787,7 +814,9 @@ describe('product sync repeated cutover safety', () => {
       expectedVersion: 7,
       idempotencyKey: 'delete-k'
     }));
-    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response);
+    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, expect.objectContaining({
+      protectLocalChanges: true, acknowledgedMutationId: 'delete-k', beforeWrite: expect.any(Function)
+    }));
   });
 
   it('does not replay an old upsert after a newer FREE delete intent', async () => {

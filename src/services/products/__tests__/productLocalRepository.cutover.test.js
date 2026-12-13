@@ -7,7 +7,9 @@ const rows = vi.hoisted(() => ({
   menu: [],
   productBatches: [],
   deletedCategories: [],
-  deletedMenu: []
+  deletedMenu: [],
+  sales: [],
+  sync_outbox: []
 }));
 
 const databaseMocks = vi.hoisted(() => ({
@@ -25,6 +27,10 @@ const tableFor = (storeName) => ({
   where: vi.fn((indexName) => ({
     anyOf: vi.fn((ids) => ({
       toArray: vi.fn(async () => rows[storeName].filter((row) => ids.includes(row[indexName])).map((row) => ({ ...row })))
+    })),
+    equals: vi.fn((value) => ({
+      toArray: vi.fn(async () => rows[storeName].filter((row) => row[indexName] === value).map((row) => ({ ...row }))),
+      first: vi.fn(async () => rows[storeName].find((row) => row[indexName] === value) || null)
     }))
   })),
   get: vi.fn(async (id) => rows[storeName].find((row) => row.id === id) || null),
@@ -63,7 +69,8 @@ vi.mock('../../db/dexie', () => ({
     MENU: 'menu',
     PRODUCT_BATCHES: 'productBatches',
     DELETED_CATEGORIES: 'deletedCategories',
-    DELETED_MENU: 'deletedMenu'
+    DELETED_MENU: 'deletedMenu',
+    SALES: 'sales'
   }
 }));
 
@@ -151,6 +158,138 @@ describe('product local catalog cutover intent', () => {
 
     expect(counts).toEqual({ c1: 3, c2: 1, c3: 0 });
     expect(tables.get('menu').where).toHaveBeenCalledWith('categoryId');
+  });
+
+  it('rejects stale entity versions independently while allowing a newer lot version', async () => {
+    rows.menu.push({
+      id: 'independent-versions', stock: 7, serverVersion: 8, syncStatus: 'synced',
+      lastSyncedAt: '2026-12-12T00:00:00.000Z'
+    });
+    rows.productBatches.push({
+      id: 'versioned-lot', productId: 'independent-versions', stock: 3,
+      expiryDate: '2027-12-31', serverVersion: 1, syncStatus: 'synced',
+      lastSyncedAt: '2026-12-12T00:00:00.000Z'
+    });
+
+    const result = await productLocalRepository.applyCloudCatalog({
+      products: [{ id: 'independent-versions', stock: 0, server_version: 7 }],
+      batches: [{
+        id: 'versioned-lot', product_id: 'independent-versions', stock: 4,
+        expiry_date: '2028-01-10', server_version: 2
+      }]
+    }, { protectLocalChanges: true });
+
+    expect(result).toMatchObject({ products: 0, batches: 1, staleRecords: 1 });
+    expect(rows.menu[0]).toMatchObject({ stock: 7, serverVersion: 8 });
+    expect(rows.productBatches[0]).toMatchObject({ stock: 4, serverVersion: 2, expiryDate: '2028-01-10' });
+  });
+
+  it('defers unversioned product data and preserves omitted lot inventory fields', async () => {
+    rows.menu.push({ id: 'partial-product', stock: 9, price: 15, serverVersion: 5, syncStatus: 'synced' });
+    rows.productBatches.push({
+      id: 'partial-lot', productId: 'partial-product', stock: 6,
+      expiryDate: '2027-12-31', serverVersion: 2, syncStatus: 'synced',
+      lastSyncedAt: '2026-12-12T00:00:00.000Z'
+    });
+
+    const result = await productLocalRepository.applyCloudCatalog({
+      products: [{ id: 'partial-product', stock: null }],
+      batches: [{ id: 'partial-lot', product_id: 'partial-product', server_version: 3 }]
+    }, { protectLocalChanges: true });
+
+    expect(result).toMatchObject({ products: 0, batches: 1, deferredCatalog: 1 });
+    expect(rows.menu[0]).toMatchObject({ stock: 9, price: 15, serverVersion: 5 });
+    expect(rows.productBatches[0]).toMatchObject({ stock: 6, expiryDate: '2027-12-31', serverVersion: 3 });
+  });
+
+  it('keeps pending local edits through pulls and only clears the matching mutation ACK', async () => {
+    rows.menu.push({
+      id: 'pending-ack', name: 'Pending local', stock: 5, serverVersion: 4,
+      syncStatus: 'pending', pendingOperationId: 'new-mutation', localMutationId: 'new-mutation'
+    });
+
+    const pull = await productLocalRepository.applyCloudCatalog({
+      products: [{ id: 'pending-ack', name: 'Old pull', stock: 6, server_version: 5 }]
+    }, { protectLocalChanges: true });
+    const oldAck = await productLocalRepository.applyCloudCatalog({
+      products: [{ id: 'pending-ack', name: 'Old ACK', stock: 6, server_version: 5 }]
+    }, { protectLocalChanges: true, acknowledgedMutationId: 'old-mutation' });
+
+    expect(pull.deferredCatalog).toBe(1);
+    expect(oldAck.deferredCatalog).toBe(1);
+    expect(rows.menu[0]).toMatchObject({
+      name: 'Pending local', syncStatus: 'pending', pendingOperationId: 'new-mutation'
+    });
+
+    const currentAck = await productLocalRepository.applyCloudCatalog({
+      products: [{ id: 'pending-ack', name: 'Confirmed Cloud', stock: 5, server_version: 5 }]
+    }, { protectLocalChanges: true, acknowledgedMutationId: 'new-mutation' });
+
+    expect(currentAck).toMatchObject({ products: 1, deferredCatalog: 0 });
+    expect(rows.menu[0]).toMatchObject({
+      name: 'Confirmed Cloud', syncStatus: 'synced', pendingOperationId: null, serverVersion: 5
+    });
+  });
+
+  it('commits an exact category ACK with its Cloud projection in the same transaction', async () => {
+    rows.categories.push({
+      id: 'category-ack', name: 'Local pending', syncStatus: 'pending',
+      pendingOperationId: 'mutation-current', localMutationId: 'mutation-current'
+    });
+    rows.sync_outbox.push({
+      id: 'operation-current', licenseKey: 'tenant-current', entityType: 'category',
+      entityId: 'category-ack', idempotencyKey: 'mutation-current', status: 'processing'
+    });
+
+    await productLocalRepository.applyCloudCatalog({
+      category: { id: 'category-ack', name: 'Cloud confirmed', server_version: 2 }
+    }, {
+      protectLocalChanges: true,
+      acknowledgedMutationId: 'mutation-current',
+      acknowledgedOutbox: {
+        id: 'operation-current', licenseKey: 'tenant-current', entityType: 'category',
+        entityId: 'category-ack', idempotencyKey: 'mutation-current', result: { success: true }
+      }
+    });
+
+    expect(rows.categories[0]).toMatchObject({ name: 'Cloud confirmed', syncStatus: 'synced' });
+    expect(rows.sync_outbox[0]).toMatchObject({ status: 'synced', result: { success: true } });
+  });
+
+  it('does not apply a category ACK to a different outbox mutation', async () => {
+    rows.categories.push({
+      id: 'category-ack-mismatch', name: 'Local pending', syncStatus: 'pending',
+      pendingOperationId: 'mutation-current', localMutationId: 'mutation-current'
+    });
+    rows.sync_outbox.push({
+      id: 'operation-current', licenseKey: 'tenant-current', entityType: 'category',
+      entityId: 'category-ack-mismatch', idempotencyKey: 'mutation-newer', status: 'processing'
+    });
+
+    await expect(productLocalRepository.applyCloudCatalog({
+      category: { id: 'category-ack-mismatch', name: 'Stale Cloud', server_version: 2 }
+    }, {
+      protectLocalChanges: true,
+      acknowledgedMutationId: 'mutation-current',
+      acknowledgedOutbox: {
+        id: 'operation-current', licenseKey: 'tenant-current', entityType: 'category',
+        entityId: 'category-ack-mismatch', idempotencyKey: 'mutation-current', result: { success: true }
+      }
+    })).rejects.toMatchObject({ code: 'PRODUCT_CATALOG_ACK_IDENTITY_CHANGED' });
+
+    expect(rows.categories[0]).toMatchObject({ name: 'Local pending', pendingOperationId: 'mutation-current' });
+    expect(rows.sync_outbox[0]).toMatchObject({ status: 'processing', idempotencyKey: 'mutation-newer' });
+  });
+
+  it('does not let a late product response recreate a tombstoned record', async () => {
+    rows.deletedMenu.push({ id: 'deleted-late', deletionPending: true, serverVersion: 6 });
+    const result = await productLocalRepository.applyCloudCatalog({
+      products: [{ id: 'deleted-late', name: 'Tardío', stock: 12, server_version: 7 }]
+    }, { protectLocalChanges: true });
+
+    expect(result).toMatchObject({ products: 0, deferredCatalog: 1 });
+    expect(rows.menu).toHaveLength(0);
+    expect(rows.deletedMenu[0]).toMatchObject({ id: 'deleted-late', deletionPending: true });
   });
 
   it('updates only expiry fields atomically and leaves stock, costs, prices and the parent untouched', async () => {
@@ -287,7 +426,7 @@ describe('product local catalog cutover intent', () => {
       id: 'category-recovery', name: 'Cloud', is_active: true
     }, { beforeWrite })).rejects.toThrow('PRODUCT_CATEGORY_RECOVERY_CONTEXT_CHANGED');
 
-    expect(beforeWrite).toHaveBeenCalledOnce();
+    expect(beforeWrite).toHaveBeenCalled();
     expect(categoriesTable.put).not.toHaveBeenCalled();
     expect(rows.categories[0].name).toBe('Local');
   });

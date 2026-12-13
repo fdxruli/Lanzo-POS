@@ -16,6 +16,24 @@ import {
   normalizePharmacyCommercialPresentation
 } from '../../../../services/pharmacy/pharmacyCatalog';
 
+const UNRESOLVED_RUBRO_PRESERVED_FIELDS = [
+  'productType', 'product_type', 'restaurantType', 'saleType', 'sale_type', 'unit', 'measurementUnit',
+  'trackStock', 'track_stock', 'stock', 'committedStock', 'committed_stock', 'minStock', 'min_stock',
+  'maxStock', 'max_stock', 'conversionFactor', 'conversion_factor', 'bulkData', 'bulk_data',
+  'expirationMode', 'expiration_mode', 'shelfLifeValue', 'shelf_life_value', 'shelfLifeUnit',
+  'shelf_life_unit', 'expiryDate', 'expiry_date', 'alertTargetDate', 'alert_target_date',
+  'manufacturerBatchId', 'manufacturer_batch_id', 'batchManagement', 'batch_management', 'recipe',
+  'modifiers', 'prepTime', 'printStation', 'hasVariants', 'quickVariants', 'activeBatches',
+  'wholesaleTiers', 'wholesale_tiers', 'supplier', 'location'
+];
+
+const persistedProductRubro = (product = {}) => (
+  product.rubroContext
+  ?? product.rubro_context
+  ?? product.metadata?.rubro_context
+  ?? product.metadata?.rubroContext
+);
+
 export function buildProductFormPayload(values, { activeRubro, productToEdit = null } = {}) {
   const isEditing = Boolean(productToEdit?.id);
   const isIngredient = values.restaurantType === 'ingredient';
@@ -191,6 +209,18 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
     if (isEditing && isSpecialPharmacyProduct(payload)) payload.isActive = false;
   }
   if (activeRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE) Object.assign(payload, { prepTime: values.prepTime === '' ? null : toNumber(values.prepTime), printStation: values.printStation || 'kitchen' });
+  if (isEditing && !activeRubro) {
+    for (const field of UNRESOLVED_RUBRO_PRESERVED_FIELDS) {
+      if (Object.hasOwn(productToEdit, field)) payload[field] = productToEdit[field];
+      else delete payload[field];
+    }
+    const recordedRubro = persistedProductRubro(productToEdit);
+    if (recordedRubro) payload.rubroContext = recordedRubro;
+    else {
+      delete payload.rubroContext;
+      delete payload.rubro_context;
+    }
+  }
   if (isEditing) payload.updatedAt = new Date().toISOString();
   return payload;
 }

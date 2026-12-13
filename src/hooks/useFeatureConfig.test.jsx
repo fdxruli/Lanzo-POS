@@ -38,7 +38,7 @@ describe('useFeatureConfig contextual capabilities', () => {
       hasMinMax: true,
       hasLabFields: false
     });
-    expect(result.current.getFeaturesForRubro('apparel').hasVariants).toBe(false);
+    expect(result.current.getFeaturesForRubro('apparel').hasVariants).toBe(true);
   });
 
   it('keeps specific-rubro calls on the existing license configuration', () => {

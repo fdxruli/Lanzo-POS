@@ -174,6 +174,11 @@ vi.mock('../../products/productLocalCatalogRecovery', () => ({
 vi.mock('../../products/productConflictService', () => ({ productConflictService: { saveConflict: async () => true } }));
 vi.mock('../../auth/productInventoryAuthority', () => ({
   assertProductInventoryMutationCurrent: (_handle, requirements = {}) => {
+    if (_handle?.dataAuthorityMode !== 'cloud'
+      || _handle?.dataAuthorityLicenseKey !== mocks.details?.license_key
+      || (_handle?.actorKey && _handle.actorKey !== mocks.actor.actorKey)) {
+      throw Object.assign(new Error('PRODUCT_CLOUD_AUTHORITY_UNAVAILABLE'), { code: 'PRODUCT_CLOUD_AUTHORITY_UNAVAILABLE' });
+    }
     const permissions = mocks.actor.permissions || [];
     for (const permission of ['products', 'inventory']) {
       if (requirements[permission] === true && !permissions.includes('*') && !permissions.includes(permission)) {
@@ -190,7 +195,12 @@ vi.mock('../../auth/productInventoryAuthority', () => ({
         throw Object.assign(new Error('ACTOR_PERMISSION_DENIED'), { code: 'ACTOR_PERMISSION_DENIED' });
       }
     }
-    return { assertCurrent: () => undefined };
+    return {
+      dataAuthorityMode: 'cloud',
+      dataAuthorityLicenseKey: mocks.details?.license_key,
+      actorKey: mocks.actor.actorKey,
+      assertCurrent: () => undefined
+    };
   },
   getProductInventoryMutationRequirements: () => ({})
 }));
@@ -227,7 +237,9 @@ vi.mock('../../salesCloud/salesCloudShadowService', () => ({ salesCloudShadowSer
 
 const details = {
   license_key: 'TENANT-A',
-  features: { cloud_pos_sync: true, cloud_sales_sync_base: true }
+  valid: true,
+  plan_code: 'pro',
+  features: { cloud_pos_sync: true, cloud_products_sync: true, cloud_sales_sync_base: true }
 };
 const CUSTOMER_SEQ = 'customers_last_change_seq';
 const PRODUCT_SEQ = 'products_catalog_last_change_seq';

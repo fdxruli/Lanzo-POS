@@ -1,4 +1,4 @@
-import { CANONICAL_BUSINESS_TYPES, normalizeBusinessType } from '../../utils/businessType';
+import { CANONICAL_BUSINESS_TYPES, resolveBusinessType } from '../../utils/businessType';
 
 /** A physical batch owns stock/cost; only commercial variants own sale price. */
 export const isCommercialVariantProduct = (product = {}) => {
@@ -13,7 +13,7 @@ export const isCommercialVariantProduct = (product = {}) => {
   ) return true;
 
   // Compatibility for apparel parents created before hasVariants was persisted.
-  return product.rubroContext === 'apparel'
+  return isPersistedApparelProduct(product)
     && Array.isArray(product.activeBatches)
     && product.activeBatches.some((batch) => (
       Boolean(batch?.attributes?.talla) || Boolean(batch?.attributes?.color)
@@ -27,17 +27,16 @@ const hasApparelVariantAttributes = (batch = {}) => {
   ));
 };
 
-const isPersistedApparelRubro = (value) => {
-  if (normalizeBusinessType(value, null) === CANONICAL_BUSINESS_TYPES.APPAREL) return true;
-  const legacyLabel = String(value ?? '')
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s*\/\s*/g, '/')
-    .replace(/\s+/g, ' ');
-  return legacyLabel === 'ropa/calzado' || legacyLabel === 'ropa y calzado';
-};
+const getPersistedRubro = (product = {}) => (
+  product.rubroContext
+  ?? product.rubro_context
+  ?? product.metadata?.rubro_context
+  ?? product.metadata?.rubroContext
+);
+
+const isPersistedApparelProduct = (product = {}) => (
+  resolveBusinessType(getPersistedRubro(product)).value === CANONICAL_BUSINESS_TYPES.APPAREL
+);
 
 /**
  * Resolve Apparel identity from the catalog product, never from cart rubro.
@@ -46,7 +45,7 @@ const isPersistedApparelRubro = (value) => {
  */
 export const isApparelCommercialVariantProduct = (product = {}, batches = []) => {
   const catalogProduct = product && typeof product === 'object' ? product : {};
-  if (!isPersistedApparelRubro(catalogProduct.rubroContext ?? catalogProduct.rubro_context)) return false;
+  if (!isPersistedApparelProduct(catalogProduct)) return false;
 
   if (
     catalogProduct.hasVariants === true

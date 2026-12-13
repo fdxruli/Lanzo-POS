@@ -1,6 +1,13 @@
 import { EXPIRY_DAYS_THRESHOLD } from '../db/utils';
 import { getBatchExpiryStatus } from '../../utils/dateUtils';
-import { getBatchExpiryValue, getDaysUntilBatchExpiry, isBatchActiveForFefo } from './fefoUtils';
+import {
+  getAvailableBatchStock,
+  getBatchExpiryValue,
+  getDaysUntilBatchExpiry,
+  isBatchActiveForFefo
+} from './fefoUtils';
+import { isBatchArchived } from './batchStatus';
+import { getDirectExpiryValue, productUsesBatchManagement } from './productMenuEligibility';
 
 const isUsableExpiry = (value, now) => ['expired', 'expires_today', 'valid'].includes(
   getBatchExpiryStatus({ expiryDate: value }, now)
@@ -8,6 +15,31 @@ const isUsableExpiry = (value, now) => ['expired', 'expires_today', 'valid'].inc
 
 export const getProductBatchSummary = (batches = [], now = new Date()) => {
   const activeBatches = (Array.isArray(batches) ? batches : []).filter(isBatchActiveForFefo);
+  const hasValidPhysicalStock = (batch) => {
+    const raw = batch?.stock ?? batch?.quantity;
+    return raw !== null && raw !== undefined && raw !== ''
+      && Number.isFinite(Number(raw)) && Number(raw) >= 0;
+  };
+  const archivedBatchCount = (Array.isArray(batches) ? batches : []).filter(isBatchArchived).length;
+  const availableBatchCount = activeBatches.filter((batch) => (
+    hasValidPhysicalStock(batch) && getAvailableBatchStock(batch) > 0
+  )).length;
+  const exhaustedBatchCount = activeBatches.filter((batch) => (
+    hasValidPhysicalStock(batch)
+    && Number(batch?.stock ?? batch?.quantity) <= 0
+    && getAvailableBatchStock(batch) <= 0
+  )).length;
+  const committedBatchCount = activeBatches.filter((batch) => (
+    hasValidPhysicalStock(batch)
+    && Number(batch?.committedStock ?? batch?.committed_stock ?? 0) > 0
+  )).length;
+  const pendingVerificationBatchCount = activeBatches.filter((batch) => (
+    !hasValidPhysicalStock(batch)
+    || batch?.syncStatus === 'pending'
+    || batch?.syncStatus === 'conflict'
+    || Boolean(batch?.pendingOperationId)
+    || batch?.deletionPending === true
+  )).length;
   const variantBatches = activeBatches.filter((batch) => (
     String(batch?.attributes?.talla ?? '').trim()
     || String(batch?.attributes?.color ?? '').trim()
@@ -28,9 +60,26 @@ export const getProductBatchSummary = (batches = [], now = new Date()) => {
     .filter((batch) => isUsableExpiry(getBatchExpiryValue(batch), now))
     .sort((left, right) => String(getBatchExpiryValue(left)).localeCompare(String(getBatchExpiryValue(right))))[0] || null;
   const nearestExpiryDate = nearestBatch ? getBatchExpiryValue(nearestBatch) : null;
+  const expiredBatchCount = activeBatches.filter((batch) => (
+    getAvailableBatchStock(batch) > 0
+    && getBatchExpiryStatus({ expiryDate: getBatchExpiryValue(batch) }, now) === 'expired'
+  )).length;
+  const currentBatchCount = activeBatches.filter((batch) => {
+    if (getAvailableBatchStock(batch) <= 0) return false;
+    return ['valid', 'expires_today'].includes(
+      getBatchExpiryStatus({ expiryDate: getBatchExpiryValue(batch) }, now)
+    );
+  }).length;
 
   return {
     activeBatchCount: activeBatches.length,
+    availableBatchCount,
+    currentBatchCount,
+    expiredBatchCount,
+    exhaustedBatchCount,
+    archivedBatchCount,
+    committedBatchCount,
+    pendingVerificationBatchCount,
     variantCount: completeVariantBatches.length,
     completeVariantCount: completeVariantBatches.length,
     partialVariantCount: partialVariantBatches.length,
@@ -61,8 +110,11 @@ export const getProductBatchSummaryMap = (batches = [], now = new Date()) => {
 };
 
 export const getProductCardExpiryState = (product = {}, batchSummary = null, now = new Date()) => {
-  const hasBatchAuthority = batchSummary?.activeBatchCount > 0;
-  const expiryDate = hasBatchAuthority ? batchSummary.nearestExpiryDate : product.expiryDate;
+  const hasBatchAuthority = productUsesBatchManagement(product)
+    || Number(batchSummary?.activeBatchCount || 0) > 0;
+  const expiryDate = hasBatchAuthority
+    ? (batchSummary?.nearestExpiryDate || null)
+    : getDirectExpiryValue(product);
   const status = expiryDate ? getBatchExpiryStatus({ expiryDate }, now) : 'missing';
   const daysUntilExpiry = expiryDate ? getDaysUntilBatchExpiry({ expiryDate }, now) : null;
   const isNearingExpiry = ['valid', 'expires_today'].includes(status)

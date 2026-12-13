@@ -162,23 +162,42 @@ const saveStaleConflict = async (operation, response, phase) => {
 export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandle = null, force = false } = {}) => {
   const licenseKey = licenseKeyOverride || getRuntimeLicenseKey();
   if (!licenseKey || !isOnline()) return { skipped: true };
+  const readPermission = getProductCatalogReadPermission();
+  if (!readPermission) return { skipped: true, reason: 'actor_permission_missing' };
+  const readHandle = actorHandle || actorRuntimeController.capture(readPermission);
+  readHandle.assertCurrent(readPermission);
+  const authorityHandle = readHandle.dataAuthorityMode
+    ? readHandle
+    : captureProductInventoryMutation({});
+  if (readHandle.actorKey && authorityHandle.actorKey !== readHandle.actorKey) {
+    throw asError({ code: 'ACTOR_CONTEXT_STALE' });
+  }
+  if (authorityHandle.dataAuthorityMode !== 'cloud') {
+    return { skipped: true, reason: 'cloud_data_authority_unavailable' };
+  }
+  const assertResponseContextCurrent = () => {
+    assertProductInventoryMutationCurrent(authorityHandle);
+    readHandle.assertCurrent(readPermission);
+    if (getRuntimeLicenseKey() !== licenseKey) throw asError({ code: 'PRODUCT_CATALOG_TENANT_CHANGED' });
+  };
 
   const snapshotProtocol = typeof productCloudRepository.negotiateSnapshotProtocol === 'function'
-    ? await productCloudRepository.negotiateSnapshotProtocol({ licenseKey, actorHandle }) : null;
-  actorHandle?.assertCurrent?.();
+    ? await productCloudRepository.negotiateSnapshotProtocol({ licenseKey, actorHandle: readHandle }) : null;
+  assertResponseContextCurrent();
   const f02 = snapshotProtocol?.capabilities?.includes(CLOUD_PHARMACY_LABORATORY_CAPABILITY);
   const cursorKey = f02 ? PRODUCT_CATALOG_LABORATORY_LAST_SEQ_KEY : PRODUCT_CATALOG_LAST_SEQ_KEY;
   if (f02 && !await syncMetaService.getMeta(PRODUCTS_LABORATORY_LAST_SNAPSHOT_AT_META_KEY, null, { licenseKey })) {
     const permission = getProductCatalogReadPermission();
     if (!permission) return { applied: 0, skipped: true, reason: 'actor_permission_missing' };
-    const handle = actorHandle || actorRuntimeController.capture(permission);
+    const handle = actorHandle?.dataAuthorityMode ? actorHandle : authorityHandle;
+    assertResponseContextCurrent();
     return productMigrationService.pullFullSnapshot({ licenseKey, actorHandle: handle, snapshotProtocol });
   }
   const snapshotContextId = buildSnapshotContextId({
     licenseKey,
     streamKey: 'product_catalog',
     scope: { entities: ['category', 'active_ingredient', ...(f02 ? ['laboratory'] : []), 'product', 'product_batch'], includeDeleted: true },
-    actorHandle
+    actorHandle: readHandle
   });
   if (await durableSnapshotService.isActive({ licenseKey, streamKey: 'product_catalog', contextId: snapshotContextId })) {
     if (!force) {
@@ -194,7 +213,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     if (!permission) return { applied: 0, skipped: true, reason: 'actor_permission_missing' };
     const resumeHandle = actorHandle || actorRuntimeController.capture(permission);
     const resumed = await productMigrationService.pullFullSnapshot({ licenseKey, actorHandle: resumeHandle, ...(snapshotProtocol ? { snapshotProtocol } : {}) });
-    resumeHandle.assertCurrent();
+    assertResponseContextCurrent();
     if (resumed?.success !== true) {
       return { applied: 0, skipped: true, reason: 'snapshot_resume_pending', syncDeferred: true };
     }
@@ -214,15 +233,16 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
   const changedProductIds = new Set();
 
   while (hasMore) {
-    actorHandle?.assertCurrent();
+    assertResponseContextCurrent();
     const pageSinceChangeSeq = sinceChangeSeq;
     const response = await productCloudRepository.pullCatalogChanges({
       licenseKey,
       sinceChangeSeq: pageSinceChangeSeq,
       limit: SYNC_LIMITS.DEFAULT_PULL_LIMIT,
-      ...(snapshotProtocol ? { snapshotProtocol } : {})
+      ...(snapshotProtocol ? { snapshotProtocol } : {}),
+      actorHandle: readHandle
     });
-    actorHandle?.assertCurrent();
+    assertResponseContextCurrent();
 
     if (response?.success === false) {
       throw asError(response, 'PRODUCT_CHANGES_PULL_FAILED');
@@ -231,9 +251,10 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
 
     const counts = await productLocalRepository.applyCloudCatalog(response, {
       protectLocalChanges: true,
-      ...(actorHandle ? { actorHandle } : {})
+      actorHandle: authorityHandle,
+      beforeWrite: assertResponseContextCurrent
     });
-    actorHandle?.assertCurrent();
+    assertResponseContextCurrent();
     if (counts.deferredCatalog) {
       throw asError({ code: 'PRODUCT_CATALOG_LOCAL_CHANGES_PENDING', retryable: true });
     }
@@ -265,7 +286,9 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
 
     const latestChangeSeq = normalizeChangeSeq(response, pageSinceChangeSeq);
     if (latestChangeSeq > pageSinceChangeSeq) {
+      assertResponseContextCurrent();
       const advanced = await syncMetaService.advanceMeta(cursorKey, latestChangeSeq, { licenseKey });
+      assertResponseContextCurrent();
       if (!Number.isSafeInteger(advanced) || advanced < latestChangeSeq) {
         throw asError({ code: 'POS_SYNC_CURSOR_PERSIST_FAILED' });
       }
@@ -283,6 +306,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
   }
 
   if (applied > 0) {
+    assertResponseContextCurrent();
     notifyProductsChanged({
       source: 'productSyncHandler.pullCatalogChanges',
       operation: 'synced',
@@ -300,6 +324,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     hasMore,
     syncDeferred
   });
+  assertResponseContextCurrent();
   syncDeferred = syncDeferred || recoveryComplete === false;
   return { success: true, applied, latestChangeSeq: sinceChangeSeq, syncDeferred };
 };
@@ -402,8 +427,19 @@ export const productSyncHandler = {
         throw error;
       }
     }
+    // Older tenant-scoped outbox rows have no immutable actor origin. Keep
+    // that persisted contract intact, while binding this replay and its local
+    // projection to the actor and data authority that execute it now.
+    if (mutationRequirements.length > 0 && !actorHandle) {
+      actorHandle = captureProductInventoryMutation(actorRequirementFlags);
+    }
+    const assertResponseContextCurrent = () => {
+      if (actorHandle) assertProductInventoryMutationCurrent(actorHandle, actorRequirementFlags);
+      if (getRuntimeLicenseKey() !== licenseKey) throw asError({ code: 'PRODUCT_CATALOG_TENANT_CHANGED' });
+    };
 
     const currentBeforeRpc = await getCurrentCatalogRecord(operation);
+    assertResponseContextCurrent();
     const expirationDateCorrection = payload.expirationDateCorrection || null;
     const expirationCloudSync = expirationDateCorrection
       ? await import('./productExpirationDateCorrectionCloudSync')
@@ -444,7 +480,13 @@ export const productSyncHandler = {
           await saveStaleConflict(operation, staleResponse, 'post_rpc');
           return { conflict: staleResponse, success: false };
         }
-        await laboratoryRepository.applyCloudRecord(response.laboratory, { localId: operation.entityId, actorHandle });
+        assertResponseContextCurrent();
+        await laboratoryRepository.applyCloudRecord(response.laboratory, {
+          localId: operation.entityId,
+          actorHandle,
+          beforeWrite: assertResponseContextCurrent
+        });
+        assertResponseContextCurrent();
         notifyProductsChanged({ source: 'productSyncHandler.laboratory', operation: 'synced', timestamp: Date.now() });
         return response;
       }
@@ -465,7 +507,13 @@ export const productSyncHandler = {
           await saveStaleConflict(operation, staleResponse, 'post_rpc');
           return { conflict: staleResponse, success: false };
         }
-        await activeIngredientRepository.applyCloudRecord(response.active_ingredient, { localId: operation.entityId, actorHandle });
+        assertResponseContextCurrent();
+        await activeIngredientRepository.applyCloudRecord(response.active_ingredient, {
+          localId: operation.entityId,
+          actorHandle,
+          beforeWrite: assertResponseContextCurrent
+        });
+        assertResponseContextCurrent();
         notifyProductsChanged({ source: 'productSyncHandler.activeIngredient', operation: 'synced', timestamp: Date.now() });
         return response;
       }
@@ -508,20 +556,25 @@ export const productSyncHandler = {
           || !['confirmed', 'rejected'].includes(response.receipt_outcome)) {
           throw asError({ code: 'PHARMACY_INVENTORY_REVIEW_REQUIRED' }, 'PRODUCT_PUSH_FAILED');
         }
+        assertResponseContextCurrent();
         const applied = await productLocalRepository.applyCloudCatalog(response, {
-          legacyReceipt: { productId: payload.entry.productId, batchId: payload.entry.batchId }
+          legacyReceipt: { productId: payload.entry.productId, batchId: payload.entry.batchId },
+          protectLocalChanges: true,
+          actorHandle,
+          acknowledgedMutationId: idempotencyKey,
+          beforeWrite: assertResponseContextCurrent
         });
-        if (applied.deferredInventory || applied.rejected.length) {
+        if (applied.deferredInventory || applied.deferredCatalog || applied.rejected.length) {
           throw asError({ code: 'PHARMACY_INVENTORY_REVIEW_REQUIRED' }, 'PRODUCT_PUSH_FAILED');
         }
-        if (actorHandle) assertProductInventoryMutationCurrent(actorHandle, actorRequirementFlags);
-        await markInventoryEntrySynced(idempotencyKey, response);
+        assertResponseContextCurrent();
+        await markInventoryEntrySynced(idempotencyKey, response, { beforeWrite: assertResponseContextCurrent });
         notifyProductsChanged({ source: 'productSyncHandler.pharmacyReceiptReconciled', productId: operation.entityId });
         return response;
       }
       if (cloudConfirmation && response?.success === false
         && /^(PHARMACY_|PRODUCT_NOT_FOUND$|BATCH_PRODUCT_MISMATCH$|BATCH_NOT_FOUND$|INVALID_QUANTITY$|INVALID_UNIT_PRECISION$|STRICT_(EXPIRY|MANUFACTURER_BATCH)_REQUIRED$|STOCK_TRACKING_DISABLED$|VARIANT_REQUIRED$|IDEMPOTENCY_PAYLOAD_MISMATCH$)/.test(response.code)) {
-        if (actorHandle) assertProductInventoryMutationCurrent(actorHandle, actorRequirementFlags);
+        assertResponseContextCurrent();
         await markCloudPharmacyReceiptRejected(idempotencyKey, response.code);
         return response;
       }
@@ -691,7 +744,8 @@ export const productSyncHandler = {
         response,
         idempotencyKey,
         actorHandle,
-        getCurrentCatalogRecord
+        getCurrentCatalogRecord,
+        beforeWrite: assertResponseContextCurrent
       });
       if (!applied?.applied) {
         const staleResponse = createStaleConflictResponse(operation, response, 'post_rpc_expiration_date');
@@ -702,14 +756,29 @@ export const productSyncHandler = {
     }
 
     const applied = cloudConfirmation
-      ? await productLocalRepository.applyCloudCatalog(response, { requireInventoryProjection: true })
-      : await productLocalRepository.applyCloudCatalog(response);
-    if (cloudConfirmation && (applied?.rejected?.length || applied?.deferredInventory)) {
-      throw asError({ code: 'INVENTORY_RECEIPT_PROJECTION_PENDING' }, 'PRODUCT_PUSH_FAILED');
+      ? await productLocalRepository.applyCloudCatalog(response, {
+        requireInventoryProjection: true,
+        protectLocalChanges: true,
+        actorHandle,
+        acknowledgedMutationId: idempotencyKey,
+        beforeWrite: assertResponseContextCurrent
+      })
+      : await productLocalRepository.applyCloudCatalog(response, {
+        protectLocalChanges: true,
+        actorHandle,
+        acknowledgedMutationId: idempotencyKey,
+        beforeWrite: assertResponseContextCurrent
+      });
+    assertResponseContextCurrent();
+    if (applied?.rejected?.length || applied?.deferredCatalog || applied?.deferredInventory) {
+      throw asError({ code: cloudConfirmation
+        ? 'INVENTORY_RECEIPT_PROJECTION_PENDING'
+        : 'PRODUCT_CATALOG_LOCAL_CHANGES_PENDING' }, 'PRODUCT_PUSH_FAILED');
     }
 
     if (operation.entityType === SYNC_ENTITY_TYPES.INVENTORY_ENTRY) {
-      await markInventoryEntrySynced(idempotencyKey, response);
+      assertResponseContextCurrent();
+      await markInventoryEntrySynced(idempotencyKey, response, { beforeWrite: assertResponseContextCurrent });
     }
 
     // A write ACK confirms this mutation only; pullCatalogChanges owns the read cursor.

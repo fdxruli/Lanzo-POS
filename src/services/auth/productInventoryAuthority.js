@@ -6,6 +6,7 @@ import {
 import {
   getLicenseKeyFromDetails,
   getPlanFeaturesFromLicenseDetails,
+  isCloudProductsSyncEnabled,
   SYNC_ENTITY_TYPES,
   SYNC_OPERATIONS
 } from '../sync/syncConstants';
@@ -20,6 +21,12 @@ export const PRODUCT_INVENTORY_AUTHORITY_MODES = Object.freeze({
   LEGACY_LOCAL_OWNER: 'legacy_local_owner',
   ACTOR_BOUND: 'actor_bound',
   DENIED: 'denied'
+});
+
+export const PRODUCT_INVENTORY_DATA_AUTHORITY = Object.freeze({
+  LOCAL: 'local',
+  CLOUD: 'cloud',
+  UNAVAILABLE: 'unavailable'
 });
 
 const uniqueRequirements = (requirements = []) => [...new Set(requirements)];
@@ -209,33 +216,73 @@ export const resolveProductInventoryMutationAuthority = (state = useAppStore.get
   if (local.allowed) {
     return Object.freeze({
       mode: PRODUCT_INVENTORY_AUTHORITY_MODES.LEGACY_LOCAL_OWNER,
+      dataAuthority: PRODUCT_INVENTORY_DATA_AUTHORITY.LOCAL,
       ...local
     });
   }
 
   if (local.explicitFree && local.reason === 'free_admin_identity_required') {
+    const licenseDetails = state?.licenseDetails || null;
+    const licenseKey = getLicenseKeyFromDetails(licenseDetails);
+    const expiresAt = parseTime(licenseDetails?.expires_at);
+    const graceEnds = parseTime(
+      licenseDetails?.grace_period_ends
+      || licenseDetails?.gracePeriodEnds
+      || state?.gracePeriodEnds
+    );
+    const now = Date.now();
+    const localDataContractVerified = Boolean(
+      licenseKey
+      && licenseDetails?.valid === true
+      && normalizeText(state?.appStatus) === 'ready'
+      && (!expiresAt || expiresAt > now || (graceEnds && graceEnds > now))
+      && isExplicitFreePlanCode(local.planCode)
+      && isExplicitlyDisabled(getPlanFeaturesFromLicenseDetails(licenseDetails), 'cloud_pos_sync')
+      && isExplicitlyDisabled(getPlanFeaturesFromLicenseDetails(licenseDetails), 'cloud_products_sync')
+    );
     return Object.freeze({
       mode: PRODUCT_INVENTORY_AUTHORITY_MODES.ACTOR_BOUND,
+      dataAuthority: localDataContractVerified
+        ? PRODUCT_INVENTORY_DATA_AUTHORITY.LOCAL
+        : PRODUCT_INVENTORY_DATA_AUTHORITY.UNAVAILABLE,
       reason: local.reason,
       planCode: local.planCode || null,
-      cloudEligible: false
+      licenseKey,
+      cloudEligible: false,
+      dataAuthorityReason: localDataContractVerified ? null : 'free_local_data_contract_unverified'
     });
   }
 
   if (local.explicitFree) {
     return Object.freeze({
       mode: PRODUCT_INVENTORY_AUTHORITY_MODES.DENIED,
+      dataAuthority: PRODUCT_INVENTORY_DATA_AUTHORITY.UNAVAILABLE,
       reason: local.reason,
       planCode: local.planCode || null,
-      cloudEligible: false
+      cloudEligible: false,
+      dataAuthorityReason: local.reason || 'free_authority_unavailable'
     });
   }
 
+  const licenseDetails = state?.licenseDetails || null;
+  const licenseKey = getLicenseKeyFromDetails(licenseDetails);
+  const cloudConfirmed = Boolean(
+    licenseKey
+    && licenseDetails?.valid === true
+    && normalizeText(state?.appStatus) === 'ready'
+    && isCloudProductsSyncEnabled(licenseDetails)
+  );
+
   return Object.freeze({
     mode: PRODUCT_INVENTORY_AUTHORITY_MODES.ACTOR_BOUND,
+    dataAuthority: cloudConfirmed
+      ? PRODUCT_INVENTORY_DATA_AUTHORITY.CLOUD
+      : PRODUCT_INVENTORY_DATA_AUTHORITY.UNAVAILABLE,
     reason: local.reason,
     planCode: local.planCode || null,
-    cloudEligible: true
+    licenseKey,
+    cloudEligible: cloudConfirmed,
+    dataAuthorityReason: cloudConfirmed ? null : 'cloud_data_authority_unverified'
   });
 };
 
@@ -292,6 +339,8 @@ const captureLegacyLocalOwnerMutation = (authority) => {
   return Object.freeze({
     mode: PRODUCT_INVENTORY_AUTHORITY_MODES.LEGACY_LOCAL_OWNER,
     authorityMode: PRODUCT_INVENTORY_AUTHORITY_MODES.LEGACY_LOCAL_OWNER,
+    dataAuthorityMode: PRODUCT_INVENTORY_DATA_AUTHORITY.LOCAL,
+    dataAuthorityLicenseKey: captured.licenseKey,
     cloudEligible: false,
     licenseKey: captured.licenseKey,
     actorType: null,
@@ -306,6 +355,12 @@ const captureLegacyLocalOwnerMutation = (authority) => {
 };
 
 const captureActorBoundMutation = (requirements = {}, authority = {}) => {
+  if (authority.dataAuthority === PRODUCT_INVENTORY_DATA_AUTHORITY.UNAVAILABLE) {
+    throw new ActorRuntimeError(ACTOR_RUNTIME_ERROR_CODES.CONTEXT_LOCKED, {
+      reason: authority.dataAuthorityReason || 'product_inventory_data_authority_unavailable',
+      planCode: authority.planCode || null
+    });
+  }
   const handle = actorRuntimeController.capture();
   for (const permission of uniqueRequirements([
     ...(requirements.products ? [PRODUCT_PERMISSION] : []),
@@ -317,7 +372,9 @@ const captureActorBoundMutation = (requirements = {}, authority = {}) => {
     ...handle,
     mode: PRODUCT_INVENTORY_AUTHORITY_MODES.ACTOR_BOUND,
     authorityMode: PRODUCT_INVENTORY_AUTHORITY_MODES.ACTOR_BOUND,
-    cloudEligible: authority.cloudEligible !== false
+    dataAuthorityMode: authority.dataAuthority,
+    dataAuthorityLicenseKey: authority.licenseKey || null,
+    cloudEligible: authority.dataAuthority === PRODUCT_INVENTORY_DATA_AUTHORITY.CLOUD
   });
 };
 
@@ -357,6 +414,19 @@ export const assertProductInventoryMutationCurrent = (handle, requirements = {})
     assertActorBoundModeStillCurrent();
   }
   handle.assertCurrent();
+  const currentAuthority = resolveProductInventoryMutationAuthority();
+  if (
+    currentAuthority.dataAuthority !== handle.dataAuthorityMode
+    || (handle.dataAuthorityLicenseKey && currentAuthority.licenseKey !== handle.dataAuthorityLicenseKey)
+  ) {
+    throw new ActorRuntimeError(ACTOR_RUNTIME_ERROR_CODES.CONTEXT_STALE, {
+      reason: 'product_inventory_data_authority_changed',
+      capturedDataAuthority: handle.dataAuthorityMode || null,
+      currentDataAuthority: currentAuthority.dataAuthority || PRODUCT_INVENTORY_DATA_AUTHORITY.UNAVAILABLE,
+      capturedLicenseKey: handle.dataAuthorityLicenseKey || null,
+      currentLicenseKey: currentAuthority.licenseKey || null
+    });
+  }
   for (const permission of uniqueRequirements([
     ...(requirements.products ? [PRODUCT_PERMISSION] : []),
     ...(requirements.inventory ? [INVENTORY_PERMISSION] : [])

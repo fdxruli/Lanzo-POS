@@ -1,4 +1,4 @@
-import { CANONICAL_BUSINESS_TYPES } from '../../../../utils/businessType';
+import { CANONICAL_BUSINESS_TYPES, resolveBusinessType } from '../../../../utils/businessType';
 import { getProductMarginError } from './fractionedPricing';
 import { toNumber, variantKey } from './productFormNormalization';
 import { SANITARY_FRACTIONS, hasChangedConfirmedClassification } from '../../../../utils/pharmacyClassification';
@@ -20,6 +20,10 @@ export function validateProductForm(values, { activeRubro, isEditing = false, pr
   const minStock = toNumber(values.minStock);
   const maxStock = toNumber(values.maxStock);
   const isIngredient = values.productType === 'ingredient' || values.restaurantType === 'ingredient';
+
+  if (!isEditing && activeRubro !== undefined && !resolveBusinessType(activeRubro).value) {
+    fieldErrors.rubroContext = 'Selecciona un rubro conocido antes de crear el producto.';
+  }
 
   if (!String(values.name || '').trim()) fieldErrors.name = 'El nombre es obligatorio.';
   if (!isIngredient && price <= 0) fieldErrors.price = 'El precio de venta debe ser mayor que cero.';

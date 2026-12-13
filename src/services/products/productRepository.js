@@ -44,7 +44,9 @@ import {
   actorOriginFromHandle,
   assertProductInventoryMutationCurrent,
   captureProductInventoryMutation,
-  getProductInventoryMutationRequirements
+  getProductInventoryMutationRequirements,
+  PRODUCT_INVENTORY_DATA_AUTHORITY,
+  resolveProductInventoryMutationAuthority
 } from '../auth/productInventoryAuthority';
 import { classifyActorAuthorityError } from '../auth/actorAuthorityErrors';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
@@ -54,6 +56,8 @@ import { extractCalendarDate } from '../../utils/dateUtils';
 
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 const nowIso = () => new Date().toISOString();
+const isLocalDataAuthority = (handle) => handle?.dataAuthorityMode === 'local';
+const isCloudDataAuthority = (handle) => handle?.dataAuthorityMode === 'cloud';
 const isApparelProduct = (product, businessTypes) => resolveProductRubroContext(product, businessTypes)
   === CANONICAL_BUSINESS_TYPES.APPAREL;
 const hasApparelVariantAttributes = (batch) => Boolean(
@@ -139,7 +143,7 @@ const prepareApparelVariantSkus = async (prepared, mode, actorHandle) => {
   if (!changes.length) return { success: true };
 
   let cloudRecords = null;
-  if (mode.cloudEnabled && isOnline()) {
+  if (isCloudDataAuthority(actorHandle) && isOnline()) {
     try {
       cloudRecords = await loadCloudSkuRecords(mode.licenseKey, actorHandle);
     } catch (error) {
@@ -287,6 +291,7 @@ const createProductCategoryContextAssertion = (actorHandle, licenseKey) => async
     assertCapturedAuthority();
   } catch (cause) {
     if (cause?.code === 'PRODUCT_CATEGORY_RECOVERY_CONTEXT_CHANGED') throw cause;
+    if (String(cause?.code || '').startsWith('ACTOR_')) throw cause;
     const error = new Error(
       'Tu sesión o negocio cambió durante la recuperación. La categoría no se aplicó localmente; verifica su estado en Cloud antes de continuar.'
     );
@@ -382,9 +387,24 @@ const normalizeCloudFailure = (response, fallback = 'PRODUCT_CLOUD_ERROR') => {
   return { ...normalized, code, message, error: { ...normalized.error, code, message } };
 };
 
-const applyResponseAndNotify = async (response, event) => {
-  await productLocalRepository.applyCloudCatalog(response);
+const applyResponseAndNotify = async (response, event, { actorHandle, requirements, idempotencyKey } = {}) => {
+  const assertCurrent = () => assertProductInventoryMutationCurrent(actorHandle, requirements);
+  assertCurrent();
+  const applied = await productLocalRepository.applyCloudCatalog(response, {
+    actorHandle,
+    protectLocalChanges: true,
+    ...(idempotencyKey ? { acknowledgedMutationId: idempotencyKey } : {}),
+    beforeWrite: assertCurrent
+  });
+  assertCurrent();
+  if (applied.rejected?.length || applied.deferredCatalog || applied.deferredInventory) {
+    const error = new Error('Cloud confirmó el cambio, pero la proyección local requiere una conciliación segura antes de actualizar la vista.');
+    error.code = 'PRODUCT_CLOUD_PROJECTION_REVIEW_REQUIRED';
+    error.projection = applied;
+    throw error;
+  }
   notifyProductsChanged(event);
+  return applied;
 };
 
 const notifyProductMutation = ({ productId, operation, source }) => {
@@ -467,10 +487,14 @@ export const productRepository = {
   },
 
   async getCategoryProductCounts(categoryIds = []) {
-    const { cloudEnabled } = getMode();
+    const authority = resolveProductInventoryMutationAuthority();
     const counts = await productLocalRepository.getCategoryProductCounts(categoryIds);
     // IndexedDB is authoritative for Free, but never proves a current Cloud total.
-    return { source: 'local', complete: !cloudEnabled, counts };
+    return {
+      source: 'local',
+      complete: authority.dataAuthority === PRODUCT_INVENTORY_DATA_AUTHORITY.LOCAL,
+      counts
+    };
   },
 
   async listCategories(options = {}) {
@@ -489,7 +513,7 @@ export const productRepository = {
     };
     const actorHandle = captureProductInventoryMutation({ products: true });
 
-    if (!mode.cloudEnabled) {
+    if (isLocalDataAuthority(actorHandle)) {
       assertProductInventoryMutationCurrent(actorHandle, { products: true });
       return productLocalRepository.saveCategoryLocal(category, { syncStatus: PRODUCT_SYNC_STATUS.LOCAL });
     }
@@ -543,7 +567,9 @@ export const productRepository = {
         if (response?.code === 'VERSION_CONFLICT' && response.category) {
           try {
             assertProductInventoryMutationCurrent(actorHandle, { products: true });
-            await productLocalRepository.applyCloudCategory(response.category);
+            await productLocalRepository.applyCloudCategory(response.category, {
+              beforeWrite: () => assertProductInventoryMutationCurrent(actorHandle, { products: true })
+            });
           } catch (refreshError) {
             Logger.warn('[Products] No se pudo actualizar la categoría después de un conflicto de versión:', refreshError);
             failure.categoryRefreshFailed = true;
@@ -556,7 +582,7 @@ export const productRepository = {
       await applyResponseAndNotify(response, {
         operation: 'updated',
         source: 'productRepository.saveCategory'
-      });
+      }, { actorHandle, requirements: { products: true }, idempotencyKey });
       return { ...(response.category || category), success: true };
     } catch (error) {
       Logger.warn('[Products] Upsert category cloud fallo:', error);
@@ -579,6 +605,13 @@ export const productRepository = {
 
     try {
       const actorHandle = captureProductInventoryMutation({ products: true });
+      if (!isCloudDataAuthority(actorHandle)) {
+        return {
+          success: false,
+          code: 'PRODUCT_CATEGORY_RECOVERY_AUTHORITY_UNAVAILABLE',
+          message: 'No se pudo comprobar autoridad Cloud para confirmar esta categoría.'
+        };
+      }
       const assertContextCurrent = createProductCategoryContextAssertion(actorHandle, mode.licenseKey);
       await assertContextCurrent();
 
@@ -609,7 +642,7 @@ export const productRepository = {
     const mode = getMode();
     const actorHandle = captureProductInventoryMutation({ products: true });
 
-    if (!mode.cloudEnabled) {
+    if (isLocalDataAuthority(actorHandle)) {
       assertProductInventoryMutationCurrent(actorHandle, { products: true });
       return productLocalRepository.deleteCategoryLocal(categoryId);
     }
@@ -667,7 +700,7 @@ export const productRepository = {
       await applyResponseAndNotify(response, {
         operation: 'deleted',
         source: 'productRepository.deleteCategory'
-      });
+      }, { actorHandle, requirements: { products: true }, idempotencyKey });
       pullCatalogChanges(mode.licenseKey).catch(() => {});
       return { success: true, response };
     } catch (error) {
@@ -732,7 +765,7 @@ export const productRepository = {
     if (!skuValidation.success) return skuValidation;
     assertProductInventoryMutationCurrent(actorHandle, mutationRequirements);
 
-    if (!mode.cloudEnabled) {
+    if (isLocalDataAuthority(actorHandle)) {
       assertProductInventoryMutationCurrent(actorHandle, mutationRequirements);
       const result = await productLocalRepository.savePreparedProductLocal(
         prepared,
@@ -885,7 +918,7 @@ export const productRepository = {
           productIds: [prepared.productId],
           operation,
           source: 'productRepository.saveProduct'
-        });
+        }, { actorHandle, requirements: mutationRequirements, idempotencyKey });
         assertProductInventoryMutationCurrent(actorHandle, mutationRequirements);
       } catch (error) {
         Logger.warn('[Products] Nube confirmó el producto; reconciliación local pendiente:', error);
@@ -933,7 +966,7 @@ export const productRepository = {
     const mode = getMode();
     const actorHandle = captureProductInventoryMutation({ products: true, inventory: true });
 
-    if (!mode.cloudEnabled) {
+    if (isLocalDataAuthority(actorHandle)) {
       assertProductInventoryMutationCurrent(actorHandle, { products: true, inventory: true });
       const result = await productLocalRepository.deleteProductLocal(product || productId);
       if (result?.success) {
@@ -1004,7 +1037,7 @@ export const productRepository = {
         productIds: [productId],
         operation: 'deleted',
         source: 'productRepository.deleteProduct'
-      });
+      }, { actorHandle, requirements: { products: true, inventory: true }, idempotencyKey });
       return { success: true, response };
     } catch (error) {
       Logger.warn('[Products] Delete product cloud fallo:', error);
@@ -1035,7 +1068,7 @@ export const productRepository = {
 
     const operation = isActive ? 'activated' : 'deactivated';
 
-    if (!mode.cloudEnabled) {
+    if (isLocalDataAuthority(actorHandle)) {
       assertProductInventoryMutationCurrent(actorHandle, { products: true });
       const result = await productLocalRepository.toggleProductStatusLocal(product || productId, isActive);
       if (result?.success) {
@@ -1117,7 +1150,7 @@ export const productRepository = {
         productIds: [productId],
         operation,
         source: 'productRepository.toggleProductStatus'
-      });
+      }, { actorHandle, requirements: { products: true }, idempotencyKey });
       return { success: true, response };
     } catch (error) {
       Logger.warn('[Products] Toggle product cloud fallo:', error);
@@ -1176,7 +1209,7 @@ export const productRepository = {
     const skuChanged = skuKey !== normalizeSkuKey(currentBatch?.skuKey || currentBatch?.sku_key || currentBatch?.sku);
     if (isApparelVariantBatch(parent, currentBatch || batchData, mode.businessTypes) && skuKey && skuChanged && !apparelSkuAlreadyChecked) {
       let cloudRecords = null;
-      if (mode.cloudEnabled && isOnline()) {
+      if (isCloudDataAuthority(actorHandle) && isOnline()) {
         try {
           cloudRecords = await loadCloudSkuRecords(mode.licenseKey, actorHandle);
         } catch (error) {
@@ -1196,7 +1229,7 @@ export const productRepository = {
     }
     assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
 
-    if (!mode.cloudEnabled) {
+    if (isLocalDataAuthority(actorHandle)) {
       assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
       const result = await productLocalRepository.saveBatchLocal(
         batchData,
@@ -1277,7 +1310,7 @@ export const productRepository = {
         productIds: batchData.productId ? [batchData.productId] : [],
         operation: 'updated',
         source: 'productRepository.saveBatch'
-      });
+      }, { actorHandle, requirements: { inventory: true }, idempotencyKey });
       return { success: true, response };
     } catch (error) {
       Logger.warn('[Products] Upsert batch cloud fallo:', error);
@@ -1324,7 +1357,7 @@ export const productRepository = {
     }
 
     const mode = getMode();
-    if (!mode.cloudEnabled) {
+    if (isLocalDataAuthority(actorHandle)) {
       const result = await productLocalRepository.saveExpirationDateCorrectionLocal({
         batchSnapshot,
         datePatch: normalizedPatch,
@@ -1473,7 +1506,7 @@ export const productRepository = {
     const mode = getMode();
     const actorHandle = captureProductInventoryMutation({ inventory: true });
 
-    if (!mode.cloudEnabled) {
+    if (isLocalDataAuthority(actorHandle)) {
       assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
       const result = await productLocalRepository.deleteBatchLocal(
         batch || { id: batchId },
@@ -1564,7 +1597,7 @@ export const productRepository = {
         productIds: [batch?.productId || batch?.product_id].filter(Boolean),
         operation: 'updated',
         source: 'productRepository.deleteBatch'
-      });
+      }, { actorHandle, requirements: { inventory: true }, idempotencyKey });
       return { success: true, response };
     } catch (error) {
       Logger.warn('[Products] Delete batch cloud fallo:', error);

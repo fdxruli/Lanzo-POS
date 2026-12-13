@@ -33,6 +33,18 @@ beforeAll(async () => {
     Array.from({ length: 125 }, (_, index) => makeProduct(index))
   );
   await isolatedDb.table(STORES.MENU).bulkPut([
+    {
+      ...makeProduct(500),
+      id: 'same-time-Z',
+      createdAt: '2026-07-31T12:30:00.000Z',
+      categoryId: 'same-time'
+    },
+    {
+      ...makeProduct(501),
+      id: 'same-time-a',
+      createdAt: '2026-07-31T12:30:00.000Z',
+      categoryId: 'same-time'
+    },
     ...Array.from({ length: 52 }, (_, index) => ({
       ...makeProduct(300 + index),
       id: `inventory-sellable-${String(index).padStart(3, '0')}`,
@@ -43,6 +55,10 @@ beforeAll(async () => {
       id: `inventory-ingredient-${String(index).padStart(3, '0')}`,
       categoryId: 'inventory-mixed',
       productType: 'ingredient'
+    })),
+    ...Array.from({ length: 2_000 }, (_, index) => ({
+      ...makeProduct(1_000 + index),
+      id: `scale-fixture-${String(index).padStart(4, '0')}`
     }))
   ]);
 
@@ -109,5 +125,26 @@ describe('Inventory pagination against real IndexedDB collections', () => {
     expect(second.data).toHaveLength(2);
     expect(second.hasMore).toBe(false);
     expect(new Set([...first.data, ...second.data].map(({ id }) => id)).size).toBe(52);
+  });
+
+  it('keeps coincident timestamps in the IndexedDB key order across pages', async () => {
+    const page = await queryInventoryCatalogPage({ categoryId: 'same-time', pageSize: 1 });
+    const next = await queryInventoryCatalogPage({
+      categoryId: 'same-time', pageSize: 1, cursor: page.nextCursor
+    });
+
+    expect(page.data.map(({ id }) => id)).toEqual(['same-time-a']);
+    expect(next.data.map(({ id }) => id)).toEqual(['same-time-Z']);
+    expect(next.hasMore).toBe(false);
+  });
+
+  it('materializes only the requested page and lookahead from a large catalog', async () => {
+    const page = await queryInventoryCatalogPage({ pageSize: 50 });
+
+    expect(page.data).toHaveLength(50);
+    expect(page.hasMore).toBe(true);
+    expect(page.scannedRecords).toBe(51);
+    expect(page.materializedRecords).toBe(51);
+    expect(page.materializedRecords).toBeLessThan(2_207);
   });
 });

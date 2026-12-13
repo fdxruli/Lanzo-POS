@@ -1,26 +1,13 @@
 // src/hooks/useFeatureConfig.js
 import { useMemo } from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { normalizeBusinessType, normalizeBusinessTypes } from '../utils/businessType';
 import { getPlanFeaturesFromLicenseDetails, isFeatureEnabled } from '../services/sync/syncConstants';
 import { resolveCommercialTier } from '../services/license/commercialTier';
+import { getProductRubroCapabilities, resolveProductDomainRubro, resolveProductDomainRubros } from '../services/products/productDomainPolicy';
 
 /**
  * CONFIGURACIÓN CENTRAL DE REGLAS DE NEGOCIO
  */
-const RUBRO_FEATURES = {
-  // --- GRUPOS NUEVOS ---
-  'food_service': ['recipes', 'modifiers', 'waste', 'kds', 'tables', 'expiry', 'lots', 'preparation_stations'], // Restaurante: estaciones dinámicas solo PRO; FREE usa Cocina fija
-  'apparel': ['variants', 'sku', 'suppliers', 'layaway'], // Ropa: JAMÁS es a granel
-  'hardware': ['lots', 'sku', 'suppliers', 'minmax', 'wholesale', 'bulk', 'expiry'], // Ferretería: Clavos/Cables sí pueden ser granel
-
-  // --- RUBROS ORIGINALES ---
-  'abarrotes': ['bulk', 'wholesale', 'suppliers', 'minmax', 'expiry', 'lots'], // Abarrotes: Sí usa granel (jamón, frijol)
-  'farmacia': ['lots', 'expiry', 'lab_fields', 'suppliers'], // Farmacia: REMOVIDO 'bulk'. Medicamentos son unitarios.
-  'verduleria/fruteria': ['bulk', 'expiry', 'waste', 'daily_pricing', 'lots'], // Frutería: 100% Granel
-  'otro': ['bulk', 'expiry', 'lots', 'suppliers']
-};
-
 const EMPTY_ARRAY = [];
 
 // The seven other formerly tier-gated local features have no verified server
@@ -31,10 +18,7 @@ const buildFeatureFlags = (rubros, licenseDetails) => {
   const commercialFeatures = getPlanFeaturesFromLicenseDetails(licenseDetails);
 
   rubros.forEach((rubro) => {
-    const featuresForRubro = RUBRO_FEATURES[rubro];
-    if (!featuresForRubro) return;
-
-    featuresForRubro.forEach((feature) => {
+    getProductRubroCapabilities(rubro).forEach((feature) => {
       if (feature !== 'preparation_stations' ||
           (licenseDetails?.valid === true && isFeatureEnabled(commercialFeatures, feature))) {
         enabledFeatures.add(feature);
@@ -82,20 +66,15 @@ export function useFeatureConfig(specificRubro = null) {
   const licenseDetails = useAppStore((state) => state.licenseDetails);
 
   const config = useMemo(() => {
-    const companyRubros = normalizeBusinessTypes(businessTypes);
-
-    const normalizedSpecificRubro = specificRubro
-      ? normalizeBusinessType(specificRubro, null)
-      : null;
+    const companyRubros = [...new Set(resolveProductDomainRubros(businessTypes))];
+    const specificResolution = specificRubro ? resolveProductDomainRubro(specificRubro) : null;
+    const normalizedSpecificRubro = specificResolution?.value || null;
     const typesToEvaluate = specificRubro
-      ? (companyRubros.includes(normalizedSpecificRubro) ? [normalizedSpecificRubro] : [])
+      ? (normalizedSpecificRubro ? [normalizedSpecificRubro] : [])
       : companyRubros;
     const getFeaturesForRubro = (rubro) => {
-      const normalizedRubro = normalizeBusinessType(rubro, null);
-      const rubros = normalizedRubro && companyRubros.includes(normalizedRubro)
-        ? [normalizedRubro]
-        : [];
-      return buildFeatureFlags(rubros, licenseDetails);
+      const resolution = resolveProductDomainRubro(rubro);
+      return buildFeatureFlags(resolution.value ? [resolution.value] : [], licenseDetails);
     };
 
     return {

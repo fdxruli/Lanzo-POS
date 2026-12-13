@@ -10,7 +10,13 @@ import { isLocalTenantAccessError, runWithLocalTenantSyncLease } from '../tenant
 import { batchToCloudPayload, categoryToCloudPayload, productToCloudPayload } from './productMapper';
 import { productCloudRepository } from './productCloudRepository';
 import { readProductCatalog } from './productCatalogReader';
-import { actorRuntimeController } from '../auth/actorRuntimeController';
+import {
+  assertProductInventoryMutationCurrent,
+  captureProductInventoryMutation,
+  getProductInventoryMutationRequirements,
+  hasInitialProductStock,
+  PRODUCT_INVENTORY_DATA_AUTHORITY
+} from '../auth/productInventoryAuthority';
 import { productLocalRepository } from './productLocalRepository';
 import { activeIngredientRepository } from '../pharmacy/activeIngredientRepository';
 import { laboratoryRepository } from '../pharmacy/laboratoryRepository';
@@ -111,8 +117,8 @@ const readCloudCategories = async (licenseKey, actorHandle) => {
   return new Map(categories.map((row) => [row.id, row]));
 };
 
-const reconcileCategory = async ({ licenseKey, category, cloud, outbox, actorHandle }) => {
-  actorHandle.assertCurrent('products');
+const reconcileCategory = async ({ licenseKey, category, cloud, outbox, actorHandle, assertRecoveryContextCurrent }) => {
+  assertRecoveryContextCurrent();
   if (outbox || category.pendingOperationId) throw errorWithCode('PRODUCT_RECOVERY_OUTBOX_PENDING');
   if (hasExplicitTenantMismatch(category, licenseKey) || await productLocalRepository.getDeletedCategoryById(category.id)) {
     throw errorWithCode('PRODUCT_RECOVERY_CATEGORY_IDENTITY_UNVERIFIED');
@@ -128,6 +134,7 @@ const reconcileCategory = async ({ licenseKey, category, cloud, outbox, actorHan
       licenseKey, category: payload, expectedVersion: versionOf(category),
       idempotencyKey: idempotencyKeyFor(licenseKey, payload, []), actorHandle
     });
+    assertRecoveryContextCurrent();
     if (response?.success !== true) throw errorWithCode(response?.code || 'PRODUCT_RECOVERY_CATEGORY_FAILED');
     confirmed = response.category;
   }
@@ -135,9 +142,10 @@ const reconcileCategory = async ({ licenseKey, category, cloud, outbox, actorHan
     || !checkCompleteCategoryPayload(category, confirmed)) {
     throw errorWithCode('PRODUCT_RECOVERY_CATEGORY_CONFIRMATION_INVALID');
   }
-  actorHandle.assertCurrent('products');
+  assertRecoveryContextCurrent();
   await productLocalRepository.applyCloudCatalog({ category: confirmed }, {
-    recovery: { store: STORES.CATEGORIES, record: category }, actorHandle
+    recovery: { store: STORES.CATEGORIES, record: category }, actorHandle,
+    protectLocalChanges: true, beforeWrite: assertRecoveryContextCurrent
   });
 };
 
@@ -153,7 +161,7 @@ const findInventoryIssue = (productId, batches, rows, localOnlyEvents) => {
   return null;
 };
 
-const recoverProduct = async ({ licenseKey, product, categoryBlocked, validationIssues, rows, localOnlyEvents, reservedIds }) => {
+const recoverProduct = async ({ licenseKey, product, categoryBlocked, validationIssues, rows, localOnlyEvents, reservedIds, actorHandle, assertRecoveryContextCurrent }) => {
   const localBatches = await productLocalRepository.getBatchesByProductId(product.id);
   const batches = localBatches.filter((batch) => !isDeleted(batch)).sort((a, b) => a.id.localeCompare(b.id));
   const invalid = validationIssues.find((issue) =>
@@ -191,12 +199,24 @@ const recoverProduct = async ({ licenseKey, product, categoryBlocked, validation
   const productPayload = recoveryPayload(product, productToCloudPayload);
   const batchPayloads = batches.map((batch) => recoveryPayload(batch, batchToCloudPayload));
   const idempotencyKey = idempotencyKeyFor(licenseKey, productPayload, batchPayloads);
-  const response = await productCloudRepository.recoverLocalProductGroup({
-    licenseKey, product: productPayload, batches: batchPayloads, idempotencyKey
+  const mutationRequirements = getProductInventoryMutationRequirements({
+    entityType: SYNC_ENTITY_TYPES.PRODUCT,
+    operation: versionOf(product) ? SYNC_OPERATIONS.UPSERT : SYNC_OPERATIONS.CREATE,
+    payload: { product, initialBatches: batchPayloads, isNewProduct: !versionOf(product) }
   });
+  const requiresInventory = mutationRequirements.includes('inventory')
+    || hasInitialProductStock(product)
+    || batchPayloads.length > 0;
+  assertRecoveryContextCurrent({ inventory: requiresInventory });
+  const response = await productCloudRepository.recoverLocalProductGroup({
+    licenseKey, product: productPayload, batches: batchPayloads, idempotencyKey, actorHandle
+  });
+  assertRecoveryContextCurrent({ inventory: requiresInventory });
   checkGroupConfirmation({ response, product, batches, productPayload, idempotencyKey });
   await productLocalRepository.applyCloudCatalog(response, {
-    recovery: { store: STORES.MENU, record: product, batches: localBatches }
+    recovery: { store: STORES.MENU, record: product, batches: localBatches },
+    actorHandle, protectLocalChanges: true,
+    beforeWrite: () => assertRecoveryContextCurrent({ inventory: requiresInventory })
   });
 };
 
@@ -213,20 +233,38 @@ export const productLocalCatalogRecovery = {
     });
   },
 
-  async runUnsyncedCatalogRecovery({ licenseKey, canMigrateProducts = true } = {}) {
+  async runUnsyncedCatalogRecovery({ licenseKey, canMigrateProducts = true, actorHandle = null } = {}) {
     if (!licenseKey) return { skipped: true, reason: 'missing_license' };
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return { skipped: true, reason: 'offline' };
     if (!canMigrateProducts) return this.savePermissionBlockedWarning({ licenseKey });
     return runWithLocalTenantSyncLease({ license_key: licenseKey }, { reason: 'local_catalog_recovery' }, () => (
       runWithProductCatalogRecoveryLock({
         licenseKey,
-        operation: () => this.runUnsyncedCatalogRecoveryWithoutLock({ licenseKey })
+        operation: () => this.runUnsyncedCatalogRecoveryWithoutLock({ licenseKey, actorHandle })
       })
     ));
   },
 
-  async runUnsyncedCatalogRecoveryWithoutLock({ licenseKey } = {}) {
+  async runUnsyncedCatalogRecoveryWithoutLock({ licenseKey, actorHandle = null } = {}) {
+    actorHandle?.assertCurrent?.();
+    const recoveryActor = actorHandle?.dataAuthorityMode
+      ? actorHandle : captureProductInventoryMutation({ products: true });
+    if (actorHandle?.actorKey && (actorHandle.actorKey !== recoveryActor.actorKey
+      || actorHandle.generation !== recoveryActor.generation)) {
+      throw errorWithCode('PRODUCT_ACTOR_CONTEXT_STALE');
+    }
+    const assertRecoveryContextCurrent = ({ inventory = false } = {}) => {
+      assertProductInventoryMutationCurrent(recoveryActor, {
+        products: true, ...(inventory ? { inventory: true } : {})
+      });
+      if (recoveryActor.dataAuthorityMode !== PRODUCT_INVENTORY_DATA_AUTHORITY.CLOUD
+        || recoveryActor.dataAuthorityLicenseKey !== licenseKey) {
+        throw errorWithCode('PRODUCT_CLOUD_AUTHORITY_UNAVAILABLE');
+      }
+    };
+    assertRecoveryContextCurrent();
     const remapReconciliation = await laboratoryOutboxReconciliation.reconcile({ licenseKey });
+    assertRecoveryContextCurrent();
     if (remapReconciliation.diagnostics?.length) {
       Logger.warn('[Products/Recovery] Remapeos de laboratorio requieren revisión Cloud.', remapReconciliation.diagnostics);
     }
@@ -238,7 +276,9 @@ export const productLocalCatalogRecovery = {
     }
 
     try {
+      assertRecoveryContextCurrent();
       const contract = await productCloudRepository.getLocalCatalogRecoveryContract({ licenseKey });
+      assertRecoveryContextCurrent();
       if (contract?.success !== true || contract.contract_version !== 1) {
         throw errorWithCode(contract?.code || 'PRODUCT_RECOVERY_CONTRACT_UNAVAILABLE');
       }
@@ -298,13 +338,13 @@ export const productLocalCatalogRecovery = {
     const blockedActiveIngredients = new Set();
     for (const activeIngredient of catalog.activeIngredients || []) {
       const confirmed = await run(SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT, activeIngredient.id, async () => {
+        assertRecoveryContextCurrent();
         const operations = await syncOutboxService.listOperationsForEntity({
           licenseKey, entityType: SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT, entityId: activeIngredient.id
         });
         if (operations.some((row) => !isResolvedOutboxOperation(row))) {
           throw errorWithCode('PHARMACY_ACTIVE_INGREDIENT_OUTBOX_PENDING');
         }
-        const actorHandle = actorRuntimeController.capture('products');
         const idempotencyKey = generateIdempotencyKey({
           entityType: SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT,
           operation: SYNC_OPERATIONS.UPSERT,
@@ -316,16 +356,17 @@ export const productLocalCatalogRecovery = {
           activeIngredient,
           expectedVersion: versionOf(activeIngredient) || null,
           idempotencyKey,
-          actorHandle
+          actorHandle: recoveryActor
         });
+        assertRecoveryContextCurrent();
         if (response?.success !== true || response.idempotency_key !== idempotencyKey
           || !response.active_ingredient?.id || versionOf(response.active_ingredient) < 1
           || response.active_ingredient.name_key !== activeIngredient.nameKey) {
           throw errorWithCode(response?.code || 'PHARMACY_ACTIVE_INGREDIENT_RECOVERY_CONFIRMATION_INVALID');
         }
-        actorHandle.assertCurrent('products');
+        assertRecoveryContextCurrent();
         await activeIngredientRepository.applyCloudRecord(response.active_ingredient, {
-          localId: activeIngredient.id, actorHandle
+          localId: activeIngredient.id, actorHandle: recoveryActor, beforeWrite: assertRecoveryContextCurrent
         });
       });
       if (!confirmed) blockedActiveIngredients.add(activeIngredient.id);
@@ -333,13 +374,13 @@ export const productLocalCatalogRecovery = {
     const blockedLaboratories = new Set();
     for (const laboratory of catalog.laboratories || []) {
       const confirmed = await run(SYNC_ENTITY_TYPES.LABORATORY, laboratory.id, async () => {
+        assertRecoveryContextCurrent();
         const operations = await syncOutboxService.listOperationsForEntity({
           licenseKey, entityType: SYNC_ENTITY_TYPES.LABORATORY, entityId: laboratory.id
         });
         if (laboratory.pendingOperationId || operations.some(row => !isResolvedOutboxOperation(row))) {
           throw errorWithCode('PHARMACY_LABORATORY_OUTBOX_PENDING');
         }
-        const actorHandle = actorRuntimeController.capture('products');
         const expectedVersion = versionOf(laboratory) || null;
         const key = normalizeLaboratoryNameKey(laboratory.name);
         if (!key || key !== laboratory.nameKey || hasExplicitTenantMismatch(laboratory, licenseKey)) {
@@ -349,34 +390,38 @@ export const productLocalCatalogRecovery = {
           licenseKey, id: laboratory.id, name: laboratory.name, active: laboratory.isActive !== false, expectedVersion
         }));
         const response = await productCloudRepository.upsertLaboratory({
-          licenseKey, laboratory, expectedVersion, idempotencyKey, actorHandle
+          licenseKey, laboratory, expectedVersion, idempotencyKey, actorHandle: recoveryActor
         });
+        assertRecoveryContextCurrent();
         if (response?.success !== true || response.idempotency_key !== idempotencyKey
           || !response.laboratory?.id || versionOf(response.laboratory) < 1
           || response.laboratory.name_key !== key
           || (response.laboratory.is_active !== false) !== (laboratory.isActive !== false)) {
           throw errorWithCode(response?.code || 'PHARMACY_LABORATORY_RECOVERY_CONFIRMATION_INVALID');
         }
-        actorHandle.assertCurrent('products');
-        await laboratoryRepository.applyCloudRecord(response.laboratory, { localId: laboratory.id, actorHandle, expectedLocal: laboratory });
+        assertRecoveryContextCurrent();
+        await laboratoryRepository.applyCloudRecord(response.laboratory, {
+          localId: laboratory.id, actorHandle: recoveryActor, expectedLocal: laboratory,
+          beforeWrite: assertRecoveryContextCurrent
+        });
       });
       if (!confirmed) blockedLaboratories.add(laboratory.id);
     }
     let cloudCategories;
-    let categoryActor;
     for (const category of catalog.categories) {
       const confirmed = await run(SYNC_ENTITY_TYPES.CATEGORY, category.id, async () => {
+        assertRecoveryContextCurrent();
         const invalid = validationIssues.find((issue) =>
           (issue.type.startsWith('CATEGORY_') || issue.type === 'DUPLICATE_CATEGORY_NAME') && relatedTo(issue, category.id)
         );
         if (invalid) throw errorWithCode(invalid.type);
-        categoryActor ??= actorRuntimeController.capture('products');
-        cloudCategories ??= readCloudCategories(licenseKey, categoryActor);
+        cloudCategories ??= readCloudCategories(licenseKey, recoveryActor);
         const operations = await syncOutboxService.listOperationsForEntity({
           licenseKey, entityType: SYNC_ENTITY_TYPES.CATEGORY, entityId: category.id
         });
         await reconcileCategory({
-          licenseKey, category, cloud: (await cloudCategories).get(category.id), actorHandle: categoryActor,
+          licenseKey, category, cloud: (await cloudCategories).get(category.id), actorHandle: recoveryActor,
+          assertRecoveryContextCurrent,
           outbox: operations.some((row) => !isResolvedOutboxOperation(row))
         });
       });
@@ -399,13 +444,15 @@ export const productLocalCatalogRecovery = {
           throw errorWithCode('PHARMACY_ACTIVE_INGREDIENT_RECOVERY_PENDING');
         }
         const currentProduct = await productLocalRepository.getProductById(id) || product;
+        assertRecoveryContextCurrent();
         const labId = currentProduct.laboratoryId || currentProduct.laboratory_id;
         if (labId && (blockedLaboratories.has(labId) || await laboratoryRepository.hasPending([labId]))) {
           throw errorWithCode('PHARMACY_LABORATORY_RECOVERY_PENDING');
         }
         return recoverProduct({
           licenseKey, product: currentProduct, categoryBlocked: blockedCategories.has(product.categoryId),
-          validationIssues, rows, localOnlyEvents, reservedIds
+          validationIssues, rows, localOnlyEvents, reservedIds,
+          actorHandle: recoveryActor, assertRecoveryContextCurrent
         });
       });
     }

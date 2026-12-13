@@ -7,6 +7,16 @@ import { useAppStore } from '../../../store/useAppStore';
 import { addInventoryEntry, assertNoPendingGeneralPharmacyStock, markInventoryEntrySynced } from '../inventoryEntryService';
 import { notifyProductsChanged } from '../../products/productEvents';
 vi.mock('../../products/productEvents', () => ({ notifyProductsChanged: vi.fn() }));
+vi.mock('../../db/tenantRuntimeRouter', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    getTenantRuntimeReadiness: () => {
+      const runtime = actual.getActiveTenantRuntime();
+      return runtime ? { ready: true, runtime } : { ready: false, runtime: null };
+    }
+  };
+});
 vi.mock('../../auth/actorRuntimeController', () => ({
   ACTOR_RUNTIME_STATUS: {
     LOCKED: 'locked', AUTHENTICATING: 'authenticating', HANDOFF_CHECK: 'handoff_check', GRANTED: 'granted'
@@ -43,6 +53,13 @@ const product = (overrides = {}) => ({
 describe('inventoryEntryService', () => {
   beforeEach(async () => {
     await openTestTenantRuntime();
+    useAppStore.setState({
+      appStatus: 'ready',
+      licenseDetails: {
+        license_key: 'LANZO-PRO-INVENTORY-TEST', valid: true, plan_code: 'pro',
+        features: { cloud_pos_sync: true, cloud_products_sync: true }
+      }
+    });
   });
 
   afterEach(() => {
@@ -59,6 +76,23 @@ describe('inventoryEntryService', () => {
     expect((await db.table(STORES.MENU).get('product-1')).stock).toBe(15);
     expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(1);
     expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(1);
+  });
+
+  it('keeps an authorized Cloud inventory receipt pending while offline', async () => {
+    vi.stubGlobal('navigator', { onLine: false });
+    try {
+      await db.table(STORES.MENU).put(product());
+      const result = await addInventoryEntry({
+        operationId: 'entry-cloud-offline', productId: 'product-1', quantity: 2, baseQuantity: 2
+      });
+
+      expect(result).toMatchObject({ success: true, pending: true, newStock: 12 });
+      expect(await db.table(STORES.INVENTORY_EVENTS).get('inventory-entry:entry-cloud-offline'))
+        .toMatchObject({ syncDisposition: 'actor_bound', synced: false });
+      expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('rejects a reused operation id with a different payload', async () => {
@@ -132,7 +166,16 @@ const pharmacyEntry = ({ operationId, batchId = null, quantity, invoice, manufac
 });
 
 describe('pharmacy stage 2 - local reception', () => {
-  beforeEach(async () => { await openTestTenantRuntime(); });
+  beforeEach(async () => {
+    await openTestTenantRuntime();
+    useAppStore.setState({
+      appStatus: 'ready', currentDeviceRole: 'admin', currentAdminUser: null, currentStaffUser: null,
+      licenseDetails: {
+        license_key: 'LANZO-FREE-PHARMACY-TEST', valid: true, plan_code: 'free_trial', max_devices: 1,
+        device_role: 'admin', features: { cloud_pos_sync: false, cloud_products_sync: false, staff_roles: false }
+      }
+    });
+  });
   afterEach(() => { closeTestTenantRuntime(); });
 
   it('stores separate documentary evidence for two receipts of the same lot and no duplicate on retry', async () => {
@@ -158,10 +201,9 @@ describe('pharmacy stage 2 - local reception', () => {
     expect(events).toHaveLength(2);
     expect(events.map((item) => item.metadata.pharmacyReceipt.documentReference).sort())
       .toEqual(['FAC-QA-001', 'FAC-QA-002']);
-    expect(events.every((item) => item.supplier === 'Distribuidora QA' && item.originActor)).toBe(true);
-    expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(2);
-    const outbox = await db.table(POS_SYNC_STORES.OUTBOX).toArray();
-    expect(outbox.map((item) => JSON.stringify(item)).join(' ')).toContain('FAC-QA-002');
+    expect(events.every((item) => item.supplier === 'Distribuidora QA'
+      && item.syncDisposition === 'local_only' && item.synced)).toBe(true);
+    expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(0);
   });
 
   it('receives into an unarchived medical identity that currently has zero stock', async () => {
@@ -312,6 +354,8 @@ describe('pharmacy stage 2 - local reception', () => {
 describe('pharmacy Cloud receipt authority', () => {
   const licenseDetails = {
     license_key: 'test-cloud-pharmacy',
+    valid: true,
+    plan_code: 'pro',
     features: { cloud_pos_sync: true, cloud_products_sync: true }
   };
   let previousLicenseDetails;
@@ -320,7 +364,7 @@ describe('pharmacy Cloud receipt authority', () => {
     await openTestTenantRuntime();
     vi.mocked(notifyProductsChanged).mockClear();
     previousLicenseDetails = useAppStore.getState().licenseDetails;
-    useAppStore.setState({ licenseDetails });
+    useAppStore.setState({ appStatus: 'ready', licenseDetails });
     await db.table(STORES.MENU).put(medicine({
       syncStatus: 'synced', serverVersion: 1,
       lastSyncedAt: '2026-11-19T12:00:00.000Z', pendingOperationId: null

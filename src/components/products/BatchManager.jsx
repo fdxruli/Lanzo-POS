@@ -9,7 +9,8 @@ import BatchFormModal from './batch/BatchFormModal';
 import { useBatchManagerController } from './batch/hooks/useBatchManagerController';
 import {
   resolveBatchRubroGroup,
-  resolveFeatureRubroContext
+  resolveFeatureRubroContext,
+  UNKNOWN_PRODUCT_RUBRO
 } from './batch/utils/resolveBatchRubroGroup';
 import './BatchManager.css';
 
@@ -31,7 +32,8 @@ export default function BatchManager({ selectedProductId, onProductSelect }) {
   const selectedProduct = controller.selectedProduct;
   const { updateSearchTerm, setShowSuggestions } = controller;
 
-  const specificRubro = resolveFeatureRubroContext(selectedProduct?.rubroContext);
+  const resolvedProductRubro = resolveFeatureRubroContext(selectedProduct?.rubroContext);
+  const specificRubro = resolvedProductRubro || UNKNOWN_PRODUCT_RUBRO;
   const rubroGroup = resolveBatchRubroGroup(selectedProduct?.rubroContext);
   const features = useFeatureConfig(specificRubro);
   const clearSelection = useCallback(() => {

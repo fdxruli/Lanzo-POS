@@ -49,6 +49,7 @@ describe('productLocalRepository.prepareProduct', () => {
     const prepared = await productLocalRepository.prepareProduct({
       id: '1782274601471',
       name: 'Volt',
+      rubroContext: 'abarrotes',
       price: 20,
       cost: 10,
       stock: 2,
@@ -76,6 +77,7 @@ describe('productLocalRepository.prepareProduct', () => {
     const prepared = await productLocalRepository.prepareProduct({
       id: 'none-product',
       name: 'Sin caducidad',
+      rubroContext: 'abarrotes',
       price: 20,
       cost: 10,
       stock: 2,
@@ -96,11 +98,44 @@ describe('productLocalRepository.prepareProduct', () => {
   it('preserves the default supplier in the initial batch traceability', async () => {
     const { productLocalRepository } = await import('../productLocalRepository');
     const prepared = await productLocalRepository.prepareProduct({
-      id: 'supplier-product', name: 'Arroz', price: 20, cost: 10, stock: 4,
+      id: 'supplier-product', name: 'Arroz', rubroContext: 'abarrotes', price: 20, cost: 10, stock: 4,
       trackStock: true, expirationMode: 'NONE', supplier: 'Distribuidora Centro'
     });
 
     expect(prepared.batches[0].supplier).toBe('Distribuidora Centro');
+  });
+
+  it('requires an explicit rubric for a new product and blocks persisted rubric changes', async () => {
+    const { productLocalRepository } = await import('../productLocalRepository');
+    await expect(productLocalRepository.prepareProduct({ id: 'missing-rubro', name: 'Nuevo' }))
+      .rejects.toMatchObject({ code: 'PRODUCT_RUBRO_REQUIRED' });
+    const existing = {
+      id: 'persisted-shirt', name: 'Camisa', createdAt: '2026-01-01T00:00:00.000Z',
+      rubroContext: 'apparel', metadata: { supplier: 'Proveedor histórico' },
+      quickVariants: [{ id: 'old-partial', talla: 'M' }]
+    };
+    await expect(productLocalRepository.prepareProduct({
+      ...existing, rubroContext: 'hardware', name: 'Camisa actualizada'
+    }, existing)).rejects.toMatchObject({ code: 'PRODUCT_RUBRO_CHANGE_REQUIRES_REVIEW' });
+  });
+
+  it('preserves a legacy rubric and historical fields when an ordinary edit omits rubric context', async () => {
+    const { productLocalRepository } = await import('../productLocalRepository');
+    const existing = {
+      id: 'legacy-product', name: 'Producto antiguo', createdAt: '2025-01-01T00:00:00.000Z',
+      metadata: { legacy_domain_field: { retained: true } },
+      recipe: [{ ingredientId: 'legacy-ingredient', quantity: 2 }],
+      batchManagement: { enabled: true }, rubroContext: 'General'
+    };
+    const prepared = await productLocalRepository.prepareProduct({
+      id: existing.id, name: 'Nombre corregido'
+    }, existing);
+
+    expect(prepared.product).toMatchObject({
+      rubroContext: 'otro', metadata: { legacy_domain_field: { retained: true } },
+      recipe: [{ ingredientId: 'legacy-ingredient', quantity: 2 }],
+      batchManagement: { enabled: true }
+    });
   });
 
   it('lists all local batches for the selected product', async () => {

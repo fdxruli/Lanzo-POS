@@ -463,12 +463,22 @@ export const useInventoryCatalogStore = create((set, get) => ({
     const readEpoch = stateAtStart.catalogReadEpoch + 1;
     const readRuntime = runtimeKey(captureRuntimeReadiness().runtime);
     const readActorGeneration = actorRuntimeController.getState().generation;
+    const assertReadContextCurrent = () => {
+      const readiness = captureRuntimeReadiness();
+      if (!readiness.ready || (readRuntime && readRuntime !== runtimeKey(readiness.runtime))
+        || readActorGeneration !== actorRuntimeController.getState().generation) {
+        throw Object.assign(new Error('TENANT_RUNTIME_STALE_HANDLE'), { code: 'TENANT_RUNTIME_STALE_HANDLE' });
+      }
+    };
     set({ catalogReadEpoch: readEpoch });
     const view = currentView(stateAtStart);
     const requestVersion = stateAtStart.requestVersion;
 
     try {
-      const product = await queryInventoryCatalogProductById(productId, view);
+      const product = await queryInventoryCatalogProductById(productId, {
+        ...view, assertCurrent: assertReadContextCurrent
+      });
+      assertReadContextCurrent();
       if (productReconciliationVersions.get(productId) !== version) return false;
       if (get().requestVersion !== requestVersion || !isSameView(get(), view)) return false;
       if ((readRuntime && readRuntime !== runtimeKey(captureRuntimeReadiness().runtime))

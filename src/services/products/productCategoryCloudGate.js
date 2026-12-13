@@ -112,9 +112,15 @@ const requireCurrentCategoryContext = async (assertContextCurrent) => {
   await assertContextCurrent();
 };
 
-const applyConfirmedRecoveryCategory = async (category, assertContextCurrent) => {
+const applyConfirmedRecoveryCategory = async (category, assertContextCurrent, {
+  localCategory = null, acknowledgedMutationId = null, acknowledgedOutbox = null
+} = {}) => {
   await requireCurrentCategoryContext(assertContextCurrent);
   await productLocalRepository.applyCloudCategory(category, {
+    protectLocalChanges: true,
+    ...(localCategory ? { recoveryCategory: localCategory } : {}),
+    ...(acknowledgedMutationId ? { acknowledgedMutationId } : {}),
+    ...(acknowledgedOutbox ? { acknowledgedOutbox } : {}),
     beforeWrite: () => requireCurrentCategoryContext(assertContextCurrent)
   });
   return category;
@@ -206,10 +212,21 @@ const syncPendingCategory = async ({ licenseKey, categoryId, actorHandle, assert
   }
 
   // Keep the outbox receipt and local category projection bound to the actor
-  // and tenant that authorized the pending operation.
+  // and tenant that authorized the pending operation. The repository commits
+  // both changes in one IndexedDB transaction so a failed projection cannot
+  // make a still-pending mutation disappear.
   await requireCurrentCategoryContext(assertContextCurrent);
-  await syncOutboxService.markSynced(operation.id || operation.idempotencyKey, response, { licenseKey });
-  return applyConfirmedRecoveryCategory(savedCategory, assertContextCurrent);
+  return applyConfirmedRecoveryCategory(savedCategory, assertContextCurrent, {
+    acknowledgedMutationId: operation.idempotencyKey || operation.id,
+    acknowledgedOutbox: {
+      id: operation.id || operation.idempotencyKey,
+      idempotencyKey: operation.idempotencyKey || operation.id,
+      licenseKey,
+      entityType: SYNC_ENTITY_TYPES.CATEGORY,
+      entityId: categoryId,
+      result: response
+    }
+  });
 };
 
 const recoveryIdempotencyKey = (categoryId) => (
@@ -278,7 +295,7 @@ export const recoverLocalCategoryInCloud = async ({
     categoryName: localCategory.name, actorHandle, assertContextCurrent
   });
   if (existingCloudCategory) {
-    return applyConfirmedRecoveryCategory(existingCloudCategory, assertContextCurrent);
+    return applyConfirmedRecoveryCategory(existingCloudCategory, assertContextCurrent, { localCategory });
   }
 
   const payload = categoryToCloudPayload(localCategory);
@@ -307,7 +324,7 @@ export const recoverLocalCategoryInCloud = async ({
       categoryName: localCategory.name, actorHandle, assertContextCurrent
     });
     if (confirmedAfterTimeout) {
-      return applyConfirmedRecoveryCategory(confirmedAfterTimeout, assertContextCurrent);
+      return applyConfirmedRecoveryCategory(confirmedAfterTimeout, assertContextCurrent, { localCategory });
     }
 
     // A read confirmed the ID is still absent. Retry once with the same key;
@@ -330,7 +347,7 @@ export const recoverLocalCategoryInCloud = async ({
         categoryName: localCategory.name, actorHandle, assertContextCurrent
       });
       if (confirmedAfterRetryTimeout) {
-        return applyConfirmedRecoveryCategory(confirmedAfterRetryTimeout, assertContextCurrent);
+        return applyConfirmedRecoveryCategory(confirmedAfterRetryTimeout, assertContextCurrent, { localCategory });
       }
       throw retryError;
     }
@@ -349,7 +366,7 @@ export const recoverLocalCategoryInCloud = async ({
     );
   }
 
-  return applyConfirmedRecoveryCategory(savedCategory, assertContextCurrent);
+  return applyConfirmedRecoveryCategory(savedCategory, assertContextCurrent, { localCategory });
 };
 
 export const ensureCloudProductCategory = async ({

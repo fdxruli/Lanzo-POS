@@ -1,6 +1,8 @@
 import Logger from '../Logger';
 import { syncMetaService } from '../sync/syncMetaService';
-import { SYNC_LIMITS } from '../sync/syncConstants';
+import { getLicenseKeyFromDetails, SYNC_LIMITS } from '../sync/syncConstants';
+import { useAppStore } from '../../store/useAppStore';
+import { assertProductInventoryMutationCurrent, captureProductInventoryMutation } from '../auth/productInventoryAuthority';
 import { productCloudRepository } from './productCloudRepository';
 import { productLocalRepository } from './productLocalRepository';
 import { productLocalCatalogRecovery } from './productLocalCatalogRecovery';
@@ -27,14 +29,37 @@ export const productMigrationService = {
   async pullFullSnapshot({ licenseKey, actorHandle = null, snapshotProtocol: negotiatedProtocol = null } = {}) {
     if (!licenseKey) return { skipped: true, reason: 'missing_license' };
 
+    const authorityHandle = actorHandle?.dataAuthorityMode
+      ? actorHandle : captureProductInventoryMutation({});
+    if (actorHandle?.actorKey && authorityHandle.actorKey !== actorHandle.actorKey) {
+      throw createProductCatalogSyncError('El actor cambió antes de aplicar el snapshot.', {
+        code: 'ACTOR_CONTEXT_STALE', phase: 'snapshot_context_capture', licenseKey
+      });
+    }
+    if (authorityHandle.dataAuthorityMode !== 'cloud'
+      || authorityHandle.dataAuthorityLicenseKey !== licenseKey) {
+      throw createProductCatalogSyncError('No se pudo comprobar autoridad Cloud para el snapshot.', {
+        code: 'PRODUCT_CLOUD_AUTHORITY_UNAVAILABLE', phase: 'snapshot_context_capture', licenseKey
+      });
+    }
+    const assertSnapshotContextCurrent = () => {
+      assertProductInventoryMutationCurrent(authorityHandle);
+      actorHandle?.assertCurrent?.();
+      if (getLicenseKeyFromDetails(useAppStore.getState()?.licenseDetails) !== licenseKey) {
+        throw createProductCatalogSyncError('El negocio cambió durante el snapshot.', {
+          code: 'PRODUCT_CATALOG_TENANT_CHANGED', phase: 'snapshot_context_revalidation', licenseKey
+        });
+      }
+    };
+
     let applied = 0;
     let rejected = [];
     let deferredCatalog = 0;
 
-    actorHandle?.assertCurrent?.();
+    assertSnapshotContextCurrent();
     const snapshotProtocol = negotiatedProtocol
-      || await productCloudRepository.negotiateSnapshotProtocol({ licenseKey, actorHandle });
-    actorHandle?.assertCurrent?.();
+      || await productCloudRepository.negotiateSnapshotProtocol({ licenseKey, actorHandle: authorityHandle });
+    assertSnapshotContextCurrent();
     requireCloudSnapshotContract(snapshotProtocol);
 
     if (snapshotProtocol.supported) {
@@ -43,13 +68,13 @@ export const productMigrationService = {
         licenseKey,
         streamKey: 'product_catalog',
         scope: { entities: ['category', 'active_ingredient', ...(f02 ? ['laboratory'] : []), 'product', 'product_batch'], includeDeleted: true },
-        actorHandle
+        actorHandle: authorityHandle
       });
       const snapshot = await durableSnapshotService.runConsistentSnapshot({
         licenseKey,
         streamKey: 'product_catalog',
         contextId,
-        actorHandle,
+        actorHandle: authorityHandle,
         cursorKey: f02 ? PRODUCT_CATALOG_LABORATORY_LAST_SEQ_KEY : PRODUCT_CATALOG_LAST_SEQ_KEY,
         fetchPage: ({ referenceChangeSeq, pageCursor }) => productCloudRepository.pullCatalogSnapshot({
           licenseKey,
@@ -57,13 +82,16 @@ export const productMigrationService = {
           snapshotProtocol,
           snapshotReferenceChangeSeq: referenceChangeSeq,
           pageCursor,
-          actorHandle
+          actorHandle: authorityHandle
         }),
         applyPage: async (response) => {
+          assertSnapshotContextCurrent();
           const counts = await productLocalRepository.applyCloudCatalog(response, {
             protectLocalChanges: true,
-            ...(actorHandle ? { actorHandle } : {})
+            actorHandle: authorityHandle,
+            beforeWrite: assertSnapshotContextCurrent
           });
+          assertSnapshotContextCurrent();
           rejected = rejected.concat(counts.rejected || []);
           deferredCatalog += counts.deferredCatalog || 0;
           if (counts.deferredInventory > 0) {
@@ -97,7 +125,7 @@ export const productMigrationService = {
         }
       });
 
-      actorHandle?.assertCurrent?.();
+      assertSnapshotContextCurrent();
       if (f02 && snapshot?.success === true && !await syncMetaService.setMeta(PRODUCTS_LABORATORY_LAST_SNAPSHOT_AT_META_KEY, nowIso(), { licenseKey })) {
         throw new Error('POS_SYNC_SNAPSHOT_CHECKPOINT_FAILED');
       }
@@ -118,22 +146,27 @@ export const productMigrationService = {
       let hasMore = true;
 
       while (hasMore) {
+        assertSnapshotContextCurrent();
         const response = await productCloudRepository.pullCatalogSnapshot({
           licenseKey,
           entityType,
           offset,
           limit: SYNC_LIMITS.DEFAULT_PULL_LIMIT,
-          includeDeleted: true
+          includeDeleted: true,
+          actorHandle: authorityHandle
         });
 
         if (response?.success === false) {
           throw new Error(response.message || response.code || 'PRODUCT_SNAPSHOT_FAILED');
         }
 
+        assertSnapshotContextCurrent();
         const counts = await productLocalRepository.applyCloudCatalog(response, {
           protectLocalChanges: true,
-          ...(actorHandle ? { actorHandle } : {})
+          actorHandle: authorityHandle,
+          beforeWrite: assertSnapshotContextCurrent
         });
+        assertSnapshotContextCurrent();
         deferredCatalog += counts.deferredCatalog || 0;
         if (counts.deferredInventory > 0) {
           throw createProductCatalogSyncError('Recepción farmacéutica local pendiente: no avanzar cursor ni sobrescribir existencias.', {

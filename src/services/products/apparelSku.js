@@ -1,4 +1,4 @@
-import { CANONICAL_BUSINESS_TYPES, normalizeBusinessType, normalizeBusinessTypes } from '../../utils/businessType';
+import { normalizeBusinessTypes, resolveBusinessType } from '../../utils/businessType';
 
 const toSkuPart = (value, maxLength) => String(value ?? '')
   .normalize('NFD')
@@ -29,7 +29,9 @@ export const resolveProductRubroContext = (product = {}, businessTypes = null) =
     ?? product.metadata?.rubroContext;
 
   if (String(persistedRubro ?? '').trim()) {
-    return normalizeBusinessType(persistedRubro, CANONICAL_BUSINESS_TYPES.OTRO);
+    const resolution = resolveBusinessType(persistedRubro);
+    if (resolution.status === 'unknown') return null;
+    return resolution.value;
   }
 
   const businessRubros = normalizeBusinessTypes(businessTypes, null).filter(Boolean);

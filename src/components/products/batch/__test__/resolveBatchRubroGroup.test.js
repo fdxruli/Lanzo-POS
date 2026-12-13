@@ -15,9 +15,11 @@ describe('resolveFeatureRubroContext', () => {
     expect(resolveFeatureRubroContext('verduleria')).toBe('verduleria/fruteria');
   });
 
-  it('usa otro cuando no existe rubro', () => {
-    expect(resolveFeatureRubroContext(null)).toBe('otro');
-    expect(resolveFeatureRubroContext('desconocido')).toBe('otro');
+  it('distingue General explícito de un rubro ausente o desconocido', () => {
+    expect(resolveFeatureRubroContext('General')).toBe('otro');
+    expect(resolveFeatureRubroContext('otro')).toBe('otro');
+    expect(resolveFeatureRubroContext(null)).toBeNull();
+    expect(resolveFeatureRubroContext('desconocido')).toBeNull();
   });
 });
 
@@ -31,8 +33,20 @@ describe('resolveBatchRubroGroup', () => {
     expect(resolveBatchRubroGroup('verduleria/fruteria')).toBe('fruteria');
   });
 
-  it('resuelve grupo retail por default', () => {
+  it('resuelve grupo retail y conserva unknown si no hay evidencia del rubro', () => {
     expect(resolveBatchRubroGroup('apparel')).toBe('retail');
-    expect(resolveBatchRubroGroup(undefined)).toBe('retail');
+    expect(resolveBatchRubroGroup('General')).toBe('retail');
+    expect(resolveBatchRubroGroup(undefined)).toBe('unknown');
+    expect(resolveBatchRubroGroup('desconocido')).toBe('unknown');
+  });
+
+  it('maps every canonical rubric to its shared batch group', () => {
+    expect(resolveBatchRubroGroup('abarrotes')).toBe('retail');
+    expect(resolveBatchRubroGroup('farmacia')).toBe('pharmacy');
+    expect(resolveBatchRubroGroup('restaurante')).toBe('restaurant');
+    expect(resolveBatchRubroGroup('ferreteria')).toBe('retail');
+    expect(resolveBatchRubroGroup('ropa y calzado')).toBe('retail');
+    expect(resolveBatchRubroGroup('verduleria')).toBe('fruteria');
+    expect(resolveBatchRubroGroup('otro')).toBe('retail');
   });
 });

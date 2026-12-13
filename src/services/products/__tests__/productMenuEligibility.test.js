@@ -46,6 +46,30 @@ describe('productMenuEligibility', () => {
     expect(isExpiredForPosMenu(product, batches, now)).toBe(true);
   });
 
+  it('uses a valid direct product expiry only when the product is not batch managed', () => {
+    const product = {
+      id: 'direct-expiry', trackStock: true, stock: 4,
+      expirationMode: 'STRICT', expiryDate: '2026-06-29'
+    };
+    expect(isExpiredForPosMenu(product, [
+      { id: 'unrelated-lot', productId: product.id, stock: 4, isActive: true, expiryDate: '2026-07-10' }
+    ], now)).toBe(true);
+  });
+
+  it('does not let a stale direct expiry override current lots when batch management is enabled', () => {
+    const product = {
+      id: 'lot-authority', trackStock: true, stock: 4,
+      expirationMode: 'STRICT', expiryDate: '2026-06-29', batchManagement: { enabled: true }
+    };
+    const batches = [
+      { id: 'old', productId: product.id, stock: 2, isActive: true, expiryDate: '2026-06-29' },
+      { id: 'current', productId: product.id, stock: 2, isActive: true, expiryDate: '2026-07-10' }
+    ];
+    expect(getPosMenuExpirationState(product, batches, now)).toMatchObject({
+      expired: false, regularizationRequired: false, noCurrentBatch: false
+    });
+  });
+
   it('marca como regularizacion un producto STRICT con stock padre pero sin lotes disponibles', () => {
     const product = {
       id: 'strict-without-batches',

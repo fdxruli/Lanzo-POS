@@ -1,43 +1,25 @@
-/**
- * @typedef {'restaurant' | 'pharmacy' | 'fruteria' | 'retail'} BatchRubroGroup
- */
+import {
+  resolveProductBatchGroup,
+  resolveProductDomainRubro,
+  UNKNOWN_PRODUCT_RUBRO
+} from '../../../../services/products/productDomainPolicy';
 
-const FEATURE_RUBRO_MAP = {
-  food_service: 'food_service',
-  restaurante: 'food_service',
-  cafeteria: 'food_service',
-  farmacia: 'farmacia',
-  consultorio: 'farmacia',
-  'verduleria/fruteria': 'verduleria/fruteria',
-  verduleria: 'verduleria/fruteria',
-  fruteria: 'verduleria/fruteria',
-  abarrotes: 'abarrotes',
-  apparel: 'apparel',
-  hardware: 'hardware',
-  papeleria: 'otro',
-  otro: 'otro'
-};
+/** A truthy value that makes useFeatureConfig return no business-rubro union. */
+export { UNKNOWN_PRODUCT_RUBRO };
 
 /**
- * Normaliza rubro para solicitar features por producto sin mezclar rubros.
- * @param {string | null | undefined} rubroContext
- * @returns {string}
+ * Resolve an individual product's credited rubric for feature lookup.
+ * Missing and unknown values stay unresolved; only an explicit General alias
+ * selects the General capability set.
  */
 export function resolveFeatureRubroContext(rubroContext) {
-  if (!rubroContext) return 'otro';
-  const normalized = String(rubroContext).trim().toLowerCase();
-  return FEATURE_RUBRO_MAP[normalized] || 'otro';
+  const resolution = resolveProductDomainRubro(rubroContext);
+  return resolution.status === 'known' || resolution.status === 'explicit_other'
+    ? resolution.value
+    : null;
 }
 
-/**
- * @param {string | null | undefined} rubroContext
- * @returns {BatchRubroGroup}
- */
+/** Map canonical rubros to the batch form's presentation and unit adapters. */
 export function resolveBatchRubroGroup(rubroContext) {
-  const featureRubro = resolveFeatureRubroContext(rubroContext);
-
-  if (featureRubro === 'food_service') return 'restaurant';
-  if (featureRubro === 'farmacia') return 'pharmacy';
-  if (featureRubro === 'verduleria/fruteria') return 'fruteria';
-  return 'retail';
+  return resolveProductBatchGroup(rubroContext);
 }

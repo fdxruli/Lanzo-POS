@@ -172,9 +172,13 @@ export const addInventoryEntry = async ({
 
   if (!productId) throw domainError('PRODUCT_NOT_FOUND');
   const actorHandle = captureProductInventoryMutation({ inventory: true });
-  const localOnly = isLegacyLocalOwnerProductInventoryAuthority(actorHandle);
+  const localOnly = actorHandle.dataAuthorityMode === 'local';
+  if (resolvedLicenseKey !== actorHandle.dataAuthorityLicenseKey) {
+    throw domainError('INVENTORY_ENTRY_TENANT_MISMATCH');
+  }
   assertInventoryMutationCurrent(actorHandle);
   if (!db.isOpen()) await db.open();
+  assertInventoryMutationCurrent(actorHandle);
 
   let notifyLocalProjection = false;
   const committedResult = await db.transaction('rw', [
@@ -425,7 +429,8 @@ export const addInventoryEntry = async ({
       laboratoryIdSnapshot: laboratoryId,
       laboratoryNameSnapshot,
       laboratorySnapshotSource,
-      originActor: localOnly ? null : actorOriginFromHandle(actorHandle),
+      originActor: isLegacyLocalOwnerProductInventoryAuthority(actorHandle)
+        ? null : actorOriginFromHandle(actorHandle),
       requestHash,
       synced: localOnly,
       syncedAt: localOnly ? timestamp : null,
@@ -540,13 +545,15 @@ export const markCloudPharmacyReceiptRejected = async (operationId, code) => {
   });
 };
 
-export const markInventoryEntrySynced = async (operationId, response = null) => {
+export const markInventoryEntrySynced = async (operationId, response = null, { beforeWrite = null } = {}) => {
   if (!operationId || !db.isOpen()) return;
   const eventId = `inventory-entry:${operationId}`;
+  if (typeof beforeWrite === 'function') await beforeWrite();
   await db.table(STORES.INVENTORY_EVENTS).update(eventId, {
     synced: true, syncedAt: nowIso(), cloudResult: response,
     ...(response?.receipt_outcome === 'rejected' ? { rejectionCode: 'PHARMACY_LEGACY_RECEIPT_REJECTED' } : {})
   });
+  if (typeof beforeWrite === 'function') await beforeWrite();
 };
 
 export const inventoryEntryErrors = Object.freeze({

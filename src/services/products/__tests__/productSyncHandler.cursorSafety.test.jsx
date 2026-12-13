@@ -85,12 +85,13 @@ const grantProductActor = (sessionId = 'product-cursor-session') => {
     permissions: ['products'],
     authorizationExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString()
   });
+  useAppStore.setState({ appStatus: 'ready' });
 };
 
 describe('product sync read cursor safety', () => {
   beforeEach(async () => {
     await openTestTenantRuntime();
-    useAppStore.setState({ licenseDetails: {
+    useAppStore.setState({ appStatus: 'ready', licenseDetails: {
       license_key: TEST_LICENSE_KEY,
       plan_code: 'pro',
       valid: true,
@@ -102,6 +103,7 @@ describe('product sync read cursor safety', () => {
     mocks.cloud.pullCatalogChanges.mockResolvedValue({
       success: true, categories: [], products: [], batches: [], latest_change_seq: 0, has_more: false
     });
+    grantProductActor();
     mocks.cloud.upsertProduct.mockImplementation(async ({ product }) => ({
       success: true,
       product: cloudProduct(product.id, product.name),

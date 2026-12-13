@@ -20,6 +20,37 @@ describe('Product Form V2 defaults', () => {
     expect(getProductFormDefaults({ activeRubro: 'food_service' }).trackStock).toBe(false);
   });
 
+  it('keeps new products without an identified rubric unclassified', () => {
+    const defaults = getProductFormDefaults({ activeRubro: 'future-business-kind' });
+    expect(defaults.rubroContext).toBeNull();
+    expect(validateProductForm(base(), { activeRubro: null }).fieldErrors.rubroContext).toMatch(/rubro conocido/i);
+    expect(validateProductForm(base(), { activeRubro: 'future-business-kind' }).fieldErrors.rubroContext).toMatch(/rubro conocido/i);
+  });
+
+  it('preserves structured inventory history while editing an unclassified product', () => {
+    const productToEdit = {
+      id: 'legacy-unclassified', name: 'Producto histórico', rubroContext: 'legacy-rubro',
+      stock: 8, committedStock: 2, trackStock: true, saleType: 'bulk', unit: 'kg',
+      expirationMode: 'STRICT', expiryDate: '2027-12-31', manufacturerBatchId: 'LOT-HISTORY',
+      recipe: [{ ingredientId: 'ingredient-1', quantity: 2 }], modifiers: [{ id: 'modifier-1' }],
+      hasVariants: true, quickVariants: [{ talla: 'M', color: 'Azul', stock: 8 }],
+      metadata: { rubro_context: 'legacy-rubro', pharmacy: { kind: 'medicine', fraction: 'IV' } }
+    };
+    const defaults = getProductFormDefaults({ activeRubro: 'legacy-rubro', productToEdit });
+    const payload = buildProductFormPayload({ ...base(), ...defaults, name: 'Nombre corregido' }, {
+      activeRubro: null, productToEdit
+    });
+
+    expect(payload).toMatchObject({
+      name: 'Nombre corregido', rubroContext: 'legacy-rubro', stock: 8, committedStock: 2,
+      trackStock: true, saleType: 'bulk', unit: 'kg', expirationMode: 'STRICT',
+      expiryDate: '2027-12-31', manufacturerBatchId: 'LOT-HISTORY',
+      recipe: productToEdit.recipe, modifiers: productToEdit.modifiers,
+      hasVariants: true, quickVariants: productToEdit.quickVariants,
+      metadata: { pharmacy: { kind: 'medicine', fraction: 'IV' } }
+    });
+  });
+
   it('hydrates canonical and legacy grocery sale units without turning bulk into pieces', () => {
     expect(getProductFormDefaults({ activeRubro: 'abarrotes', productToEdit: { saleType: 'bulk', bulkData: { sale: { unit: 'kg' } } } })).toMatchObject({ saleMode: 'bulk', saleType: 'bulk', unit: 'kg' });
     expect(getProductFormDefaults({ activeRubro: 'abarrotes', productToEdit: { saleType: 'bulk', unit: 'kilo' } }).unit).toBe('kg');

@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   recover: vi.fn(), contract: vi.fn(), snapshot: vi.fn(), category: vi.fn(), negotiateSnapshotProtocol: vi.fn(),
   getMeta: vi.fn(), setMeta: vi.fn(), advanceMeta: vi.fn(),
   tenantLease: vi.fn(), readInventory: vi.fn(), saveConflict: vi.fn(),
-  listLaboratoryRemapConflicts: vi.fn()
+  listLaboratoryRemapConflicts: vi.fn(), dataAuthority: 'cloud'
 }));
 
 vi.mock('../../db/dexie', async () => {
@@ -47,7 +47,9 @@ vi.mock('../../database', async () => {
 });
 vi.mock('../../db/general', () => ({ categoriesRepository: {} }));
 vi.mock('../../utils', () => ({ generateID: vi.fn() }));
-vi.mock('../../../store/useAppStore', () => ({ useAppStore: { getState: () => ({}) } }));
+vi.mock('../../../store/useAppStore', () => ({
+  useAppStore: { getState: () => ({ licenseDetails: { license_key: 'CUTOVER' } }) }
+}));
 vi.mock('../../tenant/localTenantGuard', () => ({
   assertLocalTenantAccess: vi.fn(),
   isLocalTenantAccessError: (error) => error.code === 'TENANT_RUNTIME_STALE',
@@ -71,6 +73,22 @@ vi.mock('../../auth/actorRuntimeController', () => ({
     getState: () => ({ actorKey: 'admin:cutover', actorType: 'admin', sessionId: 'session-cutover',
       permissions: ['products', 'inventory'], tenant: { opaqueId: 'CUTOVER' }, deviceRef: 'device-cutover' })
   }
+}));
+vi.mock('../../auth/productInventoryAuthority', () => ({
+  PRODUCT_INVENTORY_DATA_AUTHORITY: { LOCAL: 'local', CLOUD: 'cloud', UNAVAILABLE: 'unavailable' },
+  captureProductInventoryMutation: vi.fn(() => ({
+    actorType: 'admin', actorId: 'admin-cutover', actorKey: 'admin:cutover', generation: 1,
+    dataAuthorityMode: mocks.dataAuthority, dataAuthorityLicenseKey: 'CUTOVER',
+    assertCurrent() {}
+  })),
+  assertProductInventoryMutationCurrent: vi.fn((handle) => {
+    handle.assertCurrent();
+    if (handle.dataAuthorityMode !== mocks.dataAuthority) throw Object.assign(new Error('authority changed'), { code: 'ACTOR_CONTEXT_STALE' });
+  }),
+  getProductInventoryMutationRequirements: vi.fn(({ payload = {} }) => (
+    (payload.initialBatches?.length || Number(payload.product?.stock) > 0) ? ['products', 'inventory'] : ['products']
+  )),
+  hasInitialProductStock: (product = {}) => Number(product.stock || 0) > 0 || Number(product.committedStock || 0) > 0
 }));
 vi.mock('../productCloudRepository', () => ({ productCloudRepository: {
   recoverLocalProductGroup: mocks.recover, getLocalCatalogRecoveryContract: mocks.contract,
@@ -116,6 +134,7 @@ describe('atomic catalog recovery and local confirmation', () => {
       return operation();
     });
     mocks.readInventory.mockResolvedValue([]);
+    mocks.dataAuthority = 'cloud';
     mocks.listLaboratoryRemapConflicts.mockResolvedValue([]);
     mocks.contract.mockResolvedValue({ success: true, contract_version: 1 });
     mocks.getMeta.mockResolvedValue(true);
@@ -177,7 +196,11 @@ describe('atomic catalog recovery and local confirmation', () => {
     expect(await db.table('menu').get('apparel')).toMatchObject({ stock: 4, syncStatus: 'local' });
 
     await expect(productLocalCatalogRecovery.runUnsyncedCatalogRecovery({ licenseKey })).resolves.toMatchObject({ success: true });
-    expect(mocks.recover.mock.calls[0]).toEqual(mocks.recover.mock.calls[1]);
+    expect(mocks.recover.mock.calls[0][0]).toMatchObject({
+      idempotencyKey: mocks.recover.mock.calls[1][0].idempotencyKey,
+      product: mocks.recover.mock.calls[1][0].product,
+      batches: mocks.recover.mock.calls[1][0].batches
+    });
     await expect(productLocalCatalogRecovery.runUnsyncedCatalogRecovery({ licenseKey }))
       .resolves.toMatchObject({ reason: 'no_unsynced_catalog' });
     expect(mocks.recover).toHaveBeenCalledTimes(2);
@@ -260,5 +283,16 @@ describe('atomic catalog recovery and local confirmation', () => {
       .resolves.toMatchObject({ success: true });
     expect(await db.table('menu').get(id)).toMatchObject({ syncStatus: 'synced', stock: 4, committedStock: 0, serverVersion: 2 });
     expect(await db.table('productBatches').get('lot-' + id)).toMatchObject({ syncStatus: 'synced', stock: 4, committedStock: 0 });
+  });
+
+  it('does not reinterpret unavailable Cloud authority as a local recovery write', async () => {
+    await seed([local('authority-unknown')]);
+    mocks.dataAuthority = 'unavailable';
+
+    await expect(productLocalCatalogRecovery.runUnsyncedCatalogRecovery({ licenseKey }))
+      .rejects.toMatchObject({ code: 'PRODUCT_CLOUD_AUTHORITY_UNAVAILABLE' });
+    expect(mocks.contract).not.toHaveBeenCalled();
+    expect(mocks.recover).not.toHaveBeenCalled();
+    expect(await db.table('menu').get('authority-unknown')).toMatchObject({ syncStatus: 'local' });
   });
 });
