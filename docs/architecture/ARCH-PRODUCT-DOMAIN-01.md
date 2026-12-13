@@ -5,7 +5,8 @@
 - Repositorio: `fdxruli/Lanzo-POS`.
 - Rama: `codex/arch-product-domain-01`.
 - BASE productiva: `00575237a63b401c9ba200c9b50f3493f2e1241f`.
-- HEAD de implementación y pruebas: `ca29af575b8996c2ca5d6a976bc1ff4915ac6b83`.
+- HEAD de código de producto: `ca29af575b8996c2ca5d6a976bc1ff4915ac6b83`.
+- HEAD del ajuste de fixture para autenticación y proyección de dos dispositivos: `25fe163afa204f4f6ef9d28068745c4efffd0b83`.
 - HEAD que incluye este informe: lo publica GitHub en el único PR de esta rama. No se copia dentro del propio commit para evitar una referencia autorreferencial; el PR registra el SHA completo.
 - Estado general: **PARTIAL**. Las correcciones de Productos e Inventario pasan las pruebas focalizadas y ambos builds. El auditor PWA interactivo existente quedó bloqueado antes de abrir navegador porque requiere un chunk `AboutPage-*` que el build actual no genera. El estado de CI de GitHub se consulta al abrir el PR.
 - Migraciones: ninguna.
@@ -100,7 +101,7 @@ No se modificó el esquema IndexedDB. La lectura de lotes en POS ya era una lect
 - Catálogo Cloud/Local: `src/services/products/productRepository.js`, `productLocalRepository.js`, `productCloudRepository.js`, `productLocalCatalogRecovery.js`, `productMigrationService.js`, `productSyncHandler.js`, `productCategoryCloudGate.js`, `productIndividualRecoveryService.js` y `productMapper.js`.
 - Variantes, lotes y elegibilidad: `src/services/products/productDomainPolicy.js`, `commercialVariants.js`, `apparelSku.js`, `productBatchSummary.js`, `productMenuEligibility.js`, `productCatalogQueryService.js`, `productExpirationDateCorrectionCloudSync.js` y `productExpirationWasteCloudRepository.js`.
 - Superficies y alias: `src/hooks/useFeatureConfig.js`; componentes de formularios y lotes bajo `src/components/products/`; `src/store/useInventoryCatalogStore.js`, `src/store/usePosCatalogStore.js`; `src/utils/businessType.js`.
-- Se ampliaron pruebas focalizadas de autoridad, formularios, rubros, lotes, sincronización, recuperación, POS/Ecommerce y paginación IndexedDB. La lista completa queda en el diff del PR y en el commit de implementación `ca29af575b8996c2ca5d6a976bc1ff4915ac6b83`.
+- Se ampliaron pruebas focalizadas de autoridad, formularios, rubros, lotes, sincronización, recuperación, POS/Ecommerce y paginación IndexedDB. La lista completa queda en el diff del PR y en los commits `ca29af575b8996c2ca5d6a976bc1ff4915ac6b83` y `25fe163afa204f4f6ef9d28068745c4efffd0b83`.
 
 ## Validación ejecutada
 
@@ -113,6 +114,7 @@ Las suites focalizadas se solapan; sus conteos no se suman como una única suite
 | Batch, paginación POS, Ecommerce y flujo de ventas de variantes | 15 archivos, 175 pruebas aprobadas. |
 | Lista de Productos, recepción farmacéutica desde la tarjeta y guardado de categoría | 3 archivos, 143 pruebas aprobadas. |
 | Paginación real IndexedDB y query service, incluido el fixture de 2,207 filas | 2 archivos, 25 pruebas aprobadas. |
+| Proyección de movimiento de inventario entre dispositivos y aplicación a IndexedDB | 1 archivo, 1 prueba aprobada después de representar inicio admin autenticado y autoridad Cloud en el fixture. |
 | Contrato Supabase F02: Node | 15 subpruebas aprobadas. |
 | Contrato F02 y flujos integrados de farmacia/backup/Ecommerce/sync | 19 archivos Vitest, 268 pruebas aprobadas y 1 omitida. |
 | Arquitectura administrativa PWA | 20 pruebas aprobadas. |
@@ -125,7 +127,9 @@ Las suites focalizadas se solapan; sus conteos no se suman como una única suite
 
 Build administrativo: el precache contiene 43 entradas y mide **3,671,572 bytes (3,585.52 KiB)** frente al límite sin cambios de **6,600,000 bytes**; margen medido: **2,928,428 bytes**. El postbuild encontró 0 archivos separados bajo los patrones de rutas Local principales; las rutas se sirven desde bundles iniciales/estáticos. Vite avisó que varios patrones históricos `glob` no coinciden y que el bundle `useAppStore` supera 1 MB. No se modificaron esos patrones, el presupuesto ni recursos offline.
 
-La suite de navegador `node scripts/audit-admin-pwa.mjs` no completó por el chunk `AboutPage-*` ausente descrito arriba. No se abrió preview ni se contactó un servicio remoto. Supabase se verificó mediante contratos estáticos existentes; no se requirió migración ni lectura/escritura directa del proyecto productivo. El estado de workflows de GitHub Actions se registra en el PR después del push.
+La suite de navegador `node scripts/audit-admin-pwa.mjs` no completó por el chunk `AboutPage-*` ausente descrito arriba. No se abrió preview desde el entorno ni se contactó un servicio remoto. Supabase se verificó mediante contratos estáticos existentes; no se requirió migración ni lectura/escritura directa del proyecto productivo.
+
+En el primer HEAD de PR #673, los workflows focales y de calidad aprobaron; `FREE Local Product Authority Validation` falló en la proyección de dos dispositivos porque su helper no reflejaba un admin ya autenticado (`appStatus: ready` y `currentAdminUser`). Se corrigió el fixture en `25fe163afa204f4f6ef9d28068745c4efffd0b83` y esa integración pasó localmente (1/1). Los checks del HEAD actualizado se vuelven a ejecutar en el PR.
 
 ## QA diferencial para Nexo y Muse
 
