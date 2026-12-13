@@ -5,10 +5,10 @@
 - Repositorio: `fdxruli/Lanzo-POS`.
 - Rama: `codex/arch-product-domain-01`.
 - BASE productiva: `00575237a63b401c9ba200c9b50f3493f2e1241f`.
-- HEAD de código de producto: `ca29af575b8996c2ca5d6a976bc1ff4915ac6b83`.
-- HEAD del ajuste de fixture para autenticación y proyección de dos dispositivos: `25fe163afa204f4f6ef9d28068745c4efffd0b83`.
-- HEAD exacto de entrega: el SHA completo del único PR #673; el PR y su estado registran el valor tras cada actualización de esta rama.
-- Estado general: **PARTIAL**. Las correcciones de Productos e Inventario pasan las pruebas focalizadas y ambos builds. El auditor PWA interactivo existente quedó bloqueado antes de abrir navegador porque requiere un chunk `AboutPage-*` que el build actual no genera. El estado de CI de GitHub se consulta al abrir el PR.
+- HEAD auditado por la revisión independiente: `0279a8f392b0d2c61ba63f488666140d726d5aba`.
+- HEAD de implementación validada para este cierre: se registra en el PR #673 junto con la actualización focalizada; el commit final es solo documental respecto de ese árbol de código.
+- Workflow comparativo: referencia contractual `2f3457313b81f09937acab6fe4bac4399e79035f`; no sustituye a la BASE productiva indicada arriba.
+- Estado general de este cierre: **PARTIAL hasta que terminen los checks del HEAD actualizado**. Las 195 pruebas focalizadas, los checks PWA, ESLint y los builds locales pasan. El comparador de suites completas del HEAD auditado falló con 11 observaciones candidato-only; se identificaron y corrigieron sin relajar protecciones ni workflows. El comparador debe repetirse automáticamente en el mismo PR después de publicar el cierre.
 - Migraciones: ninguna.
 - Datos productivos: ninguna escritura, ajuste, movimiento, backfill o reclasificación.
 
@@ -18,7 +18,7 @@ Se confirmó que algunas rutas usaban la ausencia de `mode.cloudEnabled` como se
 
 Las reglas de formulario y lotes normalizaban rubros en superficies distintas. Un negocio multirrubro podía aportar capacidades de un rubro que no correspondía al producto. Además, `General` explícito y un valor desconocido podían terminar en el mismo fallback.
 
-Se confirmó el coste de materializar todo `MENU` para construir una página de inventario. La resolución de caducidad de lotes, en cambio, ya utilizaba una lectura indexada agrupada `anyOf(productId)`; no se reprodujo una consulta individual de lotes por producto en esa ruta.
+Se confirmó que la BASE materializaba todo `MENU` para construir una página de inventario. También se confirmó que la BASE resolvía lotes con una consulta `equals(productId)` por producto mediante `Promise.all`; el candidato reemplazó ese patrón por una lectura agrupada `anyOf(productIds)`. El reporte previo clasificó incorrectamente este N+1 como no reproducido; queda corregido como **RESOLVED**.
 
 La observación histórica de FARMACIA MUSE QA (stock 8→5, caducidad 31/12/2027→10/01/2027, sin salida de tres unidades en el periodo revisado) no identifica una causa. El QA posterior que encontró Productos, POS y lotes en 5 unidades con fecha 10/01/2027 acredita coincidencia posterior, no explica el cambio original.
 
@@ -69,9 +69,11 @@ Farmacia no depende de `hasLabFields` ni del plan para conservar la clasificaci�
 
 ## Consistencia, sincronización e inventario
 
-- `applyCloudCatalog`, `applyCloudProduct` y `applyCloudBatch` pasan por una aplicación protegida. Las versiones de producto y lote se comparan solo con la versión de la misma entidad. Una respuesta vieja, parcial sin versión suficiente o de otro actor/tenant no sustituye una proyección acreditada más reciente.
-- Se preservan ediciones/outbox pendientes, tombstones, reservas y conflictos para revisión. Un registro eliminado no reaparece por una respuesta tardía. Campo ausente no equivale a cero; el mapper conserva cantidades y metadatos presentes cuando Cloud entrega una proyección parcial.
-- El pull y snapshot revalidan actor, permiso, autoridad y tenant antes de aplicar y antes de avanzar cursor. Si una proyección requerida queda diferida, el cursor no avanza. Los ACK conservan identidad de entidad e idempotencia; la confirmación de categoría y la actualización de su outbox ocurren en la misma transacción IndexedDB.
+- `applyCloudCatalog`, `applyCloudProduct` y `applyCloudBatch` pasan por una aplicación protegida. Las versiones de producto y lote se comparan solo con la versión de la misma entidad. Una respuesta vieja, incompleta o de otro actor/tenant no sustituye una proyección acreditada más reciente.
+- El mapper distingue campo omitido, `null` explícito, cero, `false`, vacío legítimo, valor inválido y proyección completa/parcial. Se preservan campos omitidos solo en proyecciones parciales bajo el contrato existente; los `null` anulables sí limpian el valor anterior. Proyecciones inválidas o incompletas se difieren, no avanzan `serverVersion` ni se marcan sincronizadas.
+- Se preservan ediciones/outbox pendientes, tombstones, reservas y conflictos para revisión. Un registro eliminado no reaparece por una respuesta tardía. La confirmación remota se separa del estado de su proyección local: una respuesta Cloud exacta conserva su recibo e idempotencia, pero queda indicada como conciliación local pendiente y no se reenvía a ciegas.
+- Cuando una recepción exige producto y lote, la transacción IndexedDB revierte ambas proyecciones si una falta, se difiere o se rechaza. Un ACK antiguo no confirma una mutación nueva. Las versiones independientes de producto y lote no se comparan entre sí; una respuesta de lote puede aplicarse con padre pendiente solo cuando no contradice la mutación del padre.
+- El pull y snapshot revalidan actor, permiso, autoridad y tenant antes de aplicar y antes de avanzar cursor. Si una proyección requerida queda diferida, el cursor no avanza. Los ACK conservan identidad de entidad e idempotencia; la confirmación de categoría solo se comunica como aplicada cuando su proyección efectiva quedó guardada.
 - El estado de imagen permanece separado del estado de sincronización del producto.
 - El resumen de caducidad de Productos describe lotes activos y su próxima fecha informativa. La elegibilidad de POS usa lotes activos con stock disponible y fecha vigente cuando el producto está gestionado por lote; las recetas y caducidades directas de productos sin lotes mantienen sus reglas. Stock total, comprometido y disponible conservan significados distintos.
 - La selección de FEFO, receta, disponibilidad y reservas sigue en los servicios transaccionales; una tarjeta o caché visual no autoriza una venta. No se suman o ajustan automáticamente existencias padre y lotes, no se cambia redondeo global y no se hace backfill de origen.
@@ -84,16 +86,46 @@ Farmacia no depende de `hasLabFields` ni del plan para conservar la clasificaci�
 | Ausencia de capacidad Cloud usada como autoridad Local | **RESOLVED** | Autoridad explícita `local/cloud/unavailable`, permisos separados y revalidación por contexto. |
 | Mutación Cloud offline autorizada | **EXPECTED BEHAVIOR** | Se conserva la mutación pendiente en outbox con versión, actor/tenant e idempotencia; no se declara escritura definitiva Local. |
 | Aplicación tardía o parcial sobre catálogo y lotes | **RESOLVED** | Guardas por versión de cada entidad, protección de cambios/tombstones pendientes y pruebas fuera de orden. |
-| Consulta N+1 de lotes en elegibilidad POS | **NOT REPRODUCED** | La ruta examinada ya hace una lectura agrupada indexada `anyOf`; la búsqueda de caducidad se limita al conjunto candidato. |
+| Consulta N+1 de lotes por producto en elegibilidad POS | **RESOLVED** | BASE: `Promise.all` con una consulta `equals(productId)` por producto. Candidato: consulta indexada agrupada `anyOf(productIds)`. La prueba focalizada y el cambio de aserciones verifican una consulta por bloque, no una por producto. |
 | Diferencias de métrica entre resumen de caducidad y FEFO POS | **EXPECTED BEHAVIOR** | El resumen es informativo; elegibilidad opera sobre lotes disponibles y receta. No se fuerza que ambas superficies muestren una métrica idéntica. |
 | Incidente histórico PRODUCT-CLOUD-CONSISTENCY-01 en Muse | **INCONCLUSIVE** | La evidencia posterior coincide, pero no prueba la causa de la reducción ni descarta todos los periodos/actores. No se atribuye a caché, PWA o sincronización. |
-| Auditor interactivo `audit-admin-pwa.mjs` | **BLOCKED** | El script termina antes de navegador porque exige `dist/assets/AboutPage-*.js`; el build contiene `AboutPage` en el bundle de `App` y no genera ese chunk. No se cambió el script ni se simuló un chunk. La suite PWA de arquitectura y los postbuild sí pasaron. |
+| Supuesto del auditor `audit-admin-pwa.mjs` sobre chunk `AboutPage-*` | **EXPECTED BEHAVIOR (limitación preexistente)** | Verificado en la BASE productiva: `AboutPage` se importa estáticamente en `src/App.jsx`; el build actual no genera ese chunk. El auditor termina antes de abrir navegador. No se restauró lazy loading ni se alteró la arquitectura PWA. Los checks PWA, updater, offline y postbuild sí pasan. |
+
+## Cierre focalizado PROD-06 a PROD-10
+
+| Hallazgo | Causa confirmada y resolución | Estado |
+|---|---|---|
+| PROD-06 — autoridad después de `prepareProduct` | `saveProduct` capturaba la identidad tras lecturas asíncronas y escritura auxiliar de imagen. Ahora captura actor, generación, tenant, licencia y autoridad antes de preparar; exige Productos de entrada y calcula Inventario antes de preparación para stock inicial/variantes. La preparación valida el mismo handle antes/después de cada acceso asíncrono y antes/después de guardar imagen. Las mutaciones Cloud además exigen autoridad efectiva Cloud, licencia igual al payload y revalidación antes y después del RPC. | **RESOLVED** |
+| PROD-07 — `null` confundido con campo omitido | El mapper nuevo usaba `?? existing`, que conservaba valores viejos ante `null` explícito. Ahora separa ausencia, `null`, cero, `false`, vacío, inválido y proyección parcial/completa. Los anulables permitidos se limpian; valores obligatorios inválidos y proyecciones versionadas incompletas se rechazan/difieren sin avanzar versión ni marcar sync. | **RESOLVED** |
+| PROD-08 — ACK sin aplicación efectiva | El ACK Cloud podía coexistir con proyección local diferida; una recepción también podía aceptar una mitad del producto/lote. El resultado ahora separa recibo remoto, proyección aplicada, obsoleta descartada y conciliación pendiente. Los recibos confirmados se conservan para evitar reenvío ciego, pero el ACK de categoría solo se informa aplicado si su proyección quedó guardada. La recepción requerida revierte ambas entidades en la misma transacción si falta o se difiere alguna; ACK antiguos conservan la mutación nueva. | **RESOLVED** |
+| PROD-09 — productos históricos sin `createdAt` | La consulta indexada no encontraba registros ausentes/nulos en el índice. Se añadió un recorrido de respaldo acotado a filas legacy cuando el índice se agota; orden determinista por `(createdAt,id)` y cursores existentes se mantienen, sin `MENU.toArray()` por página ni timestamps artificiales. Fixtures IndexedDB real cubren ausencia, `null`, fechas legacy, empates, ids con mayúsculas y filtros. | **RESOLVED** |
+| PROD-10 — rubro persistido con representaciones históricas | BatchManager, ProductFormV2, `commercialVariants`, `apparelSku` y mapper podían resolver aliases de forma distinta. Se consolidó la lectura de `rubroContext`, `rubro_context`, metadatos y alias usando `productDomainPolicy`, preservando evidencia histórica farmacéutica y de variantes. No se usa el rubro actual del negocio para reclasificar productos existentes. | **RESOLVED** |
+
+### Observaciones candidato-only del gate comparativo previo
+
+Artefactos revisados antes de ejecutar suites nuevas: [comparación global run 49080425388](https://github.com/fdxruli/Lanzo-POS/actions/runs/49080425388/job/150973951833) y [gate diferencial run 49080425365](https://github.com/fdxruli/Lanzo-POS/actions/runs/49080425365/job/150985381719). El HEAD auditado tuvo 10,526 PASS / 30 FAIL / 52 SKIP en cada repetición BASE y 10,546 PASS / 41 FAIL / 52 SKIP en cada repetición candidata. El comparador detectó 11 observaciones nuevas; estas se revisaron y se corrigieron las pruebas/fixtures correspondientes, no las protecciones del producto.
+
+| # | Observación estable del candidato `0279a8f` | Clasificación y corrección focalizada |
+|---:|---|---|
+| 1 | `usePosSearch.f04`: “stops at 50 eligible results and does not repeat batch lookups across index routes” (esperaba 50 consultas, observó 1). | **EXPECTED BEHAVIOR**: la prueba suponía N+1; se actualizó para verificar una lectura `anyOf` agrupada. Se conserva la optimización. |
+| 2 | `usePosSearch.f04`: “continues past 60 batch-expired products without querying the same lots twice” (esperaba 65 consultas, observó 2 bloques). | **EXPECTED BEHAVIOR**: la prueba ahora comprueba dos consultas agrupadas, una por bloque candidato. |
+| 3 | `useTableManagement.cloudReservations.integration`: `applyCloudProduct preserves one reservation and cancellation releases exactly once`. | **RESOLVED (fixture incompleto)**: el esquema falso omitía `DELETED_MENU`; se agregaron tablas de tombstones que la transacción real requiere. |
+| 4 | Mismo archivo: `applyCloudBatch preserves batches and their parent for two tables`. | **RESOLVED (fixture incompleto)**: mismo esquema sin `DELETED_MENU`/`DELETED_CATEGORIES`; se completó el esquema de la prueba. |
+| 5 | Mismo archivo: `pull after Cloud settlement does not restore A and still preserves B`. | **RESOLVED (fixture incompleto)**: mismo esquema Dexie incompleto; prueba focalizada pasa con las tablas requeridas. |
+| 6 | Mismo archivo: `does not rebuild origin-device holds after explicit Cloud payment evidence`. | **RESOLVED (fixture incompleto)**: mismo esquema Dexie incompleto; no se relajó la protección de reservas. |
+| 7 | Mismo archivo: `rebuilds both known holds during pull when the old local value is already zero`. | **RESOLVED (fixture incompleto)**: mismo esquema Dexie incompleto; se agregaron los stores de tombstones. |
+| 8 | Mismo archivo: `a catalog pull concurrent with cancellation cannot restore the cancelled hold`. | **RESOLVED (fixture incompleto)**: mismo esquema Dexie incompleto; el test actualizado pasa y mantiene la carrera de cancelación. |
+| 9 | Mismo archivo: `recipe snapshots survive a recipe edit in the Cloud catalog before cancellation`. | **RESOLVED (fixture incompleto)**: mismo esquema Dexie incompleto; no se cambió el contrato de snapshots. |
+| 10 | Mismo archivo: `Cloud settlement reconciles recipe components once and pull does not resurrect them`. | **RESOLVED (fixture incompleto)**: mismo esquema Dexie incompleto; el test ahora declara los stores que usa la transacción. |
+| 11 | `activeIngredientRepository`: variantes simultáneas de nombre con caso, espacios, acento y Unicode esperaban una identidad local; el mock omitía la autoridad Cloud/Local capturada. | **RESOLVED (fixture incompleto)**: el mock ahora deriva autoridad/licencia del contexto del test. El caso local vuelve a ejercitar la ruta Local y pasa. No se modificó la deduplicación productiva. |
+
+Los 38 errores compartidos entre BASE y candidato se mantienen como fallos preexistentes en el artefacto; incluyen el fallo Deno (`Deno is not defined`), que permanece fuera del alcance. Los 8 objetivos de Ecommerce/BFCache del gate focalizado aprobaron 50/50 repeticiones en BASE y candidato. El gate debe volver a ejecutar sobre la actualización publicada; hasta recibir ese resultado, CI diferencial se clasifica **BLOCKED** y el dictamen general permanece **PARTIAL**.
 
 ## Rendimiento medido
 
-El fixture IndexedDB representa 2,207 productos, con categorías, ingredientes, empates de timestamp y varias páginas. La implementación anterior llamaba `MENU.toArray()` antes de filtrar y paginar: materializaba los 2,207 registros del fixture. La consulta nueva recorre el índice existente `createdAt`, aplica cursor determinista `(createdAt,id)` y limita la lectura a página + lookahead. La prueba mide 51 filas recorridas/materializadas para una página de 50 y verifica que los empates de fecha atraviesen páginas sin duplicados ni omisiones.
+El fixture IndexedDB representa 2,207 productos, con categorías, ingredientes, empates de timestamp, ids con diferencias de mayúsculas, campos `createdAt` ausentes/nulos y fechas legacy. BASE ejecutaba `MENU.toArray()` y materializaba las 2,207 filas antes de filtrar/paginar. En candidato, una página sin filtro de 50 recorre/materializa 51 filas (página + lookahead). Con filtro restrictivo de categoría, la consulta recorre 2,204 filas indexadas pero materializa solo las 3 elegibles y el lookahead; las 3 filas legacy no indexables se consideran por el fallback. Esto deja explícitos filas recorridas frente a materializadas y no atribuye porcentajes. La prueba verifica que registros visibles en BASE sigan apareciendo y que el cursor determinista `(createdAt,id)` no omita ni duplique empates.
 
-No se modificó el esquema IndexedDB. La lectura de lotes en POS ya era una lectura indexada agrupada; no se reclama una mejora allí. No se reporta porcentaje de mejora.
+No se modificó el esquema IndexedDB ni se asignaron timestamps históricos. La lectura de lotes en POS reemplaza la consulta previa por producto (`Promise.all` + `equals(productId)`) con `anyOf(productIds)`, verificado en código y en los asserts de consultas agrupadas. No se reporta porcentaje de mejora.
 
 ## Archivos implementados
 
@@ -101,11 +133,12 @@ No se modificó el esquema IndexedDB. La lectura de lotes en POS ya era una lect
 - Catálogo Cloud/Local: `src/services/products/productRepository.js`, `productLocalRepository.js`, `productCloudRepository.js`, `productLocalCatalogRecovery.js`, `productMigrationService.js`, `productSyncHandler.js`, `productCategoryCloudGate.js`, `productIndividualRecoveryService.js` y `productMapper.js`.
 - Variantes, lotes y elegibilidad: `src/services/products/productDomainPolicy.js`, `commercialVariants.js`, `apparelSku.js`, `productBatchSummary.js`, `productMenuEligibility.js`, `productCatalogQueryService.js`, `productExpirationDateCorrectionCloudSync.js` y `productExpirationWasteCloudRepository.js`.
 - Superficies y alias: `src/hooks/useFeatureConfig.js`; componentes de formularios y lotes bajo `src/components/products/`; `src/store/useInventoryCatalogStore.js`, `src/store/usePosCatalogStore.js`; `src/utils/businessType.js`.
-- Se ampliaron pruebas focalizadas de autoridad, formularios, rubros, lotes, sincronización, recuperación, POS/Ecommerce y paginación IndexedDB. La lista y los SHA completos quedan en el diff e historial del único PR #673.
+- Cierre PROD-06—10: `src/services/products/productRepository.js`, `productLocalRepository.js`, `productCloudRepository.js`, `productMapper.js`, `productSyncHandler.js`, `productCategoryCloudGate.js`, `productCatalogQueryService.js`, `src/services/db/index.js`, `src/services/inventory/inventoryEntryService.js`, `src/services/sync/syncOutboxService.js`, `posSyncOrchestrator.js`, `src/services/products/productDomainPolicy.js`, `apparelSku.js`, `commercialVariants.js`, los componentes de rubro/formulario/lote enumerados arriba, más pruebas focalizadas de autoridad, campos Cloud, atomicidad, ACK, rubro y paginación real IndexedDB.
+- Los ajustes al `usePosSearch.f04`, `useTableManagement.cloudReservations.integration` y `activeIngredientRepository` actualizan expectativas o fixtures de prueba para que representen las lecturas agrupadas y los contratos de contexto/tablas actuales; no rebajan protecciones productivas.
 
 ## Validación ejecutada
 
-Las suites focalizadas se solapan; sus conteos no se suman como una única suite.
+Las suites focalizadas se solapan; sus conteos no se suman como una única suite. Las filas históricas siguientes proceden de validaciones de la primera fase del PR; la tabla posterior muestra los checks repetidos sobre este cierre.
 
 | Alcance | Resultado |
 |---|---|
@@ -118,19 +151,31 @@ Las suites focalizadas se solapan; sus conteos no se suman como una única suite
 | Sincronización de apartados, caja, lifecycle, deferred reads y outbox | 6 archivos, 120 pruebas aprobadas. El fixture autentica actor admin y marca la sesión lista antes de ejercer el pull Cloud. |
 | Contrato Supabase F02: Node | 15 subpruebas aprobadas. |
 | Contrato F02 y flujos integrados de farmacia/backup/Ecommerce/sync | 19 archivos Vitest, 268 pruebas aprobadas y 1 omitida. |
-| Arquitectura administrativa PWA | 20 pruebas aprobadas. |
+| Arquitectura administrativa PWA (primera fase) | 20 pruebas aprobadas. |
 | FIN01 Cloud Sync V2 | 7 pruebas de contrato aprobadas. |
 | Farmacia F01 | 4 pruebas de contrato aprobadas. |
 | Ecommerce reservas, proyección de stock y hold de fulfillment | 4 + 3 + 5 pruebas de contrato aprobadas. |
 | ESLint para los archivos JS/JSX afectados y `git diff --check` | Sin errores. |
-| `npm run build` | Aprobado. Postbuild: 26 recursos de inicio y 5 recursos bot con 26 dependencias estáticas verificados. |
+| Builds de la primera fase: `npm run build`, `npm run build:store` | Aprobados. |
+
+### Verificación del cierre focalizado
+
+| Check sobre el árbol de implementación de este cierre | Resultado |
+|---|---|
+| 13 suites focalizadas: autoridad durante preparación/imágenes, mappers y proyecciones, applyCloudCatalog/ACK/recibos, paginación IndexedDB, rubros, farmacia, reservas, POS agrupado y outbox | 195/195 pruebas aprobadas. |
+| Arquitectura PWA, recuperación de rutas lazy, salida Vercel prebuilt, PWA/updater/offline y slice PWA (variables `LANZO_ADMIN_PWA_BUILD_REQUIRED=1`, `LANZO_STORE_PWA_BUILD_REQUIRED=1`) | 17 archivos, 190/190 pruebas aprobadas. |
+| ESLint de todos los JS/JSX afectados y `git diff --check` | Sin errores ni warnings. |
+| `npm run build` | Aprobado; postbuild verificó 26 recursos de inicio, 5 recursos bot y 26 dependencias estáticas. |
 | `npm run build:store` | Aprobado. |
+| `npm run build:store:vercel` | Aprobado; staging local equivalente `dist-store` (11 archivos)→`store/dist` (12 archivos), copias idénticas byte a byte y sin violaciones de cumplimiento. No se desplegó. |
+| Contratos de compatibilidad FIN01 V2, Farmacia F01 y reservas/hold/proyección Ecommerce | 23/23 subpruebas Node aprobadas. |
+| Presupuesto offline administrativo | 43 entradas únicas, **3,688,558 bytes** de **6,600,000**; margen **2,911,442 bytes**. Medido sobre el build final con Node 24.22.3 y el mismo procedimiento de `adminPwaArchitecture.test.js`; no se compara con builds no equivalentes. |
 
-Build administrativo: el precache contiene 43 entradas y mide **3,671,572 bytes (3,585.52 KiB)** frente al límite sin cambios de **6,600,000 bytes**; margen medido: **2,928,428 bytes**. El postbuild encontró 0 archivos separados bajo los patrones de rutas Local principales; las rutas se sirven desde bundles iniciales/estáticos. Vite avisó que varios patrones históricos `glob` no coinciden y que el bundle `useAppStore` supera 1 MB. No se modificaron esos patrones, el presupuesto ni recursos offline.
+El postbuild encontró 0 archivos separados bajo los patrones de rutas Local principales; las rutas se sirven desde bundles iniciales/estáticos. Vite conserva warnings de patrones históricos `glob` sin archivos coincidentes y tamaño del bundle `useAppStore`; no se modificaron esos patrones, el presupuesto, lazy loading ni recursos offline.
 
-La suite de navegador `node scripts/audit-admin-pwa.mjs` no completó por el chunk `AboutPage-*` ausente descrito arriba. No se abrió preview desde el entorno ni se contactó un servicio remoto. Supabase se verificó mediante contratos estáticos existentes; no se requirió migración ni lectura/escritura directa del proyecto productivo.
+La suite de navegador `node scripts/audit-admin-pwa.mjs` no completó por el chunk `AboutPage-*` ausente descrito arriba, un supuesto anterior a esta intervención y confirmado en BASE. No se restauró lazy loading ni se abrió preview desde el entorno. Supabase se verificó con contratos estáticos y evidencia de solo lectura ya disponible; no se requirió migración, consulta adicional ni escritura al proyecto productivo.
 
-La primera ejecución de CI de PR #673 detectó dos huecos de fixtures: la proyección de inventario entre dos dispositivos no representaba admin autenticado; tras corregirlo, la siguiente ejecución alcanzó el bloque de sincronización de apartados y mostró que su fixture tampoco acreditaba `currentAdminUser` ni `appStatus: ready`. La barrera Cloud rechazó el pull de Productos, como debía bajo ese contexto indeterminado, y por eso la expectativa indirecta de movimiento en caja falló. Se actualizaron ambos fixtures para representar la sesión Cloud admin válida. El comando completo de CI de lifecycle, lecturas diferidas, outbox, realtime y apartados pasó localmente: 6 archivos, 120 pruebas. La integración de dos dispositivos también pasó: 1/1. Las ejecuciones BASE y candidato observacionales de GitHub seguían en curso al preparar esta actualización; el estado final se informa con los checks del HEAD exacto del PR #673.
+Las suites globales no se repitieron manualmente porque los artefactos BASE/candidato solicitados ya identificaban las observaciones. Se corrigieron solamente los dos asserts de consultas agrupadas, ocho esquemas de fixtures Dexie y un mock de autoridad. El estado final de los workflows automáticos del PR #673 se actualizará aquí después de su ejecución sobre el HEAD publicado; Deno permanece preexistente y fuera del alcance.
 
 ## QA diferencial para Nexo y Muse
 

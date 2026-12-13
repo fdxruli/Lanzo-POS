@@ -276,19 +276,31 @@ export const syncOutboxService = {
     return () => Dexie.on.storagemutated.unsubscribe(onMutation);
   },
 
-  async markSynced(id, result = null, { licenseKey = null } = {}) {
+  async markSynced(id, result = null, { licenseKey = null, claimToken = null, idempotencyKey = null } = {}) {
     await ensureOpen();
     await assertOperationOwnership(id, licenseKey);
     const row = await db.table(POS_SYNC_STORES.OUTBOX).get(id);
+    const resultIdempotencyKey = result?.idempotency_key ?? result?.idempotencyKey ?? null;
+    if ((idempotencyKey && row?.idempotencyKey !== idempotencyKey)
+      || (resultIdempotencyKey && row?.idempotencyKey !== resultIdempotencyKey)
+      || (claimToken && (row?.status !== OUTBOX_STATUS.PROCESSING || row?.claimToken !== claimToken))) return false;
     if (row?.status === OUTBOX_STATUS.CONFLICT
       && row.conflictPayload?.code === 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED') return false;
     const updated = await db.table(POS_SYNC_STORES.OUTBOX).where('id').equals(id)
       .and((current) => current.licenseKey === licenseKey
+        && (!idempotencyKey || current.idempotencyKey === idempotencyKey)
+        && (!resultIdempotencyKey || current.idempotencyKey === resultIdempotencyKey)
+        && (!claimToken || (current.status === OUTBOX_STATUS.PROCESSING && current.claimToken === claimToken))
         && !(current.status === OUTBOX_STATUS.CONFLICT
           && current.conflictPayload?.code === 'PHARMACY_LABORATORY_OUTBOX_REMAP_RECONCILIATION_REQUIRED'))
       .modify({
       status: OUTBOX_STATUS.SYNCED,
       result,
+      remoteConfirmed: Boolean(result?.success === true && resultIdempotencyKey
+        && resultIdempotencyKey === row?.idempotencyKey),
+      localReconciliationPending: result?.localReconciliationPending === true
+        || result?.clientLocalReconciliationPending === true,
+      ...(result?.localProjectionStatus ? { localProjectionStatus: result.localProjectionStatus } : {}),
       lastError: null,
       updatedAt: nowIso(),
       syncedAt: nowIso()

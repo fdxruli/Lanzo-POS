@@ -67,6 +67,24 @@ const hasApparelVariantAttributes = (batch) => Boolean(
 const isApparelVariantBatch = (product, batch, businessTypes) => (
   isApparelProduct(product, businessTypes) && hasApparelVariantAttributes(batch)
 );
+const hasInventoryWorkBeforeProductPreparation = (productData = {}, existingProduct = null) => {
+  const editing = Boolean(existingProduct?.id && !existingProduct?.isNew);
+  const variants = Array.isArray(productData.quickVariants) ? productData.quickVariants : [];
+  const hasPreparedVariantBatch = variants.some((variant) => Boolean(variant?.talla && variant?.color));
+  const recipeManaged = productData.productType === 'sellable'
+    && Array.isArray(productData.recipe) && productData.recipe.length > 0;
+  const hasInitialStockBatch = !editing && !recipeManaged && variants.length === 0
+    && Number.isFinite(Number(productData.stock)) && Number(productData.stock) > 0;
+  const apparelDelta = productData.apparelVariantDelta || {};
+  const hasVariantDelta = ['created', 'updated', 'deleted'].some((key) => (
+    Array.isArray(apparelDelta[key]) && apparelDelta[key].length > 0
+  ));
+
+  // prepareProduct creates initial batches from valid quick variants, or from
+  // positive stock when the product is not recipe-managed. Existing edits
+  // require Inventory only when they carry an explicit variant delta.
+  return hasPreparedVariantBatch || hasInitialStockBatch || (editing && hasVariantDelta);
+};
 
 const loadCloudSkuRecords = async (licenseKey, actorHandle) => {
   const { products, batches } = await readProductCatalog({
@@ -713,8 +731,71 @@ export const productRepository = {
   },
 
   async saveProduct(productData, { existingProduct = null, ...options } = {}) {
-    const prepared = await productLocalRepository.prepareProduct(productData, existingProduct);
     const mode = getMode();
+    let actorHandle;
+    let mutationRequirements = {
+      products: true,
+      inventory: hasInventoryWorkBeforeProductPreparation(productData, existingProduct)
+    };
+    try {
+      // Product permission and the original tenant/license authority are
+      // captured before preparation can read catalog data or persist an image.
+      actorHandle = captureProductInventoryMutation(mutationRequirements);
+      if (actorHandle.dataAuthorityLicenseKey !== mode.licenseKey) {
+        const error = new Error('La autoridad del producto no corresponde al negocio capturado.');
+        error.code = 'PRODUCT_AUTHORITY_LICENSE_MISMATCH';
+        throw error;
+      }
+      assertProductInventoryMutationCurrent(actorHandle, mutationRequirements);
+    } catch (error) {
+      const classification = classifyActorAuthorityError(error);
+      if (!classification) throw error;
+      const tenantVerificationPending = classification.kind === 'tenant_verification_pending';
+      return {
+        success: false,
+        code: classification.code || error?.code || 'ACTOR_CONTEXT_LOCKED',
+        phase: 'actor_preflight',
+        authorityKind: classification.kind,
+        recoveryAction: tenantVerificationPending ? 'retry_tenant_verification' : null,
+        message: tenantVerificationPending
+          ? `${classification.message} El producto no se guardó; conserva los cambios y vuelve a intentarlo después de verificar la sesión.`
+          : `${classification.message} El producto no se guardó.`
+      };
+    }
+
+    const resolvePreparedRequirements = (preparedState) => {
+      const required = getProductInventoryMutationRequirements({
+        entityType: SYNC_ENTITY_TYPES.PRODUCT,
+        operation: SYNC_OPERATIONS.UPSERT,
+        payload: {
+          product: productToCloudPayload(preparedState.product),
+          initialBatches: preparedState.editing ? [] : preparedState.batches.map(batchToCloudPayload),
+          isNewProduct: !preparedState.editing
+        }
+      });
+      return {
+        products: required.includes('products'),
+        inventory: required.includes('inventory')
+          || Boolean(preparedState.apparelVariantDelta
+            && Object.values(preparedState.apparelVariantDelta)
+              .some((items) => Array.isArray(items) && items.length > 0))
+      };
+    };
+    const retainMutationRequirements = (requirements) => {
+      mutationRequirements = {
+        products: true,
+        inventory: mutationRequirements.inventory || requirements.inventory
+      };
+    };
+    const assertPreparationContext = () => assertProductInventoryMutationCurrent(actorHandle, mutationRequirements);
+    const prepared = await productLocalRepository.prepareProduct(productData, existingProduct, {
+      beforeAccess: assertPreparationContext,
+      beforeImageWrite: (partial) => {
+        retainMutationRequirements(resolvePreparedRequirements(partial));
+        assertProductInventoryMutationCurrent(actorHandle, mutationRequirements);
+      }
+    });
+    assertPreparationContext();
     const pharmacy = getPharmacyClassification(prepared.product);
     if (!prepared.editing && pharmacy.recorded && pharmacy.kind === 'medicine' && (
       Number(prepared.product.stock || 0) > 0 ||
@@ -737,29 +818,15 @@ export const productRepository = {
       operation: SYNC_OPERATIONS.UPSERT,
       payload: productMutationPayload
     });
-    const mutationRequirements = {
+    retainMutationRequirements({
       products: productRequirements.includes('products'),
       inventory: productRequirements.includes('inventory')
         || Boolean(prepared.apparelVariantDelta && Object.values(prepared.apparelVariantDelta).some((items) => Array.isArray(items) && items.length > 0))
-    };
-    let actorHandle;
-    try {
-      actorHandle = captureProductInventoryMutation(mutationRequirements);
-    } catch (error) {
-      const classification = classifyActorAuthorityError(error);
-      if (!classification) throw error;
-      const tenantVerificationPending = classification.kind === 'tenant_verification_pending';
-      return {
-        success: false,
-        code: classification.code || error?.code || 'ACTOR_CONTEXT_LOCKED',
-        phase: 'actor_preflight',
-        authorityKind: classification.kind,
-        recoveryAction: tenantVerificationPending ? 'retry_tenant_verification' : null,
-        message: tenantVerificationPending
-          ? `${classification.message} El producto no se guardó; conserva los cambios y vuelve a intentarlo después de verificar la sesión.`
-          : `${classification.message} El producto no se guardó.`
-      };
-    }
+    });
+    // The permission set may grow after preparation reveals an inventory
+    // mutation, but the actor, tenant, generation, license and authority stay
+    // bound to the handle captured above.
+    assertProductInventoryMutationCurrent(actorHandle, mutationRequirements);
 
     const skuValidation = await prepareApparelVariantSkus(prepared, mode, actorHandle);
     if (!skuValidation.success) return skuValidation;
@@ -883,11 +950,15 @@ export const productRepository = {
         };
       }
 
-      const localReconciliationPendingResult = (authority = null) => ({
+      const localReconciliationPendingResult = (authority = null, projection = null) => ({
         success: true,
         pending: true,
         cloudConfirmed: true,
         localReconciliationPending: true,
+        cloudReceipt: response,
+        idempotencyKey,
+        localProjectionStatus: projection?.projectionStatus
+          || (response?.clientLocalReconciliationPending === true ? 'not_applied_context_changed' : 'reconciliation_pending'),
         ...(authority?.code ? { code: authority.code } : {}),
         ...(authority?.kind ? { authorityKind: authority.kind } : {}),
         productId: prepared.productId,
@@ -922,7 +993,7 @@ export const productRepository = {
         assertProductInventoryMutationCurrent(actorHandle, mutationRequirements);
       } catch (error) {
         Logger.warn('[Products] Nube confirmó el producto; reconciliación local pendiente:', error);
-        return localReconciliationPendingResult(classifyActorAuthorityError(error));
+        return localReconciliationPendingResult(classifyActorAuthorityError(error), error?.projection);
       }
       const variants = await saveApparelVariantDelta(prepared);
       if (!variants?.success) {

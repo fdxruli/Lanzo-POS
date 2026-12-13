@@ -1784,7 +1784,11 @@ export const posSyncOrchestrator = {
               if (result?.conflict) {
                 await syncOutboxService.markConflict(operation.id, result.conflict, { licenseKey });
               } else {
-                await syncOutboxService.markSynced(operation.id, result || null, { licenseKey });
+                await syncOutboxService.markSynced(operation.id, result || null, {
+                  licenseKey,
+                  claimToken: claimed.claimToken,
+                  idempotencyKey: claimed.idempotencyKey
+                });
               }
               processed += 1;
             } finally {

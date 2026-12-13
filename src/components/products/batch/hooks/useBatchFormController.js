@@ -70,12 +70,11 @@ export function useBatchFormController({
   const tallaInputRef = useRef(null);
   const { cajaActual } = useCaja();
   const adjustInventoryValue = useStatsStore((state) => state.adjustInventoryValue);
-  const businessTypes = useAppStore((state) => state.companyProfile?.business_type);
   const businessTimeZone = useAppStore((state) => state.companyProfile?.timezone
     || state.companyProfile?.businessTimezone || null);
   const isEditing = Boolean(batchToEdit);
   const isCommercialVariant = isCommercialVariantProduct(product);
-  const productRubro = resolveProductRubroContext(product, businessTypes);
+  const productRubro = resolveProductRubroContext(product);
   const hasApparelVariantAttributes = Boolean(
     String(batchToEdit?.attributes?.talla ?? '').trim()
     && String(batchToEdit?.attributes?.color ?? '').trim()

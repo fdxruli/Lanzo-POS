@@ -114,7 +114,7 @@ it.each(['all', 'outOfStock', 'expired'])('classifies %s after 120 mixed indexed
   await waitFor(() => expect(result.current.menuVisual.map((p) => p.id)).toEqual(expected), { timeout: 1000 });
 });
 
-it('stops at 50 eligible results and does not repeat batch lookups across index routes', async () => {
+it('stops at 50 eligible results and groups batch expiry reads by candidate page', async () => {
   await context.db.table('menu').bulkPut(Array.from({ length: 125 }, (_, i) => make(String(i).padStart(3, '0'), {
     batchManagement: { enabled: true }, expirationMode: 'STRICT'
   })));
@@ -122,7 +122,7 @@ it('stops at 50 eligible results and does not repeat batch lookups across index 
   const { result } = renderHook(() => usePosSearch());
   act(() => result.current.setSearchTerm('QA AGUA'));
   await waitFor(() => expect(result.current.menuVisual).toHaveLength(50), { timeout: 1000 });
-  expect(tableSpy.mock.calls.filter(([name]) => name === 'batches')).toHaveLength(50);
+  expect(tableSpy.mock.calls.filter(([name]) => name === 'batches')).toHaveLength(1);
   tableSpy.mockRestore();
 });
 
@@ -143,7 +143,7 @@ it('ignores an older search response and restores the menu for empty search', as
   await waitFor(() => expect(result.current.menuVisual.map((p) => p.id)).toEqual(['menu']));
 });
 
-it('continues past 60 batch-expired products without querying the same lots twice', async () => {
+it('continues past 60 batch-expired products with one grouped read per candidate page', async () => {
   const products = Array.from({ length: 65 }, (_, i) => make(String(i).padStart(3, '0'), {
     batchManagement: { enabled: true }, expirationMode: 'STRICT'
   }));
@@ -156,7 +156,7 @@ it('continues past 60 batch-expired products without querying the same lots twic
   const { result } = renderHook(() => usePosSearch());
   act(() => result.current.setSearchTerm('QA AGUA'));
   await waitFor(() => expect(result.current.menuVisual.map((p) => p.id)).toEqual(['060', '061', '062', '063', '064']), { timeout: 1000 });
-  expect(tableSpy.mock.calls.filter(([name]) => name === 'batches')).toHaveLength(65);
+  expect(tableSpy.mock.calls.filter(([name]) => name === 'batches')).toHaveLength(2);
   tableSpy.mockRestore();
 });
 

@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { buildProductFormPayload } from '../../../components/products/form-v2/domain/buildProductFormPayload';
 import { getProductFormDefaults } from '../../../components/products/form-v2/config/productFormDefaults';
-import { cloudBatchToLocal, cloudProductToLocal, productToCloudPayload } from '../productMapper';
+import {
+  batchToCloudPayload,
+  cloudBatchToLocal,
+  cloudProductToLocal,
+  productToCloudPayload
+} from '../productMapper';
 
 const newMedication = () => ({
   ...getProductFormDefaults({ activeRubro: 'farmacia' }),
@@ -101,8 +106,20 @@ describe('Farmacia - payload a Cloud y de regreso', () => {
   });
 });
 
-describe.each([cloudProductToLocal, cloudBatchToLocal])('Cloud reservation projection (%s)', (map) => {
-  const row = { id: 'fixture', product_id: 'fixture-product', stock: 17, committed_stock: 0, server_version: 1 };
+const productReservationProjection = {
+  ...productToCloudPayload({ id: 'fixture', name: 'Fixture', stock: 17, committedStock: 0 }),
+  license_id: 'fixture-license', laboratory_id: null, requires_prescription: false,
+  deleted_at: null, server_version: 1
+};
+const batchReservationProjection = {
+  ...batchToCloudPayload({ id: 'fixture', productId: 'fixture-product', stock: 17, committedStock: 0 }),
+  license_id: 'fixture-license', deleted_at: null, server_version: 1
+};
+
+describe.each([
+  [cloudProductToLocal, productReservationProjection],
+  [cloudBatchToLocal, batchReservationProjection]
+])('Cloud reservation projection (%s)', (map, row) => {
   it('updates available stock for existing and new terminals through reservation and release', () => {
     const firstTerminal = map(row);
     const reserved = { ...row, committed_stock: 1, server_version: 2 };

@@ -1,4 +1,5 @@
 import { CANONICAL_BUSINESS_TYPES } from '../../../../utils/businessType';
+import { resolveEffectiveProductRubro } from '../../../../services/products/productDomainPolicy';
 import { getSaleTypeForIngredientUnit, normalizeIngredientUnit } from '../../../../utils/ingredientConfiguration';
 import { normalizeProductUnit, normalizePurchaseUnit, resolveProductSaleUnit } from '../../../../utils/productUnitConfiguration';
 import { getProductRubroConfig, normalizeProductRubro } from './productRubroConfig';
@@ -10,7 +11,9 @@ import { getCompositionRows } from '../../../../services/pharmacy/pharmacyCompos
 const asDateInput = (value) => (value ? String(value).split('T')[0] : '');
 
 export function getProductFormDefaults({ activeRubro, capabilities = {}, productToEdit = null } = {}) {
-  const rubro = normalizeProductRubro(activeRubro);
+  const rubro = productToEdit?.id
+    ? (resolveEffectiveProductRubro(productToEdit).value || null)
+    : normalizeProductRubro(activeRubro);
   const config = getProductRubroConfig(rubro);
   const source = productToEdit || {};
   const restaurantType = source.restaurantType || (source.productType === 'ingredient' ? 'ingredient' : (rubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE ? 'dish' : 'ready'));

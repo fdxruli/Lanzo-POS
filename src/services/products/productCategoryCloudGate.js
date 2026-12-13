@@ -116,14 +116,15 @@ const applyConfirmedRecoveryCategory = async (category, assertContextCurrent, {
   localCategory = null, acknowledgedMutationId = null, acknowledgedOutbox = null
 } = {}) => {
   await requireCurrentCategoryContext(assertContextCurrent);
-  await productLocalRepository.applyCloudCategory(category, {
+  const appliedCategory = await productLocalRepository.applyCloudCategory(category, {
     protectLocalChanges: true,
+    requireAppliedProjection: true,
     ...(localCategory ? { recoveryCategory: localCategory } : {}),
     ...(acknowledgedMutationId ? { acknowledgedMutationId } : {}),
     ...(acknowledgedOutbox ? { acknowledgedOutbox } : {}),
     beforeWrite: () => requireCurrentCategoryContext(assertContextCurrent)
   });
-  return category;
+  return appliedCategory;
 };
 
 const syncPendingCategory = async ({ licenseKey, categoryId, actorHandle, assertContextCurrent }) => {

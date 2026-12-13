@@ -15,9 +15,34 @@ const runtime = vi.hoisted(() => ({
   }
 }));
 
+const cloudProductProjection = (overrides = {}) => ({
+  id: 'cloud-product', license_id: 'fixture-license', category_id: null,
+  name: 'Cloud product', name_key: 'cloud product', description: null, barcode: null, barcode_key: null,
+  sku: null, sku_key: null, image_ref: null, image_url: null, location: null,
+  price: 0, cost: 0, stock: 0, committed_stock: 0, min_stock: null, max_stock: null,
+  track_stock: true, is_active: true, product_type: 'sellable', sale_type: 'unit',
+  bulk_data: null, conversion_factor: null, batch_management: { enabled: true }, recipe: [], modifiers: [],
+  wholesale_tiers: [], prescription_type: null, active_substance: null, laboratory: null, laboratory_id: null,
+  requires_prescription: false, presentation: null, expiration_mode: 'NONE', shelf_life_value: null,
+  shelf_life_unit: null, low_stock_alert_status: null, active_stock_status: 1,
+  created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-02T00:00:00.000Z',
+  deleted_at: null, server_version: 1, metadata: {},
+  ...overrides
+});
+
+const cloudBatchProjection = (overrides = {}) => ({
+  id: 'cloud-batch', license_id: 'fixture-license', product_id: 'burger', sku: null, sku_key: null,
+  stock: 0, committed_stock: 0, cost: 0, price: 0, track_stock: true, is_active: true, status: 'active',
+  active_stock_status: 1, expiry_date: null, alert_target_date: null, alert_type: null,
+  manufacturer_batch_id: null, supplier: null, attributes: null, location: null, notes: null,
+  update_global_price: false, created_at: '2026-12-01T00:00:00.000Z',
+  updated_at: '2026-12-02T00:00:00.000Z', deleted_at: null, server_version: 1, metadata: {},
+  ...overrides
+});
+
 vi.mock('../../../services/db/dexie', () => ({
   STORES: { SALES: 'sales', MENU: 'menu', CATEGORIES: 'categories', PRODUCT_BATCHES: 'product_batches',
-    ACTIVE_INGREDIENTS: 'active_ingredients',
+    ACTIVE_INGREDIENTS: 'active_ingredients', DELETED_MENU: 'deleted_menu', DELETED_CATEGORIES: 'deleted_categories',
     CUSTOMERS: 'customers', SYNC_CACHE: 'sync_cache', TRANSACTION_LOG: 'transaction_log',
     INVENTORY_EVENTS: 'inventory_events', SEQUENCES: 'sequences', COMPANY: 'company' },
   db: {
@@ -205,6 +230,7 @@ beforeEach(async () => {
     verifySessionIntegrity: async () => true, licenseDetails: { valid: true, license_key: 'fixture-license' } };
   const database = new Dexie(`split-reservations-${crypto.randomUUID()}`);
   database.version(1).stores({ sales: 'id,status,cloudSaleId', menu: 'id', categories: 'id', product_batches: 'id,productId',
+    deleted_menu: 'id', deleted_categories: 'id',
     active_ingredients: 'id, &[businessKey+nameKey], nameKey, businessKey, isActive, syncStatus, updatedAt',
     customers: 'id', sync_cache: 'key', transaction_log: 'id',
     inventory_events: 'id,[saleId+productId]', sequences: 'id', company: 'id',
@@ -247,7 +273,7 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
 
   it.each(['applyCloudProduct', 'applyCloudCatalog'])('%s preserves one reservation and cancellation releases exactly once', async (method) => {
     await seedTable('A');
-    const cloud = { id: 'burger', name: 'Hamburguesa QA', stock: 10, committed_stock: 0, track_stock: true };
+    const cloud = cloudProductProjection({ id: 'burger', name: 'Hamburguesa QA', stock: 10, committed_stock: 0, track_stock: true });
     await productLocalRepository[method](method === 'applyCloudCatalog' ? { products: [cloud] } : cloud);
     expect(await db.table('menu').get('burger')).toMatchObject({ stock: 10, committedStock: 1 });
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -259,7 +285,7 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
   it('pull with two tables keeps B unchanged when A cancels, then releases B', async () => {
     await seedTable('A');
     const other = await seedTable('B');
-    await productLocalRepository.applyCloudCatalog({ products: [{ id: 'burger', stock: 10, committed_stock: 0 }] });
+    await productLocalRepository.applyCloudCatalog({ products: [cloudProductProjection({ id: 'burger', stock: 10, committed_stock: 0 })] });
     expect(await db.table('menu').get('burger')).toMatchObject({ committedStock: 2 });
     await useActiveOrders.getState().cancelOrder('A');
     expect(await db.table('menu').get('burger')).toMatchObject({ committedStock: 1 });
@@ -296,9 +322,9 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
     await db.table('product_batches').put({ id: 'batch-burger', productId: 'burger', stock: 10, committedStock: 0, cost: 30 });
     await seedTable('A');
     const other = await seedTable('B');
-    const batch = { id: 'batch-burger', product_id: 'burger', stock: 10, committed_stock: 0 };
+    const batch = cloudBatchProjection({ id: 'batch-burger', product_id: 'burger', stock: 10, committed_stock: 0 });
     await productLocalRepository[method](method === 'applyCloudCatalog'
-      ? { products: [{ id: 'burger', stock: 10, committed_stock: 0 }], batches: [batch] } : batch);
+      ? { products: [cloudProductProjection({ id: 'burger', stock: 10, committed_stock: 0 })], batches: [batch] } : batch);
     expect(await db.table('product_batches').get('batch-burger')).toMatchObject({ committedStock: 2 });
     expect(await db.table('menu').get('burger')).toMatchObject({ committedStock: 2 });
     await useActiveOrders.getState().cancelOrder('A');
@@ -322,8 +348,8 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
     const other = await seedTable('B');
     await seedTable('A');
     await productLocalRepository.applyCloudCatalog({
-      products: ['burger', 'bread', 'meat'].map((id) => ({ id, stock: 10, committed_stock: 0 })),
-      batches: mixed ? [{ id: 'batch-bread', product_id: 'bread', stock: 10, committed_stock: 0 }] : []
+      products: ['burger', 'bread', 'meat'].map((id) => cloudProductProjection({ id, stock: 10, committed_stock: 0 })),
+      batches: mixed ? [cloudBatchProjection({ id: 'batch-bread', product_id: 'bread', stock: 10, committed_stock: 0 })] : []
     });
     for (const id of ['bread', 'meat']) expect(await db.table('menu').get(id)).toMatchObject({ committedStock: 2 });
     await useActiveOrders.getState().cancelOrder('A');
@@ -338,10 +364,10 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
     await seedTable('B');
     useActiveOrders.setState({ currentOrderId: 'A' });
     expect((await confirm()).response.success).toBe(true);
-    await productLocalRepository.applyCloudCatalog({ products: [{ id: 'burger', stock: 9, committed_stock: 0 }] });
+    await productLocalRepository.applyCloudCatalog({ products: [cloudProductProjection({ id: 'burger', stock: 9, committed_stock: 0 })] });
     expect(await db.table('menu').get('burger')).toMatchObject({ stock: 9, committedStock: 1 });
     await useActiveOrders.getState().cancelCurrentOrder();
-    await productLocalRepository.applyCloudProduct({ id: 'burger', stock: 9, committed_stock: 0 });
+    await productLocalRepository.applyCloudProduct(cloudProductProjection({ id: 'burger', stock: 9, committed_stock: 0 }));
     expect(await db.table('menu').get('burger')).toMatchObject({ stock: 9, committedStock: 0 });
   });
 
@@ -350,7 +376,12 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
     await db.table(STORES.SALES).update('A', { restaurantCloudTerminalState: 'terminal',
       restaurantCloudTerminalPaymentStatus: 'paid' });
     await db.table(STORES.MENU).update('burger', { committedStock: 0 });
-    await productLocalRepository.applyCloudProduct({ id: 'burger', stock: 9, committed_stock: 0 });
+    // This Cloud pull is a canonical versioned product projection. The fixture
+    // must represent an already synchronized product, not a Local-only row.
+    await db.table(STORES.MENU).update('burger', {
+      syncStatus: 'synced', serverVersion: 1, lastSyncedAt: '2026-12-12T00:00:00.000Z'
+    });
+    await productLocalRepository.applyCloudProduct(cloudProductProjection({ id: 'burger', stock: 9, committed_stock: 0 }));
     expect(await db.table(STORES.SALES).get('A')).toMatchObject({ status: 'open', restaurantCloudTerminalState: 'terminal' });
     expect(await db.table(STORES.MENU).get('burger')).toMatchObject({ stock: 9, committedStock: 0 });
     await expect(useActiveOrders.getState().cancelOpenSaleByIdFromPos('A')).resolves.toMatchObject({ success: false, code: 'RESTAURANT_ORDER_ALREADY_PAID' });
@@ -361,7 +392,7 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
     await seedTable('A');
     await seedTable('B');
     await db.table('menu').update('burger', { committedStock: 0 });
-    await productLocalRepository.applyCloudProduct({ id: 'burger', stock: 10, committed_stock: 0 });
+    await productLocalRepository.applyCloudProduct(cloudProductProjection({ id: 'burger', stock: 10, committed_stock: 0 }));
     expect(await db.table('menu').get('burger')).toMatchObject({ committedStock: 2 });
     await useActiveOrders.getState().cancelOrder('A');
     expect(await db.table('menu').get('burger')).toMatchObject({ committedStock: 1 });
@@ -372,7 +403,7 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
     await seedTable('B');
     await Promise.all([
       useActiveOrders.getState().cancelOrder('A'),
-      productLocalRepository.applyCloudProduct({ id: 'burger', stock: 10, committed_stock: 0 })
+      productLocalRepository.applyCloudProduct(cloudProductProjection({ id: 'burger', stock: 10, committed_stock: 0 }))
     ]);
     expect(await db.table('menu').get('burger')).toMatchObject({ committedStock: 1 });
     expect(await db.table('sales').get('A')).toMatchObject({ status: 'cancelled' });
@@ -424,7 +455,7 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
     await db.table('menu').put({ id: 'bread', stock: 10, committedStock: 0, trackStock: true });
     await db.table('menu').update('burger', { trackStock: false, recipe: [{ ingredientId: 'bread', quantity: 1 }] });
     await seedTable('A');
-    await productLocalRepository.applyCloudProduct({ id: 'burger', stock: 10, recipe: [], track_stock: false });
+    await productLocalRepository.applyCloudProduct(cloudProductProjection({ id: 'burger', stock: 10, recipe: [], track_stock: false }));
     await useActiveOrders.getState().cancelCurrentOrder();
     expect(await db.table('menu').get('bread')).toMatchObject({ committedStock: 0 });
   });
@@ -436,7 +467,7 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
     await seedTable('A');
     expect((await confirm()).response.success).toBe(true);
     expect(await db.table('menu').get('bread')).toMatchObject({ committedStock: 1 });
-    await productLocalRepository.applyCloudProduct({ id: 'bread', stock: 9, committed_stock: 0 });
+    await productLocalRepository.applyCloudProduct(cloudProductProjection({ id: 'bread', stock: 9, committed_stock: 0 }));
     expect(await db.table('menu').get('bread')).toMatchObject({ committedStock: 1 });
     await salesCloudLocalRepository.markLocalSplitParentSettled({ parentOrderId: 'A' });
     expect(await db.table('menu').get('bread')).toMatchObject({ committedStock: 1 });

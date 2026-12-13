@@ -3,7 +3,8 @@ import {
   getProductRubroCapabilities,
   getProductRubroPolicy,
   resolveProductBatchGroup,
-  resolveProductDomainRubro
+  resolveProductDomainRubro,
+  resolveEffectiveProductRubro
 } from '../productDomainPolicy';
 
 describe('shared product domain policy', () => {
@@ -37,5 +38,30 @@ describe('shared product domain policy', () => {
     expect(resolveProductDomainRubro('unknown')).toMatchObject({ status: 'unknown', value: null });
     expect(resolveProductBatchGroup('unknown')).toBe('unknown');
     expect(resolveProductBatchGroup('restaurant')).toBe('restaurant');
+  });
+
+  it('resolves equivalent persisted rubro fields and leaves explicit conflicts unknown', () => {
+    expect(resolveEffectiveProductRubro({
+      rubroContext: 'Ropa y calzado',
+      metadata: { rubro_context: 'apparel', rubroContext: 'ropa' }
+    })).toMatchObject({ status: 'known', value: 'apparel', source: 'persisted' });
+    expect(resolveEffectiveProductRubro({
+      rubro_context: 'General', metadata: { rubroContext: 'rubro legado desconocido' }
+    })).toMatchObject({ status: 'unknown', value: null, source: 'persisted_conflict' });
+    expect(resolveEffectiveProductRubro({ rubro_context: 'General' }))
+      .toMatchObject({ status: 'explicit_other', value: 'otro' });
+    expect(resolveEffectiveProductRubro({})).toMatchObject({ status: 'missing', value: null });
+  });
+
+  it('keeps historical pharmacy and size-variant safeguards without tenant-rubro inference', () => {
+    expect(resolveEffectiveProductRubro({
+      rubro_context: 'General', metadata: { pharmacy: { kind: 'medicine' } }
+    })).toMatchObject({ value: 'farmacia', source: 'pharmacy_evidence', evidenceConflict: true });
+    expect(resolveEffectiveProductRubro({
+      hasVariants: true, quickVariants: [{ talla: 'M' }]
+    })).toMatchObject({ value: 'apparel', source: 'apparel_variant_evidence' });
+    expect(resolveEffectiveProductRubro({
+      hasVariants: true, variants: [{ type: 'color', value: 'blue' }]
+    })).toMatchObject({ status: 'missing', value: null });
   });
 });

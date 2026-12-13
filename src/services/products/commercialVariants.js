@@ -1,4 +1,5 @@
-import { CANONICAL_BUSINESS_TYPES, resolveBusinessType } from '../../utils/businessType';
+import { CANONICAL_BUSINESS_TYPES } from '../../utils/businessType';
+import { resolveEffectiveProductRubro } from './productDomainPolicy';
 
 /** A physical batch owns stock/cost; only commercial variants own sale price. */
 export const isCommercialVariantProduct = (product = {}) => {
@@ -27,15 +28,8 @@ const hasApparelVariantAttributes = (batch = {}) => {
   ));
 };
 
-const getPersistedRubro = (product = {}) => (
-  product.rubroContext
-  ?? product.rubro_context
-  ?? product.metadata?.rubro_context
-  ?? product.metadata?.rubroContext
-);
-
 const isPersistedApparelProduct = (product = {}) => (
-  resolveBusinessType(getPersistedRubro(product)).value === CANONICAL_BUSINESS_TYPES.APPAREL
+  resolveEffectiveProductRubro(product).value === CANONICAL_BUSINESS_TYPES.APPAREL
 );
 
 /**

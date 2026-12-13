@@ -1,7 +1,8 @@
 import { PRODUCT_CLOUD_PHASE, PRODUCT_SYNC_STATUS } from './productConstants';
 import { normalizeModifierGroups } from '../../utils/restaurantModifiers';
 import { getPharmacyClassification, pharmacyLegacyIndicators } from '../../utils/pharmacyClassification';
-import { CANONICAL_BUSINESS_TYPES, normalizeBusinessType } from '../../utils/businessType';
+import { CANONICAL_BUSINESS_TYPES, normalizeBusinessType, resolveBusinessType } from '../../utils/businessType';
+import { resolveEffectiveProductRubro } from './productDomainPolicy';
 
 const nowIso = () => new Date().toISOString();
 const text = (value) => String(value ?? '').trim();
@@ -13,6 +14,170 @@ const toNumber = (value, fallback = 0) => {
 };
 
 const hasOwn = (source, key) => Object.prototype.hasOwnProperty.call(source || {}, key);
+
+const hasProjectedValue = (source, keys) => keys.some((key) => hasOwn(source, key) && source[key] !== undefined);
+const projectedValue = (source, keys, existing, existingKeys = keys, fallback = null) => {
+  const sourceKey = keys.find((key) => hasOwn(source, key) && source[key] !== undefined);
+  if (sourceKey) return source[sourceKey];
+  const existingKey = existingKeys.find((key) => hasOwn(existing, key));
+  return existingKey ? existing[existingKey] : fallback;
+};
+const hasVersionedProjection = (record) => hasProjectedValue(record, ['server_version', 'serverVersion']);
+const PRODUCT_PROJECTION_FIELDS = Object.freeze([
+  ['id'], ['license_id', 'licenseId'], ['category_id', 'categoryId'], ['name'], ['name_key', 'nameKey'],
+  ['description'], ['barcode'], ['barcode_key', 'barcodeKey'], ['sku'], ['sku_key', 'skuKey'],
+  ['image_ref', 'imageRef'], ['image_url', 'imageUrl'], ['location'], ['price'], ['cost'], ['stock'],
+  ['committed_stock', 'committedStock'], ['min_stock', 'minStock'], ['max_stock', 'maxStock'],
+  ['track_stock', 'trackStock'], ['is_active', 'isActive'], ['product_type', 'productType'], ['sale_type', 'saleType'],
+  ['bulk_data', 'bulkData'], ['conversion_factor', 'conversionFactor'], ['batch_management', 'batchManagement'],
+  ['recipe'], ['modifiers'], ['wholesale_tiers', 'wholesaleTiers'], ['prescription_type', 'prescriptionType'],
+  ['active_substance', 'activeSubstance'], ['laboratory'], ['laboratory_id', 'laboratoryId'],
+  ['requires_prescription', 'requiresPrescription'], ['presentation'], ['expiration_mode', 'expirationMode'],
+  ['shelf_life_value', 'shelfLifeValue'], ['shelf_life_unit', 'shelfLifeUnit'],
+  ['low_stock_alert_status', 'lowStockAlertStatus'], ['active_stock_status', 'activeStockStatus'],
+  ['created_at', 'createdAt'], ['updated_at', 'updatedAt'], ['deleted_at', 'deletedAt'],
+  ['server_version', 'serverVersion'], ['metadata']
+]);
+const BATCH_PROJECTION_FIELDS = Object.freeze([
+  ['id'], ['license_id', 'licenseId'], ['product_id', 'productId'], ['sku'], ['sku_key', 'skuKey'],
+  ['stock'], ['committed_stock', 'committedStock'], ['cost'], ['price'], ['track_stock', 'trackStock'],
+  ['is_active', 'isActive'], ['status'], ['active_stock_status', 'activeStockStatus'], ['expiry_date', 'expiryDate'],
+  ['alert_target_date', 'alertTargetDate'], ['alert_type', 'alertType'],
+  ['manufacturer_batch_id', 'manufacturerBatchId'], ['supplier'], ['attributes'], ['location'], ['notes'],
+  ['update_global_price', 'updateGlobalPrice'], ['created_at', 'createdAt'], ['updated_at', 'updatedAt'],
+  ['deleted_at', 'deletedAt'], ['server_version', 'serverVersion'], ['metadata']
+]);
+const isCompleteProjection = (record, fields) => {
+  if (!hasVersionedProjection(record)) return false;
+  const declaredComplete = record.projection_complete ?? record.projectionComplete;
+  if (declaredComplete === false) return false;
+  const missingFields = fields.filter((aliases) => !hasProjectedValue(record, aliases));
+  if (declaredComplete === true && missingFields.length > 0) {
+    throw projectionFailure(missingFields[0][0], 'incomplete');
+  }
+  return missingFields.length === 0;
+};
+export const isCompleteCloudProductProjection = (product) => isCompleteProjection(product, PRODUCT_PROJECTION_FIELDS);
+export const isCompleteCloudBatchProjection = (batch) => isCompleteProjection(batch, BATCH_PROJECTION_FIELDS);
+const projectionFailure = (field, reason = 'invalid') => {
+  const error = new Error(`PRODUCT_CLOUD_PROJECTION_${reason.toUpperCase()}:${field}`);
+  error.code = `PRODUCT_CLOUD_PROJECTION_${reason.toUpperCase()}`;
+  error.field = field;
+  return error;
+};
+const validateFiniteNumber = (value, field, { nullable = false, nonNegative = false } = {}) => {
+  if (value === null && nullable) return;
+  if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) {
+    throw projectionFailure(field);
+  }
+  if (nonNegative && Number(value) < 0) throw projectionFailure(field);
+};
+const validateBoolean = (value, field) => {
+  if (typeof value !== 'boolean') throw projectionFailure(field);
+};
+const validateProjectedCalendarTimestamp = (value, field, { nullable = false } = {}) => {
+  if (value === null && nullable) return;
+  if (typeof value !== 'string' || !value.trim() || !Number.isFinite(Date.parse(value))) {
+    throw projectionFailure(field);
+  }
+};
+
+const validateCloudProductProjection = (product) => {
+  isCompleteCloudProductProjection(product);
+  for (const [field, keys, config] of [
+    ['price', ['price'], { nonNegative: true }], ['cost', ['cost'], { nonNegative: true }],
+    ['stock', ['stock'], { nonNegative: true }],
+    ['committed_stock', ['committed_stock', 'committedStock'], { nonNegative: true }],
+    ['min_stock', ['min_stock', 'minStock'], { nullable: true, nonNegative: true }],
+    ['max_stock', ['max_stock', 'maxStock'], { nullable: true, nonNegative: true }],
+    ['shelf_life_value', ['shelf_life_value', 'shelfLifeValue'], { nullable: true, nonNegative: true }]
+  ]) {
+    if (hasProjectedValue(product, keys)) validateFiniteNumber(projectedValue(product, keys), field, config);
+  }
+  for (const [field, keys] of [
+    ['track_stock', ['track_stock', 'trackStock']], ['is_active', ['is_active', 'isActive']]
+  ]) {
+    if (hasProjectedValue(product, keys)) validateBoolean(projectedValue(product, keys), field);
+  }
+  const activeStockStatus = projectedValue(product, ['active_stock_status', 'activeStockStatus']);
+  if (hasProjectedValue(product, ['active_stock_status', 'activeStockStatus'])
+    && (activeStockStatus === null || ![0, 1].includes(Number(activeStockStatus)))) throw projectionFailure('active_stock_status');
+  if (hasProjectedValue(product, ['metadata']) && !isRecord(product.metadata)) throw projectionFailure('metadata');
+  if (hasProjectedValue(product, ['name']) && (product.name === null || !String(product.name || '').trim())) {
+    throw projectionFailure('name');
+  }
+  if (hasProjectedValue(product, ['product_type', 'productType'])
+    && !['sellable', 'ingredient'].includes(String(projectedValue(product, ['product_type', 'productType'])))) {
+    throw projectionFailure('product_type');
+  }
+  if (hasProjectedValue(product, ['sale_type', 'saleType'])
+    && (projectedValue(product, ['sale_type', 'saleType']) === null
+      || !String(projectedValue(product, ['sale_type', 'saleType'])).trim())) throw projectionFailure('sale_type');
+  for (const [field, keys] of [['created_at', ['created_at', 'createdAt']], ['updated_at', ['updated_at', 'updatedAt']]]) {
+    if (hasProjectedValue(product, keys)) validateProjectedCalendarTimestamp(projectedValue(product, keys), field);
+  }
+  const expirationMode = projectedValue(product, ['expiration_mode', 'expirationMode']);
+  if (expirationMode !== undefined && expirationMode !== null
+    && !['STRICT', 'SHELF_LIFE', 'NONE'].includes(String(expirationMode).toUpperCase())) {
+    throw projectionFailure('expiration_mode');
+  }
+  if (hasProjectedValue(product, ['expiration_mode', 'expirationMode']) && expirationMode === null) {
+    throw projectionFailure('expiration_mode');
+  }
+  if (String(expirationMode || '').toUpperCase() === 'SHELF_LIFE') {
+    const shelfLife = projectedValue(product, ['shelf_life_value', 'shelfLifeValue']);
+    if (!Number.isFinite(Number(shelfLife)) || Number(shelfLife) <= 0) {
+      throw projectionFailure('shelf_life_value');
+    }
+  }
+  const serverVersion = projectedValue(product, ['server_version', 'serverVersion']);
+  if (hasVersionedProjection(product)
+    && (!Number.isSafeInteger(Number(serverVersion)) || Number(serverVersion) < 1)) {
+    throw projectionFailure('server_version');
+  }
+};
+
+const validateCloudBatchProjection = (batch) => {
+  const completeProjection = isCompleteCloudBatchProjection(batch);
+  for (const [field, keys] of [
+    ['stock', ['stock']], ['committed_stock', ['committed_stock', 'committedStock']],
+    ['cost', ['cost']], ['price', ['price']]
+  ]) {
+    if (hasProjectedValue(batch, keys)) validateFiniteNumber(projectedValue(batch, keys), field, { nonNegative: true });
+  }
+  for (const [field, keys] of [
+    ['track_stock', ['track_stock', 'trackStock']], ['is_active', ['is_active', 'isActive']]
+  ]) {
+    if (hasProjectedValue(batch, keys)) validateBoolean(projectedValue(batch, keys), field);
+  }
+  if (hasProjectedValue(batch, ['update_global_price', 'updateGlobalPrice'])) {
+    validateBoolean(projectedValue(batch, ['update_global_price', 'updateGlobalPrice']), 'update_global_price');
+  }
+  for (const [field, keys] of [
+    ['expiry_date', ['expiry_date', 'expiryDate']],
+    ['alert_target_date', ['alert_target_date', 'alertTargetDate']]
+  ]) {
+    if (hasProjectedValue(batch, keys)) validateProjectedCalendarTimestamp(projectedValue(batch, keys), field, { nullable: true });
+  }
+  const status = projectedValue(batch, ['status']);
+  if (hasProjectedValue(batch, ['status']) && !['active', 'inactive', 'archived'].includes(status)) throw projectionFailure('status');
+  const activeStockStatus = projectedValue(batch, ['active_stock_status', 'activeStockStatus']);
+  if (hasProjectedValue(batch, ['active_stock_status', 'activeStockStatus'])
+    && (activeStockStatus === null || ![0, 1].includes(Number(activeStockStatus)))) throw projectionFailure('active_stock_status');
+  if (hasProjectedValue(batch, ['metadata']) && !isRecord(batch.metadata)) throw projectionFailure('metadata');
+  const productId = projectedValue(batch, ['product_id', 'productId']);
+  if (hasProjectedValue(batch, ['product_id', 'productId'])
+    && (productId === null || productId === '')) throw projectionFailure('product_id');
+  if (completeProjection && (productId === null || productId === undefined || productId === '')) throw projectionFailure('product_id');
+  for (const [field, keys] of [['created_at', ['created_at', 'createdAt']], ['updated_at', ['updated_at', 'updatedAt']]]) {
+    if (hasProjectedValue(batch, keys)) validateProjectedCalendarTimestamp(projectedValue(batch, keys), field);
+  }
+  const serverVersion = projectedValue(batch, ['server_version', 'serverVersion']);
+  if (hasVersionedProjection(batch)
+    && (!Number.isSafeInteger(Number(serverVersion)) || Number(serverVersion) < 1)) {
+    throw projectionFailure('server_version');
+  }
+};
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -90,8 +255,7 @@ export const normalizeProductComplexFields = (product = {}) => ({
 
 const resolveComplexField = (product, existing, snakeKey, camelKey) => {
   // An omitted key belongs to a partial cloud response and must not erase local configuration.
-  if (hasOwn(product, camelKey)) return product[camelKey];
-  if (hasOwn(product, snakeKey)) return product[snakeKey];
+  if (hasProjectedValue(product, [snakeKey, camelKey])) return projectedValue(product, [snakeKey, camelKey]);
   return existing?.[camelKey] ?? existing?.[snakeKey];
 };
 
@@ -206,23 +370,29 @@ const projectCommittedStock = (record, existing) => {
 };
 
 export const cloudProductToLocal = (product = {}, existing = null, overrides = {}) => {
+  validateCloudProductProjection(product);
+  const completeProjection = isCompleteCloudProductProjection(product);
   const deletedAt = pick(product, 'deleted_at', 'deletedAt', existing?.deletedAt || null);
-  const name = product.name || existing?.name || '';
+  const name = projectedValue(product, ['name'], existing, ['name'], '');
   const complexFields = normalizeProductComplexFields({
     bulkData: resolveComplexField(product, existing, 'bulk_data', 'bulkData'),
     conversionFactor: resolveComplexField(product, existing, 'conversion_factor', 'conversionFactor'),
     batchManagement: resolveComplexField(product, existing, 'batch_management', 'batchManagement'),
     recipe: resolveComplexField(product, existing, 'recipe', 'recipe'),
-    modifiers: hasOwn(product, 'modifiers')
-      ? product.modifiers
+    modifiers: hasProjectedValue(product, ['modifiers'])
+      ? projectedValue(product, ['modifiers'])
       : (existing?.modifiers ?? []),
     wholesaleTiers: resolveComplexField(product, existing, 'wholesale_tiers', 'wholesaleTiers')
   });
-  const metadata = { ...(existing?.metadata || {}), ...(product.metadata || {}) };
-  const cloudRubroContext = normalizeBusinessType(
-    product.rubro_context ?? product.rubroContext ?? metadata.rubro_context ?? metadata.rubroContext ?? existing?.rubroContext,
-    null
-  );
+  const metadata = { ...(existing?.metadata || {}), ...(isRecord(product.metadata) ? product.metadata : {}) };
+  const persistedRubro = product.rubroContext ?? product.rubro_context
+    ?? metadata.rubro_context ?? metadata.rubroContext ?? existing?.rubroContext;
+  const persistedResolution = resolveBusinessType(persistedRubro);
+  const effectiveRubro = resolveEffectiveProductRubro({ ...existing, ...product, metadata }).value;
+  const cloudRubroContext = persistedResolution.value
+    || (persistedResolution.status === 'unknown'
+      ? persistedResolution.rawValue
+      : (effectiveRubro || existing?.rubroContext || null));
   const pharmacy = getPharmacyClassification({ metadata, pharmacy: product.pharmacy || existing?.pharmacy });
   const compatible = pharmacyLegacyIndicators({ ...product, metadata, pharmacy });
 
@@ -231,61 +401,66 @@ export const cloudProductToLocal = (product = {}, existing = null, overrides = {
     id: product.id,
     name,
     name_lower: text(name).toLowerCase(),
-    category: product.category || existing?.category || '',
-    categoryId: product.category_id !== undefined
-      ? (product.category_id ?? '')
-      : product.categoryId !== undefined
-        ? (product.categoryId ?? '')
-        : (existing?.categoryId ?? existing?.category_id ?? ''),
-    description: product.description || '',
-    barcode: product.barcode || '',
-    barcode_normalized: product.barcode_key || product.barcode_normalized || '',
-    sku: product.sku || '',
-    sku_normalized: product.sku_key || product.sku_normalized || '',
-    image: product.image_ref || product.image || product.imageRef || null,
-    imageRef: product.image_ref || product.imageRef || null,
-    imageUrl: product.image_url || product.imageUrl || null,
-    location: product.location || '',
-    supplier: metadata.primary_supplier ?? existing?.supplier ?? '',
-    price: product.price === undefined || product.price === null
-      ? toNumber(existing?.price) : toNumber(product.price, existing?.price ?? 0),
-    cost: product.cost === undefined || product.cost === null
-      ? toNumber(existing?.cost) : toNumber(product.cost, existing?.cost ?? 0),
-    stock: product.stock === undefined || product.stock === null
-      ? toNumber(existing?.stock) : toNumber(product.stock, existing?.stock ?? 0),
+    category: projectedValue(product, ['category'], existing, ['category'], '') ?? '',
+    categoryId: projectedValue(product, ['category_id', 'categoryId'], existing, ['categoryId', 'category_id'], '') ?? '',
+    description: projectedValue(product, ['description'], existing, ['description'], '') ?? '',
+    barcode: projectedValue(product, ['barcode'], existing, ['barcode'], '') ?? '',
+    barcode_normalized: projectedValue(product, ['barcode_key', 'barcode_normalized'], existing,
+      ['barcode_normalized', 'barcode_key'], '') ?? '',
+    sku: projectedValue(product, ['sku'], existing, ['sku'], '') ?? '',
+    sku_normalized: projectedValue(product, ['sku_key', 'sku_normalized'], existing,
+      ['sku_normalized', 'sku_key'], '') ?? '',
+    image: projectedValue(product, ['image_ref', 'imageRef', 'image'], existing, ['image', 'imageRef'], null),
+    imageRef: projectedValue(product, ['image_ref', 'imageRef'], existing, ['imageRef'], null),
+    imageUrl: projectedValue(product, ['image_url', 'imageUrl'], existing, ['imageUrl'], null),
+    location: projectedValue(product, ['location'], existing, ['location'], '') ?? '',
+    supplier: hasOwn(metadata, 'primary_supplier') ? (metadata.primary_supplier ?? '') : (existing?.supplier ?? ''),
+    price: toNumber(projectedValue(product, ['price'], existing, ['price'], 0)),
+    cost: toNumber(projectedValue(product, ['cost'], existing, ['cost'], 0)),
+    stock: toNumber(projectedValue(product, ['stock'], existing, ['stock'], 0)),
     ...projectCommittedStock(product, existing),
-    minStock: product.min_stock ?? product.minStock ?? existing?.minStock ?? null,
-    maxStock: product.max_stock ?? product.maxStock ?? existing?.maxStock ?? null,
-    trackStock: product.track_stock ?? product.trackStock ?? existing?.trackStock ?? true,
-    isActive: deletedAt ? false : (product.is_active ?? product.isActive ?? true),
-    productType: product.product_type || product.productType || 'sellable',
-    saleType: product.sale_type || product.saleType || 'unit',
+    minStock: projectedValue(product, ['min_stock', 'minStock'], existing, ['minStock', 'min_stock'], null),
+    maxStock: projectedValue(product, ['max_stock', 'maxStock'], existing, ['maxStock', 'max_stock'], null),
+    trackStock: projectedValue(product, ['track_stock', 'trackStock'], existing, ['trackStock'], true),
+    isActive: deletedAt ? false : projectedValue(product, ['is_active', 'isActive'], existing, ['isActive'], true),
+    productType: projectedValue(product, ['product_type', 'productType'], existing, ['productType'], 'sellable') || 'sellable',
+    saleType: projectedValue(product, ['sale_type', 'saleType'], existing, ['saleType'], 'unit') || 'unit',
     rubroContext: cloudRubroContext || existing?.rubroContext,
     ...complexFields,
     prescriptionType: compatible.prescriptionType,
-    activeSubstance: product.active_substance ?? product.activeSubstance ?? undefined,
-    laboratory: product.laboratory ?? undefined,
+    activeSubstance: projectedValue(product, ['active_substance', 'activeSubstance'], existing, ['activeSubstance'], undefined),
+    laboratory: projectedValue(product, ['laboratory'], existing, ['laboratory'], undefined),
     laboratoryId: Object.hasOwn(product, 'laboratory_id') ? product.laboratory_id
       : (Object.hasOwn(product, 'laboratoryId') ? product.laboratoryId
         : (product.laboratory === existing?.laboratory ? existing?.laboratoryId : undefined)),
     requiresPrescription: compatible.requiresPrescription,
-    presentation: product.presentation ?? existing?.presentation ?? null,
-    expirationMode: product.expiration_mode || product.expirationMode || existing?.expirationMode || 'NONE',
-    shelfLifeValue: product.shelf_life_value ?? product.shelfLifeValue ?? existing?.shelfLifeValue ?? null,
-    shelfLifeUnit: product.shelf_life_unit ?? product.shelfLifeUnit ?? existing?.shelfLifeUnit ?? null,
-    lowStockAlertStatus: product.low_stock_alert_status ?? product.lowStockAlertStatus ?? null,
-    activeStockStatus: toNumber(product.active_stock_status ?? product.activeStockStatus),
+    presentation: projectedValue(product, ['presentation'], existing, ['presentation'], null),
+    expirationMode: String(projectedValue(product, ['expiration_mode', 'expirationMode'], existing, ['expirationMode'], 'NONE') || 'NONE').toUpperCase(),
+    shelfLifeValue: projectedValue(product, ['shelf_life_value', 'shelfLifeValue'], existing, ['shelfLifeValue'], null),
+    shelfLifeUnit: projectedValue(product, ['shelf_life_unit', 'shelfLifeUnit'], existing, ['shelfLifeUnit'], null),
+    lowStockAlertStatus: projectedValue(product, ['low_stock_alert_status', 'lowStockAlertStatus'], existing, ['lowStockAlertStatus'], null),
+    activeStockStatus: toNumber(projectedValue(product, ['active_stock_status', 'activeStockStatus'], existing, ['activeStockStatus'], 0)),
     createdAt: pick(product, 'created_at', 'createdAt', existing?.createdAt || nowIso()),
     updatedAt: pick(product, 'updated_at', 'updatedAt', nowIso()),
     deletedAt,
-    serverVersion: toNumber(product.server_version ?? product.serverVersion, existing?.serverVersion || null),
-    cloudUpdatedAt: pick(product, 'updated_at', 'cloudUpdatedAt', existing?.cloudUpdatedAt || null),
-    syncStatus: overrides.syncStatus || PRODUCT_SYNC_STATUS.SYNCED,
-    lastSyncedAt: overrides.lastSyncedAt || nowIso(),
+    serverVersion: hasVersionedProjection(product) && !completeProjection
+      ? (existing?.serverVersion ?? null)
+      : toNumber(product.server_version ?? product.serverVersion, existing?.serverVersion || null),
+    cloudUpdatedAt: hasVersionedProjection(product) && !completeProjection
+      ? (existing?.cloudUpdatedAt ?? null)
+      : pick(product, 'updated_at', 'cloudUpdatedAt', existing?.cloudUpdatedAt || null),
+    syncStatus: overrides.syncStatus || (completeProjection
+      ? PRODUCT_SYNC_STATUS.SYNCED
+      : (hasVersionedProjection(product) ? PRODUCT_SYNC_STATUS.ERROR : (existing?.syncStatus || PRODUCT_SYNC_STATUS.LOCAL))),
+    lastSyncedAt: overrides.lastSyncedAt || (completeProjection
+      ? nowIso() : (hasVersionedProjection(product) ? null : (existing?.lastSyncedAt ?? null))),
+    ...(hasVersionedProjection(product) && !completeProjection
+      ? { projectionStatus: 'partial', conflictReason: 'CLOUD_PARTIAL_PROJECTION' } : {}),
     pendingOperationId: overrides.pendingOperationId ?? null,
     localMutationId: overrides.localMutationId ?? null,
     deletionPending: deletedAt ? false : (overrides.deletionPending ?? existing?.deletionPending ?? false),
-    conflictReason: overrides.conflictReason ?? null,
+    conflictReason: overrides.conflictReason ?? (hasVersionedProjection(product) && !completeProjection
+      ? 'CLOUD_PARTIAL_PROJECTION' : null),
     metadata,
     pharmacy: pharmacy.recorded ? { ...(metadata.pharmacy || product.pharmacy || existing?.pharmacy) } : undefined
   };
@@ -327,8 +502,12 @@ export const batchToCloudPayload = (batch = {}) => ({
 });
 
 export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) => {
+  validateCloudBatchProjection(batch);
+  const completeProjection = isCompleteCloudBatchProjection(batch);
   const deletedAt = pick(batch, 'deleted_at', 'deletedAt', existing?.deletedAt || null);
-  let metadata = batch.metadata || existing?.metadata || {};
+  let metadata = hasOwn(batch, 'metadata') && batch.metadata !== undefined
+    ? (isRecord(batch.metadata) ? batch.metadata : {})
+    : (existing?.metadata || {});
   const previousAuthority = existing?.metadata?.farCostAuthorityV1;
   if (previousAuthority && !batch.metadata?.farCostAuthorityV1) {
     // Never carry known evidence across an old/full projection that omits it.
@@ -340,42 +519,54 @@ export const cloudBatchToLocal = (batch = {}, existing = null, overrides = {}) =
   return {
     ...existing,
     id: batch.id,
-    productId: batch.product_id || batch.productId,
-    sku: batch.sku || '',
-    skuKey: batch.sku_key || batch.skuKey || '',
-    stock: batch.stock === undefined || batch.stock === null
-      ? toNumber(existing?.stock) : toNumber(batch.stock, existing?.stock ?? 0),
+    productId: projectedValue(batch, ['product_id', 'productId'], existing, ['productId'], null),
+    sku: projectedValue(batch, ['sku'], existing, ['sku'], '') ?? '',
+    skuKey: projectedValue(batch, ['sku_key', 'skuKey'], existing, ['skuKey'], '') ?? '',
+    stock: toNumber(projectedValue(batch, ['stock'], existing, ['stock'], 0)),
     ...projectCommittedStock(batch, existing),
-    cost: batch.cost === undefined || batch.cost === null
-      ? toNumber(existing?.cost) : toNumber(batch.cost, existing?.cost ?? 0),
+    cost: toNumber(projectedValue(batch, ['cost'], existing, ['cost'], 0)),
     ...(metadata.farCostAuthorityV1 ? { costSource: metadata.farCostAuthorityV1.state === 'unknown'
       ? 'far_cost_unknown' : metadata.farCostAuthorityV1.state === 'zero_confirmed' ? 'far_cost_zero_confirmed' : 'receipt' } : {}),
-    price: batch.price === undefined || batch.price === null
-      ? toNumber(existing?.price) : toNumber(batch.price, existing?.price ?? 0),
-    trackStock: batch.track_stock ?? batch.trackStock ?? true,
-    isActive: deletedAt ? false : (batch.is_active ?? batch.isActive ?? true),
-    status: batch.status || existing?.status || 'active',
-    activeStockStatus: toNumber(batch.active_stock_status ?? batch.activeStockStatus),
-    expiryDate: batch.expiry_date ?? batch.expiryDate ?? existing?.expiryDate ?? null,
-    alertTargetDate: batch.alert_target_date ?? batch.alertTargetDate ?? existing?.alertTargetDate ?? null,
-    alertType: batch.alert_type ?? batch.alertType ?? existing?.alertType ?? null,
-    manufacturerBatchId: batch.manufacturer_batch_id ?? batch.manufacturerBatchId ?? existing?.manufacturerBatchId ?? null,
-    supplier: batch.supplier ?? existing?.supplier ?? null,
-    attributes: batch.attributes ?? existing?.attributes ?? null,
-    location: batch.location ?? existing?.location ?? null,
-    notes: batch.notes ?? existing?.notes ?? null,
-    updateGlobalPrice: batch.update_global_price === true || batch.updateGlobalPrice === true,
+    price: toNumber(projectedValue(batch, ['price'], existing, ['price'], 0)),
+    trackStock: projectedValue(batch, ['track_stock', 'trackStock'], existing, ['trackStock'], true),
+    isActive: deletedAt ? false : projectedValue(batch, ['is_active', 'isActive'], existing, ['isActive'], true),
+    status: projectedValue(batch, ['status'], existing, ['status'], 'active') || 'active',
+    activeStockStatus: toNumber(projectedValue(batch, ['active_stock_status', 'activeStockStatus'], existing, ['activeStockStatus'], 0)),
+    expiryDate: hasVersionedProjection(batch) && !isCompleteCloudBatchProjection(batch)
+      && !hasProjectedValue(batch, ['expiry_date', 'expiryDate'])
+      ? null : projectedValue(batch, ['expiry_date', 'expiryDate'], existing, ['expiryDate'], null),
+    alertTargetDate: hasVersionedProjection(batch) && !isCompleteCloudBatchProjection(batch)
+      && !hasProjectedValue(batch, ['alert_target_date', 'alertTargetDate'])
+      ? null : projectedValue(batch, ['alert_target_date', 'alertTargetDate'], existing, ['alertTargetDate'], null),
+    alertType: projectedValue(batch, ['alert_type', 'alertType'], existing, ['alertType'], null),
+    manufacturerBatchId: projectedValue(batch, ['manufacturer_batch_id', 'manufacturerBatchId'], existing, ['manufacturerBatchId'], null),
+    supplier: projectedValue(batch, ['supplier'], existing, ['supplier'], null),
+    attributes: projectedValue(batch, ['attributes'], existing, ['attributes'], null),
+    location: projectedValue(batch, ['location'], existing, ['location'], null),
+    notes: projectedValue(batch, ['notes'], existing, ['notes'], null),
+    updateGlobalPrice: projectedValue(batch, ['update_global_price', 'updateGlobalPrice'], existing,
+      ['updateGlobalPrice'], false) === true,
     createdAt: pick(batch, 'created_at', 'createdAt', existing?.createdAt || nowIso()),
     updatedAt: pick(batch, 'updated_at', 'updatedAt', nowIso()),
     deletedAt,
-    serverVersion: toNumber(batch.server_version ?? batch.serverVersion, existing?.serverVersion || null),
-    cloudUpdatedAt: pick(batch, 'updated_at', 'cloudUpdatedAt', existing?.cloudUpdatedAt || null),
-    syncStatus: overrides.syncStatus || PRODUCT_SYNC_STATUS.SYNCED,
-    lastSyncedAt: overrides.lastSyncedAt || nowIso(),
+    serverVersion: hasVersionedProjection(batch) && !completeProjection
+      ? (existing?.serverVersion ?? null)
+      : toNumber(batch.server_version ?? batch.serverVersion, existing?.serverVersion || null),
+    cloudUpdatedAt: hasVersionedProjection(batch) && !completeProjection
+      ? (existing?.cloudUpdatedAt ?? null)
+      : pick(batch, 'updated_at', 'cloudUpdatedAt', existing?.cloudUpdatedAt || null),
+    syncStatus: overrides.syncStatus || (completeProjection
+      ? PRODUCT_SYNC_STATUS.SYNCED
+      : (hasVersionedProjection(batch) ? PRODUCT_SYNC_STATUS.ERROR : (existing?.syncStatus || PRODUCT_SYNC_STATUS.LOCAL))),
+    lastSyncedAt: overrides.lastSyncedAt || (completeProjection
+      ? nowIso() : (hasVersionedProjection(batch) ? null : (existing?.lastSyncedAt ?? null))),
+    ...(hasVersionedProjection(batch) && !completeProjection
+      ? { projectionStatus: 'partial', conflictReason: 'CLOUD_PARTIAL_PROJECTION' } : {}),
     pendingOperationId: overrides.pendingOperationId ?? null,
     localMutationId: overrides.localMutationId ?? null,
     deletionPending: deletedAt ? false : (overrides.deletionPending ?? existing?.deletionPending ?? false),
-    conflictReason: overrides.conflictReason ?? null,
+    conflictReason: overrides.conflictReason ?? (hasVersionedProjection(batch) && !completeProjection
+      ? 'CLOUD_PARTIAL_PROJECTION' : null),
     metadata
   };
 };

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   upsertProduct: vi.fn(),
   addInventoryEntry: vi.fn(),
   markReceiptSynced: vi.fn(),
+  markReceiptPending: vi.fn(),
   markReceiptRejected: vi.fn(),
   upsertCategory: vi.fn(),
   upsertProductBatch: vi.fn(),
@@ -128,6 +129,7 @@ vi.mock('../productConflictService', () => ({ productConflictService: {
 vi.mock('../productEvents', () => ({ notifyProductsChanged: vi.fn() }));
 vi.mock('../../inventory/inventoryEntryService', () => ({
   markInventoryEntrySynced: mocks.markReceiptSynced,
+  markInventoryEntryCloudConfirmedPending: mocks.markReceiptPending,
   markCloudPharmacyReceiptRejected: mocks.markReceiptRejected
 }));
 vi.mock('../../Logger', () => ({ default: {
@@ -319,6 +321,75 @@ describe('product sync repeated cutover safety', () => {
     });
     expect(mocks.markReceiptRejected).toHaveBeenCalledWith('original-receipt', 'BATCH_NOT_FOUND');
     expect(mocks.applyCloudCatalog).not.toHaveBeenCalled();
+  });
+
+  it('preserves a confirmed receipt when its required local product or lot projection fails', async () => {
+    const response = {
+      success: true, idempotency_key: 'original-receipt',
+      inventory_movement: { id: 'movement-1' },
+      product: { id: 'medicine-1' },
+      batch: { id: 'batch-1', product_id: 'medicine-1' }
+    };
+    mocks.addInventoryEntry.mockResolvedValueOnce(response);
+    mocks.applyCloudCatalog.mockRejectedValueOnce(Object.assign(new Error('Dexie projection failed'), {
+      code: 'PRODUCT_CATALOG_INDEXEDDB_APPLY_FAILED'
+    }));
+
+    await expect(productSyncHandler.pushOperation(receiptOperation)).resolves.toMatchObject({
+      success: true, cloudConfirmed: true, pending: true,
+      localReconciliationPending: true, localProjectionStatus: 'reconciliation_pending',
+      idempotency_key: 'original-receipt'
+    });
+    expect(mocks.markReceiptPending).toHaveBeenCalledWith('original-receipt', response, {
+      beforeWrite: expect.any(Function)
+    });
+    expect(mocks.markReceiptSynced).not.toHaveBeenCalled();
+  });
+
+  it('does not reapply a confirmed receipt after its context changed after the RPC', async () => {
+    const response = {
+      success: true, idempotency_key: 'original-receipt',
+      clientLocalReconciliationPending: true,
+      clientIdempotencyKey: 'original-receipt',
+      inventory_movement: { id: 'movement-2' },
+      product: { id: 'medicine-1' },
+      batch: { id: 'batch-1', product_id: 'medicine-1' }
+    };
+    mocks.addInventoryEntry.mockResolvedValueOnce(response);
+
+    await expect(productSyncHandler.pushOperation(receiptOperation)).resolves.toMatchObject({
+      success: true, cloudConfirmed: true, localReconciliationPending: true,
+      localProjectionStatus: 'context_changed'
+    });
+    expect(mocks.applyCloudCatalog).not.toHaveBeenCalled();
+    expect(mocks.markReceiptPending).not.toHaveBeenCalled();
+  });
+
+  it('keeps a category ACK bound to the outbox mutation when the projection is deferred', async () => {
+    const operation = {
+      licenseKey: 'CUTOVER-HANDLER', entityType: SYNC_ENTITY_TYPES.CATEGORY,
+      operation: SYNC_OPERATIONS.UPSERT, entityId: 'category-1', id: 'category-op-1',
+      idempotencyKey: 'category-key-1', payload: { category: { id: 'category-1', name: 'Cloud' } }
+    };
+    const response = {
+      success: true, idempotency_key: 'category-key-1',
+      category: { id: 'category-1', name: 'Cloud', server_version: 2 }
+    };
+    mocks.upsertCategory.mockResolvedValueOnce(response);
+    mocks.applyCloudCatalog.mockResolvedValueOnce({
+      categories: 0, products: 0, batches: 0, rejected: [], deferredCatalog: 1,
+      acknowledgement: { remoteConfirmed: true, projectionStatus: 'deferred', localReconciliationPending: true }
+    });
+
+    await expect(productSyncHandler.pushOperation(operation)).resolves.toMatchObject({
+      success: true, cloudConfirmed: true, pending: true, localReconciliationPending: true
+    });
+    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(response, expect.objectContaining({
+      acknowledgedOutbox: {
+        id: 'category-op-1', licenseKey: 'CUTOVER-HANDLER', entityType: SYNC_ENTITY_TYPES.CATEGORY,
+        entityId: 'category-1', idempotencyKey: 'category-key-1', result: response
+      }
+    }));
   });
 
   it('recovers a rejected legacy receipt using the original operation and current server catalog', async () => {

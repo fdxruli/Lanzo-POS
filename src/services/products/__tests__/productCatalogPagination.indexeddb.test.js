@@ -21,6 +21,11 @@ const makeProduct = (index) => ({
   isActive: true,
   stock: 10
 });
+const makeProductWithoutCreatedAt = (index, id) => {
+  const product = makeProduct(index);
+  delete product.createdAt;
+  return { ...product, id, categoryId: 'legacy-history' };
+};
 
 beforeAll(async () => {
   isolatedDb = new Dexie(`pos-pagination-${crypto.randomUUID()}`);
@@ -56,10 +61,18 @@ beforeAll(async () => {
       categoryId: 'inventory-mixed',
       productType: 'ingredient'
     })),
-    ...Array.from({ length: 2_000 }, (_, index) => ({
+    ...Array.from({ length: 1_994 }, (_, index) => ({
       ...makeProduct(1_000 + index),
       id: `scale-fixture-${String(index).padStart(4, '0')}`
     }))
+  ]);
+  await isolatedDb.table(STORES.MENU).bulkPut([
+    { ...makeProduct(2_300), id: 'legacy-date-iso', categoryId: 'legacy-history', createdAt: '2020-01-01T00:00:00.000Z' },
+    { ...makeProduct(2_301), id: 'legacy-date-short', categoryId: 'legacy-history', createdAt: '2020-01-01' },
+    { ...makeProduct(2_302), id: 'legacy-date-old', categoryId: 'legacy-history', createdAt: '2019-01-01T00:00:00.000Z' },
+    { ...makeProduct(2_303), id: 'legacy-null-date', categoryId: 'legacy-history', createdAt: null },
+    makeProductWithoutCreatedAt(2_304, 'legacy-missing-A'),
+    makeProductWithoutCreatedAt(2_305, 'legacy-missing-a')
   ]);
 
   vi.doMock('../../database', () => ({
@@ -138,9 +151,42 @@ describe('Inventory pagination against real IndexedDB collections', () => {
     expect(next.hasMore).toBe(false);
   });
 
+  it('keeps legacy records with absent, null, and historical date values visible across filtered pages', async () => {
+    const visited = [];
+    let cursor = null;
+    let hasMore = true;
+    while (hasMore) {
+      const page = await queryInventoryCatalogPage({
+        categoryId: 'legacy-history', pageSize: 2, cursor
+      });
+      visited.push(...page.data);
+      cursor = page.nextCursor;
+      hasMore = page.hasMore;
+    }
+
+    expect(visited.map(({ id }) => id)).toHaveLength(6);
+    expect(new Set(visited.map(({ id }) => id)).size).toBe(6);
+    expect(visited.map(({ id }) => id)).toEqual([
+      'legacy-date-iso', 'legacy-date-short', 'legacy-date-old',
+      'legacy-null-date', 'legacy-missing-a', 'legacy-missing-A'
+    ]);
+  });
+
+  it('counts rows returned from both indexes when a restrictive filter reaches legacy rows', async () => {
+    const page = await queryInventoryCatalogPage({
+      categoryId: 'legacy-history', pageSize: 2
+    });
+
+    expect(page.data.map(({ id }) => id)).toEqual(['legacy-date-iso', 'legacy-date-short']);
+    expect(page.scannedRecords).toBeGreaterThan(page.materializedRecords);
+    expect(page.materializedRecords).toBe(3);
+    expect(page.scannedRecords).toBe(2_204);
+  });
+
   it('materializes only the requested page and lookahead from a large catalog', async () => {
     const page = await queryInventoryCatalogPage({ pageSize: 50 });
 
+    expect(await isolatedDb.table(STORES.MENU).count()).toBe(2_207);
     expect(page.data).toHaveLength(50);
     expect(page.hasMore).toBe(true);
     expect(page.scannedRecords).toBe(51);

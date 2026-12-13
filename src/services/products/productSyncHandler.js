@@ -28,7 +28,11 @@ import {
 } from './productConstants';
 import { notifyProductsChanged } from './productEvents';
 import { serializeProductCatalogSyncError } from './productCatalogSyncDiagnostics';
-import { markCloudPharmacyReceiptRejected, markInventoryEntrySynced } from '../inventory/inventoryEntryService';
+import {
+  markCloudPharmacyReceiptRejected,
+  markInventoryEntryCloudConfirmedPending,
+  markInventoryEntrySynced
+} from '../inventory/inventoryEntryService';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { hasCurrentActorPermission } from '../sync/actorPermission';
 import { isLocalTenantAccessError } from '../tenant/localTenantGuard';
@@ -83,6 +87,18 @@ const isCatalogOperation = (operation = {}) => (
   || operation.entityType === SYNC_ENTITY_TYPES.PRODUCT
   || operation.entityType === SYNC_ENTITY_TYPES.PRODUCT_BATCH
 );
+
+const responseProjectionForOperation = (operation = {}, response = {}) => {
+  const byEntityType = {
+    [SYNC_ENTITY_TYPES.CATEGORY]: response.category,
+    [SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT]: response.active_ingredient,
+    [SYNC_ENTITY_TYPES.LABORATORY]: response.laboratory,
+    [SYNC_ENTITY_TYPES.PRODUCT]: response.product,
+    [SYNC_ENTITY_TYPES.PRODUCT_BATCH]: response.batch
+  };
+  const projection = byEntityType[operation.entityType];
+  return projection?.id === operation.entityId ? projection : null;
+};
 
 const getCurrentCatalogRecord = async (operation = {}) => {
   if (!isCatalogOperation(operation) || typeof productLocalRepository.getCatalogRecordForSync !== 'function') {
@@ -437,6 +453,29 @@ export const productSyncHandler = {
       if (actorHandle) assertProductInventoryMutationCurrent(actorHandle, actorRequirementFlags);
       if (getRuntimeLicenseKey() !== licenseKey) throw asError({ code: 'PRODUCT_CATALOG_TENANT_CHANGED' });
     };
+    const preserveConfirmedProjectionPending = async (confirmedResponse, cause = null, projection = null) => {
+      if (confirmedResponse?.success !== true || confirmedResponse.idempotency_key !== idempotencyKey) return null;
+      if (operation.entityType === SYNC_ENTITY_TYPES.INVENTORY_ENTRY
+        && confirmedResponse.clientLocalReconciliationPending !== true) {
+        try {
+          assertResponseContextCurrent();
+          await markInventoryEntryCloudConfirmedPending(idempotencyKey, confirmedResponse, {
+            beforeWrite: assertResponseContextCurrent
+          });
+        } catch {
+          // The outbox result still carries the exact Cloud receipt. Do not write into a changed tenant.
+        }
+      }
+      return {
+        ...confirmedResponse,
+        success: true,
+        pending: true,
+        cloudConfirmed: true,
+        localReconciliationPending: true,
+        localProjectionStatus: projection?.status || (cause?.code ? 'reconciliation_pending' : 'pending'),
+        ...(cause?.code ? { localProjectionErrorCode: cause.code } : {})
+      };
+    };
 
     const currentBeforeRpc = await getCurrentCatalogRecord(operation);
     assertResponseContextCurrent();
@@ -556,21 +595,37 @@ export const productSyncHandler = {
           || !['confirmed', 'rejected'].includes(response.receipt_outcome)) {
           throw asError({ code: 'PHARMACY_INVENTORY_REVIEW_REQUIRED' }, 'PRODUCT_PUSH_FAILED');
         }
-        assertResponseContextCurrent();
-        const applied = await productLocalRepository.applyCloudCatalog(response, {
-          legacyReceipt: { productId: payload.entry.productId, batchId: payload.entry.batchId },
-          protectLocalChanges: true,
-          actorHandle,
-          acknowledgedMutationId: idempotencyKey,
-          beforeWrite: assertResponseContextCurrent
-        });
-        if (applied.deferredInventory || applied.deferredCatalog || applied.rejected.length) {
-          throw asError({ code: 'PHARMACY_INVENTORY_REVIEW_REQUIRED' }, 'PRODUCT_PUSH_FAILED');
+        if (response?.clientLocalReconciliationPending === true
+          && response.clientIdempotencyKey === idempotencyKey) {
+          return {
+            ...response,
+            pending: true,
+            cloudConfirmed: true,
+            localReconciliationPending: true,
+            localProjectionStatus: 'pending'
+          };
         }
         assertResponseContextCurrent();
-        await markInventoryEntrySynced(idempotencyKey, response, { beforeWrite: assertResponseContextCurrent });
-        notifyProductsChanged({ source: 'productSyncHandler.pharmacyReceiptReconciled', productId: operation.entityId });
-        return response;
+        try {
+          const applied = await productLocalRepository.applyCloudCatalog(response, {
+            legacyReceipt: { productId: payload.entry.productId, batchId: payload.entry.batchId },
+            protectLocalChanges: true,
+            actorHandle,
+            acknowledgedMutationId: idempotencyKey,
+            beforeWrite: assertResponseContextCurrent
+          });
+          if (applied.deferredInventory || applied.deferredCatalog || applied.rejected.length) {
+            throw asError({ code: 'PHARMACY_INVENTORY_REVIEW_REQUIRED' }, 'PRODUCT_PUSH_FAILED');
+          }
+          assertResponseContextCurrent();
+          await markInventoryEntrySynced(idempotencyKey, response, { beforeWrite: assertResponseContextCurrent });
+          notifyProductsChanged({ source: 'productSyncHandler.pharmacyReceiptReconciled', productId: operation.entityId });
+          return response;
+        } catch (error) {
+          const pending = await preserveConfirmedProjectionPending(response, error, { status: 'reconciliation_pending' });
+          if (pending) return pending;
+          throw error;
+        }
       }
       if (cloudConfirmation && response?.success === false
         && /^(PHARMACY_|PRODUCT_NOT_FOUND$|BATCH_PRODUCT_MISMATCH$|BATCH_NOT_FOUND$|INVALID_QUANTITY$|INVALID_UNIT_PRECISION$|STRICT_(EXPIRY|MANUFACTURER_BATCH)_REQUIRED$|STOCK_TRACKING_DISABLED$|VARIANT_REQUIRED$|IDEMPOTENCY_PAYLOAD_MISMATCH$)/.test(response.code)) {
@@ -690,7 +745,12 @@ export const productSyncHandler = {
       });
     }
 
-    if (actorHandle) assertProductInventoryMutationCurrent(actorHandle, actorRequirementFlags);
+    const authorityChangedAfterConfirmedRpc = response?.clientLocalReconciliationPending === true
+      && response.clientIdempotencyKey === idempotencyKey
+      && response.idempotency_key === idempotencyKey;
+    if (actorHandle && !authorityChangedAfterConfirmedRpc) {
+      assertProductInventoryMutationCurrent(actorHandle, actorRequirementFlags);
+    }
 
     if (productConflictService.isConflictResponse(response)) {
       await productConflictService.saveConflict({
@@ -732,6 +792,11 @@ export const productSyncHandler = {
       throw asError({ code: 'INVENTORY_RECEIPT_CONFIRMATION_MISSING' }, 'PRODUCT_PUSH_FAILED');
     }
 
+    if (authorityChangedAfterConfirmedRpc) {
+      const pending = await preserveConfirmedProjectionPending(response, null, { status: 'context_changed' });
+      if (pending) return pending;
+    }
+
     if (await hasNewerLocalMutation(operation)) {
       const staleResponse = createStaleConflictResponse(operation, response, 'post_rpc');
       await saveStaleConflict(operation, staleResponse, 'post_rpc');
@@ -755,25 +820,46 @@ export const productSyncHandler = {
       return response;
     }
 
-    const applied = cloudConfirmation
-      ? await productLocalRepository.applyCloudCatalog(response, {
-        requireInventoryProjection: true,
+    const responseProjection = responseProjectionForOperation(operation, response);
+    const acknowledgedOutbox = isCatalogOperation(operation) && responseProjection && operation.id
+      ? {
+        id: operation.id,
+        licenseKey,
+        entityType: operation.entityType,
+        entityId: operation.entityId,
+        idempotencyKey,
+        result: response
+      }
+      : null;
+    let applied;
+    try {
+      applied = await productLocalRepository.applyCloudCatalog(response, {
+        ...(cloudConfirmation ? {
+          requireInventoryProjection: true,
+          requiredInventoryProductId: payload.entry?.productId || operation.entityId || null,
+          ...(payload.entry?.batchId ? { requiredInventoryBatchId: payload.entry.batchId } : {}),
+          requiredInventoryBatch: pharmacyReceipt || Boolean(payload.entry?.batchId)
+        } : {}),
         protectLocalChanges: true,
         actorHandle,
         acknowledgedMutationId: idempotencyKey,
-        beforeWrite: assertResponseContextCurrent
-      })
-      : await productLocalRepository.applyCloudCatalog(response, {
-        protectLocalChanges: true,
-        actorHandle,
-        acknowledgedMutationId: idempotencyKey,
+        ...(acknowledgedOutbox ? { acknowledgedOutbox } : {}),
         beforeWrite: assertResponseContextCurrent
       });
-    assertResponseContextCurrent();
-    if (applied?.rejected?.length || applied?.deferredCatalog || applied?.deferredInventory) {
-      throw asError({ code: cloudConfirmation
-        ? 'INVENTORY_RECEIPT_PROJECTION_PENDING'
-        : 'PRODUCT_CATALOG_LOCAL_CHANGES_PENDING' }, 'PRODUCT_PUSH_FAILED');
+      assertResponseContextCurrent();
+      if (applied?.rejected?.length || applied?.deferredCatalog || applied?.deferredInventory) {
+        const pending = await preserveConfirmedProjectionPending(response, asError({ code: cloudConfirmation
+          ? 'INVENTORY_RECEIPT_PROJECTION_PENDING'
+          : 'PRODUCT_CATALOG_LOCAL_CHANGES_PENDING' }, 'PRODUCT_PUSH_FAILED'), applied);
+        if (pending) return pending;
+        throw asError({ code: cloudConfirmation
+          ? 'INVENTORY_RECEIPT_PROJECTION_PENDING'
+          : 'PRODUCT_CATALOG_LOCAL_CHANGES_PENDING' }, 'PRODUCT_PUSH_FAILED');
+      }
+    } catch (error) {
+      const pending = await preserveConfirmedProjectionPending(response, error, applied);
+      if (pending) return pending;
+      throw error;
     }
 
     if (operation.entityType === SYNC_ENTITY_TYPES.INVENTORY_ENTRY) {

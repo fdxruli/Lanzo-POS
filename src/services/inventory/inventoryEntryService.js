@@ -556,6 +556,26 @@ export const markInventoryEntrySynced = async (operationId, response = null, { b
   if (typeof beforeWrite === 'function') await beforeWrite();
 };
 
+export const markInventoryEntryCloudConfirmedPending = async (operationId, response = null, { beforeWrite = null } = {}) => {
+  if (!operationId || response?.success !== true || response?.idempotency_key !== operationId || !db.isOpen()) return false;
+  const eventId = `inventory-entry:${operationId}`;
+  const table = db.table(STORES.INVENTORY_EVENTS);
+  if (typeof beforeWrite === 'function') await beforeWrite();
+  const current = await table.get(eventId);
+  if (typeof beforeWrite === 'function') await beforeWrite();
+  if (!current || current.operationId !== operationId || current.syncDisposition !== 'cloud_authoritative') return false;
+  await table.update(eventId, {
+    synced: false,
+    syncedAt: null,
+    cloudResult: response,
+    cloudConfirmed: true,
+    localReconciliationPending: true,
+    reconciliationUpdatedAt: nowIso()
+  });
+  if (typeof beforeWrite === 'function') await beforeWrite();
+  return true;
+};
+
 export const inventoryEntryErrors = Object.freeze({
   PRODUCT_NOT_FOUND: 'El producto ya no está disponible.',
   STOCK_TRACKING_DISABLED: 'Este producto no administra existencias.',

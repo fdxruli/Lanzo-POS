@@ -214,13 +214,15 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
       if (Object.hasOwn(productToEdit, field)) payload[field] = productToEdit[field];
       else delete payload[field];
     }
+  }
+  if (isEditing) {
     const recordedRubro = persistedProductRubro(productToEdit);
     if (recordedRubro) payload.rubroContext = recordedRubro;
     else {
       delete payload.rubroContext;
       delete payload.rubro_context;
     }
+    payload.updatedAt = new Date().toISOString();
   }
-  if (isEditing) payload.updatedAt = new Date().toISOString();
   return payload;
 }

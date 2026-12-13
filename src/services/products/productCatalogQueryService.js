@@ -39,6 +39,7 @@ const createPosCatalogCursor = (product) => product ? ({
 
 const getInventoryCatalogSortValue = (product) => String(product?.createdAt || '');
 const getInventoryCatalogId = (product) => String(product?.id || '');
+const hasIndexedCreatedAt = (product) => typeof product?.createdAt === 'string';
 
 export const compareInventoryCatalogProducts = (left, right) => {
   const sortComparison = compareIndexedStrings(
@@ -165,12 +166,18 @@ export const queryInventoryCatalogPage = async (options = {}) => {
   let exhausted = false;
   let scannedRecords = 0;
   let materializedRecords = 0;
+  const menuTable = catalogDb.table(STORES.MENU);
+  const [catalogCount, indexedCreatedAtCount] = await Promise.all([
+    menuTable.count(),
+    menuTable.orderBy('createdAt').count()
+  ]);
+  const hasLegacyCreatedAtRows = catalogCount > indexedCreatedAtCount;
 
   while (eligible.length < requestedLimit && !exhausted) {
     const remaining = requestedLimit - eligible.length;
     let collection = scanCursor
-      ? catalogDb.table(STORES.MENU).where('createdAt').belowOrEqual(scanCursor.createdAt).reverse()
-      : catalogDb.table(STORES.MENU).orderBy('createdAt').reverse();
+      ? menuTable.where('createdAt').belowOrEqual(scanCursor.createdAt).reverse()
+      : menuTable.orderBy('createdAt').reverse();
 
     collection = collection.filter((product) => {
       scannedRecords += 1;
@@ -178,8 +185,24 @@ export const queryInventoryCatalogPage = async (options = {}) => {
         && isInventoryCatalogEligible(product, options);
     });
 
-    const candidates = await collection.limit(remaining).toArray();
-    materializedRecords += candidates.length;
+    let candidates = await collection.limit(remaining).toArray();
+    let materializedCandidates = candidates.length;
+    const indexedExhausted = candidates.length < remaining
+      || getInventoryCatalogSortValue(candidates[candidates.length - 1]) === '';
+    if (hasLegacyCreatedAtRows && indexedExhausted) {
+      const legacyCollection = menuTable.orderBy(':id').reverse().filter((product) => {
+        scannedRecords += 1;
+        return !hasIndexedCreatedAt(product)
+          && isAfterInventoryCatalogCursor(product, scanCursor)
+          && isInventoryCatalogEligible(product, options);
+      });
+      const legacyCandidates = await legacyCollection.limit(remaining).toArray();
+      materializedCandidates += legacyCandidates.length;
+      candidates = [...candidates, ...legacyCandidates]
+        .sort(compareInventoryCatalogProducts)
+        .slice(0, remaining);
+    }
+    materializedRecords += materializedCandidates;
     if (candidates.length === 0) {
       exhausted = true;
       break;
@@ -255,11 +278,17 @@ export const queryPosCatalogPage = async (options = {}) => {
   const eligible = [];
   let scanCursor = requestedCursor;
   let exhausted = false;
+  const menuTable = catalogDb.table(STORES.MENU);
+  const [catalogCount, indexedCreatedAtCount] = await Promise.all([
+    menuTable.count(),
+    menuTable.orderBy('createdAt').count()
+  ]);
+  const hasLegacyCreatedAtRows = catalogCount > indexedCreatedAtCount;
 
   while (eligible.length < targetSize && !exhausted) {
     let collection = scanCursor
-      ? catalogDb.table(STORES.MENU).where('createdAt').belowOrEqual(scanCursor.sortValue).reverse()
-      : catalogDb.table(STORES.MENU).orderBy('createdAt').reverse();
+      ? menuTable.where('createdAt').belowOrEqual(scanCursor.sortValue).reverse()
+      : menuTable.orderBy('createdAt').reverse();
 
     collection = collection.filter((product) => {
       if (!isAfterPosCatalogCursor(product, scanCursor)) return false;
@@ -272,7 +301,23 @@ export const queryPosCatalogPage = async (options = {}) => {
       return true;
     });
 
-    const candidates = await collection.limit(targetSize).toArray();
+    let candidates = await collection.limit(targetSize).toArray();
+    const indexedExhausted = candidates.length < targetSize
+      || getPosCatalogSortValue(candidates[candidates.length - 1]) === '';
+    if (hasLegacyCreatedAtRows && indexedExhausted) {
+      const legacyCandidates = await menuTable.orderBy(':id').reverse().filter((product) => (
+        !hasIndexedCreatedAt(product)
+        && isAfterPosCatalogCursor(product, scanCursor)
+        && isPosCatalogEligible(product)
+        && (categoryId === null || (product.categoryId ?? product.category_id ?? null) === categoryId)
+        && (outOfStockOnly
+          ? isOutOfStockForPosMenu(product)
+          : (!isOutOfStockForPosMenu(product) && (expiredOnly || !isExpiredForPosMenu(product))))
+      )).limit(targetSize).toArray();
+      candidates = [...candidates, ...legacyCandidates]
+        .sort(comparePosCatalogProducts)
+        .slice(0, targetSize);
+    }
     if (candidates.length === 0) {
       exhausted = true;
       break;

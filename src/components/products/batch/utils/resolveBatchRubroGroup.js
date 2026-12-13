@@ -1,6 +1,7 @@
 import {
   resolveProductBatchGroup,
   resolveProductDomainRubro,
+  resolveEffectiveProductRubro,
   UNKNOWN_PRODUCT_RUBRO
 } from '../../../../services/products/productDomainPolicy';
 
@@ -12,14 +13,19 @@ export { UNKNOWN_PRODUCT_RUBRO };
  * Missing and unknown values stay unresolved; only an explicit General alias
  * selects the General capability set.
  */
-export function resolveFeatureRubroContext(rubroContext) {
-  const resolution = resolveProductDomainRubro(rubroContext);
+export function resolveFeatureRubroContext(productOrRubro) {
+  const resolution = productOrRubro && typeof productOrRubro === 'object'
+    ? resolveEffectiveProductRubro(productOrRubro)
+    : resolveProductDomainRubro(productOrRubro);
   return resolution.status === 'known' || resolution.status === 'explicit_other'
     ? resolution.value
     : null;
 }
 
 /** Map canonical rubros to the batch form's presentation and unit adapters. */
-export function resolveBatchRubroGroup(rubroContext) {
-  return resolveProductBatchGroup(rubroContext);
+export function resolveBatchRubroGroup(productOrRubro) {
+  const rubro = productOrRubro && typeof productOrRubro === 'object'
+    ? resolveEffectiveProductRubro(productOrRubro).value
+    : productOrRubro;
+  return resolveProductBatchGroup(rubro);
 }
