@@ -4,7 +4,11 @@ import { listLocalOnlyInventoryEntriesForRecovery } from '../inventory/inventory
 import { syncConflictService } from '../sync/syncConflictService';
 import { syncMetaService } from '../sync/syncMetaService';
 import { syncOutboxService } from '../sync/syncOutboxService';
-import { OUTBOX_STATUS, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../sync/syncConstants';
+import {
+  OUTBOX_STATUS,
+  SYNC_ENTITY_TYPES,
+  SYNC_OPERATIONS
+} from '../sync/syncConstants';
 import { generateIdempotencyKey } from '../sync/idempotency';
 import { isLocalTenantAccessError, runWithLocalTenantSyncLease } from '../tenant/localTenantGuard';
 import { batchToCloudPayload, categoryToCloudPayload, productToCloudPayload } from './productMapper';

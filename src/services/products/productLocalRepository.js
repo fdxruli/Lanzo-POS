@@ -318,6 +318,12 @@ export const productLocalRepository = {
     return db.table(STORES.PRODUCT_BATCHES).get(batchId);
   },
 
+  async getInventoryEventForOperation(operationId) {
+    if (!operationId) return null;
+    await ensureOpen();
+    return db.table(STORES.INVENTORY_EVENTS).get(`inventory-entry:${operationId}`);
+  },
+
   async getBatchesByProductId(productId) {
     if (!productId) return [];
     await ensureOpen();
@@ -876,11 +882,13 @@ export const productLocalRepository = {
   async applyCloudCatalog(response = {}, {
     legacyReceipt = null, requireInventoryProjection = false, protectLocalChanges = false, recovery = null,
     actorHandle = null, beforeWrite = null, acknowledgedMutationId = null, acknowledgedOutbox = null,
+    acknowledgedInventoryEntry = null,
     requiredInventoryProductId = null, requiredInventoryBatchId = null, requiredInventoryBatch = false
   } = {}) {
     const applied = { categories: 0, activeIngredients: 0, products: 0, batches: 0, rejected: [], deferredInventory: 0, deferredCatalog: 0, staleRecords: 0 };
     const projectionOutcomes = [];
     let acknowledgement = null;
+    let inventoryAcknowledgement = null;
     const markProjection = (entityType, entityId, status) => {
       projectionOutcomes.push({ entityType, entityId, status });
     };
@@ -941,13 +949,28 @@ export const productLocalRepository = {
           const allowedStatuses = new Set([
             OUTBOX_STATUS.PENDING, OUTBOX_STATUS.PROCESSING, OUTBOX_STATUS.FAILED, OUTBOX_STATUS.SYNCED
           ]);
+          const receipt = acknowledgedOutbox.result;
+          const receiptProjection = entityType === SYNC_ENTITY_TYPES.CATEGORY ? receipt?.category
+            : entityType === SYNC_ENTITY_TYPES.PRODUCT ? receipt?.product
+              : entityType === SYNC_ENTITY_TYPES.PRODUCT_BATCH ? receipt?.batch
+                : entityType === SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT ? receipt?.active_ingredient
+                  : entityType === SYNC_ENTITY_TYPES.LABORATORY ? receipt?.laboratory : null;
           if (!responseContainsAcknowledgedEntity
             || !acknowledgedOperation
             || acknowledgedOperation.licenseKey !== licenseKey
             || acknowledgedOperation.entityType !== entityType
             || acknowledgedOperation.entityId !== entityId
             || acknowledgedOperation.idempotencyKey !== idempotencyKey
-            || !allowedStatuses.has(acknowledgedOperation.status)) {
+            || !allowedStatuses.has(acknowledgedOperation.status)
+            || receipt?.success !== true
+            || (receipt.idempotency_key ?? receipt.idempotencyKey) !== idempotencyKey
+            || (receiptProjection && receiptProjection.id !== entityId)
+            || (acknowledgedOperation.status === OUTBOX_STATUS.SYNCED
+              && (acknowledgedOperation.remoteConfirmed !== true
+                || acknowledgedOperation.localReconciliationPending !== true
+                || acknowledgedOperation.result?.success !== true
+                || (acknowledgedOperation.result.idempotency_key
+                  ?? acknowledgedOperation.result.idempotencyKey) !== idempotencyKey))) {
             throw createProductCatalogSyncError('La operación pendiente cambió; conserva el registro para revisión.', {
               code: 'PRODUCT_CATALOG_ACK_IDENTITY_CHANGED', phase: 'catalog_acknowledgement'
             });
@@ -1188,9 +1211,11 @@ export const productLocalRepository = {
           const projectionStatus = projectionOutcomes.find((entry) => (
             entry.entityType === entityType && entry.entityId === entityId
           ))?.status || 'missing';
+          const confirmedReceipt = acknowledgedOperation.status === OUTBOX_STATUS.SYNCED
+            ? acknowledgedOperation.result : result;
           await db.table(POS_SYNC_STORES.OUTBOX).update(id, {
             status: OUTBOX_STATUS.SYNCED,
-            result: result ?? null,
+            result: confirmedReceipt ?? null,
             remoteConfirmed: true,
             localReconciliationPending: ['deferred', 'rejected', 'missing'].includes(projectionStatus),
             localProjectionStatus: projectionStatus,
@@ -1205,6 +1230,12 @@ export const productLocalRepository = {
             projectionStatus,
             localReconciliationPending: ['deferred', 'rejected', 'missing'].includes(projectionStatus)
           };
+        }
+        if (acknowledgedInventoryEntry) {
+          const { commitConfirmedInventoryReceiptProjection } = await import('./productConfirmedProjectionReconciliation');
+          inventoryAcknowledgement = await commitConfirmedInventoryReceiptProjection({
+            acknowledgedInventoryEntry, response, projectionOutcomes
+          });
         }
         if (optimisticBatch) {
           await db.table(STORES.PRODUCT_BATCHES).update(optimisticBatch.id, {
@@ -1224,6 +1255,13 @@ export const productLocalRepository = {
       remoteConfirmed: true,
       entityType: acknowledgedOutbox.entityType,
       entityId: acknowledgedOutbox.entityId,
+      projectionStatus: 'transaction_rolled_back',
+      localReconciliationPending: true
+    }) : null;
+    applied.inventoryAcknowledgement = acknowledgedInventoryEntry ? (inventoryAcknowledgement || {
+      remoteConfirmed: true,
+      entityType: SYNC_ENTITY_TYPES.INVENTORY_ENTRY,
+      entityId: acknowledgedInventoryEntry.entityId,
       projectionStatus: 'transaction_rolled_back',
       localReconciliationPending: true
     }) : null;

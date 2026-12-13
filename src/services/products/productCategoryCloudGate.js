@@ -127,6 +127,71 @@ const applyConfirmedRecoveryCategory = async (category, assertContextCurrent, {
   return appliedCategory;
 };
 
+const reconcileConfirmedPendingCategory = async ({
+  licenseKey, categoryId, cloudCategory, actorHandle, assertContextCurrent, operation: operationOverride = null
+}) => {
+  const localCategory = await productLocalRepository.getCategoryById(categoryId);
+  const operationId = localCategory?.pendingOperationId || localCategory?.localMutationId;
+  if (!operationId) return null;
+  let operation = operationOverride;
+  if (!operation) {
+    try {
+      operation = await syncOutboxService.getOperation(operationId, { licenseKey });
+    } catch {
+      throw categoryConfirmationFailure(
+        'No se pudo verificar a qué negocio pertenece la categoría pendiente. Se conserva para revisión.',
+        'PRODUCT_CATEGORY_TENANT_UNVERIFIED'
+      );
+    }
+  }
+  const idempotencyKey = operation?.idempotencyKey || operation?.id;
+  const operationIdentities = new Set([operation?.id, operation?.idempotencyKey].filter(Boolean));
+  if (operation?.licenseKey !== licenseKey || operation.entityType !== SYNC_ENTITY_TYPES.CATEGORY
+    || operation.entityId !== categoryId || operation.operation !== SYNC_OPERATIONS.UPSERT
+    || !operationIdentities.has(operationId)) {
+    throw categoryConfirmationFailure(
+      'La confirmación remota no corresponde a la categoría pendiente. Se conserva para revisión.',
+      'PRODUCT_CATEGORY_ACK_IDENTITY_CHANGED'
+    );
+  }
+  if (operation.status !== OUTBOX_STATUS.SYNCED || operation.remoteConfirmed !== true
+    || operation.localReconciliationPending !== true) return null;
+  const receipt = operation.result;
+  if (!idempotencyKey || receipt?.success !== true
+    || (receipt.idempotency_key ?? receipt.idempotencyKey) !== idempotencyKey
+    || (receipt.category && receipt.category.id !== categoryId)) {
+    throw categoryConfirmationFailure(
+      'El recibo Cloud no es suficiente para reconciliar la categoría. Se conserva para revisión.',
+      'PRODUCT_CATEGORY_RECEIPT_UNVERIFIED'
+    );
+  }
+  if (!cloudCategory || categoryIdOf(cloudCategory) !== categoryId || !categoryIsActive(cloudCategory)) {
+    throw categoryConfirmationFailure(
+      'Cloud aún no entregó una proyección completa y activa de la categoría. Se conserva para revisión.',
+      'PRODUCT_CATEGORY_PROJECTION_RECONCILIATION_PENDING'
+    );
+  }
+
+  const { productConfirmedProjectionReconciliation } = await import('./productConfirmedProjectionReconciliation');
+  const reconciled = await productConfirmedProjectionReconciliation.reconcileConfirmedOutboxProjection({
+    licenseKey,
+    operation,
+    cloudCatalog: { categories: [cloudCategory] },
+    actorHandle,
+    assertContextCurrent: () => requireCurrentCategoryContext(assertContextCurrent)
+  });
+  if (reconciled.status !== 'resolved') {
+    const error = categoryConfirmationFailure(
+      'Cloud confirmó la categoría, pero su proyección local sigue pendiente de conciliación.',
+      'PRODUCT_CATEGORY_PROJECTION_RECONCILIATION_PENDING'
+    );
+    error.cloudConfirmed = true;
+    error.projection = reconciled;
+    throw error;
+  }
+  return await productLocalRepository.getCategoryById(categoryId);
+};
+
 const syncPendingCategory = async ({ licenseKey, categoryId, actorHandle, assertContextCurrent }) => {
   const localCategory = await productLocalRepository.getCategoryById(categoryId);
   if (!localCategory || !categoryIsActive(localCategory)) {
@@ -181,6 +246,23 @@ const syncPendingCategory = async ({ licenseKey, categoryId, actorHandle, assert
   }
 
   const categoryPayload = operation?.payload?.category;
+  if (operation?.status === OUTBOX_STATUS.SYNCED && operation.remoteConfirmed === true
+    && operation.localReconciliationPending === true) {
+    if (operation.operation !== SYNC_OPERATIONS.UPSERT
+      || categoryIdOf(categoryPayload) !== categoryId || !categoryIsActive(categoryPayload)) {
+      throw categoryConfirmationFailure('La operación confirmada no corresponde a una actualización de esta categoría.');
+    }
+    await requireCurrentCategoryContext(assertContextCurrent);
+    const currentCloudCategory = await findCloudCategory(licenseKey, categoryId, actorHandle, assertContextCurrent);
+    const reconciled = await reconcileConfirmedPendingCategory({
+      licenseKey, categoryId, cloudCategory: currentCloudCategory, actorHandle, assertContextCurrent, operation
+    });
+    if (reconciled) return reconciled;
+    throw categoryConfirmationFailure(
+      'La categoría confirmada no pudo reconciliarse con una proyección Cloud actual. Se conserva para revisión.',
+      'PRODUCT_CATEGORY_PROJECTION_RECONCILIATION_PENDING'
+    );
+  }
   const replayableStatus = new Set([OUTBOX_STATUS.PENDING, OUTBOX_STATUS.PROCESSING, OUTBOX_STATUS.FAILED]);
   if (operation?.entityType !== SYNC_ENTITY_TYPES.CATEGORY
     || operation.operation !== SYNC_OPERATIONS.UPSERT
@@ -384,6 +466,9 @@ export const ensureCloudProductCategory = async ({
     if (!categoryIsActive(cloudCategory)) {
       throw categoryConfirmationFailure('La categoría seleccionada está inactiva en este negocio. Actualiza el producto e inténtalo de nuevo.');
     }
+    await reconcileConfirmedPendingCategory({
+      licenseKey, categoryId, cloudCategory, actorHandle, assertContextCurrent
+    });
     return { success: true, category: cloudCategory };
   }
 

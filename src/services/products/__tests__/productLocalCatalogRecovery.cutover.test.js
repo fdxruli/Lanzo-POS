@@ -14,7 +14,8 @@ const mocks = vi.hoisted(() => ({
   recover: vi.fn(), contract: vi.fn(), snapshot: vi.fn(), category: vi.fn(), negotiateSnapshotProtocol: vi.fn(),
   getMeta: vi.fn(), setMeta: vi.fn(), advanceMeta: vi.fn(),
   tenantLease: vi.fn(), readInventory: vi.fn(), saveConflict: vi.fn(),
-  listLaboratoryRemapConflicts: vi.fn(), dataAuthority: 'cloud'
+  listLaboratoryRemapConflicts: vi.fn(), listConfirmedReconciliationOperations: vi.fn(),
+  assertOperationActorCurrent: vi.fn(), dataAuthority: 'cloud'
 }));
 
 vi.mock('../../db/dexie', async () => {
@@ -61,6 +62,7 @@ vi.mock('../../inventory/inventoryEntryService', () => ({
 vi.mock('../../sync/syncOutboxService', () => ({ syncOutboxService: {
   listInventoryEntriesForRecovery: mocks.readInventory,
   listLaboratoryRemapConflicts: mocks.listLaboratoryRemapConflicts,
+  listConfirmedLocalReconciliationOperations: mocks.listConfirmedReconciliationOperations,
   listOperationsForEntity: vi.fn(async () => [])
 } }));
 vi.mock('../../sync/syncMetaService', () => ({ syncMetaService: {
@@ -85,6 +87,7 @@ vi.mock('../../auth/productInventoryAuthority', () => ({
     handle.assertCurrent();
     if (handle.dataAuthorityMode !== mocks.dataAuthority) throw Object.assign(new Error('authority changed'), { code: 'ACTOR_CONTEXT_STALE' });
   }),
+  assertProductInventoryOperationActorCurrent: mocks.assertOperationActorCurrent,
   getProductInventoryMutationRequirements: vi.fn(({ payload = {} }) => (
     (payload.initialBatches?.length || Number(payload.product?.stock) > 0) ? ['products', 'inventory'] : ['products']
   )),
@@ -99,6 +102,7 @@ vi.mock('../productEvents', () => ({ notifyProductsChanged: vi.fn() }));
 
 import { db } from '../../db/dexie';
 import { productLocalCatalogRecovery } from '../productLocalCatalogRecovery';
+import { productConfirmedProjectionReconciliation } from '../productConfirmedProjectionReconciliation';
 import { productLocalRepository } from '../productLocalRepository';
 import { productMigrationService } from '../productMigrationService';
 import { batchToCloudPayload, productToCloudPayload } from '../productMapper';
@@ -144,6 +148,8 @@ describe('atomic catalog recovery and local confirmation', () => {
     mocks.readInventory.mockResolvedValue([]);
     mocks.dataAuthority = 'cloud';
     mocks.listLaboratoryRemapConflicts.mockResolvedValue([]);
+    mocks.listConfirmedReconciliationOperations.mockResolvedValue([]);
+    mocks.assertOperationActorCurrent.mockReturnValue(undefined);
     mocks.contract.mockResolvedValue({ success: true, contract_version: 1 });
     mocks.getMeta.mockResolvedValue(true);
     mocks.setMeta.mockResolvedValue(true);
@@ -152,6 +158,198 @@ describe('atomic catalog recovery and local confirmation', () => {
     mocks.snapshot.mockResolvedValue(snapshotPage());
     mocks.recover.mockImplementation(async (args) => asReceipt(args));
   });
+
+  it('reconciles a confirmed category from a complete Cloud read without replaying its upsert', async () => {
+    const category = {
+      id: 'confirmed-category', name: 'Current Cloud category', is_active: true, server_version: 4
+    };
+    const receipt = {
+      success: true, idempotency_key: 'confirmed-category-key',
+      category: { id: category.id, name: 'Original receipt', is_active: true, server_version: 3 }
+    };
+    const operation = {
+      id: 'confirmed-category-op', idempotencyKey: 'confirmed-category-key',
+      licenseKey, entityType: 'category', entityId: category.id, operation: 'upsert',
+      status: 'synced', remoteConfirmed: true, localReconciliationPending: true, result: receipt,
+      payload: { expectedVersion: 2 }
+    };
+    await db.table('categories').put({
+      id: category.id, name: 'Local pending category', serverVersion: 2,
+      syncStatus: 'pending', pendingOperationId: operation.id, localMutationId: operation.idempotencyKey
+    });
+    await db.table('posSyncOutbox').put(operation);
+    mocks.listConfirmedReconciliationOperations.mockResolvedValueOnce([operation]);
+    mocks.snapshot.mockResolvedValueOnce(snapshotPage({ categories: [category] }));
+    const actorHandle = {
+      actorKey: 'admin:cutover', dataAuthorityMode: 'cloud',
+      dataAuthorityLicenseKey: licenseKey, assertCurrent() {}
+    };
+
+    await expect(productConfirmedProjectionReconciliation.reconcileConfirmedOutboxProjections({
+      licenseKey, actorHandle
+    })).resolves.toMatchObject({ success: true, checked: 1, reconciled: 1, pending: 0 });
+
+    expect(await db.table('categories').get(category.id)).toMatchObject({
+      name: category.name, serverVersion: 4, syncStatus: 'synced', pendingOperationId: null
+    });
+    expect(await db.table('posSyncOutbox').get(operation.id)).toMatchObject({
+      status: 'synced', remoteConfirmed: true, localReconciliationPending: false,
+      localProjectionStatus: 'applied', result: receipt
+    });
+    expect(mocks.category).not.toHaveBeenCalled();
+    expect(mocks.recover).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer category mutation intact when reconciling an older confirmed operation', async () => {
+    const category = { id: 'category-newer-local', name: 'Current Cloud', is_active: true, server_version: 5 };
+    const receipt = {
+      success: true, idempotency_key: 'category-old-key',
+      category: { id: category.id, name: 'Original Cloud', is_active: true, server_version: 4 }
+    };
+    const operation = {
+      id: 'category-old-op', idempotencyKey: 'category-old-key', licenseKey,
+      entityType: 'category', entityId: category.id, operation: 'upsert', status: 'synced',
+      remoteConfirmed: true, localReconciliationPending: true, result: receipt
+    };
+    await db.table('categories').put({
+      id: category.id, name: 'Later local edit', serverVersion: 4,
+      syncStatus: 'pending', pendingOperationId: 'category-new-op', localMutationId: 'category-new-key'
+    });
+    await db.table('posSyncOutbox').put(operation);
+    mocks.listConfirmedReconciliationOperations.mockResolvedValueOnce([operation]);
+    mocks.snapshot.mockResolvedValueOnce(snapshotPage({ categories: [category] }));
+    const actorHandle = {
+      actorKey: 'admin:cutover', dataAuthorityMode: 'cloud',
+      dataAuthorityLicenseKey: licenseKey, assertCurrent() {}
+    };
+
+    await expect(productConfirmedProjectionReconciliation.reconcileConfirmedOutboxProjections({
+      licenseKey, actorHandle
+    })).resolves.toMatchObject({ success: false, checked: 1, reconciled: 0, pending: 1 });
+
+    expect(await db.table('categories').get(category.id)).toMatchObject({
+      name: 'Later local edit', pendingOperationId: 'category-new-op', localMutationId: 'category-new-key'
+    });
+    expect(await db.table('posSyncOutbox').get(operation.id)).toMatchObject({
+      localReconciliationPending: true, result: receipt
+    });
+  });
+
+  it('completes an inventory receipt reconciliation after a deferred product/lot projection without replaying the movement', async () => {
+    const productId = 'confirmed-inventory-product';
+    const batchId = 'confirmed-inventory-batch';
+    const idempotencyKey = 'confirmed-inventory-key';
+    const product = {
+      ...local(productId), stock: 9, serverVersion: 1, syncStatus: 'synced',
+      lastSyncedAt: createdAt, isActive: true, trackStock: true,
+      batchManagement: { enabled: true }
+    };
+    const batch = {
+      ...lot(productId), id: batchId, stock: 9, serverVersion: 1, syncStatus: 'synced',
+      lastSyncedAt: createdAt, isActive: true, expiryDate: '2027-12-31'
+    };
+    const receipt = {
+      ...asReceipt({ product, batches: [batch], idempotencyKey }),
+      receipt_outcome: 'confirmed', inventory_movement: { id: 'movement-applied-once' }
+    };
+    receipt.batch = receipt.batches[0];
+    const operation = {
+      id: 'inventory-entry-outbox', idempotencyKey, licenseKey,
+      entityType: 'inventory_entry', entityId: productId, operation: 'create', status: 'synced',
+      remoteConfirmed: true, localReconciliationPending: true,
+      payload: { entry: { productId, batchId } }, result: receipt
+    };
+    await db.table('menu').put(product);
+    await db.table('productBatches').put(batch);
+    await db.table('inventoryEvents').put({
+      id: `inventory-entry:${idempotencyKey}`, operationId: idempotencyKey,
+      type: 'INVENTORY_ENTRY', productId, batchId, syncDisposition: 'cloud_authoritative',
+      synced: false, cloudConfirmed: true, localReconciliationPending: true
+    });
+    await db.table('posSyncOutbox').put(operation);
+    mocks.listConfirmedReconciliationOperations.mockResolvedValue([operation]);
+    mocks.snapshot.mockResolvedValueOnce(snapshotPage({
+      products: [receipt.product],
+      batches: [{ id: batchId, product_id: productId, server_version: 1 }]
+    }));
+    const actorHandle = {
+      actorKey: 'admin:cutover', dataAuthorityMode: 'cloud',
+      dataAuthorityLicenseKey: licenseKey, assertCurrent() {}
+    };
+
+    await expect(productConfirmedProjectionReconciliation.reconcileConfirmedOutboxProjections({
+      licenseKey, actorHandle
+    })).resolves.toMatchObject({ success: false, checked: 1, reconciled: 0, pending: 1 });
+    expect(await db.table('menu').get(productId)).toMatchObject({ stock: 9, serverVersion: 1 });
+    expect(await db.table('productBatches').get(batchId)).toMatchObject({ stock: 9, serverVersion: 1 });
+    expect(await db.table('inventoryEvents').get(`inventory-entry:${idempotencyKey}`)).toMatchObject({
+      synced: false, localReconciliationPending: true
+    });
+    expect(await db.table('posSyncOutbox').get(operation.id)).toMatchObject({ localReconciliationPending: true });
+
+    mocks.snapshot.mockResolvedValueOnce(snapshotPage({
+      products: [receipt.product], batches: [receipt.batch]
+    }));
+    await expect(productConfirmedProjectionReconciliation.reconcileConfirmedOutboxProjections({
+      licenseKey, actorHandle
+    })).resolves.toMatchObject({ success: true, checked: 1, reconciled: 1, pending: 0 });
+
+    expect(await db.table('menu').get(productId)).toMatchObject({ stock: 9, serverVersion: 2, syncStatus: 'synced' });
+    expect(await db.table('productBatches').get(batchId)).toMatchObject({ stock: 9, serverVersion: 1, syncStatus: 'synced' });
+    expect(await db.table('inventoryEvents').get(`inventory-entry:${idempotencyKey}`)).toMatchObject({
+      synced: true, cloudConfirmed: true, localReconciliationPending: false,
+      cloudResult: expect.objectContaining({ inventory_movement: { id: 'movement-applied-once' } })
+    });
+    expect(await db.table('posSyncOutbox').get(operation.id)).toMatchObject({
+      status: 'synced', remoteConfirmed: true, localReconciliationPending: false,
+      localProjectionStatus: 'applied', result: receipt
+    });
+    expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+    expect(mocks.category).not.toHaveBeenCalled();
+    expect(mocks.recover).not.toHaveBeenCalled();
+  });
+
+  it.each(['foreign_tenant', 'unauthorized_actor'])(
+    'does not apply a confirmed receipt for %s', async (identityFailure) => {
+      const categoryId = `category-${identityFailure}`;
+      const operation = {
+        id: `${categoryId}-op`, idempotencyKey: `${categoryId}-key`,
+        licenseKey: identityFailure === 'foreign_tenant' ? 'OTHER' : licenseKey,
+        entityType: 'category', entityId: categoryId, operation: 'upsert', status: 'synced',
+        remoteConfirmed: true, localReconciliationPending: true,
+        ...(identityFailure === 'unauthorized_actor' ? { actorSensitivity: 'actor_bound' } : {}),
+        result: { success: true, idempotency_key: `${categoryId}-key`, category: { id: categoryId, server_version: 2 } }
+      };
+      await db.table('categories').put({
+        id: categoryId, name: 'Pending local category', syncStatus: 'pending',
+        pendingOperationId: operation.id, localMutationId: operation.idempotencyKey
+      });
+      mocks.listConfirmedReconciliationOperations.mockResolvedValueOnce([operation]);
+      if (identityFailure === 'unauthorized_actor') {
+        mocks.assertOperationActorCurrent.mockImplementationOnce(() => {
+          throw Object.assign(new Error('actor mismatch'), { code: 'ACTOR_PERMISSION_DENIED' });
+        });
+      }
+      const actorHandle = {
+        actorKey: 'admin:cutover', dataAuthorityMode: 'cloud',
+        dataAuthorityLicenseKey: licenseKey, assertCurrent() {}
+      };
+
+      if (identityFailure === 'foreign_tenant') {
+        await expect(productConfirmedProjectionReconciliation.reconcileConfirmedOutboxProjections({
+          licenseKey, actorHandle
+        })).resolves.toMatchObject({ success: false, reconciled: 0, pending: 1 });
+      } else {
+        await expect(productConfirmedProjectionReconciliation.reconcileConfirmedOutboxProjections({
+          licenseKey, actorHandle
+        })).rejects.toMatchObject({ code: 'ACTOR_PERMISSION_DENIED' });
+      }
+      expect(mocks.snapshot).not.toHaveBeenCalled();
+      expect(await db.table('categories').get(categoryId)).toMatchObject({
+        syncStatus: 'pending', pendingOperationId: operation.id
+      });
+    }
+  );
 
   it.each([false, true])('recovers all safe groups with 13 already confirmed, conflict = %s', async (conflict) => {
     await db.table('menu').bulkPut(Array.from({ length: 13 }, (_, index) => ({

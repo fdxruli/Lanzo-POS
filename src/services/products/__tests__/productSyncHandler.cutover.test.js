@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getState: vi.fn(),
   runMigration: vi.fn(),
   runRecovery: vi.fn(),
+  reconcileConfirmedOutboxProjections: vi.fn(),
   upsertProduct: vi.fn(),
   addInventoryEntry: vi.fn(),
   markReceiptSynced: vi.fn(),
@@ -27,10 +28,12 @@ const mocks = vi.hoisted(() => ({
   applyCloudCatalog: vi.fn(),
   applyExpirationDateCorrectionCloud: vi.fn(),
   getCatalogRecordForSync: vi.fn(),
+  getCategoryById: vi.fn(),
   getBatchesByProductId: vi.fn(),
   listOperationsForEntity: vi.fn(),
   setMeta: vi.fn(),
   getMeta: vi.fn(),
+  advanceMeta: vi.fn(),
   pullCatalogChanges: vi.fn(),
   getProductInventoryMutationRequirements: vi.fn(),
   assertProductInventoryOperationActorCurrent: vi.fn(),
@@ -65,6 +68,7 @@ vi.mock('../../sync/posSyncOrchestrator', () => ({
 }));
 vi.mock('../../sync/syncMetaService', () => ({ syncMetaService: {
   getMeta: mocks.getMeta,
+  advanceMeta: mocks.advanceMeta,
   setMeta: mocks.setMeta
 } }));
 vi.mock('../../sync/syncOutboxService', () => ({ syncOutboxService: {
@@ -78,6 +82,11 @@ vi.mock('../productLocalCatalogRecovery', () => ({ productLocalCatalogRecovery: 
   runUnsyncedCatalogRecovery: mocks.runRecovery,
   savePermissionBlockedWarning: vi.fn()
 } }));
+vi.mock('../productConfirmedProjectionReconciliation', () => ({
+  productConfirmedProjectionReconciliation: {
+    reconcileConfirmedOutboxProjections: mocks.reconcileConfirmedOutboxProjections
+  }
+}));
 vi.mock('../productCloudRepository', () => ({ productCloudRepository: {
   upsertProduct: mocks.upsertProduct,
   addInventoryEntry: mocks.addInventoryEntry,
@@ -94,6 +103,7 @@ vi.mock('../productCloudRepository', () => ({ productCloudRepository: {
 vi.mock('../productLocalRepository', () => ({ productLocalRepository: {
   applyCloudCatalog: mocks.applyCloudCatalog,
   getCatalogRecordForSync: mocks.getCatalogRecordForSync,
+  getCategoryById: mocks.getCategoryById,
   getBatchesByProductId: mocks.getBatchesByProductId
 } }));
 vi.mock('../productExpirationDateCorrectionCloudSync', () => ({
@@ -162,11 +172,14 @@ describe('product sync repeated cutover safety', () => {
       recovery: { success: true, recovered: 1 }
     });
     mocks.runRecovery.mockResolvedValue({ success: true, skipped: true, reason: 'no_unsynced_catalog' });
+    mocks.reconcileConfirmedOutboxProjections.mockResolvedValue({ success: true, reconciled: 0, pending: 0 });
     mocks.applyCloudCatalog.mockResolvedValue({ categories: 0, products: 1, batches: 0, rejected: [] });
     mocks.getCatalogRecordForSync.mockResolvedValue(null);
+    mocks.getCategoryById.mockResolvedValue(null);
     mocks.getBatchesByProductId.mockResolvedValue([]);
     mocks.listOperationsForEntity.mockResolvedValue([]);
     mocks.getMeta.mockResolvedValue(12);
+    mocks.advanceMeta.mockImplementation(async (_key, value) => value);
     mocks.pullCatalogSnapshot.mockResolvedValue({
       ...snapshotPage(), categories: [], products: [], batches: [], has_more: false
     });
@@ -425,6 +438,52 @@ describe('product sync repeated cutover safety', () => {
       code: 'PHARMACY_INVENTORY_CATALOG_DEFERRED'
     });
     expect(mocks.setMeta).not.toHaveBeenCalled();
+  });
+
+  it('runs confirmed projection reconciliation before the incremental pull without replaying a mutation', async () => {
+    mocks.reconcileConfirmedOutboxProjections.mockResolvedValueOnce({
+      success: true, reconciled: 1, pending: 0
+    });
+    mocks.pullCatalogChanges.mockResolvedValueOnce({
+      success: true, categories: [], products: [], batches: [], latestChangeSeq: 13, has_more: false
+    });
+    mocks.applyCloudCatalog.mockResolvedValueOnce({
+      categories: 0, activeIngredients: 0, products: 0, batches: 0, rejected: []
+    });
+
+    await expect(pullCatalogChanges('CUTOVER-HANDLER')).resolves.toMatchObject({
+      success: true, reconciledProjections: 1, latestChangeSeq: 13, syncDeferred: false
+    });
+
+    expect(mocks.reconcileConfirmedOutboxProjections).toHaveBeenCalledWith(expect.objectContaining({
+      licenseKey: 'CUTOVER-HANDLER',
+      actorHandle: expect.objectContaining({ dataAuthorityMode: 'cloud', dataAuthorityLicenseKey: 'CUTOVER-HANDLER' }),
+      assertContextCurrent: expect.any(Function)
+    }));
+    expect(mocks.advanceMeta).toHaveBeenCalled();
+    expect(mocks.upsertProduct).not.toHaveBeenCalled();
+    expect(mocks.addInventoryEntry).not.toHaveBeenCalled();
+    expect(mocks.upsertCategory).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unresolved receipt visible while advancing unrelated safe catalog pages', async () => {
+    mocks.reconcileConfirmedOutboxProjections.mockResolvedValueOnce({
+      success: false, reconciled: 0, pending: 1
+    });
+    mocks.pullCatalogChanges.mockResolvedValueOnce({
+      success: true, categories: [], products: [], batches: [], latestChangeSeq: 14, has_more: false
+    });
+    mocks.applyCloudCatalog.mockResolvedValueOnce({
+      categories: 0, activeIngredients: 0, products: 0, batches: 0, rejected: []
+    });
+
+    await expect(pullCatalogChanges('CUTOVER-HANDLER')).resolves.toMatchObject({
+      success: true, latestChangeSeq: 14, syncDeferred: true
+    });
+
+    expect(mocks.advanceMeta).toHaveBeenCalled();
+    expect(mocks.upsertProduct).not.toHaveBeenCalled();
+    expect(mocks.addInventoryEntry).not.toHaveBeenCalled();
   });
 
   it('replays a historical product row without inventing or persisting current actor provenance', async () => {

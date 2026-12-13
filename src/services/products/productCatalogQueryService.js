@@ -37,6 +37,13 @@ const createPosCatalogCursor = (product) => product ? ({
   id: getPosCatalogId(product)
 }) : null;
 
+const isValidPosCatalogCursor = (cursor) => (
+  Boolean(cursor)
+  && typeof cursor.sortValue === 'string'
+  && typeof cursor.id === 'string'
+  && cursor.id.length > 0
+);
+
 const getInventoryCatalogSortValue = (product) => String(product?.createdAt || '');
 const getInventoryCatalogId = (product) => String(product?.id || '');
 const hasIndexedCreatedAt = (product) => typeof product?.createdAt === 'string';
@@ -271,7 +278,7 @@ export const queryPosCatalogPage = async (options = {}) => {
   const categoryId = options.categoryId ?? null;
   const outOfStockOnly = Boolean(options.outOfStockOnly);
   const expiredOnly = Boolean(options.expiredOnly);
-  const requestedCursor = options.cursor?.sortValue && options.cursor?.id
+  const requestedCursor = isValidPosCatalogCursor(options.cursor)
     ? options.cursor
     : null;
   const targetSize = pageSize + 1;

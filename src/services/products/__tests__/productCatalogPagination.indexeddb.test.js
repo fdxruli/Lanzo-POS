@@ -119,6 +119,38 @@ describe('POS pagination against real IndexedDB collections', () => {
       [...visited.slice(0, 75).map(({ id }) => id)].sort().reverse()
     );
   });
+
+  it('continues POS pagination from an empty historical sort value without duplicates or omissions', async () => {
+    const visited = [];
+    const cursors = [];
+    const pageStates = [];
+    let cursor = null;
+    let hasMore = true;
+
+    while (hasMore) {
+      const page = await queryPosCatalogPage({
+        categoryId: 'legacy-history', pageSize: 2, cursor
+      });
+      visited.push(...page.data);
+      pageStates.push({ count: page.data.length, hasMore: page.hasMore });
+      cursor = page.nextCursor;
+      if (cursor) cursors.push(cursor);
+      hasMore = page.hasMore;
+    }
+
+    expect(pageStates).toEqual([
+      { count: 2, hasMore: true },
+      { count: 2, hasMore: true },
+      { count: 2, hasMore: false }
+    ]);
+    expect(cursors.some((value) => value.sortValue === '')).toBe(true);
+    expect(visited.map(({ id }) => id)).toEqual([
+      'legacy-date-iso', 'legacy-date-short', 'legacy-date-old',
+      'legacy-null-date', 'legacy-missing-a', 'legacy-missing-A'
+    ]);
+    expect(new Set(visited.map(({ id }) => id)).size).toBe(6);
+    expect(visited.every(({ categoryId }) => categoryId === 'legacy-history')).toBe(true);
+  });
 });
 
 describe('Inventory pagination against real IndexedDB collections', () => {

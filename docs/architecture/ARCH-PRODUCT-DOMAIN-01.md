@@ -233,3 +233,37 @@ Las suites globales no se repitieron manualmente; se analizó el artefacto dispo
 - El auditor PWA interactivo existente no es ejecutable contra el output actual por su supuesto de chunk `AboutPage`; los checks de arquitectura, presupuesto y postbuild sí son evidencia disponible.
 - No hubo Docker local ni ejecución live contra Supabase productivo. Las integraciones necesarias pasaron contra PostgreSQL aislado en GitHub; no se hicieron escrituras productivas. Los contratos Cloud, Ecommerce, FIN01 y farmacia se validaron con sus suites de compatibilidad.
 - El build conserva warnings de glob y tamaño de bundle descritos arriba; este trabajo no aumenta el precache ni cambia la política offline.
+
+## Cierre focalizado PROD-11 / PROD-12
+
+**BASE productiva:** `00575237a63b401c9ba200c9b50f3493f2e1241f`
+
+**HEAD auditado:** `b84f03d48a6715c6b068fc4e8a1d38cce1498f43`
+
+**CI del HEAD auditado:** 27 aprobados, 1 omitido, 0 fallidos.
+
+**Estado de CI del cierre:** pendiente de GitHub Actions para el HEAD que se publique.
+
+| Hallazgo | Causa y resolución | Estado |
+|---|---|---|
+| PROD-11 — confirmación Cloud sin aplicación local recuperable | El outbox podía quedar `SYNCED` y `remoteConfirmed` con `localReconciliationPending`, mientras el pull protegía el registro y los flujos de recuperación rechazaban su `pendingOperationId`. Se agregó un recorrido de los mismos recibos/outbox confirmados, verificado por tenant, actor, licencia Cloud, entidad, idempotencia, versión y operación local. Lee una proyección Cloud completa mediante el reader autorizado y la aplica sin repetir el RPC. Recibos incompletos, contexto distinto, operación local posterior o evidencia de versión insuficiente permanecen para revisión. | **RESOLVED** |
+| PROD-11 — categoría respondida como efectiva aunque su proyección quedó diferida | El gate ahora exige que la reconciliación local termine antes de presentar una categoría confirmada como aplicada. Una respuesta pendiente se informa como conciliación pendiente; no se reencola ni se reenvía. | **RESOLVED** |
+| PROD-11 — recepción confirmada sin conciliación coherente de evento/producto/lote | La proyección de producto y lote, el evento de inventario y su recibo/outbox se resuelven dentro de la misma transacción IndexedDB. Si una entidad requerida falta, se difiere, se rechaza o contradice una operación local posterior, la transacción revierte y conserva el recibo. Una proyección local posterior solo se acepta si está sincronizada y su versión acredita que es más nueva. El movimiento Cloud no se repite. | **RESOLVED** |
+| PROD-12 — cursor POS histórico vacío tratado como ausente | El validador descartaba `sortValue: ''`, valor que el propio cursor genera para `createdAt` ausente/nulo. Ahora diferencia cursor inexistente de cursor con fecha histórica vacía y exige un identificador válido. | **RESOLVED** |
+
+La conciliación Cloud se carga bajo demanda al entrar en una ruta autorizada online. No se incorporó al shell offline: el build conserva los recursos offline previos, y las mutaciones Cloud pendientes siguen esperando conectividad para su lectura/reconciliación.
+
+### Evidencia de cierre
+
+| Check | Resultado |
+|---|---|
+| Reproducción PROD-12 antes del arreglo | La navegación POS de `legacy-history` con páginas de 2 registros reiniciaba la paginación y vencía por loop; después del cambio recorre 6 registros exactamente una vez en 3 páginas y termina con `hasMore: false`. |
+| Suites focalizadas de outbox, recuperación, gate de categoría, pull, recibo y paginación IndexedDB | 6 archivos: **126 aprobadas, 1 omitida**. Incluyen conciliación de categoría desde lectura Cloud completa sin RPC, operación local posterior preservada, producto/lote diferidos y conciliados en un segundo pull sin duplicar movimiento, tenant/actor ajenos rechazados, recibo incompleto protegido y filtro de outbox por tenant/estado. |
+| Arquitectura PWA y recuperación de rutas | 2 archivos, **26/26 aprobadas** con ambos builds requeridos y artefactos presentes. |
+| ESLint de archivos afectados y `git diff --check` | Aprobados, sin errores. |
+| Build administrativo equivalente al workflow | `npm run build` aprobado con Node 24.22.3, `VITE_SUPABASE_URL=https://update-qa.invalid` y `VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-update-qa-public-key`. Postbuild: 28 recursos de inicio, 0 recursos de rutas Local dentro del shell, 4 recursos de bot y 27 dependencias estáticas verificadas. |
+| Build de tienda | `npm run build:store` aprobado. |
+| Presupuesto PWA comparable | BASE `b84f03d` bajo las mismas variables: 38 recursos, **6,593,607 bytes**. HEAD local del cierre: 38 recursos, **6,598,695 bytes** de 6,600,000; margen **1,305 bytes**. El nuevo chunk online de conciliación no se precachea en el shell. No se cambió el presupuesto ni los patrones de precache. |
+| GitHub Actions del HEAD final | Pendiente de ejecución tras publicar esta actualización. El HEAD auditado anterior tiene 27 aprobados, 1 omitido y 0 fallidos. |
+
+No hubo escrituras productivas, cambios de inventario, movimientos, migraciones ni nuevas consultas a Supabase. PRODUCT-CLOUD-CONSISTENCY-01 de Muse continúa **INCONCLUSIVE** con la evidencia previamente verificada; no se modificó ni se volvió a investigar. El margen de precache final es de 1,305 bytes y se mantiene como riesgo operativo a vigilar en builds posteriores.

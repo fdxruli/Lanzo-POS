@@ -10,7 +10,8 @@ const rows = vi.hoisted(() => ({
   deletedCategories: [],
   deletedMenu: [],
   sales: [],
-  sync_outbox: []
+  sync_outbox: [],
+  inventoryEvents: []
 }));
 
 const databaseMocks = vi.hoisted(() => ({
@@ -77,6 +78,7 @@ vi.mock('../../db/dexie', () => ({
     LABORATORIES: 'laboratories',
     MENU: 'menu',
     PRODUCT_BATCHES: 'productBatches',
+    INVENTORY_EVENTS: 'inventoryEvents',
     DELETED_CATEGORIES: 'deletedCategories',
     DELETED_MENU: 'deletedMenu',
     SALES: 'sales'
@@ -308,12 +310,115 @@ describe('product local catalog cutover intent', () => {
       acknowledgedMutationId: 'mutation-current',
       acknowledgedOutbox: {
         id: 'operation-current', licenseKey: 'tenant-current', entityType: 'category',
-        entityId: 'category-ack', idempotencyKey: 'mutation-current', result: { success: true }
+        entityId: 'category-ack', idempotencyKey: 'mutation-current',
+        result: { success: true, idempotency_key: 'mutation-current', category: { id: 'category-ack' } }
       }
     });
 
     expect(rows.categories[0]).toMatchObject({ name: 'Cloud confirmed', syncStatus: 'synced' });
     expect(rows.sync_outbox[0]).toMatchObject({ status: 'synced', result: { success: true } });
+  });
+
+  it('reconciles an already confirmed category from a later Cloud projection and retains its original receipt', async () => {
+    const receipt = {
+      success: true, idempotency_key: 'category-reconcile-key',
+      category: { id: 'category-reconcile', name: 'Confirmed at version 3', server_version: 3 }
+    };
+    rows.categories.push({
+      id: 'category-reconcile', name: 'Local pending', serverVersion: 2,
+      syncStatus: 'pending', pendingOperationId: 'category-reconcile-operation',
+      localMutationId: 'category-reconcile-key'
+    });
+    rows.sync_outbox.push({
+      id: 'category-reconcile-operation', licenseKey: 'tenant-current', entityType: 'category',
+      entityId: 'category-reconcile', idempotencyKey: 'category-reconcile-key', status: 'synced',
+      remoteConfirmed: true, localReconciliationPending: true, result: receipt
+    });
+
+    const projection = {
+      id: 'category-reconcile', name: 'Latest Cloud category', is_active: true, server_version: 4
+    };
+    const result = await productLocalRepository.applyCloudCategory(projection, {
+      protectLocalChanges: true,
+      requireAppliedProjection: true,
+      acknowledgedMutationId: 'category-reconcile-key',
+      acknowledgedOutbox: {
+        id: 'category-reconcile-operation', licenseKey: 'tenant-current',
+        entityType: 'category', entityId: 'category-reconcile',
+        idempotencyKey: 'category-reconcile-key', result: receipt
+      }
+    });
+
+    expect(result).toMatchObject({ id: 'category-reconcile', name: 'Latest Cloud category', serverVersion: 4 });
+    expect(rows.categories[0]).toMatchObject({
+      name: 'Latest Cloud category', syncStatus: 'synced', pendingOperationId: null, localMutationId: null
+    });
+    expect(rows.sync_outbox[0]).toMatchObject({
+      status: 'synced', remoteConfirmed: true, localReconciliationPending: false,
+      localProjectionStatus: 'applied', result: receipt
+    });
+  });
+
+  it('preserves a later local operation while the earlier Cloud confirmation remains pending review', async () => {
+    const receipt = {
+      success: true, idempotency_key: 'category-old-key',
+      category: { id: 'category-later-edit', name: 'Old Cloud', server_version: 4 }
+    };
+    rows.categories.push({
+      id: 'category-later-edit', name: 'New local edit', serverVersion: 3,
+      syncStatus: 'pending', pendingOperationId: 'category-new-operation', localMutationId: 'category-new-key'
+    });
+    rows.sync_outbox.push({
+      id: 'category-old-operation', licenseKey: 'tenant-current', entityType: 'category',
+      entityId: 'category-later-edit', idempotencyKey: 'category-old-key', status: 'synced',
+      remoteConfirmed: true, localReconciliationPending: true, result: receipt
+    });
+
+    const applied = await productLocalRepository.applyCloudCatalog({
+      category: { id: 'category-later-edit', name: 'Old Cloud', is_active: true, server_version: 4 }
+    }, {
+      protectLocalChanges: true,
+      acknowledgedMutationId: 'category-old-key',
+      acknowledgedOutbox: {
+        id: 'category-old-operation', licenseKey: 'tenant-current', entityType: 'category',
+        entityId: 'category-later-edit', idempotencyKey: 'category-old-key', result: receipt
+      }
+    });
+
+    expect(applied).toMatchObject({ acknowledgement: {
+      remoteConfirmed: true, projectionStatus: 'deferred', localReconciliationPending: true
+    } });
+    expect(rows.categories[0]).toMatchObject({
+      name: 'New local edit', pendingOperationId: 'category-new-operation', localMutationId: 'category-new-key'
+    });
+    expect(rows.sync_outbox[0]).toMatchObject({ localReconciliationPending: true, result: receipt });
+  });
+
+  it('does not accept a SYNCED projection receipt without its matching idempotency identity', async () => {
+    rows.categories.push({
+      id: 'category-incomplete-receipt', name: 'Local pending', syncStatus: 'pending',
+      pendingOperationId: 'category-incomplete-op', localMutationId: 'category-incomplete-key'
+    });
+    const operation = {
+      id: 'category-incomplete-op', licenseKey: 'tenant-current', entityType: 'category',
+      entityId: 'category-incomplete-receipt', idempotencyKey: 'category-incomplete-key', status: 'synced',
+      remoteConfirmed: true, localReconciliationPending: true, result: { success: true }
+    };
+    rows.sync_outbox.push(operation);
+
+    await expect(productLocalRepository.applyCloudCatalog({
+      category: { id: operation.entityId, name: 'Unverified Cloud', is_active: true, server_version: 2 }
+    }, {
+      protectLocalChanges: true,
+      acknowledgedMutationId: operation.idempotencyKey,
+      acknowledgedOutbox: {
+        id: operation.id, licenseKey: operation.licenseKey, entityType: operation.entityType,
+        entityId: operation.entityId, idempotencyKey: operation.idempotencyKey, result: operation.result
+      }
+    })).rejects.toMatchObject({ code: 'PRODUCT_CATALOG_ACK_IDENTITY_CHANGED' });
+
+    expect(rows.categories[0]).toMatchObject({ syncStatus: 'pending', pendingOperationId: operation.id });
+    expect(rows.sync_outbox[0]).toMatchObject({ localReconciliationPending: true, result: { success: true } });
   });
 
   it('keeps a confirmed category ACK distinct from a deferred local category projection', async () => {
@@ -328,7 +433,11 @@ describe('product local catalog cutover intent', () => {
     });
     const acknowledgedOutbox = {
       id: 'old-category-operation', licenseKey: 'tenant-current', entityType: 'category',
-      entityId: 'category-deferred-ack', idempotencyKey: 'old-mutation', result: { success: true }
+      entityId: 'category-deferred-ack', idempotencyKey: 'old-mutation',
+      result: {
+        success: true, idempotency_key: 'old-mutation',
+        category: { id: 'category-deferred-ack', name: 'Old Cloud projection', server_version: 2 }
+      }
     };
 
     await expect(productLocalRepository.applyCloudCategory({
@@ -366,7 +475,8 @@ describe('product local catalog cutover intent', () => {
       acknowledgedMutationId: 'mutation-current',
       acknowledgedOutbox: {
         id: 'operation-current', licenseKey: 'tenant-current', entityType: 'category',
-        entityId: 'category-ack-mismatch', idempotencyKey: 'mutation-current', result: { success: true }
+        entityId: 'category-ack-mismatch', idempotencyKey: 'mutation-current',
+        result: { success: true, idempotency_key: 'mutation-current', category: { id: 'category-ack-mismatch' } }
       }
     })).rejects.toMatchObject({ code: 'PRODUCT_CATALOG_ACK_IDENTITY_CHANGED' });
 
@@ -391,7 +501,8 @@ describe('product local catalog cutover intent', () => {
       acknowledgedMutationId: 'old-mutation',
       acknowledgedOutbox: {
         id: 'old-category-op', licenseKey: 'tenant-current', entityType: 'category',
-        entityId: 'category-newer-mutation', idempotencyKey: 'old-mutation', result: { success: true }
+        entityId: 'category-newer-mutation', idempotencyKey: 'old-mutation',
+        result: { success: true, idempotency_key: 'old-mutation', category: { id: 'category-newer-mutation' } }
       }
     });
 
@@ -457,6 +568,119 @@ describe('product local catalog cutover intent', () => {
       expect(rows.productBatches).toHaveLength(initialBatchCount);
     }
   );
+
+  it('atomically reconciles one confirmed inventory movement with its product and lot projection', async () => {
+    const productId = 'inventory-reconcile-product';
+    const batchId = 'inventory-reconcile-batch';
+    const idempotencyKey = 'inventory-reconcile-key';
+    const receipt = {
+      success: true, idempotency_key: idempotencyKey, receipt_outcome: 'confirmed',
+      inventory_movement: { id: 'movement-confirmed-once' },
+      product: cloudProduct({ id: productId, stock: 5, server_version: 2 }),
+      batch: cloudBatch({ id: batchId, product_id: productId, stock: 5, server_version: 2 })
+    };
+    rows.menu.push({
+      id: productId, name: 'Local product', stock: 2, committedStock: 0, serverVersion: 1,
+      syncStatus: 'synced', lastSyncedAt: '2026-12-12T00:00:00.000Z', trackStock: true,
+      isActive: true, batchManagement: { enabled: true }
+    });
+    rows.productBatches.push({
+      id: batchId, productId, stock: 2, committedStock: 0, serverVersion: 1,
+      syncStatus: 'synced', lastSyncedAt: '2026-12-12T00:00:00.000Z', isActive: true,
+      status: 'active', expiryDate: '2027-12-31'
+    });
+    rows.inventoryEvents.push({
+      id: `inventory-entry:${idempotencyKey}`, operationId: idempotencyKey,
+      type: 'INVENTORY_ENTRY', productId, batchId, syncDisposition: 'cloud_authoritative',
+      synced: false, cloudConfirmed: true, localReconciliationPending: true
+    });
+    rows.sync_outbox.push({
+      id: 'inventory-outbox-row', licenseKey: 'tenant-current', entityType: 'inventory_entry',
+      entityId: productId, idempotencyKey, status: 'synced', remoteConfirmed: true,
+      localReconciliationPending: true, result: receipt
+    });
+
+    const applied = await productLocalRepository.applyCloudCatalog({
+      product: receipt.product, batch: receipt.batch
+    }, {
+      protectLocalChanges: true,
+      requireInventoryProjection: true,
+      requiredInventoryProductId: productId,
+      requiredInventoryBatchId: batchId,
+      requiredInventoryBatch: true,
+      acknowledgedInventoryEntry: {
+        id: 'inventory-outbox-row', licenseKey: 'tenant-current', entityId: productId,
+        idempotencyKey, productId, batchId, result: receipt
+      }
+    });
+
+    expect(applied).toMatchObject({
+      products: 1, batches: 1, inventoryAcknowledgement: {
+        remoteConfirmed: true, entityType: 'inventory_entry', entityId: productId,
+        projectionStatus: 'applied', localReconciliationPending: false
+      }
+    });
+    expect(rows.menu[0]).toMatchObject({ stock: 5, serverVersion: 2, syncStatus: 'synced' });
+    expect(rows.productBatches[0]).toMatchObject({ stock: 5, serverVersion: 2, syncStatus: 'synced' });
+    expect(rows.inventoryEvents[0]).toMatchObject({
+      synced: true, cloudConfirmed: true, localReconciliationPending: false,
+      cloudResult: receipt
+    });
+    expect(rows.sync_outbox[0]).toMatchObject({
+      status: 'synced', remoteConfirmed: true, localReconciliationPending: false,
+      localProjectionStatus: 'applied', result: receipt
+    });
+  });
+
+  it('keeps a confirmed inventory movement pending when the lot projection cannot be applied atomically', async () => {
+    const productId = 'inventory-deferred-product';
+    const batchId = 'inventory-deferred-batch';
+    const idempotencyKey = 'inventory-deferred-key';
+    const receipt = {
+      success: true, idempotency_key: idempotencyKey, receipt_outcome: 'confirmed',
+      inventory_movement: { id: 'movement-confirmed-once' },
+      product: cloudProduct({ id: productId, stock: 5, server_version: 2 }),
+      batch: cloudBatch({ id: batchId, product_id: productId, stock: 5, server_version: 2 })
+    };
+    rows.menu.push({
+      id: productId, name: 'Local product', stock: 2, serverVersion: 1,
+      syncStatus: 'synced', lastSyncedAt: '2026-12-12T00:00:00.000Z', isActive: true,
+      trackStock: true, batchManagement: { enabled: true }
+    });
+    rows.productBatches.push({
+      id: batchId, productId, stock: 2, serverVersion: 1, syncStatus: 'synced',
+      isActive: true, status: 'active', expiryDate: '2027-12-31'
+    });
+    rows.inventoryEvents.push({
+      id: `inventory-entry:${idempotencyKey}`, operationId: idempotencyKey,
+      type: 'INVENTORY_ENTRY', productId, batchId, syncDisposition: 'cloud_authoritative', synced: false
+    });
+    rows.sync_outbox.push({
+      id: 'inventory-deferred-outbox', licenseKey: 'tenant-current', entityType: 'inventory_entry',
+      entityId: productId, idempotencyKey, status: 'synced', remoteConfirmed: true,
+      localReconciliationPending: true, result: receipt
+    });
+
+    await expect(productLocalRepository.applyCloudCatalog({
+      product: receipt.product,
+      batch: { id: batchId, product_id: productId, stock: 5, server_version: 2 }
+    }, {
+      protectLocalChanges: true,
+      requireInventoryProjection: true,
+      requiredInventoryProductId: productId,
+      requiredInventoryBatchId: batchId,
+      requiredInventoryBatch: true,
+      acknowledgedInventoryEntry: {
+        id: 'inventory-deferred-outbox', licenseKey: 'tenant-current', entityId: productId,
+        idempotencyKey, productId, batchId, result: receipt
+      }
+    })).rejects.toMatchObject({ code: 'PHARMACY_INVENTORY_REVIEW_REQUIRED' });
+
+    expect(rows.menu[0]).toMatchObject({ stock: 2, serverVersion: 1 });
+    expect(rows.productBatches[0]).toMatchObject({ stock: 2, serverVersion: 1 });
+    expect(rows.inventoryEvents[0]).toMatchObject({ synced: false });
+    expect(rows.sync_outbox[0]).toMatchObject({ localReconciliationPending: true, result: receipt });
+  });
 
   it('does not roll a newer product projection backward for an older full response', async () => {
     rows.menu.push({

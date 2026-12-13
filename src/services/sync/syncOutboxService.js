@@ -559,6 +559,30 @@ export const syncOutboxService = {
     return rows;
   },
 
+  async listConfirmedLocalReconciliationOperations({ licenseKey = null } = {}) {
+    if (!licenseKey) {
+      throw new LocalTenantAccessError(LOCAL_TENANT_ERROR_CODES.SYNC_BLOCKED, {
+        reason: 'outbox_license_missing'
+      });
+    }
+    await assertLocalTenantSyncAccess({ license_key: licenseKey }, { reason: 'outbox_confirmed_projection_read' });
+    await ensureOpen();
+    const entityTypes = new Set([
+      SYNC_ENTITY_TYPES.CATEGORY,
+      SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT,
+      SYNC_ENTITY_TYPES.LABORATORY,
+      SYNC_ENTITY_TYPES.PRODUCT,
+      SYNC_ENTITY_TYPES.PRODUCT_BATCH,
+      SYNC_ENTITY_TYPES.INVENTORY_ENTRY
+    ]);
+    return db.table(POS_SYNC_STORES.OUTBOX).where('status').equals(OUTBOX_STATUS.SYNCED)
+      .filter((row) => row.licenseKey === licenseKey
+        && entityTypes.has(row.entityType)
+        && row.remoteConfirmed === true
+        && row.localReconciliationPending === true)
+      .toArray();
+  },
+
   async rebaseProcessingCustomerOperation(id, {
     licenseKey = null,
     expectedIdempotencyKey,

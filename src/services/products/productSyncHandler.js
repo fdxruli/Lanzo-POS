@@ -200,6 +200,23 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
   const snapshotProtocol = typeof productCloudRepository.negotiateSnapshotProtocol === 'function'
     ? await productCloudRepository.negotiateSnapshotProtocol({ licenseKey, actorHandle: readHandle }) : null;
   assertResponseContextCurrent();
+  // This receipt repair requires an authorized Cloud read and only runs online;
+  // keep it out of the administrative offline startup shell.
+  const { productConfirmedProjectionReconciliation } = await import('./productConfirmedProjectionReconciliation');
+  const confirmedProjectionReconciliation = await productConfirmedProjectionReconciliation.reconcileConfirmedOutboxProjections({
+    licenseKey,
+    actorHandle: authorityHandle,
+    assertContextCurrent: assertResponseContextCurrent
+  });
+  assertResponseContextCurrent();
+  if (confirmedProjectionReconciliation.reconciled > 0) {
+    notifyProductsChanged({
+      source: 'productSyncHandler.confirmedProjectionReconciliation',
+      operation: 'reconciled',
+      applied: confirmedProjectionReconciliation.reconciled,
+      timestamp: Date.now()
+    });
+  }
   const f02 = snapshotProtocol?.capabilities?.includes(CLOUD_PHARMACY_LABORATORY_CAPABILITY);
   const cursorKey = f02 ? PRODUCT_CATALOG_LABORATORY_LAST_SEQ_KEY : PRODUCT_CATALOG_LAST_SEQ_KEY;
   if (f02 && !await syncMetaService.getMeta(PRODUCTS_LABORATORY_LAST_SNAPSHOT_AT_META_KEY, null, { licenseKey })) {
@@ -245,7 +262,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
   });
   let hasMore = true;
   let applied = 0;
-  let syncDeferred = false;
+  let syncDeferred = confirmedProjectionReconciliation.pending > 0;
   const changedProductIds = new Set();
 
   while (hasMore) {
@@ -342,7 +359,13 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
   });
   assertResponseContextCurrent();
   syncDeferred = syncDeferred || recoveryComplete === false;
-  return { success: true, applied, latestChangeSeq: sinceChangeSeq, syncDeferred };
+  return {
+    success: true,
+    applied,
+    reconciledProjections: confirmedProjectionReconciliation.reconciled,
+    latestChangeSeq: sinceChangeSeq,
+    syncDeferred
+  };
 };
 
 export const productSyncHandler = {
@@ -732,7 +755,8 @@ export const productSyncHandler = {
       await ensureCloudProductCategory({
         licenseKey,
         categoryId: payload.product?.category_id ?? payload.product?.categoryId,
-        actorHandle
+        actorHandle,
+        assertContextCurrent: assertResponseContextCurrent
       });
       response = await productCloudRepository.upsertProduct({
         actorHandle,
