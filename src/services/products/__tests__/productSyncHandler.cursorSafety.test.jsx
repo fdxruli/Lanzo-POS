@@ -26,6 +26,7 @@ import { actorRuntimeController } from '../../auth/actorRuntimeController';
 import { db, STORES } from '../../db/dexie';
 import { closeTestTenantRuntime, openTestTenantRuntime } from '../../../test/tenantRuntimeTestHarness';
 import { useAppStore } from '../../../store/useAppStore';
+import { syncOutboxService } from '../../sync/syncOutboxService';
 import { syncMetaService } from '../../sync/syncMetaService';
 import { buildSnapshotContextId, durableSnapshotService } from '../../sync/durableSnapshotService';
 import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../sync/syncConstants';
@@ -122,12 +123,14 @@ describe('product sync read cursor safety', () => {
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
     actorRuntimeController.lock('product_cursor_test_reset');
     for (const method of Object.values(mocks.cloud)) method.mockReset();
+    vi.spyOn(syncOutboxService, 'listConfirmedLocalReconciliationOperations').mockResolvedValue([]);
     mocks.cloud.pullCatalogChanges.mockResolvedValue({
       success: true, categories: [], products: [], batches: [], latest_change_seq: 0, has_more: false
     });
     grantProductActor();
-    mocks.cloud.upsertProduct.mockImplementation(async ({ product }) => ({
+    mocks.cloud.upsertProduct.mockImplementation(async ({ product, idempotencyKey }) => ({
       success: true,
+      idempotency_key: idempotencyKey,
       product: cloudProduct(product.id, product.name),
       latest_change_seq: 42
     }));
@@ -190,7 +193,7 @@ describe('product sync read cursor safety', () => {
     await syncMetaService.setMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, 40, { licenseKey: TEST_LICENSE_KEY });
     const ownAck = cloudProduct('own-product-42', 'Escritura propia', 2);
     mocks.cloud.upsertProduct.mockResolvedValueOnce({
-      success: true, product: ownAck, latest_change_seq: 42
+      success: true, idempotency_key: 'own-product-42', product: ownAck, latest_change_seq: 42
     });
 
     const operation = productOperation('own-product-42', 'Escritura propia');
@@ -241,9 +244,11 @@ describe('product sync read cursor safety', () => {
     const secondPush = productSyncHandler.pushOperation(secondOperation);
     await vi.waitFor(() => expect(mocks.cloud.upsertProduct).toHaveBeenCalledTimes(2));
 
-    resolveSecond({ success: true, product: cloudProduct('own-product-43', 'Segunda operación', 1), change_seq: 43 });
+    resolveSecond({ success: true, idempotency_key: 'own-product-43',
+      product: cloudProduct('own-product-43', 'Segunda operación', 1), change_seq: 43 });
     await secondPush;
-    resolveFirst({ success: true, product: cloudProduct('own-product-42', 'Primera operación', 1), change_seq: 42 });
+    resolveFirst({ success: true, idempotency_key: 'own-product-42',
+      product: cloudProduct('own-product-42', 'Primera operación', 1), change_seq: 42 });
     await firstPush;
     expect(await syncMetaService.getMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, 0, { licenseKey: TEST_LICENSE_KEY })).toBe(40);
 
