@@ -31,6 +31,7 @@ import { closeTestTenantRuntime } from '../../../test/tenantRuntimeTestHarness';
 import { openTenantRuntime, getActiveTenantDatabase, getActiveTenantRuntime } from '../../db/tenantRuntimeRouter';
 import { db, STORES } from '../../db/dexie';
 import { actorRuntimeController } from '../../auth/actorRuntimeController';
+import { captureProductInventoryMutation } from '../../auth/productInventoryAuthority';
 import { assertLocalTenantAccess, resolveActiveTenantIdentity } from '../../tenant/localTenantGuard';
 import { posSyncOrchestrator } from '../posSyncOrchestrator';
 import { syncMetaService } from '../syncMetaService';
@@ -78,7 +79,9 @@ const grant = (device) => {
     deviceRef: device, permissions: ['*'], tenantOpaqueId: getActiveTenantRuntime().opaqueId,
     authorizationExpiresAt: new Date(Date.now()+60*60*1000).toISOString()
   });
-  return actorRuntimeController.capture();
+  useAppStore.setState({ currentAdminUser: { id: 'owner-a' }, currentDeviceRole: 'admin' });
+  useAppStore.setState({ appStatus: 'ready' });
+  return captureProductInventoryMutation({ inventory: true });
 };
 const event = (type, id, seq, metadata = {}) => ({ entity_type: type, entity_id: id, change_seq: seq, metadata });
 
@@ -87,7 +90,8 @@ describe('inventory movement dispatch: two authorized device contexts, real repo
     await openTenantRuntime(await resolveActiveTenantIdentity(LICENSE));
     await assertLocalTenantAccess({ license_key: LICENSE });
     await Promise.all(getActiveTenantDatabase().tables.map(table => table.clear()));
-    useAppStore.setState({ licenseDetails: details, currentDeviceRole: 'admin' });
+    useAppStore.setState({ licenseDetails: details, currentDeviceRole: 'admin', currentAdminUser: { id: 'owner-a' } });
+    useAppStore.setState({ appStatus: 'ready' });
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
     fixture.rpc.mockReset();
   });
@@ -95,7 +99,7 @@ describe('inventory movement dispatch: two authorized device contexts, real repo
   afterEach(async () => {
     await posSyncOrchestrator.stop({ preserveStatus: true });
     actorRuntimeController.lock('inventory_dispatch_fixture_closed');
-    useAppStore.setState({ licenseDetails: null, currentDeviceRole: 'admin' });
+    useAppStore.setState({ licenseDetails: null, currentDeviceRole: 'admin', currentAdminUser: null, appStatus: 'admin_login_required' });
     await closeTestTenantRuntime();
     vi.clearAllMocks();
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
