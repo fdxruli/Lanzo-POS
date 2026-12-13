@@ -396,7 +396,7 @@ const ProductCard = memo(function ProductCard({
       role="button"
       tabIndex={strictExpiryBlocked || selectionDisabled ? -1 : 0}
       aria-disabled={strictExpiryBlocked || selectionDisabled}
-      title={selectionDisabled ? 'Mesa de solo lectura: no se pueden agregar productos.' : undefined}
+      title={selectionDisabled ? 'Pedido protegido: no se pueden agregar productos.' : undefined}
       aria-label={`${product?.name || ''} precio ${product?.price || 0}. ${pharmacySummaryLabel ? `Información farmacéutica: ${pharmacySummaryLabel}. ` : ''}${stockState.kind === 'committed' ? 'Sin unidades libres: existencias comprometidas, toca para consultar' : stockState.kind === 'unknown' ? 'Inventario por verificar, toca para consultar' : footerState.label}`}
       onKeyDown={handleKeyDown}
     >
