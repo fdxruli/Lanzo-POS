@@ -126,6 +126,7 @@ vi.mock('../syncOutboxService', () => ({
   syncOutboxService: {
     resetStuckProcessing: async () => 0,
     getPendingOperations: async () => [],
+    listConfirmedLocalReconciliationOperations: async () => [],
     observeChanges: () => () => {},
     resumeUpdateRequired: async () => true
   }
@@ -173,6 +174,7 @@ vi.mock('../../products/productLocalCatalogRecovery', () => ({
 }));
 vi.mock('../../products/productConflictService', () => ({ productConflictService: { saveConflict: async () => true } }));
 vi.mock('../../auth/productInventoryAuthority', () => ({
+  PRODUCT_INVENTORY_DATA_AUTHORITY: { LOCAL: 'local', CLOUD: 'cloud', UNAVAILABLE: 'unavailable' },
   assertProductInventoryMutationCurrent: (_handle, requirements = {}) => {
     if (_handle?.dataAuthorityMode !== 'cloud'
       || _handle?.dataAuthorityLicenseKey !== mocks.details?.license_key
@@ -635,7 +637,11 @@ describe('real incremental handlers propagate deferred reads to the central reco
     });
     mocks.globalPull.mockResolvedValueOnce(globalPage());
     setActorPermissions(['customers', 'pos']);
-    await flush();
+    await vi.waitFor(() => {
+      expect(mocks.rpc).toHaveBeenCalledWith('pos_pull_product_catalog_changes', expect.objectContaining({
+        p_since_change_seq: 175
+      }));
+    });
 
     expect(mocks.rpc).toHaveBeenCalledWith('pos_pull_product_catalog_changes', expect.objectContaining({
       p_since_change_seq: 175
