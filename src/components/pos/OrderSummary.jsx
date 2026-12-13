@@ -212,12 +212,20 @@ export default function OrderSummary({
     && actorRuntime?.status === 'granted'
     && Boolean(checkoutPresentation?.actorKey)
     && Number.isInteger(checkoutPresentation?.actorGeneration)
+    && Boolean(checkoutPresentation?.actorSessionId && checkoutPresentation?.deviceRef
+      && checkoutPresentation?.tenantId && checkoutPresentation?.tenantDatabase)
+    && Number.isInteger(checkoutPresentation?.tenantGeneration)
     && checkoutPresentation?.actorKey === actorRuntime.actorKey
     && checkoutPresentation?.actorGeneration === actorRuntime.generation
+    && checkoutPresentation?.actorSessionId === actorRuntime.sessionId
+    && checkoutPresentation?.deviceRef === actorRuntime.deviceRef
+    && checkoutPresentation?.tenantId === actorRuntime.tenant?.opaqueId
+    && checkoutPresentation?.tenantDatabase === actorRuntime.tenant?.databaseName
+    && checkoutPresentation?.tenantGeneration === actorRuntime.tenant?.generation
     && !checkoutIntentId && !checkoutKey
     && (checkoutPresentation.phase === 'processing' || !currentOrder?.checkoutSaleTimestamp)
     ? checkoutPresentation.phase : null;
-  const isPreparingCheckout = ['preparing', 'prescription', 'confirmation', 'validating'].includes(presentation);
+  const isPreparingCheckout = ['preparing', 'prescription', 'confirmation', 'validating', 'quickCaja'].includes(presentation);
   const checkoutNotice = !isCheckoutLocked ? null : isFinancialReviewParked
     ? {
       title: 'Revisión financiera protegida',
@@ -230,10 +238,13 @@ export default function OrderSummary({
       }
     : isPreparingCheckout
       ? {
-        title: presentation === 'prescription' ? 'Captura de receta'
+        title: presentation === 'quickCaja' ? 'Apertura de caja pendiente'
+          : presentation === 'prescription' ? 'Captura de receta'
           : presentation === 'confirmation' ? 'Pago pendiente de confirmación'
             : presentation === 'validating' ? 'Validando el pedido' : 'Preparando el pago',
-        message: presentation === 'prescription'
+        message: presentation === 'quickCaja'
+          ? 'Abre o cancela la apertura de caja para continuar. La venta aún no se ha confirmado.'
+          : presentation === 'prescription'
           ? 'Completa o cancela la captura de receta. El pedido permanece protegido.'
           : presentation === 'confirmation'
             ? 'Revisa los datos y confirma el pago. El pedido permanece protegido.'
