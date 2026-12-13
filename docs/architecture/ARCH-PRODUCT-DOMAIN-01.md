@@ -7,9 +7,9 @@
 - BASE productiva: `00575237a63b401c9ba200c9b50f3493f2e1241f`.
 - HEAD auditado por la revisión independiente: `0279a8f392b0d2c61ba63f488666140d726d5aba`.
 - HEAD de implementación de producto validada: `44986d3e3152e679492a3904caa0727fff5b6b07`.
-- HEAD final de entrega: incluye únicamente el cierre del informe y el fixture del contrato de snapshot sobre la implementación indicada; SHA exacto disponible en el estado final del PR #673.
+- HEAD de código/dominio: `44986d3e3152e679492a3904caa0727fff5b6b07`; HEAD de cierre incluye los fixtures y este informe, con SHA exacto en el PR #673.
 - Workflow comparativo: referencia contractual `2f3457313b81f09937acab6fe4bac4399e79035f`; no sustituye a la BASE productiva indicada arriba.
-- Estado general de este cierre: **PARTIAL hasta que terminen los checks del HEAD actualizado**. Las 195 pruebas focalizadas, los checks PWA, ESLint y los builds locales pasan. El comparador de suites completas del HEAD auditado falló con 11 observaciones candidato-only; se identificaron y corrigieron sin relajar protecciones ni workflows. El comparador debe repetirse automáticamente en el mismo PR después de publicar el cierre.
+- Estado general de este cierre: **PARTIAL hasta que terminen los checks del último HEAD del PR**. Las 195 pruebas focalizadas, los checks PWA, ESLint y los builds locales pasan. El comparador del HEAD auditado reportó 11 observaciones candidato-only; se identificaron y corrigieron sin relajar protecciones ni workflows. Una ejecución posterior detectó otro fixture de catálogo parcial; está corregido y requiere confirmación automática en el último HEAD.
 - Migraciones: ninguna.
 - Datos productivos: ninguna escritura, ajuste, movimiento, backfill o reclasificación.
 
@@ -124,6 +124,8 @@ Los 38 errores compartidos entre BASE y candidato se mantienen como fallos preex
 
 En el primer check de `FREE Local Product Authority Validation` sobre `44986d3`, falló además `inventoryMovementDispatch.integration.test.jsx` porque el fixture inicial entregaba un producto Cloud versionado sin el contrato completo del serializer y la lectura local no lo proyectó. Las funciones backend `private.pos_product_to_jsonb` y `private.pos_product_batch_to_jsonb` incluyen esos campos (F02 añade `laboratory_id`); se completó el fixture y el test ahora pasa 1/1 localmente. Este hallazgo adicional queda **RESOLVED (fixture incompleto)**; el check de GitHub requiere rerun en el siguiente HEAD.
 
+En la ejecución de `focused tests / RBAC contract / lint / build` sobre `129eb3a`, `layawaySync.integration.test.jsx` falló al no encontrar el producto con stock 20 después del pull. La respuesta simulada se generaba con `productToCloudPayload`, cuyo campo derivado `requires_prescription` queda `undefined` para un producto no farmacéutico; el serializer Cloud siempre emite `false`. Se alineó el fixture con `productToCloudPayload`/`batchToCloudPayload` más los campos de fila del serializer (`license_id`, `deleted_at`, versión y `requires_prescription: false`). El caso pasó 6/6 y la repetición conjunta de los seis archivos de sincronización/lectura pasó 87/87. Se clasifica **RESOLVED (fixture incompleto)**; queda pendiente el check automático sobre el nuevo HEAD.
+
 ## Rendimiento medido
 
 El fixture IndexedDB representa 2,207 productos, con categorías, ingredientes, empates de timestamp, ids con diferencias de mayúsculas, campos `createdAt` ausentes/nulos y fechas legacy. BASE ejecutaba `MENU.toArray()` y materializaba las 2,207 filas antes de filtrar/paginar. En candidato, una página sin filtro de 50 recorre/materializa 51 filas (página + lookahead). Con filtro restrictivo de categoría, la consulta recorre 2,204 filas indexadas pero materializa solo las 3 elegibles y el lookahead; las 3 filas legacy no indexables se consideran por el fallback. Esto deja explícitos filas recorridas frente a materializadas y no atribuye porcentajes. La prueba verifica que registros visibles en BASE sigan apareciendo y que el cursor determinista `(createdAt,id)` no omita ni duplique empates.
@@ -151,7 +153,7 @@ Las suites focalizadas se solapan; sus conteos no se suman como una única suite
 | Lista de Productos, recepción farmacéutica desde la tarjeta y guardado de categoría | 3 archivos, 143 pruebas aprobadas. |
 | Paginación real IndexedDB y query service, incluido el fixture de 2,207 filas | 2 archivos, 25 pruebas aprobadas. |
 | Proyección de movimiento de inventario entre dispositivos y aplicación a IndexedDB | 1 archivo, 1 prueba aprobada con sesión admin/Cloud y campos completos del serializer producto/lote F02 en el fixture. El RPC usa `private.pos_product_to_jsonb` y `private.pos_product_batch_to_jsonb`, que proyectan los campos completos. |
-| Sincronización de apartados, caja, lifecycle, deferred reads y outbox | 6 archivos, 120 pruebas aprobadas. El fixture autentica actor admin y marca la sesión lista antes de ejercer el pull Cloud. |
+| Integración de apartados, movimiento de inventario entre dispositivos y cuatro flujos del orquestador (lifecycle, deferred read, outbox y realtime) | 6 archivos, 87 pruebas aprobadas en la repetición focalizada posterior al ajuste de fixture. La respuesta de catálogo usa los campos del serializer Cloud. |
 | Contrato Supabase F02: Node | 15 subpruebas aprobadas. |
 | Contrato F02 y flujos integrados de farmacia/backup/Ecommerce/sync | 19 archivos Vitest, 268 pruebas aprobadas y 1 omitida. |
 | Arquitectura administrativa PWA (primera fase) | 20 pruebas aprobadas. |
@@ -173,6 +175,7 @@ Las suites focalizadas se solapan; sus conteos no se suman como una única suite
 | `npm run build:store:vercel` | Aprobado; staging local equivalente `dist-store` (11 archivos)→`store/dist` (12 archivos), copias idénticas byte a byte y sin violaciones de cumplimiento. No se desplegó. |
 | Contratos de compatibilidad FIN01 V2, Farmacia F01 y reservas/hold/proyección Ecommerce | 23/23 subpruebas Node aprobadas. |
 | Integración de dos dispositivos para movimiento de inventario y pull | 1/1 prueba aprobada tras alinear su respuesta simulada al contrato completo del serializer Cloud; incluye receipt, pull y verifica que no se repitan escrituras. |
+| Repetición de integración de apartados, movimiento de inventario y orquestador después del fallo del check enfocado | 6 archivos, 87/87 pruebas aprobadas; `layawaySync.integration` quedó en 6/6. |
 | Presupuesto offline administrativo | 43 entradas únicas, **3,688,558 bytes** de **6,600,000**; margen **2,911,442 bytes**. Medido sobre el build final con Node 24.22.3 y el mismo procedimiento de `adminPwaArchitecture.test.js`; no se compara con builds no equivalentes. |
 
 El postbuild encontró 0 archivos separados bajo los patrones de rutas Local principales; las rutas se sirven desde bundles iniciales/estáticos. Vite conserva warnings de patrones históricos `glob` sin archivos coincidentes y tamaño del bundle `useAppStore`; no se modificaron esos patrones, el presupuesto, lazy loading ni recursos offline.

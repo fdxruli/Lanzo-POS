@@ -52,6 +52,7 @@ import { POS_SYNC_STORES, SYNC_META_KEYS, isCloudLayawaysEnabled } from '../sync
 import { layawayRepository } from '../../db/layaways';
 import { salesCloudCashierService } from '../../salesCloud/salesCloudCashierService';
 import { layawaySyncHandler } from '../../salesCloud/layawaySyncHandler';
+import { batchToCloudPayload, productToCloudPayload } from '../../products/productMapper';
 import '../../cash/cashSyncHandler';
 import '../../products/productSyncHandler';
 import '../../salesCloud/salesCloudSyncHandler';
@@ -97,14 +98,26 @@ const operationEnvelope = (endpoint, args, payload) => ({
 });
 
 const catalogProduct = (version, stock) => ({
-  id: 'product-layaway', name: 'Producto apartado QA', price: 10, cost: 4,
-  stock, track_stock: true, uses_batches: true, is_active: true,
-  server_version: version, created_at: when, updated_at: when
+  ...productToCloudPayload({
+    id: 'product-layaway', name: 'Producto apartado QA', categoryId: null,
+    price: 10, cost: 4, stock, committedStock: 0, trackStock: true,
+    isActive: true, batchManagement: { enabled: true, selectionStrategy: 'fifo' },
+    laboratoryId: null, createdAt: when, updatedAt: when
+  }),
+  requires_prescription: false,
+  license_id: LICENSE,
+  deleted_at: null,
+  server_version: version
 });
 const catalogBatch = (version, stock) => ({
-  id: 'batch-layaway', product_id: 'product-layaway', sku: 'LOTE-QA',
-  price: 10, cost: 4, stock, is_active: true,
-  server_version: version, created_at: when, updated_at: when
+  ...batchToCloudPayload({
+    id: 'batch-layaway', productId: 'product-layaway', sku: 'LOTE-QA',
+    price: 10, cost: 4, stock, committedStock: 0, trackStock: true,
+    isActive: true, status: 'active', createdAt: when, updatedAt: when
+  }),
+  license_id: LICENSE,
+  deleted_at: null,
+  server_version: version
 });
 
 const makeCloud = () => ({
