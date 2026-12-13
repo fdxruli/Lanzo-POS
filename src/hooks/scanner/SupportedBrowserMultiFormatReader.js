@@ -1,14 +1,16 @@
-import BarcodeFormat from '@zxing/library/esm/core/BarcodeFormat.js';
-import DecodeHintType from '@zxing/library/esm/core/DecodeHintType.js';
-import NotFoundException from '@zxing/library/esm/core/NotFoundException.js';
-import ReaderException from '@zxing/library/esm/core/ReaderException.js';
-import Code128Reader from '@zxing/library/esm/core/oned/Code128Reader.js';
-import Code39Reader from '@zxing/library/esm/core/oned/Code39Reader.js';
-import ITFReader from '@zxing/library/esm/core/oned/ITFReader.js';
-import MultiFormatUPCEANReader from '@zxing/library/esm/core/oned/MultiFormatUPCEANReader.js';
-import RSS14Reader from '@zxing/library/esm/core/oned/rss/RSS14Reader.js';
-import QRCodeReader from '@zxing/library/esm/core/qrcode/QRCodeReader.js';
-import { BrowserCodeReader } from '@zxing/library/esm/browser/BrowserCodeReader.js';
+// Keep ZXing imports on the same native-class distribution so exception
+// identities match and the offline bundle avoids repeated ES5 helpers.
+import BarcodeFormat from '@zxing/library/es2015/core/BarcodeFormat.js';
+import DecodeHintType from '@zxing/library/es2015/core/DecodeHintType.js';
+import NotFoundException from '@zxing/library/es2015/core/NotFoundException.js';
+import ReaderException from '@zxing/library/es2015/core/ReaderException.js';
+import Code128Reader from '@zxing/library/es2015/core/oned/Code128Reader.js';
+import Code39Reader from '@zxing/library/es2015/core/oned/Code39Reader.js';
+import ITFReader from '@zxing/library/es2015/core/oned/ITFReader.js';
+import MultiFormatUPCEANReader from '@zxing/library/es2015/core/oned/MultiFormatUPCEANReader.js';
+import RSS14Reader from '@zxing/library/es2015/core/oned/rss/RSS14Reader.js';
+import QRCodeReader from '@zxing/library/es2015/core/qrcode/QRCodeReader.js';
+import { BrowserCodeReader } from '@zxing/library/es2015/browser/BrowserCodeReader.js';
 
 const UPC_EAN_FORMATS = new Set([
   BarcodeFormat.EAN_13,

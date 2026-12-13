@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import BarcodeFormat from '@zxing/library/esm/core/BarcodeFormat.js';
-import QRCodeWriter from '@zxing/library/esm/core/qrcode/QRCodeWriter.js';
+import BarcodeFormat from '@zxing/library/es2015/core/BarcodeFormat.js';
+import QRCodeWriter from '@zxing/library/es2015/core/qrcode/QRCodeWriter.js';
 
 const QR_SIZE = 168;
 const QR_HINTS = new Map();

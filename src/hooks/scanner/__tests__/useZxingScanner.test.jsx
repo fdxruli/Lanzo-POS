@@ -2,10 +2,10 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { act, useCallback, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import ChecksumException from '@zxing/library/esm/core/ChecksumException.js';
-import DecodeHintType from '@zxing/library/esm/core/DecodeHintType.js';
-import FormatException from '@zxing/library/esm/core/FormatException.js';
-import NotFoundException from '@zxing/library/esm/core/NotFoundException.js';
+import ChecksumException from '@zxing/library/es2015/core/ChecksumException.js';
+import DecodeHintType from '@zxing/library/es2015/core/DecodeHintType.js';
+import FormatException from '@zxing/library/es2015/core/FormatException.js';
+import NotFoundException from '@zxing/library/es2015/core/NotFoundException.js';
 import { SupportedBrowserMultiFormatReader } from '../SupportedBrowserMultiFormatReader';
 import { isRecoverableDecodeError, useZxingScanner } from '../useZxingScanner';
 import {

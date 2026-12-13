@@ -1,6 +1,6 @@
 import './ScannerDesktopNotice.css';
-import BarcodeFormat from '@zxing/library/esm/core/BarcodeFormat.js';
-import DecodeHintType from '@zxing/library/esm/core/DecodeHintType.js';
+import BarcodeFormat from '@zxing/library/es2015/core/BarcodeFormat.js';
+import DecodeHintType from '@zxing/library/es2015/core/DecodeHintType.js';
 
 export const COMMERCIAL_BARCODE_FORMATS = Object.freeze([
   BarcodeFormat.EAN_13,

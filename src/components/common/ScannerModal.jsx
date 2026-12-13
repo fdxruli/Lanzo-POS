@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import BarcodeFormat from '@zxing/library/esm/core/BarcodeFormat.js';
-import DecodeHintType from '@zxing/library/esm/core/DecodeHintType.js';
+import BarcodeFormat from '@zxing/library/es2015/core/BarcodeFormat.js';
+import DecodeHintType from '@zxing/library/es2015/core/DecodeHintType.js';
 import { useZxingScanner } from '../../hooks/scanner/useZxingScanner';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { summarizeScannedProducts } from '../../store/orderActions';

@@ -25,11 +25,11 @@ const { encode } = vi.hoisted(() => ({
   }))
 }));
 
-vi.mock('@zxing/library/esm/core/BarcodeFormat.js', () => ({
+vi.mock('@zxing/library/es2015/core/BarcodeFormat.js', () => ({
   default: { QR_CODE: 'QR_CODE' },
 }));
 
-vi.mock('@zxing/library/esm/core/qrcode/QRCodeWriter.js', () => ({
+vi.mock('@zxing/library/es2015/core/qrcode/QRCodeWriter.js', () => ({
   default: class QRCodeWriter {
     encode(...args) {
       return encode(...args);
