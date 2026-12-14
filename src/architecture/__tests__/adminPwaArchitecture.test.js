@@ -52,7 +52,11 @@ async function precacheInventory() {
 // PR #648 measured 6,555,428 bytes twice in CI. Owner approved a further
 // 50,000-byte increase (0.76%) to 6,600,000 bytes, leaving 44,572 bytes
 // of measured headroom. All other offline integrity checks remain unchanged.
-const MAX_ADMIN_PRECACHE_BYTES = 6_600_000;
+// PWA-PRECACHE-BUDGET-02: the owner authorized a further 50,000-byte increase
+// (0.758%) for functional corrections, pharmaceutical safety, inventory
+// consistency and alert preservation. The verified precache is 6,608,345 bytes,
+// leaving 41,655 bytes. Offline integrity checks remain unchanged.
+const MAX_ADMIN_PRECACHE_BYTES = 6_650_000;
 const MAX_ADMIN_OFFLINE_JAVASCRIPT = 48;
 
 describe('ECOM.PUBLIC.PWA.1 architecture', () => {

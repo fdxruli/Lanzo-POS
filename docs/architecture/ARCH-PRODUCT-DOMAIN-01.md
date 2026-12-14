@@ -374,3 +374,21 @@ El perfil de sourcemap comparable de `App-*.js` confirma que el chunk crece **8,
 3. Confirmar montajes de ProductForm y edición farmacéutica previamente aprobados, sin escribir datos comerciales productivos.
 
 **Dictamen de esta intervención: BLOCKED.** Los dos defectos de presentación están corregidos y se actualizan en el mismo PR, pero el presupuesto PWA sigue excedido. El dominio permanece abierto para revisión de ChatGPT y QA diferencial; no se fusiona ni se despliega.
+
+### Autorización y validación de presupuesto — PWA-PRECACHE-BUDGET-02
+
+El propietario autorizó el aumento acotado del presupuesto administrativo PWA de **6,600,000** a **6,650,000 bytes**: **50,000 bytes (0.758%)**. El precaché candidato comparable mide **6,608,345 bytes**, con **41,655 bytes** disponibles. La autorización cubre el crecimiento asociado a correcciones funcionales, seguridad farmacéutica, consistencia de inventario y preservación de alertas.
+
+Se conserva `MAX_ADMIN_OFFLINE_JAVASCRIPT = 48`, el límite individual de **3 MiB**, el manifiesto completo de recursos offline y todas las auditorías/assertions de integridad. No se modificó código funcional, workflows, exclusiones ni configuración de compresión; no se hicieron más optimizaciones de tamaño. La evidencia funcional previamente aprobada se reutiliza. PROD-13–17A y PROD-14A conservan sus estados anteriores, y PROD-18 y QA RONDA siguen **INCONCLUSIVE**.
+
+| Validación local | Resultado |
+|---|---|
+| Build administrativo comparable con Node 24.22.3, Vite 7.3.7 y variables sintéticas del workflow | **PASS** |
+| Postbuild | **PASS**: 28 recursos de inicio; 4 recursos de bot y 27 dependencias estáticas |
+| Arquitectura PWA (`LANZO_ADMIN_PWA_BUILD_REQUIRED=1`) | **PASS**: 20 pruebas aprobadas, 1 omitida |
+| Medición del manifiesto generado | **38 recursos**, 6,608,345 / 6,650,000 bytes; margen 41,655; 30 archivos JavaScript |
+| `git diff --check` | **PASS** |
+
+La validación local ya no falla por presupuesto. Los checks habituales de CI para el HEAD final quedan pendientes de la actualización del PR; no se repitieron manualmente suites globales. No se escribieron datos productivos, no se ejecutaron migraciones y no se fusionó ni desplegó.
+
+**Dictamen actual de este addendum: PARTIAL**, hasta que CI apruebe el HEAD actualizado. El cierre funcional conserva la evidencia previa y no reabre PROD-18 ni QA RONDA.
