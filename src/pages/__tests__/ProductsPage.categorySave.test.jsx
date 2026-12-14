@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const shared = vi.hoisted(() => ({
   app: null,
   actorAccess: null,
+  realProductForm: false,
   features: { hasRecipes: false, hasVariants: false },
   readiness: { ready: true, runtime: { opaqueId: 'tenant-test', generation: 1 } },
   catalog: null,
@@ -65,12 +66,29 @@ vi.mock('../../services/products/productCatalogEvents', () => ({
 }));
 vi.mock('../../services/utils', () => ({
   showConfirmModal: shared.showConfirmModal,
-  showMessageModal: shared.showMessageModal
+  showMessageModal: shared.showMessageModal,
+  generateID: vi.fn(() => 'product-new'),
+  compressImage: vi.fn(async (file) => file)
 }));
-vi.mock('../../components/products/form-v2/ProductFormV2', async () => {
+vi.mock('../../services/db/products', async (importOriginal) => ({
+  ...await importOriginal(),
+  findLocalBarcodeConflicts: vi.fn(async () => [])
+}));
+vi.mock('../../services/database', () => ({
+  queryBatchesByProductIdAndActive: vi.fn(async () => []),
+  searchProductsInDB: vi.fn(async () => []),
+  queryBatchesByProductIdsAndActive: vi.fn(async () => [])
+}));
+vi.mock('../../hooks/usePharmacyLaboratoryCatalog', () => ({
+  default: () => ({ rows: [], loading: false, error: false, identity: 'test-tenant', refresh: vi.fn() })
+}));
+vi.mock('../../components/products/form-v2/ProductFormV2', async (importOriginal) => {
   const React = await import('react');
+  const actual = await importOriginal();
   return {
-    default: function MockProductFormV2({ productToEdit, initialDraftValues, onOpenCategoryManager, onSave, onCancel, onDirtyChange }) {
+    default: function MockProductFormV2(props) {
+      if (shared.realProductForm) return React.createElement(actual.default, props);
+      const { productToEdit, initialDraftValues, onOpenCategoryManager, onSave, onCancel, onDirtyChange } = props;
       const [categoryId, setCategoryId] = React.useState(initialDraftValues?.categoryId || productToEdit?.categoryId || '');
       const [productName, setProductName] = React.useState(initialDraftValues?.name || productToEdit?.name || '');
       const [description, setDescription] = React.useState(initialDraftValues?.description || productToEdit?.description || '');
@@ -139,6 +157,7 @@ vi.mock('../../components/products/ProductList', () => ({
         {products.map((product) => (
           <div key={product.id}>
             <span data-testid="listed-product">{product.name}</span>
+            {shared.realProductForm && <button type="button" onClick={() => onEdit(product)}>Editar registro {product.name}</button>}
             {!reviewOnly && canManageProducts && (
               <button type="button" onClick={() => onToggleStatus(product)}>
                 {product.isActive === false ? 'Activar' : 'Desactivar'} {product.name}
@@ -162,6 +181,11 @@ vi.mock('../../components/products/ProductList', () => ({
 
 import ProductsPage from '../ProductsPage';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
+import {
+  clearProductFormDraft,
+  createProductFormDraftScope,
+  readProductFormDraft
+} from '../../services/products/productFormDraftCache';
 
 const PRO_LICENSE = {
   license_key: 'test-pro-license',
@@ -226,6 +250,7 @@ const beginCreate = async (name) => {
 
 describe('ProductsPage category save flow', () => {
   beforeEach(() => {
+    shared.realProductForm = false;
     shared.features = { hasRecipes: false, hasVariants: false };
     shared.readiness = { ready: true, runtime: { opaqueId: 'tenant-test', generation: 1 } };
     shared.app = {
@@ -1457,5 +1482,88 @@ describe('ProductsPage product status confirmation', () => {
     expect(shared.repository.toggleProductStatus).toHaveBeenCalledExactlyOnceWith(inactive, true);
     expect(shared.showConfirmModal).not.toHaveBeenCalled();
     expect(shared.showMessageModal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Lanzo Local', { license_key: 'local-product-form-test', features: { cloud_pos_sync: false, cloud_products_sync: false } }],
+    ['Lanzo Nube', PRO_LICENSE]
+  ])('navigates the real product form through create, edit, discard and draft restore in %s', async (_name, licenseDetails) => {
+    shared.realProductForm = true;
+    shared.app.companyProfile.business_type = ['farmacia', 'abarrotes'];
+    shared.app.licenseDetails = licenseDetails;
+    const runtime = {
+      status: 'granted', actorKey: 'admin:product-form-qa', sessionId: 'session-product-form-qa',
+      tenant: { opaqueId: 'tenant-product-form-qa' }, generation: 1
+    };
+    const runtimeSpy = vi.spyOn(actorRuntimeController, 'getState').mockReturnValue(runtime);
+    const scope = createProductFormDraftScope(runtime);
+    clearProductFormDraft(scope);
+    const medicine = {
+      id: 'muse-postfar-qa', name: 'MUSE-POSTFAR MED IV A', stock: 4, committedStock: 0,
+      cost: 30, price: 65, isActive: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true, selectionStrategy: 'fefo' }, requiresPrescription: true,
+      laboratory: 'Laboratorio histórico', laboratoryId: 'lab-history', presentation: 'Caja histórica',
+      metadata: { pharmacy: { version: 1, kind: 'medicine', fraction: 'IV', status: 'confirmed' } }
+    };
+    shared.catalog.menu = [medicine];
+
+    try {
+      const list = renderPage('/productos?tab=list');
+      fireEvent.click(await screen.findByRole('button', { name: 'Agregar Producto' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Agregar Producto' })).toHaveClass('active'));
+      expect(await screen.findByLabelText(/Nombre del producto/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+      expect(await screen.findByRole('button', { name: 'Agregar Producto' })).toBeInTheDocument();
+      list.unmount();
+
+      const directAdd = renderPage('/productos?tab=add');
+      expect(await screen.findByLabelText(/Nombre del producto/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+      await screen.findByRole('button', { name: 'Agregar Producto' });
+      directAdd.unmount();
+
+      renderPage('/productos?tab=list');
+      fireEvent.click(await screen.findByRole('button', { name: 'Editar registro ' + medicine.name }));
+      expect(await screen.findByLabelText(/Nombre del producto/i)).toHaveValue(medicine.name);
+      let collapsed = document.querySelector('.product-form-v2__accordion-trigger[aria-expanded="false"]');
+      while (collapsed) {
+        fireEvent.click(collapsed);
+        collapsed = document.querySelector('.product-form-v2__accordion-trigger[aria-expanded="false"]');
+      }
+      expect(screen.getByLabelText(/Fracción sanitaria/i)).toHaveValue('IV');
+      expect(document.getElementById('product-v2-stock')).toHaveTextContent('4');
+      expect(screen.getByText(/Se aplican reglas farmacéuticas por la evidencia sanitaria guardada/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+      expect(await screen.findByRole('button', { name: 'Editar registro ' + medicine.name })).toBeInTheDocument();
+      expect(shared.showConfirmModal).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Agregar Producto' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Agregar Producto' })).toHaveClass('active'));
+      const productName = await screen.findByLabelText(/Nombre del producto/i);
+      fireEvent.change(productName, { target: { value: 'Borrador descartable' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+      await waitFor(() => expect(shared.showConfirmModal).toHaveBeenCalledWith(
+        expect.stringMatching(/datos no guardados se perderán/i),
+        expect.objectContaining({ title: '¿Salir del formulario?' })
+      ));
+      expect(await screen.findByRole('button', { name: 'Agregar Producto' })).toBeInTheDocument();
+      expect(readProductFormDraft(scope)).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Agregar Producto' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Agregar Producto' })).toHaveClass('active'));
+      const freshName = screen.getByLabelText(/Nombre del producto/i);
+      expect(freshName).toHaveValue('');
+      fireEvent.change(freshName, { target: { value: 'Borrador legítimo' } });
+      await waitFor(() => expect(readProductFormDraft(scope)?.values?.name).toBe('Borrador legítimo'));
+      cleanup();
+
+      renderPage('/productos?tab=add');
+      expect(await screen.findByLabelText(/Nombre del producto/i)).toHaveValue('Borrador legítimo');
+      expect(screen.getByRole('button', { name: 'Cancelar' })).toBeInTheDocument();
+    } finally {
+      cleanup();
+      clearProductFormDraft(scope);
+      runtimeSpy.mockRestore();
+    }
   });
 });

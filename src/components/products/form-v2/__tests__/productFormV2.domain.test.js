@@ -51,6 +51,118 @@ describe('Product Form V2 defaults', () => {
     });
   });
 
+  it('uses persisted pharmacy evidence for an unclassified Muse medicine without persisting an inferred rubric', () => {
+    const productToEdit = {
+      id: 'muse-postfar-med-iv-a', name: 'MUSE-POSTFAR MED IV A', stock: 4, committedStock: 0,
+      price: 65, cost: 30, serverVersion: 3, isActive: true,
+      expirationMode: 'STRICT', batchManagement: { enabled: true, selectionStrategy: 'fefo' },
+      requiresPrescription: true,
+      activeSubstance: 'Principio QA', laboratory: 'Laboratorio histórico', laboratoryId: 'lab-history',
+      presentation: 'Caja histórica',
+      activeBatches: [{ id: 'muse-current-lot', stock: 4, expiryDate: '2027-06-30', isActive: true }],
+      metadata: {
+        customHistoricalField: { keep: true },
+        pharmacy: {
+          version: 1, kind: 'medicine', fraction: 'IV', status: 'confirmed',
+          composition: { version: 1, activeIngredients: [{
+            activeIngredientId: 'active-muse-qa', name: 'Principio QA', amount: 500,
+            unit: 'mg', basisAmount: 1, basisUnit: 'tableta'
+          }] }
+        }
+      }
+    };
+    const defaults = getProductFormDefaults({ activeRubro: null, productToEdit });
+    const values = { ...base(), ...defaults, name: 'MUSE-POSTFAR MED IV A corregido' };
+    const validation = validateProductForm(values, {
+      activeRubro: 'abarrotes', isEditing: true, productToEdit
+    });
+    const payload = buildProductFormPayload(values, { activeRubro: 'abarrotes', productToEdit });
+
+    expect(defaults.rubroContext).toBe('farmacia');
+    expect(defaults).toMatchObject({ pharmacyKind: 'medicine', sanitaryFraction: 'IV',
+      requiresPrescription: true, expirationMode: 'STRICT', laboratory: 'Laboratorio histórico',
+      laboratoryId: 'lab-history', presentationLegacy: 'Caja histórica' });
+    expect(validation.fieldErrors).toEqual({});
+    expect(payload).toMatchObject({
+      name: 'MUSE-POSTFAR MED IV A corregido', stock: 4, committedStock: 0, price: 65,
+      serverVersion: 3, isActive: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true, selectionStrategy: 'fefo' },
+      requiresPrescription: true, activeSubstance: 'Principio QA',
+      laboratory: 'Laboratorio histórico', laboratoryId: 'lab-history',
+      presentation: 'Caja histórica', activeBatches: productToEdit.activeBatches,
+      metadata: {
+        customHistoricalField: { keep: true },
+        pharmacy: { kind: 'medicine', fraction: 'IV', status: 'confirmed',
+          composition: { activeIngredients: [{ name: 'Principio QA', amount: 500, unit: 'mg' }] } }
+      }
+    });
+    expect(payload).not.toHaveProperty('rubroContext');
+    expect(payload.metadata).not.toHaveProperty('rubro_context');
+  });
+
+  it.each([
+    ['recorded pharmacy article', { metadata: { pharmacy: { kind: 'other', status: 'confirmed' } } }, 'other'],
+    ['legacy prescription flag', { requires_prescription: true }, 'medicine'],
+    ['legacy prescription type', { prescription_type: 'controlled' }, 'medicine']
+  ])('resolves %s as pharmacy evidence while keeping its saved classification', (_label, evidence, pharmacyKind) => {
+    const productToEdit = {
+      id: 'historical-pharmacy-evidence', name: 'Medicamento histórico', stock: 3,
+      price: 20, cost: 8, isActive: false, ...evidence
+    };
+    const defaults = getProductFormDefaults({ activeRubro: 'abarrotes', productToEdit });
+    const values = { ...base({ stock: 3 }), ...defaults };
+    const payload = buildProductFormPayload(values, { activeRubro: 'abarrotes', productToEdit });
+
+    expect(defaults.rubroContext).toBe('farmacia');
+    expect(defaults.pharmacyKind).toBe(pharmacyKind);
+    expect(payload).not.toHaveProperty('rubroContext');
+    expect(payload.isActive).toBe(false);
+    if (productToEdit.metadata?.pharmacy) {
+      expect(payload.metadata.pharmacy.kind).toBe('other');
+    } else if (productToEdit.requires_prescription === true) {
+      expect(payload.requiresPrescription).toBe(true);
+    } else {
+      expect(payload.prescriptionType).toBe('controlled');
+      expect(payload.requiresPrescription).toBe(true);
+    }
+  });
+
+  it('keeps pharmacy rules when persisted rubric evidence contradicts the sanitary record', () => {
+    const productToEdit = {
+      id: 'contradictory-rubric-medicine', name: 'Medicamento histórico', rubroContext: 'abarrotes',
+      stock: 2, price: 20, cost: 8,
+      metadata: { pharmacy: { kind: 'medicine', fraction: 'IV', status: 'confirmed' } }
+    };
+    const defaults = getProductFormDefaults({ activeRubro: 'abarrotes', productToEdit });
+    const payload = buildProductFormPayload({ ...base({ stock: 2 }), ...defaults }, {
+      activeRubro: 'abarrotes', productToEdit
+    });
+
+    expect(defaults.rubroContext).toBe('farmacia');
+    expect(payload.rubroContext).toBe('abarrotes');
+    expect(payload.metadata.pharmacy).toMatchObject({ kind: 'medicine', fraction: 'IV', status: 'confirmed' });
+  });
+
+  it('keeps a truly unknown product protected and recognizes historical apparel variants', () => {
+    const unknown = {
+      id: 'product-unknown', name: 'Producto por revisar', stock: 9, trackStock: true,
+      batchManagement: { enabled: true }, activeBatches: [{ id: 'unknown-lot', stock: 9 }]
+    };
+    const unknownDefaults = getProductFormDefaults({ activeRubro: 'farmacia', productToEdit: unknown });
+    const unknownPayload = buildProductFormPayload({ ...base(), ...unknownDefaults }, {
+      activeRubro: 'farmacia', productToEdit: unknown
+    });
+    expect(unknownDefaults.rubroContext).toBeNull();
+    expect(unknownPayload).not.toHaveProperty('rubroContext');
+    expect(unknownPayload).toMatchObject({ stock: 9, batchManagement: { enabled: true }, activeBatches: unknown.activeBatches });
+
+    const apparel = {
+      id: 'legacy-variant-parent', hasVariants: true,
+      quickVariants: [{ talla: 'M', color: 'Azul', stock: 2 }], stock: 2
+    };
+    expect(getProductFormDefaults({ activeRubro: null, productToEdit: apparel }).rubroContext).toBe('apparel');
+  });
+
   it('hydrates canonical and legacy grocery sale units without turning bulk into pieces', () => {
     expect(getProductFormDefaults({ activeRubro: 'abarrotes', productToEdit: { saleType: 'bulk', bulkData: { sale: { unit: 'kg' } } } })).toMatchObject({ saleMode: 'bulk', saleType: 'bulk', unit: 'kg' });
     expect(getProductFormDefaults({ activeRubro: 'abarrotes', productToEdit: { saleType: 'bulk', unit: 'kilo' } }).unit).toBe('kg');
@@ -252,7 +364,7 @@ describe('Product Form V2 payload', () => {
       id: 'legacy-medicine-without-pharmacy-metadata', name: 'Medicamento histórico QA',
       stock: 7, saleType: 'unit', unit: 'pza', cost: 12.5, price: 24,
       presentation: 'Caja de texto histórico', isActive: true,
-      prescriptionType: 'otc', requiresPrescription: false, metadata: { custom: 'preservar' }
+      prescriptionType: 'controlled', requiresPrescription: true, metadata: { custom: 'preservar' }
     };
     const values = {
       ...base({ stock: 7, unit: 'pza', cost: 12.5, price: 24 }),
@@ -278,7 +390,7 @@ describe('Product Form V2 payload', () => {
     expect(payload).toMatchObject({
       stock: 7, unit: 'pza', cost: 12.5, price: 24,
       presentation: 'Frasco con 120.5 mL', isActive: true,
-      prescriptionType: 'otc', requiresPrescription: false
+      prescriptionType: 'controlled', requiresPrescription: true
     });
   });
 
@@ -377,7 +489,10 @@ describe('Product Form V2 payload', () => {
   });
 
   it('uses the canonical pharmacy FEFO value and records explicit image removal', () => {
-    const payload = buildProductFormPayload(base({ imageRemoved: true }), { activeRubro: 'farmacia', productToEdit: { id: 'p1', image: 'img-old' } });
+    const payload = buildProductFormPayload(base({ imageRemoved: true }), {
+      activeRubro: 'farmacia',
+      productToEdit: { id: 'p1', image: 'img-old', metadata: { pharmacy: { kind: 'other' } } }
+    });
     expect(payload.batchManagement.selectionStrategy).toBe('fefo');
     expect(payload).toMatchObject({ image: null, imageRemoved: true });
   });

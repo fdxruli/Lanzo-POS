@@ -7,7 +7,11 @@ import { CANONICAL_BUSINESS_TYPES, resolveBusinessType, resolveBusinessTypes } f
 import { useFeatureConfig } from '../../../hooks/useFeatureConfig';
 import { usePhysicalBarcodeScanner } from '../../../hooks/scanner/usePhysicalBarcodeScanner';
 import { getProductRubroConfig, normalizeProductRubro } from './config/productRubroConfig';
-import { UNKNOWN_PRODUCT_RUBRO } from '../../../services/products/productDomainPolicy';
+import {
+  getPersistedProductRubro,
+  resolveProductFormRubro,
+  UNKNOWN_PRODUCT_RUBRO
+} from '../../../services/products/productDomainPolicy';
 import { useProductFormV2 } from './hooks/useProductFormV2';
 import ProductCoreFields from './components/ProductCoreFields';
 import ProductTypeSelector from './components/ProductTypeSelector';
@@ -72,13 +76,6 @@ const SHARED_DRAFT_FIELDS = [
   'imageUploadSource', 'imageRemoved', 'cost', 'price', 'margin'
 ];
 
-const getPersistedProductRubro = (product = {}) => (
-  product.rubroContext
-  ?? product.rubro_context
-  ?? product.metadata?.rubro_context
-  ?? product.metadata?.rubroContext
-);
-
 const readKnownRubro = (value) => {
   const resolution = resolveBusinessType(value);
   return resolution.status === 'known' || resolution.status === 'explicit_other'
@@ -93,7 +90,9 @@ const resolveDraftValues = ({ draft, activeRubro, rubros, productToEdit }) => {
   if (!draft || typeof draft !== 'object') return null;
 
   const draftRubro = readKnownRubro(draft.rubroContext);
-  const productRubro = readKnownRubro(getPersistedProductRubro(productToEdit));
+  const productRubro = productToEdit?.id
+    ? resolveProductFormRubro({ productToEdit }).value
+    : readKnownRubro(getPersistedProductRubro(productToEdit));
   const contextIsCompatible = productToEdit?.id
     ? (!productRubro || productRubro === activeRubro)
     : rubros.includes(draftRubro);
@@ -120,11 +119,14 @@ export default function ProductFormV2({
     ),
     [activeRubroContext, businessTypes, productToEdit]
   );
+  const productRubroResolution = useMemo(
+    () => resolveProductFormRubro({ activeRubro: activeRubroContext, productToEdit }),
+    [activeRubroContext, productToEdit]
+  );
   const [activeRubro, setActiveRubro] = useState(() => {
     const persistedRubro = getPersistedProductRubro(productToEdit);
-    const productRubro = readKnownRubro(persistedRubro);
     if (productToEdit?.id) {
-      if (productRubro) return productRubro;
+      if (productRubroResolution.value) return productRubroResolution.value;
       if (String(persistedRubro ?? '').trim()) return null;
       return readKnownRubro(activeRubroContext);
     }
@@ -157,6 +159,9 @@ export default function ProductFormV2({
   const RubroFields = RUBRO_FIELDS[activeRubro] || GeneralProductFields;
   const isEditing = Boolean(productToEdit?.id);
   const hasUnresolvedProductRubro = !activeRubro;
+  const hasInferredPharmacyRubro = isEditing
+    && productRubroResolution.source === 'pharmacy_evidence'
+    && productRubroResolution.persistedValue !== CANONICAL_BUSINESS_TYPES.FARMACIA;
   const isPharmacy = activeRubro === CANONICAL_BUSINESS_TYPES.FARMACIA;
   const isPharmacyMedicine = isPharmacy && form.values.pharmacyKind === 'medicine';
   const editingPharmacyClassification = isEditing ? getPharmacyClassification(productToEdit) : null;
@@ -293,6 +298,10 @@ export default function ProductFormV2({
       {isEditing
         ? 'El rubro histórico de este producto no está identificado. Los datos de inventario, lotes, recetas, variantes y farmacia se conservarán para revisión.'
         : 'El rubro del negocio no está identificado. Selecciona y acredita un rubro antes de crear productos.'}
+    </p>}
+
+    {hasInferredPharmacyRubro && <p className="product-form-v2__legacy-notice" role="status">
+      Se aplican reglas farmacéuticas por la evidencia sanitaria guardada. El rubro persistido se conserva y no se reclasificará al guardar.
     </p>}
 
     {isEditing && productToEdit?.isActive === false && isPharmacy && <p className="product-form-v2__legacy-notice" role="status">

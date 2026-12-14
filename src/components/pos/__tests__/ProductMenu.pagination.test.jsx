@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -29,8 +29,12 @@ vi.mock('../../../hooks/useInventoryMovement', () => ({
   useInventoryMovement: () => ({ loadBatchesForProduct: mocks.loadBatchesForProduct })
 }));
 vi.mock('../ProductCard', () => ({
-  default: ({ product, onCardClick, showPharmacySummary }) => (
-    <button type="button" data-testid="product-card" data-pharmacy-summary={String(showPharmacySummary)} onClick={() => onCardClick(product)}>
+  default: ({ product, onCardClick, showPharmacySummary, strictExpiryStatus }) => (
+    <button type="button" data-testid="product-card" data-pharmacy-summary={String(showPharmacySummary)}
+      data-strict-current={strictExpiryStatus?.availableCurrentStock ?? ''}
+      data-strict-expired={strictExpiryStatus?.expiredAvailableStock ?? ''}
+      data-strict-pending={String(Boolean(strictExpiryStatus?.verificationPending))}
+      onClick={() => onCardClick(product)}>
       {product.name}
     </button>
   )
@@ -403,6 +407,34 @@ describe('ProductMenu stable real pagination', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(mocks.loadBatchesForProduct).toHaveBeenCalledTimes(2);
+    expect(mocks.addSmartItem).toHaveBeenCalledWith(expect.objectContaining({ id: strictProduct.id }));
+  });
+
+  it('mantiene seleccionable el producto con lotes vigentes y muestra por separado los vencidos', async () => {
+    const strictProduct = {
+      id: 'strict-mixed-lots', name: 'Medicamento con lote mixto', stock: 42,
+      committedStock: 0, expirationMode: 'STRICT', batchManagement: { enabled: true }
+    };
+    const batches = [
+      { id: 'expired', stock: 18, committedStock: 0, isActive: true, expiryDate: '2020-01-01' },
+      { id: 'current-a', stock: 10, committedStock: 0, isActive: true, expiryDate: '2030-01-21' },
+      { id: 'current-b', stock: 10, committedStock: 0, isActive: true, expiryDate: '2030-01-22' },
+      { id: 'current-c', stock: 4, committedStock: 0, isActive: true, expiryDate: '2030-06-30' }
+    ];
+    mocks.loadBatchesForProduct.mockResolvedValue(batches);
+    const { rerender } = render(<ProductMenu {...defaultProps} products={[]} />);
+    rerender(<ProductMenu {...defaultProps} products={[strictProduct]} />);
+
+    const card = await screen.findByRole('button', { name: 'Medicamento con lote mixto' });
+    await waitFor(() => {
+      expect(card).toHaveAttribute('data-strict-current', '24');
+      expect(card).toHaveAttribute('data-strict-expired', '18');
+      expect(card).toHaveAttribute('data-strict-pending', 'false');
+    });
+    await act(async () => {
+      fireEvent.click(card);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     expect(mocks.addSmartItem).toHaveBeenCalledWith(expect.objectContaining({ id: strictProduct.id }));
   });
 });

@@ -5,6 +5,7 @@ import { getProductRubroConfig } from './form-v2/config/productRubroConfig';
 import { getProductUnitShortLabel, normalizePurchaseUnit, resolveProductSaleUnit } from '../../utils/productUnitConfiguration';
 import { getPharmacyProductSearchSummary } from '../../services/pharmacy/pharmacyProductSearch';
 import { getProductExpirationMode } from '../../utils/expirationPolicy';
+import { resolveEffectiveProductRubro } from '../../services/products/productDomainPolicy';
 
 const EXPIRATION_MODES = new Set(['STRICT', 'SHELF_LIFE']);
 const USABLE_EXPIRY_STATUSES = new Set(['expired', 'expires_today', 'valid']);
@@ -51,6 +52,15 @@ const resolveRestaurantType = (product) => {
 
 export const resolveProductCardContext = (product = {}, activeRubros = []) => {
   const rubros = normalizeBusinessTypes(activeRubros, null).filter(Boolean);
+  const effectiveRubro = resolveEffectiveProductRubro(product);
+  if (effectiveRubro.source === 'pharmacy_evidence') {
+    return {
+      rubro: effectiveRubro.value,
+      source: 'product_evidence',
+      isAmbiguous: false,
+      evidenceConflict: effectiveRubro.evidenceConflict
+    };
+  }
   const registeredRubro = [
     product.rubroContext,
     product.rubro_context,
@@ -154,7 +164,9 @@ export const resolveProductCardPresentation = (
     restaurantType,
     restaurantTypeLabel: RESTAURANT_TYPE_LABELS[restaurantType] || null,
     hasRecipe: hasInventoryRecipe(product),
-    canDisplayExpiry: Boolean(rubroConfig?.supports?.expiry && features?.hasExpiry),
+    canDisplayExpiry: Boolean(rubroConfig?.supports?.expiry && (
+      features?.hasExpiry || context.source === 'product_evidence'
+    )),
     canDisplayConversion: Boolean(rubroConfig?.supports?.conversion && features?.hasBulk),
     canDisplayVariants: Boolean(rubroConfig?.supports?.variants && features?.hasVariants),
     canDisplayMinMax: Boolean(rubroConfig?.supports?.alerts && features?.hasMinMax),

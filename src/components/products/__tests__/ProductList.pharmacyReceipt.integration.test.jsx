@@ -314,13 +314,13 @@ describe('Cloud pharmacy receipt history', () => {
     const events = db.table(STORES.INVENTORY_EVENTS);
     await events.put(localEvent('first'));
     const { unmount } = render(view('A'));
-    expect(await screen.findByText(/FAC-CLOUD.*Pendiente de sincronizar/)).toBeInTheDocument();
+    expect(await screen.findByText(/FAC-CLOUD.*Operación Cloud pendiente/)).toBeInTheDocument();
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
     await act(() => markInventoryEntrySynced('first', {
       inventory_movement: { id: first.id, quantity: 10, actor_name: 'Responsable Cloud' }
     }));
 
-    const confirmed = await screen.findByText(/\+10.*LOTE-QA.*Distribuidora QA.*FAC-CLOUD.*Sincronizado en Cloud/);
+    const confirmed = await screen.findByText(/\+10.*LOTE-QA.*Distribuidora QA.*FAC-CLOUD.*Confirmada en Cloud/);
     expect(confirmed).toHaveTextContent('Responsable Cloud');
     expect(screen.getAllByText(/FAC-CLOUD/)).toHaveLength(1);
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
@@ -341,12 +341,12 @@ describe('Cloud pharmacy receipt history', () => {
       synced: true, rejectionCode: 'PHARMACY_LEGACY_RECEIPT_REJECTED'
     })]);
     render(view('A'));
-    expect(await screen.findByText(/FAC-CLOUD.*Rechazado/)).toBeInTheDocument();
-    expect(screen.getByText(/FAC-CLOUD.*Pendiente/)).toBeInTheDocument();
-    expect(screen.queryByText(/FAC-CLOUD.*Sincronizado en Cloud/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/FAC-CLOUD.*Rechazada/)).toBeInTheDocument();
+    expect(screen.getByText(/FAC-CLOUD.*Operación Cloud pendiente/)).toBeInTheDocument();
+    expect(screen.queryByText(/FAC-CLOUD.*Confirmada en Cloud/)).not.toBeInTheDocument();
     await act(() => markInventoryEntrySynced('first'));
     expect(await screen.findByText(/No se pudo actualizar el historial Cloud/)).toBeInTheDocument();
-    expect(screen.getByText(/FAC-CLOUD.*Sincronizado en Cloud/)).toBeInTheDocument();
+    expect(screen.getByText(/FAC-CLOUD.*Confirmada en Cloud/)).toBeInTheDocument();
     expect(list).toHaveBeenCalledTimes(2);
     expect(await events.count()).toBe(2);
   });
@@ -415,7 +415,7 @@ describe('Cloud pharmacy receipt history', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/aún no está disponible en Nube/);
     expect(await screen.findByRole('button', { name: 'Verificar recepción' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Confirmar recepción' })).not.toBeInTheDocument();
-    expect(screen.getByText(/FAC-CLOUD.*Pendiente de sincronizar/)).toBeInTheDocument();
+    expect(screen.getByText(/FAC-CLOUD.*Operación Cloud pendiente/)).toBeInTheDocument();
   });
 
   it('does not treat a temporary Cloud history read failure as an unsynced product', async () => {

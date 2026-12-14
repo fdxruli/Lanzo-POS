@@ -117,6 +117,7 @@ export default function ProductsPage() {
     const [productFormDraft] = useState(() => readProductFormDraft(productFormDraftScope));
     const [showDailyPrice, setShowDailyPrice] = useState(false);
     const [activeTab, setActiveTab] = useState(() => productFormDraft?.activeTab || 'view-products');
+    const tabNavigationRef = useRef(null);
   usePublishBotScreen('/productos', ({ 'add-product': 'add', 'view-products': 'list', 'variants-view': 'variants' })[activeTab] || activeTab);
     const features = useFeatureConfig();
     const companyProfile = useAppStore(state => state.companyProfile);
@@ -310,6 +311,13 @@ export default function ProductsPage() {
     const [editingProduct, setEditingProduct] = useState(() => productFormDraft?.productToEdit || null);
     const [productFormDraftValues, setProductFormDraftValues] = useState(() => productFormDraft?.values || null);
     const [isProductFormDirty, setIsProductFormDirty] = useState(() => Boolean(productFormDraft));
+    const productFormDraftGenerationRef = useRef(0);
+    const [productFormDraftGeneration, setProductFormDraftGeneration] = useState(0);
+    const advanceProductFormDraftGeneration = useCallback(() => {
+        const nextGeneration = productFormDraftGenerationRef.current + 1;
+        productFormDraftGenerationRef.current = nextGeneration;
+        setProductFormDraftGeneration(nextGeneration);
+    }, []);
     const [isLoading, setIsLoading] = useState(false);
     const productStatusOperationRef = useRef(null);
     const [productStatusNotice, setProductStatusNotice] = useState(null);
@@ -441,12 +449,13 @@ export default function ProductsPage() {
     };
 
     const discardProductFormChanges = useCallback(() => {
+        advanceProductFormDraftGeneration();
         invalidateProductCategoryCreateRequest();
         clearProductFormDraft(productFormDraftScope);
         setProductFormDraftValues(null);
         setEditingProduct(null);
         setIsProductFormDirty(false);
-    }, [invalidateProductCategoryCreateRequest, productFormDraftScope]);
+    }, [advanceProductFormDraftGeneration, invalidateProductCategoryCreateRequest, productFormDraftScope]);
 
     useEffect(() => {
         if (activeTab === 'add-product') return;
@@ -566,6 +575,13 @@ export default function ProductsPage() {
         };
 
         const requestedTab = currentTabParam ? paramToTabMap[currentTabParam] : null;
+        const resolvedRequestedTab = requestedTab || 'view-products';
+        const pendingNavigation = tabNavigationRef.current;
+        if (pendingNavigation) {
+            if (resolvedRequestedTab === pendingNavigation.tabKey) tabNavigationRef.current = null;
+            else if (currentTabParam === pendingNavigation.sourceParam) return;
+            else tabNavigationRef.current = null;
+        }
         const tabPermissions = {
             'add-product': 'products',
             'view-products': null,
@@ -608,6 +624,13 @@ export default function ProductsPage() {
                 : 'No tienes permiso para gestionar productos.', null, { type: 'warning' });
             return;
         }
+        const nextTabParam = tabKey === 'view-products' ? null : tabKey === 'add-product' ? 'add'
+            : tabKey === 'variants-view' ? 'variants' : tabKey;
+        const currentTabParam = searchParams.get('tab');
+        if (currentTabParam !== nextTabParam) {
+            tabNavigationRef.current = { tabKey, sourceParam: currentTabParam };
+        }
+        setActiveTab(tabKey);
         if (tabKey !== 'add-product' && !isProductFormDirty) {
             invalidateProductCategoryCreateRequest();
         }
@@ -674,6 +697,7 @@ export default function ProductsPage() {
     };
 
     const handleProductFormDirtyChange = useCallback((isDirty, values) => {
+        if (productFormDraftGeneration !== productFormDraftGenerationRef.current) return;
         setIsProductFormDirty(isDirty);
         if (!productFormDraftScope) return;
         if (!isDirty) {
@@ -688,7 +712,7 @@ export default function ProductsPage() {
             values
         });
         setProductFormDraftValues(values);
-    }, [editingProduct, productFormDraftScope]);
+    }, [editingProduct, productFormDraftGeneration, productFormDraftScope]);
 
     const refreshCategoryCatalogAfterPersistence = async (contextKey) => {
         let refreshError = null;
@@ -1014,6 +1038,7 @@ export default function ProductsPage() {
 
             if (result?.success && result.localReconciliationPending) {
                 clearProductFormDraft(productFormDraftScope);
+                advanceProductFormDraftGeneration();
                 setProductFormDraftValues(null);
                 setEditingProduct(null);
                 setIsProductFormDirty(false);
@@ -1124,6 +1149,7 @@ export default function ProductsPage() {
                 if (keepFormOpen) return { success: true, pending: result.pending, message: successMessage };
 
                 clearProductFormDraft(productFormDraftScope);
+                advanceProductFormDraftGeneration();
                 setProductFormDraftValues(null);
                 setEditingProduct(null);
                 setIsProductFormDirty(false);
@@ -1168,6 +1194,7 @@ export default function ProductsPage() {
             cancelButtonText: 'Seguir capturando'
         }))) return;
         invalidateProductCategoryCreateRequest();
+        advanceProductFormDraftGeneration();
         clearProductFormDraft(productFormDraftScope);
         setProductFormDraftValues(null);
         setIsProductFormDirty(false);
@@ -1176,6 +1203,7 @@ export default function ProductsPage() {
 
     const handleEditProduct = (product) => {
         invalidateProductCategoryCreateRequest();
+        advanceProductFormDraftGeneration();
         clearProductFormDraft(productFormDraftScope);
         setProductFormDraftValues(null);
         setIsProductFormDirty(false);
@@ -1185,6 +1213,7 @@ export default function ProductsPage() {
 
     const handleCreateIngredient = () => {
         invalidateProductCategoryCreateRequest();
+        advanceProductFormDraftGeneration();
         clearProductFormDraft(productFormDraftScope);
         setProductFormDraftValues(null);
         setIsProductFormDirty(false);
@@ -1511,7 +1540,7 @@ export default function ProductsPage() {
             )}
             {activeTab === 'add-product' && canManageProducts && (
                 <ProductForm
-                    key={`${productFormDraftScope || 'no-actor'}:${editingProduct?.id || 'new-product'}`}
+                    key={`${productFormDraftScope || 'no-actor'}:${productFormDraftGeneration}:${editingProduct?.id || 'new-product'}`}
                     onSave={handleSaveProduct}
                     onCancel={handleCancelProductForm}
                     onDirtyChange={handleProductFormDirtyChange}

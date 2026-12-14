@@ -14,6 +14,7 @@ import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled, isPharmacyCloudAu
 import { isBatchArchived } from '../../services/products/batchStatus';
 import { isBatchExpiredForSale } from '../../services/products/fefoUtils';
 import { PRODUCT_CLOUD_SYNC_BADGE_STATUS, resolveProductCloudSyncBadge } from '../../services/products/productConstants';
+import { getInventoryReceiptProvenanceLabel } from './inventoryReceiptPresentation';
 
 import { formatBusinessDateTimeInput, formatBusinessInstant, isValidTimeZone, parseBusinessDateTimeInput } from '../../utils/businessTime';
 
@@ -36,10 +37,7 @@ const toReceiptView = (item, cloud = false) => {
     quantity: cloud ? item.quantity : movement?.quantity ?? item.delta,
     receipt,
     responsible: cloud ? item.responsible : movement?.actor_name,
-    status: cloud ? 'Sincronizado en Cloud' : item.syncDisposition === 'local_only'
-      ? 'Guardado local' : item.rejectionCode ? 'Rechazado' : item.synced
-        ? (item.syncDisposition === 'cloud_authoritative' ? 'Sincronizado en Cloud' : 'Sincronizado')
-        : 'Pendiente de sincronizar'
+    status: getInventoryReceiptProvenanceLabel(item, { cloud })
   };
 };
 const mergeReceiptHistory = (local, cloud, submittedOperationId) => {
@@ -49,7 +47,7 @@ const mergeReceiptHistory = (local, cloud, submittedOperationId) => {
   return [...merged.values()].sort((a, b) =>
     (Date.parse(b.receivedAt) - Date.parse(a.receivedAt)) || String(b.id).localeCompare(String(a.id))
   ).filter((item, index) => index < 5 || (item.operationId === submittedOperationId
-    && item.status === 'Sincronizado en Cloud'));
+    && item.status.startsWith('Confirmada en Cloud')));
 };
 
 export default function InventoryEntryModal({ product: productProp, onClose, onCompleted }) {

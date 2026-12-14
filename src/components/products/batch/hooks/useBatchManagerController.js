@@ -54,7 +54,8 @@ export function useBatchManagerController({
     totalPhysicalStock: 0,
     totalAvailableStock: 0,
     totalCommittedStock: 0,
-    inventoryValue: 0
+    inventoryValue: 0,
+    pendingVerificationRecords: 0
   });
   const requestVersionRef = useRef(0);
   const selectedProductIdRef = useRef(selectedProductId);
@@ -249,7 +250,8 @@ export function useBatchManagerController({
       totalPhysicalStock: 0,
       totalAvailableStock: 0,
       totalCommittedStock: 0,
-      inventoryValue: 0
+      inventoryValue: 0,
+      pendingVerificationRecords: 0
     });
   }, []);
 
@@ -743,6 +745,7 @@ export function useBatchManagerController({
     totalCount: summaryReady ? batchSummary.totalRecords : 0,
     activeCount: summaryReady ? batchSummary.activeRecords : 0,
     archivedCount: summaryReady ? batchSummary.archivedRecords : 0,
+    pendingVerificationRecords: summaryReady ? batchSummary.pendingVerificationRecords : 0,
     isBatchSnapshotStale,
     archivingBatchId,
     isArchiving: Boolean(archivingBatchId),

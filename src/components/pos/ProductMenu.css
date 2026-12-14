@@ -503,6 +503,37 @@
   white-space: nowrap;
 }
 
+.product-card__footer--inventory-verification,
+.product-card__footer--strict-expiry-current {
+  color: #92400e;
+  background: #fffbeb;
+  border-top-color: #fde68a;
+}
+
+.product-card__footer--strict-expiry-details {
+  height: auto;
+  min-height: 40px;
+  padding-block: 4px;
+  line-height: 1.2;
+}
+
+.product-card__footer-label--detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  white-space: normal;
+}
+
+.product-card__footer-label--detail small {
+  overflow: hidden;
+  color: inherit;
+  font-size: 0.58rem;
+  font-weight: 600;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+}
+
 .product-card__footer--neutral {
   color: var(--catalog-primary-hover);
   background: var(--catalog-primary-soft);

@@ -32,6 +32,11 @@ export default function ProductInventoryCard({
   availableStock,
   physicalStock,
   committedStock,
+  strictExpiryManaged = false,
+  strictExpiryGuard = null,
+  batchSummaryState = null,
+  batchCount = 0,
+  batchVerificationPending = false,
   margin,
   isMedicine,
   presentation,
@@ -215,11 +220,22 @@ export default function ProductInventoryCard({
           <dd>{formatPrice(product.price)}</dd>
         </div>
         <div className={`product-card-metric${stockState === 'empty' ? ' product-card-metric--danger' : ''}`}>
-          <dt>Disponible</dt>
+          <dt>{strictExpiryManaged ? 'Disponibilidad aritmética' : 'Disponible'}</dt>
           <dd>{stockState === 'untracked' ? 'Sin seguimiento' : stockState === 'unknown' ? 'Sin dato' : `${availableStock} ${presentation.saleUnitLabel || ''}`.trim()}</dd>
           {stockState === 'available' || stockState === 'empty' || stockState === 'committed' ? (
-            <small>Total {physicalStock} · Comprometido {committedStock}</small>
+            <small>{strictExpiryManaged ? 'Físicas' : 'Total'} {physicalStock} · Comprometido {committedStock}</small>
           ) : null}
+          {strictExpiryManaged && (
+            <small>
+              {batchSummaryState !== 'loaded'
+                ? 'Existencias de lotes por verificar'
+                : batchCount === 0
+                  ? 'Lotes requeridos sin registro · existencia por verificar'
+                  : batchVerificationPending
+                    ? `${strictExpiryGuard?.availableCurrentStock ?? 0} vigentes y ${strictExpiryGuard?.expiredAvailableStock ?? 0} vencidas en proyección pendiente de verificación`
+                    : `Vigentes para venta ${strictExpiryGuard?.availableCurrentStock ?? 0} · vencidas ${strictExpiryGuard?.expiredAvailableStock ?? 0}`}
+            </small>
+          )}
         </div>
         <div className="product-card-metric">
           <dt>Margen</dt>

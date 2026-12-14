@@ -130,6 +130,7 @@ export default function BatchManager({ selectedProductId, onProductSelect }) {
             totalCount={controller.totalCount}
             activeCount={controller.activeCount}
             archivedCount={controller.archivedCount}
+            pendingVerificationRecords={controller.pendingVerificationRecords}
             hasMore={controller.hasMore}
             onRefresh={controller.refreshBatches}
             onLoadMore={controller.loadMoreBatches}
