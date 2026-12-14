@@ -25,7 +25,11 @@ vi.mock('../../../store/useAppStore', () => ({ useAppStore: {
     } : null })
 } }));
 vi.mock('../../auth/productInventoryAuthority', () => ({
-  captureProductInventoryMutation: () => ({ assertCurrent: () => {} }),
+  captureProductInventoryMutation: () => ({
+    dataAuthorityMode: harness.cloudEnabled ? 'cloud' : 'local',
+    dataAuthorityLicenseKey: harness.currentLicenseKey,
+    assertCurrent: () => {}
+  }),
   assertProductInventoryMutationCurrent: () => {},
   actorOriginFromHandle: () => ({ actorKey: 'admin:test' })
 }));

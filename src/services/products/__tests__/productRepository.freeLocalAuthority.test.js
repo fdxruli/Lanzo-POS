@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => {
     toggleProductStatusLocal: vi.fn(),
     saveBatchLocal: vi.fn(),
     deleteBatchLocal: vi.fn(),
+    applyCloudCatalog: vi.fn(),
     cloud: {
       upsertCategory: vi.fn(),
       deleteCategory: vi.fn(),
@@ -112,7 +113,7 @@ vi.mock('../productLocalRepository', () => ({
     getBatchById: vi.fn(),
     getBatchSnapshotById: vi.fn(),
     getBatchesByProductId: mocks.getBatchesByProductId,
-    applyCloudCatalog: vi.fn()
+    applyCloudCatalog: mocks.applyCloudCatalog
   }
 }));
 
@@ -139,8 +140,8 @@ vi.mock('../productEvents', () => ({ notifyProductsChanged: mocks.notify }));
 
 import { productRepository } from '../productRepository';
 
-const freeLicense = () => ({
-  license_key: 'LANZO-FREE-REPOSITORY',
+const freeLicense = (licenseKey = 'LANZO-FREE-REPOSITORY') => ({
+  license_key: licenseKey,
   valid: true,
   plan_code: 'free_trial',
   max_devices: 1,
@@ -151,6 +152,31 @@ const freeLicense = () => ({
     staff_roles: false
   }
 });
+
+const configureCloudActor = () => {
+  mocks.state.licenseDetails = {
+    license_key: 'LANZO-PRO-REPOSITORY', valid: true, plan_code: 'pro',
+    features: { cloud_pos_sync: true, cloud_products_sync: true }
+  };
+  let current = { actorType: 'admin', actorId: 'owner-a', actorKey: 'admin:owner-a', generation: 3 };
+  let capturedHandle = null;
+  mocks.actorCapture.mockImplementation(() => {
+    const captured = { ...current };
+    capturedHandle = {
+      ...captured,
+      assertCurrent: vi.fn(() => {
+        if (current.actorKey !== captured.actorKey || current.generation !== captured.generation) {
+          throw new mocks.TestActorRuntimeError('ACTOR_CONTEXT_STALE');
+        }
+      })
+    };
+    return capturedHandle;
+  });
+  return {
+    changeActor(next) { current = { ...current, ...next }; },
+    get capturedHandle() { return capturedHandle; }
+  };
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -175,6 +201,9 @@ beforeEach(() => {
   mocks.getBatchesByProductId.mockResolvedValue([]);
   mocks.deleteCategoryLocal.mockResolvedValue({ success: true });
   mocks.savePreparedProductLocal.mockResolvedValue({ success: true, productId: 'product-free' });
+  mocks.applyCloudCatalog.mockResolvedValue({
+    rejected: [], deferredCatalog: false, deferredInventory: false, projectionStatus: 'applied'
+  });
   mocks.deleteProductLocal.mockResolvedValue({ success: true });
   mocks.toggleProductStatusLocal.mockResolvedValue({ success: true });
   mocks.saveBatchLocal.mockResolvedValue({ success: true });
@@ -285,6 +314,174 @@ describe('productRepository FREE/local authority', () => {
     expect(mocks.cloud.upsertProduct).not.toHaveBeenCalled();
     expect(mocks.enqueue).not.toHaveBeenCalled();
     expect(mocks.actorCapture).not.toHaveBeenCalled();
+  });
+
+  it('captures product authority before preparation and rejects a tenant change without recapturing', async () => {
+    mocks.prepareProduct.mockImplementationOnce(async (_data, _existing, { beforeAccess }) => {
+      beforeAccess();
+      mocks.tenant = { ...mocks.tenant, generation: mocks.tenant.generation + 1 };
+      beforeAccess();
+      throw new Error('unreachable');
+    });
+
+    await expect(productRepository.saveProduct({ name: 'Tenant-bound product' }))
+      .rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(mocks.prepareProduct).toHaveBeenCalledOnce();
+    expect(mocks.savePreparedProductLocal).not.toHaveBeenCalled();
+    expect(mocks.actorCapture).not.toHaveBeenCalled();
+  });
+
+  it('validates the captured authority before an auxiliary image write', async () => {
+    mocks.prepareProduct.mockImplementationOnce(async (_data, _existing, { beforeAccess, beforeImageWrite }) => {
+      beforeAccess();
+      mocks.tenant = { ...mocks.tenant, generation: mocks.tenant.generation + 1 };
+      beforeImageWrite({
+        product: { id: 'image-product', stock: 0 }, batches: [], editing: false,
+        apparelVariantDelta: null
+      });
+      throw new Error('unreachable');
+    });
+
+    await expect(productRepository.saveProduct({ name: 'Image context product' }))
+      .rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(mocks.savePreparedProductLocal).not.toHaveBeenCalled();
+    expect(mocks.actorCapture).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original Cloud actor and generation through asynchronous preparation', async () => {
+    const actor = configureCloudActor();
+    mocks.prepareProduct.mockImplementationOnce(async (_data, _existing, { beforeAccess }) => {
+      beforeAccess();
+      actor.changeActor({ actorId: 'owner-b', actorKey: 'admin:owner-b', generation: 4 });
+      beforeAccess();
+      throw new Error('unreachable');
+    });
+
+    await expect(productRepository.saveProduct({ name: 'Actor-bound product' }))
+      .rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(mocks.actorCapture).toHaveBeenCalledOnce();
+    expect(mocks.savePreparedProductLocal).not.toHaveBeenCalled();
+    expect(mocks.cloud.upsertProduct).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original Cloud license through asynchronous preparation', async () => {
+    configureCloudActor();
+    mocks.prepareProduct.mockImplementationOnce(async (_data, _existing, { beforeAccess }) => {
+      beforeAccess();
+      mocks.state.licenseDetails = {
+        ...mocks.state.licenseDetails, license_key: 'LANZO-PRO-OTHER-TENANT'
+      };
+      beforeAccess();
+      throw new Error('unreachable');
+    });
+
+    await expect(productRepository.saveProduct({ name: 'License-bound product' }))
+      .rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(mocks.actorCapture).toHaveBeenCalledOnce();
+    expect(mocks.savePreparedProductLocal).not.toHaveBeenCalled();
+    expect(mocks.cloud.upsertProduct).not.toHaveBeenCalled();
+  });
+
+  it('checks Inventory before preparation when a new product carries initial stock', async () => {
+    const actor = configureCloudActor();
+    vi.stubGlobal('navigator', { onLine: false });
+    mocks.prepareProduct.mockImplementationOnce(async (_data, _existing, { beforeAccess }) => {
+      expect(actor.capturedHandle.assertCurrent.mock.calls).toContainEqual(['inventory']);
+      beforeAccess();
+      return {
+        productId: 'new-stock-product', editing: false, inventoryValue: 80,
+        product: { id: 'new-stock-product', name: 'Stock', stock: 8 },
+        batches: [{ id: 'initial-batch', productId: 'new-stock-product', stock: 8 }]
+      };
+    });
+    try {
+      await expect(productRepository.saveProduct({ name: 'Stock', stock: 8 }))
+        .resolves.toMatchObject({ success: true, pending: true });
+      expect(mocks.actorCapture).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preflights Inventory using the preparation recipe rules for a dish with no productType alias', async () => {
+    const actor = configureCloudActor();
+    vi.stubGlobal('navigator', { onLine: false });
+    mocks.prepareProduct.mockImplementationOnce(async (_data, _existing, { beforeAccess }) => {
+      expect(actor.capturedHandle.assertCurrent.mock.calls).toContainEqual(['inventory']);
+      beforeAccess();
+      return {
+        productId: 'dish-stock-product', editing: false, inventoryValue: 80,
+        product: { id: 'dish-stock-product', name: 'Dish', stock: 8 },
+        batches: [{ id: 'dish-initial-batch', productId: 'dish-stock-product', stock: 8 }]
+      };
+    });
+
+    try {
+      await expect(productRepository.saveProduct({
+        name: 'Dish', stock: 8, restaurantType: 'dish'
+      })).resolves.toMatchObject({ success: true, pending: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not require Inventory for an ordinary product-only edit', async () => {
+    const actor = configureCloudActor();
+    vi.stubGlobal('navigator', { onLine: false });
+    mocks.prepareProduct.mockImplementationOnce(async (_data, existing, { beforeAccess }) => {
+      expect(actor.capturedHandle.assertCurrent.mock.calls).toContainEqual(['products']);
+      expect(actor.capturedHandle.assertCurrent.mock.calls).not.toContainEqual(['inventory']);
+      beforeAccess();
+      return {
+        productId: existing.id, editing: true, inventoryValue: 0, batches: [],
+        product: { ...existing, name: 'Updated product', stock: 9 }
+      };
+    });
+    try {
+      await expect(productRepository.saveProduct(
+        { name: 'Updated product' },
+        { existingProduct: { id: 'existing-product', name: 'Existing', stock: 9 } }
+      )).resolves.toMatchObject({ success: true, pending: true });
+      expect(actor.capturedHandle.assertCurrent.mock.calls).not.toContainEqual(['inventory']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves an exact Cloud receipt and idempotency when local projection is deferred', async () => {
+    configureCloudActor();
+    vi.stubGlobal('navigator', { onLine: true });
+    const receipt = {
+      success: true,
+      idempotency_key: 'free-local-idempotency',
+      product: { id: 'product-cloud-confirmed', server_version: 12 }
+    };
+    mocks.prepareProduct.mockResolvedValueOnce({
+      productId: 'product-cloud-confirmed', editing: false, inventoryValue: 0, batches: [],
+      product: { id: 'product-cloud-confirmed', name: 'Confirmed Cloud product', stock: 0 }
+    });
+    mocks.cloud.upsertProduct.mockResolvedValueOnce(receipt);
+    mocks.applyCloudCatalog.mockResolvedValueOnce({
+      rejected: [], deferredCatalog: true, deferredInventory: false,
+      projectionStatus: 'deferred', deferred: [{ entityType: 'product', entityId: 'product-cloud-confirmed' }]
+    });
+
+    try {
+      await expect(productRepository.saveProduct({ name: 'Confirmed Cloud product' }))
+        .resolves.toMatchObject({
+          success: true,
+          pending: true,
+          cloudConfirmed: true,
+          localReconciliationPending: true,
+          cloudReceipt: receipt,
+          idempotencyKey: receipt.idempotency_key,
+          localProjectionStatus: 'deferred'
+        });
+      expect(mocks.applyCloudCatalog).toHaveBeenCalledOnce();
+      expect(mocks.savePreparedProductLocal).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('saves a structured pharmacy composition locally while offline without queuing Cloud writes', async () => {
@@ -426,7 +623,7 @@ describe('productRepository FREE/local authority', () => {
 
   it('translates an authoritative Cloud duplicate batch rejection into a useful message', async () => {
     mocks.state.licenseDetails = {
-      license_key: 'LANZO-PRO-REPOSITORY', plan_code: 'pro',
+      license_key: 'LANZO-PRO-REPOSITORY', valid: true, plan_code: 'pro',
       features: { cloud_pos_sync: true, cloud_products_sync: true }
     };
     mocks.actorCapture.mockReturnValue({ actorType: 'admin', actorId: 'admin', actorKey: 'admin:admin', generation: 1,
@@ -449,7 +646,7 @@ describe('productRepository FREE/local authority', () => {
 
   it('translates a raised PostgreSQL pharmacy identity exception into a useful message', async () => {
     mocks.state.licenseDetails = {
-      license_key: 'LANZO-PRO-REPOSITORY', plan_code: 'pro',
+      license_key: 'LANZO-PRO-REPOSITORY', valid: true, plan_code: 'pro',
       features: { cloud_pos_sync: true, cloud_products_sync: true }
     };
     mocks.actorCapture.mockReturnValue({ actorType: 'admin', actorId: 'admin', actorKey: 'admin:admin', generation: 1,

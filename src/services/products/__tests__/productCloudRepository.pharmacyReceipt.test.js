@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(async () => ({ data: { success: true }, error: null })),
   assertCurrent: vi.fn(),
-  capture: vi.fn(() => ({ actorType: 'admin', actorKey: 'admin:receipt-test' })),
+  capture: vi.fn(() => ({
+    actorType: 'admin', actorKey: 'admin:receipt-test',
+    dataAuthorityMode: 'cloud', dataAuthorityLicenseKey: 'CLOUD-LICENSE'
+  })),
   buildContext: vi.fn(async () => ({
     licenseKey: 'CLOUD-LICENSE', deviceFingerprint: 'DEVICE-1', securityToken: 'SESSION-1', staffSessionToken: null
   })),
@@ -15,7 +18,8 @@ vi.mock('../../sync/posSyncClient', () => ({ buildPosSyncAuthContext: mocks.buil
 vi.mock('../../auth/productInventoryAuthority', () => ({
   assertProductInventoryMutationCurrent: mocks.assertCurrent,
   captureProductInventoryMutation: mocks.capture,
-  hasInitialProductStock: () => false
+  hasInitialProductStock: () => false,
+  PRODUCT_INVENTORY_DATA_AUTHORITY: { LOCAL: 'local', CLOUD: 'cloud', UNAVAILABLE: 'unavailable' }
 }));
 vi.mock('../../cloud', () => ({
   CLOUD_REQUEST_COOLDOWN: {}, CLOUD_REQUEST_TAGS: {}, CLOUD_REQUEST_TTL: {},
@@ -71,7 +75,9 @@ describe('documented Cloud pharmacy receipt RPC', () => {
       licenseKey: 'CLOUD-LICENSE',
       product: { id: 'product-qa', category_id: 'category-hygiene' },
       idempotencyKey: 'product-edit-idempotency',
-      actorHandle: { actorKey: 'admin:qa' }
+      actorHandle: {
+        actorKey: 'admin:qa', dataAuthorityMode: 'cloud', dataAuthorityLicenseKey: 'CLOUD-LICENSE'
+      }
     });
 
     expect(response).toMatchObject({
@@ -106,11 +112,25 @@ describe('documented Cloud pharmacy receipt RPC', () => {
       licenseKey: 'CLOUD-LICENSE',
       product: { id: 'product-qa', category_id: 'category-hygiene' },
       idempotencyKey: 'product-edit-idempotency',
-      actorHandle: { actorKey: 'admin:qa' }
+      actorHandle: {
+        actorKey: 'admin:qa', dataAuthorityMode: 'cloud', dataAuthorityLicenseKey: 'CLOUD-LICENSE'
+      }
     })).rejects.toMatchObject({ code: 'ACTOR_TENANT_NOT_READY' });
 
     expect(mocks.rpc).toHaveBeenCalledOnce();
     expect(mocks.invalidate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Local authority', { dataAuthorityMode: 'local', dataAuthorityLicenseKey: 'CLOUD-LICENSE' }, 'PRODUCT_CLOUD_AUTHORITY_REQUIRED'],
+    ['a different captured license', { dataAuthorityMode: 'cloud', dataAuthorityLicenseKey: 'OTHER-LICENSE' }, 'PRODUCT_CLOUD_AUTHORITY_REQUIRED']
+  ])('blocks a Cloud mutation under %s before RPC dispatch', async (_label, actorHandle, code) => {
+    await expect(productCloudRepository.upsertCategory({
+      licenseKey: 'CLOUD-LICENSE', category: { id: 'cat-1', name: 'Category' },
+      idempotencyKey: 'cat-save-1', actorHandle
+    })).rejects.toMatchObject({ code });
+
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 });
 

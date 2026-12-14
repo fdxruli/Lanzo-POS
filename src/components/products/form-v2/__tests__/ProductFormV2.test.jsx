@@ -75,6 +75,21 @@ describe('ProductFormV2', () => {
     expect(screen.getByLabelText(/Nombre del producto/i)).toBeInTheDocument();
   });
 
+  it('keeps inventory controls read-only when an existing product has no recognized rubric', () => {
+    renderForm({
+      productToEdit: {
+        id: 'legacy-unclassified', name: 'Producto histórico', rubroContext: 'future-business-kind',
+        stock: 8, trackStock: true, saleType: 'bulk', unit: 'kg', expirationMode: 'STRICT',
+        expiryDate: '2027-12-31', recipe: [{ ingredientId: 'ing-1', quantity: 1 }],
+        metadata: { pharmacy: { kind: 'medicine', fraction: 'IV' } }
+      }
+    });
+
+    expect(screen.getByText(/rubro histórico.*no está identificado/i)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /Controlar inventario/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Fecha' })).toBeDisabled();
+  });
+
   it('selects a newly saved category from the category manager without resetting product values', () => {
     const onOpenCategoryManager = vi.fn((onCategoryCreated) => {
       onCategoryCreated({ id: 'qa-drinks', name: 'QA Bebidas', success: true });
@@ -567,7 +582,10 @@ describe('ProductFormV2', () => {
   it('normalizes existing produce unit sales to pieces', () => {
     renderForm({
       activeRubroContext: 'verduleria/fruteria',
-      productToEdit: { id: 'produce-unit', name: 'Aguacate', cost: 10, price: 20, saleType: 'unit', unit: 'kg' }
+      productToEdit: {
+        id: 'produce-unit', name: 'Aguacate', cost: 10, price: 20,
+        rubroContext: 'verduleria/fruteria', saleType: 'unit', unit: 'kg'
+      }
     });
 
     expect(screen.getByRole('radio', { name: /Por pieza/i })).toHaveAttribute('aria-checked', 'true');

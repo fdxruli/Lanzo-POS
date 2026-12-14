@@ -11,6 +11,7 @@ import { normalizeBarcodeKey } from '../../../../services/products/productMapper
 import { getSaleTypeForIngredientUnit, normalizeIngredientUnit } from '../../../../utils/ingredientConfiguration';
 import { compressImage, generateID } from '../../../../services/utils';
 import { queryBatchesByProductIdAndActive } from '../../../../services/database';
+import { resolveEffectiveProductRubro } from '../../../../services/products/productDomainPolicy';
 import Logger from '../../../../services/Logger';
 
 const PRODUCT_SAVE_UNCERTAIN_CODES = new Set([
@@ -57,7 +58,9 @@ const comparableValues = (values) => JSON.stringify(values, (_key, value) => {
 const EMPTY_FORM_ERRORS = { fieldErrors: {}, globalErrors: [] };
 
 export function useProductFormV2({ activeRubro, capabilities, productToEdit, initialDraftValues = null, onSave } = {}) {
-  const normalizedRubro = normalizeProductRubro(activeRubro);
+  const normalizedRubro = productToEdit?.id
+    ? (resolveEffectiveProductRubro(productToEdit).value || null)
+    : normalizeProductRubro(activeRubro);
   const productCost = productToEdit?.cost;
   const productPrice = productToEdit?.price;
   const getDefaults = useCallback(() => {

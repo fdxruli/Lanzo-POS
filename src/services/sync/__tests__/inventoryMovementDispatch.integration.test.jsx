@@ -31,6 +31,7 @@ import { closeTestTenantRuntime } from '../../../test/tenantRuntimeTestHarness';
 import { openTenantRuntime, getActiveTenantDatabase, getActiveTenantRuntime } from '../../db/tenantRuntimeRouter';
 import { db, STORES } from '../../db/dexie';
 import { actorRuntimeController } from '../../auth/actorRuntimeController';
+import { captureProductInventoryMutation } from '../../auth/productInventoryAuthority';
 import { assertLocalTenantAccess, resolveActiveTenantIdentity } from '../../tenant/localTenantGuard';
 import { posSyncOrchestrator } from '../posSyncOrchestrator';
 import { syncMetaService } from '../syncMetaService';
@@ -51,10 +52,26 @@ const SALE = 'sale-movement';
 const CATALOG_SEQ = 'products_catalog_last_change_seq';
 const SALES_SEQ = 'sales_cloud_base_last_change_seq';
 const when = '2026-11-25T01:00:00.000Z';
-const product = (stock, version) => ({ id: PRODUCT, name: 'Producto QA', price: 10, cost: 5, stock,
-  track_stock: true, uses_batches: true, is_active: true, server_version: version, created_at: when, updated_at: when });
-const batch = (stock, version) => ({ id: BATCH, product_id: PRODUCT, sku: 'Lote-QA', stock,
-  price: 10, cost: 5, is_active: true, server_version: version, created_at: when, updated_at: when });
+const product = (stock, version) => ({
+  id: PRODUCT, license_id: LICENSE, category_id: null, name: 'Producto QA', name_key: 'producto qa',
+  description: null, barcode: null, barcode_key: null, sku: null, sku_key: null,
+  image_ref: null, image_url: null, location: null, price: 10, cost: 5, stock,
+  committed_stock: 0, min_stock: null, max_stock: null, track_stock: true, is_active: true,
+  product_type: 'sellable', sale_type: 'unit', bulk_data: null, conversion_factor: null,
+  batch_management: { enabled: true, selectionStrategy: 'fifo' }, recipe: [], modifiers: [],
+  wholesale_tiers: [], prescription_type: null, active_substance: null, laboratory: null,
+  laboratory_id: null, requires_prescription: false, presentation: null, expiration_mode: 'NONE',
+  shelf_life_value: null, shelf_life_unit: null, low_stock_alert_status: null, active_stock_status: 0,
+  created_at: when, updated_at: when, deleted_at: null, server_version: version, metadata: {}
+});
+const batch = (stock, version) => ({
+  id: BATCH, license_id: LICENSE, product_id: PRODUCT, sku: 'Lote-QA', sku_key: 'lote-qa',
+  stock, committed_stock: 0, cost: 5, price: 10, track_stock: true, is_active: true,
+  status: 'active', active_stock_status: 0, expiry_date: null, alert_target_date: null,
+  alert_type: null, manufacturer_batch_id: null, supplier: null, attributes: null,
+  location: null, notes: null, update_global_price: false, created_at: when, updated_at: when,
+  deleted_at: null, server_version: version, metadata: {}
+});
 const sale = (status, version) => ({ id: SALE, local_sale_id: SALE, status, total: 20,
   source_mode: 'cloud_committed', effects_status: 'cash_inventory_applied', payment_method: 'cash',
   payment_status: 'paid', amount_paid: 20, balance_due: 0, server_version: version, sold_at: when });
@@ -78,7 +95,9 @@ const grant = (device) => {
     deviceRef: device, permissions: ['*'], tenantOpaqueId: getActiveTenantRuntime().opaqueId,
     authorizationExpiresAt: new Date(Date.now()+60*60*1000).toISOString()
   });
-  return actorRuntimeController.capture();
+  useAppStore.setState({ currentAdminUser: { id: 'owner-a' }, currentDeviceRole: 'admin' });
+  useAppStore.setState({ appStatus: 'ready' });
+  return captureProductInventoryMutation({ inventory: true });
 };
 const event = (type, id, seq, metadata = {}) => ({ entity_type: type, entity_id: id, change_seq: seq, metadata });
 
@@ -87,7 +106,8 @@ describe('inventory movement dispatch: two authorized device contexts, real repo
     await openTenantRuntime(await resolveActiveTenantIdentity(LICENSE));
     await assertLocalTenantAccess({ license_key: LICENSE });
     await Promise.all(getActiveTenantDatabase().tables.map(table => table.clear()));
-    useAppStore.setState({ licenseDetails: details, currentDeviceRole: 'admin' });
+    useAppStore.setState({ licenseDetails: details, currentDeviceRole: 'admin', currentAdminUser: { id: 'owner-a' } });
+    useAppStore.setState({ appStatus: 'ready' });
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
     fixture.rpc.mockReset();
   });
@@ -95,7 +115,7 @@ describe('inventory movement dispatch: two authorized device contexts, real repo
   afterEach(async () => {
     await posSyncOrchestrator.stop({ preserveStatus: true });
     actorRuntimeController.lock('inventory_dispatch_fixture_closed');
-    useAppStore.setState({ licenseDetails: null, currentDeviceRole: 'admin' });
+    useAppStore.setState({ licenseDetails: null, currentDeviceRole: 'admin', currentAdminUser: null, appStatus: 'admin_login_required' });
     await closeTestTenantRuntime();
     vi.clearAllMocks();
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });

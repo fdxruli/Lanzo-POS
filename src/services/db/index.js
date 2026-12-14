@@ -768,8 +768,9 @@ export const deleteCategoryCascading = async (categoryId) => {
 /**
  * Manejo de Imágenes (Blobs)
  */
-export const saveImageToDB = async (id, blob) => {
+export const saveImageToDB = async (id, blob, { beforeWrite } = {}) => {
     try {
+        beforeWrite?.();
         await db.table(STORES.IMAGES).put({ id, blob });
         return true;
     } catch (e) {

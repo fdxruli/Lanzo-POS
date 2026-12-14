@@ -79,6 +79,37 @@ describe('syncOutboxService laboratory remap reconciliation', () => {
     });
   });
 
+  it('does not accept an ACK from an older claim or preserve a newer idempotency identity', async () => {
+    await database.table('sync_outbox').put({
+      id: 'mutation-2', idempotencyKey: 'mutation-key-2', licenseKey: 'TENANT-A',
+      entityType: 'product', entityId: 'product-1', status: 'processing', claimToken: 'claim-2'
+    });
+
+    await expect(syncOutboxService.markSynced('mutation-2', {
+      success: true, idempotency_key: 'mutation-key-1'
+    }, { licenseKey: 'TENANT-A', claimToken: 'claim-1', idempotencyKey: 'mutation-key-1' })).resolves.toBe(false);
+    await expect(database.table('sync_outbox').get('mutation-2')).resolves.toMatchObject({
+      status: 'processing', idempotencyKey: 'mutation-key-2', claimToken: 'claim-2'
+    });
+  });
+
+  it('stores a Cloud receipt as confirmed while keeping local projection reconciliation pending', async () => {
+    await database.table('sync_outbox').put({
+      id: 'mutation-3', idempotencyKey: 'mutation-key-3', licenseKey: 'TENANT-A',
+      entityType: 'inventory_entry', entityId: 'medicine-1', status: 'processing', claimToken: 'claim-3'
+    });
+
+    await expect(syncOutboxService.markSynced('mutation-3', {
+      success: true, idempotency_key: 'mutation-key-3', cloudConfirmed: true,
+      localReconciliationPending: true, localProjectionStatus: 'reconciliation_pending'
+    }, { licenseKey: 'TENANT-A', claimToken: 'claim-3', idempotencyKey: 'mutation-key-3' })).resolves.toBe(true);
+    await expect(database.table('sync_outbox').get('mutation-3')).resolves.toMatchObject({
+      status: 'synced', remoteConfirmed: true, localReconciliationPending: true,
+      localProjectionStatus: 'reconciliation_pending',
+      result: { idempotency_key: 'mutation-key-3' }
+    });
+  });
+
   it('atomically retains the old receipt and creates a fresh pending idempotency key', async () => {
     await database.table('sync_outbox').put(remapConflict());
     await database.table('menu').put({

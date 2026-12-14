@@ -32,7 +32,8 @@ const BUSINESS_TYPE_ALIASES = {
     'drogueria',
     'drogueria',
     'botica',
-    'salud'
+    'salud',
+    'consultorio'
   ],
   [CANONICAL_BUSINESS_TYPES.VERDULERIA_FRUTERIA]: [
     'verduleria/fruteria',
@@ -59,6 +60,8 @@ const BUSINESS_TYPE_ALIASES = {
   [CANONICAL_BUSINESS_TYPES.APPAREL]: [
     'apparel',
     'ropa',
+    'ropa/calzado',
+    'ropa y calzado',
     'boutique',
     'calzado',
     'moda',
@@ -74,7 +77,8 @@ const BUSINESS_TYPE_ALIASES = {
   [CANONICAL_BUSINESS_TYPES.OTRO]: [
     'otro',
     'otros',
-    'general'
+    'general',
+    'papeleria'
   ]
 };
 
@@ -107,20 +111,35 @@ const splitBusinessTypeInput = (rawBusinessType) => {
   return [rawBusinessType];
 };
 
-export const normalizeBusinessType = (rawBusinessType, fallback = CANONICAL_BUSINESS_TYPES.OTRO) => {
+export const resolveBusinessType = (rawBusinessType) => {
   const firstValue = splitBusinessTypeInput(rawBusinessType).find(Boolean);
-  if (!firstValue) return fallback;
+  if (!firstValue) return { status: 'missing', value: null, rawValue: null };
 
   const normalized = normalizeAliasKey(firstValue);
-  return ALIAS_TO_CANONICAL.get(normalized) || fallback;
+  const value = ALIAS_TO_CANONICAL.get(normalized) || null;
+  if (!value) return { status: 'unknown', value: null, rawValue: String(firstValue) };
+  return {
+    status: value === CANONICAL_BUSINESS_TYPES.OTRO ? 'explicit_other' : 'known',
+    value,
+    rawValue: String(firstValue)
+  };
+};
+
+export const resolveBusinessTypes = (rawBusinessTypes) => splitBusinessTypeInput(rawBusinessTypes)
+  .filter((value) => value !== null && value !== undefined && String(value).trim() !== '')
+  .map((value) => resolveBusinessType(value));
+
+export const normalizeBusinessType = (rawBusinessType, fallback = CANONICAL_BUSINESS_TYPES.OTRO) => {
+  const resolution = resolveBusinessType(rawBusinessType);
+  return resolution.value || fallback;
 };
 
 export const normalizeBusinessTypes = (
   rawBusinessTypes,
   fallback = CANONICAL_BUSINESS_TYPES.OTRO
 ) => {
-  const normalizedTypes = splitBusinessTypeInput(rawBusinessTypes)
-    .map((type) => normalizeBusinessType(type, null))
+  const normalizedTypes = resolveBusinessTypes(rawBusinessTypes)
+    .map(({ value }) => value)
     .filter(Boolean);
 
   const uniqueTypes = Array.from(new Set(normalizedTypes));

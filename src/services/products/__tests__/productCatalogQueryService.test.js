@@ -10,31 +10,41 @@ const mocks = vi.hoisted(() => ({
   loadDataPaginated: vi.fn()
 }));
 
-const makeCollection = (source) => ({
+const makeCollection = (source, predicates = [], maximum = Number.POSITIVE_INFINITY, reversed = false) => ({
   reverse() {
-    return makeCollection([...source].reverse());
+    return makeCollection(source, predicates, maximum, !reversed);
   },
   filter(predicate) {
-    return makeCollection(source.filter(predicate));
+    return makeCollection(source, [...predicates, predicate], maximum, reversed);
   },
   limit(value) {
     mocks.limits.push(value);
-    return makeCollection(source.slice(0, value));
+    return makeCollection(source, predicates, value, reversed);
   },
-  toArray: async () => [...source]
+  count: async () => source.filter((row) => predicates.every((predicate) => predicate(row))).length,
+  toArray: async () => {
+    const result = [];
+    const ordered = reversed ? [...source].reverse() : source;
+    for (const row of ordered) {
+      if (predicates.every((predicate) => predicate(row))) result.push(row);
+      if (result.length >= maximum) break;
+    }
+    return result;
+  }
 });
 
 const table = {
+  count: async () => mocks.records.length,
   orderBy: () => makeCollection([...mocks.records].sort((left, right) => (
-    String(left.createdAt).localeCompare(String(right.createdAt))
-    || String(left.id).localeCompare(String(right.id))
+    (String(left.createdAt) < String(right.createdAt) ? -1 : String(left.createdAt) > String(right.createdAt) ? 1 : 0)
+    || (String(left.id) < String(right.id) ? -1 : String(left.id) > String(right.id) ? 1 : 0)
   ))),
   where: () => ({
     belowOrEqual: (value) => makeCollection(mocks.records
       .filter((product) => String(product.createdAt) <= value)
       .sort((left, right) => (
-        String(left.createdAt).localeCompare(String(right.createdAt))
-        || String(left.id).localeCompare(String(right.id))
+        (String(left.createdAt) < String(right.createdAt) ? -1 : String(left.createdAt) > String(right.createdAt) ? 1 : 0)
+        || (String(left.id) < String(right.id) ? -1 : String(left.id) > String(right.id) ? 1 : 0)
       )))
   }),
   get: (...args) => mocks.get(...args),
@@ -231,6 +241,20 @@ describe('product catalog IndexedDB queries', () => {
     expect(ids).toHaveLength(75);
     expect(new Set(ids).size).toBe(75);
     expect(ids).toEqual([...ids].sort().reverse());
+  });
+
+  it('reads a deterministic inventory page through a bounded indexed cursor', async () => {
+    mocks.records = Array.from({ length: 5000 }, (_, index) => product(index, {
+      id: `indexed-${String(index).padStart(5, '0')}`,
+      createdAt: '2026-12-01T00:00:00.000Z'
+    }));
+    const result = await queryInventoryCatalogPage({ productType: 'sellable' });
+
+    // The previous MENU.toArray path materialized all 5,000 rows before filtering.
+    // The cursor now scans only the page plus its lookahead when all rows qualify.
+    expect(result).toMatchObject({ requestedLimit: 51, scannedRecords: 51, hasMore: true });
+    expect(result.data).toHaveLength(50);
+    expect(new Set(result.data.map(({ id }) => id)).size).toBe(50);
   });
 
   it.each([

@@ -22,12 +22,14 @@ export const normalizeInventoryCategoryFilter = (categoryId) => (
 
 const getPosCatalogSortValue = (product) => String(product?.createdAt || '');
 const getPosCatalogId = (product) => String(product?.id || '');
+const compareIndexedStrings = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 
 export const comparePosCatalogProducts = (left, right) => {
-  const sortComparison = getPosCatalogSortValue(right)
-    .localeCompare(getPosCatalogSortValue(left));
+  const sortComparison = compareIndexedStrings(
+    getPosCatalogSortValue(right), getPosCatalogSortValue(left)
+  );
   if (sortComparison !== 0) return sortComparison;
-  return getPosCatalogId(right).localeCompare(getPosCatalogId(left));
+  return compareIndexedStrings(getPosCatalogId(right), getPosCatalogId(left));
 };
 
 const createPosCatalogCursor = (product) => product ? ({
@@ -35,14 +37,23 @@ const createPosCatalogCursor = (product) => product ? ({
   id: getPosCatalogId(product)
 }) : null;
 
+const isValidPosCatalogCursor = (cursor) => (
+  Boolean(cursor)
+  && typeof cursor.sortValue === 'string'
+  && typeof cursor.id === 'string'
+  && cursor.id.length > 0
+);
+
 const getInventoryCatalogSortValue = (product) => String(product?.createdAt || '');
 const getInventoryCatalogId = (product) => String(product?.id || '');
+const hasIndexedCreatedAt = (product) => typeof product?.createdAt === 'string';
 
 export const compareInventoryCatalogProducts = (left, right) => {
-  const sortComparison = getInventoryCatalogSortValue(right)
-    .localeCompare(getInventoryCatalogSortValue(left));
+  const sortComparison = compareIndexedStrings(
+    getInventoryCatalogSortValue(right), getInventoryCatalogSortValue(left)
+  );
   if (sortComparison !== 0) return sortComparison;
-  return getInventoryCatalogId(right).localeCompare(getInventoryCatalogId(left));
+  return compareIndexedStrings(getInventoryCatalogId(right), getInventoryCatalogId(left));
 };
 
 const createInventoryCatalogCursor = (product) => product ? ({
@@ -156,49 +167,103 @@ export const queryInventoryCatalogPage = async (options = {}) => {
     }
     : null;
 
-  const allProducts = await catalogDb.table(STORES.MENU).toArray();
-  let eligible = allProducts.filter((product) => (
-    isAfterInventoryCatalogCursor(product, requestedCursor)
-    && isInventoryCatalogEligible(product, options)
-  ));
+  const requestedLimit = pageSize + 1;
+  const eligible = [];
+  let scanCursor = requestedCursor;
+  let exhausted = false;
+  let scannedRecords = 0;
+  let materializedRecords = 0;
+  const menuTable = catalogDb.table(STORES.MENU);
+  const [catalogCount, indexedCreatedAtCount] = await Promise.all([
+    menuTable.count(),
+    menuTable.orderBy('createdAt').count()
+  ]);
+  const hasLegacyCreatedAtRows = catalogCount > indexedCreatedAtCount;
 
-  if (options.expiredOnly) {
-    const expiredProductIds = await resolveExpiredProductIdsForPosMenu(
-      eligible,
-      { db: catalogDb, STORES }
-    );
-    eligible = eligible.filter((product) => (
-      !isOutOfStockForPosMenu(product)
-      && (expiredProductIds.has(product.id) || isExpiredForPosMenu(product))
-    ));
+  while (eligible.length < requestedLimit && !exhausted) {
+    const remaining = requestedLimit - eligible.length;
+    let collection = scanCursor
+      ? menuTable.where('createdAt').belowOrEqual(scanCursor.createdAt).reverse()
+      : menuTable.orderBy('createdAt').reverse();
+
+    collection = collection.filter((product) => {
+      scannedRecords += 1;
+      return isAfterInventoryCatalogCursor(product, scanCursor)
+        && isInventoryCatalogEligible(product, options);
+    });
+
+    let candidates = await collection.limit(remaining).toArray();
+    let materializedCandidates = candidates.length;
+    const indexedExhausted = candidates.length < remaining
+      || getInventoryCatalogSortValue(candidates[candidates.length - 1]) === '';
+    if (hasLegacyCreatedAtRows && indexedExhausted) {
+      const legacyCollection = menuTable.orderBy(':id').reverse().filter((product) => {
+        scannedRecords += 1;
+        return !hasIndexedCreatedAt(product)
+          && isAfterInventoryCatalogCursor(product, scanCursor)
+          && isInventoryCatalogEligible(product, options);
+      });
+      const legacyCandidates = await legacyCollection.limit(remaining).toArray();
+      materializedCandidates += legacyCandidates.length;
+      candidates = [...candidates, ...legacyCandidates]
+        .sort(compareInventoryCatalogProducts)
+        .slice(0, remaining);
+    }
+    materializedRecords += materializedCandidates;
+    if (candidates.length === 0) {
+      exhausted = true;
+      break;
+    }
+
+    if (options.expiredOnly) {
+      const expiredProductIds = await resolveExpiredProductIdsForPosMenu(
+        candidates,
+        { db: catalogDb, STORES }
+      );
+      for (const product of candidates) {
+        if (!isOutOfStockForPosMenu(product)
+          && (expiredProductIds.has(product.id) || isExpiredForPosMenu(product))) {
+          eligible.push(product);
+        }
+      }
+    } else {
+      eligible.push(...candidates);
+    }
+
+    scanCursor = createInventoryCatalogCursor(candidates[candidates.length - 1]);
+    exhausted = candidates.length < remaining;
   }
 
-  const requestedLimit = pageSize + 1;
-  const pageCandidates = eligible
-    .sort(compareInventoryCatalogProducts)
-    .slice(0, requestedLimit);
+  const pageCandidates = eligible.sort(compareInventoryCatalogProducts).slice(0, requestedLimit);
   const hasMore = pageCandidates.length > pageSize;
   const data = pageCandidates.slice(0, pageSize);
+  options.assertCurrent?.();
 
   return {
     data,
     items: data,
     hasMore,
     nextCursor: hasMore ? createInventoryCatalogCursor(data[data.length - 1]) : null,
-    requestedLimit
+    requestedLimit,
+    scannedRecords,
+    materializedRecords
   };
 };
 
 export const queryInventoryCatalogProductById = async (productId, options = {}) => {
   if (!productId) return null;
-  const product = await db.table(STORES.MENU).get(productId);
+  const catalogDb = catalogReadDatabase(options.assertCurrent);
+  options.assertCurrent?.();
+  const product = await catalogDb.table(STORES.MENU).get(productId);
+  options.assertCurrent?.();
   if (!isInventoryCatalogEligible(product, options)) return null;
   if (!options.expiredOnly) return product;
 
   const expiredProductIds = await resolveExpiredProductIdsForPosMenu(
     [product],
-    { db, STORES }
+    { db: catalogDb, STORES }
   );
+  options.assertCurrent?.();
   return !isOutOfStockForPosMenu(product)
     && (expiredProductIds.has(product.id) || isExpiredForPosMenu(product))
     ? product
@@ -213,18 +278,24 @@ export const queryPosCatalogPage = async (options = {}) => {
   const categoryId = options.categoryId ?? null;
   const outOfStockOnly = Boolean(options.outOfStockOnly);
   const expiredOnly = Boolean(options.expiredOnly);
-  const requestedCursor = options.cursor?.sortValue && options.cursor?.id
+  const requestedCursor = isValidPosCatalogCursor(options.cursor)
     ? options.cursor
     : null;
   const targetSize = pageSize + 1;
   const eligible = [];
   let scanCursor = requestedCursor;
   let exhausted = false;
+  const menuTable = catalogDb.table(STORES.MENU);
+  const [catalogCount, indexedCreatedAtCount] = await Promise.all([
+    menuTable.count(),
+    menuTable.orderBy('createdAt').count()
+  ]);
+  const hasLegacyCreatedAtRows = catalogCount > indexedCreatedAtCount;
 
   while (eligible.length < targetSize && !exhausted) {
     let collection = scanCursor
-      ? catalogDb.table(STORES.MENU).where('createdAt').belowOrEqual(scanCursor.sortValue).reverse()
-      : catalogDb.table(STORES.MENU).orderBy('createdAt').reverse();
+      ? menuTable.where('createdAt').belowOrEqual(scanCursor.sortValue).reverse()
+      : menuTable.orderBy('createdAt').reverse();
 
     collection = collection.filter((product) => {
       if (!isAfterPosCatalogCursor(product, scanCursor)) return false;
@@ -237,7 +308,23 @@ export const queryPosCatalogPage = async (options = {}) => {
       return true;
     });
 
-    const candidates = await collection.limit(targetSize).toArray();
+    let candidates = await collection.limit(targetSize).toArray();
+    const indexedExhausted = candidates.length < targetSize
+      || getPosCatalogSortValue(candidates[candidates.length - 1]) === '';
+    if (hasLegacyCreatedAtRows && indexedExhausted) {
+      const legacyCandidates = await menuTable.orderBy(':id').reverse().filter((product) => (
+        !hasIndexedCreatedAt(product)
+        && isAfterPosCatalogCursor(product, scanCursor)
+        && isPosCatalogEligible(product)
+        && (categoryId === null || (product.categoryId ?? product.category_id ?? null) === categoryId)
+        && (outOfStockOnly
+          ? isOutOfStockForPosMenu(product)
+          : (!isOutOfStockForPosMenu(product) && (expiredOnly || !isExpiredForPosMenu(product))))
+      )).limit(targetSize).toArray();
+      candidates = [...candidates, ...legacyCandidates]
+        .sort(comparePosCatalogProducts)
+        .slice(0, targetSize);
+    }
     if (candidates.length === 0) {
       exhausted = true;
       break;
@@ -264,6 +351,7 @@ export const queryPosCatalogPage = async (options = {}) => {
 
   const hasMore = eligible.length > pageSize;
   const data = eligible.slice(0, pageSize).sort(comparePosCatalogProducts);
+  options.assertCurrent?.();
   return {
     data,
     hasMore,
@@ -273,6 +361,7 @@ export const queryPosCatalogPage = async (options = {}) => {
 };
 
 export const isProductVisibleInPosCatalog = async (product, options = {}) => {
+  options.assertCurrent?.();
   if (!isPosCatalogEligible(product)) return false;
 
   const categoryId = options.categoryId ?? null;
@@ -287,8 +376,9 @@ export const isProductVisibleInPosCatalog = async (product, options = {}) => {
 
   const expiredProductIds = await resolveExpiredProductIdsForPosMenu(
     [product],
-    { db, STORES }
+    { db: catalogReadDatabase(options.assertCurrent), STORES }
   );
+  options.assertCurrent?.();
   const isExpired = expiredProductIds.has(product.id) || isExpiredForPosMenu(product);
   if (options.expiredOnly) return isExpired;
   if (isExpired) return false;
@@ -298,7 +388,10 @@ export const isProductVisibleInPosCatalog = async (product, options = {}) => {
 
 export const queryPosCatalogProductById = async (productId, options = {}) => {
   if (!productId) return null;
-  const product = await db.table(STORES.MENU).get(productId);
+  const catalogDb = catalogReadDatabase(options.assertCurrent);
+  options.assertCurrent?.();
+  const product = await catalogDb.table(STORES.MENU).get(productId);
+  options.assertCurrent?.();
   return await isProductVisibleInPosCatalog(product, options) ? product : null;
 };
 

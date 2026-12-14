@@ -426,8 +426,14 @@ const makeServiceHarness = ({
         cloudReadFailure = true;
         throw new Error('RPC transport timed out');
       }
+      const productPayload = productToCloudPayload(args.product);
       const product = {
-        ...productToCloudPayload(args.product),
+        ...productPayload,
+        license_id: currentLicenseKey,
+        laboratory_id: productPayload.laboratory_id ?? null,
+        // pos_product_to_jsonb returns the nullable DB column unchanged. A
+        // missing Local classification is stored as SQL NULL, not false.
+        requires_prescription: productPayload.requires_prescription ?? null,
         server_version: 1,
         deleted_at: null,
         is_active: true
@@ -436,6 +442,7 @@ const makeServiceHarness = ({
           ...batch,
           id: batch.id,
           product_id: batch.product_id,
+          license_id: currentLicenseKey,
           server_version: 1,
           deleted_at: null
         }));

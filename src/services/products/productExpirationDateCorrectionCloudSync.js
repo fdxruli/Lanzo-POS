@@ -61,7 +61,8 @@ export const isExpirationDateCorrectionReplayReady = ({ operation, currentRecord
 };
 
 export const applyExpirationDateCorrectionCloud = async ({
-  batchSnapshot, datePatch, responseBatch, idempotencyKey = null, pending = false, actorHandle = null
+  batchSnapshot, datePatch, responseBatch, idempotencyKey = null, pending = false, actorHandle = null,
+  beforeWrite = null
 } = {}) => {
   const normalizedPatch = normalizeExpirationDateCorrectionPatch(datePatch);
   if (!batchSnapshot?.id || !batchSnapshot?.productId || !responseBatch?.id
@@ -80,6 +81,7 @@ export const applyExpirationDateCorrectionCloud = async ({
   const batches = db.table(STORES.PRODUCT_BATCHES);
   const products = db.table(STORES.MENU);
   return db.transaction('rw', [batches, products], async () => {
+    if (typeof beforeWrite === 'function') await beforeWrite();
     actorHandle?.assertCurrent?.();
     const current = await batches.get(batchSnapshot.id);
     const product = await products.get(batchSnapshot.productId);
@@ -96,6 +98,7 @@ export const applyExpirationDateCorrectionCloud = async ({
       if (!pending || !currentMatchesCorrection || current.pendingOperationId !== idempotencyKey) {
         return { applied: false, code: 'BATCH_CHANGED_AFTER_SAVE' };
       }
+      if (typeof beforeWrite === 'function') await beforeWrite();
       const cleared = await batches.update(current.id, {
         syncStatus: PRODUCT_SYNC_STATUS.SYNCED,
         lastSyncedAt: responseBatch.updated_at || nowIso(),
@@ -103,6 +106,7 @@ export const applyExpirationDateCorrectionCloud = async ({
         localMutationId: null,
         conflictReason: null
       });
+      if (typeof beforeWrite === 'function') await beforeWrite();
       actorHandle?.assertCurrent?.();
       return { applied: Boolean(cleared), batch: await batches.get(current.id), alreadyNewer: true };
     }
@@ -117,6 +121,7 @@ export const applyExpirationDateCorrectionCloud = async ({
     }
 
     const updatedAt = responseBatch.updated_at || nowIso();
+    if (typeof beforeWrite === 'function') await beforeWrite();
     const updated = await batches.update(current.id, {
       ...normalizedPatch,
       serverVersion: responseVersion,
@@ -127,17 +132,20 @@ export const applyExpirationDateCorrectionCloud = async ({
       localMutationId: null,
       conflictReason: null
     });
+    if (typeof beforeWrite === 'function') await beforeWrite();
     actorHandle?.assertCurrent?.();
     return { applied: Boolean(updated), batch: await batches.get(current.id) };
   });
 };
 
 export const reconcileExpirationDateCorrectionReplay = async ({
-  operation, response, idempotencyKey, actorHandle, getCurrentCatalogRecord
+  operation, response, idempotencyKey, actorHandle, getCurrentCatalogRecord, beforeWrite = null
 }) => {
   if (!isExpirationDateCorrectionReplayConfirmed(response, operation)) {
     return { applied: false, code: 'BATCH_EXPIRATION_DATE_CONFIRMATION_MISSING' };
   }
+  if (typeof beforeWrite === 'function') await beforeWrite();
+  actorHandle?.assertCurrent?.();
   const correction = operation.payload.expirationDateCorrection;
   const batchSnapshot = operation.payload.batchSnapshot;
   const latestLocal = await getCurrentCatalogRecord(operation);
@@ -151,7 +159,8 @@ export const reconcileExpirationDateCorrectionReplay = async ({
     responseBatch: response.batch,
     idempotencyKey,
     pending: true,
-    actorHandle
+    actorHandle,
+    beforeWrite
   });
   if (applied?.applied) notifyProductsChanged({
     source: 'productSyncHandler.expirationDateCorrection',
@@ -210,7 +219,7 @@ export const saveExpirationDateCorrectionCloud = async ({
   }
 
   const reconciliation = await applyExpirationDateCorrectionCloud({
-    batchSnapshot, datePatch, responseBatch: response.batch, actorHandle
+    batchSnapshot, datePatch, responseBatch: response.batch, actorHandle, beforeWrite: assertCurrent
   });
   assertCurrent();
   if (!reconciliation?.applied) {

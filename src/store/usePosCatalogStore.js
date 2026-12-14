@@ -19,6 +19,7 @@ import { subscribeProductCatalogEvents } from '../services/products/productCatal
 import { registerPosCatalogSessionResetHandler } from '../services/products/posCatalogSessionEvents';
 import { getTenantRuntimeReadiness } from '../services/db/tenantRuntimeRouter';
 import { localTenantAccessController } from '../services/tenant/localTenantPolicy';
+import { actorRuntimeController } from '../services/auth/actorRuntimeController';
 import {
   CAT_DYNAMIC_EXPIRED,
   CAT_DYNAMIC_OUT_OF_STOCK,
@@ -638,13 +639,30 @@ export const usePosCatalogStore = create((set, get) => ({
     const sessionIdentity = stateAtStart.sessionIdentity;
     const cachedViews = [...viewCache.entries()]
       .filter(([, entry]) => entry.sessionIdentity === sessionIdentity);
+    const readinessAtStart = captureRuntimeReadiness();
+    if (!readinessAtStart.ready || !readinessAtStart.runtime) {
+      productReconciliationVersions.delete(productId);
+      return false;
+    }
+    const readRuntime = runtimeKey(readinessAtStart.runtime);
+    const readActorGeneration = actorRuntimeController.getState().generation;
+    const assertReadContextCurrent = () => {
+      const readiness = captureRuntimeReadiness();
+      if (!readiness.ready || runtimeKey(readiness.runtime) !== readRuntime
+        || actorRuntimeController.getState().generation !== readActorGeneration) {
+        throw Object.assign(new Error('TENANT_RUNTIME_STALE_HANDLE'), { code: 'TENANT_RUNTIME_STALE_HANDLE' });
+      }
+    };
 
     try {
       const reconciledViews = await Promise.all(cachedViews.map(async ([viewKey, entry]) => ({
         viewKey,
         entry,
-        product: await queryPosCatalogProductById(productId, entry.view)
+        product: await queryPosCatalogProductById(productId, {
+          ...entry.view, assertCurrent: assertReadContextCurrent
+        })
       })));
+      assertReadContextCurrent();
       if (productReconciliationVersions.get(productId) !== version) return false;
 
       for (const { viewKey, entry, product } of reconciledViews) {

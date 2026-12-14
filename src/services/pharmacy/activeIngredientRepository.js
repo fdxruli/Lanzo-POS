@@ -134,8 +134,9 @@ const queueActiveIngredient = async ({ ingredient, licenseKey, actorHandle, idem
     lastSyncedAt: null
   };
   await ensureOpen();
+  assertProductInventoryMutationCurrent(actorHandle, { products: true });
   await db.table(STORES.ACTIVE_INGREDIENTS).put(pending);
-  actorHandle.assertCurrent();
+  assertProductInventoryMutationCurrent(actorHandle, { products: true });
   await syncOutboxService.enqueueOperation({
     licenseKey,
     entityType: SYNC_ENTITY_TYPES.ACTIVE_INGREDIENT,
@@ -221,7 +222,7 @@ export const activeIngredientRepository = {
     return rows;
   },
 
-  async applyCloudRecord(cloudRow, { localId = null, actorHandle = null } = {}) {
+  async applyCloudRecord(cloudRow, { localId = null, actorHandle = null, beforeWrite = null } = {}) {
     if (!cloudRow?.id) throw new Error('PHARMACY_ACTIVE_INGREDIENT_ID_REQUIRED');
     await ensureOpen();
     actorHandle?.assertCurrent?.();
@@ -236,12 +237,19 @@ export const activeIngredientRepository = {
         || (mode.cloudEnabled && existing?.businessKey === db.name
           && existing?.syncStatus !== PRODUCT_SYNC_STATUS.SYNCED);
       if (existing && !existingIsCurrent) throw new Error('PHARMACY_ACTIVE_INGREDIENT_TENANT_MISMATCH');
+      const existingVersion = Number(existing?.serverVersion || 0);
+      const incomingVersion = Number(cloudRow.server_version ?? cloudRow.serverVersion);
+      if (existingVersion > 0 && (!Number.isSafeInteger(incomingVersion) || incomingVersion < existingVersion)) {
+        return existing;
+      }
       const aliases = [...new Set([...(existing?.clientIds || []), originalId].filter((id) => id && id !== canonicalId))];
       const canonical = {
         ...cloudActiveIngredientToLocal(cloudRow, existing, { businessKey: getMode().businessKey }),
         id: canonicalId,
         clientIds: aliases
       };
+      if (typeof beforeWrite === 'function') await beforeWrite();
+      else actorHandle?.assertCurrent?.();
       if (originalId !== canonicalId) await table.delete(originalId);
       await table.put(canonical);
 
@@ -265,7 +273,8 @@ export const activeIngredientRepository = {
           }
         }
       }
-      actorHandle?.assertCurrent?.();
+      if (typeof beforeWrite === 'function') await beforeWrite();
+      else actorHandle?.assertCurrent?.();
       return canonical;
     });
   },
@@ -279,17 +288,19 @@ export const activeIngredientRepository = {
 
     const mode = getMode();
     const actorHandle = captureProductInventoryMutation({ products: true });
+    const localAuthority = actorHandle.dataAuthorityMode === 'local';
     assertProductInventoryMutationCurrent(actorHandle, { products: true });
     const existing = await this.getByNameEquivalenceKey(equivalenceKey);
+    assertProductInventoryMutationCurrent(actorHandle, { products: true });
     if (existing) {
       if (existing.isActive !== false && !existing.deletedAt) {
-        if (mode.cloudEnabled && (existing.syncStatus !== PRODUCT_SYNC_STATUS.SYNCED || !existing.serverVersion)) {
+        if (!localAuthority && (existing.syncStatus !== PRODUCT_SYNC_STATUS.SYNCED || !existing.serverVersion)) {
           return queueActiveIngredient({ ingredient: existing, licenseKey: mode.licenseKey, actorHandle });
         }
         return existing;
       }
       const reactivated = { ...existing, isActive: true, deletedAt: null, updatedAt: nowIso() };
-      if (!mode.cloudEnabled) {
+      if (localAuthority) {
         await db.table(STORES.ACTIVE_INGREDIENTS).put({ ...reactivated, syncStatus: PRODUCT_SYNC_STATUS.LOCAL });
         return reactivated;
       }
@@ -308,10 +319,11 @@ export const activeIngredientRepository = {
       deletedAt: null
     };
 
-    if (!mode.cloudEnabled) {
+    if (localAuthority) {
       await ensureOpen();
       let localIdentity = null;
       await db.transaction('rw', STORES.ACTIVE_INGREDIENTS, async () => {
+        assertProductInventoryMutationCurrent(actorHandle, { products: true });
         const table = db.table(STORES.ACTIVE_INGREDIENTS);
         const localRows = await table.where('businessKey').equals(mode.businessKey).toArray();
         const equivalent = bestIdentityCandidate(localRows, equivalenceKey);
@@ -325,6 +337,7 @@ export const activeIngredientRepository = {
           localIdentity = duplicate;
           return;
         }
+        assertProductInventoryMutationCurrent(actorHandle, { products: true });
         await db.table(STORES.ACTIVE_INGREDIENTS).put({ ...ingredient, syncStatus: PRODUCT_SYNC_STATUS.LOCAL });
         localIdentity = ingredient;
       });
@@ -347,9 +360,13 @@ export const activeIngredientRepository = {
           actorHandle
         });
         if (response?.success === true && response.active_ingredient) {
-          actorHandle.assertCurrent();
-          const canonical = await this.applyCloudRecord(response.active_ingredient, { localId: ingredient.id, actorHandle });
-          actorHandle.assertCurrent();
+          assertProductInventoryMutationCurrent(actorHandle, { products: true });
+          const canonical = await this.applyCloudRecord(response.active_ingredient, {
+            localId: ingredient.id,
+            actorHandle,
+            beforeWrite: () => assertProductInventoryMutationCurrent(actorHandle, { products: true })
+          });
+          assertProductInventoryMutationCurrent(actorHandle, { products: true });
           return canonical;
         }
         if (response?.success === false && response.code !== 'CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY_REQUIRED') {

@@ -104,6 +104,26 @@ vi.mock('../../sync/syncConstants', () => ({
   OUTBOX_STATUS: { PENDING: 'pending', PROCESSING: 'processing', FAILED: 'failed', SYNCED: 'synced' },
   SYNC_LIMITS: { MAX_PULL_LIMIT: 500 }
 }));
+vi.mock('../../auth/productInventoryAuthority', () => ({
+  PRODUCT_INVENTORY_DATA_AUTHORITY: { LOCAL: 'local', CLOUD: 'cloud', UNAVAILABLE: 'unavailable' },
+  resolveProductInventoryMutationAuthority: () => ({
+    dataAuthority: mocks.cloudEnabled ? 'cloud' : 'local'
+  }),
+  captureProductInventoryMutation: vi.fn(() => {
+    const actorHandle = mocks.captureProductActor();
+    return {
+      ...actorHandle,
+      actorType: actorHandle.actorType || 'admin', actorId: actorHandle.actorId || 'admin-test',
+      actorKey: actorHandle.actorKey || 'admin:admin-test', generation: actorHandle.generation || 1,
+      dataAuthorityMode: mocks.cloudEnabled ? 'cloud' : 'local',
+      dataAuthorityLicenseKey: 'license-key', cloudEligible: mocks.cloudEnabled,
+      assertCurrent: actorHandle.assertCurrent || mocks.assertProductActorCurrent
+    };
+  }),
+  assertProductInventoryMutationCurrent: vi.fn((handle) => handle?.assertCurrent?.()),
+  actorOriginFromHandle: vi.fn(() => ({ actorType: 'admin', actorId: 'admin-test', actorKey: 'admin:admin-test', actorGeneration: 1 })),
+  getProductInventoryMutationRequirements: vi.fn(() => ['products'])
+}));
 vi.mock('../productMapper', () => ({
   batchToCloudPayload: (value) => value,
   categoryToCloudPayload: (value) => value,
@@ -530,8 +550,7 @@ describe('productRepository directed catalog events', () => {
 
     await expect(productRepository.confirmLocalCategoryInCloud('category-legacy')).resolves.toMatchObject({
       success: false,
-      code: 'PRODUCT_CATEGORY_RECOVERY_CONTEXT_CHANGED',
-      message: expect.stringMatching(/sesión o negocio cambió/i)
+      code: 'ACTOR_PERMISSION_DENIED'
     });
 
     expect(mocks.assertTenantAccess).toHaveBeenCalledWith({ licenseKey: 'license-key' });
@@ -744,10 +763,13 @@ describe('productRepository directed catalog events', () => {
     expect(mocks.savePreparedProductLocal).not.toHaveBeenCalled();
   });
 
-  it('aplica la comprobación Cloud a Apparel histórico por perfil único sin rubroContext', async () => {
+  it('aplica la comprobación Cloud a Apparel histórico con evidencia de variantes y sin rubroContext', async () => {
     mocks.cloudEnabled = true;
-    mocks.businessTypes = ['apparel'];
-    mocks.getProductById.mockResolvedValueOnce({ id: 'legacy-apparel', name: 'Playera heredada' });
+    mocks.businessTypes = ['food_service'];
+    mocks.getProductSnapshotById.mockResolvedValueOnce({
+      id: 'legacy-apparel', name: 'Playera heredada', hasVariants: true,
+      activeBatches: [{ id: 'historic-variant', attributes: { talla: 'L', color: 'Negro' } }]
+    });
     mocks.getBatchById.mockResolvedValueOnce(null);
     mocks.pullCatalogSnapshot.mockImplementation(async () => snapshotPage({ batches: [{ id: 'existing-batch', sku: 'LEGACY-TAKEN' }] }));
 
@@ -897,6 +919,10 @@ describe('productRepository directed catalog events', () => {
       .toBeGreaterThan(mocks.pullCatalogSnapshot.mock.invocationCallOrder[0]);
     expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(expect.objectContaining({
       product: expect.objectContaining({ id: 'product-1', category_id: 'category-qa' })
+    }), expect.objectContaining({
+      protectLocalChanges: true,
+      acknowledgedMutationId: 'operation-id',
+      beforeWrite: expect.any(Function)
     }));
   });
 
@@ -1128,7 +1154,9 @@ describe('productRepository directed catalog events', () => {
     expect(result).toMatchObject({ success: false, code: 'VERSION_CONFLICT' });
     expect(mocks.upsertCategory).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: 7 }));
     expect(mocks.applyCloudCategory).toHaveBeenCalledOnce();
-    expect(mocks.applyCloudCategory).toHaveBeenCalledWith(serverCategory);
+    expect(mocks.applyCloudCategory).toHaveBeenCalledWith(serverCategory, {
+      beforeWrite: expect.any(Function)
+    });
     expect(mocks.applyCloudCatalog).not.toHaveBeenCalled();
   });
 

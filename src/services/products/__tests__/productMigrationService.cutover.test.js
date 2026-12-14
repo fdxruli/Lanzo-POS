@@ -9,6 +9,10 @@ const mocks = vi.hoisted(() => ({
   negotiateSnapshotProtocol: vi.fn(),
   runRecovery: vi.fn()
 }));
+const authorityMocks = vi.hoisted(() => ({
+  capture: vi.fn(),
+  assertCurrent: vi.fn()
+}));
 
 vi.mock('../../sync/syncMetaService', () => ({ syncMetaService: {
   getMeta: mocks.getMeta, setMeta: mocks.setMeta, advanceMeta: mocks.advanceMeta
@@ -24,6 +28,13 @@ vi.mock('../productCloudRepository', () => ({ productCloudRepository: {
   negotiateSnapshotProtocol: mocks.negotiateSnapshotProtocol
 } }));
 vi.mock('../productEvents', () => ({ notifyProductsChanged: vi.fn() }));
+vi.mock('../../auth/productInventoryAuthority', () => ({
+  captureProductInventoryMutation: authorityMocks.capture,
+  assertProductInventoryMutationCurrent: authorityMocks.assertCurrent
+}));
+vi.mock('../../../store/useAppStore', () => ({
+  useAppStore: { getState: () => ({ licenseDetails: { license_key: 'CUTOVER' } }) }
+}));
 
 import { buildProductsMigratedMetaKey, PRODUCT_CATALOG_LAST_SEQ_KEY } from '../productConstants';
 import { productMigrationService } from '../productMigrationService';
@@ -43,6 +54,11 @@ const consistentSnapshotPage = {
 describe('product migration FREE to PRO coordination', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    authorityMocks.capture.mockReturnValue({
+      dataAuthorityMode: 'cloud', dataAuthorityLicenseKey: licenseKey,
+      actorKey: 'admin:cutover', assertCurrent: vi.fn()
+    });
+    authorityMocks.assertCurrent.mockReturnValue(true);
     mocks.getMeta.mockResolvedValue(false);
     mocks.setMeta.mockResolvedValue(true);
     mocks.advanceMeta.mockResolvedValue(18);
@@ -117,7 +133,11 @@ describe('product migration FREE to PRO coordination', () => {
     await expect(productMigrationService.pullFullSnapshot({ licenseKey }))
       .rejects.toThrow('PRODUCT_CATALOG_LOCAL_PENDING');
     expect(mocks.runRecovery).not.toHaveBeenCalled();
-    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(expect.anything(), { protectLocalChanges: true });
+    expect(mocks.applyCloudCatalog).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      protectLocalChanges: true,
+      actorHandle: expect.objectContaining({ dataAuthorityMode: 'cloud' }),
+      beforeWrite: expect.any(Function)
+    }));
     expect(mocks.setMeta).not.toHaveBeenCalledWith(PRODUCT_CATALOG_LAST_SEQ_KEY, expect.anything(), expect.anything());
   });
 

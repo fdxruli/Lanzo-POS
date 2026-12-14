@@ -128,6 +128,36 @@ describe('syncOutboxService tenant isolation', () => {
     });
   });
 
+  it('lists only Cloud-confirmed local projections still awaiting reconciliation for the active tenant', async () => {
+    await database.table('sync_outbox').bulkPut([
+      {
+        ...row({ id: 'confirmed-category', licenseKey: 'TENANT-B', status: 'synced' }),
+        entityType: 'category', remoteConfirmed: true, localReconciliationPending: true,
+        result: { success: true, idempotency_key: 'confirmed-category' }
+      },
+      {
+        ...row({ id: 'confirmed-resolved', licenseKey: 'TENANT-B', status: 'synced' }),
+        entityType: 'product', remoteConfirmed: true, localReconciliationPending: false,
+        result: { success: true, idempotency_key: 'confirmed-resolved' }
+      },
+      {
+        ...row({ id: 'unconfirmed', licenseKey: 'TENANT-B', status: 'synced' }),
+        entityType: 'product', remoteConfirmed: false, localReconciliationPending: true
+      },
+      {
+        ...row({ id: 'foreign-confirmed', licenseKey: 'TENANT-A', status: 'synced' }),
+        entityType: 'product', remoteConfirmed: true, localReconciliationPending: true
+      }
+    ]);
+
+    await expect(syncOutboxService.listConfirmedLocalReconciliationOperations({ licenseKey: 'TENANT-B' }))
+      .resolves.toMatchObject([{ id: 'confirmed-category', status: 'synced', remoteConfirmed: true }]);
+    expect(assertLocalTenantSyncAccess).toHaveBeenCalledWith(
+      { license_key: 'TENANT-B' },
+      { reason: 'outbox_confirmed_projection_read' }
+    );
+  });
+
   it('refuses category recovery when a same-ID outbox operation has another tenant owner', async () => {
     await database.table('sync_outbox').bulkPut([
       { ...row({ id: 'foreign-category-op', licenseKey: 'TENANT-A' }), entityType: 'category', entityId: 'category-1' },

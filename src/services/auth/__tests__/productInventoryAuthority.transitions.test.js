@@ -43,6 +43,8 @@ vi.mock('../../db/tenantRuntimeRouter', () => ({
 
 import {
   PRODUCT_INVENTORY_AUTHORITY_MODES,
+  PRODUCT_INVENTORY_DATA_AUTHORITY,
+  assertProductInventoryMutationCurrent,
   actorOriginFromHandle,
   captureProductInventoryMutation,
   isLegacyLocalOwnerProductInventoryAuthority,
@@ -169,6 +171,30 @@ beforeEach(() => {
 });
 
 describe('FREE/local product and inventory authority transitions', () => {
+  it('requires a valid Cloud license and both effective product sync capabilities', () => {
+    expect(resolveProductInventoryMutationAuthority()).toMatchObject({
+      dataAuthority: PRODUCT_INVENTORY_DATA_AUTHORITY.CLOUD,
+      cloudEligible: true
+    });
+
+    for (const licenseDetails of [
+      proLicense({ features: { cloud_pos_sync: true, cloud_products_sync: false, staff_roles: true } }),
+      proLicense({ license_key: null }),
+      proLicense({ valid: false })
+    ]) {
+      setStore(licenseDetails);
+      expect(resolveProductInventoryMutationAuthority().dataAuthority)
+        .toBe(PRODUCT_INVENTORY_DATA_AUTHORITY.UNAVAILABLE);
+    }
+  });
+
+  it('invalidates a Cloud authority snapshot when the effective capability is removed', () => {
+    const handle = captureProductInventoryMutation({ products: true });
+    setStore(proLicense({ features: { cloud_pos_sync: true, cloud_products_sync: false, staff_roles: true } }));
+    expect(() => assertProductInventoryMutationCurrent(handle, { products: true }))
+      .toThrowError(expect.objectContaining({ code: 'ACTOR_CONTEXT_STALE' }));
+  });
+
   it('allows explicit FREE local catalog/inventory while ActorRuntime stays LOCKED without creating a fake actor', () => {
     setStore(freeLicense());
     installLockedActor();

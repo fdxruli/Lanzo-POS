@@ -172,9 +172,13 @@ export const addInventoryEntry = async ({
 
   if (!productId) throw domainError('PRODUCT_NOT_FOUND');
   const actorHandle = captureProductInventoryMutation({ inventory: true });
-  const localOnly = isLegacyLocalOwnerProductInventoryAuthority(actorHandle);
+  const localOnly = actorHandle.dataAuthorityMode === 'local';
+  if (resolvedLicenseKey !== actorHandle.dataAuthorityLicenseKey) {
+    throw domainError('INVENTORY_ENTRY_TENANT_MISMATCH');
+  }
   assertInventoryMutationCurrent(actorHandle);
   if (!db.isOpen()) await db.open();
+  assertInventoryMutationCurrent(actorHandle);
 
   let notifyLocalProjection = false;
   const committedResult = await db.transaction('rw', [
@@ -381,6 +385,9 @@ export const addInventoryEntry = async ({
       previousStock = asNumber(product.stock, 0);
       newStock = projected.stock;
       batchResult = { id: updatedBatch.id, previousStock: previousBatchStock, newStock: updatedBatch.stock };
+      // For Cloud confirmations keep the submitted batch identity (including null
+      // for a server-created lot) immutable; reconciliation adopts the receipt's
+      // canonical batch id only after both Cloud projections are applied.
       if (!cloudConfirmation) entry.batchId = updatedBatch.id;
     } else {
       const updatedProduct = { ...product, stock: newStock, updatedAt: timestamp };
@@ -425,7 +432,8 @@ export const addInventoryEntry = async ({
       laboratoryIdSnapshot: laboratoryId,
       laboratoryNameSnapshot,
       laboratorySnapshotSource,
-      originActor: localOnly ? null : actorOriginFromHandle(actorHandle),
+      originActor: isLegacyLocalOwnerProductInventoryAuthority(actorHandle)
+        ? null : actorOriginFromHandle(actorHandle),
       requestHash,
       synced: localOnly,
       syncedAt: localOnly ? timestamp : null,
@@ -540,13 +548,35 @@ export const markCloudPharmacyReceiptRejected = async (operationId, code) => {
   });
 };
 
-export const markInventoryEntrySynced = async (operationId, response = null) => {
+export const markInventoryEntrySynced = async (operationId, response = null, { beforeWrite = null } = {}) => {
   if (!operationId || !db.isOpen()) return;
   const eventId = `inventory-entry:${operationId}`;
+  if (typeof beforeWrite === 'function') await beforeWrite();
   await db.table(STORES.INVENTORY_EVENTS).update(eventId, {
     synced: true, syncedAt: nowIso(), cloudResult: response,
     ...(response?.receipt_outcome === 'rejected' ? { rejectionCode: 'PHARMACY_LEGACY_RECEIPT_REJECTED' } : {})
   });
+  if (typeof beforeWrite === 'function') await beforeWrite();
+};
+
+export const markInventoryEntryCloudConfirmedPending = async (operationId, response = null, { beforeWrite = null } = {}) => {
+  if (!operationId || response?.success !== true || response?.idempotency_key !== operationId || !db.isOpen()) return false;
+  const eventId = `inventory-entry:${operationId}`;
+  const table = db.table(STORES.INVENTORY_EVENTS);
+  if (typeof beforeWrite === 'function') await beforeWrite();
+  const current = await table.get(eventId);
+  if (typeof beforeWrite === 'function') await beforeWrite();
+  if (!current || current.operationId !== operationId || current.syncDisposition !== 'cloud_authoritative') return false;
+  await table.update(eventId, {
+    synced: false,
+    syncedAt: null,
+    cloudResult: response,
+    cloudConfirmed: true,
+    localReconciliationPending: true,
+    reconciliationUpdatedAt: nowIso()
+  });
+  if (typeof beforeWrite === 'function') await beforeWrite();
+  return true;
 };
 
 export const inventoryEntryErrors = Object.freeze({

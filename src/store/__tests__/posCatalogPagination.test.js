@@ -27,6 +27,12 @@ vi.mock('../../services/db/databaseRecoveryState', () => ({
 vi.mock('../../services/Logger', () => ({
   default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }));
+vi.mock('../../services/db/tenantRuntimeRouter', () => ({
+  getTenantRuntimeReadiness: () => ({
+    ready: true,
+    runtime: { opaqueId: 'tenant-pos-pagination-test', databaseName: 'LanzoDB_pos-pagination-test', generation: 1 }
+  })
+}));
 vi.mock('../../services/products/productMenuEligibility', () => ({
   CAT_DYNAMIC_EXPIRED: '__expired__',
   CAT_DYNAMIC_OUT_OF_STOCK: '__out__',

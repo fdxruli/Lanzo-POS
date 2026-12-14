@@ -17,7 +17,8 @@ const mocks = vi.hoisted(() => ({
   assertOperationActorCurrent: vi.fn(),
   assertContextCurrent: vi.fn(),
   upsertCategory: vi.fn(),
-  applyCloudCategory: vi.fn()
+  applyCloudCategory: vi.fn(),
+  reconcileConfirmedOutboxProjection: vi.fn()
 }));
 
 vi.mock('../../auth/actorRuntimeController', () => ({
@@ -45,6 +46,9 @@ vi.mock('../../sync/syncOutboxService', () => ({
     markSynced: mocks.markSynced
   }
 }));
+vi.mock('../productConfirmedProjectionReconciliation', () => ({ productConfirmedProjectionReconciliation: {
+  reconcileConfirmedOutboxProjection: mocks.reconcileConfirmedOutboxProjection
+} }));
 vi.mock('../../auth/productInventoryAuthority', () => ({
   assertProductInventoryOperationActorCurrent: mocks.assertOperationActorCurrent
 }));
@@ -74,6 +78,7 @@ beforeEach(() => {
     if (beforeWrite) await beforeWrite();
     return category;
   });
+  mocks.reconcileConfirmedOutboxProjection.mockResolvedValue({ status: 'resolved', projectionStatus: 'applied' });
 });
 
 const ensureCategory = (args) => ensureCloudProductCategory({
@@ -95,7 +100,84 @@ describe('product category Cloud gate', () => {
     expect(mocks.pullCatalogSnapshot).toHaveBeenCalledWith(expect.objectContaining({
       licenseKey: 'qa-license', snapshotReferenceChangeSeq: null, pageCursor: null, limit: 500
     }));
-    expect(mocks.getCategoryById).not.toHaveBeenCalled();
+    expect(mocks.getCategoryById).toHaveBeenCalledWith('cat-qa');
+  });
+
+  it('reconciles a Cloud-confirmed category from its current projection without replaying the mutation', async () => {
+    const category = { id: 'cat-reconcile', is_active: true, name: 'Cloud category', server_version: 4 };
+    const operation = {
+      id: 'category-reconcile-op', idempotencyKey: 'category-reconcile-key', licenseKey: 'qa-license',
+      entityType: 'category', operation: 'upsert', entityId: category.id, status: 'synced',
+      remoteConfirmed: true, localReconciliationPending: true,
+      result: { success: true, idempotency_key: 'category-reconcile-key', category: { id: category.id, server_version: 3 } }
+    };
+    mocks.pullCatalogSnapshot.mockResolvedValueOnce({ ...snapshotPage(), categories: [category] });
+    mocks.getCategoryById.mockResolvedValueOnce({
+      id: category.id, name: 'Local pending category', syncStatus: 'pending',
+      pendingOperationId: operation.id, localMutationId: operation.idempotencyKey
+    });
+    mocks.getOperation.mockResolvedValueOnce(operation);
+
+    await expect(ensureCategory({ licenseKey: 'qa-license', categoryId: category.id }))
+      .resolves.toEqual({ success: true, category });
+
+    expect(mocks.reconcileConfirmedOutboxProjection).toHaveBeenCalledWith(expect.objectContaining({
+      licenseKey: 'qa-license', operation, cloudCatalog: { categories: [category] }
+    }));
+    expect(mocks.upsertCategory).not.toHaveBeenCalled();
+    expect(mocks.applyCloudCategory).not.toHaveBeenCalled();
+    expect(mocks.markSynced).not.toHaveBeenCalled();
+  });
+
+  it('does not return a remote category as applied when local reconciliation remains pending', async () => {
+    const category = { id: 'cat-reconcile-pending', is_active: true, name: 'Cloud category', server_version: 4 };
+    const operation = {
+      id: 'category-reconcile-pending-op', idempotencyKey: 'category-reconcile-pending-key',
+      licenseKey: 'qa-license', entityType: 'category', operation: 'upsert',
+      entityId: category.id, status: 'synced', remoteConfirmed: true, localReconciliationPending: true,
+      result: {
+        success: true, idempotency_key: 'category-reconcile-pending-key',
+        category: { id: category.id, server_version: 3 }
+      }
+    };
+    mocks.pullCatalogSnapshot.mockResolvedValueOnce({ ...snapshotPage(), categories: [category] });
+    mocks.getCategoryById.mockResolvedValueOnce({
+      id: category.id, name: 'Local pending category', syncStatus: 'pending',
+      pendingOperationId: operation.id, localMutationId: operation.idempotencyKey
+    });
+    mocks.getOperation.mockResolvedValueOnce(operation);
+    mocks.reconcileConfirmedOutboxProjection.mockResolvedValueOnce({
+      status: 'pending', reason: 'newer_local_operation'
+    });
+
+    await expect(ensureCategory({ licenseKey: 'qa-license', categoryId: category.id }))
+      .rejects.toMatchObject({
+        code: 'PRODUCT_CATEGORY_PROJECTION_RECONCILIATION_PENDING', cloudConfirmed: true
+      });
+    expect(mocks.upsertCategory).not.toHaveBeenCalled();
+    expect(mocks.markSynced).not.toHaveBeenCalled();
+  });
+
+  it('keeps a category protected when its stored confirmation receipt cannot be verified', async () => {
+    const category = { id: 'cat-unverified', is_active: true, name: 'Cloud category', server_version: 4 };
+    mocks.pullCatalogSnapshot.mockResolvedValueOnce({ ...snapshotPage(), categories: [category] });
+    mocks.getCategoryById.mockResolvedValueOnce({
+      id: category.id, name: 'Local pending category', syncStatus: 'pending',
+      pendingOperationId: 'category-unverified-op', localMutationId: 'category-unverified-key'
+    });
+    mocks.getOperation.mockResolvedValueOnce({
+      id: 'category-unverified-op', idempotencyKey: 'category-unverified-key', licenseKey: 'qa-license',
+      entityType: 'category', operation: 'upsert', entityId: category.id, status: 'synced',
+      remoteConfirmed: true, localReconciliationPending: true,
+      result: { success: true, category: { id: category.id } }
+    });
+
+    await expect(ensureCategory({ licenseKey: 'qa-license', categoryId: category.id }))
+      .rejects.toMatchObject({ code: 'PRODUCT_CATEGORY_RECEIPT_UNVERIFIED' });
+
+    expect(mocks.reconcileConfirmedOutboxProjection).not.toHaveBeenCalled();
+    expect(mocks.upsertCategory).not.toHaveBeenCalled();
+    expect(mocks.applyCloudCategory).not.toHaveBeenCalled();
   });
 
   it('confirms an exact pending category operation for the same tenant before product save', async () => {
@@ -128,11 +210,22 @@ describe('product category Cloud gate', () => {
     }));
     expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
       { id: 'cat-qa', is_active: true },
-      expect.objectContaining({ beforeWrite: expect.any(Function) })
+      expect.objectContaining({
+        beforeWrite: expect.any(Function), acknowledgedMutationId: 'category-operation',
+        protectLocalChanges: true
+      })
     );
-    expect(mocks.markSynced).toHaveBeenCalledWith('category-operation', expect.objectContaining({ success: true }), {
-      licenseKey: 'qa-license'
-    });
+    expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'cat-qa' }),
+      expect.objectContaining({
+        acknowledgedOutbox: expect.objectContaining({
+          id: 'category-operation', idempotencyKey: 'category-operation',
+          licenseKey: 'qa-license', entityType: 'category', entityId: 'cat-qa',
+          result: expect.objectContaining({ success: true })
+        })
+      })
+    );
+    expect(mocks.markSynced).not.toHaveBeenCalled();
     expect(mocks.assertContextCurrent).toHaveBeenCalled();
   });
 
@@ -254,7 +347,10 @@ describe('product category Cloud gate', () => {
     }));
     expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'cat-legacy' }),
-      expect.objectContaining({ beforeWrite: expect.any(Function) })
+      expect.objectContaining({
+        beforeWrite: expect.any(Function), protectLocalChanges: true,
+        recoveryCategory: localCategory
+      })
     );
     expect(mocks.assertContextCurrent).toHaveBeenCalled();
   });
@@ -498,7 +594,10 @@ describe('product category Cloud gate', () => {
     expect(mocks.pullCatalogSnapshot).toHaveBeenCalledTimes(2);
     expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'cat-timeout' }),
-      expect.objectContaining({ beforeWrite: expect.any(Function) })
+      expect.objectContaining({
+        beforeWrite: expect.any(Function), protectLocalChanges: true,
+        recoveryCategory: localCategory
+      })
     );
   });
 
@@ -533,7 +632,10 @@ describe('product category Cloud gate', () => {
     ]);
     expect(mocks.applyCloudCategory).toHaveBeenCalledWith(
       expect.objectContaining({ id: localCategory.id }),
-      expect.objectContaining({ beforeWrite: expect.any(Function) })
+      expect.objectContaining({
+        beforeWrite: expect.any(Function), protectLocalChanges: true,
+        recoveryCategory: localCategory
+      })
     );
   });
 

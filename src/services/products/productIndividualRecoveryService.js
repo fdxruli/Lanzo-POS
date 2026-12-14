@@ -32,12 +32,14 @@ import {
   fingerprint,
   hasExplicitTenantMismatch,
   isLocalWithoutCloudHistory,
+  productPayloadForRecoveryComparison,
   stableStringify
 } from './productRecoveryIdentity';
 import { isBatchArchived } from './batchStatus';
 import { PRODUCT_SYNC_STATUS } from './productConstants';
 import { notifyProductsChanged } from './productEvents';
 import { runWithProductCatalogRecoveryLock } from './productCatalogRecoveryLock';
+import { STORES } from '../db/dexie';
 
 export { buildIndividualRecoveryIdempotencyKey } from './productRecoveryIdentity';
 
@@ -147,7 +149,7 @@ const localProjectionIssue = (product, submittedBatches) => {
 
 const checkProductPayload = (local, cloud) => {
   if (!local || !cloud) return false;
-  const expected = productToCloudPayload(local);
+  const expected = productPayloadForRecoveryComparison(local);
   const sameJsonValue = (left, right) => stableStringify(left ?? null) === stableStringify(right ?? null);
   return cloudProductId(cloud) === String(expected.id)
     && textEqual(categoryOfCloudProduct(cloud), expected.category_id)
@@ -1620,10 +1622,21 @@ export const createProductIndividualRecoveryService = (overrides = {}) => {
               localAfter = concurrentReconciliation.local;
               locallyReconciled = true;
             } else {
+              const assertCurrent = () => assertReconciliationContextCurrent(deps, {
+                licenseKey: context.licenseKey,
+                actorSessionId: context.actorSessionId,
+                actorHandle,
+                requirements
+              });
               applied = await deps.localRepository.applyCloudCatalog({
                 categories: categoryCheck.category ? [categoryCheck.category] : [],
                 product: cloudCheck.product,
                 batches: cloudCheck.batches
+              }, {
+                recovery: { store: STORES.MENU, record: before.local.product, batches: before.local.localBatches },
+                protectLocalChanges: true,
+                actorHandle,
+                beforeWrite: assertCurrent
               });
               if (applied?.rejected?.length || applied?.deferredInventory
                 || applied?.products !== 1 || applied?.batches !== initialBatches.length

@@ -112,7 +112,7 @@ export default function BatchTable({
 }) {
   const pharmacy = getPharmacyClassification(product);
   const pharmacyMedicine = pharmacy.recorded && pharmacy.kind === 'medicine';
-  const stockUnit = getBatchStockInputProps(product, resolveBatchRubroGroup(product?.rubroContext), features).unit;
+  const stockUnit = getBatchStockInputProps(product, resolveBatchRubroGroup(product), features).unit;
   const showExpiry = Boolean(features.hasLots || features.hasExpiry || pharmacyMedicine);
   const isCommercialVariant = isCommercialVariantProduct({
     ...product,

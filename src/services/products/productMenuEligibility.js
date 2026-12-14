@@ -40,7 +40,7 @@ const getExpirationMode = (product) => (
   product?.expirationMode || product?.expiration_mode || 'NONE'
 );
 
-const productUsesBatchManagement = (product) => (
+export const productUsesBatchManagement = (product) => (
   product?.batchManagement?.enabled === true
   || product?.batch_management?.enabled === true
   || String(product?.batch_management?.enabled || '').toLowerCase() === 'true'
@@ -50,7 +50,7 @@ const hasExpirationBlockingMode = (product) => (
   ['STRICT', 'SHELF_LIFE'].includes(getExpirationMode(product))
 );
 
-const getDirectExpiryValue = (product) => (
+export const getDirectExpiryValue = (product) => (
   product?.expiryDate
   || product?.expiry_date
   || product?.alertTargetDate
@@ -92,15 +92,13 @@ export const getPosMenuExpirationState = (product, batches = [], now = new Date(
 
   if (!product || isRecipeBasedProduct(product)) return defaultState;
 
-  if (hasDirectExpiredDate(product, now)) {
-    return {
-      ...defaultState,
-      expired: true,
-      reason: 'direct_expiry_expired'
-    };
+  // A product-level legacy date remains authoritative when inventory is not
+  // lot-managed. Once lots are enabled, their dated stock is the sale source.
+  if (!productUsesBatchManagement(product)) {
+    return hasDirectExpiredDate(product, now)
+      ? { ...defaultState, expired: true, reason: 'direct_expiry_expired' }
+      : defaultState;
   }
-
-  if (!productUsesBatchManagement(product)) return defaultState;
 
   const expirationMode = getExpirationMode(product);
   const parentHasStock = getAvailableStock(product) > 0;
@@ -165,14 +163,20 @@ export const isExpiredForPosMenu = (product, batches = [], now = new Date()) => 
 
 const loadBatchesByProductId = async ({ db, STORES, productIds = [] }) => {
   const batchesByProductId = new Map();
+  const uniqueProductIds = [...new Set(productIds.filter(Boolean))];
+  uniqueProductIds.forEach((productId) => batchesByProductId.set(productId, []));
+  if (uniqueProductIds.length === 0) return batchesByProductId;
 
-  await Promise.all(productIds.map(async (productId) => {
-    const batches = await db.table(STORES.PRODUCT_BATCHES)
-      .where('productId')
-      .equals(productId)
-      .toArray();
-    batchesByProductId.set(productId, batches || []);
-  }));
+  // One indexed multi-key read replaces one IndexedDB query per product.
+  const batches = await db.table(STORES.PRODUCT_BATCHES)
+    .where('productId')
+    .anyOf(uniqueProductIds)
+    .toArray();
+  for (const batch of batches || []) {
+    const productId = batch?.productId ?? batch?.product_id;
+    const grouped = batchesByProductId.get(productId);
+    if (grouped) grouped.push(batch);
+  }
 
   return batchesByProductId;
 };

@@ -185,7 +185,7 @@ describe('inventoryEntryService FREE/local authority', () => {
     expect((await stockAtNotification).stock).toBe(1);
   });
 
-  it.each([true, false])('refreshes the real ticker after actor-bound Free receipts (batches=%s)', async (batched) => {
+  it.each([true, false])('refreshes the real ticker after actor-bound Local receipts (batches=%s)', async (batched) => {
     mocks.state.licenseDetails = {
       ...freeLicense(),
       admin_identity_required: true,
@@ -227,7 +227,7 @@ describe('inventoryEntryService FREE/local authority', () => {
         } : {})
       });
       const first = await receive('modern-free-one', 1);
-      expect(first).toMatchObject({ success: true, pending: true, newStock: 1 });
+      expect(first).toMatchObject({ success: true, pending: false, newStock: 1 });
       expect(mocks.actorCapture).toHaveBeenCalled();
       expect(onInventoryEvent).toHaveBeenCalledTimes(1);
       expect(tickerAlert(await pendingRefresh))
@@ -247,9 +247,9 @@ describe('inventoryEntryService FREE/local authority', () => {
       expect((await receive('modern-free-four', 1, first.batch?.id)).duplicate).toBe(true);
       expect(onInventoryEvent).toHaveBeenCalledTimes(3);
       expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(3);
-      expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(3);
+      expect(await db.table(POS_SYNC_STORES.OUTBOX).count()).toBe(0);
       expect((await db.table(STORES.INVENTORY_EVENTS).get('inventory-entry:modern-free-one')).syncDisposition)
-        .toBe('actor_bound');
+        .toBe('local_only');
       expect((await db.table(STORES.MENU).get(product.id)).stock).toBe(4);
     } finally {
       window.removeEventListener(TICKER_INVENTORY_ALERT_EVENT, onInventoryEvent);

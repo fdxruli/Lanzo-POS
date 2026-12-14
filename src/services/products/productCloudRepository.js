@@ -2,7 +2,12 @@ import { supabaseClient } from '../supabase';
 import { invalidateCloudCacheAfterCatalogMutation } from '../cloud';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
-import { assertProductInventoryMutationCurrent, captureProductInventoryMutation, hasInitialProductStock } from '../auth/productInventoryAuthority';
+import {
+  assertProductInventoryMutationCurrent,
+  captureProductInventoryMutation,
+  hasInitialProductStock,
+  PRODUCT_INVENTORY_DATA_AUTHORITY
+} from '../auth/productInventoryAuthority';
 import { classifyActorAuthorityError } from '../auth/actorAuthorityErrors';
 import { SYNC_LIMITS } from '../sync/syncConstants';
 import {
@@ -63,6 +68,17 @@ const callRpc = async (name, args) => {
   return parseRpcPayload(data);
 };
 
+const assertCloudMutationAuthority = (handle, licenseKey, requirements) => {
+  if (handle?.dataAuthorityMode !== PRODUCT_INVENTORY_DATA_AUTHORITY.CLOUD
+    || !licenseKey
+    || handle.dataAuthorityLicenseKey !== licenseKey) {
+    const error = new Error('La mutación Cloud no corresponde a la autoridad y licencia capturadas.');
+    error.code = 'PRODUCT_CLOUD_AUTHORITY_REQUIRED';
+    throw error;
+  }
+  assertProductInventoryMutationCurrent(handle, requirements);
+};
+
 // IMPORTANTE: las mutaciones/migraciones de catálogo son críticas y NO deben pasar por CloudRequestManager.
 const getMutationRequirementsForRpc = (rpcName, args = {}) => {
   if (rpcName === 'pos_upsert_category' || rpcName === 'pos_delete_category' || rpcName === 'pos_toggle_product_status'
@@ -92,10 +108,15 @@ const getMutationRequirementsForRpc = (rpcName, args = {}) => {
 const callCatalogMutationRpc = async (rpcName, licenseKey, args, actorHandle = null, requirementsOverride = null, options = {}) => {
   const requirements = { ...getMutationRequirementsForRpc(rpcName, args), ...(requirementsOverride || {}) };
   const handle = actorHandle || captureProductInventoryMutation(requirements);
-  assertProductInventoryMutationCurrent(handle, requirements);
+  if (args?.p_license_key !== licenseKey) {
+    const error = new Error('El payload Cloud no corresponde a la licencia de la autoridad capturada.');
+    error.code = 'PRODUCT_CLOUD_LICENSE_CONTEXT_MISMATCH';
+    throw error;
+  }
+  assertCloudMutationAuthority(handle, licenseKey, requirements);
   const response = await callRpc(rpcName, args);
   try {
-    assertProductInventoryMutationCurrent(handle, requirements);
+    assertCloudMutationAuthority(handle, licenseKey, requirements);
   } catch (error) {
     // The RPC has already returned a receipt. Preserve it only when its
     // idempotency identity matches the request; callers must not resubmit it.
@@ -104,14 +125,14 @@ const callCatalogMutationRpc = async (rpcName, licenseKey, args, actorHandle = n
       && response?.success === true
       && args.p_idempotency_key
       && response.idempotency_key === args.p_idempotency_key
-      && authority) {
+    ) {
       invalidateCloudCacheAfterCatalogMutation(licenseKey);
       return {
         ...response,
         clientLocalReconciliationPending: true,
         clientIdempotencyKey: args.p_idempotency_key,
-        clientAuthorityErrorCode: authority.code,
-        clientAuthorityErrorKind: authority.kind
+        clientAuthorityErrorCode: authority?.code || error?.code || 'PRODUCT_CLOUD_AUTHORITY_CHANGED',
+        clientAuthorityErrorKind: authority?.kind || 'authority_changed'
       };
     }
     throw error;
@@ -208,15 +229,15 @@ export const productCloudRepository = {
     });
   },
 
-  async recoverLocalProductGroup({ licenseKey, product, batches, idempotencyKey }) {
+  async recoverLocalProductGroup({ licenseKey, product, batches, idempotencyKey, actorHandle = null }) {
     return callCatalogMutationRpc('pos_recover_local_product_group_v1', licenseKey, {
       ...(await buildBaseRpcArgs(licenseKey)),
       p_product: product,
       p_batches: batches,
       p_idempotency_key: idempotencyKey
-    }, null, {
+    }, actorHandle, {
       products: true,
-      inventory: !product.server_version && (batches.length > 0 || hasInitialProductStock(product))
+      inventory: batches.length > 0 || hasInitialProductStock(product)
     });
   },
 
@@ -290,7 +311,7 @@ export const productCloudRepository = {
       p_entry_kind: entry.entryKind || 'restock',
       p_metadata: entry.metadata || {},
       p_idempotency_key: idempotencyKey
-    }, actorHandle);
+    }, actorHandle, null, { preserveConfirmedProductResponse: true });
   },
 
   async pullCatalogSnapshot({

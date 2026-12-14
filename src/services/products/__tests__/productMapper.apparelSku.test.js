@@ -23,7 +23,9 @@ describe('Apparel variant SKU cloud mapping', () => {
       sku_key: 'playera-l-azul-qa',
       attributes: { talla: 'L', color: 'Azul' }
     });
-    expect(cloudBatchToLocal({ ...payload, server_version: 3 })).toMatchObject({
+    expect(cloudBatchToLocal({
+      ...payload, license_id: 'tenant-apparel', deleted_at: null, server_version: 3
+    })).toMatchObject({
       id: 'apparel-batch-l-blue',
       productId: 'apparel-product',
       sku: 'PLAYERA-L-AZUL-QA',
@@ -41,7 +43,7 @@ describe('Apparel variant SKU cloud mapping', () => {
     expect(cloudBatchToLocal(payload).expiryDate).toBe('2026-11-18T00:00:00.000Z');
   });
 
-  it('carries the Apparel discriminator through Cloud metadata without adding it to other rubros', () => {
+  it('carries the persisted discriminator for every canonical rubro through Cloud metadata', () => {
     const apparelPayload = productToCloudPayload({
       id: 'apparel-product',
       name: 'Playera QA SKU',
@@ -55,21 +57,34 @@ describe('Apparel variant SKU cloud mapping', () => {
       name: 'Tornillo',
       rubroContext: 'hardware'
     });
-    expect(hardwarePayload.metadata).not.toHaveProperty('rubro_context');
-    expect(cloudProductToLocal(hardwarePayload).rubroContext).toBeUndefined();
+    expect(hardwarePayload.metadata.rubro_context).toBe('hardware');
+    expect(cloudProductToLocal(hardwarePayload).rubroContext).toBe('hardware');
 
     expect(cloudProductToLocal({
       id: 'historic-apparel-product',
       metadata: { rubroContext: 'Ropa' }
     }).rubroContext).toBe('apparel');
+
+    for (const rubro of [
+      'abarrotes', 'farmacia', 'food_service', 'hardware', 'apparel', 'verduleria/fruteria', 'otro'
+    ]) {
+      const roundTrip = cloudProductToLocal(productToCloudPayload({
+        id: `rubro-${rubro}`, name: 'Producto de prueba', rubroContext: rubro
+      }));
+      expect(roundTrip.rubroContext).toBe(rubro);
+    }
+    expect(productToCloudPayload({ id: 'unknown-rubro', rubroContext: 'rubro-ajeno' }).metadata)
+      .not.toHaveProperty('rubro_context');
   });
 
-  it('resolves historical context from persisted metadata or a single-rubro business profile only', () => {
+  it('resolves historical context from persisted metadata or local variant evidence only', () => {
     expect(resolveProductRubroContext({ metadata: { rubroContext: 'ropa' } }, ['food_service']))
       .toBe('apparel');
-    expect(resolveProductRubroContext({}, ['apparel'])).toBe('apparel');
+    expect(resolveProductRubroContext({}, ['apparel'])).toBeNull();
     expect(resolveProductRubroContext({ attributes: { talla: 'M', color: 'Negro' } }, ['food_service']))
-      .toBe('food_service');
+      .toBeNull();
+    expect(resolveProductRubroContext({ hasVariants: true, quickVariants: [{ talla: 'M' }] }, ['food_service']))
+      .toBe('apparel');
     expect(resolveProductRubroContext({}, ['apparel', 'food_service'])).toBeNull();
   });
 });

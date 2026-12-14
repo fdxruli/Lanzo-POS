@@ -3,10 +3,11 @@ import { PackagePlus } from 'lucide-react';
 import ScannerModal from '../../scanner/ScannerModal';
 import RecipeBuilderModal from '../RecipeBuilderModal';
 import WholesaleManagerModal from '../WholesaleManagerModal';
-import { CANONICAL_BUSINESS_TYPES, normalizeBusinessType, normalizeBusinessTypes } from '../../../utils/businessType';
+import { CANONICAL_BUSINESS_TYPES, resolveBusinessType, resolveBusinessTypes } from '../../../utils/businessType';
 import { useFeatureConfig } from '../../../hooks/useFeatureConfig';
 import { usePhysicalBarcodeScanner } from '../../../hooks/scanner/usePhysicalBarcodeScanner';
 import { getProductRubroConfig, normalizeProductRubro } from './config/productRubroConfig';
+import { UNKNOWN_PRODUCT_RUBRO } from '../../../services/products/productDomainPolicy';
 import { useProductFormV2 } from './hooks/useProductFormV2';
 import ProductCoreFields from './components/ProductCoreFields';
 import ProductTypeSelector from './components/ProductTypeSelector';
@@ -71,15 +72,28 @@ const SHARED_DRAFT_FIELDS = [
   'imageUploadSource', 'imageRemoved', 'cost', 'price', 'margin'
 ];
 
-const readKnownRubro = (value) => (
-  typeof value === 'string' && value.trim() ? normalizeBusinessType(value, null) : null
+const getPersistedProductRubro = (product = {}) => (
+  product.rubroContext
+  ?? product.rubro_context
+  ?? product.metadata?.rubro_context
+  ?? product.metadata?.rubroContext
 );
+
+const readKnownRubro = (value) => {
+  const resolution = resolveBusinessType(value);
+  return resolution.status === 'known' || resolution.status === 'explicit_other'
+    ? resolution.value : null;
+};
+
+const resolveRubroOptions = (value) => resolveBusinessTypes(value)
+  .filter(({ status }) => status === 'known' || status === 'explicit_other')
+  .map(({ value: rubro }) => rubro);
 
 const resolveDraftValues = ({ draft, activeRubro, rubros, productToEdit }) => {
   if (!draft || typeof draft !== 'object') return null;
 
   const draftRubro = readKnownRubro(draft.rubroContext);
-  const productRubro = readKnownRubro(productToEdit?.rubroContext);
+  const productRubro = readKnownRubro(getPersistedProductRubro(productToEdit));
   const contextIsCompatible = productToEdit?.id
     ? (!productRubro || productRubro === activeRubro)
     : rubros.includes(draftRubro);
@@ -100,19 +114,27 @@ export default function ProductFormV2({
   onOpenBatches, onOpenExisting
 }) {
   const rubros = useMemo(
-    () => normalizeBusinessTypes(businessTypes || activeRubroContext || productToEdit?.rubroContext),
-    [activeRubroContext, businessTypes, productToEdit?.rubroContext]
+    () => resolveRubroOptions(
+      Array.isArray(businessTypes) && businessTypes.length
+        ? businessTypes : (activeRubroContext ?? getPersistedProductRubro(productToEdit))
+    ),
+    [activeRubroContext, businessTypes, productToEdit]
   );
   const [activeRubro, setActiveRubro] = useState(() => {
-    const productRubro = readKnownRubro(productToEdit?.rubroContext);
-    if (productToEdit?.id && productRubro) return productRubro;
+    const persistedRubro = getPersistedProductRubro(productToEdit);
+    const productRubro = readKnownRubro(persistedRubro);
+    if (productToEdit?.id) {
+      if (productRubro) return productRubro;
+      if (String(persistedRubro ?? '').trim()) return null;
+      return readKnownRubro(activeRubroContext);
+    }
 
     const draftRubro = readKnownRubro(initialDraftValues?.rubroContext);
     if (!productToEdit?.id && draftRubro && rubros.includes(draftRubro)) return draftRubro;
 
     const requestedRubro = readKnownRubro(activeRubroContext);
     if (requestedRubro && rubros.includes(requestedRubro)) return requestedRubro;
-    return rubros[0] || CANONICAL_BUSINESS_TYPES.OTRO;
+    return rubros[0] || null;
   });
   const formDraftValues = useMemo(() => resolveDraftValues({
     draft: initialDraftValues,
@@ -120,8 +142,8 @@ export default function ProductFormV2({
     rubros,
     productToEdit
   }), [activeRubro, initialDraftValues, productToEdit, rubros]);
-  const storeFeatures = useFeatureConfig(activeRubro);
-  const features = suppliedFeatures || storeFeatures;
+  const storeFeatures = useFeatureConfig(activeRubro || UNKNOWN_PRODUCT_RUBRO);
+  const features = activeRubro ? (suppliedFeatures || storeFeatures) : storeFeatures;
   const form = useProductFormV2({ activeRubro, capabilities: features, productToEdit, initialDraftValues: formDraftValues, onSave });
   const [openAccordions, setOpenAccordions] = useState(() => new Set());
   const [focusRequest, setFocusRequest] = useState(0);
@@ -134,6 +156,7 @@ export default function ProductFormV2({
   const config = getProductRubroConfig(activeRubro);
   const RubroFields = RUBRO_FIELDS[activeRubro] || GeneralProductFields;
   const isEditing = Boolean(productToEdit?.id);
+  const hasUnresolvedProductRubro = !activeRubro;
   const isPharmacy = activeRubro === CANONICAL_BUSINESS_TYPES.FARMACIA;
   const isPharmacyMedicine = isPharmacy && form.values.pharmacyKind === 'medicine';
   const editingPharmacyClassification = isEditing ? getPharmacyClassification(productToEdit) : null;
@@ -266,6 +289,12 @@ export default function ProductFormV2({
       </div>
     </header>
 
+    {hasUnresolvedProductRubro && <p className="product-form-v2__legacy-notice" role="status">
+      {isEditing
+        ? 'El rubro histórico de este producto no está identificado. Los datos de inventario, lotes, recetas, variantes y farmacia se conservarán para revisión.'
+        : 'El rubro del negocio no está identificado. Selecciona y acredita un rubro antes de crear productos.'}
+    </p>}
+
     {isEditing && productToEdit?.isActive === false && isPharmacy && <p className="product-form-v2__legacy-notice" role="status">
       {editingPharmacyClassification?.kind === 'medicine'
         && editingPharmacyClassification.status === 'confirmed'
@@ -321,6 +350,7 @@ export default function ProductFormV2({
     </ProductFormAccordion>}
 
     <ProductInventoryFields values={form.values} errors={form.errors.fieldErrors} isEditing={isEditing}
+      disabled={hasUnresolvedProductRubro}
       isPharmacy={isPharmacyMedicine} onTrackStock={form.setTrackStock} onFieldChange={form.setField} />
 
     {isPharmacy && <RubroFields values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField}
@@ -348,6 +378,7 @@ export default function ProductFormV2({
               : 'Opcional'}
       isOpen={openAccordions.has('rubroDetails')} onToggle={() => toggleAccordion('rubroDetails')}>
       <RubroFields section="details" values={form.values} errors={form.errors.fieldErrors} onFieldChange={form.setField}
+        disabled={hasUnresolvedProductRubro}
         onSaleMode={form.setSaleMode} onExpirationMode={form.setExpirationMode} onManageRecipe={() => setIsRecipeModalOpen(true)}
         isEditing={isEditing} productId={productToEdit?.id} onOpenBatches={() => onOpenBatches?.(productToEdit)}
         onBatchSummary={form.setBatchSummary} features={features} onOpenWholesale={() => setIsWholesaleModalOpen(true)} />

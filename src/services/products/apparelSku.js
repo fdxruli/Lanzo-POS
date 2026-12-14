@@ -1,4 +1,4 @@
-import { CANONICAL_BUSINESS_TYPES, normalizeBusinessType, normalizeBusinessTypes } from '../../utils/businessType';
+import { resolveEffectiveProductRubro } from './productDomainPolicy';
 
 const toSkuPart = (value, maxLength) => String(value ?? '')
   .normalize('NFD')
@@ -19,19 +19,7 @@ export const createApparelSkuCandidate = ({ productName, color, size, variantId,
 };
 
 /**
- * Resolve the product's persisted rubric, with a single-rubric business profile
- * fallback for old catalogs that predate Cloud rubric metadata.
+ * Resolve the product's persisted rubric and safety-relevant historical
+ * evidence. The business profile never classifies an existing product.
  */
-export const resolveProductRubroContext = (product = {}, businessTypes = null) => {
-  const persistedRubro = product.rubroContext
-    ?? product.rubro_context
-    ?? product.metadata?.rubro_context
-    ?? product.metadata?.rubroContext;
-
-  if (String(persistedRubro ?? '').trim()) {
-    return normalizeBusinessType(persistedRubro, CANONICAL_BUSINESS_TYPES.OTRO);
-  }
-
-  const businessRubros = normalizeBusinessTypes(businessTypes, null).filter(Boolean);
-  return businessRubros.length === 1 ? businessRubros[0] : null;
-};
+export const resolveProductRubroContext = (product = {}) => resolveEffectiveProductRubro(product).value || null;
