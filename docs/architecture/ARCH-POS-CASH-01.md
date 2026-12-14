@@ -1,6 +1,6 @@
 # ARCH-POS-CASH-01 — Aislamiento de POS, Checkout, Pedidos y Caja
 
-**Dictamen provisional: PASS local; CI pendiente de repetir.** El código financiero validado localmente está en `8833f3e5710c8e3dd0ed9a7434e49e2f13ceafc8`; el probe PostgreSQL y el fixture Cloud se corrigieron en revisiones posteriores. La ejecución más reciente recuperó el recibo tras recargar, pero el guard de Zustand rechazó un parche atómico que mezclaba identidad y `appStatus: 'ready'` durante el handoff. El fixture ahora restaura la identidad primero y la disponibilidad de la app después, respetando ese guard. La nueva matriz CI aún debe validar la transición. El QA manual de Muse queda pendiente. Este informe no declara certificación manual.
+**Dictamen técnico: PASS; PR preparado para auditoría.** El código se validó en `6ed83d5876ad7611ac2174a15fdf540ab89f6e9d`. Todos los workflows del PR en ese SHA finalizaron PASS, incluido el diferencial de suites completas: `NEW/CHANGED REGRESSIONS: 0`. Las suites globales conservan 30 fallos reproducidos también en BASE. El QA manual visual y funcional corresponde a Muse y queda pendiente; este informe no declara certificación manual.
 
 ## Identidad y alcance
 
@@ -8,9 +8,8 @@
 - Rama: `codex/arch-pos-cash-01`.
 - BASE: `2bf4ce6452263406651cd91b161d626e0f5ed92d`.
 - Árbol BASE: `7ea3092fe08e0c996e9f7c1b6ca65b89b158b30e` (coincide con el árbol Git local verificado).
-- HEAD de implementación sometido a las validaciones locales: `8833f3e5710c8e3dd0ed9a7434e49e2f13ceafc8`.
-- HEAD del PR anterior a la corrección del fixture: `39fac3c4e747d6d8406167a43d99b754b5808d38`.
-- PR: [#676](https://github.com/fdxruli/Lanzo-POS/pull/676), abierto como Draft; no fusionado.
+- HEAD de código validado por CI: `6ed83d5876ad7611ac2174a15fdf540ab89f6e9d`.
+- PR: [#676](https://github.com/fdxruli/Lanzo-POS/pull/676), abierto y listo para revisión; no fusionado.
 - Deployment citado en la solicitud: `dpl_9VCJox52JcQpx78Ka4XiRGpuPmiP`. No se inspeccionó ni modificó.
 
 Este cambio cubre la decisión financiera de ventas POS, checkout ecommerce y Caja. No cambia Productos, Inventario, reglas monetarias, RPC/RLS, modelos de restaurante ni contratos SQL. No hay migraciones. No se hicieron escrituras financieras, cambios de licencia ni despliegues en producción.
@@ -54,6 +53,7 @@ El actor no concede autoridad de datos. Los guards actuales siguen validando su 
 - Fixtures de aceptación sintéticos de Local, Shadow y Cloud, y el probe ecommerce/PostgreSQL adaptado al callback real de checkout.
 - Fixture de recuperación de crédito con estado de aplicación y plan Cloud explícitos; en handoff restaura la identidad antes de `appStatus: 'ready'` conforme al guard de Zustand.
 - Probe de reembolso con diagnóstico de autoridad financiera para el rechazo de recuperación por actor distinto.
+- Fixture `scripts/qa/single-instance-f012d2/actual-read.test.jsx` con licencia Free sintética y tenant activo concedido, para que el test de lectura Local ejercite autoridad Local acreditada.
 
 Sin cambios a migraciones, `cashCloudRepository.js`, permisos SQL/RLS, `kitchenAccess.js`, conciliación post-downgrade, datos productivos, ni reglas de importes, impuestos o descuentos.
 
@@ -64,6 +64,7 @@ Sin cambios a migraciones, `cashCloudRepository.js`, permisos SQL/RLS, `kitchenA
 | ESLint de todos los archivos modificados | PASS; sin errores ni avisos. |
 | ESLint del fixture de reembolso y del probe PostgreSQL actualizado | PASS; sin errores ni avisos. |
 | ESLint y sintaxis del probe de recuperación de reembolso | PASS; sin errores ni avisos. |
+| Fixture de proyección Local actualizado (`actual-read.test.jsx`) | PASS; ESLint y la prueba focal (1 test) pasan. |
 | Autoridad financiera, Caja y checkout focalizados | PASS; 12 archivos, 207 pruebas. |
 | Aceptación Local integrada del workflow | PASS; 46 archivos, 799 pruebas. |
 | PWA update validation, selección de CI | PASS; 34 archivos, 402 pruebas. |
@@ -84,11 +85,19 @@ El precache administrativo medido en BASE fue `6,608,320` bytes; el candidato pr
 
 No se modificaron consultas, paginación, índices ni carga de historial. No se detectó una consulta duplicada o materialización atribuible a este cambio y no se inventan métricas de latencia, lecturas ni registros recorridos: rendimiento de consultas **NOT MEASURED**.
 
-La comparación de pruebas/CI contra BASE queda a cargo de los workflows de #676. Las pruebas focales y los builds locales pasan; eso no sustituye la comparación global ni la aceptación browser.
+## CI contra BASE
+
+Todos los workflows activados para `6ed83d5876ad7611ac2174a15fdf540ab89f6e9d` finalizaron PASS: Shared Terminal Actor Runtime Validation, PR127 Global Comparison, Financial Checkout Recovery Acceptance, Free Local Product Authority Validation, Customer Messaging Phase 4 Validation, PWA update validation y el estado Vercel del commit.
+
+El diferencial de ActorRuntime ejecutó dos suites completas por lado. BASE: `10,660 passed / 30 failed / 52 skipped / 10,742 total` en ambas repeticiones. Candidato: `10,680 passed / 30 failed / 52 skipped / 10,762 total` en ambas. Los 30 fallos raw del candidato coinciden con los de BASE; el comparador reportó **0 regresiones nuevas o modificadas**. Los 20 tests adicionales del candidato pasaron.
+
+La primera ejecución de ActorRuntime en el HEAD anterior identificó una prueba existente de proyección Local cuyo fixture no tenía licencia efectiva ni readiness de tenant. El resolver devolvía `unavailable` conforme a la política; se corrigió el fixture para conceder el tenant sintético y modelar una licencia Free efectiva. La prueba aislada y las dos suites completas del HEAD final pasan esa transición.
+
+`PR127 Global Comparison` también terminó PASS en el HEAD final. No queda un check rojo sin clasificar en la ejecución del PR. El QA visual/funcional de Muse permanece NOT RUN conforme a la distribución de responsabilidades.
 
 ## CI, limitaciones y QA de Muse
 
-Al actualizar este informe, #676 seguía como Draft. La ejecución sobre `39fac3c4e747d6d8406167a43d99b754b5808d38` pasó browser offline, integración Local, PWA, Customer Messaging, autoridad Free Local y pruebas focalizadas de ActorRuntime. El checkout Cloud PostgreSQL del probe también pasó. La siguiente ejecución mostró primero que el fixture omitía `appStatus: 'ready'`, lo que bloqueaba la consulta de recibo al recargar; tras corregirlo, esa recuperación pasó. En el handoff posterior, el diagnóstico confirmó `appStatus: admin_login_required` porque `tenantSafeState` rechazó el parche atómico de identidad y disponibilidad; la revisión actual separa ambas actualizaciones y conserva evidencia de autoridad en caso de un fallo posterior. La matriz completa debe pasar para el HEAD final antes de marcar listo para revisión.
+El PR #676 está abierto y listo para auditoría; no se fusionó ni desplegó. Los fixtures y pruebas de CI son sintéticos. No se realizaron cambios de plan, ventas, cobros, movimientos, cierres, cancelaciones ni recuperaciones en producción.
 
 Escenarios diferenciales mínimos para Muse, con fixtures de prueba, sin ventas ni cambios de plan productivos:
 
@@ -99,4 +108,4 @@ Escenarios diferenciales mínimos para Muse, con fixtures de prueba, sin ventas 
 5. Históricos y restaurantes: caja Cloud tras downgrade, caja Local de otra estación, alertas de antigüedad, pedidos/mesas/cocina de procedencia Cloud o indeterminada, división de cuenta y HOLD. Comprobar consulta/recuperación según contrato, sin liquidar Cloud como Local ni atribuir procedencia nueva.
 6. PWA offline y no regresión: navegación Local, actualización del worker, pedido/checkout protegido, farmacia, recetas, FEFO e inventario.
 
-**Cierre:** implementación y comprobaciones locales PASS; dictamen global PARTIAL hasta CI completo en el HEAD final del PR y QA manual de Muse. Sin cambios productivos, migraciones, merge ni deployment.
+**Cierre:** PASS técnico y PR listo para auditoría. QA manual de Muse pendiente y no certificado. Sin cambios productivos, migraciones, merge ni deployment.
