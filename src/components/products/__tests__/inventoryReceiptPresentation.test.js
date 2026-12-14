@@ -4,7 +4,9 @@ import { getInventoryReceiptProvenanceLabel } from '../inventoryReceiptPresentat
 describe('inventory receipt provenance presentation', () => {
   it.each([
     [{ syncDisposition: 'local_only', synced: true }, 'Guardado local'],
-    [{ syncDisposition: 'actor_bound', synced: false, operationId: 'op-1' }, 'Operación Cloud pendiente'],
+    [{ syncDisposition: 'actor_bound', synced: false, operationId: 'op-1' }, 'Procedencia histórica indeterminada'],
+    [{ syncDisposition: 'actor_bound', synced: false, planCode: 'free', originActor: { actorKey: 'admin' } },
+      'Procedencia histórica indeterminada'],
     [{ syncDisposition: 'cloud_authoritative', synced: false }, 'Operación Cloud pendiente'],
     [{ syncDisposition: 'cloud_authoritative', synced: true }, 'Confirmada en Cloud'],
     [{ syncDisposition: 'cloud_authoritative', synced: true, localReconciliationPending: true },

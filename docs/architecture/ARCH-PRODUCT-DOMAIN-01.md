@@ -394,3 +394,13 @@ La validación local ya no falla por presupuesto. **CI del commit de implementac
 Las suites globales no se repitieron manualmente; la comparación global reportada fue ejecutada por CI. El registro documental de este addendum se publicará en el mismo PR y permitirá que CI verifique el HEAD final. No se escribieron datos productivos, no se ejecutaron migraciones y no se fusionó ni desplegó.
 
 **Dictamen de la implementación validada en `8f64908b`: PASS.** El HEAD documental posterior queda sujeto a su validación automática final; PROD-18 y QA RONDA siguen INCONCLUSIVE y el cierre funcional previo no se reabre.
+
+### PROD-14B — procedencia histórica vinculada a actor
+
+**BASE productiva:** `3b77b65335d208d6b40c929c61355462a4731718` (deployment `dpl_DdRe3Y1oYq4j8Wf4F33W6rsuu7R3`). En la BASE histórica `00575237a63b401c9ba200c9b50f3493f2e1241f`, `localOnly` dependía de `isLegacyLocalOwnerProductInventoryAuthority`: una recepción Free podía quedar como `actor_bound` con outbox sin acreditar autoridad Cloud. La presentación equiparaba ese valor a `cloud_authoritative` pendiente. No se ha acreditado el contenido individual de QA650-01, -02 ni -03.
+
+Se muestra **Procedencia histórica indeterminada** para `actor_bound` sin evidencia suficiente; `cloud_authoritative` pendiente conserva su etiqueta. Se mantienen los precedentes de rechazo, guardado local, confirmación y conciliación, así como la combinación por identidad de operación. El cambio solo afecta presentación; no modifica el servicio de recepción, datos, outbox, inventario ni autoridad. No se ejecutaron migraciones, sincronizaciones ni recuperaciones.
+
+**Validación local:** procedencia e historial integrado **PASS 24/24**, incluida la conciliación de PROD-14A; ESLint de archivos modificados **PASS**. ESLint global **FAIL** con 164 errores y 157 advertencias en el árbol existente fuera de este alcance. Build administrativo con variables sintéticas del workflow y postbuild **PASS** (28 recursos de inicio; 4 del bot y 27 dependencias). Arquitectura PWA **PASS 24, 1 omitida**; precaché **38 recursos, 6,608,320 / 6,650,000 bytes**, margen **41,680**, 30 JavaScript. El build conserva advertencias de glob y tamaño de chunks. CI y QA manual quedan pendientes sobre el HEAD del PR.
+
+**QA para Muse:** verificar un registro histórico `actor_bound` con documentación y sin evidencia Cloud como indeterminado; comprobar pendiente y confirmación Cloud acreditados, rechazo, guardado local y una sola fila combinada con conciliación pendiente hasta su resolución. No inferir el contenido de QA650-01, -02 o -03 ni generar operaciones productivas para estas comprobaciones.
