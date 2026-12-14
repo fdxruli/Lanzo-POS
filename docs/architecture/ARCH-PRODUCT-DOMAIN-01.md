@@ -305,6 +305,7 @@ No hubo escrituras productivas ni migraciones. PROD-12 y las aprobaciones previa
 **HEAD aprobado de PR #673:** `600fe557ba9d1b4d3884a93cab00ce2764421a6d`.
 **Deployment observado:** `dpl_4BsBdBDQE8Yx9MmsLTsNN99N9xD3`.
 **HEAD de implementación validada:** `aedf5284b645e682dbcb315149c965e7e0a00466`.
+**PR correctivo:** [#674](https://github.com/fdxruli/Lanzo-POS/pull/674), borrador; HEAD observado para CI `19e07cef43bebc1b50d3320845a0d89b3ca2318d`.
 **Estado del cierre:** **PARTIAL**. Las correcciones de dominio pasan las pruebas focalizadas; el build administrativo sobrepasa el presupuesto PWA vigente y su prueba de arquitectura falla. El PR queda sujeto a revisión de ChatGPT, CI y QA diferencial; no se cierra el dominio.
 
 | Hallazgo | Causa confirmada y resolución en esta rama | Estado |
@@ -329,7 +330,7 @@ No hubo escrituras productivas ni migraciones. PROD-12 y las aprobaciones previa
 | `npm run build:store` | Aprobado. |
 | Arquitectura PWA y recuperación de rutas | Recuperación de rutas aprobada. El archivo de arquitectura PWA reporta **23 aprobadas, 1 omitida y 1 fallida**: el presupuesto offline excedido. |
 | Presupuesto PWA comparable | BASE productiva: 38 recursos, **6,598,695 / 6,600,000 bytes** (margen 1,305). Candidato: 38 recursos, **6,607,461 / 6,600,000 bytes** (exceso 7,461; aumento neto 8,766). Ambos builds usaron el mismo Node, Vite y variables sintéticas. Las diferencias de assets son `App-*.js` **+7,851**, `App-*.css` **+510**, `pharmacyComposition-*.js` **+403** y `useAppStore-*.js` **+2**. Una pasada adicional de Terser sobre el bundle compilado recuperó 904 bytes, insuficiente; no se adoptó un cambio global de compresión, no se amplió el límite y no se excluyeron recursos offline. |
-| CI | Todavía no iniciado al redactar esta actualización; se informará desde el PR. La comprobación PWA local ya está fallida por el exceso de bytes, por lo que este cierre no cumple el criterio de presupuesto/CI. |
+| CI de PR #674 (snapshot consultado 2026-12-14 03:42 UTC) | `focused tests / RBAC contract / lint / build`: **success**; `local-integration`: **success**; `browser-offline-acceptance`: **success**; `updater`: **failure** únicamente por la aserción PWA `6,607,461 > 6,600,000`; `postgres-fixture` y `compare-global-suite`: **in progress**. Vercel Preview Comments: **success**. No se repitieron manualmente las suites globales. El criterio de presupuesto/CI no se cumple. |
 
 No hubo escrituras productivas, ventas, dispensaciones, recepciones, ajustes, migraciones, borrado de IndexedDB/caché, cambios de licencias/rubros/permisos ni nueva investigación de RONDA. No se ejecutó QA manual general de Nexo/Muse desde Codex.
 
