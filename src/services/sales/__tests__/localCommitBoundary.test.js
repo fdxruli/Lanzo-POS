@@ -22,7 +22,7 @@ import { actorRuntimeController, createActorRuntimeController } from '../../auth
 import { runCheckoutActorOperation } from '../../auth/actorOperationalHandoff';
 import { calculatePricingDetails } from '../../pricingLogic';
 
-let authority, handle, revoked;
+let authority, handle, revoked, originalAppState;
 const product = { id: 'p', name: 'Producto', price: 10, cost: 4, trackStock: true, stock: 10 };
 const params = () => ({ activeOrderId: 'order-a', createdAt: '2026-08-29T12:00:00.000Z', saleTimestamp: '2026-08-30T00:00:00.000Z', order: [{ ...product, quantity: 1 }], total: 10,
   paymentData: { paymentMethod: 'tarjeta', amountPaid: 10 }, features: {}, actorContext: handle,
@@ -40,8 +40,26 @@ const deps = execute => ({ STORES,
 const execute = executeSaleTransactionSafe;
 const run = executeSale => runCheckoutActorOperation({ orderId: 'order-a', recognizeLocalCommit: true,
   operation: () => processSaleCore(params(), deps(executeSale)) });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  if (originalAppState) useAppStore.setState(originalAppState);
+});
 beforeEach(async () => {
+  originalAppState = useAppStore.getState();
+  useAppStore.setState({
+    appStatus: 'ready',
+    licenseDetails: {
+      license_key: 'local-commit-boundary-license',
+      valid: true,
+      plan_code: 'free_trial',
+      features: {
+        cloud_pos_sync: false,
+        cloud_sales_cashier: false,
+        cloud_sales_credit: false,
+        cloud_cash_sync: false
+      }
+    }
+  });
   await Promise.all(db.tables.map(table => table.clear()));
   await db.table('menu').put(product);
   authority = createActorRuntimeController({ getTenantAuthority: () => ({ opaqueId: 't', databaseName: db.name, generation: 1 }) });

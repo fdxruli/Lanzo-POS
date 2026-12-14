@@ -137,7 +137,8 @@ const getRuntimeContext = async () => {
 };
 
 const CASHIER_LOCAL_AUTHORITY_CAPABILITIES = Object.freeze([
-  'cloud_pos_sync',
+  'cloud_sales_cashier',
+  'cloud_sales_credit',
   'cloud_cash_sync'
 ]);
 const CASHIER_AUTHORITY_CAPABILITY_SNAPSHOT = Object.freeze([

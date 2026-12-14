@@ -4,7 +4,10 @@ import {
   getLicenseKeyFromDetails,
   getPlanFeaturesFromLicenseDetails
 } from '../sync/syncConstants';
-import { FATAL_REASONS } from '../../store/slices/license/licenseConstants';
+import {
+  FATAL_REASONS,
+  LICENSE_PLAN_BLOCK_REASONS
+} from '../../store/slices/license/licenseConstants';
 
 export const FINANCIAL_DATA_AUTHORITY = Object.freeze({
   LOCAL: 'local',
@@ -14,6 +17,7 @@ export const FINANCIAL_DATA_AUTHORITY = Object.freeze({
 
 const normalize = (value) => String(value ?? '').trim().toLowerCase();
 const fatalLicenseStates = new Set(FATAL_REASONS.map(normalize));
+const blockedLicensePlanStates = new Set(LICENSE_PLAN_BLOCK_REASONS.map(normalize));
 const parseTime = (value) => {
   if (!value) return null;
   const parsed = Date.parse(value);
@@ -57,6 +61,7 @@ const isEffectiveLicense = (state, details) => {
     lifecycleValidation.lifecycle_state
   ].map(normalize);
   if (statusEvidence.some((status) => fatalLicenseStates.has(status)
+    || blockedLicensePlanStates.has(status)
     || status === 'administratively_blocked')) return false;
   const expiresAtRaw = details.expires_at;
   const expiresAt = parseTime(expiresAtRaw);
@@ -92,7 +97,7 @@ const getTenantScope = () => {
 export const resolveFinancialDataAuthority = ({
   state = {},
   cloudEligible = false,
-  localDisabledCapabilities = ['cloud_pos_sync', 'cloud_cash_sync'],
+  localDisabledCapabilities = ['cloud_sales_cashier', 'cloud_sales_credit', 'cloud_cash_sync'],
   capabilityNames = localDisabledCapabilities
 } = {}) => {
   const licenseDetails = state?.licenseDetails || null;

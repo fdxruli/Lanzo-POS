@@ -21,7 +21,12 @@ const makeState = (overrides = {}) => ({
     license_key: 'license-a',
     valid: true,
     plan_code: 'free_trial',
-    features: { cloud_pos_sync: false, cloud_cash_sync: false }
+    features: {
+      cloud_pos_sync: false,
+      cloud_sales_cashier: false,
+      cloud_sales_credit: false,
+      cloud_cash_sync: false
+    }
   },
   ...overrides
 });
@@ -40,14 +45,21 @@ describe('resolveFinancialDataAuthority', () => {
       scope: {
         licenseKey: 'license-a',
         planCode: 'free_trial',
-        capabilities: { cloud_pos_sync: false, cloud_cash_sync: false }
+        capabilities: {
+          cloud_sales_cashier: false,
+          cloud_sales_credit: false,
+          cloud_cash_sync: false
+        }
       }
     });
   });
 
   it.each([
     ['missing capability', makeState({
-      licenseDetails: { license_key: 'license-a', valid: true, plan_code: 'free_trial', features: { cloud_pos_sync: false } }
+      licenseDetails: {
+        license_key: 'license-a', valid: true, plan_code: 'free_trial',
+        features: { cloud_sales_cashier: false, cloud_sales_credit: false }
+      }
     })],
     ['unknown plan', makeState({
       licenseDetails: { license_key: 'license-a', valid: true, plan_code: 'custom', features: { cloud_pos_sync: false, cloud_cash_sync: false } }
@@ -58,6 +70,9 @@ describe('resolveFinancialDataAuthority', () => {
     ['suspended license status', makeState({
       licenseStatus: 'LICENSE_SUSPENDED'
     })],
+    ['license plan block', makeState({
+      licenseStatus: 'PLAN_DOWNGRADE_DEVICE_LIMIT'
+    })],
     ['administratively blocked lifecycle', makeState({
       licenseDetails: {
         ...makeState().licenseDetails,
@@ -65,7 +80,10 @@ describe('resolveFinancialDataAuthority', () => {
       }
     })],
     ['expired license', makeState({
-      licenseDetails: { license_key: 'license-a', valid: true, expires_at: '2020-01-01T00:00:00.000Z', plan_code: 'free_trial', features: { cloud_pos_sync: false, cloud_cash_sync: false } }
+      licenseDetails: {
+        license_key: 'license-a', valid: true, expires_at: '2020-01-01T00:00:00.000Z', plan_code: 'free_trial',
+        features: { cloud_sales_cashier: false, cloud_sales_credit: false, cloud_cash_sync: false }
+      }
     })]
   ])('leaves %s without financial authority', (_label, state) => {
     expect(resolveFinancialDataAuthority({ state })).toMatchObject({
@@ -83,6 +101,25 @@ describe('resolveFinancialDataAuthority', () => {
 
     expect(resolveFinancialDataAuthority({ state, cloudEligible: true })).toMatchObject({
       dataAuthority: FINANCIAL_DATA_AUTHORITY.CLOUD
+    });
+  });
+
+  it('preserves the explicitly authorized Free Shadow sync contract without granting Cloud cashier authority', () => {
+    const state = makeState({
+      licenseDetails: {
+        ...makeState().licenseDetails,
+        features: {
+          cloud_pos_sync: true,
+          cloud_sales_sync_base: true,
+          cloud_sales_cashier: false,
+          cloud_sales_credit: false,
+          cloud_cash_sync: false
+        }
+      }
+    });
+
+    expect(resolveFinancialDataAuthority({ state })).toMatchObject({
+      dataAuthority: FINANCIAL_DATA_AUTHORITY.LOCAL
     });
   });
 

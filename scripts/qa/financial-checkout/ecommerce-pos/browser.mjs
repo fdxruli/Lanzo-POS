@@ -291,9 +291,12 @@ const exposeFinancialIntentPreparation = {
       return `${source}\nglobalThis.__loyR6GuardInstallerInstalled = () => installed;\n`;
     }
     if (file.endsWith('/src/hooks/pos/useEcommercePosCheckoutGateRuntime.js')) {
-      const saleResultLine = 'const saleResult = await checkout.handleProcessOrder(ecommercePaymentData, false, null, paymentOwner);';
-      assert.equal(source.split(saleResultLine).length - 1, 1, 'The integrated probe must observe the real checkout callback result');
-      return source.replace(saleResultLine, `${saleResultLine}\n    globalThis.__loyR3RawSaleResult = saleResult;\n    globalThis.__loyR3SaleExecutionMode = saleExecutionMode;`);
+      const saleResultPattern = /const saleResult = await checkout\.handleProcessOrder\([^;\n]*\);/g;
+      const saleResultMatches = source.match(saleResultPattern) || [];
+      assert.equal(saleResultMatches.length, 1, 'The integrated probe must observe the real checkout callback result');
+      return source.replace(saleResultPattern, (saleResultLine) => (
+        `${saleResultLine}\n    globalThis.__loyR3RawSaleResult = saleResult;\n    globalThis.__loyR3SaleExecutionMode = saleExecutionMode;`
+      ));
     }
     if (file.endsWith('/src/hooks/pos/usePosCheckout.js')) {
       const cashResultLine = 'const ensuredCashSession = await asegurarCajaAbierta?.();';

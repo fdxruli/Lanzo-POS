@@ -397,7 +397,6 @@ export const processSaleCore = async ({
     } : null;
 
     try {
-        actorContext?.assertCurrent?.('pos');
         const initialAuthoritySnapshot = paymentData?.__financialAuthoritySnapshot
             || salesCloudCashierService.captureCashierAuthoritySnapshot?.()
             || null;
@@ -422,7 +421,11 @@ export const processSaleCore = async ({
         if (checkoutAttemptId && checkoutAttemptId !== attemptId) {
             return withFinancialFailure({ success: false, code: 'CHECKOUT_ATTEMPT_STALE', message: 'El intento de cobro ya no está vigente.' });
         }
+        // A revoked actor may still recover the exact receipt it committed.
+        // The durable actor, tenant, device, session and attempt binding must
+        // match before this read-only reconciliation can return success.
         if (sameLocalCommit(persistedOrder, localBinding, attemptId)) return localCommitResult(persistedOrder);
+        actorContext?.assertCurrent?.('pos');
         if (persistedOrder?.checkoutRecoveryVersion && (checkoutAttemptId !== attemptId || persistedOrder?.isLockedForCheckout !== true)) {
             return withFinancialFailure({ success: false, code: 'CHECKOUT_ATTEMPT_STALE', message: 'El intento de cobro ya no está vigente.' });
         }

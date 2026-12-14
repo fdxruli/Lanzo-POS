@@ -51,8 +51,8 @@ export const getCashMode = () => {
   const authoritySnapshot = resolveFinancialDataAuthority({
     state,
     cloudEligible: Boolean(licenseKey && isCloudCashSyncEnabled(licenseDetails)),
-    localDisabledCapabilities: ['cloud_pos_sync', 'cloud_cash_sync'],
-    capabilityNames: ['cloud_pos_sync', 'cloud_cash_sync', 'cloud_sales_cashier']
+    localDisabledCapabilities: ['cloud_sales_cashier', 'cloud_sales_credit', 'cloud_cash_sync'],
+    capabilityNames: ['cloud_pos_sync', 'cloud_sales_sync_base', 'cloud_sales_cashier', 'cloud_sales_credit', 'cloud_cash_sync']
   });
   const authority = authoritySnapshot.dataAuthority;
   const cloudEnabled = authority === FINANCIAL_DATA_AUTHORITY.CLOUD;

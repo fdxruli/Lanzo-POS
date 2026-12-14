@@ -356,7 +356,12 @@ describe('salesCloudCashierService ecommerce idempotency', () => {
     mocks.cloudCashierEnabled = false;
     mocks.licenseDetails = {
       license_key: 'LIC-1', valid: true, plan_code: 'free_trial',
-      features: { cloud_pos_sync: false, cloud_cash_sync: false }
+      features: {
+        cloud_pos_sync: false,
+        cloud_sales_cashier: false,
+        cloud_sales_credit: false,
+        cloud_cash_sync: false
+      }
     };
 
     await expect(salesCloudCashierService.shouldUseCloudCashierSale({
