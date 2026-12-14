@@ -94,7 +94,7 @@ async function createFunction(functionsRoot, relativeRoute, source) {
     handler: 'index.mjs',
   });
   await writeFile(path.join(root, 'index.mjs'), source);
-  if (relativeRoute === 'api/og/store') {
+  if (['api/og/product', 'api/og/store'].includes(relativeRoute)) {
     for (const packageName of ['@vercel/og', 'react']) {
       const packageRoot = path.join(root, 'node_modules', ...packageName.split('/'));
       await mkdir(packageRoot, { recursive: true });
@@ -114,6 +114,12 @@ status:200,headers:{"Content-Type":"image/png"}
           : 'module.exports={fixture:true};\n',
       );
     }
+  }
+  if (relativeRoute === 'api/og/product') {
+    const packageRoot = path.join(root, 'node_modules', 'sharp');
+    await mkdir(packageRoot, { recursive: true });
+    await writeJson(path.join(packageRoot, 'package.json'), { name: 'sharp', main: 'index.js' });
+    await writeFile(path.join(packageRoot, 'index.js'), 'module.exports={fixture:true};\n');
   }
 }
 
@@ -177,6 +183,21 @@ export default {async fetch(){
   );
   await createFunction(
     functionsRoot,
+    'api/og/product',
+    `const loadImageResponse=()=>import('@vercel/og').then((module)=>module.ImageResponse);
+import React from 'react';
+import sharp from 'sharp';
+export default {async fetch(){
+  if(!React||!sharp) throw new Error('product OG runtime fixture missing');
+  await fetch('https://rpc.fixture/controlled').catch(()=>{});
+  return new Response(null,{status:503,headers:{
+    'Content-Type':'image/png','Cache-Control':'no-store',
+    'CDN-Cache-Control':'no-store','Surrogate-Control':'no-store'
+  }});
+}};`,
+  );
+  await createFunction(
+    functionsRoot,
     'api/og/store',
     `const loadImageResponse=()=>import('@vercel/og').then((module)=>module.ImageResponse);
 import React from 'react';
@@ -232,8 +253,11 @@ describe('auditoría de .vercel/output', () => {
 
   it('acepta un output mínimo válido', async () => {
     const result = await audit(fixture);
-    expect(result.status, JSON.stringify(result.failedChecks)).toBe('PASS');
-    expect(result.output.functions).toEqual(['/api/og/store', '/api/store-page']);
+    expect(result.status, JSON.stringify({
+      failedChecks: result.failedChecks,
+      productSmoke: result.functionAudit.bundles.find((bundle) => bundle.route === '/api/og/product')?.requestSmoke,
+    })).toBe('PASS');
+    expect(result.output.functions).toEqual(['/api/og/product', '/api/og/store', '/api/store-page']);
     expect(result.routing.cases.map((item) => item.slugValues)).toEqual([
       ['mi-tienda'],
       ['mi-tienda'],
@@ -247,6 +271,10 @@ describe('auditoría de .vercel/output', () => {
       ogDynamicImportPreserved: true,
       ogHasNoVercelOgRequire: true,
       vercelOgPackageIsEsm: true,
+      productOgDynamicImportPreserved: true,
+      productOgHasNoVercelOgRequire: true,
+      productOgPackageIsEsm: true,
+      productOgFailClosedSmokePassed: true,
     });
   });
 
@@ -304,6 +332,22 @@ exports.default={fetch:async function(){
 }};`,
       },
       {
+        bundle: path.join(fixture.functionsRoot, 'api', 'og', 'product.func'),
+        handler: 'store/api/og/product.js',
+        source: `"use strict";
+Object.defineProperty(exports,"__esModule",{value:true});
+const React=require("react");
+const sharp=require("sharp");
+exports.default={fetch:async function(){
+  if(!React||!sharp)throw new Error("Product OG runtime fixture missing");
+  await fetch("https://rpc.fixture/controlled").catch(function(){});
+  return new Response(null,{status:503,headers:{
+    "Content-Type":"image/png","Cache-Control":"no-store",
+    "CDN-Cache-Control":"no-store","Surrogate-Control":"no-store"
+  }});
+}};`,
+      },
+      {
         bundle: path.join(fixture.functionsRoot, 'api', 'og', 'store.func'),
         handler: 'store/api/og/store.js',
         source: `"use strict";
@@ -327,7 +371,7 @@ exports.default={fetch:async function(){
       await writeFile(path.join(item.bundle, item.handler), item.source);
     }
     await writeFile(
-      path.join(handlers[1].bundle, 'store', 'api', '_ogRuntime.js'),
+      path.join(handlers[2].bundle, 'store', 'api', '_ogRuntime.js'),
       '"use strict";exports.assertRuntime=()=>true;',
     );
     const generatedRoot = path.join(handlers[0].bundle, 'store', 'generated');
@@ -395,6 +439,13 @@ exports.STORE_HTML_TEMPLATE=${JSON.stringify(INDEX_HTML)};`,
     const corrected = await applyGeneratedFunctionRuntimeCompatibility(fixture.functionsRoot);
     expect(corrected).toEqual([
       expect.objectContaining({
+        route: '/api/og/product',
+        packageScope: 'store/api/package.json',
+        packageType: 'commonjs',
+        atomic: true,
+        idempotent: true,
+      }),
+      expect.objectContaining({
         route: '/api/og/store',
         packageScope: 'store/api/package.json',
         packageType: 'commonjs',
@@ -428,7 +479,7 @@ exports.STORE_HTML_TEMPLATE=${JSON.stringify(INDEX_HTML)};`,
     expect((await readdir(generatedRoot)).some((name) => name.startsWith('.runtime-package-')))
       .toBe(false);
     const repeated = await applyGeneratedFunctionRuntimeCompatibility(fixture.functionsRoot);
-    expect(repeated).toHaveLength(3);
+    expect(repeated).toHaveLength(4);
     expect(repeated.every((scope) => scope.idempotent && !scope.created)).toBe(true);
 
     result = await audit(fixture);
@@ -473,6 +524,7 @@ exports.STORE_HTML_TEMPLATE=${JSON.stringify(INDEX_HTML)};`,
       png: true,
       passed: true,
     });
+    expect(result.checks.productOgFailClosedSmokePassed).toBe(true);
   });
 
   it('rechaza un handler ESM .js bajo type=commonjs antes del deployment', async () => {

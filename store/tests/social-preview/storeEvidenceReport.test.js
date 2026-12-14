@@ -14,9 +14,10 @@ const artifact = Object.freeze({
     outputConfig: 'b'.repeat(64),
     outputStaticTree: 'c'.repeat(64),
   },
-  output: { functions: ['/api/og/store', '/api/store-page'] },
+  output: { functions: ['/api/og/product', '/api/og/store', '/api/store-page'] },
   functionAudit: {
     bundles: [
+      { route: '/api/og/product', runtime: 'nodejs24.x', handler: 'store/api/og/product.js' },
       { route: '/api/og/store', runtime: 'nodejs24.x', handler: 'store/api/og/store.js' },
       { route: '/api/store-page', runtime: 'nodejs24.x', handler: 'store/api/store-page.js' },
     ],

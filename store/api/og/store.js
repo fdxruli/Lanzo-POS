@@ -13,13 +13,18 @@ import {
 } from '../_storeOgFallbackCard.js';
 import { StoreOgCardV2 } from '../_storeOgCardV2.js';
 import { buildStoreOgCardV2Model } from '../_storeOgCardV2Model.js';
+import {
+  loadImageResponse,
+  MINIMUM_PNG_BYTES,
+  PNG_SIGNATURE,
+  validateNonEmptyPng,
+} from '../_ogImageRuntime.js';
+export { loadImageResponse, MINIMUM_PNG_BYTES, PNG_SIGNATURE, validateNonEmptyPng };
 
 export const VERSIONED_CACHE = 'public, max-age=31536000, immutable';
 export const REVALIDATED_CACHE = 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400';
 export const NOT_FOUND_CACHE = 'public, max-age=0, s-maxage=300';
 export const TEMPORARY_CACHE = 'public, max-age=0, s-maxage=60';
-export const MINIMUM_PNG_BYTES = 1_000;
-export const PNG_SIGNATURE = Object.freeze([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const BASE_HEADERS = Object.freeze({
   'Content-Type': 'image/png',
@@ -32,19 +37,6 @@ const FINAL_ERROR_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'X-Robots-Tag': 'noindex, nofollow, noarchive',
 });
-
-let imageResponsePromise;
-
-export function loadImageResponse() {
-  imageResponsePromise ??= import('@vercel/og')
-    .then((module) => {
-      if (typeof module?.ImageResponse !== 'function') {
-        throw new TypeError('@vercel/og did not export ImageResponse.');
-      }
-      return module.ImageResponse;
-    });
-  return imageResponsePromise;
-}
 
 function parseRequest(request) {
   const method = typeof request?.method === 'string' ? request.method.toUpperCase() : '';
@@ -181,19 +173,6 @@ export function renderStoreOgImage({
       status,
     },
   );
-}
-
-export function validateNonEmptyPng(bytes) {
-  const png = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  if (png.byteLength <= MINIMUM_PNG_BYTES) {
-    throw new TypeError('Open Graph renderer produced an empty or undersized PNG.');
-  }
-  for (let index = 0; index < PNG_SIGNATURE.length; index += 1) {
-    if (png[index] !== PNG_SIGNATURE[index]) {
-      throw new TypeError('Open Graph renderer produced an invalid PNG signature.');
-    }
-  }
-  return png;
 }
 
 export async function materializeStoreOgImage({

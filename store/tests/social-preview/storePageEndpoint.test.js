@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildProductSocialMetadata } from '../../api/_socialMetadata.js';
 import {
   NOT_FOUND_HTML_CACHE,
   OPEN_GRAPH_RENDER_REVISION,
@@ -9,6 +10,7 @@ import {
 import { STORE_HTML_FIXTURE } from './fixtures/storeHtmlFixture.js';
 
 const ENDPOINT = 'https://store.example.test/api/store-page?slug=mi-tienda';
+const PRODUCT_ID = '00000000-0000-4000-8000-000000000001';
 const okResult = Object.freeze({
   status: 'ok',
   portal: Object.freeze({
@@ -216,6 +218,94 @@ describe('metadatos, fallbacks y caché', () => {
     expect(response.headers.get('cache-control')).toBe(TEMPORARY_HTML_CACHE);
     expect(html).toContain('<title>Tienda en línea | Lanzo</title>');
     expect(html).not.toContain('private metadata failure');
+  });
+});
+
+describe('HTML social de producto', () => {
+  const product = {
+    id: PRODUCT_ID,
+    sharingAvailable: true,
+    name: 'Producto público',
+    description: 'Descripción pública',
+    price: 87.25,
+    currency: 'USD',
+    imageUrl: 'https://storage.example/product.png',
+    configuration: { requiresConfiguration: false },
+    isAvailable: true,
+    stock: { mode: 'hidden', status: null },
+  };
+  const portal = {
+    slug: 'mi-tienda',
+    name: 'Mi Tienda',
+    theme: { primaryColor: '#112233', secondaryColor: '#aabbcc' },
+  };
+  const productEndpoint = `${ENDPOINT}&productId=${PRODUCT_ID}`;
+
+  it('inyecta metadatos específicos en el HTML inicial y usa no-store', async () => {
+    const portalClient = {
+      getPortalBySlug: vi.fn(async () => ({ status: 'ok', portal })),
+      getPublicProduct: vi.fn(async () => ({ status: 'ok', product })),
+    };
+    const { handler } = createHandler({
+      portalClient,
+      productMetadataBuilder: buildProductSocialMetadata,
+    });
+    const response = await handler(new Request(productEndpoint));
+    const html = await response.text();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(html).toContain('<title>Producto público | Mi Tienda</title>');
+    expect(html).toContain('property="og:type" content="product"');
+    expect(html).toContain('property="product:price:amount" content="87.25"');
+    expect(html).toContain('property="product:price:currency" content="USD"');
+    expect(html).toContain(`/mi-tienda/producto/${PRODUCT_ID}`);
+    expect(portalClient.getPublicProduct).toHaveBeenCalledWith('mi-tienda', PRODUCT_ID);
+  });
+
+  it('valida el producto para HEAD y no genera metadatos ni cuerpo', async () => {
+    const portalClient = {
+      getPortalBySlug: vi.fn(async () => ({ status: 'ok', portal })),
+      getPublicProduct: vi.fn(async () => ({ status: 'ok', product })),
+    };
+    const productMetadataBuilder = vi.fn(() => {
+      throw new Error('HEAD must not build metadata');
+    });
+    const { handler } = createHandler({ portalClient, productMetadataBuilder });
+    const response = await handler(new Request(productEndpoint, { method: 'HEAD' }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.text()).toBe('');
+    expect(portalClient.getPublicProduct).toHaveBeenCalledWith('mi-tienda', PRODUCT_ID);
+    expect(productMetadataBuilder).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no encontrado', { status: 'not_found' }, 404],
+    ['fallo temporal', { status: 'unavailable', reason: 'timeout' }, 503],
+  ])('no revela datos del producto ante estado %s', async (_label, result, status) => {
+    const portalClient = {
+      getPortalBySlug: vi.fn(async () => ({ status: 'ok', portal })),
+      getPublicProduct: vi.fn(async () => result),
+    };
+    const { handler } = createHandler({ portalClient });
+    const response = await handler(new Request(productEndpoint));
+    const html = await response.text();
+    expect(response.status).toBe(status);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(html).not.toContain('Producto público');
+    expect(html).not.toContain('87.25');
+    expect(html).not.toContain('rel="canonical"');
+  });
+
+  it('rechaza versión o parámetros adicionales en la ruta social de producto', async () => {
+    const portalClient = { getPortalBySlug: vi.fn(), getPublicProduct: vi.fn() };
+    const { handler } = createHandler({ portalClient });
+    for (const url of [`${productEndpoint}&rv=0123456789abcdef01234567`, `${productEndpoint}&utm_source=share`]) {
+      const response = await handler(new Request(url));
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
+    expect(portalClient.getPortalBySlug).not.toHaveBeenCalled();
   });
 });
 

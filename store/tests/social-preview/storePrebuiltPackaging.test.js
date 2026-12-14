@@ -178,7 +178,9 @@ async function readAllFiles(directory) {
 
 async function writeGeneratedFunction(functionsRoot, relativeRoute) {
   const bundleRoot = path.join(functionsRoot, `${relativeRoute}.func`);
-  const handler = relativeRoute.includes('og/') ? 'store/api/og/store.js' : 'store/api/store-page.js';
+  const handler = relativeRoute.includes('og/product')
+    ? 'store/api/og/product.js'
+    : relativeRoute.includes('og/') ? 'store/api/og/store.js' : 'store/api/store-page.js';
   await mkdir(path.join(bundleRoot, path.dirname(handler)), { recursive: true });
   await writeFile(path.join(bundleRoot, handler), 'export default {fetch(){}};');
   if (!relativeRoute.includes('og/')) {
@@ -193,7 +195,9 @@ async function writeGeneratedFunction(functionsRoot, relativeRoute) {
 
 function writeGeneratedFunctionSync(functionsRoot, relativeRoute) {
   const bundleRoot = path.join(functionsRoot, `${relativeRoute}.func`);
-  const handler = relativeRoute.includes('og/') ? 'store/api/og/store.js' : 'store/api/store-page.js';
+  const handler = relativeRoute.includes('og/product')
+    ? 'store/api/og/product.js'
+    : relativeRoute.includes('og/') ? 'store/api/og/store.js' : 'store/api/store-page.js';
   mkdirSync(path.join(bundleRoot, path.dirname(handler)), { recursive: true });
   writeFileSync(path.join(bundleRoot, handler), 'export default {fetch(){}};');
   if (!relativeRoute.includes('og/')) {
@@ -787,7 +791,7 @@ describe('workspace prebuilt saneado', () => {
     expect(source).toContain("['checkout-index', '--all', '--force'");
   });
 
-  it('inspecciona el inventario generado y solo acepta exactamente las dos funciones públicas', async () => {
+  it('inspecciona el inventario generado y solo acepta exactamente las tres funciones públicas', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'lanzo-function-inventory-'));
     const functionsRoot = path.join(root, 'functions');
     try {
@@ -798,13 +802,14 @@ describe('workspace prebuilt saneado', () => {
       expect(inventory).toMatchObject({
         complete: false,
         canonicalRoutes: ['/api/store-page'],
-        missingExpectedRoutes: ['/api/og/store'],
+        missingExpectedRoutes: ['/api/og/product', '/api/og/store'],
       });
+      await writeGeneratedFunction(functionsRoot, 'api/og/product.js');
       await writeGeneratedFunction(functionsRoot, 'api/og/store.js');
       inventory = await inspectGeneratedFunctionInventory(functionsRoot);
       expect(inventory).toMatchObject({
         complete: true,
-        canonicalRoutes: ['/api/og/store', '/api/store-page'],
+        canonicalRoutes: ['/api/og/product', '/api/og/store', '/api/store-page'],
       });
       await writeGeneratedFunction(functionsRoot, 'api/unexpected');
       expect((await inspectGeneratedFunctionInventory(functionsRoot)).complete).toBe(false);
@@ -812,7 +817,8 @@ describe('workspace prebuilt saneado', () => {
   });
 
   it.each([
-    ['dos funciones zero-config', ['api/store-page', 'api/og/store.js'], false],
+    ['tres funciones zero-config', ['api/store-page', 'api/og/product.js', 'api/og/store.js'], false],
+    ['dos funciones sin OG de producto zero-config', ['api/store-page', 'api/og/store.js'], true],
     ['solo store-page zero-config', ['api/store-page'], true],
     ['solo OG zero-config', ['api/og/store.js'], true],
     ['directorio functions vacío', [], true],
@@ -841,7 +847,9 @@ describe('workspace prebuilt saneado', () => {
           const functionsRoot = path.join(outputRoot, 'functions');
           mkdirSync(functionsRoot, { recursive: true });
           writeFileSync(path.join(outputRoot, 'config.json'), JSON.stringify({ version: 3, routes: [] }));
-          const bundles = builds.length === 1 ? initialBundles : ['api/store-page', 'api/og/store.js'];
+          const bundles = builds.length === 1
+            ? initialBundles
+            : ['api/store-page', 'api/og/product.js', 'api/og/store.js'];
           for (const bundle of bundles) {
             writeGeneratedFunctionSync(functionsRoot, bundle);
           }
@@ -856,6 +864,7 @@ describe('workspace prebuilt saneado', () => {
       if (expectsFallback) {
         expect(fallbackConfig.builds).toEqual([
           { src: 'api/store-page.js', use: '@vercel/node' },
+          { src: 'api/og/product.js', use: '@vercel/node' },
           { src: 'api/og/store.js', use: '@vercel/node' },
         ]);
       }
@@ -1019,7 +1028,7 @@ describe('workspace prebuilt saneado', () => {
             version: 3,
             routes: [{ src: '^/(.*)/$', status: 308, headers: { Location: '/$1' } }],
           }));
-          for (const relativeRoute of ['api/store-page', 'api/og/store.js']) {
+          for (const relativeRoute of ['api/store-page', 'api/og/product.js', 'api/og/store.js']) {
             writeGeneratedFunctionSync(functionsRoot, relativeRoute);
           }
         }
@@ -1031,7 +1040,7 @@ describe('workspace prebuilt saneado', () => {
           status: 'PASS',
           target: 'store',
           failedChecks: [],
-          output: { functions: ['/api/og/store', '/api/store-page'], routes: 1 },
+          output: { functions: ['/api/og/product', '/api/og/store', '/api/store-page'], routes: 1 },
         };
       },
     });
@@ -1276,12 +1285,13 @@ describe('workspace prebuilt saneado', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('solo permite el fallback explícito para los dos endpoints públicos exactos', () => {
+  it('solo permite el fallback explícito para las tres funciones públicas exactas', () => {
     const source = { installCommand: 'npm ci', buildCommand: 'npm run build', rewrites: [] };
     const allowed = {
       rewrites: [],
       builds: [
         { src: 'api/store-page.js', use: '@vercel/node' },
+        { src: 'api/og/product.js', use: '@vercel/node' },
         { src: 'api/og/store.js', use: '@vercel/node' },
       ],
     };
@@ -1292,7 +1302,7 @@ describe('workspace prebuilt saneado', () => {
       [{ src: 'api/store-page.js', use: '@vercel/node' }],
     ]) {
       expect(() => assertPrebuiltVercelConfigParity(source, { rewrites: [], builds: invalid }))
-        .toThrow('only add the two exact public function entries');
+        .toThrow('only add the three exact public function entries');
     }
     expect(createPrebuiltVercelConfig(source)).not.toHaveProperty('builds');
   });

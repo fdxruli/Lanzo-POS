@@ -42,7 +42,7 @@ const DIRECT_STORE_BUILD_COMMAND = 'npm run build:store:vercel';
 const DEFAULT_VERCEL_COMMAND = 'vercel';
 const normalizePath = (value) => value.replaceAll('\\', '/');
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
-const EXPECTED_PUBLIC_FUNCTION_ROUTES = Object.freeze(['/api/og/store', '/api/store-page']);
+const EXPECTED_PUBLIC_FUNCTION_ROUTES = Object.freeze(['/api/og/product', '/api/og/store', '/api/store-page']);
 const ALLOWED_PUBLIC_BUILD_ENVIRONMENT = Object.freeze([
   'VITE_SUPABASE_URL',
   'VITE_SUPABASE_PUBLISHABLE_KEY',
@@ -105,15 +105,16 @@ export function assertPrebuiltVercelConfigParity(sourceConfig, prebuiltConfig) {
   delete expected.buildCommand;
   const allowedBuilds = prebuiltConfig.builds;
   if (allowedBuilds !== undefined) {
-    if (!Array.isArray(allowedBuilds) || allowedBuilds.length !== 2) {
-      throw new Error('The prebuilt Vercel configuration may only add the two exact public function entries.');
+    if (!Array.isArray(allowedBuilds) || allowedBuilds.length !== 3) {
+      throw new Error('The prebuilt Vercel configuration may only add the three exact public function entries.');
     }
     const expectedEntries = [
       { src: 'api/store-page.js', use: '@vercel/node' },
+      { src: 'api/og/product.js', use: '@vercel/node' },
       { src: 'api/og/store.js', use: '@vercel/node' },
     ];
     if (JSON.stringify(allowedBuilds) !== JSON.stringify(expectedEntries)) {
-      throw new Error('The prebuilt Vercel configuration may only add the two exact public function entries.');
+      throw new Error('The prebuilt Vercel configuration may only add the three exact public function entries.');
     }
     expected.builds = allowedBuilds;
   }
@@ -287,7 +288,7 @@ export async function inspectGeneratedFunctionInventory(functionsRoot) {
     .filter((route) => !canonicalRoutes.includes(route));
   const unexpectedRoutes = canonicalRoutes
     .filter((route) => !EXPECTED_PUBLIC_FUNCTION_ROUTES.includes(route));
-  const complete = bundles.length === 2
+  const complete = bundles.length === EXPECTED_PUBLIC_FUNCTION_ROUTES.length
     && duplicateRoutes.length === 0
     && JSON.stringify(canonicalRoutes) === JSON.stringify(EXPECTED_PUBLIC_FUNCTION_ROUTES)
     && bundles.every((bundle) => bundle.configReadable && bundle.handlerPresent && bundle.validRuntime);
@@ -305,6 +306,9 @@ export async function inspectGeneratedFunctionInventory(functionsRoot) {
 }
 
 const GENERATED_FUNCTION_SCOPES = Object.freeze({
+  '/api/og/product': Object.freeze([
+    Object.freeze({ directory: 'store/api', requiredModules: null }),
+  ]),
   '/api/og/store': Object.freeze([
     Object.freeze({ directory: 'store/api', requiredModules: null }),
   ]),
@@ -327,7 +331,7 @@ const GENERATED_FUNCTION_SCOPES = Object.freeze({
 export async function applyGeneratedFunctionRuntimeCompatibility(functionsRoot) {
   const inventory = await inspectGeneratedFunctionInventory(functionsRoot);
   if (!inventory.complete) {
-    throw new Error('Generated function runtime compatibility requires exactly the two public functions.');
+    throw new Error('Generated function runtime compatibility requires exactly the expected public functions.');
   }
   const scopes = [];
   for (const bundle of inventory.bundles) {
@@ -1747,6 +1751,7 @@ export async function prepareStoreDeployment({
         ...prebuiltConfig,
         builds: [
           { src: 'api/store-page.js', use: '@vercel/node' },
+          { src: 'api/og/product.js', use: '@vercel/node' },
           { src: 'api/og/store.js', use: '@vercel/node' },
         ],
       };
@@ -1761,7 +1766,7 @@ export async function prepareStoreDeployment({
       usedExplicitBuildsFallback = true;
       finalFunctionInventory = await inspectGeneratedFunctionInventory(outputFunctionsPath);
       if (!finalFunctionInventory.complete) {
-        throw new Error(`Vercel fallback did not generate exactly the two public functions: ${JSON.stringify({
+        throw new Error(`Vercel fallback did not generate exactly the expected public functions: ${JSON.stringify({
           zeroConfigFunctionInventory,
           finalFunctionInventory,
         })}`);

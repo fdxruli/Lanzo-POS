@@ -3,6 +3,7 @@ import { buildPausedWhatsappUrl } from '../../utils/pausedWhatsappContact';
 import {
   EcommercePublicError,
   getPublicCatalog,
+  getPublicProduct,
   getPublicPortalBySlug
 } from '../../services/ecommerce/ecommercePublicService';
 import { preparePublicStoreDocument } from '../../router/preparePublicStoreDocument';
@@ -169,6 +170,7 @@ function usePublicStoreCatalog({
         catalogOptions.cachePolicy = cachePolicyRef.current;
         catalogOptions.offline = offline;
       }
+      catalogOptions.cacheStrategy = offline || !isOnlineNow() ? 'cache-first' : 'network-first';
       const result = await getPublicCatalog(requestSlug, catalogOptions);
       if (!isCurrentRequest()) return false;
       const resultRevision = normalizeRevision(result.catalogRevision) || expectedRevision;
@@ -350,12 +352,15 @@ function usePublicStoreCatalog({
         const result = await getPublicPortalBySlug(requestSlug, { cache: false, reason });
         if (!isCurrentRequest()) return false;
         setConnectionOnline(true);
+        const sharingAuthorizationChanged = (
+          portalResult?.features?.productSharing === true
+        ) !== (result.features?.productSharing === true);
         setPortalResult(result);
         availabilityRef.current = resolveAvailability(result);
         cachePolicyRef.current = result.cachePolicy || null;
 
         const nextRevision = normalizeRevision(result.catalogRevision);
-        if (nextRevision === requestRevision && !forceCatalog) {
+        if (nextRevision === requestRevision && !forceCatalog && !sharingAuthorizationChanged) {
           setOfflineCatalog(false);
           setCatalogValidated(catalogReady);
           return true;
@@ -400,7 +405,7 @@ function usePublicStoreCatalog({
     };
     request.then(release, release);
     return request;
-  }, [applyAuthoritativePortalStatus, catalogReady, loadCatalog, portal]);
+  }, [applyAuthoritativePortalStatus, catalogReady, loadCatalog, portal, portalResult]);
 
   const recoverPublicStore = useCallback((reason = 'resume', { closeOverlays = false } = {}) => {
     if (recoveryPromiseRef.current) return recoveryPromiseRef.current;
@@ -523,6 +528,60 @@ function usePublicStoreCatalog({
     });
   }, [catalogError, loadCatalog, offlineCatalog]);
 
+  const loadPublicProduct = useCallback(async (productId) => {
+    const requestSlug = activeSlugRef.current;
+    const isCurrentRequest = () => (
+      mountedRef.current
+      && activeSlugRef.current === requestSlug
+    );
+
+    if (!catalogReadyRef.current || !isOnlineNow()) {
+      throw new EcommercePublicError(
+        'ECOMMERCE_PUBLIC_NETWORK_ERROR',
+        'Conéctate para validar este producto y su enlace.'
+      );
+    }
+
+    let result = await getPublicProduct(requestSlug, productId);
+    if (!isCurrentRequest()) return null;
+
+    if (result.catalogRevision !== activeCatalogRevisionRef.current) {
+      const revalidated = await revalidateCatalogRevision('shared-product-revision');
+      if (!revalidated || !isCurrentRequest()) {
+        throw new EcommercePublicError(
+          'ECOMMERCE_PUBLIC_NETWORK_ERROR',
+          'No pudimos actualizar el catálogo. Inténtalo de nuevo.'
+        );
+      }
+      result = await getPublicProduct(requestSlug, productId);
+      if (!isCurrentRequest()) return null;
+      if (result.catalogRevision !== activeCatalogRevisionRef.current) {
+        throw new EcommercePublicError(
+          'ECOMMERCE_CATALOG_REVISION_CHANGED',
+          'El catálogo cambió mientras se abría el producto. Inténtalo de nuevo.'
+        );
+      }
+    }
+
+    const expectedRevision = activeCatalogRevisionRef.current;
+    if (!expectedRevision || result.catalogRevision !== expectedRevision) {
+      throw new EcommercePublicError(
+        'ECOMMERCE_CATALOG_REVISION_CHANGED',
+        'El catálogo cambió mientras se abría el producto. Inténtalo de nuevo.'
+      );
+    }
+
+    setProducts((currentProducts) => {
+      if (activeCatalogRevisionRef.current !== expectedRevision) return currentProducts;
+      const existingIndex = currentProducts.findIndex((product) => product.id === result.product.id);
+      if (existingIndex < 0) return [...currentProducts, result.product];
+      const nextProducts = [...currentProducts];
+      nextProducts[existingIndex] = result.product;
+      return nextProducts;
+    });
+    return result.product;
+  }, [revalidateCatalogRevision]);
+
   const markOffline = useCallback(() => {
     setConnectionOnline(false);
     setOfflineCatalog(true);
@@ -568,6 +627,7 @@ function usePublicStoreCatalog({
     connectionOnline,
     loadNextCatalogPage,
     retryCatalog,
+    loadPublicProduct,
     revalidateCatalogRevision,
     recoverPublicStore,
     markOffline,

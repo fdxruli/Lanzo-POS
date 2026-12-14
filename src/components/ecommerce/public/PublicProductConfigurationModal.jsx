@@ -14,6 +14,7 @@ import {
   getPublicProductStockLabel,
   isPublicProductAvailable
 } from '../../../services/ecommerce/ecommercePublicProductRules';
+import ProductShareMenu from '../ProductShareMenu';
 import PublicSafeImage from './PublicSafeImage';
 import {
   lockPublicDocumentScroll,
@@ -46,6 +47,8 @@ function PublicProductConfigurationModal({
   initialLine,
   maxItemQuantity,
   returnFocusElement = null,
+  canShareProducts = false,
+  storeName = '',
   onClose,
   onAdd
 }) {
@@ -601,6 +604,9 @@ function PublicProductConfigurationModal({
         </div>
 
         <footer className="public-product-config__footer">
+          {canShareProducts ? (
+            <ProductShareMenu product={product} slug={slug} storeName={storeName} enabled />
+          ) : null}
           <div>
             <span>
               {configurationDataError

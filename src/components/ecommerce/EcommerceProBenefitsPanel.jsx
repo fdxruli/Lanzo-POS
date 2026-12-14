@@ -7,6 +7,7 @@ import {
   PackagePlus,
   RefreshCw,
   Shapes,
+  Share2,
   Warehouse
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -133,6 +134,20 @@ export default function EcommerceProBenefitsPanel({ features = {}, headingRef })
           <li className="ecommerce-pro-benefit__detail">
             <CheckCircle2 size={16} aria-hidden="true" />
             <span>La recepción básica de pedidos online no se presenta como exclusiva de PRO.</span>
+          </li>
+        </BenefitSection>
+
+        <BenefitSection
+          icon={Share2}
+          title="Comparte y promociona tus productos."
+          description="Comparte productos individuales con fotografías, precios y enlaces directos a tu tienda en línea. Facilita que tus clientes encuentren exactamente lo que buscan."
+        >
+          <CapabilityItem available={features.productSharing === true}>
+            Enlaces individuales para productos publicados y elegibles
+          </CapabilityItem>
+          <li className="ecommerce-pro-benefit__detail">
+            <CheckCircle2 size={16} aria-hidden="true" />
+            <span>Las vistas previas muestran la información pública vigente de tu tienda.</span>
           </li>
         </BenefitSection>
       </div>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import LogoMark from '../components/common/LogoMark';
 import EcommerceSiteRenderer from '../components/ecommerce/site/EcommerceSiteRenderer';
 import PublicCartDrawer, { PublicMobileCartBar } from '../components/ecommerce/public/PublicCartDrawer';
@@ -8,6 +8,7 @@ import PublicCheckoutDialog from '../components/ecommerce/public/PublicCheckoutD
 import PublicStoreStatusScreen from '../components/ecommerce/public/PublicStoreStatusScreen';
 import usePublicCart from '../hooks/ecommerce/usePublicCart';
 import usePublicStoreCatalog from '../hooks/ecommerce/usePublicStoreCatalog';
+import { buildPublicStorePath } from '../config/publicOrigins';
 import {
   EcommercePublicError,
   createPublicOrder
@@ -60,7 +61,9 @@ const AVAILABILITY_ERROR_CODES = new Set([
 const normalizeSearch = (value) => value.trim().toLocaleLowerCase('es-MX');
 
 function PublicStorePage() {
-  const { slug = '' } = useParams();
+  const { slug = '', publishedProductId = '' } = useParams();
+  const navigate = useNavigate();
+  const sharedProductId = String(publishedProductId).trim().toLowerCase();
   const mountedRef = useRef(false);
   const activeCheckoutPromiseRef = useRef(null);
   const checkoutOpeningPromiseRef = useRef(null);
@@ -79,6 +82,10 @@ function PublicStorePage() {
   const [checkoutAcceptedItems, setCheckoutAcceptedItems] = useState(null);
   const [checkoutObservedItems, setCheckoutObservedItems] = useState(null);
   const [checkoutRequestUncertain, setCheckoutRequestUncertain] = useState(false);
+  const [sharedProductState, setSharedProductState] = useState('idle');
+  const [sharedProductError, setSharedProductError] = useState(null);
+  const [sharedProductNotice, setSharedProductNotice] = useState('');
+  const [sharedProductRetryKey, setSharedProductRetryKey] = useState(0);
 
   const closeTransientOverlays = useCallback(async () => {
     const protectedCheckout = (
@@ -124,6 +131,7 @@ function PublicStorePage() {
     connectionOnline,
     loadNextCatalogPage,
     retryCatalog,
+    loadPublicProduct,
     revalidateCatalogRevision,
     recoverPublicStore,
     markOffline,
@@ -144,6 +152,72 @@ function PublicStorePage() {
     && !offlineCatalog
     && connectionOnline
   );
+  const canShareProducts = features.productSharing === true
+    && catalogValidated
+    && connectionOnline
+    && !offlineCatalog;
+
+  const closeSharedProduct = useCallback(() => {
+    if (!slug) return;
+    navigate(buildPublicStorePath(slug), { replace: true });
+  }, [navigate, slug]);
+
+  useEffect(() => {
+    setSharedProductNotice('');
+  }, [slug]);
+
+  useEffect(() => {
+    if (!sharedProductId) {
+      setSharedProductState('idle');
+      setSharedProductError(null);
+      return undefined;
+    }
+    if (storeStatus !== 'ready' || !portal) return undefined;
+    if (features.productSharing !== true) {
+      setSharedProductNotice('Este enlace individual ya no está disponible. Mostramos el catálogo de la tienda.');
+      navigate(buildPublicStorePath(slug), { replace: true });
+      return undefined;
+    }
+    if (!connectionOnline || offlineCatalog || !catalogValidated || !catalogReady) {
+      setSharedProductState('error');
+      setSharedProductError(new EcommercePublicError(
+        'ECOMMERCE_PUBLIC_NETWORK_ERROR',
+        'Conéctate para validar el enlace y consultar la información vigente del producto.'
+      ));
+      return undefined;
+    }
+
+    let current = true;
+    setSharedProductState('loading');
+    setSharedProductError(null);
+    void loadPublicProduct(sharedProductId).then((product) => {
+      if (current && product) setSharedProductState('ready');
+    }).catch((error) => {
+      if (!current) return;
+      if (error?.code === 'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE') {
+        setSharedProductNotice('Este producto ya no está disponible desde este enlace. Mostramos el catálogo de la tienda.');
+        navigate(buildPublicStorePath(slug), { replace: true });
+        return;
+      }
+      setSharedProductState('error');
+      setSharedProductError(error);
+    });
+    return () => { current = false; };
+  }, [
+    catalogReady,
+    catalogRevision,
+    catalogValidated,
+    connectionOnline,
+    features.productSharing,
+    loadPublicProduct,
+    navigate,
+    offlineCatalog,
+    portal,
+    sharedProductId,
+    sharedProductRetryKey,
+    slug,
+    storeStatus
+  ]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -569,6 +643,12 @@ function PublicStorePage() {
     });
   }, [checkoutError?.code, checkoutStatus, revalidateCatalogRevision]);
 
+  const retrySharedProduct = useCallback(() => {
+    setSharedProductError(null);
+    setSharedProductState('loading');
+    setSharedProductRetryKey((current) => current + 1);
+  }, []);
+
   if (storeStatus === 'loading') {
     return (
       <PublicStoreStatusScreen
@@ -650,9 +730,34 @@ function PublicStorePage() {
           onRetry: retryCatalog, hasMore: pagination.hasMore, onLoadMore: loadNextCatalogPage,
           isLoadingMore: catalogLoadingMore, catalogRevision, offline: offlineCatalog,
           maxItemQuantity: portal.maxItemQuantity, maxOrderItems: portal.maxOrderItems,
-          cartItems: cart.items
+          cartItems: cart.items,
+          canShareProducts,
+          storeName: portal.name,
+          selectedProductId: sharedProductState === 'ready' ? sharedProductId : '',
+          onCloseSharedProduct: closeSharedProduct
         }}
         catalogChrome={<>
+        {sharedProductNotice ? (
+          <div className="public-store-notice" role="status" aria-live="polite">
+            {sharedProductNotice}
+          </div>
+        ) : null}
+
+        {sharedProductId && sharedProductState === 'loading' ? (
+          <div className="public-store-notice" role="status" aria-live="polite">
+            Validando el enlace y la información vigente del producto…
+          </div>
+        ) : null}
+
+        {sharedProductId && sharedProductState === 'error' ? (
+          <div className="public-store-notice" role="alert">
+            <span>{sharedProductError?.message || 'No pudimos validar este producto.'}</span>
+            <button type="button" className="ui-button ui-button--secondary" onClick={retrySharedProduct}>
+              Reintentar
+            </button>
+          </div>
+        ) : null}
+
         {catalogRefreshing ? (
           <div className="public-store-notice" role="status" aria-live="polite">
             Actualizando catálogo… El checkout se habilitará al confirmar precios y disponibilidad.

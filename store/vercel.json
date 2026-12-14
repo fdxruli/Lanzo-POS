@@ -36,6 +36,24 @@
       "continue": true
     },
     {
+      "src": "^/api/og/product$",
+      "headers": {
+        "Cache-Control": "no-store",
+        "CDN-Cache-Control": "no-store",
+        "Surrogate-Control": "no-store"
+      },
+      "continue": true
+    },
+    {
+      "src": "^/(?!(?:api|assets|src|_src|home\\.html|index\\.html|robots[^/]*\\.txt|sw\\.js|manifest\\.webmanifest|registerSW\\.js|workbox-[^/]+\\.js|\\.env(?:\\..*)?|package(?:-lock)?\\.json|vite\\.store\\.config\\.js|vercel\\.json|conoce-lanzo|tienda)(?:/|$))([a-z0-9][a-z0-9-]{1,62}[a-z0-9])/producto/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$",
+      "headers": {
+        "Cache-Control": "no-store",
+        "CDN-Cache-Control": "no-store",
+        "Surrogate-Control": "no-store"
+      },
+      "continue": true
+    },
+    {
       "src": "^/(?:|home\\.html|index\\.html|tienda|conoce-lanzo|tienda/[^/]+/pedido/[^/]+|(?!(?:api|assets|src|_src|home\\.html|index\\.html|robots[^/]*\\.txt|sw\\.js|manifest\\.webmanifest|registerSW\\.js|workbox-[^/]+\\.js|\\.env(?:\\..*)?|package(?:-lock)?\\.json|vite\\.store\\.config\\.js|vercel\\.json|conoce-lanzo|tienda)(?:/|$))[^/]+/pedido/[^/]+)$",
       "headers": {
         "Cache-Control": "public, max-age=0, must-revalidate"
@@ -48,6 +66,10 @@
     },
     {
       "handle": "filesystem"
+    },
+    {
+      "src": "^/(?!(?:api|assets|src|_src|home\\.html|index\\.html|robots[^/]*\\.txt|sw\\.js|manifest\\.webmanifest|registerSW\\.js|workbox-[^/]+\\.js|\\.env(?:\\..*)?|package(?:-lock)?\\.json|vite\\.store\\.config\\.js|vercel\\.json|conoce-lanzo|tienda)(?:/|$))([a-z0-9][a-z0-9-]{1,62}[a-z0-9])/producto/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})$",
+      "dest": "/api/store-page?slug=$1&productId=$2"
     },
     {
       "src": "^/tienda/([^/]+)/pedido/([^/]+)$",

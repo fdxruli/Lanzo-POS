@@ -196,6 +196,12 @@ function getSafeMessage(code, operation) {
     if (code === 'ECOMMERCE_RATE_LIMITED') return 'Espera unos minutos antes de volver a cargar las opciones.';
     return CONFIGURATION_REQUEST_MESSAGE;
   }
+  if (operation === 'product') {
+    if (code === 'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE') {
+      return 'Este producto ya no está disponible para abrir desde este enlace.';
+    }
+    return 'No pudimos validar este producto. Revisa tu conexión e inténtalo de nuevo.';
+  }
   if (code === 'ECOMMERCE_PORTAL_NOT_FOUND') return 'Esta tienda no está disponible.';
   if (code === 'ECOMMERCE_PORTAL_PAUSED') return 'Esta tienda no está disponible.';
   if (code === 'ECOMMERCE_CATALOG_REVISION_CHANGED') {
@@ -402,7 +408,8 @@ function normalizeFeatures(rawFeatures) {
       ? features.deliveryPickupSettings
       : asText(features.deliveryPickupSettings, 'basic'),
     stockVisibility: asBoolean(features.stockVisibility, false),
-    realtimeOrders: asBoolean(features.realtimeOrders, false)
+    realtimeOrders: asBoolean(features.realtimeOrders, false),
+    productSharing: asBoolean(features.productSharing, false)
   };
 }
 
@@ -561,6 +568,7 @@ function normalizeCatalogResult(data, expectedRevision = null) {
       currency: asText(item.currency, DEFAULT_CURRENCY).toUpperCase(),
       imageUrl: asText(item.imageUrl),
       isAvailable: asBoolean(item.isAvailable, true),
+      sharingAvailable: asBoolean(item.sharingAvailable, false),
       displayOrder: asNumber(item.displayOrder, 0),
       configuration: normalizeCatalogConfiguration(item.configuration),
       wholesaleEnabled: item.wholesaleEnabled === true,
@@ -899,20 +907,10 @@ export function createEcommercePublicService(
       const params = { p_slug: normalizedSlug, p_limit: limit, p_offset: offset };
       if (catalogRevision) params.p_catalog_revision = catalogRevision;
       try {
-        let data;
-        try {
-          data = await executePublicReadRpc(client, 'ecommerce_get_catalog', params, {
-            retryDelayMs: publicReadRetryDelayMs,
-            retryDelay: publicReadRetryDelay,
-          });
-        } catch (error) {
-          if (!catalogRevision || !isLegacyCatalogSignatureError(error)) throw error;
-          data = await executePublicReadRpc(client, 'ecommerce_get_catalog', {
-            p_slug: normalizedSlug,
-            p_limit: limit,
-            p_offset: offset
-          }, { retryDelayMs: publicReadRetryDelayMs, retryDelay: publicReadRetryDelay });
-        }
+        const data = await executePublicReadRpc(client, 'ecommerce_get_catalog_with_sharing', params, {
+          retryDelayMs: publicReadRetryDelayMs,
+          retryDelay: publicReadRetryDelay,
+        });
         const result = normalizeCatalogResult(data, catalogRevision);
         if (catalogRevision && result.catalogRevision !== catalogRevision) {
           throw new EcommercePublicError(
@@ -953,6 +951,39 @@ export function createEcommercePublicService(
           cacheAgeSeconds: cached.ageSeconds
         };
       }
+    },
+
+    async getPublicProduct(slug, productId) {
+      const normalizedSlug = asText(slug).toLowerCase();
+      const normalizedProductId = asText(productId).toLowerCase();
+      if (!normalizedSlug || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(normalizedProductId)) {
+        throw new EcommercePublicError(
+          'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE',
+          getSafeMessage('ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE', 'product')
+        );
+      }
+
+      const data = await executeRpc(client, 'ecommerce_get_public_product', {
+        p_slug: normalizedSlug,
+        p_product_id: normalizedProductId
+      }, 'product');
+      const normalized = normalizeCatalogResult({
+        catalogRevision: data.catalogRevision,
+        items: [data.product],
+        pagination: { limit: 1, offset: 0, hasMore: false }
+      });
+      const product = normalized.items[0];
+      if (
+        !product
+        || product.id !== normalizedProductId
+        || product.sharingAvailable !== true
+      ) {
+        throw new EcommercePublicError(
+          'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE',
+          getSafeMessage('ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE', 'product')
+        );
+      }
+      return { product, catalogRevision: normalized.catalogRevision };
     },
 
     async getPublicProductConfiguration(slug, options = {}) {
@@ -1068,6 +1099,9 @@ export const getPublicPortalBySlug = (slug, options) => (
 );
 export const getPublicCatalog = (slug, options) => (
   defaultService.getPublicCatalog(slug, options)
+);
+export const getPublicProduct = (slug, productId) => (
+  defaultService.getPublicProduct(slug, productId)
 );
 export const getPublicProductConfiguration = (slug, options) => (
   defaultService.getPublicProductConfiguration(slug, options)

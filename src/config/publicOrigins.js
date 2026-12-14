@@ -76,6 +76,20 @@ export function buildPublicStoreUrl(slug) {
   return new URL(buildPublicStorePath(slug), PUBLIC_STORE_ORIGIN).toString();
 }
 
+const PUBLIC_PRODUCT_ID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+export function buildPublicProductPath(slug, publishedProductId) {
+  const productId = String(publishedProductId ?? '').trim();
+  if (!PUBLIC_PRODUCT_ID_PATTERN.test(productId)) {
+    throw new TypeError('El identificador público del producto debe ser un UUID válido.');
+  }
+  return `${buildPublicStorePath(slug)}/producto/${encodeURIComponent(productId.toLowerCase())}`;
+}
+
+export function buildPublicProductUrl(slug, publishedProductId) {
+  return new URL(buildPublicProductPath(slug, publishedProductId), PUBLIC_STORE_ORIGIN).toString();
+}
+
 export function buildPublicTrackingPath(slug, trackingToken) {
   return `${buildPublicStorePath(slug)}/pedido/${encodePathSegment(trackingToken, 'trackingToken')}`;
 }

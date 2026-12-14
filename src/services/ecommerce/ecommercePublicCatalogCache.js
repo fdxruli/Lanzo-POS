@@ -3,7 +3,7 @@ import { normalizePublicPharmacyDetails } from './ecommercePublicPharmacyDetails
 import { normalizeEcommerceSiteDocument } from '../../utils/ecommerceSiteDocument';
 
 export const ECOMMERCE_PUBLIC_CACHE_DB_NAME = 'lanzo-public-store-cache';
-export const ECOMMERCE_PUBLIC_CACHE_SCHEMA_VERSION = 3;
+export const ECOMMERCE_PUBLIC_CACHE_SCHEMA_VERSION = 4;
 export const ECOMMERCE_PUBLIC_CACHE_POLICY = Object.freeze({
   schemaVersion: ECOMMERCE_PUBLIC_CACHE_SCHEMA_VERSION,
   freshSeconds: 300,
@@ -163,7 +163,8 @@ const sanitizePublicFeatures = (raw) => {
     layoutCustomization: typeof f.layoutCustomization === 'boolean' ? f.layoutCustomization : trimText(f.layoutCustomization, 80),
     businessHours: f.businessHours === true,
     deliveryPickupSettings: typeof f.deliveryPickupSettings === 'boolean' ? f.deliveryPickupSettings : trimText(f.deliveryPickupSettings, 80),
-    stockVisibility: f.stockVisibility === true, realtimeOrders: f.realtimeOrders === true
+    stockVisibility: f.stockVisibility === true, realtimeOrders: f.realtimeOrders === true,
+    productSharing: f.productSharing === true
   };
 };
 
@@ -177,7 +178,9 @@ const sanitizePublicProduct = (raw) => {
     id, name: trimText(product.name, 160) || 'Producto', description: trimText(product.description, 1000),
     categoryName: trimText(product.categoryName, 120), price: Math.max(0, asNumber(product.price, 0)),
     currency: (trimText(product.currency, 8) || 'MXN').toUpperCase(), imageUrl: trimText(product.imageUrl, 2000),
-    isAvailable: product.isAvailable === true, displayOrder: asInteger(product.displayOrder, 0),
+    isAvailable: product.isAvailable === true,
+    sharingAvailable: product.sharingAvailable === true,
+    displayOrder: asInteger(product.displayOrder, 0),
     configuration: sanitizeConfiguration(product.configuration),
     pharmacy: normalizePublicPharmacyDetails(product.pharmacy),
     wholesaleEnabled: product.wholesaleEnabled === true,

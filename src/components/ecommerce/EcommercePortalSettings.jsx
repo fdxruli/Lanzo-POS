@@ -39,6 +39,7 @@ import { buildPublicStoreUrl } from '../../config/publicOrigins';
 import { copyTextWithFallback } from '../../utils/copyTextWithFallback';
 import { getLicenseKeyFromDetails } from '../../services/sync/syncConstants';
 import EcommerceProductPublishModal from './EcommerceProductPublishModal';
+import ProductShareMenu from './ProductShareMenu';
 import EcommerceCatalogSyncPanel, {
   EcommerceCatalogSyncBadge
 } from './EcommerceCatalogSyncPanel';
@@ -97,7 +98,8 @@ const DEFAULT_PORTAL_FEATURES = Object.freeze({
   brandingCustomization: 'basic',
   layoutCustomization: 'template_only',
   stockVisibility: false,
-  realtimeOrders: false
+  realtimeOrders: false,
+  productSharing: false
 });
 const hasMissingNubeBenefits = (features = {}) => {
   const rawProductLimit = features.maxPublishedProducts;
@@ -1536,6 +1538,17 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
                     </div>
                   </div>
                   <div className="ecom-catalog-row-actions">
+                    {portal?.status === 'published'
+                      && features.productSharing === true
+                      && product.isPublished === true
+                      && product.sharingAvailable === true ? (
+                        <ProductShareMenu
+                          product={product}
+                          slug={portal.slug}
+                          storeName={portal.name}
+                          enabled
+                        />
+                      ) : null}
                     <button
                       type="button"
                       className="btn btn-secondary"
@@ -1576,6 +1589,13 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
 
         <div className="ecom-admin-catalog-support">
           <StockReviewBanner snapshot={stockSnapshot} />
+          {features.productSharing !== true && showNubeBenefits && (
+            <EcommerceProHint
+              variant="notice"
+              message="Comparte productos individuales con enlaces directos a tu tienda."
+              onOpenBenefits={openNubeBenefits}
+            />
+          )}
           {limitReached && (
             <div className="ecom-admin-limit is-blocked ecom-admin-catalog-limit-reached" role="status">
               <Lock size={17} aria-hidden="true" />
@@ -1620,6 +1640,11 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
         linkedRefs={linkedRefs}
         canSyncCatalog={canSyncCatalog}
         canUseStockVisibility={features.stockVisibility === true}
+        canShareProducts={features.productSharing === true
+          && portal?.status === 'published'
+          && isOnline}
+        portalSlug={portal?.slug || ''}
+        storeName={portal?.name || ''}
         limitReached={limitReached}
         localCatalogLoading={searchingCatalog || loadingMoreCatalog}
         localCatalogHasMore={localCatalogHasMore}
