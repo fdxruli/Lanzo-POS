@@ -155,7 +155,8 @@ function PublicStorePage() {
   const canShareProducts = features.productSharing === true
     && catalogValidated
     && connectionOnline
-    && !offlineCatalog;
+    && !offlineCatalog
+    && catalogSource === 'network';
 
   const closeSharedProduct = useCallback(() => {
     if (!slug) return;

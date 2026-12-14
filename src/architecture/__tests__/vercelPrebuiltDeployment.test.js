@@ -82,6 +82,7 @@ async function createRepositoryFixture() {
       trailingSlash: false,
     }),
     writeFile(path.join(root, 'store', 'api', 'store-page.js'), 'export default {};\n'),
+    writeFile(path.join(root, 'store', 'api', 'og', 'product.js'), 'export default {};\n'),
     writeFile(path.join(root, 'store', 'api', 'og', 'store.js'), 'export default {};\n'),
     writeFile(path.join(root, 'keep.js'), 'export const kept = true;\n'),
   ]);
@@ -316,12 +317,13 @@ describe('ECOM.PUBLIC.SOCIAL.PREVIEW prebuilt deployment architecture', () => {
     expect(() => assertPrebuiltVercelConfigParity(source, generated)).not.toThrow();
   });
 
-  it('allows only the two exact public build entries as a controlled fallback', () => {
+  it('allows only the three exact public build entries as a controlled fallback', () => {
     const source = { installCommand: 'npm ci', buildCommand: 'npm run build', trailingSlash: false };
     const generated = {
       trailingSlash: false,
       builds: [
         { src: 'api/store-page.js', use: '@vercel/node' },
+        { src: 'api/og/product.js', use: '@vercel/node' },
         { src: 'api/og/store.js', use: '@vercel/node' },
       ],
     };
@@ -329,7 +331,7 @@ describe('ECOM.PUBLIC.SOCIAL.PREVIEW prebuilt deployment architecture', () => {
     expect(() => assertPrebuiltVercelConfigParity(source, {
       ...generated,
       builds: [...generated.builds, { src: 'api/_helper.js', use: '@vercel/node' }],
-    })).toThrow('two exact public function entries');
+    })).toThrow('three exact public function entries');
   });
 
   it('runs pull and preview build without invoking deployment commands', async () => {
@@ -464,13 +466,14 @@ describe('ECOM.PUBLIC.SOCIAL.PREVIEW prebuilt deployment architecture', () => {
     expect(pageTest).not.toMatch(/\.(?:skip|todo)\s*\(|test\.fails\s*\(/u);
   });
 
-  it('accepts exactly the two generated Functions with valid handlers and runtimes', async () => {
+  it('accepts exactly the three generated Functions with valid handlers and runtimes', async () => {
     const root = await temporaryDirectory('lanzo-functions-');
     await writeFunction(root, 'api/store-page');
+    await writeFunction(root, 'api/og/product.js');
     await writeFunction(root, 'api/og/store.js');
     const inventory = await inspectGeneratedFunctionInventory(root);
     expect(inventory.complete).toBe(true);
-    expect(inventory.canonicalRoutes).toEqual(['/api/og/store', '/api/store-page']);
+    expect(inventory.canonicalRoutes).toEqual(['/api/og/product', '/api/og/store', '/api/store-page']);
     expect(inventory.handlers.every(({ present }) => present)).toBe(true);
     expect(inventory.runtimes.every(({ valid }) => valid)).toBe(true);
   });
@@ -478,7 +481,8 @@ describe('ECOM.PUBLIC.SOCIAL.PREVIEW prebuilt deployment architecture', () => {
   it.each([
     ['zero Functions', []],
     ['one Function', ['api/store-page']],
-    ['a third Function', ['api/store-page', 'api/og/store.js', 'api/_helper']],
+    ['two Functions', ['api/store-page', 'api/og/store.js']],
+    ['a nonallowlisted fourth Function', ['api/store-page', 'api/og/product.js', 'api/og/store.js', 'api/_helper']],
   ])('rejects %s', async (_label, routes) => {
     const root = await temporaryDirectory('lanzo-functions-count-');
     for (const route of routes) await writeFunction(root, route);
@@ -488,17 +492,20 @@ describe('ECOM.PUBLIC.SOCIAL.PREVIEW prebuilt deployment architecture', () => {
   it('rejects missing handlers, invalid runtimes, and duplicate canonical bundles', async () => {
     const missingHandlerRoot = await temporaryDirectory('lanzo-functions-handler-');
     await writeFunction(missingHandlerRoot, 'api/store-page', { writeHandler: false });
+    await writeFunction(missingHandlerRoot, 'api/og/product.js');
     await writeFunction(missingHandlerRoot, 'api/og/store.js');
     expect((await inspectGeneratedFunctionInventory(missingHandlerRoot)).complete).toBe(false);
 
     const invalidRuntimeRoot = await temporaryDirectory('lanzo-functions-runtime-');
     await writeFunction(invalidRuntimeRoot, 'api/store-page', { runtime: 'edge' });
+    await writeFunction(invalidRuntimeRoot, 'api/og/product.js');
     await writeFunction(invalidRuntimeRoot, 'api/og/store.js');
     expect((await inspectGeneratedFunctionInventory(invalidRuntimeRoot)).complete).toBe(false);
 
     const duplicateRoot = await temporaryDirectory('lanzo-functions-duplicate-');
     await writeFunction(duplicateRoot, 'api/store-page');
     await writeFunction(duplicateRoot, 'api/store-page.js');
+    await writeFunction(duplicateRoot, 'api/og/product.js');
     await writeFunction(duplicateRoot, 'api/og/store.js');
     const duplicate = await inspectGeneratedFunctionInventory(duplicateRoot);
     expect(duplicate.complete).toBe(false);

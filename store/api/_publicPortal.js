@@ -303,6 +303,9 @@ function projectPublicProduct(payload, requestedProductId) {
       currency: /^[A-Z]{3}$/u.test(currency) ? currency : '',
       imageUrl: normalizeImageCandidate(raw.imageUrl),
       isAvailable: raw.isAvailable === true,
+      shareRevision: /^[a-f0-9]{24}$/iu.test(typeof raw.shareRevision === 'string' ? raw.shareRevision : '')
+        ? raw.shareRevision.toLowerCase()
+        : '',
       configuration: Object.freeze({
         requiresConfiguration: configuration.requiresConfiguration === true,
         hasVariants: configuration.hasVariants === true,

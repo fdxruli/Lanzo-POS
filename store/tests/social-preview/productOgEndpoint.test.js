@@ -152,6 +152,7 @@ describe('validación del endpoint', () => {
     [`${ENDPOINT}&otro=valor`, 'parámetro desconocido'],
     [`${ENDPOINT.replace(PRODUCT_ID, 'producto-invalido')}`, 'UUID inválido'],
     [`${ENDPOINT.replace(REVISION, 'versión-invalida')}`, 'revisión inválida'],
+    [`${ENDPOINT}&rv=${REVISION}`, 'revisión duplicada'],
   ])('rechaza %s (%s) antes de consultar la tienda', async (url) => {
     const { handler, client } = createHandler();
     const response = await handler(new Request(url));

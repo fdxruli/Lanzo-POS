@@ -61,10 +61,13 @@ function parseStorePageRequest(request) {
 
   const slugValues = url.searchParams.getAll('slug');
   const productIdValues = url.searchParams.getAll('productId');
+  const revisionValues = url.searchParams.getAll('rv');
   const hasNestedSlug = Array.from(url.searchParams.keys())
     .some((key) => key !== 'slug' && /^slug(?:\[|\.)/u.test(key));
   const hasNestedProductId = Array.from(url.searchParams.keys())
     .some((key) => key !== 'productId' && /^productId(?:\[|\.)/u.test(key));
+  const hasNestedRevision = Array.from(url.searchParams.keys())
+    .some((key) => key !== 'rv' && /^rv(?:\[|\.)/u.test(key));
   let slug = null;
   let productId = null;
   if (slugValues.length === 1 && !hasNestedSlug) {
@@ -75,8 +78,12 @@ function parseStorePageRequest(request) {
     }
   }
   const hasProductId = productIdValues.length > 0 || hasNestedProductId;
+  const hasRevision = revisionValues.length > 0 || hasNestedRevision;
+  const shareRevision = revisionValues.length === 1 && /^[a-f0-9]{24}$/iu.test(revisionValues[0])
+    ? revisionValues[0].toLowerCase()
+    : null;
   const hasUnexpectedProductQuery = hasProductId
-    && Array.from(url.searchParams.keys()).some((key) => !['slug', 'productId'].includes(key));
+    && Array.from(url.searchParams.keys()).some((key) => !['slug', 'productId', 'rv'].includes(key));
   if (productIdValues.length === 1 && !hasNestedProductId) {
     try {
       productId = validatePublishedProductId(productIdValues[0]);
@@ -88,9 +95,12 @@ function parseStorePageRequest(request) {
     method,
     slug,
     productId,
+    shareRevision,
     invalidQuery: slugValues.length !== 1
       || hasNestedSlug
       || slug == null
+      || hasNestedRevision
+      || (hasRevision && (!hasProductId || revisionValues.length !== 1 || shareRevision === null))
       || (hasProductId && (
         productIdValues.length !== 1
         || hasNestedProductId

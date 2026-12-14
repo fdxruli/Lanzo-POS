@@ -61,6 +61,15 @@ describe('metadatos sociales individuales', () => {
     expect(head).not.toContain('product:price:currency');
   });
 
+  it('omits generated final price when configuration flags use the administrative root fields', () => {
+    const metadata = buildProductSocialMetadata({
+      ...input,
+      product: { ...input.product, requiresConfiguration: true },
+    });
+    expect(metadata.openGraph.productPriceAmount).toBeNull();
+    expect(metadata.description).not.toContain('125.50');
+  });
+
   it('escapa y limita contenido visible antes de serializarlo', () => {
     const metadata = buildProductSocialMetadata({
       ...input,
@@ -88,6 +97,20 @@ describe('metadatos sociales individuales', () => {
       product: input.product,
       portal: { ...input.portal, theme: { primaryColor: '#654321' } },
     })).not.toBe(original);
+  });
+
+  it('uses the server-projected revision shared by admin and public product projections', () => {
+    const shareRevision = '0123456789abcdef01234567';
+    expect(getPublicProductShareRevision({
+      product: { ...input.product, shareRevision },
+      portal: input.portal,
+    })).toBe(shareRevision);
+    const metadata = buildProductSocialMetadata({
+      ...input,
+      product: { ...input.product, shareRevision },
+    });
+    expect(metadata.imageUrl).toContain(`rv=${shareRevision}`);
+    expect(metadata.canonicalUrl).toBe(`https://tienda.lanzo.test/mi-tienda/producto/${ID}`);
   });
 
   it('rechaza productos no elegibles e identificadores inválidos', () => {

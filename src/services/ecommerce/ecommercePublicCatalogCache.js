@@ -3,7 +3,7 @@ import { normalizePublicPharmacyDetails } from './ecommercePublicPharmacyDetails
 import { normalizeEcommerceSiteDocument } from '../../utils/ecommerceSiteDocument';
 
 export const ECOMMERCE_PUBLIC_CACHE_DB_NAME = 'lanzo-public-store-cache';
-export const ECOMMERCE_PUBLIC_CACHE_SCHEMA_VERSION = 4;
+export const ECOMMERCE_PUBLIC_CACHE_SCHEMA_VERSION = 3;
 export const ECOMMERCE_PUBLIC_CACHE_POLICY = Object.freeze({
   schemaVersion: ECOMMERCE_PUBLIC_CACHE_SCHEMA_VERSION,
   freshSeconds: 300,
@@ -180,6 +180,9 @@ const sanitizePublicProduct = (raw) => {
     currency: (trimText(product.currency, 8) || 'MXN').toUpperCase(), imageUrl: trimText(product.imageUrl, 2000),
     isAvailable: product.isAvailable === true,
     sharingAvailable: product.sharingAvailable === true,
+    shareRevision: /^[a-f0-9]{24}$/iu.test(asText(product.shareRevision))
+      ? asText(product.shareRevision).toLowerCase()
+      : '',
     displayOrder: asInteger(product.displayOrder, 0),
     configuration: sanitizeConfiguration(product.configuration),
     pharmacy: normalizePublicPharmacyDetails(product.pharmacy),

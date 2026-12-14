@@ -57,7 +57,6 @@ grant execute on function private.ecommerce_product_sharing_enabled(uuid)
 create or replace function public.ecommerce_get_portal_by_slug_v2(p_slug text)
 returns jsonb
 language plpgsql
-stable
 security definer
 set search_path = ''
 as $function$
@@ -92,6 +91,99 @@ revoke all on function public.ecommerce_get_portal_by_slug_v2(text)
 grant execute on function public.ecommerce_get_portal_by_slug_v2(text)
   to anon, authenticated, service_role;
 
+create or replace function private.ecommerce_product_share_within_catalog_limit(
+  p_product public.ecommerce_published_products
+)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $function$
+declare
+  v_product_limit integer;
+  v_public_rank bigint;
+begin
+  if p_product.id is null
+     or p_product.portal_id is null
+     or p_product.license_id is null
+     or p_product.deleted_at is not null
+     or p_product.is_published is not true
+     or p_product.business_capability_status not in ('compatible', 'simple_override')
+     or p_product.public_configuration_mode in ('requires_review', 'hidden_incompatible') then
+    return false;
+  end if;
+
+  v_product_limit := coalesce(private.ecommerce_license_feature_int(
+    p_product.license_id,
+    'ecommerce_max_published_products',
+    0
+  ), 0);
+
+  select count(*) into v_public_rank
+  from public.ecommerce_published_products pp
+  where pp.portal_id = p_product.portal_id
+    and pp.license_id = p_product.license_id
+    and pp.deleted_at is null
+    and pp.is_published is true
+    and pp.business_capability_status in ('compatible', 'simple_override')
+    and pp.public_configuration_mode not in ('requires_review', 'hidden_incompatible')
+    and (pp.display_order, pp.public_name, pp.id)
+      <= (p_product.display_order, p_product.public_name, p_product.id);
+
+  return v_public_rank > 0 and (v_product_limit < 0 or v_public_rank <= v_product_limit);
+end;
+$function$;
+
+revoke all on function private.ecommerce_product_share_within_catalog_limit(public.ecommerce_published_products)
+  from public, anon, authenticated;
+grant execute on function private.ecommerce_product_share_within_catalog_limit(public.ecommerce_published_products)
+  to service_role;
+
+create or replace function private.ecommerce_product_share_revision(
+  p_product public.ecommerce_published_products
+)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $function$
+  select substr(encode(extensions.digest(convert_to(jsonb_build_array(
+    p_product.id,
+    p_product.public_name,
+    p_product.public_description,
+    p_product.price,
+    p_product.currency,
+    p_product.image_url,
+    p_product.is_available,
+    p_product.stock_mode,
+    p_product.configuration_type,
+    p_product.configuration_version,
+    p_product.has_variants,
+    p_product.has_option_groups,
+    p_product.requires_configuration,
+    coalesce((
+      select jsonb_build_array(
+        portal.name,
+        portal.logo_url,
+        portal.theme ->> 'primaryColor',
+        portal.theme ->> 'secondaryColor',
+        portal.theme ->> 'cornerStyle'
+      )
+      from public.ecommerce_portals portal
+      where portal.id = p_product.portal_id
+        and portal.license_id = p_product.license_id
+        and portal.deleted_at is null
+    ), jsonb_build_array('', '', '', '', ''))
+  )::text, 'UTF8'), 'sha256'), 'hex'), 1, 24);
+$function$;
+
+revoke all on function private.ecommerce_product_share_revision(public.ecommerce_published_products)
+  from public, anon, authenticated;
+grant execute on function private.ecommerce_product_share_revision(public.ecommerce_published_products)
+  to service_role;
+
 create or replace function private.ecommerce_product_share_eligible(
   p_product public.ecommerce_published_products
 )
@@ -109,9 +201,10 @@ begin
      or p_product.is_published is not true
      or p_product.manual_available is not true
      or coalesce(p_product.business_capability_status, '') not in ('compatible', 'simple_override')
-     or coalesce(p_product.public_configuration_mode, '') in ('requires_review', 'hidden_incompatible')
+     or p_product.public_configuration_mode in ('requires_review', 'hidden_incompatible')
      or (p_product.requires_configuration is true
-         and p_product.availability_source = 'unverified') then
+         and p_product.availability_source = 'unverified')
+     or private.ecommerce_product_share_within_catalog_limit(p_product) is not true then
     return false;
   end if;
 
@@ -149,8 +242,6 @@ as $function$
 declare
   v_portal public.ecommerce_portals%rowtype;
   v_product public.ecommerce_published_products%rowtype;
-  v_product_limit integer;
-  v_public_rank bigint;
   v_product_json jsonb;
 begin
   v_portal := private.ecommerce_get_public_portal_by_slug(p_slug);
@@ -160,12 +251,6 @@ begin
     return private.ecommerce_public_error('ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE');
   end if;
 
-  v_product_limit := private.ecommerce_license_feature_int(
-    v_portal.license_id,
-    'ecommerce_max_published_products',
-    0
-  );
-
   select pp.* into v_product
   from public.ecommerce_published_products pp
   where pp.id = p_product_id
@@ -173,21 +258,9 @@ begin
     and pp.license_id = v_portal.license_id
     and pp.deleted_at is null
     and pp.is_published is true
+    and pp.business_capability_status in ('compatible', 'simple_override')
+    and pp.public_configuration_mode not in ('requires_review', 'hidden_incompatible')
   limit 1;
-
-  if v_product.id is not null and v_product_limit >= 0 then
-    select count(*) into v_public_rank
-    from public.ecommerce_published_products pp
-    where pp.portal_id = v_portal.id
-      and pp.deleted_at is null
-      and pp.is_published is true
-      and (pp.display_order, pp.public_name, pp.id)
-        <= (v_product.display_order, v_product.public_name, v_product.id);
-
-    if v_public_rank > v_product_limit then
-      v_product.id := null;
-    end if;
-  end if;
 
   if v_product.id is null
      or private.ecommerce_product_share_eligible(v_product) is not true then
@@ -197,7 +270,10 @@ begin
   v_product_json := private.ecommerce_product_public_jsonb(
     v_product,
     private.ecommerce_license_feature_bool(v_portal.license_id, 'ecommerce_stock_visibility', false)
-  ) || jsonb_build_object('sharingAvailable', true);
+  ) || jsonb_build_object(
+    'sharingAvailable', true,
+    'shareRevision', private.ecommerce_product_share_revision(v_product)
+  );
 
   return jsonb_build_object(
     'success', true,
@@ -252,7 +328,11 @@ begin
         'sharingAvailable',
         v_sharing_enabled
           and pp.id is not null
-          and private.ecommerce_product_share_eligible(pp)
+          and private.ecommerce_product_share_eligible(pp),
+        'shareRevision', case
+          when pp.id is not null then private.ecommerce_product_share_revision(pp)
+          else null
+        end
       )
       order by item.ordinality
     ),
@@ -360,6 +440,7 @@ as $function$
     'metadata', p_product.metadata,
     'createdAt', p_product.created_at,
     'updatedAt', p_product.updated_at,
+    'shareRevision', private.ecommerce_product_share_revision(p_product),
     'sharingAvailable',
       p_product.is_published is true
       and private.ecommerce_product_share_eligible(p_product)
@@ -440,11 +521,32 @@ begin
       'stockVisibility', coalesce((v_features ->> 'ecommerce_stock_visibility')::boolean, false),
       'realtimeOrders', coalesce((v_features ->> 'ecommerce_realtime_orders')::boolean, false),
       'cloudCatalogSource', coalesce((v_features ->> 'ecommerce_cloud_catalog_source')::boolean, false),
+      'businessHours', coalesce((v_features ->> 'ecommerce_business_hours')::boolean, true),
+      'deliveryPickupSettings', coalesce(
+        v_features ->> 'ecommerce_delivery_pickup_settings',
+        'basic'
+      ),
       'productSharing', private.ecommerce_product_sharing_enabled(v_license_id)
     ),
     'portal', case
       when v_portal.id is null then null
       else private.ecommerce_admin_portal_jsonb(v_portal)
+    end,
+    'timezone', case
+      when v_portal.id is null then 'America/Mexico_City'
+      else v_portal.timezone
+    end,
+    'businessHoursEnabled', coalesce(v_portal.business_hours_enabled, false),
+    'ordersPaused', coalesce(v_portal.orders_paused, false),
+    'ordersPausedUntil', v_portal.orders_paused_until,
+    'ordersPauseReason', v_portal.orders_pause_reason,
+    'hours', case
+      when v_portal.id is null then jsonb_build_object('weekly', '[]'::jsonb, 'exceptions', '[]'::jsonb)
+      else private.ecommerce_portal_hours_jsonb(v_portal.id)
+    end,
+    'availability', case
+      when v_portal.id is null then null
+      else private.ecommerce_evaluate_portal_availability(v_portal, clock_timestamp())
     end,
     'publishedProductCount', v_count
   );

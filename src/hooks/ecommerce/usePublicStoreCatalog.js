@@ -50,6 +50,7 @@ function usePublicStoreCatalog({
   const revisionRestartCountRef = useRef(0);
 
   const [portalResult, setPortalResult] = useState(null);
+  const productSharingEnabledRef = useRef(false);
   const [storeStatus, setStoreStatus] = useState('loading');
   const [pausedContactUrl, setPausedContactUrl] = useState('');
   const [storeReloadKey, setStoreReloadKey] = useState(0);
@@ -91,6 +92,7 @@ function usePublicStoreCatalog({
     setPausedContactUrl(paused
       ? buildPausedWhatsappUrl(error.pausedContact?.whatsappPhone) : '');
     setPortalResult(null);
+    productSharingEnabledRef.current = false;
     setProducts([]);
     setPagination(INITIAL_PAGINATION);
     setCatalogLoading(false);
@@ -170,7 +172,9 @@ function usePublicStoreCatalog({
         catalogOptions.cachePolicy = cachePolicyRef.current;
         catalogOptions.offline = offline;
       }
-      catalogOptions.cacheStrategy = offline || !isOnlineNow() ? 'cache-first' : 'network-first';
+      catalogOptions.cacheStrategy = offline || !isOnlineNow()
+        ? 'cache-first'
+        : productSharingEnabledRef.current ? 'network-first' : 'cache-first';
       const result = await getPublicCatalog(requestSlug, catalogOptions);
       if (!isCurrentRequest()) return false;
       const resultRevision = normalizeRevision(result.catalogRevision) || expectedRevision;
@@ -254,6 +258,7 @@ function usePublicStoreCatalog({
     setStoreStatus('loading');
     setPausedContactUrl('');
     setPortalResult(null);
+    productSharingEnabledRef.current = false;
     setProducts([]);
     setPagination(INITIAL_PAGINATION);
     setCatalogLoading(true);
@@ -290,6 +295,7 @@ function usePublicStoreCatalog({
         cachePolicyRef.current = result.cachePolicy || null;
         setCatalogRevision(revision);
         setPortalResult(result);
+        productSharingEnabledRef.current = result.features?.productSharing === true;
         availabilityRef.current = resolveAvailability(result);
         setCatalogSource(result.source === 'cache' ? 'cache' : 'network');
         setOfflineCatalog(result.offline === true);
@@ -356,6 +362,7 @@ function usePublicStoreCatalog({
           portalResult?.features?.productSharing === true
         ) !== (result.features?.productSharing === true);
         setPortalResult(result);
+        productSharingEnabledRef.current = result.features?.productSharing === true;
         availabilityRef.current = resolveAvailability(result);
         cachePolicyRef.current = result.cachePolicy || null;
 
@@ -442,6 +449,7 @@ function usePublicStoreCatalog({
           portalId: activePortalIdRef.current
         });
         if (!isCurrentRequest()) return false;
+        productSharingEnabledRef.current = nextPortal.features?.productSharing === true;
         const nextRevision = normalizeRevision(nextPortal.catalogRevision);
         const nextCachePolicy = nextPortal.cachePolicy || null;
         const nextCatalog = await getPublicCatalog(requestSlug, {
@@ -450,7 +458,9 @@ function usePublicStoreCatalog({
           catalogRevision: nextRevision,
           portalId: nextPortal.portalId,
           cachePolicy: nextCachePolicy,
-          cacheStrategy: 'network-first'
+          cacheStrategy: isOnlineNow() && nextPortal.features?.productSharing === true
+            ? 'network-first'
+            : 'cache-first'
         });
         if (!isCurrentRequest()) return false;
 
@@ -460,6 +470,7 @@ function usePublicStoreCatalog({
         paginationRef.current = nextPagination;
         availabilityRef.current = resolveAvailability(nextPortal);
         setPortalResult(nextPortal);
+        productSharingEnabledRef.current = nextPortal.features?.productSharing === true;
         setCatalogRevision(nextRevision);
         setProducts(nextCatalog.items);
         setPagination(nextPagination);

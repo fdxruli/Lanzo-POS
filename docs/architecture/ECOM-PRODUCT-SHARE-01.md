@@ -3,8 +3,22 @@
 ## Contrato
 
 Los enlaces canónicos usan `/{slug}/producto/{publishedProductId}` y un UUID de
-`ecommerce_published_products`. El cliente público obtiene el producto mediante
-`ecommerce_get_public_product`; no pagina el catálogo para resolver el enlace.
+`ecommerce_published_products`. El enlace compartido añade `?rv=<24 hex>` como
+revisión opaca del contenido público. La ruta canónica y `og:url` omiten ese
+parámetro; la página siempre vuelve a resolver el producto actual mediante
+`ecommerce_get_public_product` y responde `no-store`. La revisión no concede
+acceso ni permite recuperar versiones anteriores.
+
+La revisión se calcula en el servidor a partir de la identidad, nombre,
+descripción, precio, moneda, imagen, propiedades públicas de disponibilidad y
+configuración, nombre de tienda, logo y colores visibles. Administración,
+catálogo público, página individual y metadata usan el mismo valor proyectado.
+Las redes sociales pueden ignorar el parámetro o
+conservar una vista previa antigua aunque el HTML y la imagen del servidor no se
+almacenen.
+
+El cliente público obtiene el producto mediante `ecommerce_get_public_product`;
+no pagina el catálogo para resolver el enlace.
 El RPC vuelve a validar portal, licencia, publicación, eliminación, límite de
 productos, compatibilidad, configuración pública y entitlement. Su respuesta
 reutiliza `ecommerce_product_public_jsonb`, así que el enlace no publica campos
@@ -25,6 +39,21 @@ La proyección de farmacia no incluye una clasificación regulatoria pública y
 autoritativa para promoción. Por ese motivo, los productos de rubros que
 incluyan `farmacia` quedan excluidos de estos enlaces hasta disponer de ese
 dato.
+
+## Compatibilidad del catálogo y caché
+
+La caché IndexedDB conserva `schemaVersion = 3`, que coincide con la política
+actual de Supabase. Los campos `sharingAvailable` y `shareRevision` son aditivos;
+los registros guardados sin esos campos siguen siendo legibles. Cuando la RPC
+con anotaciones no está instalada, el cliente usa de forma controlada las
+firmas existentes de `ecommerce_get_catalog`, confirma la revisión actual al
+recurrir a la firma de tres argumentos y fuerza `sharingAvailable = false`.
+Errores de autorización, errores del RPC y revisiones que cambian no se ocultan
+con una lectura de caché.
+
+Los catálogos sin compartir PRO activo conservan la estrategia cache-first por
+revisión. Con la función activa se consulta la red primero y los productos de
+caché no habilitan acciones para compartir.
 
 ## Vistas previas y cliente
 
@@ -61,3 +90,6 @@ migración en una entrega autorizada, Muse debe revisar estos escenarios:
   comprobar que las vistas previas reflejan cambios de nombre, imagen y precio.
 - Verificar que los botones administrativos aparecen sólo para productos
   publicados elegibles y no incorporan ediciones sin guardar.
+- Cambiar nombre, descripción, precio e imagen y comprobar que cambia `rv` en el
+  enlace compartido; verificar que la ruta canónica y `og:url` permanecen sin
+  query y que una URL antigua siempre muestra el producto vigente.

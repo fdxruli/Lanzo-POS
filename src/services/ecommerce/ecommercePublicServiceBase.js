@@ -569,6 +569,9 @@ function normalizeCatalogResult(data, expectedRevision = null) {
       imageUrl: asText(item.imageUrl),
       isAvailable: asBoolean(item.isAvailable, true),
       sharingAvailable: asBoolean(item.sharingAvailable, false),
+      shareRevision: /^[a-f0-9]{24}$/iu.test(asText(item.shareRevision))
+        ? asText(item.shareRevision).toLowerCase()
+        : '',
       displayOrder: asNumber(item.displayOrder, 0),
       configuration: normalizeCatalogConfiguration(item.configuration),
       wholesaleEnabled: item.wholesaleEnabled === true,
@@ -752,11 +755,13 @@ async function executeRpc(client, rpcName, params, operation = 'store') {
 }
 
 function isTransientPublicReadError(error) {
-  if (['ECOMMERCE_PUBLIC_NETWORK_ERROR', 'ECOMMERCE_PUBLIC_TIMEOUT'].includes(error?.code)) {
-    return true;
-  }
-  const message = asText(error?.cause?.message || error?.message).toLowerCase();
-  return /(?:connection closed|fetch failed|network error|network request failed|timeout)/iu.test(message);
+  if (error?.code === 'ECOMMERCE_PUBLIC_TIMEOUT') return true;
+  const cause = asObject(error?.cause);
+  const code = asText(cause.code || cause.error?.code).toUpperCase();
+  if (['NETWORK', 'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH', 'EAI_AGAIN'].includes(code)) return true;
+  if ([401, 403].includes(Number(cause.status || cause.statusCode))) return false;
+  const message = asText(cause.message || cause.error?.message || error?.message).toLowerCase();
+  return /(?:connection closed|failed to fetch|fetch failed|network error|network request failed|err_connection_closed|timed? ?out|offline)/iu.test(message);
 }
 
 const waitForPublicReadRetry = (delayMs) => new Promise((resolve) => {
@@ -778,12 +783,21 @@ async function executePublicReadRpc(client, rpcName, params, {
   throw new Error('Public read retry exhausted unexpectedly.');
 }
 
-const isLegacyCatalogSignatureError = (error) => {
-  const code = asText(error?.cause?.code || error?.code);
-  const message = asText(error?.cause?.message).toLowerCase();
+const isMissingRpcSignature = (error, rpcName) => {
+  const cause = asObject(error?.cause);
+  const code = asText(cause.code || cause.error?.code || error?.code).toUpperCase();
+  const message = [
+    cause.message,
+    cause.details,
+    cause.hint,
+    cause.error?.message,
+    error?.message
+  ].map(asText).join(' ').toLowerCase();
+  const exactRpc = new RegExp(`(?:public\\.)?${rpcName}\\b`, 'u');
+  if (!exactRpc.test(message)) return false;
+  if (code === '42883') return /function|procedure/u.test(message);
   return code === 'PGRST202'
-    || code === '42883'
-    || (message.includes('ecommerce_get_catalog') && message.includes('function'));
+    && /(?:could not find|not found|does not exist|schema cache)/u.test(message);
 };
 const safely = async (operation, fallback = null) => {
   try {
@@ -844,6 +858,7 @@ export function createEcommercePublicService(
           || options.cache === false
           || error?.code === 'ECOMMERCE_PORTAL_NOT_FOUND'
           || error?.code === 'ECOMMERCE_PORTAL_PAUSED'
+          || !isTransientPublicReadError(error)
           || !knownPortalId
         ) throw error;
         const cached = await safely(() => cache.getPortal({
@@ -904,13 +919,66 @@ export function createEcommercePublicService(
           };
         }
       }
-      const params = { p_slug: normalizedSlug, p_limit: limit, p_offset: offset };
-      if (catalogRevision) params.p_catalog_revision = catalogRevision;
       try {
-        const data = await executePublicReadRpc(client, 'ecommerce_get_catalog_with_sharing', params, {
-          retryDelayMs: publicReadRetryDelayMs,
-          retryDelay: publicReadRetryDelay,
-        });
+        const params = { p_slug: normalizedSlug, p_limit: limit, p_offset: offset };
+        if (catalogRevision) params.p_catalog_revision = catalogRevision;
+        let data;
+        let usedLegacyCatalog = false;
+        let usedUnversionedLegacyCatalog = false;
+        try {
+          data = await executePublicReadRpc(client, 'ecommerce_get_catalog_with_sharing', params, {
+            retryDelayMs: publicReadRetryDelayMs,
+            retryDelay: publicReadRetryDelay,
+          });
+        } catch (error) {
+          if (!isMissingRpcSignature(error, 'ecommerce_get_catalog_with_sharing')) throw error;
+          usedLegacyCatalog = true;
+          try {
+            data = await executePublicReadRpc(client, 'ecommerce_get_catalog', params, {
+              retryDelayMs: publicReadRetryDelayMs,
+              retryDelay: publicReadRetryDelay,
+            });
+          } catch (legacyError) {
+            if (!catalogRevision || !isMissingRpcSignature(legacyError, 'ecommerce_get_catalog')) {
+              throw legacyError;
+            }
+            const legacyParams = { ...params };
+            delete legacyParams.p_catalog_revision;
+            data = await executePublicReadRpc(client, 'ecommerce_get_catalog', legacyParams, {
+              retryDelayMs: publicReadRetryDelayMs,
+              retryDelay: publicReadRetryDelay,
+            });
+            usedUnversionedLegacyCatalog = true;
+          }
+        }
+
+        if (usedLegacyCatalog) {
+          data = {
+            ...data,
+            items: asArray(data.items).map((item) => ({
+              ...asObject(item),
+              sharingAvailable: false,
+              shareRevision: null
+            }))
+          };
+        }
+
+        if (usedUnversionedLegacyCatalog && catalogRevision) {
+          const currentPortal = await this.getPublicPortalBySlug(normalizedSlug, {
+            portalId,
+            cache: false
+          });
+          if (
+            currentPortal.catalogRevision !== catalogRevision
+            || (portalId && currentPortal.portalId !== portalId)
+          ) {
+            throw new EcommercePublicError(
+              'ECOMMERCE_CATALOG_REVISION_CHANGED',
+              'El catálogo cambió mientras se cargaba. Se actualizará automáticamente.'
+            );
+          }
+        }
+
         const result = normalizeCatalogResult(data, catalogRevision);
         if (catalogRevision && result.catalogRevision !== catalogRevision) {
           throw new EcommercePublicError(
@@ -932,7 +1000,12 @@ export function createEcommercePublicService(
         }
         return { ...result, source: 'network', offline: false };
       } catch (error) {
-        if (!cache || options.cache === false || !catalogRevision) throw error;
+        if (
+          !cache
+          || options.cache === false
+          || !catalogRevision
+          || !isTransientPublicReadError(error)
+        ) throw error;
         const cached = await safely(() => cache.getPage({
           portalId,
           slug: normalizedSlug,
@@ -1117,6 +1190,6 @@ export const ecommercePublicServiceInternals = Object.freeze({
   normalizeRpcFailure,
   normalizeCustomer,
   normalizeOrderItems,
-  isLegacyCatalogSignatureError,
+  isMissingRpcSignature,
   normalizeCatalogCacheStrategy
 });

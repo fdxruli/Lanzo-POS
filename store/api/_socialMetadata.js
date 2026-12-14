@@ -355,6 +355,10 @@ export function buildOpenGraphImageUrl({
 export function getPublicProductShareRevision({ product, portal } = {}) {
   const safeProduct = product && typeof product === 'object' ? product : {};
   const safePortal = portal && typeof portal === 'object' ? portal : {};
+  const serverRevision = typeof safeProduct.shareRevision === 'string'
+    ? safeProduct.shareRevision.trim().toLowerCase()
+    : '';
+  if (/^[a-f0-9]{24}$/u.test(serverRevision)) return serverRevision;
   const content = JSON.stringify({
     productId: typeof safeProduct.id === 'string' ? safeProduct.id.toLowerCase() : '',
     name: normalizeSocialText(safeProduct.name),
@@ -570,7 +574,10 @@ export function buildProductSocialMetadata({
   const storeName = normalizeStoreName(portal?.name) || DEFAULT_PRODUCT_STORE_NAME;
   const productName = truncateSocialText(product.name, MAX_STORE_NAME_LENGTH) || 'Producto';
   const title = truncateSocialText(`${productName} | ${storeName}`, MAX_SOCIAL_TITLE_LENGTH);
-  const configured = product.configuration?.requiresConfiguration === true
+  const configured = product.requiresConfiguration === true
+    || product.hasVariants === true
+    || product.hasOptionGroups === true
+    || product.configuration?.requiresConfiguration === true
     || product.configuration?.hasVariants === true
     || product.configuration?.hasOptionGroups === true;
   const currency = typeof product.currency === 'string' ? product.currency.toUpperCase() : '';

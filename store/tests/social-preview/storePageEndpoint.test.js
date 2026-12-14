@@ -90,6 +90,7 @@ describe('métodos y validación de solicitud', () => {
     ['https://store.example.test/api/store-page?slug=Mi-Tienda', 'mayúsculas'],
     ['https://store.example.test/api/store-page?slug=..%2Fprivate', 'traversal'],
     ['https://store.example.test/api/store-page?slug%5Bnested%5D=mi-tienda', 'query anidada'],
+    [`${ENDPOINT}&rv=0123456789abcdef01234567`, 'revisión sin producto'],
   ])('devuelve HTML genérico 400 y no consulta red: %s', async (url) => {
     const { handler, client } = createHandler();
     const response = await handler(new Request(url));
@@ -241,6 +242,25 @@ describe('HTML social de producto', () => {
   };
   const productEndpoint = `${ENDPOINT}&productId=${PRODUCT_ID}`;
 
+  it('accepts a unique opaque revision as an advisory query and serves current no-store metadata', async () => {
+    const portalClient = {
+      getPortalBySlug: vi.fn(async () => ({ status: 'ok', portal })),
+      getPublicProduct: vi.fn(async () => ({ status: 'ok', product })),
+    };
+    const { handler } = createHandler({
+      portalClient,
+      productMetadataBuilder: buildProductSocialMetadata,
+    });
+    const response = await handler(new Request(`${productEndpoint}&rv=0123456789abcdef01234567`));
+    const html = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(html).toContain(`<link rel="canonical" href="https://store.example.test/mi-tienda/producto/${PRODUCT_ID}">`);
+    expect(html).not.toContain(`rel="canonical" href="https://store.example.test/mi-tienda/producto/${PRODUCT_ID}?rv=`);
+    expect(portalClient.getPublicProduct).toHaveBeenCalledWith('mi-tienda', PRODUCT_ID);
+  });
+
   it('inyecta metadatos específicos en el HTML inicial y usa no-store', async () => {
     const portalClient = {
       getPortalBySlug: vi.fn(async () => ({ status: 'ok', portal })),
@@ -297,10 +317,14 @@ describe('HTML social de producto', () => {
     expect(html).not.toContain('rel="canonical"');
   });
 
-  it('rechaza versión o parámetros adicionales en la ruta social de producto', async () => {
+  it('rechaza versiones ambiguas, inválidas o parámetros adicionales en la ruta social de producto', async () => {
     const portalClient = { getPortalBySlug: vi.fn(), getPublicProduct: vi.fn() };
     const { handler } = createHandler({ portalClient });
-    for (const url of [`${productEndpoint}&rv=0123456789abcdef01234567`, `${productEndpoint}&utm_source=share`]) {
+    for (const url of [
+      `${productEndpoint}&rv=0123456789abcdef01234567&rv=0123456789abcdef01234567`,
+      `${productEndpoint}&rv=invalid`,
+      `${productEndpoint}&utm_source=share`,
+    ]) {
       const response = await handler(new Request(url));
       expect(response.status).toBe(400);
       expect(response.headers.get('cache-control')).toBe('no-store');

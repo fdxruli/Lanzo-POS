@@ -23,23 +23,37 @@ export default function ProductShareMenu({
   label = 'Compartir'
 }) {
   let productUrl = '';
-  if (enabled && product?.isPublished !== false && product?.id && slug) {
+  const shareRevision = typeof product?.shareRevision === 'string'
+    ? product.shareRevision.trim().toLowerCase()
+    : '';
+  if (
+    enabled
+    && product?.isPublished !== false
+    && product?.id
+    && slug
+    && /^[a-f0-9]{24}$/u.test(shareRevision)
+  ) {
     try {
-      productUrl = buildPublicProductUrl(slug, product.id);
+      const versionedUrl = new URL(buildPublicProductUrl(slug, product.id));
+      versionedUrl.searchParams.set('rv', shareRevision);
+      productUrl = versionedUrl.toString();
     } catch {
       productUrl = '';
     }
   }
 
   const title = String(product?.name || product?.publicName || 'Producto').trim();
-  const configured = product?.configuration?.requiresConfiguration === true
+  const configured = product?.requiresConfiguration === true
+    || product?.hasVariants === true
+    || product?.hasOptionGroups === true
+    || product?.configuration?.requiresConfiguration === true
     || product?.configuration?.hasVariants === true
     || product?.configuration?.hasOptionGroups === true;
   const price = configured ? '' : formatPrice(product);
   const message = [
     title,
     storeName ? `En ${storeName}` : '',
-    price ? `Precio en línea: ${price}` : (configured ? 'Consulta las opciones y el precio en línea.' : ''),
+    price ? `Precio en línea: ${price}` : (configured ? 'Consulta las opciones y el precio vigente en la tienda.' : ''),
     productUrl
   ].filter(Boolean).join('\n');
   const whatsappUrl = productUrl
