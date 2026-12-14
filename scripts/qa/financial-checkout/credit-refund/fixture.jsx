@@ -6,6 +6,7 @@ import { openTenantRuntime, getActiveTenantRuntime } from '../../../../src/servi
 import { resolveActiveTenantIdentity } from '../../../../src/services/tenant/localTenantGuard';
 import { localTenantAccessController } from '../../../../src/services/tenant/localTenantPolicy';
 import { actorRuntimeController } from '../../../../src/services/auth/actorRuntimeController';
+import { getCashMode } from '../../../../src/services/cash/cashActor';
 import { supabaseClient } from '../../../../src/services/supabase';
 import { salesCloudRepository } from '../../../../src/services/salesCloud/salesCloudRepository';
 import { __qaPrepareFinancialIntent, __qaPersistPreparedFinancialIntent } from '../../../../src/services/financial/financialIntentLedger';
@@ -91,9 +92,10 @@ const switchActor = (actorId, sessionId) => {
   });
   activeHandle = actorRuntimeController.capture('refunds');
   useAppStore.setState({
+    appStatus: 'ready',
     currentDeviceRole: 'admin',
     currentAdminUser: { id: actorId, display_name: actorId === actorA ? 'Synthetic admin A' : 'Synthetic admin B' },
-    licenseDetails: { license_key: licenseKey, valid: true, admin_user: { id: actorId }, features }
+    licenseDetails: { license_key: licenseKey, valid: true, plan_code: 'pro', admin_user: { id: actorId }, features }
   });
   renderRefunds();
   return { actorKey: activeHandle.actorKey, actorId: activeHandle.actorId, generation: activeHandle.generation };
@@ -193,6 +195,17 @@ const boot = async () => {
     prepareRefund,
     tryExecuteRefund,
     recover: () => recoverCurrentFinancialIntents({ reason: 'credit_refund_browser_qa' }),
+    getCashAuthority: () => {
+      const mode = getCashMode();
+      return {
+        appStatus: useAppStore.getState().appStatus,
+        authority: mode.authority,
+        authorityReason: mode.authorityReason,
+        cloudEnabled: mode.cloudEnabled,
+        hasLicense: Boolean(mode.licenseKey),
+        tenantReady: Boolean(mode.authoritySnapshot?.scope?.tenant)
+      };
+    },
     readEvidence,
     getRpcFailures: () => [...rpcFailures],
     getActor: () => actorRuntimeController.getState(),
