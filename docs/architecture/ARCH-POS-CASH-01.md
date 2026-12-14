@@ -1,6 +1,6 @@
 # ARCH-POS-CASH-01 — Aislamiento de POS, Checkout, Pedidos y Caja
 
-**Dictamen provisional: PASS local; CI pendiente de repetir.** El código financiero validado localmente está en `8833f3e5710c8e3dd0ed9a7434e49e2f13ceafc8`; el probe PostgreSQL y el fixture Cloud se corrigieron en revisiones posteriores. La ejecución más reciente recuperó el recibo tras recargar, pero falló en la comprobación de que el actor B no adopte el intento de A. El fixture ahora conserva el estado Cloud listo durante el cambio de actor y reportará la autoridad exacta si esa comprobación vuelve a fallar. El QA manual de Muse queda pendiente. Este informe no declara certificación manual.
+**Dictamen provisional: PASS local; CI pendiente de repetir.** El código financiero validado localmente está en `8833f3e5710c8e3dd0ed9a7434e49e2f13ceafc8`; el probe PostgreSQL y el fixture Cloud se corrigieron en revisiones posteriores. La ejecución más reciente recuperó el recibo tras recargar, pero el guard de Zustand rechazó un parche atómico que mezclaba identidad y `appStatus: 'ready'` durante el handoff. El fixture ahora restaura la identidad primero y la disponibilidad de la app después, respetando ese guard. La nueva matriz CI aún debe validar la transición. El QA manual de Muse queda pendiente. Este informe no declara certificación manual.
 
 ## Identidad y alcance
 
@@ -52,7 +52,7 @@ El actor no concede autoridad de datos. Los guards actuales siguen validando su 
 - `src/hooks/useCaja.js`, su prueba de recuperación y `src/pages/CajaPage.jsx`.
 - `src/services/sales/processSaleCore.js`, `src/services/salesCloud/salesCloudCashierService.js` y pruebas de POS/checkout ecommerce.
 - Fixtures de aceptación sintéticos de Local, Shadow y Cloud, y el probe ecommerce/PostgreSQL adaptado al callback real de checkout.
-- Fixture de recuperación de crédito con estado de aplicación y plan Cloud explícitos, necesarios para que el coordinador admita la recuperación después de recargar.
+- Fixture de recuperación de crédito con estado de aplicación y plan Cloud explícitos; en handoff restaura la identidad antes de `appStatus: 'ready'` conforme al guard de Zustand.
 - Probe de reembolso con diagnóstico de autoridad financiera para el rechazo de recuperación por actor distinto.
 
 Sin cambios a migraciones, `cashCloudRepository.js`, permisos SQL/RLS, `kitchenAccess.js`, conciliación post-downgrade, datos productivos, ni reglas de importes, impuestos o descuentos.
@@ -88,7 +88,7 @@ La comparación de pruebas/CI contra BASE queda a cargo de los workflows de #676
 
 ## CI, limitaciones y QA de Muse
 
-Al actualizar este informe, #676 seguía como Draft. La ejecución sobre `39fac3c4e747d6d8406167a43d99b754b5808d38` pasó browser offline, integración Local, PWA, Customer Messaging, autoridad Free Local y pruebas focalizadas de ActorRuntime. El checkout Cloud PostgreSQL del probe también pasó. La siguiente ejecución mostró primero que el fixture omitía `appStatus: 'ready'`, lo que bloqueaba la consulta de recibo al recargar; tras corregirlo, esa recuperación pasó y el caso llegó a la comprobación de cambio de actor, donde falló porque la respuesta no tenía `results`. La revisión actual conserva explícitamente `appStatus: 'ready'` y el plan `pro` en cada transición sintética y añade diagnóstico de autoridad a esa aserción. La matriz completa debe pasar para el HEAD final antes de marcar listo para revisión.
+Al actualizar este informe, #676 seguía como Draft. La ejecución sobre `39fac3c4e747d6d8406167a43d99b754b5808d38` pasó browser offline, integración Local, PWA, Customer Messaging, autoridad Free Local y pruebas focalizadas de ActorRuntime. El checkout Cloud PostgreSQL del probe también pasó. La siguiente ejecución mostró primero que el fixture omitía `appStatus: 'ready'`, lo que bloqueaba la consulta de recibo al recargar; tras corregirlo, esa recuperación pasó. En el handoff posterior, el diagnóstico confirmó `appStatus: admin_login_required` porque `tenantSafeState` rechazó el parche atómico de identidad y disponibilidad; la revisión actual separa ambas actualizaciones y conserva evidencia de autoridad en caso de un fallo posterior. La matriz completa debe pasar para el HEAD final antes de marcar listo para revisión.
 
 Escenarios diferenciales mínimos para Muse, con fixtures de prueba, sin ventas ni cambios de plan productivos:
 

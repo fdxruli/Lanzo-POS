@@ -92,11 +92,13 @@ const switchActor = (actorId, sessionId) => {
   });
   activeHandle = actorRuntimeController.capture('refunds');
   useAppStore.setState({
-    appStatus: 'ready',
     currentDeviceRole: 'admin',
     currentAdminUser: { id: actorId, display_name: actorId === actorA ? 'Synthetic admin A' : 'Synthetic admin B' },
     licenseDetails: { license_key: licenseKey, valid: true, plan_code: 'pro', admin_user: { id: actorId }, features }
   });
+  // Respect the tenant-safe app store's login boundary: restore the matching
+  // actor first, then expose the ready app state in a separate accepted patch.
+  useAppStore.setState({ appStatus: 'ready' });
   renderRefunds();
   return { actorKey: activeHandle.actorKey, actorId: activeHandle.actorId, generation: activeHandle.generation };
 };
