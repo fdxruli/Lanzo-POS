@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   pullCatalogChanges: vi.fn(),
   recoveryTrace: [],
   cloudCashierEnabled: true,
+  licenseDetails: null,
   actorHandle: { assertCurrent: vi.fn() },
   lookupRestaurant: vi.fn()
 }));
@@ -30,12 +31,21 @@ vi.mock('../../supabase', () => ({
 
 vi.mock('../../../store/useAppStore', () => ({
   useAppStore: {
-    getState: () => ({ licenseDetails: { license_key: 'LIC-1' } })
+    getState: () => ({ licenseDetails: mocks.licenseDetails, appStatus: 'ready' })
   }
+}));
+
+vi.mock('../../db/tenantRuntimeRouter', async (importOriginal) => ({
+  ...await importOriginal(),
+  getTenantRuntimeReadiness: () => ({
+    ready: true,
+    runtime: { opaqueId: 'tenant-1', databaseName: 'tenant-1', generation: 1 }
+  })
 }));
 
 vi.mock('../../sync/syncConstants', () => ({
   getLicenseKeyFromDetails: vi.fn((details) => details?.license_key || null),
+  getPlanFeaturesFromLicenseDetails: vi.fn((details) => details?.features || {}),
   isCloudSalesCashierEnabled: vi.fn(() => mocks.cloudCashierEnabled),
   isCloudSalesCreditEnabled: vi.fn(() => true),
   isCloudSalesInventoryEnabled: vi.fn(() => true),
@@ -155,6 +165,14 @@ beforeEach(() => {
   vi.stubEnv('VITE_ENABLE_CLOUD_CASHIER_SALES', 'true');
   mocks.recoveryTrace.splice(0);
   mocks.cloudCashierEnabled = true;
+  mocks.licenseDetails = {
+    license_key: 'LIC-1', valid: true, plan_code: 'pro_monthly',
+    features: {
+      cloud_pos_sync: true, cloud_sales_sync_base: true, cloud_cash_sync: true,
+      cloud_sales_cashier: true, cloud_customer_credit_sync: true,
+      cloud_sales_credit: true, cloud_products_sync: true, cloud_sales_inventory: true
+    }
+  };
   mocks.saveCloudCommittedSaleSnapshot.mockResolvedValue({ id: 'sale-1', status: 'closed' });
   mocks.applyCloudSalesPayload.mockResolvedValue({ success: true });
   mocks.markProjectionApplied.mockResolvedValue(undefined);
@@ -336,13 +354,49 @@ describe('salesCloudCashierService ecommerce idempotency', () => {
 
   it('routes Local/Free feature-disabled licenses to the local checkout path', async () => {
     mocks.cloudCashierEnabled = false;
+    mocks.licenseDetails = {
+      license_key: 'LIC-1', valid: true, plan_code: 'free_trial',
+      features: { cloud_pos_sync: false, cloud_cash_sync: false }
+    };
 
     await expect(salesCloudCashierService.shouldUseCloudCashierSale({
       paymentData: { paymentMethod: 'cash' },
       cart: [{ id: 'product-1', quantity: 1 }]
-    })).resolves.toEqual({
+    })).resolves.toMatchObject({
       useCloud: false,
-      reason: 'feature_disabled'
+      authority: 'local',
+      reason: 'local_authority_confirmed'
+    });
+  });
+
+  it('blocks a license without explicit Local or Cloud financial authority', async () => {
+    mocks.cloudCashierEnabled = false;
+    mocks.licenseDetails = {
+      license_key: 'LIC-1', valid: true, plan_code: 'pro_monthly',
+      features: { cloud_pos_sync: true, cloud_cash_sync: true }
+    };
+
+    await expect(salesCloudCashierService.shouldUseCloudCashierSale({
+      paymentData: { paymentMethod: 'cash' },
+      cart: [{ id: 'product-1', quantity: 1 }]
+    })).resolves.toMatchObject({
+      useCloud: false,
+      authority: 'unavailable',
+      blocked: true
+    });
+  });
+
+  it('keeps Cloud authority blocked when the Cloud cashier implementation flag is off', async () => {
+    vi.stubEnv('VITE_ENABLE_CLOUD_CASHIER_SALES', 'false');
+
+    await expect(salesCloudCashierService.shouldUseCloudCashierSale({
+      paymentData: { paymentMethod: 'cash' },
+      cart: [{ id: 'product-1', quantity: 1 }]
+    })).resolves.toMatchObject({
+      useCloud: false,
+      authority: 'cloud',
+      blocked: true,
+      reason: 'experimental_flag_disabled'
     });
   });
 

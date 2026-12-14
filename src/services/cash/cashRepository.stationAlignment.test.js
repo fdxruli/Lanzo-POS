@@ -180,7 +180,7 @@ describe('cashRepository cloud station alignment', () => {
     }));
     expect(runtime.applyCloudCashSession).toHaveBeenCalledWith(expect.objectContaining({
       cash_station_id: STATION_A
-    }));
+    }), expect.objectContaining({ actorHandle: expect.any(Object) }));
   });
 
   it('rejects station B when the device is already bound to station A', async () => {

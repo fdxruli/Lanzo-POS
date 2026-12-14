@@ -12,6 +12,13 @@ const runtime = vi.hoisted(() => ({
     generation: 1,
     assertCurrent: vi.fn()
   },
+  station: {
+    deviceFingerprint: 'device-a',
+    localStationKey: 'local:device:device-a',
+    cashStationId: 'cash_station_device_device-a',
+    deviceId: null,
+    identityState: 'canonical'
+  },
   adminClose: vi.fn(),
   targetDetail: vi.fn(),
   applyCloudCashSession: vi.fn(),
@@ -115,9 +122,11 @@ vi.mock('../financial/financialProjectionRegistry', () => ({
 vi.mock('./cashSyncHandler', () => ({}));
 
 import { cashRepository, cashRepositoryInternals } from './cashRepository';
+import { getCashStationIdentity } from './cashStation';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  getCashStationIdentity.mockResolvedValue(runtime.station);
   runtime.targetDetail.mockResolvedValue({
     success: true,
     cash_session: {
@@ -202,11 +211,14 @@ describe('cashRepository administrative close review delivery', () => {
         allowCache: false
       }));
       expect(runtime.applyCloudCashSession).toHaveBeenCalledOnce();
-      expect(runtime.applyCloudCashSession).toHaveBeenCalledWith(response.cash_session);
-      expect(runtime.markProjectionApplied).toHaveBeenCalledWith({
+      expect(runtime.applyCloudCashSession).toHaveBeenCalledWith(
+        response.cash_session,
+        expect.objectContaining({ actorHandle: expect.any(Object) })
+      );
+      expect(runtime.markProjectionApplied).toHaveBeenCalledWith(expect.objectContaining({
         intentId: response.financialIntentId,
-        actorHandle: runtime.actorContext
-      });
+        actorHandle: expect.objectContaining({ actorKey: runtime.actorContext.actorKey })
+      }));
       expect(runtime.markProjectionFailed).not.toHaveBeenCalled();
       expect(runtime.invalidateCashCache).not.toHaveBeenCalled();
       expect(runtime.pullIncremental).not.toHaveBeenCalled();
@@ -275,11 +287,11 @@ describe('cashRepository administrative close review delivery', () => {
     });
     expect(result.response.cash_session).toBe(response.cash_session);
     expect(runtime.markProjectionApplied).not.toHaveBeenCalled();
-    expect(runtime.markProjectionFailed).toHaveBeenCalledWith({
+    expect(runtime.markProjectionFailed).toHaveBeenCalledWith(expect.objectContaining({
       intentId: response.financialIntentId,
       errorCode: 'CASH_LOCAL_PROJECTION_FAILED',
-      actorHandle: runtime.actorContext
-    });
+      actorHandle: expect.objectContaining({ actorKey: runtime.actorContext.actorKey })
+    }));
     expect(runtime.invalidateCashCache).not.toHaveBeenCalled();
     expect(runtime.pullIncremental).not.toHaveBeenCalled();
   });

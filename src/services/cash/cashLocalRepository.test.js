@@ -16,6 +16,7 @@ import { closeTestTenantRuntime, openTestTenantRuntime } from '../../test/tenant
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { getActiveTenantRuntime } from '../db/tenantRuntimeRouter';
 import { localTenantAccessController } from '../tenant/localTenantPolicy';
+import { useAppStore } from '../../store/useAppStore';
 import { cashLocalRepository, getCashLocalProjectionDiagnostics } from './cashLocalRepository';
 import { loadCashSessionProjection, resolveCashSessionAmounts } from '../cajaProjection';
 import { cancelSaleCore } from '../sales/cancelSaleCore';
@@ -118,6 +119,15 @@ const processCashSale = ({
 beforeEach(async () => {
   localTenantAccessController.reset();
   await openTestTenantRuntime();
+  useAppStore.setState({
+    appStatus: 'ready',
+    licenseDetails: {
+      license_key: 'cash-local-test-license',
+      valid: true,
+      plan_code: 'free_trial',
+      features: { cloud_pos_sync: false, cloud_cash_sync: false }
+    }
+  });
   await db.table(STORES.CAJAS).clear();
   await db.table(STORES.MOVIMIENTOS_CAJA).clear();
   await db.table(STORES.SALES).clear();
@@ -129,6 +139,7 @@ beforeEach(async () => {
 afterEach(() => {
   actorRuntimeController.lock('cash_test_actor_cleanup');
   localTenantAccessController.reset();
+  useAppStore.setState({ appStatus: 'idle', licenseDetails: null });
   vi.restoreAllMocks();
   closeTestTenantRuntime();
 });
@@ -420,6 +431,68 @@ describe('cashLocalRepository shared-terminal financial ownership', () => {
 
     expect(await db.table(STORES.CAJAS).get('incomplete-session')).toBeUndefined();
     expect(await db.table(STORES.MOVIMIENTOS_CAJA).get('incomplete-movement')).toBeUndefined();
+  });
+
+  it('projects a confirmed cloud session and movement in one transaction under the captured actor', async () => {
+    const actor = grantCashActor();
+    const cloudSession = {
+      id: 'cash-atomic-session',
+      status: 'open',
+      actor_key: actor.actorKey,
+      cash_station_id: stationA,
+      server_version: 1,
+      opening_amount: '100'
+    };
+    const movement = {
+      id: 'cash-atomic-movement',
+      cash_session_id: cloudSession.id,
+      type: 'cash_in',
+      amount: '25',
+      actor_key: actor.actorKey,
+      cash_station_id: stationA,
+      server_version: 1
+    };
+
+    const projection = await cashLocalRepository.applyCloudCashFinancialProjection(
+      { cashSession: cloudSession, movement },
+      { actorHandle: actor }
+    );
+
+    expect(projection).toMatchObject({
+      cashSession: { id: cloudSession.id, cashStationId: stationA, syncStatus: 'synced' },
+      movement: { id: movement.id, cashStationId: stationA, cash_session_id: cloudSession.id, syncStatus: 'synced' }
+    });
+    expect(await db.table(STORES.CAJAS).get(cloudSession.id)).toBeTruthy();
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).get(movement.id)).toBeTruthy();
+  });
+
+  it('rolls back both cloud projection rows if the captured actor becomes stale mid-transaction', async () => {
+    const callCount = { current: 0 };
+    const actorHandle = {
+      assertCurrent: vi.fn(() => {
+        callCount.current += 1;
+        if (callCount.current === 5) {
+          throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
+        }
+      })
+    };
+    const cloudSession = {
+      id: 'cash-stale-session', status: 'open', actor_key: 'admin:stale',
+      cash_station_id: stationA, server_version: 1, opening_amount: '100'
+    };
+    const movement = {
+      id: 'cash-stale-movement', cash_session_id: cloudSession.id,
+      type: 'cash_in', amount: '25', actor_key: 'admin:stale',
+      cash_station_id: stationA, server_version: 1
+    };
+
+    await expect(cashLocalRepository.applyCloudCashFinancialProjection(
+      { cashSession: cloudSession, movement },
+      { actorHandle }
+    )).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+
+    expect(await db.table(STORES.CAJAS).get(cloudSession.id)).toBeUndefined();
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).get(movement.id)).toBeUndefined();
   });
 
   it('keeps Staff limited to one open session per actor across stations', async () => {

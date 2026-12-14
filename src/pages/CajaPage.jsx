@@ -1866,6 +1866,7 @@ export default function CajaPage() {
   if (estadoCaja === 'financial_handoff_required' || estadoCaja === 'financial_blocked') {
     const handoffRequired = estadoCaja === 'financial_handoff_required';
     const stationMismatch = financialCode === 'CASH_SESSION_STATION_MISMATCH';
+    const authorityUnavailable = financialCode === 'CASH_AUTHORITY_UNAVAILABLE';
     const stationSession = aperturaPendiente?.stationOpenCashSession || null;
     return (
       <main className="ui-page caja-page" aria-label="Caja">
@@ -1902,6 +1903,11 @@ export default function CajaPage() {
             <div className="ui-alert ui-alert--warning" role="alert">
               <strong>Inconsistencia de estación financiera</strong>
               <p>Se recibió una caja asociada a otra estación. Por seguridad, Caja permanece bloqueada hasta verificar la estación correcta.</p>
+            </div>
+          ) : authorityUnavailable ? (
+            <div className="ui-alert ui-alert--warning" role="alert">
+              <strong>Autoridad financiera no disponible.</strong>
+              <p>No se pudo acreditar si Caja debe operar en modo Local o Cloud. No se registró ninguna operación financiera.</p>
             </div>
           ) : (
             <div className="ui-alert ui-alert--warning" role="alert">

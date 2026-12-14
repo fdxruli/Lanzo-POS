@@ -9,6 +9,7 @@ import {
   isCanonicalCashStation,
   isLocalStationKey
 } from './cashStation';
+import { FINANCIAL_DATA_AUTHORITY } from '../auth/financialDataAuthority';
 
 /**
  * Financial access is deliberately narrower than application access.  A
@@ -26,6 +27,7 @@ export const CASH_FINANCIAL_STATUS = Object.freeze({
 export const CASH_FINANCIAL_CODES = Object.freeze({
   HANDOFF_REQUIRED: 'CASH_HANDOFF_REQUIRED',
   HANDOFF_REQUIRES_ONLINE: 'CASH_HANDOFF_REQUIRES_ONLINE',
+  AUTHORITY_UNAVAILABLE: 'CASH_AUTHORITY_UNAVAILABLE',
   NETWORK_UNAVAILABLE: 'CASH_NETWORK_UNAVAILABLE',
   STATION_UNRESOLVED: 'CASH_STATION_UNRESOLVED',
   STATION_MISMATCH: 'CASH_SESSION_STATION_MISMATCH',
@@ -80,6 +82,9 @@ export const deriveCashFinancialState = ({
   localStationKey = null,
   online = true,
   cloudEnabled = false,
+  dataAuthority = cloudEnabled
+    ? FINANCIAL_DATA_AUTHORITY.CLOUD
+    : FINANCIAL_DATA_AUTHORITY.LOCAL,
   stateKnown = true,
   stationResolved = true,
   networkUnavailable = false
@@ -90,6 +95,22 @@ export const deriveCashFinancialState = ({
     : (ownSession ? cashSession : null);
   const stationOwner = sessionActorKey(stationSession);
 
+  if (dataAuthority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
+    return {
+      status: CASH_FINANCIAL_STATUS.BLOCKED,
+      code: CASH_FINANCIAL_CODES.AUTHORITY_UNAVAILABLE,
+      dataAuthority,
+      cashStationId,
+      localStationKey,
+      cashSession: null,
+      stationOpenCashSession: null,
+      actorKey,
+      online,
+      stateKnown: false,
+      networkUnavailable: false
+    };
+  }
+
   if (cloudEnabled && !stateKnown) {
     return {
       status: CASH_FINANCIAL_STATUS.BLOCKED,
@@ -98,6 +119,7 @@ export const deriveCashFinancialState = ({
         : CASH_FINANCIAL_CODES.HANDOFF_REQUIRES_ONLINE,
       cashStationId,
       localStationKey,
+      dataAuthority,
       cashSession: null,
       stationOpenCashSession: null,
       actorKey,
@@ -113,6 +135,7 @@ export const deriveCashFinancialState = ({
       code: CASH_FINANCIAL_CODES.STATION_UNRESOLVED,
       cashStationId,
       localStationKey,
+      dataAuthority,
       cashSession: null,
       stationOpenCashSession: null,
       actorKey,
@@ -127,6 +150,7 @@ export const deriveCashFinancialState = ({
       code: CASH_FINANCIAL_CODES.HANDOFF_REQUIRED,
       cashStationId,
       localStationKey,
+      dataAuthority,
       cashSession: null,
       stationOpenCashSession: stationSession,
       actorKey,
@@ -141,6 +165,7 @@ export const deriveCashFinancialState = ({
       code: null,
       cashStationId: cashStationId || sessionStationId(cashSession),
       localStationKey: localStationKey || sessionLocalStationKey(cashSession),
+      dataAuthority,
       cashSession,
       stationOpenCashSession: stationSession || cashSession,
       actorKey,
@@ -154,6 +179,7 @@ export const deriveCashFinancialState = ({
     code: null,
     cashStationId,
     localStationKey,
+    dataAuthority,
     cashSession: null,
     stationOpenCashSession: stationSession,
     actorKey,
@@ -170,6 +196,13 @@ export const assertCashFinancialWriteAccess = ({
   localStationKey = null,
   operation = 'cash mutation'
 } = {}) => {
+  if (state?.dataAuthority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
+    throw new CashFinancialError(
+      CASH_FINANCIAL_CODES.AUTHORITY_UNAVAILABLE,
+      `${operation} bloqueada: ${CASH_FINANCIAL_CODES.AUTHORITY_UNAVAILABLE}.`,
+      { status: CASH_FINANCIAL_STATUS.BLOCKED, state }
+    );
+  }
   if (!state || state.stateKnown === false || !isCashFinancialStatusReady(state.status)) {
     const code = state?.code || (
       state?.status === CASH_FINANCIAL_STATUS.HANDOFF_REQUIRED

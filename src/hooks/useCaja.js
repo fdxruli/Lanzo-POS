@@ -4,6 +4,10 @@ import Logger from '../services/Logger';
 import { Money } from '../utils/moneyMath';
 import { MOVIMIENTO_TIPOS, CAJA_CONFIG } from '../services/cajaService';
 import { cashRepository } from '../services/cash/cashRepository';
+import {
+  FINANCIAL_DATA_AUTHORITY,
+  isSameFinancialAuthorityScope
+} from '../services/auth/financialDataAuthority';
 import { CASH_CLOUD_OFFLINE_MESSAGE } from '../services/cash/cashActor';
 import {
   CASH_NETWORK_UNAVAILABLE_CODE,
@@ -36,9 +40,17 @@ import {
 const zeroTotals = { ventasContado: '0', abonosFiado: '0' };
 const CACHE_TTL_MS = 5000;
 
+const isLocalCashMode = (mode) => mode?.authority
+  ? mode.authority === FINANCIAL_DATA_AUTHORITY.LOCAL
+  : !mode?.cloudEnabled;
+
 const matchesCashScope = (left, right) => left?.licenseKey === right?.licenseKey
   && left?.actor?.actorKey === right?.actor?.actorKey
-  && left?.cloudEnabled === right?.cloudEnabled;
+  && left?.cloudEnabled === right?.cloudEnabled
+  && (left?.authority || (left?.cloudEnabled ? 'cloud' : 'local'))
+    === (right?.authority || (right?.cloudEnabled ? 'cloud' : 'local'))
+  && (!left?.authoritySnapshot || !right?.authoritySnapshot
+    || isSameFinancialAuthorityScope(left.authoritySnapshot, right.authoritySnapshot));
 
 const isOpenCashSession = (cashSession) => (
   cashSession?.estado === 'abierta' || cashSession?.status === 'open'
@@ -167,7 +179,11 @@ const normalizeRepositoryResult = (result = {}) => {
       : [],
     movements: Array.isArray(result.movements) ? result.movements.filter(Boolean) : [],
     totals: result.totals || zeroTotals,
-    readOnly: Boolean(result.readOnly || (mode.cloudEnabled && (!stateKnown || networkUnavailable))),
+    readOnly: Boolean(result.readOnly
+      || mode.authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE
+      || (mode.cloudEnabled && (!stateKnown || networkUnavailable))),
+    authority: result.authority || mode.authority || null,
+    authorityReason: result.authorityReason || mode.authorityReason || null,
     stateKnown,
     networkUnavailable,
     actor: result.actor || mode.actor,
@@ -229,9 +245,11 @@ export function useCaja({ executionScope = null } = {}) {
   });
 
   const isCloudCash = cashMode.cloudEnabled;
+  const isCashAuthorityUnavailable = cashMode.authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE;
   const isCloudCashReadOnly = Boolean(
-    cashMode.cloudEnabled
-    && (cashMode.readOnly || cashMode.stateKnown === false || cashMode.networkUnavailable)
+    isCashAuthorityUnavailable
+    || (cashMode.cloudEnabled
+      && (cashMode.readOnly || cashMode.stateKnown === false || cashMode.networkUnavailable))
   );
 
   const applyCashState = useCallback((rawResult = {}) => {
@@ -521,7 +539,8 @@ export function useCaja({ executionScope = null } = {}) {
       cargarEstadoCaja({ showLoading: false, force: true });
     };
     const refreshOffline = () => {
-      if (!cashRepository.getMode().cloudEnabled) {
+      const mode = cashRepository.getMode();
+      if (isLocalCashMode(mode) || mode.authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
         networkUnavailableRef.current = false;
         scheduleRefresh({ allowWhenUnavailable: true });
         return;
@@ -576,6 +595,14 @@ export function useCaja({ executionScope = null } = {}) {
   const ensureMutableCloudCash = useCallback(() => {
     const mode = cashRepository.getMode();
     setCashActor(mode.actor);
+    if (mode.authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
+      showMessageModal(
+        'No se pudo acreditar si Caja debe operar en modo Local o Cloud. No se registró ninguna operación.',
+        null,
+        { type: 'warning' }
+      );
+      return false;
+    }
     const verificationUnknown = mode.cloudEnabled && (
       !mode.online
       || !matchesCashScope(mode, cashMode)
@@ -667,6 +694,13 @@ export function useCaja({ executionScope = null } = {}) {
     const mode = cashRepository.getMode();
     setCashMode(mode);
     setCashActor(mode.actor);
+
+    if (mode.authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
+      throw createCashFinancialGateError(
+        'CASH_AUTHORITY_UNAVAILABLE',
+        'No se pudo acreditar si Caja debe operar en modo Local o Cloud. No se puede continuar con el cobro.'
+      );
+    }
 
     if (mode.cloudEnabled) {
       if (!mode.online) {
@@ -784,7 +818,15 @@ export function useCaja({ executionScope = null } = {}) {
       return { success: false, definitive: true, code: 'CASH_SESSION_REQUIRED', message: 'No hay una caja activa para registrar movimientos.' };
     }
     if (!ensureMutableCloudCash()) {
-      return { success: false, definitive: true, code: 'CLOUD_CASH_READ_ONLY', message: CASH_CLOUD_OFFLINE_MESSAGE };
+      const mode = cashRepository.getMode();
+      return mode.authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE
+        ? {
+          success: false,
+          definitive: true,
+          code: 'CASH_AUTHORITY_UNAVAILABLE',
+          message: 'No se pudo acreditar si Caja debe operar en modo Local o Cloud. No se registró el movimiento.'
+        }
+        : { success: false, definitive: true, code: 'CLOUD_CASH_READ_ONLY', message: CASH_CLOUD_OFFLINE_MESSAGE };
     }
 
     const tiposPermitidos = Object.values(MOVIMIENTO_TIPOS);
@@ -802,7 +844,7 @@ export function useCaja({ executionScope = null } = {}) {
       return { success: false, definitive: true, code: 'CASH_MOVEMENT_CONCEPT_REQUIRED', message: 'El concepto es obligatorio.' };
     }
 
-    if (!cashRepository.getMode().cloudEnabled) {
+    if (isLocalCashMode(cashRepository.getMode())) {
       const isExit = tipo === MOVIMIENTO_TIPOS.SALIDA || tipo === MOVIMIENTO_TIPOS.AJUSTE_SALIDA;
       if (isExit) {
         const totalActualSafe = Money.init(await calcularTotalTeorico(true));
@@ -847,7 +889,7 @@ export function useCaja({ executionScope = null } = {}) {
           definitive: !ambiguous && (
             response.definitive === true
             || response.response?.success === false
-            || !cashRepository.getMode().cloudEnabled
+            || isLocalCashMode(cashRepository.getMode())
           ),
           error: operationError,
           isFinancialOperationAmbiguous: ambiguous,
@@ -910,7 +952,7 @@ export function useCaja({ executionScope = null } = {}) {
         financialStatus: movementError?.financialStatus || null,
         financialIntentId: movementError?.financialIntentId || null,
         financialIdempotencyKey: movementError?.financialIdempotencyKey || movementError?.idempotencyKey || idempotencyKey,
-        definitive: movementError?.definitive === true || !cashRepository.getMode().cloudEnabled
+        definitive: movementError?.definitive === true || isLocalCashMode(cashRepository.getMode())
       };
     }
   }, [cajaActual, calcularTotalTeorico, ensureMutableCloudCash, sincronizarEstadoCaja]);
@@ -980,7 +1022,7 @@ export function useCaja({ executionScope = null } = {}) {
       const diferencia = response.diferencia || response.cashSession?.diferencia || '0';
       const mode = cashRepository.getMode();
 
-      if (!mode.cloudEnabled && getCashOpeningPolicy() === CASH_OPENING_POLICY.AUTOMATIC && fondoSiguienteSafe.eq(0)) {
+      if (isLocalCashMode(mode) && getCashOpeningPolicy() === CASH_OPENING_POLICY.AUTOMATIC && fondoSiguienteSafe.eq(0)) {
         try {
           const opening = buildAutomaticOpeningData(Money.toExactString(fondoSiguienteSafe), 'cash_close');
           await cashRepository.openCashSession(opening);

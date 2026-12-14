@@ -349,6 +349,7 @@ export const cashLocalRepository = {
 
   async openCashSession(openingData = {}) {
     await ensureOpen();
+    openingData.actorContext?.assertCurrent?.('cash_register');
     const actorKey = openingData.actorKey || openingData.originActorKey || null;
     if (!actorKey) throw createCashError('CASH_ACTOR_CONTEXT_REQUIRED', 'Se requiere el actor autenticado para abrir caja.');
     const explicitLocalStationKey = openingData.localStationKey
@@ -367,6 +368,7 @@ export const cashLocalRepository = {
         deviceFingerprint: openingData.deviceFingerprint || null,
         deviceId: openingData.deviceId || null
       });
+    openingData.actorContext?.assertCurrent?.('cash_register');
     const station = {
       deviceFingerprint: openingData.deviceFingerprint || identity.deviceFingerprint,
       localStationKey: explicitLocalStationKey || identity.localStationKey,
@@ -381,7 +383,9 @@ export const cashLocalRepository = {
     };
 
     return db.transaction('rw', db.table(STORES.CAJAS), async () => {
+      openingData.actorContext?.assertCurrent?.('cash_register');
       const openSessions = (await db.table(STORES.CAJAS).where('estado').equals('abierta').toArray()).filter(Boolean);
+      openingData.actorContext?.assertCurrent?.('cash_register');
       const stationOpen = openSessions.find((session) => matchesStation(session, {
         localStationKey: station.localStationKey
       })) || null;
@@ -446,6 +450,7 @@ export const cashLocalRepository = {
       };
 
       await db.table(STORES.CAJAS).put(cashSession);
+      openingData.actorContext?.assertCurrent?.('cash_register');
       return cashSession;
     });
   },
@@ -521,7 +526,9 @@ export const cashLocalRepository = {
       const now = nowIso();
       cashSession.monto_inicial = Money.toExactString(amountSafe);
       cashSession.updatedAt = now;
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       await db.table(STORES.CAJAS).put(cashSession);
+      if (actorContext) assertCashActorContextCurrent(actorContext);
 
       const movement = {
         id: generateID('mov'),
@@ -549,7 +556,9 @@ export const cashLocalRepository = {
         }
       };
 
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       await db.table(STORES.MOVIMIENTOS_CAJA).put(movement);
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       return { success: true, cashSession, movement };
     });
   },
@@ -606,6 +615,7 @@ export const cashLocalRepository = {
 
       const closedAt = nowIso();
       const sessionTotals = await loadCashSessionTotals(db, cashSession, closedAt);
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       const { ventasContado, abonosFiado } = sessionTotals;
       const totalSalesCashSafe = Money.add(ventasContado, abonosFiado);
       const expectedSafe = Money.init(resolveCashSessionAmounts(cashSession, sessionTotals).totalTeorico);
@@ -631,7 +641,9 @@ export const cashLocalRepository = {
         }
       };
 
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       await db.table(STORES.CAJAS).put(closed);
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       return {
         success: true,
         cashSession: closed,
@@ -692,6 +704,63 @@ export const cashLocalRepository = {
       await db.table(STORES.MOVIMIENTOS_CAJA).put(local);
       actorHandle?.assertCurrent?.();
       return local;
+    });
+  },
+
+  async applyCloudCashFinancialProjection({ cashSession = null, movement = null } = {}, { actorHandle = null } = {}) {
+    if (!isCompleteCloudCashSession(cashSession) || !isCompleteCloudCashMovement(movement)) {
+      if (!isCompleteCloudCashSession(cashSession)) localCashProjectionDiagnostics.invalidCashSessionRecords += 1;
+      if (!isCompleteCloudCashMovement(movement)) localCashProjectionDiagnostics.invalidCashMovementRecords += 1;
+      return { cashSession: null, movement: null };
+    }
+
+    const movementSessionId = movement.cash_session_id || movement.cashSessionId;
+    const sessionActorKey = getCloudRecordActorKey(cashSession);
+    const movementActorKey = getCloudRecordActorKey(movement);
+    const sessionStationId = getCloudRecordStationId(cashSession);
+    const movementStationId = getCloudRecordStationId(movement);
+    if (movementSessionId !== cashSession.id
+      || sessionActorKey !== movementActorKey
+      || !areCashStationsEquivalent(sessionStationId, movementStationId)) {
+      throw createCashError(
+        'CASH_CLOUD_PROJECTION_IDENTITY_MISMATCH',
+        'La sesión y el movimiento confirmados no comparten identidad financiera.'
+      );
+    }
+
+    await ensureOpen();
+    return db.transaction('rw', [STORES.CAJAS, STORES.MOVIMIENTOS_CAJA], async () => {
+      actorHandle?.assertCurrent?.();
+      const existingSession = await db.table(STORES.CAJAS).get(cashSession.id);
+      const existingMovement = await db.table(STORES.MOVIMIENTOS_CAJA).get(movement.id);
+      actorHandle?.assertCurrent?.();
+
+      if (isProtectedLocalCashRow(existingSession) || isProtectedLocalCashRow(existingMovement)) {
+        return { cashSession: null, movement: null, protectedLocalProjection: true };
+      }
+
+      const sessionVersionIsNewer = existingSession?.cloudCash === true
+        && Number(existingSession.serverVersion || 0) > Number(cashSession.server_version || 0);
+      const movementVersionIsNewer = existingMovement?.cloudCash === true
+        && Number(existingMovement.serverVersion || 0) > Number(movement.server_version || 0);
+      if (sessionVersionIsNewer || movementVersionIsNewer) {
+        return {
+          cashSession: sessionVersionIsNewer ? existingSession : null,
+          movement: movementVersionIsNewer ? existingMovement : null,
+          staleProjection: true
+        };
+      }
+
+      const localSession = cloudCashSessionToLocal(cashSession, existingSession);
+      const localMovement = cloudCashMovementToLocal(movement, existingMovement);
+      if (!localSession || !localMovement) return { cashSession: null, movement: null };
+
+      actorHandle?.assertCurrent?.();
+      await db.table(STORES.CAJAS).put(localSession);
+      actorHandle?.assertCurrent?.();
+      await db.table(STORES.MOVIMIENTOS_CAJA).put(localMovement);
+      actorHandle?.assertCurrent?.();
+      return { cashSession: localSession, movement: localMovement };
     });
   },
 

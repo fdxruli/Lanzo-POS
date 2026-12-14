@@ -252,6 +252,7 @@ const getEcommerceCheckout = (paymentData = {}) => {
 const sanitizePaymentData = (paymentData = {}) => {
     const sanitized = { ...paymentData };
     delete sanitized.__ecommerceCheckout;
+    delete sanitized.__financialAuthoritySnapshot;
     return sanitized;
 };
 
@@ -396,6 +397,10 @@ export const processSaleCore = async ({
     } : null;
 
     try {
+        actorContext?.assertCurrent?.('pos');
+        const initialAuthoritySnapshot = paymentData?.__financialAuthoritySnapshot
+            || salesCloudCashierService.captureCashierAuthoritySnapshot?.()
+            || null;
         let persistedOrder;
         if (activeOrderId) {
             persistedOrder = await loadData(STORES.SALES, activeOrderId);
@@ -465,7 +470,9 @@ export const processSaleCore = async ({
 
         const cloudCashierDecision = await salesCloudCashierService.shouldUseCloudCashierSale({
             paymentData: safePaymentData,
-            cart: itemsToProcess
+            cart: itemsToProcess,
+            expectedAuthoritySnapshot: initialAuthoritySnapshot,
+            actorContext
         }).catch((decisionError) => {
             Logger.warn('No se pudo determinar la autoridad de checkout:', decisionError);
             return { useCloud: false, reason: 'decision_error' };
@@ -482,6 +489,20 @@ export const processSaleCore = async ({
                 success: false,
                 code: 'CHECKOUT_AUTHORITY_UNAVAILABLE',
                 message: 'No se pudo determinar la autoridad del cobro. Conserva el pedido e inténtalo nuevamente.'
+            });
+        }
+
+        if (cloudCashierDecision?.authority === 'unavailable'
+            || cloudCashierDecision?.blocked === true
+            || (cloudCashierDecision?.authority === 'cloud' && cloudCashierDecision?.useCloud !== true)) {
+            return withFinancialFailure({
+                success: false,
+                code: cloudCashierDecision?.authority === 'unavailable'
+                    ? 'CHECKOUT_AUTHORITY_UNAVAILABLE'
+                    : 'CHECKOUT_CLOUD_AUTHORITY_REQUIRED',
+                message: cloudCashierDecision?.authority === 'unavailable'
+                    ? 'No se pudo acreditar la autoridad financiera de esta venta. No se registró localmente ni en Cloud.'
+                    : 'Esta venta requiere el flujo Cloud autorizado. No se registró localmente ni en Cloud.'
             });
         }
 
@@ -894,7 +915,12 @@ export const processSaleCore = async ({
             let cloudResult;
 
             try {
-                actorContext?.assertCurrent?.();
+                await salesCloudCashierService.assertCashierOperationContextCurrent?.({
+                    snapshot: cloudCashierDecision.authoritySnapshot,
+                    deviceId: cloudCashierDecision.deviceId,
+                    actorContext
+                });
+                actorContext?.assertCurrent?.('pos');
                 cloudResult = await salesCloudCashierService.processCloudCashierSale({
                     sale,
                     processedItems,
@@ -903,7 +929,9 @@ export const processSaleCore = async ({
                     restaurantOrder: restaurantCheckoutOrder,
                     ...(persistedOrder?.checkoutRecoveryVersion === 1 || protectedCloudEcommerce ? { checkoutBinding: { orderId: activeOrderId, attemptId: checkoutAttemptId } } : {}),
                     productCatalog: allProducts,
-                    batchCatalog: batchesMap
+                    batchCatalog: batchesMap,
+                    authoritySnapshot: cloudCashierDecision.authoritySnapshot,
+                    expectedDeviceId: cloudCashierDecision.deviceId
                 });
             } catch (cloudCashierError) {
                 Logger.warn('Cloud cashier failed before local commit:', cloudCashierError);
@@ -926,7 +954,15 @@ export const processSaleCore = async ({
             const cloudSale = cloudResult.localSale || sale;
             let authorityCurrent = true;
             try { actorContext?.assertCurrent?.('pos'); } catch { authorityCurrent = false; }
-            if (cloudResult.projectionDeferred || !authorityCurrent) return {
+            let financialAuthorityCurrent = true;
+            try {
+                await salesCloudCashierService.assertCashierOperationContextCurrent?.({
+                    snapshot: cloudCashierDecision.authoritySnapshot,
+                    deviceId: cloudCashierDecision.deviceId,
+                    actorContext
+                });
+            } catch { financialAuthorityCurrent = false; }
+            if (cloudResult.projectionDeferred || !authorityCurrent || !financialAuthorityCurrent) return {
                 success: false, saleId: sale.id, code: 'CLOUD_COMMIT_UNCERTAIN', retryable: false,
                 cloudCommitted: true,
                 cloudSaleId: cloudResult.response?.sale?.id || null,
@@ -934,6 +970,7 @@ export const processSaleCore = async ({
                 financialIdempotencyKey: cloudResult.idempotencyKey || null,
                 projectionPending: Boolean(cloudResult.projectionDeferred),
                 actorAuthorityPending: !authorityCurrent,
+                financialAuthorityPending: !financialAuthorityCurrent,
                 restaurantSettlement: cloudResult.restaurantSettlement || null,
                 atomicRestaurantSettlement: cloudResult.atomicRestaurantSettlement === true,
                 financialResult: {
@@ -1040,9 +1077,20 @@ export const processSaleCore = async ({
         let transactionResult;
         forgetPrepaymentCheckout(sale.id, attemptId);
         try {
+            salesCloudCashierService.assertCashierAuthoritySnapshotCurrent?.({
+                snapshot: cloudCashierDecision.authoritySnapshot,
+                actorContext
+            });
+            actorContext?.assertCurrent?.('pos');
             transactionResult = actorContext
                 ? await executeSaleTransactionSafe(sale, batchesToDeduct, {
-                    assertAuthorized: () => assertSaleAuthority(actorContext, createsNewDebt),
+                    assertAuthorized: () => {
+                        salesCloudCashierService.assertCashierAuthoritySnapshotCurrent?.({
+                            snapshot: cloudCashierDecision.authoritySnapshot,
+                            actorContext
+                        });
+                        assertSaleAuthority(actorContext, createsNewDebt);
+                    },
                     subscribeAuthority: actorRuntimeController.subscribe,
                     shadowLicenseKey
                 })

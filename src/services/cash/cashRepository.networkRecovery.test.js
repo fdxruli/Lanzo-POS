@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const DEVICE_UUID_A = '550e8400-e29b-41d4-a716-446655440000';
 const DEVICE_UUID_B = '650e8400-e29b-41d4-a716-446655440001';
@@ -7,6 +7,7 @@ const STATION_B = `cash_station_device_${DEVICE_UUID_B}`;
 
 const runtime = vi.hoisted(() => ({
   mode: {
+    authority: 'cloud',
     cloudEnabled: true,
     online: true,
     readOnly: false,
@@ -107,7 +108,14 @@ const cachedSession = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(actorRuntimeController, 'getState').mockReturnValue({ status: 'granted', generation: 1 });
+  vi.spyOn(actorRuntimeController, 'capture').mockReturnValue({
+    actorKey: 'admin:one',
+    generation: 1,
+    assertCurrent: vi.fn()
+  });
   runtime.mode.online = true;
+  runtime.mode.authority = 'cloud';
   runtime.mode.cloudEnabled = true;
   runtime.mode.actor = { actorKey: 'admin:one', isStaff: false, staffUserId: null };
   runtime.snapshot.mockReset();
@@ -132,7 +140,39 @@ beforeEach(() => {
   runtime.history.mockResolvedValue([cachedSession]);
 });
 
+afterEach(() => vi.restoreAllMocks());
+
 describe('cashRepository network recovery', () => {
+  it('blocks reads and writes when Caja authority cannot be established', async () => {
+    runtime.mode.authority = 'unavailable';
+    runtime.mode.cloudEnabled = false;
+
+    await expect(cashRepository.getCurrentCashSession()).resolves.toMatchObject({
+      success: true,
+      authority: 'unavailable',
+      readOnly: true,
+      stateKnown: false,
+      financialCode: 'CASH_AUTHORITY_UNAVAILABLE',
+      cashSession: null
+    });
+    await expect(cashRepository.openCashSession({ montoInicial: '100' })).resolves.toMatchObject({
+      success: false,
+      code: 'CASH_AUTHORITY_UNAVAILABLE'
+    });
+    await expect(cashRepository.registerMovement({
+      cashSessionId: cachedSession.id,
+      type: 'cash_in',
+      amount: '10',
+      concept: 'Test'
+    })).resolves.toMatchObject({
+      success: false,
+      code: 'CASH_AUTHORITY_UNAVAILABLE'
+    });
+
+    expect(runtime.current).not.toHaveBeenCalled();
+    expect(runtime.localState).not.toHaveBeenCalled();
+  });
+
   it('reads 501 closed Cloud sessions for Admin without applying local projections', async () => {
     const actorHandle = { actorType: 'admin', actorKey: 'admin:one', assertCurrent: vi.fn() };
     const capture = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(actorHandle);
@@ -167,6 +207,7 @@ describe('cashRepository network recovery', () => {
     try {
       await expect(cashRepository.readCashHistory()).rejects.toThrow('CASH_HISTORY_SESSION_INVALID');
       expect(runtime.snapshot).toHaveBeenCalledWith(expect.objectContaining({ scope: 'mine' }));
+      runtime.mode.authority = 'local';
       runtime.mode.cloudEnabled = false;
       await expect(cashRepository.readCashHistory()).resolves.toMatchObject({ success: false, code: 'CASH_HISTORY_CLOUD_UNAVAILABLE' });
       expect(runtime.snapshot).toHaveBeenCalledOnce();
