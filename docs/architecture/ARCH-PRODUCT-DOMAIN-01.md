@@ -341,3 +341,36 @@ No hubo escrituras productivas, ventas, dispensaciones, recepciones, ajustes, mi
 3. En entorno QA, inspeccionar `QA-CAD-MED-B`: distinguir 42 físicos/aritméticos de 24 vigentes y 18 vencidos; verificar selección FEFO de lote vigente y bloqueo cuando no haya lote válido. No hacer ventas ni dispensaciones productivas.
 4. Revisar las recepciones históricas de QA650 y el producto sin lotes `Apósito flexible Nexo 0019`; confirmar textos respaldados por procedencia y que ausencia de lotes no se muestre como agotamiento.
 5. Confirmar `$9.96` en Productos, POS y lotes con fixture sintético; mantener PROD-18 como inconcluso si QA no reproduce la discrepancia. Mantener RONDA intacto.
+
+### Auditoría residual — PR #674 / PWA-PRECACHE-BUDGET-02
+
+**Fecha:** 2026-12-14. **PR:** [#674](https://github.com/fdxruli/Lanzo-POS/pull/674), abierto en borrador sobre `ea74d483c8fe6d35fe12c86d12769d6628596a30`.
+**HEAD remoto auditado antes de esta actualización:** `f3dd3c758a418255f28dee483477d848e0c035c4`. Esta actualización incorpora PROD-17A y PROD-14A al mismo PR; el presupuesto PWA continúa como bloqueo obligatorio. No se fusiona ni se despliega.
+
+| Hallazgo | Causa y corrección local | Estado |
+|---|---|---|
+| PROD-17A — alertas STRICT omitidas | Los retornos anticipados de POS cortaban la evaluación de caducidad próxima/stock bajo y Productos excluía los registros STRICT. POS y Productos ahora reutilizan una presentación compacta basada en el guard STRICT y el lote FEFO recomendado. Se conservan los datos físicos, comprometidos y aritméticos; los lotes vigentes y vencidos; avisos de caducidad próxima y stock bajo; bloqueo sin lote vigente; y advertencias de lectura/proyección pendiente sin convertir conteos incompletos en cero. | **RESOLVED en código; QA diferencial pendiente** |
+| PROD-14A — conciliación local ocultada | La fila Cloud reemplazaba la fila Local de la misma operación. La combinación conserva identidad y datos confirmados por Cloud y traslada únicamente la advertencia local de conciliación a la vista combinada. Muestra confirmación completa cuando la evidencia local posterior indica conciliación terminada. No escribe recibos, outbox ni eventos y no reenvía operaciones. | **RESOLVED en código; QA diferencial pendiente** |
+| PWA-PRECACHE-BUDGET-02 | Se consolidó la derivación de alertas STRICT y se redujeron estilos duplicados de estado. No se halló una dependencia grande duplicada que pudiera retirarse sin afectar la operación offline o el alcance autorizado. | **BLOCKED: excede el límite** |
+
+**Validación del árbol local:** 4 archivos focalizados, **101/101 pruebas aprobadas** (POS `ProductCard`, Productos `ProductList`, historial integrado de recepciones y presentación de procedencia); ESLint de archivos afectados y `git diff --check` aprobados. El build administrativo equivalente usó Node **24.22.3**, Vite **7.3.7** y las variables sintéticas del workflow; build y postbuild aprobaron (28 recursos de inicio y 4 recursos/27 dependencias estáticas del bot). La arquitectura PWA/recuperación de rutas obtuvo **24/25**: la única falla es el presupuesto.
+
+| Medición comparable | Bytes | Diferencia |
+|---|---:|---:|
+| BASE productiva | 6,598,695 / 6,600,000 | margen 1,305 |
+| Candidato auditado antes de esta auditoría (`f3dd3c7`) | 6,607,461 / 6,600,000 | exceso 7,461; +8,766 frente a BASE |
+| Árbol local tras PROD-17A/PROD-14A | 6,608,345 / 6,600,000 | **exceso 8,345; +9,650 frente a BASE** |
+
+El bundle local conserva 38 recursos y sus recursos precargados completos. No se elevó el límite, no se cambiaron exclusiones/workflows, no se reintentó la pasada adicional de Terser, no se restauró AboutPage como chunk ni se alteró la distribución ES2015 de ZXing. La prueba de arquitectura confirma el bloqueo: `6608345 > 6600000`.
+
+El perfil de sourcemap comparable de `App-*.js` confirma que el chunk crece **8,661 bytes** respecto de BASE. Los módulos de Productos/POS modificados explican **8,581 bytes** de ese delta: `ProductCard` +1,671, `ProductList` +1,299, `BatchTable` +1,139 y `strictExpirySaleGuards` +1,172, entre los principales. La compactación del helper compartido y de sus estilos redujo **335 bytes** frente a la primera medición local (6,608,680 → 6,608,345); el resultado aún supera en **884 bytes** el candidato auditado `f3dd3c7` y en **8,345 bytes** el límite. No se identificó duplicación de dependencia removible; recortar los módulos modificados para recuperar el déficit eliminaría las reglas o alertas que esta corrección debe conservar.
+
+**CI remoto antes de esta actualización:** en `f3dd3c7`, PR #674 estaba abierto/en borrador; 6 checks reportados aprobados, `PWA update validation` fallido y ninguno pendiente. El push de este commit inicia la validación habitual del HEAD actualizado; el presupuesto medido localmente sigue excedido y es probable que el updater continúe bloqueando aceptación.
+
+**Checklist diferencial tras resolver el bloqueo y actualizar el mismo PR:**
+
+1. En Nexo Local/Nube, revisar ProductCard/ProductList con lote vigente próximo a caducar, stock bajo, 24 vigentes/18 vencidas, sin lote vigente y lectura/proyección pendiente. Confirmar que el lote vigente sigue seleccionable y que las unidades vencidas no lo están.
+2. En entorno QA, abrir el historial con la misma recepción en Local y Cloud y `localReconciliationPending: true`; confirmar una sola fila Cloud con aviso local, y retirar el aviso solo después de registrar evidencia local de conciliación completada.
+3. Confirmar montajes de ProductForm y edición farmacéutica previamente aprobados, sin escribir datos comerciales productivos.
+
+**Dictamen de esta intervención: BLOCKED.** Los dos defectos de presentación están corregidos y se actualizan en el mismo PR, pero el presupuesto PWA sigue excedido. El dominio permanece abierto para revisión de ChatGPT y QA diferencial; no se fusiona ni se despliega.

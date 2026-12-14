@@ -42,9 +42,28 @@ const toReceiptView = (item, cloud = false) => {
 };
 const mergeReceiptHistory = (local, cloud, submittedOperationId) => {
   const merged = new Map();
-  for (const item of local) merged.set(item.operationId || item.id, toReceiptView(item));
-  for (const item of cloud) merged.set(item.operationId || item.id, toReceiptView(item, true));
-  return [...merged.values()].sort((a, b) =>
+  for (const item of local) {
+    merged.set(item.operationId || item.id, {
+      view: toReceiptView(item),
+      localReconciliationPending: item.localReconciliationPending === true
+        || item.localProjectionStatus === 'reconciliation_pending'
+    });
+  }
+  for (const item of cloud) {
+    const key = item.operationId || item.id;
+    const localEntry = merged.get(key);
+    const view = toReceiptView(item, true);
+    if (localEntry?.localReconciliationPending) {
+      view.status = getInventoryReceiptProvenanceLabel({
+        ...item,
+        syncDisposition: 'cloud_authoritative',
+        synced: true,
+        localReconciliationPending: true
+      }, { cloud: true });
+    }
+    merged.set(key, { view, localReconciliationPending: localEntry?.localReconciliationPending === true });
+  }
+  return [...merged.values()].map(({ view }) => view).sort((a, b) =>
     (Date.parse(b.receivedAt) - Date.parse(a.receivedAt)) || String(b.id).localeCompare(String(a.id))
   ).filter((item, index) => index < 5 || (item.operationId === submittedOperationId
     && item.status.startsWith('Confirmada en Cloud')));

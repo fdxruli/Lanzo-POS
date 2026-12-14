@@ -13,7 +13,11 @@ import {
 } from '../../services/products/productCatalogQueryService';
 import { getAvailableStock, getCommittedStock } from '../../services/db/utils';
 import { getOperationalStockSnapshot } from '../../services/inventoryStock';
-import { getStrictExpirySaleGuard, isStrictExpiryBatchManagedProduct } from '../../services/products/strictExpirySaleGuards';
+import {
+  getStrictExpirySaleGuard,
+  isStrictExpiryBatchManagedProduct,
+  resolveStrictExpiryPresentation
+} from '../../services/products/strictExpirySaleGuards';
 import { extractCalendarDate } from '../../utils/dateUtils';
 import { formatShelfLife, getProductBatchSummaryMap, getProductCardExpiryState } from '../../services/products/productBatchSummary';
 import WasteModal from './WasteModal';
@@ -275,11 +279,18 @@ export default function ProductList({ products, categories = [], isLoading, onEd
         setBatchSummaries(new Map(displayProducts.filter((product) => product?.id).map((product) => {
           const rows = grouped.get(product.id) || [];
           const strictExpiryGuard = isStrictExpiryBatchManagedProduct(product)
-            ? getStrictExpirySaleGuard({ product, batches: rows, businessTimeZone })
+            ? {
+                ...getStrictExpirySaleGuard({ product, batches: rows, businessTimeZone }),
+                batchRecordCount: rows.length
+              }
             : null;
           return [product.id, {
             ...(summaries.get(product.id) || {}),
             strictExpiryGuard,
+            strictExpiryVerificationPending: rows.some((batch) => (
+              batch?.localReconciliationPending === true
+              || ['pending_reconciliation', 'reconciliation_pending'].includes(batch?.localProjectionStatus)
+            )),
             batchSummaryState: 'loaded'
           }];
         })));
@@ -549,9 +560,19 @@ export default function ProductList({ products, categories = [], isLoading, onEd
             const strictExpiryManaged = isStrictExpiryBatchManagedProduct(item);
             const batchVerificationPending = strictExpiryManaged && (
               batchSummary?.batchSummaryState !== 'loaded'
-              || Number(batchSummary?.activeBatchCount || 0) === 0
               || Number(batchSummary?.pendingVerificationBatchCount || 0) > 0
+              || batchSummary?.strictExpiryVerificationPending === true
             );
+            const strictExpiryPresentation = strictExpiryManaged
+              ? resolveStrictExpiryPresentation({
+                  guard: batchSummary?.strictExpiryGuard,
+                  batchSummaryState: batchSummary?.batchSummaryState,
+                  batchRecordCount: batchSummary?.strictExpiryGuard?.batchRecordCount ?? batchSummary?.activeBatchCount,
+                  verificationPending: batchVerificationPending,
+                  isLowStock,
+                  businessTimeZone
+                })
+              : null;
             const shelfLife = item.expirationMode === 'SHELF_LIFE'
               ? formatShelfLife(item.shelfLifeValue, item.shelfLifeUnit)
               : null;
@@ -582,34 +603,16 @@ export default function ProductList({ products, categories = [], isLoading, onEd
             const expiryAlert = !strictExpiryManaged && operationalExpiryApplies && isTracked && (expiry.isNearingExpiry || expiry.isExpired);
             const alerts = [];
 
-            if (strictExpiryManaged && batchVerificationPending) {
-              alerts.push({
-                tone: 'warning',
-                label: batchSummary?.batchSummaryState === 'loaded' && !batchSummary?.activeBatchCount
-                  ? 'Sin lotes registrados · existencia por verificar'
-                  : 'Existencias por verificar'
-              });
-            } else if (strictExpiryManaged && batchSummary?.strictExpiryGuard?.blocked) {
-              const expired = Number(batchSummary.strictExpiryGuard.expiredAvailableStock || 0);
-              const noAvailableLots = Number(batchSummary.strictExpiryGuard.totalAvailableBatchStock || 0) === 0;
-              alerts.push({
-                tone: 'danger',
-                label: expired > 0
-                  ? `Sin lote vigente · ${expired} vencidas`
-                  : noAvailableLots
-                    ? 'Sin existencia disponible en lotes activos'
-                    : 'Sin lote vigente · revisa lote y caducidad'
-              });
-            } else if (strictExpiryManaged && Number(batchSummary?.strictExpiryGuard?.expiredAvailableStock || 0) > 0) {
-              const current = Number(batchSummary?.strictExpiryGuard?.availableCurrentStock || 0);
-              const expired = Number(batchSummary.strictExpiryGuard.expiredAvailableStock);
-              alerts.push({
-                tone: current > 0 ? 'warning' : 'danger',
-                label: current > 0
-                  ? `${current} vigentes para venta · ${expired} vencidas`
-                  : `Sin lote vigente · ${expired} vencidas`
-              });
-            } else if (expiryAlert) {
+            if (strictExpiryPresentation?.alertLabel) {
+              alerts.push({ tone: strictExpiryPresentation.tone, label: strictExpiryPresentation.alertLabel });
+            }
+            if (strictExpiryPresentation?.nearExpiryLabel) {
+              alerts.push({ tone: 'warning', label: strictExpiryPresentation.nearExpiryLabel });
+            }
+            if (strictExpiryPresentation?.lowStockLabel) {
+              alerts.push({ tone: 'warning', label: strictExpiryPresentation.lowStockLabel });
+            }
+            if (expiryAlert) {
               alerts.push({
                 tone: 'danger',
                 label: expiry.isExpired
@@ -621,7 +624,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
             }
             if (stockState === 'empty' && !strictExpiryManaged) alerts.push({ tone: 'danger', label: 'Agotado' });
             else if (stockState === 'committed') alerts.push({ tone: 'warning', label: 'Sin existencia disponible · todo comprometido' });
-            else if (stockState === 'available' && isLowStock) alerts.push({ tone: 'warning', label: 'Stock bajo' });
+            else if (stockState === 'available' && isLowStock && !strictExpiryManaged) alerts.push({ tone: 'warning', label: 'Stock bajo' });
 
             const detailRows = buildProductCardDetailRows({
               product: item,
@@ -649,10 +652,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                 physicalStock={stockIsUsable ? stockSnapshot.physicalStock : null}
                 committedStock={committedStock}
                 strictExpiryManaged={strictExpiryManaged}
-                strictExpiryGuard={batchSummary?.strictExpiryGuard}
-                batchSummaryState={batchSummary?.batchSummaryState}
-                batchCount={batchSummary?.activeBatchCount || 0}
-                batchVerificationPending={batchVerificationPending}
+                strictExpiryPresentation={strictExpiryPresentation}
                 margin={margin}
                 isMedicine={isMedicine}
                 presentation={presentation}

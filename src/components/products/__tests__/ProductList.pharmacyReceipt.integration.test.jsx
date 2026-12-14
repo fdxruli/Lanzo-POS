@@ -334,6 +334,36 @@ describe('Cloud pharmacy receipt history', () => {
     await waitFor(() => expect(screen.getAllByText(/FAC-CLOUD.*Responsable Cloud/)).toHaveLength(2));
   });
 
+  it('keeps local reconciliation pending alongside one confirmed Cloud receipt until local evidence completes', async () => {
+    const remote = canonical('reconcile-me');
+    list.mockResolvedValue(result(remote));
+    const events = db.table(STORES.INVENTORY_EVENTS);
+    const local = localEvent('reconcile-me', {
+      synced: true,
+      localReconciliationPending: true,
+      localProjectionStatus: 'reconciliation_pending'
+    });
+    await events.put(local);
+    render(view('A'));
+
+    const combined = await screen.findByText(/FAC-CLOUD.*Responsable Cloud.*Confirmada en Cloud · proyección local pendiente de conciliación/);
+    expect(combined).toBeInTheDocument();
+    expect(screen.getAllByText(/FAC-CLOUD/)).toHaveLength(1);
+    expect(combined).toHaveTextContent('+10 pza');
+
+    await act(async () => {
+      await events.update(local.id, {
+        localReconciliationPending: false,
+        localProjectionStatus: 'reconciled'
+      });
+    });
+
+    expect(await screen.findByText(/FAC-CLOUD.*Responsable Cloud.*Confirmada en Cloud$/)).toBeInTheDocument();
+    expect(screen.queryByText(/proyección local pendiente de conciliación/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/FAC-CLOUD/)).toHaveLength(1);
+    expect(await events.count()).toBe(1);
+  });
+
   it('keeps rejected and pending rows distinct and retains the confirmation after a read failure', async () => {
     list.mockResolvedValueOnce(result()).mockRejectedValueOnce(new Error('offline'));
     const events = db.table(STORES.INVENTORY_EVENTS);

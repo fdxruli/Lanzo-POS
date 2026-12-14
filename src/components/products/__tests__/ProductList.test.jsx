@@ -12,6 +12,7 @@ import { buildProductSearchFields } from '../../../services/db/productSearchInde
 
 const mocks = vi.hoisted(() => ({
   activeRubros: [],
+  getProductAlerts: vi.fn(() => ({ isLowStock: false })),
   queryBatchesByProductIdsAndActive: vi.fn(async () => []),
   searchProductsInDB: vi.fn(async () => []),
   catalogState: {
@@ -91,7 +92,7 @@ vi.mock('../../../services/products/productCatalogQueryService', () => ({
     return true;
   }
 }));
-vi.mock('../../../services/utils', () => ({ getProductAlerts: () => ({ isLowStock: false }) }));
+vi.mock('../../../services/utils', () => ({ getProductAlerts: mocks.getProductAlerts }));
 vi.mock('../../common/LazyImage', () => ({ default: () => <div /> }));
 vi.mock('../WasteModal', () => ({ default: () => null }));
 vi.mock('../InventoryEntryModal', () => ({ default: ({ product }) => (
@@ -128,6 +129,8 @@ beforeEach(() => {
   mocks.catalogState.loadInitialProducts.mockReset();
   mocks.searchProductsInDB.mockReset();
   mocks.searchProductsInDB.mockResolvedValue([]);
+  mocks.getProductAlerts.mockReset();
+  mocks.getProductAlerts.mockReturnValue({ isLowStock: false });
 });
 
 const createDeferred = () => {
@@ -774,6 +777,50 @@ describe('ProductList contextual cards', () => {
     expect(within(cards[2]).queryByText('Agotado')).not.toBeInTheDocument();
     expect(within(cards[3]).getByText('Disponible').nextElementSibling).toHaveTextContent('Sin seguimiento');
     expect(within(cards[3]).queryByText('Agotado')).not.toBeInTheDocument();
+  });
+
+  it('preserves near-expiry and low-stock warnings for STRICT products with current lots', async () => {
+    const expiry = new Date();
+    expiry.setUTCDate(expiry.getUTCDate() + 3);
+    mocks.queryBatchesByProductIdsAndActive.mockResolvedValueOnce([{
+      id: 'strict-near-lot', productId: 'strict-near-low', stock: 2, committedStock: 0,
+      isActive: true, expiryDate: expiry.toISOString().slice(0, 10)
+    }]);
+    mocks.getProductAlerts.mockReturnValue({ isLowStock: true });
+    render(<ProductList products={[{
+      id: 'strict-near-low', name: 'Medicamento con lote próximo', isActive: true,
+      stock: 2, committedStock: 0, trackStock: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true }
+    }]} categories={[]} isLoading={false} />);
+
+    expect(mocks.getProductAlerts).toHaveBeenCalledWith(expect.objectContaining({ id: 'strict-near-low' }));
+    const card = within(screen.getByRole('article'));
+    expect(await card.findByText(/Caduca en \d+ días/)).toBeInTheDocument();
+    expect(card.getByText('Stock bajo')).toBeInTheDocument();
+    expect(card.getByText('Vigentes para venta 2 · vencidas 0')).toBeInTheDocument();
+    expect(card.queryByText('Agotado')).not.toBeInTheDocument();
+  });
+
+  it('keeps pending STRICT lot projections visible without rendering their counts as final', async () => {
+    const expiry = new Date();
+    expiry.setUTCDate(expiry.getUTCDate() + 3);
+    mocks.queryBatchesByProductIdsAndActive.mockResolvedValueOnce([{
+      id: 'strict-pending-lot', productId: 'strict-pending', stock: 2, committedStock: 0,
+      isActive: true, syncStatus: 'pending', expiryDate: expiry.toISOString().slice(0, 10)
+    }]);
+    mocks.getProductAlerts.mockReturnValue({ isLowStock: true });
+    render(<ProductList products={[{
+      id: 'strict-pending', name: 'Medicamento con lote pendiente', isActive: true,
+      stock: 2, committedStock: 0, trackStock: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true }
+    }]} categories={[]} isLoading={false} />);
+
+    const card = within(screen.getByRole('article'));
+    expect(await card.findByText('Existencias por verificar')).toBeInTheDocument();
+    expect(card.getByText('Existencias de lotes por verificar')).toBeInTheDocument();
+    expect(card.getByText(/Caduca en \d+ días/)).toBeInTheDocument();
+    expect(card.getByText('Stock bajo')).toBeInTheDocument();
+    expect(card.queryByText('Vigentes para venta 2 · vencidas 0')).not.toBeInTheDocument();
   });
 
   it('distingue stock físico, aritmético y lotes vigentes/vencidos sin cambiar el precio', async () => {

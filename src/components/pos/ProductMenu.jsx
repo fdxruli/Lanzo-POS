@@ -844,6 +844,7 @@ export default function ProductMenu({
                     hasAvailableVariants={variantStatusByProductId[item.id] === true}
                     strictExpiryBlocked={strictExpiryStatus?.blocked === true}
                     strictExpiryStatus={strictExpiryStatus}
+                    businessTimeZone={businessTimeZone}
                     showPharmacySummary={pharmacySearchEnabled}
                     selectionDisabled={readOnly}
                   />

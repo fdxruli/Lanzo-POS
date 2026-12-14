@@ -14,7 +14,11 @@ import LazyImage from '../common/LazyImage';
 import { LogoMark } from '../common/Logo';
 import { getProductAlerts } from '../../services/utils';
 import { getPosStockState } from '../../services/inventoryStock';
-import { isStrictExpiryBatchManagedProduct, STRICT_EXPIRY_NO_CURRENT_BATCH_LABEL } from '../../services/products/strictExpirySaleGuards';
+import {
+  isStrictExpiryBatchManagedProduct,
+  resolveStrictExpiryPresentation,
+  STRICT_EXPIRY_NO_CURRENT_BATCH_LABEL
+} from '../../services/products/strictExpirySaleGuards';
 import { resolveProductSaleUnitLabel } from '../../utils/productUnitConfiguration';
 import { getPharmacyProductSearchSummary } from '../../services/pharmacy/pharmacyProductSearch';
 import {
@@ -184,6 +188,7 @@ function resolveFooterState({
   strictExpiryBlocked,
   strictExpiryManaged,
   strictExpiryStatus,
+  businessTimeZone,
   physicalStock,
   arithmeticAvailableStock,
   isNearingExpiry,
@@ -194,46 +199,49 @@ function resolveFooterState({
   expiryDate,
 }) {
   const stockDetail = `Físicas ${physicalStock === null || physicalStock === undefined ? 'sin dato' : formatStock(physicalStock)} · comprometidas ${committedStock === null || committedStock === undefined ? 'sin dato' : formatStock(committedStock)} · disponibilidad aritmética ${arithmeticAvailableStock === null || arithmeticAvailableStock === undefined ? 'sin dato' : formatStock(arithmeticAvailableStock)}`;
-  if (strictExpiryManaged && (
-    !strictExpiryStatus
-    || ['loading', 'load_error'].includes(strictExpiryStatus.reason)
-    || strictExpiryStatus.verificationPending
-  )) {
-    const projectedLotStatus = Number.isFinite(Number(strictExpiryStatus?.availableCurrentStock))
-      ? ` · Proyección: ${formatStock(strictExpiryStatus.availableCurrentStock)} vigentes y ${formatStock(strictExpiryStatus.expiredAvailableStock)} vencidas`
-      : '';
+  if (strictExpiryManaged) {
+    const presentation = resolveStrictExpiryPresentation({
+      guard: strictExpiryStatus,
+      batchRecordCount: strictExpiryStatus?.batchRecordCount,
+      verificationPending: strictExpiryStatus?.verificationPending,
+      isLowStock,
+      businessTimeZone
+    });
+    const warnings = [presentation.nearExpiryLabel, presentation.lowStockLabel].filter(Boolean);
+    const hasCurrent = !presentation.verificationPending && !presentation.blocked;
+    const type = presentation.verificationPending
+      ? 'inventory-verification'
+      : presentation.blocked
+        ? 'strict-expiry-blocked'
+        : presentation.hasExpired
+          ? 'strict-expiry-current'
+          : presentation.nearExpiryLabel
+            ? 'nearing-expiry'
+            : presentation.lowStockLabel
+              ? 'low-stock'
+              : 'neutral';
     return {
-      type: 'inventory-verification',
-      Icon: AlertTriangle,
-      label: 'Existencias por verificar',
-      detail: `${stockDetail}${projectedLotStatus}`,
-      iconAriaLabel: 'Existencias pendientes de verificación'
-    };
-  }
-
-  if (strictExpiryManaged && strictExpiryBlocked) {
-    const expired = Number(strictExpiryStatus?.expiredAvailableStock || 0);
-    const noBatchRecords = strictExpiryStatus?.batchRecordCount === 0;
-    return {
-      type: 'strict-expiry-blocked',
-      Icon: Ban,
-      label: noBatchRecords
-        ? 'Sin lotes registrados · existencia por verificar'
-        : `${STRICT_EXPIRY_NO_CURRENT_BATCH_LABEL}${expired > 0 ? ` · ${formatStock(expired)} vencidas` : ''}`,
-      detail: stockDetail,
-      iconAriaLabel: noBatchRecords ? 'Sin lotes registrados; existencia por verificar' : 'Producto sin lote vigente disponible'
-    };
-  }
-
-  if (strictExpiryManaged && strictExpiryStatus) {
-    const current = formatStock(strictExpiryStatus.availableCurrentStock);
-    const expired = Number(strictExpiryStatus.expiredAvailableStock || 0);
-    return {
-      type: expired > 0 ? 'strict-expiry-current' : 'neutral',
-      Icon: expired > 0 ? CalendarDays : Circle,
-      label: `${current} vigentes para venta${expired > 0 ? ` · ${formatStock(expired)} vencidas` : ''}`,
-      detail: stockDetail,
-      iconAriaLabel: expired > 0 ? 'Existencias vigentes y vencidas diferenciadas' : 'Existencias vigentes disponibles para venta'
+      type,
+      Icon: presentation.verificationPending || presentation.lowStockLabel
+        ? AlertTriangle
+        : presentation.blocked
+          ? Ban
+          : presentation.hasExpired || presentation.nearExpiryLabel
+            ? CalendarDays
+            : Circle,
+      label: presentation.statusLabel,
+      detail: [stockDetail, ...warnings].join(' · '),
+      iconAriaLabel: presentation.verificationPending
+        ? 'Existencias pendientes de verificación'
+        : presentation.blocked
+          ? presentation.noBatchRecords
+            ? 'Sin lotes registrados; existencia por verificar'
+            : 'Producto sin lote vigente disponible'
+          : presentation.hasExpired
+            ? 'Existencias vigentes y vencidas diferenciadas'
+            : hasCurrent
+              ? 'Existencias vigentes disponibles para venta'
+              : 'Estado de existencias del producto'
     };
   }
 
@@ -319,6 +327,7 @@ const ProductCard = memo(function ProductCard({
   hasAvailableVariants,
   strictExpiryBlocked = false,
   strictExpiryStatus = null,
+  businessTimeZone = null,
   showPharmacySummary = false,
   selectionDisabled = false
 }) {
@@ -401,6 +410,7 @@ const ProductCard = memo(function ProductCard({
       strictExpiryBlocked,
       strictExpiryManaged,
       strictExpiryStatus,
+      businessTimeZone,
       physicalStock,
       arithmeticAvailableStock: availableStock,
       isNearingExpiry,
@@ -410,7 +420,7 @@ const ProductCard = memo(function ProductCard({
       unit,
       expiryDate,
     }),
-    [isOutOfStock, stockState, isRecipeBased, strictExpiryBlocked, strictExpiryManaged, strictExpiryStatus, physicalStock, availableStock, isNearingExpiry, isLowStock, isTracking, unit, expiryDate]
+    [isOutOfStock, stockState, isRecipeBased, strictExpiryBlocked, strictExpiryManaged, strictExpiryStatus, businessTimeZone, physicalStock, availableStock, isNearingExpiry, isLowStock, isTracking, unit, expiryDate]
   );
 
   // ── Handlers ─────────────────────────────────────────────────────────────

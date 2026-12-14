@@ -33,10 +33,7 @@ export default function ProductInventoryCard({
   physicalStock,
   committedStock,
   strictExpiryManaged = false,
-  strictExpiryGuard = null,
-  batchSummaryState = null,
-  batchCount = 0,
-  batchVerificationPending = false,
+  strictExpiryPresentation = null,
   margin,
   isMedicine,
   presentation,
@@ -225,17 +222,7 @@ export default function ProductInventoryCard({
           {stockState === 'available' || stockState === 'empty' || stockState === 'committed' ? (
             <small>{strictExpiryManaged ? 'Físicas' : 'Total'} {physicalStock} · Comprometido {committedStock}</small>
           ) : null}
-          {strictExpiryManaged && (
-            <small>
-              {batchSummaryState !== 'loaded'
-                ? 'Existencias de lotes por verificar'
-                : batchCount === 0
-                  ? 'Lotes requeridos sin registro · existencia por verificar'
-                  : batchVerificationPending
-                    ? `${strictExpiryGuard?.availableCurrentStock ?? 0} vigentes y ${strictExpiryGuard?.expiredAvailableStock ?? 0} vencidas en proyección pendiente de verificación`
-                    : `Vigentes para venta ${strictExpiryGuard?.availableCurrentStock ?? 0} · vencidas ${strictExpiryGuard?.expiredAvailableStock ?? 0}`}
-            </small>
-          )}
+          {strictExpiryManaged && <small>{strictExpiryPresentation?.metricsLabel || 'Existencias de lotes por verificar'}</small>}
         </div>
         <div className="product-card-metric">
           <dt>Margen</dt>
