@@ -1,4 +1,3 @@
-import React from 'react';
 import { createRoot } from 'react-dom/client';
 import CreditAllocationRefund from '../../../../src/components/dashboard/CreditAllocationRefund';
 import { useAppStore } from '../../../../src/store/useAppStore';
@@ -12,7 +11,6 @@ import { salesCloudRepository } from '../../../../src/services/salesCloud/salesC
 import { __qaPrepareFinancialIntent, __qaPersistPreparedFinancialIntent } from '../../../../src/services/financial/financialIntentLedger';
 
 const licenseKey = 'lab-license-a';
-const tenantId = '00000000-0000-0000-0000-000000000001';
 const deviceRef = 'lab-device-a';
 const actorA = '00000000-0000-0000-0000-0000000000aa';
 const actorB = '00000000-0000-0000-0000-0000000000bb';
@@ -173,10 +171,11 @@ const boot = async () => {
   localTenantAccessController.grant(identity, 'credit_refund_browser_qa');
   await openTenantRuntime(identity);
   useAppStore.setState({
+    appStatus: 'ready',
     enableMultipleOrders: false,
     currentDeviceRole: 'admin',
     currentAdminUser: { id: actorA, display_name: 'Synthetic admin A' },
-    licenseDetails: { license_key: licenseKey, valid: true, admin_user: { id: actorA }, features }
+    licenseDetails: { license_key: licenseKey, valid: true, plan_code: 'pro', admin_user: { id: actorA }, features }
   });
   await db.table(STORES.SYNC_CACHE).bulkPut([
     { key: 'device_security_token', value: 'lab-device-token-a' },
