@@ -294,3 +294,49 @@ No hubo escrituras productivas, cambios de inventario, movimientos, migraciones 
 - GitHub Actions del nuevo HEAD: se ejecutan al publicar la actualización del PR; no se declara resultado antes de su finalización.
 
 No hubo escrituras productivas ni migraciones. PROD-12 y las aprobaciones previas de PROD-06 a PROD-10 no se reabrieron.
+
+## Cierre de hallazgos QA posteriores a PR #673 — PROD-13 a PROD-18
+
+**Fecha de esta validación:** 2026-12-14.
+**Repositorio:** `fdxruli/Lanzo-POS`.
+**Rama correctiva:** `codex/arch-product-domain-qa-findings-01`.
+**BASE productiva exacta:** `ea74d483c8fe6d35fe12c86d12769d6628596a30`.
+**BASE anterior a PR #673:** `00575237a63b401c9ba200c9b50f3493f2e1241f`.
+**HEAD aprobado de PR #673:** `600fe557ba9d1b4d3884a93cab00ce2764421a6d`.
+**Deployment observado:** `dpl_4BsBdBDQE8Yx9MmsLTsNN99N9xD3`.
+**HEAD de implementación validada:** `aedf5284b645e682dbcb315149c965e7e0a00466`.
+**Estado del cierre:** **PARTIAL**. Las correcciones de dominio pasan las pruebas focalizadas; el build administrativo sobrepasa el presupuesto PWA vigente y su prueba de arquitectura falla. El PR queda sujeto a revisión de ChatGPT, CI y QA diferencial; no se cierra el dominio.
+
+| Hallazgo | Causa confirmada y resolución en esta rama | Estado |
+|---|---|---|
+| PROD-13 — alta/cancelación rompe React | `getPersistedProductRubro` recibía `null` explícito desde `productToEdit`; el default `{}` no cubría ese caso. El helper compartido ahora normaliza `null`/`undefined`. La navegación de Productos protege los cambios explícitos de pestaña frente a un efecto de URL obsoleto y descarta callbacks de borrador de un formulario desmontado. Pruebas de integración montan `ProductFormV2` real bajo Lanzo Local y Lanzo Nube y recorren alta, URL directa, edición, secciones farmacéuticas, cancelación limpia, descarte, retorno, nueva alta y restauración de borrador. | **RESOLVED en código; QA diferencial pendiente** |
+| PROD-16 — edición farmacéutica incompleta | `ProductFormV2` resolvía el rubro activo con discriminadores persistidos mientras defaults, validación y payload podían reconocer evidencia histórica. El formulario, defaults, hook, validación y payload comparten `resolveProductFormRubro`, basado en `resolveEffectiveProductRubro`. La evidencia farmacéutica de producto recupera sus controles aunque el rubro falte o sea contradictorio; un producto indeterminado sigue protegido. El payload no escribe el rubro inferido ni borra metadatos contradictorios. Se preservan clasificación, receta, laboratorios, composición, presentación, caducidad, lotes, estado activo/inactivo y campos históricos no editables. | **RESOLVED en código; QA diferencial pendiente** |
+| PROD-14 — procedencia de recepciones | El fallback antiguo rotulaba como “Pendiente de sincronizar” registros sin procedencia local acreditada. La nueva presentación separa guardado local, operación Cloud pendiente, confirmación Cloud, proyección local pendiente de conciliación, rechazo e indeterminado histórico. No modifica outbox, recibos ni estados. | **RESOLVED en código** |
+| PROD-15 — resumen de lotes confuso | Las métricas de lotes activos se presentaban como inventario total. La tabla ahora acota los títulos a lotes registrados, distingue producto sin lotes y control requerido sin registros, advierte conciliaciones pendientes y señala diferencias producto/lotes sin imputar pérdidas. | **RESOLVED en código** |
+| PROD-17 — vencidas contadas como vendibles | Productos y POS mostraban disponibilidad aritmética del producto padre. La lista reutiliza la consulta agrupada existente, y POS conserva el guard y FEFO existentes. Ambas superficies diferencian físico, comprometido, aritmético, vigente para venta, vencido y pendiente de verificación. Un producto estricto sin lotes o sin datos cargados no se presenta como agotado ni vendible; el guard sigue bloqueando productos sin lote vigente, fallos de lectura y vencimiento total. No se añade N+1 ni se cambia inventario. | **RESOLVED en código; QA diferencial pendiente** |
+| PROD-18 — precio `$10` vs `$9.96` | La proyección productiva confirmada es `$9.96` en producto y lotes; ambas superficies usan formato de dos decimales. Pruebas sintéticas verifican `$9.96` en Productos/POS. La discrepancia observada no se reprodujo en código ni datos confirmados y no justifica cambiar precios o reglas globales. | **INCONCLUSIVE** |
+| QA histórico RONDA | Se conserva `PRODUCT-CLOUD-CONSISTENCY-01` como **INCONCLUSIVE**. No se reabre la investigación ni se alteran producto, lote, stock o caducidad. | **INCONCLUSIVE** |
+
+### Evidencia focalizada de esta rama
+
+| Check | Resultado |
+|---|---|
+| Formularios/dominio y navegación real `ProductsPage.categorySave` | 4 archivos, **225/225 pruebas aprobadas**. Incluye montajes de formulario real con `null`/`undefined`, Lanzo Local/Nube, transición de edición/cancelación/reapertura y borrador. |
+| Presentación de stock, recepciones, tablas y POS | 8 archivos, **143/143 pruebas aprobadas**. Incluye existencia mixta vigente/vencida, lote obligatorio sin registros, valor `$9.96`, selección y bloqueo en tarjeta POS. |
+| Consultas de lotes, FEFO, selección de lotes y precio de tabla | 6 archivos, **45/45 pruebas aprobadas**. |
+| ESLint de archivos JS/JSX afectados y `git diff --check` | Aprobados sin errores ni warnings después del último ajuste. |
+| `npm run build` equivalente a `pwa-update-validation` | Build y postbuild aprobados con Node 24.22.3, `VITE_SUPABASE_URL=https://update-qa.invalid` y `VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-update-qa-public-key`; verificó 28 recursos de inicio y 4 recursos/27 dependencias estáticas del bot. |
+| `npm run build:store` | Aprobado. |
+| Arquitectura PWA y recuperación de rutas | Recuperación de rutas aprobada. El archivo de arquitectura PWA reporta **23 aprobadas, 1 omitida y 1 fallida**: el presupuesto offline excedido. |
+| Presupuesto PWA comparable | BASE productiva: 38 recursos, **6,598,695 / 6,600,000 bytes** (margen 1,305). Candidato: 38 recursos, **6,607,461 / 6,600,000 bytes** (exceso 7,461; aumento neto 8,766). Ambos builds usaron el mismo Node, Vite y variables sintéticas. Las diferencias de assets son `App-*.js` **+7,851**, `App-*.css` **+510**, `pharmacyComposition-*.js` **+403** y `useAppStore-*.js` **+2**. Una pasada adicional de Terser sobre el bundle compilado recuperó 904 bytes, insuficiente; no se adoptó un cambio global de compresión, no se amplió el límite y no se excluyeron recursos offline. |
+| CI | Todavía no iniciado al redactar esta actualización; se informará desde el PR. La comprobación PWA local ya está fallida por el exceso de bytes, por lo que este cierre no cumple el criterio de presupuesto/CI. |
+
+No hubo escrituras productivas, ventas, dispensaciones, recepciones, ajustes, migraciones, borrado de IndexedDB/caché, cambios de licencias/rubros/permisos ni nueva investigación de RONDA. No se ejecutó QA manual general de Nexo/Muse desde Codex.
+
+### Checklist breve para QA diferencial posterior
+
+1. En Lanzo Local y Lanzo Nube, abrir Productos → Agregar y `/productos?tab=add`; crear borrador sintético, expandir/cerrar campos farmacéuticos, cancelar limpio, descartar con confirmación, volver al catálogo, abrir de nuevo y restaurar solo el borrador legítimo.
+2. Editar en entorno QA el fixture sintético `MUSE-POSTFAR MED IV A`: confirmar fracción IV, receta obligatoria, laboratorio/composición, presentación, caducidad y lotes visibles; guardar una edición no comercial y comparar payload/estado original sin persistir rubro inferido ni eliminar metadata.
+3. En entorno QA, inspeccionar `QA-CAD-MED-B`: distinguir 42 físicos/aritméticos de 24 vigentes y 18 vencidos; verificar selección FEFO de lote vigente y bloqueo cuando no haya lote válido. No hacer ventas ni dispensaciones productivas.
+4. Revisar las recepciones históricas de QA650 y el producto sin lotes `Apósito flexible Nexo 0019`; confirmar textos respaldados por procedencia y que ausencia de lotes no se muestre como agotamiento.
+5. Confirmar `$9.96` en Productos, POS y lotes con fixture sintético; mantener PROD-18 como inconcluso si QA no reproduce la discrepancia. Mantener RONDA intacto.
