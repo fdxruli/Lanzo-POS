@@ -304,6 +304,19 @@ describe('Cloud pharmacy receipt history', () => {
     vi.restoreAllMocks();
   });
 
+  it('shows a historical Free actor-bound receipt as indeterminate while retaining its documentation', async () => {
+    useAppStore.setState({ licenseDetails: freeLicense });
+    const events = db.table(STORES.INVENTORY_EVENTS);
+    const historical = localEvent('historical-free', {
+      licenseKey: freeLicense.license_key, syncDisposition: 'actor_bound', originActor: { actorKey: 'admin' }
+    });
+    await events.put(historical);
+    render(view('A'));
+
+    expect(await screen.findByText(/\+10.*LOTE-QA.*Distribuidora QA.*FAC-CLOUD.*Procedencia histórica indeterminada/)).toBeInTheDocument();
+    expect(await events.get(historical.id)).toEqual(historical);
+  });
+
   it('updates on confirmation, ignores an older response, and merges only by operation identity', async () => {
     const initial = Promise.withResolvers();
     const refreshed = Promise.withResolvers();

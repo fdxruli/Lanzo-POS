@@ -13,7 +13,7 @@ export const getInventoryReceiptProvenanceLabel = (item, { cloud = false } = {})
   if (cloud || (item?.syncDisposition === 'cloud_authoritative' && item?.synced === true)) {
     return 'Confirmada en Cloud';
   }
-  if (!item?.synced && ['cloud_authoritative', 'actor_bound'].includes(item?.syncDisposition)) {
+  if (!item?.synced && item?.syncDisposition === 'cloud_authoritative') {
     return 'Operación Cloud pendiente';
   }
   return 'Procedencia histórica indeterminada';
