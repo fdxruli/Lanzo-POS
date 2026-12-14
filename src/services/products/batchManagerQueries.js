@@ -83,11 +83,18 @@ const createEmptySummary = () => ({
   totalPhysicalStock: 0,
   totalAvailableStock: 0,
   totalCommittedStock: 0,
-  inventoryValue: 0
+  inventoryValue: 0,
+  pendingVerificationRecords: 0
 });
 
 const addToSummary = (summary, batch, logicalStatus) => {
   summary.totalRecords += 1;
+  if (batch?.syncStatus === 'pending' || batch?.syncStatus === 'conflict'
+    || batch?.pendingOperationId || batch?.deletionPending === true
+    || batch?.localReconciliationPending === true
+    || ['reconciliation_pending', 'pending_reconciliation'].includes(batch?.localProjectionStatus)) {
+    summary.pendingVerificationRecords += 1;
+  }
   if (logicalStatus === 'active') {
     const stock = toFiniteNumber(batch?.stock);
     summary.activeRecords += 1;

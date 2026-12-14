@@ -32,6 +32,8 @@ export default function ProductInventoryCard({
   availableStock,
   physicalStock,
   committedStock,
+  strictExpiryManaged = false,
+  strictExpiryPresentation = null,
   margin,
   isMedicine,
   presentation,
@@ -215,11 +217,12 @@ export default function ProductInventoryCard({
           <dd>{formatPrice(product.price)}</dd>
         </div>
         <div className={`product-card-metric${stockState === 'empty' ? ' product-card-metric--danger' : ''}`}>
-          <dt>Disponible</dt>
+          <dt>{strictExpiryManaged ? 'Disponibilidad aritmética' : 'Disponible'}</dt>
           <dd>{stockState === 'untracked' ? 'Sin seguimiento' : stockState === 'unknown' ? 'Sin dato' : `${availableStock} ${presentation.saleUnitLabel || ''}`.trim()}</dd>
           {stockState === 'available' || stockState === 'empty' || stockState === 'committed' ? (
-            <small>Total {physicalStock} · Comprometido {committedStock}</small>
+            <small>{strictExpiryManaged ? 'Físicas' : 'Total'} {physicalStock} · Comprometido {committedStock}</small>
           ) : null}
+          {strictExpiryManaged && <small>{strictExpiryPresentation?.metricsLabel || 'Existencias de lotes por verificar'}</small>}
         </div>
         <div className="product-card-metric">
           <dt>Margen</dt>

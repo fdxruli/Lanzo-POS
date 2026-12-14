@@ -35,24 +35,42 @@ export const PRODUCT_RUBRO_POLICY = Object.freeze({
 
 export const resolveProductDomainRubro = (value) => resolveBusinessType(value);
 
-const productRubroFields = (product = {}) => [
-  product.rubroContext,
-  product.rubro_context,
-  product.metadata?.rubro_context,
-  product.metadata?.rubroContext
-].filter((value) => typeof value === 'string' && value.trim());
+export const isKnownProductDomainRubro = (value) => {
+  const resolution = resolveBusinessType(value);
+  return resolution.status === 'known' || resolution.status === 'explicit_other';
+};
 
-const hasHistoricalApparelVariantEvidence = (product = {}) => {
-  const isVariantParent = product.hasVariants === true
-    || product.configuration?.hasVariants === true
-    || product.configuration?.type === 'variant_parent'
-    || product.configurationType === 'variant_parent'
-    || product.configuration_type === 'variant_parent';
+export const getPersistedProductRubro = (product) => {
+  const source = product && typeof product === 'object' ? product : {};
+  return source.rubroContext
+    ?? source.rubro_context
+    ?? source.metadata?.rubro_context
+    ?? source.metadata?.rubroContext
+    ?? null;
+};
+
+const productRubroFields = (product) => {
+  const source = product && typeof product === 'object' ? product : {};
+  return [
+    source.rubroContext,
+    source.rubro_context,
+    source.metadata?.rubro_context,
+    source.metadata?.rubroContext
+  ].filter((value) => typeof value === 'string' && value.trim());
+};
+
+const hasHistoricalApparelVariantEvidence = (product) => {
+  const source = product && typeof product === 'object' ? product : {};
+  const isVariantParent = source.hasVariants === true
+    || source.configuration?.hasVariants === true
+    || source.configuration?.type === 'variant_parent'
+    || source.configurationType === 'variant_parent'
+    || source.configuration_type === 'variant_parent';
   if (!isVariantParent) return false;
   const variants = [
-    ...(Array.isArray(product.quickVariants) ? product.quickVariants : []),
-    ...(Array.isArray(product.activeBatches) ? product.activeBatches : []),
-    ...(Array.isArray(product.batches) ? product.batches : [])
+    ...(Array.isArray(source.quickVariants) ? source.quickVariants : []),
+    ...(Array.isArray(source.activeBatches) ? source.activeBatches : []),
+    ...(Array.isArray(source.batches) ? source.batches : [])
   ];
   return variants.some((variant) => {
     const attributes = variant?.attributes || variant || {};
@@ -66,20 +84,21 @@ const hasHistoricalApparelVariantEvidence = (product = {}) => {
  * safety fields visible even if the stored discriminator is absent or stale.
  */
 export const resolveEffectiveProductRubro = (product = {}) => {
-  const persisted = productRubroFields(product).map((rawValue) => ({
+  const source = product && typeof product === 'object' ? product : {};
+  const persisted = productRubroFields(source).map((rawValue) => ({
     rawValue,
     resolution: resolveBusinessType(rawValue)
   }));
   const persistedValues = [...new Set(persisted.map(({ resolution }) => resolution.value).filter(Boolean))];
   const persistedUnknown = persisted.some(({ resolution }) => resolution.status === 'unknown');
-  const pharmacy = getPharmacyClassification(product);
+  const pharmacy = getPharmacyClassification(source);
   const pharmacyEvidence = pharmacy.recorded
-    || product.requiresPrescription === true
-    || product.requires_prescription === true
+    || source.requiresPrescription === true
+    || source.requires_prescription === true
     || ['controlled', 'antibiotic', 'prescription'].includes(
-      String(product.prescriptionType ?? product.prescription_type ?? '').toLowerCase()
+      String(source.prescriptionType ?? source.prescription_type ?? '').toLowerCase()
     );
-  const apparelEvidence = hasHistoricalApparelVariantEvidence(product);
+  const apparelEvidence = hasHistoricalApparelVariantEvidence(source);
   const safetyRubro = pharmacyEvidence
     ? CANONICAL_BUSINESS_TYPES.FARMACIA
     : (apparelEvidence ? CANONICAL_BUSINESS_TYPES.APPAREL : null);
@@ -112,6 +131,13 @@ export const resolveEffectiveProductRubro = (product = {}) => {
   }
   return Object.freeze({ status: 'missing', value: null, rawValue: null, source: 'missing' });
 };
+
+/** Existing records use their own evidence; creation uses the selected business rubric. */
+export const resolveProductFormRubro = ({ activeRubro, productToEdit } = {}) => (
+  productToEdit?.id
+    ? resolveEffectiveProductRubro(productToEdit)
+    : resolveProductDomainRubro(activeRubro)
+);
 
 export const resolveProductDomainRubros = (value) => resolveBusinessTypes(value)
   .filter(({ status }) => status === 'known' || status === 'explicit_other')

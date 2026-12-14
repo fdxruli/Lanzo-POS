@@ -79,7 +79,7 @@ describe('BatchTable pagination', () => {
       batchLoadError="initial"
     />);
 
-    expect(screen.queryByLabelText('Resumen de inventario del producto')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Resumen de existencias registradas en lotes')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudo consultar el historial');
     expect(screen.getByRole('button', { name: 'Nuevo ingreso' })).toBeDisabled();
   });

@@ -12,6 +12,7 @@ import { buildProductSearchFields } from '../../../services/db/productSearchInde
 
 const mocks = vi.hoisted(() => ({
   activeRubros: [],
+  getProductAlerts: vi.fn(() => ({ isLowStock: false })),
   queryBatchesByProductIdsAndActive: vi.fn(async () => []),
   searchProductsInDB: vi.fn(async () => []),
   catalogState: {
@@ -91,7 +92,7 @@ vi.mock('../../../services/products/productCatalogQueryService', () => ({
     return true;
   }
 }));
-vi.mock('../../../services/utils', () => ({ getProductAlerts: () => ({ isLowStock: false }) }));
+vi.mock('../../../services/utils', () => ({ getProductAlerts: mocks.getProductAlerts }));
 vi.mock('../../common/LazyImage', () => ({ default: () => <div /> }));
 vi.mock('../WasteModal', () => ({ default: () => null }));
 vi.mock('../InventoryEntryModal', () => ({ default: ({ product }) => (
@@ -128,6 +129,8 @@ beforeEach(() => {
   mocks.catalogState.loadInitialProducts.mockReset();
   mocks.searchProductsInDB.mockReset();
   mocks.searchProductsInDB.mockResolvedValue([]);
+  mocks.getProductAlerts.mockReset();
+  mocks.getProductAlerts.mockReturnValue({ isLowStock: false });
 });
 
 const createDeferred = () => {
@@ -668,7 +671,7 @@ describe('ProductList batch-backed grocery details', () => {
 });
 
 describe('ProductList contextual cards', () => {
-  it('drops residual pharmacy presentation when the business changes rubro', () => {
+  it('keeps recorded pharmacy presentation when the business changes rubro', () => {
     const product = {
       id: 'context-switch',
       name: 'Producto con historial farmacéutico',
@@ -690,12 +693,12 @@ describe('ProductList contextual cards', () => {
 
     mocks.activeRubros = ['abarrotes'];
     view.rerender(<ProductList products={[product]} categories={[]} isLoading={false} />);
-    expect(within(card()).queryByText('Concentración')).not.toBeInTheDocument();
-    expect(within(card()).queryByText('Paracetamol')).not.toBeInTheDocument();
+    expect(within(card()).getByText('Concentración')).toBeInTheDocument();
+    expect(within(card()).getByText('Paracetamol')).toBeInTheDocument();
     expect(within(card()).getByText('Código de barras')).toBeInTheDocument();
   });
 
-  it('preserves a legacy medicine expiry alert through ambiguous context and a pharmacy-to-grocery change', () => {
+  it('shows a legacy medicine expiry alert from product evidence through ambiguous and grocery contexts', () => {
     const expiryDate = new Date(Date.now() + (24 * 60 * 60 * 1000)).toISOString().slice(0, 10);
     const product = {
       id: 'legacy-medicine-expiry',
@@ -711,7 +714,7 @@ describe('ProductList contextual cards', () => {
     const card = () => screen.getByRole('article');
 
     expect(within(card()).getByRole('alert')).toHaveTextContent(/Caduca en \d+ días/);
-    expect(within(card()).queryByText('Próxima caducidad')).not.toBeInTheDocument();
+    expect(within(card()).getByText('Próxima caducidad')).toBeInTheDocument();
 
     mocks.activeRubros = ['abarrotes'];
     view.rerender(<ProductList products={[{ ...product, rubroContext: 'farmacia' }]} categories={[]} isLoading={false} />);
@@ -774,6 +777,91 @@ describe('ProductList contextual cards', () => {
     expect(within(cards[2]).queryByText('Agotado')).not.toBeInTheDocument();
     expect(within(cards[3]).getByText('Disponible').nextElementSibling).toHaveTextContent('Sin seguimiento');
     expect(within(cards[3]).queryByText('Agotado')).not.toBeInTheDocument();
+  });
+
+  it('preserves near-expiry and low-stock warnings for STRICT products with current lots', async () => {
+    const expiry = new Date();
+    expiry.setUTCDate(expiry.getUTCDate() + 3);
+    mocks.queryBatchesByProductIdsAndActive.mockResolvedValueOnce([{
+      id: 'strict-near-lot', productId: 'strict-near-low', stock: 2, committedStock: 0,
+      isActive: true, expiryDate: expiry.toISOString().slice(0, 10)
+    }]);
+    mocks.getProductAlerts.mockReturnValue({ isLowStock: true });
+    render(<ProductList products={[{
+      id: 'strict-near-low', name: 'Medicamento con lote próximo', isActive: true,
+      stock: 2, committedStock: 0, trackStock: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true }
+    }]} categories={[]} isLoading={false} />);
+
+    expect(mocks.getProductAlerts).toHaveBeenCalledWith(expect.objectContaining({ id: 'strict-near-low' }));
+    const card = within(screen.getByRole('article'));
+    expect(await card.findByText(/Caduca en \d+ días/)).toBeInTheDocument();
+    expect(card.getByText('Stock bajo')).toBeInTheDocument();
+    expect(card.getByText('Vigentes para venta 2 · vencidas 0')).toBeInTheDocument();
+    expect(card.queryByText('Agotado')).not.toBeInTheDocument();
+  });
+
+  it('keeps pending STRICT lot projections visible without rendering their counts as final', async () => {
+    const expiry = new Date();
+    expiry.setUTCDate(expiry.getUTCDate() + 3);
+    mocks.queryBatchesByProductIdsAndActive.mockResolvedValueOnce([{
+      id: 'strict-pending-lot', productId: 'strict-pending', stock: 2, committedStock: 0,
+      isActive: true, syncStatus: 'pending', expiryDate: expiry.toISOString().slice(0, 10)
+    }]);
+    mocks.getProductAlerts.mockReturnValue({ isLowStock: true });
+    render(<ProductList products={[{
+      id: 'strict-pending', name: 'Medicamento con lote pendiente', isActive: true,
+      stock: 2, committedStock: 0, trackStock: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true }
+    }]} categories={[]} isLoading={false} />);
+
+    const card = within(screen.getByRole('article'));
+    expect(await card.findByText('Existencias por verificar')).toBeInTheDocument();
+    expect(card.getByText('Existencias de lotes por verificar')).toBeInTheDocument();
+    expect(card.getByText(/Caduca en \d+ días/)).toBeInTheDocument();
+    expect(card.getByText('Stock bajo')).toBeInTheDocument();
+    expect(card.queryByText('Vigentes para venta 2 · vencidas 0')).not.toBeInTheDocument();
+  });
+
+  it('distingue stock físico, aritmético y lotes vigentes/vencidos sin cambiar el precio', async () => {
+    const today = new Date();
+    const dateAt = (offsetDays) => {
+      const date = new Date(today);
+      date.setDate(date.getDate() + offsetDays);
+      return date.toISOString().slice(0, 10);
+    };
+    mocks.queryBatchesByProductIdsAndActive.mockResolvedValueOnce([
+      { id: 'expired-18', productId: 'qa-cad-med-b', stock: 18, committedStock: 0, isActive: true, expiryDate: dateAt(-6) },
+      { id: 'current-10-a', productId: 'qa-cad-med-b', stock: 10, committedStock: 0, isActive: true, expiryDate: dateAt(38) },
+      { id: 'current-10-b', productId: 'qa-cad-med-b', stock: 10, committedStock: 0, isActive: true, expiryDate: dateAt(39) },
+      { id: 'current-4', productId: 'qa-cad-med-b', stock: 4, committedStock: 0, isActive: true, expiryDate: dateAt(198) }
+    ]);
+    render(<ProductList products={[{
+      id: 'qa-cad-med-b', name: 'QA-CAD-MED-B', isActive: true, price: 9.96,
+      stock: 42, committedStock: 0, trackStock: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true }
+    }]} categories={[]} isLoading={false} />);
+
+    const card = screen.getByRole('article');
+    expect(await within(card).findByText('24 vigentes para venta · 18 vencidas')).toBeInTheDocument();
+    expect(within(card).getByText('Disponibilidad aritmética').nextElementSibling).toHaveTextContent('42');
+    expect(within(card).getByText('Físicas 42 · Comprometido 0')).toBeInTheDocument();
+    expect(within(card).getByText('Vigentes para venta 24 · vencidas 18')).toBeInTheDocument();
+    expect(within(card).getByText('$9.96')).toBeInTheDocument();
+    expect(within(card).queryByText('Agotado')).not.toBeInTheDocument();
+  });
+
+  it('no representa como agotado un producto STRICT sin lotes registrados', async () => {
+    mocks.queryBatchesByProductIdsAndActive.mockResolvedValueOnce([]);
+    render(<ProductList products={[{
+      id: 'strict-without-lots', name: 'Sin lotes QA', isActive: true, price: 9.96,
+      stock: 0, committedStock: 0, trackStock: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true }
+    }]} categories={[]} isLoading={false} />);
+
+    const card = screen.getByRole('article');
+    expect(await within(card).findByText('Sin lotes registrados · existencia por verificar')).toBeInTheDocument();
+    expect(within(card).queryByText('Agotado')).not.toBeInTheDocument();
   });
 
   it('uses the batched variant summary and keeps a single direct variant action', async () => {

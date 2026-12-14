@@ -1,6 +1,7 @@
 import {
   getAvailableBatchStock,
   getBatchExpiryValue,
+  getFefoExpiryBadge,
   getRecommendedFefoBatch,
   isBatchActiveForFefo,
   isBatchExpiredForSale
@@ -70,6 +71,50 @@ export const getStrictExpirySaleGuard = ({
     availableCurrentStock,
     expiredAvailableStock,
     totalAvailableBatchStock
+  };
+};
+
+export const resolveStrictExpiryPresentation = ({
+  guard,
+  batchSummaryState = null,
+  batchRecordCount,
+  verificationPending = false,
+  isLowStock = false,
+  now = new Date(),
+  businessTimeZone = null
+} = {}) => {
+  const noBatchRecords = Number.isFinite(Number(batchRecordCount)) && Number(batchRecordCount) === 0;
+  const pending = (batchSummaryState !== null && batchSummaryState !== 'loaded')
+    || !guard || ['loading', 'load_error'].includes(guard.reason) || verificationPending;
+  const current = Number(guard?.availableCurrentStock || 0);
+  const expired = Number(guard?.expiredAvailableStock || 0);
+  const blocked = !pending && guard?.blocked === true;
+  const availabilityLabel = `${current} vigentes para venta${expired > 0 ? ` · ${expired} vencidas` : ''}`;
+  const noLotsLabel = 'Sin lotes registrados · existencia por verificar';
+  const alertLabel = pending
+    ? noBatchRecords ? noLotsLabel : 'Existencias por verificar'
+    : blocked
+      ? noBatchRecords ? noLotsLabel
+        : expired > 0 ? `Sin lote vigente · ${expired} vencidas`
+          : Number(guard?.totalAvailableBatchStock || 0) === 0
+            ? 'Sin existencia disponible en lotes activos'
+            : 'Sin lote vigente · revisa lote y caducidad'
+      : expired > 0 ? availabilityLabel : null;
+  const badge = getFefoExpiryBadge(guard?.recommendedBatch, now, businessTimeZone);
+
+  return {
+    alertLabel,
+    statusLabel: pending || blocked || noBatchRecords ? alertLabel : availabilityLabel,
+    tone: pending || noBatchRecords ? 'warning' : blocked ? 'danger' : expired > 0 ? 'warning' : 'neutral',
+    metricsLabel: pending || noBatchRecords
+      ? noBatchRecords ? 'Lotes requeridos sin registro · existencia por verificar' : 'Existencias de lotes por verificar'
+      : `Vigentes para venta ${current} · vencidas ${expired}`,
+    noBatchRecords,
+    verificationPending: pending,
+    blocked,
+    hasExpired: !pending && expired > 0,
+    nearExpiryLabel: badge?.tone === 'warning' ? badge.label.replace(/^Vence/, 'Caduca') : null,
+    lowStockLabel: isLowStock ? 'Stock bajo' : null
   };
 };
 

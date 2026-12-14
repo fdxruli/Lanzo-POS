@@ -381,15 +381,30 @@ export default function ProductMenu({
     }
 
     const resolveBatchStatuses = async () => {
+      setStrictExpiryStatusByProductId(Object.fromEntries(productsWithBatchManagement
+        .filter((product) => product?.expirationMode === 'STRICT' || product?.expiration_mode === 'STRICT')
+        .map((product) => [product.id, { reason: 'loading' }])));
       const entries = await Promise.all(
         productsWithBatchManagement.map(async (product) => {
           try {
             const batches = await loadBatchesForProduct(product.id);
+            const strictGuard = getStrictExpirySaleGuard({ product, batches, businessTimeZone });
             return [
               product.id,
               {
                 hasAvailableVariants: getAvailableVariantBatches(batches).length > 0,
-                strictGuard: getStrictExpirySaleGuard({ product, batches, businessTimeZone })
+                strictGuard: {
+                  ...strictGuard,
+                  batchRecordCount: batches.length,
+                  verificationPending: batches.some((batch) => (
+                    batch?.syncStatus === 'pending'
+                    || batch?.syncStatus === 'conflict'
+                    || Boolean(batch?.pendingOperationId)
+                    || batch?.deletionPending === true
+                    || batch?.localReconciliationPending === true
+                    || batch?.localProjectionStatus === 'pending_reconciliation'
+                  ))
+                }
               }
             ];
           } catch (error) {
@@ -398,7 +413,12 @@ export default function ProductMenu({
               product.id,
               {
                 hasAvailableVariants: false,
-                strictGuard: { blocked: false, reason: 'load_error', message: null }
+              strictGuard: {
+                blocked: false,
+                reason: 'load_error',
+                message: null,
+                verificationPending: true
+              }
               }
             ];
           }
@@ -823,6 +843,8 @@ export default function ProductMenu({
                     isLoadingVariant={loadingVariantId === item.id}
                     hasAvailableVariants={variantStatusByProductId[item.id] === true}
                     strictExpiryBlocked={strictExpiryStatus?.blocked === true}
+                    strictExpiryStatus={strictExpiryStatus}
+                    businessTimeZone={businessTimeZone}
                     showPharmacySummary={pharmacySearchEnabled}
                     selectionDisabled={readOnly}
                   />

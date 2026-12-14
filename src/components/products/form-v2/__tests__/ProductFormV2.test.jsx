@@ -43,6 +43,13 @@ afterEach(() => {
 });
 
 describe('ProductFormV2', () => {
+  it.each([['null', null], ['undefined', undefined]])('mounts the real create form with productToEdit=%s', (_label, productToEdit) => {
+    renderForm({ productToEdit });
+
+    expect(screen.getByLabelText(/Nombre del producto/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Precio de venta/i)).toBeInTheDocument();
+  });
+
   it('captures a rapid physical scanner burst only in the explicit barcode field', () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
@@ -80,8 +87,7 @@ describe('ProductFormV2', () => {
       productToEdit: {
         id: 'legacy-unclassified', name: 'Producto histórico', rubroContext: 'future-business-kind',
         stock: 8, trackStock: true, saleType: 'bulk', unit: 'kg', expirationMode: 'STRICT',
-        expiryDate: '2027-12-31', recipe: [{ ingredientId: 'ing-1', quantity: 1 }],
-        metadata: { pharmacy: { kind: 'medicine', fraction: 'IV' } }
+        expiryDate: '2027-12-31', recipe: [{ ingredientId: 'ing-1', quantity: 1 }]
       }
     });
 

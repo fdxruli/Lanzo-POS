@@ -1,5 +1,5 @@
 import { CANONICAL_BUSINESS_TYPES } from '../../../../utils/businessType';
-import { resolveEffectiveProductRubro } from '../../../../services/products/productDomainPolicy';
+import { resolveProductFormRubro } from '../../../../services/products/productDomainPolicy';
 import { getSaleTypeForIngredientUnit, normalizeIngredientUnit } from '../../../../utils/ingredientConfiguration';
 import { normalizeProductUnit, normalizePurchaseUnit, resolveProductSaleUnit } from '../../../../utils/productUnitConfiguration';
 import { getProductRubroConfig, normalizeProductRubro } from './productRubroConfig';
@@ -11,9 +11,8 @@ import { getCompositionRows } from '../../../../services/pharmacy/pharmacyCompos
 const asDateInput = (value) => (value ? String(value).split('T')[0] : '');
 
 export function getProductFormDefaults({ activeRubro, capabilities = {}, productToEdit = null } = {}) {
-  const rubro = productToEdit?.id
-    ? (resolveEffectiveProductRubro(productToEdit).value || null)
-    : normalizeProductRubro(activeRubro);
+  const rubro = resolveProductFormRubro({ activeRubro, productToEdit }).value
+    || (productToEdit?.id ? null : normalizeProductRubro(activeRubro));
   const config = getProductRubroConfig(rubro);
   const source = productToEdit || {};
   const restaurantType = source.restaurantType || (source.productType === 'ingredient' ? 'ingredient' : (rubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE ? 'dish' : 'ready'));
@@ -73,7 +72,8 @@ export function getProductFormDefaults({ activeRubro, capabilities = {}, product
       : (source.presentation || ''),
     compositionIngredients: getCompositionRows(source), compositionTouched: false,
     sanitaryRegistration: pharmacy.sanitaryRegistration, classificationStatus: pharmacy.status,
-    prescriptionType: source.prescriptionType, requiresPrescription: Boolean(source.requiresPrescription),
+    prescriptionType: source.prescriptionType ?? source.prescription_type,
+    requiresPrescription: source.requiresPrescription === true || source.requires_prescription === true,
     restaurantType, productType: source.productType || (restaurantType === 'ingredient' ? 'ingredient' : 'sellable'),
     recipe: source.recipe || [], modifiers: source.modifiers || [], prepTime: source.prepTime ?? '', printStation: source.printStation || 'kitchen',
     wholesaleTiers: source.wholesaleTiers || [], batchSummary: null,

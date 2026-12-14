@@ -13,6 +13,11 @@ import {
 } from '../../services/products/productCatalogQueryService';
 import { getAvailableStock, getCommittedStock } from '../../services/db/utils';
 import { getOperationalStockSnapshot } from '../../services/inventoryStock';
+import {
+  getStrictExpirySaleGuard,
+  isStrictExpiryBatchManagedProduct,
+  resolveStrictExpiryPresentation
+} from '../../services/products/strictExpirySaleGuards';
 import { extractCalendarDate } from '../../utils/dateUtils';
 import { formatShelfLife, getProductBatchSummaryMap, getProductCardExpiryState } from '../../services/products/productBatchSummary';
 import WasteModal from './WasteModal';
@@ -64,6 +69,8 @@ export default function ProductList({ products, categories = [], isLoading, onEd
   const cloudProductsEnabled = useAppStore((state) => Boolean(
     getLicenseKeyFromDetails(state.licenseDetails) && isCloudProductsSyncEnabled(state.licenseDetails)
   ));
+  const businessTimeZone = useAppStore((state) => state.companyProfile?.timezone
+    || state.companyProfile?.businessTimezone || null);
   const canVerifyCloud = cloudProductsEnabled && canManageProducts && canManageInventory && !reviewOnly;
   const isPharmacyBusiness = features.activeRubros?.includes('farmacia') === true;
   const { rows: laboratories, identity: laboratoryCatalogIdentity } = usePharmacyLaboratoryCatalog(isPharmacyBusiness);
@@ -258,10 +265,43 @@ export default function ProductList({ products, categories = [], isLoading, onEd
     if (catalogBlocked) return;
     let cancelled = false;
     queryBatchesByProductIdsAndActive(visibleProductIds)
-      .then((batches) => { if (!cancelled) setBatchSummaries(getProductBatchSummaryMap(batches)); })
-      .catch(() => { if (!cancelled) setBatchSummaries(new Map()); });
+      .then((batches) => {
+        if (cancelled) return;
+        const grouped = new Map();
+        for (const batch of batches) {
+          const id = batch?.productId ?? batch?.product_id;
+          if (!id) continue;
+          const rows = grouped.get(id) || [];
+          rows.push(batch);
+          grouped.set(id, rows);
+        }
+        const summaries = getProductBatchSummaryMap(batches);
+        setBatchSummaries(new Map(displayProducts.filter((product) => product?.id).map((product) => {
+          const rows = grouped.get(product.id) || [];
+          const strictExpiryGuard = isStrictExpiryBatchManagedProduct(product)
+            ? {
+                ...getStrictExpirySaleGuard({ product, batches: rows, businessTimeZone }),
+                batchRecordCount: rows.length
+              }
+            : null;
+          return [product.id, {
+            ...(summaries.get(product.id) || {}),
+            strictExpiryGuard,
+            strictExpiryVerificationPending: rows.some((batch) => (
+              batch?.localReconciliationPending === true
+              || ['pending_reconciliation', 'reconciliation_pending'].includes(batch?.localProjectionStatus)
+            )),
+            batchSummaryState: 'loaded'
+          }];
+        })));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setBatchSummaries(new Map(displayProducts.filter((product) => product?.id)
+          .map((product) => [product.id, { batchSummaryState: 'error' }])));
+      });
     return () => { cancelled = true; };
-  }, [catalogBlocked, visibleProductIds]);
+  }, [businessTimeZone, catalogBlocked, displayProducts, visibleProductIds]);
 
   const handleOpenWaste = (product) => {
     setProductForWaste(product);
@@ -517,6 +557,22 @@ export default function ProductList({ products, categories = [], isLoading, onEd
             const { isLowStock } = getProductAlerts(item);
             const batchSummary = batchSummaries.get(item.id);
             const expiry = getProductCardExpiryState(item, batchSummary);
+            const strictExpiryManaged = isStrictExpiryBatchManagedProduct(item);
+            const batchVerificationPending = strictExpiryManaged && (
+              batchSummary?.batchSummaryState !== 'loaded'
+              || Number(batchSummary?.pendingVerificationBatchCount || 0) > 0
+              || batchSummary?.strictExpiryVerificationPending === true
+            );
+            const strictExpiryPresentation = strictExpiryManaged
+              ? resolveStrictExpiryPresentation({
+                  guard: batchSummary?.strictExpiryGuard,
+                  batchSummaryState: batchSummary?.batchSummaryState,
+                  batchRecordCount: batchSummary?.strictExpiryGuard?.batchRecordCount ?? batchSummary?.activeBatchCount,
+                  verificationPending: batchVerificationPending,
+                  isLowStock,
+                  businessTimeZone
+                })
+              : null;
             const shelfLife = item.expirationMode === 'SHELF_LIFE'
               ? formatShelfLife(item.shelfLifeValue, item.shelfLifeUnit)
               : null;
@@ -544,9 +600,18 @@ export default function ProductList({ products, categories = [], isLoading, onEd
             const displayRecommendedDate = presentation.canDisplayExpiry
               && isTracked && Boolean(batchSummary?.nearestAlertTargetDate);
             const displayShelfLifePolicy = presentation.canDisplayExpiry && isTracked && Boolean(shelfLife);
-            const expiryAlert = operationalExpiryApplies && isTracked && (expiry.isNearingExpiry || expiry.isExpired);
+            const expiryAlert = !strictExpiryManaged && operationalExpiryApplies && isTracked && (expiry.isNearingExpiry || expiry.isExpired);
             const alerts = [];
 
+            if (strictExpiryPresentation?.alertLabel) {
+              alerts.push({ tone: strictExpiryPresentation.tone, label: strictExpiryPresentation.alertLabel });
+            }
+            if (strictExpiryPresentation?.nearExpiryLabel) {
+              alerts.push({ tone: 'warning', label: strictExpiryPresentation.nearExpiryLabel });
+            }
+            if (strictExpiryPresentation?.lowStockLabel) {
+              alerts.push({ tone: 'warning', label: strictExpiryPresentation.lowStockLabel });
+            }
             if (expiryAlert) {
               alerts.push({
                 tone: 'danger',
@@ -557,9 +622,9 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                     : `Caduca en ${expiry.daysUntilExpiry} días`
               });
             }
-            if (stockState === 'empty') alerts.push({ tone: 'danger', label: 'Agotado' });
+            if (stockState === 'empty' && !strictExpiryManaged) alerts.push({ tone: 'danger', label: 'Agotado' });
             else if (stockState === 'committed') alerts.push({ tone: 'warning', label: 'Sin existencia disponible · todo comprometido' });
-            else if (stockState === 'available' && isLowStock) alerts.push({ tone: 'warning', label: 'Stock bajo' });
+            else if (stockState === 'available' && isLowStock && !strictExpiryManaged) alerts.push({ tone: 'warning', label: 'Stock bajo' });
 
             const detailRows = buildProductCardDetailRows({
               product: item,
@@ -586,6 +651,8 @@ export default function ProductList({ products, categories = [], isLoading, onEd
                 availableStock={availableStock}
                 physicalStock={stockIsUsable ? stockSnapshot.physicalStock : null}
                 committedStock={committedStock}
+                strictExpiryManaged={strictExpiryManaged}
+                strictExpiryPresentation={strictExpiryPresentation}
                 margin={margin}
                 isMedicine={isMedicine}
                 presentation={presentation}

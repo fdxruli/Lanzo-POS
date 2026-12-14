@@ -294,3 +294,103 @@ No hubo escrituras productivas, cambios de inventario, movimientos, migraciones 
 - GitHub Actions del nuevo HEAD: se ejecutan al publicar la actualización del PR; no se declara resultado antes de su finalización.
 
 No hubo escrituras productivas ni migraciones. PROD-12 y las aprobaciones previas de PROD-06 a PROD-10 no se reabrieron.
+
+## Cierre de hallazgos QA posteriores a PR #673 — PROD-13 a PROD-18
+
+**Fecha de esta validación:** 2026-12-14.
+**Repositorio:** `fdxruli/Lanzo-POS`.
+**Rama correctiva:** `codex/arch-product-domain-qa-findings-01`.
+**BASE productiva exacta:** `ea74d483c8fe6d35fe12c86d12769d6628596a30`.
+**BASE anterior a PR #673:** `00575237a63b401c9ba200c9b50f3493f2e1241f`.
+**HEAD aprobado de PR #673:** `600fe557ba9d1b4d3884a93cab00ce2764421a6d`.
+**Deployment observado:** `dpl_4BsBdBDQE8Yx9MmsLTsNN99N9xD3`.
+**HEAD de implementación validada:** `aedf5284b645e682dbcb315149c965e7e0a00466`.
+**PR correctivo:** [#674](https://github.com/fdxruli/Lanzo-POS/pull/674), borrador; HEAD observado para CI `19e07cef43bebc1b50d3320845a0d89b3ca2318d`.
+**Estado del cierre:** **PARTIAL**. Las correcciones de dominio pasan las pruebas focalizadas; el build administrativo sobrepasa el presupuesto PWA vigente y su prueba de arquitectura falla. El PR queda sujeto a revisión de ChatGPT, CI y QA diferencial; no se cierra el dominio.
+
+| Hallazgo | Causa confirmada y resolución en esta rama | Estado |
+|---|---|---|
+| PROD-13 — alta/cancelación rompe React | `getPersistedProductRubro` recibía `null` explícito desde `productToEdit`; el default `{}` no cubría ese caso. El helper compartido ahora normaliza `null`/`undefined`. La navegación de Productos protege los cambios explícitos de pestaña frente a un efecto de URL obsoleto y descarta callbacks de borrador de un formulario desmontado. Pruebas de integración montan `ProductFormV2` real bajo Lanzo Local y Lanzo Nube y recorren alta, URL directa, edición, secciones farmacéuticas, cancelación limpia, descarte, retorno, nueva alta y restauración de borrador. | **RESOLVED en código; QA diferencial pendiente** |
+| PROD-16 — edición farmacéutica incompleta | `ProductFormV2` resolvía el rubro activo con discriminadores persistidos mientras defaults, validación y payload podían reconocer evidencia histórica. El formulario, defaults, hook, validación y payload comparten `resolveProductFormRubro`, basado en `resolveEffectiveProductRubro`. La evidencia farmacéutica de producto recupera sus controles aunque el rubro falte o sea contradictorio; un producto indeterminado sigue protegido. El payload no escribe el rubro inferido ni borra metadatos contradictorios. Se preservan clasificación, receta, laboratorios, composición, presentación, caducidad, lotes, estado activo/inactivo y campos históricos no editables. | **RESOLVED en código; QA diferencial pendiente** |
+| PROD-14 — procedencia de recepciones | El fallback antiguo rotulaba como “Pendiente de sincronizar” registros sin procedencia local acreditada. La nueva presentación separa guardado local, operación Cloud pendiente, confirmación Cloud, proyección local pendiente de conciliación, rechazo e indeterminado histórico. No modifica outbox, recibos ni estados. | **RESOLVED en código** |
+| PROD-15 — resumen de lotes confuso | Las métricas de lotes activos se presentaban como inventario total. La tabla ahora acota los títulos a lotes registrados, distingue producto sin lotes y control requerido sin registros, advierte conciliaciones pendientes y señala diferencias producto/lotes sin imputar pérdidas. | **RESOLVED en código** |
+| PROD-17 — vencidas contadas como vendibles | Productos y POS mostraban disponibilidad aritmética del producto padre. La lista reutiliza la consulta agrupada existente, y POS conserva el guard y FEFO existentes. Ambas superficies diferencian físico, comprometido, aritmético, vigente para venta, vencido y pendiente de verificación. Un producto estricto sin lotes o sin datos cargados no se presenta como agotado ni vendible; el guard sigue bloqueando productos sin lote vigente, fallos de lectura y vencimiento total. No se añade N+1 ni se cambia inventario. | **RESOLVED en código; QA diferencial pendiente** |
+| PROD-18 — precio `$10` vs `$9.96` | La proyección productiva confirmada es `$9.96` en producto y lotes; ambas superficies usan formato de dos decimales. Pruebas sintéticas verifican `$9.96` en Productos/POS. La discrepancia observada no se reprodujo en código ni datos confirmados y no justifica cambiar precios o reglas globales. | **INCONCLUSIVE** |
+| QA histórico RONDA | Se conserva `PRODUCT-CLOUD-CONSISTENCY-01` como **INCONCLUSIVE**. No se reabre la investigación ni se alteran producto, lote, stock o caducidad. | **INCONCLUSIVE** |
+
+### Evidencia focalizada de esta rama
+
+| Check | Resultado |
+|---|---|
+| Formularios/dominio y navegación real `ProductsPage.categorySave` | 4 archivos, **225/225 pruebas aprobadas**. Incluye montajes de formulario real con `null`/`undefined`, Lanzo Local/Nube, transición de edición/cancelación/reapertura y borrador. |
+| Presentación de stock, recepciones, tablas y POS | 8 archivos, **143/143 pruebas aprobadas**. Incluye existencia mixta vigente/vencida, lote obligatorio sin registros, valor `$9.96`, selección y bloqueo en tarjeta POS. |
+| Consultas de lotes, FEFO, selección de lotes y precio de tabla | 6 archivos, **45/45 pruebas aprobadas**. |
+| ESLint de archivos JS/JSX afectados y `git diff --check` | Aprobados sin errores ni warnings después del último ajuste. |
+| `npm run build` equivalente a `pwa-update-validation` | Build y postbuild aprobados con Node 24.22.3, `VITE_SUPABASE_URL=https://update-qa.invalid` y `VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-update-qa-public-key`; verificó 28 recursos de inicio y 4 recursos/27 dependencias estáticas del bot. |
+| `npm run build:store` | Aprobado. |
+| Arquitectura PWA y recuperación de rutas | Recuperación de rutas aprobada. El archivo de arquitectura PWA reporta **23 aprobadas, 1 omitida y 1 fallida**: el presupuesto offline excedido. |
+| Presupuesto PWA comparable | BASE productiva: 38 recursos, **6,598,695 / 6,600,000 bytes** (margen 1,305). Candidato: 38 recursos, **6,607,461 / 6,600,000 bytes** (exceso 7,461; aumento neto 8,766). Ambos builds usaron el mismo Node, Vite y variables sintéticas. Las diferencias de assets son `App-*.js` **+7,851**, `App-*.css` **+510**, `pharmacyComposition-*.js` **+403** y `useAppStore-*.js` **+2**. Una pasada adicional de Terser sobre el bundle compilado recuperó 904 bytes, insuficiente; no se adoptó un cambio global de compresión, no se amplió el límite y no se excluyeron recursos offline. |
+| CI de PR #674 (snapshot consultado 2026-12-14 03:42 UTC) | `focused tests / RBAC contract / lint / build`: **success**; `local-integration`: **success**; `browser-offline-acceptance`: **success**; `updater`: **failure** únicamente por la aserción PWA `6,607,461 > 6,600,000`; `postgres-fixture` y `compare-global-suite`: **in progress**. Vercel Preview Comments: **success**. No se repitieron manualmente las suites globales. El criterio de presupuesto/CI no se cumple. |
+
+No hubo escrituras productivas, ventas, dispensaciones, recepciones, ajustes, migraciones, borrado de IndexedDB/caché, cambios de licencias/rubros/permisos ni nueva investigación de RONDA. No se ejecutó QA manual general de Nexo/Muse desde Codex.
+
+### Checklist breve para QA diferencial posterior
+
+1. En Lanzo Local y Lanzo Nube, abrir Productos → Agregar y `/productos?tab=add`; crear borrador sintético, expandir/cerrar campos farmacéuticos, cancelar limpio, descartar con confirmación, volver al catálogo, abrir de nuevo y restaurar solo el borrador legítimo.
+2. Editar en entorno QA el fixture sintético `MUSE-POSTFAR MED IV A`: confirmar fracción IV, receta obligatoria, laboratorio/composición, presentación, caducidad y lotes visibles; guardar una edición no comercial y comparar payload/estado original sin persistir rubro inferido ni eliminar metadata.
+3. En entorno QA, inspeccionar `QA-CAD-MED-B`: distinguir 42 físicos/aritméticos de 24 vigentes y 18 vencidos; verificar selección FEFO de lote vigente y bloqueo cuando no haya lote válido. No hacer ventas ni dispensaciones productivas.
+4. Revisar las recepciones históricas de QA650 y el producto sin lotes `Apósito flexible Nexo 0019`; confirmar textos respaldados por procedencia y que ausencia de lotes no se muestre como agotamiento.
+5. Confirmar `$9.96` en Productos, POS y lotes con fixture sintético; mantener PROD-18 como inconcluso si QA no reproduce la discrepancia. Mantener RONDA intacto.
+
+### Auditoría residual — PR #674 / PWA-PRECACHE-BUDGET-02
+
+**Fecha:** 2026-12-14. **PR:** [#674](https://github.com/fdxruli/Lanzo-POS/pull/674), abierto en borrador sobre `ea74d483c8fe6d35fe12c86d12769d6628596a30`.
+**HEAD remoto auditado antes de esta actualización:** `f3dd3c758a418255f28dee483477d848e0c035c4`. Esta actualización incorpora PROD-17A y PROD-14A al mismo PR; el presupuesto PWA continúa como bloqueo obligatorio. No se fusiona ni se despliega.
+
+| Hallazgo | Causa y corrección local | Estado |
+|---|---|---|
+| PROD-17A — alertas STRICT omitidas | Los retornos anticipados de POS cortaban la evaluación de caducidad próxima/stock bajo y Productos excluía los registros STRICT. POS y Productos ahora reutilizan una presentación compacta basada en el guard STRICT y el lote FEFO recomendado. Se conservan los datos físicos, comprometidos y aritméticos; los lotes vigentes y vencidos; avisos de caducidad próxima y stock bajo; bloqueo sin lote vigente; y advertencias de lectura/proyección pendiente sin convertir conteos incompletos en cero. | **RESOLVED en código; QA diferencial pendiente** |
+| PROD-14A — conciliación local ocultada | La fila Cloud reemplazaba la fila Local de la misma operación. La combinación conserva identidad y datos confirmados por Cloud y traslada únicamente la advertencia local de conciliación a la vista combinada. Muestra confirmación completa cuando la evidencia local posterior indica conciliación terminada. No escribe recibos, outbox ni eventos y no reenvía operaciones. | **RESOLVED en código; QA diferencial pendiente** |
+| PWA-PRECACHE-BUDGET-02 | Se consolidó la derivación de alertas STRICT y se redujeron estilos duplicados de estado. No se halló una dependencia grande duplicada que pudiera retirarse sin afectar la operación offline o el alcance autorizado. | **BLOCKED: excede el límite** |
+
+**Validación del árbol local:** 4 archivos focalizados, **101/101 pruebas aprobadas** (POS `ProductCard`, Productos `ProductList`, historial integrado de recepciones y presentación de procedencia); ESLint de archivos afectados y `git diff --check` aprobados. El build administrativo equivalente usó Node **24.22.3**, Vite **7.3.7** y las variables sintéticas del workflow; build y postbuild aprobaron (28 recursos de inicio y 4 recursos/27 dependencias estáticas del bot). La arquitectura PWA/recuperación de rutas obtuvo **24/25**: la única falla es el presupuesto.
+
+| Medición comparable | Bytes | Diferencia |
+|---|---:|---:|
+| BASE productiva | 6,598,695 / 6,600,000 | margen 1,305 |
+| Candidato auditado antes de esta auditoría (`f3dd3c7`) | 6,607,461 / 6,600,000 | exceso 7,461; +8,766 frente a BASE |
+| Árbol local tras PROD-17A/PROD-14A | 6,608,345 / 6,600,000 | **exceso 8,345; +9,650 frente a BASE** |
+
+El bundle local conserva 38 recursos y sus recursos precargados completos. No se elevó el límite, no se cambiaron exclusiones/workflows, no se reintentó la pasada adicional de Terser, no se restauró AboutPage como chunk ni se alteró la distribución ES2015 de ZXing. La prueba de arquitectura confirma el bloqueo: `6608345 > 6600000`.
+
+El perfil de sourcemap comparable de `App-*.js` confirma que el chunk crece **8,661 bytes** respecto de BASE. Los módulos de Productos/POS modificados explican **8,581 bytes** de ese delta: `ProductCard` +1,671, `ProductList` +1,299, `BatchTable` +1,139 y `strictExpirySaleGuards` +1,172, entre los principales. La compactación del helper compartido y de sus estilos redujo **335 bytes** frente a la primera medición local (6,608,680 → 6,608,345); el resultado aún supera en **884 bytes** el candidato auditado `f3dd3c7` y en **8,345 bytes** el límite. No se identificó duplicación de dependencia removible; recortar los módulos modificados para recuperar el déficit eliminaría las reglas o alertas que esta corrección debe conservar.
+
+**CI remoto antes de esta actualización:** en `f3dd3c7`, PR #674 estaba abierto/en borrador; 6 checks reportados aprobados, `PWA update validation` fallido y ninguno pendiente. El push de este commit inicia la validación habitual del HEAD actualizado; el presupuesto medido localmente sigue excedido y es probable que el updater continúe bloqueando aceptación.
+
+**Checklist diferencial tras resolver el bloqueo y actualizar el mismo PR:**
+
+1. En Nexo Local/Nube, revisar ProductCard/ProductList con lote vigente próximo a caducar, stock bajo, 24 vigentes/18 vencidas, sin lote vigente y lectura/proyección pendiente. Confirmar que el lote vigente sigue seleccionable y que las unidades vencidas no lo están.
+2. En entorno QA, abrir el historial con la misma recepción en Local y Cloud y `localReconciliationPending: true`; confirmar una sola fila Cloud con aviso local, y retirar el aviso solo después de registrar evidencia local de conciliación completada.
+3. Confirmar montajes de ProductForm y edición farmacéutica previamente aprobados, sin escribir datos comerciales productivos.
+
+**Dictamen de esta intervención: BLOCKED.** Los dos defectos de presentación están corregidos y se actualizan en el mismo PR, pero el presupuesto PWA sigue excedido. El dominio permanece abierto para revisión de ChatGPT y QA diferencial; no se fusiona ni se despliega.
+
+### Autorización y validación de presupuesto — PWA-PRECACHE-BUDGET-02
+
+El propietario autorizó el aumento acotado del presupuesto administrativo PWA de **6,600,000** a **6,650,000 bytes**: **50,000 bytes (0.758%)**. El precaché candidato comparable mide **6,608,345 bytes**, con **41,655 bytes** disponibles. La autorización cubre el crecimiento asociado a correcciones funcionales, seguridad farmacéutica, consistencia de inventario y preservación de alertas.
+
+Se conserva `MAX_ADMIN_OFFLINE_JAVASCRIPT = 48`, el límite individual de **3 MiB**, el manifiesto completo de recursos offline y todas las auditorías/assertions de integridad. No se modificó código funcional, workflows, exclusiones ni configuración de compresión; no se hicieron más optimizaciones de tamaño. La evidencia funcional previamente aprobada se reutiliza. PROD-13–17A y PROD-14A conservan sus estados anteriores, y PROD-18 y QA RONDA siguen **INCONCLUSIVE**.
+
+| Validación local | Resultado |
+|---|---|
+| Build administrativo comparable con Node 24.22.3, Vite 7.3.7 y variables sintéticas del workflow | **PASS** |
+| Postbuild | **PASS**: 28 recursos de inicio; 4 recursos de bot y 27 dependencias estáticas |
+| Arquitectura PWA (`LANZO_ADMIN_PWA_BUILD_REQUIRED=1`) | **PASS**: 20 pruebas aprobadas, 1 omitida |
+| Medición del manifiesto generado | **38 recursos**, 6,608,345 / 6,650,000 bytes; margen 41,655; 30 archivos JavaScript |
+| `git diff --check` | **PASS** |
+
+La validación local ya no falla por presupuesto. **CI del commit de implementación `8f64908b27b44cf89a5e3f8df1b26e7a3f51abb0`: PASS.** `PWA update validation` (run `49301911726`), `PR127 Global Comparison` (`49301911769`), `HOTFIX Dexie Recovery Validation` (`49301911727`), `FREE Local Product Authority Validation` (`49301911770`), `Financial Checkout Recovery Acceptance` (`49301911743`) y Vercel Preview aprobaron. Los dos primeros intentos del updater encontraron un `403` temporal del mirror apt de Chromium; el tercer intento completó el browser acceptance y la arquitectura PWA sin fallos del presupuesto.
+
+Las suites globales no se repitieron manualmente; la comparación global reportada fue ejecutada por CI. El registro documental de este addendum se publicará en el mismo PR y permitirá que CI verifique el HEAD final. No se escribieron datos productivos, no se ejecutaron migraciones y no se fusionó ni desplegó.
+
+**Dictamen de la implementación validada en `8f64908b`: PASS.** El HEAD documental posterior queda sujeto a su validación automática final; PROD-18 y QA RONDA siguen INCONCLUSIVE y el cierre funcional previo no se reabre.

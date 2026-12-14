@@ -4,7 +4,8 @@ import {
   getProductRubroPolicy,
   resolveProductBatchGroup,
   resolveProductDomainRubro,
-  resolveEffectiveProductRubro
+  resolveEffectiveProductRubro,
+  resolveProductFormRubro
 } from '../productDomainPolicy';
 
 describe('shared product domain policy', () => {
@@ -51,6 +52,8 @@ describe('shared product domain policy', () => {
     expect(resolveEffectiveProductRubro({ rubro_context: 'General' }))
       .toMatchObject({ status: 'explicit_other', value: 'otro' });
     expect(resolveEffectiveProductRubro({})).toMatchObject({ status: 'missing', value: null });
+    expect(resolveEffectiveProductRubro(null)).toMatchObject({ status: 'missing', value: null });
+    expect(resolveEffectiveProductRubro(undefined)).toMatchObject({ status: 'missing', value: null });
   });
 
   it('keeps historical pharmacy and size-variant safeguards without tenant-rubro inference', () => {
@@ -63,5 +66,17 @@ describe('shared product domain policy', () => {
     expect(resolveEffectiveProductRubro({
       hasVariants: true, variants: [{ type: 'color', value: 'blue' }]
     })).toMatchObject({ status: 'missing', value: null });
+  });
+
+  it('uses the business rubric only for creation, and product evidence for edits', () => {
+    expect(resolveProductFormRubro({ activeRubro: 'farmacia', productToEdit: null }))
+      .toMatchObject({ status: 'known', value: 'farmacia' });
+    expect(resolveProductFormRubro({
+      activeRubro: 'farmacia', productToEdit: { id: 'unknown-product', name: 'Sin evidencia' }
+    })).toMatchObject({ status: 'missing', value: null, source: 'missing' });
+    expect(resolveProductFormRubro({
+      activeRubro: 'abarrotes',
+      productToEdit: { id: 'legacy-medicine', metadata: { pharmacy: { kind: 'other' } } }
+    })).toMatchObject({ value: 'farmacia', source: 'pharmacy_evidence' });
   });
 });

@@ -197,4 +197,97 @@ describe('ProductCard: mercancía comprometida en POS', () => {
     expect(onCardClick).toHaveBeenCalledOnce();
     expect(onBlockedClick).not.toHaveBeenCalled();
   });
+
+  it('distingue lotes vigentes y vencidos, conserva las existencias padre y representa $9.96', () => {
+    const product = {
+      id: 'qa-cad-med-b', name: 'QA-CAD-MED-B', price: 9.96, stock: 42,
+      committedStock: 0, trackStock: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true }
+    };
+    const { rerender } = render(<ProductCard product={product} features={{}} onCardClick={vi.fn()} />);
+    expect(screen.getByText('Existencias por verificar')).toBeInTheDocument();
+    expect(screen.queryByText('42 disponibles')).not.toBeInTheDocument();
+    expect(screen.getByText('$9.96')).toBeInTheDocument();
+
+    rerender(<ProductCard
+      product={product}
+      features={{}}
+      onCardClick={vi.fn()}
+      strictExpiryStatus={{
+        blocked: false,
+        reason: 'strict_with_current_batch',
+        availableCurrentStock: 24,
+        expiredAvailableStock: 18,
+        totalAvailableBatchStock: 42,
+        batchRecordCount: 4,
+        verificationPending: false
+      }}
+    />);
+
+    expect(screen.getByText('24 vigentes para venta · 18 vencidas')).toBeInTheDocument();
+    expect(screen.getByText('Físicas 42 · comprometidas 0 · disponibilidad aritmética 42')).toBeInTheDocument();
+    expect(screen.getByRole('button')).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('muestra existencia pendiente cuando todavía no hay lotes, sin afirmar agotamiento', () => {
+    const product = {
+      id: 'strict-without-lots', name: 'Sin lotes', price: 9.96, stock: 0,
+      committedStock: 0, trackStock: true, expirationMode: 'STRICT',
+      batchManagement: { enabled: true }
+    };
+    render(<ProductCard product={product} features={{}} onCardClick={vi.fn()} strictExpiryBlocked
+      strictExpiryStatus={{ blocked: true, reason: 'strict_without_current_batch', batchRecordCount: 0 }} />);
+
+    expect(screen.getByText('Sin lotes registrados · existencia por verificar')).toBeInTheDocument();
+    expect(screen.queryByText('AGOTADO')).not.toBeInTheDocument();
+    expect(screen.queryByText('Agotado')).not.toBeInTheDocument();
+    expect(screen.getByRole('button')).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('conserva caducidad próxima como advertencia sin bloquear lotes vigentes', () => {
+    const expiry = new Date();
+    expiry.setUTCDate(expiry.getUTCDate() + 3);
+    const onCardClick = vi.fn();
+    const product = {
+      id: 'strict-near-expiry', name: 'Medicamento próximo a caducar', price: 9.96, stock: 2,
+      committedStock: 0, trackStock: true, expirationMode: 'STRICT', batchManagement: { enabled: true }
+    };
+    render(<ProductCard
+      product={product}
+      features={{}}
+      onCardClick={onCardClick}
+      strictExpiryStatus={{
+        blocked: false, reason: 'strict_with_current_batch', availableCurrentStock: 2,
+        expiredAvailableStock: 0, totalAvailableBatchStock: 2, batchRecordCount: 1,
+        verificationPending: false,
+        recommendedBatch: { id: 'lot-near-expiry', stock: 2, committedStock: 0, expiryDate: expiry.toISOString().slice(0, 10) }
+      }}
+    />);
+
+    expect(screen.getByText('2 vigentes para venta')).toBeInTheDocument();
+    expect(screen.getByText(/Caduca en \d+ días/)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Stock bajo');
+    fireEvent.click(screen.getByRole('button'));
+    expect(onCardClick).toHaveBeenCalledOnce();
+  });
+
+  it('no presenta cantidades vendibles cuando la lectura STRICT está pendiente', () => {
+    render(<ProductCard
+      product={{
+        id: 'strict-verification-pending', name: 'Medicamento por verificar', price: 9.96, stock: 2,
+        committedStock: 0, trackStock: true, expirationMode: 'STRICT', batchManagement: { enabled: true }
+      }}
+      features={{}}
+      onCardClick={vi.fn()}
+      strictExpiryStatus={{
+        blocked: false, reason: 'strict_with_current_batch', availableCurrentStock: 2,
+        expiredAvailableStock: 0, totalAvailableBatchStock: 2, batchRecordCount: 1,
+        verificationPending: true
+      }}
+    />);
+
+    expect(screen.getByText('Existencias por verificar')).toBeInTheDocument();
+    expect(screen.queryByText('2 vigentes para venta')).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 vencidas/)).not.toBeInTheDocument();
+  });
 });

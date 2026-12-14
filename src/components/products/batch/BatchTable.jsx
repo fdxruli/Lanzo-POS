@@ -101,6 +101,7 @@ export default function BatchTable({
   archivingBatchId = null,
   loadedCount,
   totalCount,
+  pendingVerificationRecords = 0,
   activeCount = 0,
   archivedCount = 0,
   hasMore,
@@ -124,42 +125,66 @@ export default function BatchTable({
     ? 'Registrar identidad del lote'
     : hasRecipe ? 'Registrar producción' : 'Nuevo ingreso';
   const summaryReady = hasBatchSummary !== false;
+  const batchManaged = product?.batchManagement?.enabled === true;
+  const hasLotRecords = Number(totalCount) > 0;
+  const productStock = Number(product?.stock);
+  const hasProductStock = product?.stock !== null && product?.stock !== undefined
+    && Number.isFinite(productStock);
+  const lotStockDifference = summaryReady && batchManaged && hasLotRecords && hasProductStock
+    && Math.abs(productStock - Number(totalStock)) > 0.0001;
 
   return (
     <div className="batch-details-container">
-      {summaryReady && (
+      {summaryReady && hasLotRecords && (
         <>
-          <dl className="batch-stats-grid" aria-label="Resumen de inventario del producto">
+          <dl className="batch-stats-grid" aria-label="Resumen de existencias registradas en lotes">
             <div className="batch-stat-card">
-              <dt>Existencias físicas</dt>
+              <dt>Existencias físicas en lotes activos</dt>
               <dd>{totalStock}{stockUnit ? ` ${stockUnit}` : ''}</dd>
             </div>
             <div className="batch-stat-card">
-              <dt>Disponibles</dt>
+              <dt>Disponibles en lotes activos</dt>
               <dd>{totalAvailableStock}{stockUnit ? ` ${stockUnit}` : ''}</dd>
             </div>
             <div className="batch-stat-card">
-              <dt>Comprometidas</dt>
+              <dt>Comprometidas en lotes activos</dt>
               <dd>{totalCommittedStock}{stockUnit ? ` ${stockUnit}` : ''}</dd>
             </div>
             <div className="batch-stat-card">
-              <dt>Valor del inventario</dt>
+              <dt>Valor de lotes activos</dt>
               <dd>{formatMoney(inventoryValue)}</dd>
             </div>
             <div className="batch-stat-card">
-              <dt>Registros cargados</dt>
+              <dt>Registros de lotes cargados</dt>
               <dd>{loadedCount} de {totalCount}</dd>
             </div>
             <div className="batch-stat-card">
-              <dt>Activos / archivados</dt>
+              <dt>Lotes activos / archivados</dt>
               <dd>{activeCount} / {archivedCount}</dd>
             </div>
           </dl>
           <p className="batch-summary-scope">
-            Resumen de los datos disponibles en este dispositivo.
+            Resumen de lotes activos registrados en este dispositivo; no representa por sí solo el inventario completo del producto.
             {pharmacyMedicine && ' La disponibilidad aritmética no habilita la venta de medicamentos vencidos.'}
           </p>
         </>
+      )}
+      {summaryReady && !hasLotRecords && (
+        <p className="batch-summary-scope" role="status">
+          {batchManaged
+            ? 'El control por lotes está habilitado, pero no hay lotes registrados. Las existencias del producto requieren verificación; no se presentan como agotadas.'
+            : 'Este producto no requiere control de lotes y no tiene lotes registrados. Consulta las existencias del producto en Productos.'}
+        </p>
+      )}
+      {summaryReady && pendingVerificationRecords > 0 && (
+        <p className="batch-summary-scope" role="status">
+          {pendingVerificationRecords} lote(s) tienen sincronización o conciliación pendiente; confirma esa proyección antes de interpretar sus existencias.
+        </p>
+      )}
+      {lotStockDifference && (
+        <p className="batch-summary-scope" role="status">
+          El stock del producto ({productStock}) no coincide con las existencias físicas de lotes activos ({Number(totalStock)}). La diferencia requiere revisión; no se atribuye a pérdida ni a un ajuste.
+        </p>
       )}
 
       <div className="batch-controls">

@@ -14,7 +14,11 @@ import LazyImage from '../common/LazyImage';
 import { LogoMark } from '../common/Logo';
 import { getProductAlerts } from '../../services/utils';
 import { getPosStockState } from '../../services/inventoryStock';
-import { STRICT_EXPIRY_NO_CURRENT_BATCH_LABEL } from '../../services/products/strictExpirySaleGuards';
+import {
+  isStrictExpiryBatchManagedProduct,
+  resolveStrictExpiryPresentation,
+  STRICT_EXPIRY_NO_CURRENT_BATCH_LABEL
+} from '../../services/products/strictExpirySaleGuards';
 import { resolveProductSaleUnitLabel } from '../../utils/productUnitConfiguration';
 import { getPharmacyProductSearchSummary } from '../../services/pharmacy/pharmacyProductSearch';
 import {
@@ -182,6 +186,11 @@ function resolveFooterState({
   stockKind,
   committedStock,
   strictExpiryBlocked,
+  strictExpiryManaged,
+  strictExpiryStatus,
+  businessTimeZone,
+  physicalStock,
+  arithmeticAvailableStock,
   isNearingExpiry,
   isLowStock,
   isTracking,
@@ -189,6 +198,53 @@ function resolveFooterState({
   unit,
   expiryDate,
 }) {
+  const stockDetail = `Físicas ${physicalStock === null || physicalStock === undefined ? 'sin dato' : formatStock(physicalStock)} · comprometidas ${committedStock === null || committedStock === undefined ? 'sin dato' : formatStock(committedStock)} · disponibilidad aritmética ${arithmeticAvailableStock === null || arithmeticAvailableStock === undefined ? 'sin dato' : formatStock(arithmeticAvailableStock)}`;
+  if (strictExpiryManaged) {
+    const presentation = resolveStrictExpiryPresentation({
+      guard: strictExpiryStatus,
+      batchRecordCount: strictExpiryStatus?.batchRecordCount,
+      verificationPending: strictExpiryStatus?.verificationPending,
+      isLowStock,
+      businessTimeZone
+    });
+    const warnings = [presentation.nearExpiryLabel, presentation.lowStockLabel].filter(Boolean);
+    const hasCurrent = !presentation.verificationPending && !presentation.blocked;
+    const type = presentation.verificationPending
+      ? 'inventory-verification'
+      : presentation.blocked
+        ? 'strict-expiry-blocked'
+        : presentation.hasExpired
+          ? 'strict-expiry-current'
+          : presentation.nearExpiryLabel
+            ? 'nearing-expiry'
+            : presentation.lowStockLabel
+              ? 'low-stock'
+              : 'neutral';
+    return {
+      type,
+      Icon: presentation.verificationPending || presentation.lowStockLabel
+        ? AlertTriangle
+        : presentation.blocked
+          ? Ban
+          : presentation.hasExpired || presentation.nearExpiryLabel
+            ? CalendarDays
+            : Circle,
+      label: presentation.statusLabel,
+      detail: [stockDetail, ...warnings].join(' · '),
+      iconAriaLabel: presentation.verificationPending
+        ? 'Existencias pendientes de verificación'
+        : presentation.blocked
+          ? presentation.noBatchRecords
+            ? 'Sin lotes registrados; existencia por verificar'
+            : 'Producto sin lote vigente disponible'
+          : presentation.hasExpired
+            ? 'Existencias vigentes y vencidas diferenciadas'
+            : hasCurrent
+              ? 'Existencias vigentes disponibles para venta'
+              : 'Estado de existencias del producto'
+    };
+  }
+
   if (stockKind === 'unknown') {
     return { type: 'out-of-stock', Icon: AlertTriangle, label: 'Inventario por verificar', iconAriaLabel: 'Inventario no verificable' };
   }
@@ -270,6 +326,8 @@ const ProductCard = memo(function ProductCard({
   isLoadingVariant,
   hasAvailableVariants,
   strictExpiryBlocked = false,
+  strictExpiryStatus = null,
+  businessTimeZone = null,
   showPharmacySummary = false,
   selectionDisabled = false
 }) {
@@ -279,7 +337,9 @@ const ProductCard = memo(function ProductCard({
   const alerts = useMemo(() => getProductAlerts(product), [product]);
   const stockState = useMemo(() => getPosStockState(product), [product]);
   const availableStock = stockState.snapshot?.availableStock ?? null;
-  const isOutOfStock = !isRecipeBased && stockState.kind === 'empty';
+  const physicalStock = stockState.snapshot?.physicalStock ?? null;
+  const strictExpiryManaged = isStrictExpiryBatchManagedProduct(product);
+  const isOutOfStock = !isRecipeBased && !strictExpiryManaged && stockState.kind === 'empty';
   // Un producto con lotes se resuelve por lote; el total del padre no bloquea
   // la apertura del selector ni autoriza una venta.
   const blockedByInventory = !isRecipeBased && !product?.batchManagement?.enabled && stockState.blocked;
@@ -348,6 +408,11 @@ const ProductCard = memo(function ProductCard({
       stockKind: isRecipeBased ? 'untracked' : stockState.kind,
       committedStock: stockState.snapshot?.committedStock,
       strictExpiryBlocked,
+      strictExpiryManaged,
+      strictExpiryStatus,
+      businessTimeZone,
+      physicalStock,
+      arithmeticAvailableStock: availableStock,
       isNearingExpiry,
       isLowStock,
       isTracking,
@@ -355,7 +420,7 @@ const ProductCard = memo(function ProductCard({
       unit,
       expiryDate,
     }),
-    [isOutOfStock, stockState, isRecipeBased, strictExpiryBlocked, isNearingExpiry, isLowStock, isTracking, availableStock, unit, expiryDate]
+    [isOutOfStock, stockState, isRecipeBased, strictExpiryBlocked, strictExpiryManaged, strictExpiryStatus, businessTimeZone, physicalStock, availableStock, isNearingExpiry, isLowStock, isTracking, unit, expiryDate]
   );
 
   // ── Handlers ─────────────────────────────────────────────────────────────
@@ -386,7 +451,8 @@ const ProductCard = memo(function ProductCard({
   const footerClasses = useMemo(() => [
     'product-card__footer',
     `product-card__footer--${footerState.type}`,
-  ].join(' '), [footerState.type]);
+    footerState.detail ? 'product-card__footer--strict-expiry-details' : ''
+  ].filter(Boolean).join(' '), [footerState.type, footerState.detail]);
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
@@ -397,7 +463,7 @@ const ProductCard = memo(function ProductCard({
       tabIndex={strictExpiryBlocked || selectionDisabled ? -1 : 0}
       aria-disabled={strictExpiryBlocked || selectionDisabled}
       title={selectionDisabled ? 'Pedido protegido: no se pueden agregar productos.' : undefined}
-      aria-label={`${product?.name || ''} precio ${product?.price || 0}. ${pharmacySummaryLabel ? `Información farmacéutica: ${pharmacySummaryLabel}. ` : ''}${stockState.kind === 'committed' ? 'Sin unidades libres: existencias comprometidas, toca para consultar' : stockState.kind === 'unknown' ? 'Inventario por verificar, toca para consultar' : footerState.label}`}
+      aria-label={`${product?.name || ''} precio ${product?.price || 0}. ${pharmacySummaryLabel ? `Información farmacéutica: ${pharmacySummaryLabel}. ` : ''}${stockState.kind === 'committed' ? 'Sin unidades libres: existencias comprometidas, toca para consultar' : stockState.kind === 'unknown' ? 'Inventario por verificar, toca para consultar' : footerState.label}${footerState.detail ? `. ${footerState.detail}` : ''}`}
       onKeyDown={handleKeyDown}
     >
       {/* ── ZONA 1: IMAGEN + OVERLAY DE DEGRADADO ── */}
@@ -482,7 +548,10 @@ const ProductCard = memo(function ProductCard({
           strokeWidth={2.5}
           className="product-card__footer-icon"
         />
-        <span className="product-card__footer-label">{footerState.label}</span>
+        <span className={`product-card__footer-label${footerState.detail ? ' product-card__footer-label--detail' : ''}`}>
+          <span>{footerState.label}</span>
+          {footerState.detail && <small>{footerState.detail}</small>}
+        </span>
       </div>
     </div>
   );
@@ -496,6 +565,7 @@ export default memo(ProductCard, (prevProps, nextProps) => {
     prevProps.isLoadingVariant === nextProps.isLoadingVariant &&
     prevProps.hasAvailableVariants === nextProps.hasAvailableVariants &&
     prevProps.strictExpiryBlocked === nextProps.strictExpiryBlocked &&
+    prevProps.strictExpiryStatus === nextProps.strictExpiryStatus &&
     prevProps.showPharmacySummary === nextProps.showPharmacySummary &&
     prevProps.selectionDisabled === nextProps.selectionDisabled &&
     prevProps.features?.activeRubros?.includes('farmacia') === nextProps.features?.activeRubros?.includes('farmacia') &&

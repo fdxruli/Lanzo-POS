@@ -1,4 +1,5 @@
 import { CANONICAL_BUSINESS_TYPES } from '../../../../utils/businessType';
+import { getPersistedProductRubro, isKnownProductDomainRubro, resolveProductFormRubro } from '../../../../services/products/productDomainPolicy';
 import { getSaleTypeForIngredientUnit, normalizeIngredientUnit } from '../../../../utils/ingredientConfiguration';
 import { normalizeProductUnit, normalizePurchaseUnit } from '../../../../utils/productUnitConfiguration';
 import { normalizeWholesaleTiers } from './wholesaleTiers';
@@ -27,17 +28,11 @@ const UNRESOLVED_RUBRO_PRESERVED_FIELDS = [
   'wholesaleTiers', 'wholesale_tiers', 'supplier', 'location'
 ];
 
-const persistedProductRubro = (product = {}) => (
-  product.rubroContext
-  ?? product.rubro_context
-  ?? product.metadata?.rubro_context
-  ?? product.metadata?.rubroContext
-);
-
 export function buildProductFormPayload(values, { activeRubro, productToEdit = null } = {}) {
   const isEditing = Boolean(productToEdit?.id);
+  const effectiveRubro = resolveProductFormRubro({ activeRubro, productToEdit }).value;
   const isIngredient = values.restaurantType === 'ingredient';
-  const isProduce = activeRubro === CANONICAL_BUSINESS_TYPES.VERDULERIA_FRUTERIA;
+  const isProduce = effectiveRubro === CANONICAL_BUSINESS_TYPES.VERDULERIA_FRUTERIA;
   const requestedSaleMode = ['unit', 'bulk', 'fractioned'].includes(values.saleMode)
     ? values.saleMode
     : values.saleType;
@@ -80,7 +75,7 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
   const enteredCost = saleMode === 'fractioned' ? values.conversionFactor?.purchaseCost : values.cost;
   metadata.catalog_cost_recorded = enteredCost !== null && enteredCost !== undefined && String(enteredCost).trim() !== ''
     && Number.isFinite(Number(enteredCost));
-  const trackStock = Boolean(values.trackStock) && !(activeRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE && values.restaurantType === 'dish');
+  const trackStock = Boolean(values.trackStock) && !(effectiveRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE && values.restaurantType === 'dish');
   const expiration = trackStock ? normalizeExpirationFields(values) : normalizeExpirationFields({ expirationMode: 'NONE' });
   const stock = isEditing ? (productToEdit.stock ?? 0) : (trackStock && !hasVariants ? toNumber(values.stock) : 0);
   const payload = {
@@ -95,15 +90,15 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
     saleType, unit: ingredientUnit, supplier, metadata, location: String(values.location || '').trim(),
     conversionFactor, wholesaleTiers: normalizeWholesaleTiers(values.wholesaleTiers || []),
     ...expiration,
-    hasVariants: activeRubro === CANONICAL_BUSINESS_TYPES.APPAREL ? hasVariants : Boolean(productToEdit?.hasVariants),
+    hasVariants: effectiveRubro === CANONICAL_BUSINESS_TYPES.APPAREL ? hasVariants : Boolean(productToEdit?.hasVariants),
     quickVariants: hasVariants ? values.quickVariants.filter((variant) => variant.talla && variant.color).map((variant) => ({ ...variant, stock: toNumber(variant.stock), cost: toNumber(variant.cost, toNumber(values.cost)), price: toNumber(variant.price, toNumber(values.price)) })) : [],
-    rubroContext: activeRubro, productType: isIngredient ? 'ingredient' : 'sellable', restaurantType: values.restaurantType,
+    rubroContext: effectiveRubro, productType: isIngredient ? 'ingredient' : 'sellable', restaurantType: values.restaurantType,
     recipe: values.restaurantType === 'dish' ? values.recipe : [], modifiers: values.restaurantType === 'dish' ? values.modifiers : []
   };
   if (!isIngredient || saleType === 'bulk') payload.bulkData = bulkData;
   delete payload.saleMode;
   delete payload.batchSummary;
-  if (activeRubro === CANONICAL_BUSINESS_TYPES.FARMACIA) {
+  if (effectiveRubro === CANONICAL_BUSINESS_TYPES.FARMACIA) {
     // Los datos medicinales se guardan en un solo objeto, también enviado a metadata JSONB Cloud.
     const existingPharmacy = productToEdit?.metadata?.pharmacy || productToEdit?.pharmacy || {};
     const existingCommercialPresentation = existingPharmacy.commercialPresentation;
@@ -191,6 +186,12 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
       payload.pharmacy = pharmacy;
     }
     const legacy = pharmacyLegacyIndicators({ ...payload, metadata, pharmacy: shouldRecord ? pharmacy : undefined });
+    const sourcePrescriptionType = productToEdit?.prescriptionType ?? productToEdit?.prescription_type;
+    const keepsLegacyPrescriptionRestriction = isEditing && (
+      productToEdit.requiresPrescription === true
+      || productToEdit.requires_prescription === true
+      || Boolean(sourcePrescriptionType && sourcePrescriptionType !== 'otc')
+    );
     Object.assign(payload, {
       activeSubstance: shouldClearComposition ? '' : (composition
         ? formatCompositionActiveSubstance(composition)
@@ -200,23 +201,35 @@ export function buildProductFormPayload(values, { activeRubro, productToEdit = n
       presentation: values.pharmacyKind === 'medicine'
         ? payload.presentation
         : String(values.presentation || '').trim(),
-      prescriptionType: legacy.prescriptionType,
-      requiresPrescription: legacy.requiresPrescription,
-      batchManagement: { enabled: trackStock, selectionStrategy: 'fefo' }
+      prescriptionType: keepsLegacyPrescriptionRestriction ? sourcePrescriptionType : legacy.prescriptionType,
+      requiresPrescription: keepsLegacyPrescriptionRestriction || legacy.requiresPrescription,
+      batchManagement: {
+        ...(productToEdit?.batchManagement || {}),
+        enabled: trackStock,
+        selectionStrategy: productToEdit?.batchManagement?.selectionStrategy || 'fefo'
+      }
     });
     if (!isEditing) payload.isActive = pharmacy.kind === 'other' || (pharmacy.status === 'confirmed' && !isSpecialPharmacyProduct(payload));
     else if (Object.hasOwn(productToEdit, 'isActive')) payload.isActive = productToEdit.isActive !== false;
     if (isEditing && isSpecialPharmacyProduct(payload)) payload.isActive = false;
   }
-  if (activeRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE) Object.assign(payload, { prepTime: values.prepTime === '' ? null : toNumber(values.prepTime), printStation: values.printStation || 'kitchen' });
-  if (isEditing && !activeRubro) {
+  const persistedRubro = isEditing ? getPersistedProductRubro(productToEdit) : null;
+  if (effectiveRubro === CANONICAL_BUSINESS_TYPES.FARMACIA && isEditing
+      && !isKnownProductDomainRubro(persistedRubro)) {
+    for (const field of ['recipe', 'modifiers', 'prepTime', 'printStation']) {
+      if (Object.hasOwn(productToEdit, field)) payload[field] = productToEdit[field];
+      else delete payload[field];
+    }
+  }
+  if (effectiveRubro === CANONICAL_BUSINESS_TYPES.FOOD_SERVICE) Object.assign(payload, { prepTime: values.prepTime === '' ? null : toNumber(values.prepTime), printStation: values.printStation || 'kitchen' });
+  if (isEditing && !effectiveRubro) {
     for (const field of UNRESOLVED_RUBRO_PRESERVED_FIELDS) {
       if (Object.hasOwn(productToEdit, field)) payload[field] = productToEdit[field];
       else delete payload[field];
     }
   }
   if (isEditing) {
-    const recordedRubro = persistedProductRubro(productToEdit);
+    const recordedRubro = getPersistedProductRubro(productToEdit);
     if (recordedRubro) payload.rubroContext = recordedRubro;
     else {
       delete payload.rubroContext;

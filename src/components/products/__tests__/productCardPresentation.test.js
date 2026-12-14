@@ -69,7 +69,7 @@ describe('product card presentation context', () => {
   it.each([
     ['farmacia', 'abarrotes'],
     ['abarrotes', 'farmacia']
-  ])('recontexts %s data under a single active %s business without carrying the old specialized layout', (oldRubro, activeRubro) => {
+  ])('uses recorded pharmacy evidence for %s data under an active %s business', (oldRubro, activeRubro) => {
     const product = {
       rubroContext: oldRubro,
       unit: 'pza',
@@ -86,17 +86,10 @@ describe('product card presentation context', () => {
     const { presentation, rows } = rowsFor(product, [activeRubro]);
     const labels = rows.map(({ label }) => label);
 
-    expect(presentation.rubro).toBe(activeRubro);
-    if (activeRubro === 'farmacia') {
-      expect(labels).toContain('Concentración');
-      expect(labels).not.toContain('Conversión');
-      expect(labels).not.toContain('Modo de venta');
-    } else {
-      expect(labels).toContain('Modo de venta');
-      expect(labels).not.toContain('Concentración');
-      expect(labels).not.toContain('Principios activos');
-      expect(labels).not.toContain('Clasificación sanitaria');
-    }
+    expect(presentation.rubro).toBe('farmacia');
+    expect(labels).toContain('Concentración');
+    expect(labels).not.toContain('Conversión');
+    expect(labels).not.toContain('Modo de venta');
   });
 
   it('keeps pharmacy fields out of a pharmacy other product and preserves pending medicine classification', () => {
