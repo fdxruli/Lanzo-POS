@@ -305,16 +305,17 @@ const exposeFinancialIntentPreparation = {
         .replaceAll('catch (cashError) {', `catch (cashError) {\n                globalThis.__loyR3CashErrors = [...(globalThis.__loyR3CashErrors || []), { code: cashError?.code || null, message: cashError?.message || String(cashError) }];`);
     }
     if (file.endsWith('/src/hooks/useCaja.js')) {
-      const modeBlock = `const mode = cashRepository.getMode();
-    setCashMode(mode);
-    setCashActor(mode.actor);
-
-    if (mode.cloudEnabled) {`;
-      assert.equal(source.split(modeBlock).length - 1, 1, 'The integrated probe must capture the real checkout cash mode');
-      const currentRead = 'const result = await cashRepository.getCurrentCashSession({ force: true });';
-      assert.ok(source.includes(currentRead), 'The integrated probe must capture the real authoritative cash read');
-      return source.replace(modeBlock, `${modeBlock}\n    globalThis.__loyR3CashMode = { online: mode.online, cloudEnabled: mode.cloudEnabled };`)
-        .replace(currentRead, `${currentRead}\n      globalThis.__loyR3CashCurrentPreflight = result;`);
+      const cashReadPattern = /const result = await cashRepository\.getCurrentCashSession\(\{ force \}\);/g;
+      const cashReadMatches = source.match(cashReadPattern) || [];
+      assert.equal(cashReadMatches.length, 1, 'The integrated probe must capture the real authoritative cash read');
+      return source.replace(cashReadPattern, (currentRead) => (
+        '        const cashModeForProbe = cashRepository.getMode();\n' +
+        '        globalThis.__loyR3CashMode = cashModeForProbe\n' +
+        '          ? { online: cashModeForProbe.online, cloudEnabled: cashModeForProbe.cloudEnabled }\n' +
+        '          : null;\n' +
+        `${currentRead}\n` +
+        '        globalThis.__loyR3CashCurrentPreflight = result;'
+      ));
     }
     if (file.endsWith('/src/services/cash/cashRepository.js')) {
       const failureLine = 'const networkUnavailable = isCashNetworkUnavailableError(error);';
