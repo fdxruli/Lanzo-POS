@@ -389,6 +389,8 @@ Se conserva `MAX_ADMIN_OFFLINE_JAVASCRIPT = 48`, el límite individual de **3 Mi
 | Medición del manifiesto generado | **38 recursos**, 6,608,345 / 6,650,000 bytes; margen 41,655; 30 archivos JavaScript |
 | `git diff --check` | **PASS** |
 
-La validación local ya no falla por presupuesto. Los checks habituales de CI para el HEAD final quedan pendientes de la actualización del PR; no se repitieron manualmente suites globales. No se escribieron datos productivos, no se ejecutaron migraciones y no se fusionó ni desplegó.
+La validación local ya no falla por presupuesto. **CI del commit de implementación `8f64908b27b44cf89a5e3f8df1b26e7a3f51abb0`: PASS.** `PWA update validation` (run `49301911726`), `PR127 Global Comparison` (`49301911769`), `HOTFIX Dexie Recovery Validation` (`49301911727`), `FREE Local Product Authority Validation` (`49301911770`), `Financial Checkout Recovery Acceptance` (`49301911743`) y Vercel Preview aprobaron. Los dos primeros intentos del updater encontraron un `403` temporal del mirror apt de Chromium; el tercer intento completó el browser acceptance y la arquitectura PWA sin fallos del presupuesto.
 
-**Dictamen actual de este addendum: PARTIAL**, hasta que CI apruebe el HEAD actualizado. El cierre funcional conserva la evidencia previa y no reabre PROD-18 ni QA RONDA.
+Las suites globales no se repitieron manualmente; la comparación global reportada fue ejecutada por CI. El registro documental de este addendum se publicará en el mismo PR y permitirá que CI verifique el HEAD final. No se escribieron datos productivos, no se ejecutaron migraciones y no se fusionó ni desplegó.
+
+**Dictamen de la implementación validada en `8f64908b`: PASS.** El HEAD documental posterior queda sujeto a su validación automática final; PROD-18 y QA RONDA siguen INCONCLUSIVE y el cierre funcional previo no se reabre.
