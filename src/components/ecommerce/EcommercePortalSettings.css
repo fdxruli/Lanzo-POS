@@ -862,6 +862,8 @@
 .ecom-catalog-row-detail summary { width: fit-content; min-height: 35px; padding: 8px 2px; font-size: .78rem; font-weight: 700; color: var(--primary-color); cursor: pointer; }
 .ecom-catalog-row-detail > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 4px 2px 9px; }
 .ecom-catalog-row-detail > div > span { overflow-wrap: anywhere; }
+.ecom-catalog-share-promotion { display: grid; gap: 8px; width: 100%; color: var(--text-light); }
+.ecom-catalog-share-promotion .btn { justify-self: start; min-height: 40px; }
 
 .ecom-catalog-editor { display: flex; flex-direction: column; width: min(720px, 100%); max-height: min(92dvh, 900px); padding: 0; overflow: hidden; }
 .ecom-catalog-editor > header { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--border-color); }
@@ -885,8 +887,9 @@
 .ecom-catalog-editor-detail-fields { display: grid; gap: 12px; padding: 3px 0 14px; }
 .ecom-catalog-editor .ecom-admin-sync-fields { margin: 0 0 12px; min-width: 0; }
 .ecom-catalog-editor .ecom-admin-sync-fields legend { font-size: .82rem; }
-.ecom-catalog-editor .ecom-admin-modal-toggles { gap: 12px; padding: 11px; }
-.ecom-catalog-editor .ecom-admin-modal-toggles label { min-height: 36px; }
+.ecom-catalog-editor .ecom-admin-modal-toggles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; padding: 11px; }
+.ecom-catalog-editor .ecom-admin-modal-toggles label { min-width: 0; min-height: 36px; align-items: flex-start; line-height: 1.4; }
+.ecom-catalog-editor .ecom-admin-modal-toggles input { flex: 0 0 auto; margin-top: 3px; }
 .ecom-catalog-editor-footer { position: sticky; bottom: -16px; z-index: 2; display: flex; justify-content: flex-end; align-items: center; gap: 9px; padding: 12px 0 max(12px, env(safe-area-inset-bottom)); margin-top: 8px; border-top: 1px solid var(--border-color); background: var(--card-background-color); }
 .ecom-catalog-editor-footer .btn { min-height: 44px; }
 .ecom-catalog-editor-share { display: grid; justify-items: start; gap: 5px; margin-right: auto; min-width: 0; }

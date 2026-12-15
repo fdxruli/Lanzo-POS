@@ -14,6 +14,7 @@ import {
   listPublishedProducts,
   saveEcommercePortal,
   savePublishedProduct,
+  setProductSharePromotionEligibility,
   setProductPublished
 } from '../../../services/ecommerce/ecommerceAdminService';
 
@@ -22,6 +23,7 @@ vi.mock('../../../services/ecommerce/ecommerceAdminService', () => ({
   listPublishedProducts: vi.fn(),
   saveEcommercePortal: vi.fn(),
   savePublishedProduct: vi.fn(),
+  setProductSharePromotionEligibility: vi.fn(),
   setProductPublished: vi.fn(),
   syncPublishedCatalog: vi.fn(),
   saveOperatingSchedule: vi.fn(),
@@ -136,6 +138,7 @@ const expectNoAdminRpcCalls = () => {
   expect(saveEcommercePortal).not.toHaveBeenCalled();
   expect(savePublishedProduct).not.toHaveBeenCalled();
   expect(setProductPublished).not.toHaveBeenCalled();
+  expect(setProductSharePromotionEligibility).not.toHaveBeenCalled();
 };
 
 const expectNoAdminRpcCallsExceptInitialPortalRead = () => {
@@ -144,6 +147,7 @@ const expectNoAdminRpcCallsExceptInitialPortalRead = () => {
   expect(saveEcommercePortal).not.toHaveBeenCalled();
   expect(savePublishedProduct).not.toHaveBeenCalled();
   expect(setProductPublished).not.toHaveBeenCalled();
+  expect(setProductSharePromotionEligibility).not.toHaveBeenCalled();
 };
 
 describe('EcommercePortalSettings internal access guard', () => {
@@ -734,6 +738,89 @@ describe('EcommercePortalSettings image intent payloads', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Publicados' }));
     expect(screen.getByRole('button', { name: 'Editar Producto uno' })).toBeEnabled();
     expect(listPublishedProducts).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets an admin confirm pharmacy promotion review and then exposes the server-approved share link', async () => {
+    const pharmacyPortal = { ...existingPortal, status: 'published' };
+    const pharmacyFeatures = { ...proFeatures, productSharing: true };
+    const pendingProduct = {
+      id: '00000000-0000-4000-8000-000000000002',
+      publicName: 'Artículo comercial',
+      price: 129,
+      currency: 'MXN',
+      isPublished: true,
+      manualAvailable: true,
+      sharePromotionState: 'approval_required',
+      sharingAvailable: false
+    };
+    const approvedProduct = {
+      ...pendingProduct,
+      sharePromotionState: 'approved',
+      sharingAvailable: true,
+      shareRevision: '0123456789abcdef01234567'
+    };
+    getEcommercePortal.mockResolvedValue({
+      success: true,
+      portal: pharmacyPortal,
+      plan: { code: 'pro_monthly', name: 'Lanzo Nube' },
+      features: pharmacyFeatures
+    });
+    listPublishedProducts
+      .mockResolvedValueOnce({ success: true, products: [pendingProduct] })
+      .mockResolvedValueOnce({ success: true, products: [approvedProduct] });
+    setProductSharePromotionEligibility.mockResolvedValue({ success: true, status: 'approved' });
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(<EcommercePortalSettings requestedSection="catalog" />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Catálogo' }));
+    await screen.findByText('Artículo comercial');
+    fireEvent.click(screen.getByText('Más detalles de este producto'));
+    expect(screen.getByText('La revisión publicitaria de este producto está pendiente.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' }));
+    expect(confirmation).toHaveBeenCalledOnce();
+    expect(setProductSharePromotionEligibility).toHaveBeenCalledWith(
+      '00000000-0000-4000-8000-000000000002', true
+    );
+    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('publicidad de este producto'));
+    await waitFor(() => expect(listPublishedProducts).toHaveBeenCalledTimes(2));
+    expect(document.querySelector('.product-share-menu')).toBeInTheDocument();
+    expect(screen.queryByText('Comparte productos individuales con enlaces directos a tu tienda.')).not.toBeInTheDocument();
+    confirmation.mockRestore();
+  });
+
+  it('keeps authorized staff sharing approved products without the pharmacy review or revoke controls', async () => {
+    const pharmacyPortal = { ...existingPortal, status: 'published' };
+    const pharmacyFeatures = { ...proFeatures, productSharing: true };
+    getEcommercePortal.mockResolvedValue({
+      success: true,
+      portal: pharmacyPortal,
+      plan: { code: 'pro_monthly', name: 'Lanzo Nube' },
+      features: pharmacyFeatures
+    });
+    listPublishedProducts.mockResolvedValue({
+      success: true,
+      products: [{
+        id: '00000000-0000-4000-8000-000000000002',
+        publicName: 'Artículo comercial',
+        price: 129,
+        currency: 'MXN',
+        isPublished: true,
+        manualAvailable: true,
+        sharePromotionState: 'approved',
+        sharingAvailable: true,
+        shareRevision: '0123456789abcdef01234567'
+      }]
+    });
+    act(() => setStoreState({ role: 'staff', settings: true, ecommerce: true }));
+
+    render(<EcommercePortalSettings requestedSection="catalog" />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Catálogo' }));
+    await screen.findByText('Artículo comercial');
+    expect(document.querySelector('.product-share-menu')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Más detalles de este producto'));
+    expect(screen.getByText('La revisión publicitaria está confirmada para esta ficha.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Revocar revisión' })).not.toBeInTheDocument();
+    expect(setProductSharePromotionEligibility).not.toHaveBeenCalled();
   });
 
   it('keeps Free design informational and does not save branding without an entitlement', async () => {

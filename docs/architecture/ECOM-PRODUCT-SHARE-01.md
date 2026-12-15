@@ -35,10 +35,11 @@ puede deshabilitar PRO; nunca puede habilitar Free o una licencia legacy. La
 actualización de snapshots existente sincroniza el nuevo feature en cambios de
 plan y permite restaurarlo al reactivar PRO.
 
-La proyección de farmacia no incluye una clasificación regulatoria pública y
-autoritativa para promoción. Por ese motivo, los productos de rubros que
-incluyan `farmacia` quedan excluidos de estos enlaces hasta disponer de ese
-dato.
+La implementación original excluía cualquier licencia cuyo rubro normalizado
+incluyera `farmacia`, incluso para productos comerciales no medicinales. La
+corrección incremental, la señal explícita de revisión publicitaria y la
+política actual por producto se documentan en
+[ECOM-PRODUCT-SHARE-02.md](./ECOM-PRODUCT-SHARE-02.md).
 
 ## Compatibilidad del catálogo y caché
 

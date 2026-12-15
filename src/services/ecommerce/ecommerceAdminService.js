@@ -427,6 +427,18 @@ export const createEcommerceAdminService = ({
       'No se pudo cambiar la publicacion del producto.'
     ),
 
+    setProductSharePromotionEligibility: (productId, eligible) => callRpc(
+      'ecommerce_admin_set_product_share_promotion_eligibility',
+      {
+        p_published_product_id: productId,
+        p_eligible: eligible === true,
+        p_confirm_public_advertising: eligible === true
+      },
+      eligible === true
+        ? 'No se pudo confirmar la revisión publicitaria del producto.'
+        : 'No se pudo revocar la revisión publicitaria del producto.'
+    ),
+
     syncProductConfiguration: async ({
       publishedProductId,
       configuration,
@@ -481,6 +493,7 @@ export const setOrderPause = ecommerceAdminService.setOrderPause;
 export const listPublishedProducts = ecommerceAdminService.listPublishedProducts;
 export const savePublishedProduct = ecommerceAdminService.savePublishedProduct;
 export const setProductPublished = ecommerceAdminService.setProductPublished;
+export const setProductSharePromotionEligibility = ecommerceAdminService.setProductSharePromotionEligibility;
 export const syncProductConfiguration = ecommerceAdminService.syncProductConfiguration;
 export const syncPublishedCatalog = ecommerceAdminService.syncPublishedCatalog;
 
