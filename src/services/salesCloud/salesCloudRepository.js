@@ -208,7 +208,15 @@ export const salesCloudRepository = {
     return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };
   },
 
-  async createCloudSplitTableSale({ licenseKey, split = {}, cashSessionId = null, idempotencyKey = null, actorHandle = null, project = null }) {
+  async createCloudSplitTableSale({
+    licenseKey,
+    split = {},
+    cashSessionId = null,
+    idempotencyKey = null,
+    actorHandle = null,
+    project = null,
+    beforeFinancialDispatch = null
+  }) {
     const request = {
       ...(split || {}),
       cash_session_id: cashSessionId || split?.cash_session_id || split?.cashSessionId || null
@@ -220,7 +228,8 @@ export const salesCloudRepository = {
       idempotencyKey,
       cashSessionId: request.cash_session_id,
       actorHandle,
-      project
+      project,
+      ...(beforeFinancialDispatch ? { beforeFinancialDispatch } : {})
     });
     return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };
   },

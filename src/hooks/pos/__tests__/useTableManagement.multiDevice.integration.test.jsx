@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixture = vi.hoisted(() => ({
   database: null, appState: null, cloudOrder: null, storage: new Map(),
   cloudLookup: vi.fn(), cloudStatus: vi.fn(), splitSale: vi.fn(), processSale: vi.fn(),
-  financialTransport: vi.fn(), currentCash: vi.fn(), cloudSplitCapability: vi.fn(),
+  financialTransport: vi.fn(), currentCash: vi.fn(), captureAuthority: vi.fn(),
+  assertAuthority: vi.fn(), resolveSplitRoute: vi.fn(),
   showMessage: vi.fn(), showConfirm: vi.fn(), onSalePut: null
 }));
 
@@ -79,7 +80,11 @@ vi.mock('../../../services/cash/cashRepository', () => ({
   cashRepository: { getCurrentCashSession: (...args) => fixture.currentCash(...args) }
 }));
 vi.mock('../../../services/salesCloud/salesCloudCashierService', () => ({
-  salesCloudCashierService: { canUseCloudSplitTableSale: (...args) => fixture.cloudSplitCapability(...args) }
+  salesCloudCashierService: {
+    captureCashierAuthoritySnapshot: (...args) => fixture.captureAuthority(...args),
+    assertCashierAuthoritySnapshotCurrent: (...args) => fixture.assertAuthority(...args),
+    resolveCloudSplitTableSaleRoute: (...args) => fixture.resolveSplitRoute(...args)
+  }
 }));
 vi.mock('../../../services/sales/postSaleEffects', () => ({
   runPostSaleEffects: vi.fn(async () => undefined),
@@ -122,6 +127,7 @@ vi.mock('../../../services/auth/actorAuthorityRecovery', () => ({
 }));
 
 import { db, STORES } from '../../../services/db/dexie';
+import { getTenantRuntimeReadiness } from '../../../services/db/tenantRuntimeRouter';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { splitOpenTableOrderCore } from '../../../services/sales/splitOrderService';
 import { salesRepository } from '../../../services/db/sales';
@@ -193,16 +199,64 @@ const expectNoFinancialEffects = (deps) => {
   expect(fixture.processSale).not.toHaveBeenCalled();
   expect(fixture.financialTransport).not.toHaveBeenCalled();
   expect(fixture.currentCash).not.toHaveBeenCalled();
-  expect(fixture.cloudSplitCapability).not.toHaveBeenCalled();
+  expect(fixture.resolveSplitRoute).not.toHaveBeenCalled();
   expect(deps?.asegurarCajaAbierta).not.toHaveBeenCalled();
 };
+
+const captureFixtureCashierAuthority = (licenseDetails = null) => {
+  licenseDetails = licenseDetails || fixture.appState?.licenseDetails;
+  const features = licenseDetails?.features || {};
+  const planCode = String(licenseDetails?.plan_code || licenseDetails?.plan || '').toLowerCase();
+  const readiness = getTenantRuntimeReadiness();
+  const tenant = readiness?.ready ? readiness.runtime : null;
+  const hasIdentity = Boolean(licenseDetails?.license_key && tenant?.opaqueId && tenant?.databaseName);
+  const effectiveLicense = fixture.appState?.appStatus === 'ready' && licenseDetails?.valid === true;
+  const cloud = effectiveLicense && hasIdentity && features.cloud_sales_cashier === true;
+  const local = effectiveLicense && hasIdentity && planCode === 'free'
+    && ['cloud_sales_cashier', 'cloud_sales_credit', 'cloud_cash_sync']
+      .every((capability) => features[capability] === false);
+  const dataAuthority = cloud ? 'cloud' : local ? 'local' : 'unavailable';
+  const capabilityNames = [
+    'cloud_sales_cashier', 'cloud_sales_credit', 'cloud_cash_sync', 'cloud_sales_sync_base',
+    'cloud_customer_credit_sync', 'cloud_products_sync', 'cloud_sales_inventory', 'cloud_sales_cancellations'
+  ];
+  return Object.freeze({
+    dataAuthority,
+    reason: dataAuthority === 'unavailable' ? 'financial_data_authority_unverified' : null,
+    scope: Object.freeze({
+      licenseKey: licenseDetails?.license_key || null,
+      planCode: planCode || null,
+      tenant: tenant ? Object.freeze({
+        opaqueId: tenant.opaqueId,
+        databaseName: tenant.databaseName,
+        generation: tenant.generation
+      }) : null,
+      capabilities: Object.freeze(Object.fromEntries(capabilityNames.map((capability) => [
+        capability,
+        typeof features[capability] === 'boolean' ? features[capability] : null
+      ])))
+    })
+  });
+};
+
+const sameFixtureAuthorityScope = (captured, current) => Boolean(
+  captured && current
+  && captured.dataAuthority === current.dataAuthority
+  && JSON.stringify(captured.scope) === JSON.stringify(current.scope)
+);
 
 beforeEach(async () => {
   vi.clearAllMocks();
   fixture.onSalePut = null;
   fixture.storage.clear();
-  fixture.appState = { enableMultipleOrders: true, companyProfile: { name: 'Lanzo' },
-    verifySessionIntegrity: vi.fn(async () => true), licenseDetails: { valid: true } };
+  fixture.appState = { appStatus: 'ready', enableMultipleOrders: true, companyProfile: { name: 'Lanzo' },
+    verifySessionIntegrity: vi.fn(async () => true), licenseDetails: {
+      valid: true, license_key: 'license-b', plan: 'pro', features: {
+        cloud_sales_cashier: true, cloud_sales_credit: true, cloud_cash_sync: true,
+        cloud_sales_sync_base: true, cloud_customer_credit_sync: true,
+        cloud_products_sync: true, cloud_sales_inventory: true, cloud_sales_cancellations: true
+      }
+    } };
   fixture.database = new Dexie(`table-device-b-${crypto.randomUUID()}`);
   fixture.database.version(1).stores({
     sales: 'id,status,timestamp,customerId,fulfillmentStatus,cash_session_id,[customerId+timestamp],[cash_session_id+timestamp]',
@@ -240,7 +294,31 @@ beforeEach(async () => {
     summary: { hasCancelledItems: false, isReady: true, items: fixture.cloudOrder.items }
   }));
   fixture.showConfirm.mockResolvedValue(true);
-  fixture.cloudSplitCapability.mockResolvedValue(true);
+  fixture.captureAuthority.mockImplementation(({ licenseDetails } = {}) => captureFixtureCashierAuthority(licenseDetails));
+  fixture.assertAuthority.mockImplementation(({ snapshot, actorContext } = {}) => {
+    actorContext?.assertCurrent?.('pos');
+    const current = captureFixtureCashierAuthority();
+    if (!sameFixtureAuthorityScope(snapshot, current) || current.dataAuthority === 'unavailable') {
+      throw Object.assign(new Error('La autoridad financiera de fixture no está acreditada.'), {
+        code: 'CHECKOUT_AUTHORITY_CONTEXT_STALE'
+      });
+    }
+    return true;
+  });
+  fixture.resolveSplitRoute.mockImplementation(async ({ tickets = [], authoritySnapshot, actorContext } = {}) => {
+    actorContext?.assertCurrent?.('pos');
+    fixture.assertAuthority({ snapshot: authoritySnapshot, actorContext });
+    if (authoritySnapshot.dataAuthority === 'local') {
+      return { allowed: true, route: 'local', authority: 'local', authoritySnapshot };
+    }
+    const usesCredit = tickets.some((ticket) => ['fiado', 'credit'].includes(
+      String(ticket?.paymentData?.paymentMethod || ticket?.paymentData?.method || '').toLowerCase()
+    ));
+    if (usesCredit && fixture.appState.licenseDetails.features?.cloud_sales_credit !== true) {
+      return { allowed: false, route: 'cloud', authority: 'cloud', reason: 'cloud_credit_disabled', authoritySnapshot };
+    }
+    return { allowed: true, route: 'cloud', authority: 'cloud', authoritySnapshot };
+  });
   fixture.currentCash.mockResolvedValue({ success: true, cashSession: { id: 'cash-b', estado: 'abierta' } });
   fixture.splitSale.mockResolvedValue({ success: false, code: 'UNEXPECTED_FINANCIAL_CALL' });
 });
@@ -374,7 +452,9 @@ describe('Mini-phase 3D multi-device table recovery', () => {
       });
     });
     expect(result).toMatchObject({ success: false, code: 'RESTAURANT_ORDER_VERSION_CONFLICT' });
-    expect(fixture.cloudSplitCapability).toHaveBeenCalled();
+    expect(fixture.resolveSplitRoute).toHaveBeenCalledWith(expect.objectContaining({
+      authoritySnapshot: expect.objectContaining({ dataAuthority: 'cloud' })
+    }));
     expect(fixture.splitSale).toHaveBeenCalledWith(expect.objectContaining({ cloudSpecialFlows: true }));
     expect(fixture.cloudStatus).toHaveBeenCalled();
     expect(fixture.appState.verifySessionIntegrity).toHaveBeenCalled();
@@ -386,6 +466,44 @@ describe('Mini-phase 3D multi-device table recovery', () => {
     expect(fixture.financialTransport).not.toHaveBeenCalled();
     expect(fixture.currentCash).toHaveBeenCalled();
     expect(deps.asegurarCajaAbierta).not.toHaveBeenCalled();
+  });
+
+  it('blocks split with indeterminate financial authority without falling back to Local', async () => {
+    fixture.appState.licenseDetails = { valid: true, license_key: 'license-b', plan: 'pro', features: {
+      cloud_sales_cashier: false, cloud_sales_credit: false, cloud_cash_sync: false
+    } };
+    const parent = {
+      id: 'split-unverified-authority-parent', status: 'open', orderType: 'table',
+      tableData: 'Mesa no verificada', total: '20', updatedAt: '2026-10-02T11:00:00.000Z',
+      items: [{ id: 'burger', lineId: 'unverified-line', name: 'Hamburguesa', quantity: 1, price: 20, unitPrice: 20 }]
+    };
+    await db.table(STORES.SALES).put(parent);
+    useActiveOrders.setState({
+      activeOrders: new Map([[parent.id, { ...parent, isSaved: true }]]), currentOrderId: parent.id,
+      isLoading: false, isCurrentOrderLocked: false, pendingInventoryResolutions: new Map()
+    });
+    const deps = tableDeps();
+    const inventoryBefore = await db.table(STORES.MENU).toArray();
+    const hook = renderHook(() => useTableManagement(deps));
+    let result;
+    await act(async () => {
+      result = await hook.result.current.handleConfirmSplitBill({
+        splitIntent: 'by_items',
+        tickets: [
+          { label: 'A', items: [parent.items[0]], paymentData: { paymentMethod: 'cash', amountPaid: '300' } },
+          { label: 'B', items: [], paymentData: { paymentMethod: 'cash', amountPaid: '0' } }
+        ]
+      });
+    });
+
+    expect(result).toMatchObject({ success: false, code: 'CHECKOUT_AUTHORITY_CONTEXT_STALE' });
+    expect(fixture.captureAuthority).toHaveBeenCalled();
+    expect(fixture.assertAuthority).toHaveBeenCalled();
+    expect(fixture.resolveSplitRoute).not.toHaveBeenCalled();
+    expectNoFinancialEffects(deps);
+    expect(await db.table(STORES.SALES).get(parent.id)).toEqual(parent);
+    expect(await db.table(STORES.SALES).count()).toBe(1);
+    expect(await db.table(STORES.MENU).toArray()).toEqual(inventoryBefore);
   });
 
   it('reproduces the former missing-actor rejection against the real Dexie split transaction', async () => {
@@ -427,7 +545,9 @@ describe('Mini-phase 3D multi-device table recovery', () => {
   });
 
   it('confirma el split local con la sesión y estación frescas y sin duplicar al reintentar', async () => {
-    fixture.appState.licenseDetails = { valid: false };
+    fixture.appState.licenseDetails = { valid: true, license_key: 'license-b-free', plan: 'free', features: {
+      cloud_sales_cashier: false, cloud_sales_credit: false, cloud_cash_sync: false
+    } };
     fixture.cloudStatus.mockResolvedValue({ skipped: true });
     const actor = actorRuntimeController.getState();
     const actorKey = actor.actorKey;
@@ -499,6 +619,9 @@ describe('Mini-phase 3D multi-device table recovery', () => {
 
     expect(result.success, result.message).toBe(true);
     expect(fixture.currentCash).toHaveBeenCalledWith({ force: true });
+    expect(fixture.resolveSplitRoute).toHaveBeenCalledWith(expect.objectContaining({
+      authoritySnapshot: expect.objectContaining({ dataAuthority: 'local' })
+    }));
     expect(deps.asegurarCajaAbierta).not.toHaveBeenCalled();
     expect(fixture.splitSale).toHaveBeenCalledWith(expect.objectContaining({
       actorContext: expect.objectContaining({ actorKey, generation: actor.generation }),
@@ -646,6 +769,9 @@ describe('Mini-phase 3D multi-device table recovery', () => {
       expectedMovementTypes: ['venta_credito', 'venta_tarjeta']
     }
   ])('persiste $intent con pagos y caja atribuidos en Dexie', async ({ intent, tickets, paymentMethods, balance, debt, hasCashPayment, cashSales, creditDeposits, expectedMovementTypes }) => {
+    fixture.appState.licenseDetails = { valid: true, license_key: 'license-b-free', plan: 'free', features: {
+      cloud_sales_cashier: false, cloud_sales_credit: false, cloud_cash_sync: false
+    } };
     const actor = actorRuntimeController.capture('pos');
     const localStationKey = 'local:device:device-b';
     const parent = {

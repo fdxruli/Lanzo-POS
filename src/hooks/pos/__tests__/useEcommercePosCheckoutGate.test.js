@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => {
     persistMetadata: vi.fn(),
     revalidateInventory: vi.fn(),
     shouldUseCloudCashierSale: vi.fn(),
+    authoritySnapshot: { dataAuthority: 'cloud', scope: { licenseKey: 'license-1', tenant: 'tenant-1' } },
+    assertCashierOperationContextCurrent: vi.fn(),
     state
   };
 });
@@ -44,7 +46,20 @@ vi.mock('../../../services/utils', () => ({
 
 vi.mock('../../../services/salesCloud/salesCloudCashierService', () => ({
   salesCloudCashierService: {
-    shouldUseCloudCashierSale: (...args) => mocks.shouldUseCloudCashierSale(...args)
+    shouldUseCloudCashierSale: (...args) => mocks.shouldUseCloudCashierSale(...args),
+    captureCashierAuthoritySnapshot: () => mocks.authoritySnapshot,
+    assertCashierOperationContextCurrent: (...args) => mocks.assertCashierOperationContextCurrent(...args)
+  }
+}));
+vi.mock('../../../services/auth/actorRuntimeController', () => ({
+  actorRuntimeController: {
+    capture: () => ({
+      actorKey: 'admin:device',
+      sessionId: 'session-1',
+      generation: 1,
+      tenant: { opaqueId: 'tenant-1', databaseName: 'tenant-1', generation: 1 },
+      assertCurrent: vi.fn()
+    })
   }
 }));
 
@@ -184,6 +199,114 @@ describe('useEcommercePosCheckoutGate internals', () => {
     expect(patch).not.toHaveProperty('ecommerceConversionAttemptId');
   });
 
+  it('preserves a reserved Cloud conversion when financial authority cannot be established', async () => {
+    const orderId = 'ecom-order-1';
+    const actorIdentity = 'admin:device';
+    const order = {
+      id: orderId,
+      origin: 'ecommerce',
+      items: [{
+        id: 'product-1', lineId: 'line-1', ecommerceOrderItemId: 'order-item-1',
+        quantity: 1, price: 100, ecommerceSnapshotPrice: 100,
+        needsInventoryResolution: false,
+        inventoryResolution: { status: 'resolved', mode: 'stock', requiredInventoryQuantity: 1 }
+      }],
+      revision: 1,
+      updatedAt: '2026-07-12T05:00:00.000Z',
+      ecommerceOrderId: 'online-ecom-order-1',
+      ecommerceOrderCode: 'WEB-1',
+      ecommerceLicenseIdentity: 'context-1',
+      ecommerceDraftStatus: 'prepared',
+      ecommerceClaimToken: 'claim-1',
+      ecommerceInventoryStatus: 'ready',
+      ecommerceInventoryResolvedAt: '2026-07-12T05:00:00.000Z',
+      ecommerceInventoryResolutionVersion: 1,
+      ecommerceCloudAuthorityGeneration: 'generation-1',
+      ecommerceCloudAuthorityState: 'cloud_preparing',
+      checkoutCloudAuthorityVersion: 1,
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.IDLE,
+      ecommerceConversionAttemptId: 'attempt-1',
+      ecommerceConversionActorIdentity: actorIdentity,
+      ecommerceCheckoutLockAttemptId: 'attempt-1',
+      ecommerceCheckoutLockActorIdentity: actorIdentity,
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1',
+      ecommerceCheckoutLifecycleVersion: 1,
+      ecommerceRemoteConversionStatus: 'reserved',
+      isLockedForCheckout: true,
+      expectedSubtotal: 100,
+      expectedDeliveryFee: 0,
+      expectedDiscountTotal: 0,
+      expectedTaxTotal: 0,
+      expectedTotal: 100,
+      currency: 'MXN'
+    };
+    const snapshotResult = buildEcommerceCheckoutSnapshot(order, {
+      contextIdentity: 'context-1',
+      permissionsAllowed: true,
+      claimOwned: true,
+      cloudPreparationAuthorized: true,
+      remoteContractVersion: 2,
+      actorIdentity,
+      claimIdentity: 'claim-1'
+    });
+    expect(snapshotResult.eligible).toBe(true);
+    order.ecommerceCheckoutSnapshot = snapshotResult.snapshot;
+    order.ecommerceConversionStatus = ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING;
+    mocks.state.activeOrders = new Map([[orderId, order]]);
+    mocks.state.currentOrderId = orderId;
+    mocks.getRemoteState.mockResolvedValue({
+      success: true,
+      remoteContractVersion: 2,
+      draftStatus: 'prepared',
+      draftId: orderId,
+      claimOwned: true,
+      claimValid: true,
+      cloudAuthorityGeneration: 'generation-1',
+      cloudPreparationAuthorized: true,
+      cloudAuthorityState: 'cloud_preparing',
+      conversionStatus: 'reserved',
+      conversionOwned: true,
+      conversionAttemptId: 'attempt-1',
+      reservedSaleId: orderId,
+      conversionKey: snapshotResult.snapshot.ecommerceConversionKey,
+      convertedSaleId: null
+    });
+    mocks.findSale.mockResolvedValue(null);
+    mocks.revalidateInventory.mockResolvedValue({ success: true });
+    mocks.shouldUseCloudCashierSale.mockResolvedValue({
+      useCloud: false,
+      authority: 'unavailable',
+      blocked: true,
+      reason: 'financial_data_authority_unverified'
+    });
+    const checkout = { handleProcessOrder: vi.fn() };
+    const gate = createEcommercePosCheckoutGate({ checkout });
+
+    const result = await gate.handleProcessOrder({ paymentMethod: 'cash', amountPaid: 100 }, {
+      expectedOrderId: orderId,
+      expectedCheckoutAttemptId: 'checkout-attempt-1'
+    });
+
+    expect(result).toMatchObject({
+      success: false,
+      code: 'ECOMMERCE_FINANCIAL_AUTHORITY_UNAVAILABLE',
+      preserveEcommerceReservation: true
+    });
+    expect(checkout.handleProcessOrder).not.toHaveBeenCalled();
+    expect(mocks.completeConversion).not.toHaveBeenCalled();
+    expect(mocks.finalizeConversion).not.toHaveBeenCalled();
+    expect(mocks.persistMetadata).not.toHaveBeenCalled();
+    expect(mocks.state.activeOrders.get(orderId)).toMatchObject({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceRemoteConversionStatus: 'reserved',
+      ecommerceConversionAttemptId: 'attempt-1'
+    });
+    expect(mocks.shouldUseCloudCashierSale).toHaveBeenCalledWith(expect.objectContaining({
+      expectedAuthoritySnapshot: mocks.authoritySnapshot,
+      actorContext: expect.objectContaining({ actorKey: actorIdentity })
+    }));
+  });
+
   it('holds online completion when a confirmed cloud sale still needs local projection', async () => {
     const orderId = 'ecom-order-1';
     const actorIdentity = 'admin:device';
@@ -230,6 +353,7 @@ describe('useEcommercePosCheckoutGate internals', () => {
       contextIdentity: 'context-1',
       permissionsAllowed: true,
       claimOwned: true,
+      cloudPreparationAuthorized: true,
       remoteContractVersion: 2,
       actorIdentity,
       claimIdentity: 'claim-1'
@@ -257,6 +381,7 @@ describe('useEcommercePosCheckoutGate internals', () => {
     mocks.revalidateInventory.mockResolvedValue({ success: true });
     mocks.persistMetadata.mockResolvedValue(true);
     mocks.shouldUseCloudCashierSale.mockResolvedValue({ useCloud: true, mode: 'cloud' });
+  mocks.assertCashierOperationContextCurrent.mockResolvedValue(true);
 
     const checkout = {
       handleProcessOrder: vi.fn().mockResolvedValue({

@@ -679,7 +679,10 @@ try {
   assert.ok(['DISPATCHING', 'PENDING_RECEIPT'].includes(handoffIntentB.status));
   assert.notEqual(handoffIntentB.projectionStatus, 'APPLIED');
   const bRecovery = await api('recover');
-  assert.deepEqual(bRecovery.results, []);
+  assert.deepEqual(bRecovery.results, [], `Actor B must not recover Actor A's intent: ${JSON.stringify({
+    recovery: bRecovery,
+    cashAuthority: await api('getCashAuthority')
+  })}`);
   const forbiddenAdoption = await api('tryExecuteRefund', {
     saleId: 'browser-handoff-sale', paymentId: JSON.parse(handoffIntentB.idempotencyKey)[2],
     reason: 'QA actor handoff refund', cashSessionId: 'browser-refund-cash-rollover'

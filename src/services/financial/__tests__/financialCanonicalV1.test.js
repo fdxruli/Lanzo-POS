@@ -75,6 +75,17 @@ describe('financial V1 canonical request and hash compatibility', () => {
     expect(first.requestHash).toBe(second.requestHash);
   });
 
+  it('pins the exact legacy cash session and expected version in its adoption request', () => {
+    expect(canonicalFinancialRequestV1('cash.identity_adopt', {
+      cashSessionId: 'legacy-cash',
+      expectedVersion: 7,
+      cash_station_id: 'untrusted-alias-is-ignored'
+    })).toEqual({ cash_session_id: 'legacy-cash', expected_version: '7' });
+    expect(() => canonicalFinancialRequestV1('cash.identity_adopt', {
+      cash_session_id: 'legacy-cash', expected_version: null
+    })).toThrow('CASH_LEGACY_ADOPTION_REQUEST_INVALID');
+  });
+
   it('binds modern restaurant settlement identity and exact version into normal-sale hashes', async () => {
     const request = {
       sale: { id: 'order-1', total: '10.00' },

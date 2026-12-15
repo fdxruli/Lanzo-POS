@@ -38,5 +38,10 @@
     "slug": "ecommerce-router-navigation-preserves-rejected-draft",
     "file": "src/components/ecommerce/__tests__/EcommercePortalSettings.productModalLifecycle.test.jsx",
     "testName": "guards a modified catalog product during React Router navigation, preserving the rejected draft"
+  },
+  {
+    "slug": "checkout-bfcache-recoverable-preserves-cart",
+    "file": "src/pages/__tests__/PublicStoreCheckout.test.jsx",
+    "testName": "closes a recoverable checkout on BFCache recovery without clearing the cart"
   }
 ]

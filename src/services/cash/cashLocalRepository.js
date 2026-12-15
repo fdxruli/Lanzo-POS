@@ -53,6 +53,13 @@ const getCloudRecordStationId = (value) => [
   value?.cashStation?.id
 ].find((candidate) => isCanonicalCashStation(candidate)) || null;
 
+const getCashServerVersion = (value, field) => {
+  const raw = value?.[field];
+  if (raw === null || raw === undefined || raw === '') return 0;
+  const version = Number(raw);
+  return Number.isSafeInteger(version) && version >= 0 ? version : null;
+};
+
 const isCompleteCloudCashSession = (value) => Boolean(
   isRecord(value)
   && hasCloudValue(value.id)
@@ -349,6 +356,7 @@ export const cashLocalRepository = {
 
   async openCashSession(openingData = {}) {
     await ensureOpen();
+    openingData.actorContext?.assertCurrent?.('cash_register');
     const actorKey = openingData.actorKey || openingData.originActorKey || null;
     if (!actorKey) throw createCashError('CASH_ACTOR_CONTEXT_REQUIRED', 'Se requiere el actor autenticado para abrir caja.');
     const explicitLocalStationKey = openingData.localStationKey
@@ -367,6 +375,7 @@ export const cashLocalRepository = {
         deviceFingerprint: openingData.deviceFingerprint || null,
         deviceId: openingData.deviceId || null
       });
+    openingData.actorContext?.assertCurrent?.('cash_register');
     const station = {
       deviceFingerprint: openingData.deviceFingerprint || identity.deviceFingerprint,
       localStationKey: explicitLocalStationKey || identity.localStationKey,
@@ -381,7 +390,9 @@ export const cashLocalRepository = {
     };
 
     return db.transaction('rw', db.table(STORES.CAJAS), async () => {
+      openingData.actorContext?.assertCurrent?.('cash_register');
       const openSessions = (await db.table(STORES.CAJAS).where('estado').equals('abierta').toArray()).filter(Boolean);
+      openingData.actorContext?.assertCurrent?.('cash_register');
       const stationOpen = openSessions.find((session) => matchesStation(session, {
         localStationKey: station.localStationKey
       })) || null;
@@ -446,6 +457,7 @@ export const cashLocalRepository = {
       };
 
       await db.table(STORES.CAJAS).put(cashSession);
+      openingData.actorContext?.assertCurrent?.('cash_register');
       return cashSession;
     });
   },
@@ -521,7 +533,9 @@ export const cashLocalRepository = {
       const now = nowIso();
       cashSession.monto_inicial = Money.toExactString(amountSafe);
       cashSession.updatedAt = now;
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       await db.table(STORES.CAJAS).put(cashSession);
+      if (actorContext) assertCashActorContextCurrent(actorContext);
 
       const movement = {
         id: generateID('mov'),
@@ -549,7 +563,9 @@ export const cashLocalRepository = {
         }
       };
 
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       await db.table(STORES.MOVIMIENTOS_CAJA).put(movement);
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       return { success: true, cashSession, movement };
     });
   },
@@ -606,6 +622,7 @@ export const cashLocalRepository = {
 
       const closedAt = nowIso();
       const sessionTotals = await loadCashSessionTotals(db, cashSession, closedAt);
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       const { ventasContado, abonosFiado } = sessionTotals;
       const totalSalesCashSafe = Money.add(ventasContado, abonosFiado);
       const expectedSafe = Money.init(resolveCashSessionAmounts(cashSession, sessionTotals).totalTeorico);
@@ -631,7 +648,9 @@ export const cashLocalRepository = {
         }
       };
 
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       await db.table(STORES.CAJAS).put(closed);
+      if (actorContext) assertCashActorContextCurrent(actorContext);
       return {
         success: true,
         cashSession: closed,
@@ -692,6 +711,117 @@ export const cashLocalRepository = {
       await db.table(STORES.MOVIMIENTOS_CAJA).put(local);
       actorHandle?.assertCurrent?.();
       return local;
+    });
+  },
+
+  async applyCloudCashFinancialProjection({ cashSession = null, movement = null } = {}, { actorHandle = null } = {}) {
+    if (!isCompleteCloudCashSession(cashSession) || !isCompleteCloudCashMovement(movement)) {
+      if (!isCompleteCloudCashSession(cashSession)) localCashProjectionDiagnostics.invalidCashSessionRecords += 1;
+      if (!isCompleteCloudCashMovement(movement)) localCashProjectionDiagnostics.invalidCashMovementRecords += 1;
+      return { cashSession: null, movement: null };
+    }
+
+    const movementSessionId = movement.cash_session_id || movement.cashSessionId;
+    const sessionActorKey = getCloudRecordActorKey(cashSession);
+    const movementActorKey = getCloudRecordActorKey(movement);
+    const sessionStationId = getCloudRecordStationId(cashSession);
+    const movementStationId = getCloudRecordStationId(movement);
+    if (movementSessionId !== cashSession.id
+      || sessionActorKey !== movementActorKey
+      || !areCashStationsEquivalent(sessionStationId, movementStationId)) {
+      throw createCashError(
+        'CASH_CLOUD_PROJECTION_IDENTITY_MISMATCH',
+        'La sesión y el movimiento confirmados no comparten identidad financiera.'
+      );
+    }
+
+    await ensureOpen();
+    return db.transaction('rw', [STORES.CAJAS, STORES.MOVIMIENTOS_CAJA], async () => {
+      actorHandle?.assertCurrent?.();
+      const existingSession = await db.table(STORES.CAJAS).get(cashSession.id);
+      const existingMovement = await db.table(STORES.MOVIMIENTOS_CAJA).get(movement.id);
+      actorHandle?.assertCurrent?.();
+
+      if (isProtectedLocalCashRow(existingSession) || isProtectedLocalCashRow(existingMovement)) {
+        return { cashSession: null, movement: null, protectedLocalProjection: true };
+      }
+
+      const assertExistingCloudIdentity = (existing, cloudRecord, kind) => {
+        if (!existing || existing.cloudCash !== true) return;
+
+        const existingActorKey = getCloudRecordActorKey(existing);
+        const existingStationId = getCloudRecordStationId(existing);
+        const existingSessionId = kind === 'movement'
+          ? (existing.cash_session_id || existing.cashSessionId || existing.caja_id || null)
+          : existing.id;
+        const incomingSessionId = kind === 'movement'
+          ? (cloudRecord.cash_session_id || cloudRecord.cashSessionId || null)
+          : cloudRecord.id;
+        if (String(existing.id) !== String(cloudRecord.id)
+          || String(existingSessionId) !== String(incomingSessionId)
+          || existingActorKey !== getCloudRecordActorKey(cloudRecord)
+          || !areCashStationsEquivalent(existingStationId, getCloudRecordStationId(cloudRecord))) {
+          throw createCashError(
+            'CASH_CLOUD_PROJECTION_IDENTITY_MISMATCH',
+            `La ${kind === 'session' ? 'sesión' : 'movimiento'} local de Cloud no coincide con el recibo confirmado.`,
+            { projectionKind: kind, recordId: cloudRecord.id }
+          );
+        }
+      };
+
+      assertExistingCloudIdentity(existingSession, cashSession, 'session');
+      assertExistingCloudIdentity(existingMovement, movement, 'movement');
+
+      const incomingSessionVersion = getCashServerVersion(cashSession, 'server_version');
+      const incomingMovementVersion = getCashServerVersion(movement, 'server_version');
+      const existingSessionVersion = existingSession?.cloudCash === true
+        ? getCashServerVersion(existingSession, 'serverVersion')
+        : null;
+      const existingMovementVersion = existingMovement?.cloudCash === true
+        ? getCashServerVersion(existingMovement, 'serverVersion')
+        : null;
+      if (incomingSessionVersion === null || incomingMovementVersion === null
+        || (existingSession?.cloudCash === true && existingSessionVersion === null)
+        || (existingMovement?.cloudCash === true && existingMovementVersion === null)) {
+        throw createCashError(
+          'CASH_CLOUD_PROJECTION_VERSION_INVALID',
+          'La proyección confirmada contiene una versión financiera no válida.'
+        );
+      }
+
+      // Reconcile each Cloud row independently. An already projected later
+      // version remains authoritative for that identity, while its sibling
+      // row can still be applied from this confirmed receipt.
+      const preserveSession = existingSession?.cloudCash === true
+        && existingSessionVersion >= incomingSessionVersion;
+      const preserveMovement = existingMovement?.cloudCash === true
+        && existingMovementVersion >= incomingMovementVersion;
+      const localSession = preserveSession
+        ? existingSession
+        : cloudCashSessionToLocal(cashSession, existingSession);
+      const localMovement = preserveMovement
+        ? existingMovement
+        : cloudCashMovementToLocal(movement, existingMovement);
+      if (!localSession || !localMovement) return { cashSession: null, movement: null };
+
+      if (!preserveSession) {
+        actorHandle?.assertCurrent?.();
+        await db.table(STORES.CAJAS).put(localSession);
+      }
+      if (!preserveMovement) {
+        actorHandle?.assertCurrent?.();
+        await db.table(STORES.MOVIMIENTOS_CAJA).put(localMovement);
+      }
+      actorHandle?.assertCurrent?.();
+      return {
+        cashSession: localSession,
+        movement: localMovement,
+        ...(preserveSession || preserveMovement ? {
+          staleProjection: (preserveSession && existingSessionVersion > incomingSessionVersion)
+            || (preserveMovement && existingMovementVersion > incomingMovementVersion),
+          reconciledByRecord: true
+        } : {})
+      };
     });
   },
 

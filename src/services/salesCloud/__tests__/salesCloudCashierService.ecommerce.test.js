@@ -16,7 +16,8 @@ const mocks = vi.hoisted(() => ({
   pullCatalogChanges: vi.fn(),
   recoveryTrace: [],
   cloudCashierEnabled: true,
-  actorHandle: { assertCurrent: vi.fn() },
+  licenseDetails: null,
+  actorHandle: { actorKey: 'admin:actor-a', assertCurrent: vi.fn() },
   lookupRestaurant: vi.fn()
 }));
 vi.mock('../../restaurant/restaurantOrdersRepository', () => ({ restaurantOrdersRepository: {
@@ -30,12 +31,21 @@ vi.mock('../../supabase', () => ({
 
 vi.mock('../../../store/useAppStore', () => ({
   useAppStore: {
-    getState: () => ({ licenseDetails: { license_key: 'LIC-1' } })
+    getState: () => ({ licenseDetails: mocks.licenseDetails, appStatus: 'ready' })
   }
+}));
+
+vi.mock('../../db/tenantRuntimeRouter', async (importOriginal) => ({
+  ...await importOriginal(),
+  getTenantRuntimeReadiness: () => ({
+    ready: true,
+    runtime: { opaqueId: 'tenant-1', databaseName: 'tenant-1', generation: 1 }
+  })
 }));
 
 vi.mock('../../sync/syncConstants', () => ({
   getLicenseKeyFromDetails: vi.fn((details) => details?.license_key || null),
+  getPlanFeaturesFromLicenseDetails: vi.fn((details) => details?.features || {}),
   isCloudSalesCashierEnabled: vi.fn(() => mocks.cloudCashierEnabled),
   isCloudSalesCreditEnabled: vi.fn(() => true),
   isCloudSalesInventoryEnabled: vi.fn(() => true),
@@ -114,7 +124,13 @@ vi.mock('../../cash/cashRepository', () => ({
   cashRepository: {
     getCurrentCashSession: vi.fn(async () => ({
       success: true,
-      cashSession: { id: 'cash-session-1', estado: 'abierta' }
+      cashStationId: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
+      cashSession: {
+        id: 'cash-session-1',
+        estado: 'abierta',
+        actor_key: 'admin:actor-a',
+        cash_station_id: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000'
+      }
     }))
   }
 }));
@@ -155,6 +171,14 @@ beforeEach(() => {
   vi.stubEnv('VITE_ENABLE_CLOUD_CASHIER_SALES', 'true');
   mocks.recoveryTrace.splice(0);
   mocks.cloudCashierEnabled = true;
+  mocks.licenseDetails = {
+    license_key: 'LIC-1', valid: true, plan_code: 'pro_monthly',
+    features: {
+      cloud_pos_sync: true, cloud_sales_sync_base: true, cloud_cash_sync: true,
+      cloud_sales_cashier: true, cloud_customer_credit_sync: true,
+      cloud_sales_credit: true, cloud_products_sync: true, cloud_sales_inventory: true
+    }
+  };
   mocks.saveCloudCommittedSaleSnapshot.mockResolvedValue({ id: 'sale-1', status: 'closed' });
   mocks.applyCloudSalesPayload.mockResolvedValue({ success: true });
   mocks.markProjectionApplied.mockResolvedValue(undefined);
@@ -300,6 +324,8 @@ describe('salesCloudCashierService ecommerce idempotency', () => {
       parentOrderId: 'parent-1',
       parentExpectedVersion: exactVersion,
       splitGroupId: 'split-1',
+      cashSessionId: 'cash-session-1',
+      cashStationId: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
       childDefinitions,
       total: '60'
     });
@@ -327,6 +353,8 @@ describe('salesCloudCashierService ecommerce idempotency', () => {
       parentOrderId: 'parent-1',
       parentExpectedVersion: '2026-09-28T16:05:05.123456Z',
       splitGroupId: 'split-1',
+      cashSessionId: 'cash-session-1',
+      cashStationId: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
       childDefinitions,
       total: '60'
     })).rejects.toThrow('La mesa recibió cambios desde que la abriste. Actualízala y vuelve a intentar el cobro.');
@@ -336,13 +364,54 @@ describe('salesCloudCashierService ecommerce idempotency', () => {
 
   it('routes Local/Free feature-disabled licenses to the local checkout path', async () => {
     mocks.cloudCashierEnabled = false;
+    mocks.licenseDetails = {
+      license_key: 'LIC-1', valid: true, plan_code: 'free_trial',
+      features: {
+        cloud_pos_sync: false,
+        cloud_sales_cashier: false,
+        cloud_sales_credit: false,
+        cloud_cash_sync: false
+      }
+    };
 
     await expect(salesCloudCashierService.shouldUseCloudCashierSale({
       paymentData: { paymentMethod: 'cash' },
       cart: [{ id: 'product-1', quantity: 1 }]
-    })).resolves.toEqual({
+    })).resolves.toMatchObject({
       useCloud: false,
-      reason: 'feature_disabled'
+      authority: 'local',
+      reason: 'local_authority_confirmed'
+    });
+  });
+
+  it('blocks a license without explicit Local or Cloud financial authority', async () => {
+    mocks.cloudCashierEnabled = false;
+    mocks.licenseDetails = {
+      license_key: 'LIC-1', valid: true, plan_code: 'pro_monthly',
+      features: { cloud_pos_sync: true, cloud_cash_sync: true }
+    };
+
+    await expect(salesCloudCashierService.shouldUseCloudCashierSale({
+      paymentData: { paymentMethod: 'cash' },
+      cart: [{ id: 'product-1', quantity: 1 }]
+    })).resolves.toMatchObject({
+      useCloud: false,
+      authority: 'unavailable',
+      blocked: true
+    });
+  });
+
+  it('keeps Cloud authority blocked when the Cloud cashier implementation flag is off', async () => {
+    vi.stubEnv('VITE_ENABLE_CLOUD_CASHIER_SALES', 'false');
+
+    await expect(salesCloudCashierService.shouldUseCloudCashierSale({
+      paymentData: { paymentMethod: 'cash' },
+      cart: [{ id: 'product-1', quantity: 1 }]
+    })).resolves.toMatchObject({
+      useCloud: false,
+      authority: 'cloud',
+      blocked: true,
+      reason: 'experimental_flag_disabled'
     });
   });
 

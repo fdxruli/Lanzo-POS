@@ -10,19 +10,47 @@ vi.mock('../../db/dexie', async () => {
   return { db, STORES };
 });
 vi.mock('../../../store/useSalesStore', () => ({ useSalesStore: { getState: () => ({ loadRecentSales: async () => {} }) } }));
+const splitAuthorityRuntime = vi.hoisted(() => ({
+  dataAuthority: 'local',
+  routeDecision: null
+}));
 vi.mock('../../salesCloud/salesCloudCashierService', () => ({ salesCloudCashierService: {
-  shouldUseCloudCashierSale: async () => ({ useCloud: false }) } }));
+  shouldUseCloudCashierSale: async ({ expectedAuthoritySnapshot } = {}) => ({
+    useCloud: false,
+    authority: 'local',
+    authoritySnapshot: expectedAuthoritySnapshot || { dataAuthority: splitAuthorityRuntime.dataAuthority }
+  }),
+  captureCashierAuthoritySnapshot: vi.fn(() => ({ dataAuthority: splitAuthorityRuntime.dataAuthority })),
+  assertCashierAuthoritySnapshotCurrent: vi.fn(({ snapshot, actorContext } = {}) => {
+    actorContext?.assertCurrent?.('pos');
+    if (snapshot && snapshot.dataAuthority !== splitAuthorityRuntime.dataAuthority) {
+      throw Object.assign(new Error('CHECKOUT_AUTHORITY_CONTEXT_STALE'), { code: 'CHECKOUT_AUTHORITY_CONTEXT_STALE' });
+    }
+    return true;
+  }),
+  resolveCloudSplitTableSaleRoute: vi.fn(async ({ authoritySnapshot } = {}) => splitAuthorityRuntime.routeDecision || ({
+    allowed: authoritySnapshot?.dataAuthority === 'local' || authoritySnapshot?.dataAuthority === 'cloud',
+    route: authoritySnapshot?.dataAuthority || 'unavailable',
+    authority: authoritySnapshot?.dataAuthority || 'unavailable'
+  })),
+  processCloudSplitTableSale: vi.fn(async () => ({ success: true, childSales: [] }))
+} }));
 vi.mock('../../salesCloud/salesCloudShadowService', () => ({ salesCloudShadowService: { syncSaleShadowAfterLocalCommit: async () => {} } }));
+vi.mock('../../sales/postSaleEffects', () => ({
+  runPostSaleEffects: async () => undefined,
+  runPostSaleEffectsForCloudCommittedSale: async () => undefined
+}));
 
 import { db, STORES } from '../../db/dexie';
-import { executeSaleTransactionSafe } from '../../db/index';
+import { executeSaleTransactionSafe, executeSplitOpenTableOrderTransactionSafe } from '../../db/index';
 import { useAppStore } from '../../../store/useAppStore';
 import { processSaleCore } from '../processSaleCore';
+import { splitOpenTableOrderCore } from '../splitOrderService';
 import { actorRuntimeController, createActorRuntimeController } from '../../auth/actorRuntimeController';
 import { runCheckoutActorOperation } from '../../auth/actorOperationalHandoff';
 import { calculatePricingDetails } from '../../pricingLogic';
 
-let authority, handle, revoked;
+let authority, handle, revoked, originalAppState;
 const product = { id: 'p', name: 'Producto', price: 10, cost: 4, trackStock: true, stock: 10 };
 const params = () => ({ activeOrderId: 'order-a', createdAt: '2026-08-29T12:00:00.000Z', saleTimestamp: '2026-08-30T00:00:00.000Z', order: [{ ...product, quantity: 1 }], total: 10,
   paymentData: { paymentMethod: 'tarjeta', amountPaid: 10 }, features: {}, actorContext: handle,
@@ -40,8 +68,55 @@ const deps = execute => ({ STORES,
 const execute = executeSaleTransactionSafe;
 const run = executeSale => runCheckoutActorOperation({ orderId: 'order-a', recognizeLocalCommit: true,
   operation: () => processSaleCore(params(), deps(executeSale)) });
-afterEach(() => vi.restoreAllMocks());
+const buildSplitParent = () => ({
+  id: 'split-parent-a', status: 'open', orderType: 'table', tableData: 'Mesa 5',
+  timestamp: '2026-08-29T12:00:00.000Z', updatedAt: '2026-08-29T12:00:00.000Z',
+  total: '20', subtotal: '20', discountTotal: '0', currency: 'MXN',
+  items: [{ id: 'p', name: 'Producto', quantity: 2, price: 10, unitPrice: 10,
+    lineId: 'split-line-1', lineTotal: 20, selectedModifiers: [],
+    inventoryReservation: { source: 'table', committedQuantity: 2, committedBatches: [] } }]
+});
+const splitParams = (parent, overrides = {}) => ({
+  parentOrderId: parent.id, orderSnapshot: structuredClone(parent.items), splitIntent: 'by_items',
+  tickets: [
+    { label: 'A', paymentData: { paymentMethod: 'tarjeta', amountPaid: '10', sendReceipt: false }, lines: [{ lineIndex: 0, quantity: 1 }] },
+    { label: 'B', paymentData: { paymentMethod: 'tarjeta', amountPaid: '10', sendReceipt: false }, lines: [{ lineIndex: 0, quantity: 1 }] }
+  ],
+  features: { hasKDS: false }, companyName: 'Test', licenseDetails: useAppStore.getState().licenseDetails,
+  actorContext: handle, ...overrides
+});
+const splitDeps = (executeSplit = executeSplitOpenTableOrderTransactionSafe) => ({
+  loadData: (table, id) => db.table(table).get(id),
+  loadMultipleData: (table, ids) => db.table(table).bulkGet(ids),
+  STORES, executeSplitOpenTableOrderTransactionSafe: executeSplit,
+  useStatsStore: { getState: () => ({ updateStatsForNewSale: async () => {} }) },
+  roundCurrency: value => Math.round(value * 100) / 100,
+  sendReceiptWhatsApp: async () => true,
+  Logger: { time() {}, timeEnd() {}, warn() {}, error() {} },
+  restaurantOrdersRepository: { getRestaurantOrderByLocalOrder: async () => ({ success: true, found: false, order: null }) }
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  if (originalAppState) useAppStore.setState(originalAppState);
+});
 beforeEach(async () => {
+  splitAuthorityRuntime.dataAuthority = 'local';
+  splitAuthorityRuntime.routeDecision = null;
+  originalAppState = useAppStore.getState();
+  useAppStore.setState({
+    appStatus: 'ready',
+    licenseDetails: {
+      license_key: 'local-commit-boundary-license',
+      valid: true,
+      plan_code: 'free_trial',
+      features: {
+        cloud_pos_sync: false,
+        cloud_sales_cashier: false,
+        cloud_sales_credit: false,
+        cloud_cash_sync: false
+      }
+    }
+  });
   await Promise.all(db.tables.map(table => table.clear()));
   await db.table('menu').put(product);
   authority = createActorRuntimeController({ getTenantAuthority: () => ({ opaqueId: 't', databaseName: db.name, generation: 1 }) });
@@ -284,4 +359,54 @@ it('preserves a pending Cloud checkout after the mode switches to Local', async 
   expect((await db.table('sales').get('order-a')).checkoutFinancialIntentId).toBe('cloud-intent-pending');
   expect(await db.table('transaction_log').count()).toBe(0);
   expect((await db.table('menu').get('p')).stock).toBe(10);
+});
+
+it('requires an explicit Local authority and ignores the legacy Cloud flow boolean at the real split transaction', async () => {
+  const parent = buildSplitParent();
+  await db.table('menu').put({ ...product, trackStock: false });
+  await db.table('sales').put(parent);
+
+  const result = await splitOpenTableOrderCore(splitParams(parent, { cloudSpecialFlows: true }), splitDeps());
+
+  expect(result.success, result.message).toBe(true);
+  expect(result).toMatchObject({ parentOrderId: parent.id });
+  expect((await db.table('sales').get(parent.id)).status).toBe('cancelled');
+  expect((await db.table('sales').toArray()).filter(sale => sale.splitParentId === parent.id)).toHaveLength(2);
+  expect(await db.table('transaction_log').count()).toBeGreaterThan(0);
+});
+
+it.each([
+  ['unavailable authority', 'unavailable', { allowed: false, route: 'unavailable', reason: 'authority_unavailable' }],
+  ['Cloud required but disabled', 'cloud', { allowed: false, route: 'cloud', authority: 'cloud', reason: 'cloud_split_offline' }]
+])('does not fall back to a local split for %s', async (_label, dataAuthority, routeDecision) => {
+  const parent = buildSplitParent();
+  await db.table('sales').put(parent);
+  splitAuthorityRuntime.dataAuthority = dataAuthority;
+  splitAuthorityRuntime.routeDecision = routeDecision;
+  const transaction = vi.fn(executeSplitOpenTableOrderTransactionSafe);
+
+  const result = await splitOpenTableOrderCore(splitParams(parent, { cloudSpecialFlows: false }), splitDeps(transaction));
+
+  expect(result.success).toBe(false);
+  expect(transaction).not.toHaveBeenCalled();
+  expect((await db.table('sales').get(parent.id)).status).toBe('open');
+  expect((await db.table('sales').toArray()).filter(sale => sale.splitParentId === parent.id)).toHaveLength(0);
+  expect(await db.table('transaction_log').count()).toBe(0);
+});
+
+it('rolls back split child and parent writes when financial authority changes inside the real transaction', async () => {
+  const parent = buildSplitParent();
+  await db.table('menu').put({ ...product, trackStock: false });
+  await db.table('sales').put(parent);
+  const hook = () => { splitAuthorityRuntime.dataAuthority = 'cloud'; };
+  db.table('sales').hook('updating', hook);
+  try {
+    const result = await splitOpenTableOrderCore(splitParams(parent), splitDeps());
+    expect(result.success).toBe(false);
+    expect((await db.table('sales').get(parent.id)).status).toBe('open');
+    expect((await db.table('sales').toArray()).filter(sale => sale.splitParentId === parent.id)).toHaveLength(0);
+    expect(await db.table('transaction_log').count()).toBe(0);
+  } finally {
+    db.table('sales').hook('updating').unsubscribe(hook);
+  }
 });

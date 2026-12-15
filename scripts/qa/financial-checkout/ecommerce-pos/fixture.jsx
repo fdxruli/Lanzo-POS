@@ -62,6 +62,7 @@ const licenseDetails = {
   device_id: deviceId,
   valid: true,
   status: 'active',
+  plan_code: 'pro_monthly',
   plan: 'pro',
   device_role: 'admin',
   localExpiry: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
@@ -361,6 +362,7 @@ const boot = async () => {
   };
   bootStage = 'persist_license_and_session_cache';
   useAppStore.setState({
+    appStatus: 'ready',
     enableMultipleOrders: false,
     currentDeviceRole: 'admin',
     currentAdminUser: licenseDetails.admin_user,

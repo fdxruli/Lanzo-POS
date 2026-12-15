@@ -22,7 +22,9 @@ const mocks = vi.hoisted(() => ({
   closeCloudAfterSplit: vi.fn(),
   dbGet: vi.fn(),
   dbUpdate: vi.fn(),
-  canUseCloudSplitTableSale: vi.fn(),
+  captureAuthority: vi.fn(),
+  assertAuthority: vi.fn(),
+  resolveSplitRoute: vi.fn(),
   cashGetCurrentSession: vi.fn(),
   cashRegisterMovement: vi.fn(),
   licenseKey: 'license-key',
@@ -173,7 +175,9 @@ vi.mock('../../../services/restaurant/restaurantOrderCheckoutClose', () => ({
 
 vi.mock('../../../services/salesCloud/salesCloudCashierService', () => ({
   salesCloudCashierService: {
-    canUseCloudSplitTableSale: mocks.canUseCloudSplitTableSale
+    captureCashierAuthoritySnapshot: (...args) => mocks.captureAuthority(...args),
+    assertCashierAuthoritySnapshotCurrent: (...args) => mocks.assertAuthority(...args),
+    resolveCloudSplitTableSaleRoute: (...args) => mocks.resolveSplitRoute(...args)
   }
 }));
 
@@ -221,14 +225,58 @@ const setActiveOrder = (origin) => {
   return order;
 };
 
+const captureFixtureAuthority = (licenseDetails = mocks.appState?.licenseDetails) => {
+  const features = licenseDetails?.features || {};
+  const tenant = mocks.actorHandle.tenant;
+  const planCode = String(licenseDetails?.plan_code || licenseDetails?.plan || '').toLowerCase();
+  const hasIdentity = Boolean(mocks.licenseKey && tenant?.opaqueId && tenant?.databaseName);
+  const effectiveLicense = mocks.appState?.appStatus === 'ready' && licenseDetails?.valid === true;
+  const cloud = effectiveLicense && hasIdentity && mocks.cloudEnabled
+    && features.cloud_sales_cashier === true;
+  const local = effectiveLicense && hasIdentity && planCode === 'free'
+    && ['cloud_sales_cashier', 'cloud_sales_credit', 'cloud_cash_sync']
+      .every((capability) => features[capability] === false);
+  const dataAuthority = cloud ? 'cloud' : local ? 'local' : 'unavailable';
+  const capabilities = Object.freeze(Object.fromEntries(
+    ['cloud_sales_cashier', 'cloud_sales_credit', 'cloud_cash_sync'].map((capability) => [
+      capability,
+      typeof features[capability] === 'boolean' ? features[capability] : null
+    ])
+  ));
+  return Object.freeze({
+    dataAuthority,
+    reason: dataAuthority === 'unavailable' ? 'financial_data_authority_unverified' : null,
+    scope: Object.freeze({
+      licenseKey: mocks.licenseKey || null,
+      planCode: planCode || null,
+      tenant: Object.freeze({
+        opaqueId: tenant?.opaqueId || null,
+        databaseName: tenant?.databaseName || null,
+        generation: tenant?.generation ?? null
+      }),
+      capabilities
+    })
+  });
+};
+
+const sameAuthorityScope = (captured, current) => Boolean(
+  captured && current
+  && captured.dataAuthority === current.dataAuthority
+  && JSON.stringify(captured.scope) === JSON.stringify(current.scope)
+);
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.actorCapture.mockReturnValue(mocks.actorHandle);
   mocks.actorHandle.assertCurrent.mockReturnValue(mocks.actorHandle);
   mocks.appState = {
+    appStatus: 'ready',
     verifySessionIntegrity: vi.fn().mockResolvedValue(true),
     companyProfile: { name: 'Lanzo' },
-    licenseDetails: { valid: true }
+    licenseDetails: {
+      valid: true, license_key: 'license-key', plan: 'pro',
+      features: { cloud_sales_cashier: true, cloud_sales_credit: true, cloud_cash_sync: true }
+    }
   };
   setActiveOrder('ecommerce');
   mocks.cloudStatus.mockResolvedValue({ skipped: true });
@@ -238,28 +286,47 @@ beforeEach(() => {
   mocks.dbUpdate.mockResolvedValue(1);
   mocks.licenseKey = 'license-key';
   mocks.cloudEnabled = true;
-  mocks.canUseCloudSplitTableSale.mockResolvedValue(true);
-  mocks.cashGetCurrentSession.mockResolvedValue({
-    success: true,
-    cashSession: {
-      id: 'cloud-session', estado: 'abierta', actorKey: mocks.actorHandle.actorKey,
-      cashStationId: mocks.licenseKey ? 'cash-station-current' : null,
-      localStationKey: mocks.licenseKey ? null : 'local:device:device-a'
-    },
-    actor: { actorKey: mocks.actorHandle.actorKey },
-    financialStatus: 'OWN_SESSION_OPEN',
-    financialState: {
-      status: 'OWN_SESSION_OPEN', stateKnown: true,
-      cashSession: {
-        id: 'cloud-session', estado: 'abierta', actorKey: mocks.actorHandle.actorKey,
-        cashStationId: mocks.licenseKey ? 'cash-station-current' : null,
-        localStationKey: mocks.licenseKey ? null : 'local:device:device-a'
-      }
-    },
-    cashStationId: mocks.licenseKey ? 'cash-station-current' : null,
-    localStationKey: mocks.licenseKey ? null : 'local:device:device-a',
-    readOnly: false,
-    stateKnown: true
+  mocks.captureAuthority.mockImplementation(({ licenseDetails } = {}) => captureFixtureAuthority(licenseDetails));
+  mocks.assertAuthority.mockImplementation(({ snapshot, actorContext } = {}) => {
+    actorContext?.assertCurrent?.('pos');
+    const current = captureFixtureAuthority();
+    if (!sameAuthorityScope(snapshot, current) || current.dataAuthority === 'unavailable') {
+      throw Object.assign(new Error('La autoridad financiera de fixture no está acreditada.'), {
+        code: 'CHECKOUT_AUTHORITY_CONTEXT_STALE'
+      });
+    }
+    return true;
+  });
+  mocks.resolveSplitRoute.mockImplementation(async ({ tickets = [], authoritySnapshot, actorContext } = {}) => {
+    actorContext?.assertCurrent?.('pos');
+    mocks.assertAuthority({ snapshot: authoritySnapshot, actorContext });
+    if (authoritySnapshot.dataAuthority === 'local') {
+      return { allowed: true, route: 'local', authority: 'local', authoritySnapshot };
+    }
+    const usesCredit = tickets.some((ticket) => ['fiado', 'credit'].includes(
+      String(ticket?.paymentData?.paymentMethod || ticket?.paymentData?.method || '').toLowerCase()
+    ));
+    if (usesCredit && mocks.appState.licenseDetails.features?.cloud_sales_credit !== true) {
+      return { allowed: false, route: 'cloud', authority: 'cloud', reason: 'cloud_credit_disabled', authoritySnapshot };
+    }
+    return { allowed: true, route: 'cloud', authority: 'cloud', authoritySnapshot };
+  });
+  mocks.cashGetCurrentSession.mockImplementation(async () => {
+    const cloud = mocks.cloudEnabled;
+    const cashSession = {
+      id: cloud ? 'cloud-session' : 'local-session', estado: 'abierta', actorKey: mocks.actorHandle.actorKey,
+      cashStationId: cloud ? 'cash-station-current' : null,
+      localStationKey: cloud ? null : 'local:device:device-a'
+    };
+    return {
+      success: true, cashSession,
+      actor: { actorKey: mocks.actorHandle.actorKey },
+      financialStatus: 'OWN_SESSION_OPEN',
+      financialState: { status: 'OWN_SESSION_OPEN', stateKnown: true, cashSession },
+      cashStationId: cashSession.cashStationId,
+      localStationKey: cashSession.localStationKey,
+      readOnly: false, stateKnown: true
+    };
   });
 });
 
@@ -377,8 +444,15 @@ describe('useTableManagement ecommerce guard', () => {
     { label: 'split mixto efectivo/fiado', cloud: true, methods: ['efectivo', 'fiado'] }
   ])('ensures one session for $label when caja is closed', async ({ cloud, methods }) => {
     setActiveOrder(undefined);
-    mocks.licenseKey = cloud ? 'license-key' : null;
     mocks.cloudEnabled = cloud;
+    mocks.licenseKey = cloud ? 'license-key' : 'free-license-key';
+    mocks.appState.licenseDetails = cloud
+      ? { valid: true, license_key: mocks.licenseKey, plan: 'pro', features: {
+        cloud_sales_cashier: true, cloud_sales_credit: true, cloud_cash_sync: true
+      } }
+      : { valid: true, license_key: mocks.licenseKey, plan: 'free', features: {
+        cloud_sales_cashier: false, cloud_sales_credit: false, cloud_cash_sync: false
+      } };
     const deps = {
       ...makeDeps(),
       cajaActual: { estado: 'cerrada' },
@@ -402,15 +476,16 @@ describe('useTableManagement ecommerce guard', () => {
     expect(deps.asegurarCajaAbierta).toHaveBeenCalledTimes(1);
     expect(mocks.cashRegisterMovement).not.toHaveBeenCalled();
     expect(mocks.splitOpenTableOrder).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveSplitRoute).toHaveBeenCalledTimes(1);
     if (cloud) {
-      expect(mocks.canUseCloudSplitTableSale).toHaveBeenCalledTimes(1);
       expect(mocks.cashGetCurrentSession).toHaveBeenCalledTimes(1);
       expect(mocks.splitOpenTableOrder.mock.calls[0][0]).toMatchObject({
         cloudSpecialFlows: true,
         cashSessionId: 'cloud-session'
       });
     } else {
-      expect(mocks.canUseCloudSplitTableSale).not.toHaveBeenCalled();
+      expect(mocks.cashGetCurrentSession).toHaveBeenCalledTimes(2);
+      expect(mocks.splitOpenTableOrder.mock.calls[0][0]).toMatchObject({ cloudSpecialFlows: false });
     }
   });
 

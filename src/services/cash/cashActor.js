@@ -3,6 +3,10 @@ import {
   getLicenseKeyFromDetails,
   isCloudCashSyncEnabled
 } from '../sync/syncConstants';
+import {
+  FINANCIAL_DATA_AUTHORITY,
+  resolveFinancialDataAuthority
+} from '../auth/financialDataAuthority';
 
 export const CASH_CLOUD_OFFLINE_MESSAGE = 'Caja cloud requiere conexión para proteger el dinero y evitar descuadres. Revisa tu conexión e intenta de nuevo.';
 
@@ -44,7 +48,14 @@ export const getCashMode = () => {
   const state = useAppStore.getState();
   const licenseDetails = state?.licenseDetails || null;
   const licenseKey = getLicenseKeyFromDetails(licenseDetails);
-  const cloudEnabled = Boolean(licenseKey && isCloudCashSyncEnabled(licenseDetails));
+  const authoritySnapshot = resolveFinancialDataAuthority({
+    state,
+    cloudEligible: Boolean(licenseKey && isCloudCashSyncEnabled(licenseDetails)),
+    localDisabledCapabilities: ['cloud_sales_cashier', 'cloud_sales_credit', 'cloud_cash_sync'],
+    capabilityNames: ['cloud_pos_sync', 'cloud_sales_sync_base', 'cloud_sales_cashier', 'cloud_sales_credit', 'cloud_cash_sync']
+  });
+  const authority = authoritySnapshot.dataAuthority;
+  const cloudEnabled = authority === FINANCIAL_DATA_AUTHORITY.CLOUD;
   const online = isBrowserOnline();
   const actor = getCashActorFromState(state);
 
@@ -52,10 +63,14 @@ export const getCashMode = () => {
     appStatus: state?.appStatus,
     licenseDetails,
     licenseKey,
+    authority,
+    authorityReason: authoritySnapshot.reason,
+    authoritySnapshot,
     cloudEnabled,
     online,
-    readOnly: cloudEnabled && !online,
-    stateKnown: !cloudEnabled,
+    readOnly: authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE || (cloudEnabled && !online),
+    stateKnown: authority === FINANCIAL_DATA_AUTHORITY.LOCAL,
+    financialStateKnown: false,
     networkUnavailable: cloudEnabled && !online,
     actor
   };

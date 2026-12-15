@@ -4,6 +4,7 @@ import { normalizeStock } from '../db/utils';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { SALE_STATUS } from './financialStats';
 import { assertSaleAuthority } from './processSaleCore';
+import { FINANCIAL_DATA_AUTHORITY } from '../auth/financialDataAuthority';
 import { buildProcessedItemsAndDeductions } from './inventoryFlow';
 import { runPostSaleEffects, runPostSaleEffectsForCloudCommittedSale } from './postSaleEffects';
 import { salesCloudShadowService } from '../salesCloud/salesCloudShadowService';
@@ -666,6 +667,7 @@ export const splitOpenTableOrderCore = async ({
     cashSessionId = null,
     cashStationId = null,
     localStationKey = null,
+    authoritySnapshot = null,
     actorContext = null
 } = {}, {
     loadData,
@@ -703,9 +705,80 @@ export const splitOpenTableOrderCore = async ({
             throw new Error('Se requiere la orden padre para dividir.');
         }
 
+        let capturedAuthority = authoritySnapshot;
+        try {
+            capturedAuthority = capturedAuthority
+                || salesCloudCashierService.captureCashierAuthoritySnapshot({ licenseDetails });
+            salesCloudCashierService.assertCashierAuthoritySnapshotCurrent({
+                snapshot: capturedAuthority,
+                actorContext
+            });
+        } catch (authorityError) {
+            return {
+                success: false,
+                code: authorityError?.code || 'SPLIT_FINANCIAL_AUTHORITY_UNAVAILABLE',
+                errorType: authorityError?.code || 'SPLIT_FINANCIAL_AUTHORITY_UNAVAILABLE',
+                authority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+                message: 'No se pudo acreditar la autoridad financiera de la división. No se realizaron escrituras.'
+            };
+        }
+        if (capturedAuthority?.dataAuthority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
+            return {
+                success: false,
+                code: 'SPLIT_FINANCIAL_AUTHORITY_UNAVAILABLE',
+                errorType: 'SPLIT_FINANCIAL_AUTHORITY_UNAVAILABLE',
+                authority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+                message: 'No se pudo acreditar la autoridad financiera de la división. No se realizaron escrituras.'
+            };
+        }
+
+        let routeDecision;
+        try {
+            routeDecision = await salesCloudCashierService.resolveCloudSplitTableSaleRoute({
+                tickets,
+                authoritySnapshot: capturedAuthority,
+                actorContext
+            });
+            salesCloudCashierService.assertCashierAuthoritySnapshotCurrent({
+                snapshot: capturedAuthority,
+                actorContext
+            });
+        } catch (routeError) {
+            return {
+                success: false,
+                code: routeError?.code || 'SPLIT_FINANCIAL_AUTHORITY_CONTEXT_STALE',
+                errorType: routeError?.code || 'SPLIT_FINANCIAL_AUTHORITY_CONTEXT_STALE',
+                authority: capturedAuthority.dataAuthority,
+                message: 'La autoridad financiera cambió durante la verificación. No se realizaron escrituras.'
+            };
+        }
+        if (!routeDecision?.allowed) {
+            return {
+                success: false,
+                code: routeDecision?.reason || 'SPLIT_FINANCIAL_ROUTE_UNAVAILABLE',
+                errorType: routeDecision?.reason || 'SPLIT_FINANCIAL_ROUTE_UNAVAILABLE',
+                authority: routeDecision?.authority || capturedAuthority.dataAuthority,
+                message: capturedAuthority.dataAuthority === FINANCIAL_DATA_AUTHORITY.CLOUD
+                    ? 'La división requiere Cloud y no puede completarse con la configuración o conexión actual. No se cobró localmente.'
+                    : 'No se pudo acreditar una ruta financiera permitida para la división. No se realizaron escrituras.'
+            };
+        }
+        const splitAuthority = capturedAuthority.dataAuthority;
+        const cloudSplitRequired = routeDecision.route === FINANCIAL_DATA_AUTHORITY.CLOUD;
+        if ((splitAuthority === FINANCIAL_DATA_AUTHORITY.CLOUD && !cloudSplitRequired)
+            || (splitAuthority === FINANCIAL_DATA_AUTHORITY.LOCAL && cloudSplitRequired)) {
+            return {
+                success: false,
+                code: 'SPLIT_FINANCIAL_ROUTE_AUTHORITY_MISMATCH',
+                errorType: 'SPLIT_FINANCIAL_ROUTE_AUTHORITY_MISMATCH',
+                authority: splitAuthority,
+                message: 'La ruta de división no coincide con la autoridad financiera vigente. No se realizaron escrituras.'
+            };
+        }
+
         const parentSale = await loadData(STORES.SALES, parentOrderId);
         if (isRestaurantCloudTableTerminal(parentSale)) return restaurantCloudTableTerminalBlockedResult(parentSale);
-        if (isRestaurantCloudTableSettlementRequired(parentSale) && !cloudSpecialFlows) {
+        if (isRestaurantCloudTableSettlementRequired(parentSale) && !cloudSplitRequired) {
             return {
                 success: false,
                 errorType: 'RESTAURANT_CLOUD_SETTLEMENT_REQUIRED',
@@ -945,7 +1018,7 @@ export const splitOpenTableOrderCore = async ({
                 ticketFinancials,
                 normalizedPayment,
                 processedItems,
-                financialContext: !cloudSpecialFlows && actorContext ? {
+                financialContext: !cloudSplitRequired && actorContext ? {
                     actorContext,
                     cashSessionId,
                     cashStationId,
@@ -974,11 +1047,11 @@ export const splitOpenTableOrderCore = async ({
         }
 
         const createsNewDebt = childDefinitions.some((child) => Money.init(child.sale.saldoPendiente || 0).gt(0));
-        if (!cloudSpecialFlows && actorContext) {
+        if (!cloudSplitRequired && actorContext) {
             assertSaleAuthority(actorContext, createsNewDebt);
         }
 
-        if (cloudSpecialFlows) {
+        if (cloudSplitRequired) {
             const cloudPreflight = await preflightCloudRestaurantOrderSplit({
                 licenseKey: getLicenseKeyFromDetails(licenseDetails),
                 parentOrderId,
@@ -986,6 +1059,10 @@ export const splitOpenTableOrderCore = async ({
                 repository: restaurantOrdersRepositoryOverride
             });
             if (!cloudPreflight.success) return cloudPreflight;
+            salesCloudCashierService.assertCashierAuthoritySnapshotCurrent({
+                snapshot: capturedAuthority,
+                actorContext
+            });
 
             const cloudResult = await salesCloudCashierService.processCloudSplitTableSale({
                 parentOrderId,
@@ -995,7 +1072,11 @@ export const splitOpenTableOrderCore = async ({
                 childDefinitions,
                 total: centsToMoneyString(totalChildrenCents),
                 licenseDetails,
-                cashSessionId
+                cashSessionId,
+                cashStationId,
+                localStationKey,
+                authoritySnapshot: capturedAuthority,
+                actorContext
             });
 
             if (!cloudResult?.success) return cloudResult;
@@ -1053,10 +1134,22 @@ export const splitOpenTableOrderCore = async ({
                 deductions: child.deductions
             }))
         };
-        const transactionOptions = actorContext ? {
-            assertAuthorized: () => assertSaleAuthority(actorContext, createsNewDebt),
-            subscribeAuthority: actorRuntimeController.subscribe
-        } : undefined;
+        const assertSplitTransactionAuthorized = () => {
+            if (splitAuthority !== FINANCIAL_DATA_AUTHORITY.LOCAL) {
+                throw Object.assign(new Error('SPLIT_LOCAL_AUTHORITY_REQUIRED'), {
+                    code: 'SPLIT_LOCAL_AUTHORITY_REQUIRED'
+                });
+            }
+            salesCloudCashierService.assertCashierAuthoritySnapshotCurrent({
+                snapshot: capturedAuthority,
+                actorContext
+            });
+            if (actorContext) assertSaleAuthority(actorContext, createsNewDebt);
+        };
+        const transactionOptions = {
+            assertAuthorized: assertSplitTransactionAuthorized,
+            ...(actorContext ? { subscribeAuthority: actorRuntimeController.subscribe } : {})
+        };
         const transactionResult = await executeSplitOpenTableOrderTransactionSafe(
             transactionPayload,
             transactionOptions

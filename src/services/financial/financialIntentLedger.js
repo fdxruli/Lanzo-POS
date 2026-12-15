@@ -1086,6 +1086,148 @@ export const createFinancialIntent = async (options) => {
   return Object.freeze(intent);
 };
 
+const CASH_IDENTITY_ADOPTION_OPERATION_TYPE = 'cash.identity_adopt';
+
+const isCashIdentityAdoptionBlocking = (intent) => (
+  intent?.operationType === CASH_IDENTITY_ADOPTION_OPERATION_TYPE
+  && intent.status !== FINANCIAL_INTENT_STATUS.ABORTED
+);
+
+const cashIdentityAdoptionOriginMatches = (intent, handle, cashStationId) => (
+  intent?.originActorKey === handle?.actorKey
+  && intent?.originActorType === handle?.actorType
+  && intent?.originActorId === handle?.actorId
+  && intent?.originTenantOpaqueId === handle?.tenant?.opaqueId
+  && intent?.originTenantDatabaseName === handle?.tenant?.databaseName
+  && normalizeDeviceRef(intent?.originDeviceRef) !== null
+  && normalizeDeviceRef(intent?.originDeviceRef) === normalizeDeviceRef(handle?.deviceRef)
+  && sameNullableIdentity(intent?.cashStationId, cashStationId)
+);
+
+/**
+ * Reserve the existing durable financial-intent row for one legacy cash
+ * adoption. The transaction makes two clicks converge on the same intent and
+ * keeps the exact idempotency key, request version, and origin for reload
+ * recovery. A matching session owned by another authority is returned only as
+ * a generic block; its receipt and idempotency key are never exposed.
+ */
+export const reserveCashIdentityAdoptionIntent = async ({
+  cashSessionId,
+  expectedVersion = null,
+  cashStationId,
+  actorHandle = null
+} = {}) => {
+  const handle = actorHandle || actorRuntimeController.capture('cash_register');
+  handle.assertCurrent('cash_register');
+  const normalizedCashSessionId = String(cashSessionId ?? '').trim() || null;
+  const normalizedCashStationId = String(cashStationId ?? '').trim() || null;
+  const expectedVersionNumber = Number(expectedVersion);
+  const normalizedExpectedVersion = expectedVersion === null || expectedVersion === undefined
+    ? null
+    : (Number.isSafeInteger(expectedVersionNumber) && expectedVersionNumber >= 1
+      ? String(expectedVersionNumber)
+      : null);
+  if (!normalizedCashSessionId || !normalizedCashStationId
+    || (expectedVersion !== null && expectedVersion !== undefined && !normalizedExpectedVersion)) {
+    throw new Error('CASH_LEGACY_ADOPTION_REQUEST_INVALID');
+  }
+  if (!normalizeDeviceRef(handle.deviceRef)) throw new Error('FINANCIAL_ORIGIN_DEVICE_REQUIRED');
+  if (!handle.tenant?.opaqueId || !handle.tenant?.databaseName) throw new Error('FINANCIAL_ORIGIN_TENANT_REQUIRED');
+
+  const table = db.table(STORES.FINANCIAL_INTENTS);
+  const request = normalizedExpectedVersion === null
+    ? null
+    : { cash_session_id: normalizedCashSessionId, expected_version: normalizedExpectedVersion };
+  let candidate = null;
+  if (request) {
+    assertNoSecretPayload(request);
+    const { canonicalRequest, requestHash } = await financialRequestHashV1({
+      operationType: CASH_IDENTITY_ADOPTION_OPERATION_TYPE,
+      request,
+      actorKey: handle.actorKey,
+      cashSessionId: normalizedCashSessionId,
+      cashStationId: normalizedCashStationId
+    });
+    candidate = initialIntent({
+      operationType: CASH_IDENTITY_ADOPTION_OPERATION_TYPE,
+      request,
+      idempotencyKey: secureKey(),
+      requestHash,
+      canonicalRequest,
+      handle,
+      cashSessionId: normalizedCashSessionId,
+      cashStationId: normalizedCashStationId,
+      projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING
+    });
+  }
+
+  let reservation = null;
+  await db.transaction('rw', table, async () => {
+    handle.assertCurrent('cash_register');
+    const rows = await table.where('operationType').equals(CASH_IDENTITY_ADOPTION_OPERATION_TYPE).toArray();
+    const scopedRows = rows.filter((row) => (
+      row.cashSessionId === normalizedCashSessionId
+      && row.originTenantOpaqueId === handle.tenant.opaqueId
+      && row.originTenantDatabaseName === handle.tenant.databaseName
+      && isCashIdentityAdoptionBlocking(row)
+    )).sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)));
+
+    if (scopedRows.length > 1) {
+      reservation = { blocked: true, code: 'CASH_LEGACY_ADOPTION_RECOVERY_AMBIGUOUS' };
+      return;
+    }
+    if (scopedRows.length === 1) {
+      const existing = scopedRows[0];
+      if (!cashIdentityAdoptionOriginMatches(existing, handle, normalizedCashStationId)) {
+        reservation = { blocked: true, code: 'CASH_LEGACY_ADOPTION_RECOVERY_AUTHORITY_MISMATCH' };
+        return;
+      }
+      reservation = { intent: existing, reused: true };
+      return;
+    }
+    if (!candidate) {
+      reservation = { blocked: true, code: 'CASH_LEGACY_ADOPTION_RECOVERY_NOT_FOUND' };
+      return;
+    }
+    handle.assertCurrent('cash_register');
+    await table.add(candidate);
+    reservation = { intent: candidate, reused: false };
+  });
+  handle.assertCurrent('cash_register');
+  return reservation;
+};
+
+/** Return only safe pending-state metadata for Caja's recovery affordance. */
+export const listCashIdentityAdoptionRecoveries = async ({
+  cashStationId = null,
+  actorHandle = null
+} = {}) => {
+  const handle = actorHandle || actorRuntimeController.capture('cash_register');
+  handle.assertCurrent('cash_register');
+  if (!handle.tenant?.opaqueId || !handle.tenant?.databaseName) return [];
+  const rows = await db.table(STORES.FINANCIAL_INTENTS)
+    .where('operationType').equals(CASH_IDENTITY_ADOPTION_OPERATION_TYPE).toArray();
+  handle.assertCurrent('cash_register');
+  const scopedRows = rows.filter((row) => (
+    row.originTenantOpaqueId === handle.tenant.opaqueId
+    && row.originTenantDatabaseName === handle.tenant.databaseName
+    && isCashIdentityAdoptionBlocking(row)
+    && !(row.status === FINANCIAL_INTENT_STATUS.COMPLETED
+      && [FINANCIAL_PROJECTION_STATUS.APPLIED, FINANCIAL_PROJECTION_STATUS.NOT_REQUIRED].includes(row.projectionStatus))
+  ));
+  const counts = new Map();
+  scopedRows.forEach((row) => counts.set(row.cashSessionId, (counts.get(row.cashSessionId) || 0) + 1));
+  return scopedRows.map((row) => {
+    const canRecover = counts.get(row.cashSessionId) === 1
+      && cashIdentityAdoptionOriginMatches(row, handle, cashStationId);
+    return {
+      cashSessionId: row.cashSessionId,
+      canRecover,
+      projectionPending: canRecover && row.status === FINANCIAL_INTENT_STATUS.COMPLETED
+    };
+  });
+};
+
 const CUSTOMER_PAYMENT_OPERATION_TYPE = 'customer.payment';
 const CUSTOMER_PAYMENT_UNRESOLVED_STATUSES = Object.freeze([
   FINANCIAL_INTENT_STATUS.PREPARED,
@@ -1409,6 +1551,7 @@ const executeNewFinancialIntentInternal = async (options, cloudCheckout = false)
         cloudAuthority,
         resolveAmbiguousReceipt: true,
         project: options?.project,
+        beforeFinancialDispatch: options?.beforeFinancialDispatch,
         timeouts: options?.timeouts,
         executionScope: options?.executionScope
       }))
@@ -1575,6 +1718,7 @@ const executeDurableFinancialIntentForRecovery = async ({
   cloudAuthority = null,
   resolveAmbiguousReceipt = false,
   project = null,
+  beforeFinancialDispatch = null,
   timeouts = null,
   executionScope = null
 }) => {
@@ -1660,7 +1804,8 @@ const executeDurableFinancialIntentForRecovery = async ({
             expectedCustomerId: payment.customer_id,
             expectedIdempotencyKey: durableIntent.idempotencyKey,
             actorHandle: handle,
-            beforeFinancialDispatch: () => {
+            beforeFinancialDispatch: async () => {
+              await beforeFinancialDispatch?.({ intent: durableIntent });
               handle.assertCurrent('customer_payments');
               sent = true;
             }
@@ -1671,7 +1816,11 @@ const executeDurableFinancialIntentForRecovery = async ({
             client: supabaseClient, authArgs: auth,
             orderId: cloudAuthority.remoteOrderId, generation: cloudAuthority.generation,
             intent: durableIntent, actorHandle: handle,
-            beforeFinancialDispatch: () => { handle.assertCurrent('pos'); sent = true; },
+            beforeFinancialDispatch: async () => {
+              await beforeFinancialDispatch?.({ intent: durableIntent });
+              handle.assertCurrent('pos');
+              sent = true;
+            },
             onValidatedFinancialResponse: response => { if (response?.success === true) validatedResponse = response; }
           });
         }
@@ -1689,11 +1838,15 @@ const executeDurableFinancialIntentForRecovery = async ({
           expectedIdempotencyKey: durableIntent.idempotencyKey,
           expectedRequestHash: durableIntent.requestHash,
           actorHandle: handle,
-          ...(checkoutSale ? {
-            beforeFinancialDispatch: () => { handle.assertCurrent('pos'); sent = true; },
-            onValidatedFinancialResponse: response => { if (response?.success === true) validatedResponse = response; }
-          } : layawayPayment || creditRefund ? {
-            beforeFinancialDispatch: () => { handle.assertCurrent(creditRefund ? 'refunds' : null); sent = true; }
+          ...((checkoutSale || layawayPayment || creditRefund || beforeFinancialDispatch) ? {
+            beforeFinancialDispatch: async () => {
+              await beforeFinancialDispatch?.({ intent: durableIntent });
+              handle.assertCurrent(checkoutSale ? 'pos' : creditRefund ? 'refunds' : null);
+              sent = true;
+            },
+            ...(checkoutSale ? {
+              onValidatedFinancialResponse: response => { if (response?.success === true) validatedResponse = response; }
+            } : {})
           } : {})
         });
       },
