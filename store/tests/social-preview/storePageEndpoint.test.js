@@ -11,6 +11,7 @@ import { STORE_HTML_FIXTURE } from './fixtures/storeHtmlFixture.js';
 
 const ENDPOINT = 'https://store.example.test/api/store-page?slug=mi-tienda';
 const PRODUCT_ID = '00000000-0000-4000-8000-000000000001';
+const PRODUCT_SHARE_CODE = 'Ab12Cd34Ef56Gh';
 const okResult = Object.freeze({
   status: 'ok',
   portal: Object.freeze({
@@ -225,6 +226,7 @@ describe('metadatos, fallbacks y caché', () => {
 describe('HTML social de producto', () => {
   const product = {
     id: PRODUCT_ID,
+    shareCode: PRODUCT_SHARE_CODE,
     sharingAvailable: true,
     name: 'Producto público',
     description: 'Descripción pública',
@@ -256,7 +258,7 @@ describe('HTML social de producto', () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(html).toContain(`<link rel="canonical" href="https://store.example.test/mi-tienda/producto/${PRODUCT_ID}">`);
+    expect(html).toContain(`<link rel="canonical" href="https://store.example.test/mi-tienda/producto/producto-publico-${PRODUCT_SHARE_CODE}">`);
     expect(html).not.toContain(`rel="canonical" href="https://store.example.test/mi-tienda/producto/${PRODUCT_ID}?rv=`);
     expect(portalClient.getPublicProduct).toHaveBeenCalledWith('mi-tienda', PRODUCT_ID);
   });
@@ -278,8 +280,25 @@ describe('HTML social de producto', () => {
     expect(html).toContain('property="og:type" content="product"');
     expect(html).toContain('property="product:price:amount" content="87.25"');
     expect(html).toContain('property="product:price:currency" content="USD"');
-    expect(html).toContain(`/mi-tienda/producto/${PRODUCT_ID}`);
+    expect(html).toContain(`/mi-tienda/producto/producto-publico-${PRODUCT_SHARE_CODE}`);
     expect(portalClient.getPublicProduct).toHaveBeenCalledWith('mi-tienda', PRODUCT_ID);
+  });
+
+  it('resolves a short product alias with the existing publication policy and no-store metadata', async () => {
+    const portalClient = {
+      getPortalBySlug: vi.fn(async () => ({ status: 'ok', portal })),
+      getPublicProductByShareCode: vi.fn(async () => ({ status: 'ok', product })),
+    };
+    const { handler } = createHandler({ portalClient, productMetadataBuilder: buildProductSocialMetadata });
+    const response = await handler(new Request(`${ENDPOINT}&shareCode=${PRODUCT_SHARE_CODE}`));
+    const html = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(portalClient.getPublicProductByShareCode)
+      .toHaveBeenCalledWith('mi-tienda', PRODUCT_SHARE_CODE);
+    expect(html).toContain(`rel="canonical" href="https://store.example.test/mi-tienda/producto/producto-publico-${PRODUCT_SHARE_CODE}"`);
+    expect(html).not.toContain(PRODUCT_ID);
   });
 
   it('valida el producto para HEAD y no genera metadatos ni cuerpo', async () => {

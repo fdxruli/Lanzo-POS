@@ -4,6 +4,7 @@ import {
   EcommercePublicError,
   getPublicCatalog,
   getPublicProduct,
+  getPublicProductByShareCode,
   getPublicPortalBySlug
 } from '../../services/ecommerce/ecommercePublicService';
 import { preparePublicStoreDocument } from '../../router/preparePublicStoreDocument';
@@ -539,8 +540,10 @@ function usePublicStoreCatalog({
     });
   }, [catalogError, loadCatalog, offlineCatalog]);
 
-  const loadPublicProduct = useCallback(async (productId) => {
+  const loadPublicProduct = useCallback(async (productIdentifier) => {
     const requestSlug = activeSlugRef.current;
+    const isLegacyProductId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(productIdentifier);
+    const fetchProduct = isLegacyProductId ? getPublicProduct : getPublicProductByShareCode;
     const isCurrentRequest = () => (
       mountedRef.current
       && activeSlugRef.current === requestSlug
@@ -553,7 +556,7 @@ function usePublicStoreCatalog({
       );
     }
 
-    let result = await getPublicProduct(requestSlug, productId);
+    let result = await fetchProduct(requestSlug, productIdentifier);
     if (!isCurrentRequest()) return null;
 
     if (result.catalogRevision !== activeCatalogRevisionRef.current) {
@@ -564,7 +567,7 @@ function usePublicStoreCatalog({
           'No pudimos actualizar el catálogo. Inténtalo de nuevo.'
         );
       }
-      result = await getPublicProduct(requestSlug, productId);
+      result = await fetchProduct(requestSlug, productIdentifier);
       if (!isCurrentRequest()) return null;
       if (result.catalogRevision !== activeCatalogRevisionRef.current) {
         throw new EcommercePublicError(

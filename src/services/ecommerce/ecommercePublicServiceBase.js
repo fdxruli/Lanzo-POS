@@ -32,6 +32,7 @@ const CHECKOUT_VALIDATION_MESSAGE = 'Revisa la información del pedido e intént
 const CHECKOUT_CONFLICT_MESSAGE = 'El pedido ya está siendo procesado o ya fue registrado. Verifica tus pedidos antes de intentarlo nuevamente.';
 const CHECKOUT_SERVER_MESSAGE = 'No pudimos procesar el pedido en este momento. Inténtalo nuevamente más tarde.';
 const CONFIGURATION_REVISION_PATTERN = /^[a-f0-9]{64}$/;
+const PRODUCT_SHARE_CODE_PATTERN = /^[A-Za-z0-9_-]{14}$/u;
 
 const STOCK_INSUFFICIENT_CODES = new Set([
   'STOCK_INSUFFICIENT',
@@ -569,6 +570,9 @@ function normalizeCatalogResult(data, expectedRevision = null) {
       imageUrl: asText(item.imageUrl),
       isAvailable: asBoolean(item.isAvailable, true),
       sharingAvailable: asBoolean(item.sharingAvailable, false),
+      shareCode: PRODUCT_SHARE_CODE_PATTERN.test(asText(item.shareCode))
+        ? asText(item.shareCode)
+        : '',
       shareRevision: /^[a-f0-9]{24}$/iu.test(asText(item.shareRevision))
         ? asText(item.shareRevision).toLowerCase()
         : '',
@@ -1059,6 +1063,39 @@ export function createEcommercePublicService(
       return { product, catalogRevision: normalized.catalogRevision };
     },
 
+    async getPublicProductByShareCode(slug, shareCode) {
+      const normalizedSlug = asText(slug).toLowerCase();
+      const normalizedShareCode = asText(shareCode);
+      if (!normalizedSlug || !PRODUCT_SHARE_CODE_PATTERN.test(normalizedShareCode)) {
+        throw new EcommercePublicError(
+          'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE',
+          getSafeMessage('ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE', 'product')
+        );
+      }
+
+      const data = await executeRpc(client, 'ecommerce_get_public_product_by_share_code', {
+        p_slug: normalizedSlug,
+        p_share_code: normalizedShareCode
+      }, 'product');
+      const normalized = normalizeCatalogResult({
+        catalogRevision: data.catalogRevision,
+        items: [data.product],
+        pagination: { limit: 1, offset: 0, hasMore: false }
+      });
+      const product = normalized.items[0];
+      if (
+        !product
+        || product.shareCode !== normalizedShareCode
+        || product.sharingAvailable !== true
+      ) {
+        throw new EcommercePublicError(
+          'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE',
+          getSafeMessage('ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE', 'product')
+        );
+      }
+      return { product, catalogRevision: normalized.catalogRevision };
+    },
+
     async getPublicProductConfiguration(slug, options = {}) {
       const normalizedSlug = asText(slug).toLowerCase();
       const productId = asText(options.productId);
@@ -1175,6 +1212,9 @@ export const getPublicCatalog = (slug, options) => (
 );
 export const getPublicProduct = (slug, productId) => (
   defaultService.getPublicProduct(slug, productId)
+);
+export const getPublicProductByShareCode = (slug, shareCode) => (
+  defaultService.getPublicProductByShareCode(slug, shareCode)
 );
 export const getPublicProductConfiguration = (slug, options) => (
   defaultService.getPublicProductConfiguration(slug, options)

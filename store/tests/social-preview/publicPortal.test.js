@@ -615,6 +615,51 @@ describe('not_found y fallos seguros', () => {
   });
 });
 
+describe('resolución de alias de producto', () => {
+  const shareCode = 'Ab12Cd34Ef56Gh';
+  const payload = {
+    success: true,
+    catalogRevision: 12,
+    product: {
+      id: '00000000-0000-4000-8000-000000000001',
+      shareCode,
+      sharingAvailable: true,
+      shareRevision: '0123456789abcdef01234567',
+      name: 'Producto público',
+      description: 'Descripción',
+      price: 50,
+      currency: 'MXN',
+      configuration: { requiresConfiguration: false },
+      stock: { mode: 'hidden' },
+    },
+  };
+
+  it('consulta el RPC de alias y valida que el servidor devuelva el mismo código', async () => {
+    const fetchImpl = vi.fn(async () => mockResponse(payload));
+    const client = createClient(fetchImpl);
+    const result = await client.getPublicProductByShareCode(SLUG, shareCode);
+
+    expect(result).toMatchObject({
+      status: 'ok',
+      catalogRevision: 12,
+      product: { id: payload.product.id, shareCode, sharingAvailable: true },
+    });
+    expect(fetchImpl.mock.calls[0][0])
+      .toBe(`${SUPABASE_URL}/rest/v1/rpc/ecommerce_get_public_product_by_share_code`);
+    expect(fetchImpl.mock.calls[0][1].body)
+      .toBe(JSON.stringify({ p_slug: SLUG, p_share_code: shareCode }));
+  });
+
+  it('rechaza la respuesta si el alias no coincide con el solicitado', async () => {
+    const fetchImpl = vi.fn(async () => mockResponse({
+      ...payload,
+      product: { ...payload.product, shareCode: 'Xb12Cd34Ef56Gh' },
+    }));
+    const result = await createClient(fetchImpl).getPublicProductByShareCode(SLUG, shareCode);
+    expect(result).toEqual({ status: 'unavailable', reason: 'invalid_response' });
+  });
+});
+
 describe('privacidad, credenciales y ausencia de logging', () => {
   it('descarta datos privados y operativos del payload completo', async () => {
     const privateValues = [

@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto';
+import {
+  buildPublicProductShareAlias,
+  PUBLIC_PRODUCT_SHARE_CODE_PATTERN,
+} from './_productShareAlias.js';
 import { isValidStoreSlug } from './_storeSlug.js';
 export { STORE_SLUG_PATTERN, MIN_STORE_SLUG_LENGTH, MAX_STORE_SLUG_LENGTH } from './_storeSlug.js';
 export const MAX_STORE_NAME_LENGTH = 80;
@@ -71,11 +75,21 @@ export function validatePublishedProductId(value) {
   return value.trim().toLowerCase();
 }
 
+export function validateProductShareCode(value) {
+  if (typeof value !== 'string' || !PUBLIC_PRODUCT_SHARE_CODE_PATTERN.test(value.trim())) {
+    throw new SocialMetadataValidationError(
+      'INVALID_PUBLIC_PRODUCT_SHARE_CODE',
+      'El alias público del producto no es válido.',
+    );
+  }
+  return value.trim();
+}
+
 export function normalizeSocialText(value) {
   if (typeof value !== 'string') return '';
 
   return value
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '')
+    .replace(/\p{Cc}/gu, (character) => (/\s/u.test(character) ? ' ' : ''))
     .replace(/\s+/gu, ' ')
     .trim();
 }
@@ -326,6 +340,14 @@ export function buildProductCanonicalUrl({ publicOrigin, slug, productId }) {
   return new URL(`/${validSlug}/producto/${validProductId}`, `${origin}/`).toString();
 }
 
+export function buildSharedProductCanonicalUrl({ publicOrigin, slug, productName, shareCode }) {
+  const origin = normalizePublicOrigin(publicOrigin);
+  const validSlug = validateStoreSlug(slug);
+  const validShareCode = validateProductShareCode(shareCode);
+  const alias = buildPublicProductShareAlias(productName, validShareCode);
+  return new URL(`/${validSlug}/producto/${alias}`, `${origin}/`).toString();
+}
+
 export function buildOpenGraphImageUrl({
   publicOrigin,
   slug,
@@ -395,11 +417,19 @@ export function buildOpenGraphProductImageUrl({
   publicOrigin,
   slug,
   productId,
+  shareCode,
   revision,
 } = {}) {
   const origin = normalizePublicOrigin(publicOrigin);
   const validSlug = validateStoreSlug(slug);
-  const validProductId = validatePublishedProductId(productId);
+  const validProductId = productId ? validatePublishedProductId(productId) : null;
+  const validShareCode = shareCode ? validateProductShareCode(shareCode) : null;
+  if (Boolean(validProductId) === Boolean(validShareCode)) {
+    throw new SocialMetadataValidationError(
+      'INVALID_PUBLIC_PRODUCT_IMAGE_IDENTITY',
+      'La identidad del producto para la imagen no es válida.',
+    );
+  }
   const normalizedRevision = typeof revision === 'string' ? revision.trim().toLowerCase() : '';
   if (!/^[a-f0-9]{24}$/u.test(normalizedRevision)) {
     throw new SocialMetadataValidationError(
@@ -409,7 +439,8 @@ export function buildOpenGraphProductImageUrl({
   }
   const imageUrl = new URL('/api/og/product', `${origin}/`);
   imageUrl.searchParams.set('slug', validSlug);
-  imageUrl.searchParams.set('productId', validProductId);
+  if (validShareCode) imageUrl.searchParams.set('shareCode', validShareCode);
+  else imageUrl.searchParams.set('productId', validProductId);
   imageUrl.searchParams.set('rv', normalizedRevision);
   return Object.freeze({ imageUrl: imageUrl.toString(), imageVersioned: true });
 }
@@ -602,12 +633,22 @@ export function buildProductSocialMetadata({
       .join(' '),
     MAX_SOCIAL_DESCRIPTION_LENGTH,
   );
-  const canonicalUrl = buildProductCanonicalUrl({ publicOrigin, slug, productId });
+  const shareCode = typeof product.shareCode === 'string' && product.shareCode.trim()
+    ? validateProductShareCode(product.shareCode)
+    : '';
+  const canonicalUrl = shareCode
+    ? buildSharedProductCanonicalUrl({
+      publicOrigin,
+      slug,
+      productName,
+      shareCode,
+    })
+    : buildProductCanonicalUrl({ publicOrigin, slug, productId });
   const revision = getPublicProductShareRevision({ product, portal });
   const { imageUrl } = buildOpenGraphProductImageUrl({
     publicOrigin,
     slug,
-    productId,
+    ...(shareCode ? { shareCode } : { productId }),
     revision,
   });
   const imageAlt = truncateSocialText(

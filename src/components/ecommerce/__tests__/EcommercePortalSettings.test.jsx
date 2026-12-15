@@ -759,6 +759,7 @@ describe('EcommercePortalSettings image intent payloads', () => {
       ...pendingProduct,
       sharePromotionState: 'approved',
       sharingAvailable: true,
+      shareCode: 'Ab12Cd34Ef56Gh',
       shareRevision: '0123456789abcdef01234567'
     };
     getEcommercePortal.mockResolvedValue({
@@ -955,6 +956,7 @@ describe('EcommercePortalSettings image intent payloads', () => {
         manualAvailable: true,
         sharePromotionState: 'approved',
         sharingAvailable: true,
+        shareCode: 'Ab12Cd34Ef56Gh',
         shareRevision: '0123456789abcdef01234567'
       }]
     });

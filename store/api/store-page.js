@@ -9,6 +9,7 @@ import {
   buildProductSocialMetadata,
   buildStoreSocialMetadata,
   validatePublishedProductId,
+  validateProductShareCode,
   validateStoreSlug,
 } from './_socialMetadata.js';
 import {
@@ -43,7 +44,7 @@ const textHeaders = (cacheControl, extra = {}) => ({
 
 function hasRequestBody(request) {
   const contentLength = request?.headers?.get?.('content-length');
-  if (contentLength != null && contentLength !== '') {
+  if (contentLength !== null && contentLength !== undefined && contentLength !== '') {
     if (!/^\d+$/u.test(contentLength.trim())) return true;
     if (Number(contentLength) !== 0) return true;
   }
@@ -61,15 +62,19 @@ function parseStorePageRequest(request) {
 
   const slugValues = url.searchParams.getAll('slug');
   const productIdValues = url.searchParams.getAll('productId');
+  const shareCodeValues = url.searchParams.getAll('shareCode');
   const revisionValues = url.searchParams.getAll('rv');
   const hasNestedSlug = Array.from(url.searchParams.keys())
     .some((key) => key !== 'slug' && /^slug(?:\[|\.)/u.test(key));
   const hasNestedProductId = Array.from(url.searchParams.keys())
     .some((key) => key !== 'productId' && /^productId(?:\[|\.)/u.test(key));
+  const hasNestedShareCode = Array.from(url.searchParams.keys())
+    .some((key) => key !== 'shareCode' && /^shareCode(?:\[|\.)/u.test(key));
   const hasNestedRevision = Array.from(url.searchParams.keys())
     .some((key) => key !== 'rv' && /^rv(?:\[|\.)/u.test(key));
   let slug = null;
   let productId = null;
+  let shareCode = null;
   if (slugValues.length === 1 && !hasNestedSlug) {
     try {
       slug = validateStoreSlug(slugValues[0]);
@@ -78,12 +83,15 @@ function parseStorePageRequest(request) {
     }
   }
   const hasProductId = productIdValues.length > 0 || hasNestedProductId;
+  const hasShareCode = shareCodeValues.length > 0 || hasNestedShareCode;
+  const hasProductIdentity = hasProductId || hasShareCode;
   const hasRevision = revisionValues.length > 0 || hasNestedRevision;
   const shareRevision = revisionValues.length === 1 && /^[a-f0-9]{24}$/iu.test(revisionValues[0])
     ? revisionValues[0].toLowerCase()
     : null;
-  const hasUnexpectedProductQuery = hasProductId
-    && Array.from(url.searchParams.keys()).some((key) => !['slug', 'productId', 'rv'].includes(key));
+  const hasUnexpectedProductQuery = hasProductIdentity
+    && Array.from(url.searchParams.keys())
+      .some((key) => !['slug', 'productId', 'shareCode', 'rv'].includes(key));
   if (productIdValues.length === 1 && !hasNestedProductId) {
     try {
       productId = validatePublishedProductId(productIdValues[0]);
@@ -91,21 +99,42 @@ function parseStorePageRequest(request) {
       productId = null;
     }
   }
+  if (shareCodeValues.length === 1 && !hasNestedShareCode) {
+    try {
+      shareCode = validateProductShareCode(shareCodeValues[0]);
+    } catch {
+      shareCode = null;
+    }
+  }
   return Object.freeze({
     method,
     slug,
     productId,
+    shareCode,
     shareRevision,
     invalidQuery: slugValues.length !== 1
       || hasNestedSlug
-      || slug == null
+      || slug === null
       || hasNestedRevision
-      || (hasRevision && (!hasProductId || revisionValues.length !== 1 || shareRevision === null))
-      || (hasProductId && (
-        productIdValues.length !== 1
-        || hasNestedProductId
-        || productId === null
+      || (hasRevision && (
+        !hasProductId
+        || hasShareCode
+        || revisionValues.length !== 1
+        || shareRevision === null
+      ))
+      || (hasProductIdentity && (
+        hasProductId === hasShareCode
         || hasUnexpectedProductQuery
+        || (hasProductId && (
+          productIdValues.length !== 1
+          || hasNestedProductId
+          || productId === null
+        ))
+        || (hasShareCode && (
+          shareCodeValues.length !== 1
+          || hasNestedShareCode
+          || shareCode === null
+        ))
       )),
   });
 }
@@ -180,15 +209,22 @@ export function createStorePageHandler({
             timeoutMs: 4_000,
           });
           portalResult = await client.getPortalBySlug(parsed.slug);
-          if (parsed.productId) {
-            if (portalResult?.status !== 'ok' || typeof client.getPublicProduct !== 'function') {
+          if (parsed.productId || parsed.shareCode) {
+            const canReadProduct = parsed.shareCode
+              ? typeof client.getPublicProductByShareCode === 'function'
+              : typeof client.getPublicProduct === 'function';
+            if (portalResult?.status !== 'ok' || !canReadProduct) {
               result = portalResult?.status === 'not_found'
                 ? Object.freeze({ status: 'not_found' })
                 : Object.freeze({ status: 'unavailable', reason: 'product_client_unavailable' });
             } else {
-              const productResult = await client.getPublicProduct(parsed.slug, parsed.productId);
+              const productResult = parsed.shareCode
+                ? await client.getPublicProductByShareCode(parsed.slug, parsed.shareCode)
+                : await client.getPublicProduct(parsed.slug, parsed.productId);
               result = productResult?.status === 'ok'
-                && productResult.product?.id === parsed.productId
+                && (parsed.shareCode
+                  ? productResult.product?.shareCode === parsed.shareCode
+                  : productResult.product?.id === parsed.productId)
                 ? Object.freeze({ ...productResult, portal: portalResult.portal })
                 : productResult;
             }
@@ -201,11 +237,11 @@ export function createStorePageHandler({
       }
     }
 
-    if (!invalidRequest && parsed.productId) {
+    if (!invalidRequest && (parsed.productId || parsed.shareCode)) {
       status = result?.status === 'not_found' ? 404 : result?.status === 'ok' ? 200 : 503;
     }
 
-    let cacheControl = invalidRequest || parsed.productId ? NO_STORE : cacheForResult(result);
+    let cacheControl = invalidRequest || parsed.productId || parsed.shareCode ? NO_STORE : cacheForResult(result);
     const headers = htmlHeaders(cacheControl);
     if (parsed.method === 'HEAD') {
       return new Response(null, { status, headers });
@@ -213,12 +249,12 @@ export function createStorePageHandler({
 
     try {
       let metadata;
-      if (result.status === 'ok' && publicOrigin && parsed.productId) {
+      if (result.status === 'ok' && publicOrigin && (parsed.productId || parsed.shareCode)) {
         try {
           metadata = productMetadataBuilder({
             publicOrigin,
             slug: parsed.slug,
-            productId: parsed.productId,
+            productId: parsed.productId || result.product.id,
             product: result.product,
             portal: result.portal,
           });

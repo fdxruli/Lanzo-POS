@@ -14,6 +14,13 @@ import {
   isPublicStoreOrigin,
   normalizePublicOrigin
 } from '../publicOrigins';
+import {
+  buildPublicSharedProductPath,
+  buildPublicSharedProductUrl,
+  buildPublicProductStatusImageUrl,
+  parsePublicProductShareAlias,
+  slugifyPublicProductName,
+} from '../publicProductShare';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -112,6 +119,26 @@ describe('public URL builders', () => {
     expect(() => buildPublicProductPath('negocio-ejemplo', 'local-product-1'))
       .toThrow(/UUID/);
   });
+
+  it('builds a stable, readable product alias and a dedicated status image endpoint', () => {
+    const code = 'Ab12Cd34Ef56Gh';
+    const path = '/negocio-ejemplo/producto/cafe-molido-250-g-Ab12Cd34Ef56Gh';
+    expect(slugifyPublicProductName('Café molido 250 g')).toBe('cafe-molido-250-g');
+    expect(slugifyPublicProductName('Producto '.repeat(20))).toHaveLength(40);
+    expect(buildPublicSharedProductPath('negocio-ejemplo', 'Café molido 250 g', code)).toBe(path);
+    expect(buildPublicSharedProductUrl('negocio-ejemplo', 'Café molido 250 g', code))
+      .toBe(`https://lanzo-store.vercel.app${path}`);
+    expect(parsePublicProductShareAlias('nombre-anterior-Ab12Cd34Ef56Gh'))
+      .toEqual({ productSlug: 'nombre-anterior', shareCode: code });
+    expect(buildPublicProductStatusImageUrl('negocio-ejemplo', code, '0123456789abcdef01234567'))
+      .toBe('https://lanzo-store.vercel.app/api/og/product?slug=negocio-ejemplo&shareCode=Ab12Cd34Ef56Gh&rv=0123456789abcdef01234567&format=status');
+  });
+
+  it.each(['short', 'contains.dot123456', 'this-code-is-too-long']) (
+    'rejects malformed public product share codes (%s)',
+    (code) => expect(() => buildPublicSharedProductPath('negocio-ejemplo', 'Producto', code))
+      .toThrow(/alias/)
+  );
 
   it('encodes the slug as one path segment', () => {
     expect(buildPublicStoreUrl('//otro host?x=1'))
