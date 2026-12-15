@@ -8,12 +8,12 @@
 - HEAD auditado antes de integrar: `f39f0d6eaddfa976287fbcb47562c9940f9f898a`.
 - BASE anterior: `7b774b1f6381d9c62c493afa3eb74cf5e9e5fc62`.
 - BASE intermedia indicada en la solicitud: `74eac66c7cdd1c07eac8e2891c1e3ae02f6f736b` (main con #677 y #678 integrados).
-- Durante la validación, `origin/main` avanzó mediante #679 a `98f4f728b2959e496252194f86b343d845215f7d`; ese commit modifica seis rutas ecommerce, sin migraciones ni solapamientos con las 42 rutas de #676. Se integró también con merge normal.
-- BASE efectiva final: `98f4f728b2959e496252194f86b343d845215f7d` (main con #677, #678 y #679 preservados).
-- Merges normales: `c544472c16562f8cf311194cbe465980bc39ef94` integra la BASE intermedia; `52853c4045db55505f94fc3bbae90cdee5cafb15` integra la BASE efectiva final. Sin conflictos ni reescritura del historial remoto.
-- HEAD final de código y pruebas: `831db20855b881734a013c3cfea8f847886eeaab`. El commit documental de este cierre no añade cambios funcionales; el HEAD remoto del PR y sus checks se confirman en la verificación final de GitHub.
+- Durante la validación, `origin/main` avanzó mediante #679 a `98f4f728b2959e496252194f86b343d845215f7d` y luego mediante #680 a `790126f4b25115c6628e56bd11238e6134188d4f`. El delta de #680 cambia cinco rutas de interfaz ecommerce, sin migraciones ni solapamiento con las 45 rutas de #676; se integró con merge normal.
+- BASE efectiva final: `790126f4b25115c6628e56bd11238e6134188d4f` (main con #677, #678, #679 y #680 preservados).
+- Merges normales: `c544472c16562f8cf311194cbe465980bc39ef94` integra la BASE intermedia; `52853c4045db55505f94fc3bbae90cdee5cafb15` integra la BASE con #679; `41e386e52c3e08c6ef3e9c65207bc330d392e342` integra la BASE actual con #680. Sin conflictos ni reescritura del historial remoto.
+- HEAD de código y pruebas integradas: `41e386e52c3e08c6ef3e9c65207bc330d392e342`. El SHA remoto y los checks habituales de esta integración se registran al cerrar CI.
 
-El diff previo al merge no compartía rutas con los 12 archivos de #678. Se preservaron íntegramente #677 y #678, incluidas sus funcionalidades ecommerce y la migración ya aplicada de #678; no se volvió a aplicar ni modificar ninguna migración. No se modificó código productivo POS: los cambios de esta intervención actualizan únicamente mocks, fixtures y expectativas de pruebas para el contrato ya vigente.
+El diff previo al merge no compartía rutas con los 12 archivos de #678 ni con las cinco rutas del delta de #680. Se preservaron íntegramente #677, #678, #679 y #680, incluidas sus funcionalidades ecommerce y la migración ya aplicada de #678; no se volvió a aplicar ni modificar ninguna migración. No se modificó código productivo POS: los cambios de esta intervención actualizan únicamente mocks, fixtures y expectativas de pruebas para el contrato ya vigente.
 
 ### Clasificación y resolución de los 25 targets
 
@@ -72,18 +72,19 @@ El log de `49470291940` confirma que ambos pasos, `Checkout PR head` y `Checkout
 | Comprobación | Resultado |
 | --- | --- |
 | Reproducción de los 25 targets CI | **PASS**; 25/25 identidades presentes y aprobadas en las tres suites; 61/61 pruebas focales, 0 fallos. |
+| Pruebas de integración de #680 afectadas por la nueva BASE | **PASS**; `ProductShareMenu`, `PublicProductCard` y `EcommercePortalSettings`, 64/64 pruebas. |
 | Autoridad Local, Cloud e indeterminada | **PASS**; mocks con scopes/licencias/capacidades explícitos; Cloud conserva el conflicto de versión y Local exige licencia Free válida, sesión/estación actuales. Rechazo indeterminado probado sin fallback ni escrituras. |
 | Evidencia previa POS-08 a POS-11 | Reutilizada: 307 pruebas aprobadas; su lógica productiva no cambió. |
 | Evidencia previa POS-12 | Reutilizada: 112 pruebas aprobadas; su lógica productiva no cambió. |
-| ESLint focal de los tres archivos de prueba modificados | **PASS**; sin errores ni avisos. |
+| ESLint focal de los tres mocks POS y componentes/pruebas afectados por #680 | **PASS**; sin errores ni avisos. |
 | `git diff --check` | **PASS** antes y después del cierre documental. |
 | Build administrativo con variables sintéticas de CI | **PASS**; 3,731 módulos transformados. |
 | Postbuild | **PASS**; 28 assets de startup; 4 assets de bot y 27 dependencias estáticas verificadas. |
 | Build Store | **PASS**; 1,868 módulos transformados. |
 | Arquitectura PWA con builds requeridos | **PASS**; 2 suites, 26 pruebas; presupuesto, cierre offline, startup y ausencia de worker/manifest en Store. |
-| Precache de BASE efectiva `98f4f72` | 6,608,967 bytes; 30 JavaScript; mayor JavaScript 2,822,281 bytes; 38 URLs únicas. |
+| Precache de BASE efectiva `790126f` | 6,608,967 bytes; 30 JavaScript; mayor JavaScript 2,822,281 bytes; 38 URLs únicas. |
 | Precache combinado candidato | 6,649,242 bytes; +40,275 sobre BASE y 758 bajo el límite fijo de 6,650,000. Incluye 30 JavaScript (máximo 48), archivo mayor de 2,831,020 bytes (límite 3,145,728) y 38/38 recursos offline. No se aumentó el presupuesto ni se excluyeron recursos. |
-| Shared Terminal ActorRuntime y PR127 sobre el HEAD final | Se validan mediante los checks habituales de GitHub del HEAD final de #676; no se repiten suites globales localmente. |
+| PR127 Global Comparison tras correcciones de fixtures (`49481806837`, HEAD `edb71cda`) | **PASS**; comparación global y gate aprobados. ActorRuntime y los workflows habituales sobre HEAD `41e386e5` se esperan tras publicar la integración; no se repiten suites globales localmente. |
 | Migraciones, escrituras financieras productivas, funcionalidades de #677/#678, merge a main y deployment | **NOT RUN**; fuera del alcance y restringidos. |
 
 El build emitió avisos de anotaciones de Rollup y patrones opcionales de Workbox sin coincidencia, también observables en el build de la BASE; no bloquearon build, postbuild ni arquitectura PWA. El precache queda a 785 bytes del máximo, por lo que una modificación de assets requerirá volver a medirlo; el resultado medido actual cumple el límite sin cambios de presupuesto.
