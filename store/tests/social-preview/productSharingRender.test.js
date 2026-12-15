@@ -1,4 +1,5 @@
 import { ImageResponse } from '@vercel/og';
+import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildProductShareCardTheme } from '../../api/_productShareCardTheme.js';
 import { ProductOgCard, buildProductOgCardModel } from '../../api/_productOgCard.js';
@@ -31,6 +32,25 @@ const PRODUCT_URL = 'https://lanzo-store.vercel.app/mi-tienda/producto/cafe-de-a
 function readDimensions(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return { width: view.getUint32(16), height: view.getUint32(20) };
+}
+
+function findImageWithParent(node, parent = null) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.type === 'img') return { image: node, parent };
+  const children = node.props?.children;
+  const childList = Array.isArray(children) ? children : [children];
+  for (const child of childList) {
+    const result = findImageWithParent(child, node);
+    if (result) return result;
+  }
+  return null;
+}
+
+async function createPhoto(width, height, format) {
+  const bytes = await sharp({
+    create: { width, height, channels: 3, background: '#fafafa' },
+  })[format]().toBuffer();
+  return `data:image/${format};base64,${bytes.toString('base64')}`;
 }
 
 const cases = [
@@ -108,6 +128,64 @@ describe('render real de recursos compartidos de producto', () => {
     expect(readDimensions(bytes)).toEqual({ width, height });
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
   }, 30_000);
+
+  it.each([
+    ['cuadrada PNG', 640, 640, 'png'],
+    ['horizontal JPEG', 960, 540, 'jpeg'],
+    ['vertical PNG', 540, 960, 'png'],
+  ])('conserva la proporción de la fotografía %s en el marco', async (_label, width, height, format) => {
+    const model = buildProductStatusCardModel({ product, portal, productUrl: PRODUCT_URL });
+    const productImage = await createPhoto(width, height, format);
+    const card = ProductStatusCard({ model, productImage });
+    const result = findImageWithParent(card);
+
+    expect(card.props['data-status-card-layout']).toBe('photography');
+    expect(result).not.toBeNull();
+    expect(result.image.props.style.objectFit).toBe('contain');
+    expect(result.parent.props.style.width / result.parent.props.style.height).toBeCloseTo(width / height, 2);
+
+    const response = new ImageResponse(card, { width: PRODUCT_STATUS_IMAGE_WIDTH, height: PRODUCT_STATUS_IMAGE_HEIGHT });
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect(readDimensions(bytes)).toEqual({ width: PRODUCT_STATUS_IMAGE_WIDTH, height: PRODUCT_STATUS_IMAGE_HEIGHT });
+  }, 30_000);
+
+  it('amplía el espacio de foto cuando no existe descripción', async () => {
+    const productImage = await createPhoto(640, 640, 'png');
+    const withDescription = ProductStatusCard({
+      model: buildProductStatusCardModel({ product, portal, productUrl: PRODUCT_URL }),
+      productImage,
+    });
+    const withoutDescription = ProductStatusCard({
+      model: buildProductStatusCardModel({ product: { ...product, description: '' }, portal, productUrl: PRODUCT_URL }),
+      productImage,
+    });
+    const describedFrame = findImageWithParent(withDescription).parent.props.style;
+    const compactFrame = findImageWithParent(withoutDescription).parent.props.style;
+
+    expect(compactFrame.height).toBeGreaterThan(describedFrame.height);
+    expect(JSON.stringify(withoutDescription)).not.toContain('Tueste reciente para compartir.');
+  }, 30_000);
+
+  it('da una composición tipográfica sin bloques de imagen ni lemas redundantes cuando falta la foto', () => {
+    const model = buildProductStatusCardModel({
+      product: { ...product, description: '' },
+      portal,
+      productUrl: PRODUCT_URL,
+    });
+    const card = ProductStatusCard({ model, productImage: null });
+    const serialized = JSON.stringify(card);
+    const noPhotoPanel = card.props.children[1].props.children;
+
+    expect(card.props['data-status-card-layout']).toBe('typography');
+    expect(noPhotoPanel.props.style.backgroundColor).toBe(model.primaryColor);
+    expect(noPhotoPanel.props.style.minHeight).toBe(760);
+    expect(serialized).toContain('Café de altura');
+    expect(serialized).toContain('$149.50');
+    expect(serialized).not.toContain('PRODUCTO SELECCIONADO');
+    expect(serialized).not.toContain('SELECCIÓN DE LA TIENDA');
+    expect(serialized).toContain('Lanzo Tienda');
+    expect(serialized.match(/M20 12H34L27 52H13L20 12Z/gu)).toHaveLength(2);
+  });
 
   it('uses one fixed neutral palette and readable, controlled brand accents', () => {
     const ogModel = buildProductOgCardModel({ product, portal });
