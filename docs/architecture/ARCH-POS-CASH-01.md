@@ -71,7 +71,7 @@ No se amplió el presupuesto ni se excluyeron recursos offline. La medición es 
 
 ### Cierre
 
-El diferencial global y PR127 aprobaron en el HEAD de código `7f1e05df53d2037d506e0483aba9c40b2ede1232`. Esta actualización consolida la evidencia en este mismo PR #676; el HEAD documental y sus checks habituales se verifican antes de declarar el cierre remoto. El PR permanece sin merge ni deployment.
+El diferencial global y PR127 aprobaron en el HEAD de código `7f1e05df53d2037d506e0483aba9c40b2ede1232`. **Dictamen técnico: PASS**; los 25 targets se resolvieron, el diferencial informa 0 regresiones nuevas/modificadas y el precache está bajo el límite. Esta actualización consolida la evidencia en el mismo PR #676; el CI habitual se ejecuta sobre el HEAD documental y se confirma en el cierre remoto. El PR permanece sin merge ni deployment.
 
 Escenarios pendientes para Muse, con datos sintéticos: (1) split Cloud autorizado y conflicto de versión sin alterar mesa; (2) split Free/Local con sesión y estación propias y sin duplicación; (3) autoridad indeterminada bloqueada sin fallback Local ni escrituras; (4) pedido ecommerce bloqueado antes de efectos de caja/venta; (5) recuperación BFCache del checkout conserva el carrito.
 
