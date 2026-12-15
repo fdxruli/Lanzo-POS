@@ -771,23 +771,28 @@ describe('EcommercePortalSettings image intent payloads', () => {
       .mockResolvedValueOnce({ success: true, products: [pendingProduct] })
       .mockResolvedValueOnce({ success: true, products: [approvedProduct] });
     setProductSharePromotionEligibility.mockResolvedValue({ success: true, status: 'approved' });
-    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true);
-
-    render(<EcommercePortalSettings requestedSection="catalog" />);
+    render(<><EcommercePortalSettings requestedSection="catalog" /><MessageModal /></>);
     fireEvent.click(await screen.findByRole('tab', { name: 'Catálogo' }));
     await screen.findByText('Artículo comercial');
     fireEvent.click(screen.getByText('Más detalles de este producto'));
     expect(screen.getByText('La revisión publicitaria de este producto está pendiente.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' }));
-    expect(confirmation).toHaveBeenCalledOnce();
-    expect(setProductSharePromotionEligibility).toHaveBeenCalledWith(
-      '00000000-0000-4000-8000-000000000002', true, 'fp:reviewed-version-a'
-    );
-    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('publicidad de este producto'));
+    expect(screen.getByRole('alertdialog', { name: 'Confirmar revisión publicitaria' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' })).toBeDisabled();
+    expect(setProductSharePromotionEligibility).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' })).toBeEnabled());
+    expect(setProductSharePromotionEligibility).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión', exact: true }));
+    await waitFor(() => expect(setProductSharePromotionEligibility).toHaveBeenCalledWith(
+      '00000000-0000-4000-8000-000000000002', true, 'fp:reviewed-version-a', expect.any(Function)
+    ));
     await waitFor(() => expect(listPublishedProducts).toHaveBeenCalledTimes(2));
-    expect(document.querySelector('.product-share-menu')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('.product-share-menu')).toBeInTheDocument());
+    expect(setProductSharePromotionEligibility).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Comparte productos individuales con enlaces directos a tu tienda.')).not.toBeInTheDocument();
-    confirmation.mockRestore();
   });
 
   it('refreshes a stale promotion review and asks the admin to review the current listing', async () => {
@@ -818,25 +823,116 @@ describe('EcommercePortalSettings image intent payloads', () => {
       code: 'ECOMMERCE_PRODUCT_SHARE_REVIEW_STALE',
       message: 'La ficha cambió desde la última carga. Actualiza y revisa nuevamente antes de confirmar.'
     });
-    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'stale-review-toast');
 
-    render(<EcommercePortalSettings requestedSection="catalog" />);
+    render(<><EcommercePortalSettings requestedSection="catalog" /><MessageModal /></>);
     fireEvent.click(await screen.findByRole('tab', { name: 'Catálogo' }));
     await screen.findByText('Artículo comercial');
     fireEvent.click(screen.getByText('Más detalles de este producto'));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión', exact: true }));
 
     await waitFor(() => expect(listPublishedProducts).toHaveBeenCalledTimes(2));
     expect(setProductSharePromotionEligibility).toHaveBeenCalledWith(
-      '00000000-0000-4000-8000-000000000002', true, 'fp:reviewed-version-a'
+      '00000000-0000-4000-8000-000000000002', true, 'fp:reviewed-version-a', expect.any(Function)
     );
     expect(toastError).toHaveBeenCalledWith(
       'La ficha cambió desde que la abriste. Actualiza y revisa nuevamente antes de confirmar.'
     );
     expect(document.querySelector('.product-share-menu')).not.toBeInTheDocument();
-    confirmation.mockRestore();
     toastError.mockRestore();
+  });
+
+  it('shows a rejected review without exposing sharing or silently retrying', async () => {
+    getEcommercePortal.mockResolvedValue({
+      success: true,
+      portal: { ...existingPortal, status: 'published' },
+      plan: { code: 'pro_monthly', name: 'Lanzo Nube' },
+      features: { ...proFeatures, productSharing: true }
+    });
+    listPublishedProducts.mockResolvedValue({
+      success: true,
+      products: [{
+        id: '00000000-0000-4000-8000-000000000002',
+        publicName: 'Artículo comercial',
+        price: 129, currency: 'MXN', isPublished: true, manualAvailable: true,
+        sharePromotionState: 'approval_required', sharePromotionRevision: 'fp:reviewed-version-a',
+        sharingAvailable: false
+      }]
+    });
+    setProductSharePromotionEligibility.mockResolvedValue({ success: false, message: 'No se pudo confirmar la revisión.' });
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'review-error');
+    try {
+      render(<><EcommercePortalSettings requestedSection="catalog" /><MessageModal /></>);
+      await screen.findByText('Artículo comercial');
+      fireEvent.click(screen.getByText('Más detalles de este producto'));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión', exact: true }));
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith('No se pudo confirmar la revisión.'));
+      expect(setProductSharePromotionEligibility).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('.product-share-menu')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' })).toBeEnabled();
+    } finally {
+      toastError.mockRestore();
+    }
+  });
+
+  it('cancels the pending review when the actor changes and sends no mutation', async () => {
+    getEcommercePortal.mockResolvedValue({
+      success: true,
+      portal: { ...existingPortal, status: 'published' },
+      plan: { code: 'pro_monthly', name: 'Lanzo Nube' },
+      features: { ...proFeatures, productSharing: true }
+    });
+    listPublishedProducts.mockResolvedValue({
+      success: true,
+      products: [{
+        id: '00000000-0000-4000-8000-000000000002',
+        publicName: 'Artículo comercial',
+        price: 129, currency: 'MXN', isPublished: true, manualAvailable: true,
+        sharePromotionState: 'approval_required', sharePromotionRevision: 'fp:reviewed-version-a',
+        sharingAvailable: false
+      }]
+    });
+    render(<><EcommercePortalSettings requestedSection="catalog" /><MessageModal /></>);
+    await screen.findByText('Artículo comercial');
+    fireEvent.click(screen.getByText('Más detalles de este producto'));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' }));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    act(() => actorRuntimeController.lock('test_session_switch'));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(setProductSharePromotionEligibility).not.toHaveBeenCalled();
+  });
+
+  it('revokes an approved product only after explicit in-app confirmation', async () => {
+    const approved = {
+      id: '00000000-0000-4000-8000-000000000002',
+      publicName: 'Artículo comercial', price: 129, currency: 'MXN',
+      isPublished: true, manualAvailable: true,
+      sharePromotionState: 'approved', sharePromotionRevision: 'fp:reviewed-version-a',
+      sharingAvailable: true, shareRevision: '0123456789abcdef01234567'
+    };
+    getEcommercePortal.mockResolvedValue({
+      success: true,
+      portal: { ...existingPortal, status: 'published' },
+      plan: { code: 'pro_monthly', name: 'Lanzo Nube' },
+      features: { ...proFeatures, productSharing: true }
+    });
+    listPublishedProducts
+      .mockResolvedValueOnce({ success: true, products: [approved] })
+      .mockResolvedValue({ success: true, products: [{ ...approved, sharePromotionState: 'approval_required', sharingAvailable: false }] });
+    setProductSharePromotionEligibility.mockResolvedValue({ success: true, status: 'revoked' });
+    render(<><EcommercePortalSettings requestedSection="catalog" /><MessageModal /></>);
+    await screen.findByText('Artículo comercial');
+    fireEvent.click(screen.getByText('Más detalles de este producto'));
+    fireEvent.click(screen.getByRole('button', { name: 'Revocar revisión', exact: true }));
+    const dialog = screen.getByRole('alertdialog', { name: 'Revocar revisión publicitaria' });
+    expect(setProductSharePromotionEligibility).not.toHaveBeenCalled();
+    fireEvent.click(dialog.querySelector('.btn-confirm'));
+    await waitFor(() => expect(setProductSharePromotionEligibility).toHaveBeenCalledWith(
+      approved.id, false, null, expect.any(Function)
+    ));
+    await waitFor(() => expect(document.querySelector('.product-share-menu')).not.toBeInTheDocument());
   });
 
   it('keeps authorized staff sharing approved products without the pharmacy review or revoke controls', async () => {

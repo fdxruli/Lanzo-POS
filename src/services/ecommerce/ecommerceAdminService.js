@@ -329,10 +329,12 @@ export const createEcommerceAdminService = ({
   const callRpc = async (
     name,
     payload = {},
-    fallback = 'No se pudo completar la operacion del portal online.'
+    fallback = 'No se pudo completar la operacion del portal online.',
+    assertCurrent = null
   ) => {
     try {
       const context = await getContext();
+      assertCurrent?.();
       const { data, error } = await rpc(name, { ...context, ...payload });
 
       if (error) {
@@ -428,7 +430,7 @@ export const createEcommerceAdminService = ({
       'No se pudo cambiar la publicacion del producto.'
     ),
 
-    setProductSharePromotionEligibility: (productId, eligible, expectedPromotionRevision = null) => callRpc(
+    setProductSharePromotionEligibility: (productId, eligible, expectedPromotionRevision = null, assertCurrent = null) => callRpc(
       'ecommerce_admin_set_product_share_promotion_eligibility',
       {
         p_published_product_id: productId,
@@ -440,7 +442,8 @@ export const createEcommerceAdminService = ({
       },
       eligible === true
         ? 'No se pudo confirmar la revisión publicitaria del producto.'
-        : 'No se pudo revocar la revisión publicitaria del producto.'
+        : 'No se pudo revocar la revisión publicitaria del producto.',
+      assertCurrent
     ),
 
     syncProductConfiguration: async ({
