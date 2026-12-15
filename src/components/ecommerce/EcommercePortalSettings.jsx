@@ -1589,7 +1589,7 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
 
         <div className="ecom-admin-catalog-support">
           <StockReviewBanner snapshot={stockSnapshot} />
-          {features.productSharing !== true && showNubeBenefits && (
+          {features.productSharing !== true && showNubeBenefits && !limitReached && (
             <EcommerceProHint
               variant="notice"
               message="Comparte productos individuales con enlaces directos a tu tienda."

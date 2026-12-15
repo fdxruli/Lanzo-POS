@@ -104,7 +104,7 @@ function parseStorePageRequest(request) {
       || (hasProductId && (
         productIdValues.length !== 1
         || hasNestedProductId
-        || productId == null
+        || productId === null
         || hasUnexpectedProductQuery
       )),
   });
