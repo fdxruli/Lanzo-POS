@@ -401,6 +401,7 @@ export default function CajaPage() {
     cashHistoryPreferenceScope,
     adminCashSessions,
     legacyAdminCashSessions,
+    legacyCashAdoptionRecoveries,
     readCashHistory,
     listCashSessionsForAudit,
     getCashSessionDetailForAudit,
@@ -419,6 +420,9 @@ export default function CajaPage() {
     verificarExcesoLiquidez,
     CAJA_CONFIG
   } = useCaja();
+
+  const [isLegacyCashAdoptionInFlight, setIsLegacyCashAdoptionInFlight] = useState(false);
+  const legacyCashAdoptionInFlightRef = useRef(false);
 
   // ============================================================
   // ESTADO GLOBAL (useAppStore)
@@ -1228,15 +1232,32 @@ export default function CajaPage() {
   ), [refreshCashMovementLock]);
 
   const handleAdoptLegacyCashSession = async (session) => {
-    if (!session || isCloudCashReadOnly) return;
-    const confirmed = await showConfirmModal(
-      buildLegacyCashAdoptionConfirmation(session),
-      { title: 'Continuar caja anterior', confirmButtonText: 'Continuar esta caja', cancelButtonText: 'Cancelar' }
-    );
-    if (!confirmed) return;
-    const result = await adoptarCajaLegacy(session.id, session.server_version || null);
-    if (result?.success) showMessageModal('La caja fue vinculada a tu identidad. Las demás cajas anteriores siguen pendientes de revisión.', null, { type: 'success' });
-    else showMessageModal(result?.message || 'No se pudo continuar la caja anterior.', null, { type: 'error' });
+    if (!session || isCloudCashReadOnly || legacyCashAdoptionInFlightRef.current) return;
+    const pending = legacyCashAdoptionRecoveries.find((item) => String(item.cashSessionId) === String(session.id));
+    legacyCashAdoptionInFlightRef.current = true;
+    setIsLegacyCashAdoptionInFlight(true);
+    try {
+      if (!pending) {
+        const confirmed = await showConfirmModal(
+          buildLegacyCashAdoptionConfirmation(session),
+          { title: 'Continuar caja anterior', confirmButtonText: 'Continuar esta caja', cancelButtonText: 'Cancelar' }
+        );
+        if (!confirmed) return;
+      }
+      const result = await adoptarCajaLegacy(session.id, pending ? null : (session.server_version || null));
+      if (result?.success) {
+        showMessageModal('La caja fue vinculada a tu identidad. Las demás cajas anteriores siguen pendientes de revisión.', null, { type: 'success' });
+      } else if (result?.remoteOutcome === 'confirmed' && result?.projectionPending) {
+        showMessageModal(result.message || 'Cloud confirmó la transición y Caja conservó el recibo durable para recuperar la proyección.', null, { type: 'warning' });
+      } else if (result?.remoteOutcome === 'uncertain') {
+        showMessageModal(result.message || 'El resultado sigue pendiente. Caja conservó la misma clave y bloqueó una adopción nueva; verifica el resultado pendiente.', null, { type: 'warning' });
+      } else {
+        showMessageModal(result?.message || 'No se pudo continuar la caja anterior.', null, { type: 'error' });
+      }
+    } finally {
+      legacyCashAdoptionInFlightRef.current = false;
+      setIsLegacyCashAdoptionInFlight(false);
+    }
   };
 
   const handlePrimaryCashClose = () => {
@@ -1927,7 +1948,7 @@ export default function CajaPage() {
               businessTimezone={businessTimezone}
             />
           )}
-          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
+          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} pendingAdoptions={legacyCashAdoptionRecoveries} isReadOnly={isCloudCashReadOnly} isAdopting={isLegacyCashAdoptionInFlight} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onRecover={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
           <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />
           <FinancialDiagnosticsPanel
             enabled={Boolean(isCloudCash)}
@@ -1989,7 +2010,7 @@ export default function CajaPage() {
             attentionSessionId={attentionSessionId}
           />
         )}
-        <CajaLegacyCashTransition sessions={legacyAdminCashSessions} isReadOnly={isCloudCashReadOnly} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
+          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} pendingAdoptions={legacyCashAdoptionRecoveries} isReadOnly={isCloudCashReadOnly} isAdopting={isLegacyCashAdoptionInFlight} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onRecover={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
         <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />
         <FinancialDiagnosticsPanel
           enabled={Boolean(isCloudCash)}
@@ -2137,9 +2158,12 @@ export default function CajaPage() {
 
             <CajaLegacyCashTransition
               sessions={legacyAdminCashSessions}
+              pendingAdoptions={legacyCashAdoptionRecoveries}
               isReadOnly={isCloudCashReadOnly}
+              isAdopting={isLegacyCashAdoptionInFlight}
               businessTimezone={businessTimezone}
               onAdopt={handleAdoptLegacyCashSession}
+              onRecover={handleAdoptLegacyCashSession}
               onReview={(session) => setReviewCashSessionId(session.id)}
             />
 

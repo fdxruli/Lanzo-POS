@@ -30,7 +30,11 @@ const runtime = vi.hoisted(() => ({
   history: vi.fn(),
   snapshot: vi.fn(),
   negotiateSnapshotProtocol: vi.fn(),
-  adoptLegacy: vi.fn()
+  adoptLegacy: vi.fn(),
+  adoptionIntents: new Map(),
+  adoptionIntentSequence: 0,
+  adoptionLeaseSequence: 0,
+  adoptionUpdateGuard: null
 }));
 
 vi.mock('../Logger', () => ({ default: { error: vi.fn(), warn: vi.fn() } }));
@@ -41,7 +45,7 @@ vi.mock('../sync/syncConstants', () => ({
   SYNC_ENTITY_TYPES: { CASH_SESSION: 'cash_session' },
   SYNC_OPERATIONS: { OPEN: 'open', ADJUST: 'adjust', CLOSE: 'close' }
 }));
-vi.mock('../sync/posSyncOrchestrator', () => ({ posSyncOrchestrator: { pullIncremental: vi.fn() } }));
+vi.mock('../sync/posSyncOrchestrator', () => ({ posSyncOrchestrator: { pullIncremental: vi.fn(() => Promise.resolve()) } }));
 vi.mock('./cashCloudRepository', () => ({
   cashCloudRepository: {
     getCurrentCashSession: (...args) => runtime.current(...args),
@@ -90,7 +94,56 @@ vi.mock('./cashPermissions', () => ({ assertCanUseCashRegister: vi.fn(), canAudi
 vi.mock('./cashMapper', async (importOriginal) => ({ ...await importOriginal(), localClosingToCloudPayload: vi.fn((value) => value), localOpeningToCloudPayload: vi.fn((value) => value) }));
 vi.mock('../financial/financialIntentLedger', () => ({
   markFinancialIntentProjectionApplied: vi.fn(),
-  markFinancialIntentProjectionFailed: vi.fn()
+  markFinancialIntentProjectionFailed: vi.fn(),
+  FINANCIAL_INTENT_STATUS: {
+    PREPARED: 'PREPARED', DISPATCHING: 'DISPATCHING', PENDING_RECEIPT: 'PENDING_RECEIPT',
+    COMPLETED: 'COMPLETED', BLOCKED: 'BLOCKED', ABORTED: 'ABORTED'
+  },
+  FINANCIAL_PROJECTION_STATUS: { PENDING: 'PENDING', FAILED: 'FAILED', APPLIED: 'APPLIED', NOT_REQUIRED: 'NOT_REQUIRED' },
+  reserveCashIdentityAdoptionIntent: async ({ cashSessionId, expectedVersion, cashStationId, actorHandle }) => {
+    const active = [...runtime.adoptionIntents.values()].find((intent) => intent.cashSessionId === cashSessionId
+      && intent.status !== 'ABORTED');
+    if (active) {
+      if (active.originActorKey !== actorHandle.actorKey || active.cashStationId !== cashStationId
+        || active.originTenantOpaqueId !== actorHandle.tenant?.opaqueId) {
+        return { blocked: true, code: 'CASH_LEGACY_ADOPTION_RECOVERY_AUTHORITY_MISMATCH' };
+      }
+      return { intent: structuredClone(active), reused: true };
+    }
+    if (expectedVersion === null || expectedVersion === undefined) {
+      return { blocked: true, code: 'CASH_LEGACY_ADOPTION_RECOVERY_NOT_FOUND' };
+    }
+    const intent = {
+      id: `adoption-intent-${++runtime.adoptionIntentSequence}`,
+      operationType: 'cash.identity_adopt', idempotencyKey: `adoption-key-${runtime.adoptionIntentSequence}`,
+      cashSessionId, cashStationId, status: 'PREPARED', dispatchAttemptCount: 0,
+      requestPayload: { cash_session_id: cashSessionId, expected_version: String(expectedVersion) },
+      originActorKey: actorHandle.actorKey, originTenantOpaqueId: actorHandle.tenant?.opaqueId,
+      projectionStatus: 'PENDING', recoveryLeaseId: null
+    };
+    runtime.adoptionIntents.set(intent.id, intent);
+    return { intent: structuredClone(intent), reused: false };
+  },
+  claimFinancialIntentRecovery: async ({ intentId }) => {
+    const intent = runtime.adoptionIntents.get(intentId);
+    if (intent.recoveryLeaseId) throw Object.assign(new Error('FINANCIAL_RECOVERY_LEASE_HELD'), { code: 'FINANCIAL_RECOVERY_LEASE_HELD' });
+    const recoveryLeaseId = `adoption-lease-${++runtime.adoptionLeaseSequence}`;
+    Object.assign(intent, { recoveryLeaseId });
+    return structuredClone(intent);
+  },
+  updateFinancialIntentForRecovery: async (intentId, changes) => {
+    runtime.adoptionUpdateGuard?.(changes, runtime.adoptionIntents.get(intentId));
+    Object.assign(runtime.adoptionIntents.get(intentId), changes);
+  },
+  releaseFinancialIntentRecoveryClaim: async ({ intentId, leaseId }) => {
+    const intent = runtime.adoptionIntents.get(intentId);
+    if (intent?.recoveryLeaseId === leaseId) intent.recoveryLeaseId = null;
+  },
+  listCashIdentityAdoptionRecoveries: async ({ cashStationId, actorHandle }) => [...runtime.adoptionIntents.values()]
+    .filter((intent) => intent.status !== 'ABORTED' && intent.status !== 'COMPLETED'
+      && intent.originTenantOpaqueId === actorHandle.tenant?.opaqueId)
+    .map((intent) => ({ cashSessionId: intent.cashSessionId, canRecover: intent.originActorKey === actorHandle.actorKey
+      && intent.cashStationId === cashStationId, projectionPending: intent.status === 'COMPLETED' }))
 }));
 vi.mock('../financial/financialProjectionRegistry', () => ({ registerFinancialProjectionHandler: vi.fn() }));
 vi.mock('./cashSyncHandler', () => ({}));
@@ -123,6 +176,10 @@ beforeEach(() => {
   runtime.snapshot.mockReset();
   runtime.negotiateSnapshotProtocol.mockReset().mockResolvedValue({ supported: true });
   runtime.adoptLegacy.mockReset();
+  runtime.adoptionIntents.clear();
+  runtime.adoptionIntentSequence = 0;
+  runtime.adoptionLeaseSequence = 0;
+  runtime.adoptionUpdateGuard = null;
   runtime.mode.readOnly = false;
   runtime.mode.stateKnown = false;
   runtime.mode.networkUnavailable = false;
@@ -186,6 +243,7 @@ describe('cashRepository network recovery', () => {
     });
     const confirmedResponse = {
       success: true,
+      idempotency_key: 'adoption-key-1',
       cash_station: { id: STATION_A, device_id: DEVICE_UUID_A },
       cash_session: {
         id: 'legacy-cash-confirmed', status: 'open', actor_key: 'admin:one',
@@ -206,15 +264,234 @@ describe('cashRepository network recovery', () => {
       success: false, code: 'CASH_AUTHORITY_CONTEXT_STALE', operationSent: true,
       remoteOutcome: 'confirmed', projectionPending: true,
       cashSessionId: 'legacy-cash-confirmed', expectedVersion: 6,
-      idempotencyKey: 'idempotency-key', response: confirmedResponse
+      idempotencyKey: 'adoption-key-1', response: confirmedResponse
     });
     expect(runtime.adoptLegacy).toHaveBeenCalledOnce();
     expect(runtime.adoptLegacy.mock.calls[0][0]).toMatchObject({
       cashSessionId: 'legacy-cash-confirmed', expectedVersion: 6,
+      idempotencyKey: 'adoption-key-1',
       actorHandle: expect.objectContaining({ assertCurrent: expect.any(Function) }),
       beforeFinancialDispatch: expect.any(Function)
     });
     expect(cashLocalRepository.applyCloudCashSession).not.toHaveBeenCalled();
+  });
+
+  it('does not misclassify a confirmed remote rejection as pre-dispatch when local evidence cannot update', async () => {
+    runtime.station = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: STATION_A, deviceId: DEVICE_UUID_A, identityState: 'canonical'
+    };
+    runtime.stationState.mockResolvedValue({ success: true, cash_station: { id: STATION_A, device_id: DEVICE_UUID_A } });
+    runtime.adoptionUpdateGuard = (changes) => {
+      if (runtime.mode.authority !== 'cloud' && changes.status === 'ABORTED') {
+        throw Object.assign(new Error('FINANCIAL_RECOVERY_ORIGIN_MISMATCH'), { code: 'FINANCIAL_RECOVERY_ORIGIN_MISMATCH' });
+      }
+    };
+    runtime.adoptLegacy.mockImplementation(async ({ beforeFinancialDispatch }) => {
+      await beforeFinancialDispatch();
+      runtime.mode = { ...runtime.mode, authority: 'local', cloudEnabled: false };
+      return { success: false, code: 'VERSION_CONFLICT', message: 'La versión cambió.' };
+    });
+
+    const result = await cashRepository.adoptLegacyCashSession({
+      cashSessionId: 'legacy-cash-rejected', expectedVersion: 6
+    });
+
+    expect(result).toMatchObject({
+      success: false, operationSent: true, remoteOutcome: 'rejected',
+      cashSessionId: 'legacy-cash-rejected', expectedVersion: 6,
+      idempotencyKey: 'adoption-key-1'
+    });
+    expect(runtime.adoptionIntents.get('adoption-intent-1')).toMatchObject({
+      status: 'DISPATCHING', dispatchAttemptCount: 1, idempotencyKey: 'adoption-key-1'
+    });
+    expect(runtime.adoptLegacy).toHaveBeenCalledOnce();
+  });
+
+  it('recovers a lost adoption response with the same durable key and request version', async () => {
+    runtime.station = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: STATION_A, deviceId: DEVICE_UUID_A, identityState: 'canonical'
+    };
+    runtime.stationState.mockResolvedValue({ success: true, cash_station: { id: STATION_A, device_id: DEVICE_UUID_A } });
+    runtime.adoptLegacy.mockImplementationOnce(async ({ beforeFinancialDispatch }) => {
+      await beforeFinancialDispatch();
+      throw Object.assign(new TypeError('Failed to fetch'), {
+        code: 'ERR_NETWORK', operationSent: true, remoteOutcome: 'uncertain'
+      });
+    }).mockImplementationOnce(async ({ beforeFinancialDispatch, idempotencyKey }) => {
+      await beforeFinancialDispatch();
+      return {
+        success: true,
+        idempotency_key: idempotencyKey,
+        cash_station: { id: STATION_A, device_id: DEVICE_UUID_A },
+        cash_session: {
+          id: 'legacy-cash-retry', status: 'open', actor_key: 'admin:one',
+          cash_station_id: STATION_A, server_version: 8, opening_amount: '100'
+        }
+      };
+    });
+
+    const uncertain = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-retry', expectedVersion: 7 });
+    expect(uncertain).toMatchObject({
+      success: false, operationSent: true, remoteOutcome: 'uncertain',
+      cashSessionId: 'legacy-cash-retry', expectedVersion: 7, idempotencyKey: 'adoption-key-1'
+    });
+    expect(runtime.adoptionIntents.get('adoption-intent-1')).toMatchObject({
+      status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, idempotencyKey: 'adoption-key-1'
+    });
+
+    const recovered = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-retry', expectedVersion: 99 });
+    expect(recovered).toMatchObject({ success: true, idempotencyKey: 'adoption-key-1' });
+    expect(runtime.adoptLegacy).toHaveBeenCalledTimes(2);
+    expect(runtime.adoptLegacy.mock.calls.map(([args]) => [args.idempotencyKey, args.expectedVersion]))
+      .toEqual([['adoption-key-1', 7], ['adoption-key-1', 7]]);
+  });
+
+  it('marks a pre-dispatch failure terminal before allowing a new adoption key', async () => {
+    runtime.station = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: STATION_A, deviceId: DEVICE_UUID_A, identityState: 'canonical'
+    };
+    runtime.stationState.mockResolvedValue({ success: true, cash_station: { id: STATION_A, device_id: DEVICE_UUID_A } });
+    runtime.adoptLegacy.mockRejectedValueOnce(Object.assign(new Error('AUTH_CONTEXT_UNAVAILABLE'), {
+      operationSent: false, remoteOutcome: 'not_dispatched'
+    })).mockImplementationOnce(async ({ beforeFinancialDispatch, idempotencyKey }) => {
+      await beforeFinancialDispatch();
+      return {
+        success: true,
+        idempotency_key: idempotencyKey,
+        cash_station: { id: STATION_A },
+        cash_session: { id: 'legacy-cash-predispatch', status: 'open', actor_key: 'admin:one', cash_station_id: STATION_A }
+      };
+    });
+
+    const notDispatched = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-predispatch', expectedVersion: 4 });
+    expect(notDispatched).toMatchObject({ success: false, operationSent: false, remoteOutcome: 'not_dispatched' });
+    expect(runtime.adoptionIntents.get('adoption-intent-1')).toMatchObject({
+      status: 'ABORTED', dispatchAttemptCount: 0, idempotencyKey: 'adoption-key-1'
+    });
+
+    const retried = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-predispatch', expectedVersion: 4 });
+    expect(retried).toMatchObject({ success: true, idempotencyKey: 'adoption-key-2' });
+    expect(runtime.adoptLegacy.mock.calls.map(([args]) => args.idempotencyKey)).toEqual(['adoption-key-1', 'adoption-key-2']);
+  });
+
+  it('marks an authoritative remote rejection terminal and permits a corrected version', async () => {
+    runtime.station = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: STATION_A, deviceId: DEVICE_UUID_A, identityState: 'canonical'
+    };
+    runtime.stationState.mockResolvedValue({ success: true, cash_station: { id: STATION_A, device_id: DEVICE_UUID_A } });
+    runtime.adoptLegacy.mockImplementationOnce(async ({ beforeFinancialDispatch }) => {
+      await beforeFinancialDispatch();
+      return { success: false, code: 'VERSION_CONFLICT', message: 'La versión cambió.' };
+    }).mockImplementationOnce(async ({ beforeFinancialDispatch, idempotencyKey }) => {
+      await beforeFinancialDispatch();
+      return {
+        success: true,
+        idempotency_key: idempotencyKey,
+        cash_station: { id: STATION_A },
+        cash_session: { id: 'legacy-cash-version', status: 'open', actor_key: 'admin:one', cash_station_id: STATION_A }
+      };
+    });
+
+    const rejected = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-version', expectedVersion: 4 });
+    expect(rejected).toMatchObject({ success: false, code: 'VERSION_CONFLICT', operationSent: true, remoteOutcome: 'rejected' });
+    expect(runtime.adoptionIntents.get('adoption-intent-1')).toMatchObject({ status: 'ABORTED', lastReceiptStatus: 'REJECTED' });
+
+    const retried = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-version', expectedVersion: 5 });
+    expect(retried).toMatchObject({ success: true, idempotencyKey: 'adoption-key-2' });
+    expect(runtime.adoptLegacy.mock.calls.map(([args]) => args.expectedVersion)).toEqual([4, 5]);
+  });
+
+  it('keeps a confirmed receipt durable and reprojects it after reload without another RPC', async () => {
+    runtime.station = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: STATION_A, deviceId: DEVICE_UUID_A, identityState: 'canonical'
+    };
+    runtime.stationState.mockResolvedValue({ success: true, cash_station: { id: STATION_A, device_id: DEVICE_UUID_A } });
+    runtime.adoptLegacy.mockImplementation(async ({ beforeFinancialDispatch, idempotencyKey }) => {
+      await beforeFinancialDispatch();
+      return {
+        success: true,
+        idempotency_key: idempotencyKey,
+        cash_station: { id: STATION_A, device_id: DEVICE_UUID_A },
+        cash_session: {
+          id: 'legacy-cash-projection', status: 'open', actor_key: 'admin:one',
+          cash_station_id: STATION_A, server_version: 9, opening_amount: '100'
+        }
+      };
+    });
+    cashLocalRepository.applyCloudCashSession.mockRejectedValueOnce(new Error('LOCAL_PROJECTION_FAILED'));
+
+    const confirmed = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-projection', expectedVersion: 8 });
+    expect(confirmed).toMatchObject({
+      success: false, remoteOutcome: 'confirmed', projectionPending: true, idempotencyKey: 'adoption-key-1'
+    });
+    expect(runtime.adoptionIntents.get('adoption-intent-1')).toMatchObject({
+      status: 'COMPLETED', projectionStatus: 'FAILED',
+      responsePayload: { success: true, idempotency_key: 'adoption-key-1' }
+    });
+
+    const recovered = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-projection', expectedVersion: null });
+    expect(recovered).toMatchObject({ success: true, idempotencyKey: 'adoption-key-1' });
+    expect(runtime.adoptLegacy).toHaveBeenCalledOnce();
+    expect(cashLocalRepository.applyCloudCashSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('blocks a second click while the first adoption request still owns its recovery lease', async () => {
+    runtime.station = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: STATION_A, deviceId: DEVICE_UUID_A, identityState: 'canonical'
+    };
+    runtime.stationState.mockResolvedValue({ success: true, cash_station: { id: STATION_A, device_id: DEVICE_UUID_A } });
+    let enterRpc;
+    const enteredRpc = new Promise((resolve) => { enterRpc = resolve; });
+    let failRpc;
+    const unresolvedRpc = new Promise((_, reject) => { failRpc = reject; });
+    runtime.adoptLegacy.mockImplementation(async ({ beforeFinancialDispatch }) => {
+      await beforeFinancialDispatch();
+      enterRpc();
+      return unresolvedRpc;
+    });
+
+    const firstAttempt = cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-double', expectedVersion: 3 });
+    await enteredRpc;
+    const secondAttempt = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-double', expectedVersion: 3 });
+    expect(secondAttempt).toMatchObject({ success: false, remoteOutcome: 'uncertain', idempotencyKey: 'adoption-key-1' });
+    expect(runtime.adoptLegacy).toHaveBeenCalledOnce();
+
+    failRpc(Object.assign(new TypeError('Failed to fetch'), { operationSent: true, remoteOutcome: 'uncertain' }));
+    await expect(firstAttempt).resolves.toMatchObject({ success: false, remoteOutcome: 'uncertain', idempotencyKey: 'adoption-key-1' });
+    expect(runtime.adoptionIntents.size).toBe(1);
+  });
+
+  it('does not replay a pending adoption under a changed actor', async () => {
+    runtime.station = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: STATION_A, deviceId: DEVICE_UUID_A, identityState: 'canonical'
+    };
+    runtime.stationState.mockResolvedValue({ success: true, cash_station: { id: STATION_A, device_id: DEVICE_UUID_A } });
+    runtime.adoptLegacy.mockImplementationOnce(async ({ beforeFinancialDispatch }) => {
+      await beforeFinancialDispatch();
+      throw Object.assign(new TypeError('Failed to fetch'), { operationSent: true, remoteOutcome: 'uncertain' });
+    });
+    await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-actor', expectedVersion: 5 });
+
+    runtime.mode.actor = { actorKey: 'admin:two', isStaff: false, staffUserId: null };
+    vi.spyOn(actorRuntimeController, 'capture').mockReturnValue({
+      actorKey: 'admin:two', actorType: 'admin', actorId: 'two', deviceRef: 'device-a',
+      tenant: { opaqueId: 'tenant-a', databaseName: 'LanzoDB_t_tenant-a', generation: 2 },
+      assertCurrent: vi.fn()
+    });
+    const blocked = await cashRepository.adoptLegacyCashSession({ cashSessionId: 'legacy-cash-actor', expectedVersion: 5 });
+    expect(blocked).toMatchObject({
+      success: false, remoteOutcome: 'uncertain', operationSent: true,
+      code: 'CASH_LEGACY_ADOPTION_RECOVERY_AUTHORITY_MISMATCH'
+    });
+    expect(blocked).not.toHaveProperty('idempotencyKey');
+    expect(runtime.adoptLegacy).toHaveBeenCalledOnce();
   });
 
   it('reads 501 closed Cloud sessions for Admin without applying local projections', async () => {

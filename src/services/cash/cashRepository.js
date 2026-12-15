@@ -49,7 +49,17 @@ import {
   localClosingToCloudPayload,
   localOpeningToCloudPayload
 } from './cashMapper';
-import { markFinancialIntentProjectionApplied, markFinancialIntentProjectionFailed } from '../financial/financialIntentLedger';
+import {
+  claimFinancialIntentRecovery,
+  FINANCIAL_INTENT_STATUS,
+  FINANCIAL_PROJECTION_STATUS,
+  listCashIdentityAdoptionRecoveries,
+  markFinancialIntentProjectionApplied,
+  markFinancialIntentProjectionFailed,
+  releaseFinancialIntentRecoveryClaim,
+  reserveCashIdentityAdoptionIntent,
+  updateFinancialIntentForRecovery
+} from '../financial/financialIntentLedger';
 import { registerFinancialProjectionHandler } from '../financial/financialProjectionRegistry';
 import {
   FINANCIAL_TIMEOUTS,
@@ -2239,6 +2249,18 @@ export const cashRepository = {
     };
   },
 
+  async listLegacyCashAdoptionRecoveries() {
+    const mode = getCashMode();
+    if (isAuthorityUnavailable(mode) || !isCloudMode(mode) || mode.actor?.isStaff) return [];
+    const actorContext = captureFinancialActor(mode);
+    const station = await getStationForMode(mode);
+    actorContext.assertCurrent('cash_register');
+    return listCashIdentityAdoptionRecoveries({
+      cashStationId: isCanonicalCashStation(station?.cashStationId) ? station.cashStationId : null,
+      actorHandle: actorContext
+    });
+  },
+
   async adoptLegacyCashSession({ cashSessionId, expectedVersion = null }) {
     const mode = getCashMode();
     if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
@@ -2273,90 +2295,292 @@ export const cashRepository = {
       });
     } catch (verificationError) {
       const normalized = normalizeCashMutationError(verificationError, 'CASH_LEGACY_VERIFICATION_REQUIRED');
-      return fail(normalized.message, normalized.code, { error: normalized });
+      return fail(normalized.message, normalized.code, { error: normalized, remoteOutcome: 'not_dispatched', operationSent: false });
     }
 
-    const idempotencyKey = generateIdempotencyKey({
-      entityType: SYNC_ENTITY_TYPES.CASH_SESSION,
-      operation: 'identity_adopt',
-      entityId: cashSessionId,
-      prefix: 'cash_identity_adopt'
-    });
-    let response;
+    let reservation;
     try {
-      response = await cashCloudRepository.adoptLegacyCashSession({
-        licenseKey: mode.licenseKey,
+      reservation = await reserveCashIdentityAdoptionIntent({
         cashSessionId,
         expectedVersion,
-        idempotencyKey,
-        actorHandle: actorContext,
-        beforeFinancialDispatch: createCashFinancialDispatchGuard({
+        cashStationId: authoritativeCashStationId,
+        actorHandle: actorContext
+      });
+    } catch (reservationError) {
+      const normalized = normalizeCashMutationError(reservationError, 'CASH_LEGACY_ADOPTION_PREPARATION_FAILED');
+      return fail(normalized.message, normalized.code, { error: normalized, operationSent: false, remoteOutcome: 'not_dispatched' });
+    }
+    if (reservation?.blocked || !reservation?.intent) {
+      return fail(
+        reservation?.code === 'CASH_LEGACY_ADOPTION_RECOVERY_NOT_FOUND'
+          ? 'No se encontró una transición pendiente para verificar. Actualiza la lista de cajas anteriores antes de iniciar otra.'
+          : 'Hay una transición de identidad pendiente que solo puede verificarse con la autoridad, tenant, dispositivo y estación que la inició.',
+        reservation?.code || 'CASH_LEGACY_ADOPTION_RECOVERY_BLOCKED',
+        {
+          operationSent: true,
+          remoteOutcome: 'uncertain',
+          cashSessionId,
+          projectionPending: false
+        }
+      );
+    }
+
+    const intent = reservation.intent;
+    const durableExpectedVersion = intent.requestPayload?.expected_version === null
+      || intent.requestPayload?.expected_version === undefined
+      ? null
+      : Number(intent.requestPayload.expected_version);
+    let claim;
+    try {
+      claim = await claimFinancialIntentRecovery({ intentId: intent.id, actorHandle: actorContext });
+    } catch (claimError) {
+      const code = claimError?.code || claimError?.message || 'CASH_LEGACY_ADOPTION_RECOVERY_LOCKED';
+      return fail(
+        'La transición permanece protegida y otra verificación conserva su bloqueo. Intenta verificarla de nuevo en unos segundos.',
+        code,
+        {
+          operationSent: Number(intent.dispatchAttemptCount || 0) > 0,
+          remoteOutcome: intent.status === FINANCIAL_INTENT_STATUS.COMPLETED ? 'confirmed' : 'uncertain',
+          cashSessionId,
+          expectedVersion: durableExpectedVersion,
+          idempotencyKey: intent.idempotencyKey,
+          projectionPending: intent.status === FINANCIAL_INTENT_STATUS.COMPLETED
+        }
+      );
+    }
+
+    let currentStatus = claim.status;
+    let response = claim.status === FINANCIAL_INTENT_STATUS.COMPLETED ? claim.responsePayload : null;
+    let operationSent = Number(claim.dispatchAttemptCount || 0) > 0;
+    const persistRecoveryState = (changes, expectedStatus = currentStatus) => updateFinancialIntentForRecovery(
+      intent.id,
+      changes,
+      actorContext,
+      { recoveryLeaseId: claim.recoveryLeaseId, expectedStatus }
+    );
+    const releaseClaim = async (code = null) => {
+      try {
+        await releaseFinancialIntentRecoveryClaim({
+          intentId: intent.id,
+          leaseId: claim.recoveryLeaseId,
+          actorHandle: actorContext,
+          code
+        });
+      } catch {
+        // Expired or stale owners cannot clear a newer recovery lease.
+      }
+    };
+
+    try {
+      if (currentStatus === FINANCIAL_INTENT_STATUS.COMPLETED && !response?.success) {
+        return fail(
+          'La transición figura confirmada, pero su recibo local está incompleto. La adopción permanece bloqueada para evitar una clave nueva.',
+          'CASH_LEGACY_ADOPTION_RECEIPT_UNAVAILABLE',
+          {
+            operationSent: true,
+            remoteOutcome: 'confirmed',
+            projectionPending: true,
+            cashSessionId,
+            expectedVersion: durableExpectedVersion,
+            idempotencyKey: intent.idempotencyKey
+          }
+        );
+      }
+
+      if (currentStatus !== FINANCIAL_INTENT_STATUS.COMPLETED) {
+        if (![FINANCIAL_INTENT_STATUS.PREPARED, FINANCIAL_INTENT_STATUS.DISPATCHING, FINANCIAL_INTENT_STATUS.PENDING_RECEIPT].includes(currentStatus)) {
+          return fail(
+            'La transición quedó bloqueada por una evidencia que requiere revisión antes de continuar.',
+            'CASH_LEGACY_ADOPTION_RECOVERY_BLOCKED',
+            { operationSent, remoteOutcome: 'uncertain', cashSessionId, expectedVersion: durableExpectedVersion, idempotencyKey: intent.idempotencyKey }
+          );
+        }
+
+        const priorStatus = currentStatus;
+        const financialDispatchGuard = createCashFinancialDispatchGuard({
           mode,
           station,
           actorHandle: actorContext,
           authoritativeCashStationId
-        })
+        });
+        response = await cashCloudRepository.adoptLegacyCashSession({
+          licenseKey: mode.licenseKey,
+          cashSessionId,
+          expectedVersion: durableExpectedVersion,
+          idempotencyKey: intent.idempotencyKey,
+          actorHandle: actorContext,
+          beforeFinancialDispatch: async () => {
+            await financialDispatchGuard();
+            actorContext.assertCurrent('cash_register');
+            const timestamp = new Date().toISOString();
+            await persistRecoveryState({
+              status: FINANCIAL_INTENT_STATUS.DISPATCHING,
+              dispatchAttemptCount: Number(claim.dispatchAttemptCount || 0) + 1,
+              firstDispatchAt: claim.firstDispatchAt || timestamp,
+              lastDispatchAt: timestamp,
+              lastRecoveryCode: null
+            }, priorStatus);
+            currentStatus = FINANCIAL_INTENT_STATUS.DISPATCHING;
+          }
+        });
+        operationSent = true;
+
+        if (response?.success === false) {
+          const idempotencyStillProcessing = String(response.code || '').toUpperCase() === 'IDEMPOTENCY_PROCESSING';
+          if (idempotencyStillProcessing) {
+            await persistRecoveryState({
+              status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+              lastReceiptStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+              lastProtocolCode: response.code || 'IDEMPOTENCY_PROCESSING'
+            });
+            currentStatus = FINANCIAL_INTENT_STATUS.PENDING_RECEIPT;
+            return fail(
+              'Cloud aún procesa la transición. La operación y su clave se conservaron para verificar el mismo resultado.',
+              response.code,
+              { response, operationSent: true, remoteOutcome: 'uncertain', cashSessionId, expectedVersion: durableExpectedVersion, idempotencyKey: intent.idempotencyKey }
+            );
+          }
+          await persistRecoveryState({
+            status: FINANCIAL_INTENT_STATUS.ABORTED,
+            projectionStatus: FINANCIAL_PROJECTION_STATUS.NOT_REQUIRED,
+            lastReceiptStatus: 'REJECTED',
+            lastProtocolCode: response.code || 'LEGACY_CASH_ADOPTION_REJECTED',
+            completedAt: new Date().toISOString()
+          });
+          currentStatus = FINANCIAL_INTENT_STATUS.ABORTED;
+          return fail(response.message || 'Cloud rechazó la transición de la caja anterior.', response.code || 'LEGACY_CASH_ADOPTION_FAILED', {
+            response,
+            operationSent: true,
+            remoteOutcome: 'rejected',
+            cashSessionId,
+            expectedVersion: durableExpectedVersion,
+            idempotencyKey: intent.idempotencyKey
+          });
+        }
+
+        const receiptMatchesIntent = response?.success === true
+          && String(response?.idempotency_key || '') === String(intent.idempotencyKey)
+          && String(response?.cash_session?.id || '') === String(cashSessionId);
+        if (!receiptMatchesIntent) {
+          await persistRecoveryState({
+            status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+            lastReceiptStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+            lastProtocolCode: 'CASH_LEGACY_ADOPTION_RECEIPT_UNVERIFIED'
+          });
+          currentStatus = FINANCIAL_INTENT_STATUS.PENDING_RECEIPT;
+          return fail(
+            'No se pudo verificar la identidad del recibo de Cloud. Se conservó la clave original y la transición sigue bloqueada.',
+            'CASH_LEGACY_ADOPTION_RECEIPT_UNVERIFIED',
+            { operationSent: true, remoteOutcome: 'uncertain', cashSessionId, expectedVersion: durableExpectedVersion, idempotencyKey: intent.idempotencyKey }
+          );
+        }
+
+        try {
+          await persistRecoveryState({
+            status: FINANCIAL_INTENT_STATUS.COMPLETED,
+            responsePayload: response,
+            lastReceiptStatus: FINANCIAL_INTENT_STATUS.COMPLETED,
+            lastProtocolCode: null,
+            projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING,
+            projectionErrorCode: null,
+            completedAt: new Date().toISOString()
+          });
+          currentStatus = FINANCIAL_INTENT_STATUS.COMPLETED;
+        } catch (receiptPersistenceError) {
+          Logger.warn('Cloud confirmó la transición de identidad, pero el recibo no pudo guardarse localmente.', receiptPersistenceError);
+          return fail(
+            'Cloud confirmó la transición, pero Caja no pudo guardar el recibo local. La clave original permanece reservada para recuperar el resultado.',
+            'CASH_LEGACY_ADOPTION_RECEIPT_PERSIST_PENDING',
+            { error: receiptPersistenceError, response, operationSent: true, remoteOutcome: 'confirmed', projectionPending: true, cashSessionId, expectedVersion: durableExpectedVersion, idempotencyKey: intent.idempotencyKey }
+          );
+        }
+      } else {
+        operationSent = true;
+      }
+
+      const projectionActorHandle = Object.freeze({
+        ...actorContext,
+        assertCurrent: (permission = 'cash_register') => assertCurrentCashMode(mode, actorContext, permission)
       });
+      try {
+        await assertCashStationCurrent({
+          mode,
+          station,
+          actorHandle: actorContext,
+          authoritativeCashStationId
+        });
+        const applied = await applyCloudResponse(response, projectionActorHandle);
+        projectionActorHandle.assertCurrent('cash_register');
+        await persistRecoveryState({
+          projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
+          projectionErrorCode: null
+        }, FINANCIAL_INTENT_STATUS.COMPLETED);
+        invalidateCloudCacheAfterCashMutation(mode.licenseKey);
+        posSyncOrchestrator.pullIncremental('cash_identity_adopt').catch(() => {});
+        return { success: true, cashSession: applied.cashSession, response, idempotencyKey: intent.idempotencyKey };
+      } catch (projectionError) {
+        try {
+          await persistRecoveryState({
+            projectionStatus: FINANCIAL_PROJECTION_STATUS.FAILED,
+            projectionErrorCode: projectionError?.code || 'CASH_LEGACY_ADOPTION_PROJECTION_FAILED'
+          }, FINANCIAL_INTENT_STATUS.COMPLETED);
+        } catch (persistError) {
+          Logger.warn('La proyección de una adopción confirmada sigue pendiente y su estado local no se pudo actualizar.', persistError);
+        }
+        Logger.warn('La transición de identidad fue confirmada por Cloud, pero la proyección local quedó pendiente.', projectionError);
+        return fail(
+          'Cloud confirmó la transición y Caja conservó el recibo durable. La proyección local está pendiente; verifica el mismo resultado antes de iniciar otra adopción.',
+          projectionError?.code || 'CASH_LEGACY_ADOPTION_PROJECTION_PENDING',
+          {
+            error: projectionError,
+            response,
+            operationSent: true,
+            remoteOutcome: 'confirmed',
+            projectionPending: true,
+            cashSessionId,
+            expectedVersion: durableExpectedVersion,
+            idempotencyKey: intent.idempotencyKey
+          }
+        );
+      }
     } catch (adoptionError) {
       const normalized = normalizeCashMutationError(adoptionError, 'LEGACY_CASH_ADOPTION_FAILED');
-      const operationSent = adoptionError?.operationSent === true;
+      const responseIsDefinitiveRejection = response?.success === false
+        && String(response?.code || '').trim().toUpperCase() !== 'IDEMPOTENCY_PROCESSING';
+      const remoteOutcome = adoptionError?.remoteOutcome
+        || (responseIsDefinitiveRejection
+          ? 'rejected'
+          : ((adoptionError?.operationSent === true || operationSent) ? 'uncertain' : 'not_dispatched'));
+      const operationWasSent = adoptionError?.operationSent === true || operationSent;
+      try {
+        await persistRecoveryState({
+          status: remoteOutcome === 'uncertain' ? FINANCIAL_INTENT_STATUS.PENDING_RECEIPT : FINANCIAL_INTENT_STATUS.ABORTED,
+          ...(remoteOutcome === 'not_dispatched' ? { projectionStatus: FINANCIAL_PROJECTION_STATUS.NOT_REQUIRED } : {}),
+          lastReceiptStatus: remoteOutcome === 'uncertain' ? FINANCIAL_INTENT_STATUS.PENDING_RECEIPT : 'REJECTED',
+          lastProtocolCode: normalized.code || null,
+          ...(remoteOutcome === 'rejected' ? { completedAt: new Date().toISOString() } : {})
+        });
+        currentStatus = remoteOutcome === 'uncertain' ? FINANCIAL_INTENT_STATUS.PENDING_RECEIPT : FINANCIAL_INTENT_STATUS.ABORTED;
+      } catch (persistError) {
+        Logger.warn('No se pudo actualizar el estado durable de una transición de identidad fallida.', persistError);
+      }
       return fail(
-        operationSent
-          ? 'No se confirmó el resultado de la transición. Conserva el identificador y el comprobante para verificarlo; no repitas la adopción.'
-          : (normalized.message || 'No se pudo preparar la transición de la caja anterior.'),
+        remoteOutcome === 'uncertain'
+          ? 'No se confirmó el resultado. Caja conservó la solicitud y la clave original; la verificación reutiliza esa misma operación sin generar otra adopción.'
+          : (normalized.message || 'Cloud no inició o rechazó la transición de la caja anterior.'),
         normalized.code,
         {
           error: normalized,
-          operationSent,
-          remoteOutcome: adoptionError?.remoteOutcome || (operationSent ? 'uncertain' : 'not_dispatched'),
+          operationSent: operationWasSent,
+          remoteOutcome,
           cashSessionId,
-          expectedVersion,
-          idempotencyKey
+          expectedVersion: durableExpectedVersion,
+          idempotencyKey: intent.idempotencyKey,
+          projectionPending: false
         }
       );
-    }
-    if (response?.success === false) {
-      return fail(response.message || 'No se pudo continuar la caja anterior.', response.code || 'LEGACY_CASH_ADOPTION_FAILED', {
-        response,
-        operationSent: true,
-        remoteOutcome: 'rejected',
-        cashSessionId,
-        expectedVersion,
-        idempotencyKey
-      });
-    }
-
-    const projectionActorHandle = Object.freeze({
-      ...actorContext,
-      assertCurrent: (permission = 'cash_register') => assertCurrentCashMode(mode, actorContext, permission)
-    });
-    try {
-      await assertCashStationCurrent({
-        mode,
-        station,
-        actorHandle: actorContext,
-        authoritativeCashStationId
-      });
-      const applied = await applyCloudResponse(response, projectionActorHandle);
-      projectionActorHandle.assertCurrent('cash_register');
-      invalidateCloudCacheAfterCashMutation(mode.licenseKey);
-      posSyncOrchestrator.pullIncremental('cash_identity_adopt').catch(() => {});
-      return { success: true, cashSession: applied.cashSession, response, idempotencyKey };
-    } catch (projectionError) {
-      return fail(
-        'La transición fue confirmada por Cloud, pero el contexto cambió antes de completar la proyección local. Se conserva la respuesta para recuperación; no se inició otra adopción.',
-        projectionError?.code || 'CASH_LEGACY_ADOPTION_PROJECTION_PENDING',
-        {
-          error: projectionError,
-          response,
-          operationSent: true,
-          remoteOutcome: 'confirmed',
-          projectionPending: true,
-          cashSessionId,
-          expectedVersion,
-          idempotencyKey
-        }
-      );
+    } finally {
+      await releaseClaim(currentStatus === FINANCIAL_INTENT_STATUS.PENDING_RECEIPT ? 'CASH_LEGACY_ADOPTION_PENDING' : null);
     }
   },
 

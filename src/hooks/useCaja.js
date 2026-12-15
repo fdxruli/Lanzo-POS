@@ -219,6 +219,7 @@ export function useCaja({ executionScope = null } = {}) {
   const [cashActor, setCashActor] = useState(() => cashRepository.getMode().actor);
   const [adminCashSessions, setAdminCashSessions] = useState([]);
   const [legacyAdminCashSessions, setLegacyAdminCashSessions] = useState([]);
+  const [legacyCashAdoptionRecoveries, setLegacyCashAdoptionRecoveries] = useState([]);
   const [isRetrying, setIsRetrying] = useState(false);
 
   const totalesCacheRef = useRef({ teoricoTimestamp: 0, teoricoData: null, teoricoCajaId: null, totalesTurnoKey: null });
@@ -226,6 +227,7 @@ export function useCaja({ executionScope = null } = {}) {
   const verificationSequenceRef = useRef(0);
   const lastAppliedSequenceRef = useRef(0);
   const lastSuccessfulSequenceRef = useRef(0);
+  const legacyCashAdoptionInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const readLifecycleRef = useRef(null);
   const networkUnavailableRef = useRef(Boolean(cashMode.networkUnavailable));
@@ -251,6 +253,30 @@ export function useCaja({ executionScope = null } = {}) {
     || (cashMode.cloudEnabled
       && (cashMode.readOnly || cashMode.stateKnown === false || cashMode.networkUnavailable))
   );
+
+  const refreshLegacyCashAdoptionRecoveries = useCallback(async () => {
+    if (typeof cashRepository.listLegacyCashAdoptionRecoveries !== 'function') return legacyCashAdoptionRecoveries;
+    try {
+      const recoveries = await cashRepository.listLegacyCashAdoptionRecoveries();
+      if (mountedRef.current) setLegacyCashAdoptionRecoveries(recoveries || []);
+      return recoveries || [];
+    } catch {
+      return legacyCashAdoptionRecoveries;
+    }
+  }, [legacyCashAdoptionRecoveries]);
+
+  useEffect(() => {
+    if (!isCloudCash) {
+      setLegacyCashAdoptionRecoveries([]);
+      return undefined;
+    }
+    if (typeof cashRepository.listLegacyCashAdoptionRecoveries !== 'function') return undefined;
+    let active = true;
+    cashRepository.listLegacyCashAdoptionRecoveries().then((recoveries) => {
+      if (active && mountedRef.current) setLegacyCashAdoptionRecoveries(recoveries || []);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [isCloudCash, cashActor?.actorKey, legacyAdminCashSessions]);
 
   const applyCashState = useCallback((rawResult = {}) => {
     if (!mountedRef.current) return;
@@ -1288,10 +1314,26 @@ export function useCaja({ executionScope = null } = {}) {
   }, [sincronizarEstadoCaja]);
 
   const adoptarCajaLegacy = useCallback(async (cashSessionId, expectedVersion = null) => {
-    const response = await cashRepository.adoptLegacyCashSession({ cashSessionId, expectedVersion });
-    if (response?.success) await sincronizarEstadoCaja();
-    return response;
-  }, [sincronizarEstadoCaja]);
+    if (legacyCashAdoptionInFlightRef.current) {
+      return {
+        success: false,
+        code: 'CASH_LEGACY_ADOPTION_RECOVERY_LOCKED',
+        message: 'Ya hay una transición de identidad en verificación. Espera a que termine antes de continuar.',
+        operationSent: false,
+        remoteOutcome: 'not_dispatched',
+        cashSessionId
+      };
+    }
+    legacyCashAdoptionInFlightRef.current = true;
+    try {
+      const response = await cashRepository.adoptLegacyCashSession({ cashSessionId, expectedVersion });
+      if (response?.success) await sincronizarEstadoCaja();
+      await refreshLegacyCashAdoptionRecoveries();
+      return response;
+    } finally {
+      legacyCashAdoptionInFlightRef.current = false;
+    }
+  }, [refreshLegacyCashAdoptionRecoveries, sincronizarEstadoCaja]);
 
   const modeSnapshot = useMemo(() => ({
     cashMode,
@@ -1311,8 +1353,9 @@ export function useCaja({ executionScope = null } = {}) {
       ])
       : null,
     adminCashSessions,
-    legacyAdminCashSessions
-  }), [adminCashSessions, cashActor, cashMode, isCloudCash, isCloudCashReadOnly, isRetrying, legacyAdminCashSessions]);
+    legacyAdminCashSessions,
+    legacyCashAdoptionRecoveries
+  }), [adminCashSessions, cashActor, cashMode, isCloudCash, isCloudCashReadOnly, isRetrying, legacyAdminCashSessions, legacyCashAdoptionRecoveries]);
 
   return {
     cajaActual,

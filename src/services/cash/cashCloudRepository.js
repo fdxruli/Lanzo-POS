@@ -25,6 +25,14 @@ const parseRpcPayload = (data) => {
   return data || {};
 };
 
+const isDefinitiveAdoptionRejection = (error) => {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.response?.status);
+  if ([408, 425, 429, 500, 502, 503, 504].includes(status)) return false;
+  if (status >= 400 && status <= 499) return true;
+  const code = String(error?.code || '').toUpperCase();
+  return code === 'P0001' || /^PGRST\d{3}$/.test(code);
+};
+
 const invokeCashReadRpc = async (rpcName, args) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FINANCIAL_TIMEOUTS.PREFLIGHT_MS);
@@ -274,7 +282,6 @@ export const cashCloudRepository = {
   }) {
     assertSupabase();
     let operationSent = false;
-    let rpcRejected = false;
     try {
       actorHandle?.assertCurrent?.('cash_register');
       const baseArgs = await buildBaseRpcArgs(licenseKey);
@@ -292,10 +299,7 @@ export const cashCloudRepository = {
         p_expected_version: expectedVersion,
         p_idempotency_key: idempotencyKey
       });
-      if (error) {
-        rpcRejected = true;
-        throw error;
-      }
+      if (error) throw error;
       return invalidateAfterCashSuccess(licenseKey, parseRpcPayload(data));
     } catch (error) {
       const surfacedError = error && (typeof error === 'object' || typeof error === 'function')
@@ -305,7 +309,7 @@ export const cashCloudRepository = {
         operationSent,
         remoteOutcome: !operationSent
           ? 'not_dispatched'
-          : rpcRejected
+          : isDefinitiveAdoptionRejection(surfacedError)
             ? 'rejected'
             : 'uncertain',
         cashSessionId: cashSessionId || null,

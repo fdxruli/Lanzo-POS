@@ -218,4 +218,30 @@ describe('cashCloudRepository close financial operation types', () => {
     expect(beforeFinancialDispatch).toHaveBeenCalledOnce();
     expect(fixtures.rpc).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [Object.assign(new Error('CASH_SESSION_NOT_LEGACY_ADMIN'), { status: 400, code: 'P0001' }), 'rejected'],
+    [Object.assign(new Error('Gateway timeout'), { status: 502 }), 'uncertain'],
+    [Object.assign(new TypeError('Failed to fetch'), { code: 'ERR_NETWORK' }), 'uncertain']
+  ])('does not turn a transport failure into a definitive remote rejection (%s)', async (error, remoteOutcome) => {
+    fixtures.auth.mockResolvedValue({
+      licenseKey: 'license-test', deviceFingerprint: 'device-test', securityToken: 'test-token'
+    });
+    const actorHandle = { assertCurrent: vi.fn() };
+    const beforeFinancialDispatch = vi.fn(async () => {});
+    fixtures.rpc.mockResolvedValueOnce({ data: null, error });
+
+    await expect(cashCloudRepository.adoptLegacyCashSession({
+      licenseKey: 'license-test', cashSessionId: 'legacy-cash', expectedVersion: 4,
+      idempotencyKey: 'legacy-adoption-key', actorHandle, beforeFinancialDispatch
+    })).rejects.toMatchObject({
+      operationSent: true,
+      remoteOutcome,
+      idempotencyKey: 'legacy-adoption-key'
+    });
+    expect(beforeFinancialDispatch).toHaveBeenCalledOnce();
+    expect(fixtures.rpc).toHaveBeenCalledWith('pos_admin_adopt_legacy_cash_session', expect.objectContaining({
+      p_idempotency_key: 'legacy-adoption-key'
+    }));
+  });
 });

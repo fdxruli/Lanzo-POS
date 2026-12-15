@@ -1,5 +1,41 @@
 # ARCH-POS-CASH-01 — Aislamiento de POS, Checkout, Pedidos y Caja
 
+## Cierre final de integración #676 — POS-12 y PR127
+
+Este bloque registra la intervención final sobre el mismo PR #676. Los registros históricos de POS-08 a POS-11 se conservan; esas soluciones no se reabrieron. La BASE efectiva es `7b774b1f6381d9c62c493afa3eb74cf5e9e5fc62` (la `main` verificada con #677 integrado). Se integró mediante merge normal en `00f38bf0b9ad1cf3424fc6002bbbb2bc51e0532d`, cuyo primer padre es el HEAD auditado `19189d445cbf877440893939c333f8044480ec01` y segundo padre la nueva BASE. La auditoría previa confirmó cero rutas compartidas entre #676 y #677; la migración comercial de #677 queda intacta y no se reaplicó. No se reescribió el historial remoto.
+
+### POS-12 — Adopción histórica recuperable
+
+La garantía autoritativa ya existía en el RPC: valida contexto y owner, limita la sesión por tenant/licencia y a una sesión abierta legacy sin owner, exige `expected_version`, serializa la adopción con `FOR UPDATE`, evita una segunda sesión canónica abierta y registra el resultado por clave idempotente. El replay de una clave completada devuelve la respuesta guardada. Por eso no se cambió SQL/RPC/RLS ni se creó un ledger o migración nuevos.
+
+La brecha estaba en el cliente: cada llamada generaba una clave nueva y una respuesta perdida o una proyección fallida no dejaba una recuperación durable que impidiera una nueva mutación. El cliente ahora conserva el intento en el `financial_intents` existente, ligado a tenant/licencia, actor, sesión de actor, dispositivo, estación, caja, versión e idempotency key. Reserva y lease serializan dobles pulsaciones; un cambio de autoridad no muestra ni reutiliza la clave. Los errores previos al despacho se liberan como no enviados; rechazos deterministas acreditados se distinguen de fallos de transporte/servidor inciertos; estos últimos quedan bloqueados para recuperación. Una confirmación remota conserva su recibo antes de proyectar; si la proyección falla, reintenta solo la proyección local desde ese recibo. Para resultados inciertos se conserva la misma clave y el servidor resuelve mediante replay/estado idempotente, sin crear una mutación con una clave nueva. La pantalla presenta “Verificar resultado pendiente” solo al origen autorizado y también muestra intents aunque la sesión legacy ya no aparezca en la consulta.
+
+La cobertura focal demuestra doble pulsación, respuesta perdida con la misma clave y versión, cambio de actor/estación/autoridad, recuperación del recibo tras recarga sin repetir RPC, fallo pre-despacho y rechazo remoto acreditado. La protección reside en el repositorio y el intent durable, no en el texto de la UI.
+
+### PR127 — historial verificable
+
+Los logs de la corrida anterior confirmaron la causa exacta: ambos pasos checkout (`PR head` y `main base`) usaban `fetch-depth: 1`; el exportador OSS ejecuta `git merge-base --is-ancestor` para el commit `b7c3f2be384d76c9cbb1a2b352aba383de78d718`, ausente del clon superficial. Por ello fallaba la preparación del exportador y el comparador no generaba un diferencial válido; 12 pruebas dependientes quedaban canceladas. La corrección separada de infraestructura en `.github/workflows/pr127-global-comparison.yml` fija `fetch-depth: 0` en ambos checkouts. Comparadores, aserciones, pruebas, manifiesto y gate siguen intactos. Se comprobó localmente la ascendencia del commit requerido respecto del candidato integrado y de `origin/main`; el resultado CI de esta modificación se documenta tras completarse la corrida del PR.
+
+### Validación final de la integración
+
+| Comprobación | Resultado |
+| --- | --- |
+| POS-08 a POS-11 | Evidencia previa reutilizada: 307 pruebas aprobadas; el merge no tocó sus archivos. |
+| Pruebas focalizadas POS-12 | PASS; 5 archivos, 112 pruebas. |
+| ESLint focal | PASS; cero errores y avisos en los archivos modificados de código/pruebas. |
+| `git diff --check` | PASS tras el cierre documental. |
+| Build admin | PASS; 3,731 módulos transformados con las variables sintéticas equivalentes a CI. |
+| Postbuild | PASS; 28 assets de startup, auditoría de rutas Local sin faltantes, 4 archivos de bot y 27 dependencias estáticas verificadas. |
+| Build Store | PASS; 1,868 módulos transformados. |
+| Arquitectura PWA integrada | PASS; 6 archivos, 46 pruebas, incluyendo presupuesto, cobertura offline y Store sin worker/manifest. |
+| Precache BASE efectiva (`7b774b1`) | 6,608,383 bytes; 30 JavaScript; mayor archivo JavaScript 2,821,697 bytes. |
+| Precache combinado candidato | 6,648,662 bytes; incremento de 40,279 bytes sobre BASE y 1,338 bytes bajo el límite fijo de 6,650,000. Incluye 30 JavaScript (máximo 48); mayor JavaScript 2,830,440 bytes, bajo el límite individual de 3 MiB. No se aumentó el presupuesto. |
+| PR127 | Causa confirmada en logs; ascendencia del commit `b7c3f2be384d76c9cbb1a2b352aba383de78d718` verificada localmente en candidato y BASE; el resultado de cierre se valida en los checks del HEAD final. |
+| CI completo sobre HEAD final | Fuente de verdad: los checks asociados al HEAD final en el mismo PR #676; no se ejecutan suites globales localmente. |
+| Migraciones, operaciones financieras productivas, merge a main y deployment | NOT RUN; fuera de alcance y expresamente restringidos. |
+
+El QA manual visual y funcional corresponde a Muse. Para POS-12 debe probar doble clic; pérdida de respuesta después del despacho; recarga y recuperación de proyección desde recibo; cambio de actor/tenant/dispositivo/estación antes de recuperar; y que resultados inciertos no habiliten una adopción nueva. Usar únicamente fixtures, sin operaciones financieras productivas.
+
 **Registro histórico de la fase anterior:** PASS técnico en `6ed83d5876ad7611ac2174a15fdf540ab89f6e9d`; sus workflows y diferencial siguen descritos abajo como evidencia de esa fase. La reanudación específica de POS-08 a POS-11 se registra a continuación.
 
 ## Reanudación POS-08 a POS-11

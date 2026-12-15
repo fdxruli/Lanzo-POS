@@ -50,6 +50,37 @@ describe('CajaLegacyCashTransition', () => {
     expect(screen.getByRole('button', { name: 'Continuar esta caja' })).toBeDisabled();
   });
 
+  it('blocks a new adoption when pending evidence belongs to another authority', () => {
+    const onAdopt = vi.fn();
+    const onRecover = vi.fn();
+    render(<CajaLegacyCashTransition
+      sessions={[legacy]}
+      pendingAdoptions={[{ cashSessionId: legacy.id, canRecover: false }]}
+      onAdopt={onAdopt}
+      onRecover={onRecover}
+    />);
+
+    const button = screen.getByRole('button', { name: 'Adopción pendiente' });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(onAdopt).not.toHaveBeenCalled();
+    expect(onRecover).not.toHaveBeenCalled();
+  });
+
+  it('offers durable result recovery after the adopted session leaves the legacy list', () => {
+    const onRecover = vi.fn();
+    render(<CajaLegacyCashTransition
+      pendingAdoptions={[{ cashSessionId: 'legacy-cash-receipt', canRecover: true, projectionPending: true }]}
+      onRecover={onRecover}
+    />);
+
+    const button = screen.getByRole('button', { name: 'Verificar resultado pendiente' });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(onRecover).toHaveBeenCalledWith({ id: 'legacy-cash-receipt', server_version: null });
+    expect(screen.getByText(/Cloud confirmó la transición; el recibo durable está listo para reproyectarse/)).toBeInTheDocument();
+  });
+
   it('uses a neutral fallback instead of exposing a technical device identifier', () => {
     render(<CajaLegacyCashTransition sessions={[{ ...legacy, opened_by_device_name: null }]} />);
     expect(screen.getByText(/Dispositivo original: Dispositivo registrado/)).toBeInTheDocument();
