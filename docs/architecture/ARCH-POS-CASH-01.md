@@ -1,6 +1,43 @@
 # ARCH-POS-CASH-01 — Aislamiento de POS, Checkout, Pedidos y Caja
 
-**Dictamen técnico: PASS; PR preparado para auditoría.** El código se validó en `6ed83d5876ad7611ac2174a15fdf540ab89f6e9d`. Todos los workflows del PR en ese SHA finalizaron PASS, incluido el diferencial de suites completas: `NEW/CHANGED REGRESSIONS: 0`. Las suites globales conservan 30 fallos reproducidos también en BASE. El QA manual visual y funcional corresponde a Muse y queda pendiente; este informe no declara certificación manual.
+**Registro histórico de la fase anterior:** PASS técnico en `6ed83d5876ad7611ac2174a15fdf540ab89f6e9d`; sus workflows y diferencial siguen descritos abajo como evidencia de esa fase. La reanudación específica de POS-08 a POS-11 se registra a continuación.
+
+## Reanudación POS-08 a POS-11
+
+La interrupción dejó cambios locales sin commit en el checkout `codex/arch-pos-cash-01`. Se verificaron `git status`, `git diff` y `HEAD` antes de intervenir: los 15 archivos existentes estaban en la rama correcta sobre `bfbc1d946f88255d0dc8b6afcbf02053ff3f8810`. Se conservaron y completaron; no se reinició la implementación. La corrección adicional de fixtures de split mantiene explícitas la sesión, estación y el actor requeridos por las nuevas comprobaciones.
+
+- HEAD auditado y padre de esta intervención: `bfbc1d946f88255d0dc8b6afcbf02053ff3f8810`.
+- Commit de código y pruebas: `da7dda04880524a30db8fced48f70a3c636923cd`.
+- Corrección posterior de POS-11: `1e51a7dda7ba378a10b179613f555c4e0e818a32`; deja que la primera identidad de estación Cloud, ya autenticada, fije el vínculo local aún no resuelto. Se conserva el rechazo de deriva canónica posterior.
+- Rama: `codex/arch-pos-cash-01`; PR #676, abierto y sin fusionar.
+- Diff acumulado frente al HEAD inicial: 18 archivos, 1,357 inserciones y 158 eliminaciones.
+- Sin cambios a migraciones, RPC/SQL/RLS ni workflows; tampoco operaciones financieras productivas, adopciones reales, cambios de plan ni merge. No se inició despliegue manual o de producción; el check Vercel que GitHub asocia al PR terminó PASS.
+
+### Resolución por hallazgo
+
+- **POS-08 — autoridad en división de cuentas:** `useTableManagement.js` captura la autoridad antes del preflight y envía snapshot, actor, sesión y estación. `splitOrderService.js` exige autoridad Local o Cloud explícita en el servicio, vuelve a validar Local dentro de la transacción y bloquea la ruta Cloud si no puede acreditarse. `salesCloudCashierService.js` revalida el contexto antes del despacho Cloud y conserva los guards de restaurante, versión, estación, sesión, créditos e idempotencia. La cobertura incluye Local acreditado, autoridad indeterminada, sin fallback al deshabilitar Cloud y cambio de autoridad en el límite transaccional.
+- **POS-09 — convergencia de proyecciones:** `cashLocalRepository.applyCloudCashFinancialProjection` compara y reconcilia sesión y movimiento por separado en una transacción Dexie. Conserva versiones Cloud iguales o superiores, aplica la fila confirmada ausente si su identidad coincide y rechaza actor/estación/objeto incompatibles o filas Local protegidas. La prueba de IndexedDB verifica recuperación idempotente, rollback si cambia la autoridad y que la reparación no reenvía el RPC.
+- **POS-10 — adopción histórica de Caja:** `cashRepository` transmite el handle y `cashCloudRepository.adoptLegacyCashSession` lo consume. La validación se ejecuta antes de preparar auth, después de esperas y en el callback inmediatamente previo al RPC; la proyección vuelve a comprobar el contexto y mantiene la evidencia de resultado incierto sin iniciar otra adopción. Los tests prueban cero RPC ante handoff previo al despacho, adopción autorizada y conservación del resultado cuando el límite financiero rechaza.
+- **POS-11 — estación financiera:** `assertCashStationCurrent` compara por dominio de autoridad (Cloud canónico o Local), y de forma independiente el dispositivo. La primera prueba Cloud autenticada se acepta solo si la identidad local está sin resolver y no hay estación canónica vigente, y se fija para el despacho. La falla de CI mostró que `getCurrentCashSession` no declaraba esa resolución inicial permitida: confundía la estación remota autenticada con deriva, dejaba Caja en solo lectura e impedía ecommerce antes del RPC. Ahora propaga el permiso solo en esa verificación. La prueba nueva ejercita el flujo `getCurrentCashSession` y verifica el vínculo C1/dispositivo; C1→C2 con el mismo fingerprint, cambio Local o de autoridad, y estación sin prueba canónica siguen bloqueados.
+
+### Validación de la reanudación
+
+| Comprobación | Resultado |
+| --- | --- |
+| Pruebas focalizadas POS-08 a POS-11 y límites de escritura | **PASS**; 13 suites, 307 pruebas tras la corrección. |
+| Arquitectura PWA administrativa y recuperación de rutas | **PASS**; 2 suites, 26 pruebas. |
+| ESLint focal de los archivos afectados y de POS-11 corregido | **PASS**; cero errores, dos avisos no bloqueantes del primer conjunto (dependencia innecesaria de hook y argumento histórico sin uso). La corrección POS-11 pasa sin avisos. |
+| ESLint global del repositorio | **FAIL**; 164 errores y 159 avisos fuera del conjunto modificado; el lint focal confirma cero errores en esta intervención. |
+| Build administrativo con variables sintéticas del workflow | **PASS**; 3,729 módulos transformados. Postbuild: **PASS**, 28 assets de arranque y 27 dependencias estáticas del bot. |
+| Build de Store con variables sintéticas | **PASS**; 1,863 módulos transformados; test PWA confirma que no emite worker ni manifest. |
+| Precache administrativo | **PASS**; 6,636,551 / 6,650,000 bytes (13,449 bytes libres), 30 JavaScript (máximo 48), chunk mayor 2,827,750 bytes (< 3 MiB). El límite no se amplió. |
+| `git diff --check` | **PASS**. |
+| CI remoto en `da7dda04880524a30db8fced48f70a3c636923cd` | **FAIL** en Financial Checkout Recovery Acceptance por la resolución inicial de estación POS-11; Local integration y browser offline pasaron. |
+| CI remoto en la corrección `1e51a7dda7ba378a10b179613f555c4e0e818a32` | **PASS**: Financial Checkout Recovery Acceptance (PostgreSQL, integración Local y browser offline), FREE Local Product Authority, PWA update validation, HOTFIX Dexie Recovery, Customer Messaging Phase 4 y Vercel. **PENDIENTE**: Shared Terminal Actor Runtime Validation. |
+| PR127 Global Comparison en `da7dda` y `1e51a7d` | **FAIL** en ambas corridas: el workflow hace checkout con profundidad 1, pero `prepare-oss-release.mjs` exige verificar que `manifest.baseCommit` sea ancestro de `HEAD`. El commit del manifiesto no está en el clon superficial, por lo que la preparación termina con error tanto para el candidato como para `main`; 12 pruebas dependientes quedan canceladas y `Normalize and compare failures` no produce diferencial. Es un bloqueo de configuración del workflow ajeno al diff POS y no se alteró ese workflow en esta intervención. |
+| Escrituras productivas, migraciones y QA visual/funcional de Muse | **NOT RUN** por las restricciones de esta intervención; Muse conserva los escenarios manuales indicados al final. |
+
+La compilación administrativa sin variables sintéticas del workflow produjo un precache reducido; no se usó para certificar el presupuesto. Se repitió con `VITE_SUPABASE_URL=https://update-qa.invalid` y `VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-update-qa-public-key`. El build CI-equivalente es el que generó la medición de 6,636,551 bytes y pasó las pruebas PWA.
 
 ## Identidad y alcance
 
@@ -42,7 +79,7 @@ El actor no concede autoridad de datos. Los guards actuales siguen validando su 
 - La proyección que incluye sesión y movimiento Cloud valida identidad, estación y versión, respeta filas Local protegidas y aplica ambos registros en una sola transacción Dexie. La pérdida de autoridad durante la transacción revierte la proyección; no invalida un recibo Cloud confirmado.
 - Se conserva la ruta Shadow existente. No se crea una modalidad híbrida nueva ni se reclasifica procedencia histórica.
 - `ARCH-CAPABILITY-ISOLATION-01`, `ARCH-PRODUCT-DOMAIN-01`, `kitchenAccess.js`, `docs/loyalty/TRANSACTIONAL-CONTRACTS.md`, FIN01, HOLD, recuperación financiera y protección sanitaria siguen siendo los contratos de referencia. No se reabrieron esos trabajos.
-- La transición post-downgrade, adopción histórica y alertas de antigüedad no se modificaron. La causa del antecedente CASH-AUTHORITY-REVIEW-01 sigue sin acreditarse; no se reconstruyó ni se alteró ninguna sesión.
+- La transición post-downgrade y las alertas de antigüedad no se modificaron. POS-10 solo reforzó los guards del mecanismo existente de adopción histórica; la causa del antecedente CASH-AUTHORITY-REVIEW-01 sigue sin acreditarse y no se reconstruyó ni alteró ninguna sesión.
 
 ## Archivos modificados
 
@@ -55,7 +92,7 @@ El actor no concede autoridad de datos. Los guards actuales siguen validando su 
 - Probe de reembolso con diagnóstico de autoridad financiera para el rechazo de recuperación por actor distinto.
 - Fixture `scripts/qa/single-instance-f012d2/actual-read.test.jsx` con licencia Free sintética y tenant activo concedido, para que el test de lectura Local ejercite autoridad Local acreditada.
 
-Sin cambios a migraciones, `cashCloudRepository.js`, permisos SQL/RLS, `kitchenAccess.js`, conciliación post-downgrade, datos productivos, ni reglas de importes, impuestos o descuentos.
+En la fase anterior no se cambiaron migraciones, `cashCloudRepository.js`, permisos SQL/RLS, `kitchenAccess.js`, conciliación post-downgrade, datos productivos ni reglas monetarias. La continuación POS-10 cambia únicamente el límite JavaScript existente de adopción en `cashCloudRepository.js`; no cambia el RPC ni realiza adopciones productivas.
 
 ## Validaciones locales
 
@@ -85,7 +122,7 @@ El precache administrativo medido en BASE fue `6,608,320` bytes; el candidato pr
 
 No se modificaron consultas, paginación, índices ni carga de historial. No se detectó una consulta duplicada o materialización atribuible a este cambio y no se inventan métricas de latencia, lecturas ni registros recorridos: rendimiento de consultas **NOT MEASURED**.
 
-## CI contra BASE
+## CI contra BASE — fase anterior
 
 Todos los workflows activados para `6ed83d5876ad7611ac2174a15fdf540ab89f6e9d` finalizaron PASS: Shared Terminal Actor Runtime Validation, PR127 Global Comparison, Financial Checkout Recovery Acceptance, Free Local Product Authority Validation, Customer Messaging Phase 4 Validation, PWA update validation y el estado Vercel del commit.
 
@@ -107,5 +144,6 @@ Escenarios diferenciales mínimos para Muse, con fixtures de prueba, sin ventas 
 4. Ecommerce reservado: perder autoridad antes de confirmar o recibir confirmación remota con proyección pendiente. Comprobar que reserva e intento permanezcan protegidos, sin otra venta/cobro ni liberación automática.
 5. Históricos y restaurantes: caja Cloud tras downgrade, caja Local de otra estación, alertas de antigüedad, pedidos/mesas/cocina de procedencia Cloud o indeterminada, división de cuenta y HOLD. Comprobar consulta/recuperación según contrato, sin liquidar Cloud como Local ni atribuir procedencia nueva.
 6. PWA offline y no regresión: navegación Local, actualización del worker, pedido/checkout protegido, farmacia, recetas, FEFO e inventario.
+7. POS-08..POS-11 en fixtures: dividir una orden con autoridad Local y Cloud válidas; bloquear autoridad indeterminada y split Cloud deshabilitado sin fallback; proyectar un recibo con sesión/movimiento de versiones distintas sin duplicar RPC; cambiar actor durante preparación de adopción histórica y verificar cero RPC de mutación; aceptar el primer pin Cloud autoritativo y rechazar C1→C2 manteniendo el mismo fingerprint Local.
 
-**Cierre:** PASS técnico y PR listo para auditoría. QA manual de Muse pendiente y no certificado. Sin cambios productivos, migraciones, merge ni deployment.
+**Cierre de la fase anterior:** PASS técnico; QA manual de Muse pendiente y no certificado. La reanudación POS-08 a POS-11 y su CI final quedan registrados en la sección inicial de este mismo informe.
