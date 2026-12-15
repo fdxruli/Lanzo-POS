@@ -127,6 +127,7 @@ vi.mock('../../supabase', () => ({
 
 import {
   FINANCIAL_INTENT_STATUS,
+  claimFinancialIntentRecovery,
   createFinancialIntent,
   createOrGetCustomerPaymentIntent,
   executeCustomerPaymentIntent,
@@ -135,8 +136,12 @@ import {
   getFinancialIntent,
   getPendingCustomerPaymentIntent,
   getFinancialIntentReceiptForRecovery,
+  listCashIdentityAdoptionRecoveries,
   markFinancialIntentProjectionApplied,
-  markFinancialIntentProjectionFailed
+  markFinancialIntentProjectionFailed,
+  releaseFinancialIntentRecoveryClaim,
+  reserveCashIdentityAdoptionIntent,
+  updateFinancialIntentForRecovery
 } from '../financialIntentLedger';
 
 const createOpenIntent = (options = {}) => createFinancialIntent({
@@ -177,6 +182,74 @@ describe('financial intent ledger', () => {
       'pos_fin01_sync_contract_v1',
       'pos_execute_financial_operation_v2'
     ]);
+  });
+
+  it('reuses a durable legacy adoption key after reload and blocks changed authority', async () => {
+    const original = await reserveCashIdentityAdoptionIntent({
+      cashSessionId: 'legacy-cash-a',
+      expectedVersion: 7,
+      cashStationId: 'station-a',
+      actorHandle: runtime.handle
+    });
+    expect(original).toMatchObject({ reused: false, intent: {
+      operationType: 'cash.identity_adopt',
+      status: FINANCIAL_INTENT_STATUS.PREPARED,
+      cashSessionId: 'legacy-cash-a',
+      cashStationId: 'station-a',
+      requestPayload: { cash_session_id: 'legacy-cash-a', expected_version: '7' }
+    } });
+    const initialClaim = await claimFinancialIntentRecovery({ intentId: original.intent.id, actorHandle: runtime.handle });
+    await updateFinancialIntentForRecovery(original.intent.id, {
+      status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+      dispatchAttemptCount: 1
+    }, runtime.handle, {
+      recoveryLeaseId: initialClaim.recoveryLeaseId,
+      expectedStatus: FINANCIAL_INTENT_STATUS.PREPARED
+    });
+    await releaseFinancialIntentRecoveryClaim({
+      intentId: original.intent.id,
+      leaseId: initialClaim.recoveryLeaseId,
+      actorHandle: runtime.handle
+    });
+
+    const reloadedActor = runtime.makeHandle();
+    reloadedActor.sessionId = 'session-after-reload';
+    reloadedActor.generation = 2;
+    const recovered = await reserveCashIdentityAdoptionIntent({
+      cashSessionId: 'legacy-cash-a',
+      expectedVersion: null,
+      cashStationId: 'station-a',
+      actorHandle: reloadedActor
+    });
+    expect(recovered).toMatchObject({ reused: true, intent: {
+      id: original.intent.id,
+      idempotencyKey: original.intent.idempotencyKey,
+      status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+      requestPayload: { expected_version: '7' }
+    } });
+    await expect(listCashIdentityAdoptionRecoveries({ cashStationId: 'station-a', actorHandle: reloadedActor }))
+      .resolves.toEqual([{ cashSessionId: 'legacy-cash-a', canRecover: true, projectionPending: false }]);
+
+    const changedActor = runtime.makeHandle('admin:actor-b');
+    const blocked = await reserveCashIdentityAdoptionIntent({
+      cashSessionId: 'legacy-cash-a', expectedVersion: 8, cashStationId: 'station-a', actorHandle: changedActor
+    });
+    expect(blocked).toEqual({ blocked: true, code: 'CASH_LEGACY_ADOPTION_RECOVERY_AUTHORITY_MISMATCH' });
+    await expect(listCashIdentityAdoptionRecoveries({ cashStationId: 'station-a', actorHandle: changedActor }))
+      .resolves.toEqual([{ cashSessionId: 'legacy-cash-a', canRecover: false, projectionPending: false }]);
+  });
+
+  it('blocks legacy adoption recovery from a different station on the same device identity', async () => {
+    const original = await reserveCashIdentityAdoptionIntent({
+      cashSessionId: 'legacy-cash-station', expectedVersion: 3, cashStationId: 'station-a', actorHandle: runtime.handle
+    });
+    const changedStation = await reserveCashIdentityAdoptionIntent({
+      cashSessionId: 'legacy-cash-station', expectedVersion: 4, cashStationId: 'station-b', actorHandle: runtime.handle
+    });
+    expect(original.intent.idempotencyKey).toBeTruthy();
+    expect(changedStation).toEqual({ blocked: true, code: 'CASH_LEGACY_ADOPTION_RECOVERY_AUTHORITY_MISMATCH' });
+    await expect(listCashIdentityAdoptionRecoveries({ cashStationId: 'station-b', actorHandle: runtime.handle }))
+      .resolves.toEqual([{ cashSessionId: 'legacy-cash-station', canRecover: false, projectionPending: false }]);
   });
 
   it('persists a customer payment first and recovers a lost response with the same key and payload', async () => {

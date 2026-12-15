@@ -416,6 +416,14 @@ export const canonicalFinancialRequestV1 = (operationType, request = {}) => {
       cash_session_id: request.cash_session_id ?? null, closing_mode: request.closing_mode ?? null, counted_amount: decimal(request.counted_amount),
       next_shift_fund: decimal(request.next_shift_fund), reason_code: request.reason_code ?? null, comments: request.comments ?? null, expected_version: integer(request.expected_version)
     };
+    case 'cash.identity_adopt': {
+      const cashSessionId = text(firstNonblank(request, ['cash_session_id', 'cashSessionId']));
+      const expectedVersion = integer(firstNonblank(request, ['expected_version', 'expectedVersion']));
+      if (!cashSessionId || !expectedVersion || Number(expectedVersion) < 1) {
+        throw new Error('CASH_LEGACY_ADOPTION_REQUEST_INVALID');
+      }
+      return { cash_session_id: cashSessionId, expected_version: expectedVersion };
+    }
     case 'sale.cashier': case 'sale.cashier_inventory': case 'sale.credit': {
       if (!request.sale || !Array.isArray(request.items) || !Array.isArray(request.payments)) throw new Error('FINANCIAL_SALE_CONTRACT_INVALID');
       const restaurantSettlement = canonicalRestaurantSettlement(request);

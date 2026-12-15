@@ -226,15 +226,32 @@ async function boot() {
     authorizationExpiresAt: new Date(Date.now() + 600_000).toISOString()
   });
   const cloudFeatures = cloudScenario
-    ? { cloud_pos_sync: true, cloud_sales_sync_base: true, cloud_cash_sync: true, cloud_sales_cashier: true }
-    : shadowScenario
-      ? { cloud_pos_sync: true, cloud_sales_sync_base: true }
-      : {};
+    ? {
+      cloud_pos_sync: true,
+      cloud_sales_sync_base: true,
+      cloud_cash_sync: true,
+      cloud_sales_cashier: true,
+      cloud_sales_credit: true
+    }
+    : {
+      cloud_pos_sync: shadowScenario,
+      cloud_sales_sync_base: shadowScenario,
+      cloud_cash_sync: false,
+      cloud_sales_cashier: false,
+      cloud_sales_credit: false
+    };
   useAppStore.setState({
+    appStatus: 'ready',
     enableMultipleOrders: false,
     currentAdminUser: { id: 'qa', display_name: 'Operador QA' },
     currentDeviceRole: 'admin',
-    licenseDetails: { license_key: licenseKey, valid: true, admin_user: { id: 'qa' }, features: cloudFeatures }
+    licenseDetails: {
+      license_key: licenseKey,
+      valid: true,
+      plan_code: cloudScenario ? 'pro_monthly' : 'free_trial',
+      admin_user: { id: 'qa' },
+      features: cloudFeatures
+    }
   });
   await db.table(STORES.SYNC_CACHE).bulkPut([
     { key: 'device_security_token', value: 'synthetic-financial-qa-device-token' },
@@ -273,8 +290,19 @@ async function boot() {
   }
   return {
     enableShadow() {
-      useAppStore.setState({ licenseDetails: { license_key: licenseKey,
-        features: { cloud_pos_sync: true, cloud_sales_sync_base: true } } });
+      useAppStore.setState({
+        licenseDetails: {
+          ...useAppStore.getState().licenseDetails,
+          features: {
+            ...useAppStore.getState().licenseDetails?.features,
+            cloud_pos_sync: true,
+            cloud_sales_sync_base: true,
+            cloud_cash_sync: false,
+            cloud_sales_cashier: false,
+            cloud_sales_credit: false
+          }
+        }
+      });
     },
     async shadowState(id) {
       const sales = await salesCloudLocalRepository.getPendingShadowSales();

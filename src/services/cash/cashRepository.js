@@ -28,6 +28,11 @@ import {
   deriveCashFinancialState
 } from './cashFinancialGate';
 import {
+  FINANCIAL_DATA_AUTHORITY,
+  assertFinancialAuthorityScopeCurrent,
+  isSameFinancialAuthorityScope
+} from '../auth/financialDataAuthority';
+import {
   CASH_CLOUD_OFFLINE_MESSAGE,
   getCashMode
 } from './cashActor';
@@ -44,7 +49,17 @@ import {
   localClosingToCloudPayload,
   localOpeningToCloudPayload
 } from './cashMapper';
-import { markFinancialIntentProjectionApplied, markFinancialIntentProjectionFailed } from '../financial/financialIntentLedger';
+import {
+  claimFinancialIntentRecovery,
+  FINANCIAL_INTENT_STATUS,
+  FINANCIAL_PROJECTION_STATUS,
+  listCashIdentityAdoptionRecoveries,
+  markFinancialIntentProjectionApplied,
+  markFinancialIntentProjectionFailed,
+  releaseFinancialIntentRecoveryClaim,
+  reserveCashIdentityAdoptionIntent,
+  updateFinancialIntentForRecovery
+} from '../financial/financialIntentLedger';
 import { registerFinancialProjectionHandler } from '../financial/financialProjectionRegistry';
 import {
   FINANCIAL_TIMEOUTS,
@@ -64,6 +79,7 @@ const fail = (message, code = 'CASH_ERROR', extra = {}) => ({
 });
 
 const ADMIN_CLOSE_REVIEW_CODES = new Set(['VERSION_CONFLICT', 'CASH_TOTALS_CHANGED']);
+const CASH_AUTHORITY_UNAVAILABLE_MESSAGE = 'No se pudo acreditar si Caja debe operar en modo Local o Cloud. La operación no se registró.';
 const CASH_AUDIT_SESSION_PAGE_SIZE = 500;
 const CASH_AUDIT_SESSION_MAX_PAGES = 2;
 
@@ -183,6 +199,181 @@ const getStationForMode = async (mode = null) => getCashStationIdentity({
   licenseKey: mode?.licenseKey || null
 });
 
+const getModeAuthority = (mode) => mode?.authority
+  || (mode?.cloudEnabled ? FINANCIAL_DATA_AUTHORITY.CLOUD : FINANCIAL_DATA_AUTHORITY.LOCAL);
+const isLocalMode = (mode) => getModeAuthority(mode) === FINANCIAL_DATA_AUTHORITY.LOCAL;
+const isCloudMode = (mode) => getModeAuthority(mode) === FINANCIAL_DATA_AUTHORITY.CLOUD;
+const isAuthorityUnavailable = (mode) => getModeAuthority(mode) === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE;
+const resolvedCloudStationPins = new WeakMap();
+
+const assertCurrentCashMode = (capturedMode, actorHandle = null, permission = null) => {
+  actorHandle?.assertCurrent?.(permission);
+  const currentMode = getCashMode();
+  if (capturedMode?.licenseKey !== currentMode?.licenseKey
+    || capturedMode?.actor?.actorKey !== currentMode?.actor?.actorKey) {
+    throw new CashFinancialError('CASH_CONTEXT_STALE', 'La licencia o el actor cambió durante la operación.');
+  }
+  if (capturedMode?.authoritySnapshot && currentMode?.authoritySnapshot) {
+    assertFinancialAuthorityScopeCurrent(
+      capturedMode.authoritySnapshot,
+      currentMode.authoritySnapshot,
+      'CASH_AUTHORITY_CONTEXT_STALE'
+    );
+  } else if (getModeAuthority(capturedMode) !== getModeAuthority(currentMode)) {
+    throw new CashFinancialError('CASH_AUTHORITY_CONTEXT_STALE', 'La autoridad financiera cambió durante la operación.');
+  }
+  return currentMode;
+};
+
+const assertCashStationCurrent = async ({
+  mode,
+  station,
+  actorHandle,
+  authoritativeCashStationId = null,
+  allowInitialCloudResolution = false
+} = {}) => {
+  const currentMode = assertCurrentCashMode(mode, actorHandle, 'cash_register');
+  if (isAuthorityUnavailable(currentMode)) {
+    throw new CashFinancialError(
+      CASH_FINANCIAL_CODES.AUTHORITY_UNAVAILABLE,
+      'No se pudo acreditar la autoridad financiera de la estación.'
+    );
+  }
+
+  const currentStation = await getStationForMode(currentMode);
+  const validatedMode = assertCurrentCashMode(mode, actorHandle, 'cash_register');
+  const sameDevice = Boolean(station?.deviceFingerprint)
+    && station.deviceFingerprint === currentStation?.deviceFingerprint
+    && (!station?.deviceId || !currentStation?.deviceId || station.deviceId === currentStation.deviceId);
+  if (!sameDevice) {
+    throw new CashFinancialError('CASH_STATION_CONTEXT_STALE', 'El dispositivo cambió durante la operación.');
+  }
+
+  if (isCloudMode(validatedMode)) {
+    const capturedCloudStationId = isCanonicalCashStation(station?.cashStationId)
+      ? station.cashStationId
+      : null;
+    const authoritativeStationId = isCanonicalCashStation(authoritativeCashStationId)
+      ? authoritativeCashStationId
+      : null;
+    const currentCloudStationId = isCanonicalCashStation(currentStation?.cashStationId)
+      ? currentStation.cashStationId
+      : null;
+    const unresolvedSnapshot = station?.identityState === CASH_STATION_IDENTITY_STATE.LEGACY_UNRESOLVED
+      && !capturedCloudStationId;
+    const previouslyResolvedStationId = station && typeof station === 'object'
+      ? resolvedCloudStationPins.get(station) || null
+      : null;
+    const expectedCloudStationId = capturedCloudStationId
+      || authoritativeStationId
+      || previouslyResolvedStationId;
+    const isAuthoritativeInitialResolution = Boolean(
+      allowInitialCloudResolution
+      && unresolvedSnapshot
+      && authoritativeStationId
+      && expectedCloudStationId === authoritativeStationId
+      && !currentCloudStationId
+    );
+
+    if ((capturedCloudStationId && authoritativeStationId
+      && !areCashStationsEquivalent(capturedCloudStationId, authoritativeStationId))
+      || (expectedCloudStationId
+        && !areCashStationsEquivalent(expectedCloudStationId, currentCloudStationId)
+        && !isAuthoritativeInitialResolution)) {
+      throw new CashFinancialError('CASH_STATION_CONTEXT_STALE', 'La estación Cloud cambió durante la operación.');
+    }
+
+    if (!expectedCloudStationId) {
+      if (!allowInitialCloudResolution || !unresolvedSnapshot) {
+        throw new CashFinancialError(
+          CASH_FINANCIAL_CODES.STATION_UNRESOLVED,
+          'No se pudo acreditar la identidad canónica de la estación Cloud.'
+        );
+      }
+      if (currentCloudStationId && station && typeof station === 'object') {
+        resolvedCloudStationPins.set(station, currentCloudStationId);
+      }
+    }
+    if (isAuthoritativeInitialResolution && station && typeof station === 'object') {
+      resolvedCloudStationPins.set(station, authoritativeStationId);
+    }
+  } else if (isLocalMode(validatedMode)) {
+    const sameLocalStation = areCashStationsEquivalent(station?.localStationKey, currentStation?.localStationKey);
+    if (!sameLocalStation) {
+      throw new CashFinancialError('CASH_STATION_CONTEXT_STALE', 'La estación Local cambió durante la operación.');
+    }
+  } else {
+    throw new CashFinancialError(
+      CASH_FINANCIAL_CODES.AUTHORITY_UNAVAILABLE,
+      'No se pudo acreditar la autoridad financiera de la estación.'
+    );
+  }
+
+  return { currentMode: validatedMode, currentStation };
+};
+
+const createCashFinancialDispatchGuard = ({
+  mode,
+  station,
+  actorHandle,
+  authoritativeCashStationId = null,
+  allowInitialCloudResolution = false
+} = {}) => async () => {
+  assertCurrentCashMode(mode, actorHandle, 'cash_register');
+  await assertCashStationCurrent({
+    mode,
+    station,
+    actorHandle,
+    authoritativeCashStationId,
+    allowInitialCloudResolution
+  });
+  assertCurrentCashMode(mode, actorHandle, 'cash_register');
+  return true;
+};
+
+const authorityUnavailableResult = (mode = null) => fail(
+  CASH_AUTHORITY_UNAVAILABLE_MESSAGE,
+  CASH_FINANCIAL_CODES.AUTHORITY_UNAVAILABLE,
+  {
+    readOnly: true,
+    stateKnown: false,
+    financialStatus: CASH_FINANCIAL_STATUS.BLOCKED,
+    financialCode: CASH_FINANCIAL_CODES.AUTHORITY_UNAVAILABLE,
+    authority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+    authorityReason: mode?.authorityReason || mode?.authoritySnapshot?.reason || null
+  }
+);
+
+const buildAuthorityUnavailableScope = (mode) => ({
+  success: true,
+  readOnly: true,
+  stateKnown: false,
+  networkUnavailable: false,
+  financialStatus: CASH_FINANCIAL_STATUS.BLOCKED,
+  financialCode: CASH_FINANCIAL_CODES.AUTHORITY_UNAVAILABLE,
+  authority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+  authorityReason: mode?.authorityReason || mode?.authoritySnapshot?.reason || null,
+  financialState: {
+    status: CASH_FINANCIAL_STATUS.BLOCKED,
+    code: CASH_FINANCIAL_CODES.AUTHORITY_UNAVAILABLE,
+    stateKnown: false,
+    networkUnavailable: false,
+    dataAuthority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+    cashSession: null,
+    stationOpenCashSession: null,
+    actorKey: mode?.actor?.actorKey || null,
+    online: mode?.online === true,
+    cloudEnabled: false
+  },
+  cashSession: null,
+  stationOpenCashSession: null,
+  cashSessions: [],
+  movements: [],
+  totals: { ventasContado: '0', abonosFiado: '0' },
+  actor: mode?.actor || null,
+  mode
+});
+
 const buildCashReadCacheContext = (mode, station) => ({
   actorKey: mode?.actor?.actorKey || null,
   actorSessionId: mode?.actor?.sessionId
@@ -290,13 +481,31 @@ const normalizeCashMutationError = (error, fallbackCode = 'CASH_ERROR') => {
   return normalized;
 };
 
-const captureFinancialActor = () => captureCashActorContext();
+const captureFinancialActor = (mode = null) => {
+  const actorHandle = captureCashActorContext();
+  if (!mode) return actorHandle;
+  if (actorHandle?.actorKey && mode.actor?.actorKey
+    && actorHandle.actorKey !== mode.actor.actorKey) {
+    throw new CashFinancialError('CASH_CONTEXT_STALE', 'El actor autenticado no coincide con el actor de Caja.');
+  }
+  return Object.freeze({
+    ...actorHandle,
+    assertCurrent(requiredPermission) {
+      actorHandle?.assertCurrent?.(requiredPermission);
+      assertCurrentCashMode(mode);
+      return actorHandle;
+    }
+  });
+};
 
 const buildFinancialResult = ({ mode, result, station, stationOpenCashSession = null, cashSession = null } = {}) => {
-  const cashStationId = mode.cloudEnabled && isCanonicalCashStation(station?.cashStationId)
+  const dataAuthority = getModeAuthority(mode);
+  const cloudAuthority = dataAuthority === FINANCIAL_DATA_AUTHORITY.CLOUD;
+  const localAuthority = dataAuthority === FINANCIAL_DATA_AUTHORITY.LOCAL;
+  const cashStationId = cloudAuthority && isCanonicalCashStation(station?.cashStationId)
     ? station.cashStationId
     : null;
-  const localStationKey = mode.cloudEnabled ? null : station?.localStationKey || null;
+  const localStationKey = localAuthority ? station?.localStationKey || null : null;
   const resultCashStationId = isCanonicalCashStation(result?.cashStationId)
     ? result.cashStationId
     : null;
@@ -311,8 +520,9 @@ const buildFinancialResult = ({ mode, result, station, stationOpenCashSession = 
     localStationKey,
     online: mode.online,
     cloudEnabled: mode.cloudEnabled,
+    dataAuthority,
     stateKnown: result?.stateKnown !== false,
-    stationResolved: mode.cloudEnabled ? Boolean(cashStationId) : Boolean(localStationKey),
+    stationResolved: cloudAuthority ? Boolean(cashStationId) : localAuthority && Boolean(localStationKey),
     networkUnavailable: Boolean(result?.networkUnavailable)
   });
   return {
@@ -322,8 +532,9 @@ const buildFinancialResult = ({ mode, result, station, stationOpenCashSession = 
       : (result?.financialStatus || state.status),
     financialCode: state.code || result?.financialCode || null,
     financialState: state,
-    cashStationId: cashStationId || (mode.cloudEnabled ? null : resultCashStationId),
+    cashStationId: cashStationId || (localAuthority ? null : resultCashStationId),
     localStationKey: localStationKey || resultLocalStationKey,
+    authority: dataAuthority,
     stationOpenCashSession: stationOpenCashSession || result?.stationOpenCashSession || null,
     cashSession: cashSession || result?.cashSession || null,
     networkUnavailable: Boolean(result?.networkUnavailable)
@@ -503,6 +714,7 @@ const persistCloudCashStationBinding = ({ mode, station, response, cashStationId
 };
 
 export const cashRepositoryInternals = Object.freeze({
+  assertCashStationCurrent,
   assertSessionForStation,
   assertResponseOwnSession,
   assertCloudResponseStation,
@@ -519,8 +731,9 @@ const assertCurrentFinancialSessionForMutation = async ({
   actorContext,
   operation
 } = {}) => {
-  actorContext?.assertCurrent?.();
+  actorContext?.assertCurrent?.('cash_register');
   const current = await cashRepository.getCurrentCashSession({ force: true });
+  assertCurrentCashMode(mode, actorContext, 'cash_register');
   if (current?.success === false) {
     throw new CashFinancialError(current.code || CASH_FINANCIAL_CODES.SESSION_REQUIRED, current.message || 'No se pudo verificar la sesión financiera.', { current });
   }
@@ -533,10 +746,11 @@ const assertCurrentFinancialSessionForMutation = async ({
       : (isCanonicalCashStation(station?.cashStationId) ? station.cashStationId : null),
     online: mode.online,
     cloudEnabled: mode.cloudEnabled,
+    dataAuthority: getModeAuthority(mode),
     stateKnown: current.stateKnown !== false,
     networkUnavailable: current.networkUnavailable === true
   });
-  return assertCashFinancialWriteAccess({
+  const session = assertCashFinancialWriteAccess({
     state,
     cashSessionId,
     actorKey: mode.actor.actorKey,
@@ -545,9 +759,17 @@ const assertCurrentFinancialSessionForMutation = async ({
       : (isCanonicalCashStation(station?.cashStationId) ? station.cashStationId : null),
     operation
   });
+  return {
+    cashSession: session,
+    cashStationId: isCanonicalCashStation(current.cashStationId)
+      ? current.cashStationId
+      : (isCanonicalCashStation(session?.cashStationId || session?.cash_station_id)
+        ? session.cashStationId || session.cash_station_id
+        : null)
+  };
 };
 
-const assertCloudCashStateKnownBeforeOpen = async ({ mode, station } = {}) => {
+const assertCloudCashStateKnownBeforeOpen = async ({ mode, station, actorContext = null } = {}) => {
   // Partial repository doubles in contract tests do not expose the read API;
   // the production repository always does. Keeping this guard at the write
   // boundary prevents a direct cloud open from bypassing Caja's read-only
@@ -563,6 +785,7 @@ const assertCloudCashStateKnownBeforeOpen = async ({ mode, station } = {}) => {
       cacheContext: buildCashReadCacheContext(mode, station),
       allowCache: false
     });
+    assertCurrentCashMode(mode, actorContext, 'cash_register');
   } catch (error) {
     if (isCashNetworkUnavailableError(error)) {
       throw new CashFinancialError(
@@ -600,6 +823,7 @@ const assertCloudCashStateKnownBeforeOpen = async ({ mode, station } = {}) => {
       cacheContext: buildCashReadCacheContext(mode, station),
       allowCache: false
     });
+    assertCurrentCashMode(mode, actorContext, 'cash_register');
   } catch (error) {
     if (isCashNetworkUnavailableError(error)) {
       throw new CashFinancialError(
@@ -659,18 +883,21 @@ const assertCloudCashStateKnownBeforeOpen = async ({ mode, station } = {}) => {
     cashStationId: getCashStationIdFromCloudResponse(current)
   });
   persistCloudCashStationBinding({ mode, station, response: stationState, cashStationId: stationId });
+  assertCurrentCashMode(mode, actorContext, 'cash_register');
   return { current, stationState, cashStationId: stationId };
 };
 
-const assertCloudStationKnownBeforeWrite = async ({ mode, station, operation } = {}) => {
+const assertCloudStationKnownBeforeWrite = async ({ mode, station, operation, actorContext = null } = {}) => {
   if (typeof cashCloudRepository.getCashStationState !== 'function') return null;
 
+  actorContext?.assertCurrent?.('cash_register');
   const stationState = await cashCloudRepository.getCashStationState({
     licenseKey: mode.licenseKey,
     force: true,
     cacheContext: buildCashReadCacheContext(mode, station),
     allowCache: false
   });
+  assertCurrentCashMode(mode, actorContext, 'cash_register');
   if (stationState?.success === false || !stationState?.cash_station) {
     const networkUnavailable = isCashNetworkUnavailableError(stationState);
     throw new CashFinancialError(
@@ -738,7 +965,7 @@ const resolveAdministrativeTargetStation = async ({
   return resolvedStationId;
 };
 
-const applyCloudResponse = async (response = {}) => {
+const applyCloudResponse = async (response = {}, actorHandle = null) => {
   const applied = {
     cashSession: null,
     movement: null,
@@ -780,17 +1007,59 @@ const applyCloudResponse = async (response = {}) => {
     ? response.movement
     : response.cashMovement;
 
-  if (directSession !== undefined && directSession !== null) {
+  if (directSession !== undefined && directSession !== null
+    && directMovement !== undefined && directMovement !== null) {
     const validSession = validateRecord(directSession, 'session', serverCashStationId);
-    if (validSession) {
-      applied.cashSession = await cashLocalRepository.applyCloudCashSession(validSession);
-    }
-  }
-
-  if (directMovement !== undefined && directMovement !== null) {
     const validMovement = validateRecord(directMovement, 'movement', serverCashStationId);
-    if (validMovement) {
-      applied.movement = await cashLocalRepository.applyCloudCashMovement(validMovement);
+    if (validSession && validMovement) {
+      if (typeof cashLocalRepository.applyCloudCashFinancialProjection === 'function') {
+        const financialProjection = await cashLocalRepository.applyCloudCashFinancialProjection(
+          { cashSession: validSession, movement: validMovement },
+          { actorHandle }
+        );
+        const projectedSession = financialProjection?.cashSession || null;
+        const projectedMovement = financialProjection?.movement || null;
+        const projectedMovementSessionId = projectedMovement?.cash_session_id
+          || projectedMovement?.cashSessionId
+          || projectedMovement?.caja_id
+          || null;
+        const expectedActorKey = getCloudRecordActorKey(validSession);
+        const expectedStationId = getCloudRecordStationId(validSession);
+        if (!projectedSession || !projectedMovement
+          || String(projectedSession.id) !== String(validSession.id)
+          || String(projectedMovement.id) !== String(validMovement.id)
+          || String(projectedMovementSessionId) !== String(validSession.id)
+          || getCloudRecordActorKey(projectedSession) !== expectedActorKey
+          || getCloudRecordActorKey(projectedMovement) !== expectedActorKey
+          || getCloudRecordActorKey(validMovement) !== expectedActorKey
+          || !areCashStationsEquivalent(getCloudRecordStationId(projectedSession), expectedStationId)
+          || !areCashStationsEquivalent(getCloudRecordStationId(projectedMovement), expectedStationId)) {
+          throw new CashFinancialError(
+            'CASH_CLOUD_PROJECTION_IDENTITY_MISMATCH',
+            'La proyección local no acreditó la identidad completa del recibo confirmado.'
+          );
+        }
+        applied.cashSession = projectedSession;
+        applied.movement = projectedMovement;
+      } else {
+        // Partial repository doubles retain the unit-level single-record path;
+        // production cashLocalRepository always provides the atomic writer.
+        applied.cashSession = await cashLocalRepository.applyCloudCashSession(validSession, { actorHandle });
+        applied.movement = await cashLocalRepository.applyCloudCashMovement(validMovement, { actorHandle });
+      }
+    }
+  } else {
+    if (directSession !== undefined && directSession !== null) {
+      const validSession = validateRecord(directSession, 'session', serverCashStationId);
+      if (validSession) {
+        applied.cashSession = await cashLocalRepository.applyCloudCashSession(validSession, { actorHandle });
+      }
+    }
+    if (directMovement !== undefined && directMovement !== null) {
+      const validMovement = validateRecord(directMovement, 'movement', serverCashStationId);
+      if (validMovement) {
+        applied.movement = await cashLocalRepository.applyCloudCashMovement(validMovement, { actorHandle });
+      }
     }
   }
 
@@ -803,7 +1072,7 @@ const applyCloudResponse = async (response = {}) => {
     const validCashSessions = cloudSessions
       .map((record) => validateRecord(record, 'session'))
       .filter(Boolean);
-    applied.cashSessions = await cashLocalRepository.applyCloudCashSessions(validCashSessions);
+    applied.cashSessions = await cashLocalRepository.applyCloudCashSessions(validCashSessions, { actorHandle });
   }
 
   const cloudMovements = Array.isArray(response.movements) ? response.movements : [];
@@ -811,7 +1080,7 @@ const applyCloudResponse = async (response = {}) => {
     const validCashMovements = cloudMovements
       .map((record) => validateRecord(record, 'movement'))
       .filter(Boolean);
-    applied.movements = await cashLocalRepository.applyCloudCashMovements(validCashMovements);
+    applied.movements = await cashLocalRepository.applyCloudCashMovements(validCashMovements, { actorHandle });
   }
 
   return applied;
@@ -820,7 +1089,7 @@ const applyCloudResponse = async (response = {}) => {
 export const applyCashFinancialResponseProjection = async ({ responsePayload, actorHandle }) => {
   actorHandle?.assertCurrent?.();
   const payload = responsePayload || {};
-  const applied = await applyCloudResponse(payload);
+  const applied = await applyCloudResponse(payload, actorHandle);
   const directSession = payload.cash_session !== undefined
     ? payload.cash_session
     : payload.cashSession;
@@ -875,10 +1144,10 @@ const getCachedScope = async (mode, { limit = 50, networkUnavailable = false } =
       code: stationError?.code || 'CASH_STATION_UNRESOLVED'
     });
   }
-  const resolvedCloudStationId = mode.cloudEnabled && isCanonicalCashStation(station?.cashStationId)
+  const resolvedCloudStationId = isCloudMode(mode) && isCanonicalCashStation(station?.cashStationId)
     ? station.cashStationId
     : null;
-  const resolvedLocalStationKey = !mode.cloudEnabled && station?.localStationKey
+  const resolvedLocalStationKey = isLocalMode(mode) && station?.localStationKey
     ? station.localStationKey
     : null;
   const financial = await cashLocalRepository.getFinancialState({
@@ -887,7 +1156,7 @@ const getCachedScope = async (mode, { limit = 50, networkUnavailable = false } =
     localStationKey: resolvedLocalStationKey,
     online: mode.online,
     cloudEnabled: mode.cloudEnabled,
-    stateKnown: !mode.cloudEnabled && !networkUnavailable
+    stateKnown: isLocalMode(mode) && !networkUnavailable
   });
   const cashSession = financial.cashSession;
   const projection = cashSession
@@ -895,7 +1164,7 @@ const getCachedScope = async (mode, { limit = 50, networkUnavailable = false } =
     : { movements: [], totals: { ventasContado: '0', abonosFiado: '0' } };
   // An offline cloud cache without an authenticated station binding is not
   // safe to attribute to this terminal. Never show another station's rows.
-  const cashSessions = mode.cloudEnabled && !resolvedCloudStationId
+  const cashSessions = isCloudMode(mode) && !resolvedCloudStationId
     ? []
     : await cashLocalRepository.getHistory({
       actorKey: actor.actorKey,
@@ -919,6 +1188,7 @@ const getCachedScope = async (mode, { limit = 50, networkUnavailable = false } =
       cashSessions,
       actor,
       mode,
+      authority: getModeAuthority(mode),
       stateKnown: financial.stateKnown,
       financialStatus: financial.status,
       financialCode: financial.code,
@@ -953,7 +1223,8 @@ const getSafeCachedScope = async (mode, options = {}) => {
         cashStationId: null,
         actorKey: mode.actor.actorKey,
         online: mode.online,
-        cloudEnabled: mode.cloudEnabled
+        cloudEnabled: mode.cloudEnabled,
+        dataAuthority: getModeAuthority(mode)
       },
       cashSession: null,
       cashSessions: [],
@@ -998,7 +1269,11 @@ export const cashRepository = {
   async getCurrentCashSession({ force = false, retryInvalidated = true } = {}) {
     const mode = getCashMode();
 
-    if (!mode.cloudEnabled) {
+    if (isAuthorityUnavailable(mode)) {
+      return buildAuthorityUnavailableScope(mode);
+    }
+
+    if (isLocalMode(mode)) {
       return getSafeCachedScope({ ...mode, readOnly: false }, { networkUnavailable: false });
     }
 
@@ -1007,11 +1282,21 @@ export const cashRepository = {
       return buildNetworkUnavailableScope(mode);
     }
 
-    const actorGeneration = actorRuntimeController.getState().generation;
+    assertCanUseCashRegister();
+    const actorContext = captureFinancialActor(mode);
+    const actorGeneration = actorContext.generation;
     const isSameScope = () => {
       const current = getCashMode();
+      try {
+        actorContext.assertCurrent('cash_register');
+      } catch {
+        return false;
+      }
       return current.licenseKey === mode.licenseKey
         && current.actor.actorKey === mode.actor.actorKey
+        && getModeAuthority(current) === getModeAuthority(mode)
+        && (!mode.authoritySnapshot || !current.authoritySnapshot
+          || isSameFinancialAuthorityScope(mode.authoritySnapshot, current.authoritySnapshot))
         && actorRuntimeController.getState().generation === actorGeneration;
     };
     const assertSameScope = () => {
@@ -1029,7 +1314,6 @@ export const cashRepository = {
       });
     }
 
-    assertCanUseCashRegister();
     const cashReadCacheContext = buildCashReadCacheContext(mode, station);
 
     try {
@@ -1079,6 +1363,14 @@ export const cashRepository = {
         || stationState?.stationOpenCashSession
         || null, stationId);
 
+      await assertCashStationCurrent({
+        mode,
+        station,
+        actorHandle: actorContext,
+        authoritativeCashStationId: stationId,
+        allowInitialCloudResolution: true
+      });
+
       if (currentSession && !isCompleteCloudCashSession(currentSession)) {
         recordInvalidCloudProjection('session');
         throw new CashFinancialError(
@@ -1108,9 +1400,9 @@ export const cashRepository = {
       });
       persistCloudCashStationBinding({ mode, station, response: stationState, cashStationId: stationId });
 
-      const applied = await applyCloudResponse(response);
+      const applied = await applyCloudResponse(response, actorContext);
       if (stationOpenCashSession && stationOpenCashSession.id !== currentSession?.id) {
-        await cashLocalRepository.applyCloudCashSession(stationOpenCashSession);
+        await cashLocalRepository.applyCloudCashSession(stationOpenCashSession, { actorHandle: actorContext });
       }
       const cashSession = applied.cashSession && (
         (applied.cashSession.actorKey || applied.cashSession.actor_key || response.actor_key) === mode.actor.actorKey
@@ -1266,7 +1558,10 @@ export const cashRepository = {
 
   async getLastClosedCashSessionForStation({ cashStationId } = {}) {
     const mode = getCashMode();
-    if (!mode.cloudEnabled || !mode.online || !isCanonicalCashStation(cashStationId)) {
+    if (isAuthorityUnavailable(mode)) {
+      return { success: false, cashSession: null, status: 'authority_unavailable' };
+    }
+    if (!isCloudMode(mode) || !mode.online || !isCanonicalCashStation(cashStationId)) {
       return { success: false, cashSession: null, status: 'unavailable' };
     }
     if (!canAuditCashSessions()) {
@@ -1317,9 +1612,11 @@ export const cashRepository = {
 
   async openCashSession(openingData) {
     const mode = getCashMode();
+    if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
     assertCanUseCashRegister();
+    const actorContext = captureFinancialActor(mode);
     const station = await getStationForMode(mode);
-    const actorContext = captureFinancialActor();
+    actorContext.assertCurrent('cash_register');
     const canonicalOpeningData = {
       ...openingData,
       actorKey: mode.actor.actorKey,
@@ -1335,7 +1632,7 @@ export const cashRepository = {
       cashIdentityState: station.identityState
     };
 
-    if (!mode.cloudEnabled) {
+    if (isLocalMode(mode)) {
       const idempotencyKey = generateIdempotencyKey({
         entityType: SYNC_ENTITY_TYPES.CASH_SESSION,
         operation: SYNC_OPERATIONS.OPEN,
@@ -1343,7 +1640,10 @@ export const cashRepository = {
         prefix: 'cash_open'
       });
       canonicalOpeningData.idempotencyKey = idempotencyKey;
-      const cashSession = await cashLocalRepository.openCashSession(canonicalOpeningData);
+      const cashSession = await cashLocalRepository.openCashSession({
+        ...canonicalOpeningData,
+        actorContext
+      });
       return { success: true, cashSession };
     }
 
@@ -1352,8 +1652,21 @@ export const cashRepository = {
       return fail(CASH_CLOUD_OFFLINE_MESSAGE, 'CLOUD_CASH_OFFLINE');
     }
 
+    let authoritativeCashStationId = null;
     try {
-      await assertCloudCashStateKnownBeforeOpen({ mode, station });
+      const cashState = await assertCloudCashStateKnownBeforeOpen({ mode, station, actorContext });
+      authoritativeCashStationId = cashState?.cashStationId || null;
+      await assertCashStationCurrent({
+        mode,
+        station,
+        actorHandle: actorContext,
+        authoritativeCashStationId,
+        allowInitialCloudResolution: true
+      });
+      if (isCanonicalCashStation(authoritativeCashStationId)) {
+        canonicalOpeningData.cashStationId = authoritativeCashStationId;
+        canonicalOpeningData.cashIdentityState = CASH_STATION_IDENTITY_STATE.CANONICAL;
+      }
     } catch (openVerificationError) {
       const normalized = normalizeCashMutationError(openVerificationError, 'CASH_OPEN_VERIFICATION_REQUIRED');
       return fail(normalized.message, normalized.code, { error: normalized });
@@ -1365,7 +1678,14 @@ export const cashRepository = {
         licenseKey: mode.licenseKey,
         opening: localOpeningToCloudPayload(canonicalOpeningData),
         idempotencyKey: null,
-        actorHandle: actorContext
+        actorHandle: actorContext,
+        beforeFinancialDispatch: createCashFinancialDispatchGuard({
+          mode,
+          station,
+          actorHandle: actorContext,
+          authoritativeCashStationId,
+          allowInitialCloudResolution: true
+        })
       });
     } catch (openError) {
       const normalized = normalizeCashMutationError(openError, 'CASH_OPEN_FAILED');
@@ -1411,9 +1731,11 @@ export const cashRepository = {
     metadata = {}
   }) {
     const mode = getCashMode();
+    if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
     assertCanUseCashRegister();
+    const actorContext = captureFinancialActor(mode);
     const station = await getStationForMode(mode);
-    const actorContext = captureFinancialActor();
+    actorContext.assertCurrent('cash_register');
 
     const amountSafe = normalizeAmount(amount);
     const conceptClean = String(concept || '').trim();
@@ -1426,7 +1748,7 @@ export const cashRepository = {
       ...(referenceId ? { referenceId } : {})
     };
 
-    if (!mode.cloudEnabled) {
+    if (isLocalMode(mode)) {
       return cashLocalRepository.registerMovement({
         cashSessionId,
         type,
@@ -1447,13 +1769,15 @@ export const cashRepository = {
       return fail(CASH_CLOUD_OFFLINE_MESSAGE, 'CLOUD_CASH_OFFLINE');
     }
 
-    await assertCurrentFinancialSessionForMutation({
+    const financialContext = await assertCurrentFinancialSessionForMutation({
       mode,
       station,
       cashSessionId,
       actorContext,
       operation: 'cash movement'
     });
+    const authoritativeCashStationId = financialContext?.cashStationId || station.cashStationId || null;
+    await assertCashStationCurrent({ mode, station, actorHandle: actorContext, authoritativeCashStationId });
 
     const resolvedIdempotencyKey = idempotencyKey || null;
 
@@ -1469,15 +1793,21 @@ export const cashRepository = {
         metadata: {
           ...movementMetadata,
           originActorKey: mode.actor.actorKey,
-          cashStationId: isCanonicalCashStation(station.cashStationId)
-            ? station.cashStationId
+          cashStationId: isCanonicalCashStation(authoritativeCashStationId)
+            ? authoritativeCashStationId
             : null,
           originActorGeneration: actorContext.generation,
           source: movementMetadata.source || movementMetadata.origen || 'manual',
           reference_type: movementMetadata.reference_type || movementMetadata.referenceType || null,
           reference_id: movementMetadata.reference_id || movementMetadata.referenceId || null
         },
-        actorHandle: actorContext
+        actorHandle: actorContext,
+        beforeFinancialDispatch: createCashFinancialDispatchGuard({
+          mode,
+          station,
+          actorHandle: actorContext,
+          authoritativeCashStationId
+        })
       });
     } catch (movementError) {
       const normalized = normalizeCashMutationError(movementError, 'CASH_MOVEMENT_FAILED');
@@ -1521,10 +1851,12 @@ export const cashRepository = {
 
   async adjustInitialFund({ cashSessionId, newAmount, reason, expectedVersion = null }) {
     const mode = getCashMode();
+    if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
     assertCanUseCashRegister();
+    const actorContext = captureFinancialActor(mode);
     const station = await getStationForMode(mode);
-    const actorContext = captureFinancialActor();
-    if (!mode.cloudEnabled) {
+    actorContext.assertCurrent('cash_register');
+    if (isLocalMode(mode)) {
       const idempotencyKey = generateIdempotencyKey({
         entityType: SYNC_ENTITY_TYPES.CASH_SESSION,
         operation: SYNC_OPERATIONS.ADJUST,
@@ -1549,13 +1881,15 @@ export const cashRepository = {
       return fail(CASH_CLOUD_OFFLINE_MESSAGE, 'CLOUD_CASH_OFFLINE');
     }
 
-    await assertCurrentFinancialSessionForMutation({
+    const financialContext = await assertCurrentFinancialSessionForMutation({
       mode,
       station,
       cashSessionId,
       actorContext,
       operation: 'cash initial fund adjustment'
     });
+    const authoritativeCashStationId = financialContext?.cashStationId || station.cashStationId || null;
+    await assertCashStationCurrent({ mode, station, actorHandle: actorContext, authoritativeCashStationId });
 
     let response;
     try {
@@ -1566,7 +1900,13 @@ export const cashRepository = {
         reason,
         expectedVersion,
         idempotencyKey: null,
-        actorHandle: actorContext
+        actorHandle: actorContext,
+        beforeFinancialDispatch: createCashFinancialDispatchGuard({
+          mode,
+          station,
+          actorHandle: actorContext,
+          authoritativeCashStationId
+        })
       });
     } catch (adjustError) {
       const normalized = normalizeCashMutationError(adjustError, 'CASH_ADJUST_FAILED');
@@ -1592,10 +1932,12 @@ export const cashRepository = {
 
   async closeCashSession({ cashSessionId, countedAmount, nextShiftFund, comments = '', expectedVersion = null }) {
     const mode = getCashMode();
+    if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
     assertCanUseCashRegister();
+    const actorContext = captureFinancialActor(mode);
     const station = await getStationForMode(mode);
-    const actorContext = captureFinancialActor();
-    if (!mode.cloudEnabled) {
+    actorContext.assertCurrent('cash_register');
+    if (isLocalMode(mode)) {
       const idempotencyKey = generateIdempotencyKey({
         entityType: SYNC_ENTITY_TYPES.CASH_SESSION,
         operation: SYNC_OPERATIONS.CLOSE,
@@ -1621,13 +1963,15 @@ export const cashRepository = {
       return fail(CASH_CLOUD_OFFLINE_MESSAGE, 'CLOUD_CASH_OFFLINE');
     }
 
-    await assertCurrentFinancialSessionForMutation({
+    const financialContext = await assertCurrentFinancialSessionForMutation({
       mode,
       station,
       cashSessionId,
       actorContext,
       operation: 'cash session close'
     });
+    const authoritativeCashStationId = financialContext?.cashStationId || station.cashStationId || null;
+    await assertCashStationCurrent({ mode, station, actorHandle: actorContext, authoritativeCashStationId });
 
     let response;
     try {
@@ -1640,15 +1984,21 @@ export const cashRepository = {
           comments,
           metadata: {
             closed_by_actor_key: mode.actor.actorKey,
-            cash_station_id: isCanonicalCashStation(station.cashStationId)
-              ? station.cashStationId
+            cash_station_id: isCanonicalCashStation(authoritativeCashStationId)
+              ? authoritativeCashStationId
               : null,
             origin_actor_key: mode.actor.actorKey
           }
         }),
         expectedVersion,
         idempotencyKey: null,
-        actorHandle: actorContext
+        actorHandle: actorContext,
+        beforeFinancialDispatch: createCashFinancialDispatchGuard({
+          mode,
+          station,
+          actorHandle: actorContext,
+          authoritativeCashStationId
+        })
       });
     } catch (closeError) {
       const normalized = normalizeCashMutationError(closeError, 'CASH_CLOSE_FAILED');
@@ -1673,18 +2023,21 @@ export const cashRepository = {
 
   async getCashSessionDetailForAudit({ cashSessionId, force = false }) {
     const mode = getCashMode();
-    if (!mode.cloudEnabled || !mode.online) {
+    if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
+    if (!isCloudMode(mode) || !mode.online) {
       return fail(CASH_CLOUD_OFFLINE_MESSAGE, 'CLOUD_CASH_OFFLINE');
     }
     if (!canAuditCashSessions()) {
       return fail('No tienes permiso para revisar esta caja.', 'CASH_AUDIT_PERMISSION_DENIED');
     }
+    const actorHandle = captureFinancialActor(mode);
     let station = null;
     try {
       station = await getStationForMode(mode);
     } catch {
       // The cloud response remains subject to its actor/device auth checks.
     }
+    actorHandle.assertCurrent('cash_register');
     const response = await withFinancialTimeout(
       () => cashCloudRepository.getCashSessionDetailForAudit({
         licenseKey: mode.licenseKey,
@@ -1699,10 +2052,12 @@ export const cashRepository = {
         phase: 'audit_detail'
       }
     );
+    if (station) await assertCashStationCurrent({ mode, station, actorHandle });
+    else assertCurrentCashMode(mode, actorHandle, 'cash_register');
     if (response?.success === false) {
       return fail(response.message || 'No se pudo cargar el detalle de caja.', response.code || 'CASH_AUDIT_DETAIL_FAILED', { response });
     }
-    const applied = await applyCloudResponse(response);
+    const applied = await applyCloudResponse(response, actorHandle);
     return {
       success: true,
       cashSession: applied.cashSession || null,
@@ -1725,7 +2080,8 @@ export const cashRepository = {
     timeouts = null
   }) {
     const mode = getCashMode();
-    if (!mode.cloudEnabled) {
+    if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
+    if (isLocalMode(mode)) {
       return fail('El cierre administrativo solo esta disponible para Caja PRO cloud.', 'ADMIN_CASH_CLOSE_UNAVAILABLE');
     }
     if (!mode.online) {
@@ -1735,6 +2091,7 @@ export const cashRepository = {
     if (mode.actor.isStaff) {
       return fail('Solo un administrador con sesion valida puede cerrar administrativamente una caja.', 'ADMIN_SESSION_REQUIRED');
     }
+    const actorContext = captureFinancialActor(mode);
     let station;
     try {
       station = await withFinancialTimeout(
@@ -1754,14 +2111,16 @@ export const cashRepository = {
         retryable: true
       });
     }
-    const actorContext = captureFinancialActor();
+    actorContext.assertCurrent('cash_register');
 
+    let authoritativeCashStationId = null;
     try {
-      await withFinancialTimeout(
+      const stationState = await withFinancialTimeout(
         () => assertCloudStationKnownBeforeWrite({
           mode,
           station,
-          operation: 'El cierre administrativo'
+          operation: 'El cierre administrativo',
+          actorContext
         }),
         {
           timeoutMs: getFinancialTimeoutMs(timeouts, 'PREFLIGHT_MS'),
@@ -1770,6 +2129,7 @@ export const cashRepository = {
           phase: 'preflight'
         }
       );
+      authoritativeCashStationId = getCashStationIdFromCloudResponse(stationState);
     } catch (verificationError) {
       const normalized = normalizeCashMutationError(verificationError, 'ADMIN_CASH_CLOSE_VERIFICATION_REQUIRED');
       return fail(normalized.message, normalized.code, {
@@ -1777,6 +2137,17 @@ export const cashRepository = {
         operationSent: false,
         retryable: true
       });
+    }
+    try {
+      await assertCashStationCurrent({
+        mode,
+        station,
+        actorHandle: actorContext,
+        authoritativeCashStationId
+      });
+    } catch (stationError) {
+      const normalized = normalizeCashMutationError(stationError, 'ADMIN_CASH_CLOSE_VERIFICATION_REQUIRED');
+      return fail(normalized.message, normalized.code, { error: normalized, operationSent: false, retryable: true });
     }
 
     let resolvedTargetCashStationId;
@@ -1788,6 +2159,7 @@ export const cashRepository = {
         targetCashStationId,
         timeouts
       });
+      actorContext.assertCurrent('cash_register');
     } catch (targetStationError) {
       const normalized = normalizeCashMutationError(targetStationError, 'ADMIN_CASH_CLOSE_VERIFICATION_REQUIRED');
       return fail(normalized.message, normalized.code, {
@@ -1812,7 +2184,13 @@ export const cashRepository = {
         idempotencyKey: resolvedIdempotencyKey,
         targetCashStationId: resolvedTargetCashStationId,
         ...(timeouts ? { timeouts } : {}),
-        actorHandle: actorContext
+        actorHandle: actorContext,
+        beforeFinancialDispatch: createCashFinancialDispatchGuard({
+          mode,
+          station,
+          actorHandle: actorContext,
+          authoritativeCashStationId
+        })
       });
     } catch (adminCloseError) {
       const normalized = normalizeCashMutationError(adminCloseError, 'ADMIN_CASH_CLOSE_FAILED');
@@ -1871,9 +2249,22 @@ export const cashRepository = {
     };
   },
 
+  async listLegacyCashAdoptionRecoveries() {
+    const mode = getCashMode();
+    if (isAuthorityUnavailable(mode) || !isCloudMode(mode) || mode.actor?.isStaff) return [];
+    const actorContext = captureFinancialActor(mode);
+    const station = await getStationForMode(mode);
+    actorContext.assertCurrent('cash_register');
+    return listCashIdentityAdoptionRecoveries({
+      cashStationId: isCanonicalCashStation(station?.cashStationId) ? station.cashStationId : null,
+      actorHandle: actorContext
+    });
+  },
+
   async adoptLegacyCashSession({ cashSessionId, expectedVersion = null }) {
     const mode = getCashMode();
-    if (!mode.cloudEnabled) {
+    if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
+    if (isLocalMode(mode)) {
       return fail('La transición de cajas anteriores solo está disponible en Caja PRO cloud.', 'LEGACY_CASH_ADOPTION_UNAVAILABLE');
     }
     if (!mode.online) {
@@ -1884,53 +2275,326 @@ export const cashRepository = {
       return fail('Solo un administrador con sesión válida puede continuar una caja anterior.', 'ADMIN_SESSION_REQUIRED');
     }
 
+    const actorContext = captureFinancialActor(mode);
     const station = await getStationForMode(mode);
+    actorContext.assertCurrent('cash_register');
+    let authoritativeCashStationId = null;
     try {
-      await assertCloudStationKnownBeforeWrite({
+      const stationState = await assertCloudStationKnownBeforeWrite({
         mode,
         station,
-        operation: 'La transición de caja anterior'
+        operation: 'La transición de caja anterior',
+        actorContext
+      });
+      authoritativeCashStationId = getCashStationIdFromCloudResponse(stationState);
+      await assertCashStationCurrent({
+        mode,
+        station,
+        actorHandle: actorContext,
+        authoritativeCashStationId
       });
     } catch (verificationError) {
       const normalized = normalizeCashMutationError(verificationError, 'CASH_LEGACY_VERIFICATION_REQUIRED');
-      return fail(normalized.message, normalized.code, { error: normalized });
+      return fail(normalized.message, normalized.code, { error: normalized, remoteOutcome: 'not_dispatched', operationSent: false });
     }
 
-    const idempotencyKey = generateIdempotencyKey({
-      entityType: SYNC_ENTITY_TYPES.CASH_SESSION,
-      operation: 'identity_adopt',
-      entityId: cashSessionId,
-      prefix: 'cash_identity_adopt'
-    });
-    const response = await cashCloudRepository.adoptLegacyCashSession({
-      licenseKey: mode.licenseKey,
-      cashSessionId,
-      expectedVersion,
-      idempotencyKey
-    });
-    if (response?.success === false) {
-      return fail(response.message || 'No se pudo continuar la caja anterior.', response.code || 'LEGACY_CASH_ADOPTION_FAILED', { response });
+    let reservation;
+    try {
+      reservation = await reserveCashIdentityAdoptionIntent({
+        cashSessionId,
+        expectedVersion,
+        cashStationId: authoritativeCashStationId,
+        actorHandle: actorContext
+      });
+    } catch (reservationError) {
+      const normalized = normalizeCashMutationError(reservationError, 'CASH_LEGACY_ADOPTION_PREPARATION_FAILED');
+      return fail(normalized.message, normalized.code, { error: normalized, operationSent: false, remoteOutcome: 'not_dispatched' });
     }
-    const applied = await applyCloudResponse(response);
-    invalidateCloudCacheAfterCashMutation(mode.licenseKey);
-    posSyncOrchestrator.pullIncremental('cash_identity_adopt').catch(() => {});
-    return { success: true, cashSession: applied.cashSession, response };
+    if (reservation?.blocked || !reservation?.intent) {
+      return fail(
+        reservation?.code === 'CASH_LEGACY_ADOPTION_RECOVERY_NOT_FOUND'
+          ? 'No se encontró una transición pendiente para verificar. Actualiza la lista de cajas anteriores antes de iniciar otra.'
+          : 'Hay una transición de identidad pendiente que solo puede verificarse con la autoridad, tenant, dispositivo y estación que la inició.',
+        reservation?.code || 'CASH_LEGACY_ADOPTION_RECOVERY_BLOCKED',
+        {
+          operationSent: true,
+          remoteOutcome: 'uncertain',
+          cashSessionId,
+          projectionPending: false
+        }
+      );
+    }
+
+    const intent = reservation.intent;
+    const durableExpectedVersion = intent.requestPayload?.expected_version === null
+      || intent.requestPayload?.expected_version === undefined
+      ? null
+      : Number(intent.requestPayload.expected_version);
+    let claim;
+    try {
+      claim = await claimFinancialIntentRecovery({ intentId: intent.id, actorHandle: actorContext });
+    } catch (claimError) {
+      const code = claimError?.code || claimError?.message || 'CASH_LEGACY_ADOPTION_RECOVERY_LOCKED';
+      return fail(
+        'La transición permanece protegida y otra verificación conserva su bloqueo. Intenta verificarla de nuevo en unos segundos.',
+        code,
+        {
+          operationSent: Number(intent.dispatchAttemptCount || 0) > 0,
+          remoteOutcome: intent.status === FINANCIAL_INTENT_STATUS.COMPLETED ? 'confirmed' : 'uncertain',
+          cashSessionId,
+          expectedVersion: durableExpectedVersion,
+          idempotencyKey: intent.idempotencyKey,
+          projectionPending: intent.status === FINANCIAL_INTENT_STATUS.COMPLETED
+        }
+      );
+    }
+
+    let currentStatus = claim.status;
+    let response = claim.status === FINANCIAL_INTENT_STATUS.COMPLETED ? claim.responsePayload : null;
+    let operationSent = Number(claim.dispatchAttemptCount || 0) > 0;
+    const persistRecoveryState = (changes, expectedStatus = currentStatus) => updateFinancialIntentForRecovery(
+      intent.id,
+      changes,
+      actorContext,
+      { recoveryLeaseId: claim.recoveryLeaseId, expectedStatus }
+    );
+    const releaseClaim = async (code = null) => {
+      try {
+        await releaseFinancialIntentRecoveryClaim({
+          intentId: intent.id,
+          leaseId: claim.recoveryLeaseId,
+          actorHandle: actorContext,
+          code
+        });
+      } catch {
+        // Expired or stale owners cannot clear a newer recovery lease.
+      }
+    };
+
+    try {
+      if (currentStatus === FINANCIAL_INTENT_STATUS.COMPLETED && !response?.success) {
+        return fail(
+          'La transición figura confirmada, pero su recibo local está incompleto. La adopción permanece bloqueada para evitar una clave nueva.',
+          'CASH_LEGACY_ADOPTION_RECEIPT_UNAVAILABLE',
+          {
+            operationSent: true,
+            remoteOutcome: 'confirmed',
+            projectionPending: true,
+            cashSessionId,
+            expectedVersion: durableExpectedVersion,
+            idempotencyKey: intent.idempotencyKey
+          }
+        );
+      }
+
+      if (currentStatus !== FINANCIAL_INTENT_STATUS.COMPLETED) {
+        if (![FINANCIAL_INTENT_STATUS.PREPARED, FINANCIAL_INTENT_STATUS.DISPATCHING, FINANCIAL_INTENT_STATUS.PENDING_RECEIPT].includes(currentStatus)) {
+          return fail(
+            'La transición quedó bloqueada por una evidencia que requiere revisión antes de continuar.',
+            'CASH_LEGACY_ADOPTION_RECOVERY_BLOCKED',
+            { operationSent, remoteOutcome: 'uncertain', cashSessionId, expectedVersion: durableExpectedVersion, idempotencyKey: intent.idempotencyKey }
+          );
+        }
+
+        const priorStatus = currentStatus;
+        const financialDispatchGuard = createCashFinancialDispatchGuard({
+          mode,
+          station,
+          actorHandle: actorContext,
+          authoritativeCashStationId
+        });
+        response = await cashCloudRepository.adoptLegacyCashSession({
+          licenseKey: mode.licenseKey,
+          cashSessionId,
+          expectedVersion: durableExpectedVersion,
+          idempotencyKey: intent.idempotencyKey,
+          actorHandle: actorContext,
+          beforeFinancialDispatch: async () => {
+            await financialDispatchGuard();
+            actorContext.assertCurrent('cash_register');
+            const timestamp = new Date().toISOString();
+            await persistRecoveryState({
+              status: FINANCIAL_INTENT_STATUS.DISPATCHING,
+              dispatchAttemptCount: Number(claim.dispatchAttemptCount || 0) + 1,
+              firstDispatchAt: claim.firstDispatchAt || timestamp,
+              lastDispatchAt: timestamp,
+              lastRecoveryCode: null
+            }, priorStatus);
+            currentStatus = FINANCIAL_INTENT_STATUS.DISPATCHING;
+          }
+        });
+        operationSent = true;
+
+        if (response?.success === false) {
+          const idempotencyStillProcessing = String(response.code || '').toUpperCase() === 'IDEMPOTENCY_PROCESSING';
+          if (idempotencyStillProcessing) {
+            await persistRecoveryState({
+              status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+              lastReceiptStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+              lastProtocolCode: response.code || 'IDEMPOTENCY_PROCESSING'
+            });
+            currentStatus = FINANCIAL_INTENT_STATUS.PENDING_RECEIPT;
+            return fail(
+              'Cloud aún procesa la transición. La operación y su clave se conservaron para verificar el mismo resultado.',
+              response.code,
+              { response, operationSent: true, remoteOutcome: 'uncertain', cashSessionId, expectedVersion: durableExpectedVersion, idempotencyKey: intent.idempotencyKey }
+            );
+          }
+          await persistRecoveryState({
+            status: FINANCIAL_INTENT_STATUS.ABORTED,
+            projectionStatus: FINANCIAL_PROJECTION_STATUS.NOT_REQUIRED,
+            lastReceiptStatus: 'REJECTED',
+            lastProtocolCode: response.code || 'LEGACY_CASH_ADOPTION_REJECTED',
+            completedAt: new Date().toISOString()
+          });
+          currentStatus = FINANCIAL_INTENT_STATUS.ABORTED;
+          return fail(response.message || 'Cloud rechazó la transición de la caja anterior.', response.code || 'LEGACY_CASH_ADOPTION_FAILED', {
+            response,
+            operationSent: true,
+            remoteOutcome: 'rejected',
+            cashSessionId,
+            expectedVersion: durableExpectedVersion,
+            idempotencyKey: intent.idempotencyKey
+          });
+        }
+
+        const receiptMatchesIntent = response?.success === true
+          && String(response?.idempotency_key || '') === String(intent.idempotencyKey)
+          && String(response?.cash_session?.id || '') === String(cashSessionId);
+        if (!receiptMatchesIntent) {
+          await persistRecoveryState({
+            status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+            lastReceiptStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+            lastProtocolCode: 'CASH_LEGACY_ADOPTION_RECEIPT_UNVERIFIED'
+          });
+          currentStatus = FINANCIAL_INTENT_STATUS.PENDING_RECEIPT;
+          return fail(
+            'No se pudo verificar la identidad del recibo de Cloud. Se conservó la clave original y la transición sigue bloqueada.',
+            'CASH_LEGACY_ADOPTION_RECEIPT_UNVERIFIED',
+            { operationSent: true, remoteOutcome: 'uncertain', cashSessionId, expectedVersion: durableExpectedVersion, idempotencyKey: intent.idempotencyKey }
+          );
+        }
+
+        try {
+          await persistRecoveryState({
+            status: FINANCIAL_INTENT_STATUS.COMPLETED,
+            responsePayload: response,
+            lastReceiptStatus: FINANCIAL_INTENT_STATUS.COMPLETED,
+            lastProtocolCode: null,
+            projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING,
+            projectionErrorCode: null,
+            completedAt: new Date().toISOString()
+          });
+          currentStatus = FINANCIAL_INTENT_STATUS.COMPLETED;
+        } catch (receiptPersistenceError) {
+          Logger.warn('Cloud confirmó la transición de identidad, pero el recibo no pudo guardarse localmente.', receiptPersistenceError);
+          return fail(
+            'Cloud confirmó la transición, pero Caja no pudo guardar el recibo local. La clave original permanece reservada para recuperar el resultado.',
+            'CASH_LEGACY_ADOPTION_RECEIPT_PERSIST_PENDING',
+            { error: receiptPersistenceError, response, operationSent: true, remoteOutcome: 'confirmed', projectionPending: true, cashSessionId, expectedVersion: durableExpectedVersion, idempotencyKey: intent.idempotencyKey }
+          );
+        }
+      } else {
+        operationSent = true;
+      }
+
+      const projectionActorHandle = Object.freeze({
+        ...actorContext,
+        assertCurrent: (permission = 'cash_register') => assertCurrentCashMode(mode, actorContext, permission)
+      });
+      try {
+        await assertCashStationCurrent({
+          mode,
+          station,
+          actorHandle: actorContext,
+          authoritativeCashStationId
+        });
+        const applied = await applyCloudResponse(response, projectionActorHandle);
+        projectionActorHandle.assertCurrent('cash_register');
+        await persistRecoveryState({
+          projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
+          projectionErrorCode: null
+        }, FINANCIAL_INTENT_STATUS.COMPLETED);
+        invalidateCloudCacheAfterCashMutation(mode.licenseKey);
+        posSyncOrchestrator.pullIncremental('cash_identity_adopt').catch(() => {});
+        return { success: true, cashSession: applied.cashSession, response, idempotencyKey: intent.idempotencyKey };
+      } catch (projectionError) {
+        try {
+          await persistRecoveryState({
+            projectionStatus: FINANCIAL_PROJECTION_STATUS.FAILED,
+            projectionErrorCode: projectionError?.code || 'CASH_LEGACY_ADOPTION_PROJECTION_FAILED'
+          }, FINANCIAL_INTENT_STATUS.COMPLETED);
+        } catch (persistError) {
+          Logger.warn('La proyección de una adopción confirmada sigue pendiente y su estado local no se pudo actualizar.', persistError);
+        }
+        Logger.warn('La transición de identidad fue confirmada por Cloud, pero la proyección local quedó pendiente.', projectionError);
+        return fail(
+          'Cloud confirmó la transición y Caja conservó el recibo durable. La proyección local está pendiente; verifica el mismo resultado antes de iniciar otra adopción.',
+          projectionError?.code || 'CASH_LEGACY_ADOPTION_PROJECTION_PENDING',
+          {
+            error: projectionError,
+            response,
+            operationSent: true,
+            remoteOutcome: 'confirmed',
+            projectionPending: true,
+            cashSessionId,
+            expectedVersion: durableExpectedVersion,
+            idempotencyKey: intent.idempotencyKey
+          }
+        );
+      }
+    } catch (adoptionError) {
+      const normalized = normalizeCashMutationError(adoptionError, 'LEGACY_CASH_ADOPTION_FAILED');
+      const responseIsDefinitiveRejection = response?.success === false
+        && String(response?.code || '').trim().toUpperCase() !== 'IDEMPOTENCY_PROCESSING';
+      const remoteOutcome = adoptionError?.remoteOutcome
+        || (responseIsDefinitiveRejection
+          ? 'rejected'
+          : ((adoptionError?.operationSent === true || operationSent) ? 'uncertain' : 'not_dispatched'));
+      const operationWasSent = adoptionError?.operationSent === true || operationSent;
+      try {
+        await persistRecoveryState({
+          status: remoteOutcome === 'uncertain' ? FINANCIAL_INTENT_STATUS.PENDING_RECEIPT : FINANCIAL_INTENT_STATUS.ABORTED,
+          ...(remoteOutcome === 'not_dispatched' ? { projectionStatus: FINANCIAL_PROJECTION_STATUS.NOT_REQUIRED } : {}),
+          lastReceiptStatus: remoteOutcome === 'uncertain' ? FINANCIAL_INTENT_STATUS.PENDING_RECEIPT : 'REJECTED',
+          lastProtocolCode: normalized.code || null,
+          ...(remoteOutcome === 'rejected' ? { completedAt: new Date().toISOString() } : {})
+        });
+        currentStatus = remoteOutcome === 'uncertain' ? FINANCIAL_INTENT_STATUS.PENDING_RECEIPT : FINANCIAL_INTENT_STATUS.ABORTED;
+      } catch (persistError) {
+        Logger.warn('No se pudo actualizar el estado durable de una transición de identidad fallida.', persistError);
+      }
+      return fail(
+        remoteOutcome === 'uncertain'
+          ? 'No se confirmó el resultado. Caja conservó la solicitud y la clave original; la verificación reutiliza esa misma operación sin generar otra adopción.'
+          : (normalized.message || 'Cloud no inició o rechazó la transición de la caja anterior.'),
+        normalized.code,
+        {
+          error: normalized,
+          operationSent: operationWasSent,
+          remoteOutcome,
+          cashSessionId,
+          expectedVersion: durableExpectedVersion,
+          idempotencyKey: intent.idempotencyKey,
+          projectionPending: false
+        }
+      );
+    } finally {
+      await releaseClaim(currentStatus === FINANCIAL_INTENT_STATUS.PENDING_RECEIPT ? 'CASH_LEGACY_ADOPTION_PENDING' : null);
+    }
   },
 
   async readCashHistory() {
     const mode = getCashMode();
     assertCanUseCashRegister();
-    if (!mode.cloudEnabled || !mode.online) {
+    if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
+    if (!isCloudMode(mode) || !mode.online) {
       return fail('Sin conexión a Caja Cloud. Solo está disponible el historial local.', 'CASH_HISTORY_CLOUD_UNAVAILABLE');
     }
     const actorHandle = actorRuntimeController.capture('cash_register');
     const scope = actorHandle.actorType === 'staff' ? 'mine' : 'all';
     const assertCurrent = () => {
-      actorHandle.assertCurrent('cash_register');
-      const current = getCashMode();
-      if (current.licenseKey !== mode.licenseKey || current.actor.actorKey !== mode.actor.actorKey) {
-        throw new Error('CASH_HISTORY_CONTEXT_CHANGED');
-      }
+      assertCurrentCashMode(mode, actorHandle, 'cash_register');
     };
     assertCurrent();
     const snapshotProtocol = await cashCloudRepository.negotiateSnapshotProtocol({
@@ -1979,17 +2643,18 @@ export const cashRepository = {
 
   async listCashSessionsForAudit(filters = {}) {
     const mode = getCashMode();
-    if (!mode.cloudEnabled || !mode.online || !canAuditCashSessions()) {
+    if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
+    if (isLocalMode(mode) || !mode.online || !canAuditCashSessions()) {
       let station = null;
       try {
         station = await getStationForMode(mode);
       } catch {
         // An unresolved local station cannot safely expose cached audit rows.
       }
-      const cashStationId = mode.cloudEnabled && isCanonicalCashStation(station?.cashStationId)
+      const cashStationId = isCloudMode(mode) && isCanonicalCashStation(station?.cashStationId)
         ? station.cashStationId
         : null;
-      const localStationKey = !mode.cloudEnabled && station?.localStationKey
+      const localStationKey = isLocalMode(mode) && station?.localStationKey
         ? station.localStationKey
         : null;
       const cashSessions = !cashStationId && !localStationKey
@@ -2006,11 +2671,14 @@ export const cashRepository = {
       return { success: true, cashSessions, readOnly: mode.readOnly, source: 'local', nextOffset: null };
     }
     let station = null;
+    const actorHandle = actorRuntimeController.capture('cash_register');
+    const assertCurrent = () => assertCurrentCashMode(mode, actorHandle, 'cash_register');
     try {
       station = await getStationForMode(mode);
     } catch {
       // Keep the audit request bound to its authenticated device context.
     }
+    assertCurrent();
     const response = await cashCloudRepository.listCashSessionsForAudit({
       licenseKey: mode.licenseKey,
       cacheContext: buildCashReadCacheContext(mode, station),
@@ -2021,7 +2689,9 @@ export const cashRepository = {
       return fail(response.message || 'No se pudo cargar auditoría de caja.', response.code || 'CASH_AUDIT_FAILED', { response });
     }
 
-    const applied = await applyCloudResponse(response);
+    if (station) await assertCashStationCurrent({ mode, station, actorHandle });
+    else assertCurrent();
+    const applied = await applyCloudResponse(response, actorHandle);
     const rawRows = response.cash_sessions ?? response.cashSessions;
     const limit = Math.min(Math.max(Number(filters.limit) || 100, 1), 500);
     const offset = Math.max(Number(filters.offset) || 0, 0);

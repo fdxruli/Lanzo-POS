@@ -605,7 +605,10 @@ const callNegotiatedRpc = async ({
       && hasText(discovery.tenant_id) && discovery.mode === undefined
       && discovery.success !== false;
     if (legacy) {
-      if (fencedFinancialDispatch) beforeFinancialDispatch?.();
+      if (fencedFinancialDispatch) {
+        await beforeFinancialDispatch?.();
+        actorHandle?.assertCurrent?.();
+      }
       const { data, error } = await client.rpc(LEGACY_RPC_NAMES[rpcName], { ...params, ...authArgs });
       if (!noteResponse) actorHandle?.assertCurrent?.();
       if (error) throw error;
@@ -625,7 +628,10 @@ const callNegotiatedRpc = async ({
     contract_version: CLOUD_SYNC_CONTRACT_VERSION,
     capabilities: requestedCapabilities
   };
-  if (fencedFinancialDispatch) beforeFinancialDispatch?.();
+  if (fencedFinancialDispatch) {
+    await beforeFinancialDispatch?.();
+    actorHandle?.assertCurrent?.();
+  }
   const { data, error } = await client.rpc(rpcName, {
     ...params,
     ...authArgs,

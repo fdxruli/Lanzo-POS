@@ -1007,13 +1007,30 @@ export function useTableManagement({
 
     const handleConfirmSplitBill = useCallback(async (splitPayload) => {
         const splitActorContext = actorRuntimeController.capture('pos');
+        const splitAuthoritySnapshot = salesCloudCashierService.captureCashierAuthoritySnapshot({ licenseDetails });
+        const assertSplitAuthorityCurrent = () => salesCloudCashierService.assertCashierAuthoritySnapshotCurrent({
+            snapshot: splitAuthoritySnapshot,
+            actorContext: splitActorContext
+        });
         const blocked = blockEcommerceRestaurantEffect();
         if (blocked) return blocked;
 
         const remoteBlocked = await blockRemoteSplit();
+        try {
+            assertSplitAuthorityCurrent();
+        } catch (authorityError) {
+            showMessageModal('La autoridad financiera cambió durante la verificación. La cuenta no se dividió.', null, { type: 'error' });
+            return { success: false, code: authorityError?.code || 'SPLIT_FINANCIAL_AUTHORITY_CONTEXT_STALE' };
+        }
         if (remoteBlocked) return remoteBlocked;
 
         const isSessionValid = await verifySessionIntegrity(SPLIT_BILL_INTEGRITY_OPTIONS);
+        try {
+            assertSplitAuthorityCurrent();
+        } catch (authorityError) {
+            showMessageModal('La autoridad financiera cambió durante la verificación. La cuenta no se dividió.', null, { type: 'error' });
+            return { success: false, code: authorityError?.code || 'SPLIT_FINANCIAL_AUTHORITY_CONTEXT_STALE' };
+        }
         if (!isSessionValid) {
             showMessageModal('Sesion invalida o licencia expirada. El sistema se recargará.', () => {
                 window.location.reload();
@@ -1022,6 +1039,12 @@ export function useTableManagement({
         }
 
         const kitchenReview = await reconcileKitchenCancelledItemsBeforeSplit();
+        try {
+            assertSplitAuthorityCurrent();
+        } catch (authorityError) {
+            showMessageModal('La autoridad financiera cambió durante la verificación. La cuenta no se dividió.', null, { type: 'error' });
+            return { success: false, code: authorityError?.code || 'SPLIT_FINANCIAL_AUTHORITY_CONTEXT_STALE' };
+        }
         if (!kitchenReview.canContinue) return kitchenReview;
 
         if (kitchenReview.removedCount > 0) {
@@ -1042,29 +1065,41 @@ export function useTableManagement({
 
         const requiresCashSessionCompatibility = splitRequiresCashSessionCompatibility(splitPayload?.tickets);
 
-        let cloudSpecialFlows = false;
-        if (isCloudRestaurantOrdersEnabled && licenseKey) {
-            try {
-                cloudSpecialFlows = await salesCloudCashierService.canUseCloudSplitTableSale({
-                    tickets: splitPayload?.tickets || [],
-                    licenseDetails
-                });
-            } catch (cloudSpecialFlowError) {
-                const authorityResult = handlePosActorAuthorityError(cloudSpecialFlowError, 'split_checkout');
-                if (authorityResult) return authorityResult;
-                Logger.error('[SalesCloud/Cashier] No se pudo verificar la capacidad del split cloud:', cloudSpecialFlowError);
-                showMessageModal(
-                    'No se pudo verificar el cobro cloud de la mesa. La cuenta no se cobró; revisa conexión y vuelve a intentarlo.',
-                    null,
-                    { type: 'error' }
-                );
-                return {
-                    success: false,
-                    errorType: 'CLOUD_SPECIAL_FLOW_UNAVAILABLE',
-                    message: 'No se pudo verificar el cobro cloud de la mesa.'
-                };
-            }
+        let splitRouteDecision;
+        try {
+            splitRouteDecision = await salesCloudCashierService.resolveCloudSplitTableSaleRoute({
+                tickets: splitPayload?.tickets || [],
+                authoritySnapshot: splitAuthoritySnapshot,
+                actorContext: splitActorContext
+            });
+            assertSplitAuthorityCurrent();
+        } catch (routeError) {
+            const authorityResult = handlePosActorAuthorityError(routeError, 'split_checkout');
+            if (authorityResult) return authorityResult;
+            Logger.error('[SalesCloud/Cashier] No se pudo verificar la ruta financiera de la división:', routeError);
+            showMessageModal('No se pudo acreditar la ruta financiera de la división. No se aplicaron cobros.', null, { type: 'error' });
+            return {
+                success: false,
+                code: routeError?.code || 'SPLIT_FINANCIAL_ROUTE_UNAVAILABLE',
+                errorType: routeError?.code || 'SPLIT_FINANCIAL_ROUTE_UNAVAILABLE'
+            };
         }
+        if (!splitRouteDecision?.allowed) {
+            showMessageModal(
+                splitRouteDecision?.authority === 'cloud'
+                    ? 'La división requiere Cloud y la ruta no está disponible. No se cobró localmente.'
+                    : 'No se pudo acreditar una ruta financiera permitida. La cuenta no se dividió.',
+                null,
+                { type: 'error' }
+            );
+            return {
+                success: false,
+                code: splitRouteDecision?.reason || 'SPLIT_FINANCIAL_ROUTE_UNAVAILABLE',
+                errorType: splitRouteDecision?.reason || 'SPLIT_FINANCIAL_ROUTE_UNAVAILABLE',
+                authority: splitRouteDecision?.authority || splitAuthoritySnapshot.dataAuthority
+            };
+        }
+        const cloudSpecialFlows = splitRouteDecision.route === 'cloud';
 
         let resolvedCashSessionId = null;
         let resolvedCashStationId = null;
@@ -1077,11 +1112,13 @@ export function useTableManagement({
                 if (appCashStateNeedsEnsure && typeof asegurarCajaAbierta === 'function') {
                     await asegurarCajaAbierta();
                     splitActorContext.assertCurrent('pos');
+                    assertSplitAuthorityCurrent();
                     ensuredCashSession = true;
                 }
 
                 let currentCashState = await cashRepository.getCurrentCashSession({ force: true });
                 splitActorContext.assertCurrent('pos');
+                assertSplitAuthorityCurrent();
                 const cashAuthority = currentCashState?.success === false && handlePosActorAuthorityError(currentCashState, 'split_checkout');
                 if (cashAuthority) return cashAuthority;
                 let currentCashSession = currentCashState?.cashSession || null;
@@ -1093,8 +1130,10 @@ export function useTableManagement({
                 if (!sessionIsUsable() && !ensuredCashSession && typeof asegurarCajaAbierta === 'function') {
                     await asegurarCajaAbierta();
                     splitActorContext.assertCurrent('pos');
+                    assertSplitAuthorityCurrent();
                     currentCashState = await cashRepository.getCurrentCashSession({ force: true });
                     splitActorContext.assertCurrent('pos');
+                    assertSplitAuthorityCurrent();
                     currentCashSession = currentCashState?.cashSession || null;
                 }
                 if (!sessionIsUsable()) {
@@ -1118,6 +1157,7 @@ export function useTableManagement({
                 splitActorContext.assertCurrent('pos');
                 let currentCashState = await cashRepository.getCurrentCashSession({ force: true });
                 splitActorContext.assertCurrent('pos');
+                assertSplitAuthorityCurrent();
 
                 const throwCashStateError = (state, fallbackCode, fallbackMessage) => {
                     if (state?.success === false || state?.readOnly || state?.stateKnown === false
@@ -1172,8 +1212,10 @@ export function useTableManagement({
                     }
                     await asegurarCajaAbierta();
                     splitActorContext.assertCurrent('pos');
+                    assertSplitAuthorityCurrent();
                     currentCashState = await cashRepository.getCurrentCashSession({ force: true });
                     splitActorContext.assertCurrent('pos');
+                    assertSplitAuthorityCurrent();
                     throwCashStateError(currentCashState, 'CASH_STATE_UNVERIFIED', 'No se pudo verificar la caja después de abrirla.');
                     currentCashSession = getCurrentSession(currentCashState);
                     if (!hasUsableSession(currentCashState)) {
@@ -1222,6 +1264,8 @@ export function useTableManagement({
         }
 
         try {
+            splitActorContext.assertCurrent('pos');
+            assertSplitAuthorityCurrent();
             const result = await splitOpenTableOrder({
                 parentOrderId: activeOrderId,
                 orderSnapshot: kitchenReview.orderItems,
@@ -1234,7 +1278,8 @@ export function useTableManagement({
                 cashSessionId: resolvedCashSessionId,
                 cashStationId: resolvedCashStationId,
                 localStationKey: resolvedLocalStationKey,
-                actorContext: splitActorContext
+                actorContext: splitActorContext,
+                authoritySnapshot: splitAuthoritySnapshot
             });
 
             if (!result.success) {

@@ -127,6 +127,7 @@ const flush = async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  delete runtime.mode.authority;
   runtime.mode.cloudEnabled = true;
   runtime.mode.online = true;
   runtime.mode.readOnly = false;
@@ -145,6 +146,35 @@ afterEach(() => {
 });
 
 describe('useCaja network recovery', () => {
+  it('keeps Caja read-only and blocks checkout when financial authority is unknown', async () => {
+    runtime.mode.authority = 'unavailable';
+    runtime.mode.cloudEnabled = false;
+    runtime.getCurrent.mockResolvedValue({
+      success: true,
+      authority: 'unavailable',
+      readOnly: true,
+      stateKnown: false,
+      networkUnavailable: false,
+      financialStatus: 'BLOCKED',
+      financialCode: 'CASH_AUTHORITY_UNAVAILABLE',
+      cashSession: null,
+      cashSessions: [],
+      mode: { ...runtime.mode }
+    });
+    const { result } = renderHook(() => useCaja());
+
+    await waitFor(() => expect(result.current.isCloudCashReadOnly).toBe(true));
+    expect(result.current.stateKnown).toBe(false);
+    await act(async () => {
+      expect(await result.current.abrirCaja({ montoInicial: '100' })).toBe(false);
+    });
+    await expect(result.current.asegurarCajaAbierta()).rejects.toMatchObject({
+      code: 'CASH_AUTHORITY_UNAVAILABLE'
+    });
+    expect(runtime.open).not.toHaveBeenCalled();
+    expect(runtime.movement).not.toHaveBeenCalled();
+  });
+
   it('keeps the known local session visible but read-only, then unlocks only after forced verification', async () => {
     runtime.getCurrent
       .mockResolvedValueOnce(networkResult())

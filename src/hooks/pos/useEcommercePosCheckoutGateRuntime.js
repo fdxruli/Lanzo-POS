@@ -885,17 +885,30 @@ export function createEcommercePosCheckoutGate({ checkout }) {
     };
 
     let saleExecutionMode = 'unknown';
+    let cashierAuthoritySnapshot = null;
+    let cashierActorContext = null;
+    let cashierDecision = null;
     try {
-      const cloudDecision = await salesCloudCashierService.shouldUseCloudCashierSale({
+      cashierActorContext = actorRuntimeController.capture('pos');
+      cashierActorContext.assertCurrent('pos');
+      cashierAuthoritySnapshot = salesCloudCashierService.captureCashierAuthoritySnapshot?.() || null;
+      cashierDecision = await salesCloudCashierService.shouldUseCloudCashierSale({
         paymentData: ecommercePaymentData,
         cart: order.items,
-        licenseDetails: state.licenseDetails
+        licenseDetails: state.licenseDetails,
+        expectedAuthoritySnapshot: cashierAuthoritySnapshot,
+        actorContext: cashierActorContext
       });
-      saleExecutionMode = cloudDecision?.useCloud
-        ? (cloudDecision.mode || 'cloud')
+      cashierActorContext.assertCurrent('pos');
+      saleExecutionMode = cashierDecision?.useCloud
+        ? (cashierDecision.mode || 'cloud')
         : 'local';
     } catch (error) {
       if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult();
+      if (order.ecommerceCloudAuthorityGeneration) {
+        return cloudPreparationFailure(error?.code || 'ECOMMERCE_SALE_MODE_VERIFICATION_FAILED',
+          'No se pudo validar la autoridad Cloud de esta conversión. El pedido y su reserva permanecen protegidos.');
+      }
       return failBeforeSale({
         orderId,
         code: error?.code || 'ECOMMERCE_SALE_MODE_VERIFICATION_FAILED',
@@ -910,6 +923,57 @@ export function createEcommercePosCheckoutGate({ checkout }) {
     }
     if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult();
     if (!isCheckoutTargetStillActive({ orderId })) return buildTargetChangedResult();
+
+    if (cashierDecision?.authority === 'unavailable'
+      || cashierDecision?.blocked === true
+      || (cashierDecision?.authority === 'cloud' && cashierDecision?.useCloud !== true)) {
+      if (order.ecommerceCloudAuthorityGeneration) {
+        return cloudPreparationFailure('ECOMMERCE_FINANCIAL_AUTHORITY_UNAVAILABLE',
+          'Esta conversión requiere una autoridad Cloud vigente. El pedido y su reserva permanecen protegidos.');
+      }
+      return failBeforeSale({
+        orderId,
+        code: cashierDecision?.authority === 'unavailable'
+          ? 'ECOMMERCE_FINANCIAL_AUTHORITY_UNAVAILABLE'
+          : 'ECOMMERCE_CLOUD_PAYMENT_MODE_UNSUPPORTED',
+        message: 'No se autorizó un modo financiero Local o Cloud para este pedido.',
+        closeCanonicalCheckout: checkout.handlePaymentModalClose,
+        expectedCheckoutAttemptId,
+        releaseRemoteReservation: true,
+        releaseReason: 'financial_authority_unavailable',
+        ownedAttemptId,
+        conversionContext
+      });
+    }
+
+    try {
+      await salesCloudCashierService.assertCashierOperationContextCurrent?.({
+        snapshot: cashierDecision?.authoritySnapshot || cashierAuthoritySnapshot,
+        deviceId: cashierDecision?.deviceId || null,
+        actorContext: cashierActorContext
+      });
+    } catch (error) {
+      if (order.ecommerceCloudAuthorityGeneration) {
+        return cloudPreparationFailure(error?.code || 'ECOMMERCE_FINANCIAL_AUTHORITY_STALE',
+          'La autoridad Cloud cambió durante la preparación. El pedido y su reserva permanecen protegidos.');
+      }
+      return failBeforeSale({
+        orderId,
+        code: error?.code || 'ECOMMERCE_FINANCIAL_AUTHORITY_STALE',
+        message: 'La autoridad financiera cambió durante la preparación. No se registró la venta.',
+        closeCanonicalCheckout: checkout.handlePaymentModalClose,
+        expectedCheckoutAttemptId,
+        releaseRemoteReservation: true,
+        releaseReason: 'financial_authority_changed',
+        ownedAttemptId,
+        conversionContext
+      });
+    }
+
+    const authorizedEcommercePaymentData = {
+      ...ecommercePaymentData,
+      __financialAuthoritySnapshot: cashierDecision?.authoritySnapshot || cashierAuthoritySnapshot
+    };
 
     if (order.ecommerceCloudAuthorityGeneration && saleExecutionMode !== 'cloud_cashier_inventory') {
       return cloudPreparationFailure('ECOMMERCE_CLOUD_PAYMENT_MODE_UNSUPPORTED',
@@ -952,11 +1016,24 @@ export function createEcommercePosCheckoutGate({ checkout }) {
       return buildStaleAttemptResult();
     }
 
-    const saleResult = await checkout.handleProcessOrder(ecommercePaymentData, false, null, paymentOwner);
+    try {
+      await salesCloudCashierService.assertCashierOperationContextCurrent?.({
+        snapshot: cashierDecision?.authoritySnapshot || cashierAuthoritySnapshot,
+        deviceId: cashierDecision?.deviceId || null,
+        actorContext: cashierActorContext
+      });
+    } catch (error) {
+      return cloudPreparationFailure(error?.code || 'ECOMMERCE_FINANCIAL_AUTHORITY_STALE',
+        'La autoridad financiera cambió antes del registro. El pedido y su reserva permanecen protegidos.');
+    }
+
+    const saleResult = await checkout.handleProcessOrder(authorizedEcommercePaymentData, false, null, paymentOwner);
     if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult(saleResult);
 
-    if (saleResult?.success === true
-      && (saleResult.projectionPending === true || saleResult.actorAuthorityPending === true)) {
+    if ((saleResult?.success === true || saleResult?.cloudCommitted === true)
+      && (saleResult.projectionPending === true
+        || saleResult.actorAuthorityPending === true
+        || saleResult.financialAuthorityPending === true)) {
       const message = 'Cloud confirmó el cobro, pero todavía no se puede completar con seguridad el registro local o la autoridad de esta sesión. El pedido y su reserva permanecen protegidos para recuperación.';
       return {
         ...markUncertainSaleResult({
@@ -969,7 +1046,8 @@ export function createEcommercePosCheckoutGate({ checkout }) {
         saleId: saleResult.saleId || null,
         preserveEcommerceReservation: true,
         projectionPending: saleResult.projectionPending === true,
-        actorAuthorityPending: saleResult.actorAuthorityPending === true
+        actorAuthorityPending: saleResult.actorAuthorityPending === true,
+        financialAuthorityPending: saleResult.financialAuthorityPending === true
       };
     }
 

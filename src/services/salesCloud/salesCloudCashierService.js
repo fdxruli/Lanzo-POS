@@ -22,7 +22,14 @@ import { validateSaleRecoveryPage, validateRecoveredSale } from './salesCloudRec
 import { salesCloudLocalRepository } from './salesCloudLocalRepository';
 import { registerFinancialProjectionHandler } from '../financial/financialProjectionRegistry';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
+import {
+  FINANCIAL_DATA_AUTHORITY,
+  assertFinancialAuthorityScopeCurrent,
+  isSameFinancialAuthorityScope,
+  resolveFinancialDataAuthority
+} from '../auth/financialDataAuthority';
 import { cashRepository } from '../cash/cashRepository';
+import { areCashStationsEquivalent, isCanonicalCashStation } from '../cash/cashStation';
 import { layawayRepository } from '../db/layaways';
 import { preflightCloudRestaurantOrderSettlement } from '../restaurant/restaurantSplitCloudPreflight';
 import {
@@ -128,6 +135,55 @@ const getRuntimeContext = async () => {
     layawaysFeatureEnabled: Boolean(licenseKey && isCloudLayawaysEnabled(licenseDetails)),
     layawaysExperimentalEnabled: isCloudLayawaysFlagEnabled()
   };
+};
+
+const CASHIER_LOCAL_AUTHORITY_CAPABILITIES = Object.freeze([
+  'cloud_sales_cashier',
+  'cloud_sales_credit',
+  'cloud_cash_sync'
+]);
+const CASHIER_AUTHORITY_CAPABILITY_SNAPSHOT = Object.freeze([
+  ...CASHIER_LOCAL_AUTHORITY_CAPABILITIES,
+  'cloud_sales_sync_base',
+  'cloud_sales_cashier',
+  'cloud_customer_credit_sync',
+  'cloud_sales_credit',
+  'cloud_products_sync',
+  'cloud_sales_inventory',
+  'cloud_sales_cancellations'
+]);
+
+const resolveCashierAuthoritySnapshot = (state = useAppStore.getState()) => {
+  const licenseDetails = state?.licenseDetails || null;
+  const licenseKey = getLicenseKeyFromDetails(licenseDetails);
+  return resolveFinancialDataAuthority({
+    state,
+    cloudEligible: Boolean(licenseKey && isCloudSalesCashierEnabled(licenseDetails)),
+    localDisabledCapabilities: CASHIER_LOCAL_AUTHORITY_CAPABILITIES,
+    capabilityNames: CASHIER_AUTHORITY_CAPABILITY_SNAPSHOT
+  });
+};
+
+const createAuthorityGuardedActorHandle = ({ actorHandle, authoritySnapshot } = {}) => {
+  if (!actorHandle || !authoritySnapshot) return actorHandle;
+  const assertCurrent = (permission = 'pos') => {
+    const currentActor = actorHandle.assertCurrent(permission);
+    salesCloudCashierService.assertCashierAuthoritySnapshotCurrent({
+      snapshot: authoritySnapshot,
+      actorContext: actorHandle
+    });
+    return currentActor;
+  };
+  return Object.freeze({
+    actorKey: actorHandle.actorKey,
+    actorType: actorHandle.actorType,
+    actorId: actorHandle.actorId,
+    sessionId: actorHandle.sessionId,
+    generation: actorHandle.generation,
+    tenant: actorHandle.tenant,
+    deviceRef: actorHandle.deviceRef,
+    assertCurrent
+  });
 };
 
 // Reuses the same committed-snapshot + payload projection sequence as normal
@@ -643,16 +699,91 @@ const findAndRecoverCloudSale = async ({ localSaleId, idempotencyKey, startedAt,
 };
 
 export const salesCloudCashierService = {
-  async canUseCloudSplitTableSale({ tickets = [], licenseDetails = null } = {}) {
-    const context = await getRuntimeContext();
-    const details = licenseDetails || context.licenseDetails;
-    if (!context.online || !context.experimentalEnabled || !context.licenseKey || !isCloudSalesCashierEnabled(details)) {
-      return false;
+  async resolveCloudSplitTableSaleRoute({
+    tickets = [],
+    authoritySnapshot = null,
+    actorContext = null
+  } = {}) {
+    const capturedAuthority = authoritySnapshot
+      || this.captureCashierAuthoritySnapshot();
+    actorContext?.assertCurrent?.('pos');
+    const currentAuthority = this.captureCashierAuthoritySnapshot();
+    if (!isSameFinancialAuthorityScope(capturedAuthority, currentAuthority)) {
+      return {
+        allowed: false,
+        route: 'unavailable',
+        authority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+        reason: 'authority_context_changed',
+        authoritySnapshot: currentAuthority
+      };
     }
+
+    if (capturedAuthority.dataAuthority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
+      return {
+        allowed: false,
+        route: 'unavailable',
+        authority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+        reason: capturedAuthority.reason || 'financial_data_authority_unavailable',
+        authoritySnapshot: capturedAuthority
+      };
+    }
+
+    if (capturedAuthority.dataAuthority === FINANCIAL_DATA_AUTHORITY.LOCAL) {
+      return {
+        allowed: true,
+        route: FINANCIAL_DATA_AUTHORITY.LOCAL,
+        authority: FINANCIAL_DATA_AUTHORITY.LOCAL,
+        authoritySnapshot: capturedAuthority
+      };
+    }
+
+    const context = await getRuntimeContext();
+    actorContext?.assertCurrent?.('pos');
+    const refreshedAuthority = this.captureCashierAuthoritySnapshot();
+    assertFinancialAuthorityScopeCurrent(
+      capturedAuthority,
+      refreshedAuthority,
+      'CHECKOUT_AUTHORITY_CONTEXT_STALE'
+    );
+    const details = context.licenseDetails || useAppStore.getState()?.licenseDetails || null;
     const hasCredit = (Array.isArray(tickets) ? tickets : []).some((ticket) => (
       isCreditLikePaymentMethod(ticket?.paymentData?.paymentMethod || ticket?.paymentData?.method)
+      || hasCreditPayer(ticket?.paymentData || {})
     ));
-    return !hasCredit || isCloudSalesCreditEnabled(details);
+    const hasUnsupportedPayment = (Array.isArray(tickets) ? tickets : []).some((ticket) => (
+      !isCreditLikePaymentMethod(ticket?.paymentData?.paymentMethod || ticket?.paymentData?.method)
+      && !hasCreditPayer(ticket?.paymentData || {})
+      && !isCloudCashierCompatiblePayment(ticket?.paymentData || {})
+    ));
+
+    let reason = null;
+    if (!context.online) reason = 'cloud_split_offline';
+    else if (!context.experimentalEnabled) reason = 'experimental_flag_disabled';
+    else if (!context.licenseKey || !isCloudSalesCashierEnabled(details)) reason = 'cloud_cashier_disabled';
+    else if (hasCredit && !isCloudSalesCreditEnabled(details)) reason = 'cloud_credit_disabled';
+    else if (hasUnsupportedPayment) reason = 'cloud_split_payment_incompatible';
+
+    return reason
+      ? {
+        allowed: false,
+        route: FINANCIAL_DATA_AUTHORITY.CLOUD,
+        authority: FINANCIAL_DATA_AUTHORITY.CLOUD,
+        reason,
+        authoritySnapshot: capturedAuthority
+      }
+      : {
+        allowed: true,
+        route: FINANCIAL_DATA_AUTHORITY.CLOUD,
+        authority: FINANCIAL_DATA_AUTHORITY.CLOUD,
+        context,
+        authoritySnapshot: capturedAuthority
+      };
+  },
+
+  async canUseCloudSplitTableSale({ tickets = [], licenseDetails = null } = {}) {
+    const authoritySnapshot = this.captureCashierAuthoritySnapshot({ licenseDetails });
+    const decision = await this.resolveCloudSplitTableSaleRoute({ tickets, authoritySnapshot });
+    return decision.allowed && decision.route === FINANCIAL_DATA_AUTHORITY.CLOUD;
   },
 
   async canUseCloudLayawayCompletion(licenseDetails = null) {
@@ -690,42 +821,168 @@ export const salesCloudCashierService = {
     );
   },
 
-  async shouldUseCloudCashierSale({ paymentData = {}, cart = [], licenseDetails = null } = {}) {
-    const activeLicense = useAppStore.getState()?.licenseDetails;
-    const details = licenseDetails || activeLicense;
+  captureCashierAuthoritySnapshot({ licenseDetails = null } = {}) {
+    const state = useAppStore.getState();
+    const currentLicenseKey = getLicenseKeyFromDetails(state?.licenseDetails);
+    if (licenseDetails && getLicenseKeyFromDetails(licenseDetails) !== currentLicenseKey) {
+      const current = resolveCashierAuthoritySnapshot(state);
+      return Object.freeze({
+        ...current,
+        dataAuthority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+        reason: 'license_context_changed'
+      });
+    }
+    return resolveCashierAuthoritySnapshot(state);
+  },
+
+  assertCashierAuthoritySnapshotCurrent({ snapshot, actorContext = null } = {}) {
+    actorContext?.assertCurrent?.('pos');
+    if (!snapshot) return true;
+    const current = this.captureCashierAuthoritySnapshot();
+    assertFinancialAuthorityScopeCurrent(snapshot, current, 'CHECKOUT_AUTHORITY_CONTEXT_STALE');
+    actorContext?.assertCurrent?.('pos');
+    return true;
+  },
+
+  async assertCashierOperationContextCurrent({
+    snapshot,
+    deviceId = null,
+    actorContext = null
+  } = {}) {
+    this.assertCashierAuthoritySnapshotCurrent({ snapshot, actorContext });
+    if (deviceId) {
+      const currentDeviceId = await getStableDeviceId();
+      actorContext?.assertCurrent?.('pos');
+      if (currentDeviceId !== deviceId) {
+        throw Object.assign(new Error('El dispositivo cambió durante la preparación del cobro.'), {
+          code: 'CHECKOUT_DEVICE_CONTEXT_STALE'
+        });
+      }
+      this.assertCashierAuthoritySnapshotCurrent({ snapshot, actorContext });
+    }
+    return true;
+  },
+
+  async shouldUseCloudCashierSale({
+    paymentData = {},
+    cart = [],
+    licenseDetails = null,
+    expectedAuthoritySnapshot = null,
+    actorContext = null
+  } = {}) {
+    const activeState = useAppStore.getState();
+    const details = activeState?.licenseDetails || null;
+    const authoritySnapshot = this.captureCashierAuthoritySnapshot({ licenseDetails });
     const creditLike = isCreditLikePaymentMethod(paymentData.paymentMethod || paymentData.method);
 
-    if (!isExperimentalFlagEnabled()) return { useCloud: false, reason: 'experimental_flag_disabled' };
-    if (!getLicenseKeyFromDetails(activeLicense) || !isCloudSalesCashierEnabled(details)) return { useCloud: false, reason: 'feature_disabled' };
-    if (!Array.isArray(cart) || cart.length === 0) return { useCloud: false, reason: 'empty_cart' };
-    if (creditLike && !isCloudSalesCreditEnabled(details)) return { useCloud: false, reason: 'cloud_credit_feature_disabled' };
-    if (!creditLike && !isCloudCashierCompatiblePayment(paymentData)) return { useCloud: false, reason: 'payment_not_compatible' };
+    actorContext?.assertCurrent?.('pos');
+    if (expectedAuthoritySnapshot
+      && !isSameFinancialAuthorityScope(expectedAuthoritySnapshot, authoritySnapshot)) {
+      return {
+        useCloud: false,
+        authority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+        blocked: true,
+        reason: 'authority_context_changed',
+        authoritySnapshot
+      };
+    }
 
-    // A Local decision needs no Cloud device or transport prerequisites.
+    if (authoritySnapshot.dataAuthority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
+      return {
+        useCloud: false,
+        authority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+        blocked: true,
+        reason: authoritySnapshot.reason || 'financial_data_authority_unavailable',
+        authoritySnapshot
+      };
+    }
+
+    if (authoritySnapshot.dataAuthority === FINANCIAL_DATA_AUTHORITY.LOCAL) {
+      return {
+        useCloud: false,
+        authority: FINANCIAL_DATA_AUTHORITY.LOCAL,
+        reason: 'local_authority_confirmed',
+        authoritySnapshot
+      };
+    }
+
+    if (!isExperimentalFlagEnabled()) {
+      return {
+        useCloud: false,
+        authority: FINANCIAL_DATA_AUTHORITY.CLOUD,
+        blocked: true,
+        reason: 'experimental_flag_disabled',
+        authoritySnapshot
+      };
+    }
+    if (!Array.isArray(cart) || cart.length === 0) {
+      return {
+        useCloud: false,
+        authority: FINANCIAL_DATA_AUTHORITY.CLOUD,
+        blocked: true,
+        reason: 'empty_cart',
+        authoritySnapshot
+      };
+    }
+    if (creditLike && !isCloudSalesCreditEnabled(details)) {
+      return {
+        useCloud: false,
+        authority: FINANCIAL_DATA_AUTHORITY.CLOUD,
+        blocked: true,
+        reason: 'cloud_credit_feature_disabled',
+        authoritySnapshot
+      };
+    }
+    if (!creditLike && !isCloudCashierCompatiblePayment(paymentData)) {
+      return {
+        useCloud: false,
+        authority: FINANCIAL_DATA_AUTHORITY.CLOUD,
+        blocked: true,
+        reason: 'payment_not_compatible',
+        authoritySnapshot
+      };
+    }
+
     const context = await getRuntimeContext();
+    actorContext?.assertCurrent?.('pos');
+    const currentAuthority = this.captureCashierAuthoritySnapshot();
+    assertFinancialAuthorityScopeCurrent(
+      authoritySnapshot,
+      currentAuthority,
+      'CHECKOUT_AUTHORITY_CONTEXT_STALE'
+    );
     if (creditLike) {
       return {
         useCloud: true,
+        authority: FINANCIAL_DATA_AUTHORITY.CLOUD,
         reason: context.online ? 'cloud_sales_credit_enabled' : 'cloud_sales_credit_offline_block',
         mode: context.inventoryFeatureEnabled ? 'cloud_credit_inventory' : 'cloud_credit',
-        context
+        context,
+        authoritySnapshot,
+        deviceId: context.deviceId
       };
     }
 
     if (!context.online) {
       return {
         useCloud: true,
+        authority: FINANCIAL_DATA_AUTHORITY.CLOUD,
         reason: 'cloud_cashier_offline_block',
         mode: context.inventoryFeatureEnabled ? 'cloud_cashier_inventory' : 'cloud_cashier',
-        context
+        context,
+        authoritySnapshot,
+        deviceId: context.deviceId
       };
     }
 
     return {
       useCloud: true,
+      authority: FINANCIAL_DATA_AUTHORITY.CLOUD,
       reason: context.inventoryFeatureEnabled ? 'cloud_cashier_inventory_enabled' : 'cloud_cashier_enabled',
       mode: context.inventoryFeatureEnabled ? 'cloud_cashier_inventory' : 'cloud_cashier',
-      context
+      context,
+      authoritySnapshot,
+      deviceId: context.deviceId
     };
   },
 
@@ -988,9 +1245,24 @@ export const salesCloudCashierService = {
     childDefinitions = [],
     total,
     licenseDetails = null,
-    cashSessionId = null
+    cashSessionId = null,
+    cashStationId = null,
+    localStationKey = null,
+    authoritySnapshot = null,
+    actorContext = null
   } = {}) {
+    const capturedAuthority = authoritySnapshot
+      || this.captureCashierAuthoritySnapshot({ licenseDetails });
+    const actorHandle = actorContext || actorRuntimeController.capture('pos');
+    this.assertCashierAuthoritySnapshotCurrent({ snapshot: capturedAuthority, actorContext: actorHandle });
+    if (capturedAuthority.dataAuthority !== FINANCIAL_DATA_AUTHORITY.CLOUD) {
+      throw Object.assign(new Error('SPLIT_FINANCIAL_AUTHORITY_CLOUD_REQUIRED'), {
+        code: 'SPLIT_FINANCIAL_AUTHORITY_CLOUD_REQUIRED'
+      });
+    }
+
     const context = await getRuntimeContext();
+    this.assertCashierAuthoritySnapshotCurrent({ snapshot: capturedAuthority, actorContext: actorHandle });
     const details = licenseDetails || context.licenseDetails;
     const hasCredit = childDefinitions.some((child) => (
       isCreditLikePaymentMethod(child?.paymentData?.paymentMethod || child?.paymentData?.method)
@@ -1010,6 +1282,12 @@ export const salesCloudCashierService = {
     if (hasCredit && !isCloudSalesCreditEnabled(details)) {
       throw friendlyCloudCashierError(new Error('CLOUD_SALES_CREDIT_DISABLED'));
     }
+    if (childDefinitions.some((child) => (
+      !isCreditLikePaymentMethod(child?.paymentData?.paymentMethod || child?.paymentData?.method)
+      && !isCloudCashierCompatiblePayment(child?.paymentData || {})
+    ))) {
+      throw friendlyCloudCashierError(new Error('CLOUD_SPLIT_PAYMENT_INCOMPATIBLE'));
+    }
     const monetarySplit = ['equal_payment', 'custom_payment'].includes(splitIntent);
     if (!parentOrderId || !splitGroupId || !Array.isArray(childDefinitions)
       || childDefinitions.length > 8
@@ -1020,20 +1298,60 @@ export const salesCloudCashierService = {
       throw friendlyCloudCashierError(new Error('RESTAURANT_ORDER_PREFLIGHT_REQUIRED'));
     }
 
-    const actorHandle = actorRuntimeController.capture();
-
     try {
       if (hasCreditDebt) assertCreditSalesPermission(actorHandle);
       const current = await cashRepository.getCurrentCashSession({ force: true });
-      actorHandle.assertCurrent?.();
+      this.assertCashierAuthoritySnapshotCurrent({ snapshot: capturedAuthority, actorContext: actorHandle });
       const currentSession = current?.cashSession || null;
       if (current?.success === false || !currentSession || currentSession.estado !== 'abierta' || current.readOnly || current.stateKnown === false) {
         throw new Error('CASH_SESSION_NOT_OPEN');
       }
+      const currentActorKey = currentSession.actor_key || currentSession.actorKey || null;
+      const currentStationId = current.cashStationId
+        || currentSession.cashStationId
+        || currentSession.cash_station_id
+        || null;
       const resolvedCashSessionId = cashSessionId || currentSession.id;
       if (!resolvedCashSessionId || String(resolvedCashSessionId) !== String(currentSession.id)) {
-        throw new Error('CASH_SESSION_STATION_MISMATCH');
+        throw Object.assign(new Error('CASH_SESSION_STATION_MISMATCH'), { code: 'CASH_SESSION_STATION_MISMATCH' });
       }
+      if (currentActorKey !== actorHandle.actorKey) {
+        throw Object.assign(new Error('CASH_SESSION_ACTOR_MISMATCH'), { code: 'CASH_SESSION_ACTOR_MISMATCH' });
+      }
+      if (!isCanonicalCashStation(cashStationId)
+        || !isCanonicalCashStation(currentStationId)
+        || !areCashStationsEquivalent(cashStationId, currentStationId)) {
+        throw Object.assign(new Error('CASH_SESSION_STATION_MISMATCH'), { code: 'CASH_SESSION_STATION_MISMATCH' });
+      }
+      if (localStationKey && current.localStationKey
+        && localStationKey !== current.localStationKey) {
+        throw Object.assign(new Error('CASH_SESSION_LOCAL_STATION_MISMATCH'), {
+          code: 'CASH_SESSION_LOCAL_STATION_MISMATCH'
+        });
+      }
+
+      const assertCloudSplitContextCurrent = async () => {
+        this.assertCashierAuthoritySnapshotCurrent({ snapshot: capturedAuthority, actorContext: actorHandle });
+        const latest = await cashRepository.getCurrentCashSession({ force: true });
+        this.assertCashierAuthoritySnapshotCurrent({ snapshot: capturedAuthority, actorContext: actorHandle });
+        const latestSession = latest?.cashSession || null;
+        const latestStationId = latest?.cashStationId
+          || latestSession?.cashStationId
+          || latestSession?.cash_station_id
+          || null;
+        if (latest?.success === false || latest.readOnly || latest.stateKnown === false
+          || latestSession?.estado !== 'abierta'
+          || String(latestSession.id) !== String(resolvedCashSessionId)
+          || (latestSession.actor_key || latestSession.actorKey) !== actorHandle.actorKey
+          || !areCashStationsEquivalent(latestStationId, cashStationId)
+          || (localStationKey && latest.localStationKey && latest.localStationKey !== localStationKey)) {
+          throw Object.assign(new Error('CASH_SESSION_STATION_MISMATCH'), {
+            code: 'CASH_SESSION_STATION_MISMATCH'
+          });
+        }
+        actorHandle.assertCurrent('pos');
+        return true;
+      };
 
       const inventoryEnabled = isCloudSalesInventoryEnabled(details);
       const children = childDefinitions.map((child) => {
@@ -1089,15 +1407,20 @@ export const salesCloudCashierService = {
       };
       const idempotencyKey = 'sales.cloud_split:' + splitGroupId;
 
-      actorHandle.assertCurrent('pos');
+      this.assertCashierAuthoritySnapshotCurrent({ snapshot: capturedAuthority, actorContext: actorHandle });
       if (hasCreditDebt) assertCreditSalesPermission(actorHandle);
 
+      const guardedActorHandle = createAuthorityGuardedActorHandle({
+        actorHandle,
+        authoritySnapshot: capturedAuthority
+      });
       const response = await salesCloudRepository.createCloudSplitTableSale({
         licenseKey: context.licenseKey,
         split: request,
         cashSessionId: resolvedCashSessionId,
         idempotencyKey,
-        actorHandle,
+        actorHandle: guardedActorHandle,
+        beforeFinancialDispatch: assertCloudSplitContextCurrent,
         project: applySplitSalesFinancialResponseProjection
       });
 
@@ -1196,11 +1519,29 @@ export const salesCloudCashierService = {
     }
   },
 
-  async processCloudCashierSale({ sale, processedItems = [], paymentData = {}, total, licenseDetails = null, restaurantOrder = null, productCatalog = [], batchCatalog = null, checkoutBinding = null } = {}) {
+  async processCloudCashierSale({
+    sale,
+    processedItems = [],
+    paymentData = {},
+    total,
+    licenseDetails = null,
+    restaurantOrder = null,
+    productCatalog = [],
+    batchCatalog = null,
+    checkoutBinding = null,
+    authoritySnapshot = null,
+    expectedDeviceId = null
+  } = {}) {
     const actorHandle = actorRuntimeController.capture();
     actorHandle.assertCurrent('pos');
     const context = await getRuntimeContext();
     actorHandle.assertCurrent('pos');
+    await this.assertCashierOperationContextCurrent({
+      snapshot: authoritySnapshot,
+      deviceId: expectedDeviceId || context.deviceId,
+      actorContext: actorHandle
+    });
+    const authorityActorHandle = createAuthorityGuardedActorHandle({ actorHandle, authoritySnapshot });
     const details = licenseDetails || context.licenseDetails;
     const creditSale = isCreditLikePaymentMethod(paymentData.paymentMethod || paymentData.method)
       || isCreditLikePaymentMethod(sale?.paymentMethod || sale?.payment_method);
@@ -1299,13 +1640,18 @@ export const salesCloudCashierService = {
         : (inventoryEnabled ? salesCloudRepository.createCloudCashierInventorySale : salesCloudRepository.createCloudCashierSale);
 
       if (checkoutBinding?.attemptId && !getEcommerceBusinessIdempotencyKey(sale)) {
-        const previous = await getFinancialIntentByIdempotencyKey({ idempotencyKey, actorHandle });
+        const previous = await getFinancialIntentByIdempotencyKey({ idempotencyKey, actorHandle: authorityActorHandle });
         if (isReleasedCheckoutIntent(previous) && previous.requestPayload?.sale?.local_sale_id === checkoutBinding.orderId) {
           idempotencyKey = `${idempotencyKey}:attempt:${checkoutBinding.attemptId}`;
         }
       }
       actorHandle.assertCurrent('pos');
       if (creditSale) assertCreditSalesPermission(actorHandle);
+      await this.assertCashierOperationContextCurrent({
+        snapshot: authoritySnapshot,
+        deviceId: expectedDeviceId || context.deviceId,
+        actorContext: actorHandle
+      });
       checkoutAttemptId = markCheckoutFinancialDispatch({ orderId: sale.id, handle: actorHandle });
       const response = await createSale.call(salesCloudRepository, {
         licenseKey: context.licenseKey,
@@ -1317,7 +1663,7 @@ export const salesCloudCashierService = {
           : undefined,
         restaurantSettlement,
         idempotencyKey,
-        actorHandle,
+        actorHandle: authorityActorHandle,
         ...(checkoutBinding ? { checkoutBinding } : {}),
         project: applySalesFinancialResponseProjection
       });

@@ -25,6 +25,14 @@ const parseRpcPayload = (data) => {
   return data || {};
 };
 
+const isDefinitiveAdoptionRejection = (error) => {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.response?.status);
+  if ([408, 425, 429, 500, 502, 503, 504].includes(status)) return false;
+  if (status >= 400 && status <= 499) return true;
+  const code = String(error?.code || '').toUpperCase();
+  return code === 'P0001' || /^PGRST\d{3}$/.test(code);
+};
+
 const invokeCashReadRpc = async (rpcName, args) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FINANCIAL_TIMEOUTS.PREFLIGHT_MS);
@@ -184,12 +192,15 @@ export const cashCloudRepository = {
   },
 
   // IMPORTANTE: estas RPCs de caja son transaccionales y NO deben pasar por CloudRequestManager.
-  async openCashSession({ licenseKey, opening, idempotencyKey, actorHandle = null }) {
-    const result = await executeNewFinancialIntent({ operationType: 'cash.open', request: opening || {}, licenseKey, idempotencyKey, actorHandle });
+  async openCashSession({ licenseKey, opening, idempotencyKey, actorHandle = null, beforeFinancialDispatch = null }) {
+    const result = await executeNewFinancialIntent({
+      operationType: 'cash.open', request: opening || {}, licenseKey, idempotencyKey, actorHandle,
+      ...(beforeFinancialDispatch ? { beforeFinancialDispatch } : {})
+    });
     return withResolvedCashStation(licenseKey, result);
   },
 
-  async registerCashMovement({ licenseKey, cashSessionId, type, amount, concept, idempotencyKey, metadata = {}, actorHandle = null }) {
+  async registerCashMovement({ licenseKey, cashSessionId, type, amount, concept, idempotencyKey, metadata = {}, actorHandle = null, beforeFinancialDispatch = null }) {
     const request = {
       cash_session_id: cashSessionId, type, amount, concept,
       source: metadata.source || metadata.origen || null,
@@ -197,17 +208,30 @@ export const cashCloudRepository = {
       reference_id: metadata.reference_id || metadata.referenceId || null,
       metadata
     };
-    const result = await executeNewFinancialIntent({ operationType: 'cash.movement', request, licenseKey, idempotencyKey, cashSessionId, actorHandle });
+    const result = await executeNewFinancialIntent({
+      operationType: 'cash.movement', request, licenseKey, idempotencyKey, cashSessionId, actorHandle,
+      ...(beforeFinancialDispatch ? { beforeFinancialDispatch } : {})
+    });
     return withResolvedCashStation(licenseKey, result);
   },
 
-  async adjustInitialCashFund({ licenseKey, cashSessionId, newAmount, reason, expectedVersion = null, idempotencyKey, actorHandle = null }) {
-    const result = await executeNewFinancialIntent({ operationType: 'cash.adjust_initial_fund', request: { cash_session_id: cashSessionId, new_opening_amount: newAmount, reason, expected_version: expectedVersion }, licenseKey, idempotencyKey, cashSessionId, actorHandle });
+  async adjustInitialCashFund({ licenseKey, cashSessionId, newAmount, reason, expectedVersion = null, idempotencyKey, actorHandle = null, beforeFinancialDispatch = null }) {
+    const result = await executeNewFinancialIntent({
+      operationType: 'cash.adjust_initial_fund',
+      request: { cash_session_id: cashSessionId, new_opening_amount: newAmount, reason, expected_version: expectedVersion },
+      licenseKey, idempotencyKey, cashSessionId, actorHandle,
+      ...(beforeFinancialDispatch ? { beforeFinancialDispatch } : {})
+    });
     return withResolvedCashStation(licenseKey, result);
   },
 
-  async closeCashSession({ licenseKey, cashSessionId, closing, expectedVersion = null, idempotencyKey, actorHandle = null }) {
-    const result = await executeNewFinancialIntent({ operationType: 'cash.close', request: { ...(closing || {}), cash_session_id: cashSessionId, expected_version: expectedVersion }, licenseKey, idempotencyKey, cashSessionId, actorHandle });
+  async closeCashSession({ licenseKey, cashSessionId, closing, expectedVersion = null, idempotencyKey, actorHandle = null, beforeFinancialDispatch = null }) {
+    const result = await executeNewFinancialIntent({
+      operationType: 'cash.close',
+      request: { ...(closing || {}), cash_session_id: cashSessionId, expected_version: expectedVersion },
+      licenseKey, idempotencyKey, cashSessionId, actorHandle,
+      ...(beforeFinancialDispatch ? { beforeFinancialDispatch } : {})
+    });
     return withResolvedCashStation(licenseKey, result);
   },
 
@@ -223,7 +247,8 @@ export const cashCloudRepository = {
     idempotencyKey,
     targetCashStationId = null,
     timeouts = null,
-    actorHandle = null
+    actorHandle = null,
+    beforeFinancialDispatch = null
   }) {
     const result = await executeNewFinancialIntent({
       operationType: 'cash.admin_close',
@@ -241,22 +266,58 @@ export const cashCloudRepository = {
       cashSessionId,
       ...(targetCashStationId ? { targetCashStationId } : {}),
       ...(timeouts ? { timeouts } : {}),
-      actorHandle
+      actorHandle,
+      ...(beforeFinancialDispatch ? { beforeFinancialDispatch } : {})
     });
     return withResolvedCashStation(licenseKey, result);
   },
 
-  async adoptLegacyCashSession({ licenseKey, cashSessionId, expectedVersion = null, idempotencyKey }) {
+  async adoptLegacyCashSession({
+    licenseKey,
+    cashSessionId,
+    expectedVersion = null,
+    idempotencyKey,
+    actorHandle = null,
+    beforeFinancialDispatch = null
+  }) {
     assertSupabase();
-    const baseArgs = await buildBaseRpcArgs(licenseKey);
-    const { data, error } = await supabaseClient.rpc('pos_admin_adopt_legacy_cash_session', {
-      ...baseArgs,
-      p_cash_session_id: cashSessionId,
-      p_expected_version: expectedVersion,
-      p_idempotency_key: idempotencyKey
-    });
-    if (error) throw error;
-    return invalidateAfterCashSuccess(licenseKey, parseRpcPayload(data));
+    let operationSent = false;
+    try {
+      actorHandle?.assertCurrent?.('cash_register');
+      const baseArgs = await buildBaseRpcArgs(licenseKey);
+      actorHandle?.assertCurrent?.('cash_register');
+      await beforeFinancialDispatch?.();
+      actorHandle?.assertCurrent?.('cash_register');
+      if (!actorHandle?.assertCurrent) {
+        throw Object.assign(new Error('CASH_ACTOR_CONTEXT_REQUIRED'), { code: 'CASH_ACTOR_CONTEXT_REQUIRED' });
+      }
+
+      operationSent = true;
+      const { data, error } = await supabaseClient.rpc('pos_admin_adopt_legacy_cash_session', {
+        ...baseArgs,
+        p_cash_session_id: cashSessionId,
+        p_expected_version: expectedVersion,
+        p_idempotency_key: idempotencyKey
+      });
+      if (error) throw error;
+      return invalidateAfterCashSuccess(licenseKey, parseRpcPayload(data));
+    } catch (error) {
+      const surfacedError = error && (typeof error === 'object' || typeof error === 'function')
+        ? error
+        : new Error(String(error));
+      Object.assign(surfacedError, {
+        operationSent,
+        remoteOutcome: !operationSent
+          ? 'not_dispatched'
+          : isDefinitiveAdoptionRejection(surfacedError)
+            ? 'rejected'
+            : 'uncertain',
+        cashSessionId: cashSessionId || null,
+        expectedVersion: expectedVersion ?? null,
+        idempotencyKey: idempotencyKey || null
+      });
+      throw surfacedError;
+    }
   },
 
   async pullCashSnapshot({

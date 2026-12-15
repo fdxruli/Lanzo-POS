@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { processSaleCore } from '../../sales/processSaleCore';
 import { salesCloudCashierService } from '../../salesCloud/salesCloudCashierService';
 
@@ -19,6 +19,15 @@ const makeParams = (overrides = {}) => ({
     ignoreStock: false,
     ...overrides
 });
+
+beforeEach(() => {
+    vi.spyOn(salesCloudCashierService, 'captureCashierAuthoritySnapshot').mockReturnValue({
+        dataAuthority: 'local',
+        scope: { licenseKey: 'test-local-license', planCode: 'free', capabilities: {} }
+    });
+});
+
+afterEach(() => vi.restoreAllMocks());
 
 const makeDeps = (overrides = {}) => {
     const updateStatsForNewSale = vi.fn();
@@ -73,6 +82,26 @@ const makeDeps = (overrides = {}) => {
 };
 
 describe('processSaleCore', () => {
+    it.each([
+        ['unknown authority', { useCloud: false, authority: 'unavailable', blocked: true }, 'CHECKOUT_AUTHORITY_UNAVAILABLE'],
+        ['disabled Cloud path', { useCloud: false, authority: 'cloud', blocked: true }, 'CHECKOUT_CLOUD_AUTHORITY_REQUIRED']
+    ])('does not route %s to a Local sale', async (_label, decision, code) => {
+        const decisionSpy = vi.spyOn(salesCloudCashierService, 'shouldUseCloudCashierSale')
+            .mockResolvedValue(decision);
+        const cloudSaleSpy = vi.spyOn(salesCloudCashierService, 'processCloudCashierSale');
+        const deps = makeDeps();
+
+        try {
+            const result = await processSaleCore(makeParams(), deps);
+            expect(result).toMatchObject({ success: false, code });
+            expect(deps.executeSaleTransactionSafe).not.toHaveBeenCalled();
+            expect(cloudSaleSpy).not.toHaveBeenCalled();
+        } finally {
+            decisionSpy.mockRestore();
+            cloudSaleSpy.mockRestore();
+        }
+    });
+
     it('keeps an ecommerce sale completed and outside the kitchen even with stale kitchen fields', async () => {
         const historic = { id: 'ecom', timestamp: '2026-10-01T10:00:00.000Z', status: 'open', origin: 'ecommerce',
             orderType: 'table', fulfillmentStatus: 'pending', kitchenOrigin: 'local' };
@@ -132,7 +161,7 @@ describe('processSaleCore', () => {
             tenant: { opaqueId: 'tenant-a', databaseName: 'LanzoDB_tenant_a' },
             assertCurrent: vi.fn(() => {
                 authorityChecks += 1;
-                if (authorityChecks === 4) throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
+                if (authorityChecks === 6) throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
             })
         } : null;
 
@@ -184,7 +213,6 @@ describe('processSaleCore', () => {
     it('retorna éxito y ejecuta transacción + recibo', async () => {
         const deps = makeDeps();
         const result = await processSaleCore(makeParams(), deps);
-
         expect(result.success).toBe(true);
         expect(typeof result.saleId).toBe('string');
         expect(deps.executeSaleTransactionSafe).toHaveBeenCalledOnce();
