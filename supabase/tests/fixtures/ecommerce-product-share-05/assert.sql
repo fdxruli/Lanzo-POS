@@ -4,6 +4,11 @@ declare
   v_before_count integer;
   v_after_count integer;
   v_code_count integer;
+  v_admin_before jsonb;
+  v_admin_after jsonb;
+  v_admin_attributes jsonb;
+  v_admin_before_count integer;
+  v_admin_after_count integer;
 begin
   select count(*) into v_before_count
   from private.fixture_share05_product_snapshot;
@@ -67,6 +72,46 @@ begin
      or to_jsonb(current_row) is distinct from before_row.row_snapshot;
   if v_changed <> 0 then
     raise exception 'COMMERCIAL_CONFIGURATION_CHANGED_DURING_BACKFILL:%', v_changed;
+  end if;
+
+  select projection_snapshot into v_admin_before
+  from private.fixture_share05_admin_projection_snapshot
+  where id = '30000000-0000-4000-8000-000000000001';
+  v_admin_after := private.ecommerce_admin_product_jsonb(
+    (select product from public.ecommerce_published_products product
+     where product.id = '30000000-0000-4000-8000-000000000001')
+  );
+  select count(*) into v_admin_before_count
+  from pg_catalog.jsonb_object_keys(v_admin_before);
+  select count(*) into v_admin_after_count
+  from pg_catalog.jsonb_object_keys(v_admin_after);
+  if v_admin_before_count <> 50 or v_admin_after_count <> 51 then
+    raise exception 'ADMIN_PROJECTION_PROPERTY_COUNT_INVALID:%:%',
+      v_admin_before_count, v_admin_after_count;
+  end if;
+  if (v_admin_after - 'shareCode') is distinct from v_admin_before
+     or v_admin_after ->> 'shareCode' is distinct from (
+       select product.share_code from public.ecommerce_published_products product
+       where product.id = '30000000-0000-4000-8000-000000000001'
+     ) then
+    raise exception 'ADMIN_PROJECTION_CHANGED_BEYOND_SHARE_CODE';
+  end if;
+
+  select pg_catalog.to_jsonb(proc) - 'prosrc'
+  into v_admin_attributes
+  from pg_catalog.pg_proc proc
+  where proc.oid = (select function_oid from private.fixture_share05_admin_function_snapshot);
+  if v_admin_attributes is distinct from (
+    select attribute_snapshot from private.fixture_share05_admin_function_snapshot
+  ) then
+    raise exception 'ADMIN_FUNCTION_ATTRIBUTES_CHANGED';
+  end if;
+  if v_admin_attributes -> 'prosecdef' is distinct from 'true'::jsonb
+     or v_admin_attributes -> 'proconfig' is distinct from (
+       select attribute_snapshot -> 'proconfig'
+       from private.fixture_share05_admin_function_snapshot
+     ) then
+    raise exception 'ADMIN_FUNCTION_SECURITY_DEFINER_OR_SEARCH_PATH_CHANGED';
   end if;
 
   if (select count(*) from private.fixture_share05_trigger_events) <> 0 then
@@ -285,6 +330,10 @@ $share05_fixture$;
 select jsonb_build_object(
   'status', 'PASS',
   'existing_publications_backfilled', 80,
+  'admin_projection_before_properties', 50,
+  'admin_projection_after_properties', 51,
+  'admin_projection_preserved_except_share_code', true,
+  'admin_function_attributes_preserved', true,
   'publication_fields_changed_except_share_code', 0,
   'row_update_triggers_during_backfill', 0,
   'portal_revision_source_variant_approval_and_entitlement_snapshots_unchanged', true,

@@ -87,7 +87,8 @@ declare
       private.ecommerce_product_share_promotion_revision(p_product)
   );$anchor$;
   v_replacement text := $replacement$    'sharePromotionRevision',
-      private.ecommerce_product_share_promotion_revision(p_product),
+      private.ecommerce_product_share_promotion_revision(p_product)
+  ) || pg_catalog.jsonb_build_object(
     'shareCode', p_product.share_code
   );$replacement$;
   v_function oid := 'private.ecommerce_admin_product_jsonb(public.ecommerce_published_products)'::regprocedure;

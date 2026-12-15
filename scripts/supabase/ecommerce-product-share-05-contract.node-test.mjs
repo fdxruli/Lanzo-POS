@@ -27,6 +27,19 @@ function definition(name) {
 
 const shortRead = definition('public.ecommerce_get_public_product_by_share_code');
 
+function projectionPatch(name) {
+  const start = migration.indexOf(`do $${name}$`);
+  const end = migration.indexOf(`$${name}$;`, start);
+  assert.ok(start >= 0 && end > start, `missing projection patch ${name}`);
+  return migration.slice(start, end);
+}
+
+function replacementBody(patch) {
+  const match = patch.match(/v_replacement\s+text\s*:=\s*\$replacement\$([\s\S]*?)\$replacement\$/iu);
+  assert.ok(match, 'missing SQL projection replacement body');
+  return match[1];
+}
+
 test('assigns a persistent URL-safe alias with collision protection', () => {
   assert.match(migration, /add column share_code text not null default rtrim\([\s\S]*?gen_random_bytes\(10\)/iu);
   assert.match(migration, /extensions\.gen_random_bytes\(10\)/iu);
@@ -61,6 +74,34 @@ test('projects aliases to the admin and eligible public catalog while keeping UU
   assert.ok(migration.includes("'shareCode', p_product.share_code"));
   assert.match(migration, /v_after\.proacl is distinct from v_before\.proacl/iu);
   assert.match(priorShareMigration, /private\.ecommerce_product_share_eligible\(v_product\)/iu);
+});
+
+test('adds shareCode after the 50-property admin builder without exceeding PostgreSQL argument limits', () => {
+  const adminPatch = projectionPatch('share_admin_projection');
+  const adminReplacement = replacementBody(adminPatch);
+  assert.match(
+    adminReplacement,
+    /'sharePromotionRevision',\s+private\.ecommerce_product_share_promotion_revision\(p_product\)\s+\)\s*\|\|\s*pg_catalog\.jsonb_build_object\(\s*'shareCode',\s*p_product\.share_code\s*\)/iu,
+  );
+  assert.match(adminPatch, /v_after\.proowner is distinct from v_before\.proowner/iu);
+  assert.match(adminPatch, /v_after\.proacl is distinct from v_before\.proacl/iu);
+  assert.match(adminPatch, /v_after\.prosecdef is distinct from v_before\.prosecdef/iu);
+  assert.match(adminPatch, /v_after\.proconfig is distinct from v_before\.proconfig/iu);
+
+  const uuidReplacement = replacementBody(projectionPatch('share_uuid_projection'));
+  const catalogReplacement = replacementBody(projectionPatch('share_catalog_projection'));
+  const countPairs = (body) => (body.match(/^\s*'[^']+'\s*,/gmu) ?? []).length;
+  assert.equal(countPairs(uuidReplacement), 3, 'UUID projection should add only three JSON properties');
+  assert.equal(countPairs(catalogReplacement), 2, 'catalog projection should add only two JSON properties');
+  assert.match(
+    shortRead,
+    /jsonb_build_object\(\s*'sharingAvailable', true,\s*'shareRevision',[\s\S]*?'shareCode', v_product\.share_code\s*\)/iu,
+  );
+  assert.match(
+    priorShareMigration,
+    /item\.value \|\| jsonb_build_object\(\s*'sharingAvailable',[\s\S]*?'shareRevision'/iu,
+  );
+  assert.match(shortRead, /private\.ecommerce_product_public_jsonb\([\s\S]*?\)\s*\|\|\s*(?:pg_catalog\.)?jsonb_build_object\(/iu);
 });
 
 test('exposes the alias RPC to public catalog readers and keeps it transactionally safe', () => {

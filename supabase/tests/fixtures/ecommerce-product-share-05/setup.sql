@@ -656,11 +656,57 @@ stable
 security definer
 set search_path = ''
 as $function$
+-- Mirror the production argument ceiling: 50 outer properties use 100 args.
   select pg_catalog.jsonb_build_object(
     'id', p_product.id,
     'publicName', p_product.public_name,
     'price', p_product.price,
     'sharingAvailable', p_product.is_published and private.ecommerce_product_share_eligible(p_product),
+    'fixtureField01', p_product.id,
+    'fixtureField02', p_product.public_name,
+    'fixtureField03', p_product.price,
+    'fixtureField04', p_product.currency,
+    'fixtureField05', p_product.image_url,
+    'fixtureField06', p_product.business_type,
+    'fixtureField07', p_product.share_eligible,
+    'fixtureField08', p_product.manual_available,
+    'fixtureField09', p_product.source_available,
+    'fixtureField10', p_product.is_available,
+    'fixtureField11', p_product.availability_source,
+    'fixtureField12', p_product.availability_reason_code,
+    'fixtureField13', p_product.stock_mode,
+    'fixtureField14', p_product.stock_snapshot,
+    'fixtureField15', p_product.stock_updated_at,
+    'fixtureField16', p_product.source_state,
+    'fixtureField17', p_product.sync_status,
+    'fixtureField18', p_product.sync_error_code,
+    'fixtureField19', p_product.sync_config,
+    'fixtureField20', p_product.has_recipe,
+    'fixtureField21', p_product.local_product_ref,
+    'fixtureField22', p_product.source_revision,
+    'fixtureField23', p_product.source_revision_kind,
+    'fixtureField24', p_product.source_revision_order,
+    'fixtureField25', p_product.source_payload_hash,
+    'fixtureField26', p_product.metadata,
+    'fixtureField27', p_product.configuration_type,
+    'fixtureField28', p_product.has_variants,
+    'fixtureField29', p_product.requires_configuration,
+    'fixtureField30', p_product.options,
+    'fixtureField31', p_product.display_order,
+    'fixtureField32', p_product.deleted_at,
+    'fixtureField33', p_product.is_published,
+    'fixtureField34', p_product.business_capability_status,
+    'fixtureField35', p_product.public_configuration_mode,
+    'fixtureField36', p_product.public_description,
+    'fixtureField37', p_product.category_name,
+    'fixtureField38', p_product.limiting_source_product_id,
+    'fixtureField39', p_product.limiting_source_name,
+    'fixtureField40', p_product.updated_at,
+    'fixtureField41', p_product.portal_id,
+    'fixtureField42', p_product.license_id,
+    'fixtureField43', p_product.id::text,
+    'fixtureField44', p_product.public_name || ' copy',
+    'fixtureField45', p_product.price::text,
     'sharePromotionRevision',
       private.ecommerce_product_share_promotion_revision(p_product)
   );
@@ -756,3 +802,11 @@ from private.ecommerce_product_share_promotion_reviews review;
 create table private.fixture_share05_entitlement_snapshot as
 select entitlement.license_id, to_jsonb(entitlement) as row_snapshot
 from private.fixture_license_entitlements entitlement;
+create table private.fixture_share05_admin_function_snapshot as
+select proc.oid as function_oid, to_jsonb(proc) - 'prosrc' as attribute_snapshot
+from pg_catalog.pg_proc proc
+where proc.oid = 'private.ecommerce_admin_product_jsonb(public.ecommerce_published_products)'::regprocedure;
+create table private.fixture_share05_admin_projection_snapshot as
+select product.id, private.ecommerce_admin_product_jsonb(product) as projection_snapshot
+from public.ecommerce_published_products product
+where product.id = '30000000-0000-4000-8000-000000000001';

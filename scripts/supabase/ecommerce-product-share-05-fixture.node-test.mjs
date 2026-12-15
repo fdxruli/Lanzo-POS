@@ -164,6 +164,10 @@ try {
   const assertions = applySql('supabase/tests/fixtures/ecommerce-product-share-05/assert.sql');
   assert.match(assertions, /"status"\s*:\s*"PASS"/u);
   assert.match(assertions, /"existing_publications_backfilled"\s*:\s*80/u);
+  assert.match(assertions, /"admin_projection_before_properties"\s*:\s*50/u);
+  assert.match(assertions, /"admin_projection_after_properties"\s*:\s*51/u);
+  assert.match(assertions, /"admin_projection_preserved_except_share_code"\s*:\s*true/u);
+  assert.match(assertions, /"admin_function_attributes_preserved"\s*:\s*true/u);
   assert.match(assertions, /"publication_fields_changed_except_share_code"\s*:\s*0/u);
   assert.match(assertions, /"row_update_triggers_during_backfill"\s*:\s*0/u);
   assert.match(assertions, /"portal_revision_source_variant_approval_and_entitlement_snapshots_unchanged"\s*:\s*true/u);
