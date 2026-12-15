@@ -14,8 +14,11 @@ export const MAX_PUBLIC_PORTAL_TIMEOUT_MS = 10_000;
 export const MAX_PUBLIC_PORTAL_RESPONSE_BYTES = 256 * 1024;
 
 const RPC_PATH = '/rest/v1/rpc/ecommerce_get_portal_by_slug';
+const PRODUCT_RPC_PATH = '/rest/v1/rpc/ecommerce_get_public_product';
 const PORTAL_NOT_FOUND_CODE = 'ECOMMERCE_PORTAL_NOT_FOUND';
 const PORTAL_PAUSED_CODE = 'ECOMMERCE_PORTAL_PAUSED';
+const PRODUCT_SHARE_UNAVAILABLE_CODE = 'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE';
+const PRODUCT_SHARE_TEMPORARY_CODE = 'ECOMMERCE_PRODUCT_SHARE_TEMPORARILY_UNAVAILABLE';
 const DEFAULT_PORTAL_NAME = 'Tienda online';
 const MAX_PORTAL_NAME_LENGTH = 80;
 const MAX_PORTAL_HEADLINE_LENGTH = 200;
@@ -23,6 +26,10 @@ const MAX_PORTAL_DESCRIPTION_LENGTH = 500;
 const MAX_BUSINESS_TYPES = 12;
 const MAX_BUSINESS_TYPE_LENGTH = 80;
 const MAX_IMAGE_URL_LENGTH = 2_048;
+const MAX_PRODUCT_NAME_LENGTH = 160;
+const MAX_PRODUCT_DESCRIPTION_LENGTH = 500;
+const MAX_PRODUCT_ID_LENGTH = 36;
+const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const TIMEOUT_SENTINEL = Symbol('PUBLIC_PORTAL_TIMEOUT');
 
 const CONFIGURATION_MESSAGE = 'La configuración pública del portal no es válida.';
@@ -241,6 +248,77 @@ function projectPortal(payload, requestedSlug) {
   });
 }
 
+function projectPublicProduct(payload, requestedProductId) {
+  if (
+    !payload
+    || typeof payload !== 'object'
+    || Array.isArray(payload)
+    || payload.success !== true
+    || !payload.product
+    || typeof payload.product !== 'object'
+    || Array.isArray(payload.product)
+  ) {
+    return null;
+  }
+
+  const raw = payload.product;
+  const id = typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : '';
+  const price = typeof raw.price === 'number' || typeof raw.price === 'string'
+    ? Number(raw.price)
+    : Number.NaN;
+  const currency = typeof raw.currency === 'string' ? raw.currency.trim().toUpperCase() : '';
+  const configuration = raw.configuration
+    && typeof raw.configuration === 'object'
+    && !Array.isArray(raw.configuration)
+    ? raw.configuration
+    : {};
+  const stock = raw.stock && typeof raw.stock === 'object' && !Array.isArray(raw.stock)
+    ? raw.stock
+    : {};
+  const catalogRevision = Number(payload.catalogRevision);
+
+  if (
+    id.length > MAX_PRODUCT_ID_LENGTH
+    || !UUID_PATTERN.test(id)
+    || id !== requestedProductId
+    || raw.sharingAvailable !== true
+    || typeof raw.name !== 'string'
+    || !raw.name.trim()
+    || !Number.isFinite(price)
+    || price < 0
+    || !Number.isSafeInteger(catalogRevision)
+    || catalogRevision <= 0
+  ) {
+    return null;
+  }
+
+  return Object.freeze({
+    status: 'ok',
+    catalogRevision,
+    product: Object.freeze({
+      id,
+      name: truncateSocialText(raw.name, MAX_PRODUCT_NAME_LENGTH),
+      description: normalizeOptionalText(raw.description, MAX_PRODUCT_DESCRIPTION_LENGTH),
+      price,
+      currency: /^[A-Z]{3}$/u.test(currency) ? currency : '',
+      imageUrl: normalizeImageCandidate(raw.imageUrl),
+      isAvailable: raw.isAvailable === true,
+      shareRevision: /^[a-f0-9]{24}$/iu.test(typeof raw.shareRevision === 'string' ? raw.shareRevision : '')
+        ? raw.shareRevision.toLowerCase()
+        : '',
+      configuration: Object.freeze({
+        requiresConfiguration: configuration.requiresConfiguration === true,
+        hasVariants: configuration.hasVariants === true,
+        hasOptionGroups: configuration.hasOptionGroups === true,
+      }),
+      stock: Object.freeze({
+        mode: ['hidden', 'status', 'exact'].includes(stock.mode) ? stock.mode : 'hidden',
+        status: ['available', 'out_of_stock'].includes(stock.status) ? stock.status : null,
+      }),
+    }),
+  });
+}
+
 function responseByteLength(value) {
   return new TextEncoder().encode(value).byteLength;
 }
@@ -423,6 +501,74 @@ export function createPublicPortalSocialClient({
       if (parsed.payload?.success !== true) return unavailable('remote_error');
 
       const projected = projectPortal(parsed.payload, validSlug);
+      return projected || unavailable('invalid_response');
+    },
+    async getPublicProduct(slug, productId) {
+      const validSlug = validateStoreSlug(slug);
+      const validProductId = typeof productId === 'string'
+        ? productId.trim().toLowerCase()
+        : '';
+      if (!UUID_PATTERN.test(validProductId)) return notFound;
+      if (missingConfiguration || !normalizedUrl || !normalizedKey || !requestFetch) {
+        return unavailable('configuration_missing');
+      }
+
+      const controller = new AbortController();
+      let timedOut = false;
+      let timer;
+      const timeout = new Promise((resolve, reject) => {
+        timer = globalThis.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+          reject(TIMEOUT_SENTINEL);
+        }, normalizedTimeout);
+      });
+
+      let response;
+      let parsed;
+      try {
+        const rpcUrl = new URL(PRODUCT_RPC_PATH, `${normalizedUrl}/`);
+        response = await Promise.race([
+          requestFetch(rpcUrl.toString(), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              apikey: normalizedKey,
+              Authorization: `Bearer ${normalizedKey}`,
+            },
+            body: JSON.stringify({ p_slug: validSlug, p_product_id: validProductId }),
+            redirect: 'error',
+            signal: controller.signal,
+          }),
+          timeout,
+        ]);
+        parsed = await Promise.race([readResponse(response, controller.signal), timeout]);
+      } catch (error) {
+        return unavailable(
+          timedOut || error === TIMEOUT_SENTINEL ? 'timeout' : 'network',
+        );
+      } finally {
+        globalThis.clearTimeout(timer);
+      }
+
+      if (timedOut) return unavailable('timeout');
+      if (parsed.invalid || parsed.oversized) {
+        return unavailable(response?.ok === false ? 'http_error' : 'invalid_response');
+      }
+      if (hasDangerousOwnKeys(parsed.payload)) return unavailable('invalid_response');
+      if (!response || response.ok !== true) return unavailable('http_error');
+
+      const remoteCode = getContractErrorCode(parsed.payload);
+      if (
+        remoteCode === PORTAL_NOT_FOUND_CODE
+        || remoteCode === PORTAL_PAUSED_CODE
+        || remoteCode === PRODUCT_SHARE_UNAVAILABLE_CODE
+      ) return notFound;
+      if (remoteCode === PRODUCT_SHARE_TEMPORARY_CODE) return unavailable('temporary');
+      if (parsed.payload?.success !== true) return unavailable('remote_error');
+
+      const projected = projectPublicProduct(parsed.payload, validProductId);
       return projected || unavailable('invalid_response');
     },
   };

@@ -1,4 +1,5 @@
 import { Plus } from 'lucide-react';
+import ProductShareMenu from '../ProductShareMenu';
 import PublicSafeImage from './PublicSafeImage';
 
 const formatCurrency = (value, currency = 'MXN') => new Intl.NumberFormat('es-MX', {
@@ -16,7 +17,10 @@ export default function PublicProductCard({
   isAvailable,
   stockLabel,
   onPrimaryAction,
-  onOpenProduct
+  onOpenProduct,
+  slug = '',
+  storeName = '',
+  canShareProducts = false
 }) {
   const isUnavailableStockLabel = stockLabel === 'Agotado' || stockLabel === 'No disponible';
   const buttonLabel = isConfigurable ? 'Seleccionar opciones' : 'Agregar';
@@ -71,6 +75,14 @@ export default function PublicProductCard({
               </span>
             ) : null}
           </div>
+          {canShareProducts && product.sharingAvailable === true ? (
+            <ProductShareMenu
+              product={product}
+              slug={slug}
+              storeName={storeName}
+              enabled
+            />
+          ) : null}
           <button
             type="button"
             className="ui-button ui-button--primary public-product-card__add"

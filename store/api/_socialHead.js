@@ -49,6 +49,17 @@ export function renderSocialHead(metadata) {
     attributeTag('name', 'twitter:description', metadata.twitter.description),
   );
 
+  if (
+    metadata.openGraph.type === 'product'
+    && typeof metadata.openGraph.productPriceAmount === 'string'
+    && typeof metadata.openGraph.productPriceCurrency === 'string'
+  ) {
+    lines.push(
+      attributeTag('property', 'product:price:amount', metadata.openGraph.productPriceAmount),
+      attributeTag('property', 'product:price:currency', metadata.openGraph.productPriceCurrency),
+    );
+  }
+
   if (metadata.twitter.image) {
     lines.push(
       attributeTag('name', 'twitter:image', metadata.twitter.image),

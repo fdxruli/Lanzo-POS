@@ -16,7 +16,7 @@ const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 const NOINDEX = 'noindex, nofollow, noarchive';
 const STATIC_CACHE = 'public, max-age=0, must-revalidate';
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
-const EXPECTED_STORE_FUNCTIONS = Object.freeze(['/api/og/store', '/api/store-page']);
+const EXPECTED_STORE_FUNCTIONS = Object.freeze(['/api/og/product', '/api/og/store', '/api/store-page']);
 const EXPECTED_TRANSITIVE_RUNTIME_MODULES = Object.freeze({
   '/api/og/store': Object.freeze([]),
   '/api/store-page': Object.freeze(['store/generated/storeHtmlTemplate.js']),
@@ -314,6 +314,7 @@ function canonicalFunctionRoute(relative, config, outputConfig) {
   const canonicalRoute = rawRoute.slice(0, -extension.length);
   const expectedInput = new Map([
     ['/api/store-page', '/api/store-page.js'],
+    ['/api/og/product', '/api/og/product.js'],
     ['/api/og/store', '/api/og/store.js'],
   ]).get(canonicalRoute);
   const validRuntime = /^nodejs\d+(?:\.x)?$/u.test(config?.runtime || '');
@@ -813,7 +814,9 @@ try {
   });
   const requestUrl = route === '/api/store-page'
     ? 'https://preview.invalid/api/store-page?slug=demo-store'
-    : 'https://preview.invalid/api/og/store?slug=demo-store';
+    : route === '/api/og/product'
+      ? 'https://preview.invalid/api/og/product?slug=demo-store&productId=00000000-0000-4000-8000-000000000001&rv=0123456789abcdef01234567'
+      : 'https://preview.invalid/api/og/store?slug=demo-store';
   const response = await invoke(candidate, new Request(requestUrl, { method: 'GET' }));
   if (!response || typeof response.status !== 'number' || typeof response.arrayBuffer !== 'function') {
     throw Object.assign(new TypeError('HANDLER_RESPONSE_NOT_RESPONSE_LIKE'), {
@@ -847,6 +850,20 @@ try {
     payload.passed = response.status !== 500
       && payload.fetchExists
       && payload.transitiveTemplateLoaded;
+  } else if (route === '/api/og/product') {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    payload.noStore = response.headers?.get?.('cache-control') === 'no-store'
+      && response.headers?.get?.('cdn-cache-control') === 'no-store'
+      && response.headers?.get?.('surrogate-control') === 'no-store';
+    payload.safeUnavailable = response.status === 503
+      && contentType.includes('image/png')
+      && bytes.length === 0
+      && payload.noStore;
+    payload.bytes = bytes.length;
+    payload.passed = payload.fetchExists
+      && payload.externalNetworkDisabled
+      && controlledFetchCalls > 0
+      && payload.safeUnavailable;
   } else {
     const bytes = new Uint8Array(await response.arrayBuffer());
     payload.png = contentType.includes('image/png')
@@ -968,6 +985,8 @@ function smokeInvokeGeneratedHandler(handlerPath, bundleRoot, runtime, route) {
       ? smoke.payload.controlledFetchCalls
       : null,
     externalNetworkDisabled: smoke.payload?.externalNetworkDisabled === true,
+    noStore: smoke.payload?.noStore === true,
+    safeUnavailable: smoke.payload?.safeUnavailable === true,
     html: smoke.payload?.html === true,
     fallback500Absent: smoke.payload?.fallback500Absent === true,
     doctype: smoke.payload?.doctype === true,
@@ -1221,7 +1240,7 @@ async function inspectFunctionFonts(bundle, paths) {
       const extension = path.extname(relativePath).toLowerCase();
       const referencedFromConfig = configText.includes(relativePath);
       const protectedSource = /(?:^|\/)(?:src|supabase|tests|docs)(?:\/|$)/iu.test(relativePath);
-      const allowed = bundle.route === '/api/og/store'
+      const allowed = bundle.route?.startsWith('/api/og/')
         && /^node_modules\//u.test(relativePath)
         && !protectedSource
         && !referencedFromConfig
@@ -1342,7 +1361,7 @@ async function inspectFunctions(functionsRoot, sourceStaticPath, outputConfig) {
       path.extname(file.relativePath).toLowerCase(),
     ));
     const dependencies = inspectExecutableDependencies(executableSources);
-    const ogEsmInterop = bundle.route === '/api/og/store'
+    const ogEsmInterop = bundle.route?.startsWith('/api/og/')
       ? await inspectVercelOgEsmInterop(bundle.absolutePath, executableSources)
       : null;
     // Sourcemaps remain in safety scanning for secrets and admin code, but only
@@ -1515,6 +1534,7 @@ async function inspectFunctions(functionsRoot, sourceStaticPath, outputConfig) {
   const duplicateRoutes = routes.some((route, index) => routes.indexOf(route) !== index);
   const htmlFunction = details.find((item) => item.route === '/api/store-page');
   const ogFunction = details.find((item) => item.route === '/api/og/store');
+  const productOgFunction = details.find((item) => item.route === '/api/og/product');
   const checks = {
     exactlyExpectedFunctions: !duplicateRoutes
       && JSON.stringify(routes) === JSON.stringify(EXPECTED_STORE_FUNCTIONS),
@@ -1576,6 +1596,9 @@ async function inspectFunctions(functionsRoot, sourceStaticPath, outputConfig) {
       && ogFunction.requestSmoke.png
       && Number.isInteger(ogFunction.requestSmoke.bytes)
       && ogFunction.requestSmoke.bytes >= 8,
+    productOgFailClosedSmokePassed: productOgFunction?.requestSmoke.passed === true
+      && productOgFunction.requestSmoke.safeUnavailable === true
+      && productOgFunction.requestSmoke.noStore === true,
     noExternalSmokeRequests: details.every((item) => (
       item.requestSmoke.externalNetworkDisabled === true
     )),
@@ -1599,10 +1622,15 @@ async function inspectFunctions(functionsRoot, sourceStaticPath, outputConfig) {
     ogFunctionFontsAllowed: ogFunction?.fonts.every((font) => font.allowed === true) === true,
     noEnvironmentFiles: details.every((item) => item.environmentFiles.length === 0),
     ogResolvesVercelOg: ogFunction?.dependencies.vercelOg === true,
+    productOgResolvesVercelOg: productOgFunction?.dependencies.vercelOg === true,
     ogDynamicImportPreserved: ogFunction?.ogEsmInterop?.dynamicImportPreserved === true,
     ogHasNoVercelOgRequire: ogFunction?.ogEsmInterop?.forbiddenRequireAbsent === true,
     vercelOgPackageIsEsm: ogFunction?.ogEsmInterop?.packageIsEsm === true,
     ogResolvesReact: ogFunction?.dependencies.react === true,
+    productOgResolvesReact: productOgFunction?.dependencies.react === true,
+    productOgDynamicImportPreserved: productOgFunction?.ogEsmInterop?.dynamicImportPreserved === true,
+    productOgHasNoVercelOgRequire: productOgFunction?.ogEsmInterop?.forbiddenRequireAbsent === true,
+    productOgPackageIsEsm: productOgFunction?.ogEsmInterop?.packageIsEsm === true,
     htmlExcludesVercelOg: htmlFunction?.dependencies.vercelOg === false,
     htmlResolvesTemplate: Boolean(
       htmlFunction?.template.markerPresent
@@ -1616,7 +1644,8 @@ async function inspectFunctions(functionsRoot, sourceStaticPath, outputConfig) {
   };
   checks.fontsPolicyValid = checks.noPublicFonts
     && checks.htmlFunctionHasNoFonts
-    && checks.ogFunctionFontsAllowed;
+    && checks.ogFunctionFontsAllowed
+    && productOgFunction?.fonts.every((font) => font.allowed === true) === true;
   // Compatibility name for the aggregate gate; the granular checks remain in
   // the report so an OG closure font is never accepted generically.
   checks.noFonts = checks.fontsPolicyValid;

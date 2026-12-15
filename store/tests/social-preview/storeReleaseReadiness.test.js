@@ -50,8 +50,9 @@ const staticHash = 'c'.repeat(64);
 const deploymentHash = 'd'.repeat(64);
 const treeOid = 'e'.repeat(40);
 const previewHost = 'lanzo-store-git-fixture-team.vercel.app';
-const functions = ['/api/og/store', '/api/store-page'];
+const functions = ['/api/og/product', '/api/og/store', '/api/store-page'];
 const bundles = [
+  { route: '/api/og/product', runtime: 'nodejs22.x', handler: 'store/api/og/product.js' },
   { route: '/api/og/store', runtime: 'nodejs22.x', handler: 'store/api/og/store.js' },
   { route: '/api/store-page', runtime: 'nodejs22.x', handler: 'store/api/store-page.js' },
 ];
@@ -332,20 +333,20 @@ describe('ECOM.PUBLIC.SOCIAL.PREVIEW.1.8 release readiness', () => {
     ['different artifact HEAD', { ...artifact, HEAD: 'f'.repeat(40) }, 'artifact-head-mismatch'],
     ['artifact BLOCKED', { ...artifact, status: 'BLOCKED' }, 'artifact-audit-not-pass'],
     ['artifact failedChecks', { ...artifact, failedChecks: ['routing'] }, 'artifact-failed-checks'],
-    ['missing function', { ...artifact, output: { functions: ['/api/og/store'] } }, 'artifact-functions-invalid'],
+    ['missing function', { ...artifact, output: { functions: ['/api/og/store', '/api/store-page'] } }, 'artifact-functions-invalid'],
     ['additional function', { ...artifact, output: { functions: [...functions, '/api/admin'] } }, 'artifact-functions-invalid'],
-    ['duplicated function', { ...artifact, output: { functions: ['/api/og/store', '/api/og/store'] } }, 'artifact-functions-invalid'],
+    ['duplicated function', { ...artifact, output: { functions: ['/api/og/product', '/api/og/store', '/api/og/store'] } }, 'artifact-functions-invalid'],
     ['helper function', {
       ...artifact,
       output: { functions: ['/api/_publicPortal', '/api/store-page'] },
     }, 'artifact-functions-invalid'],
     ['invalid runtime', {
       ...artifact,
-      functionAudit: { bundles: [{ ...bundles[0], runtime: 'python3.12' }, bundles[1]] },
+      functionAudit: { bundles: bundles.map((bundle, index) => index === 0 ? { ...bundle, runtime: 'python3.12' } : bundle) },
     }, 'artifact-runtime-invalid'],
     ['missing handler', {
       ...artifact,
-      functionAudit: { bundles: [{ ...bundles[0], handler: '' }, bundles[1]] },
+      functionAudit: { bundles: bundles.map((bundle, index) => index === 0 ? { ...bundle, handler: '' } : bundle) },
     }, 'artifact-handler-invalid'],
     ['invalid config hash', {
       ...artifact,
@@ -786,11 +787,13 @@ describe('ECOM.PUBLIC.SOCIAL.PREVIEW.1.8 release readiness', () => {
             target: 'preview',
             argv: ['build', '--debug', '--local-config', './store/vercel.prebuilt.json'],
           }));
-          for (const relativeRoute of ['api/store-page', 'api/og/store.js']) {
+          for (const relativeRoute of ['api/store-page', 'api/og/product.js', 'api/og/store.js']) {
             const bundleRoot = path.join(functionsRoot, `${relativeRoute}.func`);
-            const handler = relativeRoute.includes('/og/')
-              ? 'store/api/og/store.js'
-              : 'store/api/store-page.js';
+            const handler = relativeRoute.includes('/og/product')
+              ? 'store/api/og/product.js'
+              : relativeRoute.includes('/og/')
+                ? 'store/api/og/store.js'
+                : 'store/api/store-page.js';
             mkdirSync(path.join(bundleRoot, path.dirname(handler)), { recursive: true });
             writeFileSync(path.join(bundleRoot, handler), 'export default {fetch(){}};\n');
             if (!relativeRoute.includes('/og/')) {

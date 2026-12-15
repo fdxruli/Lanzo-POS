@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
 import { getPublicProductMaxQuantity, getPublicProductStockLabel, isPublicProductAvailable } from '../../../services/ecommerce/ecommercePublicProductRules';
+import ProductShareMenu from '../ProductShareMenu';
 import { lockPublicDocumentScroll, unlockPublicDocumentScroll } from '../../../utils/publicDocumentScroll';
 import PublicSafeImage from './PublicSafeImage';
 import { normalizePublicPharmacyDetails, PUBLIC_PHARMACY_DETAIL_LABELS } from '../../../services/ecommerce/ecommercePublicPharmacyDetails';
@@ -25,7 +26,10 @@ function PublicProductDetailModal({
   cartItems = [],
   onAdd,
   onClose,
-  returnFocusElement = null
+  returnFocusElement = null,
+  canShareProducts = false,
+  slug = '',
+  storeName = ''
 }) {
   const dialogRef = useRef(null);
   const closeButtonRef = useRef(null);
@@ -196,6 +200,9 @@ function PublicProductDetailModal({
         </div>
 
         <footer className="public-product-detail__footer">
+          {canShareProducts ? (
+            <ProductShareMenu product={product} slug={slug} storeName={storeName} enabled />
+          ) : null}
           <div className="public-product-detail__quantity">
             <label htmlFor="public-product-detail-quantity">Cantidad</label>
             <div className="public-quantity-control">

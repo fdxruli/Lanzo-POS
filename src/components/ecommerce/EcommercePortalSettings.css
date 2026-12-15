@@ -889,6 +889,8 @@
 .ecom-catalog-editor .ecom-admin-modal-toggles label { min-height: 36px; }
 .ecom-catalog-editor-footer { position: sticky; bottom: -16px; z-index: 2; display: flex; justify-content: flex-end; align-items: center; gap: 9px; padding: 12px 0 max(12px, env(safe-area-inset-bottom)); margin-top: 8px; border-top: 1px solid var(--border-color); background: var(--card-background-color); }
 .ecom-catalog-editor-footer .btn { min-height: 44px; }
+.ecom-catalog-editor-share { display: grid; justify-items: start; gap: 5px; margin-right: auto; min-width: 0; }
+.ecom-catalog-editor-share small { color: var(--text-light); font-size: .76rem; }
 
 @media (min-width: 760px) {
   .ecom-catalog-row { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }

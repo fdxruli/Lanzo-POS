@@ -15,6 +15,7 @@ const config = JSON.parse(rawConfig);
 const STATIC_CACHE = 'public, max-age=0, must-revalidate';
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const NOINDEX = 'noindex, nofollow, noarchive';
+const PRODUCT_ID = '00000000-0000-4000-8000-000000000001';
 const staticPaths = new Set([
   'home.html',
   'index.html',
@@ -120,6 +121,22 @@ describe('store/vercel.json', () => {
     expect(route.src).toBe('^/tienda/([a-z0-9][a-z0-9-]{1,62}[a-z0-9])$');
   });
 
+  it('resuelve el enlace individual al HTML validado y marca como no-cache la ruta y su imagen', () => {
+    const productPath = `/farmacia-gary/producto/${PRODUCT_ID}`;
+    const result = resolve(productPath);
+    expect(result).toMatchObject({ kind: 'rewrite', pathname: '/api/store-page' });
+    const route = config.routes[result.index];
+    expect(route.dest).toBe('/api/store-page?slug=$1&productId=$2');
+    const captures = new RegExp(route.src).exec(productPath);
+    expect(captures?.[1]).toBe('farmacia-gary');
+    expect(captures?.[2]).toBe(PRODUCT_ID);
+    for (const pathname of [productPath, '/api/og/product']) {
+      expect(headerValues(pathname, 'Cache-Control')).toContain('no-store');
+      expect(headerValues(pathname, 'CDN-Cache-Control')).toContain('no-store');
+      expect(headerValues(pathname, 'Surrogate-Control')).toContain('no-store');
+    }
+  });
+
   it('deja assets, documentos físicos y rutas reservadas fuera del fallback público', () => {
     expect(resolve('/assets/index-prueba.js')).toMatchObject({
       kind: 'filesystem',
@@ -198,6 +215,7 @@ describe('store/vercel.json', () => {
   it('mantiene las rutas públicas de React sin modificarlas', () => {
     const routerSource = readFileSync(routerPath, 'utf8');
     expect(routerSource).toContain("path: '/:slug/pedido/:trackingToken'");
+    expect(routerSource).toContain("path: '/:slug/producto/:publishedProductId'");
     expect(routerSource).toContain("path: '/:slug'");
     expect(routerSource).toContain("path: '/tienda/:slug/pedido/:trackingToken'");
     expect(routerSource).toContain("path: '/tienda/:slug'");

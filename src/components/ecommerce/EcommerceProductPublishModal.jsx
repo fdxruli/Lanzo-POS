@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Link2, LoaderCircle, Save, Search, Unlink, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { getEcommercePortal } from '../../services/ecommerce/ecommerceAdminService';
+import ProductShareMenu from './ProductShareMenu';
 import { useAppStore } from '../../store/useAppStore';
 import {
   BUSINESS_CAPABILITY_STATUS,
@@ -110,6 +111,9 @@ export default function EcommerceProductPublishModal({
   linkedRefs,
   canSyncCatalog = false,
   canUseStockVisibility = false,
+  canShareProducts = false,
+  portalSlug = '',
+  storeName = '',
   limitReached,
   localCatalogLoading = false,
   localCatalogHasMore = false,
@@ -835,6 +839,21 @@ export default function EcommerceProductPublishModal({
           </>}
 
           <footer className="ecom-admin-span-2 ecom-catalog-editor-footer">
+            {canShareProducts
+              && editingProduct?.isPublished === true
+              && editingProduct?.sharingAvailable === true ? (
+                <div className="ecom-catalog-editor-share">
+                  <ProductShareMenu
+                    product={editingProduct}
+                    slug={portalSlug}
+                    storeName={storeName}
+                    enabled
+                  />
+                  {isDirty && (
+                    <small>El enlace comparte la ficha publicada confirmada; estos cambios aparecerán después de guardarlos.</small>
+                  )}
+                </div>
+              ) : null}
             <button type="button" className="btn btn-secondary" onClick={requestClose} disabled={saving}>Cancelar</button>
             <button
               type="submit"
