@@ -201,6 +201,7 @@ describe('ecommerceAdminService', () => {
     await service.listPublishedProducts();
     await service.savePublishedProduct({ publicName: 'Producto' });
     await service.setProductPublished('product-fixture', true);
+    await service.setProductSharePromotionEligibility('published-fixture', true, 'fp:revision-fixture');
     await service.syncProductConfiguration({
       publishedProductId: 'published-fixture',
       configuration: {
@@ -228,7 +229,17 @@ describe('ecommerceAdminService', () => {
     expect(rpc).toHaveBeenNthCalledWith(5, 'ecommerce_admin_set_product_published', expect.objectContaining({
       p_staff_session_token: 'staff-token-fixture'
     }));
-    expect(rpc).toHaveBeenNthCalledWith(6, 'ecommerce_admin_sync_product_configuration', expect.objectContaining({
+    expect(rpc).toHaveBeenNthCalledWith(6, 'ecommerce_admin_set_product_share_promotion_eligibility', {
+      p_license_key: 'license-fixture',
+      p_device_fingerprint: 'device-fixture',
+      p_security_token: 'security-fixture',
+      p_staff_session_token: 'staff-token-fixture',
+      p_published_product_id: 'published-fixture',
+      p_eligible: true,
+      p_confirm_public_advertising: true,
+      p_expected_promotion_revision: 'fp:revision-fixture'
+    });
+    expect(rpc).toHaveBeenNthCalledWith(7, 'ecommerce_admin_sync_product_configuration', expect.objectContaining({
       p_staff_session_token: 'staff-token-fixture',
       p_published_product_id: 'published-fixture',
       p_source_revision: 'version:1'
