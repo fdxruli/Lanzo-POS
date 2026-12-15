@@ -4,100 +4,76 @@
 
 ### Referencias y alcance
 
-- PR: #676, misma rama `codex/arch-pos-cash-01`.
-- HEAD auditado antes de integrar: `f39f0d6eaddfa976287fbcb47562c9940f9f898a`.
+- PR: #676, rama `codex/arch-pos-cash-01`.
+- HEAD auditado antes de integrar la nueva BASE: `f39f0d6eaddfa976287fbcb47562c9940f9f898a`.
 - BASE anterior: `7b774b1f6381d9c62c493afa3eb74cf5e9e5fc62`.
-- BASE intermedia indicada en la solicitud: `74eac66c7cdd1c07eac8e2891c1e3ae02f6f736b` (main con #677 y #678 integrados).
-- Durante la validación, `origin/main` avanzó mediante #679 a `98f4f728b2959e496252194f86b343d845215f7d` y luego mediante #680 a `790126f4b25115c6628e56bd11238e6134188d4f`. El delta de #680 cambia cinco rutas de interfaz ecommerce, sin migraciones ni solapamiento con las 45 rutas de #676; se integró con merge normal.
-- BASE efectiva final: `790126f4b25115c6628e56bd11238e6134188d4f` (main con #677, #678, #679 y #680 preservados).
-- Merges normales: `c544472c16562f8cf311194cbe465980bc39ef94` integra la BASE intermedia; `52853c4045db55505f94fc3bbae90cdee5cafb15` integra la BASE con #679; `41e386e52c3e08c6ef3e9c65207bc330d392e342` integra la BASE actual con #680. Sin conflictos ni reescritura del historial remoto.
-- HEAD de código y pruebas integradas: `41e386e52c3e08c6ef3e9c65207bc330d392e342`. El SHA remoto y los checks habituales de esta integración se registran al cerrar CI.
+- BASE efectiva integrada y validada: `790126f4b25115c6628e56bd11238e6134188d4f` (main con #677, #678, #679 y #680).
+- Merge normal de la última BASE: `41e386e52c3e08c6ef3e9c65207bc330d392e342`; no se reescribió el historial.
+- HEAD de código, fixtures y evidencia evaluado por ActorRuntime/PR127: `7f1e05df53d2037d506e0483aba9c40b2ede1232`. Su commit posterior a la integración solo incorpora el target focalizado BFCache en el manifiesto de evidencia.
 
-El diff previo al merge no compartía rutas con los 12 archivos de #678 ni con las cinco rutas del delta de #680. Se preservaron íntegramente #677, #678, #679 y #680, incluidas sus funcionalidades ecommerce y la migración ya aplicada de #678; no se volvió a aplicar ni modificar ninguna migración. No se modificó código productivo POS: los cambios de esta intervención actualizan únicamente mocks, fixtures y expectativas de pruebas para el contrato ya vigente.
+La integración de #677, #678, #679 y #680 conserva sus funcionalidades ecommerce. El delta integrado no comparte archivos con #678 ni con las cinco rutas ecommerce añadidas por #680. No se ejecutó ni modificó ninguna migración. No se hicieron escrituras financieras productivas ni cambios de POS productivo durante el cierre de regresiones.
 
 ### Clasificación y resolución de los 25 targets
 
-Los artefactos existentes de Shared Terminal ActorRuntime (`49470291878`) y PR127 Global Comparison (`49470291940`) clasificaron 25 regresiones semánticas estables. Se reprodujeron las tres suites afectadas. Las 25 identidades coinciden con targets del artefacto y pasan en el candidato focalizado: 61/61 pruebas, 0 fallos. Las 25 se clasifican como **fixture incompatible**; no quedó ningún defecto de ejecución reproducible.
+Los artefactos de Shared Terminal ActorRuntime (`49470291878`) y PR127 Global Comparison (`49470291940`) reportaron 25 targets candidate-only estables. Se reprodujeron los targets en las tres suites afectadas; los 25 pasan y las suites focales terminan con 61/61 pruebas aprobadas. La causa común fue la incompatibilidad de fixtures/mocks con el contrato de autoridad financiera vigente, no un defecto de ejecución del hook.
 
-| Archivo | Targets CI resueltos | Clasificación | Causa acreditada y corrección |
+| Archivo | Targets resueltos | Clasificación | Corrección acreditada |
 | --- | ---: | --- | --- |
-| `useTableManagement.cloudReservations.integration.test.jsx` | 14 | Fixture incompatible | Mock del tenant incompleto (`getState` ausente), estado de app no listo, fixtures Free sin identidad/capacidades explícitas y estación Cloud sintética no canónica. Se completaron los prerrequisitos reales de tenant/licencia y se usó una identidad canónica Cloud. |
-| `useTableManagement.ecommerce.test.jsx` | 7 | Fixture incompatible | El mock exponía `canUseCloudSplitTableSale`, método que el hook ya no usa. Se implementaron captura, comparación y resolución Local/Cloud/no disponible, con licencia, plan, tenant y capacidades explícitas; las expectativas ahora verifican el resolver y la sesión/estación fresca del contrato vigente. |
-| `useTableManagement.multiDevice.integration.test.jsx` | 4 | Fixture incompatible | El mock de caja seguía el método retirado y algunos tests simulaban Local con licencia inválida. Se modelaron las tres autoridades, Cloud con conflicto de versión, Free/Local válido y la autoridad indeterminada; se mantuvieron las aserciones de actor, sesión, estación, permisos, transacción y ausencia de escrituras. |
+| `useTableManagement.cloudReservations.integration.test.jsx` | 14 | Fixture incompatible | Se completaron `getState`, tenant y readiness; los fixtures Free acreditan licencia/capacidades y la estación Cloud usa identidad canónica. |
+| `useTableManagement.ecommerce.test.jsx` | 7 | Fixture incompatible | Se retiró del mock `canUseCloudSplitTableSale` y se representaron captura/comparación de autoridad y resolución explícita Local, Cloud e indeterminada, con rechazo antes de efectos operativos. |
+| `useTableManagement.multiDevice.integration.test.jsx` | 4 | Fixture incompatible | Se actualizaron el mock y los fixtures Free/Cloud/no disponible; Cloud conserva conflicto de versión. Siguen verificándose actor, permiso, sesión, estación, transacción y ausencia de escrituras indebidas. |
 
-Targets de `cloudReservations` (14):
+Las aserciones de protección ecommerce, permisos, versión y ausencia de fallback Local se conservaron. ESLint focal y los targets reproducidos pasan.
 
-1. `pull after Cloud settlement does not restore A and still preserves B`.
-2. `Cloud settlement reconciles recipe components once and pull does not resurrect them`.
-3. `local Split Bill settles through the hook and cleans runtime without releasing the other table`.
-4. `QA-07: reconciles once and cleans runtime without CRITICAL_COMMITTED_UNDERFLOW`.
-5. `two tables sharing a product keep Mesa B reservation through settlement, cleanup and reload`.
-6. `precommit failure retains the table and its reservation for a successful retry`.
-7. `keeps a confirmed sale when postEffects fails, without recobro or cancellation`.
-8. `keeps a confirmed sale when refreshData fails, without recobro or cancellation`.
-9. `keeps a confirmed sale when closeModal fails, without recobro or cancellation`.
-10. `keeps a confirmed sale when fetchActiveTablesCount fails, without recobro or cancellation`.
-11. `BY_ITEMS reconciles a multi-product parent once and preserves another table`.
-12. `equal_payment uses one commercial sale and one parent reconciliation`.
-13. `custom_payment uses one commercial sale and one parent reconciliation`.
-14. `reconciles batch reservations once and keeps the other table and parent aggregate intact`.
+Las 25 identidades verificadas son:
 
-Targets de ecommerce (7):
+- `useTableManagement.cloudReservations.integration.test.jsx` (14): `pull after Cloud settlement does not restore A and still preserves B`; `Cloud settlement reconciles recipe components once and pull does not resurrect them`; `local Split Bill settles through the hook and cleans runtime without releasing the other table`; `QA-07: reconciles once and cleans runtime without CRITICAL_COMMITTED_UNDERFLOW`; `two tables sharing a product keep Mesa B reservation through settlement, cleanup and reload`; `precommit failure retains the table and its reservation for a successful retry`; `keeps a confirmed sale when postEffects fails, without recobro or cancellation`; `keeps a confirmed sale when refreshData fails, without recobro or cancellation`; `keeps a confirmed sale when closeModal fails, without recobro or cancellation`; `keeps a confirmed sale when fetchActiveTablesCount fails, without recobro or cancellation`; `BY_ITEMS reconciles a multi-product parent once and preserves another table`; `equal_payment uses one commercial sale and one parent reconciliation`; `custom_payment uses one commercial sale and one parent reconciliation`; `reconciles batch reservations once and keeps the other table and parent aggregate intact`.
+- `useTableManagement.ecommerce.test.jsx` (7): `handles a returned split auth failure without exposing its code or retrying payment`; `blocks opening and confirming split bill before any operational effect`; `ensures one session for '<percentage> efectivo' when caja is closed`; `ensures one session for 'Free/local <percentage> fiado' when caja is closed`; `ensures one session for 'Pro/cloud <percentage> fiado' when caja is closed`; `ensures one session for 'split mixto efectivo/fiado' when caja is closed`; `does not ensure another session when caja is already open, and fiado stays non-cash`.
+- `useTableManagement.multiDevice.integration.test.jsx` (4): `routes remote split through Cloud and preserves the parent on a server conflict`; `confirma el split local con la sesión y estación frescas y sin duplicar al reintentar`; `persiste 'equal_payment' con pagos y caja atribuidos en Dexie`; `persiste 'custom_payment' con pagos y caja atribuidos en Dexie`.
 
-1. `handles a returned split auth failure without exposing its code or retrying payment`.
-2. `blocks opening and confirming split bill before any operational effect`.
-3. `ensures one session for '<percentage> efectivo' when caja is closed`.
-4. `ensures one session for 'Free/local <percentage> fiado' when caja is closed`.
-5. `ensures one session for 'Pro/cloud <percentage> fiado' when caja is closed`.
-6. `ensures one session for 'split mixto efectivo/fiado' when caja is closed`.
-7. `does not ensure another session when caja is already open, and fiado stays non-cash`.
 
-Targets multi dispositivo (4):
+Un artefacto anterior observó una sola falla candidate-only en `PublicStoreCheckout.test.jsx` durante recuperación BFCache. El target exacto se añadió a `scripts/ci/shared-terminal-public-store-targets.json` para repetirlo 50 veces por árbol, sin tocar comparadores, umbrales ni gates. En la corrida final, BASE aprobó 49/50 y el candidato 50/50; el archivo de prueba y el código relevante no difieren entre ambos árboles. El diferencial clasificó 0 regresiones candidate-only, 0 regresiones de tasa y 0 regresiones nuevas/modificadas. La observación fue una flake del test reproducida también en BASE, no un defecto atribuible al cambio.
 
-1. `routes remote split through Cloud and preserves the parent on a server conflict`.
-2. `confirma el split local con la sesión y estación frescas y sin duplicar al reintentar`.
-3. `persiste 'equal_payment' con pagos y caja atribuidos en Dexie`.
-4. `persiste 'custom_payment' con pagos y caja atribuidos en Dexie`.
+### PR127 — causa y controles conservados
 
-Se añadió además una prueba focal de autoridad indeterminada: el checkout queda bloqueado antes de resolver una ruta, no cae a Local y conserva la mesa e inventario sin escrituras. El diferencial CI contabiliza 26 firmas raw para los 25 targets estables porque una firma parametrizada se repite; no se relajan umbrales ni se omiten pruebas.
+El log de `49470291940` confirma `fetch-depth: 0` en los checkouts de candidato y BASE y ascendencia verificable; el fallo de aquella ejecución fue el exceso de los 25 targets sobre el límite de seguridad del comparador, no un error de infraestructura. `.github/workflows/pr127-global-comparison.yml` conserva `fetch-depth: 0` para candidato y BASE. Se preservaron el manifiesto, los comparadores, las aserciones, la verificación de ascendencia y los umbrales. La ejecución PR127 `49494252415` del HEAD `7f1e05d` terminó **PASS**.
 
-### PR127 — causa de la corrida y controles conservados
-
-El log de `49470291940` confirma que ambos pasos, `Checkout PR head` y `Checkout main base`, finalizaron correctamente con `fetch-depth: 0`; no hubo error de shallow clone ni de ascendencia. El artefacto `global-comparison.md` registra 45 fallas exactas compartidas, 26 firmas candidate-only, 25 targets candidate-only estables, 0 fallas baseline flakey y 0 identidades sin resolver. `Normalize and compare failures` falló porque los 25 targets excedieron el límite de seguridad del comparador (10). El gate se bloqueó por las regresiones de pruebas descritas arriba, no por infraestructura.
-
-`.github/workflows/pr127-global-comparison.yml` conserva `fetch-depth: 0` tanto para candidato como para BASE. No se cambiaron comparadores, verificaciones de ascendencia, manifiesto, aserciones, umbrales ni workflows.
-
-### Validaciones de integración
+### Validaciones
 
 | Comprobación | Resultado |
 | --- | --- |
-| Reproducción de los 25 targets CI | **PASS**; 25/25 identidades presentes y aprobadas en las tres suites; 61/61 pruebas focales, 0 fallos. |
-| Pruebas de integración de #680 afectadas por la nueva BASE | **PASS**; `ProductShareMenu`, `PublicProductCard` y `EcommercePortalSettings`, 64/64 pruebas. |
-| Autoridad Local, Cloud e indeterminada | **PASS**; mocks con scopes/licencias/capacidades explícitos; Cloud conserva el conflicto de versión y Local exige licencia Free válida, sesión/estación actuales. Rechazo indeterminado probado sin fallback ni escrituras. |
-| Evidencia previa POS-08 a POS-11 | Reutilizada: 307 pruebas aprobadas; su lógica productiva no cambió. |
-| Evidencia previa POS-12 | Reutilizada: 112 pruebas aprobadas; su lógica productiva no cambió. |
-| ESLint focal de los tres mocks POS y componentes/pruebas afectados por #680 | **PASS**; sin errores ni avisos. |
-| `git diff --check` | **PASS** antes y después del cierre documental. |
-| Build administrativo con variables sintéticas de CI | **PASS**; 3,731 módulos transformados. |
-| Postbuild | **PASS**; 28 assets de startup; 4 assets de bot y 27 dependencias estáticas verificadas. |
-| Build Store | **PASS**; 1,868 módulos transformados. |
-| Arquitectura PWA con builds requeridos | **PASS**; 2 suites, 26 pruebas; presupuesto, cierre offline, startup y ausencia de worker/manifest en Store. |
-| Precache de BASE efectiva `790126f` | 6,608,967 bytes; 30 JavaScript; mayor JavaScript 2,822,281 bytes; 38 URLs únicas. |
-| Precache combinado candidato | 6,649,242 bytes; +40,275 sobre BASE y 758 bajo el límite fijo de 6,650,000. Incluye 30 JavaScript (máximo 48), archivo mayor de 2,831,020 bytes (límite 3,145,728) y 38/38 recursos offline. No se aumentó el presupuesto ni se excluyeron recursos. |
-| PR127 Global Comparison tras correcciones de fixtures (`49481806837`, HEAD `edb71cda`) | **PASS**; comparación global y gate aprobados. ActorRuntime y los workflows habituales sobre HEAD `41e386e5` se esperan tras publicar la integración; no se repiten suites globales localmente. |
-| Migraciones, escrituras financieras productivas, funcionalidades de #677/#678, merge a main y deployment | **NOT RUN**; fuera del alcance y restringidos. |
+| Los 25 targets CI originales | **PASS**, 25/25 identidades; las tres suites afectadas, 61/61 pruebas. |
+| PR127 Global Comparison `49494252415` | **PASS** en `7f1e05d`; gate y diferencial válidos. |
+| Shared Terminal ActorRuntime `49494252478` | **PASS** en `7f1e05d`; `0` regresiones nuevas/modificadas. |
+| Suite global BASE, dos repeticiones | 10,713 aprobadas / 30 fallidas / 52 omitidas / 10,795 total, en ambas repeticiones. |
+| Suite global candidato, dos repeticiones | 10,765 aprobadas / 30 fallidas / 52 omitidas / 10,847 total, en ambas repeticiones. Los 30 fallos por repetición coinciden con BASE; el informe registra 38 fingerprints de fallos estables en el candidato que también aparecen en BASE, por lo que no son regresiones. |
+| Targets focalizados PublicStore/ecommerce/BFCache | 9 targets × 50 ejecuciones por árbol; candidato 450/450. Diferencial: 0 candidate-only semánticos y 0 regresiones de tasa. |
+| Evidencia POS-08 a POS-11 | Se reutilizan las 307 pruebas aprobadas; el código productivo cubierto no cambió. Las tres suites afectadas se ejecutaron focalizadas en esta intervención. |
+| Evidencia POS-12 | Se reutilizan las 112 pruebas aprobadas; su contrato y código cubiertos no cambiaron. |
+| Pruebas ecommerce afectadas por la nueva BASE #680 | **PASS**, 64/64 (`ProductShareMenu`, `PublicProductCard`, `EcommercePortalSettings`). |
+| ESLint focal | **PASS**, mocks POS y archivos ecommerce afectados, sin errores ni avisos. |
+| `git diff --check` | **PASS**. |
+| Build admin / postbuild | **PASS**, 3,731 módulos; 28 assets de startup; 4 assets de bot y 27 dependencias estáticas verificadas. |
+| Build Store | **PASS**, 1,868 módulos. |
+| Arquitectura PWA | **PASS**, 2 suites / 26 pruebas; cobertura offline y límites conservados. |
+| PR127, FREE Local, HOTFIX Dexie, Customer Messaging, Financial Checkout Recovery y PWA update | **PASS** en el HEAD evaluado; IDs: `49494252415`, `49494252428`, `49494252456`, `49494252484`, `49494252500` y `49494252453`. |
+| Migraciones, escrituras financieras productivas, cambios a #677/#678, merge a main y deployment | **NOT RUN**, fuera de alcance o expresamente restringidos. |
 
-El build emitió avisos de anotaciones de Rollup y patrones opcionales de Workbox sin coincidencia, también observables en el build de la BASE; no bloquearon build, postbuild ni arquitectura PWA. El precache queda a 785 bytes del máximo, por lo que una modificación de assets requerirá volver a medirlo; el resultado medido actual cumple el límite sin cambios de presupuesto.
+### Presupuesto PWA combinado
 
-### Cierre, CI y QA manual
+| Medición | Resultado |
+| --- | ---: |
+| BASE `790126f` | 6,608,967 bytes; 30 JavaScript; mayor JavaScript 2,822,281 bytes; 38 URLs. |
+| Candidato integrado | 6,649,242 bytes; aumento de 40,275 bytes; 758 bytes bajo el límite fijo de 6,650,000. |
+| Restricciones | 30 JavaScript (máximo 48); mayor archivo 2,831,020 bytes (máximo 3,145,728); 38/38 recursos offline. |
 
-- Estado del PR antes del push de este cierre: abierto, sin merge.
-- BASE efectiva final: `98f4f728b2959e496252194f86b343d845215f7d`.
-- HEAD remoto final, commit y checks de GitHub: se confirman en la verificación final de GitHub; el HEAD de código/pruebas anterior no recibe cambios funcionales posteriores.
-- Dictamen local: **PASS** en los 25 targets y validaciones focales; dictamen global pendiente del CI final del PR.
-- No hubo migraciones ni escrituras financieras productivas; no se creó PR y no se hizo merge/deployment.
+No se amplió el presupuesto ni se excluyeron recursos offline. La medición es del build candidato integrado con la nueva BASE.
 
-Escenarios acotados pendientes para Muse, con datos sintéticos: (1) split Cloud autorizado y conflicto de versión sin alterar la mesa; (2) split Free/Local con sesión y estación propias y sin duplicación; (3) autoridad indeterminada bloqueada sin fallback Local ni escrituras; (4) pedido ecommerce bloqueado antes de efectos de caja/venta.
+### Cierre
+
+El diferencial global y PR127 aprobaron en el HEAD de código `7f1e05df53d2037d506e0483aba9c40b2ede1232`. Esta actualización consolida la evidencia en este mismo PR #676; el HEAD documental y sus checks habituales se verifican antes de declarar el cierre remoto. El PR permanece sin merge ni deployment.
+
+Escenarios pendientes para Muse, con datos sintéticos: (1) split Cloud autorizado y conflicto de versión sin alterar mesa; (2) split Free/Local con sesión y estación propias y sin duplicación; (3) autoridad indeterminada bloqueada sin fallback Local ni escrituras; (4) pedido ecommerce bloqueado antes de efectos de caja/venta; (5) recuperación BFCache del checkout conserva el carrito.
 
 ## Cierre de POS-12 — registro de la fase anterior
 
