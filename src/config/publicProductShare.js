@@ -21,6 +21,40 @@ export function buildPublicSharedProductUrl(slug, productName, shareCode) {
 
 export { parsePublicProductShareAlias, slugifyPublicProductName };
 
+export function buildProductPromotionalMessage(product, url, { whatsapp = true } = {}) {
+  const name = String(product?.publicName || product?.name || 'Producto')
+    .replace(/[\p{Cc}\p{Cf}*~`_]/gu, ' ')
+    .replace(/\s+/gu, ' ').trim() || 'Producto';
+  const config = product?.configuration || product || {};
+  const configurable = ['requiresConfiguration', 'hasVariants', 'hasOptionGroups']
+    .some((key) => config[key] === true || product?.[key] === true);
+  const rawPrice = product?.price;
+  const price = (typeof rawPrice === 'number' || (typeof rawPrice === 'string' && rawPrice.trim() !== ''))
+    ? Number(rawPrice) : NaN;
+  let priceLabel = '';
+  if (!configurable && product?.pricingValid !== false && Number.isFinite(price) && price >= 0) {
+    try {
+      priceLabel = new Intl.NumberFormat('es-MX', {
+        style: 'currency', currency: product?.currency || 'MXN',
+        minimumFractionDigits: 2, maximumFractionDigits: 2,
+      }).format(price);
+    } catch {
+      // An unknown currency cannot be safely displayed as a public price.
+    }
+  }
+  const stock = product?.stock;
+  const outOfStock = ['status', 'exact'].includes(stock?.mode)
+    && (stock.status === 'out_of_stock'
+      || (stock.mode === 'exact' && stock.quantity != null && Number(stock.quantity) === 0));
+  const description = outOfStock
+    ? 'Conoce este producto y consulta su disponibilidad en nuestra tienda en línea.'
+    : configurable
+      ? 'Descubre las opciones disponibles en nuestra tienda en línea.'
+      : 'Conoce este producto y descubre más en nuestra tienda en línea.';
+  const heading = `${name}${priceLabel ? ` | ${priceLabel}` : ''}`;
+  return `🛍️ ${whatsapp ? `*${heading}*` : heading}\n\n${description}\n\n${url}`;
+}
+
 export function buildPublicProductStatusImageUrl(slug, shareCode, shareRevision) {
   const code = String(shareCode ?? '').trim();
   if (!PUBLIC_PRODUCT_SHARE_CODE_PATTERN.test(code)) {
