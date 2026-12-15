@@ -856,7 +856,9 @@
 .ecom-catalog-row-info > small { font-size: .78rem; color: var(--text-light); overflow-wrap: anywhere; }
 .ecom-catalog-row-statuses { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
 .ecom-catalog-row-info .ecom-admin-stock-warning { border-radius: 7px; margin-top: 3px; overflow-wrap: anywhere; }
-.ecom-catalog-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ecom-catalog-row-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.ecom-catalog-row-actions > .product-share-menu[open] { flex: 1 1 100%; width: 100%; }
+.ecom-catalog-row-actions > .product-share-menu > summary { min-height: 42px; font-size: .83rem; }
 .ecom-catalog-row-actions .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 42px; font-size: .83rem; padding: 8px 12px; }
 .ecom-catalog-row-detail { min-width: 0; border-top: 1px dashed var(--border-color); padding-top: 5px; font-size: .78rem; color: var(--text-light); }
 .ecom-catalog-row-detail summary { width: fit-content; min-height: 35px; padding: 8px 2px; font-size: .78rem; font-weight: 700; color: var(--primary-color); cursor: pointer; }
@@ -906,7 +908,9 @@
 }
 .ecom-catalog-editor-footer { position: sticky; bottom: -16px; z-index: 2; display: flex; justify-content: flex-end; align-items: center; gap: 9px; padding: 12px 0 max(12px, env(safe-area-inset-bottom)); margin-top: 8px; border-top: 1px solid var(--border-color); background: var(--card-background-color); }
 .ecom-catalog-editor-footer .btn { min-height: 44px; }
-.ecom-catalog-editor-share { display: grid; justify-items: start; gap: 5px; margin-right: auto; min-width: 0; }
+.ecom-catalog-editor-share { display: grid; justify-items: start; gap: 5px; margin-right: auto; min-width: 0; max-width: 100%; }
+.ecom-catalog-editor-footer { flex-wrap: wrap; }
+.ecom-catalog-editor-share:has(.product-share-menu[open]) { flex: 1 1 100%; }
 .ecom-catalog-editor-share small { color: var(--text-light); font-size: .76rem; }
 
 @media (min-width: 760px) {
@@ -918,7 +922,8 @@
   .ecom-catalog-heading .btn { width: 100%; justify-content: center; }
   .ecom-catalog-filters { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 3px; scrollbar-width: thin; }
   .ecom-catalog-filters button { flex: 0 0 auto; }
-  .ecom-catalog-row-actions .btn { flex: 1 1 0; min-width: 0; }
+  .ecom-catalog-row-actions .btn,
+  .ecom-catalog-row-actions > .product-share-menu { flex: 1 1 auto; min-width: 0; }
   .ecom-catalog-editor-backdrop { padding: 0; display: flex; align-items: stretch; }
   .ecom-catalog-editor { width: 100%; height: 100dvh; max-height: 100dvh; border-radius: 0; border: 0; }
   .ecom-catalog-editor > form { grid-template-columns: minmax(0, 1fr); padding: 12px 16px; }

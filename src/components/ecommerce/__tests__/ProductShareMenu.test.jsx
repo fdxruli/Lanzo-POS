@@ -45,6 +45,7 @@ describe('ProductShareMenu', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Copiar enlace' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(PRODUCT_URL));
+    expect(container.querySelector('details')).not.toHaveAttribute('open');
   });
 
   it('uses the native share sheet when the browser supports it', async () => {
@@ -58,6 +59,21 @@ describe('ProductShareMenu', () => {
       title: 'Taza de barro',
       url: PRODUCT_URL,
     })));
+  });
+
+  it('keeps the sharing actions in the disclosure and closes it with Escape', () => {
+    const { container } = render(<ProductShareMenu product={product} slug="mi-negocio" enabled />);
+    const menu = container.querySelector('details');
+    const trigger = container.querySelector('summary');
+    expect(trigger).toHaveClass('ui-button--secondary');
+    expect(menu).not.toHaveAttribute('open');
+    fireEvent.click(trigger);
+    expect(menu).toHaveAttribute('open');
+    const copy = screen.getByRole('button', { name: 'Copiar enlace' });
+    expect(menu).toContainElement(copy);
+    fireEvent.keyDown(copy, { key: 'Escape' });
+    expect(menu).not.toHaveAttribute('open');
+    expect(trigger).toHaveFocus();
   });
 
   it('does not expose a link when sharing is disabled or the saved product is unpublished', () => {
