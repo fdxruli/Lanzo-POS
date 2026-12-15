@@ -471,6 +471,105 @@ describe('cashLocalRepository shared-terminal financial ownership', () => {
     expect(await db.table(STORES.MOVIMIENTOS_CAJA).get(movement.id)).toBeTruthy();
   });
 
+  it('applies the missing movement while preserving a newer Cloud session version', async () => {
+    const actor = grantCashActor();
+    const session = (version, openingAmount) => ({
+      id: 'cash-reconcile-session', status: 'open', actor_key: actor.actorKey,
+      cash_station_id: stationA, server_version: version, opening_amount: String(openingAmount)
+    });
+    const movement = {
+      id: 'cash-reconcile-movement', cash_session_id: 'cash-reconcile-session',
+      type: 'cash_in', amount: '25', actor_key: actor.actorKey,
+      cash_station_id: stationA, server_version: 5
+    };
+    await cashLocalRepository.applyCloudCashSession(session(6, 600));
+
+    const projection = await cashLocalRepository.applyCloudCashFinancialProjection(
+      { cashSession: session(5, 500), movement },
+      { actorHandle: actor }
+    );
+
+    expect(projection).toMatchObject({
+      cashSession: { id: session(6, 600).id, monto_inicial: '600', serverVersion: 6 },
+      movement: { id: movement.id, monto: '25', serverVersion: 5 },
+      staleProjection: true,
+      reconciledByRecord: true
+    });
+    expect(await db.table(STORES.CAJAS).get(session(6, 600).id)).toMatchObject({ monto_inicial: '600', serverVersion: 6 });
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).get(movement.id)).toMatchObject({ serverVersion: 5 });
+  });
+
+  it('applies the missing session while preserving a newer Cloud movement, and replay stays idempotent', async () => {
+    const actor = grantCashActor();
+    const cloudSession = {
+      id: 'cash-reconcile-reverse-session', status: 'open', actor_key: actor.actorKey,
+      cash_station_id: stationA, server_version: 5, opening_amount: '100'
+    };
+    const cloudMovement = {
+      id: 'cash-reconcile-reverse-movement', cash_session_id: cloudSession.id,
+      type: 'cash_in', amount: '40', actor_key: actor.actorKey,
+      cash_station_id: stationA, server_version: 6
+    };
+    await cashLocalRepository.applyCloudCashMovement(cloudMovement);
+
+    const first = await cashLocalRepository.applyCloudCashFinancialProjection(
+      { cashSession: cloudSession, movement: { ...cloudMovement, server_version: 5 } },
+      { actorHandle: actor }
+    );
+    const sessionAfterFirst = await db.table(STORES.CAJAS).get(cloudSession.id);
+    const movementAfterFirst = await db.table(STORES.MOVIMIENTOS_CAJA).get(cloudMovement.id);
+    const replay = await cashLocalRepository.applyCloudCashFinancialProjection(
+      { cashSession: cloudSession, movement: { ...cloudMovement, server_version: 5 } },
+      { actorHandle: actor }
+    );
+
+    expect(first).toMatchObject({
+      cashSession: { id: cloudSession.id, serverVersion: 5 },
+      movement: { id: cloudMovement.id, serverVersion: 6 },
+      staleProjection: true,
+      reconciledByRecord: true
+    });
+    expect(replay.cashSession).toEqual(sessionAfterFirst);
+    expect(replay.movement).toEqual(movementAfterFirst);
+    expect(replay.cashSession.serverVersion).toBe(5);
+    expect(replay.movement.serverVersion).toBe(6);
+  });
+
+  it('does not overwrite a protected Local row or a Cloud row from another identity', async () => {
+    const actor = grantCashActor();
+    const cloudSession = {
+      id: 'cash-reconcile-protected', status: 'open', actor_key: actor.actorKey,
+      cash_station_id: stationA, server_version: 5, opening_amount: '100'
+    };
+    const movement = {
+      id: 'cash-reconcile-protected-movement', cash_session_id: cloudSession.id,
+      type: 'cash_in', amount: '40', actor_key: actor.actorKey,
+      cash_station_id: stationA, server_version: 5
+    };
+    await db.table(STORES.CAJAS).put({
+      id: cloudSession.id, estado: 'abierta', monto_inicial: '700',
+      actorKey: actor.actorKey, cashStationId: stationA, syncStatus: 'pending', cloudCash: false
+    });
+    const protectedProjection = await cashLocalRepository.applyCloudCashFinancialProjection(
+      { cashSession: cloudSession, movement },
+      { actorHandle: actor }
+    );
+    expect(protectedProjection).toMatchObject({ protectedLocalProjection: true, cashSession: null, movement: null });
+    expect(await db.table(STORES.CAJAS).get(cloudSession.id)).toMatchObject({ monto_inicial: '700', syncStatus: 'pending' });
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).get(movement.id)).toBeUndefined();
+
+    await db.table(STORES.CAJAS).delete(cloudSession.id);
+    await cashLocalRepository.applyCloudCashSession({
+      ...cloudSession, actor_key: 'admin:another-actor', server_version: 6
+    });
+    await expect(cashLocalRepository.applyCloudCashFinancialProjection(
+      { cashSession: cloudSession, movement },
+      { actorHandle: actor }
+    )).rejects.toMatchObject({ code: 'CASH_CLOUD_PROJECTION_IDENTITY_MISMATCH' });
+    expect(await db.table(STORES.CAJAS).get(cloudSession.id)).toMatchObject({ actorKey: 'admin:another-actor', serverVersion: 6 });
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).get(movement.id)).toBeUndefined();
+  });
+
   it('rolls back both cloud projection rows if the captured actor becomes stale mid-transaction', async () => {
     const callCount = { current: 0 };
     const actorHandle = {

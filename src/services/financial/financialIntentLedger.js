@@ -1409,6 +1409,7 @@ const executeNewFinancialIntentInternal = async (options, cloudCheckout = false)
         cloudAuthority,
         resolveAmbiguousReceipt: true,
         project: options?.project,
+        beforeFinancialDispatch: options?.beforeFinancialDispatch,
         timeouts: options?.timeouts,
         executionScope: options?.executionScope
       }))
@@ -1575,6 +1576,7 @@ const executeDurableFinancialIntentForRecovery = async ({
   cloudAuthority = null,
   resolveAmbiguousReceipt = false,
   project = null,
+  beforeFinancialDispatch = null,
   timeouts = null,
   executionScope = null
 }) => {
@@ -1660,7 +1662,8 @@ const executeDurableFinancialIntentForRecovery = async ({
             expectedCustomerId: payment.customer_id,
             expectedIdempotencyKey: durableIntent.idempotencyKey,
             actorHandle: handle,
-            beforeFinancialDispatch: () => {
+            beforeFinancialDispatch: async () => {
+              await beforeFinancialDispatch?.({ intent: durableIntent });
               handle.assertCurrent('customer_payments');
               sent = true;
             }
@@ -1671,7 +1674,11 @@ const executeDurableFinancialIntentForRecovery = async ({
             client: supabaseClient, authArgs: auth,
             orderId: cloudAuthority.remoteOrderId, generation: cloudAuthority.generation,
             intent: durableIntent, actorHandle: handle,
-            beforeFinancialDispatch: () => { handle.assertCurrent('pos'); sent = true; },
+            beforeFinancialDispatch: async () => {
+              await beforeFinancialDispatch?.({ intent: durableIntent });
+              handle.assertCurrent('pos');
+              sent = true;
+            },
             onValidatedFinancialResponse: response => { if (response?.success === true) validatedResponse = response; }
           });
         }
@@ -1689,11 +1696,15 @@ const executeDurableFinancialIntentForRecovery = async ({
           expectedIdempotencyKey: durableIntent.idempotencyKey,
           expectedRequestHash: durableIntent.requestHash,
           actorHandle: handle,
-          ...(checkoutSale ? {
-            beforeFinancialDispatch: () => { handle.assertCurrent('pos'); sent = true; },
-            onValidatedFinancialResponse: response => { if (response?.success === true) validatedResponse = response; }
-          } : layawayPayment || creditRefund ? {
-            beforeFinancialDispatch: () => { handle.assertCurrent(creditRefund ? 'refunds' : null); sent = true; }
+          ...((checkoutSale || layawayPayment || creditRefund || beforeFinancialDispatch) ? {
+            beforeFinancialDispatch: async () => {
+              await beforeFinancialDispatch?.({ intent: durableIntent });
+              handle.assertCurrent(checkoutSale ? 'pos' : creditRefund ? 'refunds' : null);
+              sent = true;
+            },
+            ...(checkoutSale ? {
+              onValidatedFinancialResponse: response => { if (response?.success === true) validatedResponse = response; }
+            } : {})
           } : {})
         });
       },

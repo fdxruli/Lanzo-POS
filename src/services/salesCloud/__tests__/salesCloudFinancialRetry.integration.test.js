@@ -175,11 +175,30 @@ vi.mock('../../sync/posSyncClient', () => ({
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
-  useAppStore: { getState: () => ({ licenseDetails: { license_key: 'fixture-license' }, enableMultipleOrders: !runtime.recoveryScenario }) }
+  useAppStore: { getState: () => ({
+    licenseDetails: {
+      license_key: 'fixture-license',
+      valid: true,
+      plan_code: 'pro_monthly',
+      features: {
+        cloud_pos_sync: true,
+        cloud_sales_sync_base: true,
+        cloud_cash_sync: true,
+        cloud_sales_cashier: true,
+        cloud_customer_credit_sync: true,
+        cloud_sales_credit: true,
+        cloud_products_sync: true,
+        cloud_sales_inventory: true
+      }
+    },
+    appStatus: 'ready',
+    enableMultipleOrders: !runtime.recoveryScenario
+  }) }
 }));
 
 vi.mock('../../sync/syncConstants', () => ({
   getLicenseKeyFromDetails: vi.fn((details) => details?.license_key || null),
+  getPlanFeaturesFromLicenseDetails: vi.fn((details) => details?.features || {}),
   isCloudSalesCashierEnabled: vi.fn(() => true),
   isCloudSalesCreditEnabled: vi.fn(() => true),
   isCloudSalesInventoryEnabled: vi.fn(() => false),
@@ -251,7 +270,14 @@ vi.mock('../../sync/syncConstants', () => ({
 vi.mock('../../products/productSyncHandler', () => ({ pullCatalogChanges: vi.fn() }));
 vi.mock('../../cash/cashRepository', () => ({
   cashRepository: { getCurrentCashSession: async () => ({
-    success: true, cashSession: { id: 'session-a', estado: 'abierta' }
+    success: true,
+    cashStationId: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
+    cashSession: {
+      id: 'session-a',
+      estado: 'abierta',
+      actor_key: 'admin:actor-a',
+      cash_station_id: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000'
+    }
   }) }
 }));
 vi.mock('../../ecommerce/ecommerceOrderService', () => ({ releaseEcommerceOrderPosDraft: vi.fn() }));
@@ -513,6 +539,8 @@ describe('active-order cloud retry transport', () => {
     const request = {
       parentOrderId: 'parent-A', parentExpectedVersion: '2026-09-29T10:00:00.000Z',
       splitGroupId: 'split-projection-repair', splitIntent: 'equal_payment', total: '300',
+      cashSessionId: 'session-a',
+      cashStationId: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
       childDefinitions: [{ label: 'Cuenta', sale: { id: 'child-A', status: 'closed', total: '300' },
         processedItems: items, paymentData: { paymentMethod: 'mixed', amountPaid: '300',
           payments: [{ method: 'cash', amount: '150' }, { method: 'card', amount: '150' }],

@@ -13,6 +13,13 @@ vi.mock('../../salesCloud/salesCloudShadowService', () => ({
 
 vi.mock('../../salesCloud/salesCloudCashierService', () => ({
   salesCloudCashierService: {
+    captureCashierAuthoritySnapshot: vi.fn(({ authority } = {}) => authority || { dataAuthority: 'local' }),
+    assertCashierAuthoritySnapshotCurrent: vi.fn(() => true),
+    resolveCloudSplitTableSaleRoute: vi.fn(async ({ authoritySnapshot } = {}) => ({
+      allowed: Boolean(authoritySnapshot?.dataAuthority === 'local' || authoritySnapshot?.dataAuthority === 'cloud'),
+      route: authoritySnapshot?.dataAuthority || 'unavailable',
+      authority: authoritySnapshot?.dataAuthority || 'unavailable'
+    })),
     processCloudSplitTableSale: vi.fn(async () => ({ success: true, childSales: [] }))
   }
 }));
@@ -115,6 +122,9 @@ const makeParams = (parentSale = buildParentSale(), overrides = {}) => ({
   features: { hasKDS: false },
   companyName: 'Mi negocio',
   licenseDetails: { license_key: 'test-license' },
+  authoritySnapshot: overrides.authoritySnapshot || {
+    dataAuthority: overrides.cloudSpecialFlows === true ? 'cloud' : 'local'
+  },
   ...overrides
 });
 

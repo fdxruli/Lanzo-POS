@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   recoveryTrace: [],
   cloudCashierEnabled: true,
   licenseDetails: null,
-  actorHandle: { assertCurrent: vi.fn() },
+  actorHandle: { actorKey: 'admin:actor-a', assertCurrent: vi.fn() },
   lookupRestaurant: vi.fn()
 }));
 vi.mock('../../restaurant/restaurantOrdersRepository', () => ({ restaurantOrdersRepository: {
@@ -124,7 +124,13 @@ vi.mock('../../cash/cashRepository', () => ({
   cashRepository: {
     getCurrentCashSession: vi.fn(async () => ({
       success: true,
-      cashSession: { id: 'cash-session-1', estado: 'abierta' }
+      cashStationId: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
+      cashSession: {
+        id: 'cash-session-1',
+        estado: 'abierta',
+        actor_key: 'admin:actor-a',
+        cash_station_id: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000'
+      }
     }))
   }
 }));
@@ -318,6 +324,8 @@ describe('salesCloudCashierService ecommerce idempotency', () => {
       parentOrderId: 'parent-1',
       parentExpectedVersion: exactVersion,
       splitGroupId: 'split-1',
+      cashSessionId: 'cash-session-1',
+      cashStationId: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
       childDefinitions,
       total: '60'
     });
@@ -345,6 +353,8 @@ describe('salesCloudCashierService ecommerce idempotency', () => {
       parentOrderId: 'parent-1',
       parentExpectedVersion: '2026-09-28T16:05:05.123456Z',
       splitGroupId: 'split-1',
+      cashSessionId: 'cash-session-1',
+      cashStationId: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
       childDefinitions,
       total: '60'
     })).rejects.toThrow('La mesa recibió cambios desde que la abriste. Actualízala y vuelve a intentar el cobro.');

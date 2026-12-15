@@ -53,6 +53,13 @@ const getCloudRecordStationId = (value) => [
   value?.cashStation?.id
 ].find((candidate) => isCanonicalCashStation(candidate)) || null;
 
+const getCashServerVersion = (value, field) => {
+  const raw = value?.[field];
+  if (raw === null || raw === undefined || raw === '') return 0;
+  const version = Number(raw);
+  return Number.isSafeInteger(version) && version >= 0 ? version : null;
+};
+
 const isCompleteCloudCashSession = (value) => Boolean(
   isRecord(value)
   && hasCloudValue(value.id)
@@ -739,28 +746,82 @@ export const cashLocalRepository = {
         return { cashSession: null, movement: null, protectedLocalProjection: true };
       }
 
-      const sessionVersionIsNewer = existingSession?.cloudCash === true
-        && Number(existingSession.serverVersion || 0) > Number(cashSession.server_version || 0);
-      const movementVersionIsNewer = existingMovement?.cloudCash === true
-        && Number(existingMovement.serverVersion || 0) > Number(movement.server_version || 0);
-      if (sessionVersionIsNewer || movementVersionIsNewer) {
-        return {
-          cashSession: sessionVersionIsNewer ? existingSession : null,
-          movement: movementVersionIsNewer ? existingMovement : null,
-          staleProjection: true
-        };
+      const assertExistingCloudIdentity = (existing, cloudRecord, kind) => {
+        if (!existing || existing.cloudCash !== true) return;
+
+        const existingActorKey = getCloudRecordActorKey(existing);
+        const existingStationId = getCloudRecordStationId(existing);
+        const existingSessionId = kind === 'movement'
+          ? (existing.cash_session_id || existing.cashSessionId || existing.caja_id || null)
+          : existing.id;
+        const incomingSessionId = kind === 'movement'
+          ? (cloudRecord.cash_session_id || cloudRecord.cashSessionId || null)
+          : cloudRecord.id;
+        if (String(existing.id) !== String(cloudRecord.id)
+          || String(existingSessionId) !== String(incomingSessionId)
+          || existingActorKey !== getCloudRecordActorKey(cloudRecord)
+          || !areCashStationsEquivalent(existingStationId, getCloudRecordStationId(cloudRecord))) {
+          throw createCashError(
+            'CASH_CLOUD_PROJECTION_IDENTITY_MISMATCH',
+            `La ${kind === 'session' ? 'sesión' : 'movimiento'} local de Cloud no coincide con el recibo confirmado.`,
+            { projectionKind: kind, recordId: cloudRecord.id }
+          );
+        }
+      };
+
+      assertExistingCloudIdentity(existingSession, cashSession, 'session');
+      assertExistingCloudIdentity(existingMovement, movement, 'movement');
+
+      const incomingSessionVersion = getCashServerVersion(cashSession, 'server_version');
+      const incomingMovementVersion = getCashServerVersion(movement, 'server_version');
+      const existingSessionVersion = existingSession?.cloudCash === true
+        ? getCashServerVersion(existingSession, 'serverVersion')
+        : null;
+      const existingMovementVersion = existingMovement?.cloudCash === true
+        ? getCashServerVersion(existingMovement, 'serverVersion')
+        : null;
+      if (incomingSessionVersion === null || incomingMovementVersion === null
+        || (existingSession?.cloudCash === true && existingSessionVersion === null)
+        || (existingMovement?.cloudCash === true && existingMovementVersion === null)) {
+        throw createCashError(
+          'CASH_CLOUD_PROJECTION_VERSION_INVALID',
+          'La proyección confirmada contiene una versión financiera no válida.'
+        );
       }
 
-      const localSession = cloudCashSessionToLocal(cashSession, existingSession);
-      const localMovement = cloudCashMovementToLocal(movement, existingMovement);
+      // Reconcile each Cloud row independently. An already projected later
+      // version remains authoritative for that identity, while its sibling
+      // row can still be applied from this confirmed receipt.
+      const preserveSession = existingSession?.cloudCash === true
+        && existingSessionVersion >= incomingSessionVersion;
+      const preserveMovement = existingMovement?.cloudCash === true
+        && existingMovementVersion >= incomingMovementVersion;
+      const localSession = preserveSession
+        ? existingSession
+        : cloudCashSessionToLocal(cashSession, existingSession);
+      const localMovement = preserveMovement
+        ? existingMovement
+        : cloudCashMovementToLocal(movement, existingMovement);
       if (!localSession || !localMovement) return { cashSession: null, movement: null };
 
+      if (!preserveSession) {
+        actorHandle?.assertCurrent?.();
+        await db.table(STORES.CAJAS).put(localSession);
+      }
+      if (!preserveMovement) {
+        actorHandle?.assertCurrent?.();
+        await db.table(STORES.MOVIMIENTOS_CAJA).put(localMovement);
+      }
       actorHandle?.assertCurrent?.();
-      await db.table(STORES.CAJAS).put(localSession);
-      actorHandle?.assertCurrent?.();
-      await db.table(STORES.MOVIMIENTOS_CAJA).put(localMovement);
-      actorHandle?.assertCurrent?.();
-      return { cashSession: localSession, movement: localMovement };
+      return {
+        cashSession: localSession,
+        movement: localMovement,
+        ...(preserveSession || preserveMovement ? {
+          staleProjection: (preserveSession && existingSessionVersion > incomingSessionVersion)
+            || (preserveMovement && existingMovementVersion > incomingMovementVersion),
+          reconciledByRecord: true
+        } : {})
+      };
     });
   },
 

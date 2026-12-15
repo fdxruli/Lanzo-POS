@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runtime = vi.hoisted(() => ({
   mode: {
+    authority: 'cloud',
     cloudEnabled: true,
     online: true,
     licenseKey: 'license-test',
@@ -19,6 +20,8 @@ const runtime = vi.hoisted(() => ({
     generation: 1,
     assertCurrent: vi.fn()
   },
+  currentCashSession: vi.fn(),
+  stationState: vi.fn(),
   openCashSession: vi.fn(),
   applyCloudCashSession: vi.fn(),
   pullIncremental: vi.fn(() => Promise.resolve()),
@@ -48,7 +51,11 @@ vi.mock('../sync/posSyncOrchestrator', () => ({
   posSyncOrchestrator: { pullIncremental: (...args) => runtime.pullIncremental(...args) }
 }));
 vi.mock('./cashCloudRepository', () => ({
-  cashCloudRepository: { openCashSession: (...args) => runtime.openCashSession(...args) }
+  cashCloudRepository: {
+    getCurrentCashSession: (...args) => runtime.currentCashSession(...args),
+    getCashStationState: (...args) => runtime.stationState(...args),
+    openCashSession: (...args) => runtime.openCashSession(...args)
+  }
 }));
 vi.mock('./cashLocalRepository', () => ({
   cashLocalRepository: {
@@ -64,8 +71,8 @@ vi.mock('./cashStation', () => ({
   getCashStationIdentity: () => runtime.station,
   isCanonicalCashStation: (value) => isCanonicalStation(value),
   areCashStationsEquivalent: (left, right) => Boolean(
-    isCanonicalStation(left)
-    && isCanonicalStation(right)
+    (isCanonicalStation(left) || String(left || '').startsWith('local:device:'))
+    && (isCanonicalStation(right) || String(right || '').startsWith('local:device:'))
     && normalizeStation(left) === normalizeStation(right)
   ),
   persistCashStationBinding: (...args) => runtime.persistBinding(...args),
@@ -83,6 +90,7 @@ vi.mock('./cashStation', () => ({
 }));
 vi.mock('./cashFinancialGate', () => ({
   CASH_FINANCIAL_CODES: {
+    AUTHORITY_UNAVAILABLE: 'CASH_AUTHORITY_UNAVAILABLE',
     HANDOFF_REQUIRED: 'CASH_HANDOFF_REQUIRED',
     HANDOFF_REQUIRES_ONLINE: 'CASH_HANDOFF_REQUIRES_ONLINE',
     STATION_UNRESOLVED: 'CASH_STATION_UNRESOLVED',
@@ -141,6 +149,8 @@ beforeEach(() => {
     deviceId: null,
     identityState: 'legacy_unresolved'
   };
+  runtime.mode.authority = 'cloud';
+  runtime.mode.cloudEnabled = true;
   runtime.mode.actor = { actorKey: 'admin:shared', isStaff: false, deviceRole: 'admin' };
   runtime.openCashSession.mockResolvedValue({
     success: true,
@@ -152,6 +162,23 @@ beforeEach(() => {
       cash_station_id: STATION_A
     }
   });
+  runtime.currentCashSession.mockResolvedValue({
+    success: true,
+    cash_station_id: STATION_A,
+    cash_session: null
+  });
+  runtime.stationState.mockResolvedValue({
+    success: true,
+    cash_station: { id: STATION_A, device_id: DEVICE_UUID_A }
+  });
+  runtime.persistBinding.mockImplementation((binding) => {
+    runtime.station = {
+      ...runtime.station,
+      cashStationId: binding.cashStationId,
+      deviceId: binding.deviceId || runtime.station.deviceId,
+      identityState: 'canonical'
+    };
+  });
   runtime.applyCloudCashSession.mockImplementation(async (session) => ({
     ...session,
     cashStationId: session.cash_station_id
@@ -162,6 +189,66 @@ beforeEach(() => {
 });
 
 describe('cashRepository cloud station alignment', () => {
+  it('rejects Cloud station C1 to C2 changes even when the local device key is unchanged', async () => {
+    const capturedStation = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: STATION_A, deviceId: DEVICE_UUID_A, identityState: 'canonical'
+    };
+    runtime.station = { ...capturedStation, cashStationId: STATION_B, deviceId: DEVICE_UUID_A };
+
+    await expect(cashRepositoryInternals.assertCashStationCurrent({
+      mode: runtime.mode, station: capturedStation, actorHandle: runtime.actorContext,
+      authoritativeCashStationId: STATION_A
+    })).rejects.toMatchObject({ code: 'CASH_STATION_CONTEXT_STALE' });
+  });
+
+  it('rejects a Local station change and an authority switch during a captured write', async () => {
+    runtime.mode.authority = 'local';
+    runtime.mode.cloudEnabled = false;
+    const capturedMode = { ...runtime.mode };
+    const capturedStation = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: null, deviceId: DEVICE_UUID_A, identityState: 'local'
+    };
+    runtime.station = { ...capturedStation, localStationKey: 'local:device:fp-browser-b' };
+    await expect(cashRepositoryInternals.assertCashStationCurrent({
+      mode: capturedMode, station: capturedStation, actorHandle: runtime.actorContext
+    })).rejects.toMatchObject({ code: 'CASH_STATION_CONTEXT_STALE' });
+
+    runtime.station = capturedStation;
+    runtime.mode.authority = 'cloud';
+    runtime.mode.cloudEnabled = true;
+    await expect(cashRepositoryInternals.assertCashStationCurrent({
+      mode: capturedMode, station: capturedStation, actorHandle: runtime.actorContext
+    })).rejects.toMatchObject({ code: 'CASH_AUTHORITY_CONTEXT_STALE' });
+  });
+
+  it('pins a single canonical Cloud identity for an initially unresolved open and rejects later station drift', async () => {
+    const capturedStation = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: null, deviceId: null, identityState: 'legacy_unresolved'
+    };
+    runtime.station = { ...capturedStation, cashStationId: STATION_A, deviceId: DEVICE_UUID_A };
+
+    await expect(cashRepositoryInternals.assertCashStationCurrent({
+      mode: runtime.mode, station: capturedStation, actorHandle: runtime.actorContext,
+      authoritativeCashStationId: STATION_A, allowInitialCloudResolution: true
+    })).resolves.toMatchObject({ currentStation: expect.objectContaining({ cashStationId: STATION_A }) });
+
+    runtime.station = { ...runtime.station, cashStationId: STATION_B, deviceId: DEVICE_UUID_A };
+    await expect(cashRepositoryInternals.assertCashStationCurrent({
+      mode: runtime.mode, station: capturedStation, actorHandle: runtime.actorContext,
+      authoritativeCashStationId: STATION_A, allowInitialCloudResolution: true
+    })).rejects.toMatchObject({ code: 'CASH_STATION_CONTEXT_STALE' });
+  });
+
+  it('blocks Cloud writes when no canonical server identity can be proven', async () => {
+    const station = { ...runtime.station };
+    await expect(cashRepositoryInternals.assertCashStationCurrent({
+      mode: runtime.mode, station, actorHandle: runtime.actorContext
+    })).rejects.toMatchObject({ code: 'CASH_STATION_UNRESOLVED' });
+  });
+
   it('accepts the canonical station returned for the authenticated fingerprint', async () => {
     const result = await cashRepository.openCashSession({ montoInicial: '100' });
 
@@ -204,7 +291,7 @@ describe('cashRepository cloud station alignment', () => {
 
     await expect(cashRepository.openCashSession({ montoInicial: '100' }))
       .rejects.toMatchObject({ code: 'CASH_SESSION_STATION_MISMATCH' });
-    expect(runtime.persistBinding).not.toHaveBeenCalled();
+    expect(runtime.persistBinding).not.toHaveBeenCalledWith(expect.objectContaining({ cashStationId: STATION_B }));
     expect(runtime.applyCloudCashSession).not.toHaveBeenCalled();
   });
 
@@ -280,6 +367,12 @@ describe('cashRepository cloud station alignment', () => {
   });
 
   it('does not infer station B from the browser fingerprint when the server returns B', async () => {
+    runtime.currentCashSession.mockResolvedValue({
+      success: true, cash_station_id: STATION_B, cash_session: null
+    });
+    runtime.stationState.mockResolvedValue({
+      success: true, cash_station: { id: STATION_B, device_id: DEVICE_UUID_B }
+    });
     runtime.openCashSession.mockResolvedValue({
       success: true,
       cash_station: { id: STATION_B, device_id: DEVICE_UUID_B },

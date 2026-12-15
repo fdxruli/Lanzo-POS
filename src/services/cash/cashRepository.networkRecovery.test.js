@@ -29,7 +29,8 @@ const runtime = vi.hoisted(() => ({
   projection: vi.fn(),
   history: vi.fn(),
   snapshot: vi.fn(),
-  negotiateSnapshotProtocol: vi.fn()
+  negotiateSnapshotProtocol: vi.fn(),
+  adoptLegacy: vi.fn()
 }));
 
 vi.mock('../Logger', () => ({ default: { error: vi.fn(), warn: vi.fn() } }));
@@ -46,7 +47,8 @@ vi.mock('./cashCloudRepository', () => ({
     getCurrentCashSession: (...args) => runtime.current(...args),
     getCashStationState: (...args) => runtime.stationState(...args),
     pullCashSnapshot: runtime.snapshot,
-    negotiateSnapshotProtocol: runtime.negotiateSnapshotProtocol
+    negotiateSnapshotProtocol: runtime.negotiateSnapshotProtocol,
+    adoptLegacyCashSession: (...args) => runtime.adoptLegacy(...args)
   }
 }));
 vi.mock('./cashLocalRepository', () => ({
@@ -120,6 +122,7 @@ beforeEach(() => {
   runtime.mode.actor = { actorKey: 'admin:one', isStaff: false, staffUserId: null };
   runtime.snapshot.mockReset();
   runtime.negotiateSnapshotProtocol.mockReset().mockResolvedValue({ supported: true });
+  runtime.adoptLegacy.mockReset();
   runtime.mode.readOnly = false;
   runtime.mode.stateKnown = false;
   runtime.mode.networkUnavailable = false;
@@ -171,6 +174,47 @@ describe('cashRepository network recovery', () => {
 
     expect(runtime.current).not.toHaveBeenCalled();
     expect(runtime.localState).not.toHaveBeenCalled();
+  });
+
+  it('preserves a confirmed legacy adoption receipt when authority changes before local projection', async () => {
+    runtime.station = {
+      deviceFingerprint: 'fp-browser-a', localStationKey: 'local:device:fp-browser-a',
+      cashStationId: STATION_A, deviceId: DEVICE_UUID_A, identityState: 'canonical'
+    };
+    runtime.stationState.mockResolvedValue({
+      success: true, cash_station: { id: STATION_A, device_id: DEVICE_UUID_A }
+    });
+    const confirmedResponse = {
+      success: true,
+      cash_station: { id: STATION_A, device_id: DEVICE_UUID_A },
+      cash_session: {
+        id: 'legacy-cash-confirmed', status: 'open', actor_key: 'admin:one',
+        cash_station_id: STATION_A, server_version: 7, opening_amount: '100'
+      }
+    };
+    runtime.adoptLegacy.mockImplementation(async ({ beforeFinancialDispatch }) => {
+      await beforeFinancialDispatch();
+      runtime.mode = { ...runtime.mode, authority: 'local', cloudEnabled: false };
+      return confirmedResponse;
+    });
+
+    const result = await cashRepository.adoptLegacyCashSession({
+      cashSessionId: 'legacy-cash-confirmed', expectedVersion: 6
+    });
+
+    expect(result).toMatchObject({
+      success: false, code: 'CASH_AUTHORITY_CONTEXT_STALE', operationSent: true,
+      remoteOutcome: 'confirmed', projectionPending: true,
+      cashSessionId: 'legacy-cash-confirmed', expectedVersion: 6,
+      idempotencyKey: 'idempotency-key', response: confirmedResponse
+    });
+    expect(runtime.adoptLegacy).toHaveBeenCalledOnce();
+    expect(runtime.adoptLegacy.mock.calls[0][0]).toMatchObject({
+      cashSessionId: 'legacy-cash-confirmed', expectedVersion: 6,
+      actorHandle: expect.objectContaining({ assertCurrent: expect.any(Function) }),
+      beforeFinancialDispatch: expect.any(Function)
+    });
+    expect(cashLocalRepository.applyCloudCashSession).not.toHaveBeenCalled();
   });
 
   it('reads 501 closed Cloud sessions for Admin without applying local projections', async () => {
