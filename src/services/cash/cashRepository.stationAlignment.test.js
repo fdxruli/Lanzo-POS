@@ -59,7 +59,9 @@ vi.mock('./cashCloudRepository', () => ({
 }));
 vi.mock('./cashLocalRepository', () => ({
   cashLocalRepository: {
-    applyCloudCashSession: (...args) => runtime.applyCloudCashSession(...args)
+    applyCloudCashSession: (...args) => runtime.applyCloudCashSession(...args),
+    loadProjection: vi.fn(async () => ({ movements: [], totals: { ventasContado: '0', abonosFiado: '0' } })),
+    getHistory: vi.fn(async () => [])
   }
 }));
 vi.mock('./cashStation', () => ({
@@ -117,6 +119,9 @@ vi.mock('./cashFinancialGate', () => ({
 vi.mock('./cashActor', () => ({
   CASH_CLOUD_OFFLINE_MESSAGE: 'Caja cloud sin conexión.',
   getCashMode: () => runtime.mode
+}));
+vi.mock('../auth/actorRuntimeController', () => ({
+  actorRuntimeController: { getState: () => ({ generation: runtime.actorContext.generation }) }
 }));
 vi.mock('./cashPermissions', () => ({
   assertCanUseCashRegister: vi.fn(),
@@ -240,6 +245,33 @@ describe('cashRepository cloud station alignment', () => {
       mode: runtime.mode, station: capturedStation, actorHandle: runtime.actorContext,
       authoritativeCashStationId: STATION_A, allowInitialCloudResolution: true
     })).rejects.toMatchObject({ code: 'CASH_STATION_CONTEXT_STALE' });
+  });
+
+  it('accepts the first authoritative Cloud station while loading Caja before the local binding exists', async () => {
+    canAuditCashSessions.mockReturnValue(false);
+    runtime.currentCashSession.mockResolvedValue({
+      success: true,
+      cash_station_id: STATION_A,
+      cash_session: null
+    });
+    runtime.stationState.mockResolvedValue({
+      success: true,
+      financial_status: 'NO_SESSION',
+      cash_station: { id: STATION_A, device_id: DEVICE_UUID_A }
+    });
+
+    const result = await cashRepository.getCurrentCashSession({ force: true });
+    expect(result).toMatchObject({ success: true, cashStationId: STATION_A, stateKnown: true });
+
+    expect(runtime.persistBinding).toHaveBeenCalledWith(expect.objectContaining({
+      cashStationId: STATION_A,
+      deviceId: DEVICE_UUID_A
+    }));
+    expect(runtime.station).toMatchObject({
+      cashStationId: STATION_A,
+      deviceId: DEVICE_UUID_A,
+      identityState: 'canonical'
+    });
   });
 
   it('blocks Cloud writes when no canonical server identity can be proven', async () => {

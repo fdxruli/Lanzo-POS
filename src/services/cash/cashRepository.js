@@ -249,23 +249,31 @@ const assertCashStationCurrent = async ({
     const currentCloudStationId = isCanonicalCashStation(currentStation?.cashStationId)
       ? currentStation.cashStationId
       : null;
+    const unresolvedSnapshot = station?.identityState === CASH_STATION_IDENTITY_STATE.LEGACY_UNRESOLVED
+      && !capturedCloudStationId;
     const previouslyResolvedStationId = station && typeof station === 'object'
       ? resolvedCloudStationPins.get(station) || null
       : null;
     const expectedCloudStationId = capturedCloudStationId
       || authoritativeStationId
       || previouslyResolvedStationId;
+    const isAuthoritativeInitialResolution = Boolean(
+      allowInitialCloudResolution
+      && unresolvedSnapshot
+      && authoritativeStationId
+      && expectedCloudStationId === authoritativeStationId
+      && !currentCloudStationId
+    );
 
     if ((capturedCloudStationId && authoritativeStationId
       && !areCashStationsEquivalent(capturedCloudStationId, authoritativeStationId))
       || (expectedCloudStationId
-        && !areCashStationsEquivalent(expectedCloudStationId, currentCloudStationId))) {
+        && !areCashStationsEquivalent(expectedCloudStationId, currentCloudStationId)
+        && !isAuthoritativeInitialResolution)) {
       throw new CashFinancialError('CASH_STATION_CONTEXT_STALE', 'La estación Cloud cambió durante la operación.');
     }
 
     if (!expectedCloudStationId) {
-      const unresolvedSnapshot = station?.identityState === CASH_STATION_IDENTITY_STATE.LEGACY_UNRESOLVED
-        && !capturedCloudStationId;
       if (!allowInitialCloudResolution || !unresolvedSnapshot) {
         throw new CashFinancialError(
           CASH_FINANCIAL_CODES.STATION_UNRESOLVED,
@@ -275,6 +283,9 @@ const assertCashStationCurrent = async ({
       if (currentCloudStationId && station && typeof station === 'object') {
         resolvedCloudStationPins.set(station, currentCloudStationId);
       }
+    }
+    if (isAuthoritativeInitialResolution && station && typeof station === 'object') {
+      resolvedCloudStationPins.set(station, authoritativeStationId);
     }
   } else if (isLocalMode(validatedMode)) {
     const sameLocalStation = areCashStationsEquivalent(station?.localStationKey, currentStation?.localStationKey);
@@ -1346,7 +1357,8 @@ export const cashRepository = {
         mode,
         station,
         actorHandle: actorContext,
-        authoritativeCashStationId: stationId
+        authoritativeCashStationId: stationId,
+        allowInitialCloudResolution: true
       });
 
       if (currentSession && !isCompleteCloudCashSession(currentSession)) {
