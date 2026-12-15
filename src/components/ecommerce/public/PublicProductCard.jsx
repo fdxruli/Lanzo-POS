@@ -75,14 +75,6 @@ export default function PublicProductCard({
               </span>
             ) : null}
           </div>
-          {canShareProducts && product.sharingAvailable === true ? (
-            <ProductShareMenu
-              product={product}
-              slug={slug}
-              storeName={storeName}
-              enabled
-            />
-          ) : null}
           <button
             type="button"
             className="ui-button ui-button--primary public-product-card__add"
@@ -94,6 +86,14 @@ export default function PublicProductCard({
             {isAvailable ? buttonLabel : 'No disponible'}
           </button>
         </div>
+          {canShareProducts && product.sharingAvailable === true ? (
+            <ProductShareMenu
+              product={product}
+              slug={slug}
+              storeName={storeName}
+              enabled
+            />
+          ) : null}
       </div>
     </article>
   );
