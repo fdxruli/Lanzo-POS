@@ -4,14 +4,28 @@ import { createProductOgHandler } from '../../api/og/product.js';
 const SLUG = 'tienda-segura';
 const SHARE_CODE = 'Ab12Cd34Ef56Gh';
 const ENDPOINT = `https://tienda.lanzo.test/api/og/product?slug=${SLUG}&shareCode=${SHARE_CODE}&rv=0123456789abcdef01234567&format=status`;
-const PNG_BYTES = new Uint8Array(1_001);
-PNG_BYTES.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 let imageCalls;
+
+function createPngBytes({ width, height }) {
+  const bytes = new Uint8Array(1_001);
+  bytes.set(PNG_SIGNATURE);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return bytes;
+}
+
+async function readPngDimensions(response) {
+  const bytes = await response.arrayBuffer();
+  const view = new DataView(bytes);
+  return { width: view.getUint32(16), height: view.getUint32(20) };
+}
 
 class FakeImageResponse {
   constructor(element, options) {
     imageCalls.push({ element, options });
-    return new Response(PNG_BYTES, { status: options.status });
+    return new Response(createPngBytes(options), { status: options.status });
   }
 }
 
@@ -71,7 +85,7 @@ beforeEach(() => {
 });
 
 describe('tarjeta vertical para Estado de WhatsApp', () => {
-  it('genera PNG 9:16 con enlace corto y placeholder L cuando falta la foto', async () => {
+  it('genera PNG 1080 × 1920 con dominio mínimo, CTA disponible y marca cuando falta la foto', async () => {
     const { handler, client, imageLoader } = createHandler();
     const response = await handler(new Request(ENDPOINT));
 
@@ -81,15 +95,34 @@ describe('tarjeta vertical para Estado de WhatsApp', () => {
     expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow, noarchive');
     expect(client.getPublicProductByShareCode).toHaveBeenCalledWith(SLUG, SHARE_CODE);
     expect(imageCalls[0].options).toMatchObject({ width: 1080, height: 1920, status: 200 });
+    expect(await readPngDimensions(response)).toEqual({ width: 1080, height: 1920 });
     const card = JSON.stringify(imageCalls[0].element);
     expect(card).toContain('Producto seguro');
     expect(card).toContain('Tienda Segura');
-    expect(card).toContain('USD');
-    expect(card).toContain('129.50');
-    expect(card).toContain('tienda.lanzo.test/tienda-segura/producto/producto-seguro-Ab12Cd34Ef56Gh');
-    expect(card).toContain('Encuéntralo en nuestra tienda');
+    expect(card).toContain('"price":"USD\u00a0129.50"');
+    expect(card).toContain('"storeDomain":"tienda.lanzo.test"');
+    expect(card).not.toContain('tienda.lanzo.test/tienda-segura/producto/');
+    expect(card).toContain('Pídelo en línea');
     expect(card).toContain('M20 12H34L27 52H13L20 12Z');
     expect(imageLoader).toHaveBeenCalledTimes(1);
+  });
+
+  it('muestra estado agotado y no invita a pedir el producto', async () => {
+    const unavailableProduct = {
+      ...product,
+      description: '',
+      stock: { mode: 'status', status: 'out_of_stock' },
+    };
+    const { handler } = createHandler({
+      productResult: { status: 'ok', product: unavailableProduct },
+    });
+    const response = await handler(new Request(ENDPOINT));
+    const card = JSON.stringify(imageCalls[0].element);
+
+    expect(response.status).toBe(200);
+    expect(card).toContain('Agotado');
+    expect(card).toContain('No disponible por ahora');
+    expect(card).not.toContain('Pídelo en línea');
   });
 
   it('permite leer la PNG desde los dos orígenes autorizados sin credenciales', async () => {
@@ -227,8 +260,10 @@ describe('tarjeta vertical para Estado de WhatsApp', () => {
     const card = JSON.stringify(imageCalls[0].element);
 
     expect(response.status).toBe(200);
+    expect(imageCalls[0].options).toMatchObject({ width: 1080, height: 1920, status: 200 });
+    expect(await readPngDimensions(response)).toEqual({ width: 1080, height: 1920 });
     expect(card).toContain('data:image/png;base64,cHJvZHVjdA==');
-    expect(card).toContain('Consulta opciones en nuestra tienda');
+    expect(card).toContain('Consulta opciones en tienda');
     expect(card).not.toContain('129.50');
   });
 

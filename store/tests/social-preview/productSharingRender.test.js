@@ -45,6 +45,41 @@ afterEach(() => {
 });
 
 describe('render real de recursos compartidos de producto', () => {
+  it('usa descripción real y muestra solo el dominio en la tarjeta independiente', () => {
+    const model = buildProductStatusCardModel({
+      product,
+      portal,
+      productUrl: PRODUCT_URL,
+    });
+
+    expect(model.description).toBe('Tueste reciente para compartir.');
+    expect(model.storeDomain).toBe('lanzo-store.vercel.app');
+    expect(model.ctaLabel).toBe('Pídelo en línea');
+    expect(model).not.toHaveProperty('shortLink');
+  });
+
+  it('usa disponibilidad útil como fallback y evita invitar a comprar si está agotado', () => {
+    const model = buildProductStatusCardModel({
+      product: { ...product, description: '', price: undefined, stock: { mode: 'status', status: 'out_of_stock' } },
+      portal,
+      productUrl: PRODUCT_URL,
+    });
+
+    expect(model.description).toBe('Agotado');
+    expect(model.availability).toBe('Agotado');
+    expect(model.ctaLabel).toBe('No disponible por ahora');
+  });
+
+  it('conserva la descripción vacía cuando no hay datos públicos para un fallback fiable', () => {
+    const model = buildProductStatusCardModel({
+      product: { ...product, description: '', stock: { mode: 'hidden', status: null } },
+      portal,
+      productUrl: PRODUCT_URL,
+    });
+
+    expect(model.description).toBe('');
+  });
+
   it.each(cases)('genera PNG válido para %s', async (_label, format, productImage, width, height) => {
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new Error('El renderer de producto no debe hacer fetch de imágenes.');
