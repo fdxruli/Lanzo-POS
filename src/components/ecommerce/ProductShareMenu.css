@@ -84,6 +84,19 @@
   border-top: 1px solid var(--ui-border-color);
 }
 
+.product-share-menu__actions .product-share-menu__status-share-primary {
+  border: 1px solid var(--ui-action-primary-border);
+  background: var(--ui-action-primary-bg);
+  color: var(--ui-action-primary-text);
+  font-weight: 700;
+}
+
+.product-share-menu__actions .product-share-menu__status-share-primary:hover:not(:disabled) {
+  border-color: var(--ui-action-primary-hover-bg);
+  background: var(--ui-action-primary-hover-bg);
+  color: var(--ui-action-primary-text);
+}
+
 .product-share-menu__actions button:hover,
 .product-share-menu__actions a:hover { background: var(--ui-bg-muted); }
 .product-share-menu__actions button:disabled { cursor: wait; opacity: 0.72; }

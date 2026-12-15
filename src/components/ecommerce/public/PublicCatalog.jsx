@@ -70,44 +70,44 @@ function PublicCatalog({
     [products]
   );
 
+  const hasSharedProductSelection = interactive && Boolean(selectedProductId);
+  const sharedProduct = hasSharedProductSelection
+    ? productMap.get(selectedProductId) || null
+    : null;
+  const sharedProductIsAvailable = sharedProduct?.sharingAvailable === true;
+  const sharedConfigurationProduct = sharedProductIsAvailable && requiresPublicConfiguration(sharedProduct)
+    ? sharedProduct
+    : null;
+  const sharedDetailProduct = sharedProductIsAvailable && !requiresPublicConfiguration(sharedProduct)
+    ? sharedProduct
+    : null;
   const configurationIsCurrent = configurationTarget?.storeIdentity === storeIdentity;
   const detailIsCurrent = detailTarget?.storeIdentity === storeIdentity;
-  const configurationProduct = configurationIsCurrent
+  const localConfigurationProduct = configurationIsCurrent
     ? productMap.get(configurationTarget.productId) || null
     : null;
-  const detailProduct = detailIsCurrent
+  const localDetailProduct = detailIsCurrent
     ? productMap.get(detailTarget.productId) || null
     : null;
+  const configurationProduct = hasSharedProductSelection
+    ? sharedConfigurationProduct
+    : localConfigurationProduct;
+  const detailProduct = hasSharedProductSelection
+    ? sharedDetailProduct
+    : localDetailProduct;
+  const configurationModalTarget = sharedConfigurationProduct
+    ? { productId: sharedConfigurationProduct.id, returnFocusElement: null }
+    : configurationTarget;
+  const detailModalTarget = sharedDetailProduct
+    ? { productId: sharedDetailProduct.id, returnFocusElement: null }
+    : detailTarget;
 
   useEffect(() => {
-    if (!interactive || !selectedProductId) return;
-    const product = productMap.get(selectedProductId);
-    if (!product || product.sharingAvailable !== true) return;
-    if (
-      (configurationTarget?.storeIdentity === storeIdentity
-        && configurationTarget.productId === product.id)
-      || (detailTarget?.storeIdentity === storeIdentity
-        && detailTarget.productId === product.id)
-    ) return;
-    const target = { productId: product.id, storeIdentity, returnFocusElement: null };
+    if (!hasSharedProductSelection) return;
+    setConfigurationTarget(null);
+    setDetailTarget(null);
     setInitialLine(null);
-    if (requiresPublicConfiguration(product)) {
-      setDetailTarget(null);
-      setConfigurationTarget(target);
-    } else {
-      setConfigurationTarget(null);
-      setDetailTarget(target);
-    }
-  }, [
-    configurationTarget?.productId,
-    configurationTarget?.storeIdentity,
-    detailTarget?.productId,
-    detailTarget?.storeIdentity,
-    interactive,
-    productMap,
-    selectedProductId,
-    storeIdentity
-  ]);
+  }, [hasSharedProductSelection, selectedProductId]);
 
   useEffect(() => {
     const handleEdit = (event) => {
@@ -194,16 +194,22 @@ function PublicCatalog({
   };
 
   const closeConfiguration = () => {
-    const wasSharedProduct = configurationTarget?.productId === selectedProductId;
+    const wasSharedProduct = configurationProduct?.id === selectedProductId && Boolean(selectedProductId);
+    if (wasSharedProduct) {
+      onCloseSharedProduct?.();
+      return;
+    }
     setConfigurationTarget(null);
     setInitialLine(null);
-    if (wasSharedProduct) onCloseSharedProduct?.();
   };
 
   const closeDetail = () => {
-    const wasSharedProduct = detailTarget?.productId === selectedProductId;
+    const wasSharedProduct = detailProduct?.id === selectedProductId && Boolean(selectedProductId);
+    if (wasSharedProduct) {
+      onCloseSharedProduct?.();
+      return;
+    }
     setDetailTarget(null);
-    if (wasSharedProduct) onCloseSharedProduct?.();
   };
 
   if (isLoading) {
@@ -387,7 +393,7 @@ function PublicCatalog({
             offline={resolvedOffline}
             initialLine={initialLine}
             maxItemQuantity={resolvedMaxItemQuantity}
-            returnFocusElement={configurationTarget.returnFocusElement}
+            returnFocusElement={configurationModalTarget?.returnFocusElement || null}
             canShareProducts={canShareProducts && configurationProduct.sharingAvailable === true}
             storeName={storeName}
             onClose={closeConfiguration}
@@ -402,7 +408,7 @@ function PublicCatalog({
           maxItemQuantity={resolvedMaxItemQuantity}
           maxOrderItems={maxOrderItems}
           cartItems={cartItems}
-          returnFocusElement={detailTarget.returnFocusElement}
+          returnFocusElement={detailModalTarget?.returnFocusElement || null}
           canShareProducts={canShareProducts && detailProduct.sharingAvailable === true}
           slug={slug}
           storeName={storeName}

@@ -1,5 +1,6 @@
 import { ImageResponse } from '@vercel/og';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildProductShareCardTheme } from '../../api/_productShareCardTheme.js';
 import { ProductOgCard, buildProductOgCardModel } from '../../api/_productOgCard.js';
 import {
   buildProductStatusCardModel,
@@ -58,6 +59,10 @@ describe('render real de recursos compartidos de producto', () => {
     const element = format === 'status'
       ? ProductStatusCard({ model, productImage, logoImage: productImage ? null : ONE_PIXEL_PNG })
       : ProductOgCard({ model, productImage, logoImage: productImage ? null : ONE_PIXEL_PNG });
+    if (!productImage) {
+      expect(JSON.stringify(element)).toContain('M20 12H34L27 52H13L20 12Z');
+      expect(JSON.stringify(element)).not.toContain(ONE_PIXEL_PNG);
+    }
     const response = new ImageResponse(element, { width, height, status: 200 });
     const bytes = new Uint8Array(await response.arrayBuffer());
 
@@ -68,4 +73,22 @@ describe('render real de recursos compartidos de producto', () => {
     expect(readDimensions(bytes)).toEqual({ width, height });
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
   }, 30_000);
+
+  it('uses one fixed neutral palette and readable, controlled brand accents', () => {
+    const ogModel = buildProductOgCardModel({ product, portal });
+    const statusModel = buildProductStatusCardModel({ product, portal, productUrl: PRODUCT_URL });
+    const paleBrandTheme = buildProductShareCardTheme({
+      primaryColor: '#ffffcc',
+      secondaryColor: '#ffffff',
+    });
+
+    expect(ogModel.backgroundColor).toBe(statusModel.backgroundColor);
+    expect(ogModel.mediaBackgroundColor).toBe(statusModel.mediaBackgroundColor);
+    expect(ogModel.backgroundColor).toBe('#f4f7fa');
+    expect(ogModel.mediaBackgroundColor).toBe('#e9eef4');
+    expect(ogModel.primaryColor).toBe(statusModel.primaryColor);
+    expect(paleBrandTheme.primaryColor).toBe('#0284c7');
+    expect(paleBrandTheme.secondaryColor).toBe('#0369a1');
+    expect(paleBrandTheme.accentTextColor).toBe('#000000');
+  });
 });

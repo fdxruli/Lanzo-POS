@@ -74,10 +74,13 @@ export default function ProductShareMenu({
     ? `https://wa.me/?text=${encodeURIComponent(productUrl)}`
     : '';
   const nativeShareAvailable = typeof globalThis.navigator?.share === 'function';
+  const statusImageUrlRef = useRef(statusImageUrl);
+  statusImageUrlRef.current = statusImageUrl;
   const readyStatus = preparedStatus?.sourceUrl === statusImageUrl ? preparedStatus : null;
   const currentStatusNotice = preparedStatus && preparedStatus.sourceUrl !== statusImageUrl
     ? null
     : statusNotice;
+  const statusBusy = preparingStatus || sharingStatus;
 
   if (!productUrl) return null;
 
@@ -105,14 +108,70 @@ export default function ProductShareMenu({
     }
   };
 
-  const prepareStatus = async () => {
-    if (preparingStatusRef.current || !statusImageUrl) return;
-    preparingStatusRef.current = true;
-    setPreparingStatus(true);
-    setPreparedStatus(null);
+  const downloadPreparedStatusAsset = (status, noticeText) => {
+    try {
+      downloadStatusImage(status.blob, status.fileName);
+      setStatusNotice({ kind: 'info', text: noticeText });
+      return true;
+    } catch {
+      setStatusNotice({ kind: 'error', text: 'No se pudo iniciar la descarga de la tarjeta.' });
+      return false;
+    }
+  };
+
+  const sharePreparedStatus = async (status) => {
+    if (!status?.canShareFile || !status.file || sharingStatusRef.current) return;
+    if (status.sourceUrl !== statusImageUrlRef.current) return;
+    sharingStatusRef.current = true;
+    setSharingStatus(true);
     setStatusNotice(null);
     try {
-      const response = await fetch(statusImageUrl, { credentials: 'omit' });
+      await globalThis.navigator.share({
+        files: [status.file],
+        title: `${title} | ${storeName || 'Tienda en línea'}`,
+        text: productUrl,
+      });
+      setStatusNotice({
+        kind: 'info',
+        text: 'La hoja de compartir se cerró. Confirma en WhatsApp si el Estado quedó publicado.',
+      });
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        setStatusNotice({ kind: 'info', text: 'Cancelaste la compartición. La tarjeta sigue lista.' });
+      } else if (error instanceof TypeError) {
+        setPreparedStatus((current) => current?.sourceUrl === status.sourceUrl
+          ? { ...current, canShareFile: false }
+          : current);
+        setStatusNotice({
+          kind: 'info',
+          text: 'Este navegador no admite compartir la tarjeta como archivo. Puedes descargarla para publicarla desde WhatsApp.',
+        });
+      } else if (error?.name === 'NotAllowedError') {
+        setStatusNotice({
+          kind: 'info',
+          text: 'El navegador bloqueó la hoja de compartir. La tarjeta sigue lista; pulsa “Compartir tarjeta” para intentarlo de nuevo.',
+        });
+      } else {
+        setStatusNotice({
+          kind: 'error',
+          text: 'No se pudo abrir la hoja de compartir. La tarjeta sigue lista para volver a compartirla o descargarla.',
+        });
+      }
+    } finally {
+      sharingStatusRef.current = false;
+      setSharingStatus(false);
+    }
+  };
+
+  const generateStatus = async ({ handoff = false } = {}) => {
+    const sourceUrl = statusImageUrl;
+    if (preparingStatusRef.current || !sourceUrl) return;
+    preparingStatusRef.current = true;
+    setPreparingStatus(true);
+    if (!readyStatus) setPreparedStatus(null);
+    setStatusNotice(null);
+    try {
+      const response = await fetch(sourceUrl, { credentials: 'omit' });
       if (!response.ok || !/^image\/png(?:;|$)/iu.test(response.headers.get('content-type') || '')) {
         throw new Error('STATUS_IMAGE_UNAVAILABLE');
       }
@@ -143,13 +202,19 @@ export default function ProductShareMenu({
         }
       }
 
-      setPreparedStatus({ blob, file, fileName, canShareFile, sourceUrl: statusImageUrl });
-      setStatusNotice({
-        kind: 'ready',
-        text: canShareFile
-          ? 'Tarjeta lista. Puedes compartirla, descargarla o copiar el enlace para Estado.'
-          : 'Tarjeta lista. Este navegador no comparte archivos desde la página; puedes descargarla o copiar el enlace para Estado.',
-      });
+      if (statusImageUrlRef.current !== sourceUrl) return;
+      const prepared = { blob, file, fileName, canShareFile, sourceUrl };
+      setPreparedStatus(prepared);
+      if (!handoff) {
+        setStatusNotice({ kind: 'ready', text: 'Tarjeta regenerada. Puedes volver a compartirla o descargarla.' });
+      } else if (canShareFile) {
+        await sharePreparedStatus(prepared);
+      } else {
+        setStatusNotice({
+          kind: 'info',
+          text: 'La tarjeta está lista. Este navegador no admite compartir archivos desde la página; puedes descargarla para publicarla desde WhatsApp.',
+        });
+      }
     } catch (error) {
       setStatusNotice({
         kind: 'error',
@@ -163,79 +228,15 @@ export default function ProductShareMenu({
     }
   };
 
-  const sharePreparedStatus = () => {
-    if (!readyStatus?.canShareFile || !readyStatus.file || sharingStatusRef.current) return;
-    sharingStatusRef.current = true;
-    setSharingStatus(true);
-    setStatusNotice(null);
-
-    let sharePromise;
-    try {
-      // Call synchronously from the second, explicit user gesture. Preparing
-      // the image involved network and blob work, which can expire activation.
-      sharePromise = globalThis.navigator.share({
-        files: [readyStatus.file],
-        title: `${title} | ${storeName || 'Tienda en línea'}`,
-        text: productUrl,
-      });
-    } catch (error) {
-      sharingStatusRef.current = false;
-      setSharingStatus(false);
-      setStatusNotice({
-        kind: 'error',
-        text: error?.name === 'NotAllowedError'
-          ? 'El navegador bloqueó la hoja de compartir. La tarjeta sigue lista para descargar o puedes volver a intentarlo desde este botón.'
-          : 'No se pudo abrir la hoja de compartir. La tarjeta sigue lista para descargar.',
-      });
-      return;
-    }
-
-    Promise.resolve(sharePromise).then(() => {
-      setStatusNotice({
-        kind: 'info',
-        text: 'La hoja de compartir se cerró. Confirma en WhatsApp si el Estado quedó publicado.',
-      });
-    }).catch((error) => {
-      if (error?.name === 'AbortError') {
-        setStatusNotice({ kind: 'info', text: 'Cancelaste la compartición. La tarjeta sigue lista.' });
-      } else if (error?.name === 'NotAllowedError') {
-        setStatusNotice({
-          kind: 'error',
-          text: 'El navegador bloqueó la hoja de compartir. La tarjeta sigue lista para descargar o puedes volver a intentarlo desde este botón.',
-        });
-      } else if (error instanceof TypeError) {
-        setPreparedStatus((current) => current?.sourceUrl === statusImageUrl
-          ? { ...current, canShareFile: false }
-          : current);
-        setStatusNotice({
-          kind: 'info',
-          text: 'Este navegador no aceptó compartir el archivo. Descarga la tarjeta y publícala desde WhatsApp.',
-        });
-      } else {
-        setStatusNotice({
-          kind: 'error',
-          text: 'No se pudo compartir la tarjeta. Sigue disponible para descargar.',
-        });
-      }
-    }).finally(() => {
-      sharingStatusRef.current = false;
-      setSharingStatus(false);
-    });
-  };
-
   const downloadPreparedStatus = () => {
     if (!readyStatus || downloadingStatusRef.current) return;
     downloadingStatusRef.current = true;
     setDownloadingStatus(true);
     try {
-      if (downloadStatusImage(readyStatus.blob, readyStatus.fileName)) {
-        setStatusNotice({
-          kind: 'info',
-          text: 'Se inició la descarga. Confirma que la PNG se guardó y súbela a Estado desde WhatsApp.',
-        });
-      }
-    } catch {
-      setStatusNotice({ kind: 'error', text: 'No se pudo iniciar la descarga de la tarjeta.' });
+      downloadPreparedStatusAsset(
+        readyStatus,
+        'Se inició la descarga. Confirma que la PNG se guardó y súbela a Estado desde WhatsApp.',
+      );
     } finally {
       globalThis.setTimeout(() => {
         downloadingStatusRef.current = false;
@@ -282,14 +283,18 @@ export default function ProductShareMenu({
           <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" onClick={closeMenu}>
             <MessageCircle size={15} aria-hidden="true" /> <span>WhatsApp · chat</span>
           </a>
-          <button type="button" onClick={() => { void prepareStatus(); }} disabled={preparingStatus}>
-            {preparingStatus
-              ? <Download className="product-share-menu__spin" size={15} aria-hidden="true" />
-              : <Smartphone size={15} aria-hidden="true" />}
-            <span>{preparingStatus
-              ? 'Preparando tarjeta…'
-              : readyStatus ? 'Actualizar tarjeta de Estado' : 'Preparar tarjeta para Estado'}</span>
-          </button>
+          {!readyStatus ? (
+            <button
+              type="button"
+              onClick={() => { void generateStatus({ handoff: true }); }}
+              disabled={preparingStatus}
+            >
+              {preparingStatus
+                ? <Download className="product-share-menu__spin" size={15} aria-hidden="true" />
+                : <Smartphone size={15} aria-hidden="true" />}
+              <span>{preparingStatus ? 'Preparando tarjeta…' : 'Compartir en Estado'}</span>
+            </button>
+          ) : null}
           {nativeShareAvailable ? (
             <button type="button" onClick={() => { void nativeShare(); }}>
               <Share2 size={15} aria-hidden="true" /> <span>Compartir…</span>
@@ -299,16 +304,35 @@ export default function ProductShareMenu({
         {readyStatus ? (
           <div className="product-share-menu__actions product-share-menu__status-actions" role="group" aria-label="Acciones para Estado de WhatsApp">
             {readyStatus.canShareFile ? (
-              <button type="button" onClick={sharePreparedStatus} disabled={sharingStatus}>
+              <button
+                className="product-share-menu__status-share-primary"
+                type="button"
+                onClick={() => { void sharePreparedStatus(readyStatus); }}
+                disabled={statusBusy}
+              >
                 <Share2 size={15} aria-hidden="true" />
-                <span>{sharingStatus ? 'Abriendo compartir…' : 'Compartir imagen preparada'}</span>
+                <span>{sharingStatus ? 'Abriendo compartir…' : 'Compartir tarjeta'}</span>
               </button>
             ) : null}
-            <button type="button" onClick={downloadPreparedStatus} disabled={downloadingStatus}>
+            <button
+              type="button"
+              onClick={downloadPreparedStatus}
+              disabled={statusBusy || downloadingStatus}
+            >
               <Download size={15} aria-hidden="true" />
               <span>{downloadingStatus ? 'Descargando PNG…' : 'Descargar tarjeta PNG'}</span>
             </button>
-            <button type="button" onClick={() => { void copyStatusLink(); }} disabled={copyingStatus}>
+            <button
+              type="button"
+              onClick={() => { void generateStatus(); }}
+              disabled={statusBusy}
+            >
+              {preparingStatus
+                ? <Download className="product-share-menu__spin" size={15} aria-hidden="true" />
+                : <Smartphone size={15} aria-hidden="true" />}
+              <span>{preparingStatus ? 'Regenerando tarjeta…' : 'Regenerar tarjeta'}</span>
+            </button>
+            <button type="button" onClick={() => { void copyStatusLink(); }} disabled={copyingStatus || statusBusy}>
               <Copy size={15} aria-hidden="true" />
               <span>{copyingStatus ? 'Copiando enlace…' : 'Copiar enlace para Estado'}</span>
             </button>
@@ -324,7 +348,7 @@ export default function ProductShareMenu({
           </p>
         ) : null}
         <p className="product-share-menu__hint">
-          El chat envía solo la URL corta. Para Estado, prepara la imagen y luego elige compartir, descargar o copiar la URL; WhatsApp controla el destino y la publicación final.
+          El chat envía solo la URL corta. Estado genera la tarjeta vertical; si compartir no se abre, la tarjeta permanece lista con las alternativas disponibles.
         </p>
       </div>
     </details>

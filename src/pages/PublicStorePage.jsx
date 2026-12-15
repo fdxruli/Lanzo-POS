@@ -174,6 +174,10 @@ function PublicStorePage() {
 
   const closeSharedProduct = useCallback(() => {
     if (!slug) return;
+    setSharedProductState('idle');
+    setSharedProductError(null);
+    setSharedProductNotice('');
+    setSharedProductTargetId('');
     navigate(buildPublicStorePath(slug), { replace: true });
   }, [navigate, slug]);
 
