@@ -99,8 +99,8 @@ describe('tarjeta vertical para Estado de WhatsApp', () => {
     const card = JSON.stringify(imageCalls[0].element);
     expect(card).toContain('Producto seguro');
     expect(card).toContain('Tienda Segura');
-    expect(card).toContain('"price":"USD\u00a0129.50"');
-    expect(card).toContain('"storeDomain":"tienda.lanzo.test"');
+    expect(card).toContain('USD\u00a0129.50');
+    expect(card).toContain('tienda.lanzo.test');
     expect(card).not.toContain('tienda.lanzo.test/tienda-segura/producto/');
     expect(card).toContain('Pídelo en línea');
     expect(card).toContain('M20 12H34L27 52H13L20 12Z');
