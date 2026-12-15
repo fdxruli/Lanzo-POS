@@ -1,5 +1,6 @@
 import React from 'react';
-import { normalizePublicPortalTheme } from './_portalTheme.js';
+import { buildProductShareCardTheme } from './_productShareCardTheme.js';
+import { ProductShareCardPlaceholder } from './_productShareCardPlaceholder.js';
 import { normalizeSocialText, truncateSocialText } from './_socialMetadata.js';
 import { OPEN_GRAPH_IMAGE_HEIGHT, OPEN_GRAPH_IMAGE_WIDTH } from './_socialMetadata.js';
 
@@ -46,7 +47,7 @@ export function buildProductOgCardModel({ product, portal } = {}) {
   const availability = stock.mode !== 'hidden'
     ? (stock.status === 'out_of_stock' ? 'Agotado' : stock.status === 'available' ? 'Disponible' : '')
     : '';
-  const theme = normalizePublicPortalTheme(safePortal.theme);
+  const theme = buildProductShareCardTheme(safePortal.theme);
 
   return Object.freeze({
     name,
@@ -54,34 +55,14 @@ export function buildProductOgCardModel({ product, portal } = {}) {
     description,
     price,
     availability,
-    primaryColor: theme.primaryColor,
-    secondaryColor: theme.secondaryColor,
+    ...theme,
   });
 }
 
-function BrandFallback({ model, logoImage }) {
-  return h('div', {
-    style: {
-      width: '100%', height: '100%', display: 'flex', alignItems: 'center',
-      justifyContent: 'center', backgroundColor: '#f1f5f9', overflow: 'hidden',
-    },
-  }, logoImage
-    ? h('img', { src: logoImage, alt: '', style: { width: '55%', height: '55%', objectFit: 'contain' } })
-    : h('div', {
-        style: {
-          width: 150, height: 150, display: 'flex', alignItems: 'center',
-          justifyContent: 'center', borderRadius: 32, color: '#fff',
-          backgroundColor: model.primaryColor, fontSize: 48, fontWeight: 800,
-        },
-      }, 'Lanzo'));
-}
-
-export function ProductOgCard({ model, productImage = null, logoImage = null } = {}) {
+export function ProductOgCard({ model, productImage = null } = {}) {
   if (!model || typeof model !== 'object') throw new TypeError('ProductOgCard requires a public product model.');
   const image = safeImage(productImage);
-  const logo = safeImage(logoImage);
   const primary = model.primaryColor;
-  const secondary = model.secondaryColor;
 
   return h('div', {
     style: {
@@ -93,8 +74,7 @@ export function ProductOgCard({ model, productImage = null, logoImage = null } =
       padding: '48px 56px',
       gap: 46,
       color: '#0f172a',
-      backgroundColor: '#ffffff',
-      backgroundImage: `linear-gradient(135deg, #ffffff 0%, #f8fafc 72%, ${secondary} 165%)`,
+      backgroundColor: model.backgroundColor,
       fontFamily: 'Arial, sans-serif',
     },
   },
@@ -108,7 +88,7 @@ export function ProductOgCard({ model, productImage = null, logoImage = null } =
     h('div', {
       style: {
         display: 'flex', padding: '9px 15px', borderRadius: 999,
-        color: '#fff', backgroundColor: primary, fontSize: 18, fontWeight: 700,
+        color: model.accentTextColor, backgroundColor: primary, fontSize: 18, fontWeight: 700,
       },
     }, 'PRODUCTO EN TIENDA'),
     h('div', {
@@ -151,14 +131,14 @@ export function ProductOgCard({ model, productImage = null, logoImage = null } =
   h('div', {
     style: {
       width: 380, height: 450, flexShrink: 0, display: 'flex',
-      overflow: 'hidden', alignSelf: 'center', borderRadius: 28,
-      backgroundColor: '#e2e8f0', boxShadow: '0 18px 42px rgba(15,23,42,0.16)',
+      alignItems: 'center', justifyContent: 'center', overflow: 'hidden', alignSelf: 'center', borderRadius: 28,
+      backgroundColor: model.mediaBackgroundColor, boxShadow: '0 18px 42px rgba(15,23,42,0.16)',
     },
   }, image
     ? h('img', {
         src: image, alt: '',
         style: { width: '100%', height: '100%', objectFit: 'cover' },
       })
-    : BrandFallback({ model, logoImage: logo })),
+    : ProductShareCardPlaceholder({ model, size: 160 })),
   );
 }

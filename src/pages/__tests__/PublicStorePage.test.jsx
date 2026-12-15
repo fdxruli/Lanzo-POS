@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import userEvent from '@testing-library/user-event';
 import {
@@ -8,6 +8,7 @@ import {
   Route,
   RouterProvider,
   Routes,
+  useLocation,
 } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PublicStorePage from '../PublicStorePage';
@@ -92,6 +93,7 @@ const catalogResult = {
 
 const renderPage = (path = '/tienda/mi-negocio') => render(
   <MemoryRouter initialEntries={[path]}>
+    <RoutePathProbe />
     <Routes>
       <Route path="/:slug/producto/:publishedProductId" element={<PublicStorePage />} />
       <Route path="/:slug" element={<PublicStorePage />} />
@@ -100,6 +102,11 @@ const renderPage = (path = '/tienda/mi-negocio') => render(
     </Routes>
   </MemoryRouter>
 );
+
+function RoutePathProbe() {
+  const { pathname } = useLocation();
+  return <output data-testid="current-route">{pathname}</output>;
+}
 
 const deferred = () => {
   let resolve;
@@ -246,6 +253,33 @@ describe('PublicStorePage', () => {
     expect(await screen.findByRole('dialog', { name: 'Producto con alias' })).toBeInTheDocument();
     expect(serviceMocks.getPublicProductByShareCode).toHaveBeenCalledWith('mi-negocio', shareCode);
     expect(serviceMocks.getPublicProduct).not.toHaveBeenCalled();
+  });
+
+  it('closes a product opened from a shared link once and returns to the catalog route', async () => {
+    const shareCode = 'Ab12Cd34Ef56Gh';
+    const sharedProduct = makeProduct('00000000-0000-4000-8000-000000000001', {
+      name: 'Producto con enlace',
+      shareCode,
+      sharingAvailable: true,
+      shareRevision: '0123456789abcdef01234567',
+    });
+    serviceMocks.getPublicPortalBySlug.mockResolvedValueOnce({
+      ...portalResult,
+      features: { ...portalResult.features, productSharing: true },
+      catalogRevision: 7,
+    });
+    serviceMocks.getPublicCatalog.mockResolvedValueOnce({ ...catalogResult, catalogRevision: 7 });
+    serviceMocks.getPublicProductByShareCode.mockResolvedValueOnce({
+      product: sharedProduct,
+      catalogRevision: 7,
+    });
+
+    renderPage(`/mi-negocio/producto/nombre-${shareCode}`);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Producto con enlace' });
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Cerrar detalle' })[0]);
+    expect(screen.queryByRole('dialog', { name: 'Producto con enlace' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('current-route')).toHaveTextContent('/mi-negocio');
   });
 
   it('does not enable sharing from a cached catalog even when its old item has sharing fields', async () => {

@@ -71,7 +71,7 @@ beforeEach(() => {
 });
 
 describe('tarjeta vertical para Estado de WhatsApp', () => {
-  it('genera PNG 9:16 con enlace corto y fallback de marca cuando falta la foto', async () => {
+  it('genera PNG 9:16 con enlace corto y placeholder L cuando falta la foto', async () => {
     const { handler, client, imageLoader } = createHandler();
     const response = await handler(new Request(ENDPOINT));
 
@@ -88,7 +88,8 @@ describe('tarjeta vertical para Estado de WhatsApp', () => {
     expect(card).toContain('129.50');
     expect(card).toContain('tienda.lanzo.test/tienda-segura/producto/producto-seguro-Ab12Cd34Ef56Gh');
     expect(card).toContain('Encuéntralo en nuestra tienda');
-    expect(imageLoader).toHaveBeenCalledTimes(2);
+    expect(card).toContain('M20 12H34L27 52H13L20 12Z');
+    expect(imageLoader).toHaveBeenCalledTimes(1);
   });
 
   it('permite leer la PNG desde los dos orígenes autorizados sin credenciales', async () => {

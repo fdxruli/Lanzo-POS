@@ -143,7 +143,7 @@ describe('tarjeta social individual', () => {
     expect(await response.text()).toBe('');
   });
 
-  it('no hace fetch para fotos externas y conserva el fallback de marca', async () => {
+  it('no hace fetch de fotos externas y usa el placeholder de plataforma', async () => {
     const externalPortal = { ...portal, logoUrl: 'https://evil.example/logo.png' };
     const externalProduct = { ...product, imageUrl: 'https://evil.example/product.png' };
     const fetchImpl = vi.fn();
@@ -158,6 +158,7 @@ describe('tarjeta social individual', () => {
     expect(response.status).toBe(200);
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(JSON.stringify(imageCalls[0].element)).toContain('Lanzo');
+    expect(JSON.stringify(imageCalls[0].element)).toContain('M20 12H34L27 52H13L20 12Z');
     expect(JSON.stringify(imageCalls[0].element)).not.toContain('evil.example');
   });
 });

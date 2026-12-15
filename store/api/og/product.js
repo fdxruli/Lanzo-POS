@@ -177,18 +177,14 @@ export function createProductOgHandler({
     if (parsed.method === 'HEAD') return emptyResponse(200, corsHeaders);
 
     let productImage = null;
-    let logoImage = null;
     try {
       const loadImage = imageLoader || createSafePublicImageLoader({
         supabaseUrl: environment?.VITE_SUPABASE_URL,
         fetchImpl,
       });
-      [productImage, logoImage] = await Promise.all([
-        loadImage(result.product.imageUrl),
-        loadImage(result.portal.logoUrl),
-      ]);
+      productImage = await loadImage(result.product.imageUrl);
     } catch {
-      // The card's brand fallback handles unavailable or invalid images.
+      // The platform placeholder handles unavailable or invalid product images.
     }
 
     let ResolvedImageResponse;
@@ -221,7 +217,6 @@ export function createProductOgHandler({
             }),
           }),
           productImage,
-          logoImage,
         });
         width = PRODUCT_STATUS_IMAGE_WIDTH;
         height = PRODUCT_STATUS_IMAGE_HEIGHT;
@@ -229,7 +224,6 @@ export function createProductOgHandler({
         element = ProductOgCard({
           model: buildProductOgCardModel({ product: result.product, portal: result.portal }),
           productImage,
-          logoImage,
         });
       }
       const imageResponse = new ResolvedImageResponse(
