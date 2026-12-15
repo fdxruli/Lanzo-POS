@@ -64,7 +64,10 @@ vi.mock('../../../store/useAppStore', () => ({
 }));
 vi.mock('../../../services/tenant/localTenantPolicy', () => ({
   canAccessTenantOwnedRuntimeCache: () => true,
-  localTenantAccessController: { subscribe: () => () => {} }
+  localTenantAccessController: {
+    getState: () => ({ enabled: false }),
+    subscribe: () => () => {}
+  }
 }));
 vi.mock('../../../services/tenant/tenantScopedStorage', () => ({
   tenantScopedZustandStorage: {
@@ -110,7 +113,7 @@ vi.mock('../../../services/cash/cashRepository', () => ({
     success: true,
     cashSession: {
       id: 'cash-session', estado: 'abierta', actorKey: runtime.actorHandle.actorKey,
-      cashStationId: runtime.cloudMode ? 'cash-station-current' : null,
+      cashStationId: runtime.cloudMode ? 'cash_station_device_00000000-0000-4000-8000-000000000001' : null,
       localStationKey: runtime.cloudMode ? null : 'local:device:device-a'
     },
     actor: { actorKey: runtime.actorHandle.actorKey },
@@ -119,18 +122,18 @@ vi.mock('../../../services/cash/cashRepository', () => ({
       status: 'OWN_SESSION_OPEN', stateKnown: true,
       cashSession: {
         id: 'cash-session', estado: 'abierta', actorKey: runtime.actorHandle.actorKey,
-        cashStationId: runtime.cloudMode ? 'cash-station-current' : null,
+        cashStationId: runtime.cloudMode ? 'cash_station_device_00000000-0000-4000-8000-000000000001' : null,
         localStationKey: runtime.cloudMode ? null : 'local:device:device-a'
       }
     },
     readOnly: false, stateKnown: true,
-    cashStationId: runtime.cloudMode ? 'cash-station-current' : null,
+    cashStationId: runtime.cloudMode ? 'cash_station_device_00000000-0000-4000-8000-000000000001' : null,
     localStationKey: runtime.cloudMode ? null : 'local:device:device-a'
   }) }
 }));
 vi.mock('../../../services/sync/syncConstants', async (importOriginal) => ({
   ...await importOriginal(),
-  getLicenseKeyFromDetails: () => runtime.cloudMode ? 'fixture-license' : null,
+  getLicenseKeyFromDetails: (details) => details?.license_key || null,
   isRestaurantOrdersCloudEnabled: () => runtime.cloudMode,
   isCloudSalesCashierEnabled: () => runtime.cloudMode, isCloudSalesCreditEnabled: () => runtime.cloudMode,
   isCloudSalesInventoryEnabled: () => runtime.cloudMode
@@ -226,8 +229,12 @@ beforeEach(async () => {
   runtime.failBeforeCommit = false;
   runtime.cloudMode = true;
   runtime.postEffects.mockResolvedValue(undefined);
-  runtime.appState = { enableMultipleOrders: true, companyProfile: { name: 'Lanzo' },
-    verifySessionIntegrity: async () => true, licenseDetails: { valid: true, license_key: 'fixture-license' } };
+  runtime.appState = { appStatus: 'ready', enableMultipleOrders: true, companyProfile: { name: 'Lanzo' },
+    verifySessionIntegrity: async () => true, licenseDetails: {
+      valid: true, license_key: 'fixture-license', plan: 'pro', features: {
+        cloud_sales_cashier: true, cloud_sales_credit: true, cloud_cash_sync: true
+      }
+    } };
   const database = new Dexie(`split-reservations-${crypto.randomUUID()}`);
   database.version(1).stores({ sales: 'id,status,cloudSaleId', menu: 'id', categories: 'id', product_batches: 'id,productId',
     deleted_menu: 'id', deleted_categories: 'id',
@@ -477,8 +484,14 @@ describe('Mini-phase 3A.1 catalog desync and cancellation', () => {
 });
 
 describe('Free/local inventory regressions', () => {
+  const selectFreeLocalAuthority = () => {
+    runtime.appState.licenseDetails = { valid: true, license_key: 'fixture-license', plan: 'free', features: {
+      cloud_sales_cashier: false, cloud_sales_credit: false, cloud_cash_sync: false
+    } };
+  };
+
   it('real table cancellation still releases one reservation without a sale', async () => {
-    runtime.appState.licenseDetails = { valid: true, plan: 'free' };
+    selectFreeLocalAuthority();
     runtime.cloudMode = false;
     await seedTable('A');
     const release = vi.spyOn(inventoryFlow, 'releaseCommittedStock');
@@ -490,7 +503,7 @@ describe('Free/local inventory regressions', () => {
   });
 
   it('local Split Bill settles through the hook and cleans runtime without releasing the other table', async () => {
-    runtime.appState.licenseDetails = { valid: true, plan: 'free' };
+    selectFreeLocalAuthority();
     runtime.cloudMode = false;
     const other = await seedTable('B');
     const parent = await seedTable('A', [{ ...makeItem('burger', 150), quantity: 2 }]);
@@ -513,7 +526,7 @@ describe('Free/local inventory regressions', () => {
   });
 
   it('normal local checkout and close remove the tab without another inventory effect', async () => {
-    runtime.appState.licenseDetails = { valid: true, plan: 'free' };
+    selectFreeLocalAuthority();
     runtime.cloudMode = false;
     const parent = await seedTable('A');
     const { processedItems, batchesToDeduct } = inventoryFlow.buildProcessedItemsAndDeductions({
