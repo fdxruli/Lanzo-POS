@@ -89,7 +89,7 @@ export function normalizeSocialText(value) {
   if (typeof value !== 'string') return '';
 
   return value
-    .replace(/\p{Cc}/gu, '')
+    .replace(/\p{Cc}/gu, (character) => (/\s/u.test(character) ? ' ' : ''))
     .replace(/\s+/gu, ' ')
     .trim();
 }
