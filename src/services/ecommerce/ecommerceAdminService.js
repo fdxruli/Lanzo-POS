@@ -41,6 +41,7 @@ const SAFE_ERROR_MESSAGES = {
   ECOMMERCE_PRODUCT_REQUIRES_REVIEW: 'Este producto requiere revisión antes de publicarse. Publícalo sin extras o corrige su configuración.',
   ECOMMERCE_PRODUCT_HIDDEN_INCOMPATIBLE: 'Este producto es incompatible con la tienda y no se puede publicar.',
   ECOMMERCE_PRODUCT_PUBLICATION_INELIGIBLE: 'Este producto todavía no cumple los requisitos para mostrarse en la tienda.',
+  ECOMMERCE_PRODUCT_SHARE_REVIEW_STALE: 'La ficha cambió desde la última carga. Actualiza y revisa nuevamente antes de confirmar.',
   ECOMMERCE_CONFIGURATION_INVALID: 'Revisa las variantes, grupos y opciones del producto.',
   ECOMMERCE_CONFIGURATION_OPTION_LIMIT_EXCEEDED: 'El producto supera el limite de opciones permitido.',
   ECOMMERCE_CONFIGURATION_CROSS_LICENSE_REFERENCE: 'La configuracion contiene una referencia que no pertenece a esta licencia.',
@@ -427,6 +428,21 @@ export const createEcommerceAdminService = ({
       'No se pudo cambiar la publicacion del producto.'
     ),
 
+    setProductSharePromotionEligibility: (productId, eligible, expectedPromotionRevision = null) => callRpc(
+      'ecommerce_admin_set_product_share_promotion_eligibility',
+      {
+        p_published_product_id: productId,
+        p_eligible: eligible === true,
+        p_confirm_public_advertising: eligible === true,
+        p_expected_promotion_revision: eligible === true
+          ? expectedPromotionRevision || null
+          : null
+      },
+      eligible === true
+        ? 'No se pudo confirmar la revisión publicitaria del producto.'
+        : 'No se pudo revocar la revisión publicitaria del producto.'
+    ),
+
     syncProductConfiguration: async ({
       publishedProductId,
       configuration,
@@ -481,6 +497,7 @@ export const setOrderPause = ecommerceAdminService.setOrderPause;
 export const listPublishedProducts = ecommerceAdminService.listPublishedProducts;
 export const savePublishedProduct = ecommerceAdminService.savePublishedProduct;
 export const setProductPublished = ecommerceAdminService.setProductPublished;
+export const setProductSharePromotionEligibility = ecommerceAdminService.setProductSharePromotionEligibility;
 export const syncProductConfiguration = ecommerceAdminService.syncProductConfiguration;
 export const syncPublishedCatalog = ecommerceAdminService.syncPublishedCatalog;
 
