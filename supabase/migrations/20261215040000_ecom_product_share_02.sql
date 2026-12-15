@@ -8,22 +8,32 @@ begin;
 set local lock_timeout = '5s';
 set local statement_timeout = '2min';
 
-create table if not exists private.ecommerce_product_share_promotion_approvals (
+create table if not exists private.ecommerce_product_share_promotion_reviews (
   published_product_id uuid primary key
     references public.ecommerce_published_products(id) on delete cascade,
   license_id uuid not null references public.licenses(id) on delete cascade,
-  promotion_fingerprint text not null
-    check (promotion_fingerprint ~ '^[0-9a-f]{64}$'),
-  reviewed_by_device_id uuid not null,
-  reviewed_at timestamptz not null default now()
+  review_revision text not null
+    check (pg_catalog.length(review_revision) between 1 and 80),
+  is_approved boolean not null default false,
+  promotion_fingerprint text null
+    check (promotion_fingerprint is null or promotion_fingerprint ~ '^[0-9a-f]{64}$'),
+  reviewed_by_device_id uuid null,
+  reviewed_at timestamptz null,
+  constraint ecommerce_product_share_promotion_review_state_valid check (
+    (is_approved is true
+      and promotion_fingerprint is not null
+      and reviewed_by_device_id is not null
+      and reviewed_at is not null)
+    or (is_approved is false and promotion_fingerprint is null)
+  )
 );
 
-alter table private.ecommerce_product_share_promotion_approvals enable row level security;
-revoke all on table private.ecommerce_product_share_promotion_approvals
+alter table private.ecommerce_product_share_promotion_reviews enable row level security;
+revoke all on table private.ecommerce_product_share_promotion_reviews
   from public, anon, authenticated, service_role;
 
-comment on table private.ecommerce_product_share_promotion_approvals is
-  'Private administrator attestation for public individual-product promotion. Stores only the current publication fingerprint and review audit fields, never sanitary classification or product metadata.';
+comment on table private.ecommerce_product_share_promotion_reviews is
+  'Private promotion review state. The opaque revision survives invalidation so reverting public content cannot restore a previous administrator attestation. Stores no sanitary classification or product metadata.';
 
 create or replace function private.ecommerce_product_share_pharmacy_classification_state(
   p_source public.pos_products
@@ -124,6 +134,7 @@ as $function$
       p_product.price,
       p_product.currency,
       p_product.image_url,
+      p_product.options,
       p_source.id,
       p_source.license_id,
       p_source.is_active,
@@ -158,6 +169,7 @@ declare
   v_source public.pos_products%rowtype;
   v_classification_state text;
   v_saved_fingerprint text;
+  v_is_approved boolean;
 begin
   if p_product.id is null or p_product.license_id is null then
     return 'source_unverified';
@@ -208,12 +220,17 @@ begin
     return v_classification_state;
   end if;
 
-  select approval.promotion_fingerprint into v_saved_fingerprint
-  from private.ecommerce_product_share_promotion_approvals approval
-  where approval.published_product_id = p_product.id
-    and approval.license_id = p_product.license_id
+  select review.promotion_fingerprint, review.is_approved
+    into v_saved_fingerprint, v_is_approved
+  from private.ecommerce_product_share_promotion_reviews review
+  where review.published_product_id = p_product.id
+    and review.license_id = p_product.license_id
   limit 1;
   if not found then
+    return 'approval_required';
+  end if;
+
+  if v_is_approved is not true then
     return 'approval_required';
   end if;
 
@@ -228,6 +245,58 @@ exception
     return 'source_unverified';
 end;
 $function$;
+
+create or replace function private.ecommerce_product_share_promotion_revision(
+  p_product public.ecommerce_published_products
+)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $function$
+declare
+  v_source public.pos_products%rowtype;
+  v_review_revision text;
+  v_fingerprint text;
+begin
+  if private.ecommerce_product_share_promotion_state(p_product)
+       not in ('approval_required', 'approval_stale', 'approved') then
+    return null;
+  end if;
+
+  select source.* into v_source
+  from public.pos_products source
+  where source.id = p_product.local_product_ref
+    and source.license_id = p_product.license_id
+    and source.deleted_at is null
+    and source.is_active is true
+  limit 1;
+  if not found then
+    return null;
+  end if;
+
+  select review.review_revision into v_review_revision
+  from private.ecommerce_product_share_promotion_reviews review
+  where review.published_product_id = p_product.id
+    and review.license_id = p_product.license_id
+  limit 1;
+  if found then
+    v_fingerprint := private.ecommerce_product_share_promotion_fingerprint(p_product, v_source);
+    return 'r:' || v_review_revision || ':' || v_fingerprint;
+  end if;
+
+  return 'fp:' || private.ecommerce_product_share_promotion_fingerprint(p_product, v_source);
+exception
+  when others then
+    return null;
+end;
+$function$;
+
+revoke all on function private.ecommerce_product_share_promotion_revision(public.ecommerce_published_products)
+  from public, anon, authenticated, service_role;
+grant execute on function private.ecommerce_product_share_promotion_revision(public.ecommerce_published_products)
+  to service_role;
 
 revoke all on function private.ecommerce_product_share_promotion_state(public.ecommerce_published_products)
   from public, anon, authenticated, service_role;
@@ -313,46 +382,84 @@ begin
     v_old_product_id := old.id;
   end if;
 
-  delete from private.ecommerce_product_share_promotion_approvals approval
-  using public.ecommerce_published_products published
-  where approval.published_product_id = published.id
-    and approval.license_id = published.license_id
-    and published.source_type = 'local_snapshot'
-    and (
-      (published.license_id = v_old_license_id
-       and published.local_product_ref = v_old_product_id)
-      or (v_new_license_id is not null
-          and published.license_id = v_new_license_id
-          and published.local_product_ref = v_new_product_id)
-    );
-
+  with candidates as materialized (
+    select distinct published.id as published_product_id,
+      published.license_id,
+      published.portal_id,
+      coalesce(review.is_approved, false) as was_approved
+    from public.ecommerce_published_products published
+    left join private.ecommerce_product_share_promotion_reviews review
+      on review.published_product_id = published.id
+     and review.license_id = published.license_id
+    where published.source_type = 'local_snapshot'
+      and published.deleted_at is null
+      and (
+        (published.license_id = v_old_license_id
+         and published.local_product_ref = v_old_product_id)
+        or (v_new_license_id is not null
+            and published.license_id = v_new_license_id
+            and published.local_product_ref = v_new_product_id)
+      )
+      and (
+        review.published_product_id is not null
+        or (
+          published.is_published is true
+          and published.manual_available is true
+          and 'farmacia' = any(private.ecommerce_normalized_business_types(published.license_id))
+        )
+      )
+  ), invalidated as (
+    insert into private.ecommerce_product_share_promotion_reviews as review (
+      published_product_id,
+      license_id,
+      review_revision,
+      is_approved,
+      promotion_fingerprint,
+      reviewed_by_device_id,
+      reviewed_at
+    )
+    select candidates.published_product_id,
+      candidates.license_id,
+      pg_catalog.gen_random_uuid()::text,
+      false,
+      null,
+      null,
+      null
+    from candidates
+    on conflict (published_product_id) do update
+      set license_id = excluded.license_id,
+          review_revision = excluded.review_revision,
+          is_approved = false,
+          promotion_fingerprint = null,
+          reviewed_by_device_id = null,
+          reviewed_at = null
+    returning review.published_product_id
+  )
   update public.ecommerce_portals portal
   set catalog_revision = portal.catalog_revision + 1,
       updated_at = pg_catalog.now()
   where portal.deleted_at is null
-    and (
-      exists (
-        select 1
-        from public.ecommerce_published_products published
-        where published.portal_id = portal.id
-          and published.license_id = portal.license_id
-          and published.source_type = 'local_snapshot'
-          and published.local_product_ref = v_old_product_id
-          and published.license_id = v_old_license_id
-          and published.deleted_at is null
-          and published.is_published is true
-      )
-      or (v_new_license_id is not null and exists (
-        select 1
-        from public.ecommerce_published_products published
-        where published.portal_id = portal.id
-          and published.license_id = portal.license_id
-          and published.source_type = 'local_snapshot'
-          and published.local_product_ref = v_new_product_id
-          and published.license_id = v_new_license_id
-          and published.deleted_at is null
-          and published.is_published is true
-      ))
+    and portal.id in (
+      select distinct candidates.portal_id
+      from candidates
+      where candidates.was_approved is true
+        and exists (
+          select 1 from public.ecommerce_published_products published
+          join public.ecommerce_portals current_portal
+            on current_portal.id = published.portal_id
+           and current_portal.license_id = published.license_id
+          where published.id = candidates.published_product_id
+            and published.is_published is true
+            and published.manual_available is true
+            and current_portal.deleted_at is null
+            and current_portal.status = 'published'
+        )
+    )
+    and exists (
+      select 1
+      from invalidated
+      join candidates using (published_product_id)
+      where candidates.portal_id = portal.id
     );
 
   if tg_op = 'DELETE' then
@@ -371,6 +478,117 @@ after update of id, license_id, is_active, deleted_at, metadata, prescription_ty
 or delete on public.pos_products
 for each row execute function private.ecommerce_product_share_source_change_revision();
 
+create or replace function private.ecommerce_product_share_publication_change_revision()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+declare
+  v_was_approved boolean := false;
+  v_has_review boolean := false;
+  v_relevant boolean;
+  v_bump_catalog boolean;
+begin
+  if tg_op <> 'UPDATE' then
+    return new;
+  end if;
+
+  v_relevant := old.portal_id is distinct from new.portal_id
+    or old.license_id is distinct from new.license_id
+    or old.source_type is distinct from new.source_type
+    or old.local_product_ref is distinct from new.local_product_ref
+    or old.public_name is distinct from new.public_name
+    or old.public_description is distinct from new.public_description
+    or old.category_name is distinct from new.category_name
+    or old.price is distinct from new.price
+    or old.currency is distinct from new.currency
+    or old.image_url is distinct from new.image_url
+    or old.options is distinct from new.options;
+  if v_relevant is not true then
+    return new;
+  end if;
+
+  select review.is_approved into v_was_approved
+  from private.ecommerce_product_share_promotion_reviews review
+  where review.published_product_id = old.id
+    and review.license_id = old.license_id
+  for update;
+  v_has_review := found;
+
+  if not v_has_review
+     and not (
+       (old.is_published is true and old.manual_available is true
+         and 'farmacia' = any(coalesce(
+           private.ecommerce_normalized_business_types(old.license_id),
+           array[]::text[]
+         )))
+       or (new.is_published is true and new.manual_available is true
+         and 'farmacia' = any(coalesce(
+           private.ecommerce_normalized_business_types(new.license_id),
+           array[]::text[]
+         )))
+     ) then
+    return new;
+  end if;
+
+  insert into private.ecommerce_product_share_promotion_reviews as review (
+    published_product_id,
+    license_id,
+    review_revision,
+    is_approved,
+    promotion_fingerprint,
+    reviewed_by_device_id,
+    reviewed_at
+  ) values (
+    new.id,
+    new.license_id,
+    pg_catalog.gen_random_uuid()::text,
+    false,
+    null,
+    null,
+    null
+  )
+  on conflict (published_product_id) do update
+    set license_id = excluded.license_id,
+        review_revision = excluded.review_revision,
+        is_approved = false,
+        promotion_fingerprint = null,
+        reviewed_by_device_id = null,
+        reviewed_at = null;
+
+  -- The existing public-signature trigger already bumps once when visible
+  -- content changes. Binding-only edits also revoke sharing, so bump here only
+  -- if that existing signature did not change.
+  v_bump_catalog := v_was_approved is true
+    and private.ecommerce_product_public_signature(old)
+      is not distinct from private.ecommerce_product_public_signature(new);
+  if v_bump_catalog then
+    update public.ecommerce_portals portal
+    set catalog_revision = portal.catalog_revision + 1,
+        updated_at = pg_catalog.now()
+    where portal.deleted_at is null
+      and (
+        (portal.id = old.portal_id and portal.license_id = old.license_id)
+        or (portal.id = new.portal_id and portal.license_id = new.license_id)
+      );
+  end if;
+
+  return new;
+end;
+$function$;
+
+revoke all on function private.ecommerce_product_share_publication_change_revision()
+  from public, anon, authenticated, service_role;
+
+drop trigger if exists trg_ecommerce_product_share_publication_change_revision
+  on public.ecommerce_published_products;
+create trigger trg_ecommerce_product_share_publication_change_revision
+after update of portal_id, license_id, source_type, local_product_ref,
+  public_name, public_description, category_name, price, currency, image_url, options
+on public.ecommerce_published_products
+for each row execute function private.ecommerce_product_share_publication_change_revision();
+
 create or replace function public.ecommerce_admin_set_product_share_promotion_eligibility(
   p_license_key text,
   p_device_fingerprint text,
@@ -378,7 +596,8 @@ create or replace function public.ecommerce_admin_set_product_share_promotion_el
   p_staff_session_token text,
   p_published_product_id uuid,
   p_eligible boolean,
-  p_confirm_public_advertising boolean default false
+  p_confirm_public_advertising boolean default false,
+  p_expected_promotion_revision text default null
 )
 returns jsonb
 language plpgsql
@@ -392,8 +611,10 @@ declare
   v_source public.pos_products%rowtype;
   v_state text;
   v_fingerprint text;
+  v_current_revision text;
+  v_saved_revision text;
+  v_was_approved boolean := false;
   v_portal_revision bigint;
-  v_deleted_count integer := 0;
 begin
   v_auth := private.ecommerce_admin_authorize_v2(
     p_license_key := p_license_key,
@@ -424,11 +645,38 @@ begin
   end if;
 
   if p_eligible is false then
-    delete from private.ecommerce_product_share_promotion_approvals approval
-    where approval.published_product_id = v_product.id
-      and approval.license_id = v_license_id;
-    get diagnostics v_deleted_count = row_count;
-    if v_deleted_count > 0 then
+    select review.is_approved into v_was_approved
+    from private.ecommerce_product_share_promotion_reviews review
+    where review.published_product_id = v_product.id
+      and review.license_id = v_license_id
+    for update;
+
+    insert into private.ecommerce_product_share_promotion_reviews as review (
+      published_product_id,
+      license_id,
+      review_revision,
+      is_approved,
+      promotion_fingerprint,
+      reviewed_by_device_id,
+      reviewed_at
+    ) values (
+      v_product.id,
+      v_license_id,
+      pg_catalog.gen_random_uuid()::text,
+      false,
+      null,
+      null,
+      null
+    )
+    on conflict (published_product_id) do update
+      set license_id = excluded.license_id,
+          review_revision = excluded.review_revision,
+          is_approved = false,
+          promotion_fingerprint = null,
+          reviewed_by_device_id = null,
+          reviewed_at = null;
+
+    if v_was_approved is true then
       update public.ecommerce_portals portal
       set catalog_revision = portal.catalog_revision + 1,
           updated_at = pg_catalog.now()
@@ -489,26 +737,54 @@ begin
   end if;
 
   v_fingerprint := private.ecommerce_product_share_promotion_fingerprint(v_product, v_source);
-  insert into private.ecommerce_product_share_promotion_approvals (
+  select review.review_revision, review.is_approved
+    into v_saved_revision, v_was_approved
+  from private.ecommerce_product_share_promotion_reviews review
+  where review.published_product_id = v_product.id
+    and review.license_id = v_license_id
+  for update;
+  if found then
+    v_current_revision := 'r:' || v_saved_revision || ':' || v_fingerprint;
+  else
+    v_current_revision := 'fp:' || v_fingerprint;
+    v_saved_revision := pg_catalog.gen_random_uuid()::text;
+    v_was_approved := false;
+  end if;
+
+  if p_expected_promotion_revision is null
+     or p_expected_promotion_revision is distinct from v_current_revision then
+    return private.ecommerce_admin_error(
+      'ECOMMERCE_PRODUCT_SHARE_REVIEW_STALE',
+      'La ficha cambió desde la última carga. Actualiza y revisa nuevamente antes de confirmar.'
+    );
+  end if;
+
+  insert into private.ecommerce_product_share_promotion_reviews as review (
     published_product_id,
     license_id,
+    review_revision,
+    is_approved,
     promotion_fingerprint,
     reviewed_by_device_id,
     reviewed_at
   ) values (
     v_product.id,
     v_license_id,
+    v_saved_revision,
+    true,
     v_fingerprint,
     (v_auth ->> 'device_id')::uuid,
     pg_catalog.now()
   )
   on conflict (published_product_id) do update
   set license_id = excluded.license_id,
+      review_revision = excluded.review_revision,
+      is_approved = true,
       promotion_fingerprint = excluded.promotion_fingerprint,
       reviewed_by_device_id = excluded.reviewed_by_device_id,
       reviewed_at = excluded.reviewed_at;
 
-  if v_state is distinct from 'approved' then
+  if v_was_approved is not true or v_state is distinct from 'approved' then
     update public.ecommerce_portals portal
     set catalog_revision = portal.catalog_revision + 1,
         updated_at = pg_catalog.now()
@@ -530,16 +806,16 @@ end;
 $function$;
 
 revoke all on function public.ecommerce_admin_set_product_share_promotion_eligibility(
-  text, text, text, text, uuid, boolean, boolean
+  text, text, text, text, uuid, boolean, boolean, text
 ) from public, anon, authenticated;
 grant execute on function public.ecommerce_admin_set_product_share_promotion_eligibility(
-  text, text, text, text, uuid, boolean, boolean
+  text, text, text, text, uuid, boolean, boolean, text
 ) to anon, authenticated, service_role;
 
 comment on function public.ecommerce_admin_set_product_share_promotion_eligibility(
-  text, text, text, text, uuid, boolean, boolean
+  text, text, text, text, uuid, boolean, boolean, text
 ) is
-  'Records or revokes an administrator attestation that the current pharmacy product publication may be shared publicly. Never permits prescription, controlled, antibiotic, unknown, contradictory, inactive, or unlinked products.';
+  'Records or revokes an administrator attestation that the current pharmacy product publication may be shared publicly. Approval requires the opaque current promotion revision; revocation does not. Never permits prescription, controlled, antibiotic, unknown, contradictory, inactive, or unlinked products.';
 
 do $ecommerce_share_admin_projection$
 declare
@@ -568,17 +844,42 @@ declare
           and portal.status = 'published'
       ),
     'sharePromotionState',
-      private.ecommerce_product_share_promotion_state(p_product)
+      private.ecommerce_product_share_promotion_state(p_product),
+    'sharePromotionRevision',
+      private.ecommerce_product_share_promotion_revision(p_product)
   );$replacement$;
+  v_projection oid := 'private.ecommerce_admin_product_jsonb(public.ecommerce_published_products)'::regprocedure;
+  v_before pg_catalog.pg_proc%rowtype;
+  v_after pg_catalog.pg_proc%rowtype;
 begin
-  v_definition := pg_catalog.pg_get_functiondef(
-    'private.ecommerce_admin_product_jsonb(public.ecommerce_published_products)'::regprocedure
-  );
-  if pg_catalog.strpos(v_definition, v_anchor) = 0
-     or pg_catalog.strpos(v_definition, v_anchor) <> pg_catalog.strrpos(v_definition, v_anchor) then
+  select proc.* into v_before
+  from pg_catalog.pg_proc proc
+  where proc.oid = v_projection;
+  v_definition := pg_catalog.pg_get_functiondef(v_projection);
+  if pg_catalog.cardinality(pg_catalog.string_to_array(v_definition, v_anchor)) <> 2 then
     raise exception 'ECOMMERCE_PRODUCT_SHARE_ADMIN_PROJECTION_ANCHOR_INVALID';
   end if;
   execute pg_catalog.replace(v_definition, v_anchor, v_replacement);
+
+  select proc.* into v_after
+  from pg_catalog.pg_proc proc
+  where proc.oid = v_projection;
+  if v_after.proowner is distinct from v_before.proowner
+     or v_after.proacl is distinct from v_before.proacl
+     or v_after.provolatile is distinct from v_before.provolatile
+     or v_after.prosecdef is distinct from v_before.prosecdef
+     or v_after.proconfig is distinct from v_before.proconfig
+     or v_after.proparallel is distinct from v_before.proparallel
+     or v_after.proisstrict is distinct from v_before.proisstrict
+     or v_after.proleakproof is distinct from v_before.proleakproof
+     or v_after.proargtypes is distinct from v_before.proargtypes
+     or v_after.proallargtypes is distinct from v_before.proallargtypes
+     or v_after.proargmodes is distinct from v_before.proargmodes
+     or v_after.proargnames is distinct from v_before.proargnames
+     or v_after.proretset is distinct from v_before.proretset
+     or v_after.prorettype is distinct from v_before.prorettype then
+    raise exception 'ECOMMERCE_PRODUCT_SHARE_ADMIN_PROJECTION_ATTRIBUTES_CHANGED';
+  end if;
 end;
 $ecommerce_share_admin_projection$;
 

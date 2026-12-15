@@ -201,7 +201,7 @@ describe('ecommerceAdminService', () => {
     await service.listPublishedProducts();
     await service.savePublishedProduct({ publicName: 'Producto' });
     await service.setProductPublished('product-fixture', true);
-    await service.setProductSharePromotionEligibility('published-fixture', true);
+    await service.setProductSharePromotionEligibility('published-fixture', true, 'fp:revision-fixture');
     await service.syncProductConfiguration({
       publishedProductId: 'published-fixture',
       configuration: {
@@ -236,7 +236,8 @@ describe('ecommerceAdminService', () => {
       p_staff_session_token: 'staff-token-fixture',
       p_published_product_id: 'published-fixture',
       p_eligible: true,
-      p_confirm_public_advertising: true
+      p_confirm_public_advertising: true,
+      p_expected_promotion_revision: 'fp:revision-fixture'
     });
     expect(rpc).toHaveBeenNthCalledWith(7, 'ecommerce_admin_sync_product_configuration', expect.objectContaining({
       p_staff_session_token: 'staff-token-fixture',

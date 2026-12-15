@@ -2,6 +2,7 @@
 import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react';
+import toast from 'react-hot-toast';
 import { createMemoryRouter, Link, MemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../../store/useAppStore';
@@ -751,6 +752,7 @@ describe('EcommercePortalSettings image intent payloads', () => {
       isPublished: true,
       manualAvailable: true,
       sharePromotionState: 'approval_required',
+      sharePromotionRevision: 'fp:reviewed-version-a',
       sharingAvailable: false
     };
     const approvedProduct = {
@@ -779,13 +781,62 @@ describe('EcommercePortalSettings image intent payloads', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' }));
     expect(confirmation).toHaveBeenCalledOnce();
     expect(setProductSharePromotionEligibility).toHaveBeenCalledWith(
-      '00000000-0000-4000-8000-000000000002', true
+      '00000000-0000-4000-8000-000000000002', true, 'fp:reviewed-version-a'
     );
     expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('publicidad de este producto'));
     await waitFor(() => expect(listPublishedProducts).toHaveBeenCalledTimes(2));
     expect(document.querySelector('.product-share-menu')).toBeInTheDocument();
     expect(screen.queryByText('Comparte productos individuales con enlaces directos a tu tienda.')).not.toBeInTheDocument();
     confirmation.mockRestore();
+  });
+
+  it('refreshes a stale promotion review and asks the admin to review the current listing', async () => {
+    const pharmacyPortal = { ...existingPortal, status: 'published' };
+    const pharmacyFeatures = { ...proFeatures, productSharing: true };
+    getEcommercePortal.mockResolvedValue({
+      success: true,
+      portal: pharmacyPortal,
+      plan: { code: 'pro_monthly', name: 'Lanzo Nube' },
+      features: pharmacyFeatures
+    });
+    listPublishedProducts.mockResolvedValue({
+      success: true,
+      products: [{
+        id: '00000000-0000-4000-8000-000000000002',
+        publicName: 'Artículo comercial',
+        price: 129,
+        currency: 'MXN',
+        isPublished: true,
+        manualAvailable: true,
+        sharePromotionState: 'approval_required',
+        sharePromotionRevision: 'fp:reviewed-version-a',
+        sharingAvailable: false
+      }]
+    });
+    setProductSharePromotionEligibility.mockResolvedValue({
+      success: false,
+      code: 'ECOMMERCE_PRODUCT_SHARE_REVIEW_STALE',
+      message: 'La ficha cambió desde la última carga. Actualiza y revisa nuevamente antes de confirmar.'
+    });
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'stale-review-toast');
+
+    render(<EcommercePortalSettings requestedSection="catalog" />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Catálogo' }));
+    await screen.findByText('Artículo comercial');
+    fireEvent.click(screen.getByText('Más detalles de este producto'));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisión publicitaria' }));
+
+    await waitFor(() => expect(listPublishedProducts).toHaveBeenCalledTimes(2));
+    expect(setProductSharePromotionEligibility).toHaveBeenCalledWith(
+      '00000000-0000-4000-8000-000000000002', true, 'fp:reviewed-version-a'
+    );
+    expect(toastError).toHaveBeenCalledWith(
+      'La ficha cambió desde que la abriste. Actualiza y revisa nuevamente antes de confirmar.'
+    );
+    expect(document.querySelector('.product-share-menu')).not.toBeInTheDocument();
+    confirmation.mockRestore();
+    toastError.mockRestore();
   });
 
   it('keeps authorized staff sharing approved products without the pharmacy review or revoke controls', async () => {

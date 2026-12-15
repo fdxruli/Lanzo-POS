@@ -1210,8 +1210,21 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
 
     setBusySharePromotionProductId(product.id);
     try {
-      const result = await setProductSharePromotionEligibility(product.id, eligible);
+      const result = await setProductSharePromotionEligibility(
+        product.id,
+        eligible,
+        eligible ? product.sharePromotionRevision : null
+      );
       if (!result.success) {
+        if (result.code === 'ECOMMERCE_PRODUCT_SHARE_REVIEW_STALE') {
+          try {
+            await loadProducts();
+          } catch {
+            // Keep the conflict message useful even if refreshing the list fails.
+          }
+          toast.error('La ficha cambió desde que la abriste. Actualiza y revisa nuevamente antes de confirmar.');
+          return;
+        }
         toast.error(result.message);
         return;
       }
@@ -1629,7 +1642,8 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
                                 <button
                                   type="button"
                                   className="btn btn-secondary"
-                                  disabled={busySharePromotionProductId === product.id}
+                                  disabled={busySharePromotionProductId === product.id
+                                    || !product.sharePromotionRevision}
                                   onClick={() => updateSharePromotionEligibility(product, true)}
                                 >
                                   {busySharePromotionProductId === product.id

@@ -27,9 +27,11 @@ por una decisión individual del producto.
   pero no puede dar ni revocar la revisión.
 - Una revisión queda vinculada mediante un SHA-256 a la licencia, al origen, a
   la clasificación sanitaria actual y a nombre, descripción, categoría, precio,
-  moneda e imagen publicados. Cambiar la clasificación o el estado del producto
-  de origen revoca la revisión. Cambiar la ficha pública la deja pendiente de
-  revisión otra vez.
+  moneda, imagen y opciones publicados. Cambiar la clasificación o el estado del
+  producto de origen revoca la revisión. Cambiar el contenido promocional o el
+  vínculo al origen la deja pendiente de revisión y rota un nonce persistente.
+  Así, restaurar el contenido A después de A → B → A no recupera la autorización
+  anterior. Cambios ordinarios de stock y timestamps no rotan la revisión.
 - Medicamentos OTC requieren clasificación confirmada en fracción V o VI,
   `requires_prescription = false`, `prescription_type = 'otc'`, y revisión
   publicitaria explícita. Los medicamentos de fracciones I–IV, los controlados,
@@ -51,14 +53,26 @@ acreditar elegibilidad y compatibilidad del canal, el producto sigue bloqueado.
 el catálogo administrativo, `ecommerce_get_catalog_with_sharing` y
 `ecommerce_get_public_product`. El sitio, la imagen Open Graph, copiar enlace y
 WhatsApp continúan dependiendo de la respuesta vigente de la RPC individual.
-Una revocación elimina la revisión, actualiza la revisión del catálogo y hace
-que la RPC deje de devolver el producto y su metadata.
+Una revocación conserva una marca pendiente con un nonce nuevo, actualiza la
+revisión del catálogo cuando el enlace estaba disponible y hace que la RPC deje
+de devolver el producto y su metadata.
 
 La señal se guarda en una tabla privada de revisión, no en la proyección pública
 ni en los datos sanitarios del producto. Las actualizaciones de clasificación,
 receta, activo o eliminación revocan el registro y cambian la revisión del
-catálogo. Los cambios de contenido público invalidan el fingerprint sin cambiar
-el contrato de publicación o sincronización.
+catálogo cuando había una ficha compartible. Los cambios visibles usan el
+trigger existente de firma pública; la corrección solo incrementa la revisión
+del catálogo cuando cambia el vínculo sin cambiar esa firma. Cambios de stock y
+timestamps no escriben en la revisión promocional.
+
+La proyección administrativa agrega `sharePromotionRevision`, un token opaco
+formado con el nonce y el fingerprint vigente. Solo la RPC administrativa lo
+devuelve; la proyección pública no incluye este token ni el estado o clasificación
+sanitaria. Para confirmar, el dispositivo envía el token visto. El servidor
+bloquea la publicación y el origen, recalcula el fingerprint y rechaza una
+versión anterior con `ECOMMERCE_PRODUCT_SHARE_REVIEW_STALE`. La interfaz refresca
+la lista y pide volver a revisar. Revocar rota el nonce sin requerir una versión
+esperada.
 
 ## Migración y validación
 
@@ -73,3 +87,11 @@ fixtures en memoria para artículos comerciales, OTC, receta, controlados,
 antibióticos, clasificación desconocida y contradicciones. No inserta productos
 reales. La migración todavía no se aplica en producción; el caso real de
 Farmacia Muse QA queda para la validación productiva posterior.
+
+`supabase/tests/ecommerce_product_share_02_r1_audit_fixture.sql` es una fixture
+transaccional que hace rollback y cubre la comprobación compatible con
+PostgreSQL 17, invalidación A → B → A, revisión desde dos dispositivos, cambio
+sanitario, inactivación, stock, revocación manual y privacidad de la proyección.
+Debe ejecutarse solo en una base PostgreSQL 17 aislada después de aplicar la
+migración candidata. No se ejecutó contra producción ni en este entorno porque
+no hay una instancia PostgreSQL local y la migración no está aplicada.
