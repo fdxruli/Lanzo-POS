@@ -17,6 +17,7 @@ import { EcommercePublicError } from '../../services/ecommerce/ecommercePublicSe
 const serviceMocks = vi.hoisted(() => ({
   getPublicPortalBySlug: vi.fn(),
   getPublicCatalog: vi.fn(),
+  getPublicProduct: vi.fn(),
 }));
 
 vi.mock('../../services/ecommerce/ecommercePublicService', async (importOriginal) => {
@@ -25,6 +26,7 @@ vi.mock('../../services/ecommerce/ecommercePublicService', async (importOriginal
     ...actual,
     getPublicPortalBySlug: serviceMocks.getPublicPortalBySlug,
     getPublicCatalog: serviceMocks.getPublicCatalog,
+    getPublicProduct: serviceMocks.getPublicProduct,
   };
 });
 
@@ -50,7 +52,7 @@ const portalResult = {
     weekly: [{ weekday: new Date().getDay(), isOpen: true, opensAt: '14:00:00', closesAt: '22:00:00' }],
     exceptions: [],
   },
-  features: { stockVisibility: false },
+  features: { stockVisibility: false, productSharing: false },
 };
 
 const makeProduct = (id, overrides = {}) => ({
@@ -88,6 +90,9 @@ const catalogResult = {
 const renderPage = (path = '/tienda/mi-negocio') => render(
   <MemoryRouter initialEntries={[path]}>
     <Routes>
+      <Route path="/:slug/producto/:publishedProductId" element={<PublicStorePage />} />
+      <Route path="/:slug" element={<PublicStorePage />} />
+      <Route path="/tienda/:slug/producto/:publishedProductId" element={<PublicStorePage />} />
       <Route path="/tienda/:slug" element={<PublicStorePage />} />
     </Routes>
   </MemoryRouter>
@@ -121,6 +126,7 @@ describe('PublicStorePage', () => {
     window.sessionStorage.clear();
     serviceMocks.getPublicPortalBySlug.mockReset().mockResolvedValue(portalResult);
     serviceMocks.getPublicCatalog.mockReset().mockResolvedValue(catalogResult);
+    serviceMocks.getPublicProduct.mockReset();
   });
 
   afterEach(() => {
@@ -177,6 +183,68 @@ describe('PublicStorePage', () => {
       .getPropertyValue('--store-surface')).toBe('#ffffff');
   });
 
+  it('opens a shared product directly through its current individual RPC', async () => {
+    const productId = '00000000-0000-4000-8000-000000000001';
+    const sharedProduct = makeProduct(productId, {
+      name: 'Producto compartido',
+      price: 80,
+      sharingAvailable: true,
+      shareRevision: '0123456789abcdef01234567',
+    });
+    serviceMocks.getPublicPortalBySlug.mockResolvedValueOnce({
+      ...portalResult,
+      features: { ...portalResult.features, productSharing: true },
+      catalogRevision: 7,
+    });
+    serviceMocks.getPublicCatalog.mockResolvedValueOnce({
+      ...catalogResult,
+      catalogRevision: 7,
+    });
+    serviceMocks.getPublicProduct.mockResolvedValueOnce({
+      product: sharedProduct,
+      catalogRevision: 7,
+    });
+
+    renderPage(`/mi-negocio/producto/${productId}`);
+
+    expect(await screen.findByRole('dialog', { name: 'Producto compartido' })).toBeInTheDocument();
+    expect(screen.getAllByRole('group', { name: 'Compartir Producto compartido' })).toHaveLength(2);
+    expect(serviceMocks.getPublicProduct).toHaveBeenCalledWith('mi-negocio', productId);
+  });
+
+  it('does not enable sharing from a cached catalog even when its old item has sharing fields', async () => {
+    serviceMocks.getPublicPortalBySlug.mockResolvedValueOnce({
+      ...portalResult,
+      features: { ...portalResult.features, productSharing: true },
+      catalogRevision: 7,
+    });
+    serviceMocks.getPublicCatalog.mockResolvedValueOnce({
+      ...catalogResult,
+      catalogRevision: 7,
+      source: 'cache',
+      offline: false,
+      items: catalogResult.items.map((item) => ({
+        ...item,
+        sharingAvailable: true,
+        shareRevision: '0123456789abcdef01234567',
+      })),
+    });
+
+    renderPage();
+
+    expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: /Compartir/u })).not.toBeInTheDocument();
+  });
+
+  it('returns a revoked direct link to the catalog without resolving product data', async () => {
+    const productId = '00000000-0000-4000-8000-000000000001';
+    renderPage(`/mi-negocio/producto/${productId}`);
+
+    expect(await screen.findByRole('heading', { name: 'Mi negocio' })).toBeInTheDocument();
+    expect(serviceMocks.getPublicProduct).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: /Producto/ })).not.toBeInTheDocument();
+  });
+
   it('restores a persisted product from the second catalog page with its current price', async () => {
     window.sessionStorage.setItem(getPublicCartStorageKey('mi-negocio'), JSON.stringify({
       version: 1,
@@ -197,6 +265,7 @@ describe('PublicStorePage', () => {
     expect(serviceMocks.getPublicCatalog).toHaveBeenNthCalledWith(2, 'mi-negocio', {
       limit: 100,
       offset: 100,
+      cacheStrategy: 'cache-first',
     });
     await user.click(await screen.findByRole('button', {
       name: 'Ver carrito, 2 unidades, subtotal $110.00'
@@ -229,6 +298,7 @@ describe('PublicStorePage', () => {
     expect(serviceMocks.getPublicCatalog).toHaveBeenNthCalledWith(2, 'mi-negocio', {
       limit: 100,
       offset: 100,
+      cacheStrategy: 'cache-first',
     });
   });
 
@@ -301,6 +371,7 @@ describe('PublicStorePage', () => {
     expect(serviceMocks.getPublicCatalog).toHaveBeenLastCalledWith('mi-negocio', {
       limit: 100,
       offset: 100,
+      cacheStrategy: 'cache-first',
     });
 
     await act(async () => {
@@ -369,6 +440,7 @@ describe('PublicStorePage', () => {
     await waitFor(() => expect(serviceMocks.getPublicCatalog).toHaveBeenCalledWith('tienda-a', {
       limit: 100,
       offset: 0,
+      cacheStrategy: 'cache-first',
     }));
     await act(async () => {
       await router.navigate('/tienda/tienda-b');
@@ -565,7 +637,7 @@ describe('PublicStorePage', () => {
     expect(await screen.findByRole('heading', { name: 'Producto recuperado' })).toBeInTheDocument();
     expect(serviceMocks.getPublicCatalog).toHaveBeenLastCalledWith(
       'mi-negocio',
-      expect.objectContaining({ offset: 0, cacheStrategy: 'network-first', catalogRevision: 7 })
+      expect.objectContaining({ offset: 0, cacheStrategy: 'cache-first', catalogRevision: 7 })
     );
     expect(serviceMocks.getPublicPortalBySlug).toHaveBeenCalledTimes(2);
     expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2);
@@ -655,7 +727,7 @@ describe('PublicStorePage', () => {
     expect(screen.queryByText(/Sin conexión/)).not.toBeInTheDocument();
     expect(serviceMocks.getPublicCatalog).toHaveBeenLastCalledWith(
       'mi-negocio',
-      expect.objectContaining({ offset: 0, catalogRevision: 7, cacheStrategy: 'network-first' })
+      expect.objectContaining({ offset: 0, catalogRevision: 7, cacheStrategy: 'cache-first' })
     );
   });
 

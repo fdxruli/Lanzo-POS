@@ -45,7 +45,7 @@ const allowedAssetExtensions = new Set([
 const textExtensions = new Set(['.css', '.html', '.js', '.json', '.svg', '.txt', '.webmanifest']);
 const functionSourceExtensions = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx']);
 const allowedBareImports = new Set(['@vercel/og', 'react', 'sharp']);
-const expectedPublicFunctions = Object.freeze(['/api/og/store', '/api/store-page']);
+const expectedPublicFunctions = Object.freeze(['/api/og/product', '/api/og/store', '/api/store-page']);
 
 async function pathExists(filePath) {
   try {
@@ -246,7 +246,9 @@ export async function auditStoreServerImports(repositoryRoot = projectRoot) {
 
   const dependencyClosure = {};
   for (const endpoint of expectedPublicFunctions) {
-    const relativeEntry = endpoint === '/api/store-page' ? 'store-page.js' : 'og/store.js';
+    const relativeEntry = endpoint === '/api/store-page'
+      ? 'store-page.js'
+      : `${endpoint.slice('/api/'.length)}.js`;
     const pending = [path.join(apiRoot, relativeEntry)];
     const visited = new Set();
     const bareImports = new Set();
@@ -288,14 +290,16 @@ export async function auditStoreServerImports(repositoryRoot = projectRoot) {
       packages: [...bareImports].sort(),
     });
   }
-  if (!dependencyClosure['/api/og/store'].packages.includes('@vercel/og')) {
-    throw new Error('The OG function does not resolve @vercel/og.');
-  }
-  if (!dependencyClosure['/api/og/store'].packages.includes('react')) {
-    throw new Error('The OG function does not resolve react.');
-  }
-  if (!dependencyClosure['/api/og/store'].packages.includes('sharp')) {
-    throw new Error('The OG function does not resolve sharp for WebP normalization.');
+  for (const endpoint of ['/api/og/product', '/api/og/store']) {
+    if (!dependencyClosure[endpoint].packages.includes('@vercel/og')) {
+      throw new Error(`${endpoint} does not resolve @vercel/og.`);
+    }
+    if (!dependencyClosure[endpoint].packages.includes('react')) {
+      throw new Error(`${endpoint} does not resolve react.`);
+    }
+    if (!dependencyClosure[endpoint].packages.includes('sharp')) {
+      throw new Error(`${endpoint} does not resolve sharp for WebP normalization.`);
+    }
   }
   if (dependencyClosure['/api/store-page'].packages.includes('@vercel/og')) {
     throw new Error('The HTML function must not depend on @vercel/og.');

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isValidStoreSlug } from './_storeSlug.js';
 export { STORE_SLUG_PATTERN, MIN_STORE_SLUG_LENGTH, MAX_STORE_SLUG_LENGTH } from './_storeSlug.js';
 export const MAX_STORE_NAME_LENGTH = 80;
@@ -12,8 +13,10 @@ export const OPEN_GRAPH_IMAGE_HEIGHT = 630;
 export const OPEN_GRAPH_IMAGE_TYPE = 'image/png';
 
 const TITLE_SUFFIX = 'Tienda en línea';
+const DEFAULT_PRODUCT_STORE_NAME = 'Tienda en línea';
 const GLOBAL_TITLE = 'Tienda en línea | Lanzo';
 const GLOBAL_DESCRIPTION = 'Consulta productos y realiza tu pedido en línea.';
+const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const GLOBAL_IMAGE_ALT = 'Vista previa de Lanzo Tienda';
 const NOT_FOUND_TITLE = 'Tienda no disponible | Lanzo';
 const NOT_FOUND_DESCRIPTION = 'Esta tienda no está disponible. Consulta otras tiendas creadas con Lanzo.';
@@ -56,6 +59,16 @@ export function validateStoreSlug(value) {
   }
 
   return value;
+}
+
+export function validatePublishedProductId(value) {
+  if (typeof value !== 'string' || !UUID_PATTERN.test(value.trim())) {
+    throw new SocialMetadataValidationError(
+      'INVALID_PUBLIC_PRODUCT_ID',
+      'El identificador público del producto no es válido.',
+    );
+  }
+  return value.trim().toLowerCase();
 }
 
 export function normalizeSocialText(value) {
@@ -306,6 +319,13 @@ export function buildCanonicalUrl({ publicOrigin, slug }) {
   return new URL(`/${validSlug}`, `${origin}/`).toString();
 }
 
+export function buildProductCanonicalUrl({ publicOrigin, slug, productId }) {
+  const origin = normalizePublicOrigin(publicOrigin);
+  const validSlug = validateStoreSlug(slug);
+  const validProductId = validatePublishedProductId(productId);
+  return new URL(`/${validSlug}/producto/${validProductId}`, `${origin}/`).toString();
+}
+
 export function buildOpenGraphImageUrl({
   publicOrigin,
   slug,
@@ -330,6 +350,68 @@ export function buildOpenGraphImageUrl({
     imageUrl: imageUrl.toString(),
     imageVersioned,
   });
+}
+
+export function getPublicProductShareRevision({ product, portal } = {}) {
+  const safeProduct = product && typeof product === 'object' ? product : {};
+  const safePortal = portal && typeof portal === 'object' ? portal : {};
+  const serverRevision = typeof safeProduct.shareRevision === 'string'
+    ? safeProduct.shareRevision.trim().toLowerCase()
+    : '';
+  if (/^[a-f0-9]{24}$/u.test(serverRevision)) return serverRevision;
+  const content = JSON.stringify({
+    productId: typeof safeProduct.id === 'string' ? safeProduct.id.toLowerCase() : '',
+    name: normalizeSocialText(safeProduct.name),
+    description: normalizeSocialText(safeProduct.description),
+    price: Number.isFinite(Number(safeProduct.price)) ? Number(safeProduct.price) : null,
+    currency: typeof safeProduct.currency === 'string' ? safeProduct.currency.toUpperCase() : '',
+    imageUrl: typeof safeProduct.imageUrl === 'string' ? safeProduct.imageUrl : '',
+    isAvailable: safeProduct.isAvailable === true,
+    stockMode: safeProduct.stock?.mode || 'hidden',
+    stockStatus: safeProduct.stock?.status || '',
+    configuration: {
+      requiresConfiguration: safeProduct.configuration?.requiresConfiguration === true,
+      hasVariants: safeProduct.configuration?.hasVariants === true,
+      hasOptionGroups: safeProduct.configuration?.hasOptionGroups === true,
+    },
+    storeName: normalizeSocialText(safePortal.name),
+    storeLogoUrl: typeof safePortal.logoUrl === 'string' ? safePortal.logoUrl : '',
+    storeTheme: {
+      primaryColor: typeof safePortal.theme?.primaryColor === 'string'
+        ? safePortal.theme.primaryColor
+        : '',
+      secondaryColor: typeof safePortal.theme?.secondaryColor === 'string'
+        ? safePortal.theme.secondaryColor
+        : '',
+      cornerStyle: typeof safePortal.theme?.cornerStyle === 'string'
+        ? safePortal.theme.cornerStyle
+        : '',
+    },
+  });
+  return createHash('sha256').update(content).digest('hex').slice(0, 24);
+}
+
+export function buildOpenGraphProductImageUrl({
+  publicOrigin,
+  slug,
+  productId,
+  revision,
+} = {}) {
+  const origin = normalizePublicOrigin(publicOrigin);
+  const validSlug = validateStoreSlug(slug);
+  const validProductId = validatePublishedProductId(productId);
+  const normalizedRevision = typeof revision === 'string' ? revision.trim().toLowerCase() : '';
+  if (!/^[a-f0-9]{24}$/u.test(normalizedRevision)) {
+    throw new SocialMetadataValidationError(
+      'INVALID_PUBLIC_PRODUCT_REVISION',
+      'La revisión del producto no es válida.',
+    );
+  }
+  const imageUrl = new URL('/api/og/product', `${origin}/`);
+  imageUrl.searchParams.set('slug', validSlug);
+  imageUrl.searchParams.set('productId', validProductId);
+  imageUrl.searchParams.set('rv', normalizedRevision);
+  return Object.freeze({ imageUrl: imageUrl.toString(), imageVersioned: true });
 }
 
 function deepFreeze(value) {
@@ -444,6 +526,121 @@ export function buildStoreSocialMetadata({
       imageType: OPEN_GRAPH_IMAGE_TYPE,
       locale: SOCIAL_LOCALE,
       siteName: SOCIAL_SITE_NAME,
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
+      image: imageUrl,
+      imageAlt,
+    },
+  });
+}
+
+function formatProductPrice(price, currency) {
+  if (
+    !Number.isFinite(price)
+    || price < 0
+    || price > 9_999_999_999.99
+    || typeof currency !== 'string'
+    || !/^[A-Z]{3}$/u.test(currency)
+  ) return '';
+  try {
+    return new Intl.NumberFormat('es-MX', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(price);
+  } catch {
+    return '';
+  }
+}
+
+export function buildProductSocialMetadata({
+  publicOrigin,
+  slug,
+  product,
+  portal,
+} = {}) {
+  if (!product || typeof product !== 'object' || product.sharingAvailable !== true) {
+    throw new SocialMetadataValidationError(
+      'PUBLIC_PRODUCT_NOT_SHAREABLE',
+      'El producto no está disponible para compartir.',
+    );
+  }
+
+  const productId = validatePublishedProductId(product.id);
+  const storeName = normalizeStoreName(portal?.name) || DEFAULT_PRODUCT_STORE_NAME;
+  const productName = truncateSocialText(product.name, MAX_STORE_NAME_LENGTH) || 'Producto';
+  const title = truncateSocialText(`${productName} | ${storeName}`, MAX_SOCIAL_TITLE_LENGTH);
+  const configured = product.requiresConfiguration === true
+    || product.hasVariants === true
+    || product.hasOptionGroups === true
+    || product.configuration?.requiresConfiguration === true
+    || product.configuration?.hasVariants === true
+    || product.configuration?.hasOptionGroups === true;
+  const currency = typeof product.currency === 'string' ? product.currency.toUpperCase() : '';
+  const numericPrice = Number(product.price);
+  const priceText = configured ? '' : formatProductPrice(numericPrice, currency);
+  let description = truncateSocialText(product.description, MAX_SOCIAL_DESCRIPTION_LENGTH);
+  if (!description) {
+    description = configured
+      ? `${productName} en ${storeName}. Consulta las opciones y el precio vigente en la tienda en línea.`
+      : `${productName} en ${storeName}. Consulta su ficha en la tienda en línea.`;
+  }
+  description = truncateSocialText(description, priceText ? 110 : 170);
+  const availabilityText = product.stock?.mode !== 'hidden'
+    && product.stock?.status === 'available'
+    ? 'Disponible.'
+    : product.stock?.mode !== 'hidden' && product.stock?.status === 'out_of_stock'
+      ? 'Agotado.'
+      : '';
+  description = truncateSocialText(
+    [description, priceText ? `Precio en línea: ${priceText}.` : '', availabilityText]
+      .filter(Boolean)
+      .join(' '),
+    MAX_SOCIAL_DESCRIPTION_LENGTH,
+  );
+  const canonicalUrl = buildProductCanonicalUrl({ publicOrigin, slug, productId });
+  const revision = getPublicProductShareRevision({ product, portal });
+  const { imageUrl } = buildOpenGraphProductImageUrl({
+    publicOrigin,
+    slug,
+    productId,
+    revision,
+  });
+  const imageAlt = truncateSocialText(
+    `${productName} en ${storeName}`,
+    MAX_IMAGE_ALT_LENGTH,
+  );
+  const priceAmount = priceText ? numericPrice.toFixed(2) : '';
+
+  return approveMetadata({
+    title,
+    description,
+    canonicalUrl,
+    imageUrl,
+    imageAlt,
+    locale: SOCIAL_LOCALE,
+    siteName: SOCIAL_SITE_NAME,
+    imageVersioned: true,
+    productPriceAmount: priceAmount || null,
+    productPriceCurrency: priceAmount ? currency : null,
+    openGraph: {
+      type: 'product',
+      title,
+      description,
+      url: canonicalUrl,
+      image: imageUrl,
+      imageAlt,
+      imageWidth: OPEN_GRAPH_IMAGE_WIDTH,
+      imageHeight: OPEN_GRAPH_IMAGE_HEIGHT,
+      imageType: OPEN_GRAPH_IMAGE_TYPE,
+      locale: SOCIAL_LOCALE,
+      siteName: SOCIAL_SITE_NAME,
+      productPriceAmount: priceAmount || null,
+      productPriceCurrency: priceAmount ? currency : null,
     },
     twitter: {
       card: 'summary_large_image',

@@ -6,7 +6,9 @@ import {
 import { renderSocialHead } from './_socialHead.js';
 import {
   buildGenericStoreSocialMetadata,
+  buildProductSocialMetadata,
   buildStoreSocialMetadata,
+  validatePublishedProductId,
   validateStoreSlug,
 } from './_socialMetadata.js';
 import {
@@ -58,9 +60,16 @@ function parseStorePageRequest(request) {
   }
 
   const slugValues = url.searchParams.getAll('slug');
+  const productIdValues = url.searchParams.getAll('productId');
+  const revisionValues = url.searchParams.getAll('rv');
   const hasNestedSlug = Array.from(url.searchParams.keys())
     .some((key) => key !== 'slug' && /^slug(?:\[|\.)/u.test(key));
+  const hasNestedProductId = Array.from(url.searchParams.keys())
+    .some((key) => key !== 'productId' && /^productId(?:\[|\.)/u.test(key));
+  const hasNestedRevision = Array.from(url.searchParams.keys())
+    .some((key) => key !== 'rv' && /^rv(?:\[|\.)/u.test(key));
   let slug = null;
+  let productId = null;
   if (slugValues.length === 1 && !hasNestedSlug) {
     try {
       slug = validateStoreSlug(slugValues[0]);
@@ -68,10 +77,36 @@ function parseStorePageRequest(request) {
       slug = null;
     }
   }
+  const hasProductId = productIdValues.length > 0 || hasNestedProductId;
+  const hasRevision = revisionValues.length > 0 || hasNestedRevision;
+  const shareRevision = revisionValues.length === 1 && /^[a-f0-9]{24}$/iu.test(revisionValues[0])
+    ? revisionValues[0].toLowerCase()
+    : null;
+  const hasUnexpectedProductQuery = hasProductId
+    && Array.from(url.searchParams.keys()).some((key) => !['slug', 'productId', 'rv'].includes(key));
+  if (productIdValues.length === 1 && !hasNestedProductId) {
+    try {
+      productId = validatePublishedProductId(productIdValues[0]);
+    } catch {
+      productId = null;
+    }
+  }
   return Object.freeze({
     method,
     slug,
-    invalidQuery: slugValues.length !== 1 || hasNestedSlug || slug == null,
+    productId,
+    shareRevision,
+    invalidQuery: slugValues.length !== 1
+      || hasNestedSlug
+      || slug == null
+      || hasNestedRevision
+      || (hasRevision && (!hasProductId || revisionValues.length !== 1 || shareRevision === null))
+      || (hasProductId && (
+        productIdValues.length !== 1
+        || hasNestedProductId
+        || productId === null
+        || hasUnexpectedProductQuery
+      )),
   });
 }
 
@@ -99,6 +134,7 @@ export function createStorePageHandler({
   fetchImpl = globalThis.fetch,
   templateLoader = loadGeneratedTemplate,
   metadataBuilder = buildStoreSocialMetadata,
+  productMetadataBuilder = buildProductSocialMetadata,
   genericMetadataBuilder = buildGenericStoreSocialMetadata,
   socialHeadRenderer = renderSocialHead,
 } = {}) {
@@ -121,6 +157,7 @@ export function createStorePageHandler({
 
     const invalidRequest = parsed.invalidQuery || hasRequestBody(request);
     let result;
+    let portalResult = null;
     let publicOrigin = null;
     let status = invalidRequest ? 400 : 200;
 
@@ -142,14 +179,33 @@ export function createStorePageHandler({
             fetchImpl,
             timeoutMs: 4_000,
           });
-          result = await client.getPortalBySlug(parsed.slug);
+          portalResult = await client.getPortalBySlug(parsed.slug);
+          if (parsed.productId) {
+            if (portalResult?.status !== 'ok' || typeof client.getPublicProduct !== 'function') {
+              result = portalResult?.status === 'not_found'
+                ? Object.freeze({ status: 'not_found' })
+                : Object.freeze({ status: 'unavailable', reason: 'product_client_unavailable' });
+            } else {
+              const productResult = await client.getPublicProduct(parsed.slug, parsed.productId);
+              result = productResult?.status === 'ok'
+                && productResult.product?.id === parsed.productId
+                ? Object.freeze({ ...productResult, portal: portalResult.portal })
+                : productResult;
+            }
+          } else {
+            result = portalResult;
+          }
         } catch {
           result = Object.freeze({ status: 'unavailable', reason: 'configuration_missing' });
         }
       }
     }
 
-    let cacheControl = invalidRequest ? NO_STORE : cacheForResult(result);
+    if (!invalidRequest && parsed.productId) {
+      status = result?.status === 'not_found' ? 404 : result?.status === 'ok' ? 200 : 503;
+    }
+
+    let cacheControl = invalidRequest || parsed.productId ? NO_STORE : cacheForResult(result);
     const headers = htmlHeaders(cacheControl);
     if (parsed.method === 'HEAD') {
       return new Response(null, { status, headers });
@@ -157,7 +213,20 @@ export function createStorePageHandler({
 
     try {
       let metadata;
-      if (result.status === 'ok' && publicOrigin) {
+      if (result.status === 'ok' && publicOrigin && parsed.productId) {
+        try {
+          metadata = productMetadataBuilder({
+            publicOrigin,
+            slug: parsed.slug,
+            productId: parsed.productId,
+            product: result.product,
+            portal: result.portal,
+          });
+        } catch {
+          result = Object.freeze({ status: 'unavailable', reason: 'metadata_failure' });
+          status = 503;
+        }
+      } else if (result.status === 'ok' && publicOrigin) {
         try {
           metadata = metadataBuilder({
             publicOrigin,

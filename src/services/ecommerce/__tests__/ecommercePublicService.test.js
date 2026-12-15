@@ -88,10 +88,72 @@ describe('ecommercePublicService', () => {
     expect(portal.features).toMatchObject({ orderInbox: true, whatsappCheckout: true });
     expect(catalog.items[0]).toMatchObject({ price: 50, currency: 'MXN' });
     expect(rpc).toHaveBeenNthCalledWith(1, 'ecommerce_get_portal_by_slug_v2', { p_slug: 'mi-negocio' });
-    expect(rpc).toHaveBeenNthCalledWith(2, 'ecommerce_get_catalog', {
+    expect(rpc).toHaveBeenNthCalledWith(2, 'ecommerce_get_catalog_with_sharing', {
       p_slug: 'mi-negocio',
       p_limit: 100,
       p_offset: 0,
+    });
+  });
+
+  it('resolves an individual shared product by ID without paging the catalog', async () => {
+    const productId = '00000000-0000-4000-8000-000000000001';
+    const rpc = vi.fn().mockResolvedValue({
+      data: {
+        success: true,
+        catalogRevision: 7,
+        product: {
+          id: productId,
+          name: 'Producto compartido',
+          price: '75.50',
+          currency: 'MXN',
+          isAvailable: false,
+          sharingAvailable: true,
+          stock: { mode: 'status', status: 'out_of_stock', quantity: null },
+        },
+      },
+      error: null,
+    });
+    const service = createEcommercePublicService({ rpc });
+
+    const result = await service.getPublicProduct(' Mi-Negocio ', productId);
+
+    expect(result).toMatchObject({
+      catalogRevision: 7,
+      product: {
+        id: productId,
+        name: 'Producto compartido',
+        price: 75.5,
+        isAvailable: false,
+        sharingAvailable: true,
+        stock: { status: 'out_of_stock' },
+      },
+    });
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(rpc).toHaveBeenCalledWith('ecommerce_get_public_product', {
+      p_slug: 'mi-negocio',
+      p_product_id: productId,
+    });
+  });
+
+  it('fails closed when the direct-product RPC does not authorize sharing', async () => {
+    const productId = '00000000-0000-4000-8000-000000000001';
+    const rpc = vi.fn().mockResolvedValue({
+      data: {
+        success: true,
+        catalogRevision: 7,
+        product: { id: productId, name: 'No compartible', price: 1, sharingAvailable: false },
+      },
+      error: null,
+    });
+    const service = createEcommercePublicService({ rpc });
+
+    await expect(service.getPublicProduct('mi-negocio', productId)).rejects.toMatchObject({
+      code: 'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE',
+    });
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(rpc).toHaveBeenCalledWith('ecommerce_get_public_product', {
+      p_slug: 'mi-negocio',
+      p_product_id: productId,
     });
   });
 

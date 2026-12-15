@@ -5,6 +5,8 @@ import {
   appendPublicTrackingToWhatsappUrl,
   buildAdminWelcomeUrl,
   buildPublicLandingUrl,
+  buildPublicProductPath,
+  buildPublicProductUrl,
   buildPublicStorePath,
   buildPublicStoreUrl,
   buildPublicTrackingPath,
@@ -99,6 +101,16 @@ describe('public URL builders', () => {
     expect(buildPublicStoreUrl('negocio-ejemplo'))
       .toBe('https://lanzo-store.vercel.app/negocio-ejemplo');
     expect(buildPublicStorePath('negocio-ejemplo')).toBe('/negocio-ejemplo');
+  });
+
+  it('builds a canonical product URL only for a published-product UUID', () => {
+    const productId = '00000000-0000-4000-8000-000000000001';
+    expect(buildPublicProductPath('negocio-ejemplo', productId))
+      .toBe(`/negocio-ejemplo/producto/${productId}`);
+    expect(buildPublicProductUrl('negocio-ejemplo', productId))
+      .toBe(`https://lanzo-store.vercel.app/negocio-ejemplo/producto/${productId}`);
+    expect(() => buildPublicProductPath('negocio-ejemplo', 'local-product-1'))
+      .toThrow(/UUID/);
   });
 
   it('encodes the slug as one path segment', () => {

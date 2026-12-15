@@ -13,7 +13,7 @@ const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_STRING_LENGTH = 16_384;
 const MAX_DEPTH = 40;
 const MAX_NODES = 50_000;
-const EXPECTED_FUNCTIONS = Object.freeze(['/api/og/store', '/api/store-page']);
+const EXPECTED_FUNCTIONS = Object.freeze(['/api/og/product', '/api/og/store', '/api/store-page']);
 const EXPECTED_METADATA = Object.freeze([
   'title',
   'description',
@@ -478,7 +478,7 @@ function assertAllTrue(object, required, reason, gate) {
 function canonicalBundles(artifact) {
   const bundles = artifact.functionAudit?.bundles;
   if (!Array.isArray(bundles) || bundles.length !== EXPECTED_FUNCTIONS.length) {
-    fail('artifact-functions-invalid', 'functions', 'Exactly two function bundles are required.');
+    fail('artifact-functions-invalid', 'functions', 'Exactly three function bundles are required.');
   }
   return bundles.map((bundle) => {
     assertPlainObject(bundle, 'function-bundle', 'functions');
@@ -489,9 +489,11 @@ function canonicalBundles(artifact) {
     if (!/^nodejs(?:20|22|24)\.x$/u.test(runtime || '')) {
       fail('artifact-runtime-invalid', 'functions', 'Function runtime is invalid.');
     }
-    const expectedHandler = route === '/api/og/store'
-      ? /(?:^|\/)store\/api\/og\/store\.js$/u
-      : /(?:^|\/)store\/api\/store-page\.js$/u;
+    const expectedHandler = route === '/api/store-page'
+      ? /(?:^|\/)store\/api\/store-page\.js$/u
+      : route === '/api/og/product'
+        ? /(?:^|\/)store\/api\/og\/product\.js$/u
+        : /(?:^|\/)store\/api\/og\/store\.js$/u;
     if (!expectedHandler.test(handler)) fail('artifact-handler-invalid', 'functions', 'Function handler is invalid.');
     if (/(?:^|\/)_.*\.js$/u.test(handler) || /admin/iu.test(handler)) {
       fail('artifact-handler-invalid', 'functions', 'Helper or administrative handler is forbidden.');

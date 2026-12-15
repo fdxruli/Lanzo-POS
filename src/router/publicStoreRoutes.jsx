@@ -48,6 +48,11 @@ export const publicStoreRoutes = [
     errorElement: withPublicBoundary(<PublicStoreRouteErrorPage />)
   },
   {
+    path: '/:slug/producto/:publishedProductId',
+    element: withPublicBoundary(<PublicStorePage />),
+    errorElement: withPublicBoundary(<PublicStoreRouteErrorPage />)
+  },
+  {
     path: '/:slug',
     element: withPublicBoundary(<PublicStorePage />),
     errorElement: withPublicBoundary(<PublicStoreRouteErrorPage />)

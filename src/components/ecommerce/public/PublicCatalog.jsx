@@ -43,6 +43,10 @@ function PublicCatalog({
   maxItemQuantity = 99,
   maxOrderItems = 30,
   cartItems = [],
+  canShareProducts = false,
+  storeName = '',
+  selectedProductId = '',
+  onCloseSharedProduct,
   interactive = true,
   showSearch = true,
   showCategories = true,
@@ -74,6 +78,36 @@ function PublicCatalog({
   const detailProduct = detailIsCurrent
     ? productMap.get(detailTarget.productId) || null
     : null;
+
+  useEffect(() => {
+    if (!interactive || !selectedProductId) return;
+    const product = productMap.get(selectedProductId);
+    if (!product || product.sharingAvailable !== true) return;
+    if (
+      (configurationTarget?.storeIdentity === storeIdentity
+        && configurationTarget.productId === product.id)
+      || (detailTarget?.storeIdentity === storeIdentity
+        && detailTarget.productId === product.id)
+    ) return;
+    const target = { productId: product.id, storeIdentity, returnFocusElement: null };
+    setInitialLine(null);
+    if (requiresPublicConfiguration(product)) {
+      setDetailTarget(null);
+      setConfigurationTarget(target);
+    } else {
+      setConfigurationTarget(null);
+      setDetailTarget(target);
+    }
+  }, [
+    configurationTarget?.productId,
+    configurationTarget?.storeIdentity,
+    detailTarget?.productId,
+    detailTarget?.storeIdentity,
+    interactive,
+    productMap,
+    selectedProductId,
+    storeIdentity
+  ]);
 
   useEffect(() => {
     const handleEdit = (event) => {
@@ -160,11 +194,17 @@ function PublicCatalog({
   };
 
   const closeConfiguration = () => {
+    const wasSharedProduct = configurationTarget?.productId === selectedProductId;
     setConfigurationTarget(null);
     setInitialLine(null);
+    if (wasSharedProduct) onCloseSharedProduct?.();
   };
 
-  const closeDetail = () => setDetailTarget(null);
+  const closeDetail = () => {
+    const wasSharedProduct = detailTarget?.productId === selectedProductId;
+    setDetailTarget(null);
+    if (wasSharedProduct) onCloseSharedProduct?.();
+  };
 
   if (isLoading) {
     return (
@@ -314,6 +354,9 @@ function PublicCatalog({
                 stockLabel={getPublicProductStockLabel(product)}
                 onPrimaryAction={handleProductAction}
                 onOpenProduct={handleOpenProduct}
+                slug={slug}
+                storeName={storeName}
+                canShareProducts={canShareProducts && product.sharingAvailable === true}
               />
             ))}
           </div>
@@ -345,6 +388,8 @@ function PublicCatalog({
             initialLine={initialLine}
             maxItemQuantity={resolvedMaxItemQuantity}
             returnFocusElement={configurationTarget.returnFocusElement}
+            canShareProducts={canShareProducts && configurationProduct.sharingAvailable === true}
+            storeName={storeName}
             onClose={closeConfiguration}
             onAdd={onAdd}
           />
@@ -358,6 +403,9 @@ function PublicCatalog({
           maxOrderItems={maxOrderItems}
           cartItems={cartItems}
           returnFocusElement={detailTarget.returnFocusElement}
+          canShareProducts={canShareProducts && detailProduct.sharingAvailable === true}
+          slug={slug}
+          storeName={storeName}
           onAdd={onAdd}
           onClose={closeDetail}
         />
