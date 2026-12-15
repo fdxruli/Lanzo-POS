@@ -6,6 +6,8 @@ import {
 } from '../../api/_socialMetadata.js';
 
 const ID = '00000000-0000-4000-8000-000000000001';
+const SHARE_CODE = 'Ab12Cd34Ef56Gh';
+const SHORT_URL = `https://tienda.lanzo.test/mi-tienda/producto/producto-especial-${SHARE_CODE}`;
 const input = {
   publicOrigin: 'https://tienda.lanzo.test',
   slug: 'mi-tienda',
@@ -16,6 +18,7 @@ const input = {
   },
   product: {
     id: ID,
+    shareCode: SHARE_CODE,
     sharingAvailable: true,
     name: 'Producto especial',
     description: 'Descripción pública',
@@ -33,11 +36,11 @@ describe('metadatos sociales individuales', () => {
     const metadata = buildProductSocialMetadata(input);
     const head = renderSocialHead(metadata);
 
-    expect(metadata.canonicalUrl).toBe(`https://tienda.lanzo.test/mi-tienda/producto/${ID}`);
+    expect(metadata.canonicalUrl).toBe(SHORT_URL);
     expect(metadata.openGraph.type).toBe('product');
     expect(metadata.openGraph.productPriceAmount).toBe('125.50');
     expect(metadata.openGraph.productPriceCurrency).toBe('USD');
-    expect(metadata.imageUrl).toMatch(/\/api\/og\/product\?slug=mi-tienda&productId=.*&rv=[a-f0-9]{24}$/u);
+    expect(metadata.imageUrl).toMatch(/\/api\/og\/product\?slug=mi-tienda&shareCode=Ab12Cd34Ef56Gh&rv=[a-f0-9]{24}$/u);
     expect(head).toContain('property="product:price:amount" content="125.50"');
     expect(head).toContain('property="product:price:currency" content="USD"');
     expect(head).toContain('property="og:type" content="product"');
@@ -110,7 +113,15 @@ describe('metadatos sociales individuales', () => {
       product: { ...input.product, shareRevision },
     });
     expect(metadata.imageUrl).toContain(`rv=${shareRevision}`);
+    expect(metadata.canonicalUrl).toBe(SHORT_URL);
+  });
+
+  it('keeps legacy UUID pages valid when an alias is unavailable', () => {
+    const legacyProduct = { ...input.product };
+    delete legacyProduct.shareCode;
+    const metadata = buildProductSocialMetadata({ ...input, product: legacyProduct });
     expect(metadata.canonicalUrl).toBe(`https://tienda.lanzo.test/mi-tienda/producto/${ID}`);
+    expect(metadata.imageUrl).toContain(`productId=${ID}`);
   });
 
   it('rechaza productos no elegibles e identificadores inválidos', () => {

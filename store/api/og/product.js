@@ -1,12 +1,24 @@
 import { createPublicPortalSocialClient } from '../_publicPortal.js';
 import { createSafePublicImageLoader } from '../_safePublicImage.js';
 import {
+  buildSharedProductCanonicalUrl,
   OPEN_GRAPH_IMAGE_HEIGHT,
   OPEN_GRAPH_IMAGE_WIDTH,
   validatePublishedProductId,
+  validateProductShareCode,
   validateStoreSlug,
 } from '../_socialMetadata.js';
 import { ProductOgCard, buildProductOgCardModel } from '../_productOgCard.js';
+import {
+  buildProductStatusCardModel,
+  PRODUCT_STATUS_IMAGE_HEIGHT,
+  PRODUCT_STATUS_IMAGE_WIDTH,
+  ProductStatusCard,
+} from '../_productStatusCard.js';
+import {
+  parsePublicStoreOrigins,
+  resolvePublicRequestOrigin,
+} from '../_publicRequestOrigin.js';
 import { loadImageResponse, validateNonEmptyPng } from '../_ogImageRuntime.js';
 
 const NO_STORE = 'no-store';
@@ -37,31 +49,42 @@ function parseRequest(request) {
     return Object.freeze({ method, valid: false });
   }
 
-  const allowed = new Set(['slug', 'productId', 'rv']);
+  const allowed = new Set(['slug', 'productId', 'shareCode', 'rv', 'format']);
   const keys = Array.from(url.searchParams.keys());
   const slugValues = url.searchParams.getAll('slug');
   const productIdValues = url.searchParams.getAll('productId');
+  const shareCodeValues = url.searchParams.getAll('shareCode');
   const revisionValues = url.searchParams.getAll('rv');
+  const formatValues = url.searchParams.getAll('format');
   let slug = null;
   let productId = null;
+  let shareCode = null;
   try {
     if (slugValues.length === 1) slug = validateStoreSlug(slugValues[0]);
     if (productIdValues.length === 1) productId = validatePublishedProductId(productIdValues[0]);
+    if (shareCodeValues.length === 1) shareCode = validateProductShareCode(shareCodeValues[0]);
   } catch {
     slug = null;
     productId = null;
+    shareCode = null;
   }
 
   const revision = revisionValues.length === 1 ? revisionValues[0].trim().toLowerCase() : '';
+  const format = formatValues.length === 1 && formatValues[0] === 'status' ? 'status' : '';
   const valid = slug !== null
-    && productId !== null
+    && (Boolean(productId) !== Boolean(shareCode))
     && REVISION_PATTERN.test(revision)
     && keys.every((key) => allowed.has(key))
     && slugValues.length === 1
-    && productIdValues.length === 1
-    && revisionValues.length === 1;
+    && (shareCode
+      ? shareCodeValues.length === 1 && productIdValues.length === 0
+      : productIdValues.length === 1 && shareCodeValues.length === 0)
+    && revisionValues.length === 1
+    && formatValues.length <= 1
+    && (formatValues.length === 0 || format === 'status')
+    && (!format || shareCode !== null);
 
-  return Object.freeze({ method, slug, productId, valid });
+  return Object.freeze({ method, slug, productId, shareCode, format, valid });
 }
 
 function reportFailure(logger, reason) {
@@ -107,12 +130,21 @@ export function createProductOgHandler({
       });
       const portal = await client.getPortalBySlug(parsed.slug);
       if (portal?.status === 'not_found') return emptyResponse(404);
-      if (portal?.status !== 'ok' || typeof client.getPublicProduct !== 'function') {
+      const canReadProduct = parsed.shareCode
+        ? typeof client.getPublicProductByShareCode === 'function'
+        : typeof client.getPublicProduct === 'function';
+      if (portal?.status !== 'ok' || !canReadProduct) {
         return emptyResponse(503);
       }
-      const product = await client.getPublicProduct(parsed.slug, parsed.productId);
+      const product = parsed.shareCode
+        ? await client.getPublicProductByShareCode(parsed.slug, parsed.shareCode)
+        : await client.getPublicProduct(parsed.slug, parsed.productId);
       if (product?.status === 'not_found') return emptyResponse(404);
-      if (product?.status !== 'ok' || product.product?.sharingAvailable !== true) {
+      if (
+        product?.status !== 'ok'
+        || product.product?.sharingAvailable !== true
+        || (parsed.shareCode && product.product?.shareCode !== parsed.shareCode)
+      ) {
         return emptyResponse(503);
       }
       result = Object.freeze({ ...product, portal: portal.portal });
@@ -146,13 +178,41 @@ export function createProductOgHandler({
     }
 
     try {
-      const imageResponse = new ResolvedImageResponse(
-        ProductOgCard({
+      const isStatusImage = parsed.format === 'status';
+      let element;
+      let width = OPEN_GRAPH_IMAGE_WIDTH;
+      let height = OPEN_GRAPH_IMAGE_HEIGHT;
+      if (isStatusImage) {
+        const publicOrigin = resolvePublicRequestOrigin({
+          request,
+          allowedOrigins: parsePublicStoreOrigins(environment?.PUBLIC_STORE_ORIGINS),
+        });
+        element = ProductStatusCard({
+          model: buildProductStatusCardModel({
+            product: result.product,
+            portal: result.portal,
+            productUrl: buildSharedProductCanonicalUrl({
+              publicOrigin,
+              slug: parsed.slug,
+              productName: result.product.name,
+              shareCode: parsed.shareCode,
+            }),
+          }),
+          productImage,
+          logoImage,
+        });
+        width = PRODUCT_STATUS_IMAGE_WIDTH;
+        height = PRODUCT_STATUS_IMAGE_HEIGHT;
+      } else {
+        element = ProductOgCard({
           model: buildProductOgCardModel({ product: result.product, portal: result.portal }),
           productImage,
           logoImage,
-        }),
-        { width: OPEN_GRAPH_IMAGE_WIDTH, height: OPEN_GRAPH_IMAGE_HEIGHT, status: 200 },
+        });
+      }
+      const imageResponse = new ResolvedImageResponse(
+        element,
+        { width, height, status: 200 },
       );
       const bytes = validateNonEmptyPng(new Uint8Array(await imageResponse.arrayBuffer()));
       return new Response(bytes, { status: 200, headers: BASE_HEADERS });

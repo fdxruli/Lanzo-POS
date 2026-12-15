@@ -135,6 +135,42 @@ describe('ecommercePublicService', () => {
     });
   });
 
+  it('resolves an individual shared product by its persistent short alias', async () => {
+    const shareCode = 'Ab12Cd34Ef56Gh';
+    const rpc = vi.fn().mockResolvedValue({
+      data: {
+        success: true,
+        catalogRevision: 8,
+        product: {
+          id: '00000000-0000-4000-8000-000000000001',
+          shareCode,
+          name: 'Producto con alias',
+          price: '20.00',
+          currency: 'MXN',
+          sharingAvailable: true,
+          shareRevision: '0123456789abcdef01234567',
+        },
+      },
+      error: null,
+    });
+    const service = createEcommercePublicService({ rpc });
+
+    const result = await service.getPublicProductByShareCode(' Mi-Negocio ', shareCode);
+
+    expect(result).toMatchObject({
+      catalogRevision: 8,
+      product: {
+        name: 'Producto con alias',
+        shareCode,
+        sharingAvailable: true,
+      },
+    });
+    expect(rpc).toHaveBeenCalledWith('ecommerce_get_public_product_by_share_code', {
+      p_slug: 'mi-negocio',
+      p_share_code: shareCode,
+    });
+  });
+
   it('fails closed when the direct-product RPC does not authorize sharing', async () => {
     const productId = '00000000-0000-4000-8000-000000000001';
     const rpc = vi.fn().mockResolvedValue({

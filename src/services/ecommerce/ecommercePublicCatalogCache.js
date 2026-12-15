@@ -180,6 +180,9 @@ const sanitizePublicProduct = (raw) => {
     currency: (trimText(product.currency, 8) || 'MXN').toUpperCase(), imageUrl: trimText(product.imageUrl, 2000),
     isAvailable: product.isAvailable === true,
     sharingAvailable: product.sharingAvailable === true,
+    shareCode: /^[A-Za-z0-9_-]{14}$/u.test(asText(product.shareCode))
+      ? asText(product.shareCode)
+      : '',
     shareRevision: /^[a-f0-9]{24}$/iu.test(asText(product.shareRevision))
       ? asText(product.shareRevision).toLowerCase()
       : '',

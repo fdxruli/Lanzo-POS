@@ -18,6 +18,7 @@ const serviceMocks = vi.hoisted(() => ({
   getPublicPortalBySlug: vi.fn(),
   getPublicCatalog: vi.fn(),
   getPublicProduct: vi.fn(),
+  getPublicProductByShareCode: vi.fn(),
 }));
 
 vi.mock('../../services/ecommerce/ecommercePublicService', async (importOriginal) => {
@@ -27,6 +28,7 @@ vi.mock('../../services/ecommerce/ecommercePublicService', async (importOriginal
     getPublicPortalBySlug: serviceMocks.getPublicPortalBySlug,
     getPublicCatalog: serviceMocks.getPublicCatalog,
     getPublicProduct: serviceMocks.getPublicProduct,
+    getPublicProductByShareCode: serviceMocks.getPublicProductByShareCode,
   };
 });
 
@@ -57,6 +59,7 @@ const portalResult = {
 
 const makeProduct = (id, overrides = {}) => ({
   id,
+  shareCode: 'Ab12Cd34Ef56Gh',
   name: `Producto ${id}`,
   description: 'Descripción',
   categoryName: 'General',
@@ -127,6 +130,7 @@ describe('PublicStorePage', () => {
     serviceMocks.getPublicPortalBySlug.mockReset().mockResolvedValue(portalResult);
     serviceMocks.getPublicCatalog.mockReset().mockResolvedValue(catalogResult);
     serviceMocks.getPublicProduct.mockReset();
+    serviceMocks.getPublicProductByShareCode.mockReset();
   });
 
   afterEach(() => {
@@ -204,12 +208,44 @@ describe('PublicStorePage', () => {
       product: sharedProduct,
       catalogRevision: 7,
     });
+    serviceMocks.getPublicProductByShareCode.mockResolvedValueOnce({
+      product: sharedProduct,
+      catalogRevision: 7,
+    });
 
     renderPage(`/mi-negocio/producto/${productId}`);
 
     expect(await screen.findByRole('dialog', { name: 'Producto compartido' })).toBeInTheDocument();
     expect(screen.getAllByRole('group', { name: 'Compartir Producto compartido' })).toHaveLength(2);
     expect(serviceMocks.getPublicProduct).toHaveBeenCalledWith('mi-negocio', productId);
+    await waitFor(() => expect(serviceMocks.getPublicProductByShareCode)
+      .toHaveBeenCalledWith('mi-negocio', 'Ab12Cd34Ef56Gh'));
+  });
+
+  it('opens the short alias directly and resolves by code rather than the readable name', async () => {
+    const shareCode = 'Ab12Cd34Ef56Gh';
+    const sharedProduct = makeProduct('00000000-0000-4000-8000-000000000001', {
+      name: 'Producto con alias',
+      shareCode,
+      sharingAvailable: true,
+      shareRevision: '0123456789abcdef01234567',
+    });
+    serviceMocks.getPublicPortalBySlug.mockResolvedValueOnce({
+      ...portalResult,
+      features: { ...portalResult.features, productSharing: true },
+      catalogRevision: 7,
+    });
+    serviceMocks.getPublicCatalog.mockResolvedValueOnce({ ...catalogResult, catalogRevision: 7 });
+    serviceMocks.getPublicProductByShareCode.mockResolvedValueOnce({
+      product: sharedProduct,
+      catalogRevision: 7,
+    });
+
+    renderPage(`/mi-negocio/producto/nombre-anterior-${shareCode}`);
+
+    expect(await screen.findByRole('dialog', { name: 'Producto con alias' })).toBeInTheDocument();
+    expect(serviceMocks.getPublicProductByShareCode).toHaveBeenCalledWith('mi-negocio', shareCode);
+    expect(serviceMocks.getPublicProduct).not.toHaveBeenCalled();
   });
 
   it('does not enable sharing from a cached catalog even when its old item has sharing fields', async () => {

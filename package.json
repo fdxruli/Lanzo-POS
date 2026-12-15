@@ -36,6 +36,7 @@
     "test:ecommerce-phase3-admin-inbox-anon-rpc-grants": "node --test scripts/supabase/ecommerce-phase3-admin-inbox-anon-rpc-grants.node-test.mjs",
     "test:ecommerce-phase3-catalog-stock-projection-sync": "node --test scripts/supabase/ecommerce-phase3-catalog-stock-projection-sync.node-test.mjs",
     "test:ecommerce-product-share-02-contract": "node --test scripts/supabase/ecommerce-product-share-02-contract.node-test.mjs",
+    "test:ecommerce-product-share-05-contract": "node --test scripts/supabase/ecommerce-product-share-05-contract.node-test.mjs",
     "test:ecommerce-published-product-rpc-recursion": "node --test scripts/supabase/ecommerce-published-product-rpc-recursion.node-test.mjs",
     "test:cash-station-labels-contract": "node --test scripts/supabase/cash-station-labels-read-contract.node-test.mjs",
     "test:admin-cash-close-contract": "node --test scripts/supabase/admin-cash-close-contract.node-test.mjs",

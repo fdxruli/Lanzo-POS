@@ -8,7 +8,11 @@ import PublicCheckoutDialog from '../components/ecommerce/public/PublicCheckoutD
 import PublicStoreStatusScreen from '../components/ecommerce/public/PublicStoreStatusScreen';
 import usePublicCart from '../hooks/ecommerce/usePublicCart';
 import usePublicStoreCatalog from '../hooks/ecommerce/usePublicStoreCatalog';
-import { buildPublicStorePath } from '../config/publicOrigins';
+import {
+  buildPublicSharedProductPath,
+  buildPublicStorePath,
+  parsePublicProductShareAlias,
+} from '../config/publicOrigins';
 import {
   EcommercePublicError,
   createPublicOrder
@@ -63,7 +67,14 @@ const normalizeSearch = (value) => value.trim().toLocaleLowerCase('es-MX');
 function PublicStorePage() {
   const { slug = '', publishedProductId = '' } = useParams();
   const navigate = useNavigate();
-  const sharedProductId = String(publishedProductId).trim().toLowerCase();
+  const productRouteValue = String(publishedProductId).trim();
+  const legacyProductId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(productRouteValue)
+    ? productRouteValue.toLowerCase()
+    : '';
+  const parsedProductAlias = parsePublicProductShareAlias(productRouteValue);
+  const sharedProductIdentifier = legacyProductId
+    || parsedProductAlias?.shareCode
+    || productRouteValue.toLowerCase();
   const mountedRef = useRef(false);
   const activeCheckoutPromiseRef = useRef(null);
   const checkoutOpeningPromiseRef = useRef(null);
@@ -86,6 +97,7 @@ function PublicStorePage() {
   const [sharedProductError, setSharedProductError] = useState(null);
   const [sharedProductNotice, setSharedProductNotice] = useState('');
   const [sharedProductRetryKey, setSharedProductRetryKey] = useState(0);
+  const [sharedProductTargetId, setSharedProductTargetId] = useState('');
 
   const closeTransientOverlays = useCallback(async () => {
     const protectedCheckout = (
@@ -165,12 +177,14 @@ function PublicStorePage() {
 
   useEffect(() => {
     setSharedProductNotice('');
-  }, [slug]);
+    setSharedProductTargetId('');
+  }, [slug, sharedProductIdentifier]);
 
   useEffect(() => {
-    if (!sharedProductId) {
+    if (!sharedProductIdentifier) {
       setSharedProductState('idle');
       setSharedProductError(null);
+      setSharedProductTargetId('');
       return undefined;
     }
     if (storeStatus !== 'ready' || !portal) return undefined;
@@ -191,8 +205,16 @@ function PublicStorePage() {
     let current = true;
     setSharedProductState('loading');
     setSharedProductError(null);
-    void loadPublicProduct(sharedProductId).then((product) => {
-      if (current && product) setSharedProductState('ready');
+    void loadPublicProduct(sharedProductIdentifier).then((product) => {
+      if (!current || !product) return;
+      setSharedProductTargetId(product.id);
+      setSharedProductState('ready');
+      if (product.shareCode) {
+        const canonicalPath = buildPublicSharedProductPath(slug, product.name, product.shareCode);
+        if (window.location.pathname !== canonicalPath) {
+          navigate(canonicalPath, { replace: true });
+        }
+      }
     }).catch((error) => {
       if (!current) return;
       if (error?.code === 'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE') {
@@ -214,7 +236,7 @@ function PublicStorePage() {
     navigate,
     offlineCatalog,
     portal,
-    sharedProductId,
+    sharedProductIdentifier,
     sharedProductRetryKey,
     slug,
     storeStatus
@@ -734,7 +756,7 @@ function PublicStorePage() {
           cartItems: cart.items,
           canShareProducts,
           storeName: portal.name,
-          selectedProductId: sharedProductState === 'ready' ? sharedProductId : '',
+          selectedProductId: sharedProductState === 'ready' ? sharedProductTargetId : '',
           onCloseSharedProduct: closeSharedProduct
         }}
         catalogChrome={<>
@@ -744,13 +766,13 @@ function PublicStorePage() {
           </div>
         ) : null}
 
-        {sharedProductId && sharedProductState === 'loading' ? (
+        {sharedProductIdentifier && sharedProductState === 'loading' ? (
           <div className="public-store-notice" role="status" aria-live="polite">
             Validando el enlace y la información vigente del producto…
           </div>
         ) : null}
 
-        {sharedProductId && sharedProductState === 'error' ? (
+        {sharedProductIdentifier && sharedProductState === 'error' ? (
           <div className="public-store-notice" role="alert">
             <span>{sharedProductError?.message || 'No pudimos validar este producto.'}</span>
             <button type="button" className="ui-button ui-button--secondary" onClick={retrySharedProduct}>

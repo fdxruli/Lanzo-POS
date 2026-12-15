@@ -16,6 +16,7 @@ const STATIC_CACHE = 'public, max-age=0, must-revalidate';
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const NOINDEX = 'noindex, nofollow, noarchive';
 const PRODUCT_ID = '00000000-0000-4000-8000-000000000001';
+const PRODUCT_ALIAS = 'producto-amigable-Ab12Cd34Ef56Gh';
 const staticPaths = new Set([
   'home.html',
   'index.html',
@@ -121,7 +122,7 @@ describe('store/vercel.json', () => {
     expect(route.src).toBe('^/tienda/([a-z0-9][a-z0-9-]{1,62}[a-z0-9])$');
   });
 
-  it('resuelve el enlace individual al HTML validado y marca como no-cache la ruta y su imagen', () => {
+  it('resuelve alias corto y UUID legacy al HTML validado y marca sus rutas como no-cache', () => {
     const productPath = `/farmacia-gary/producto/${PRODUCT_ID}`;
     const result = resolve(productPath);
     expect(result).toMatchObject({ kind: 'rewrite', pathname: '/api/store-page' });
@@ -130,11 +131,20 @@ describe('store/vercel.json', () => {
     const captures = new RegExp(route.src).exec(productPath);
     expect(captures?.[1]).toBe('farmacia-gary');
     expect(captures?.[2]).toBe(PRODUCT_ID);
-    for (const pathname of [productPath, '/api/og/product']) {
+    const shortProductPath = `/farmacia-gary/producto/${PRODUCT_ALIAS}`;
+    const shortResult = resolve(shortProductPath);
+    expect(shortResult).toMatchObject({ kind: 'rewrite', pathname: '/api/store-page' });
+    const shortRoute = config.routes[shortResult.index];
+    expect(shortRoute.dest).toBe('/api/store-page?slug=$1&shareCode=$2');
+    const shortCaptures = new RegExp(shortRoute.src).exec(shortProductPath);
+    expect(shortCaptures?.[1]).toBe('farmacia-gary');
+    expect(shortCaptures?.[2]).toBe('Ab12Cd34Ef56Gh');
+    for (const pathname of [productPath, shortProductPath, '/api/og/product']) {
       expect(headerValues(pathname, 'Cache-Control')).toContain('no-store');
       expect(headerValues(pathname, 'CDN-Cache-Control')).toContain('no-store');
       expect(headerValues(pathname, 'Surrogate-Control')).toContain('no-store');
     }
+    expect(config.routes.some(({ src }) => src === '^/api/og/product-status$')).toBe(false);
   });
 
   it('deja assets, documentos físicos y rutas reservadas fuera del fallback público', () => {

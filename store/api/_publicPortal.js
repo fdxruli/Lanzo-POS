@@ -15,6 +15,7 @@ export const MAX_PUBLIC_PORTAL_RESPONSE_BYTES = 256 * 1024;
 
 const RPC_PATH = '/rest/v1/rpc/ecommerce_get_portal_by_slug';
 const PRODUCT_RPC_PATH = '/rest/v1/rpc/ecommerce_get_public_product';
+const PRODUCT_SHARE_CODE_RPC_PATH = '/rest/v1/rpc/ecommerce_get_public_product_by_share_code';
 const PORTAL_NOT_FOUND_CODE = 'ECOMMERCE_PORTAL_NOT_FOUND';
 const PORTAL_PAUSED_CODE = 'ECOMMERCE_PORTAL_PAUSED';
 const PRODUCT_SHARE_UNAVAILABLE_CODE = 'ECOMMERCE_PRODUCT_SHARE_UNAVAILABLE';
@@ -30,6 +31,7 @@ const MAX_PRODUCT_NAME_LENGTH = 160;
 const MAX_PRODUCT_DESCRIPTION_LENGTH = 500;
 const MAX_PRODUCT_ID_LENGTH = 36;
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const SHARE_CODE_PATTERN = /^[A-Za-z0-9_-]{14}$/u;
 const TIMEOUT_SENTINEL = Symbol('PUBLIC_PORTAL_TIMEOUT');
 
 const CONFIGURATION_MESSAGE = 'La configuración pública del portal no es válida.';
@@ -248,7 +250,7 @@ function projectPortal(payload, requestedSlug) {
   });
 }
 
-function projectPublicProduct(payload, requestedProductId) {
+function projectPublicProduct(payload, { requestedProductId = '', requestedShareCode = '' } = {}) {
   if (
     !payload
     || typeof payload !== 'object'
@@ -275,12 +277,16 @@ function projectPublicProduct(payload, requestedProductId) {
   const stock = raw.stock && typeof raw.stock === 'object' && !Array.isArray(raw.stock)
     ? raw.stock
     : {};
+  const shareCode = typeof raw.shareCode === 'string' && SHARE_CODE_PATTERN.test(raw.shareCode)
+    ? raw.shareCode
+    : '';
   const catalogRevision = Number(payload.catalogRevision);
 
   if (
     id.length > MAX_PRODUCT_ID_LENGTH
     || !UUID_PATTERN.test(id)
-    || id !== requestedProductId
+    || (requestedProductId && id !== requestedProductId)
+    || (requestedShareCode && shareCode !== requestedShareCode)
     || raw.sharingAvailable !== true
     || typeof raw.name !== 'string'
     || !raw.name.trim()
@@ -303,6 +309,8 @@ function projectPublicProduct(payload, requestedProductId) {
       currency: /^[A-Z]{3}$/u.test(currency) ? currency : '',
       imageUrl: normalizeImageCandidate(raw.imageUrl),
       isAvailable: raw.isAvailable === true,
+      sharingAvailable: true,
+      shareCode,
       shareRevision: /^[a-f0-9]{24}$/iu.test(typeof raw.shareRevision === 'string' ? raw.shareRevision : '')
         ? raw.shareRevision.toLowerCase()
         : '',
@@ -424,24 +432,112 @@ export function createPublicPortalSocialClient({
   fetchImpl,
   timeoutMs = DEFAULT_PUBLIC_PORTAL_TIMEOUT_MS,
 } = {}) {
-  const missingConfiguration = supabaseUrl == null
-    || publishableKey == null
+  const missingConfiguration = supabaseUrl === null
+    || supabaseUrl === undefined
+    || publishableKey === null
+    || publishableKey === undefined
     || (
-      fetchImpl == null
+      (fetchImpl === null || fetchImpl === undefined)
       && typeof globalThis.fetch !== 'function'
     )
     || typeof globalThis.AbortController !== 'function'
     || typeof globalThis.TextEncoder !== 'function'
     || typeof globalThis.TextDecoder !== 'function';
 
-  const normalizedUrl = supabaseUrl == null ? null : normalizeSupabaseUrl(supabaseUrl);
-  const normalizedKey = publishableKey == null ? null : normalizePublishableKey(publishableKey);
+  const normalizedUrl = supabaseUrl === null || supabaseUrl === undefined
+    ? null
+    : normalizeSupabaseUrl(supabaseUrl);
+  const normalizedKey = publishableKey === null || publishableKey === undefined
+    ? null
+    : normalizePublishableKey(publishableKey);
   const normalizedTimeout = normalizeTimeout(timeoutMs);
-  const requestFetch = fetchImpl == null ? globalThis.fetch?.bind(globalThis) : fetchImpl;
+  const requestFetch = fetchImpl === null || fetchImpl === undefined
+    ? globalThis.fetch?.bind(globalThis)
+    : fetchImpl;
 
-  if (fetchImpl != null && typeof fetchImpl !== 'function') {
+  if (fetchImpl !== null && fetchImpl !== undefined && typeof fetchImpl !== 'function') {
     throw configurationError('INVALID_FETCH_IMPLEMENTATION');
   }
+
+  const fetchPublicProduct = async (slug, identifier) => {
+    const validSlug = validateStoreSlug(slug);
+    const requestedProductId = typeof identifier?.productId === 'string'
+      ? identifier.productId.trim().toLowerCase()
+      : '';
+    const requestedShareCode = typeof identifier?.shareCode === 'string'
+      ? identifier.shareCode.trim()
+      : '';
+    if (
+      Boolean(requestedProductId) === Boolean(requestedShareCode)
+      || (requestedProductId && !UUID_PATTERN.test(requestedProductId))
+      || (requestedShareCode && !SHARE_CODE_PATTERN.test(requestedShareCode))
+    ) return notFound;
+    if (missingConfiguration || !normalizedUrl || !normalizedKey || !requestFetch) {
+      return unavailable('configuration_missing');
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    let timer;
+    const timeout = new Promise((resolve, reject) => {
+      timer = globalThis.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        reject(TIMEOUT_SENTINEL);
+      }, normalizedTimeout);
+    });
+
+    let response;
+    let parsed;
+    try {
+      const byShareCode = Boolean(requestedShareCode);
+      const rpcUrl = new URL(byShareCode ? PRODUCT_SHARE_CODE_RPC_PATH : PRODUCT_RPC_PATH, `${normalizedUrl}/`);
+      response = await Promise.race([
+        requestFetch(rpcUrl.toString(), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            apikey: normalizedKey,
+            Authorization: `Bearer ${normalizedKey}`,
+          },
+          body: JSON.stringify(byShareCode
+            ? { p_slug: validSlug, p_share_code: requestedShareCode }
+            : { p_slug: validSlug, p_product_id: requestedProductId }),
+          redirect: 'error',
+          signal: controller.signal,
+        }),
+        timeout,
+      ]);
+      parsed = await Promise.race([readResponse(response, controller.signal), timeout]);
+    } catch (error) {
+      return unavailable(timedOut || error === TIMEOUT_SENTINEL ? 'timeout' : 'network');
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
+
+    if (timedOut) return unavailable('timeout');
+    if (parsed.invalid || parsed.oversized) {
+      return unavailable(response?.ok === false ? 'http_error' : 'invalid_response');
+    }
+    if (hasDangerousOwnKeys(parsed.payload)) return unavailable('invalid_response');
+    if (!response || response.ok !== true) return unavailable('http_error');
+
+    const remoteCode = getContractErrorCode(parsed.payload);
+    if (
+      remoteCode === PORTAL_NOT_FOUND_CODE
+      || remoteCode === PORTAL_PAUSED_CODE
+      || remoteCode === PRODUCT_SHARE_UNAVAILABLE_CODE
+    ) return notFound;
+    if (remoteCode === PRODUCT_SHARE_TEMPORARY_CODE) return unavailable('temporary');
+    if (parsed.payload?.success !== true) return unavailable('remote_error');
+
+    const projected = projectPublicProduct(parsed.payload, {
+      requestedProductId,
+      requestedShareCode,
+    });
+    return projected || unavailable('invalid_response');
+  };
 
   const client = {
     async getPortalBySlug(slug) {
@@ -504,72 +600,10 @@ export function createPublicPortalSocialClient({
       return projected || unavailable('invalid_response');
     },
     async getPublicProduct(slug, productId) {
-      const validSlug = validateStoreSlug(slug);
-      const validProductId = typeof productId === 'string'
-        ? productId.trim().toLowerCase()
-        : '';
-      if (!UUID_PATTERN.test(validProductId)) return notFound;
-      if (missingConfiguration || !normalizedUrl || !normalizedKey || !requestFetch) {
-        return unavailable('configuration_missing');
-      }
-
-      const controller = new AbortController();
-      let timedOut = false;
-      let timer;
-      const timeout = new Promise((resolve, reject) => {
-        timer = globalThis.setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-          reject(TIMEOUT_SENTINEL);
-        }, normalizedTimeout);
-      });
-
-      let response;
-      let parsed;
-      try {
-        const rpcUrl = new URL(PRODUCT_RPC_PATH, `${normalizedUrl}/`);
-        response = await Promise.race([
-          requestFetch(rpcUrl.toString(), {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-              apikey: normalizedKey,
-              Authorization: `Bearer ${normalizedKey}`,
-            },
-            body: JSON.stringify({ p_slug: validSlug, p_product_id: validProductId }),
-            redirect: 'error',
-            signal: controller.signal,
-          }),
-          timeout,
-        ]);
-        parsed = await Promise.race([readResponse(response, controller.signal), timeout]);
-      } catch (error) {
-        return unavailable(
-          timedOut || error === TIMEOUT_SENTINEL ? 'timeout' : 'network',
-        );
-      } finally {
-        globalThis.clearTimeout(timer);
-      }
-
-      if (timedOut) return unavailable('timeout');
-      if (parsed.invalid || parsed.oversized) {
-        return unavailable(response?.ok === false ? 'http_error' : 'invalid_response');
-      }
-      if (hasDangerousOwnKeys(parsed.payload)) return unavailable('invalid_response');
-      if (!response || response.ok !== true) return unavailable('http_error');
-
-      const remoteCode = getContractErrorCode(parsed.payload);
-      if (
-        remoteCode === PORTAL_NOT_FOUND_CODE
-        || remoteCode === PORTAL_PAUSED_CODE
-        || remoteCode === PRODUCT_SHARE_UNAVAILABLE_CODE
-      ) return notFound;
-      if (remoteCode === PRODUCT_SHARE_TEMPORARY_CODE) return unavailable('temporary');
-      if (parsed.payload?.success !== true) return unavailable('remote_error');
-
-      const projected = projectPublicProduct(parsed.payload, validProductId);
-      return projected || unavailable('invalid_response');
+      return fetchPublicProduct(slug, { productId });
+    },
+    async getPublicProductByShareCode(slug, shareCode) {
+      return fetchPublicProduct(slug, { shareCode });
     },
   };
 

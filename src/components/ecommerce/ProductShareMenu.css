@@ -1,6 +1,5 @@
 /* Shared by the POS editor/catalog and the themed public storefront.
-   Keep the disclosure in normal flow: cards and scrolling dialogs can clip
-   positioned overlays, especially in narrow mobile layouts. */
+   Keep the disclosure in normal flow: cards and dialogs can clip overlays. */
 .product-share-menu {
   display: block;
   width: fit-content;
@@ -31,19 +30,23 @@
 .product-share-menu__actions svg { flex: none; }
 
 .product-share-menu[open] { width: min(100%, 15rem); }
-.product-share-menu:not([open]) > .product-share-menu__actions { display: none; }
+
+.product-share-menu__panel {
+  width: 100%;
+  margin-block-start: 6px;
+  padding: 6px;
+  border: 1px solid var(--ui-border-color);
+  border-radius: var(--ui-radius-sm, 8px);
+  background: var(--ui-bg-surface);
+  box-shadow: 0 12px 28px rgb(16 24 40 / 16%);
+  box-sizing: border-box;
+}
+
 .product-share-menu__actions {
   display: grid;
   gap: 2px;
   width: 100%;
   min-width: 0;
-  margin-block-start: 6px;
-  padding: 4px;
-  border: 1px solid var(--ui-border-color);
-  border-radius: var(--ui-radius-sm, 8px);
-  background: var(--ui-bg-surface);
-  color: var(--ui-text-strong);
-  box-sizing: border-box;
 }
 
 .product-share-menu__actions button,
@@ -77,8 +80,28 @@
 
 .product-share-menu__actions button:hover,
 .product-share-menu__actions a:hover { background: var(--ui-bg-muted); }
+.product-share-menu__actions button:disabled { cursor: wait; opacity: 0.72; }
+
+.product-share-menu > summary:focus-visible,
 .product-share-menu__actions button:focus-visible,
 .product-share-menu__actions a:focus-visible {
   outline: 2px solid var(--ui-focus-color, var(--store-focus-ring, var(--ui-color-primary)));
   outline-offset: -2px;
+}
+
+.product-share-menu__hint {
+  margin: 5px 6px 4px;
+  color: var(--ui-text-muted, #536276);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.product-share-menu__spin { animation: product-share-spin 1s linear infinite; }
+
+@keyframes product-share-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .product-share-menu__spin { animation: none; }
 }

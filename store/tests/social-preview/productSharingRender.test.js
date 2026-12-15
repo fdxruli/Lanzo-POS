@@ -1,0 +1,71 @@
+import { ImageResponse } from '@vercel/og';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ProductOgCard, buildProductOgCardModel } from '../../api/_productOgCard.js';
+import {
+  buildProductStatusCardModel,
+  PRODUCT_STATUS_IMAGE_HEIGHT,
+  PRODUCT_STATUS_IMAGE_WIDTH,
+  ProductStatusCard,
+} from '../../api/_productStatusCard.js';
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const ONE_PIXEL_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL3jgAAAABJRU5ErkJggg==';
+const product = {
+  name: 'Café de altura',
+  description: 'Tueste reciente para compartir.',
+  price: 149.5,
+  currency: 'MXN',
+  imageUrl: 'https://storage.example/product.png',
+  sharingAvailable: true,
+  configuration: { requiresConfiguration: false },
+  stock: { mode: 'status', status: 'available' },
+};
+const portal = {
+  name: 'Café del Centro',
+  theme: { primaryColor: '#166534', secondaryColor: '#bef264' },
+  logoUrl: 'https://storage.example/logo.png',
+};
+const PRODUCT_URL = 'https://lanzo-store.vercel.app/mi-tienda/producto/cafe-de-altura-Ab12Cd34Ef56Gh';
+
+function readDimensions(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return { width: view.getUint32(16), height: view.getUint32(20) };
+}
+
+const cases = [
+  ['preview social con foto', 'social', ONE_PIXEL_PNG, 1200, 630],
+  ['preview social con fallback de marca', 'social', null, 1200, 630],
+  ['tarjeta vertical con foto', 'status', ONE_PIXEL_PNG, PRODUCT_STATUS_IMAGE_WIDTH, PRODUCT_STATUS_IMAGE_HEIGHT],
+  ['tarjeta vertical con fallback de marca', 'status', null, PRODUCT_STATUS_IMAGE_WIDTH, PRODUCT_STATUS_IMAGE_HEIGHT],
+];
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('render real de recursos compartidos de producto', () => {
+  it.each(cases)('genera PNG válido para %s', async (_label, format, productImage, width, height) => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('El renderer de producto no debe hacer fetch de imágenes.');
+    }));
+    const model = format === 'status'
+      ? buildProductStatusCardModel({
+        product,
+        portal,
+        productUrl: PRODUCT_URL,
+      })
+      : buildProductOgCardModel({ product, portal });
+    const element = format === 'status'
+      ? ProductStatusCard({ model, productImage, logoImage: productImage ? null : ONE_PIXEL_PNG })
+      : ProductOgCard({ model, productImage, logoImage: productImage ? null : ONE_PIXEL_PNG });
+    const response = new ImageResponse(element, { width, height, status: 200 });
+    const bytes = new Uint8Array(await response.arrayBuffer());
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('image/png');
+    expect(bytes.byteLength).toBeGreaterThan(1_000);
+    expect(Array.from(bytes.slice(0, PNG_SIGNATURE.length))).toEqual(PNG_SIGNATURE);
+    expect(readDimensions(bytes)).toEqual({ width, height });
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  }, 30_000);
+});
