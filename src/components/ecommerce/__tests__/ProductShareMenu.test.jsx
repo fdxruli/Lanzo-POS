@@ -76,7 +76,8 @@ describe('ProductShareMenu', () => {
     await waitFor(() => expect(share).toHaveBeenCalledWith({ url: PRODUCT_URL }));
   });
 
-  it('generates the vertical PNG and automatically starts sharing it for Estado', async () => {
+  it('generates the vertical PNG and directly attempts to share it for Estado', async () => {
+    const { downloadedFiles } = stubStatusDownload();
     const share = vi.fn().mockResolvedValue(undefined);
     const canShare = vi.fn(() => true);
     Object.defineProperty(navigator, 'share', { configurable: true, value: share });
@@ -93,7 +94,7 @@ describe('ProductShareMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
 
     await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole('button', { name: 'Reintentar compartir en Estado' }))
+    expect(screen.getByRole('button', { name: 'Compartir tarjeta' }))
       .toBeInTheDocument();
     expect(canShare).toHaveBeenCalledWith({ files: [expect.any(File)] });
     expect(fetch).toHaveBeenCalledWith(
@@ -101,7 +102,7 @@ describe('ProductShareMenu', () => {
       { credentials: 'omit' },
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reintentar compartir en Estado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir tarjeta' }));
     await waitFor(() => expect(share).toHaveBeenCalledTimes(2));
     expect(share).toHaveBeenCalledWith(expect.objectContaining({
       title: 'Taza de barro | Mi negocio',
@@ -109,9 +110,10 @@ describe('ProductShareMenu', () => {
       files: [expect.any(File)],
     }));
     expect(share.mock.calls[0][0].files[0].type).toBe('image/png');
+    expect(downloadedFiles).toHaveLength(0);
   });
 
-  it('automatically downloads when file sharing is unavailable and keeps regenerate and link fallbacks', async () => {
+  it('keeps download, regenerate, and link as voluntary fallbacks when file sharing is unavailable', async () => {
     const { createObjectURL, downloadedFiles } = stubStatusDownload();
     vi.stubGlobal('fetch', vi.fn(async () => new Response(PNG_BYTES, {
       status: 200,
@@ -131,12 +133,17 @@ describe('ProductShareMenu', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Descargar tarjeta PNG' }))
       .toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: 'Reintentar compartir en Estado' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Compartir tarjeta' })).not.toBeInTheDocument();
+    expect(downloadedFiles).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar tarjeta PNG' }));
     await waitFor(() => expect(downloadedFiles).toHaveLength(1));
 
     fireEvent.click(screen.getByRole('button', { name: 'Regenerar tarjeta' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole('button', { name: 'Descargar tarjeta PNG' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Descargar tarjeta PNG' }))
+      .toBeInTheDocument());
+    expect(downloadedFiles).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Descargar tarjeta PNG' }));
     await waitFor(() => expect(downloadedFiles).toHaveLength(2));
@@ -148,6 +155,7 @@ describe('ProductShareMenu', () => {
   });
 
   it('distinguishes user cancellation and keeps the prepared PNG available', async () => {
+    const { downloadedFiles } = stubStatusDownload();
     const share = vi.fn().mockRejectedValue(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
     Object.defineProperty(navigator, 'share', { configurable: true, value: share });
     Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
@@ -161,12 +169,13 @@ describe('ProductShareMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
     await waitFor(() => expect(screen.getByRole('status'))
       .toHaveTextContent('Cancelaste la compartición'));
-    expect(screen.getByRole('button', { name: 'Reintentar compartir en Estado' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Compartir tarjeta' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Descargar tarjeta PNG' })).toBeInTheDocument();
+    expect(downloadedFiles).toHaveLength(0);
   });
 
-  it('treats a rejected file payload as incompatibility and keeps download available', async () => {
-    stubStatusDownload();
+  it('treats a rejected file payload as incompatibility without downloading automatically', async () => {
+    const { downloadedFiles } = stubStatusDownload();
     const share = vi.fn().mockRejectedValue(new TypeError('file share unsupported'));
     Object.defineProperty(navigator, 'share', { configurable: true, value: share });
     Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
@@ -179,13 +188,14 @@ describe('ProductShareMenu', () => {
     fireEvent.click(container.querySelector('summary'));
     fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
     await waitFor(() => expect(screen.getByRole('status'))
-      .toHaveTextContent('El navegador no aceptó compartir el archivo. Si no ves la descarga'));
-    expect(screen.queryByRole('button', { name: 'Reintentar compartir en Estado' })).not.toBeInTheDocument();
+      .toHaveTextContent('no admite compartir la tarjeta como archivo'));
+    expect(screen.queryByRole('button', { name: 'Compartir tarjeta' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Descargar tarjeta PNG' })).toBeInTheDocument();
+    expect(downloadedFiles).toHaveLength(0);
   });
 
-  it('reports a real share failure and keeps the ready actions available', async () => {
-    stubStatusDownload();
+  it('reports a real share failure and keeps the prepared card retryable without downloading', async () => {
+    const { downloadedFiles } = stubStatusDownload();
     const share = vi.fn().mockRejectedValue(new Error('share transport failed'));
     Object.defineProperty(navigator, 'share', { configurable: true, value: share });
     Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
@@ -197,14 +207,17 @@ describe('ProductShareMenu', () => {
 
     fireEvent.click(container.querySelector('summary'));
     fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
-    await waitFor(() => expect(screen.getByRole('status'))
-      .toHaveTextContent('No se pudo abrir la hoja de compartir. Si no ves la descarga'));
-    expect(screen.getByRole('button', { name: 'Reintentar compartir en Estado' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('alert'))
+      .toHaveTextContent('No se pudo abrir la hoja de compartir. La tarjeta sigue lista'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Compartir tarjeta' }))
+      .toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Compartir tarjeta' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Descargar tarjeta PNG' })).toBeInTheDocument();
+    expect(downloadedFiles).toHaveLength(0);
   });
 
-  it('reports when the browser blocks the share handoff and keeps fallback actions', async () => {
-    stubStatusDownload();
+  it('recovers from NotAllowedError with an explicit share action and no automatic download', async () => {
+    const { downloadedFiles } = stubStatusDownload();
     const share = vi.fn().mockRejectedValue(Object.assign(new Error('gesture required'), { name: 'NotAllowedError' }));
     Object.defineProperty(navigator, 'share', { configurable: true, value: share });
     Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
@@ -217,9 +230,42 @@ describe('ProductShareMenu', () => {
     fireEvent.click(container.querySelector('summary'));
     fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
     await waitFor(() => expect(screen.getByRole('status'))
-      .toHaveTextContent('El navegador bloqueó la hoja de compartir. Puedes volver a intentarlo'));
-    expect(screen.getByRole('button', { name: 'Reintentar compartir en Estado' })).toBeInTheDocument();
+      .toHaveTextContent('El navegador bloqueó la hoja de compartir. La tarjeta sigue lista'));
+    expect(screen.getByRole('button', { name: 'Compartir tarjeta' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Descargar tarjeta PNG' })).toBeInTheDocument();
+    expect(downloadedFiles).toHaveLength(0);
+  });
+
+  it('keeps a slow prepared PNG and lets a fresh tap recover after NotAllowedError', async () => {
+    const { downloadedFiles } = stubStatusDownload();
+    let resolveFetch;
+    const fetchStatus = vi.fn(() => new Promise((resolve) => { resolveFetch = resolve; }));
+    const share = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('gesture expired'), { name: 'NotAllowedError' }))
+      .mockResolvedValueOnce(undefined);
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
+    vi.stubGlobal('fetch', fetchStatus);
+    const { container } = render(<ProductShareMenu product={product} slug="mi-negocio" enabled />);
+
+    fireEvent.click(container.querySelector('summary'));
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
+    expect(screen.getByRole('button', { name: 'Preparando tarjeta…' })).toBeDisabled();
+    expect(share).not.toHaveBeenCalled();
+
+    resolveFetch(new Response(PNG_BYTES, {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    }));
+    await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('status')).toHaveTextContent('pulsa “Compartir tarjeta”');
+    expect(screen.getByRole('button', { name: 'Compartir tarjeta' })).toBeInTheDocument();
+    expect(downloadedFiles).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir tarjeta' }));
+    await waitFor(() => expect(share).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('status')).toHaveTextContent('La hoja de compartir se cerró');
+    expect(downloadedFiles).toHaveLength(0);
   });
 
   it('invokes native share once during a repeated click while the handoff is pending', async () => {
@@ -243,7 +289,7 @@ describe('ProductShareMenu', () => {
       headers: { 'content-type': 'image/png' },
     }));
     await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
-    const sharingButton = screen.getByRole('button', { name: 'Compartiendo…' });
+    const sharingButton = screen.getByRole('button', { name: 'Abriendo compartir…' });
     fireEvent.click(sharingButton);
 
     expect(share).toHaveBeenCalledTimes(1);
