@@ -78,6 +78,12 @@
   overflow-wrap: anywhere;
 }
 
+.product-share-menu__status-actions {
+  margin-block-start: 6px;
+  padding-block-start: 6px;
+  border-top: 1px solid var(--ui-border-color);
+}
+
 .product-share-menu__actions button:hover,
 .product-share-menu__actions a:hover { background: var(--ui-bg-muted); }
 .product-share-menu__actions button:disabled { cursor: wait; opacity: 0.72; }
@@ -95,6 +101,9 @@
   font-size: 0.78rem;
   line-height: 1.45;
 }
+
+.product-share-menu__notice--error { color: var(--ui-color-danger, #b42318); }
+.product-share-menu__notice--ready { color: var(--ui-color-success, #067647); }
 
 .product-share-menu__spin { animation: product-share-spin 1s linear infinite; }
 

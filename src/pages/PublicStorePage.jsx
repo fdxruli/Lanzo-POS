@@ -9,10 +9,12 @@ import PublicStoreStatusScreen from '../components/ecommerce/public/PublicStoreS
 import usePublicCart from '../hooks/ecommerce/usePublicCart';
 import usePublicStoreCatalog from '../hooks/ecommerce/usePublicStoreCatalog';
 import {
-  buildPublicSharedProductPath,
   buildPublicStorePath,
-  parsePublicProductShareAlias,
 } from '../config/publicOrigins';
+import {
+  buildPublicSharedProductPath,
+  parsePublicProductShareAlias,
+} from '../config/publicProductShare';
 import {
   EcommercePublicError,
   createPublicOrder

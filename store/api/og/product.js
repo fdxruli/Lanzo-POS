@@ -20,6 +20,7 @@ import {
   resolvePublicRequestOrigin,
 } from '../_publicRequestOrigin.js';
 import { loadImageResponse, validateNonEmptyPng } from '../_ogImageRuntime.js';
+import { productStatusCorsHeaders } from '../_productStatusCors.js';
 
 const NO_STORE = 'no-store';
 const BASE_HEADERS = Object.freeze({
@@ -95,13 +96,29 @@ function reportFailure(logger, reason) {
   }
 }
 
-function emptyResponse(status) {
+function emptyResponse(status, corsHeaders = {}) {
   const headers = { ...BASE_HEADERS };
   if (status === 405) headers.Allow = 'GET, HEAD';
+  Object.assign(headers, corsHeaders);
   return new Response(null, {
     status,
     headers,
   });
+}
+
+function errorResponse(message, status, corsHeaders = {}) {
+  return new Response(message, {
+    status,
+    headers: { ...ERROR_HEADERS, ...corsHeaders },
+  });
+}
+
+function isStatusCardRequest(request) {
+  try {
+    return new URL(request.url).searchParams.getAll('format').includes('status');
+  } catch {
+    return false;
+  }
 }
 
 export function createProductOgHandler({
@@ -114,11 +131,16 @@ export function createProductOgHandler({
   logger = globalThis.console,
 } = {}) {
   return async function handleProductOg(request) {
+    const corsHeaders = productStatusCorsHeaders(
+      request,
+      environment,
+      isStatusCardRequest(request),
+    );
     const parsed = parseRequest(request);
     if (parsed.method !== 'GET' && parsed.method !== 'HEAD') {
-      return emptyResponse(405);
+      return emptyResponse(405, corsHeaders);
     }
-    if (!parsed.valid) return emptyResponse(400);
+    if (!parsed.valid) return emptyResponse(400, corsHeaders);
 
     let result;
     try {
@@ -129,30 +151,30 @@ export function createProductOgHandler({
         timeoutMs: 4_000,
       });
       const portal = await client.getPortalBySlug(parsed.slug);
-      if (portal?.status === 'not_found') return emptyResponse(404);
+      if (portal?.status === 'not_found') return emptyResponse(404, corsHeaders);
       const canReadProduct = parsed.shareCode
         ? typeof client.getPublicProductByShareCode === 'function'
         : typeof client.getPublicProduct === 'function';
       if (portal?.status !== 'ok' || !canReadProduct) {
-        return emptyResponse(503);
+        return emptyResponse(503, corsHeaders);
       }
       const product = parsed.shareCode
         ? await client.getPublicProductByShareCode(parsed.slug, parsed.shareCode)
         : await client.getPublicProduct(parsed.slug, parsed.productId);
-      if (product?.status === 'not_found') return emptyResponse(404);
+      if (product?.status === 'not_found') return emptyResponse(404, corsHeaders);
       if (
         product?.status !== 'ok'
         || product.product?.sharingAvailable !== true
         || (parsed.shareCode && product.product?.shareCode !== parsed.shareCode)
       ) {
-        return emptyResponse(503);
+        return emptyResponse(503, corsHeaders);
       }
       result = Object.freeze({ ...product, portal: portal.portal });
     } catch {
-      return emptyResponse(503);
+      return emptyResponse(503, corsHeaders);
     }
 
-    if (parsed.method === 'HEAD') return emptyResponse(200);
+    if (parsed.method === 'HEAD') return emptyResponse(200, corsHeaders);
 
     let productImage = null;
     let logoImage = null;
@@ -174,7 +196,7 @@ export function createProductOgHandler({
       ResolvedImageResponse = ImageResponseImpl || await imageResponseLoader();
     } catch {
       reportFailure(logger, 'renderer_unavailable');
-      return new Response('Open Graph image unavailable.', { status: 500, headers: ERROR_HEADERS });
+      return errorResponse('Open Graph image unavailable.', 500, corsHeaders);
     }
 
     try {
@@ -215,10 +237,13 @@ export function createProductOgHandler({
         { width, height, status: 200 },
       );
       const bytes = validateNonEmptyPng(new Uint8Array(await imageResponse.arrayBuffer()));
-      return new Response(bytes, { status: 200, headers: BASE_HEADERS });
+      return new Response(bytes, {
+        status: 200,
+        headers: { ...BASE_HEADERS, ...corsHeaders },
+      });
     } catch {
       reportFailure(logger, 'card_render');
-      return new Response('Open Graph image unavailable.', { status: 500, headers: ERROR_HEADERS });
+      return errorResponse('Open Graph image unavailable.', 500, corsHeaders);
     }
   };
 }

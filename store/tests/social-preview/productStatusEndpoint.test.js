@@ -44,6 +44,7 @@ const createHandler = ({
   environment = {},
   fetchImpl = vi.fn(),
   logger = { warn: vi.fn() },
+  ImageResponseImpl = FakeImageResponse,
 } = {}) => {
   const client = portalClient || {
     getPortalBySlug: vi.fn(async () => portalResult),
@@ -57,7 +58,7 @@ const createHandler = ({
     handler: createProductOgHandler({
       portalClient: client,
       imageLoader,
-      ImageResponseImpl: FakeImageResponse,
+      ImageResponseImpl,
       environment,
       fetchImpl,
       logger,
@@ -88,6 +89,124 @@ describe('tarjeta vertical para Estado de WhatsApp', () => {
     expect(card).toContain('tienda.lanzo.test/tienda-segura/producto/producto-seguro-Ab12Cd34Ef56Gh');
     expect(card).toContain('Encuéntralo en nuestra tienda');
     expect(imageLoader).toHaveBeenCalledTimes(2);
+  });
+
+  it('permite leer la PNG desde los dos orígenes autorizados sin credenciales', async () => {
+    const environment = {
+      NODE_ENV: 'production',
+      PRODUCT_STATUS_CORS_ORIGINS: 'https://admin.example.test,https://store.example.test',
+    };
+    const { handler } = createHandler({ environment });
+
+    for (const origin of ['https://admin.example.test', 'https://store.example.test']) {
+      const response = await handler(new Request(ENDPOINT, { headers: { origin } }));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('access-control-allow-origin')).toBe(origin);
+      expect(response.headers.get('access-control-allow-credentials')).toBeNull();
+      expect(response.headers.get('vary')).toBe('Origin');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
+  });
+
+  it('includes CORS on eligibility and validation errors but never reflects an untrusted origin', async () => {
+    const environment = {
+      NODE_ENV: 'production',
+      PRODUCT_STATUS_CORS_ORIGINS: 'https://admin.example.test,https://store.example.test',
+    };
+    const ineligible = createHandler({
+      environment,
+      productResult: { status: 'ok', product: { ...product, sharingAvailable: false } },
+    });
+    const unavailable = await ineligible.handler(new Request(ENDPOINT, {
+      headers: { origin: 'https://admin.example.test' },
+    }));
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('access-control-allow-origin')).toBe('https://admin.example.test');
+    expect(unavailable.headers.get('cache-control')).toBe('no-store');
+
+    const invalid = await ineligible.handler(new Request(`${ENDPOINT}&extra=1`, {
+      headers: { origin: 'https://store.example.test' },
+    }));
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers.get('access-control-allow-origin')).toBe('https://store.example.test');
+
+    const untrusted = await ineligible.handler(new Request(ENDPOINT, {
+      headers: { origin: 'https://attacker.example.test' },
+    }));
+    expect(untrusted.status).toBe(503);
+    expect(untrusted.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('keeps the allowlisted origin readable on not-found responses', async () => {
+    const { handler } = createHandler({
+      environment: { NODE_ENV: 'production', PRODUCT_STATUS_CORS_ORIGINS: 'https://admin.example.test' },
+      portalResult: { status: 'not_found' },
+    });
+    const response = await handler(new Request(ENDPOINT, {
+      headers: { origin: 'https://admin.example.test' },
+    }));
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://admin.example.test');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('keeps CORS scoped to vertical cards and does not add preflight methods to the simple GET contract', async () => {
+    const environment = {
+      NODE_ENV: 'production',
+      PRODUCT_STATUS_CORS_ORIGINS: 'https://admin.example.test',
+    };
+    const { handler } = createHandler({ environment });
+    const socialPreview = await handler(new Request(
+      `https://tienda.lanzo.test/api/og/product?slug=${SLUG}&shareCode=${SHARE_CODE}&rv=0123456789abcdef01234567`,
+      { headers: { origin: 'https://admin.example.test' } },
+    ));
+    expect(socialPreview.status).toBe(200);
+    expect(socialPreview.headers.get('access-control-allow-origin')).toBeNull();
+    expect(socialPreview.headers.get('vary')).toBeNull();
+
+    const options = await handler(new Request(ENDPOINT, {
+      method: 'OPTIONS',
+      headers: { origin: 'https://admin.example.test' },
+    }));
+    expect(options.status).toBe(405);
+    expect(options.headers.get('allow')).toBe('GET, HEAD');
+    expect(options.headers.get('access-control-allow-origin')).toBe('https://admin.example.test');
+    expect(options.headers.get('access-control-allow-methods')).toBeNull();
+  });
+
+  it('keeps HEAD usable by an allowed origin without rendering the image', async () => {
+    const { handler, imageLoader } = createHandler({
+      environment: { NODE_ENV: 'production', PRODUCT_STATUS_CORS_ORIGINS: 'https://admin.example.test' },
+    });
+    const response = await handler(new Request(ENDPOINT, {
+      method: 'HEAD',
+      headers: { origin: 'https://admin.example.test' },
+    }));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://admin.example.test');
+    expect(imageLoader).not.toHaveBeenCalled();
+  });
+
+  it('keeps the renderer error readable to an allowed origin and no-store', async () => {
+    class BrokenImageResponse {
+      constructor() {
+        throw new Error('renderer unavailable');
+      }
+    }
+    const { handler } = createHandler({
+      environment: { NODE_ENV: 'production', PRODUCT_STATUS_CORS_ORIGINS: 'https://admin.example.test' },
+      ImageResponseImpl: BrokenImageResponse,
+    });
+    const response = await handler(new Request(ENDPOINT, {
+      headers: { origin: 'https://admin.example.test' },
+    }));
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://admin.example.test');
+    expect(response.headers.get('vary')).toBe('Origin');
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
   it('usa la foto de producto y no presenta precio final en artículos configurables', async () => {

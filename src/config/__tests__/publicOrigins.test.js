@@ -7,9 +7,6 @@ import {
   buildPublicLandingUrl,
   buildPublicProductPath,
   buildPublicProductUrl,
-  buildPublicSharedProductPath,
-  buildPublicSharedProductUrl,
-  buildPublicProductStatusImageUrl,
   buildPublicStorePath,
   buildPublicStoreUrl,
   buildPublicTrackingPath,
@@ -18,9 +15,12 @@ import {
   normalizePublicOrigin
 } from '../publicOrigins';
 import {
+  buildPublicSharedProductPath,
+  buildPublicSharedProductUrl,
+  buildPublicProductStatusImageUrl,
   parsePublicProductShareAlias,
   slugifyPublicProductName,
-} from '../../../store/api/_productShareAlias.js';
+} from '../publicProductShare';
 
 afterEach(() => {
   vi.unstubAllEnvs();
