@@ -45,7 +45,7 @@ export function buildProductPromotionalMessage(product, url, { whatsapp = true }
   const stock = product?.stock;
   const outOfStock = ['status', 'exact'].includes(stock?.mode)
     && (stock.status === 'out_of_stock'
-      || (stock.mode === 'exact' && stock.quantity != null && Number(stock.quantity) === 0));
+      || (stock.mode === 'exact' && stock.quantity !== null && stock.quantity !== undefined && Number(stock.quantity) === 0));
   const description = outOfStock
     ? 'Conoce este producto y consulta su disponibilidad en nuestra tienda en línea.'
     : configurable
