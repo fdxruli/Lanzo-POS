@@ -28,11 +28,11 @@ function definition(name) {
 const shortRead = definition('public.ecommerce_get_public_product_by_share_code');
 
 test('assigns a persistent URL-safe alias with collision protection', () => {
-  assert.match(migration, /add column if not exists share_code text/iu);
+  assert.match(migration, /add column share_code text not null default rtrim\([\s\S]*?gen_random_bytes\(10\)/iu);
   assert.match(migration, /extensions\.gen_random_bytes\(10\)/iu);
   assert.match(migration, /translate\(encode\(extensions\.gen_random_bytes\(10\), 'base64'\), '\/\+', '_-'\)/iu);
-  assert.match(migration, /where share_code is null/iu);
-  assert.match(migration, /alter column share_code set default[\s\S]*?alter column share_code set not null/iu);
+  assert.doesNotMatch(migration, /update\s+public\.ecommerce_published_products[\s\S]*?share_code/iu);
+  assert.match(migration, /add column share_code text not null default[\s\S]*?\);/iu);
   assert.match(migration, /check \(share_code ~ '\^\[A-Za-z0-9_-\]\{14\}\$'\)/iu);
   assert.match(migration, /create unique index if not exists ux_ecommerce_published_products_share_code/iu);
 });

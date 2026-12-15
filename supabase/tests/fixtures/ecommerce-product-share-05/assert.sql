@@ -1,3 +1,128 @@
+do $share05_backfill_invariants$
+declare
+  v_changed integer;
+  v_before_count integer;
+  v_after_count integer;
+  v_code_count integer;
+begin
+  select count(*) into v_before_count
+  from private.fixture_share05_product_snapshot;
+  select count(*) into v_after_count
+  from public.ecommerce_published_products;
+  if v_before_count <> 80 or v_after_count <> v_before_count then
+    raise exception 'FIXTURE_PUBLICATION_SNAPSHOT_COUNT_INVALID:%:%', v_before_count, v_after_count;
+  end if;
+
+  select count(*) into v_changed
+  from private.fixture_share05_product_snapshot before_row
+  full join public.ecommerce_published_products current_row using (id)
+  where before_row.id is null
+     or current_row.id is null
+     or (to_jsonb(current_row) - 'share_code') is distinct from before_row.row_snapshot;
+  if v_changed <> 0 then
+    raise exception 'PRODUCT_BACKFILL_CHANGED_PREEXISTING_FIELDS:%', v_changed;
+  end if;
+
+  select count(*) into v_changed
+  from private.fixture_share05_portal_snapshot before_row
+  full join public.ecommerce_portals current_row using (id)
+  where before_row.id is null or current_row.id is null
+     or to_jsonb(current_row) is distinct from before_row.row_snapshot;
+  if v_changed <> 0 then
+    raise exception 'PORTAL_CATALOG_REVISION_CHANGED_DURING_BACKFILL:%', v_changed;
+  end if;
+
+  select count(*) into v_changed
+  from private.fixture_share05_recipe_snapshot before_row
+  full join public.pos_products current_row
+    on current_row.id = before_row.id and current_row.license_id = before_row.license_id
+  where before_row.id is null or current_row.id is null
+     or to_jsonb(current_row) is distinct from before_row.row_snapshot;
+  if v_changed <> 0 then
+    raise exception 'RECIPE_SOURCE_CHANGED_DURING_BACKFILL:%', v_changed;
+  end if;
+
+  select count(*) into v_changed
+  from private.fixture_share05_variant_snapshot before_row
+  full join public.ecommerce_published_product_variants current_row using (id)
+  where before_row.id is null or current_row.id is null
+     or to_jsonb(current_row) is distinct from before_row.row_snapshot;
+  if v_changed <> 0 then
+    raise exception 'VARIANT_STOCK_CHANGED_DURING_BACKFILL:%', v_changed;
+  end if;
+
+  select count(*) into v_changed
+  from private.fixture_share05_approval_snapshot before_row
+  full join private.ecommerce_product_share_promotion_reviews current_row using (published_product_id)
+  where before_row.published_product_id is null or current_row.published_product_id is null
+     or to_jsonb(current_row) is distinct from before_row.row_snapshot;
+  if v_changed <> 0 then
+    raise exception 'PHARMACY_APPROVAL_CHANGED_DURING_BACKFILL:%', v_changed;
+  end if;
+
+  select count(*) into v_changed
+  from private.fixture_share05_entitlement_snapshot before_row
+  full join private.fixture_license_entitlements current_row using (license_id)
+  where before_row.license_id is null or current_row.license_id is null
+     or to_jsonb(current_row) is distinct from before_row.row_snapshot;
+  if v_changed <> 0 then
+    raise exception 'COMMERCIAL_CONFIGURATION_CHANGED_DURING_BACKFILL:%', v_changed;
+  end if;
+
+  if (select count(*) from private.fixture_share05_trigger_events) <> 0 then
+    raise exception 'ROW_TRIGGERS_EXECUTED_DURING_DDL_BACKFILL:%',
+      (select count(*) from private.fixture_share05_trigger_events);
+  end if;
+
+  select count(*), count(distinct share_code)
+  into v_after_count, v_code_count
+  from public.ecommerce_published_products
+  where share_code ~ '^[A-Za-z0-9_-]{14}$';
+  if v_after_count <> 80 or v_code_count <> 80 then
+    raise exception 'SHARE_CODE_BACKFILL_INVALID:%:%', v_after_count, v_code_count;
+  end if;
+
+  if (select provolatile
+      from pg_catalog.pg_proc
+      where oid = 'extensions.gen_random_bytes(integer)'::regprocedure) <> 'v' then
+    raise exception 'SHARE_CODE_DEFAULT_IS_NOT_VOLATILE';
+  end if;
+  if not exists (
+    select 1
+    from pg_catalog.pg_attribute attribute
+    join pg_catalog.pg_class relation on relation.oid = attribute.attrelid
+    join pg_catalog.pg_namespace namespace on namespace.oid = relation.relnamespace
+    where namespace.nspname = 'public'
+      and relation.relname = 'ecommerce_published_products'
+      and attribute.attname = 'share_code'
+      and attribute.attnotnull
+      and pg_catalog.pg_get_expr(
+        (select default_row.adbin from pg_catalog.pg_attrdef default_row
+         where default_row.adrelid = relation.oid and default_row.adnum = attribute.attnum),
+        relation.oid
+      ) like '%gen_random_bytes%'
+  ) then
+    raise exception 'SHARE_CODE_DEFAULT_OR_NOT_NULL_INVALID';
+  end if;
+  if not exists (
+    select 1 from pg_catalog.pg_index index_row
+    join pg_catalog.pg_class relation on relation.oid = index_row.indexrelid
+    where relation.relname = 'ux_ecommerce_published_products_share_code'
+      and index_row.indisunique and index_row.indisvalid
+  ) then
+    raise exception 'SHARE_CODE_UNIQUE_INDEX_INVALID';
+  end if;
+  if not exists (
+    select 1 from pg_catalog.pg_constraint constraint_row
+    where constraint_row.conrelid = 'public.ecommerce_published_products'::regclass
+      and constraint_row.conname = 'ecommerce_published_products_share_code_valid'
+      and constraint_row.convalidated
+  ) then
+    raise exception 'SHARE_CODE_FORMAT_CONSTRAINT_NOT_VALIDATED';
+  end if;
+end;
+$share05_backfill_invariants$;
+
 do $share05_fixture$
 declare
   v_before_count integer;
@@ -99,8 +224,12 @@ begin
     raise exception 'UNAPPROVED_PHARMACY_PRODUCT_WAS_ACCEPTED:%', v_result;
   end if;
 
-  insert into private.ecommerce_product_share_promotion_reviews(published_product_id, is_approved)
-  values ('30000000-0000-4000-8000-000000000002', true);
+  update private.ecommerce_product_share_promotion_reviews
+  set is_approved = true, updated_at = now()
+  where published_product_id = '30000000-0000-4000-8000-000000000002';
+  if not found then
+    raise exception 'PHARMACY_APPROVAL_FIXTURE_ROW_MISSING';
+  end if;
   v_result := public.ecommerce_get_public_product_by_share_code('tienda-a', v_pharmacy_code);
   if coalesce((v_result ->> 'success')::boolean, false) is not true then
     raise exception 'APPROVED_PHARMACY_PRODUCT_DID_NOT_RESOLVE:%', v_result;
@@ -156,6 +285,9 @@ $share05_fixture$;
 select jsonb_build_object(
   'status', 'PASS',
   'existing_publications_backfilled', 80,
+  'publication_fields_changed_except_share_code', 0,
+  'row_update_triggers_during_backfill', 0,
+  'portal_revision_source_variant_approval_and_entitlement_snapshots_unchanged', true,
   'stable_codes', true,
   'uuid_and_old_frontend', true,
   'cross_portal_denied', true,

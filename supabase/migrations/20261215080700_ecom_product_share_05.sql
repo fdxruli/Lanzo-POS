@@ -8,21 +8,10 @@ set local lock_timeout = '5s';
 set local statement_timeout = '2min';
 
 alter table public.ecommerce_published_products
-  add column if not exists share_code text;
-
-update public.ecommerce_published_products
-set share_code = rtrim(
-  translate(encode(extensions.gen_random_bytes(10), 'base64'), '/+', '_-'),
-  '='
-)
-where share_code is null;
-
-alter table public.ecommerce_published_products
-  alter column share_code set default rtrim(
+  add column share_code text not null default rtrim(
     translate(encode(extensions.gen_random_bytes(10), 'base64'), '/+', '_-'),
     '='
-  ),
-  alter column share_code set not null;
+  );
 
 alter table public.ecommerce_published_products
   add constraint ecommerce_published_products_share_code_valid
