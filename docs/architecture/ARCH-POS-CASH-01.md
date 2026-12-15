@@ -1,5 +1,105 @@
 # ARCH-POS-CASH-01 — Aislamiento de POS, Checkout, Pedidos y Caja
 
+## Cierre de regresiones e integración definitiva #676
+
+### Referencias y alcance
+
+- PR: #676, misma rama `codex/arch-pos-cash-01`.
+- HEAD auditado antes de integrar: `f39f0d6eaddfa976287fbcb47562c9940f9f898a`.
+- BASE anterior: `7b774b1f6381d9c62c493afa3eb74cf5e9e5fc62`.
+- BASE intermedia indicada en la solicitud: `74eac66c7cdd1c07eac8e2891c1e3ae02f6f736b` (main con #677 y #678 integrados).
+- Durante la validación, `origin/main` avanzó mediante #679 a `98f4f728b2959e496252194f86b343d845215f7d`; ese commit modifica seis rutas ecommerce, sin migraciones ni solapamientos con las 42 rutas de #676. Se integró también con merge normal.
+- BASE efectiva final: `98f4f728b2959e496252194f86b343d845215f7d` (main con #677, #678 y #679 preservados).
+- Merges normales: `c544472c16562f8cf311194cbe465980bc39ef94` integra la BASE intermedia; `52853c4045db55505f94fc3bbae90cdee5cafb15` integra la BASE efectiva final. Sin conflictos ni reescritura del historial remoto.
+- HEAD final de código y pruebas: `831db20855b881734a013c3cfea8f847886eeaab`. El commit documental de este cierre no añade cambios funcionales; el HEAD remoto del PR y sus checks se confirman en la verificación final de GitHub.
+
+El diff previo al merge no compartía rutas con los 12 archivos de #678. Se preservaron íntegramente #677 y #678, incluidas sus funcionalidades ecommerce y la migración ya aplicada de #678; no se volvió a aplicar ni modificar ninguna migración. No se modificó código productivo POS: los cambios de esta intervención actualizan únicamente mocks, fixtures y expectativas de pruebas para el contrato ya vigente.
+
+### Clasificación y resolución de los 25 targets
+
+Los artefactos existentes de Shared Terminal ActorRuntime (`49470291878`) y PR127 Global Comparison (`49470291940`) clasificaron 25 regresiones semánticas estables. Se reprodujeron las tres suites afectadas. Las 25 identidades coinciden con targets del artefacto y pasan en el candidato focalizado: 61/61 pruebas, 0 fallos. Las 25 se clasifican como **fixture incompatible**; no quedó ningún defecto de ejecución reproducible.
+
+| Archivo | Targets CI resueltos | Clasificación | Causa acreditada y corrección |
+| --- | ---: | --- | --- |
+| `useTableManagement.cloudReservations.integration.test.jsx` | 14 | Fixture incompatible | Mock del tenant incompleto (`getState` ausente), estado de app no listo, fixtures Free sin identidad/capacidades explícitas y estación Cloud sintética no canónica. Se completaron los prerrequisitos reales de tenant/licencia y se usó una identidad canónica Cloud. |
+| `useTableManagement.ecommerce.test.jsx` | 7 | Fixture incompatible | El mock exponía `canUseCloudSplitTableSale`, método que el hook ya no usa. Se implementaron captura, comparación y resolución Local/Cloud/no disponible, con licencia, plan, tenant y capacidades explícitas; las expectativas ahora verifican el resolver y la sesión/estación fresca del contrato vigente. |
+| `useTableManagement.multiDevice.integration.test.jsx` | 4 | Fixture incompatible | El mock de caja seguía el método retirado y algunos tests simulaban Local con licencia inválida. Se modelaron las tres autoridades, Cloud con conflicto de versión, Free/Local válido y la autoridad indeterminada; se mantuvieron las aserciones de actor, sesión, estación, permisos, transacción y ausencia de escrituras. |
+
+Targets de `cloudReservations` (14):
+
+1. `pull after Cloud settlement does not restore A and still preserves B`.
+2. `Cloud settlement reconciles recipe components once and pull does not resurrect them`.
+3. `local Split Bill settles through the hook and cleans runtime without releasing the other table`.
+4. `QA-07: reconciles once and cleans runtime without CRITICAL_COMMITTED_UNDERFLOW`.
+5. `two tables sharing a product keep Mesa B reservation through settlement, cleanup and reload`.
+6. `precommit failure retains the table and its reservation for a successful retry`.
+7. `keeps a confirmed sale when postEffects fails, without recobro or cancellation`.
+8. `keeps a confirmed sale when refreshData fails, without recobro or cancellation`.
+9. `keeps a confirmed sale when closeModal fails, without recobro or cancellation`.
+10. `keeps a confirmed sale when fetchActiveTablesCount fails, without recobro or cancellation`.
+11. `BY_ITEMS reconciles a multi-product parent once and preserves another table`.
+12. `equal_payment uses one commercial sale and one parent reconciliation`.
+13. `custom_payment uses one commercial sale and one parent reconciliation`.
+14. `reconciles batch reservations once and keeps the other table and parent aggregate intact`.
+
+Targets de ecommerce (7):
+
+1. `handles a returned split auth failure without exposing its code or retrying payment`.
+2. `blocks opening and confirming split bill before any operational effect`.
+3. `ensures one session for '<percentage> efectivo' when caja is closed`.
+4. `ensures one session for 'Free/local <percentage> fiado' when caja is closed`.
+5. `ensures one session for 'Pro/cloud <percentage> fiado' when caja is closed`.
+6. `ensures one session for 'split mixto efectivo/fiado' when caja is closed`.
+7. `does not ensure another session when caja is already open, and fiado stays non-cash`.
+
+Targets multi dispositivo (4):
+
+1. `routes remote split through Cloud and preserves the parent on a server conflict`.
+2. `confirma el split local con la sesión y estación frescas y sin duplicar al reintentar`.
+3. `persiste 'equal_payment' con pagos y caja atribuidos en Dexie`.
+4. `persiste 'custom_payment' con pagos y caja atribuidos en Dexie`.
+
+Se añadió además una prueba focal de autoridad indeterminada: el checkout queda bloqueado antes de resolver una ruta, no cae a Local y conserva la mesa e inventario sin escrituras. El diferencial CI contabiliza 26 firmas raw para los 25 targets estables porque una firma parametrizada se repite; no se relajan umbrales ni se omiten pruebas.
+
+### PR127 — causa de la corrida y controles conservados
+
+El log de `49470291940` confirma que ambos pasos, `Checkout PR head` y `Checkout main base`, finalizaron correctamente con `fetch-depth: 0`; no hubo error de shallow clone ni de ascendencia. El artefacto `global-comparison.md` registra 45 fallas exactas compartidas, 26 firmas candidate-only, 25 targets candidate-only estables, 0 fallas baseline flakey y 0 identidades sin resolver. `Normalize and compare failures` falló porque los 25 targets excedieron el límite de seguridad del comparador (10). El gate se bloqueó por las regresiones de pruebas descritas arriba, no por infraestructura.
+
+`.github/workflows/pr127-global-comparison.yml` conserva `fetch-depth: 0` tanto para candidato como para BASE. No se cambiaron comparadores, verificaciones de ascendencia, manifiesto, aserciones, umbrales ni workflows.
+
+### Validaciones de integración
+
+| Comprobación | Resultado |
+| --- | --- |
+| Reproducción de los 25 targets CI | **PASS**; 25/25 identidades presentes y aprobadas en las tres suites; 61/61 pruebas focales, 0 fallos. |
+| Autoridad Local, Cloud e indeterminada | **PASS**; mocks con scopes/licencias/capacidades explícitos; Cloud conserva el conflicto de versión y Local exige licencia Free válida, sesión/estación actuales. Rechazo indeterminado probado sin fallback ni escrituras. |
+| Evidencia previa POS-08 a POS-11 | Reutilizada: 307 pruebas aprobadas; su lógica productiva no cambió. |
+| Evidencia previa POS-12 | Reutilizada: 112 pruebas aprobadas; su lógica productiva no cambió. |
+| ESLint focal de los tres archivos de prueba modificados | **PASS**; sin errores ni avisos. |
+| `git diff --check` | **PASS** antes y después del cierre documental. |
+| Build administrativo con variables sintéticas de CI | **PASS**; 3,731 módulos transformados. |
+| Postbuild | **PASS**; 28 assets de startup; 4 assets de bot y 27 dependencias estáticas verificadas. |
+| Build Store | **PASS**; 1,868 módulos transformados. |
+| Arquitectura PWA con builds requeridos | **PASS**; 2 suites, 26 pruebas; presupuesto, cierre offline, startup y ausencia de worker/manifest en Store. |
+| Precache de BASE efectiva `98f4f72` | 6,608,967 bytes; 30 JavaScript; mayor JavaScript 2,822,281 bytes; 38 URLs únicas. |
+| Precache combinado candidato | 6,649,242 bytes; +40,275 sobre BASE y 758 bajo el límite fijo de 6,650,000. Incluye 30 JavaScript (máximo 48), archivo mayor de 2,831,020 bytes (límite 3,145,728) y 38/38 recursos offline. No se aumentó el presupuesto ni se excluyeron recursos. |
+| Shared Terminal ActorRuntime y PR127 sobre el HEAD final | Se validan mediante los checks habituales de GitHub del HEAD final de #676; no se repiten suites globales localmente. |
+| Migraciones, escrituras financieras productivas, funcionalidades de #677/#678, merge a main y deployment | **NOT RUN**; fuera del alcance y restringidos. |
+
+El build emitió avisos de anotaciones de Rollup y patrones opcionales de Workbox sin coincidencia, también observables en el build de la BASE; no bloquearon build, postbuild ni arquitectura PWA. El precache queda a 785 bytes del máximo, por lo que una modificación de assets requerirá volver a medirlo; el resultado medido actual cumple el límite sin cambios de presupuesto.
+
+### Cierre, CI y QA manual
+
+- Estado del PR antes del push de este cierre: abierto, sin merge.
+- BASE efectiva final: `98f4f728b2959e496252194f86b343d845215f7d`.
+- HEAD remoto final, commit y checks de GitHub: se confirman en la verificación final de GitHub; el HEAD de código/pruebas anterior no recibe cambios funcionales posteriores.
+- Dictamen local: **PASS** en los 25 targets y validaciones focales; dictamen global pendiente del CI final del PR.
+- No hubo migraciones ni escrituras financieras productivas; no se creó PR y no se hizo merge/deployment.
+
+Escenarios acotados pendientes para Muse, con datos sintéticos: (1) split Cloud autorizado y conflicto de versión sin alterar la mesa; (2) split Free/Local con sesión y estación propias y sin duplicación; (3) autoridad indeterminada bloqueada sin fallback Local ni escrituras; (4) pedido ecommerce bloqueado antes de efectos de caja/venta.
+
+## Cierre de POS-12 — registro de la fase anterior
+
 ## Cierre final de integración #676 — POS-12 y PR127
 
 Este bloque registra la intervención final sobre el mismo PR #676. Los registros históricos de POS-08 a POS-11 se conservan; esas soluciones no se reabrieron. La BASE efectiva es `7b774b1f6381d9c62c493afa3eb74cf5e9e5fc62` (la `main` verificada con #677 integrado). Se integró mediante merge normal en `00f38bf0b9ad1cf3424fc6002bbbb2bc51e0532d`, cuyo primer padre es el HEAD auditado `19189d445cbf877440893939c333f8044480ec01` y segundo padre la nueva BASE. La auditoría previa confirmó cero rutas compartidas entre #676 y #677; la migración comercial de #677 queda intacta y no se reaplicó. No se reescribió el historial remoto.
@@ -14,7 +114,7 @@ La cobertura focal demuestra doble pulsación, respuesta perdida con la misma cl
 
 ### PR127 — historial verificable
 
-Los logs de la corrida anterior confirmaron la causa exacta: ambos pasos checkout (`PR head` y `main base`) usaban `fetch-depth: 1`; el exportador OSS ejecuta `git merge-base --is-ancestor` para el commit `b7c3f2be384d76c9cbb1a2b352aba383de78d718`, ausente del clon superficial. Por ello fallaba la preparación del exportador y el comparador no generaba un diferencial válido; 12 pruebas dependientes quedaban canceladas. La corrección separada de infraestructura en `.github/workflows/pr127-global-comparison.yml` fija `fetch-depth: 0` en ambos checkouts. Comparadores, aserciones, pruebas, manifiesto y gate siguen intactos. Se comprobó localmente la ascendencia del commit requerido respecto del candidato integrado y de `origin/main`; el resultado CI de esta modificación se documenta tras completarse la corrida del PR.
+Los logs de la fase anterior confirmaron que ambos pasos checkout (`PR head` y `main base`) usaban `fetch-depth: 1`; el exportador OSS ejecuta `git merge-base --is-ancestor` para el commit `b7c3f2be384d76c9cbb1a2b352aba383de78d718`, ausente del clon superficial. Esa corrección de infraestructura fija `fetch-depth: 0` en ambos checkouts. En el run actual `49470291940`, ambos checkouts profundos finalizaron; la comparación se bloqueó por 25 targets candidate-only sobre el límite 10, según la sección de cierre actual. Comparadores, aserciones, pruebas, manifiesto y gate siguen intactos.
 
 ### Validación final de la integración
 
