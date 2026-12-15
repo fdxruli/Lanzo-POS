@@ -62,14 +62,23 @@ export default function ProductShareMenu({
 
   if (!productUrl) return null;
 
-  const copyLink = async () => {
+  const closeMenu = (event) => {
+    const menu = event.currentTarget.closest('details');
+    if (!menu) return;
+    menu.open = false;
+    menu.querySelector('summary')?.focus({ preventScroll: true });
+  };
+
+  const copyLink = async (event) => {
+    closeMenu(event);
     const copied = await copyTextWithFallback(productUrl);
     if (copied) toast.success('Enlace del producto copiado.');
     else toast.error('No se pudo copiar el enlace en este dispositivo.');
   };
 
-  const nativeShare = async () => {
+  const nativeShare = async (event) => {
     if (typeof globalThis.navigator?.share !== 'function') return;
+    closeMenu(event);
     try {
       await globalThis.navigator.share({ title, text: message.replace(`\n${productUrl}`, ''), url: productUrl });
     } catch (error) {
@@ -78,21 +87,26 @@ export default function ProductShareMenu({
   };
 
   return (
-    <details className="product-share-menu">
-      <summary aria-label={`${label} ${title}`}>
+    <details className="product-share-menu" onKeyDown={(event) => {
+      if (event.key !== 'Escape' || !event.currentTarget.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(event);
+    }}>
+      <summary className="ui-button ui-button--secondary" aria-label={`${label} ${title}`}>
         <Share2 size={16} aria-hidden="true" />
         <span>{label}</span>
       </summary>
       <div className="product-share-menu__actions" role="group" aria-label={`Compartir ${title}`}>
         <button type="button" onClick={copyLink}>
-          <Copy size={15} aria-hidden="true" /> Copiar enlace
+          <Copy size={16} aria-hidden="true" /><span>Copiar enlace</span>
         </button>
-        <a href={whatsappUrl} target="_blank" rel="noopener noreferrer">
-          <MessageCircle size={15} aria-hidden="true" /> WhatsApp
+        <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" onClick={closeMenu}>
+          <MessageCircle size={16} aria-hidden="true" /><span>WhatsApp</span>
         </a>
         {typeof globalThis.navigator !== 'undefined' && typeof globalThis.navigator.share === 'function' ? (
           <button type="button" onClick={nativeShare}>
-            <Share2 size={15} aria-hidden="true" /> Compartir
+            <Share2 size={16} aria-hidden="true" /><span>Compartir</span>
           </button>
         ) : null}
       </div>
