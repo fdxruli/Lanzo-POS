@@ -2,7 +2,8 @@ import { usePublishBotScreen } from '../../hooks/useBotScreenContext';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { UNSAFE_DataRouterContext } from 'react-router-dom';
 import { useNavigationGuard } from '../../hooks/useNavigationGuard';
-import { showMessageModal } from '../../services/utils';
+import { showConfirmModal, showMessageModal } from '../../services/utils';
+import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { getAvailabilityDetail, getAvailabilityLabel } from '../../utils/ecommerceAvailability';
 import {
   AlertTriangle,
@@ -416,6 +417,7 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
   const [products, setProducts] = useState([]);
   const [busyProductId, setBusyProductId] = useState(null);
   const [busySharePromotionProductId, setBusySharePromotionProductId] = useState(null);
+  const sharePromotionOperationRef = useRef(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDirty, setModalDirty] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
@@ -484,6 +486,10 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
     && currentDeviceRole === 'admin';
   const canEditCustomSlug = features.customSlug === true;
   const licenseKey = getLicenseKeyFromDetails(licenseDetails);
+  useEffect(() => () => {
+    sharePromotionOperationRef.current?.abort();
+  }, [licenseKey, portal?.id, canReviewSharePromotion, activeSection, authorizationPending, canManageEcommercePortal]);
+
   const publishedCount = products.filter((product) => product.isPublished).length;
   const rawProductLimit = Number(features.maxPublishedProducts);
   const hasUnlimitedPublishedProducts = rawProductLimit < 0;
@@ -635,8 +641,9 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
     });
   }, [invalidateStockAlerts, loadStockAlerts]);
 
-  const loadProducts = useCallback(async () => {
+  const loadProducts = useCallback(async (assertCurrent) => {
     const result = await listPublishedProducts();
+    if (typeof assertCurrent === 'function') assertCurrent();
     if (!result.success) throw new Error(result.message);
     const nextProducts = result.products || [];
     setProducts(nextProducts);
@@ -1203,39 +1210,94 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
   };
 
   const updateSharePromotionEligibility = async (product, eligible) => {
-    const confirmationMessage = eligible
-      ? 'Confirmo que revisé la ficha pública actual y que la publicidad de este producto puede compartirse mediante un enlace individual de la tienda. Los productos con receta, controlados y antibióticos siguen bloqueados.'
-      : '¿Revocar la revisión publicitaria? El enlace individual y sus metadatos dejarán de estar disponibles.';
-    if (!window.confirm(confirmationMessage)) return;
+    if (sharePromotionOperationRef.current || !canReviewSharePromotion || !canManageEcommercePortal || authorizationPending) return;
 
+    const controller = new AbortController();
+    sharePromotionOperationRef.current = controller;
     setBusySharePromotionProductId(product.id);
+    let unsubscribe = () => {};
+    let assertCurrent;
     try {
+      const actor = actorRuntimeController.capture('ecommerce');
+      const expectedRevision = eligible ? product.sharePromotionRevision : null;
+      assertCurrent = () => {
+        const current = actor.assertCurrent('settings');
+        const store = useAppStore.getState();
+        if (controller.signal.aborted
+          || current.actorType !== 'admin'
+          || store.currentDeviceRole !== 'admin'
+          || getLicenseKeyFromDetails(store.licenseDetails) !== licenseKey) {
+          throw new Error('La sesión cambió. Vuelve a revisar el producto.');
+        }
+      };
+      assertCurrent();
+      unsubscribe = actorRuntimeController.subscribe(() => {
+        try {
+          assertCurrent();
+        } catch {
+          controller.abort();
+        }
+      });
+
+      if (eligible && !expectedRevision) {
+        await loadProducts(assertCurrent);
+        assertCurrent();
+        toast.error('No se pudo verificar la revisión anterior. Revisa nuevamente la ficha actualizada.');
+        return;
+      }
+
+      const productName = product.publicName || 'este producto';
+      const confirmationMessage = eligible
+        ? `Producto: ${productName}\n\nConfirma que revisaste la ficha pública actual y que su publicidad puede compartirse mediante un enlace individual, conforme a los requisitos sanitarios y del canal. Los productos con receta, controlados y antibióticos siguen bloqueados.`
+        : `Producto: ${productName}\n\nEl enlace individual y sus metadatos dejarán de estar disponibles hasta una nueva revisión.`;
+      const confirmed = await showConfirmModal(confirmationMessage, {
+        title: eligible ? 'Confirmar revisión publicitaria' : 'Revocar revisión publicitaria',
+        confirmButtonText: eligible ? 'Confirmar revisión' : 'Revocar revisión',
+        cancelButtonText: 'Cancelar',
+        initialFocus: 'cancel',
+        cancelOnEscape: true,
+        resolveOnDismiss: true,
+        signal: controller.signal
+      });
+      if (!confirmed) return;
+      assertCurrent();
+
       const result = await setProductSharePromotionEligibility(
         product.id,
         eligible,
-        eligible ? product.sharePromotionRevision : null
+        expectedRevision,
+        assertCurrent
       );
+      assertCurrent();
       if (!result.success) {
         if (result.code === 'ECOMMERCE_PRODUCT_SHARE_REVIEW_STALE') {
           try {
-            await loadProducts();
+            await loadProducts(assertCurrent);
           } catch {
             // Keep the conflict message useful even if refreshing the list fails.
           }
+          assertCurrent();
           toast.error('La ficha cambió desde que la abriste. Actualiza y revisa nuevamente antes de confirmar.');
           return;
         }
         toast.error(result.message);
         return;
       }
-      await loadProducts();
+      await loadProducts(assertCurrent);
+      assertCurrent();
       toast.success(eligible
         ? 'Revisión publicitaria confirmada para la ficha actual.'
         : 'Revisión revocada. El enlace individual dejó de estar disponible.');
     } catch {
-      toast.error('No se pudo actualizar la revisión publicitaria.');
+      if (!controller.signal.aborted) {
+        toast.error('No se pudo completar la revisión publicitaria. Revalida tu sesión o actualiza el catálogo e intenta nuevamente.');
+      }
     } finally {
-      setBusySharePromotionProductId(null);
+      unsubscribe();
+      if (sharePromotionOperationRef.current === controller) {
+        sharePromotionOperationRef.current = null;
+        setBusySharePromotionProductId(null);
+      }
     }
   };
 
@@ -1642,14 +1704,13 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
                                 <button
                                   type="button"
                                   className="btn btn-secondary"
-                                  disabled={busySharePromotionProductId === product.id
-                                    || !product.sharePromotionRevision}
+                                  disabled={busySharePromotionProductId !== null}
                                   onClick={() => updateSharePromotionEligibility(product, true)}
                                 >
                                   {busySharePromotionProductId === product.id
                                     ? <LoaderCircle className="ecom-admin-spin" size={16} />
                                     : null}
-                                  Confirmar revisión publicitaria
+                                  {product.sharePromotionRevision ? 'Confirmar revisión publicitaria' : 'Actualizar revisión publicitaria'}
                                 </button>
                               )}
                             {canReviewSharePromotion
@@ -1657,7 +1718,7 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
                                 <button
                                   type="button"
                                   className="btn btn-secondary"
-                                  disabled={busySharePromotionProductId === product.id}
+                                  disabled={busySharePromotionProductId !== null}
                                   onClick={() => updateSharePromotionEligibility(product, false)}
                                 >
                                   {busySharePromotionProductId === product.id
