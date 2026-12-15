@@ -246,6 +246,33 @@ describe('ecommerceAdminService', () => {
     }));
   });
 
+  it('does not send promotion approval if its actor changed while building RPC auth', async () => {
+    let resolveAuth;
+    const buildAuthContext = vi.fn(() => new Promise((resolve) => { resolveAuth = resolve; }));
+    const rpc = vi.fn();
+    const service = createEcommerceAdminService({
+      rpc, isConfigured: () => true, isOnline: () => true,
+      getLicenseDetails: () => ({ license_key: 'license-fixture', device_role: 'admin' }),
+      buildAuthContext
+    });
+    let actorCurrent = true;
+    const assertCurrent = () => {
+      if (!actorCurrent) {
+        const error = new Error('actor changed');
+        error.code = 'ACTOR_CONTEXT_STALE';
+        throw error;
+      }
+    };
+    const pending = service.setProductSharePromotionEligibility('published-fixture', true, 'fp:reviewed-version', assertCurrent);
+    actorCurrent = false;
+    resolveAuth({
+      licenseKey: 'license-fixture', deviceFingerprint: 'device-fixture',
+      securityToken: 'security-fixture', staffSessionToken: 'actor-token'
+    });
+    await expect(pending).resolves.toMatchObject({ success: false, code: 'ACTOR_CONTEXT_STALE' });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
   it('uses the atomic v3 RPC for manual publication and sends the exact transport contract', async () => {
     const { rpc, service } = createService();
 

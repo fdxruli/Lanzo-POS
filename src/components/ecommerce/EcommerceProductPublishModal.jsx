@@ -748,8 +748,8 @@ export default function EcommerceProductPublishModal({
           )}
 
           <div className="ecom-admin-modal-toggles ecom-admin-span-2">
-            <label><input type="checkbox" checked={form.isAvailable} onChange={(event) => setForm((current) => ({ ...current, isAvailable: event.target.checked }))} /> Disponible manualmente para clientes</label>
-            <label><input type="checkbox" checked={form.isPublished} onChange={(event) => setForm((current) => ({ ...current, isPublished: event.target.checked }))} disabled={!editingProduct && limitReached} /> Publicado</label>
+            <label><input type="checkbox" checked={form.isAvailable} onChange={(event) => setForm((current) => ({ ...current, isAvailable: event.target.checked }))} /><span>Disponible manualmente para clientes</span></label>
+            <label><input type="checkbox" checked={form.isPublished} onChange={(event) => setForm((current) => ({ ...current, isPublished: event.target.checked }))} disabled={!editingProduct && limitReached} /><span>Publicado</span></label>
           </div>
           {!sourceMissing && <>
           <div className="ecom-catalog-editor-section-title ecom-admin-span-2">
