@@ -126,7 +126,7 @@ El handler de autorización usa dependencias inyectadas pero la misma función y
 |---|---|
 | `node --test supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs supabase/functions/authorize-image-upload/handler.node-test.mjs supabase/functions/manage-image-upload-lifecycle/handler.node-test.mjs` | 21/21 PASS, incluyendo efectos de denegación, permisos/entitlement dinámicos, protección de producto y reconciliación branding. |
 | `node scripts/check-shared-terminal-device-actor-auth.mjs` | PASS. |
-| Focal Vitest de Storage, migración de producto, coordinador, formulario V2, Configuración general y Portal | 194 pruebas, 9 archivos, PASS. |
+| Focal Vitest de Storage, migración de producto, coordinador, formulario V2, Configuración general y Portal | 195 pruebas, 9 archivos, PASS; incluye cancelación durante compresión y descarte del resultado tardío. |
 | ESLint sobre módulos/componentes cambiados | PASS. |
 | `npm exec --yes --package=deno -- deno check --node-modules-dir=none --no-lock` para ambos `index.ts` | PASS. |
 | `npm run build` | PASS; build administrativo/PWA. Mantuvo advertencias de Rollup del repositorio/de dependencias sobre anotaciones `@__PURE__` y módulos que mezclan importación dinámica/estática. |
@@ -134,13 +134,13 @@ El handler de autorización usa dependencias inyectadas pero la misma función y
 | `npm run build:store:vercel` | PASS; staging verificado, sin desplegar. |
 | Fixture SQL completo | PASS en PGlite local. El mismo fixture se configuró contra PostgreSQL `17.6` en CI; esa ejecución aún no existe hasta abrir el PR. |
 | `git diff --check` | PASS antes de los cambios finales de documentación; repetir antes del commit. |
-| Suite completa `npm run test:ci -- --reporter=dot` | En la ejecución local previa a la última prueba de redacción de logs: 10.852 PASS, 30 FAIL, 52 SKIP; 10.934 pruebas, 16 archivos fallidos, 887 aprobados y 4 omitidos. No se ocultaron ni saltaron fallos. La ejecución final del candidato queda en el gate repetido de Actions. |
+| Suite completa `npm run test:ci -- --reporter=dot` | En la ejecución local previa a las pruebas finales de redacción de logs y cancelación durante compresión: 10.852 PASS, 30 FAIL, 52 SKIP; 10.934 pruebas, 16 archivos fallidos, 887 aprobados y 4 omitidos. No se ocultaron ni saltaron fallos. La ejecución final del candidato queda en el gate repetido de Actions. |
 
 ### Comparación y fallos históricos
 
 El PR #689 reportó para su base/candidato 10.924 pruebas, con 10.842 aprobadas, 30 fallidas históricas y 52 omitidas; su gate diferencial informó cero regresiones. Ese resultado se mantiene como contexto histórico solamente.
 
-En una ejecución preliminar local de BASE sin artefactos de build se observaron 10.824 aprobadas, 36 fallidas y 64 omitidas. No es comparable a la ejecución histórica preparada. La suite completa local del candidato obtuvo 10.852 aprobadas, 30 fallidas y 52 omitidas; las diferencias de runner/artefactos impiden atribuir la reducción como una corrección. El workflow `Shared Terminal Device Actor Auth Validation` ejecuta BASE y candidato con la misma preparación, dos veces cada uno y aplica el gate diferencial. Consultar el [estado actualizado de los checks](https://github.com/fdxruli/Lanzo-POS/pull/690/checks); no se afirma cero regresiones sin un gate diferencial verde.
+En una ejecución preliminar local de BASE sin artefactos de build se observaron 10.824 aprobadas, 36 fallidas y 64 omitidas. No es comparable a la ejecución histórica preparada. La suite completa local del candidato obtuvo 10.852 aprobadas, 30 fallidas y 52 omitidas antes de los dos últimos tests focales; las diferencias de runner/artefactos impiden atribuir la reducción como una corrección. El workflow `Shared Terminal Device Actor Auth Validation` ejecuta BASE y candidato con la misma preparación, dos veces cada uno y aplica el gate diferencial. Consultar el [estado actualizado de los checks](https://github.com/fdxruli/Lanzo-POS/pull/690/checks); no se afirma cero regresiones sin un gate diferencial verde.
 
 ## F. Migración y release
 

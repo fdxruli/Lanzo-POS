@@ -92,6 +92,38 @@ describe('ProductFormV2', () => {
     expect(gallery).toBeEnabled();
   });
 
+  it('allows cancel during image processing and ignores the late result after unmount', async () => {
+    let finishCompression;
+    imageMocks.compressImage.mockImplementationOnce(() => new Promise((resolve) => {
+      finishCompression = resolve;
+    }));
+    const onCancel = vi.fn();
+    const createObjectURL = vi.fn(() => 'blob:late-preview');
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+    const view = renderForm({
+      onCancel,
+      initialDraftValues: {
+        image: 'https://cdn.example/old.png',
+        imagePreview: 'https://cdn.example/old.png'
+      }
+    });
+    const gallery = document.querySelectorAll('input[type="file"]')[1];
+    fireEvent.change(gallery, {
+      target: { files: [new File(['image'], 'new.png', { type: 'image/png' })] }
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent('Procesando imagen');
+    expect(screen.getByRole('button', { name: /Procesando imagen/ })).toBeDisabled();
+    const cancelButton = screen.getByRole('button', { name: 'Cancelar' });
+    expect(cancelButton).toBeEnabled();
+    fireEvent.click(cancelButton);
+    expect(onCancel).toHaveBeenCalledOnce();
+
+    view.unmount();
+    finishCompression(new File(['optimized'], 'new.webp', { type: 'image/webp' }));
+    await waitFor(() => expect(createObjectURL).not.toHaveBeenCalled());
+  });
+
   it.each([['null', null], ['undefined', undefined]])('mounts the real create form with productToEdit=%s', (_label, productToEdit) => {
     renderForm({ productToEdit });
 

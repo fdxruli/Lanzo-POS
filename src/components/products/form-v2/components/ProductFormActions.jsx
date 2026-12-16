@@ -12,6 +12,6 @@ export default function ProductFormActions({ isSaving, isProcessingImage = false
       <Plus size={17} aria-hidden="true" /> Guardar y agregar otro
     </button>
     <button type="button" className="product-form-v2__button product-form-v2__button--quiet"
-      disabled={busy} onClick={onCancel}>Cancelar</button>
+      disabled={isSaving} onClick={onCancel}>Cancelar</button>
   </footer>;
 }
