@@ -45,6 +45,29 @@ afterEach(() => {
 });
 
 describe('ProductShareMenu', () => {
+  it('folds copy options on close without resetting the prepared Estado panel', async () => {
+    const share = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(PNG_BYTES, {
+      status: 200, headers: { 'content-type': 'image/png' },
+    })));
+    const { container } = render(<ProductShareMenu product={product} slug="mi-negocio" enabled />);
+    const summary = container.querySelector('summary');
+    fireEvent.click(summary);
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Compartir tarjeta' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Opciones para compartir' }));
+    fireEvent.keyDown(container.querySelector('details'), { key: 'Escape' });
+    expect(summary).toHaveFocus();
+    fireEvent.click(summary);
+    expect(screen.getByRole('button', { name: 'Opciones para compartir' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: 'Compartir en Estado' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: 'Compartir tarjeta' })).toBeEnabled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(share).toHaveBeenCalledTimes(1);
+  });
+
   it('copies the short link and sends the complete message to WhatsApp', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
@@ -56,7 +79,7 @@ describe('ProductShareMenu', () => {
     );
 
     fireEvent.click(container.querySelector('summary'));
-    const whatsapp = screen.getByRole('link', { name: 'WhatsApp · chat' });
+    const whatsapp = screen.getByRole('link', { name: 'WhatsApp · Chat' });
     const message = new URL(whatsapp.href).searchParams.get('text');
     expect(whatsapp.href).toMatch(/^https:\/\/wa\.me\/\?text=/u);
     expect(message).toBe(`🛍️ *Taza de barro | $100.00*\n\nConoce este producto y descubre más en nuestra tienda en línea.\n\n${PRODUCT_URL}`);
@@ -70,6 +93,7 @@ describe('ProductShareMenu', () => {
     expect(container.querySelector('details')).not.toHaveAttribute('open');
     fireEvent.click(container.querySelector('summary'));
     const success = vi.spyOn(toast, 'success');
+    fireEvent.click(screen.getByRole('button', { name: 'Opciones para compartir' }));
     fireEvent.click(screen.getByRole('button', { name: 'Copiar mensaje promocional' }));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(message));
     expect(success).toHaveBeenCalledWith('Mensaje promocional copiado.');
@@ -456,7 +480,7 @@ describe('ProductShareMenu', () => {
     );
 
     fireEvent.click(container.querySelector('summary'));
-    const whatsappMessage = new URL(screen.getByRole('link', { name: 'WhatsApp · chat' }).href)
+    const whatsappMessage = new URL(screen.getByRole('link', { name: 'WhatsApp · Chat' }).href)
       .searchParams.get('text');
     expect(whatsappMessage).toContain('Descubre las opciones disponibles');
     expect(whatsappMessage).not.toContain('$100.00');

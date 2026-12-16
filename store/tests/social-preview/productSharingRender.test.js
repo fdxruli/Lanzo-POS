@@ -65,6 +65,20 @@ afterEach(() => {
 });
 
 describe('render real de recursos compartidos de producto', () => {
+  it.each([
+    'Suave y ligera.',
+    'Crema humectante de textura suave y ligera, ideal para el cuidado diario de la piel. Su presentación es práctica para utilizar en casa o llevar contigo.',
+    '',
+    'Café, piñata y azúcar: magnífica selección para cuidar tu piel. '.repeat(3),
+    'WWW'.repeat(80),
+  ])('renderiza la descripción OG con el runtime real: %s', async (description) => {
+    const model = buildProductOgCardModel({ product: { ...product, description }, portal });
+    const response = new ImageResponse(ProductOgCard({ model, productImage: ONE_PIXEL_PNG }), { width: 1200, height: 630 });
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect(readDimensions(bytes)).toEqual({ width: 1200, height: 630 });
+    expect(Array.from(bytes.slice(0, PNG_SIGNATURE.length))).toEqual(PNG_SIGNATURE);
+  }, 30_000);
+
   it('usa descripción real y muestra solo el dominio en la tarjeta independiente', () => {
     const model = buildProductStatusCardModel({
       product,

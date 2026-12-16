@@ -100,7 +100,7 @@ export function ProductOgCard({ model, productImage = null } = {}) {
     }, model.name),
     h('div', {
       style: {
-        display: 'flex', marginTop: 18, maxHeight: 76, overflow: 'hidden',
+        display: 'block', width: 660, marginTop: 18, lineClamp: 2, wordBreak: 'break-word',
         color: '#475569', fontSize: 25, lineHeight: 1.28,
       },
     }, model.description),

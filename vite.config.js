@@ -44,6 +44,7 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/telegramContactReference-*.js',
   'assets/{big,businessType,ecommerceWholesalePricing,pharmacyComposition}-*.js',
   'assets/IncidentErrorBoundary-*.{js,css}',
+  'assets/GlobalToaster-*.js',
   // Shared shell dependencies emitted by Vite's independent QA HTML entry.
   // No laboratory entry, fixture or adapter is precached by the POS worker.
   'assets/supportContact-*.js',
