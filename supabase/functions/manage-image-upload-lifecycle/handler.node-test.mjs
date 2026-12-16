@@ -50,6 +50,7 @@ function makeHandler({
   removeResult = { error: null },
   removeEffect = 'none',
   finishResult = { data: true, error: null },
+  reconciliationEnabled = true,
   rpcOverrides = {}
 } = {}) {
   const state = {
@@ -65,7 +66,11 @@ function makeHandler({
       if (rpcOverrides[name]) return rpcOverrides[name](args, state);
       if (name === 'enforce_pos_rpc_rate_limit_v2') return { data: { allowed: true }, error: null };
       if (name === 'validate_pos_rpc_rate_limit_context') return { data: actorContext, error: contextError };
-      if (name === 'claim_stale_storage_image_uploads') return claimed;
+      if (name === 'claim_stale_storage_image_uploads') {
+        // This models the canonical SQL claim gate. The handler never owns a
+        // separate switch and cannot turn a disabled empty claim into Storage IO.
+        return reconciliationEnabled ? claimed : { data: [], error: null };
+      }
       if (name === 'finish_storage_image_upload_reconciliation') return finishResult;
       if (name === 'acquire_storage_image_reconciliation_worker') return { data: workerLease, error: null };
       if (name === 'release_storage_image_reconciliation_worker') return { data: true, error: null };
@@ -174,6 +179,45 @@ test('actor reconciliation uses Storage info/remove and finalizes a confirmed re
   assert.equal(finish[1].p_claim_token, logo.claim_token);
   assert.equal(finish[1].p_claim_generation, logo.claim_generation);
   assert.equal(JSON.stringify(harness.state.events).includes(logo.object_path), false);
+});
+
+test('an authorized Admin opportunistic reconciliation cannot claim or delete while the global switch is off', async () => {
+  const harness = makeHandler({ claimed: { data: [claim()], error: null }, reconciliationEnabled: false });
+  const response = await harness.handler(request(baseBody('reconcile')));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { success: true, reconciled: 0, removed: 0, absent: 0, uncertain: 0 });
+  assert.equal(harness.state.rpcCalls.some(([name]) => name === 'claim_stale_storage_image_uploads'), true);
+  assert.equal(harness.state.storageInfos.length, 0);
+  assert.equal(harness.state.storageRemovals.length, 0);
+});
+
+test('an authenticated scheduled worker cannot claim or delete while the global switch is off', async () => {
+  const harness = makeHandler({ claimed: { data: [claim()], error: null }, reconciliationEnabled: false });
+  const response = await harness.handler(request({}, { 'x-image-lifecycle-worker-token': WORKER_TOKEN }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { success: true, reconciled: 0, removed: 0, absent: 0, uncertain: 0 });
+  assert.equal(harness.state.rpcCalls.some(([name]) => name === 'claim_stale_storage_image_uploads'), true);
+  assert.equal(harness.state.storageInfos.length, 0);
+  assert.equal(harness.state.storageRemovals.length, 0);
+  assert.equal(harness.state.rpcCalls.some(([name]) => name === 'finish_storage_image_reconciliation_run'), true);
+});
+
+test('a missing or unreadable global switch fails closed when the canonical claim RPC errors', async () => {
+  for (const error of [
+    { code: 'PGRST202' },
+    { code: 'XX000', message: 'control unavailable' }
+  ]) {
+    const harness = makeHandler({
+      rpcOverrides: {
+        claim_stale_storage_image_uploads: async () => ({ data: null, error })
+      }
+    });
+    const response = await harness.handler(request(baseBody('reconcile')));
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, 'STORAGE_UPLOAD_FAILED');
+    assert.equal(harness.state.storageInfos.length, 0);
+    assert.equal(harness.state.storageRemovals.length, 0);
+  }
 });
 
 test('physical deletion followed by a lost response is verified absent, never returned to pending', async () => {

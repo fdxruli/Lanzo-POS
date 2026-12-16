@@ -63,6 +63,33 @@ declare
   v_enabled boolean;
   v_request_id bigint;
 begin
+  -- Destructive reconciliation is opt-in and disabled immediately after the
+  -- migration. Missing and invalid control state must also fail closed.
+  select enabled into v_enabled from private.storage_image_reconciliation_control where singleton = true;
+  if v_enabled is distinct from false then raise exception 'Reconciliation control did not default to disabled.'; end if;
+  v_path := 'public_uploads/' || v_hash || '/business-logo/00000000-0000-4000-8000-000000000001.webp';
+  insert into public.storage_image_upload_lifecycle(object_path, license_id, license_key_hash, purpose, created_at)
+  values (v_path, v_license_id, v_hash, 'business-logo', now() - interval '8 days');
+  select * into v_claim from public.claim_stale_storage_image_uploads(v_hash, array['business-logo'], 5);
+  if v_claim.object_path is not null then raise exception 'Disabled reconciliation issued a destructive claim.'; end if;
+  if (select status from public.storage_image_upload_lifecycle where object_path = v_path) <> 'pending'
+     or (select claim_generation from public.storage_image_upload_lifecycle where object_path = v_path) <> 0 then
+    raise exception 'Disabled reconciliation changed the eligible upload.';
+  end if;
+
+  delete from private.storage_image_reconciliation_control where singleton = true;
+  select * into v_claim from public.claim_stale_storage_image_uploads(v_hash, array['business-logo'], 5);
+  if v_claim.object_path is not null then raise exception 'Missing reconciliation control did not fail closed.'; end if;
+  insert into private.storage_image_reconciliation_control(singleton, enabled) values (true, false);
+  alter table private.storage_image_reconciliation_control alter column enabled drop not null;
+  update private.storage_image_reconciliation_control set enabled = null where singleton = true;
+  select * into v_claim from public.claim_stale_storage_image_uploads(v_hash, array['business-logo'], 5);
+  if v_claim.object_path is not null then raise exception 'Invalid reconciliation control did not fail closed.'; end if;
+  update private.storage_image_reconciliation_control set enabled = false where singleton = true;
+  alter table private.storage_image_reconciliation_control alter column enabled set not null;
+  delete from public.storage_image_upload_lifecycle where object_path = v_path;
+  update private.storage_image_reconciliation_control set enabled = true where singleton = true;
+
   -- A canonical persisted reference commits an upload and permanently keeps it.
   v_path := 'public_uploads/' || v_hash || '/business-logo/11111111-1111-4111-8111-111111111111.webp';
   insert into public.storage_image_upload_lifecycle(object_path, license_id, license_key_hash, purpose)
@@ -152,6 +179,12 @@ begin
     if sqlerrm <> 'IMAGE_UPLOAD_NOT_AVAILABLE' then raise; end if;
   end;
 
+  -- Once disabled, no new claim is issued. A previously issued fencing claim
+  -- remains non-referencable and may only be recovered after normal re-enable.
+  update private.storage_image_reconciliation_control set enabled = false where singleton = true;
+  select * into v_claim_b from public.claim_stale_storage_image_uploads(v_hash, array['business-logo'], 5);
+  if v_claim_b.object_path is not null then raise exception 'Disabled control issued another claim during recovery.'; end if;
+
   -- A lost Storage response must leave the row in a fenced, non-referencable
   -- state. Recovery claims a new token/generation after backoff.
   if public.finish_storage_image_upload_reconciliation(
@@ -170,6 +203,10 @@ begin
   if public.finish_storage_image_upload_reconciliation(
     v_path, v_hash, v_claim_a.claim_token, v_claim_a.claim_generation, 'ambiguous'
   ) is not true then raise exception 'Repeated ambiguous completion was not idempotent.'; end if;
+  if (select status from public.storage_image_upload_lifecycle where object_path = v_path) <> 'delete_uncertain' then
+    raise exception 'Deactivation reopened an uncertain image reference.';
+  end if;
+  update private.storage_image_reconciliation_control set enabled = true where singleton = true;
   update public.storage_image_upload_lifecycle set next_reconcile_at = now() - interval '1 second'
   where object_path = v_path;
   select * into v_claim_b
@@ -282,6 +319,7 @@ begin
     raise exception 'A historical site version did not commit the image.';
   end if;
 
+  update private.storage_image_reconciliation_control set enabled = false where singleton = true;
   select enabled into v_enabled from private.storage_image_reconciliation_control where singleton = true;
   if v_enabled is distinct from false then raise exception 'The maintenance scheduler must remain dormant after migration.'; end if;
   if private.dispatch_storage_image_reconciliation() is not null
@@ -385,5 +423,49 @@ begin
   end if;
 end;
 $reference_race$;
+
+update private.storage_image_reconciliation_control set enabled = true where singleton = true;
+
+do $reconciliation_switch_race$
+declare
+  v_path text := 'public_uploads/' || encode(extensions.digest(convert_to('synthetic-owner-one', 'UTF8'), 'sha256'), 'hex') ||
+    '/business-logo/55555555-5555-4555-8555-555555555556.webp';
+  v_hash text := encode(extensions.digest(convert_to('synthetic-owner-one', 'UTF8'), 'sha256'), 'hex');
+  v_count integer;
+  v_remote_busy integer;
+begin
+  insert into public.storage_image_upload_lifecycle(object_path, license_id, license_key_hash, purpose, created_at)
+  values (v_path, '10000000-0000-4000-8000-000000000001', v_hash, 'business-logo', now() - interval '8 days');
+
+  -- Hold the disable transaction open while a claim observes its prior MVCC
+  -- version. The FOR SHARE lock in the claim RPC must wait, then recheck false.
+  perform dblink_connect('reconciliation_switch', 'dbname=' || current_database());
+  perform dblink_connect('reconciliation_claim', 'dbname=' || current_database());
+  perform dblink_exec('reconciliation_switch', 'begin');
+  perform dblink_exec('reconciliation_switch',
+    'update private.storage_image_reconciliation_control set enabled = false where singleton = true');
+  perform dblink_send_query('reconciliation_claim', format(
+    'select object_path, license_key_hash, purpose, claim_token, claim_generation ' ||
+    'from public.claim_stale_storage_image_uploads(%L, array[''business-logo''], 5)', v_hash
+  ));
+  select dblink_is_busy('reconciliation_claim') into v_remote_busy;
+  if v_remote_busy <> 1 then
+    raise exception 'Claim did not serialize behind the in-progress deactivation.';
+  end if;
+  perform dblink_exec('reconciliation_switch', 'commit');
+  select count(*) into v_count
+  from dblink_get_result('reconciliation_claim') as claim(
+    object_path text, license_key_hash text, purpose text, claim_token uuid, claim_generation bigint
+  );
+  if v_count <> 0 then raise exception 'A claim crossed the committed disabled control boundary.'; end if;
+  perform dblink_disconnect('reconciliation_claim');
+  perform dblink_disconnect('reconciliation_switch');
+  if (select status from public.storage_image_upload_lifecycle where object_path = v_path) <> 'pending'
+     or (select claim_generation from public.storage_image_upload_lifecycle where object_path = v_path) <> 0 then
+    raise exception 'A claim blocked by deactivation changed lifecycle state.';
+  end if;
+  update private.storage_image_reconciliation_control set enabled = true where singleton = true;
+end;
+$reconciliation_switch_race$;
 
 select 'storage image lifecycle fixture passed' as result;

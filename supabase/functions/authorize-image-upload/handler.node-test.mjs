@@ -100,6 +100,18 @@ test('handler returns a signed credential only after canonical Admin authority a
   assert.equal(JSON.stringify(state.auditRows).includes('synthetic-actor-session'), false);
 });
 
+test('upload signing does not depend on destructive reconciliation control', async () => {
+  const { handler, state } = makeHandler();
+  const response = await handler(post(validRequest({ purpose: 'business-logo', filename: 'logo.webp' })));
+  const body = await responseBody(response);
+  assert.equal(response.status, 200);
+  assert.equal(body.success, true);
+  assert.equal(state.signedUrlCalls, 1);
+  assert.equal(state.lifecycleInsertCalls, 1);
+  assert.deepEqual(state.rpcCalls, ['enforce_pos_rpc_rate_limit_v2', 'validate_pos_rpc_rate_limit_context']);
+  assert.equal(state.rpcCalls.includes('claim_stale_storage_image_uploads'), false);
+});
+
 test('policy denials return 403 without a signed URL or lifecycle object', async () => {
   const { handler, state } = makeHandler({
     actorContext: adminContext({

@@ -1,4 +1,14 @@
-# ARCH-BACKEND-AUTHORITY-02 — R1, reconciliación e integridad de imágenes
+# ARCH-BACKEND-AUTHORITY-02 — R1/R2, reconciliación e integridad de imágenes
+
+## R2 — Control efectivo de activación (LIFECYCLE-05)
+
+R2 corrige el mismo PR #690, sobre BASE `9fb095bb916526f326a82e28f97b1d21fa8c65ee` y el HEAD auditado R1 `033b5731287d14bde16615e8ced38b5dff338175`. No crea otro PR, no reaplica BACK-01 y no cambia infraestructura productiva.
+
+La causa raíz fue que `private.storage_image_reconciliation_control.enabled` solo detenía el despacho de `pg_cron`; la RPC `public.claim_stale_storage_image_uploads` seguía reclamando objetos y era compartida por el worker y por la reconciliación oportunista autenticada. El handler continuaba a Storage cuando la RPC devolvía claims. R2 mueve la condición canónica al inicio de esa RPC. Solo una fila singleton presente con `enabled IS TRUE` puede reclamar; falta de fila o valor no verdadero retorna cero filas, y un error SQL se propaga como error RPC para que el handler responda 503 sin llamar a Storage. La subida/autorización de imágenes no consulta ni depende del switch.
+
+La RPC toma `FOR SHARE` sobre la fila de control hasta que termina su transacción. La desactivación hace `UPDATE` sobre esa misma fila: espera los claims que ya estaban dentro de la transacción y, una vez que su commit retorna, las reclamaciones posteriores observan el estado desactivado. El switch es un control de **nuevas reclamaciones**, no una cancelación transaccional de Storage. Claims creados antes del commit de desactivación son operaciones en curso; pueden terminar o quedar inciertos. No se revierten a `pending`, no se vuelven referenciables y conservan fencing/backoff. No se afirma que sea posible cancelar una petición que Storage ya recibió.
+
+**Dictamen R2:** la corrección está implementada y las pruebas locales focalizadas de Node y PostgreSQL 17.6 pasan. El PR sigue abierto y no se ha fusionado ni desplegado. Checks de GitHub y diferencial del nuevo HEAD se anotarán después de la ejecución final; no se declara aún que estén completos.
 
 ## A. Resumen ejecutivo
 
@@ -22,6 +32,7 @@ La solución introduce el estado delete_uncertain, backoff, reintentos que no re
 | LIFECYCLE-02 | P2 | Un worker posterior podía reclamar deleting vencido; la finalización solo cotejaba ruta y licencia. | Una ejecución obsoleta podía sobrescribir el resultado de la nueva reclamación. | UUID de claim más generación incremental en cada reclamación; finalización y liberación de worker requieren el token vigente. Leases de 25 y 20 minutos, respectivamente. | Corregido. Fixture SQL ejercita reclamación concurrente, recuperación vencida, finalización tardía y liberación obsoleta. |
 | LIFECYCLE-03 | P2 | La reconciliación iniciada por interfaz dependía de una visita y permisos comerciales vigentes. No limpiaba si el portal se abandonaba o había downgrade. | Cargas nuevas de branding podían permanecer sin reconciliar indefinidamente. | Worker Edge de mantenimiento independiente de sesión comercial; cron pg_cron con llamada pg_net a función verificada por JWT y secreto dedicado. Identidad y activación están separadas del permiso comercial de upload. | Implementado y probado con dobles sintéticos. El programador queda deshabilitado y sin secretos productivos; no ejecuta borrados hasta el release y activación autorizados. |
 | LIFECYCLE-04 | P3 | El backend protegía product-image antes de emitir la credencial; retener/proteger de nuevo desde UI era redundante. Una lectura del catálogo IndexedDB podía bloquear reconciliación de branding. | Más RPC, dependencias de conectividad y advertencias de retención engañosas. | Retirada de las llamadas nuevas y del callback de retención; wrappers de clientes antiguos son acknowledgements de solo lectura para productos ya protegidos. La reconciliación ya no lee IndexedDB. | Corregido. Vitest comprueba ausencia de la llamada redundante y que el wrapper no bloquea por estado/cantidad del catálogo. |
+| LIFECYCLE-05 | P2 | El control `enabled=false` se comprobaba solo al despachar cron; la RPC compartida de claims no lo verificaba. El worker y Admin podían llamar a reconciliación por otras rutas. | El cron inactivo no impedía que esas rutas iniciaran eliminaciones. | Gate SQL fail-closed en `claim_stale_storage_image_uploads`, con `FOR SHARE` para serializar claims frente a desactivación. Los errores RPC no llegan a Storage; uploads quedan independientes. | Corregido en R2. Fixture PostgreSQL ejecuta la RPC real con default apagado, control ausente/nulo, switch-off y carrera de desactivación. Handler Node verifica Admin, worker y error RPC sin llamadas a Storage. |
 | UX-IMG-01 | Alta | Selección inválida podía no producir aviso visible y podía revocar la vista previa anterior antes de validar. | Operador sin feedback y pérdida de estado de imagen. | Validador compartido, mensajes visibles/accesibles y sustitución atómica de la vista previa. | Conservado de R0; pruebas focalizadas anteriores y checks del PR. |
 | QA-AUTHORITY-01 / QA-STAFF-01 | Alta | La prueba previa no ejecutaba el handler HTTP completo. | No se observaban respuestas ni la ausencia efectiva de emisión tras una denegación. | Handler inyectable con Request/Response, dependencias observables y matriz Admin/Staff por propósito. | Conservado de R0; suites de handler y workflow diferencial vuelven a ejecutarse para el candidato. |
 | IMAGE-REF-UNCERTAINTY | Media | No se atribuyeron con certeza dos objetos sintéticos de branding de QA. | Eliminarlos solo por tamaño o antigüedad podía perder datos legítimos. | No se borran ni se incorporan retroactivamente al ledger. | Conservados; no se ejecutó limpieza productiva. |
@@ -64,6 +75,16 @@ La Edge Function manage-image-upload-lifecycle admite dos flujos:
 
 La función de servicio está en el mismo handler privado, no hay endpoint público de administración ni parámetro de bypass. El endpoint rechaza cuerpos no vacíos en el modo programado. Un lease global de 20 minutos evita solapamientos normales; cada objeto tiene su propio lease y fencing para recuperación segura. El lote de cada ejecución es como máximo cinco. El ledger usa backoff; la tabla privada de ejecuciones conserva conteos y códigos estables, no rutas ni secretos, y elimina telemetry tras 90 días. El ID de petición de pg_net se conserva siete días.
 
+### Control global de operaciones destructivas (R2)
+
+`private.storage_image_reconciliation_control` es la única autoridad de activación del borrado. El valor creado por migración es `enabled=false`. El dispatcher programado puede evitar trabajo cuando está apagado, pero no es la barrera de seguridad: cada invocación que aspire a borrar debe pasar por `public.claim_stale_storage_image_uploads`. Esa función toma un bloqueo compartido del control y solo continúa si existe la fila singleton con `enabled IS TRUE`; la lista de propósitos sigue limitada en SQL a `business-logo` y `business-cover`, y conserva las comprobaciones de edad, backoff, referencias, propietario, locking y fencing existentes.
+
+Worker autenticado, reconciliación Admin oportunista y clientes anteriores llegan a la misma RPC. Si el control está apagado, ausente o tiene un valor no verdadero, reciben cero claims y no generan llamadas a Storage. Si consultar la tabla falla, la RPC falla y el handler responde 503 sin continuar. No hay ruta Edge alternativa de eliminación. Las llamadas oportunistas que aún emita un cliente anterior se convierten en no-op seguro mientras el switch permanezca apagado; no se usa el frontend como autoridad.
+
+La desactivación actualiza la misma fila. Su UPDATE espera claims que mantienen `FOR SHARE`; al completar la desactivación, no puede comenzar otro claim bajo el estado apagado. Una reclamación que terminó antes de ese límite ya es trabajo en curso y conserva su lease/token. Puede culminar después de desactivar si el request externo ya estaba en tránsito o si la ejecución ya cruzó el límite de claim; si Storage produce un resultado ambiguo, queda `delete_uncertain` con backoff. Apagar no cancela HTTP ni finaliza/reabre claims previos. Para reanudar, se reactiva deliberadamente el control y el worker recupera con un token y generación nuevos después del lease/backoff normal. `FOR UPDATE SKIP LOCKED` y fencing continúan protegiendo referencias y respuestas tardías.
+
+La activation SQL no se expone por PostgREST. Migrar o desplegar código no enciende el control. La verificación operacional después de aplicar la migración debe leer solamente `enabled=false` y la ausencia del cron job; la activación futura requiere el procedimiento de release y aprobación operativa descritos abajo.
+
 ### Operación Local/Cloud y fallos
 
 Lanzo Local conserva su almacenamiento local y no depende de conectividad para productos cuando Cloud Product Sync está deshabilitado. La reconciliación del branding no carga IndexedDB ni depende del número de productos pendientes. En Cloud, la ruta de producto se protege en el backend antes de emitir URL. Branding conserva vista previa local y carga diferida hasta Guardar; cancelar antes de Guardar no crea objeto. Las fallas de persistencia después de una transferencia permanecen pendientes con gracia de siete días y se recuperan por el worker programado. Cerrar o recargar el navegador no es un mecanismo de limpieza.
@@ -87,6 +108,8 @@ Se descartó limpiar con beforeunload porque puede no ejecutarse; borrar histór
 | desconocido | Denegado | Denegado | Denegado |
 
 admin_only requiere Admin, staff_only requiere Staff y shared comprueba actor canónico y modo de dispositivo. La política vuelve a evaluar sesión, actor, permisos y entitlement efectivo en cada solicitud. No confía en permisos aportados por el frontend ni en el nombre del plan. Downgrade restringe nuevas credenciales pero no impide reconciliar cargas temporales previas.
+
+El switch de reconciliación es una autoridad operativa independiente de la autorización comercial. No cambia la concesión de nuevas cargas, ni permite ignorar sesiones o permisos; únicamente habilita reclamaciones para mantenimiento. Con el switch apagado, ni worker ni Admin pueden crear nuevas reclamaciones destructivas. Control ausente/no válido falla cerrado; error de lectura falla como RPC y detiene el handler antes de Storage. Ningún cliente puede escribir el switch directamente por grants.
 
 ### Credenciales de mantenimiento
 
@@ -112,6 +135,17 @@ Esta intervención no configuró secretos ni ejecutó private.activate_storage_i
 
 ## E. Evidencias de testing
 
+### Evidencia de R2
+
+| Tipo | Ejecución | Resultado y límite |
+|---|---|---|
+| Node/workflow de autoridad | Comando focal del workflow: `node --test` sobre política, ambos handlers y `backend-authority-default-privileges.node-test.mjs`. | 34 PASS, 0 fail, 0 skip. Admin oportunista y worker autenticado reciben cero claims con el switch apagado; errores de la RPC dan 503 sin Storage info/remove; la ruta de firmar cargas no consulta el control. Dobles sintéticos; no es HTTP productivo ni Storage real. |
+| SQL/PostgreSQL | Fixture `storage-image-lifecycle.sql` ejecutado contra PostgreSQL 17.6 en el contenedor local sintético `lanzo-auth02-r1-pg`, base desechable `lanzo_image_lifecycle_r2`, incluyendo la migración actual y `dblink`. | PASS: `storage image lifecycle fixture passed`. La función real comprueba default false, control ausente/nulo, cero mutación, apagado durante estado uncertain, recuperación tras reactivación y serialización concurrente de una reclamación contra la transacción de desactivación. No se accedió a Storage productivo. |
+| Deno | Deno 2.9.9 instalado en `/tmp/lanzo-deno-r2`; `deno check --node-modules-dir=none --no-lock` para ambos `index.ts`. | PASS para `authorize-image-upload` y `manage-image-upload-lifecycle`. |
+| Tenant/actor | `node scripts/check-shared-terminal-device-actor-auth.mjs`. | PASS: SHARED.TERMINAL.2 migration + actor authorization + occupancy contract. |
+| ESLint global BASE/candidato | `npm run lint -- --format json --output-file ...` en BASE 9fb y candidato, normalizando archivos y comparando reglas, línea, columna, severidad y mensaje. | BASE y candidato: 164 errores, 159 warnings, 323 diagnósticos; 0 añadidos y 0 retirados. La deuda global no se declara verde; no hay infracciones nuevas ni modificadas. Ningún archivo `src` se modificó en R2. |
+| Diferencial / GitHub Checks | Checks del nuevo HEAD del PR tras publicar R2. | Pendiente de ejecución final de Actions; se anotarán el SHA y los enlaces de los resultados reales antes de entregar. |
+
 ### Evidencia de R1
 
 | Tipo | Ejecución | Resultado y límite |
@@ -131,7 +165,7 @@ Esta intervención no configuró secretos ni ejecutó private.activate_storage_i
 
 Las pruebas de handler ejecutan createManageImageUploadLifecycleHandler con Request reales y dobles observables. La prueba que simula una eliminación física seguida de una respuesta de transporte fallida confirma que una consulta independiente a Storage encuentra ausencia y finaliza como absent. Si Storage permanece incierto, se registra ambiguous y el SQL retiene delete_uncertain. Los tests no se presentan como requests productivos.
 
-La comprobación final de diff --check también pasa. El endpoint de autorización y su política no se modificaron en R1; su cobertura vuelve a ejecutarse en los 31 tests Node y en los workflows de PR.
+La comprobación final de diff --check también pasa. R2 conserva sin cambios el handler de autorización; su prueba específica confirma que emitir una carga legítima no consulta el switch de reconciliación.
 
 El fixture PostgreSQL cubre referencias persistidas/históricas, aislamiento de licencias, producto offline retained, branding no retenible, referencias concurrentes bloqueadas, estado uncertain, retry con otro token/generación, finalizador obsoleto, ausencia confirmada, backoff, expiración y recuperación, lease global, despacho dormant, validación del JWT/key/token sintéticos, target fijo, id de petición y grants privados. El worker programado se prueba con el handler y RPCs controlados; no se invoca una función productiva ni se efectúa una transferencia Storage.
 
@@ -161,16 +195,16 @@ El `npm run lint` local sobre todo `src` terminó con 164 errores y 159 warnings
 
 La migración 20261216133500_arch_backend_authority_02_image_lifecycle.sql es aditiva. Crea ledger con RLS FORCE, triggers de referencia, RPCs con grants explícitos, estado de fencing, backoff, leases, control y telemetry privados, y configuración dormant. No reejecuta BACK-01 ni modifica ACL preexistentes. Los grants de servicio son explícitos. Ningún objeto productivo se elimina al aplicar la migración.
 
-La migración todavía no está aplicada ni registrada en producción. La consulta R1 estrictamente de solo lectura confirmó: PostgreSQL 17.6; la lista de migraciones incluye BACK-01 versión 20261216070239 y no incluye el lifecycle; no existen la tabla ni el control de reconciliación; pg_cron está instalado; pg_net 0.19.5 está disponible pero no instalado; cero cron jobs con el nombre del reconciliador; y cero registros Vault entre los cuatro nombres de secretos requeridos. La consulta contó esos nombres sin leer ningún valor. No se crearon proyecto Supabase, costo, branch ni servicio externo. Los dos objetos de branding no atribuidos permanecen intactos.
+La migración todavía no está aplicada ni registrada en producción. La consulta R1 estrictamente de solo lectura confirmó: PostgreSQL 17.6; la lista de migraciones incluye BACK-01 versión 20261216070239 y no incluye el lifecycle; no existen la tabla ni el control de reconciliación; pg_cron está instalado; pg_net 0.19.5 está disponible pero no instalado; cero cron jobs con el nombre del reconciliador; y cero registros Vault entre los cuatro nombres de secretos requeridos. La consulta contó esos nombres sin leer ningún valor. R2 no realizó llamadas de escritura a Supabase, no configuró secretos, no activó cron, no desplegó código y no eliminó objetos. Se preservan los dos objetos de branding de atribución incierta.
 
 Orden de release:
 
 1. Auditoría final del mismo PR #690 y comprobar que main sigue en BASE o integrar/revalidar su avance.
-2. Aplicar la migración por el mecanismo Supabase del release. Confirmar ledger/RLS/grants y que el control queda disabled y sin job.
+2. Aplicar la migración por el mecanismo Supabase del release. Confirmar ledger/RLS/grants, `enabled=false` y ausencia del job. La RPC de claims ya queda bloqueada por ese estado desde la misma migración.
 3. Desplegar manage-image-upload-lifecycle con verify_jwt=true y secreto Edge worker; desplegar authorize-image-upload si la versión de PR que apruebe auditoría lo requiere.
 4. Publicar frontend/PWA y binario Store en orden coordinado. No promover Vercel desde esta intervención.
 5. Aprovisionar los cuatro valores descritos en D con gestión segura. Mantener el cron desactivado mientras se verifica configuración.
-6. Activar solo con la aprobación operativa de release. Observar primeras ejecuciones y códigos de resultado; no borrar objetos de QA de atribución incierta.
+6. No activar automáticamente por el hecho de desplegar. Solo después de aprobación operativa explícita, ejecutar la función de activación privada; el switch gobierna al dispatcher y a toda RPC de claims. Observar primeras ejecuciones y códigos de resultado; no borrar objetos de QA de atribución incierta.
 7. Realizar el QA de G. Si se requiere recuperación, desactivar el cron, retirar el nuevo cliente/Edge y conservar ledger/objetos; no borrar filas ni volver referencias a pending.
 
 Los clientes anteriores siguen funcionando: el handler conserva retain/protect como consultas de compatibilidad, y las RPC de retención antiguas no alteran el ledger. Nuevos clientes ya no hacen llamadas redundantes. El orden migrate → Edge → frontend evita solicitudes a RPC no existentes. No se modificaron licencias, entitlements, ventas, caja, inventario, farmacia ni datos históricos.
@@ -178,6 +212,8 @@ Los clientes anteriores siguen funcionando: el handler conserva retain/protect c
 ## G. QA manual residual
 
 La continuidad Local/Cloud, POS, Caja, integridad comercial, selección inválida y matriz de autoridad de R0 ya cuentan con evidencia; no se pide repetir navegación general. Para el rollout futuro, las comprobaciones nuevas mínimas y no destructivas son:
+
+Para R2 no se requiere un nuevo escenario manual destructivo de Nexo o Muse. Después de aplicar la migración en un release futuro, basta la verificación administrativa de solo lectura de `enabled=false` y cero jobs. No se debe invocar el worker de producción como prueba mientras el switch está apagado, ni crear una carga para probar el borrado. La subida legítima ya tiene cobertura sintética del handler y no depende del switch.
 
 ### Nexo Free / Lanzo Local
 
@@ -210,6 +246,7 @@ No se ejecuta QA destructivo en producción en este PR. La prueba PostgreSQL y l
 - Supabase Storage: [Info de objetos](https://supabase.com/docs/reference/javascript/file-buckets-getinfo), [eliminación de objetos](https://supabase.com/docs/guides/storage/management/delete-objects) y [códigos de error de Storage](https://supabase.com/docs/guides/storage/debugging/error-codes).
 - Supabase: [programar Edge Functions con pg_cron/pg_net](https://supabase.com/docs/guides/functions/schedule-functions), [pg_net](https://supabase.com/docs/guides/database/extensions/pg_net), [Vault](https://supabase.com/docs/guides/database/vault) y [autenticación de Edge Functions](https://supabase.com/docs/guides/functions/auth).
 - PostgreSQL 17: [SELECT y SKIP LOCKED](https://www.postgresql.org/docs/17/sql-select.html).
+- PostgreSQL 17: [bloqueos explícitos y compatibilidad de bloqueos de fila](https://www.postgresql.org/docs/17/explicit-locking.html); aplicado a la serialización del `FOR SHARE` del claim frente al `UPDATE` de desactivación.
 - Deno: [servidor HTTP](https://docs.deno.com/runtime/fundamentals/http_server/).
 - React: [inputs](https://react.dev/reference/react-dom/components/input).
 - Vercel: [promover una Preview](https://vercel.com/docs/deployments/promote-preview-to-production); el check automático del Preview pasó, no se abrió y no se promovió a producción.

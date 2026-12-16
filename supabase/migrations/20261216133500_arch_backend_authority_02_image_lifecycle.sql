@@ -222,6 +222,18 @@ begin
      or p_allowed_purposes is null or p_limit is null or p_limit < 1 or p_limit > 5 then
     raise exception 'IMAGE_UPLOAD_RECONCILIATION_INPUT_INVALID' using errcode = '22023';
   end if;
+
+  -- This is the canonical destructive-operation switch. Lock the enabled row
+  -- until this RPC transaction commits so deactivation serializes with claims:
+  -- once deactivation returns, no later claim can have observed enabled=true.
+  -- A missing row, NULL/false value, or query error fails closed. The latter
+  -- propagates to callers, which must not continue to Storage on RPC failure.
+  perform 1
+  from private.storage_image_reconciliation_control c
+  where c.singleton = true and c.enabled is true
+  for share;
+  if not found then return; end if;
+
   for v_row in
     select l.object_path, l.license_key_hash, l.purpose
     from public.storage_image_upload_lifecycle l
