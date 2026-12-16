@@ -11,6 +11,8 @@ on:
       - 'supabase/migrations/20260818234329_shared_terminal_staff_occupancy_fix.sql'
       - 'supabase/tests/shared_terminal_staff_occupancy_test.sql'
       - 'supabase/functions/authorize-image-upload/index.ts'
+      - 'supabase/functions/authorize-image-upload/authorizationPolicy.mjs'
+      - 'supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs'
       - 'src/services/deviceModePolicy.js'
       - 'src/services/deviceModeService.js'
       - 'src/services/__tests__/deviceModePolicy.test.js'
@@ -118,6 +120,9 @@ jobs:
 
       - name: Migration + actor authorization contract guard
         run: node scripts/check-shared-terminal-device-actor-auth.mjs
+
+      - name: Server-side image purpose authorization
+        run: node --test supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs
 
       - name: Shared device focused tests
         run: >-

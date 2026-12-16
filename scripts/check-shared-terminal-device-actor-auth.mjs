@@ -25,6 +25,12 @@ const uploadClientPath = path.resolve(
 const uploadHistoricalTestPath = path.resolve(
   'src/services/storage/__tests__/imageUploadService.test.js'
 );
+const uploadPolicyPath = path.resolve(
+  'supabase/functions/authorize-image-upload/authorizationPolicy.mjs'
+);
+const uploadPolicyTestPath = path.resolve(
+  'supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs'
+);
 
 const foundationSql = fs.readFileSync(foundationPath, 'utf8');
 const legacyCutoverSql = fs.readFileSync(legacyCutoverPath, 'utf8');
@@ -34,6 +40,8 @@ const occupancyTestSql = fs.readFileSync(occupancyTestPath, 'utf8');
 const uploadEdge = fs.readFileSync(uploadEdgePath, 'utf8');
 const uploadClient = fs.readFileSync(uploadClientPath, 'utf8');
 const uploadHistoricalTest = fs.readFileSync(uploadHistoricalTestPath, 'utf8');
+const uploadPolicy = fs.readFileSync(uploadPolicyPath, 'utf8');
+const uploadPolicyTest = fs.readFileSync(uploadPolicyTestPath, 'utf8');
 
 const requiredFoundationFragments = [
   "when 'admin' then 'admin_only'",
@@ -193,7 +201,12 @@ const requiredUploadEdgeFragments = [
   "cleanText(actorContext?.actor_type)",
   "cleanText(actorContext?.actor_key)",
   "!['admin', 'staff'].includes(actorType)",
-  "!['admin_only', 'staff_only', 'shared'].includes(deviceMode)"
+  "!['admin_only', 'staff_only', 'shared'].includes(deviceMode)",
+  "import { authorizeImageUploadPurpose } from './authorizationPolicy.mjs'",
+  'actorPermissions: actorContext.actor_permissions',
+  'effectiveFeatures: actorContext.features',
+  'if (!uploadAuthorization.allowed)',
+  "return fail('STORAGE_UPLOAD_NOT_ALLOWED', 403)"
 ];
 
 for (const fragment of requiredUploadEdgeFragments) {
@@ -237,6 +250,32 @@ for (const forbidden of [
 
 if (!uploadHistoricalTest.includes("getActorSessionToken.mockResolvedValue('staff-session-fixture')")) {
   console.error('Historical image upload success fixtures do not provide an actor session token.');
+  process.exit(1);
+}
+
+for (const fragment of [
+  "'product-image': ['products']",
+  "'category-image': ['products']",
+  "'restaurant-item-image': ['products']",
+  "'business-cover': ['settings', 'ecommerce']",
+  "purpose === 'business-logo' && hasBusinessLogoPermission(actorPermissions)",
+  "hasPermission(permissions, 'settings_data')",
+  "hasPermission(permissions, 'settings')",
+  "hasPermission(permissions, 'ecommerce')",
+  "purpose === 'business-cover'",
+  "effectiveFeatures.ecommerce_branding_customization !== 'advanced'",
+  'permissions[permission] === true',
+  "return { allowed: false, reason: 'UPLOAD_PURPOSE_PERMISSION_DENIED' }"
+]) {
+  if (!uploadPolicy.includes(fragment)) {
+    console.error('Image upload purpose permission contract missing: ' + fragment);
+    process.exit(1);
+  }
+}
+if (!uploadPolicyTest.includes('denied product domain images') ||
+    !uploadPolicyTest.includes('matches profile and ecommerce server permission contracts') ||
+    !uploadPolicyTest.includes('before requesting a signed URL')) {
+  console.error('Image upload purpose negative tests are incomplete.');
   process.exit(1);
 }
 
