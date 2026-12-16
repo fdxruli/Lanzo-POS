@@ -103,7 +103,7 @@ async function sha256Hex(value: string | null | undefined) {
 }
 
 async function writeAudit(
-  supabase: ReturnType<typeof createClient>,
+  supabase: ReturnType<typeof createClient<any>>,
   request: UploadRequest,
   payload: { status: string; code?: string; objectPath?: string; metadata?: Record<string, unknown> }
 ) {

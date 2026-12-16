@@ -74,4 +74,4 @@ jobs:
         run: node scripts/check-shared-terminal-device-actor-auth.mjs
 
       - name: Type-check image authorization Edge Function
-        run: deno check supabase/functions/authorize-image-upload/index.ts
+        run: deno check --node-modules-dir=none --no-lock supabase/functions/authorize-image-upload/index.ts
