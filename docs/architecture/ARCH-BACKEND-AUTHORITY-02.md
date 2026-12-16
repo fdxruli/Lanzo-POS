@@ -137,7 +137,7 @@ El fixture PostgreSQL cubre referencias persistidas/históricas, aislamiento de 
 
 ### Evidencia heredada y diferencial
 
-La evidencia siguiente corresponde al HEAD de código R1 `65aa3b334f91b93234e6ff68543612432ac2cbfb`, sobre BASE `9fb095bb916526f326a82e28f97b1d21fa8c65ee`. El único cambio posterior pendiente de commit es este complemento documental; no cambia código ni resultados ejecutables.
+La evidencia de código siguiente corresponde al commit R1 `65aa3b334f91b93234e6ff68543612432ac2cbfb`, sobre BASE `9fb095bb916526f326a82e28f97b1d21fa8c65ee`. El HEAD del PR incorpora después únicamente la actualización documental de estos resultados y de la consulta productiva de solo lectura; no cambia código ni resultados ejecutables.
 
 | Gate GitHub Actions | Resultado | Evidencia |
 |---|---|---|
