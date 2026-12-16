@@ -1398,6 +1398,11 @@ export const productLocalRepository = {
     };
   },
 
+  async listUnsyncedLocalProductsForImageLifecycle() {
+    await ensureOpen();
+    return db.table(STORES.MENU).filter(isUnsyncedCatalogRecord).toArray();
+  },
+
   buildCategoryNameKey(category) {
     return normalizeNameKey(category?.name);
   }

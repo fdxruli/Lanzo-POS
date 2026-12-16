@@ -1,0 +1,254 @@
+# ARCH-BACKEND-AUTHORITY-02 — R1/R2, reconciliación e integridad de imágenes
+
+## R2 — Control efectivo de activación (LIFECYCLE-05)
+
+R2 corrige el mismo PR #690, sobre BASE `9fb095bb916526f326a82e28f97b1d21fa8c65ee` y el HEAD auditado R1 `033b5731287d14bde16615e8ced38b5dff338175`. No crea otro PR, no reaplica BACK-01 y no cambia infraestructura productiva.
+
+La causa raíz fue que `private.storage_image_reconciliation_control.enabled` solo detenía el despacho de `pg_cron`; la RPC `public.claim_stale_storage_image_uploads` seguía reclamando objetos y era compartida por el worker y por la reconciliación oportunista autenticada. El handler continuaba a Storage cuando la RPC devolvía claims. R2 mueve la condición canónica al inicio de esa RPC. Solo una fila singleton presente con `enabled IS TRUE` puede reclamar; falta de fila o valor no verdadero retorna cero filas, y un error SQL se propaga como error RPC para que el handler responda 503 sin llamar a Storage. La subida/autorización de imágenes no consulta ni depende del switch.
+
+La RPC toma `FOR SHARE` sobre la fila de control hasta que termina su transacción. La desactivación hace `UPDATE` sobre esa misma fila: espera los claims que ya estaban dentro de la transacción y, una vez que su commit retorna, las reclamaciones posteriores observan el estado desactivado. El switch es un control de **nuevas reclamaciones**, no una cancelación transaccional de Storage. Claims creados antes del commit de desactivación son operaciones en curso; pueden terminar o quedar inciertos. No se revierten a `pending`, no se vuelven referenciables y conservan fencing/backoff. No se afirma que sea posible cancelar una petición que Storage ya recibió.
+
+**Dictamen R2:** LIFECYCLE-05 queda corregido en el mismo PR #690. Pruebas focalizadas de Node, PostgreSQL 17.6, Deno, tenant/actor, offline, lint focalizado y builds pasan. En la repetición integral, BASE (dos veces) obtuvo 10.842 aprobadas / 30 fallidas / 52 omitidas / 10.924 totales; candidato (dos veces) 10.858 / 30 / 52 / 10.940. Los mismos 30 fallos aparecen en ambas bases y el gate diferencial repetido marcó 0 regresiones nuevas o modificadas. La comparación global marcó 45 firmas compartidas y 0 fallos exclusivos del candidato. El código R2 probado es `f526c663e3ae75df05101cca7620412a8201c086`; el PR #690 contiene este informe actualizado. El PR sigue abierto y no se ha fusionado ni desplegado.
+
+## A. Resumen ejecutivo
+
+Esta actualización corrige el mismo PR #690 de Lanzo-POS; no abre otro PR ni cambia BACK-01. La BASE auditada es 9fb095bb916526f326a82e28f97b1d21fa8c65ee. El HEAD de R1 antes de LIFECYCLE-05 fue 033b5731287d14bde16615e8ced38b5dff338175. El HEAD final de R2 y su evidencia final se registran en la sección E y en los metadatos del PR.
+
+La revisión confirmó tres causas:
+
+1. Un fallo o timeout de Storage después de borrar podía devolverse como p_removed=false; SQL reabría el ledger en pending, aunque Storage quizá ya hubiera borrado el objeto. Eso permitía confirmar una URL sin objeto.
+2. La reclamación se identificaba por ruta y hash de licencia. Una finalización de un worker vencido podía confundirse con la reclamación posterior. La limpieza dependía además de que un actor autorizado volviera a una pantalla.
+3. El cliente repetía llamadas de retención/protección después de la autorización, y la limpieza de branding podía depender de leer el catálogo local offline. La retención genérica también podía fijar branding sin una necesidad legítima.
+
+La solución introduce el estado delete_uncertain, backoff, reintentos que no reabren referencias, tokens de reclamación con generación monotónica, leases por objeto y por worker global, una Edge Function de mantenimiento autenticada y un programador pg_cron/pg_net preparado pero deshabilitado. Solo los nuevos uploads de logo y portada con propiedad inequívoca pueden ser reconciliados; imágenes de producto y objetos históricos quedan fuera.
+
+**Dictamen de R1 (histórico):** R1 terminó preparado para auditoría con su diferencial en PASS. La evidencia y los 30 fallos compartidos de aquella ejecución se conservan abajo. El dictamen de esta actualización R2 se encuentra en el resumen R2 al inicio; su release tampoco aplica la migración, configura secretos, activa cron, despliega a producción ni borra objetos productivos.
+
+## B. Matriz de hallazgos
+
+| ID | Severidad | Evidencia y causa raíz | Impacto | Corrección | Estado / pruebas |
+|---|---|---|---|---|---|
+| LIFECYCLE-01 | P1 | p_removed=false reponía pending incluso si Storage ya había efectuado el borrado y solo se perdió la respuesta. | El trigger podía confirmar una referencia a una ruta borrada; una respuesta tardía también podía reabrirla. | Eliminación comprobada por Storage info/remove; resultado incierto permanece delete_uncertain, con backoff y sin transición a pending. Confirmar ausencia requiere el código NoSuchKey exacto. | Corregido. Pruebas del handler simulan efecto físico con error/timeout, comprobación posterior, retry ausente y error 404 no relacionado; fixture PostgreSQL valida transición, referencias bloqueadas e idempotencia. |
+| LIFECYCLE-02 | P2 | Un worker posterior podía reclamar deleting vencido; la finalización solo cotejaba ruta y licencia. | Una ejecución obsoleta podía sobrescribir el resultado de la nueva reclamación. | UUID de claim más generación incremental en cada reclamación; finalización y liberación de worker requieren el token vigente. Leases de 25 y 20 minutos, respectivamente. | Corregido. Fixture SQL ejercita reclamación concurrente, recuperación vencida, finalización tardía y liberación obsoleta. |
+| LIFECYCLE-03 | P2 | La reconciliación iniciada por interfaz dependía de una visita y permisos comerciales vigentes. No limpiaba si el portal se abandonaba o había downgrade. | Cargas nuevas de branding podían permanecer sin reconciliar indefinidamente. | Worker Edge de mantenimiento independiente de sesión comercial; cron pg_cron con llamada pg_net a función verificada por JWT y secreto dedicado. Identidad y activación están separadas del permiso comercial de upload. | Implementado y probado con dobles sintéticos. El programador queda deshabilitado y sin secretos productivos; no ejecuta borrados hasta el release y activación autorizados. |
+| LIFECYCLE-04 | P3 | El backend protegía product-image antes de emitir la credencial; retener/proteger de nuevo desde UI era redundante. Una lectura del catálogo IndexedDB podía bloquear reconciliación de branding. | Más RPC, dependencias de conectividad y advertencias de retención engañosas. | Retirada de las llamadas nuevas y del callback de retención; wrappers de clientes antiguos son acknowledgements de solo lectura para productos ya protegidos. La reconciliación ya no lee IndexedDB. | Corregido. Vitest comprueba ausencia de la llamada redundante y que el wrapper no bloquea por estado/cantidad del catálogo. |
+| LIFECYCLE-05 | P2 | El control `enabled=false` se comprobaba solo al despachar cron; la RPC compartida de claims no lo verificaba. El worker y Admin podían llamar a reconciliación por otras rutas. | El cron inactivo no impedía que esas rutas iniciaran eliminaciones. | Gate SQL fail-closed en `claim_stale_storage_image_uploads`, con `FOR SHARE` para serializar claims frente a desactivación. Los errores RPC no llegan a Storage; uploads quedan independientes. | Corregido en R2. Fixture PostgreSQL ejecuta la RPC real con default apagado, control ausente/nulo, switch-off y carrera de desactivación. Handler Node verifica Admin, worker y error RPC sin llamadas a Storage. |
+| UX-IMG-01 | Alta | Selección inválida podía no producir aviso visible y podía revocar la vista previa anterior antes de validar. | Operador sin feedback y pérdida de estado de imagen. | Validador compartido, mensajes visibles/accesibles y sustitución atómica de la vista previa. | Conservado de R0; pruebas focalizadas anteriores y checks del PR. |
+| QA-AUTHORITY-01 / QA-STAFF-01 | Alta | La prueba previa no ejecutaba el handler HTTP completo. | No se observaban respuestas ni la ausencia efectiva de emisión tras una denegación. | Handler inyectable con Request/Response, dependencias observables y matriz Admin/Staff por propósito. | Conservado de R0; suites de handler y workflow diferencial vuelven a ejecutarse para el candidato. |
+| IMAGE-REF-UNCERTAINTY | Media | No se atribuyeron con certeza dos objetos sintéticos de branding de QA. | Eliminarlos solo por tamaño o antigüedad podía perder datos legítimos. | No se borran ni se incorporan retroactivamente al ledger. | Conservados; no se ejecutó limpieza productiva. |
+
+## C. Arquitectura
+
+### Flujo y estados
+
+La autorización registra una ruta UUID nueva antes de emitir la URL firmada. En producto, la misma operación marca el objeto retained antes de la emisión; por eso una desconexión o cierre de pestaña no depende de una llamada de retención posterior. Branding comienza en pending y solo queda sujeto a reconciliación cuando la carga ha envejecido siete días. Guardar una referencia canónica la convierte en committed.
+
+La máquina de estados es:
+
+| Estado | Significado y transiciones |
+|---|---|
+| pending | Upload nuevo sin referencia. Solo business-logo/business-cover, tras 7 días y vencido el backoff, es elegible para reclamar. |
+| retained | Producto protegido desde la autorización previa a la URL firmada. No es elegible para borrado automático. |
+| committed | Referencia persistida detectada en las entidades cubiertas. No es elegible para borrado automático, aun si la referencia actual se desvincula, porque puede existir una versión histórica u offline. |
+| deleting | Reclamación vigente con UUID, generación y lease de 25 minutos. Las nuevas referencias son rechazadas por el trigger. |
+| delete_uncertain | El transporte, la respuesta o Storage no permitió confirmar el efecto. Permanece no referenciable y reintenta solo después de backoff exponencial acotado a 24 horas. |
+| deleted | Storage confirmó el borrado o la ausencia. Estado terminal y no referenciable. |
+
+No existe transición de deleting/delete_uncertain a pending. Una reclamación nueva incrementa la generación y cambia el token. El finalizador solo modifica la fila si ruta, licencia, token y generación coinciden. Repetir la finalización vigente es idempotente; una finalización de generación anterior devuelve false y no altera la fila.
+
+El handler inspecciona el objeto mediante Storage info. NoSuchKey con HTTP 404 confirma ausencia. Si el objeto existe, solicita remove por la API oficial. Un error, excepción o respuesta incompleta activa una nueva comprobación info; únicamente NoSuchKey confirma ausencia. Cualquier otra respuesta queda como ambiguous. Storage se llama con la ruta exacta reclamada por SQL, nunca con una URL o ruta de borrado proporcionada por el cliente.
+
+### Concurrencia, propiedad y referencias
+
+La RPC recluta lotes de hasta cinco filas con FOR UPDATE SKIP LOCKED, verifica que no existan referencias y genera un claim token y generación nuevos. La fila del ledger se bloquea también en el trigger de referencia: si la referencia gana la carrera, la reclamación no puede tomarla; si gana deleting, la referencia falla cerrada. La garantía de SKIP LOCKED se complementa con fencing porque la eliminación externa ocurre fuera de la transacción SQL.
+
+Cada fila incluye license_id, hash SHA-256 de la licencia, propósito y ruta cuya forma contiene tenant/purpose/UUID. El trigger compara propietario y hash antes de permitir una referencia nueva. La búsqueda abarca logos de negocio, productos, portales, documentos/versiones del sitio, productos publicados/variantes y outbox. Los objetos sin ledger, URLs externas o propiedad incierta siguen siendo compatibles y nunca entran a la limpieza. Los objetos históricos no se backfillean.
+
+Solo business-logo y business-cover son reconciliables. Product-image, category-image y restaurant-item-image quedan excluidos de cualquier barrido automático. La política no usa edad o falta de referencias server-side para decidir borrar imágenes de productos, porque una instalación PWA puede conservar referencias offline. Imágenes de producto se registran como retained antes de emitir la credencial. Los RPC antiguos retain/protect siguen aceptando clientes anteriores, pero consultan el estado y devuelven un acknowledgement sin mutar; solo aceptan product-image ya retained/committed. La restricción SQL también impide el estado retained para branding.
+
+### Reconciliación independiente de sesiones
+
+La Edge Function manage-image-upload-lifecycle admite dos flujos:
+
+- Reconciliación oportunista del actor: rate limit, licencia, dispositivo, sesión, actor, permisos efectivos y propósito permitidos por la política canónica. El conjunto elegible se limita a branding autorizado.
+- Worker programado: verify_jwt sigue activo en el gateway; un JWT de gateway vigente con rol anon identifica el envío técnico y un secreto aleatorio separado en x-image-lifecycle-worker-token autoriza la ruta de mantenimiento. El handler crea el cliente de servicio solo después de validar ese secreto. No se exige sesión comercial, actor, dispositivo, permiso de branding ni entitlement actual: limpiar una carga temporal previamente autorizada no concede una autorización de upload nueva. El worker reclama globalmente solo logo/portada nuevos, vencidos, sin referencias y con ledger/propietario exactos.
+
+La función de servicio está en el mismo handler privado, no hay endpoint público de administración ni parámetro de bypass. El endpoint rechaza cuerpos no vacíos en el modo programado. Un lease global de 20 minutos evita solapamientos normales; cada objeto tiene su propio lease y fencing para recuperación segura. El lote de cada ejecución es como máximo cinco. El ledger usa backoff; la tabla privada de ejecuciones conserva conteos y códigos estables, no rutas ni secretos, y elimina telemetry tras 90 días. El ID de petición de pg_net se conserva siete días.
+
+### Control global de operaciones destructivas (R2)
+
+`private.storage_image_reconciliation_control` es la única autoridad de activación del borrado. El valor creado por migración es `enabled=false`. El dispatcher programado puede evitar trabajo cuando está apagado, pero no es la barrera de seguridad: cada invocación que aspire a borrar debe pasar por `public.claim_stale_storage_image_uploads`. Esa función toma un bloqueo compartido del control y solo continúa si existe la fila singleton con `enabled IS TRUE`; la lista de propósitos sigue limitada en SQL a `business-logo` y `business-cover`, y conserva las comprobaciones de edad, backoff, referencias, propietario, locking y fencing existentes.
+
+Worker autenticado, reconciliación Admin oportunista y clientes anteriores llegan a la misma RPC. Si el control está apagado, ausente o tiene un valor no verdadero, reciben cero claims y no generan llamadas a Storage. Si consultar la tabla falla, la RPC falla y el handler responde 503 sin continuar. No hay ruta Edge alternativa de eliminación. Las llamadas oportunistas que aún emita un cliente anterior se convierten en no-op seguro mientras el switch permanezca apagado; no se usa el frontend como autoridad.
+
+La desactivación actualiza la misma fila. Su UPDATE espera claims que mantienen `FOR SHARE`; al completar la desactivación, no puede comenzar otro claim bajo el estado apagado. Una reclamación que terminó antes de ese límite ya es trabajo en curso y conserva su lease/token. Puede culminar después de desactivar si el request externo ya estaba en tránsito o si la ejecución ya cruzó el límite de claim; si Storage produce un resultado ambiguo, queda `delete_uncertain` con backoff. Apagar no cancela HTTP ni finaliza/reabre claims previos. Para reanudar, se reactiva deliberadamente el control y el worker recupera con un token y generación nuevos después del lease/backoff normal. `FOR UPDATE SKIP LOCKED` y fencing continúan protegiendo referencias y respuestas tardías.
+
+La activación SQL no se expone por PostgREST. Migrar o desplegar código no enciende el control. La verificación operacional después de aplicar la migración debe leer solamente `enabled=false` y la ausencia del cron job; la activación futura requiere el procedimiento de release y aprobación operativa descritos abajo.
+
+### Operación Local/Cloud y fallos
+
+Lanzo Local conserva su almacenamiento local y no depende de conectividad para productos cuando Cloud Product Sync está deshabilitado. La reconciliación del branding no carga IndexedDB ni depende del número de productos pendientes. En Cloud, la ruta de producto se protege en el backend antes de emitir URL. Branding conserva vista previa local y carga diferida hasta Guardar; cancelar antes de Guardar no crea objeto. Las fallas de persistencia después de una transferencia permanecen pendientes con gracia de siete días y se recuperan por el worker programado. Cerrar o recargar el navegador no es un mecanismo de limpieza.
+
+Una desconexión durante Storage no reabre la fila. La fila queda uncertain o la reclamación sigue deleting hasta expirar; el siguiente intento obtiene otra generación. Si la llamada anterior termina tarde, su finalización queda fenced. Si Storage confirma NoSuchKey en el retry, se marca deleted. No se elimina una imagen con referencia. Si ownership o estado es incierto, se conserva el objeto.
+
+Se descartó limpiar con beforeunload porque puede no ejecutarse; borrar históricos o productos por edad porque no prueba propiedad ni ausencia de copias offline; usar únicamente la visita a una pantalla porque no garantiza eventualidad; y usar service_role como JWT de gateway porque ampliaría autoridad en la llamada de red. La configuración usa un JWT de rol anon en Authorization, una publishable key en apikey, un token worker dedicado y el service_role existente solo dentro de la Edge Function.
+
+## D. Seguridad
+
+### Matriz comercial conservada
+
+| Propósito | Admin | Staff | Entitlement |
+|---|---|---|---|
+| product-image | admin_only/shared compatibles | products=true | Sin capacidad comercial adicional |
+| category-image | admin_only/shared compatibles | products=true | Según contrato actual |
+| restaurant-item-image | admin_only/shared compatibles | products=true | Según contrato actual |
+| business-logo | Admin compatible | settings_data=true o settings=true y ecommerce=true | Logo básico; no concede portada |
+| business-cover | Admin compatible | settings=true y ecommerce=true | Requiere ecommerce_branding_customization=advanced también para Admin |
+| profile-image / misc | Admin compatible | Denegado | Sin excepción por plan |
+| desconocido | Denegado | Denegado | Denegado |
+
+admin_only requiere Admin, staff_only requiere Staff y shared comprueba actor canónico y modo de dispositivo. La política vuelve a evaluar sesión, actor, permisos y entitlement efectivo en cada solicitud. No confía en permisos aportados por el frontend ni en el nombre del plan. Downgrade restringe nuevas credenciales pero no impide reconciliar cargas temporales previas.
+
+El switch de reconciliación es una autoridad operativa independiente de la autorización comercial. No cambia la concesión de nuevas cargas, ni permite ignorar sesiones o permisos; únicamente habilita reclamaciones para mantenimiento. Con el switch apagado, ni worker ni Admin pueden crear nuevas reclamaciones destructivas. Control ausente/no válido falla cerrado; error de lectura falla como RPC y detiene el handler antes de Storage. Ningún cliente puede escribir el switch directamente por grants.
+
+### Credenciales de mantenimiento
+
+La migración deja el programador desactivado y no registra el job. La función privada de activación solo es ejecutable por el propietario SQL, no por anon, authenticated ni service_role a través de la API. Antes de activarlo valida cuatro secretos en Vault:
+
+- image_lifecycle_project_url: URL canónica del proyecto Supabase.
+- image_lifecycle_edge_jwt: JWT de gateway vigente con rol anon; nunca service_role.
+- image_lifecycle_publishable_key: clave pública sb_publishable_ para el header apikey.
+- image_lifecycle_worker_token: 32 bytes aleatorios expresados en 64 caracteres hexadecimales, igual al secreto de Edge Function IMAGE_LIFECYCLE_WORKER_TOKEN.
+
+La URL y los secretos se leen de Vault solo en la función de despacho SECURITY DEFINER. No están en frontend, repositorio ni cuerpo del request. No se escriben en logs ni en la tabla de ejecuciones. El JWT es validado por el gateway de Edge; la migración también comprueba su forma, rol y expiración antes de habilitar el cron. La clave publishable no sustituye al JWT. La identidad de mantenimiento no acepta licencia ni ruta externa como parámetro.
+
+Procedimiento de aprovisionamiento para un release futuro, no ejecutado aquí:
+
+1. En el gestor aprobado de secretos, generar 32 bytes aleatorios y registrar el valor una sola vez. No imprimirlo en logs ni pegarlo en una migración.
+2. En Supabase Dashboard, cargar el mismo valor como secreto Edge IMAGE_LIFECYCLE_WORKER_TOKEN y en Vault como image_lifecycle_worker_token. El resto de valores se carga por separado en Vault mediante su UI segura: URL de proyecto, JWT anon vigente y publishable key. Nunca cargar service_role en Vault para este uso.
+3. Tras desplegar la Edge Function con verify_jwt=true, comprobar que Edge y Vault usan el mismo worker token y que el JWT tiene rol anon y no expiró.
+4. Después de la aprobación de release, un operador DB owner ejecuta private.activate_storage_image_reconciliation() desde el contexto SQL administrativo. La función valida secretos/extensiones y crea cron de cada 15 minutos. No se expone como RPC.
+5. Verificar nombre/horario del job y métricas privadas de ejecuciones sin consultar ni mostrar headers de pg_net. private.deactivate_storage_image_reconciliation() deshabilita el control y elimina jobs de ese nombre. Para rotar, desactivar, reemplazar ambos valores del worker token, volver a validar y reactivar.
+6. Antes de cualquier activación productiva futura, realizar revisión operativa de primeras ejecuciones; no habilitar una limpieza masiva ni incluir productos/históricos.
+
+Esta intervención no configuró secretos ni ejecutó private.activate_storage_image_reconciliation(). La migración de release puede instalar pg_net si pg_cron existe y pg_net está disponible, pero deja enabled=false y sin job. La llamada de servicio no se activará durante esta intervención.
+
+## E. Evidencias de testing
+
+### Evidencia de R2
+
+| Tipo | Ejecución | Resultado y límite |
+|---|---|---|
+| Node/workflow de autoridad | Comando focal del workflow: `node --test` sobre política, ambos handlers y `backend-authority-default-privileges.node-test.mjs`. | 34 PASS, 0 fail, 0 skip. Admin oportunista y la ruta del worker con secreto sintético reciben cero claims con el switch apagado; errores de la RPC dan 503 sin Storage info/remove; la ruta de firmar cargas no consulta el control. Son dobles sintéticos: no simulan el JWT del gateway ni Storage real; `verify_jwt=true` se conserva en config. |
+| SQL/PostgreSQL | Fixture `storage-image-lifecycle.sql` ejecutado contra PostgreSQL 17.6 en el contenedor local sintético `lanzo-auth02-r1-pg`, base desechable `lanzo_image_lifecycle_r2`, incluyendo la migración actual y `dblink`. | PASS: `storage image lifecycle fixture passed`. La función real comprueba default false, control ausente/nulo, cero mutación, apagado durante estado uncertain, recuperación tras reactivación y serialización concurrente de una reclamación contra la transacción de desactivación. No se accedió a Storage productivo. |
+| Deno | Deno 2.9.9 instalado en `/tmp/lanzo-deno-r2`; `deno check --node-modules-dir=none --no-lock` para ambos `index.ts`. | PASS para `authorize-image-upload` y `manage-image-upload-lifecycle`. |
+| Tenant/actor | `node scripts/check-shared-terminal-device-actor-auth.mjs`. | PASS: SHARED.TERMINAL.2 migration + actor authorization + occupancy contract. |
+| ESLint global BASE/candidato | `npm run lint -- --format json --output-file ...` en BASE 9fb y candidato, normalizando archivos y comparando reglas, línea, columna, severidad y mensaje. | BASE y candidato: 164 errores, 159 warnings, 323 diagnósticos; 0 añadidos y 0 retirados. La deuda global no se declara verde; no hay infracciones nuevas ni modificadas. Ningún archivo `src` se modificó en R2. |
+| Diferencial / GitHub Checks | HEAD de código `f526c663e3ae75df05101cca7620412a8201c086`; Actions comparó BASE `9fb095bb916526f326a82e28f97b1d21fa8c65ee` y candidato en dos repeticiones integrales cada uno. | PASS observacional: BASE en ambas repeticiones 10.842 aprobadas / 30 fallidas / 52 omitidas / 10.924 totales; candidato en ambas 10.858 / 30 / 52 / 10.940. El gate repetido reportó 0 nuevas/modificadas y ninguna falla de BASE ausente en candidato; los 30 fallos de suite son preexistentes y compartidos. [Gate repetido y artefacto](https://github.com/fdxruli/Lanzo-POS/actions/runs/49912673372), [job diferencial](https://github.com/fdxruli/Lanzo-POS/actions/runs/49912673372/job/153841057329). Comparación global PASS: 45 firmas compartidas, 0 fallos candidatos nuevos, 0 targets exclusivos estables, 0 cambios semánticos. [Run](https://github.com/fdxruli/Lanzo-POS/actions/runs/49912673446). Backend Authority, FREE Local Product Authority, Financial Checkout Recovery, PostgreSQL fixture, offline browser, lint/builds y Preview Vercel PASS: [Backend](https://github.com/fdxruli/Lanzo-POS/actions/runs/49912673692), [FREE/build](https://github.com/fdxruli/Lanzo-POS/actions/runs/49912673493), [recovery/offline/PostgreSQL](https://github.com/fdxruli/Lanzo-POS/actions/runs/49912673344), [Shared Terminal](https://github.com/fdxruli/Lanzo-POS/actions/runs/49912673372), [Preview](https://vercel.com/fdxrulis-projects/lanzo-pos/C9wJBGorT3F9935BUZbK9oJKdbJw). Los 30 fallos no se declaran corregidos ni se declara verde la suite completa; el job observacional y el gate diferencial pasan porque son exactamente reproducibles en BASE. |
+
+### Evidencia de R1
+
+| Tipo | Ejecución | Resultado y límite |
+|---|---|---|
+| Unitarias/handler Node | 31 pruebas en Node para autorización, permisos, Endpoint y lifecycle. | 31 PASS, 0 fail, 0 skip. La eliminación con efecto y respuesta perdida, la comprobación posterior, retries, response incompleta, NoSuchBucket 404, secretos del worker y concurrencia de invocaciones usan dependencias Storage/RPC sintéticas. |
+| Integración SQL | Fixture completo con PostgreSQL 17.6 en Docker; dblink abre otra conexión para la carrera de referencia y reclamación. | PASS: storage image lifecycle fixture passed. Se ejecutaron migración, triggers, RPCs, fencing, expiración, referencias, backoff, tenant, estados y límites de privilegios. Los secretos Vault y net son fixtures sintéticos; no hay Storage real en esta prueba. |
+| UI/servicios | Vitest focal de seis archivos sobre selector, upload service, actor session, coordinator, migración de producto y ajustes de portal. | 6 archivos, 87 pruebas PASS. |
+| Deno | deno check para authorize-image-upload y manage-image-upload-lifecycle. | PASS. |
+| ESLint focal | ESLint en todos los componentes/servicios/tests frontend cambiados en R1. | PASS. |
+| ESLint global | npm run lint sobre toda la carpeta src. | FAIL: 164 errores y 159 warnings del repositorio, en rutas ajenas a los archivos de frontend modificados; las rutas modificadas pasan el lint focal. Este resultado no se declara verde. La validación diferencial de Actions y el estado final de sus checks se informan en el PR. |
+| Build admin/PWA | npm run build. | PASS. Avisos existentes de Rollup, tamaño de chunks y patrones glob de precache sin coincidencia; auditoría postbuild verificó los recursos. |
+| Build Store | npm run build:store. | PASS. |
+| Staging Store Vercel | npm run build:store:vercel. | PASS; 11 artefactos públicos validados, referencias locales/templates sincronizados, cero violaciones. El script solo construye y copia artefactos localmente, no invoca Vercel CLI ni despliega. |
+| Preview de PR | Check automático Vercel. | PASS; Preview no promocionado a producción, no abierto ni usado para pruebas contra el backend. |
+| HTTP productiva | Ninguna. | No se enviaron requests autenticados de prueba ni se generaron credenciales o archivos. |
+| Producción Storage | Ninguna escritura o eliminación. | Solo evidencia de lectura heredada del R0; no se atribuyen ni borran los dos objetos de branding inciertos. |
+
+Las pruebas de handler ejecutan createManageImageUploadLifecycleHandler con Request reales y dobles observables. La prueba que simula una eliminación física seguida de una respuesta de transporte fallida confirma que una consulta independiente a Storage encuentra ausencia y finaliza como absent. Si Storage permanece incierto, se registra ambiguous y el SQL retiene delete_uncertain. Los tests no se presentan como requests productivos.
+
+La comprobación final de diff --check también pasa. R2 conserva sin cambios el handler de autorización; su prueba específica confirma que emitir una carga legítima no consulta el switch de reconciliación.
+
+El fixture PostgreSQL cubre referencias persistidas/históricas, aislamiento de licencias, producto offline retained, branding no retenible, referencias concurrentes bloqueadas, estado uncertain, retry con otro token/generación, finalizador obsoleto, ausencia confirmada, backoff, expiración y recuperación, lease global, despacho dormant, validación del JWT/key/token sintéticos, target fijo, id de petición y grants privados. El worker programado se prueba con el handler y RPCs controlados; no se invoca una función productiva ni se efectúa una transferencia Storage.
+
+### Evidencia heredada y diferencial
+
+La evidencia de código siguiente corresponde al commit R1 `65aa3b334f91b93234e6ff68543612432ac2cbfb`, sobre BASE `9fb095bb916526f326a82e28f97b1d21fa8c65ee`. El HEAD del PR incorpora después únicamente actualizaciones documentales de los resultados y de la consulta productiva de solo lectura; no cambia código ni resultados ejecutables.
+
+| Gate GitHub Actions | Resultado | Evidencia |
+|---|---|---|
+| Shared Terminal BASE repetida | PASS como job observacional; ambas ejecuciones raw terminan con exit 1 por fallos preexistentes. | [log del job final](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154965/job/153658662032) |
+| Shared Terminal candidato repetido | PASS como job observacional; ambas ejecuciones raw terminan con exit 1 por los mismos fallos de BASE. | [log del job final](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154965/job/153658558244) |
+| Diferencial repetido BASE/candidato | PASS; 0 regresiones nuevas o modificadas. | [log del gate final](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154965/job/153672686230) |
+| Comparación global PR127 | PASS; 45 firmas exactas compartidas, 0 candidatas exclusivas, 0 targets exclusivos estables, 0 cambios semánticos y 0 fallos nuevos. | [log del comparador](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154728/job/153645998207) |
+| Autoridad de upload/PostgreSQL defaults | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154670/job/153645998040) |
+| Pruebas focalizadas, RBAC, lint y build | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154735/job/153645998139) |
+| Offline browser, integración local y fixture PostgreSQL | PASS. | [run](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154862) |
+| Device/Actor/tenant/auth y builds | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154965/job/153658661911) |
+| Preview Vercel automático | PASS; no promovido. | [deploy check](https://vercel.com/fdxrulis-projects/lanzo-pos/BbRMeq7p4TekjStuZeCia6VA6JqA) |
+
+Conteos de la repetición integral final: BASE, ambas veces, 10.842 aprobadas / 30 fallidas / 52 omitidas / 10.924 totales; candidato, ambas veces, 10.858 aprobadas / 30 fallidas / 52 omitidas / 10.940 totales. El gate final identificó cero fallos nuevos o modificados. No se ocultan los 30 fallos ni se afirma que la suite completa quedó verde. El comparador global reportó 45 firmas compartidas y ninguna exclusiva del candidato.
+
+En un intento integral anterior, la segunda repetición del candidato tuvo 10.857 aprobadas / 31 fallidas / 52 omitidas; la única observación candidata exclusiva fue `CustomersPage navigation offers recovery after remount and clears the original Local request only after acknowledgement`, con timeout de 15 s. BASE pasó ese test en ambas repeticiones. El archivo de test y `CustomersPage.jsx` no cambian en el PR. El caso focal se ejecutó 10 veces y el archivo completo cinco veces en local, todo PASS; en el rerun integral BASE y candidato lo aprobaron en ambas repeticiones y el diferencial pasó. No se cambió el timeout ni las aserciones. Se registra como timeout intermitente del runner en un archivo ajeno al cambio, no como una regresión funcional probada; persiste como riesgo de estabilidad de CI si se repite bajo carga.
+
+El `npm run lint` local sobre todo `src` terminó con 164 errores y 159 warnings; el ESLint focal de todos los archivos frontend modificados pasó, igual que los gates de lint de Actions. No se declara verde el lint completo local ni se presenta ese resultado como diferencial de BASE.
+
+## F. Migraciones y release
+
+La migración 20261216133500_arch_backend_authority_02_image_lifecycle.sql es aditiva. Crea ledger con RLS FORCE, triggers de referencia, RPCs con grants explícitos, estado de fencing, backoff, leases, control y telemetry privados, y configuración dormant. No reejecuta BACK-01 ni modifica ACL preexistentes. Los grants de servicio son explícitos. Ningún objeto productivo se elimina al aplicar la migración.
+
+La migración todavía no está aplicada ni registrada en producción. Reconsulta R2 estrictamente de solo lectura: Supabase PostgreSQL `server_version_num=170006` (17.6); la lista tiene 392 migraciones, incluye BACK-01 `20261216070239` y no incluye `20261216133500`; `private.storage_image_reconciliation_control` aún no existe; pg_cron está instalado; pg_net no está instalado; hay cero jobs `storage-image-upload-reconciliation`; y cero nombres coincidentes en Vault para los cuatro secretos requeridos. Solo se contaron nombres; no se leyeron valores. R2 no realizó llamadas de escritura a Supabase, no configuró secretos, no activó cron, no desplegó código y no eliminó objetos. Se preservan los dos objetos de branding de atribución incierta.
+
+Orden de release:
+
+1. Auditoría final del mismo PR #690 y comprobar que main sigue en BASE o integrar/revalidar su avance.
+2. Aplicar la migración por el mecanismo Supabase del release. Confirmar ledger/RLS/grants, `enabled=false` y ausencia del job. La RPC de claims ya queda bloqueada por ese estado desde la misma migración.
+3. Desplegar manage-image-upload-lifecycle con verify_jwt=true y secreto Edge worker; desplegar authorize-image-upload si la versión de PR que apruebe auditoría lo requiere.
+4. Publicar frontend/PWA y binario Store en orden coordinado. No promover Vercel desde esta intervención.
+5. Aprovisionar los cuatro valores descritos en D con gestión segura. Mantener el cron desactivado mientras se verifica configuración.
+6. No activar automáticamente por el hecho de desplegar. Solo después de aprobación operativa explícita, ejecutar la función de activación privada; el switch gobierna al dispatcher y a toda RPC de claims. Observar primeras ejecuciones y códigos de resultado; no borrar objetos de QA de atribución incierta.
+7. Realizar el QA de G. Si se requiere recuperación, desactivar el cron, retirar el nuevo cliente/Edge y conservar ledger/objetos; no borrar filas ni volver referencias a pending.
+
+Los clientes anteriores siguen funcionando: el handler conserva retain/protect como consultas de compatibilidad, y las RPC de retención antiguas no alteran el ledger. Nuevos clientes ya no hacen llamadas redundantes. El orden migrate → Edge → frontend evita solicitudes a RPC no existentes. No se modificaron licencias, entitlements, ventas, caja, inventario, farmacia ni datos históricos.
+
+## G. QA manual residual
+
+La continuidad Local/Cloud, POS, Caja, integridad comercial, selección inválida y matriz de autoridad de R0 ya cuentan con evidencia; no se pide repetir navegación general. Para el rollout futuro, las comprobaciones nuevas mínimas y no destructivas son:
+
+Para R2 no se requiere un nuevo escenario manual destructivo de Nexo o Muse. Después de aplicar la migración en un release futuro, basta la verificación administrativa de solo lectura de `enabled=false` y cero jobs. No se debe invocar el worker de producción como prueba mientras el switch está apagado, ni crear una carga para probar el borrado. La subida legítima ya tiene cobertura sintética del handler y no depende del switch.
+
+### Nexo Free / Lanzo Local
+
+- Tras actualizar cliente sin habilitar Cloud Product Sync, en Productos abrir alta, elegir una imagen válida y cancelar. Confirmar preview local y que no se requiere autorización/subida Cloud. Repetir TXT para confirmar feedback visible, y luego un archivo válido para comprobar que el selector se recupera. No guardar un producto ni cambiar Caja.
+- La limpieza programada no debe condicionar la operación Local. En este release no se activa cron ni se borran archivos productivos.
+
+### Muse Pro / Lanzo Nube
+
+- En el editor comercial elegir logo y portada válidos; confirmar que la preview se muestra local y que no sale autorización o llamada Storage hasta Guardar. Cancelar y recargar: deben permanecer las referencias originales. No guardar ni publicar el cambio.
+- Elegir TXT para logo y portada por separado; confirmar aviso accesible y preservación de la vista previa existente.
+- No ejecutar el worker sobre los dos objetos previos de QA. No crear imágenes sintéticas ni desvincular referencias existentes.
+
+### Reconciliación programada
+
+No se ejecuta QA destructivo en producción en este PR. La prueba PostgreSQL y los dobles del handler validan el flujo sin sesión comercial y con Storage sintético. La activación del cron y cualquier ejecución que borre Storage quedan fuera del release técnico actual; requieren secretos de operación y aprobación de release. No se declara verificación productiva de eventualidad.
+
+## H. Skills, herramientas y referencias
+
+### Skills aplicadas
+
+- lanzo-production-safety: consultas de producción de solo lectura; sin despliegue, cambio comercial, limpieza ni acceso a secretos.
+- lanzo-technical-audit: contratos de autoridad, ownership, referencias, migración, release y diferenciación de pruebas.
+- lanzo-resource-optimization: lotes de 5, índices parciales, timeout/backoff, telemetry acotada y sin lectura de IndexedDB.
+- supabase:supabase y supabase:supabase-postgres-best-practices: Storage API, RLS, grants, funciones SECURITY DEFINER, PostgreSQL concurrente y testing de Edge.
+- vercel:deployments-cicd, vercel:vercel-cli, vercel:verification y vercel:react-best-practices: builds y revisión del frontend sin preview, promoción ni despliegue.
+- cloud-environment:cloud-environment-runtime: distinguir configuración local, preview y producción.
+
+### Documentación oficial consultada
+
+- Supabase Storage: [Info de objetos](https://supabase.com/docs/reference/javascript/file-buckets-getinfo), [eliminación de objetos](https://supabase.com/docs/guides/storage/management/delete-objects) y [códigos de error de Storage](https://supabase.com/docs/guides/storage/debugging/error-codes).
+- Supabase: [programar Edge Functions con pg_cron/pg_net](https://supabase.com/docs/guides/functions/schedule-functions), [pg_net](https://supabase.com/docs/guides/database/extensions/pg_net), [Vault](https://supabase.com/docs/guides/database/vault) y [autenticación de Edge Functions](https://supabase.com/docs/guides/functions/auth).
+- PostgreSQL 17: [SELECT y SKIP LOCKED](https://www.postgresql.org/docs/17/sql-select.html).
+- PostgreSQL 17: [bloqueos explícitos y compatibilidad de bloqueos de fila](https://www.postgresql.org/docs/17/explicit-locking.html); aplicado a la serialización del `FOR SHARE` del claim frente al `UPDATE` de desactivación.
+- Deno: [servidor HTTP](https://docs.deno.com/runtime/fundamentals/http_server/).
+- React: [inputs](https://react.dev/reference/react-dom/components/input).
+- Vercel: [promover una Preview](https://vercel.com/docs/deployments/promote-preview-to-production); el check automático del Preview pasó, no se abrió y no se promovió a producción.
+
+Herramientas usadas: Git/GitHub, GitHub Actions, Supabase MCP de lectura, Node, Vitest, Deno, ESLint, Vite, Docker y PostgreSQL 17.6. El fixture de cron usa Vault y pg_net sintéticos locales; no contiene credenciales reales.

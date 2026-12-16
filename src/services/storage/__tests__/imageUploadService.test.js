@@ -319,6 +319,33 @@ describe('imageUploadService image normalization', () => {
       .rejects.toMatchObject({ code: 'STORAGE_UPLOAD_FAILED' });
   });
 
+  it('no registra tokens ni URL firmadas si la respuesta de autorización es inválida', async () => {
+    const source = new TestFile(['source'], 'producto.webp', { type: 'image/webp' });
+    authorizeUpload({ purpose: 'product-image', filename: 'product.webp' });
+    mocks.invoke.mockResolvedValue({
+      data: {
+        success: true,
+        bucket: 'images',
+        path: null,
+        token: 'synthetic-secret-upload-token',
+        signed_url: 'https://storage.invalid/object?token=synthetic-secret-upload-token',
+        mime_type: 'image/webp'
+      },
+      error: null
+    });
+
+    await expect(uploadProductImage(source, 'license-fixture'))
+      .rejects.toMatchObject({ code: 'INVALID_IMAGE_PATH' });
+
+    expect(mocks.warn).toHaveBeenCalledWith('[Storage] Autorización de upload inválida.', {
+      bucket_valid: true,
+      path_present: false,
+      token_present: true
+    });
+    expect(JSON.stringify(mocks.warn.mock.calls)).not.toContain('synthetic-secret-upload-token');
+    expect(mocks.uploadToSignedUrl).not.toHaveBeenCalled();
+  });
+
   it('keeps a short cache TTL for non-catalog image purposes', async () => {
     const original = new TestFile(['avatar'], 'avatar.webp', { type: 'image/webp' });
     const path = authorizeUpload({

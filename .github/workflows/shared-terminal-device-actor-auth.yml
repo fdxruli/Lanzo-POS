@@ -11,14 +11,38 @@ on:
       - 'supabase/migrations/20260818234329_shared_terminal_staff_occupancy_fix.sql'
       - 'supabase/tests/shared_terminal_staff_occupancy_test.sql'
       - 'supabase/functions/authorize-image-upload/index.ts'
+      - 'supabase/functions/authorize-image-upload/handler.mjs'
+      - 'supabase/functions/authorize-image-upload/handler.node-test.mjs'
       - 'supabase/functions/authorize-image-upload/authorizationPolicy.mjs'
       - 'supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs'
+      - 'supabase/functions/manage-image-upload-lifecycle/**'
+      - 'supabase/migrations/20261216133500_arch_backend_authority_02_image_lifecycle.sql'
+      - 'supabase/tests/fixtures/storage-image-lifecycle.sql'
       - 'src/services/deviceModePolicy.js'
       - 'src/services/deviceModeService.js'
       - 'src/services/__tests__/deviceModePolicy.test.js'
       - 'src/services/storage/imageUploadService.js'
       - 'src/services/storage/__tests__/imageUploadService.test.js'
       - 'src/services/storage/__tests__/imageUploadService.actorSession.test.js'
+      - 'src/services/storage/imageSelectionValidation.js'
+      - 'src/services/storage/__tests__/imageSelectionValidation.test.js'
+      - 'src/services/products/productImageMigrationService.js'
+      - 'src/services/products/productLocalRepository.js'
+      - 'src/services/products/productImageLifecycleCoordinator.js'
+      - 'src/services/products/__tests__/productImageLifecycleCoordinator.test.js'
+      - 'src/components/products/form-v2/hooks/useProductFormV2.js'
+      - 'src/components/products/form-v2/components/ProductDetailsAccordion.jsx'
+      - 'src/components/products/form-v2/components/ProductFormActions.jsx'
+      - 'src/components/products/form-v2/__tests__/ProductFormV2.test.jsx'
+      - 'src/components/products/ProductImagePicker.jsx'
+      - 'src/components/settings/GeneralSettings.jsx'
+      - 'src/components/settings/__tests__/GeneralSettings.access.test.jsx'
+      - 'src/components/ecommerce/EcommercePortalCustomizationPanel.jsx'
+      - 'src/components/ecommerce/EcommercePortalCustomizationPanel.css'
+      - 'src/components/ecommerce/EcommercePortalSettings.jsx'
+      - 'src/components/ecommerce/__tests__/EcommercePortalCustomizationPanel.test.jsx'
+      - 'src/components/ecommerce/__tests__/EcommercePortalSettings.test.jsx'
+      - 'src/pages/ProductsPage.jsx'
       - 'src/components/common/DeviceManager.jsx'
       - 'src/store/slices/license/licenseStaffActions.js'
       - 'src/store/slices/license/__tests__/sharedDeviceModeRouting.test.js'
@@ -122,7 +146,11 @@ jobs:
         run: node scripts/check-shared-terminal-device-actor-auth.mjs
 
       - name: Server-side image purpose authorization
-        run: node --test supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs
+        run: >-
+          node --test
+          supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs
+          supabase/functions/authorize-image-upload/handler.node-test.mjs
+          supabase/functions/manage-image-upload-lifecycle/handler.node-test.mjs
 
       - name: Shared device focused tests
         run: >-
@@ -133,6 +161,21 @@ jobs:
           src/services/auth/__tests__/actorSessionRuntimeBridge.test.js
           src/services/storage/__tests__/imageUploadService.test.js
           src/services/storage/__tests__/imageUploadService.actorSession.test.js
+          src/services/storage/__tests__/imageSelectionValidation.test.js
+          --maxWorkers=4
+
+      - name: Image selection and save lifecycle focused tests
+        run: >-
+          npx vitest run
+          src/services/storage/__tests__/imageUploadService.test.js
+          src/services/storage/__tests__/imageUploadService.actorSession.test.js
+          src/services/storage/__tests__/imageSelectionValidation.test.js
+          src/services/products/__tests__/productImageMigrationService.test.js
+          src/services/products/__tests__/productImageLifecycleCoordinator.test.js
+          src/components/products/form-v2/__tests__/ProductFormV2.test.jsx
+          src/components/settings/__tests__/GeneralSettings.access.test.jsx
+          src/components/ecommerce/__tests__/EcommercePortalCustomizationPanel.test.jsx
+          src/components/ecommerce/__tests__/EcommercePortalSettings.test.jsx
           --maxWorkers=4
 
       - name: Tenant isolation and recovery regression
@@ -151,6 +194,18 @@ jobs:
           src/services/storage/imageUploadService.js
           src/services/storage/__tests__/imageUploadService.test.js
           src/services/storage/__tests__/imageUploadService.actorSession.test.js
+          src/services/storage/imageSelectionValidation.js
+          src/services/products/productImageMigrationService.js
+          src/services/products/productLocalRepository.js
+          src/services/products/productImageLifecycleCoordinator.js
+          src/components/products/form-v2/hooks/useProductFormV2.js
+          src/components/products/form-v2/components/ProductDetailsAccordion.jsx
+          src/components/products/form-v2/components/ProductFormActions.jsx
+          src/components/products/ProductImagePicker.jsx
+          src/components/settings/GeneralSettings.jsx
+          src/components/ecommerce/EcommercePortalCustomizationPanel.jsx
+          src/components/ecommerce/EcommercePortalSettings.jsx
+          src/pages/ProductsPage.jsx
           src/components/common/DeviceManager.jsx
           src/store/slices/license/licenseStaffActions.js
           src/store/slices/license/__tests__/sharedDeviceModeRouting.test.js

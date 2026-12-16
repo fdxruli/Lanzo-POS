@@ -7,9 +7,11 @@ import {
 } from '../supabase';
 import { checkInternetConnection } from '../utils';
 import { optimizeBrandingImageToWebp } from './brandingImageOptimizer';
+import { getImageSelectionMessage, validateImageSelection } from './imageSelectionValidation';
 
 const IMAGE_BUCKET = 'images';
 const AUTHORIZE_FUNCTION = 'authorize-image-upload';
+const LIFECYCLE_FUNCTION = 'manage-image-upload-lifecycle';
 const MAX_SOURCE_IMAGE_BYTES = 20 * 1024 * 1024;
 const IMMUTABLE_IMAGE_CACHE_SECONDS = '31536000';
 const DEFAULT_IMAGE_CACHE_SECONDS = '3600';
@@ -52,13 +54,6 @@ const PURPOSE_ALIASES = Object.freeze({
   misc: IMAGE_UPLOAD_PURPOSES.MISC
 });
 
-const ALLOWED_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/gif'
-]);
-
 const MAX_SIZE_BY_PURPOSE = Object.freeze({
   [IMAGE_UPLOAD_PURPOSES.BUSINESS_LOGO]: 2 * 1024 * 1024,
   [IMAGE_UPLOAD_PURPOSES.BUSINESS_COVER]: 5 * 1024 * 1024,
@@ -71,10 +66,10 @@ const MAX_SIZE_BY_PURPOSE = Object.freeze({
 
 const FRIENDLY_UPLOAD_ERRORS = Object.freeze({
   STORAGE_UPLOAD_RATE_LIMITED: 'Demasiados intentos al subir imágenes. Espera unos minutos e intenta de nuevo.',
-  INVALID_IMAGE_TYPE: 'El archivo debe ser una imagen JPG, PNG, WEBP o GIF.',
-  IMAGE_PRIVACY_UNSUPPORTED: 'Por privacidad, convierte el GIF a JPG, PNG o WebP antes de subirlo.',
+  INVALID_IMAGE_TYPE: getImageSelectionMessage('INVALID_IMAGE_TYPE'),
+  IMAGE_PRIVACY_UNSUPPORTED: getImageSelectionMessage('IMAGE_PRIVACY_UNSUPPORTED'),
   IMAGE_PROCESSING_FAILED: 'No se pudo preparar una imagen sin metadatos. Usa JPG, PNG o WebP e inténtalo de nuevo.',
-  IMAGE_TOO_LARGE: 'La imagen es demasiado grande. Reduce el tamaño e intenta de nuevo.',
+  IMAGE_TOO_LARGE: 'La imagen supera el tamaño permitido para este uso. Reduce su tamaño e intenta de nuevo.',
   INVALID_IMAGE_PATH: 'No se pudo preparar la ruta segura de la imagen.',
   STORAGE_UPLOAD_NOT_ALLOWED: 'No tienes permiso para subir esta imagen.',
   STORAGE_UPLOAD_FAILED: 'No se pudo subir la imagen. Revisa tu conexión e intenta de nuevo.',
@@ -101,34 +96,21 @@ function getFileExtension(filename = '') {
 }
 
 function validateClientSideImage(file, purpose, { enforcePurposeLimit = true } = {}) {
-  if (!(file instanceof File)) {
-    return { valid: false, code: 'INVALID_IMAGE_TYPE' };
-  }
-
-  const extension = getFileExtension(file.name);
-  const mimeType = String(file.type || '').toLowerCase();
-
-  // A GIF may contain private metadata and must not be uploaded as-is.
-  // Converting only the first frame would silently discard animations.
-  if (mimeType === 'image/gif') {
-    return { valid: false, code: 'IMAGE_PRIVACY_UNSUPPORTED' };
-  }
-
-  if (!['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(extension) || !ALLOWED_MIME_TYPES.has(mimeType)) {
-    return { valid: false, code: 'INVALID_IMAGE_TYPE' };
-  }
-
-  if (typeof file.size === 'number' && file.size > MAX_SOURCE_IMAGE_BYTES) {
-    return { valid: false, code: 'IMAGE_TOO_LARGE', maxSize: MAX_SOURCE_IMAGE_BYTES };
+  if (!(typeof File !== 'undefined' && file instanceof File)) return { valid: false, code: 'INVALID_IMAGE_TYPE' };
+  const sourceValidation = validateImageSelection(file, { maxBytes: MAX_SOURCE_IMAGE_BYTES });
+  if (!sourceValidation.valid) {
+    return { ...sourceValidation, maxSize: sourceValidation.maxSizeBytes };
   }
 
   const maxSize = MAX_SIZE_BY_PURPOSE[purpose] || MAX_SIZE_BY_PURPOSE[IMAGE_UPLOAD_PURPOSES.MISC];
-  if (enforcePurposeLimit && typeof file.size === 'number' && file.size > maxSize) {
+  if (enforcePurposeLimit && file.size > maxSize) {
     return { valid: false, code: 'IMAGE_TOO_LARGE', maxSize };
   }
 
   return { valid: true, maxSize };
 }
+
+export { validateImageSelection };
 
 function buildUploadError(code, fallback) {
   const error = new Error(getFriendlyErrorMessage(code, fallback));
@@ -216,7 +198,6 @@ export async function uploadImageFile({
   if (!deviceFingerprint || !securityToken || !actorSessionToken) {
     throw buildUploadError('SECURE_CONTEXT_REQUIRED');
   }
-
   const prepared = await prepareUploadFile(file, normalizedPurpose, imageOptimizer);
   const uploadFile = prepared.file;
   const uploadValidation = prepared.validation;
@@ -265,7 +246,11 @@ export async function uploadImageFile({
     !authorization.token ||
     !authorization.path.startsWith('public_uploads/')
   ) {
-    Logger.warn('[Storage] Autorización de upload inválida:', authorization);
+    Logger.warn('[Storage] Autorización de upload inválida.', {
+      bucket_valid: authorization.bucket === IMAGE_BUCKET,
+      path_present: Boolean(authorization.path),
+      token_present: Boolean(authorization.token)
+    });
     throw buildUploadError('INVALID_IMAGE_PATH');
   }
 
@@ -281,7 +266,7 @@ export async function uploadImageFile({
     });
 
   if (uploadError) {
-    Logger.warn('[Storage] Falló upload firmado de imagen:', uploadError);
+    Logger.warn('[Storage] Falló upload firmado de imagen.', uploadError?.statusCode || uploadError?.code || 'STORAGE_UPLOAD_FAILED');
     throw buildUploadError(uploadError?.message?.includes('exceeded') ? 'IMAGE_TOO_LARGE' : 'STORAGE_UPLOAD_FAILED');
   }
 
@@ -307,6 +292,39 @@ export async function uploadImageFile({
     originalSizeBytes: file.size,
     uploadedSizeBytes: uploadFile.size
   };
+}
+
+async function invokeLifecycleAction({ licenseKey, securityContext = null }) {
+  const online = await checkInternetConnection();
+  if (!online) throw buildUploadError('ONLINE_REQUIRED');
+  if (!licenseKey || !supabaseClient) throw buildUploadError('SECURE_CONTEXT_REQUIRED');
+  const context = securityContext || await Promise.all([
+    getStableDeviceId(), getDeviceSecurityToken(), getActorSessionToken()
+  ]).then(([deviceFingerprint, securityToken, actorSessionToken]) => ({
+    deviceFingerprint, securityToken, actorSessionToken
+  }));
+  const { deviceFingerprint, securityToken, actorSessionToken } = context;
+  if (!deviceFingerprint || !securityToken || !actorSessionToken) throw buildUploadError('SECURE_CONTEXT_REQUIRED');
+
+  const { data, error } = await supabaseClient.functions.invoke(LIFECYCLE_FUNCTION, {
+    body: {
+      license_key: licenseKey,
+      device_fingerprint: deviceFingerprint,
+      security_token: securityToken,
+      staff_session_token: actorSessionToken,
+      action: 'reconcile'
+    }
+  });
+  if (error) {
+    const rejection = await readFunctionErrorPayload(error);
+    throw buildUploadError(rejection?.code || 'STORAGE_UPLOAD_FAILED', rejection?.message);
+  }
+  if (!data?.success) throw buildUploadError(data?.code || 'STORAGE_UPLOAD_FAILED', data?.message);
+  return data;
+}
+
+export async function reconcileStaleImageUploads({ licenseKey, securityContext = null }) {
+  return invokeLifecycleAction({ licenseKey, securityContext });
 }
 
 export async function uploadBusinessLogo(file, licenseKey) {

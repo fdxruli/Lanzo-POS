@@ -40,6 +40,9 @@ import {
 import { buildPublicStoreUrl } from '../../config/publicOrigins';
 import { copyTextWithFallback } from '../../utils/copyTextWithFallback';
 import { getLicenseKeyFromDetails } from '../../services/sync/syncConstants';
+import { IMAGE_UPLOAD_PURPOSES, uploadImageFile } from '../../services/storage/imageUploadService';
+import { reconcileLocalProductImageUploads } from '../../services/products/productImageLifecycleCoordinator';
+import Logger from '../../services/Logger';
 import EcommerceProductPublishModal from './EcommerceProductPublishModal';
 import ProductShareMenu from './ProductShareMenu';
 import EcommerceCatalogSyncPanel, {
@@ -694,6 +697,23 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
   }, [authorizationPending, canManageEcommercePortal, load]);
 
   useEffect(() => {
+    if (authorizationPending || !canManageEcommercePortal || !licenseKey) return undefined;
+    let inFlight = false;
+    const reconcile = () => {
+      if (inFlight || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+      inFlight = true;
+      void reconcileLocalProductImageUploads({ licenseKey }).catch((error) => {
+        Logger.warn('[Ecommerce] No se pudo reconciliar una carga antigua de imagen.', error?.code || 'IMAGE_RECONCILE_SKIPPED');
+      }).finally(() => { inFlight = false; });
+    };
+    reconcile();
+    if (typeof window !== 'undefined') window.addEventListener('online', reconcile);
+    return () => {
+      if (typeof window !== 'undefined') window.removeEventListener('online', reconcile);
+    };
+  }, [authorizationPending, canManageEcommercePortal, licenseKey]);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return undefined;
 
     const handleOffline = () => {
@@ -812,12 +832,16 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
     };
     const logo = customization.logo || { value: customization.logoUrl, intent: IMAGE_INTENT_PRESERVE };
     const cover = customization.cover || { value: customization.coverImageUrl, intent: IMAGE_INTENT_PRESERVE };
-    const canPersistLogoThroughPortal = !portal || !canUseAdvancedBranding;
-    const canPersistCoverThroughPortal = !portal && canUseAdvancedBranding;
+    const savingDesign = activeSection === 'design';
+    const canPersistLogoThroughPortal = !portal || savingDesign || !canUseAdvancedBranding;
+    const canPersistCoverThroughPortal = (!portal && canUseAdvancedBranding)
+      || (portal && savingDesign && canUseAdvancedBranding);
+    const saveLogo = !statusOnly && canPersistLogoThroughPortal && logo.intent === IMAGE_INTENT_SET;
+    const saveCover = !statusOnly && canPersistCoverThroughPortal && cover.intent === IMAGE_INTENT_SET;
 
-    if (!statusOnly && canPersistLogoThroughPortal && logo.intent === IMAGE_INTENT_SET) {
+    if (saveLogo && !logo.file) {
       const logoUrl = publicUrl(logo.value);
-      if (!logoUrl) return toast.error('El logo seleccionado no tiene una URL pública válida. Intenta subirlo nuevamente.');
+      if (!logoUrl) return toast.error('El logo seleccionado no tiene una URL pública válida. Vuelve a elegirlo.');
       payload.logoUrl = logoUrl;
     } else if (!statusOnly && canPersistLogoThroughPortal && logo.intent === IMAGE_INTENT_CLEAR) {
       payload.logoUrl = null;
@@ -826,9 +850,9 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
       if (initialLogo) payload.logoUrl = initialLogo;
     }
 
-    if (!statusOnly && canPersistCoverThroughPortal && cover.intent === IMAGE_INTENT_SET) {
+    if (saveCover && !cover.file) {
       const coverImageUrl = publicUrl(cover.value);
-      if (!coverImageUrl) return toast.error('La portada seleccionada no tiene una URL pública válida. Intenta subirla nuevamente.');
+      if (!coverImageUrl) return toast.error('La portada seleccionada no tiene una URL pública válida. Vuelve a elegirla.');
       payload.coverImageUrl = coverImageUrl;
     } else if (!statusOnly && canPersistCoverThroughPortal && cover.intent === IMAGE_INTENT_CLEAR) {
       payload.coverImageUrl = null;
@@ -837,6 +861,23 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
     setSavingPortal(true);
     let result;
     try {
+      const uploadDraftImage = async (image, purpose, field) => {
+        if (!image.file) return publicUrl(image.value);
+        const uploaded = await uploadImageFile({ file: image.file, licenseKey, purpose });
+        const uploadedUrl = publicUrl(uploaded?.publicUrl);
+        if (!uploadedUrl) {
+          throw new Error(`No se obtuvo una URL pública válida para ${field === 'logo' ? 'el logo' : 'la portada'}.`);
+        }
+        const savedImage = { value: uploadedUrl, intent: IMAGE_INTENT_SET, file: null };
+        setCustomization((current) => ({
+          ...current,
+          [field]: savedImage,
+          [field === 'logo' ? 'logoUrl' : 'coverImageUrl']: uploadedUrl
+        }));
+        return uploadedUrl;
+      };
+      if (saveLogo) payload.logoUrl = await uploadDraftImage(logo, IMAGE_UPLOAD_PURPOSES.BUSINESS_LOGO, 'logo');
+      if (saveCover) payload.coverImageUrl = await uploadDraftImage(cover, IMAGE_UPLOAD_PURPOSES.BUSINESS_COVER, 'cover');
       result = await saveEcommercePortal(payload);
     } catch (saveError) {
       toast.error(saveError?.message || 'No se pudo guardar el portal online. Intenta nuevamente.');
@@ -859,7 +900,7 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
       setForm(persistedForm);
       setSavedForm(persistedForm);
     }
-    if (!portal || !canUseAdvancedBranding) setCustomization(portalCustomization(nextPortal));
+    if (savingDesign || !portal || !canUseAdvancedBranding) setCustomization(portalCustomization(nextPortal));
     reconcileStockProducts?.({ portal: nextPortal, publishedProducts: products });
     await evaluateStock({
       nextPortal,

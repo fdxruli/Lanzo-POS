@@ -16,7 +16,7 @@ export default function ProductImagePicker({
     const handleInputChange = (e) => {
         const input = e.currentTarget;
         const result = onImageChange?.(e);
-        Promise.resolve(result).finally(() => {
+        Promise.resolve(result).catch(() => {}).finally(() => {
             input.value = '';
         });
     };
@@ -62,7 +62,7 @@ export default function ProductImagePicker({
                 <input
                     ref={cameraInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     capture="environment"
                     onChange={handleInputChange}
                     disabled={isProcessing}
@@ -71,7 +71,7 @@ export default function ProductImagePicker({
                 <input
                     ref={galleryInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     onChange={handleInputChange}
                     disabled={isProcessing}
                     hidden
@@ -113,7 +113,7 @@ export default function ProductImagePicker({
                 </div>
 
                 {isProcessing && (
-                    <p style={{ fontSize: '0.8rem', color: 'var(--text-light)', margin: '8px 0 0' }}>
+                    <p role="status" aria-live="polite" style={{ fontSize: '0.8rem', color: 'var(--text-light)', margin: '8px 0 0' }}>
                         Procesando imagen...
                     </p>
                 )}
