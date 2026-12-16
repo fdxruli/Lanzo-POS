@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ProductShareMenu from '../ProductShareMenu';
+import { buildProductPromotionalMessage } from '../../../config/publicProductShare';
+import toast from 'react-hot-toast';
 
 const PRODUCT_ID = '00000000-0000-4000-8000-000000000001';
 const PRODUCT_REVISION = '0123456789abcdef01234567';
@@ -43,7 +45,7 @@ afterEach(() => {
 });
 
 describe('ProductShareMenu', () => {
-  it('copies the short canonical link and sends only that URL to a WhatsApp chat', async () => {
+  it('copies the short link and sends the complete message to WhatsApp', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -57,23 +59,29 @@ describe('ProductShareMenu', () => {
     const whatsapp = screen.getByRole('link', { name: 'WhatsApp · chat' });
     const message = new URL(whatsapp.href).searchParams.get('text');
     expect(whatsapp.href).toMatch(/^https:\/\/wa\.me\/\?text=/u);
-    expect(message).toBe(PRODUCT_URL);
+    expect(message).toBe(`🛍️ *Taza de barro | $100.00*\n\nConoce este producto y descubre más en nuestra tienda en línea.\n\n${PRODUCT_URL}`);
+    expect(message.split(PRODUCT_URL)).toHaveLength(2);
     expect(whatsapp.href).not.toContain('rv=');
     expect(whatsapp.href).not.toContain(PRODUCT_ID);
 
     fireEvent.click(screen.getByRole('button', { name: 'Copiar enlace corto' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(PRODUCT_URL));
     expect(container.querySelector('details')).not.toHaveAttribute('open');
+    fireEvent.click(container.querySelector('summary'));
+    const success = vi.spyOn(toast, 'success');
+    fireEvent.click(screen.getByRole('button', { name: 'Copiar mensaje promocional' }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(message));
+    expect(success).toHaveBeenCalledWith('Mensaje promocional copiado.');
   });
 
-  it('uses only the public URL with the native share sheet', async () => {
+  it('uses plain text with one URL in the native share sheet', async () => {
     const share = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'share', { configurable: true, value: share });
     const { container } = render(<ProductShareMenu product={product} slug="mi-negocio" enabled />);
 
     fireEvent.click(container.querySelector('summary'));
     fireEvent.click(screen.getByRole('button', { name: 'Compartir…' }));
-    await waitFor(() => expect(share).toHaveBeenCalledWith({ url: PRODUCT_URL }));
+    await waitFor(() => expect(share).toHaveBeenCalledWith({ text: `🛍️ Taza de barro | $100.00\n\nConoce este producto y descubre más en nuestra tienda en línea.\n\n${PRODUCT_URL}` }));
   });
 
   it('generates the vertical PNG and directly attempts to share it for Estado', async () => {
@@ -350,9 +358,8 @@ describe('ProductShareMenu', () => {
     fireEvent.click(container.querySelector('summary'));
     const whatsappMessage = new URL(screen.getByRole('link', { name: 'WhatsApp · chat' }).href)
       .searchParams.get('text');
-    expect(whatsappMessage).toBe(
-      `https://lanzo-store.vercel.app/mi-negocio/producto/${configurableProduct.name === 'Taza configurable' ? 'taza-configurable' : 'taza-de-barro'}-${SHARE_CODE}`,
-    );
+    expect(whatsappMessage).toContain('Descubre las opciones disponibles');
+    expect(whatsappMessage).not.toContain('$100.00');
   });
 
   it('requires a server-projected public revision before exposing a share link', () => {
@@ -367,5 +374,34 @@ describe('ProductShareMenu', () => {
       <ProductShareMenu product={{ ...product, shareCode: '' }} slug="mi-negocio" enabled />,
     );
     expect(container.querySelector('.product-share-menu')).not.toBeInTheDocument();
+  });
+});
+
+describe('promotional message', () => {
+  it('formats the approved message and a valid zero separately from a missing price', () => {
+    expect(buildProductPromotionalMessage({ name: 'Algodón QA', price: 19, currency: 'MXN' }, PRODUCT_URL)).toBe(
+      `🛍️ *Algodón QA | $19.00*\n\nConoce este producto y descubre más en nuestra tienda en línea.\n\n${PRODUCT_URL}`,
+    );
+    expect(buildProductPromotionalMessage({ name: 'Gratis', price: 0 }, PRODUCT_URL)).toContain('*Gratis | $0.00*');
+    expect(buildProductPromotionalMessage({ name: 'Sin precio', price: null }, PRODUCT_URL)).toContain('*Sin precio*');
+    expect(buildProductPromotionalMessage({ name: 'Sin precio', price: 0, pricingValid: false }, PRODUCT_URL)).toContain('*Sin precio*');
+    expect(buildProductPromotionalMessage({ name: 'Dólares', price: 19, currency: 'USD' }, PRODUCT_URL))
+      .toContain(new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(19));
+  });
+
+  it('respects public availability and hides internal stock', () => {
+    const soldOut = { name: 'Taza', price: 10, stock: { mode: 'status', status: 'out_of_stock' } };
+    expect(buildProductPromotionalMessage(soldOut, PRODUCT_URL)).toContain('consulta su disponibilidad');
+    expect(buildProductPromotionalMessage({ ...soldOut, stock: { mode: 'hidden', status: 'out_of_stock' } }, PRODUCT_URL)).not.toContain('consulta su disponibilidad');
+    expect(buildProductPromotionalMessage({ ...soldOut, stock: undefined, stockMode: 'status', stockSnapshot: 0 }, PRODUCT_URL)).not.toContain('consulta su disponibilidad');
+  });
+
+  it('normalizes formatting controls while preserving long Unicode names', () => {
+    const name = `${'Árbol 漢字 '.repeat(40)}*especial*\n_azul_`;
+    const message = buildProductPromotionalMessage({ name }, PRODUCT_URL);
+    expect(message).toContain('Árbol 漢字');
+    expect(message).toContain('especial azul');
+    expect(message.match(/\*/gu)).toHaveLength(2);
+    expect(message.split('\n')).toHaveLength(5);
   });
 });

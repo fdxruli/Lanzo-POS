@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react';
-import { Copy, Download, MessageCircle, Share2, Smartphone } from 'lucide-react';
+import { Copy, Download, MessageCircle, FileText, Share2, Smartphone } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
   buildPublicProductStatusImageUrl,
+  buildProductPromotionalMessage,
   buildPublicSharedProductUrl,
   slugifyPublicProductName,
 } from '../../config/publicProductShare';
@@ -70,8 +71,9 @@ export default function ProductShareMenu({
   }
 
   const title = String(product?.name || product?.publicName || 'Producto').trim();
+  const promotionalMessage = buildProductPromotionalMessage(product, productUrl);
   const whatsappUrl = productUrl
-    ? `https://wa.me/?text=${encodeURIComponent(productUrl)}`
+    ? `https://wa.me/?text=${encodeURIComponent(promotionalMessage)}`
     : '';
   const nativeShareAvailable = typeof globalThis.navigator?.share === 'function';
   const statusImageUrlRef = useRef(statusImageUrl);
@@ -102,10 +104,17 @@ export default function ProductShareMenu({
     if (!nativeShareAvailable) return;
     closeMenu();
     try {
-      await globalThis.navigator.share({ url: productUrl });
+      await globalThis.navigator.share({ text: buildProductPromotionalMessage(product, productUrl, { whatsapp: false }) });
     } catch (error) {
       if (error?.name !== 'AbortError') toast.error('No se pudo compartir el producto.');
     }
+  };
+
+  const copyMessage = async () => {
+    closeMenu();
+    const copied = await copyTextWithFallback(promotionalMessage);
+    if (copied) toast.success('Mensaje promocional copiado.');
+    else toast.error('No se pudo copiar el mensaje en este dispositivo.');
   };
 
   const downloadPreparedStatusAsset = (status, noticeText) => {
@@ -280,6 +289,9 @@ export default function ProductShareMenu({
           <button type="button" onClick={() => { void copyLink(); }}>
             <Copy size={15} aria-hidden="true" /> <span>Copiar enlace corto</span>
           </button>
+          <button type="button" onClick={() => { void copyMessage(); }}>
+            <FileText size={15} aria-hidden="true" /> <span>Copiar mensaje promocional</span>
+          </button>
           <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" onClick={closeMenu}>
             <MessageCircle size={15} aria-hidden="true" /> <span>WhatsApp · chat</span>
           </a>
@@ -348,7 +360,7 @@ export default function ProductShareMenu({
           </p>
         ) : null}
         <p className="product-share-menu__hint">
-          El chat envía solo la URL corta. Estado genera la tarjeta vertical; si compartir no se abre, la tarjeta permanece lista con las alternativas disponibles.
+          Comparte un mensaje con el enlace del producto o genera una tarjeta para Estado.
         </p>
       </div>
     </details>
