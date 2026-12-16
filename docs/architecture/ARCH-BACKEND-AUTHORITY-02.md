@@ -2,7 +2,7 @@
 
 ## A. Resumen ejecutivo
 
-La base vigente al iniciar fue `9fb095bb916526f326a82e28f97b1d21fa8c65ee`, igual a `origin/main` y al commit histórico que cerró ARCH-BACKEND-AUTHORITY-01. La rama de trabajo es `codex/arch-backend-authority-02`; el SHA final y el PR se agregan al cerrar el cambio.
+La base vigente al iniciar fue `9fb095bb916526f326a82e28f97b1d21fa8c65ee`, igual a `origin/main` y al commit histórico que cerró ARCH-BACKEND-AUTHORITY-01. La rama de trabajo es `codex/arch-backend-authority-02`. El commit de implementación y pruebas locales es `ab3bf532dc5c76243a32aa3960d47c1aac6ebba4`. El PR único es [#690](https://github.com/fdxruli/Lanzo-POS/pull/690); el HEAD vigente, incluido este cambio documental, se verifica en sus metadatos y en el SHA de candidato que imprimen los checks.
 
 Se confirmaron tres causas principales:
 
@@ -23,7 +23,7 @@ Se implementó validación común de selección, vistas previas locales transito
 | QA-AUTHORITY-01 | Alta | Pruebas previas no ejecutaban el handler; el flujo normal consumía la credencial con una transferencia inmediata. | Evidencia insuficiente de que 403 no emita URL/token ni cree objeto. | Handler inyectable ejecutable con `Request`; prueba observa RPC, registro y firmador; la política y el endpoint se prueban por separado. | Implementado y ejecutado con dobles sintéticos. No es prueba HTTP productiva ni escritura en Storage. |
 | QA-STAFF-01 | Alta | No había una matriz ejecutable del handler que usara el contexto canónico y observara la emisión. | Riesgo de regresiones por actor/dispositivo/entitlement. | Matriz sintética para Admin y Staff, propósitos, permisos, modos de dispositivo, sesión, errores, denegación Free y entitlement avanzado; cambio de permisos y entitlement vuelve a evaluarse por solicitud. | Implementado; resultados Node se registran más abajo tras la ejecución final. No hay sesiones Staff productivas disponibles. |
 | SEC-LOG-01 | Media | El cliente registraba la respuesta completa de autorización cuando era inválida y el objeto entero de error de Storage. | Un proveedor o regresión podría incluir un token o URL firmada en logs del cliente. | Sustituir por campos de estado y códigos, sin ruta, token, URL firmada ni objeto de error completo. | Implementado y cubierto por prueba de regresión focal. |
-| BACK-02-DELTA | Alta | No había verificación diferencial actual tras el avance potencial de `main`. | Posible afirmación incorrecta basada en el resultado histórico del PR #689. | Base fijada por SHA y workflows de BASE/candidato repetidos más gate diferencial. | Pendiente de ejecutar en GitHub Actions del PR; no se hereda como resultado del PR #689. |
+| BACK-02-DELTA | Alta | No había verificación diferencial actual tras el avance potencial de `main`. | Posible afirmación incorrecta basada en el resultado histórico del PR #689. | Base fijada por SHA y workflows de BASE/candidato repetidos más gate diferencial. | [Checks de GitHub Actions del PR #690](https://github.com/fdxruli/Lanzo-POS/pull/690/checks); la comparación usa el SHA base y candidato exactos. No se hereda como resultado del PR #689. |
 | IMAGE-REF-UNCERTAINTY | Media | El QA de Muse no confirmó si los dos objetos sintéticos permanecían. | Riesgo de borrar un objeto legítimo o atribuirlo incorrectamente. | Consulta productiva de lectura; no se purgó nada. Solo las cargas nuevas registradas se consideran para reconciliación. | Inspección productiva de lectura completada; atribución no confirmada, objetos conservados. |
 
 La ausencia de selector de imagen en Categorías se conserva como comportamiento actual; no se introdujo un flujo nuevo. El negocio Nexo no tiene tienda configurada y no se creó una para fabricar pruebas.
@@ -140,7 +140,7 @@ El handler de autorización usa dependencias inyectadas pero la misma función y
 
 El PR #689 reportó para su base/candidato 10.924 pruebas, con 10.842 aprobadas, 30 fallidas históricas y 52 omitidas; su gate diferencial informó cero regresiones. Ese resultado se mantiene como contexto histórico solamente.
 
-En una ejecución preliminar local de BASE sin artefactos de build se observaron 10.824 aprobadas, 36 fallidas y 64 omitidas. No es comparable a la ejecución histórica preparada. La suite completa local del candidato obtuvo 10.852 aprobadas, 30 fallidas y 52 omitidas; las diferencias de runner/artefactos impiden atribuir la reducción como una corrección. El workflow `Shared Terminal Device Actor Auth Validation` ejecuta BASE y candidato con la misma preparación, dos veces cada uno y aplica el gate diferencial. Sus checks siguen pendientes y no se consideran PASS hasta que concluyan.
+En una ejecución preliminar local de BASE sin artefactos de build se observaron 10.824 aprobadas, 36 fallidas y 64 omitidas. No es comparable a la ejecución histórica preparada. La suite completa local del candidato obtuvo 10.852 aprobadas, 30 fallidas y 52 omitidas; las diferencias de runner/artefactos impiden atribuir la reducción como una corrección. El workflow `Shared Terminal Device Actor Auth Validation` ejecuta BASE y candidato con la misma preparación, dos veces cada uno y aplica el gate diferencial. Consultar el [estado actualizado de los checks](https://github.com/fdxruli/Lanzo-POS/pull/690/checks); no se afirma cero regresiones sin un gate diferencial verde.
 
 ## F. Migración y release
 
