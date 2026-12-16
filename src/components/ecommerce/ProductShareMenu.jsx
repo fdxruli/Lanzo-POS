@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { Copy, Download, MessageCircle, FileText, Share2, Smartphone } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Copy, Download, MessageCircle, FileText, Share2, Smartphone } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
   buildPublicProductStatusImageUrl,
@@ -28,7 +28,13 @@ function downloadStatusImage(blob, fileName) {
   return true;
 }
 
-export default function ProductShareMenu({
+export default function ProductShareMenu(props) {
+  const { product, slug, enabled } = props;
+  const identity = JSON.stringify([product?.id, slug, product?.shareCode, product?.shareRevision, product?.isPublished, enabled]);
+  return <ProductShareMenuContent key={identity} {...props} />;
+}
+
+function ProductShareMenuContent({
   product,
   slug,
   storeName = '',
@@ -36,6 +42,16 @@ export default function ProductShareMenu({
   label = 'Compartir'
 }) {
   const menuRef = useRef(null);
+  const activeRef = useRef(true);
+  const menuSessionRef = useRef(0);
+  const statusPanelId = useId();
+  const copyPanelId = useId();
+  const [statusExpanded, setStatusExpanded] = useState(false);
+  const [copyExpanded, setCopyExpanded] = useState(false);
+  useEffect(() => {
+    activeRef.current = true;
+    return () => { activeRef.current = false; };
+  }, []);
   const preparingStatusRef = useRef(false);
   const sharingStatusRef = useRef(false);
   const downloadingStatusRef = useRef(false);
@@ -89,6 +105,7 @@ export default function ProductShareMenu({
   const closeMenu = () => {
     const menu = menuRef.current;
     if (!menu) return;
+    menuSessionRef.current += 1;
     menu.open = false;
     menu.querySelector('summary')?.focus({ preventScroll: true });
   };
@@ -101,12 +118,15 @@ export default function ProductShareMenu({
   };
 
   const nativeShare = async () => {
-    if (!nativeShareAvailable) return;
-    closeMenu();
+    if (!nativeShareAvailable) {
+      setCopyExpanded(true);
+      return;
+    }
     try {
       await globalThis.navigator.share({ text: buildProductPromotionalMessage(product, productUrl, { whatsapp: false }) });
+      closeMenu();
     } catch (error) {
-      if (error?.name !== 'AbortError') toast.error('No se pudo compartir el producto.');
+      if (error?.name !== 'AbortError') setCopyExpanded(true);
     }
   };
 
@@ -140,11 +160,13 @@ export default function ProductShareMenu({
         title: `${title} | ${storeName || 'Tienda en línea'}`,
         text: productUrl,
       });
+      if (!activeRef.current) return;
       setStatusNotice({
         kind: 'info',
         text: 'La hoja de compartir se cerró. Confirma en WhatsApp si el Estado quedó publicado.',
       });
     } catch (error) {
+      if (!activeRef.current) return;
       if (error?.name === 'AbortError') {
         setStatusNotice({ kind: 'info', text: 'Cancelaste la compartición. La tarjeta sigue lista.' });
       } else if (error instanceof TypeError) {
@@ -174,6 +196,7 @@ export default function ProductShareMenu({
 
   const generateStatus = async ({ handoff = false } = {}) => {
     const sourceUrl = statusImageUrl;
+    const menuSession = menuSessionRef.current;
     if (preparingStatusRef.current || !sourceUrl) return;
     preparingStatusRef.current = true;
     setPreparingStatus(true);
@@ -211,13 +234,15 @@ export default function ProductShareMenu({
         }
       }
 
-      if (statusImageUrlRef.current !== sourceUrl) return;
+      if (!activeRef.current || statusImageUrlRef.current !== sourceUrl) return;
       const prepared = { blob, file, fileName, canShareFile, sourceUrl };
       setPreparedStatus(prepared);
       if (!handoff) {
         setStatusNotice({ kind: 'ready', text: 'Tarjeta regenerada. Puedes volver a compartirla o descargarla.' });
-      } else if (canShareFile) {
+      } else if (canShareFile && menuRef.current?.open && menuSession === menuSessionRef.current) {
         await sharePreparedStatus(prepared);
+      } else if (canShareFile) {
+        setStatusNotice({ kind: 'ready', text: 'Tarjeta lista. Pulsa “Compartir tarjeta” para compartirla.' });
       } else {
         setStatusNotice({
           kind: 'info',
@@ -225,6 +250,7 @@ export default function ProductShareMenu({
         });
       }
     } catch (error) {
+      if (!activeRef.current || statusImageUrlRef.current !== sourceUrl) return;
       setStatusNotice({
         kind: 'error',
         text: error?.message === 'STATUS_IMAGE_UNAVAILABLE'
@@ -280,39 +306,61 @@ export default function ProductShareMenu({
       event.stopPropagation();
       closeMenu();
     }}>
-      <summary className="ui-button ui-button--secondary" aria-label={`${label} ${title}`}>
+      <summary className="ui-button ui-button--secondary" aria-label={`${label} ${title}`} onClick={() => { if (menuRef.current?.open) menuSessionRef.current += 1; }}>
         <Share2 size={16} aria-hidden="true" />
         <span>{label}</span>
       </summary>
       <div className="product-share-menu__panel">
         <div className="product-share-menu__actions" role="group" aria-label={`Compartir ${title}`}>
-          <button type="button" onClick={() => { void copyLink(); }}>
-            <Copy size={15} aria-hidden="true" /> <span>Copiar enlace corto</span>
-          </button>
-          <button type="button" onClick={() => { void copyMessage(); }}>
-            <FileText size={15} aria-hidden="true" /> <span>Copiar mensaje promocional</span>
-          </button>
-          <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" onClick={closeMenu}>
-            <MessageCircle size={15} aria-hidden="true" /> <span>WhatsApp · chat</span>
-          </a>
-          {!readyStatus ? (
-            <button
-              type="button"
-              onClick={() => { void generateStatus({ handoff: true }); }}
-              disabled={preparingStatus}
-            >
-              {preparingStatus
-                ? <Download className="product-share-menu__spin" size={15} aria-hidden="true" />
-                : <Smartphone size={15} aria-hidden="true" />}
-              <span>{preparingStatus ? 'Preparando tarjeta…' : 'Compartir en Estado'}</span>
-            </button>
-          ) : null}
-          {nativeShareAvailable ? (
+          <div className="product-share-menu__share-row">
             <button type="button" onClick={() => { void nativeShare(); }}>
               <Share2 size={15} aria-hidden="true" /> <span>Compartir…</span>
             </button>
-          ) : null}
+            <button
+              type="button"
+              className="product-share-menu__options-toggle"
+              aria-label="Opciones para compartir"
+              aria-expanded={copyExpanded}
+              aria-controls={copyPanelId}
+              onClick={() => setCopyExpanded((expanded) => !expanded)}
+            >
+              {copyExpanded ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+            </button>
+          </div>
+          <div id={copyPanelId} className="product-share-menu__actions product-share-menu__secondary-actions" role="group" aria-label="Opciones para compartir" hidden={!copyExpanded}>
+            <button type="button" onClick={() => { void copyLink(); }}>
+              <Copy size={15} aria-hidden="true" /> <span>Copiar enlace corto</span>
+            </button>
+            <button type="button" onClick={() => { void copyMessage(); }}>
+              <FileText size={15} aria-hidden="true" /> <span>Copiar mensaje promocional</span>
+            </button>
+          </div>
+          <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" onClick={closeMenu}>
+            <MessageCircle size={15} aria-hidden="true" /> <span>WhatsApp · chat</span>
+          </a>
+          <button
+            type="button"
+            aria-expanded={statusExpanded}
+            aria-controls={statusPanelId}
+            onClick={() => {
+              if (statusBusy || preparingStatusRef.current || sharingStatusRef.current) return;
+              if (statusExpanded) {
+                setStatusExpanded(false);
+              } else {
+                setStatusExpanded(true);
+                if (!readyStatus) void generateStatus({ handoff: true });
+              }
+            }}
+            disabled={statusBusy}
+          >
+            {preparingStatus
+              ? <Download className="product-share-menu__spin" size={15} aria-hidden="true" />
+              : <Smartphone size={15} aria-hidden="true" />}
+            <span>{preparingStatus ? 'Preparando tarjeta…' : 'Compartir en Estado'}</span>
+            {statusExpanded ? <ChevronUp className="product-share-menu__chevron" size={15} aria-hidden="true" /> : <ChevronDown className="product-share-menu__chevron" size={15} aria-hidden="true" />}
+          </button>
         </div>
+        <div id={statusPanelId} hidden={!statusExpanded}>
         {readyStatus ? (
           <div className="product-share-menu__actions product-share-menu__status-actions" role="group" aria-label="Acciones para Estado de WhatsApp">
             {readyStatus.canShareFile ? (
@@ -359,6 +407,7 @@ export default function ProductShareMenu({
             {currentStatusNotice.text}
           </p>
         ) : null}
+        </div>
         <p className="product-share-menu__hint">
           Comparte un mensaje con el enlace del producto o genera una tarjeta para Estado.
         </p>

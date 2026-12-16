@@ -127,3 +127,16 @@
 @media (prefers-reduced-motion: reduce) {
   .product-share-menu__spin { animation: none; }
 }
+
+.product-share-menu__actions[hidden],
+.product-share-menu__panel [hidden] { display: none; }
+
+.product-share-menu__share-row {
+  display: flex;
+  min-width: 0;
+}
+
+.product-share-menu__share-row > button:first-child { flex: 1; }
+.product-share-menu__actions .product-share-menu__options-toggle { width: 44px; justify-content: center; }
+.product-share-menu__secondary-actions { padding-inline-start: 16px; }
+.product-share-menu__chevron { margin-inline-start: auto; }
