@@ -19,6 +19,9 @@ const occupancyTestPath = path.resolve(
 const uploadEdgePath = path.resolve(
   'supabase/functions/authorize-image-upload/index.ts'
 );
+const uploadHandlerPath = path.resolve(
+  'supabase/functions/authorize-image-upload/handler.mjs'
+);
 const uploadClientPath = path.resolve(
   'src/services/storage/imageUploadService.js'
 );
@@ -31,6 +34,9 @@ const uploadPolicyPath = path.resolve(
 const uploadPolicyTestPath = path.resolve(
   'supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs'
 );
+const uploadHandlerTestPath = path.resolve(
+  'supabase/functions/authorize-image-upload/handler.node-test.mjs'
+);
 
 const foundationSql = fs.readFileSync(foundationPath, 'utf8');
 const legacyCutoverSql = fs.readFileSync(legacyCutoverPath, 'utf8');
@@ -38,10 +44,13 @@ const secondaryContextSql = fs.readFileSync(secondaryContextPath, 'utf8');
 const occupancyFixSql = fs.readFileSync(occupancyFixPath, 'utf8');
 const occupancyTestSql = fs.readFileSync(occupancyTestPath, 'utf8');
 const uploadEdge = fs.readFileSync(uploadEdgePath, 'utf8');
+const uploadHandler = fs.readFileSync(uploadHandlerPath, 'utf8');
+const uploadEdgeContract = `${uploadEdge}\n${uploadHandler}`;
 const uploadClient = fs.readFileSync(uploadClientPath, 'utf8');
 const uploadHistoricalTest = fs.readFileSync(uploadHistoricalTestPath, 'utf8');
 const uploadPolicy = fs.readFileSync(uploadPolicyPath, 'utf8');
 const uploadPolicyTest = fs.readFileSync(uploadPolicyTestPath, 'utf8');
+const uploadHandlerTest = fs.readFileSync(uploadHandlerTestPath, 'utf8');
 
 const requiredFoundationFragments = [
   "when 'admin' then 'admin_only'",
@@ -210,7 +219,7 @@ const requiredUploadEdgeFragments = [
 ];
 
 for (const fragment of requiredUploadEdgeFragments) {
-  if (!uploadEdge.includes(fragment)) {
+  if (!uploadEdgeContract.includes(fragment)) {
     console.error(`Image upload edge actor contract missing: ${fragment}`);
     process.exit(1);
   }
@@ -220,7 +229,7 @@ for (const forbidden of [
   'verify_device_license_unified',
   'verify_staff_session'
 ]) {
-  if (uploadEdge.includes(forbidden)) {
+  if (uploadEdgeContract.includes(forbidden)) {
     console.error(`Image upload edge still uses legacy actor authority: ${forbidden}`);
     process.exit(1);
   }
@@ -274,7 +283,9 @@ for (const fragment of [
 }
 if (!uploadPolicyTest.includes('denied product domain images') ||
     !uploadPolicyTest.includes('matches profile and ecommerce server permission contracts') ||
-    !uploadPolicyTest.includes('before requesting a signed URL')) {
+    !uploadHandlerTest.includes('policy denials return 403 without a signed URL or lifecycle object') ||
+    !uploadHandlerTest.includes('the handler integration matrix covers Admin, Staff, entitlement and purpose contracts') ||
+    !uploadHandlerTest.includes('state.signedUrlCalls, 0')) {
   console.error('Image upload purpose negative tests are incomplete.');
   process.exit(1);
 }

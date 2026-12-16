@@ -65,6 +65,7 @@
 .ecom-customization__identity fieldset { min-width: 0; display: grid; gap: .6rem; padding: 0 0 .5rem; margin: 0; border: 0; }
 .ecom-customization__identity fieldset:first-child { padding-top: 0; }
 .ecom-customization__identity legend { font-size: .83rem; font-weight: 700; padding: 0 0 .25rem; }
+.ecom-image-actions__help { font-size: .82rem; }
 .ecom-customization__reset { justify-self: start; min-height: 44px; }
 .ecom-customization__fold .ecom-template-options { grid-template-columns: repeat(3,minmax(0,1fr)); }
 .ecom-customization__fold .ecom-template-option { min-height: 0; padding: .6rem; gap: .2rem; }

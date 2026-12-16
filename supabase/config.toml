@@ -77,6 +77,12 @@ deno_version = 2
 # The handler validates the exact project key and then enforces Lanzo authority.
 verify_jwt = false
 
+[functions.authorize-image-upload]
+verify_jwt = true
+
+[functions.manage-image-upload-lifecycle]
+verify_jwt = true
+
 [analytics]
 # Analytics local no es necesario para esta validación y no se inicia.
 enabled = false

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useReducer, useState } from 'react';
+import { useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { compressImage, showMessageModal } from '../../services/utils';
 import Logger from '../../services/Logger';
@@ -24,6 +24,8 @@ import BusinessTimezoneField from '../common/BusinessTimezoneField';
 import './GeneralSettings.css';
 import NoPermission from '../common/NoPermission';
 import { isValidBusinessTimezone } from '../../utils/layawayCalendar';
+import toast from 'react-hot-toast';
+import { getImageSelectionMessage, validateImageSelection } from '../../services/storage/imageSelectionValidation';
 import {
   useSettingsAccess,
   useSettingsActionGuard
@@ -229,7 +231,7 @@ function ProfilePanel({ fieldId, profileState, hasChanges, isProcessingLogo, isS
               )}
               {lockedFields.logo && <div className="settings-logo-lock-overlay"><Lock size={16} /></div>}
               <input id={fieldId + '-logo'} className="file-input-hidden" type="file"
-                accept="image/*" onChange={onImageChange}
+                accept="image/jpeg,image/png,image/webp" onChange={onImageChange}
                 disabled={isProcessingLogo || lockedFields.logo} aria-label="Subir logo del negocio" />
             </div>
           </div>
@@ -309,6 +311,7 @@ function GeneralSettingsContent() {
   const fieldId = useId();
   const [profileState, dispatchProfile] = useReducer(profileReducer, initialProfileState);
   const [isProcessingLogo, setIsProcessingLogo] = useState(false);
+  const logoPreviewUrlRef = useRef(null);
   const [isSaving, setIsSaving] = useState(false);
   const [activeTheme, setActiveTheme] = useState(getInitialTheme);
   const [showTerms, setShowTerms] = useState(false);
@@ -316,6 +319,10 @@ function GeneralSettingsContent() {
   useEffect(() => {
     dispatchProfile({ type: 'hydrate', companyProfile });
   }, [companyProfile]);
+
+  useEffect(() => () => {
+    if (logoPreviewUrlRef.current) URL.revokeObjectURL(logoPreviewUrlRef.current);
+  }, []);
 
   const hasChanges = useMemo(() => {
     if (!companyProfile) return false;
@@ -365,20 +372,35 @@ function GeneralSettingsContent() {
       return;
     }
 
-    const file = event.target.files[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
+
+    const selection = validateImageSelection(file);
+    if (!selection.valid) {
+      toast.error(getImageSelectionMessage(selection.code));
+      input.value = '';
+      return;
+    }
 
     try {
       setIsProcessingLogo(true);
       const compressedFile = await compressImage(file);
-      actorHandle.assertCurrent();
+      try {
+        actorHandle.assertCurrent();
+      } catch {
+        return;
+      }
       const objectURL = URL.createObjectURL(compressedFile);
-
+      if (logoPreviewUrlRef.current) URL.revokeObjectURL(logoPreviewUrlRef.current);
+      logoPreviewUrlRef.current = objectURL;
       dispatchProfile({ type: 'logo-selected', previewUrl: objectURL, file: compressedFile, uploadSource: file });
-    } catch (error) {
-      Logger.error('Error imagen:', error);
+    } catch {
+      Logger.warn('[Settings] No se pudo preparar el logo seleccionado.');
+      toast.error('No se pudo procesar el logo. Elige una imagen JPG, PNG o WebP e intenta de nuevo.');
     } finally {
       setIsProcessingLogo(false);
+      input.value = '';
     }
   };
 

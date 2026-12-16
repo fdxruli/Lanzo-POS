@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import ProductFormV2 from '../ProductFormV2';
 import { queryBatchesByProductIdAndActive } from '../../../../services/database';
 import { findLocalBarcodeConflicts } from '../../../../services/db/products';
+
+const imageMocks = vi.hoisted(() => ({ toastError: vi.fn(), compressImage: vi.fn(async (file) => file) }));
+
+vi.mock('react-hot-toast', () => ({ default: { error: imageMocks.toastError } }));
+vi.mock('../../../../services/utils', async (importOriginal) => ({
+  ...(await importOriginal()),
+  compressImage: (...args) => imageMocks.compressImage(...args)
+}));
 
 vi.mock('../../../../services/db/products', () => ({
   findLocalBarcodeConflicts: vi.fn(async () => [])
@@ -42,7 +50,48 @@ afterEach(() => {
   findLocalBarcodeConflicts.mockResolvedValue([]);
 });
 
+beforeEach(() => {
+  imageMocks.toastError.mockReset();
+  imageMocks.compressImage.mockReset();
+  imageMocks.compressImage.mockImplementation(async (file) => file);
+});
+
 describe('ProductFormV2', () => {
+  it('reports invalid files, keeps the previous preview, and accepts a later valid selection', async () => {
+    renderForm({ initialDraftValues: { image: 'https://cdn.example/old.png', imagePreview: 'https://cdn.example/old.png' } });
+    const imageInputs = document.querySelectorAll('input[type="file"]');
+    const gallery = imageInputs[1];
+    fireEvent.change(gallery, { target: { files: [new File(['text'], 'wrong.txt', { type: 'text/plain' })] } });
+
+    expect(imageMocks.toastError).toHaveBeenCalledWith('El archivo no es válido. Elige una imagen JPG, PNG o WebP.');
+    expect(screen.getByAltText('Vista previa del producto')).toHaveAttribute('src', 'https://cdn.example/old.png');
+    await waitFor(() => expect(gallery).toHaveValue(''));
+    expect(screen.getByRole('button', { name: 'Guardar producto' })).toBeEnabled();
+
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:valid-preview'),
+      revokeObjectURL: vi.fn()
+    });
+    imageMocks.toastError.mockClear();
+    fireEvent.change(gallery, { target: { files: [new File(['image'], 'valid.png', { type: 'image/png' })] } });
+    await waitFor(() => expect(screen.getByAltText('Vista previa del producto')).toHaveAttribute('src', 'blob:valid-preview'));
+    expect(imageMocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('keeps the prior preview and recovers when a supported image cannot be decoded', async () => {
+    renderForm({ initialDraftValues: { image: 'https://cdn.example/old.png', imagePreview: 'https://cdn.example/old.png' } });
+    imageMocks.compressImage.mockRejectedValueOnce(new Error('image decode failed'));
+    const gallery = document.querySelectorAll('input[type="file"]')[1];
+    fireEvent.change(gallery, { target: { files: [new File(['broken'], 'broken.png', { type: 'image/png' })] } });
+
+    await waitFor(() => expect(imageMocks.toastError).toHaveBeenCalledWith(
+      'No se pudo procesar la imagen. Elige otra JPG, PNG o WebP e intenta de nuevo.'
+    ));
+    expect(screen.getByAltText('Vista previa del producto')).toHaveAttribute('src', 'https://cdn.example/old.png');
+    await waitFor(() => expect(gallery).toHaveValue(''));
+    expect(gallery).toBeEnabled();
+  });
+
   it.each([['null', null], ['undefined', undefined]])('mounts the real create form with productToEdit=%s', (_label, productToEdit) => {
     renderForm({ productToEdit });
 

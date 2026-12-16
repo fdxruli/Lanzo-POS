@@ -9,6 +9,10 @@ on:
       - 'supabase/tests/fixtures/backend-authority-default-privileges.sql'
       - 'scripts/supabase/backend-authority-default-privileges.node-test.mjs'
       - 'supabase/functions/authorize-image-upload/**'
+      - 'supabase/functions/manage-image-upload-lifecycle/**'
+      - 'supabase/migrations/20261216133500_arch_backend_authority_02_image_lifecycle.sql'
+      - 'supabase/tests/fixtures/storage-image-lifecycle.sql'
+      - 'supabase/config.toml'
       - 'scripts/check-shared-terminal-device-actor-auth.mjs'
       - '.github/workflows/backend-authority-validation.yml'
   workflow_dispatch:
@@ -65,13 +69,24 @@ jobs:
           --set ON_ERROR_STOP=on
           --file supabase/tests/fixtures/backend-authority-default-privileges.sql
 
+      - name: PostgreSQL image lifecycle integration fixture
+        env:
+          PGPASSWORD: postgres
+        run: |
+          createdb --host 127.0.0.1 --username postgres lanzo_image_lifecycle
+          psql --host 127.0.0.1 --username postgres --dbname lanzo_image_lifecycle --set ON_ERROR_STOP=on --file supabase/tests/fixtures/storage-image-lifecycle.sql
+
       - name: Image upload actor and purpose contracts
         run: >-
           node --test
           supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs
+          supabase/functions/authorize-image-upload/handler.node-test.mjs
+          supabase/functions/manage-image-upload-lifecycle/handler.node-test.mjs
           scripts/supabase/backend-authority-default-privileges.node-test.mjs
       - name: Shared terminal actor authority contract
         run: node scripts/check-shared-terminal-device-actor-auth.mjs
 
       - name: Type-check image authorization Edge Function
-        run: deno check --node-modules-dir=none --no-lock supabase/functions/authorize-image-upload/index.ts
+        run: |
+          deno check --node-modules-dir=none --no-lock supabase/functions/authorize-image-upload/index.ts
+          deno check --node-modules-dir=none --no-lock supabase/functions/manage-image-upload-lifecycle/index.ts

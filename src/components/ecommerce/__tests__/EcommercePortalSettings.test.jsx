@@ -18,6 +18,18 @@ import {
   setProductSharePromotionEligibility,
   setProductPublished
 } from '../../../services/ecommerce/ecommerceAdminService';
+import { IMAGE_UPLOAD_PURPOSES, uploadImageFile } from '../../../services/storage/imageUploadService';
+import { reconcileLocalProductImageUploads } from '../../../services/products/productImageLifecycleCoordinator';
+
+vi.mock('../../../services/storage/imageUploadService', () => ({
+  IMAGE_UPLOAD_PURPOSES: { BUSINESS_LOGO: 'business-logo', BUSINESS_COVER: 'business-cover' },
+  uploadImageFile: vi.fn(),
+  reconcileStaleImageUploads: vi.fn(async () => ({ success: true, reconciled: 0, removed: 0 }))
+}));
+
+vi.mock('../../../services/products/productImageLifecycleCoordinator', () => ({
+  reconcileLocalProductImageUploads: vi.fn(async () => ({ success: true, reconciled: 0, removed: 0 }))
+}));
 
 vi.mock('../../../services/ecommerce/ecommerceAdminService', () => ({
   getEcommercePortal: vi.fn(),
@@ -68,6 +80,11 @@ vi.mock('../EcommercePortalCustomizationPanel', () => ({
         logo: { value: 'blob:logo-preview', intent: 'preserve' },
         cover: { value: 'blob:cover-preview', intent: 'preserve' }
       })}>Set local branding preview</button>
+      <button type="button" onClick={() => onChange({
+        templateCode: 'showcase', theme: {}, valid: true,
+        logo: { value: 'blob:logo-pending', intent: 'set', file: new File(['logo'], 'logo.png', { type: 'image/png' }) },
+        cover: { value: 'blob:cover-pending', intent: 'set', file: new File(['cover'], 'cover.png', { type: 'image/png' }) }
+      })}>Set pending image files</button>
     </fieldset>
   )
 }));
@@ -1003,6 +1020,55 @@ describe('EcommercePortalSettings image intent payloads', () => {
     expect(saveEcommercePortal.mock.calls[0][0]).toMatchObject({
       logoUrl: 'https://cdn.example/profile-logo.png'
     });
+  });
+
+  it('uploads Pro portal branding only on Save and persists both returned URLs', async () => {
+    const brandingFeatures = { ...proFeatures, layoutCustomization: 'template_only' };
+    getEcommercePortal.mockResolvedValue({
+      success: true,
+      portal: existingPortal,
+      plan: { code: 'pro_monthly', name: 'Lanzo Nube' },
+      features: brandingFeatures
+    });
+    saveEcommercePortal.mockResolvedValue({
+      success: true,
+      portal: {
+        ...existingPortal,
+        logoUrl: 'https://storage.example/logo-new.webp',
+        coverImageUrl: 'https://storage.example/cover-new.webp'
+      },
+      plan: { code: 'pro_monthly', name: 'Lanzo Nube' },
+      features: brandingFeatures
+    });
+    uploadImageFile
+      .mockResolvedValueOnce({ publicUrl: 'https://storage.example/logo-new.webp' })
+      .mockResolvedValueOnce({ publicUrl: 'https://storage.example/cover-new.webp' });
+
+    render(<EcommercePortalSettings />);
+    await waitFor(() => expect(getEcommercePortal).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reconcileLocalProductImageUploads).toHaveBeenCalledWith({ licenseKey: 'license-fixture' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Diseño' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Set pending image files' }));
+    expect(uploadImageFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar diseño' }));
+
+    await waitFor(() => expect(saveEcommercePortal).toHaveBeenCalledTimes(1));
+    expect(uploadImageFile).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      licenseKey: 'license-fixture', purpose: IMAGE_UPLOAD_PURPOSES.BUSINESS_LOGO,
+      file: expect.objectContaining({ name: 'logo.png' })
+    }));
+    expect(uploadImageFile).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      licenseKey: 'license-fixture', purpose: IMAGE_UPLOAD_PURPOSES.BUSINESS_COVER,
+      file: expect.objectContaining({ name: 'cover.png' })
+    }));
+    const payload = saveEcommercePortal.mock.calls[0][0];
+    expect(payload).toMatchObject({
+      logoUrl: 'https://storage.example/logo-new.webp',
+      coverImageUrl: 'https://storage.example/cover-new.webp'
+    });
+    expect(payload.logoUrl).not.toMatch(/^blob:/u);
+    expect(payload.coverImageUrl).not.toMatch(/^blob:/u);
+    expect(uploadImageFile.mock.invocationCallOrder[1]).toBeLessThan(saveEcommercePortal.mock.invocationCallOrder[0]);
   });
 
   it('uses RPC PRO features when licenseDetails is stale FREE', async () => {

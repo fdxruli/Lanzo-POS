@@ -10,7 +10,7 @@ import {
   normalizeEcommercePortalTemplate,
   normalizeEcommercePortalTheme
 } from '../../utils/ecommercePortalTheme';
-import { IMAGE_UPLOAD_PURPOSES, uploadImageFile } from '../../services/storage/imageUploadService';
+import { getImageSelectionMessage, validateImageSelection } from '../../services/storage/imageSelectionValidation';
 import './EcommercePortalCustomizationPanel.css';
 
 const TEMPLATES = {
@@ -26,36 +26,33 @@ const sanitizeUrl = (value) => (
   typeof value === 'string' && /^https:\/\//i.test(value.trim()) ? value.trim() : null
 );
 const preservedImage = (value) => ({ value: sanitizeUrl(value), intent: IMAGE_INTENTS.PRESERVE });
-const uploadErrorMessage = (error) => error?.message || 'No se pudo subir la imagen. Intenta nuevamente.';
 const clearImage = (setImage) => setImage({ value: null, intent: IMAGE_INTENTS.CLEAR });
 
 export default function EcommercePortalCustomizationPanel({
   isPro,
   portal,
   initialLogoUrl = null,
-  licenseKey,
   disabled = false,
   onChange,
-  onBusyChange,
   onValidationChange
 }) {
   const [templateCode, setTemplateCode] = useState('classic');
   const [theme, setTheme] = useState(getEcommercePortalThemeDefaults);
   const [logo, setLogo] = useState(() => preservedImage(null));
   const [cover, setCover] = useState(() => preservedImage(null));
-  const [busy, setBusy] = useState(false);
   const urls = useRef(new Set());
   const hydratingFromPortal = useRef(true);
 
   useEffect(() => {
     hydratingFromPortal.current = true;
+    urls.current.forEach((url) => URL.revokeObjectURL(url));
+    urls.current.clear();
     setTemplateCode(normalizeEcommercePortalTemplate(portal?.templateCode));
     setTheme(normalizeEcommercePortalTheme(portal?.theme));
     setLogo(preservedImage(portal?.logoUrl || initialLogoUrl));
     setCover(preservedImage(portal?.coverImageUrl));
   }, [initialLogoUrl, portal?.coverImageUrl, portal?.logoUrl, portal?.templateCode, portal?.theme]);
   useEffect(() => () => urls.current.forEach((url) => URL.revokeObjectURL(url)), []);
-  useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
 
   const colorsValid = isEcommercePortalHexColor(theme.primaryColor)
     && isEcommercePortalHexColor(theme.secondaryColor);
@@ -82,37 +79,30 @@ export default function EcommercePortalCustomizationPanel({
   }, [colorsValid, cover, isPro, logo, normalizedTheme, onChange, templateCode]);
 
   const changeColor = (field, value) => setTheme((current) => ({ ...current, [field]: value }));
-  const upload = async ({ file, purpose, image, setImage }) => {
-    if (!file || busy || disabled || !isPro) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      toast.error('Necesitas conexión a internet para subir imágenes.');
+  const select = ({ file, image, setImage }) => {
+    if (!file || disabled || !isPro) return;
+    const validation = validateImageSelection(file);
+    if (!validation.valid) {
+      toast.error(getImageSelectionMessage(validation.code));
       return;
     }
-
-    const previousImage = image;
+    if (typeof image.value === 'string' && image.value.startsWith('blob:')) {
+      URL.revokeObjectURL(image.value);
+      urls.current.delete(image.value);
+    }
     const preview = URL.createObjectURL(file);
     urls.current.add(preview);
-    // A temporary preview never becomes an intent to save.
-    setImage({ ...previousImage, value: preview });
-    setBusy(true);
-    try {
-      const result = await uploadImageFile({ file, licenseKey, purpose });
-      const publicUrl = sanitizeUrl(result?.publicUrl);
-      if (!publicUrl) throw new Error('El servidor no devolvió una URL pública válida para la imagen.');
-      setImage({ value: publicUrl, intent: IMAGE_INTENTS.SET });
-    } catch (error) {
-      setImage(previousImage);
-      toast.error(uploadErrorMessage(error));
-    } finally {
-      URL.revokeObjectURL(preview);
-      urls.current.delete(preview);
-      setBusy(false);
-    }
+    // Selection stays local. The signed upload is requested only by Save.
+    setImage({ value: preview, intent: IMAGE_INTENTS.SET, file });
   };
   const reset = () => {
     setTemplateCode('classic');
     setTheme(getEcommercePortalThemeDefaults());
     // Product behaviour: reset appearance removes the portal cover only, never the logo.
+    if (typeof cover.value === 'string' && cover.value.startsWith('blob:')) {
+      URL.revokeObjectURL(cover.value);
+      urls.current.delete(cover.value);
+    }
     setCover({ value: null, intent: IMAGE_INTENTS.CLEAR });
   };
 
@@ -124,8 +114,8 @@ export default function EcommercePortalCustomizationPanel({
   );
 
   const imageControls = [
-    ['Logo', logo, setLogo, IMAGE_UPLOAD_PURPOSES.BUSINESS_LOGO],
-    ['Portada', cover, setCover, IMAGE_UPLOAD_PURPOSES.BUSINESS_COVER]
+    ['Logo', logo, setLogo],
+    ['Portada', cover, setCover]
   ];
 
   return (
@@ -136,7 +126,7 @@ export default function EcommercePortalCustomizationPanel({
           <div className="ecom-template-options">{ECOMMERCE_PORTAL_TEMPLATES.map((code) => (
             <button key={code} type="button" aria-pressed={templateCode === code}
               className={'ecom-template-option ' + (templateCode === code ? 'is-selected' : '')}
-              onClick={() => setTemplateCode(code)} disabled={disabled || busy}>
+              onClick={() => setTemplateCode(code)} disabled={disabled}>
               <span className={'ecom-template-option__art ecom-template-option__art--' + code} aria-hidden="true" />
               <strong>{TEMPLATES[code][0]}</strong><small>{TEMPLATES[code][1]}</small>
             </button>
@@ -154,10 +144,10 @@ export default function EcommercePortalCustomizationPanel({
                 <span>{field === 'primaryColor' ? 'Color principal' : 'Color secundario'}</span>
                 <input type="color" aria-label={field === 'primaryColor' ? 'Elegir color principal' : 'Elegir color secundario'}
                   value={isEcommercePortalHexColor(theme[field]) ? theme[field] : '#000000'}
-                  onChange={(event) => changeColor(field, event.target.value)} disabled={disabled || busy} />
+                  onChange={(event) => changeColor(field, event.target.value)} disabled={disabled} />
                 <input aria-label={field === 'primaryColor' ? 'Hexadecimal principal' : 'Hexadecimal secundario'}
                   value={theme[field]} maxLength={7} aria-invalid={!isEcommercePortalHexColor(theme[field])}
-                  onChange={(event) => changeColor(field, event.target.value)} disabled={disabled || busy} />
+                  onChange={(event) => changeColor(field, event.target.value)} disabled={disabled} />
                 {!isEcommercePortalHexColor(theme[field]) && <small role="alert">Usa un color hexadecimal como #0284c7.</small>}
               </label>
             ))}
@@ -166,32 +156,39 @@ export default function EcommercePortalCustomizationPanel({
             <legend>Tipografía</legend>
             <div className="ecom-choice-row">{ECOMMERCE_PORTAL_FONT_STYLES.map((value) => (
               <button key={value} type="button" aria-pressed={theme.fontStyle === value}
-                onClick={() => setTheme((current) => ({ ...current, fontStyle: value }))} disabled={disabled || busy}>{FONTS[value]}</button>
+                onClick={() => setTheme((current) => ({ ...current, fontStyle: value }))} disabled={disabled}>{FONTS[value]}</button>
             ))}</div>
           </fieldset>
           <fieldset className="ecom-customization__section ecom-customization__section--corners">
             <legend>Esquinas</legend>
             <div className="ecom-choice-row">{ECOMMERCE_PORTAL_CORNER_STYLES.map((value) => (
               <button key={value} type="button" aria-pressed={theme.cornerStyle === value}
-                onClick={() => setTheme((current) => ({ ...current, cornerStyle: value }))} disabled={disabled || busy}>{CORNERS[value]}</button>
+                onClick={() => setTheme((current) => ({ ...current, cornerStyle: value }))} disabled={disabled}>{CORNERS[value]}</button>
             ))}</div>
           </fieldset>
           <fieldset className="ecom-customization__section ecom-customization__section--images">
             <legend>Logo y portada</legend>
-            <div className="ecom-image-actions">{imageControls.map(([label, image, setImage, purpose]) => (
+            <p className="ecom-image-actions__help">La selección se conserva como vista previa local y se sube al guardar el diseño.</p>
+            <div className="ecom-image-actions">{imageControls.map(([label, image, setImage]) => (
               <div key={label} className="ecom-image-action">
                 {image.value ? <img src={image.value} alt={label + ' actual'} /> : <ImagePlus aria-hidden="true" />}
                 <strong>{label}</strong>
-                <label className="btn btn-secondary"><UploadCloud size={16} />{busy ? 'Subiendo…' : 'Cambiar'}
-                  <input type="file" accept="image/jpeg,image/png,image/webp,image/gif"
-                    onChange={(event) => { upload({ file: event.target.files?.[0], purpose, image, setImage }); event.target.value = ''; }}
-                    disabled={disabled || busy} />
+                <label className="btn btn-secondary"><UploadCloud size={16} />Cambiar
+                  <input type="file" accept="image/jpeg,image/png,image/webp"
+                    onChange={(event) => { select({ file: event.target.files?.[0], image, setImage }); event.target.value = ''; }}
+                    disabled={disabled} />
                 </label>
-                {image.value && <button type="button" className="btn btn-secondary" onClick={() => clearImage(setImage)} disabled={disabled || busy}><Trash2 size={16} />Desvincular</button>}
+                {image.value && <button type="button" className="btn btn-secondary" onClick={() => {
+                  if (typeof image.value === 'string' && image.value.startsWith('blob:')) {
+                    URL.revokeObjectURL(image.value);
+                    urls.current.delete(image.value);
+                  }
+                  clearImage(setImage);
+                }} disabled={disabled}><Trash2 size={16} />Desvincular</button>}
               </div>
             ))}</div>
           </fieldset>
-          <button type="button" className="btn btn-secondary ecom-customization__reset" onClick={reset} disabled={disabled || busy}><RotateCcw size={16} />Restablecer identidad</button>
+          <button type="button" className="btn btn-secondary ecom-customization__reset" onClick={reset} disabled={disabled}><RotateCcw size={16} />Restablecer identidad</button>
         </div>
       </details>
     </section>

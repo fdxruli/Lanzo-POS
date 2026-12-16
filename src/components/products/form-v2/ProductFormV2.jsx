@@ -398,6 +398,7 @@ export default function ProductFormV2({
         : form.values.categoryId ? 'Configurado' : 'Opcional'}
       isOpen={openAccordions.has('details')} onToggle={() => toggleAccordion('details')}>
       <ProductDetailsAccordion values={form.values} categories={categories} onFieldChange={form.setField}
+        isProcessingImage={form.isProcessingImage}
         onImageChange={form.setImage} onOpenCategoryManager={() => onOpenCategoryManager?.((savedCategory) => {
           if (savedCategory?.id) form.setField('categoryId', savedCategory.id);
         })} />
@@ -423,7 +424,7 @@ export default function ProductFormV2({
       </div>
     </ProductFormAccordion>}
 
-    <ProductFormActions isSaving={form.isSaving} onCancel={onCancel} onSave={() => form.submit()}
+    <ProductFormActions isSaving={form.isSaving} isProcessingImage={form.isProcessingImage} onCancel={onCancel} onSave={() => form.submit()}
       onSaveAndAddAnother={saveAndAddAnother} />
     <ScannerModal show={isScannerOpen} onClose={() => setIsScannerOpen(false)}
       onScanSuccess={(scanEvent) => { form.setField('barcode', scanEvent.code); setIsScannerOpen(false); }} />

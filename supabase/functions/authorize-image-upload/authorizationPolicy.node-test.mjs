@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { authorizeImageUploadPurpose } from './authorizationPolicy.mjs';
-
-const indexSource = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
 
 test('Admin owner can upload each supported image purpose on a compatible device', () => {
   for (const purpose of [
@@ -197,15 +194,17 @@ test('Staff generic/profile uploads and incompatible actor-device pairs fail clo
   );
 });
 
-test('the upload endpoint uses trusted actor permissions and rejects before requesting a signed URL', () => {
-  const authorizationCall = indexSource.indexOf('authorizeImageUploadPurpose({');
-  const permissionSource = indexSource.indexOf('actorPermissions: actorContext.actor_permissions');
-  const signedUrlCall = indexSource.indexOf('createSignedUploadUrl(objectPath)');
-
-  assert.notEqual(authorizationCall, -1);
-  assert.notEqual(permissionSource, -1);
-  assert.ok(authorizationCall < signedUrlCall);
-  assert.ok(permissionSource < signedUrlCall);
-  assert.match(indexSource.slice(authorizationCall, signedUrlCall), /if \(!uploadAuthorization\.allowed\)/);
-  assert.match(indexSource.slice(authorizationCall, signedUrlCall), /return fail\('STORAGE_UPLOAD_NOT_ALLOWED', 403\)/);
+test('admin and staff actor modes reject incompatible terminal contexts', () => {
+  for (const [actorType, deviceMode] of [
+    ['admin', 'staff_only'],
+    ['staff', 'admin_only']
+  ]) {
+    assert.deepEqual(authorizeImageUploadPurpose({
+      actorType,
+      deviceMode,
+      actorPermissions: { products: true, settings: true, ecommerce: true },
+      effectiveFeatures: { ecommerce_branding_customization: 'advanced' },
+      purpose: 'product-image'
+    }), { allowed: false, reason: 'ACTOR_CONTEXT_INVALID' });
+  }
 });

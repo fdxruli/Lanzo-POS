@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import EcommercePortalCustomizationPanel from '../EcommercePortalCustomizationPanel';
 import { uploadImageFile } from '../../../services/storage/imageUploadService';
+import toast from 'react-hot-toast';
 
 vi.mock('react-hot-toast', () => ({ default: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('../../../services/storage/imageUploadService', () => ({
@@ -74,32 +75,32 @@ describe('EcommercePortalCustomizationPanel image intents', () => {
     });
   });
 
-  it('marks a successfully uploaded HTTPS logo as set', async () => {
-    uploadImageFile.mockResolvedValue({ publicUrl: 'https://cdn.example/logo-after.png' });
+  it('keeps a valid image local until the design is saved', async () => {
     renderPanel();
     const input = document.querySelector('input[type="file"]');
     const file = new File(['image'], 'logo.png', { type: 'image/png' });
 
     fireEvent.change(input, { target: { files: [file] } });
 
-    await waitFor(() => expect(lastChange(changes).logo).toEqual({
-      value: 'https://cdn.example/logo-after.png', intent: 'set'
+    await waitFor(() => expect(lastChange(changes).logo).toMatchObject({
+      value: 'blob:preview-image', intent: 'set', file
     }));
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview-image');
+    expect(uploadImageFile).not.toHaveBeenCalled();
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
   });
 
-  it('restores the prior image and intent when upload fails', async () => {
-    uploadImageFile.mockRejectedValue(new Error('Upload fallido'));
+  it('shows an accessible validation error and preserves the prior image after an invalid selection', async () => {
     renderPanel();
     const input = document.querySelector('input[type="file"]');
-    const file = new File(['image'], 'logo.png', { type: 'image/png' });
+    const file = new File(['plain text'], 'logo.txt', { type: 'text/plain' });
 
     fireEvent.change(input, { target: { files: [file] } });
 
-    await waitFor(() => expect(lastChange(changes).logo).toEqual({
+    expect(toast.error).toHaveBeenCalledWith('El archivo no es válido. Elige una imagen JPG, PNG o WebP.');
+    expect(lastChange(changes).logo).toEqual({
       value: portal.logoUrl, intent: 'preserve'
-    }));
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview-image');
+    });
+    expect(uploadImageFile).not.toHaveBeenCalled();
   });
 
   it('clears the cover on reset while preserving the logo', async () => {

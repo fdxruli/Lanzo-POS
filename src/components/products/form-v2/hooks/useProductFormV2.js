@@ -13,6 +13,8 @@ import { compressImage, generateID } from '../../../../services/utils';
 import { queryBatchesByProductIdAndActive } from '../../../../services/database';
 import { resolveProductFormRubro } from '../../../../services/products/productDomainPolicy';
 import Logger from '../../../../services/Logger';
+import toast from 'react-hot-toast';
+import { getImageSelectionMessage, validateImageSelection } from '../../../../services/storage/imageSelectionValidation';
 
 const PRODUCT_SAVE_UNCERTAIN_CODES = new Set([
   'PRODUCT_SAVE_RESULT_MISSING',
@@ -77,6 +79,7 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
   const [externalFieldErrorCauses, setExternalFieldErrorCauses] = useState({});
   const [validationAttempt, setValidationAttempt] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [saveOutcome, setSaveOutcome] = useState(null);
   const submitInFlightRef = useRef(false);
   const [barcodeMatches, setBarcodeMatches] = useState([]);
@@ -85,6 +88,7 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
   const [cloudBarcodeConflict, setCloudBarcodeConflict] = useState(false);
   const [rebasedProduct, setRebasedProduct] = useState(null);
   const blobUrlRef = useRef(null);
+  const imageProcessingGenerationRef = useRef(0);
   const initialValuesRef = useRef(comparableValues(initialDefaults));
   const originalApparelBatchesRef = useRef([]);
   const localErrors = useMemo(() => (showLocalValidation
@@ -196,7 +200,10 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
     return () => { cancelled = true; };
   }, [normalizedRubro, productCost, productPrice, productToEdit?.id]);
 
-  useEffect(() => () => { if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current); }, []);
+  useEffect(() => () => {
+    imageProcessingGenerationRef.current += 1;
+    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+  }, []);
   useEffect(() => {
     const key = normalizeBarcodeKey(values.barcode);
     const unchanged = productToEdit?.id && key === normalizeBarcodeKey(productToEdit.barcode);
@@ -352,17 +359,41 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
     return { ...previous, margin, price: Number.isFinite(price) ? price.toFixed(2) : '' };
   }), []);
   const setImage = useCallback(async (file) => {
-    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-    if (!file) {
+    if (file === undefined) return false;
+    const generation = imageProcessingGenerationRef.current + 1;
+    imageProcessingGenerationRef.current = generation;
+    if (file === null) {
+      setIsProcessingImage(false);
+      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
       blobUrlRef.current = null;
       setFields({ image: null, imagePreview: null, imageUploadSource: null, imageRemoved: true });
-      return;
+      return true;
     }
-    const compressed = await compressImage(file);
-    blobUrlRef.current = URL.createObjectURL(compressed);
-    // The compressed copy is retained locally; cloud publication always receives
-    // the original file so prepareProductImageForCloud can preserve its contract.
-    setFields({ image: compressed, imagePreview: blobUrlRef.current, imageUploadSource: file, imageRemoved: false });
+    const selection = validateImageSelection(file);
+    if (!selection.valid) {
+      setIsProcessingImage(false);
+      toast.error(getImageSelectionMessage(selection.code));
+      return false;
+    }
+    setIsProcessingImage(true);
+    try {
+      const compressed = await compressImage(file);
+      if (generation !== imageProcessingGenerationRef.current) return false;
+      const nextPreview = URL.createObjectURL(compressed);
+      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = nextPreview;
+      // Keep the original file for Cloud transfer while storing the optimized
+      // Blob locally. A failed replacement leaves the old preview untouched.
+      setFields({ image: compressed, imagePreview: nextPreview, imageUploadSource: file, imageRemoved: false });
+      return true;
+    } catch {
+      if (generation === imageProcessingGenerationRef.current) {
+        toast.error('No se pudo procesar la imagen. Elige otra JPG, PNG o WebP e intenta de nuevo.');
+      }
+      return false;
+    } finally {
+      if (generation === imageProcessingGenerationRef.current) setIsProcessingImage(false);
+    }
   }, [setFields]);
   const payload = useMemo(() => {
     const next = buildProductFormPayload(values, { activeRubro: normalizedRubro, productToEdit: effectiveProductToEdit });
@@ -560,5 +591,5 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
       submitInFlightRef.current = false;
     }
   }, [clearAllExternalErrors, effectiveProductToEdit, getDefaults, isSaving, markClean, normalizedRubro, onSave, payload, productToEdit, recordExternalErrors, values, variantConflictIdentity]);
-  return { values, errors, validationAttempt, isSaving, isDirty, saveOutcome, barcodeMatches, barcodeLookupFailed, cloudBarcodeConflict, setField, setFields, setComposition, updateComposition, setSaleMode, setProduceSaleMode, setRestaurantType, setBatchSummary, setTrackStock, setExpirationMode, changeRubro, changeCost, changePrice, changeMargin, setImage, payload, submit };
+  return { values, errors, validationAttempt, isSaving, isProcessingImage, isDirty, saveOutcome, barcodeMatches, barcodeLookupFailed, cloudBarcodeConflict, setField, setFields, setComposition, updateComposition, setSaleMode, setProduceSaleMode, setRestaurantType, setBatchSummary, setTrackStock, setExpirationMode, changeRubro, changeCost, changePrice, changeMargin, setImage, payload, submit };
 }

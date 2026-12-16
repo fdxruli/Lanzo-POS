@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   allowAccess: false,
   updateCompanyProfile: vi.fn(),
   showMessageModal: vi.fn(),
+  compressImage: vi.fn(async (file) => file),
   assertCurrent: vi.fn(),
   state: { companyProfile: null }
 }));
@@ -20,8 +21,10 @@ vi.mock('../../../store/useAppStore', () => ({
 
 vi.mock('../../../services/utils', async (importOriginal) => ({
   ...(await importOriginal()),
-  showMessageModal: (...args) => mocks.showMessageModal(...args)
+  showMessageModal: (...args) => mocks.showMessageModal(...args),
+  compressImage: (...args) => mocks.compressImage(...args)
 }));
+vi.mock('react-hot-toast', () => ({ default: { error: vi.fn(), success: vi.fn() } }));
 
 vi.mock('../../../services/auth/useSettingsAccess', () => ({
   useSettingsAccess: () => ({ canAccessSection: () => mocks.allowAccess }),
@@ -36,8 +39,11 @@ vi.mock('../../common/NoPermission', () => ({
 }));
 
 import GeneralSettings from '../GeneralSettings';
+import toast from 'react-hot-toast';
 
 beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.compressImage.mockImplementation(async (file) => file);
   localStorage.removeItem('theme-preference');
   mocks.allowAccess = false;
   mocks.state = { companyProfile: { license_key: 'LANZO-PRO', name: 'Shop', phone: '123',
@@ -83,6 +89,31 @@ describe('GeneralSettings business timezone and access', () => {
     expect(mocks.updateCompanyProfile).not.toHaveBeenCalled();
     expect(mocks.showMessageModal).toHaveBeenCalledWith(expect.stringContaining('no es válida'),
       null, expect.objectContaining({ type: 'warning' }));
+  });
+
+  it('shows an image validation error and keeps the previously displayed business logo', async () => {
+    mocks.allowAccess = true;
+    mocks.state.companyProfile = { ...mocks.state.companyProfile, logo: 'https://placehold.co/logo.png' };
+    render(<GeneralSettings />);
+    const input = screen.getByLabelText('Subir logo del negocio');
+    fireEvent.change(input, { target: { files: [new File(['plain text'], 'logo.txt', { type: 'text/plain' })] } });
+    expect(toast.error).toHaveBeenCalledWith('El archivo no es válido. Elige una imagen JPG, PNG o WebP.');
+    expect(screen.getByAltText('Logo del negocio')).toHaveAttribute('src', 'https://placehold.co/logo.png');
+    expect(mocks.compressImage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the previous preview and allows recovery when image decoding fails', async () => {
+    mocks.allowAccess = true;
+    mocks.state.companyProfile = { ...mocks.state.companyProfile, logo: 'https://placehold.co/logo.png' };
+    mocks.compressImage.mockRejectedValueOnce(new Error('image decode failed'));
+    render(<GeneralSettings />);
+    const input = screen.getByLabelText('Subir logo del negocio');
+    fireEvent.change(input, { target: { files: [new File(['broken image'], 'logo.png', { type: 'image/png' })] } });
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      'No se pudo procesar el logo. Elige una imagen JPG, PNG o WebP e intenta de nuevo.'
+    ));
+    expect(screen.getByAltText('Logo del negocio')).toHaveAttribute('src', 'https://placehold.co/logo.png');
+    expect(input).toHaveValue('');
   });
 
   it('does not show false success when the store discards a stale license/session response', async () => {

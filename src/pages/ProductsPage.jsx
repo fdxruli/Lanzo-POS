@@ -35,6 +35,7 @@ import { ADMIN_ROUTE_PATHS } from '../router/adminRoutePaths';
 import { actorRuntimeController } from '../services/auth/actorRuntimeController';
 import { getTenantRuntimeReadiness } from '../services/db/tenantRuntimeRouter';
 import { classifyActorAuthorityError } from '../services/auth/actorAuthorityErrors';
+import { reconcileLocalProductImageUploads } from '../services/products/productImageLifecycleCoordinator';
 import {
     clearProductFormDraft,
     createProductFormDraftScope,
@@ -476,6 +477,23 @@ export default function ProductsPage() {
     useEffect(() => {
         refreshData();
     }, [licenseKey, refreshData]);
+
+    useEffect(() => {
+        if (!cloudProductImagesEnabled || !licenseKey) return undefined;
+        let inFlight = false;
+        const reconcile = () => {
+            if (inFlight || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+            inFlight = true;
+            void reconcileLocalProductImageUploads({ licenseKey }).catch((error) => {
+                Logger.warn('[Products] No se pudo reconciliar una carga antigua de imagen.', error?.code || 'IMAGE_RECONCILE_SKIPPED');
+            }).finally(() => { inFlight = false; });
+        };
+        reconcile();
+        if (typeof window !== 'undefined') window.addEventListener('online', reconcile);
+        return () => {
+            if (typeof window !== 'undefined') window.removeEventListener('online', reconcile);
+        };
+    }, [cloudProductImagesEnabled, licenseKey]);
 
     useEffect(() => {
         const productType = activeTab === 'ingredients'
@@ -1025,6 +1043,17 @@ export default function ProductsPage() {
                 return presentUnknownSaveResult(resultCode || 'PRODUCT_SAVE_RESULT_INVALID');
             }
 
+            if (result?.success && result.pending === true
+                && typeof imagePreparation.uploadedImage?.retainForPendingSave === 'function') {
+                try {
+                    await imagePreparation.uploadedImage.retainForPendingSave();
+                } catch (retentionError) {
+                    const code = getProductSaveErrorCode(retentionError, 'IMAGE_RETENTION_NOT_CONFIRMED');
+                    Logger.warn('[Products] No se confirmó la retención temporal de la imagen.', { code });
+                    result = { ...result, imageRetentionWarning: true };
+                }
+            }
+
             if (result?.partial) {
                 handleActionableError(result);
                 Logger.warn('[Products] Guardado de producto parcialmente aplicado.', {
@@ -1132,11 +1161,14 @@ export default function ProductsPage() {
                 if (imagePreparation.requiresReselection) {
                     successMessage += '\n\nLa fotografía anterior no está guardada en este dispositivo. Vuelve a seleccionarla para publicarla en la tienda en línea.';
                 }
+                if (result.imageRetentionWarning) {
+                    successMessage += '\n\nNube no confirmó la retención temporal de la fotografía. Conecta este dispositivo y sincroniza el producto para confirmar su imagen.';
+                }
 
                 const keepFormOpen = options.intent === 'save_and_add_another' || options.keepFormOpen;
                 if (!keepFormOpen) {
                     showMessageModal(successMessage, null, {
-                        type: imagePreparation.requiresReselection || inventoryAdjustmentFailed || categoryRefreshFailed ? 'warning' : 'success'
+                      type: imagePreparation.requiresReselection || inventoryAdjustmentFailed || categoryRefreshFailed || result.imageRetentionWarning ? 'warning' : 'success'
                     });
                 }
 
