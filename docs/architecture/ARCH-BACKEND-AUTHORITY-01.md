@@ -2,7 +2,7 @@
 
 ## A. Resumen ejecutivo
 
-Esta intervención revisó la frontera de autorización del backend contra la BASE productiva y corrigió dos defectos confirmados:
+Esta intervención revisó la frontera de autorización del backend contra la BASE productiva y corrigió dos hallazgos confirmados:
 
 - **BACK-01 — Defaults de ejecución futuros:** las funciones PostgreSQL creadas por `postgres` heredaban `EXECUTE` para `PUBLIC` si una migración olvidaba declarar sus grants. No se acreditó un bypass en las funciones actuales por este default. Una migración aditiva revoca únicamente ese permiso predeterminado para funciones futuras de `postgres`; conserva grants explícitos existentes y defaults de `service_role`.
 - **BACK-02 — Subida de imágenes por propósito:** `authorize-image-upload` validaba licencia, dispositivo y sesión, pero no aplicaba el permiso del actor a cada propósito ni el entitlement avanzado de branding para `business-cover`. Un staff podía solicitar un token firmado para propósitos fuera de sus permisos; una licencia Free podía obtener un token para portada avanzada. Se corrigió el límite server-side antes de emitir el token.
@@ -11,7 +11,7 @@ Se reutilizan el entitlement canónico `private.license_entitlement_state_v1`, e
 
 La auditoría catalogó RPC, grants, RLS, `SECURITY DEFINER`, Storage, Realtime y funciones relevantes de los dominios anteriores. Las señales de advisor se trataron como indicios, no como vulnerabilidades automáticas. No se confirmó un bypass adicional en las rutas revisadas de ecommerce, FIN01/recuperación, realtime, sincronización, productos/inventario o farmacia.
 
-**Dictamen:** candidato implementado y listo para auditoría independiente, con dos defectos confirmados corregidos. Las suites focalizadas, builds, empaquetado y fixture PostgreSQL 17.6 pasaron. El primer job de autoridad falló únicamente en `deno check`: el modo predeterminado no instalaba una dependencia npm transitiva. Se ajustó la resolución a caché global y el chequeo local con Deno 2.9.9 pasa; la repetición de GitHub Actions para el último commit debe confirmar ese ajuste. El test completo conserva fallos heredados que también se investigaron en BASE; la prueba de preview de Store se bloquea antes de empaquetar porque el entorno no tiene Vercel CLI. La migración **no se aplicó** a producción: el workflow del repositorio exige `main` y confirmación después del merge, y no se permite fusionar antes de la auditoría. No se desplegó el Edge Function ni frontend.
+**Dictamen:** candidato implementado y listo para auditoría independiente, con dos hallazgos confirmados corregidos. Pasaron las suites focalizadas, builds, empaquetado Store, fixture PostgreSQL 17.6 y workflows específicos de autoridad, tenant y aceptación financiera en el commit `5c982a5b8e0b128e81112234f75ed5dcf9dbc3df`. La suite completa repetida en GitHub Actions produjo en BASE y candidato 10,842 aprobadas, 30 fallidas y 52 omitidas de 10,924 en cada una de sus dos repeticiones; el gate diferencial registró cero regresiones nuevas o modificadas y 38 observaciones preexistentes idénticas. El workflow de autoridad pasó `deno check` después de corregir la resolución de su dependencia npm transitiva. La prueba local `publicDeploymentArchitecture` de Store se detiene porque el entorno no tiene Vercel CLI; el preview automático del PR sí completó en Vercel, pero no se abrió. La migración **no se aplicó** a producción: el workflow del repositorio exige `main` y confirmación después del merge, y no se permite fusionar antes de la auditoría. No se hizo deployment de producción ni se desplegó Edge Function.
 
 ## B. Contrato de autoridad
 
@@ -41,6 +41,15 @@ La compatibilidad técnica negociada en sync no amplía entitlement. Un timeout 
 | Storage / Edge Function | `authorize-image-upload` con JWT de Edge Function y RPC canónica de contexto; RLS de `storage.objects` | Tenant path con hash de licencia; la emisión de URL firmada exige ahora propósito, actor/permisos, modo y capacidad | BACK-02 corregido en candidato; acceso público de lectura de bucket `images` y uploads por signed URL conservados. |
 | Grants y funciones PostgreSQL | `pg_catalog`, ACL efectivos, ownership, `search_path`, `supabase/config.toml` y migraciones | RLS/grants se evalúan juntos. Privado no expuesto por REST no equivale a ejecutable por API | BACK-01 corrige defaults futuros del owner real `postgres`; no modifica ACL de funciones existentes. |
 
+### Matriz de escenarios sintéticos ejercitada
+
+| Escenario | Fixtures/identidades | Resultado acreditado |
+|---|---|---|
+| Free y Pro con capacidad efectiva distinta; expiración, gracia, suspensión, downgrade y restauración | Contratos `license-effective-features-creation`, `license-expiry-entitlement`, `license-expired-material-downgrade` y `license-expiry-scheduler`; licencias productivas consultadas en agregado, sin IDs | Free no obtiene branding avanzado/compartir; Pro conserva capacidades; ciclo de vida y recuperación preservan historia. 54 pruebas Node focalizadas pasaron. |
+| Separación de dos tenants locales y sus outboxes | `TENANT_A` / `TENANT_B` y `ACTIVE-A` / `FOREIGN-B` en `tenantScopedStorage.test.js` y `localTenantRecoveryPlan.test.js` | Tenant B y metadatos manipulables no atribuyen filas de A; backup de A no revela borradores B. Incluido en el paso CI “Tenant isolation and recovery regression”, que pasó. |
+| Permisos de actor y dispositivo | Admin/Staff; `admin_only`, `staff_only`, `shared`; `products`, `settings_data`, `settings`, `ecommerce` verdaderos, ausentes y con tipo inválido | El endpoint usa permisos del contexto de sesión validado; Staff no puede sustituir un permiso faltante ni usar modo incompatible. 8 escenarios de política Node y las regresiones SHARED.TERMINAL.2 pasaron. |
+| Aislamiento financiero y recuperación | FIN01, Caja, estaciones, hash, idempotencia, recibos y datos sintéticos de las suites financieras/Cloud | Los contratos focalizados y acceptance de recuperación se ejecutan en el job PostgreSQL de CI; no se usaron operaciones ni datos de clientes productivos. |
+
 ## C. Hallazgos
 
 ### BACK-01 — `PUBLIC EXECUTE` era el default para futuras funciones
@@ -51,14 +60,14 @@ La compatibilidad técnica negociada en sync no amplía entitlement. Un timeout 
 - **Impacto:** una nueva RPC podría quedar invocable por anon/authenticated si su migración olvidara `REVOKE/GRANT`, incluso con un cuerpo que no estuviera diseñado como API.
 - **Solución:** `20261216031734_backend_authority_safe_defaults_v1.sql` ejecuta `ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`. No toca tablas, secuencias, `service_role`, schema usage ni funciones existentes.
 - **Prueba:** fixture limpia PostgreSQL 17 crea una función antes y otra después, un RPC explícito anon-only, tabla y secuencia. Comprueba que la función preexistente y excepción anon-only no cambian, futuros RPC no son ejecutables por anon/authenticated y `service_role` conserva los defaults actuales. Contrato Node estático: 2 pruebas.
-- **Resultado:** corrección incluida; la ejecución del SQL real está asignada al job PostgreSQL 17.6 del PR. La migración no está aplicada a producción.
+- **Resultado:** corrección incluida; la fixture SQL pasó en el job PostgreSQL 17.6 del PR. La migración no está aplicada a producción.
 
 ### BACK-02 — `authorize-image-upload` no autorizaba cada propósito
 
 - **Severidad:** media.
 - **Causa raíz:** la función comprobaba la licencia/dispositivo/sesión y rate limit, pero ignoraba `actor_permissions` y `features` devueltos por el validador canónico antes de emitir un signed upload token.
 - **Evidencia:** comparación read-only de la fuente Edge desplegada v31 (coincidía con BASE) contra el endpoint en repositorio; contratos de producto, ecommerce y `ecommerce_admin_authorize_v2`; `storage.objects` no permite escritura directa a anon/authenticated. La URL firmada es bearer por hasta dos horas y permite usar el objeto exacto sin autenticación adicional.
-- **Impacto:** Staff podía conseguir un token para cargar imagen de producto/categoría/restaurante sin `products=true`, o logo/branding sin `settings=true` y `ecommerce=true`. Cualquier Admin podía obtener portada aunque `ecommerce_branding_customization` no fuese `advanced`, incluido Free. Esto permitía una carga pública huérfana; **no** se acreditó por ello escritura de producto, cambio de configuración del portal ni mutación financiera. La persistencia del portal ya conserva su gate propio.
+- **Impacto:** Staff podía conseguir un token para cargar imagen de producto/categoría/restaurante sin `products=true`, o un logo sin `settings_data` para el escritor de perfil ni `settings=true` + `ecommerce=true` para el escritor del portal. Cualquier Admin podía obtener portada aunque `ecommerce_branding_customization` no fuese `advanced`, incluido Free. Esto permitía una carga pública huérfana; **no** se acreditó por ello escritura de producto, cambio de configuración del portal ni mutación financiera. La persistencia del portal ya conserva su gate propio.
 - **Solución:** extraer `authorizationPolicy.mjs` reutilizable. Antes de `createSignedUploadUrl`, exige contexto actor/modo compatible; Staff requiere permisos booleanos estrictos por propósito; logo de perfil requiere `settings_data` (igual que `save_business_profile_secure`), logo de portal requiere `settings` y `ecommerce`, y portada también requiere feature efectiva exactamente `advanced`. La alternativa legacy que solo muestra la interfaz no sustituye el permiso que exige el escritor backend. `profile-image`/`misc` quedan Admin-only porque no hay permiso funcional definido ni callsite autorizado de Staff. Logo no requiere branding avanzado, de acuerdo con su uso general y Free. No se confía en campos enviados por cliente para actor/permisos.
 - **Prueba:** 8 pruebas Node cubren Admin, Staff autorizado/denegado, contrato de perfil y ecommerce, permisos omitidos o con tipo/string incorrecto, actor/modo incompatible, feature ausente/null/boolean/texto/basic, y rechazo antes de pedir URL firmada. Tests de servicio existentes de imagen/actor y contrato SHARED.TERMINAL.2 se ejecutaron también.
 - **Resultado:** corrección incluida. No se desplegó Edge Function.
@@ -133,22 +142,25 @@ La nueva migración es aditiva y solo afecta a objetos futuros. No necesita reve
 | Store `build:store:vercel` / auditoría de empaquetado | Aprobado; 12 archivos staged, 1,029,840 bytes; 3 funciones públicas con dependencias cerradas y sin violaciones. No desplegado. |
 | Presupuesto PWA (misma build y env sintético en BASE y candidato) | BASE = candidato: 38 recursos precache, 6,648,835 / 6,650,000 bytes, margen 1,165; 30 JS (límite 48), 5,722,697 bytes JS; chunk mayor 2,830,526 (<3 MiB). No se incrementó presupuesto. |
 | Lint de archivos JS/MJS cambiados y `git diff --check` | Aprobados. |
-| Fixture SQL PostgreSQL 17.6 | Pasó en el job PostgreSQL 17.6 de GitHub Actions del commit inicial del PR; comprobó ACL preexistentes, excepción anon explícita y defaults futuros para función/tabla/secuencia. |
+| Fixture SQL PostgreSQL 17.6 | Pasó en el job PostgreSQL 17.6 de GitHub Actions; comprobó ACL preexistentes, excepción anon explícita y defaults futuros para función/tabla/secuencia. |
 | `npm run test:ci` en candidato | 10,842 aprobadas, 30 fallidas y 52 omitidas en 906 archivos. Las 30 fallas están en suites preexistentes de caja local, órdenes, modales POS, recibo WhatsApp y `financial-drain`; otras 8 suites fallan por fixtures/entorno (incluido el guard de checkout sucio en el primer run). No es PASS. |
 | `npm run test:ci` en BASE con builds generados | 10,842 aprobadas, 30 fallidas y 52 omitidas en 906 archivos. Repitió las mismas 30 fallas de suites preexistentes; `publicDeploymentArchitecture` alcanzó el guard en un checkout limpio y se detuvo por falta de Vercel CLI. La comparación no revela una regresión funcional en la suite amplia. |
+| Suite completa repetida en GitHub Actions, BASE exacta | 2/2 repeticiones: cada una 10,842 aprobadas / 30 fallidas / 52 omitidas / 10,924 totales. |
+| Suite completa repetida en GitHub Actions, candidato `5c982a5b8e0b128e81112234f75ed5dcf9dbc3df` | 2/2 repeticiones con los mismos conteos: 10,842 / 30 / 52 / 10,924. |
+| Gate diferencial de fallos BASE/candidato | Aprobado: 0 regresiones nuevas o modificadas; 38 observaciones de fallo del candidato reproducidas exactamente en BASE, sin mejoras incidentales ni fallas intermitentes clasificadas. El conteo de 38 incluye observaciones a nivel de archivo y no equivale al conteo de pruebas fallidas de Vitest. |
 | Arquitectura pública de Store, prueba aislada | En BASE limpio y con builds listos, los tests de build y Git deployment pasan (18). `publicDeploymentArchitecture` requiere además Vercel CLI y acceso al proyecto; no hay CLI local y el test se bloquea antes de ejecutar acciones remotas. No se reporta como PASS. |
 | Vercel CLI, PostgreSQL/Docker locales | No instalados. La fixture PostgreSQL se ejecutó en CI; la prueba integral de packaging de preview no llegó a `vercel pull` ni a un deploy y queda condicionada a un entorno con CLI/autenticación Vercel. No se llamaron servicios productivos. |
-| `deno check` en CI, primer intento | Falló al no encontrar `npm:@supabase/realtime-js` porque Deno usó modo manual para `node_modules`; el job pasó PostgreSQL, Node y el guard SHARED.TERMINAL.2 antes de ese paso. Se cambió a `--node-modules-dir=none --no-lock`, se corrigió el tipo genérico de `writeAudit` y el mismo comando pasó localmente con Deno 2.9.9. Repetición de CI pendiente para el HEAD actualizado. |
+| `deno check` | El primer job no encontró `npm:@supabase/realtime-js` en modo manual. Se cambió a `--node-modules-dir=none --no-lock` y se precisó el tipo genérico de `writeAudit`; el comando pasó local con Deno 2.9.9 y en el workflow GitHub del commit `5c982a5b8e0b128e81112234f75ed5dcf9dbc3df`. |
 
-El build emitió avisos Rollup de imports dinámicos y Workbox de patrones sin coincidencia también vistos en BASE; no afectaron los gates de build/PWA. La fixture SQL no se declara aprobada hasta que GitHub Actions la ejecute realmente.
+El build emitió avisos Rollup de imports dinámicos y Workbox de patrones sin coincidencia también vistos en BASE; no afectaron los gates de build/PWA. El job `Device mode / ActorRuntime / tenant / auth / lint / builds` pasó y cubrió las regresiones de actor, tenant y recuperación indicadas en sus pasos.
 
 ## F. BASE, PR, estado y QA
 
 - **BASE efectiva:** `16305280997afed8d5f93b5b6e5aaf2b7d27aa6d`; árbol `e9e4b3b1c65f73b878cd37936da515ff5c5a7882`.
 - **`main` verificado al comenzar y antes de editar:** misma SHA que BASE; no estaba adelantado. PR #688 ya estaba incorporado. PRs abiertos inspeccionados eran ajenos a esta intervención.
 - **Rama:** `codex/arch-backend-authority-01`.
-- **HEAD, árbol y PR único:** commit inicial `0d7d61d8f59c1e1d9df85cc731a016f2720b50cc`, árbol `02d631d159916e0704d4373bd689613903a8787f`, PR #689. Se actualizarán tras el arreglo de Deno.
-- **Estado productivo de esta intervención:** migración no aplicada; Edge no desplegado; frontend no desplegado; PR no fusionado. Consultas productivas fueron read-only.
+- **Commit de implementación verificado por CI:** `5c982a5b8e0b128e81112234f75ed5dcf9dbc3df`, árbol `7f5dbb8558a8718f465d4ed3557f83a1d93e195b`. El commit final de este informe añade solo documentación y conserva el alcance del único PR [#689](https://github.com/fdxruli/Lanzo-POS/pull/689).
+- **Estado productivo de esta intervención:** migración no aplicada; Edge no desplegado; frontend de producción no desplegado; PR no fusionado. El preview automático del PR completó y no se abrió. Consultas productivas fueron read-only.
 - **Rollback/recuperación:** antes del merge, revertir commit/PR de candidato. Después de release, el default ACL no toca objetos existentes; para Edge, rollback de función debe reconocer que restaura una brecha de autorización. No usar reversión frontend como sustituto de rollback backend.
 
 ### QA diferencial propuesto tras release autorizado
@@ -167,4 +179,4 @@ Documentación oficial consultada: Supabase Securing your API, RLS, Database Fun
 
 Contratos Lanzo leídos y preservados: `ARCH-CAPABILITY-ISOLATION-01.md`, `ARCH-PRODUCT-DOMAIN-01.md`, `ARCH-POS-CASH-01.md`, ecommerce Product Share 01/02, FIN01/cloud sync v2, contratos de recuperación financiera, inventario/producto, farmacia F01/F02, shared terminal actor y migración/autoridad de actores.
 
-Herramientas verificadas: Supabase CLI `2.79.0` (`supabase migration new --help`), PostgreSQL `17.6`, Git `2.56.1`, GitHub CLI `2.46.0`, Node `24.22.3`, npm `11.19.1`, ESLint `9.39.3`, Vite `7.3.7`, Vitest `4.1.12`. No había Docker, Deno ni Vercel CLI instalados; el Edge se validará con `deno check` en CI. No se hizo deployment.
+Herramientas verificadas: Supabase CLI `2.79.0` (`supabase migration new --help`), PostgreSQL productivo `17.6`, Git `2.56.1`, GitHub CLI `2.46.0`, Node `24.22.3`, npm `11.19.1`, ESLint `9.39.3`, Vite `7.3.7`, Vitest `4.1.12` y Deno `2.9.9` descargado del release oficial. No hay PostgreSQL ni Docker local ni Vercel CLI. El Edge se validó con `deno check` en local y GitHub Actions. No se hizo deployment de producción.
