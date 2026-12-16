@@ -1,0 +1,77 @@
+name: Backend Authority Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'supabase/migrations/20261216031734_backend_authority_safe_defaults_v1.sql'
+      - 'supabase/tests/fixtures/backend-authority-default-privileges.sql'
+      - 'scripts/supabase/backend-authority-default-privileges.node-test.mjs'
+      - 'supabase/functions/authorize-image-upload/**'
+      - 'scripts/check-shared-terminal-device-actor-auth.mjs'
+      - '.github/workflows/backend-authority-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-authority-fixtures:
+    name: PostgreSQL defaults / image upload authority
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: lanzo_backend_authority
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d lanzo_backend_authority"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Set up PostgreSQL client
+        shell: bash
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y postgresql-client
+          fi
+          psql --version
+
+      - name: PostgreSQL default privilege regression
+        env:
+          PGPASSWORD: postgres
+        run: >-
+          psql --host 127.0.0.1 --username postgres --dbname lanzo_backend_authority
+          --set ON_ERROR_STOP=on
+          --file supabase/tests/fixtures/backend-authority-default-privileges.sql
+
+      - name: Image upload actor and purpose contracts
+        run: >-
+          node --test
+          supabase/functions/authorize-image-upload/authorizationPolicy.node-test.mjs
+          scripts/supabase/backend-authority-default-privileges.node-test.mjs
+      - name: Shared terminal actor authority contract
+        run: node scripts/check-shared-terminal-device-actor-auth.mjs
+
+      - name: Type-check image authorization Edge Function
+        run: deno check --node-modules-dir=none --no-lock supabase/functions/authorize-image-upload/index.ts

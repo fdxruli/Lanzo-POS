@@ -1,4 +1,5 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { authorizeImageUploadPurpose } from './authorizationPolicy.mjs';
 
 const BUCKET = 'images';
 const PUBLIC_PREFIX = 'public_uploads';
@@ -102,7 +103,7 @@ async function sha256Hex(value: string | null | undefined) {
 }
 
 async function writeAudit(
-  supabase: ReturnType<typeof createClient>,
+  supabase: ReturnType<typeof createClient<any>>,
   request: UploadRequest,
   payload: { status: string; code?: string; objectPath?: string; metadata?: Record<string, unknown> }
 ) {
@@ -259,6 +260,23 @@ Deno.serve(async (req: Request) => {
       status: 'rejected',
       code: 'STORAGE_UPLOAD_NOT_ALLOWED',
       metadata: { reason: 'ACTOR_CONTEXT_INVALID' }
+    });
+    return fail('STORAGE_UPLOAD_NOT_ALLOWED', 403);
+  }
+
+  const uploadAuthorization = authorizeImageUploadPurpose({
+    actorType,
+    deviceMode,
+    actorPermissions: actorContext.actor_permissions,
+    effectiveFeatures: actorContext.features,
+    purpose: validation.purpose
+  });
+
+  if (!uploadAuthorization.allowed) {
+    await writeAudit(supabase, body, {
+      status: 'rejected',
+      code: 'STORAGE_UPLOAD_NOT_ALLOWED',
+      metadata: { reason: uploadAuthorization.reason }
     });
     return fail('STORAGE_UPLOAD_NOT_ALLOWED', 403);
   }
