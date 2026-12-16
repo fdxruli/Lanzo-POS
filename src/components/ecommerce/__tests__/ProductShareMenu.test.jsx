@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ProductShareMenu from '../ProductShareMenu';
@@ -64,6 +64,7 @@ describe('ProductShareMenu', () => {
     expect(whatsapp.href).not.toContain('rv=');
     expect(whatsapp.href).not.toContain(PRODUCT_ID);
 
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir…' }));
     fireEvent.click(screen.getByRole('button', { name: 'Copiar enlace corto' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(PRODUCT_URL));
     expect(container.querySelector('details')).not.toHaveAttribute('open');
@@ -119,6 +120,105 @@ describe('ProductShareMenu', () => {
     }));
     expect(share.mock.calls[0][0].files[0].type).toBe('image/png');
     expect(downloadedFiles).toHaveLength(0);
+  });
+
+  it('folds and expands the prepared card without another request or native share', async () => {
+    const share = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(PNG_BYTES, {
+      status: 200, headers: { 'content-type': 'image/png' },
+    })));
+    const { container } = render(<ProductShareMenu product={product} slug="mi-negocio" enabled />);
+    fireEvent.click(container.querySelector('summary'));
+    const actions = screen.getByRole('group', { name: 'Compartir Taza de barro' });
+    expect([...actions.children].filter((element) => !element.hidden)).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: 'Copiar enlace corto' })).not.toBeInTheDocument();
+    const status = screen.getByRole('button', { name: 'Compartir en Estado' });
+    fireEvent.click(status);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Compartir tarjeta' })).toBeEnabled());
+    expect(status).toHaveAttribute('aria-expanded', 'true');
+    const file = share.mock.calls[0][0].files[0];
+    fireEvent.click(status);
+    expect(status).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Compartir tarjeta' })).not.toBeInTheDocument();
+    fireEvent.click(status);
+    expect(status).toHaveAttribute('aria-expanded', 'true');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(share).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir tarjeta' }));
+    await waitFor(() => expect(share).toHaveBeenCalledTimes(2));
+    expect(share.mock.calls[1][0].files[0]).toBe(file);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers copying after a native share failure but not after cancellation', async () => {
+    const share = vi.fn().mockRejectedValueOnce(Object.assign(new Error(), { name: 'AbortError' }))
+      .mockRejectedValueOnce(new TypeError('unsupported'));
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    const { container } = render(<ProductShareMenu product={product} slug="mi-negocio" enabled />);
+    fireEvent.click(container.querySelector('summary'));
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir…' }));
+    await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('button', { name: 'Copiar enlace corto' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir…' }));
+    await screen.findByRole('button', { name: 'Copiar enlace corto' });
+    expect(screen.getByRole('button', { name: 'Copiar mensaje promocional' })).toBeInTheDocument();
+  });
+
+  it('discards a pending card after an identity change', async () => {
+    let resolveFetch;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { resolveFetch = resolve; })));
+    const share = vi.fn();
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
+    const { container, rerender } = render(<ProductShareMenu product={product} slug="mi-negocio" enabled />);
+    fireEvent.click(container.querySelector('summary'));
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
+    rerender(<ProductShareMenu product={{ ...product, shareRevision: '1123456789abcdef01234567' }} slug="mi-negocio" enabled />);
+    await act(async () => {
+      resolveFetch(new Response(PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } }));
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(container.querySelector('summary'));
+    expect(screen.getByRole('button', { name: 'Compartir en Estado' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Descargar tarjeta PNG' })).not.toBeInTheDocument();
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('invalidates a prepared card when the revision changes', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(PNG_BYTES, {
+      status: 200, headers: { 'content-type': 'image/png' },
+    })));
+    const { container, rerender } = render(<ProductShareMenu product={product} slug="mi-negocio" enabled />);
+    fireEvent.click(container.querySelector('summary'));
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
+    await screen.findByRole('button', { name: 'Descargar tarjeta PNG' });
+    rerender(<ProductShareMenu product={{ ...product, shareRevision: '1123456789abcdef01234567' }} slug="mi-negocio" enabled />);
+    fireEvent.click(container.querySelector('summary'));
+    expect(screen.queryByRole('button', { name: 'Descargar tarjeta PNG' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
+    await screen.findByRole('button', { name: 'Descargar tarjeta PNG' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toContain('rv=1123456789abcdef01234567');
+  });
+
+  it('does not open the share sheet if the menu was closed during preparation', async () => {
+    let resolveFetch;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { resolveFetch = resolve; })));
+    const share = vi.fn();
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
+    const { container } = render(<ProductShareMenu product={product} slug="mi-negocio" enabled />);
+    const trigger = container.querySelector('summary');
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir en Estado' }));
+    fireEvent.keyDown(trigger, { key: 'Escape' });
+    resolveFetch(new Response(PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } }));
+    await waitFor(() => expect(container.querySelector('button[aria-expanded="true"]')).toBeEnabled());
+    expect(share).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    expect(screen.getByRole('button', { name: 'Compartir tarjeta' })).toBeInTheDocument();
   });
 
   it('keeps download, regenerate, and link as voluntary fallbacks when file sharing is unavailable', async () => {
@@ -329,9 +429,9 @@ describe('ProductShareMenu', () => {
     expect(menu).not.toHaveAttribute('open');
     fireEvent.click(trigger);
     expect(menu).toHaveAttribute('open');
-    const copy = screen.getByRole('button', { name: 'Copiar enlace corto' });
-    expect(menu).toContainElement(copy);
-    fireEvent.keyDown(copy, { key: 'Escape' });
+    const shareButton = screen.getByRole('button', { name: 'Compartir…' });
+    expect(menu).toContainElement(shareButton);
+    fireEvent.keyDown(shareButton, { key: 'Escape' });
     expect(menu).not.toHaveAttribute('open');
     expect(trigger).toHaveFocus();
   });
