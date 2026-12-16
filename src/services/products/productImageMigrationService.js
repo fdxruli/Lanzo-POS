@@ -254,18 +254,6 @@ export const migrateLegacyProductImages = async ({
       if (saveResult?.success === false) {
         throw new Error(saveResult?.message || 'No se pudo persistir la URL pública del producto.');
       }
-      if (saveResult?.pending === true
-          && typeof prepared.uploadedImage?.retainForPendingSave === 'function') {
-        try {
-          await prepared.uploadedImage.retainForPendingSave();
-        } catch (error) {
-          summary.failed += 1;
-          summary.failures.push({
-            productName: asText(product?.name) || asText(product?.id) || 'Producto',
-            code: error?.code || 'IMAGE_RETENTION_NOT_CONFIRMED'
-          });
-        }
-      }
       summary.migrated += 1;
     } catch (error) {
       summary.failed += 1;

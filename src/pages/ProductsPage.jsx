@@ -1043,17 +1043,6 @@ export default function ProductsPage() {
                 return presentUnknownSaveResult(resultCode || 'PRODUCT_SAVE_RESULT_INVALID');
             }
 
-            if (result?.success && result.pending === true
-                && typeof imagePreparation.uploadedImage?.retainForPendingSave === 'function') {
-                try {
-                    await imagePreparation.uploadedImage.retainForPendingSave();
-                } catch (retentionError) {
-                    const code = getProductSaveErrorCode(retentionError, 'IMAGE_RETENTION_NOT_CONFIRMED');
-                    Logger.warn('[Products] No se confirmó la retención temporal de la imagen.', { code });
-                    result = { ...result, imageRetentionWarning: true };
-                }
-            }
-
             if (result?.partial) {
                 handleActionableError(result);
                 Logger.warn('[Products] Guardado de producto parcialmente aplicado.', {

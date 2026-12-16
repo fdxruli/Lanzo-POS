@@ -198,8 +198,6 @@ export async function uploadImageFile({
   if (!deviceFingerprint || !securityToken || !actorSessionToken) {
     throw buildUploadError('SECURE_CONTEXT_REQUIRED');
   }
-  const lifecycleContext = { deviceFingerprint, securityToken, actorSessionToken };
-
   const prepared = await prepareUploadFile(file, normalizedPurpose, imageOptimizer);
   const uploadFile = prepared.file;
   const uploadValidation = prepared.validation;
@@ -292,16 +290,11 @@ export async function uploadImageFile({
     purpose: normalizedPurpose,
     optimized: uploadFile !== file,
     originalSizeBytes: file.size,
-    uploadedSizeBytes: uploadFile.size,
-    // Keeps the exact actor/device proof used for authorization in a closure;
-    // no token is returned to or stored by the product domain.
-    retainForPendingSave: () => invokeLifecycleAction({
-      licenseKey, action: 'retain', objectPath: authorization.path, securityContext: lifecycleContext
-    })
+    uploadedSizeBytes: uploadFile.size
   };
 }
 
-async function invokeLifecycleAction({ licenseKey, action, objectPath, objectPaths, securityContext = null }) {
+async function invokeLifecycleAction({ licenseKey, securityContext = null }) {
   const online = await checkInternetConnection();
   if (!online) throw buildUploadError('ONLINE_REQUIRED');
   if (!licenseKey || !supabaseClient) throw buildUploadError('SECURE_CONTEXT_REQUIRED');
@@ -319,9 +312,7 @@ async function invokeLifecycleAction({ licenseKey, action, objectPath, objectPat
       device_fingerprint: deviceFingerprint,
       security_token: securityToken,
       staff_session_token: actorSessionToken,
-      action,
-      ...(objectPath ? { object_path: objectPath } : {}),
-      ...(Array.isArray(objectPaths) ? { object_paths: objectPaths } : {})
+      action: 'reconcile'
     }
   });
   if (error) {
@@ -332,18 +323,8 @@ async function invokeLifecycleAction({ licenseKey, action, objectPath, objectPat
   return data;
 }
 
-export async function retainImageUpload({ licenseKey, path, securityContext = null }) {
-  if (!path) throw buildUploadError('INVALID_IMAGE_PATH');
-  return invokeLifecycleAction({ licenseKey, action: 'retain', objectPath: path, securityContext });
-}
-
-export async function protectPendingProductImageUploads({ licenseKey, paths, securityContext = null }) {
-  if (!Array.isArray(paths) || paths.length > 100) throw buildUploadError('INVALID_IMAGE_PATH');
-  return invokeLifecycleAction({ licenseKey, action: 'protect', objectPaths: paths, securityContext });
-}
-
 export async function reconcileStaleImageUploads({ licenseKey, securityContext = null }) {
-  return invokeLifecycleAction({ licenseKey, action: 'reconcile', securityContext });
+  return invokeLifecycleAction({ licenseKey, securityContext });
 }
 
 export async function uploadBusinessLogo(file, licenseKey) {

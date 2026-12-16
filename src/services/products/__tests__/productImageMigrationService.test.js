@@ -46,7 +46,7 @@ describe('prepareProductImageForCloud', () => {
     expect(uploadImage).not.toHaveBeenCalled();
   });
 
-  it('protects an uploaded image while its product waits in the local Cloud outbox', async () => {
+  it('does not issue a redundant retention request after a pending Cloud save', async () => {
     const retainForPendingSave = vi.fn().mockResolvedValue({ retained: true });
     const uploadImage = vi.fn().mockResolvedValue({
       publicUrl: 'https://cdn.example.test/pending.webp', retainForPendingSave
@@ -60,7 +60,7 @@ describe('prepareProductImageForCloud', () => {
     });
 
     expect(summary).toMatchObject({ attempted: 1, migrated: 1, failed: 0 });
-    expect(retainForPendingSave).toHaveBeenCalledOnce();
+    expect(retainForPendingSave).not.toHaveBeenCalled();
   });
 
   it('does not retain an upload when product persistence failed', async () => {
