@@ -12,7 +12,7 @@ La revisión confirmó tres causas:
 
 La solución introduce el estado delete_uncertain, backoff, reintentos que no reabren referencias, tokens de reclamación con generación monotónica, leases por objeto y por worker global, una Edge Function de mantenimiento autenticada y un programador pg_cron/pg_net preparado pero deshabilitado. Solo los nuevos uploads de logo y portada con propiedad inequívoca pueden ser reconciliados; imágenes de producto y objetos históricos quedan fuera.
 
-**Dictamen:** R1 está preparado para revisión final cuando todos los checks de este candidato estén completos. No se aplicó la migración, no se configuraron secretos de mantenimiento, no se activó un cron, no se desplegó código y no se borraron objetos productivos.
+**Dictamen:** R1 está preparado para auditoría final. Los checks de GitHub Actions y el Preview automático del PR terminaron PASS; la comparación diferencial reportó cero regresiones nuevas o modificadas. La suite repetida conserva 30 fallos reproducibles en BASE y candidato, que no se declaran verdes. No se aplicó la migración, no se configuraron secretos de mantenimiento, no se activó un cron, no se desplegó código a producción y no se borraron objetos productivos. El Preview no se abrió ni se probó contra el backend productivo.
 
 ## B. Matriz de hallazgos
 
@@ -125,6 +125,7 @@ Esta intervención no configuró secretos ni ejecutó private.activate_storage_i
 | Build admin/PWA | npm run build. | PASS. Avisos existentes de Rollup, tamaño de chunks y patrones glob de precache sin coincidencia; auditoría postbuild verificó los recursos. |
 | Build Store | npm run build:store. | PASS. |
 | Staging Store Vercel | npm run build:store:vercel. | PASS; 11 artefactos públicos validados, referencias locales/templates sincronizados, cero violaciones. El script solo construye y copia artefactos localmente, no invoca Vercel CLI ni despliega. |
+| Preview de PR | Check automático Vercel. | PASS; Preview no promocionado a producción, no abierto ni usado para pruebas contra el backend. |
 | HTTP productiva | Ninguna. | No se enviaron requests autenticados de prueba ni se generaron credenciales o archivos. |
 | Producción Storage | Ninguna escritura o eliminación. | Solo evidencia de lectura heredada del R0; no se atribuyen ni borran los dos objetos de branding inciertos. |
 
@@ -136,13 +137,29 @@ El fixture PostgreSQL cubre referencias persistidas/históricas, aislamiento de 
 
 ### Evidencia heredada y diferencial
 
-Los checks satisfactorios del PR #690 en el HEAD R0 no sustituyen los checks R1. Tras publicar el nuevo HEAD, los workflows de BASE/candidato deben completar otra vez para fijar cero fallos nuevos o modificados. La suite histórica tenía 30 fallos previos y 52 omitidas; el resultado de comparación más reciente se documentará aquí y en los checks del PR, sin ocultar fallos globales ni atribuirlos a esta corrección. No se afirmará que toda la suite queda verde si persisten fallos de BASE.
+La evidencia siguiente corresponde al HEAD de código R1 `65aa3b334f91b93234e6ff68543612432ac2cbfb`, sobre BASE `9fb095bb916526f326a82e28f97b1d21fa8c65ee`. El único cambio posterior pendiente de commit es este complemento documental; no cambia código ni resultados ejecutables.
+
+| Gate GitHub Actions | Resultado | Evidencia |
+|---|---|---|
+| Shared Terminal BASE repetida | PASS como job observacional; las dos ejecuciones de Vitest terminan con exit 1 por fallos preexistentes. | [log del job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878670/job/153627426112) |
+| Shared Terminal candidato repetido | PASS como job observacional; las dos ejecuciones terminan con exit 1 por las mismas fallas. | [log del job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878670/job/153627321249) |
+| Diferencial repetido BASE/candidato | PASS; 0 regresiones nuevas o modificadas. | [log del gate](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878670/job/153641713258) |
+| Comparación global PR127 | PASS; 45 firmas exactas compartidas, 0 candidatas exclusivas, 0 targets exclusivos estables, 0 cambios semánticos y 0 fallos nuevos. | [log del comparador](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878580/job/153627320841) |
+| Autoridad de upload/PostgreSQL defaults | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878630/job/153627320213) |
+| Pruebas focalizadas, RBAC, lint y build | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878566/job/153627319579) |
+| Offline browser, integración local y fixture PostgreSQL | PASS. | [run](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878650) |
+| Device/Actor/tenant/auth y builds | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878670/job/153627426069) |
+| Preview Vercel automático | PASS; no promovido. | [deploy check](https://vercel.com/fdxrulis-projects/lanzo-pos/xZKzgvySYaRBAVd9SfWnMgfGqDG8) |
+
+Conteos crudos de la suite repetida: BASE, en ambas repeticiones, 10.842 aprobadas / 30 fallidas / 52 omitidas / 10.924 totales; candidato, en ambas repeticiones, 10.858 aprobadas / 30 fallidas / 52 omitidas / 10.940 totales. Los fallos repetidos del candidato también aparecen en BASE. El gate diferencial no identificó fallos nuevos o modificados; no se ocultan los 30 fallos ni se afirma que la suite completa quedó verde. El comparador global reportó 45 firmas compartidas y ninguna exclusiva del candidato. El PR #690 tiene checks requeridos en PASS sobre el commit de código R1.
+
+El `npm run lint` local sobre todo `src` terminó con 164 errores y 159 warnings; el ESLint focal de todos los archivos frontend modificados pasó, igual que los gates de lint de Actions. No se declara verde el lint completo local ni se presenta ese resultado como diferencial de BASE.
 
 ## F. Migraciones y release
 
 La migración 20261216133500_arch_backend_authority_02_image_lifecycle.sql es aditiva. Crea ledger con RLS FORCE, triggers de referencia, RPCs con grants explícitos, estado de fencing, backoff, leases, control y telemetry privados, y configuración dormant. No reejecuta BACK-01 ni modifica ACL preexistentes. Los grants de servicio son explícitos. Ningún objeto productivo se elimina al aplicar la migración.
 
-La migración todavía no está aplicada ni registrada en producción. A la inspección heredada, PostgreSQL productivo era 17.6, pg_cron estaba disponible, pg_net existía en catálogo pero no estaba instalado, Vault no contenía secretos y no había job de reconciliación de imágenes. No se crearon proyecto Supabase, costo, branch ni servicio externo. Los dos objetos de branding no atribuidos permanecen intactos.
+La migración todavía no está aplicada ni registrada en producción. La consulta R1 estrictamente de solo lectura confirmó: PostgreSQL 17.6; la lista de migraciones incluye BACK-01 versión 20261216070239 y no incluye el lifecycle; no existen la tabla ni el control de reconciliación; pg_cron está instalado; pg_net 0.19.5 está disponible pero no instalado; cero cron jobs con el nombre del reconciliador; y cero registros Vault entre los cuatro nombres de secretos requeridos. La consulta contó esos nombres sin leer ningún valor. No se crearon proyecto Supabase, costo, branch ni servicio externo. Los dos objetos de branding no atribuidos permanecen intactos.
 
 Orden de release:
 
@@ -193,6 +210,6 @@ No se ejecuta QA destructivo en producción en este PR. La prueba PostgreSQL y l
 - PostgreSQL 17: [SELECT y SKIP LOCKED](https://www.postgresql.org/docs/17/sql-select.html).
 - Deno: [servidor HTTP](https://docs.deno.com/runtime/fundamentals/http_server/).
 - React: [inputs](https://react.dev/reference/react-dom/components/input).
-- Vercel: [promover una Preview](https://vercel.com/docs/deployments/promote-preview-to-production); no se promovió ni desplegó.
+- Vercel: [promover una Preview](https://vercel.com/docs/deployments/promote-preview-to-production); el check automático del Preview pasó, no se abrió y no se promovió a producción.
 
 Herramientas usadas: Git/GitHub, GitHub Actions, Supabase MCP de lectura, Node, Vitest, Deno, ESLint, Vite, Docker y PostgreSQL 17.6. El fixture de cron usa Vault y pg_net sintéticos locales; no contiene credenciales reales.
