@@ -132,8 +132,8 @@ El handler de autorización usa dependencias inyectadas pero la misma función y
 | `npm run build` | PASS; build administrativo/PWA. Mantuvo advertencias de Rollup del repositorio/de dependencias sobre anotaciones `@__PURE__` y módulos que mezclan importación dinámica/estática. |
 | `npm run build:store` | PASS. |
 | `npm run build:store:vercel` | PASS; staging verificado, sin desplegar. |
-| Fixture SQL completo | PASS en PGlite local. El mismo fixture se configuró contra PostgreSQL `17.6` en CI; esa ejecución aún no existe hasta abrir el PR. |
-| `git diff --check` | PASS antes de los cambios finales de documentación; repetir antes del commit. |
+| Fixture SQL completo | PASS en PGlite local. GitHub Actions ejecuta el mismo fixture contra PostgreSQL `17.6`; el resultado vigente se publica en los [checks del PR #690](https://github.com/fdxruli/Lanzo-POS/pull/690/checks). |
+| `git diff --check` | PASS tras los cambios de código y documentación, antes del commit. |
 | Suite completa `npm run test:ci -- --reporter=dot` | En la ejecución local previa a las pruebas finales de redacción de logs y cancelación durante compresión: 10.852 PASS, 30 FAIL, 52 SKIP; 10.934 pruebas, 16 archivos fallidos, 887 aprobados y 4 omitidos. No se ocultaron ni saltaron fallos. La ejecución final del candidato queda en el gate repetido de Actions. |
 
 ### Comparación y fallos históricos
@@ -141,6 +141,19 @@ El handler de autorización usa dependencias inyectadas pero la misma función y
 El PR #689 reportó para su base/candidato 10.924 pruebas, con 10.842 aprobadas, 30 fallidas históricas y 52 omitidas; su gate diferencial informó cero regresiones. Ese resultado se mantiene como contexto histórico solamente.
 
 En una ejecución preliminar local de BASE sin artefactos de build se observaron 10.824 aprobadas, 36 fallidas y 64 omitidas. No es comparable a la ejecución histórica preparada. La suite completa local del candidato obtuvo 10.852 aprobadas, 30 fallidas y 52 omitidas antes de los dos últimos tests focales; las diferencias de runner/artefactos impiden atribuir la reducción como una corrección. El workflow `Shared Terminal Device Actor Auth Validation` ejecuta BASE y candidato con la misma preparación, dos veces cada uno y aplica el gate diferencial. Consultar el [estado actualizado de los checks](https://github.com/fdxruli/Lanzo-POS/pull/690/checks); no se afirma cero regresiones sin un gate diferencial verde.
+
+### Gate repetido exacto en GitHub Actions
+
+La ejecución [Shared Terminal Device Actor Auth Validation](https://github.com/fdxruli/Lanzo-POS/actions/runs/49816984715) fijó BASE=`9fb095bb916526f326a82e28f97b1d21fa8c65ee` y candidato=`fb08c192c3bdea19cb1f2d67f0994b89744cc295`. Cada suite completa se ejecutó dos veces con la misma preparación:
+
+| Repeticiones | Aprobadas | Fallidas | Omitidas | Total | Resultado |
+|---|---:|---:|---:|---:|---|
+| BASE (ambas) | 10.842 | 30 | 52 | 10.924 | El comando de suite devuelve exit code 1 por los fallos preexistentes. |
+| Candidato (ambas) | 10.859 | 30 | 52 | 10.941 | El comando de suite devuelve exit code 1 por los mismos fallos; incorpora 17 pruebas aprobadas adicionales. |
+
+El [gate diferencial repetido](https://github.com/fdxruli/Lanzo-POS/actions/runs/49816984715/job/153502104332) terminó PASS: **0 fallos nuevos o modificados**, 38 huellas estables de fallos candidatos ya presentes en BASE, 0 fallos preexistentes inestables y 0 observaciones incidentales de BASE. La ejecución bruta de la suite no está verde: sus 30 fallos permanecen y no se ocultan. Un fallo representativo, `scripts/oss/release-boundary.test.mjs` (incluida la resolución de globs de precache), aparece en ambas bases y es ajeno a este cambio; la matriz completa está en el artefacto diferencial del job.
+
+Los gates de dominio también finalizaron PASS en este HEAD: [Backend Authority Validation](https://github.com/fdxruli/Lanzo-POS/actions/runs/49816984702), [FREE Local Product Authority Validation](https://github.com/fdxruli/Lanzo-POS/actions/runs/49816984709), [Financial Checkout Recovery Acceptance](https://github.com/fdxruli/Lanzo-POS/actions/runs/49816984857) (incluye PostgreSQL), [PR127 Global Comparison](https://github.com/fdxruli/Lanzo-POS/actions/runs/49816984735), builds Store/Vercel y aceptación offline Local.
 
 ## F. Migración y release
 
