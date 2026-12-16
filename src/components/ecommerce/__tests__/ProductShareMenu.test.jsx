@@ -99,6 +99,25 @@ describe('ProductShareMenu', () => {
     expect(success).toHaveBeenCalledWith('Mensaje promocional copiado.');
   });
 
+  it('uses the Store voice consistently for chat, native share and copy', async () => {
+    const share = vi.fn().mockResolvedValue(undefined);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const success = vi.spyOn(toast, 'success');
+    const { container } = render(<ProductShareMenu product={product} slug="mi-negocio" context="store" enabled />);
+    fireEvent.click(container.querySelector('summary'));
+    const message = `🛍️ *Taza de barro | $100.00*\n\nMira este producto, podría interesarte.\n\n${PRODUCT_URL}`;
+    expect(new URL(screen.getByRole('link', { name: 'WhatsApp · Chat' }).href).searchParams.get('text')).toBe(message);
+    fireEvent.click(screen.getByRole('button', { name: 'Compartir…' }));
+    await waitFor(() => expect(share).toHaveBeenCalledWith({ text: message.replaceAll('*', '') }));
+    fireEvent.click(container.querySelector('summary'));
+    fireEvent.click(screen.getByRole('button', { name: 'Opciones para compartir' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copiar mensaje' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(message));
+    expect(success).toHaveBeenCalledWith('Mensaje copiado.');
+  });
+
   it('uses plain text with one URL in the native share sheet', async () => {
     const share = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'share', { configurable: true, value: share });
@@ -518,6 +537,26 @@ describe('promotional message', () => {
     expect(buildProductPromotionalMessage(soldOut, PRODUCT_URL)).toContain('consulta su disponibilidad');
     expect(buildProductPromotionalMessage({ ...soldOut, stock: { mode: 'hidden', status: 'out_of_stock' } }, PRODUCT_URL)).not.toContain('consulta su disponibilidad');
     expect(buildProductPromotionalMessage({ ...soldOut, stock: undefined, stockMode: 'status', stockSnapshot: 0 }, PRODUCT_URL)).not.toContain('consulta su disponibilidad');
+  });
+
+  it.each([
+    ['admin', {}, 'Conoce este producto y descubre más en nuestra tienda en línea.'],
+    ['store', {}, 'Mira este producto, podría interesarte.'],
+    ['admin', { hasVariants: true }, 'Descubre las opciones disponibles en nuestra tienda en línea.'],
+    ['store', { hasVariants: true }, 'Mira este producto y las opciones disponibles.'],
+    ['admin', { hasVariants: true, stock: { mode: 'status', status: 'out_of_stock' } }, 'Conoce este producto y consulta su disponibilidad en nuestra tienda en línea.'],
+    ['store', { hasVariants: true, stock: { mode: 'status', status: 'out_of_stock' } }, 'Mira este producto, podría interesarte. Consulta su disponibilidad.'],
+  ])('selects %s copy for public product state %#', (context, state, description) => {
+    const message = buildProductPromotionalMessage({ name: '  Crema *QA*  ', price: 120, ...state }, PRODUCT_URL, { context, whatsapp: false });
+    expect(message).toBe(`🛍️ Crema QA${state.hasVariants ? '' : ' | $120.00'}\n\n${description}\n\n${PRODUCT_URL}`);
+    expect(message.split(PRODUCT_URL)).toHaveLength(2);
+  });
+
+  it('does not reveal hidden stock in the Store voice', () => {
+    const message = buildProductPromotionalMessage({ name: 'Taza', stock: { mode: 'hidden', status: 'out_of_stock' } }, PRODUCT_URL, { context: 'store' });
+    expect(message).toContain('Mira este producto, podría interesarte.');
+    expect(message).not.toContain('disponibilidad');
+    expect(message).not.toContain('nuestra tienda en línea');
   });
 
   it('normalizes formatting controls while preserving long Unicode names', () => {

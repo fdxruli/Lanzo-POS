@@ -201,7 +201,7 @@ function PublicProductDetailModal({
 
         <footer className="public-product-detail__footer">
           {canShareProducts ? (
-            <ProductShareMenu product={product} slug={slug} storeName={storeName} enabled />
+            <ProductShareMenu context="store" product={product} slug={slug} storeName={storeName} enabled />
           ) : null}
           <div className="public-product-detail__quantity">
             <label htmlFor="public-product-detail-quantity">Cantidad</label>

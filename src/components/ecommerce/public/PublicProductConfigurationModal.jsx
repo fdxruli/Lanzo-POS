@@ -605,7 +605,7 @@ function PublicProductConfigurationModal({
 
         <footer className="public-product-config__footer">
           {canShareProducts ? (
-            <ProductShareMenu product={product} slug={slug} storeName={storeName} enabled />
+            <ProductShareMenu context="store" product={product} slug={slug} storeName={storeName} enabled />
           ) : null}
           <div>
             <span>

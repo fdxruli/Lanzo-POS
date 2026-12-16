@@ -37,6 +37,15 @@ describe('PublicProductDetailModal', () => {
     document.documentElement.style.overflow = '';
   });
 
+  it('shares from the public surface in the Store voice', () => {
+    renderDetail({ product: { ...product, shareCode: 'Ab12Cd34Ef56Gh', shareRevision: '0123456789abcdef01234567' }, slug: 'tienda', canShareProducts: true });
+    const link = document.querySelector('.product-share-menu a[href^="https://wa.me/"]');
+    expect(link).not.toBeNull();
+    const message = new URL(link.href).searchParams.get('text');
+    expect(message).toContain('Mira este producto');
+    expect(message).not.toContain('nuestra tienda en línea');
+  });
+
   it('shows the full available product information and submits an explicit quantity', () => {
     const onAdd = vi.fn(() => true);
     renderDetail({ onAdd });

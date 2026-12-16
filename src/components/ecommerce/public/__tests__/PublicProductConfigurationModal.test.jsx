@@ -59,6 +59,16 @@ describe('PublicProductConfigurationModal', () => {
   });
   afterEach(cleanup);
 
+  it('shares from the public surface in the Store voice', async () => {
+    render(<PublicProductConfigurationModal {...props} product={{ ...props.product, shareCode: 'Ab12Cd34Ef56Gh', shareRevision: '0123456789abcdef01234567' }} canShareProducts />);
+    await screen.findByRole('button', { name: 'Negro' });
+    const link = document.querySelector('.product-share-menu a[href^="https://wa.me/"]');
+    expect(link).not.toBeNull();
+    const message = new URL(link.href).searchParams.get('text');
+    expect(message).toContain('Mira este producto');
+    expect(message).not.toContain('nuestra tienda en línea');
+  });
+
   it('loads once, requires a concrete variant and required option, then adds a configured line', async () => {
     const user = userEvent.setup();
     render(<PublicProductConfigurationModal {...props} />);

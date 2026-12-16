@@ -844,6 +844,7 @@ export default function EcommerceProductPublishModal({
               && editingProduct?.sharingAvailable === true ? (
                 <div className="ecom-catalog-editor-share">
                   <ProductShareMenu
+                    context="admin"
                     product={editingProduct}
                     slug={portalSlug}
                     storeName={storeName}

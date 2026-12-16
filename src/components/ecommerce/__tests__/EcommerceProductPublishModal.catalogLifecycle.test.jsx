@@ -76,6 +76,14 @@ afterEach(() => {
 });
 
 describe('EcommerceProductPublishModal catalog lifecycle', () => {
+  it('shares an approved published product in the Admin voice', () => {
+    const editingProduct = { ...productOne, isPublished: true, sharingAvailable: true, shareCode: 'Ab12Cd34Ef56Gh', shareRevision: '0123456789abcdef01234567' };
+    render(<EcommerceProductPublishModal {...baseProps({ editingProduct })} canShareProducts portalSlug="tienda" />);
+    const chat = document.querySelector('.product-share-menu a[href^="https://wa.me/"]');
+    expect(chat).not.toBeNull();
+    expect(new URL(chat.href).searchParams.get('text')).toContain('nuestra tienda en línea');
+  });
+
   it('does not issue the redundant initial search or repeat it on parent rerenders', async () => {
     const onSearchLocalProducts = vi.fn().mockResolvedValue(true);
     const initialProps = baseProps({ onSearchLocalProducts });
