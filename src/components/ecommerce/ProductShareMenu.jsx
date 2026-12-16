@@ -39,6 +39,7 @@ function ProductShareMenuContent({
   slug,
   storeName = '',
   enabled = false,
+  context = 'admin',
   label = 'Compartir'
 }) {
   const menuRef = useRef(null);
@@ -87,7 +88,7 @@ function ProductShareMenuContent({
   }
 
   const title = String(product?.name || product?.publicName || 'Producto').trim();
-  const promotionalMessage = buildProductPromotionalMessage(product, productUrl);
+  const promotionalMessage = buildProductPromotionalMessage(product, productUrl, { context });
   const whatsappUrl = productUrl
     ? `https://wa.me/?text=${encodeURIComponent(promotionalMessage)}`
     : '';
@@ -124,7 +125,7 @@ function ProductShareMenuContent({
       return;
     }
     try {
-      await globalThis.navigator.share({ text: buildProductPromotionalMessage(product, productUrl, { whatsapp: false }) });
+      await globalThis.navigator.share({ text: buildProductPromotionalMessage(product, productUrl, { whatsapp: false, context }) });
       closeMenu();
     } catch (error) {
       if (error?.name !== 'AbortError') setCopyExpanded(true);
@@ -134,7 +135,7 @@ function ProductShareMenuContent({
   const copyMessage = async () => {
     closeMenu();
     const copied = await copyTextWithFallback(promotionalMessage);
-    if (copied) toast.success('Mensaje promocional copiado.');
+    if (copied) toast.success(context === 'store' ? 'Mensaje copiado.' : 'Mensaje promocional copiado.');
     else toast.error('No se pudo copiar el mensaje en este dispositivo.');
   };
 
@@ -335,7 +336,7 @@ function ProductShareMenuContent({
               <Copy size={15} aria-hidden="true" /> <span>Copiar enlace corto</span>
             </button>
             <button type="button" onClick={() => { void copyMessage(); }}>
-              <FileText size={15} aria-hidden="true" /> <span>Copiar mensaje promocional</span>
+              <FileText size={15} aria-hidden="true" /> <span>{context === 'store' ? 'Copiar mensaje' : 'Copiar mensaje promocional'}</span>
             </button>
           </div>
           <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" onClick={closeMenu}>

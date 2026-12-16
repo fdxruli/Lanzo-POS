@@ -21,7 +21,7 @@ export function buildPublicSharedProductUrl(slug, productName, shareCode) {
 
 export { parsePublicProductShareAlias, slugifyPublicProductName };
 
-export function buildProductPromotionalMessage(product, url, { whatsapp = true } = {}) {
+export function buildProductPromotionalMessage(product, url, { whatsapp = true, context = 'admin' } = {}) {
   const name = String(product?.publicName || product?.name || 'Producto')
     .replace(/[\p{Cc}\p{Cf}*~`_]/gu, ' ')
     .replace(/\s+/gu, ' ').trim() || 'Producto';
@@ -46,11 +46,18 @@ export function buildProductPromotionalMessage(product, url, { whatsapp = true }
   const outOfStock = ['status', 'exact'].includes(stock?.mode)
     && (stock.status === 'out_of_stock'
       || (stock.mode === 'exact' && stock.quantity !== null && stock.quantity !== undefined && Number(stock.quantity) === 0));
-  const description = outOfStock
-    ? 'Conoce este producto y consulta su disponibilidad en nuestra tienda en línea.'
-    : configurable
-      ? 'Descubre las opciones disponibles en nuestra tienda en línea.'
-      : 'Conoce este producto y descubre más en nuestra tienda en línea.';
+  const store = context === 'store';
+  const description = store
+    ? (outOfStock
+      ? 'Mira este producto, podría interesarte. Consulta su disponibilidad.'
+      : configurable
+        ? 'Mira este producto y las opciones disponibles.'
+        : 'Mira este producto, podría interesarte.')
+    : outOfStock
+      ? 'Conoce este producto y consulta su disponibilidad en nuestra tienda en línea.'
+      : configurable
+        ? 'Descubre las opciones disponibles en nuestra tienda en línea.'
+        : 'Conoce este producto y descubre más en nuestra tienda en línea.';
   const heading = `${name}${priceLabel ? ` | ${priceLabel}` : ''}`;
   return `🛍️ ${whatsapp ? `*${heading}*` : heading}\n\n${description}\n\n${url}`;
 }

@@ -1659,6 +1659,7 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
                       && product.isPublished === true
                       && product.sharingAvailable === true ? (
                         <ProductShareMenu
+                          context="admin"
                           product={product}
                           slug={portal.slug}
                           storeName={portal.name}

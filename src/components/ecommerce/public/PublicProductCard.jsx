@@ -88,6 +88,7 @@ export default function PublicProductCard({
         </div>
           {canShareProducts && product.sharingAvailable === true ? (
             <ProductShareMenu
+              context="store"
               product={product}
               slug={slug}
               storeName={storeName}

@@ -29,6 +29,15 @@ const renderCard = (props = {}) => render(
 describe('PublicProductCard', () => {
   afterEach(cleanup);
 
+  it('shares from the public surface in the Store voice', () => {
+    renderCard({ product: { ...product, sharingAvailable: true, shareCode: 'Ab12Cd34Ef56Gh', shareRevision: '0123456789abcdef01234567' }, slug: 'tienda', canShareProducts: true });
+    const link = document.querySelector('.product-share-menu a[href^="https://wa.me/"]');
+    expect(link).not.toBeNull();
+    const message = new URL(link.href).searchParams.get('text');
+    expect(message).toContain('Mira este producto');
+    expect(message).not.toContain('nuestra tienda en línea');
+  });
+
   it('renders a simple product without a router and reports its primary action', () => {
     const onPrimaryAction = vi.fn();
     const onOpenProduct = vi.fn();

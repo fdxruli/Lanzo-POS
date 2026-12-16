@@ -792,6 +792,8 @@ describe('EcommercePortalSettings image intent payloads', () => {
     ));
     await waitFor(() => expect(listPublishedProducts).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(document.querySelector('.product-share-menu')).toBeInTheDocument());
+    const chat = document.querySelector('.product-share-menu a[href^="https://wa.me/"]');
+    expect(new URL(chat.href).searchParams.get('text')).toContain('nuestra tienda en línea');
     expect(setProductSharePromotionEligibility).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Comparte productos individuales con enlaces directos a tu tienda.')).not.toBeInTheDocument();
   });
