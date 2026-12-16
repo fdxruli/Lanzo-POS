@@ -106,6 +106,7 @@ function ProductShareMenuContent({
     const menu = menuRef.current;
     if (!menu) return;
     menuSessionRef.current += 1;
+    setCopyExpanded(false);
     menu.open = false;
     menu.querySelector('summary')?.focus({ preventScroll: true });
   };
@@ -300,13 +301,15 @@ function ProductShareMenuContent({
   };
 
   return (
-    <details ref={menuRef} className="product-share-menu" onKeyDown={(event) => {
+    <details ref={menuRef} className="product-share-menu" onToggle={(event) => {
+      if (!event.currentTarget.open) setCopyExpanded(false);
+    }} onKeyDown={(event) => {
       if (event.key !== 'Escape' || !event.currentTarget.open) return;
       event.preventDefault();
       event.stopPropagation();
       closeMenu();
     }}>
-      <summary className="ui-button ui-button--secondary" aria-label={`${label} ${title}`} onClick={() => { if (menuRef.current?.open) menuSessionRef.current += 1; }}>
+      <summary className="ui-button ui-button--secondary" aria-label={`${label} ${title}`} onClick={() => { if (menuRef.current?.open) { menuSessionRef.current += 1; setCopyExpanded(false); } }}>
         <Share2 size={16} aria-hidden="true" />
         <span>{label}</span>
       </summary>
@@ -336,7 +339,7 @@ function ProductShareMenuContent({
             </button>
           </div>
           <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" onClick={closeMenu}>
-            <MessageCircle size={15} aria-hidden="true" /> <span>WhatsApp · chat</span>
+            <MessageCircle size={15} aria-hidden="true" /> <span>WhatsApp · Chat</span>
           </a>
           <button
             type="button"

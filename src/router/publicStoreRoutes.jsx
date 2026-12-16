@@ -4,6 +4,7 @@ import PublicLanzoLandingPage from '../pages/PublicLanzoLandingPage';
 import PublicOrderTrackingPage from '../pages/PublicOrderTrackingPage';
 import PublicStoreHomePage from '../pages/PublicStoreHomePage';
 import PublicStorePage from '../pages/PublicStorePage';
+import GlobalToaster from '../components/layout/GlobalToaster';
 
 export function PublicStoreNotFoundPage() {
   return (
@@ -28,7 +29,7 @@ export function PublicStoreRouteErrorPage() {
 }
 
 const withPublicBoundary = (element) => (
-  <PublicStoreErrorBoundary>{element}</PublicStoreErrorBoundary>
+  <><PublicStoreErrorBoundary>{element}</PublicStoreErrorBoundary><GlobalToaster /></>
 );
 
 export const publicStoreRoutes = [
