@@ -12,7 +12,7 @@ La revisión confirmó tres causas:
 
 La solución introduce el estado delete_uncertain, backoff, reintentos que no reabren referencias, tokens de reclamación con generación monotónica, leases por objeto y por worker global, una Edge Function de mantenimiento autenticada y un programador pg_cron/pg_net preparado pero deshabilitado. Solo los nuevos uploads de logo y portada con propiedad inequívoca pueden ser reconciliados; imágenes de producto y objetos históricos quedan fuera.
 
-**Dictamen:** R1 está preparado para auditoría final. Los checks de GitHub Actions y el Preview automático del PR terminaron PASS; la comparación diferencial reportó cero regresiones nuevas o modificadas. La suite repetida conserva 30 fallos reproducibles en BASE y candidato, que no se declaran verdes. No se aplicó la migración, no se configuraron secretos de mantenimiento, no se activó un cron, no se desplegó código a producción y no se borraron objetos productivos. El Preview no se abrió ni se probó contra el backend productivo.
+**Dictamen:** R1 está preparado para auditoría final. La última repetición de GitHub Actions y el Preview automático del PR terminaron PASS; la comparación diferencial reportó cero regresiones nuevas o modificadas. La suite repetida conserva 30 fallos reproducibles en BASE y candidato, que no se declaran verdes. Un primer intento tuvo un timeout aislado de 15 s en una prueba no modificada de CustomersPage; no reapareció en 10 repeticiones focales, cinco ejecuciones del archivo completo ni en la repetición integral final. No se aplicó la migración, no se configuraron secretos de mantenimiento, no se activó un cron, no se desplegó código a producción y no se borraron objetos productivos. El Preview no se abrió ni se probó contra el backend productivo.
 
 ## B. Matriz de hallazgos
 
@@ -137,21 +137,23 @@ El fixture PostgreSQL cubre referencias persistidas/históricas, aislamiento de 
 
 ### Evidencia heredada y diferencial
 
-La evidencia de código siguiente corresponde al commit R1 `65aa3b334f91b93234e6ff68543612432ac2cbfb`, sobre BASE `9fb095bb916526f326a82e28f97b1d21fa8c65ee`. El HEAD del PR incorpora después únicamente la actualización documental de estos resultados y de la consulta productiva de solo lectura; no cambia código ni resultados ejecutables.
+La evidencia de código siguiente corresponde al commit R1 `65aa3b334f91b93234e6ff68543612432ac2cbfb`, sobre BASE `9fb095bb916526f326a82e28f97b1d21fa8c65ee`. El HEAD del PR incorpora después únicamente actualizaciones documentales de los resultados y de la consulta productiva de solo lectura; no cambia código ni resultados ejecutables.
 
 | Gate GitHub Actions | Resultado | Evidencia |
 |---|---|---|
-| Shared Terminal BASE repetida | PASS como job observacional; las dos ejecuciones de Vitest terminan con exit 1 por fallos preexistentes. | [log del job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878670/job/153627426112) |
-| Shared Terminal candidato repetido | PASS como job observacional; las dos ejecuciones terminan con exit 1 por las mismas fallas. | [log del job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878670/job/153627321249) |
-| Diferencial repetido BASE/candidato | PASS; 0 regresiones nuevas o modificadas. | [log del gate](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878670/job/153641713258) |
-| Comparación global PR127 | PASS; 45 firmas exactas compartidas, 0 candidatas exclusivas, 0 targets exclusivos estables, 0 cambios semánticos y 0 fallos nuevos. | [log del comparador](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878580/job/153627320841) |
-| Autoridad de upload/PostgreSQL defaults | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878630/job/153627320213) |
-| Pruebas focalizadas, RBAC, lint y build | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878566/job/153627319579) |
-| Offline browser, integración local y fixture PostgreSQL | PASS. | [run](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878650) |
-| Device/Actor/tenant/auth y builds | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49855878670/job/153627426069) |
-| Preview Vercel automático | PASS; no promovido. | [deploy check](https://vercel.com/fdxrulis-projects/lanzo-pos/xZKzgvySYaRBAVd9SfWnMgfGqDG8) |
+| Shared Terminal BASE repetida | PASS como job observacional; ambas ejecuciones raw terminan con exit 1 por fallos preexistentes. | [log del job final](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154965/job/153658662032) |
+| Shared Terminal candidato repetido | PASS como job observacional; ambas ejecuciones raw terminan con exit 1 por los mismos fallos de BASE. | [log del job final](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154965/job/153658558244) |
+| Diferencial repetido BASE/candidato | PASS; 0 regresiones nuevas o modificadas. | [log del gate final](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154965/job/153672686230) |
+| Comparación global PR127 | PASS; 45 firmas exactas compartidas, 0 candidatas exclusivas, 0 targets exclusivos estables, 0 cambios semánticos y 0 fallos nuevos. | [log del comparador](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154728/job/153645998207) |
+| Autoridad de upload/PostgreSQL defaults | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154670/job/153645998040) |
+| Pruebas focalizadas, RBAC, lint y build | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154735/job/153645998139) |
+| Offline browser, integración local y fixture PostgreSQL | PASS. | [run](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154862) |
+| Device/Actor/tenant/auth y builds | PASS. | [job](https://github.com/fdxruli/Lanzo-POS/actions/runs/49861154965/job/153658661911) |
+| Preview Vercel automático | PASS; no promovido. | [deploy check](https://vercel.com/fdxrulis-projects/lanzo-pos/BbRMeq7p4TekjStuZeCia6VA6JqA) |
 
-Conteos crudos de la suite repetida: BASE, en ambas repeticiones, 10.842 aprobadas / 30 fallidas / 52 omitidas / 10.924 totales; candidato, en ambas repeticiones, 10.858 aprobadas / 30 fallidas / 52 omitidas / 10.940 totales. Los fallos repetidos del candidato también aparecen en BASE. El gate diferencial no identificó fallos nuevos o modificados; no se ocultan los 30 fallos ni se afirma que la suite completa quedó verde. El comparador global reportó 45 firmas compartidas y ninguna exclusiva del candidato. El PR #690 tiene checks requeridos en PASS sobre el commit de código R1.
+Conteos de la repetición integral final: BASE, ambas veces, 10.842 aprobadas / 30 fallidas / 52 omitidas / 10.924 totales; candidato, ambas veces, 10.858 aprobadas / 30 fallidas / 52 omitidas / 10.940 totales. El gate final identificó cero fallos nuevos o modificados. No se ocultan los 30 fallos ni se afirma que la suite completa quedó verde. El comparador global reportó 45 firmas compartidas y ninguna exclusiva del candidato.
+
+En un intento integral anterior, la segunda repetición del candidato tuvo 10.857 aprobadas / 31 fallidas / 52 omitidas; la única observación candidata exclusiva fue `CustomersPage navigation offers recovery after remount and clears the original Local request only after acknowledgement`, con timeout de 15 s. BASE pasó ese test en ambas repeticiones. El archivo de test y `CustomersPage.jsx` no cambian en el PR. El caso focal se ejecutó 10 veces y el archivo completo cinco veces en local, todo PASS; en el rerun integral BASE y candidato lo aprobaron en ambas repeticiones y el diferencial pasó. No se cambió el timeout ni las aserciones. Se registra como timeout intermitente del runner en un archivo ajeno al cambio, no como una regresión funcional probada; persiste como riesgo de estabilidad de CI si se repite bajo carga.
 
 El `npm run lint` local sobre todo `src` terminó con 164 errores y 159 warnings; el ESLint focal de todos los archivos frontend modificados pasó, igual que los gates de lint de Actions. No se declara verde el lint completo local ni se presenta ese resultado como diferencial de BASE.
 
