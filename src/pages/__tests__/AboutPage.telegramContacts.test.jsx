@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AboutPage from '../AboutPage';
@@ -214,9 +214,12 @@ describe('AboutPage Telegram actions', () => {
     expect(screen.getByRole('button', { name: 'Contactar soporte' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Atajos de Lanzo Nube' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Contactar soporte' }));
-    await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('dialog');
+    const closeButton = within(dialog).getByRole('button', { name: 'Cerrar vista previa' });
+    await waitFor(() => expect(closeButton).toHaveFocus());
     fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Contactar soporte' })).toHaveFocus();
   });
 
   it('keeps the Local plan unchanged when working offline and shows no send confirmation', async () => {
