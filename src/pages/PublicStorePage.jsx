@@ -818,14 +818,6 @@ function PublicStorePage() {
           </div>
         ) : null}
 
-        {availability?.acceptingOrders !== true ? (
-          <div className="public-store-availability-notice" role="status" aria-live="polite">
-            <strong>{getAvailabilityLabel(availability)}</strong>
-            <span>{getAvailabilityDetail(availability)}</span>
-            <small>El catálogo y tu carrito siguen disponibles.</small>
-          </div>
-        ) : null}
-
         {cart.notice ? (
           <div className="public-store-notice" role="status" aria-live="polite">
             {cart.notice}

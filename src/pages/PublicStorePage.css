@@ -1643,20 +1643,6 @@ body.public-store-body {
   }
 }
 
-.public-store-availability-notice {
-  display: grid;
-  gap: .25rem;
-  margin-bottom: 1rem;
-  padding: .9rem 1rem;
-  border: 1px solid #d7a72f;
-  border-radius: .85rem;
-  background: #fff8e6;
-  color: #5f4300;
-}
-
-.public-store-availability-notice span,
-.public-store-availability-notice small { color: inherit; }
-
 /* Catalog-first storefront: compact identity, early discovery and visitor view controls. */
 .public-store-header__cover-wrap,
 .ecommerce-site-surface .ecommerce-site-renderer [data-site-section="header"][data-site-layout="default"] .public-store-header__cover-wrap,

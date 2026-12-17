@@ -41,7 +41,10 @@ function usePublicStoreCatalog({
   const requestGenerationRef = useRef(0);
   const requestedOffsetsRef = useRef(new Set());
   const paginationRef = useRef(INITIAL_PAGINATION);
+  // activeCatalogRevisionRef tracks what the portal announced. This ref tracks
+  // the revision represented by products we actually loaded successfully.
   const activeCatalogRevisionRef = useRef(null);
+  const loadedCatalogRevisionRef = useRef(null);
   const cachePolicyRef = useRef(null);
   const availabilityRef = useRef(null);
   const catalogReadyRef = useRef(false);
@@ -82,6 +85,7 @@ function usePublicStoreCatalog({
     requestGenerationRef.current += 1;
     activePortalIdRef.current = null;
     activeCatalogRevisionRef.current = null;
+    loadedCatalogRevisionRef.current = null;
     cachePolicyRef.current = null;
     requestedOffsetsRef.current = new Set();
     paginationRef.current = INITIAL_PAGINATION;
@@ -210,6 +214,7 @@ function usePublicStoreCatalog({
       setCatalogSource(result.source === 'cache' ? 'cache' : 'network');
       setOfflineCatalog(result.offline === true);
       setCatalogValidated(result.offline !== true && isOnlineNow());
+      loadedCatalogRevisionRef.current = expectedRevision;
       setCatalogReady(true);
       setCatalogRefreshing(false);
       setCatalogRefreshError(null);
@@ -263,6 +268,7 @@ function usePublicStoreCatalog({
     requestedOffsetsRef.current = new Set();
     paginationRef.current = INITIAL_PAGINATION;
     activeCatalogRevisionRef.current = null;
+    loadedCatalogRevisionRef.current = null;
     cachePolicyRef.current = null;
     revisionRevalidationPromiseRef.current = null;
     recoveryPromiseRef.current = null;
@@ -380,9 +386,20 @@ function usePublicStoreCatalog({
         cachePolicyRef.current = result.cachePolicy || null;
 
         const nextRevision = normalizeRevision(result.catalogRevision);
-        if (nextRevision === requestRevision && !forceCatalog && !sharingAuthorizationChanged) {
+        const loadedCatalogIsCurrent = (
+          catalogReadyRef.current
+          && loadedCatalogRevisionRef.current === nextRevision
+          && catalogValidated
+          && !offlineCatalog
+        );
+        if (
+          nextRevision === requestRevision
+          && loadedCatalogIsCurrent
+          && !forceCatalog
+          && !sharingAuthorizationChanged
+        ) {
           setOfflineCatalog(false);
-          setCatalogValidated(catalogReady);
+          setCatalogValidated(true);
           return true;
         }
 
@@ -430,7 +447,14 @@ function usePublicStoreCatalog({
     };
     request.then(release, release);
     return request;
-  }, [applyAuthoritativePortalStatus, catalogReady, loadCatalog, portal, portalResult]);
+  }, [
+    applyAuthoritativePortalStatus,
+    catalogValidated,
+    loadCatalog,
+    offlineCatalog,
+    portal,
+    portalResult
+  ]);
 
   const recoverPublicStore = useCallback((reason = 'resume', { closeOverlays = false } = {}) => {
     if (recoveryPromiseRef.current) return recoveryPromiseRef.current;
@@ -484,6 +508,7 @@ function usePublicStoreCatalog({
 
         const nextPagination = nextCatalog.pagination;
         activeCatalogRevisionRef.current = nextRevision;
+        loadedCatalogRevisionRef.current = nextRevision;
         cachePolicyRef.current = nextCachePolicy;
         paginationRef.current = nextPagination;
         availabilityRef.current = resolveAvailability(nextPortal);

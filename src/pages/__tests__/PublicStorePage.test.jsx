@@ -770,20 +770,30 @@ describe('PublicStorePage', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('keeps the prior catalog visible and checkout blocked when a new revision fails', async () => {
+  it('requires a successful load of the announced revision after its first load fails', async () => {
+    const portalAtRevision = (catalogRevision) => ({
+      ...portalResult,
+      catalogRevision,
+      portal: { ...portalResult.portal, minOrderTotal: 0 },
+      features: { ...portalResult.features, orderInbox: true }
+    });
+    const revisionEightCatalog = deferred();
     serviceMocks.getPublicPortalBySlug
-      .mockResolvedValueOnce({ ...portalResult, catalogRevision: 7 })
-      .mockResolvedValueOnce({ ...portalResult, catalogRevision: 8 });
+      .mockResolvedValueOnce(portalAtRevision(7))
+      .mockResolvedValueOnce(portalAtRevision(8))
+      .mockResolvedValueOnce(portalAtRevision(8));
     serviceMocks.getPublicCatalog
       .mockResolvedValueOnce({ ...catalogResult, catalogRevision: 7 })
       .mockRejectedValueOnce(new EcommercePublicError(
         'ECOMMERCE_PUBLIC_NETWORK_ERROR',
         'temporary catalog failure'
-      ));
+      ))
+      .mockReturnValueOnce(revisionEightCatalog.promise);
+    const user = userEvent.setup();
     renderPage();
 
     expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Agregar Alitas BBQ' }));
+    await user.click(screen.getByRole('button', { name: 'Agregar Alitas BBQ' }));
     fireEvent.focus(window);
 
     const refreshError = await screen.findByRole('alert');
@@ -792,10 +802,81 @@ describe('PublicStorePage', () => {
     expect(screen.queryByRole('heading', { name: 'No se pudo cargar el catálogo' }))
       .not.toBeInTheDocument();
 
-    await userEvent.setup().click(screen.getByRole('button', {
+    await user.click(screen.getByRole('button', {
       name: 'Ver carrito, 1 unidades, subtotal $80.00'
     }));
     expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+
+    fireEvent.focus(window);
+    await waitFor(() => expect(serviceMocks.getPublicPortalBySlug).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(3));
+    expect(serviceMocks.getPublicCatalog).toHaveBeenLastCalledWith(
+      'mi-negocio',
+      expect.objectContaining({ catalogRevision: 8, offset: 0 })
+    );
+    expect(screen.getAllByRole('heading', { name: 'Alitas BBQ' }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('main')).toHaveAttribute('data-catalog-revision', '8');
+    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+
+    await act(async () => {
+      revisionEightCatalog.resolve({
+        ...catalogResult,
+        catalogRevision: 8,
+        items: [
+          makeProduct('a', { name: 'Alitas BBQ v8', price: 80 }),
+          ...catalogResult.items.slice(1)
+        ]
+      });
+      await revisionEightCatalog.promise;
+    });
+
+    expect((await screen.findAllByRole('heading', { name: 'Alitas BBQ v8' })).length)
+      .toBeGreaterThan(0);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeEnabled();
+    });
+  });
+
+  it.each([
+    {
+      code: 'ORDERS_PAUSED',
+      label: 'Pedidos pausados',
+      detail: 'El negocio reanudará los pedidos manualmente.'
+    },
+    {
+      code: 'OUTSIDE_BUSINESS_HOURS',
+      label: 'Cerrado',
+      detail: 'Consulta el catálogo y vuelve más tarde.'
+    }
+  ])('keeps $label details in the header and cart without the duplicate notice', async ({
+    code,
+    label,
+    detail
+  }) => {
+    serviceMocks.getPublicPortalBySlug.mockResolvedValueOnce({
+      ...portalResult,
+      availability: {
+        acceptingOrders: false,
+        code,
+        timezone: 'America/Mexico_City'
+      }
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    const availability = await screen.findByRole('status', {
+      name: new RegExp(`Disponibilidad para pedidos: ${label}`)
+    });
+    expect(availability).toHaveTextContent(detail);
+    expect(document.querySelector('.public-store-availability-notice')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Agregar Alitas BBQ' }));
+    await user.click(screen.getByRole('button', {
+      name: 'Ver carrito, 1 unidades, subtotal $80.00'
+    }));
+    const cart = screen.getByRole('dialog', { name: /Carrito \(1\)/ });
+    expect(within(cart).getByText(detail)).toBeInTheDocument();
+    expect(within(cart).getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
   });
 
   it('keeps silent same-revision checks free of progress and success notifications', async () => {
