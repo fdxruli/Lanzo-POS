@@ -10,6 +10,8 @@ const safeImageSource = readFileSync(
   'utf8'
 );
 
+const storeStyles = readFileSync(new URL('../PublicStorePage.css', import.meta.url), 'utf8');
+
 const compactWhitespace = (value) => value.replace(/\s+/g, ' ');
 const normalizedStyles = compactWhitespace(imageStyles);
 
@@ -23,7 +25,7 @@ describe('public ecommerce product image sizing', () => {
       '.public-catalog.public-catalog--view-grid .public-product-card__image.public-safe-image {'
     );
     expect(normalizedStyles).toContain('aspect-ratio: 4 / 3');
-    expect(normalizedStyles).toContain('object-fit: contain');
+    expect(normalizedStyles).toContain('object-fit: cover');
   });
 
   it('prevents portrait images from increasing list card height', () => {
@@ -35,8 +37,11 @@ describe('public ecommerce product image sizing', () => {
     expect(listRule).toContain('height: 7.5rem');
     expect(listRule).toContain('min-height: 7.5rem');
     expect(listRule).toContain('max-height: 7.5rem');
-    expect(listRule).toContain('object-fit: contain');
+    expect(listRule).toContain('object-fit: cover');
     expect(listRule).not.toContain('height: 100%');
+    const effectiveRules = compactWhitespace(storeStyles);
+    expect(effectiveRules).toMatch(/\.public-catalog--view-list \.public-product-card__image-trigger \{ position: absolute; inset: 0;/);
+    expect(effectiveRules).toMatch(/\.public-catalog--view-list \.public-product-card__image\.public-safe-image \{ width: 100%; height: 100%; min-height: 0; max-height: none; aspect-ratio: auto; object-fit: cover; padding: 0;/);
   });
 
   it('scopes the overrides to the neutral ecommerce site surface', () => {
