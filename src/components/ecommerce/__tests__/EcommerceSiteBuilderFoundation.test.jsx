@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultEcommerceSiteDocument } from '../../../utils/ecommerceSiteDocument';
 import { getAdminUpdateDraftBlockReason } from '../../../pwa/adminUpdateSafety';
@@ -8,7 +8,9 @@ import EcommerceSiteBuilderFoundation from '../EcommerceSiteBuilderFoundation';
 const mocks = vi.hoisted(() => ({
   getSiteBuilderState: vi.fn(), listSiteVersions: vi.fn(), saveSiteDraft: vi.fn(),
   publishSiteDraft: vi.fn(), restoreSiteVersion: vi.fn(), deleteSiteVersion: vi.fn(),
-  uploadImageFile: vi.fn(), getEcommerceSiteBuilderActorFingerprint: vi.fn(),
+  uploadImageFile: vi.fn(), createEcommerceSiteBuilderOperation: vi.fn(),
+  actorRuntimeController: { getState: vi.fn(), subscribe: vi.fn() },
+  actorListeners: new Set(), actorState: null, authorityValid: true,
   error: vi.fn(), success: vi.fn()
 }));
 
@@ -18,8 +20,9 @@ vi.mock('../../../services/storage/imageUploadService', () => ({
   uploadImageFile: mocks.uploadImageFile
 }));
 vi.mock('../../../services/ecommerce/ecommerceSiteBuilderActorContext', () => ({
-  getEcommerceSiteBuilderActorFingerprint: mocks.getEcommerceSiteBuilderActorFingerprint
+  getEcommerceSiteBuilderAuthorityFingerprint: vi.fn(async () => 'authority-scope-fixture')
 }));
+vi.mock('../../../services/auth/actorRuntimeController', () => ({ actorRuntimeController: mocks.actorRuntimeController }));
 vi.mock('react-hot-toast', () => ({ toast: { error: mocks.error, success: mocks.success } }));
 vi.mock('../site/EcommerceSiteRenderer', () => ({ default: ({ siteDocument }) => <output data-testid="preview">{JSON.stringify(siteDocument)}</output> }));
 vi.mock('../site-builder/EcommerceSiteBuilderPreviewModal', () => ({
@@ -29,6 +32,7 @@ vi.mock('../site-builder/EcommerceSiteBuilderPreviewModal', () => ({
 const document = createDefaultEcommerceSiteDocument();
 const builder = (overrides = {}) => ({
   success: true,
+  portal: { id: 'portal-1' },
   draft: { document, revision: 4, documentMode: 'default' },
   published: { versionId: 'version-1', versionNumber: 1 },
   hasUnpublishedChanges: false,
@@ -64,6 +68,10 @@ const deferred = () => {
   const promise = new Promise((next) => { resolve = next; });
   return { promise, resolve };
 };
+const changeActor = (nextActor) => {
+  mocks.actorState = nextActor;
+  mocks.actorListeners.forEach((listener) => listener(nextActor));
+};
 
 describe('EcommerceSiteBuilderFoundation', () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -75,6 +83,47 @@ describe('EcommerceSiteBuilderFoundation', () => {
     TestURL.createObjectURL = vi.fn(() => `blob:preview-${++previewId}`);
     TestURL.revokeObjectURL = vi.fn();
     vi.stubGlobal('URL', TestURL);
+    mocks.actorState = {
+      status: 'granted', actorType: 'admin', actorKey: 'admin:owner-a', actorId: 'owner-a',
+      sessionId: 'session-a', generation: 1, deviceRef: 'device-a',
+      tenant: { opaqueId: 'tenant-a', generation: 1 }, permissions: ['*']
+    };
+    mocks.actorListeners.clear();
+    mocks.authorityValid = true;
+    mocks.actorRuntimeController.getState.mockImplementation(() => mocks.actorState);
+    mocks.actorRuntimeController.subscribe.mockImplementation((listener) => {
+      mocks.actorListeners.add(listener);
+      return () => mocks.actorListeners.delete(listener);
+    });
+    mocks.createEcommerceSiteBuilderOperation.mockImplementation(async ({ licenseKey, portalId, assertCurrent }) => {
+      const scope = `scope:${licenseKey}:${portalId}`;
+      const assertOperationCurrent = () => {
+        if (!mocks.authorityValid) throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
+        assertCurrent?.();
+      };
+      const request = async (method, ...args) => {
+        assertOperationCurrent();
+        const result = await mocks[method](...args);
+        assertOperationCurrent();
+        return result;
+      };
+      return {
+        authorityFingerprint: scope,
+        assertCurrent: assertOperationCurrent,
+        getSiteBuilderState: () => request('getSiteBuilderState'),
+        listSiteVersions: (...args) => request('listSiteVersions', ...args),
+        saveSiteDraft: (...args) => request('saveSiteDraft', ...args),
+        publishSiteDraft: (...args) => request('publishSiteDraft', ...args),
+        restoreSiteVersion: (...args) => request('restoreSiteVersion', ...args),
+        deleteSiteVersion: (...args) => request('deleteSiteVersion', ...args),
+        uploadImageFile: async (...args) => {
+          assertOperationCurrent();
+          const result = await mocks.uploadImageFile(...args);
+          assertOperationCurrent();
+          return { ...result, authorityFingerprint: scope };
+        }
+      };
+    });
     mocks.getSiteBuilderState.mockResolvedValue(builder());
     mocks.listSiteVersions.mockImplementation(({ offset = 0 } = {}) => Promise.resolve({ success: true, versions: offset === 0 ? [{ id: 'version-1', versionNumber: 1, createdAt: '2026-07-21T12:00:00Z', documentMode: 'default' }] : [{ id: 'version-2', versionNumber: 2 }], hasMore: offset === 0 }));
     mocks.saveSiteDraft.mockImplementation(({ document: next }) => {
@@ -82,7 +131,6 @@ describe('EcommerceSiteBuilderFoundation', () => {
       mocks.getSiteBuilderState.mockResolvedValue(confirmed);
       return Promise.resolve({ success: true, draft: { document: next, revision: 5, documentMode: 'custom' } });
     });
-    mocks.getEcommerceSiteBuilderActorFingerprint.mockResolvedValue('actor-fingerprint-fixture');
     mocks.uploadImageFile.mockImplementation(async ({ purpose }) => ({
       purpose,
       publicUrl: `https://cdn.example/${purpose}.webp`
@@ -146,14 +194,11 @@ describe('EcommerceSiteBuilderFoundation', () => {
     expect(screen.getByRole('button', { name: 'Guardar borrador' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Publicar diseño' })).toBeDisabled();
     expect(mocks.uploadImageFile).not.toHaveBeenCalled();
-    expect(mocks.getEcommerceSiteBuilderActorFingerprint).not.toHaveBeenCalled();
     expect(mocks.saveSiteDraft).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
     await waitFor(() => expect(mocks.saveSiteDraft).toHaveBeenCalledTimes(1));
-    expect(mocks.uploadImageFile).toHaveBeenCalledWith({
-      file, licenseKey: undefined, purpose: 'business-logo'
-    });
+    expect(mocks.uploadImageFile).toHaveBeenCalledWith({ file, purpose: 'business-logo' });
     const saved = mocks.saveSiteDraft.mock.calls[0][0];
     expect(saved.expectedRevision).toBe(4);
     expect(saved.document.global.appearance.branding.logoUrl).toBe('https://cdn.example/business-logo.webp');
@@ -172,9 +217,7 @@ describe('EcommerceSiteBuilderFoundation', () => {
     expect(mocks.uploadImageFile).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
     await waitFor(() => expect(mocks.saveSiteDraft).toHaveBeenCalledTimes(1));
-    expect(mocks.uploadImageFile).toHaveBeenCalledWith({
-      file, licenseKey: undefined, purpose: 'business-cover'
-    });
+    expect(mocks.uploadImageFile).toHaveBeenCalledWith({ file, purpose: 'business-cover' });
     expect(mocks.saveSiteDraft.mock.calls[0][0].document.global.appearance.branding).toEqual({
       logoUrl: null,
       coverImageUrl: 'https://cdn.example/business-cover.webp'
@@ -193,10 +236,10 @@ describe('EcommerceSiteBuilderFoundation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
     await waitFor(() => expect(mocks.saveSiteDraft).toHaveBeenCalledTimes(1));
     expect(mocks.uploadImageFile).toHaveBeenNthCalledWith(1, {
-      file: logo, licenseKey: undefined, purpose: 'business-logo'
+      file: logo, purpose: 'business-logo'
     });
     expect(mocks.uploadImageFile).toHaveBeenNthCalledWith(2, {
-      file: cover, licenseKey: undefined, purpose: 'business-cover'
+      file: cover, purpose: 'business-cover'
     });
     expect(mocks.saveSiteDraft.mock.calls[0][0].document.global.appearance.branding).toEqual({
       logoUrl: 'https://cdn.example/business-logo.webp',
@@ -294,26 +337,26 @@ describe('EcommerceSiteBuilderFoundation', () => {
     expect(mocks.uploadImageFile).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps local branding and retries when the actor changes during a transfer', async () => {
-    mocks.getEcommerceSiteBuilderActorFingerprint
-      .mockResolvedValueOnce('actor-before-upload')
-      .mockResolvedValueOnce('actor-after-upload')
-      .mockResolvedValue('actor-after-upload');
+  it('clears the old editor when the actor changes during a transfer and sends no draft RPC', async () => {
     render(<EcommerceSiteBuilderFoundation isPro portal={portal} />);
     await screen.findByText('Guardar borrador');
     await selectBrandingImage(0, new File(['logo'], 'logo.png', { type: 'image/png' }));
+    await selectBrandingImage(1, new File(['cover'], 'cover.png', { type: 'image/png' }));
+    mocks.uploadImageFile.mockImplementationOnce(async ({ purpose }) => {
+      const nextActor = {
+        ...mocks.actorState,
+        actorKey: 'admin:owner-b', actorId: 'owner-b', sessionId: 'session-b', generation: 2
+      };
+      changeActor(nextActor);
+      return { purpose, publicUrl: 'https://cdn.example/business-logo.webp' };
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
-    await screen.findByText('Error recuperable');
+    await waitFor(() => expect(mocks.getSiteBuilderState).toHaveBeenCalledTimes(2));
     expect(mocks.saveSiteDraft).not.toHaveBeenCalled();
     expect(mocks.uploadImageFile).toHaveBeenCalledTimes(1);
-    expect(openPreview()).toHaveTextContent('blob:preview-1');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
-    await waitFor(() => expect(mocks.saveSiteDraft).toHaveBeenCalledTimes(1));
-    expect(mocks.uploadImageFile).toHaveBeenCalledTimes(2);
-    expect(mocks.saveSiteDraft.mock.calls[0][0].document.global.appearance.branding.logoUrl)
-      .toBe('https://cdn.example/business-logo.webp');
+    expect(screen.queryByText('blob:preview-1')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Guardar borrador' })).toBeDisabled();
   });
 
   it('ignores an upload response after the portal context changes', async () => {
@@ -325,11 +368,95 @@ describe('EcommerceSiteBuilderFoundation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
     await waitFor(() => expect(mocks.uploadImageFile).toHaveBeenCalledTimes(1));
 
+    mocks.getSiteBuilderState.mockResolvedValueOnce(builder({ portal: { id: 'portal-2' } }));
     rerender(<EcommerceSiteBuilderFoundation isPro portal={{ ...portal, id: 'portal-2' }} />);
     upload.resolve({ purpose: 'business-logo', publicUrl: 'https://cdn.example/business-logo.webp' });
     await waitFor(() => expect(mocks.getSiteBuilderState).toHaveBeenCalledTimes(2));
     expect(mocks.saveSiteDraft).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Guardar borrador' })).toBeDisabled();
+  });
+
+  it('invalidates the previous document when a portal load fails and restores access only after retry confirmation', async () => {
+    mocks.getSiteBuilderState
+      .mockResolvedValueOnce(builder())
+      .mockResolvedValueOnce({ success: false, code: 'ECOMMERCE_ADMIN_NETWORK_ERROR', message: 'La carga del portal falló.' })
+      .mockResolvedValueOnce(builder({ portal: { id: 'portal-2' }, draft: { document, revision: 4, documentMode: 'default' } }));
+    const { rerender } = render(<EcommerceSiteBuilderFoundation isPro portal={portal} />);
+    await screen.findByRole('button', { name: 'Guardar borrador' });
+    fireEvent.click(densityChoice('Compacta'));
+
+    rerender(<EcommerceSiteBuilderFoundation isPro portal={{ ...portal, id: 'portal-2', name: 'Otra tienda' }} />);
+    await screen.findByText('La carga del portal falló.');
+    expect(screen.queryByRole('button', { name: 'Publicar diseño' })).toBeNull();
+    expect(mocks.saveSiteDraft).not.toHaveBeenCalled();
+    expect(mocks.publishSiteDraft).not.toHaveBeenCalled();
+    expect(mocks.createEcommerceSiteBuilderOperation).toHaveBeenLastCalledWith(expect.objectContaining({
+      portalId: 'portal-2'
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+    await screen.findByRole('button', { name: 'Publicar diseño' });
+    expect(screen.getByRole('button', { name: 'Publicar diseño' })).toBeEnabled();
+    expect(screen.getByText('Revisión del borrador:').parentElement).toHaveTextContent('4');
+    expect(mocks.createEcommerceSiteBuilderOperation).toHaveBeenLastCalledWith(expect.objectContaining({
+      portalId: 'portal-2'
+    }));
+  });
+
+  it('invalidates the old license and portal before loading the new authority', async () => {
+    mocks.getSiteBuilderState
+      .mockResolvedValueOnce(builder())
+      .mockResolvedValueOnce({ success: false, code: 'ECOMMERCE_ADMIN_NETWORK_ERROR', message: 'La carga de la licencia falló.' })
+      .mockResolvedValueOnce(builder({ portal: { id: 'portal-b' }, draft: { document, revision: 4, documentMode: 'default' } }));
+    const { rerender } = render(<EcommerceSiteBuilderFoundation isPro portal={portal} licenseKey="license-a" />);
+    await screen.findByRole('button', { name: 'Guardar borrador' });
+    fireEvent.click(densityChoice('Compacta'));
+
+    rerender(<EcommerceSiteBuilderFoundation
+      isPro
+      portal={{ ...portal, id: 'portal-b', name: 'Otra tienda' }}
+      licenseKey="license-b"
+    />);
+    await screen.findByText('La carga de la licencia falló.');
+    expect(screen.queryByRole('button', { name: 'Publicar diseño' })).toBeNull();
+    expect(mocks.saveSiteDraft).not.toHaveBeenCalled();
+    expect(mocks.publishSiteDraft).not.toHaveBeenCalled();
+    expect(mocks.createEcommerceSiteBuilderOperation).toHaveBeenLastCalledWith(expect.objectContaining({
+      licenseKey: 'license-b',
+      portalId: 'portal-b'
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+    await screen.findByRole('button', { name: 'Publicar diseño' });
+    expect(screen.getByRole('button', { name: 'Publicar diseño' })).toBeEnabled();
+    expect(mocks.createEcommerceSiteBuilderOperation).toHaveBeenLastCalledWith(expect.objectContaining({
+      licenseKey: 'license-b',
+      portalId: 'portal-b'
+    }));
+  });
+
+  it('ignores a late response from another portal when revisions coincide', async () => {
+    const portalOneLoad = deferred();
+    const portalTwoLoad = deferred();
+    mocks.getSiteBuilderState
+      .mockReturnValueOnce(portalOneLoad.promise)
+      .mockReturnValueOnce(portalTwoLoad.promise);
+    const { rerender } = render(<EcommerceSiteBuilderFoundation isPro portal={portal} />);
+    await waitFor(() => expect(mocks.getSiteBuilderState).toHaveBeenCalledTimes(1));
+
+    rerender(<EcommerceSiteBuilderFoundation isPro portal={{ ...portal, id: 'portal-2', name: 'Otra tienda' }} />);
+    await waitFor(() => expect(mocks.getSiteBuilderState).toHaveBeenCalledTimes(2));
+    portalTwoLoad.resolve(builder({ portal: { id: 'portal-2', name: 'Otra tienda' }, draft: { document, revision: 4 } }));
+    await screen.findByRole('button', { name: 'Vista previa' });
+    openPreview();
+    expect(screen.getByTestId('preview')).toHaveTextContent('portal-2');
+
+    portalOneLoad.resolve(builder({ portal: { id: 'portal-1', name: 'Tienda anterior' }, draft: { document, revision: 4 } }));
+    await waitFor(() => expect(screen.getByTestId('preview')).toHaveTextContent('portal-2'));
+    expect(screen.getByTestId('preview')).not.toHaveTextContent('portal-1');
+    expect(mocks.createEcommerceSiteBuilderOperation).toHaveBeenNthCalledWith(1, expect.objectContaining({ portalId: 'portal-1' }));
+    expect(mocks.createEcommerceSiteBuilderOperation).toHaveBeenNthCalledWith(2, expect.objectContaining({ portalId: 'portal-2' }));
+    expect(mocks.saveSiteDraft).not.toHaveBeenCalled();
   });
 
   it('blocks duplicate branding saves while an upload is in flight', async () => {
@@ -347,6 +474,26 @@ describe('EcommerceSiteBuilderFoundation', () => {
 
     upload.resolve({ purpose: 'business-logo', publicUrl: 'https://cdn.example/business-logo.webp' });
     await waitFor(() => expect(mocks.saveSiteDraft).toHaveBeenCalledTimes(1));
+  });
+
+  it('does not apply a save response or start follow-up reads after the editor unmounts', async () => {
+    const save = deferred();
+    mocks.saveSiteDraft.mockReturnValue(save.promise);
+    const view = render(<EcommerceSiteBuilderFoundation isPro portal={portal} licenseKey="license-a" />);
+    await screen.findByText('Guardar borrador');
+    fireEvent.click(densityChoice('Compacta'));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
+    await waitFor(() => expect(mocks.saveSiteDraft).toHaveBeenCalledTimes(1));
+    view.unmount();
+
+    await act(async () => {
+      save.resolve({ success: true, draft: { document, revision: 5 } });
+      await save.promise;
+    });
+
+    expect(mocks.getSiteBuilderState).toHaveBeenCalledTimes(1);
+    expect(mocks.saveSiteDraft).toHaveBeenCalledTimes(1);
+    expect(mocks.publishSiteDraft).not.toHaveBeenCalled();
   });
 
   it('discards selected files without starting any transfer', async () => {
@@ -373,6 +520,26 @@ describe('EcommerceSiteBuilderFoundation', () => {
     expect(mocks.publishSiteDraft).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByText('Revisión del borrador:').parentElement).toHaveTextContent('5'));
     expect(screen.queryByText('Cambios locales pendientes')).toBeNull();
+  });
+
+  it('blocks further editor mutations when the backend revokes actor authorization', async () => {
+    mocks.saveSiteDraft.mockResolvedValueOnce({
+      success: false,
+      code: 'ECOMMERCE_STAFF_SESSION_INVALID',
+      message: 'Tu sesión de personal no es válida. Inicia sesión nuevamente.'
+    });
+    render(<EcommerceSiteBuilderFoundation isPro portal={portal} licenseKey="license-a" />);
+    await screen.findByRole('button', { name: 'Guardar borrador' });
+    fireEvent.click(densityChoice('Compacta'));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
+
+    await screen.findByText(/Las operaciones quedan bloqueadas hasta confirmar una nueva carga/);
+    expect(mocks.saveSiteDraft).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Guardar borrador' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Publicar diseño' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
+    expect(mocks.saveSiteDraft).toHaveBeenCalledTimes(1);
   });
 
   it('keeps local changes on conflict and offers both explicit conflict choices', async () => {

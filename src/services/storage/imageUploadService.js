@@ -169,7 +169,9 @@ export async function uploadImageFile({
   file,
   licenseKey,
   purpose = IMAGE_UPLOAD_PURPOSES.MISC,
-  imageOptimizer = optimizeBrandingImageToWebp
+  imageOptimizer = optimizeBrandingImageToWebp,
+  securityContext = null,
+  assertCurrent = () => {}
 }) {
   const normalizedPurpose = normalizePurpose(purpose);
   const sourceValidation = validateClientSideImage(file, normalizedPurpose, {
@@ -184,16 +186,22 @@ export async function uploadImageFile({
   if (!isOnline) {
     throw buildUploadError('ONLINE_REQUIRED');
   }
+  assertCurrent();
 
   if (!licenseKey || !supabaseClient) {
     throw buildUploadError('SECURE_CONTEXT_REQUIRED');
   }
 
-  const [deviceFingerprint, securityToken, actorSessionToken] = await Promise.all([
+  const capturedSecurityContext = securityContext || await Promise.all([
     getStableDeviceId(),
     getDeviceSecurityToken(),
     getActorSessionToken()
-  ]);
+  ]).then(([deviceFingerprint, securityToken, actorSessionToken]) => ({
+    deviceFingerprint,
+    securityToken,
+    actorSessionToken
+  }));
+  const { deviceFingerprint, securityToken, actorSessionToken } = capturedSecurityContext;
 
   if (!deviceFingerprint || !securityToken || !actorSessionToken) {
     throw buildUploadError('SECURE_CONTEXT_REQUIRED');
@@ -206,6 +214,9 @@ export async function uploadImageFile({
     throw buildUploadError(uploadValidation.code, getImageSelectionMessage(uploadValidation.code));
   }
 
+  // The upload preparation can be asynchronous. Recheck the operation before
+  // sending authorization, while still using the immutable captured authority.
+  assertCurrent();
   const authorizationResult = await invokeUploadAuthorization({
     license_key: licenseKey,
     device_fingerprint: deviceFingerprint,
@@ -240,6 +251,10 @@ export async function uploadImageFile({
     );
   }
 
+  // Authorization has been sent with the original context. A context change
+  // while it was in flight blocks the not-yet-sent signed storage transfer.
+  assertCurrent();
+
   if (
     authorization.bucket !== IMAGE_BUCKET ||
     !authorization.path ||
@@ -269,6 +284,8 @@ export async function uploadImageFile({
     Logger.warn('[Storage] Falló upload firmado de imagen.', uploadError?.statusCode || uploadError?.code || 'STORAGE_UPLOAD_FAILED');
     throw buildUploadError(uploadError?.message?.includes('exceeded') ? 'IMAGE_TOO_LARGE' : 'STORAGE_UPLOAD_FAILED');
   }
+
+  assertCurrent();
 
   const { data: publicUrlData } = supabaseClient
     .storage

@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 import './SettingsPage.css';
 import GeneralSettings from '../components/settings/GeneralSettings';
@@ -6,8 +7,6 @@ import LicenseSettings from '../components/settings/LicenseSettings';
 import DevicesSettings from '../components/settings/DevicesSettings';
 import MaintenanceSettings from '../components/settings/MaintenanceSettings';
 import BackupSettings from '../components/settings/BackupSettings';
-import DbMigrationTester from '../components/debug/DbMigrationTester';
-import SalesSystemTester from '../components/debug/SystemHealthTester';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { useAppStore } from '../store/useAppStore';
 import { isCloudPosSyncEnabled } from '../services/sync/syncConstants';
@@ -18,6 +17,16 @@ import {
   getVisibleSettingsTabs,
   resolveAllowedSettingsTab
 } from './settingsPageAccess';
+
+const DiagnosticUnavailable = () => (
+  <p role="status">El diagnóstico no está disponible ahora. Las funciones locales siguen disponibles.</p>
+);
+const DbMigrationTester = lazy(() => import('../components/debug/DbMigrationTester').catch(() => ({
+  default: DiagnosticUnavailable
+})));
+const SalesSystemTester = lazy(() => import('../components/debug/SystemHealthTester').catch(() => ({
+  default: DiagnosticUnavailable
+})));
 
 export default function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -92,14 +101,18 @@ export default function SettingsPage() {
           <div className="ui-card debug-section">
             <h3>Pruebas de datos</h3>
             <p className="text-warning">Herramienta tecnica para revisar la base local.</p>
-            <DbMigrationTester />
+            <Suspense fallback={<p role="status">Cargando diagnóstico…</p>}>
+              <DbMigrationTester />
+            </Suspense>
           </div>
         )}
         {activeTab === 'test-ventas' && (
           <div className="ui-card debug-section">
             <h3>Pruebas de ventas</h3>
             <p className="text-warning">Herramienta tecnica para revisar ventas.</p>
-            <SalesSystemTester />
+            <Suspense fallback={<p role="status">Cargando diagnóstico…</p>}>
+              <SalesSystemTester />
+            </Suspense>
           </div>
         )}
       </section>

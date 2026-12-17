@@ -35,7 +35,7 @@ import {
   uploadImageFile,
   IMAGE_UPLOAD_PURPOSES
 } from '../imageUploadService';
-import { getEcommerceSiteBuilderActorFingerprint } from '../../ecommerce/ecommerceSiteBuilderActorContext';
+import { getEcommerceSiteBuilderAuthorityFingerprint } from '../../ecommerce/ecommerceSiteBuilderActorContext';
 
 class TestFile extends Blob {
   constructor(parts, name, options = {}) {
@@ -83,17 +83,105 @@ afterEach(() => {
 });
 
 describe('imageUploadService actor session authorization', () => {
-  it('returns only a cryptographic fingerprint of the current actor token', async () => {
+  it('returns only a cryptographic operation fingerprint, never authority credentials', async () => {
+    const authorizationContext = {
+      p_license_key: 'license-fixture',
+      p_device_fingerprint: 'device-fixture',
+      p_security_token: 'security-fixture',
+      p_staff_session_token: 'actor-session-token'
+    };
+    const actorHandle = {
+      actorKey: 'admin:owner-fixture',
+      sessionId: 'session-fixture',
+      generation: 4,
+      deviceRef: 'device-fixture',
+      tenant: { opaqueId: 'tenant-fixture', generation: 2 }
+    };
     vi.stubGlobal('crypto', {
       subtle: {
         digest: vi.fn(async (_algorithm, input) => {
-          expect(new TextDecoder().decode(input)).toBe('actor-session-token');
+          const scopedInput = new TextDecoder().decode(input);
+          expect(scopedInput).toContain('license-fixture');
+          expect(scopedInput).toContain('actor-session-token');
           return new Uint8Array(32).fill(7).buffer;
         })
       }
     });
 
-    await expect(getEcommerceSiteBuilderActorFingerprint()).resolves.toBe('07'.repeat(32));
+    const fingerprint = await getEcommerceSiteBuilderAuthorityFingerprint({
+      portalId: 'portal-fixture',
+      authorizationContext,
+      actorHandle
+    });
+    expect(fingerprint).toBe('07'.repeat(32));
+    expect(fingerprint).not.toContain('actor-session-token');
+  });
+
+  it('does not send authorization if branding preparation becomes stale', async () => {
+    let resolvePreparation;
+    const preparation = new Promise((resolve) => { resolvePreparation = resolve; });
+    let current = true;
+    const operationFile = uploadImageFile({
+      file: new TestFile(['source'], 'product.png', { type: 'image/png' }),
+      licenseKey: 'license-fixture',
+      purpose: IMAGE_UPLOAD_PURPOSES.PRODUCT_IMAGE,
+      securityContext: {
+        deviceFingerprint: 'captured-device',
+        securityToken: 'captured-security',
+        actorSessionToken: 'captured-actor-session'
+      },
+      assertCurrent: () => {
+        if (!current) throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
+      },
+      imageOptimizer: vi.fn(() => preparation)
+    });
+
+    current = false;
+    resolvePreparation(new TestFile(['clean'], 'product.webp', { type: 'image/webp' }));
+    await expect(operationFile).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(mocks.uploadToSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it('keeps the sent authorization context and blocks its unsigned storage transfer after context loss', async () => {
+    let current = true;
+    mocks.invoke.mockImplementation(async (_name, { body }) => {
+      expect(body).toMatchObject({
+        license_key: 'license-fixture',
+        device_fingerprint: 'captured-device',
+        security_token: 'captured-security',
+        staff_session_token: 'captured-actor-session'
+      });
+      current = false;
+      return {
+        data: {
+          success: true,
+          bucket: 'images',
+          path: 'public_uploads/fixture/product.webp',
+          token: 'signed-token',
+          public_url_path: 'public_uploads/fixture/product.webp'
+        },
+        error: null
+      };
+    });
+    const operationFile = uploadImageFile({
+      file: new TestFile(['source'], 'product.png', { type: 'image/png' }),
+      licenseKey: 'license-fixture',
+      purpose: IMAGE_UPLOAD_PURPOSES.PRODUCT_IMAGE,
+      securityContext: {
+        deviceFingerprint: 'captured-device',
+        securityToken: 'captured-security',
+        actorSessionToken: 'captured-actor-session'
+      },
+      assertCurrent: () => {
+        if (!current) throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
+      },
+      imageOptimizer: vi.fn(async () => new TestFile(['clean'], 'product.webp', { type: 'image/webp' }))
+    });
+
+    await expect(operationFile).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadToSignedUrl).not.toHaveBeenCalled();
   });
 
   it('never retries a rejected actor session without the actor credential', async () => {
