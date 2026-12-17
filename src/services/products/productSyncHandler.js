@@ -338,16 +338,6 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     }
   }
 
-  if (applied > 0) {
-    assertResponseContextCurrent();
-    notifyProductsChanged({
-      source: 'productSyncHandler.pullCatalogChanges',
-      operation: 'synced',
-      productIds: [...changedProductIds],
-      applied,
-      timestamp: Date.now()
-    });
-  }
   const recoveryComplete = await durableSnapshotService.completeRecovery({
     licenseKey,
     streamKey: 'product_catalog',
@@ -359,9 +349,21 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
   });
   assertResponseContextCurrent();
   syncDeferred = syncDeferred || recoveryComplete === false;
+  if (applied > 0) {
+    assertResponseContextCurrent();
+    notifyProductsChanged({
+      source: 'productSyncHandler.pullCatalogChanges',
+      operation: syncDeferred ? 'sync-deferred' : 'synced',
+      productIds: [...changedProductIds],
+      applied,
+      syncDeferred,
+      timestamp: Date.now()
+    });
+  }
   return {
     success: true,
     applied,
+    productIds: [...changedProductIds],
     reconciledProjections: confirmedProjectionReconciliation.reconciled,
     latestChangeSeq: sinceChangeSeq,
     syncDeferred

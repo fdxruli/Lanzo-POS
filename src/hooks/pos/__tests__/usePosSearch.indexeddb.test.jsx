@@ -253,6 +253,29 @@ describe('POS search against the operational IndexedDB and store', () => {
     expect(ids(result)).toEqual(['pilas', 'para']);
   });
 
+  it('marks products from catalog pages and IndexedDB search as unverified until targeted reconciliation', async () => {
+    const { result } = renderHook(() => usePosSearch({ debounceMs: 10 }));
+    await waitForSearch(() => expect(ids(result)).toEqual(['pilas', 'para']));
+    await act(async () => {
+      expect(usePosCatalogStore.getState().markStockVerificationPending(['pilas'], () => {})).toBe(true);
+    });
+    await waitForSearch(() => expect(result.current.menuVisual.find(({ id }) => id === 'pilas'))
+      .toMatchObject({ availabilityVerificationPending: true }));
+
+    act(() => result.current.setSearchTerm('Pilas'));
+    await waitForSearch(() => expect(ids(result)).toEqual(['pilas']));
+    expect(result.current.menuVisual[0]).toMatchObject({ availabilityVerificationPending: true });
+
+    await db.table(STORES.MENU).update('pilas', { stock: 3 });
+    await act(async () => {
+      await usePosCatalogStore.getState().reconcileProductById('pilas', { clearStockVerificationPending: true });
+    });
+    await waitForSearch(() => {
+      expect(result.current.menuVisual[0].stock).toBe(3);
+      expect(result.current.menuVisual[0]).not.toHaveProperty('availabilityVerificationPending');
+    });
+  });
+
   it('resumes the search and restores the catalog after a native connection close', async () => {
     const { result } = renderHook(() => usePosSearch({ debounceMs: 10 }));
     act(() => result.current.setSearchTerm('Pilas'));

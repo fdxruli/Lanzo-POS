@@ -229,6 +229,7 @@ export const usePosCatalogStore = create((set, get) => ({
   loadedPageCount: 0,
   scrollPosition: 0,
   sessionIdentity: null,
+  stockVerificationPendingIds: new Set(),
 
   // Kept as compatibility diagnostics for callers/tests from the previous pager.
   cursorStack: [null],
@@ -246,7 +247,11 @@ export const usePosCatalogStore = create((set, get) => ({
         ].filter(Boolean)));
 
         if (productIds.length > 0) {
-          void Promise.all(productIds.map((productId) => get().reconcileProductById(productId)));
+          const cloudSyncCompleted = event?.operation === 'synced'
+            && String(event?.source || '').includes('productSyncHandler.pullCatalogChanges');
+          void Promise.all(productIds.map((productId) => get().reconcileProductById(productId, {
+            clearStockVerificationPending: cloudSyncCompleted
+          })));
           return;
         }
         markCachedViewsStale();
@@ -327,7 +332,8 @@ export const usePosCatalogStore = create((set, get) => ({
       cursorStack: [null],
       currentPageIndex: 0,
       requestVersion: state.requestVersion + 1,
-      sessionIdentity: normalizedIdentity
+      sessionIdentity: normalizedIdentity,
+      stockVerificationPendingIds: new Set()
     });
     return true;
   },
@@ -617,8 +623,24 @@ export const usePosCatalogStore = create((set, get) => ({
   checkHasOutOfStockProducts: () => checkPosOutOfStockProducts(),
   checkHasExpiredProducts: () => checkPosExpiredProducts(),
 
-  reconcileProductById: async (productId) => {
+  markStockVerificationPending: (productIds, assertCurrent = null) => {
+    const ids = Array.from(new Set((Array.isArray(productIds) ? productIds : [productIds]).filter(Boolean)));
+    if (ids.length === 0) return false;
+    try {
+      assertCurrent?.();
+      if (!captureRuntimeReadiness().ready) return false;
+      const next = new Set(get().stockVerificationPendingIds || []);
+      ids.forEach((id) => next.add(id));
+      set({ stockVerificationPendingIds: next });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  reconcileProductById: async (productId, { clearStockVerificationPending = false, assertCurrent = null } = {}) => {
     if (!productId || isDatabaseRecoveryPending() || !captureRuntimeReadiness().ready) return false;
+    try { assertCurrent?.(); } catch { return false; }
     const version = (productReconciliationVersions.get(productId) || 0) + 1;
     productReconciliationVersions.set(productId, version);
     catalogReconciliationGeneration += 1;
@@ -647,8 +669,10 @@ export const usePosCatalogStore = create((set, get) => ({
     const readRuntime = runtimeKey(readinessAtStart.runtime);
     const readActorGeneration = actorRuntimeController.getState().generation;
     const assertReadContextCurrent = () => {
+      assertCurrent?.();
       const readiness = captureRuntimeReadiness();
-      if (!readiness.ready || runtimeKey(readiness.runtime) !== readRuntime
+      if (get().sessionIdentity !== sessionIdentity
+        || !readiness.ready || runtimeKey(readiness.runtime) !== readRuntime
         || actorRuntimeController.getState().generation !== readActorGeneration) {
         throw Object.assign(new Error('TENANT_RUNTIME_STALE_HANDLE'), { code: 'TENANT_RUNTIME_STALE_HANDLE' });
       }
@@ -666,9 +690,11 @@ export const usePosCatalogStore = create((set, get) => ({
       if (productReconciliationVersions.get(productId) !== version) return false;
 
       for (const { viewKey, entry, product } of reconciledViews) {
+        const latestEntry = viewCache.get(viewKey);
+        const baseEntry = latestEntry?.sessionIdentity === sessionIdentity ? latestEntry : entry;
         writeViewCache(viewKey, {
-          ...entry,
-          items: reconcileCatalogItems(entry.items, productId, product),
+          ...baseEntry,
+          items: reconcileCatalogItems(baseEntry.items, productId, product),
           stale: false,
           updatedAt: Date.now()
         }, get().viewKey);
@@ -678,6 +704,10 @@ export const usePosCatalogStore = create((set, get) => ({
       const activeEntry = viewCache.get(activeState.viewKey);
       if (activeEntry?.sessionIdentity === activeState.sessionIdentity) {
         set({ items: [...activeEntry.items] });
+      }
+      if (clearStockVerificationPending && productReconciliationVersions.get(productId) === version) {
+        const pendingIds = new Set(get().stockVerificationPendingIds || []);
+        if (pendingIds.delete(productId)) set({ stockVerificationPendingIds: pendingIds });
       }
       return true;
     } catch (error) {
@@ -741,7 +771,8 @@ export const usePosCatalogStore = create((set, get) => ({
       initialized: false,
       cursorStack: [null],
       currentPageIndex: 0,
-      requestVersion: version
+      requestVersion: version,
+      stockVerificationPendingIds: new Set()
     });
   }
 }));

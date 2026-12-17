@@ -9,6 +9,7 @@ import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
 import Logger from '../Logger';
 import { getStableDeviceId } from '../supabase';
 import { useAppStore } from '../../store/useAppStore';
+import { usePosCatalogStore } from '../../store/usePosCatalogStore';
 import {
   getLicenseKeyFromDetails,
   isCloudLayawaysEnabled,
@@ -50,6 +51,48 @@ const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== 
 const toFiniteAmount = (value, fallback = null) => {
   const amount = Number(value);
   return Number.isFinite(amount) ? amount : fallback;
+};
+
+const productIdsFromCloudItems = (items = []) => Array.from(new Set(
+  (Array.isArray(items) ? items : [])
+    .map((item) => item?.product_id || item?.productId || item?.parent_id || item?.parentId)
+    .filter(Boolean)
+    .map(String)
+));
+
+const reconcileCommittedCloudInventory = async ({ licenseKey, items, actorHandle, source }) => {
+  const productIds = productIdsFromCloudItems(items);
+  if (productIds.length === 0) return { skipped: true, reason: 'no_affected_products' };
+  const assertActorCurrent = () => actorHandle?.assertCurrent?.('pos');
+  try {
+    assertActorCurrent();
+    const marked = usePosCatalogStore.getState().markStockVerificationPending(productIds, assertActorCurrent);
+    if (!marked) return { skipped: true, reason: 'catalog_context_unavailable' };
+
+    const sync = await pullCatalogChanges(licenseKey, { actorHandle });
+    assertActorCurrent();
+    if (sync?.success !== true || sync.skipped === true || sync.syncDeferred === true) {
+      return { pending: true, reason: sync?.reason || (sync?.syncDeferred ? 'sync_deferred' : 'sync_not_verified') };
+    }
+    const synchronizedProductIds = new Set((sync.productIds || []).map(String));
+    if (sync.consistent !== true && productIds.some((productId) => !synchronizedProductIds.has(productId))) {
+      return { pending: true, reason: 'affected_product_not_in_sync' };
+    }
+
+    const reconciled = await Promise.all(productIds.map((productId) => (
+      usePosCatalogStore.getState().reconcileProductById(productId, {
+        clearStockVerificationPending: true,
+        assertCurrent: assertActorCurrent
+      })
+    )));
+    if (reconciled.some((success) => success !== true)) {
+      return { pending: true, reason: 'product_reconciliation_incomplete' };
+    }
+    return { success: true, productIds };
+  } catch (error) {
+    Logger.warn(`[SalesCloud/Cashier] Stock confirmado pendiente de verificación (${source}):`, error?.code || error?.message);
+    return { pending: true, error };
+  }
 };
 
 const hasNewCreditBalance = ({ sale = {}, paymentData = {}, total = null } = {}) => {
@@ -1437,8 +1480,11 @@ export const salesCloudCashierService = {
       }
 
       if (inventoryEnabled && children.some((child) => child.sale?.metadata?.cloudInventoryEffects === true)) {
-        pullCatalogChanges(context.licenseKey).catch((pullError) => {
-          Logger.warn('[SalesCloud/Cashier] No se pudo refrescar catalogo tras split cloud inventory:', pullError);
+        await reconcileCommittedCloudInventory({
+          licenseKey: context.licenseKey,
+          items: children.flatMap((child) => child.items || []),
+          actorHandle: guardedActorHandle,
+          source: 'split sale'
         });
       }
 
@@ -1679,9 +1725,12 @@ export const salesCloudCashierService = {
       const projectionDeferred = ['projection_failed', 'projection_deferred'].includes(projection?.outcome);
       const localSale = projection?.result?.localSale || null;
 
-      if (!projectionDeferred && inventoryEnabled && ['applied', 'not_required'].includes(response.sale?.inventory_effect_status)) {
-        pullCatalogChanges(context.licenseKey).catch((pullError) => {
-          Logger.warn('[SalesCloud/Cashier] No se pudo refrescar catalogo tras venta cloud inventory:', pullError);
+      if (!projectionDeferred && inventoryEnabled && response.sale?.inventory_effect_status === 'applied') {
+        await reconcileCommittedCloudInventory({
+          licenseKey: context.licenseKey,
+          items: payload.items,
+          actorHandle: authorityActorHandle,
+          source: 'cashier sale'
         });
       }
 

@@ -169,6 +169,18 @@ describe('ProductCard: mercancía comprometida en POS', () => {
     expect(onBlockedClick).toHaveBeenCalledOnce();
     expect(onCardClick).not.toHaveBeenCalled();
   });
+  it('oculta existencias anteriores mientras la disponibilidad Cloud espera verificación', () => {
+    const onCardClick = vi.fn(), onBlockedClick = vi.fn();
+    render(<ProductCard product={{ ...base, availabilityVerificationPending: true }} features={{}}
+      onCardClick={onCardClick} onBlockedClick={onBlockedClick} />);
+    expect(screen.getByText('Disponibilidad pendiente de verificación')).toBeInTheDocument();
+    expect(screen.getByText('Por verificar')).toBeInTheDocument();
+    expect(screen.queryByText('2 disponibles')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button'));
+    expect(onBlockedClick).not.toHaveBeenCalled();
+    expect(onCardClick).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button')).not.toHaveClass('product-card--out-of-stock');
+  });
   it('distingue agotamiento físico y acepta seleccionar al liberarse la reserva', () => {
     const onCardClick = vi.fn(), onBlockedClick = vi.fn();
     const { rerender } = render(<ProductCard product={{ ...base, stock: 0, committedStock: 0 }} features={{}}

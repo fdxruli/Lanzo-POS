@@ -1035,7 +1035,9 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(response).toMatchObject({ success: true, saleId: 'sale-1' });
     expect(mocks.activeState.removeOrder).toHaveBeenCalledWith('order-a');
     expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
-    expect(mocks.broadcastDBChange).toHaveBeenCalledWith({ action: 'sale-completed', saleId: 'sale-1' });
+    expect(mocks.broadcastDBChange).toHaveBeenCalledWith({
+      action: 'sale-completed', saleId: 'sale-1', productIds: ['product-1']
+    });
   });
 
   it('requests one success confirmation after the payment form closes', async () => {
