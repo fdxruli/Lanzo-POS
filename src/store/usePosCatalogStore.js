@@ -230,7 +230,6 @@ export const usePosCatalogStore = create((set, get) => ({
   scrollPosition: 0,
   sessionIdentity: null,
   stockVerificationPendingIds: new Set(),
-  stockVerificationGenerations: new Map(),
   stockVerificationBarriers: new Map(),
 
   // Kept as compatibility diagnostics for callers/tests from the previous pager.
@@ -252,26 +251,12 @@ export const usePosCatalogStore = create((set, get) => ({
           const cloudSyncCompleted = event?.operation === 'synced'
             && String(event?.source || '').includes('productSyncHandler.pullCatalogChanges');
           const syncSequence = Number(event?.syncSequence);
-          const state = get();
-          void Promise.all(productIds.map((productId) => {
-            const barrier = state.stockVerificationBarriers?.get(productId);
-            const generation = state.stockVerificationGenerations?.get(productId);
-            const eventMatchesBarrier = cloudSyncCompleted
-              && barrier
-              && Number.isSafeInteger(syncSequence)
-              && syncSequence >= barrier.minimumCatalogSyncSequence
-              && String(event?.licenseKey || '') === String(barrier.licenseKey || '')
-              && event?.actorGeneration !== null
-              && event?.actorGeneration !== undefined
-              && Number(event?.actorGeneration) === barrier.actorGeneration;
-            return get().reconcileProductById(productId, {
-              clearStockVerificationPending: Boolean(eventMatchesBarrier),
-              expectedStockVerificationGeneration: eventMatchesBarrier ? generation : null,
-              verifiedCatalogSyncSequence: cloudSyncCompleted ? syncSequence : null,
-              verificationLicenseKey: event?.licenseKey || null,
-              verificationActorGeneration: event?.actorGeneration ?? null
-            });
-          }));
+          void Promise.all(productIds.map((productId) => get().reconcileProductById(productId, {
+            clearStockVerificationPending: cloudSyncCompleted,
+            verifiedCatalogSyncSequence: cloudSyncCompleted ? syncSequence : null,
+            verificationLicenseKey: event?.licenseKey || null,
+            verificationActorGeneration: event?.actorGeneration ?? null
+          })));
           return;
         }
         markCachedViewsStale();
@@ -354,7 +339,6 @@ export const usePosCatalogStore = create((set, get) => ({
       requestVersion: state.requestVersion + 1,
       sessionIdentity: normalizedIdentity,
       stockVerificationPendingIds: new Set(),
-      stockVerificationGenerations: new Map(),
       stockVerificationBarriers: new Map()
     });
     return true;
@@ -657,15 +641,11 @@ export const usePosCatalogStore = create((set, get) => ({
       if (!readiness.ready || !readiness.runtime) return false;
       const state = get();
       const nextPendingIds = new Set(state.stockVerificationPendingIds || []);
-      const nextGenerations = new Map(state.stockVerificationGenerations || []);
       const nextBarriers = new Map(state.stockVerificationBarriers || []);
       const actorGeneration = actorRuntimeController.getState().generation;
       ids.forEach((id) => {
-        const generation = (nextGenerations.get(id) || 0) + 1;
-        nextGenerations.set(id, generation);
         nextPendingIds.add(id);
         nextBarriers.set(id, {
-          generation,
           minimumCatalogSyncSequence: Number.isSafeInteger(minimumCatalogSyncSequence)
             ? minimumCatalogSyncSequence
             : Number.MAX_SAFE_INTEGER,
@@ -677,7 +657,6 @@ export const usePosCatalogStore = create((set, get) => ({
       });
       set({
         stockVerificationPendingIds: nextPendingIds,
-        stockVerificationGenerations: nextGenerations,
         stockVerificationBarriers: nextBarriers
       });
       return true;
@@ -686,14 +665,9 @@ export const usePosCatalogStore = create((set, get) => ({
     }
   },
 
-  getStockVerificationGeneration: (productId) => (
-    productId ? get().stockVerificationGenerations?.get(productId) || null : null
-  ),
-
   reconcileProductById: async (productId, {
     clearStockVerificationPending = false,
     assertCurrent = null,
-    expectedStockVerificationGeneration = null,
     verifiedCatalogSyncSequence = null,
     verificationLicenseKey = null,
     verificationActorGeneration = null
@@ -768,9 +742,7 @@ export const usePosCatalogStore = create((set, get) => ({
       const verificationBarrier = currentState.stockVerificationBarriers?.get(productId);
       const verificationSequence = Number(verifiedCatalogSyncSequence);
       const canClearVerificationPending = clearStockVerificationPending
-        && expectedStockVerificationGeneration !== null
-        && verificationBarrier?.generation === expectedStockVerificationGeneration
-        && currentState.stockVerificationGenerations?.get(productId) === expectedStockVerificationGeneration
+        && verificationBarrier
         && Number.isSafeInteger(verificationSequence)
         && verificationSequence >= verificationBarrier.minimumCatalogSyncSequence
         && verificationBarrier.sessionIdentity === currentState.sessionIdentity
@@ -850,7 +822,6 @@ export const usePosCatalogStore = create((set, get) => ({
       currentPageIndex: 0,
       requestVersion: version,
       stockVerificationPendingIds: new Set(),
-      stockVerificationGenerations: new Map(),
       stockVerificationBarriers: new Map()
     });
   }

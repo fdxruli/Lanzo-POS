@@ -15,8 +15,6 @@ const mocks = vi.hoisted(() => ({
   markProjectionFailed: vi.fn(),
   pullCatalogChanges: vi.fn(),
   markStockVerificationPending: vi.fn(),
-  getStockVerificationGeneration: vi.fn(),
-  stockVerificationGenerations: new Map(),
   reconcileProductById: vi.fn(),
   recoveryTrace: [],
   cloudCashierEnabled: true,
@@ -43,7 +41,6 @@ vi.mock('../../../store/usePosCatalogStore', () => ({
   usePosCatalogStore: {
     getState: () => ({
       markStockVerificationPending: (...args) => mocks.markStockVerificationPending(...args),
-      getStockVerificationGeneration: (...args) => mocks.getStockVerificationGeneration(...args),
       reconcileProductById: (...args) => mocks.reconcileProductById(...args)
     })
   }
@@ -201,19 +198,7 @@ beforeEach(() => {
   mocks.markProjectionApplied.mockResolvedValue(undefined);
   mocks.markProjectionFailed.mockResolvedValue(undefined);
   mocks.pullCatalogChanges.mockResolvedValue(undefined);
-  mocks.stockVerificationGenerations.clear();
-  mocks.markStockVerificationPending.mockImplementation((productIds) => {
-    for (const productId of productIds) {
-      mocks.stockVerificationGenerations.set(
-        productId,
-        (mocks.stockVerificationGenerations.get(productId) || 0) + 1
-      );
-    }
-    return true;
-  });
-  mocks.getStockVerificationGeneration.mockImplementation((productId) => (
-    mocks.stockVerificationGenerations.get(productId) || null
-  ));
+  mocks.markStockVerificationPending.mockReturnValue(true);
   mocks.reconcileProductById.mockResolvedValue(true);
   mocks.createCloudSplitTableSale.mockResolvedValue({
     success: true,
@@ -921,7 +906,6 @@ describe('confirmed Cloud inventory reconciliation', () => {
     expect(mocks.reconcileProductById).toHaveBeenCalledWith('product-1', {
       clearStockVerificationPending: true,
       assertCurrent: expect.any(Function),
-      expectedStockVerificationGeneration: 1,
       verifiedCatalogSyncSequence: 1,
       verificationLicenseKey: 'LIC-1',
       verificationActorGeneration: 1

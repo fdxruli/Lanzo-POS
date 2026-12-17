@@ -277,7 +277,6 @@ describe('POS search against the operational IndexedDB and store', () => {
       const state = usePosCatalogStore.getState();
       await state.reconcileProductById('pilas', {
         clearStockVerificationPending: true,
-        expectedStockVerificationGeneration: state.getStockVerificationGeneration('pilas'),
         verifiedCatalogSyncSequence: 0
       });
     });
@@ -297,15 +296,15 @@ describe('POS search against the operational IndexedDB and store', () => {
       minimumCatalogSyncSequence: firstSaleSyncSequence,
       licenseKey
     })).toBe(true);
-    const firstGeneration = usePosCatalogStore.getState().getStockVerificationGeneration('pilas');
+    const firstBarrier = usePosCatalogStore.getState().stockVerificationBarriers.get('pilas');
 
     const secondSaleSyncSequence = firstSaleSyncSequence + 1;
     expect(usePosCatalogStore.getState().markStockVerificationPending(['pilas'], () => {}, {
       minimumCatalogSyncSequence: secondSaleSyncSequence,
       licenseKey
     })).toBe(true);
-    const secondGeneration = usePosCatalogStore.getState().getStockVerificationGeneration('pilas');
-    expect(secondGeneration).toBeGreaterThan(firstGeneration);
+    const secondBarrier = usePosCatalogStore.getState().stockVerificationBarriers.get('pilas');
+    expect(secondBarrier.minimumCatalogSyncSequence).toBeGreaterThan(firstBarrier.minimumCatalogSyncSequence);
 
     notifyProductsChanged({
       source: 'productSyncHandler.pullCatalogChanges', operation: 'synced',

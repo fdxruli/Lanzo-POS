@@ -73,13 +73,8 @@ const markCommittedCloudInventoryPending = ({ licenseKey, items, actorHandle, so
       licenseKey
     });
     if (!marked) return { skipped: true, reason: 'catalog_context_unavailable' };
-    const generations = new Map(productIds.map((productId) => [
-      productId,
-      catalogStore.getStockVerificationGeneration(productId)
-    ]));
     return {
       productIds,
-      generations,
       minimumCatalogSyncSequence,
       actorGeneration: actorRuntimeController.getState().generation,
       assertActorCurrent
@@ -91,7 +86,7 @@ const markCommittedCloudInventoryPending = ({ licenseKey, items, actorHandle, so
 };
 
 const reconcileCommittedCloudInventory = async ({ licenseKey, actorHandle, source, pending }) => {
-  const { productIds, generations, minimumCatalogSyncSequence, actorGeneration, assertActorCurrent } = pending || {};
+  const { productIds, minimumCatalogSyncSequence, actorGeneration, assertActorCurrent } = pending || {};
   if (!Array.isArray(productIds) || productIds.length === 0) return { skipped: true, reason: 'no_affected_products' };
   try {
     const sync = await pullCatalogChanges(licenseKey, { actorHandle });
@@ -109,14 +104,10 @@ const reconcileCommittedCloudInventory = async ({ licenseKey, actorHandle, sourc
     }
 
     const catalogStore = usePosCatalogStore.getState();
-    if (productIds.some((productId) => catalogStore.getStockVerificationGeneration(productId) !== generations.get(productId))) {
-      return { pending: true, reason: 'stock_confirmation_superseded' };
-    }
     const reconciled = await Promise.all(productIds.map((productId) => (
       catalogStore.reconcileProductById(productId, {
         clearStockVerificationPending: true,
         assertCurrent: assertActorCurrent,
-        expectedStockVerificationGeneration: generations.get(productId),
         verifiedCatalogSyncSequence: syncSequence,
         verificationLicenseKey: licenseKey,
         verificationActorGeneration: actorGeneration
@@ -138,10 +129,7 @@ const scheduleCommittedCloudInventoryReconciliation = ({ licenseKey, items, acto
 
   // The sale is already committed. Catalog I/O is intentionally detached so
   // its latency or failure cannot make checkout appear unconfirmed.
-  void reconcileCommittedCloudInventory({ licenseKey, actorHandle, source, pending })
-    .catch((error) => {
-      Logger.warn(`[SalesCloud/Cashier] Stock confirmado pendiente de verificación (${source}):`, error?.code || error?.message);
-    });
+  void reconcileCommittedCloudInventory({ licenseKey, actorHandle, source, pending });
   return { pending: true, productIds: pending.productIds };
 };
 

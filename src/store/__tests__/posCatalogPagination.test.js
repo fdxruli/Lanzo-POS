@@ -78,7 +78,6 @@ const resetStore = (overrides = {}) => {
     scrollPosition: 0,
     sessionIdentity: 'license-a',
     stockVerificationPendingIds: new Set(),
-    stockVerificationGenerations: new Map(),
     stockVerificationBarriers: new Map(),
     cursorStack: [null],
     currentPageIndex: 0,
@@ -383,15 +382,12 @@ describe('session cache for POS catalog views', () => {
       minimumCatalogSyncSequence: 0
     })).toBe(true);
     expect(usePosCatalogStore.getState().stockVerificationPendingIds.has(original.id)).toBe(true);
-    const generation = usePosCatalogStore.getState().getStockVerificationGeneration(original.id);
     const staleRead = usePosCatalogStore.getState().reconcileProductById(original.id, {
       clearStockVerificationPending: true,
-      expectedStockVerificationGeneration: generation,
       verifiedCatalogSyncSequence: 0
     });
     const currentRead = usePosCatalogStore.getState().reconcileProductById(original.id, {
       clearStockVerificationPending: true,
-      expectedStockVerificationGeneration: generation,
       verifiedCatalogSyncSequence: 0
     });
     await expect(currentRead).resolves.toBe(true);
@@ -408,11 +404,9 @@ describe('session cache for POS catalog views', () => {
     expect(usePosCatalogStore.getState().markStockVerificationPending(product.id, () => {}, {
       minimumCatalogSyncSequence: 0
     })).toBe(true);
-    const generation = usePosCatalogStore.getState().getStockVerificationGeneration(product.id);
     queryMocks.queryPosCatalogProductById.mockRejectedValueOnce(new Error('local catalog read failed'));
     await expect(usePosCatalogStore.getState().reconcileProductById(product.id, {
       clearStockVerificationPending: true,
-      expectedStockVerificationGeneration: generation,
       verifiedCatalogSyncSequence: 0
     }))
       .resolves.toBe(false);
