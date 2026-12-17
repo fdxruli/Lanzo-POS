@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { LayoutGrid, List, Search } from 'lucide-react';
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Check, LayoutGrid, List, Search, ChevronDown, Tag } from 'lucide-react';
 import {
   getPublicProductStockLabel,
   isPublicProductAvailable
@@ -20,6 +20,107 @@ const requiresPublicConfiguration = (product) => (
   || product?.configuration?.hasVariants === true
   || product?.configuration?.hasOptionGroups === true
 );
+
+function CategoryDropdown({ categories, selectedCategory, onCategoryChange }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const dropdownRef = useRef(null);
+  const triggerRef = useRef(null);
+  const panelRef = useRef(null);
+  const panelId = useId();
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const panel = panelRef.current;
+    (panel?.querySelector('[aria-pressed="true"]') || panel?.querySelector('button'))?.focus();
+
+    const onOutsidePointer = (event) => {
+      if (!dropdownRef.current?.contains(event.target)) setIsOpen(false);
+    };
+    const onCloseOverlays = () => setIsOpen(false);
+    document.addEventListener('pointerdown', onOutsidePointer, true);
+    window.addEventListener('lanzo:public-store-close-transient-overlays', onCloseOverlays);
+    return () => {
+      document.removeEventListener('pointerdown', onOutsidePointer, true);
+      window.removeEventListener('lanzo:public-store-close-transient-overlays', onCloseOverlays);
+    };
+  }, [isOpen]);
+
+  const closeAndRestoreFocus = () => {
+    triggerRef.current?.focus({ preventScroll: true });
+    setIsOpen(false);
+  };
+
+  const handleKeyDown = (event) => {
+    if (!isOpen) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndRestoreFocus();
+      return;
+    }
+    const options = Array.from(panelRef.current?.querySelectorAll('button') || []);
+    const index = options.indexOf(event.target);
+    if (index < 0) return;
+    let next;
+    switch (event.key) {
+      case 'ArrowDown': next = (index + 1) % options.length; break;
+      case 'ArrowUp': next = (index + options.length - 1) % options.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = options.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    options[next]?.focus();
+  };
+
+  return (
+    <div
+      className="public-catalog__category-dropdown"
+      ref={dropdownRef}
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setIsOpen(false);
+      }}
+      onKeyDown={handleKeyDown}
+    >
+      <button
+        type="button"
+        className="public-catalog__all-categories"
+        ref={triggerRef}
+        aria-expanded={isOpen}
+        aria-controls={panelId}
+        onClick={() => setIsOpen((open) => !open)}
+      >
+        <span>Ver todas ({categories.length})</span>
+        <ChevronDown aria-hidden="true" size={15} />
+      </button>
+      <div
+        id={panelId}
+        ref={panelRef}
+        className="public-catalog__category-menu"
+        role="group"
+        aria-label="Filtrar por categoría"
+        hidden={!isOpen}
+      >
+        {isOpen && ['all', ...categories.filter((category) => category !== 'all')].map((category) => (
+          <button
+            type="button"
+            key={category}
+            className="public-catalog__category-option"
+            aria-pressed={selectedCategory === category}
+            onClick={() => {
+              onCategoryChange(category);
+              closeAndRestoreFocus();
+            }}
+          >
+            {category === 'all' ? <LayoutGrid aria-hidden="true" size={17} /> : <Tag aria-hidden="true" size={17} />}
+            <span>{category === 'all' ? 'Todos' : category}</span>
+            {selectedCategory === category && <Check aria-hidden="true" size={17} />}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function PublicCatalog({
   slug = '',
@@ -250,66 +351,48 @@ function PublicCatalog({
   return (
     <>
       <section
-        className={`public-catalog public-catalog--view-${viewMode}`}
+        className={`public-catalog public-catalog--view-${viewMode}${showCategories ? ' public-catalog--with-categories' : ''}${showSearch ? ' public-catalog--with-search' : ''} `}
         aria-labelledby="public-catalog-title"
         data-catalog-view={viewMode}
       >
-        {(showSearch || showCategories) ? (
-          <div className="public-catalog__tools">
-          {showSearch ? (
-          <label className="public-catalog__search">
-            <Search aria-hidden="true" size={19} />
-            <span className="sr-only">Buscar productos</span>
-            <input
-              type="search"
-              value={searchTerm}
-              onChange={(event) => onSearchChange(event.target.value)}
-              placeholder="Buscar productos"
-            />
-          </label>
-          ) : null}
-
-          {showCategories ? (
-          <>
-          <label className="public-catalog__category public-catalog__category-select">
-            <span className="sr-only">Filtrar por categoría</span>
-            <select value={selectedCategory} onChange={(event) => onCategoryChange(event.target.value)}>
-              <option value="all">Todos</option>
-              {categories.map((category) => (
-                <option key={category} value={category}>{category}</option>
+        {showCategories ? (
+          <div className="public-catalog__navigation">
+            <div className="public-catalog__category-heading">
+              <span><LayoutGrid aria-hidden="true" size={19} /> Categorías</span>
+              <CategoryDropdown
+                key={storeIdentity}
+                categories={categories}
+                selectedCategory={selectedCategory}
+                onCategoryChange={onCategoryChange}
+              />
+            </div>
+            <div className="public-catalog__category-chips" role="group" aria-label="Categorías">
+              {['all', ...categories.filter((category) => category !== 'all')].map((category) => (
+                <button type="button" key={category}
+                  className={selectedCategory === category ? 'is-selected' : ''}
+                  aria-pressed={selectedCategory === category}
+                  onClick={() => onCategoryChange(category)}>
+                  {category === 'all' ? <LayoutGrid aria-hidden="true" size={20} /> : <Tag aria-hidden="true" size={20} />}
+                  <span>{category === 'all' ? 'Todos' : category}</span>
+                </button>
               ))}
-            </select>
-          </label>
-          <div
-            className="public-catalog__category-chips"
-            role="group"
-            aria-label="Categorías"
-          >
-            <button
-              type="button"
-              className={selectedCategory === 'all' ? 'is-selected' : ''}
-              aria-pressed={selectedCategory === 'all'}
-              onClick={() => onCategoryChange('all')}
-            >
-              Todos
-            </button>
-            {categories.map((category) => (
-              <button
-                type="button"
-                key={category}
-                className={selectedCategory === category ? 'is-selected' : ''}
-                aria-pressed={selectedCategory === category}
-                onClick={() => onCategoryChange(category)}
-              >
-                {category}
-              </button>
-            ))}
+            </div>
           </div>
-          </>
-          ) : null}
-        </div>
         ) : null}
 
+        {showSearch ? (
+          <div className="public-catalog__tools">
+            <label className="public-catalog__search">
+              <Search aria-hidden="true" size={20} />
+              <span className="sr-only">Buscar productos</span>
+              <input type="search" value={searchTerm}
+                onChange={(event) => onSearchChange(event.target.value)}
+                placeholder="Buscar productos" />
+            </label>
+          </div>
+        ) : null}
+
+        <div className="public-catalog__results">
         <div className="public-catalog__heading">
           <div>
             <p className="public-store-section-kicker">Catálogo</p>
@@ -380,6 +463,7 @@ function PublicCatalog({
             </button>
           </div>
         ) : null}
+        </div>
       </section>
 
       {interactive && configurationProduct ? (

@@ -22,7 +22,7 @@ describe('EcommerceSiteBuilderPreview', () => {
     const { container } = renderPreview();
     expect(screen.getByText('Producto de muestra')).toBeTruthy();
     expect(screen.getByRole('searchbox', { name: 'Buscar productos' })).toBeTruthy();
-    expect(screen.getByRole('combobox', { name: 'Filtrar por categoría' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Ver todas/ })).toHaveAttribute('aria-expanded', 'false');
     expect(container.querySelector('[data-site-section="catalog"][data-site-layout="grid"]')).toBeTruthy();
     expect(container.querySelector('.ecom-builder-preview-inert')).toHaveClass('ecommerce-site-surface');
     expect(container.querySelector('.public-store-shell')).toBeNull();
@@ -52,7 +52,7 @@ describe('EcommerceSiteBuilderPreview', () => {
     document = setSectionLayout(document, 'catalog', 'compact');
     const { container } = renderPreview({ document });
     expect(screen.queryByRole('searchbox')).toBeNull();
-    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Ver todas/ })).toBeNull();
     expect(container.querySelector('[data-site-section="catalog"][data-site-layout="compact"]')).toBeTruthy();
   });
 

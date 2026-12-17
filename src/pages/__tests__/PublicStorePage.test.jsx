@@ -623,6 +623,10 @@ describe('PublicStorePage', () => {
     expect(catalog).toHaveClass('public-catalog--view-grid');
     expect(screen.getByRole('group', { name: 'Vista de productos' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Categorías' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Todos', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    const categoryTrigger = screen.getByRole('button', { name: 'Ver todas (2)' });
+    expect(categoryTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('group', { name: 'Filtrar por categoría' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Cuadrícula' })).toHaveAttribute('aria-pressed', 'true');
     await user.click(screen.getByRole('button', { name: 'Lista' }));
     expect(catalog).toHaveClass('public-catalog--view-list');
@@ -634,9 +638,76 @@ describe('PublicStorePage', () => {
     expect(screen.getByRole('button', { name: 'Papas no disponible' })).toBeDisabled();
 
     await user.clear(screen.getByRole('searchbox', { name: 'Buscar productos' }));
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Filtrar por categoría' }), 'Alitas');
+    await user.click(categoryTrigger);
+    const categoryMenu = screen.getByRole('group', { name: 'Filtrar por categoría' });
+    expect(categoryTrigger).toHaveAttribute('aria-expanded', 'true');
+    expect(within(categoryMenu).getByRole('button', { name: 'Todos' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(within(categoryMenu).getByRole('button', { name: 'Alitas' }));
+    expect(categoryTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(categoryTrigger).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Alitas', exact: true })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Papas' })).not.toBeInTheDocument();
+  });
+
+  it('opens the category disclosure with the keyboard, synchronizes selection, and dismisses without changing filters', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole('heading', { name: 'Alitas BBQ' });
+    const trigger = screen.getByRole('button', { name: 'Ver todas (2)' });
+    const chips = screen.getByRole('group', { name: 'Categorías' });
+    await user.click(within(chips).getByRole('button', { name: 'Complementos' }));
+
+    trigger.focus();
+    await user.keyboard('{Enter}');
+    let menu = screen.getByRole('group', { name: 'Filtrar por categoría' });
+    const selected = within(menu).getByRole('button', { name: 'Complementos' });
+    expect(selected).toHaveAttribute('aria-pressed', 'true');
+    expect(selected).toHaveFocus();
+    await user.keyboard('{Home}');
+    expect(within(menu).getByRole('button', { name: 'Todos' })).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(within(menu).getByRole('button', { name: 'Alitas' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(within(chips).getByRole('button', { name: 'Complementos' })).toHaveAttribute('aria-pressed', 'true');
+
+    await user.keyboard('{Enter}');
+    await user.click(screen.getByRole('searchbox', { name: 'Buscar productos' }));
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('searchbox', { name: 'Buscar productos' })).toHaveFocus();
+    await user.click(trigger);
+    menu = screen.getByRole('group', { name: 'Filtrar por categoría' });
+    await user.click(within(menu).getByRole('button', { name: 'Todos' }));
+    expect(within(chips).getByRole('button', { name: 'Todos' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Papas' })).toBeInTheDocument();
+  });
+
+  it('exposes every loaded category, including long labels, from the same filter', async () => {
+    const user = userEvent.setup();
+    const categories = Array.from({ length: 24 }, (_, index) =>
+      `Categoría ${String(index + 1).padStart(2, '0')} de nombre especialmente largo para el catálogo`
+    );
+    serviceMocks.getPublicCatalog.mockResolvedValueOnce({
+      ...catalogResult,
+      items: categories.map((categoryName, index) =>
+        makeProduct(`many-${index}`, { name: `Artículo ${index + 1}`, categoryName })
+      ),
+    });
+    renderPage();
+    await screen.findByRole('heading', { name: 'Artículo 1' });
+    const trigger = screen.getByRole('button', { name: 'Ver todas (24)' });
+    await user.click(trigger);
+    const menu = screen.getByRole('group', { name: 'Filtrar por categoría' });
+    expect(within(menu).getAllByRole('button')).toHaveLength(25);
+    await user.keyboard('{End}');
+    expect(within(menu).getByRole('button', { name: categories.at(-1) })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('heading', { name: 'Artículo 24' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Artículo 1' })).not.toBeInTheDocument();
   });
 
   it('adds products to the visual cart and calculates the current subtotal', async () => {
