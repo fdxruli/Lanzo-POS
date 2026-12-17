@@ -904,6 +904,9 @@ export default function CustomersPage() {
         setIsAbonoModalOpen(true);
         return;
       }
+      if (!isCloudCredit) {
+        setLocalPendingCustomerIds(ids => ids.filter(id => id !== customer.id));
+      }
     } catch {
       showMessageModal('No se pudo comprobar si hay un abono pendiente. Intenta de nuevo antes de registrar otro pago.', null, { type: 'warning' });
       return;
@@ -1007,17 +1010,9 @@ export default function CustomersPage() {
     };
   };
 
-  const presentLocalPaymentResult = (scope, customerId, requestId, message) => {
+  const presentLocalPaymentResult = (scope, message) => {
     scope.assertCurrent();
-    setLocalPendingCustomerIds(ids => ids.includes(customerId) ? ids : [...ids, customerId]);
-    showMessageModal(message, async () => {
-      try {
-        await customerCreditRepository.localPaymentConfirmation.acknowledgeLocalPayment(scope, customerId, requestId);
-        setLocalPendingCustomerIds(ids => ids.filter(id => id !== customerId));
-      } catch (error) {
-        Logger.warn('[CustomersPage] El resultado del abono sigue disponible para verificar:', error);
-      }
-    }, { title: 'Resultado del abono', confirmButtonText: 'Entendido', showCancel: false });
+    showMessageModal(message, null, { title: 'Resultado del abono', confirmButtonText: 'Entendido', showCancel: false });
   };
 
   const handleConfirmAbono = async (customer, amount, sendReceipt, allocations = null, paymentMethod = 'efectivo') => {
@@ -1104,7 +1099,21 @@ export default function CustomersPage() {
       ? `Abono general confirmado. La deuda se redujo; la conciliación por nota no está confirmada. ${cashEffect}`
       : `Abono confirmado por ${paymentLabel}. ${cashEffect}`;
     if (localScope && result.requestId) {
-      presentLocalPaymentResult(localScope, customer.id, result.requestId, confirmationMessage);
+      let confirmationCleared = result.confirmationCleared === true;
+      if (!confirmationCleared) {
+        try {
+          confirmationCleared = await customerCreditRepository.localPaymentConfirmation
+            .acknowledgeLocalPayment(localScope, customer.id, result.requestId);
+        } catch (error) {
+          Logger.warn('[CustomersPage] El abono quedó confirmado; la marca se conserva para recuperación:', error);
+        }
+      }
+      if (confirmationCleared) {
+        setLocalPendingCustomerIds(ids => ids.filter(id => id !== customer.id));
+      } else {
+        setLocalPendingCustomerIds(ids => ids.includes(customer.id) ? ids : [...ids, customer.id]);
+      }
+      presentLocalPaymentResult(localScope, confirmationMessage);
     } else {
       showMessageModal(confirmationMessage);
     }
@@ -1168,7 +1177,8 @@ export default function CustomersPage() {
         const confirmations = customerCreditRepository.localPaymentConfirmation;
         const result = await confirmations.recoverLocalPayment(scope, selectedCustomer.id, intentId);
         if (!result.success) throw new Error(result.message);
-        presentLocalPaymentResult(scope, selectedCustomer.id, intentId, result.applied
+        setLocalPendingCustomerIds(ids => ids.filter(id => id !== selectedCustomer.id));
+        presentLocalPaymentResult(scope, result.applied
           ? 'Abono confirmado. Se recuperó el resultado original.'
           : 'El intento original no se aplicó. Puedes confirmar un nuevo abono después de cerrar este resultado.');
         handleCloseModals();
