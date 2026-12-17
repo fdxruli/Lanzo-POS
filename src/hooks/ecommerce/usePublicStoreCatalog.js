@@ -156,8 +156,10 @@ function usePublicStoreCatalog({
 
     if (isCurrentRequest()) {
       if (replace) {
-        setCatalogLoading(true);
-        setCatalogReady(false);
+        const keepCurrentCatalog = catalogReadyRef.current;
+        setCatalogLoading(!keepCurrentCatalog);
+        if (!keepCurrentCatalog) setCatalogReady(false);
+        else setCatalogRefreshing(true);
       } else {
         setCatalogLoadingMore(true);
       }
@@ -234,7 +236,16 @@ function usePublicStoreCatalog({
       }
 
       setCatalogValidated(false);
-      setCatalogError({ error, offset: normalizedOffset, replace });
+      setCatalogRefreshing(false);
+      const isOnline = isOnlineNow();
+      setConnectionOnline(isOnline);
+      if (!isOnline) setOfflineCatalog(true);
+      if (replace && catalogReadyRef.current) {
+        setCatalogReady(true);
+        setCatalogRefreshError(error);
+      } else {
+        setCatalogError({ error, offset: normalizedOffset, replace });
+      }
       return false;
     } finally {
       if (isCurrentRequest()) {
@@ -359,6 +370,7 @@ function usePublicStoreCatalog({
         const result = await getPublicPortalBySlug(requestSlug, { cache: false, reason });
         if (!isCurrentRequest()) return false;
         setConnectionOnline(true);
+        setCatalogRefreshError(null);
         const sharingAuthorizationChanged = (
           portalResult?.features?.productSharing === true
         ) !== (result.features?.productSharing === true);
@@ -385,7 +397,6 @@ function usePublicStoreCatalog({
         setCatalogValidated(false);
         setOfflineCatalog(false);
         setCatalogError(null);
-        setCatalogReady(false);
 
         return loadCatalog({
           requestSlug,
@@ -398,9 +409,15 @@ function usePublicStoreCatalog({
       } catch (error) {
         if (!isCurrentRequest()) return false;
         if (applyAuthoritativePortalStatus(error)) return false;
-        setConnectionOnline(isOnlineNow());
-        setOfflineCatalog(true);
+        const isOnline = isOnlineNow();
+        setConnectionOnline(isOnline);
+        setOfflineCatalog(!isOnline);
         setCatalogValidated(false);
+        if (isOnline && catalogReadyRef.current) {
+          setCatalogRefreshError(error);
+        } else if (!catalogReadyRef.current) {
+          setCatalogError({ error, offset: 0, replace: true });
+        }
         return false;
       }
     })();

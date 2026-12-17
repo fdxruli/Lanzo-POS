@@ -123,6 +123,18 @@ describe('PublicStoreHeader', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Abierto');
     expect(screen.getByRole('status')).toHaveTextContent('recibiendo pedidos');
     expect(screen.getByRole('status', { name: /Disponibilidad para pedidos: Abierto/ })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveAttribute('data-order-state', 'open');
+
+    rerender(
+      <PublicStoreHeader
+        portal={portal}
+        hours={{ weekly: [], exceptions: [] }}
+        availability={{ code: 'OUTSIDE_BUSINESS_HOURS', acceptingOrders: false }}
+      />
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('Cerrado');
+    expect(screen.getByRole('status')).toHaveAttribute('data-order-state', 'closed');
 
     rerender(
       <PublicStoreHeader
@@ -133,6 +145,7 @@ describe('PublicStoreHeader', () => {
     );
 
     expect(screen.getByRole('status')).toHaveTextContent('Pedidos pausados');
+    expect(screen.getByRole('status')).toHaveAttribute('data-order-state', 'paused');
     expect(screen.getByRole('status')).not.toHaveTextContent('Abierto');
   });
 
@@ -162,7 +175,9 @@ describe('PublicStoreHeader', () => {
       />
     );
 
-    expect(screen.getByText(portal.description)).toBeInTheDocument();
+    const primary = document.querySelector('.public-store-header__primary');
+    expect(primary).toContainElement(screen.getByRole('heading', { name: portal.name }));
+    expect(primary).toContainElement(screen.getByText(portal.description));
     expect(screen.getAllByText(portal.address)).toHaveLength(1);
     expect(screen.getByRole('link', { name: `WhatsApp ${portal.whatsappPhone}` }))
       .toHaveAttribute('href', 'https://wa.me/525512345678');

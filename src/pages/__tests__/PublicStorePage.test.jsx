@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import userEvent from '@testing-library/user-event';
+import toast from 'react-hot-toast';
 import {
   createMemoryRouter,
   MemoryRouter,
@@ -12,6 +13,7 @@ import {
 } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PublicStorePage from '../PublicStorePage';
+import GlobalToaster from '../../components/layout/GlobalToaster';
 import usePublicCart, { getPublicCartStorageKey } from '../../hooks/ecommerce/usePublicCart';
 import { EcommercePublicError } from '../../services/ecommerce/ecommercePublicService';
 
@@ -92,15 +94,18 @@ const catalogResult = {
 };
 
 const renderPage = (path = '/tienda/mi-negocio') => render(
-  <MemoryRouter initialEntries={[path]}>
-    <RoutePathProbe />
-    <Routes>
-      <Route path="/:slug/producto/:publishedProductId" element={<PublicStorePage />} />
-      <Route path="/:slug" element={<PublicStorePage />} />
-      <Route path="/tienda/:slug/producto/:publishedProductId" element={<PublicStorePage />} />
-      <Route path="/tienda/:slug" element={<PublicStorePage />} />
-    </Routes>
-  </MemoryRouter>
+  <>
+    <MemoryRouter initialEntries={[path]}>
+      <RoutePathProbe />
+      <Routes>
+        <Route path="/:slug/producto/:publishedProductId" element={<PublicStorePage />} />
+        <Route path="/:slug" element={<PublicStorePage />} />
+        <Route path="/tienda/:slug/producto/:publishedProductId" element={<PublicStorePage />} />
+        <Route path="/tienda/:slug" element={<PublicStorePage />} />
+      </Routes>
+    </MemoryRouter>
+    <GlobalToaster />
+  </>
 );
 
 function RoutePathProbe() {
@@ -133,6 +138,7 @@ describe('PublicStorePage', () => {
   });
 
   beforeEach(() => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
     window.sessionStorage.clear();
     serviceMocks.getPublicPortalBySlug.mockReset().mockResolvedValue(portalResult);
     serviceMocks.getPublicCatalog.mockReset().mockResolvedValue(catalogResult);
@@ -142,6 +148,7 @@ describe('PublicStorePage', () => {
 
   afterEach(() => {
     cleanup();
+    toast.remove();
   });
 
   it('keeps loading inside the shared visual surface with neutral tokens', () => {
@@ -695,7 +702,7 @@ describe('PublicStorePage', () => {
       await Promise.resolve();
     });
     expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
-    expect(screen.getByText(/Actualizando catálogo/)).toBeInTheDocument();
+    expect(await screen.findByText(/Actualizando catálogo/)).toBeInTheDocument();
     await act(async () => {
       pendingCatalog.resolve({
         ...catalogResult,
@@ -713,6 +720,7 @@ describe('PublicStorePage', () => {
     expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('heading', { name: 'Alitas BBQ' })).not.toBeInTheDocument();
     expect(screen.queryByText(/Actualizando catálogo/)).not.toBeInTheDocument();
+    expect(await screen.findByText('Catálogo actualizado.')).toBeInTheDocument();
   });
 
   it('keeps the existing catalog visible when a recovery refresh fails', async () => {
@@ -741,9 +749,10 @@ describe('PublicStorePage', () => {
     Object.defineProperty(firstRestore, 'persisted', { value: true });
     fireEvent(window, firstRestore);
 
-    expect(await screen.findByText(
-      'No pudimos actualizar la tienda. Mostramos la última información disponible.'
-    )).toBeInTheDocument();
+    const refreshError = await screen.findByRole('alert');
+    expect(refreshError).toHaveTextContent('El catálogo no se pudo actualizar.');
+    expect(refreshError).toHaveTextContent('el checkout seguirá bloqueado');
+    expect(within(refreshError).getByRole('button', { name: 'Reintentar' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'No se pudo cargar el catálogo' }))
       .not.toBeInTheDocument();
@@ -758,7 +767,55 @@ describe('PublicStorePage', () => {
     Object.defineProperty(secondRestore, 'persisted', { value: true });
     fireEvent(window, secondRestore);
     expect(await screen.findByRole('heading', { name: 'Catálogo vigente' })).toBeInTheDocument();
-    expect(screen.queryByText(/No pudimos actualizar la tienda/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps the prior catalog visible and checkout blocked when a new revision fails', async () => {
+    serviceMocks.getPublicPortalBySlug
+      .mockResolvedValueOnce({ ...portalResult, catalogRevision: 7 })
+      .mockResolvedValueOnce({ ...portalResult, catalogRevision: 8 });
+    serviceMocks.getPublicCatalog
+      .mockResolvedValueOnce({ ...catalogResult, catalogRevision: 7 })
+      .mockRejectedValueOnce(new EcommercePublicError(
+        'ECOMMERCE_PUBLIC_NETWORK_ERROR',
+        'temporary catalog failure'
+      ));
+    renderPage();
+
+    expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar Alitas BBQ' }));
+    fireEvent.focus(window);
+
+    const refreshError = await screen.findByRole('alert');
+    expect(refreshError).toHaveTextContent('Conservamos los productos visibles');
+    expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'No se pudo cargar el catálogo' }))
+      .not.toBeInTheDocument();
+
+    await userEvent.setup().click(screen.getByRole('button', {
+      name: 'Ver carrito, 1 unidades, subtotal $80.00'
+    }));
+    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+  });
+
+  it('keeps silent same-revision checks free of progress and success notifications', async () => {
+    serviceMocks.getPublicPortalBySlug
+      .mockResolvedValueOnce({ ...portalResult, catalogRevision: 7 })
+      .mockResolvedValueOnce({ ...portalResult, catalogRevision: 7 });
+    serviceMocks.getPublicCatalog.mockResolvedValueOnce({ ...catalogResult, catalogRevision: 7 });
+    renderPage();
+
+    expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+    fireEvent.focus(window);
+    await waitFor(() => expect(serviceMocks.getPublicPortalBySlug).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 800));
+    });
+
+    expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Actualizando catálogo…')).not.toBeInTheDocument();
+    expect(screen.queryByText('Catálogo actualizado.')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
   });
 
   it('keeps cached products visible offline and refreshes them after reconnecting', async () => {
@@ -781,7 +838,7 @@ describe('PublicStorePage', () => {
 
     await waitFor(() => expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
-    expect(screen.getByText(/Actualizando catálogo/)).toBeInTheDocument();
+    expect(await screen.findByText(/Actualizando catálogo/)).toBeInTheDocument();
 
     await act(async () => {
       pendingRefresh.resolve({
@@ -795,6 +852,7 @@ describe('PublicStorePage', () => {
     expect(await screen.findByRole('heading', { name: 'Catálogo recuperado' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Alitas BBQ' })).not.toBeInTheDocument();
     expect(screen.queryByText(/Sin conexión/)).not.toBeInTheDocument();
+    expect(await screen.findByText('Catálogo actualizado.')).toBeInTheDocument();
     expect(serviceMocks.getPublicCatalog).toHaveBeenLastCalledWith(
       'mi-negocio',
       expect.objectContaining({ offset: 0, catalogRevision: 7, cacheStrategy: 'cache-first' })

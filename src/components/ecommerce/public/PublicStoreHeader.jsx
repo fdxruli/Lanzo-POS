@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import {
-  Clock3,
   Mail,
   MapPin,
   MessageCircle,
@@ -118,28 +117,30 @@ function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages =
       </div>
 
       <div className="public-store-header__content">
-        <div className="public-store-header__identity-row">
-          <PublicSafeImage
-            src={portal.logoUrl}
-            allowLocalBlobUrl={allowLocalBlobImages}
-            alt={`Logo de ${portal.name}`}
-            fallbackLabel={`Logo de ${portal.name}`}
-            className="public-store-header__logo"
-            eager
-          />
+        <div className="public-store-header__primary">
+          <div className="public-store-header__identity-row">
+            <PublicSafeImage
+              src={portal.logoUrl}
+              allowLocalBlobUrl={allowLocalBlobImages}
+              alt={`Logo de ${portal.name}`}
+              fallbackLabel={`Logo de ${portal.name}`}
+              className="public-store-header__logo"
+              eager
+            />
 
-          <div className="public-store-header__identity">
-            <h1>{portal.name}</h1>
-            <div className="public-store-header__identity-subline">
-              {businessTypeLabel ? (
-                <span className="public-store-header__business-type">{businessTypeLabel}</span>
-              ) : null}
-              {headline ? <p className="public-store-header__headline">{headline}</p> : null}
+            <div className="public-store-header__identity">
+              <h1>{portal.name}</h1>
+              <div className="public-store-header__identity-subline">
+                {businessTypeLabel ? (
+                  <span className="public-store-header__business-type">{businessTypeLabel}</span>
+                ) : null}
+                {headline ? <p className="public-store-header__headline">{headline}</p> : null}
+              </div>
             </div>
           </div>
-        </div>
 
-        {hasDescription ? <p className="public-store-header__description">{description}</p> : null}
+          {hasDescription ? <p className="public-store-header__description">{description}</p> : null}
+        </div>
 
         <div className="public-store-header__overview">
           <div className="public-store-header__summary" role="group" aria-label="Estado, ubicación y modalidad de entrega">
@@ -150,7 +151,7 @@ function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages =
               aria-live="polite"
               aria-label={`Disponibilidad para pedidos: ${availabilityLabel}${availabilityDetail ? `. ${availabilityDetail}` : ''}`}
             >
-              <Clock3 aria-hidden="true" size={18} />
+              <span className="public-store-availability__indicator" aria-hidden="true" />
               <span className="public-store-availability__copy">
                 <small>Pedidos</small>
                 <strong>{availabilityLabel}</strong>

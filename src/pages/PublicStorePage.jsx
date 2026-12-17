@@ -5,6 +5,7 @@ import LogoMark from '../components/common/LogoMark';
 import EcommerceSiteRenderer from '../components/ecommerce/site/EcommerceSiteRenderer';
 import PublicCartDrawer, { PublicMobileCartBar } from '../components/ecommerce/public/PublicCartDrawer';
 import PublicCheckoutDialog from '../components/ecommerce/public/PublicCheckoutDialog';
+import PublicCatalogNotifications from '../components/ecommerce/public/PublicCatalogNotifications';
 import PublicStoreStatusScreen from '../components/ecommerce/public/PublicStoreStatusScreen';
 import usePublicCart from '../hooks/ecommerce/usePublicCart';
 import usePublicStoreCatalog from '../hooks/ecommerce/usePublicStoreCatalog';
@@ -741,6 +742,15 @@ function PublicStorePage() {
       data-site-version={portalResult?.site?.versionNumber || undefined}
       data-template-code={portalTemplate}
     >
+      <PublicCatalogNotifications
+        key={slug}
+        refreshing={catalogRefreshing}
+        validated={catalogValidated}
+        refreshError={catalogRefreshError}
+        offline={offlineCatalog}
+        online={connectionOnline}
+        siteDocument={publicSiteDocument}
+      />
       <EcommerceSiteRenderer
         siteDocument={publicSiteDocument}
         siteDocumentMode={portalResult?.site?.documentMode}
@@ -787,15 +797,18 @@ function PublicStorePage() {
           </div>
         ) : null}
 
-        {catalogRefreshing ? (
-          <div className="public-store-notice" role="status" aria-live="polite">
-            Actualizando catálogo… El checkout se habilitará al confirmar precios y disponibilidad.
-          </div>
-        ) : null}
-
         {catalogRefreshError ? (
-          <div className="public-store-notice" role="alert">
-            No pudimos actualizar la tienda. Mostramos la última información disponible.
+          <div className="public-store-notice public-store-notice--catalog-error" role="alert">
+            <span>
+              El catálogo no se pudo actualizar. Conservamos los productos visibles, pero el checkout seguirá bloqueado hasta validar precios y disponibilidad.
+            </span>
+            <button
+              type="button"
+              className="ui-button ui-button--secondary"
+              onClick={() => { void recoverPublicStore('catalog-retry'); }}
+            >
+              Reintentar
+            </button>
           </div>
         ) : null}
 
