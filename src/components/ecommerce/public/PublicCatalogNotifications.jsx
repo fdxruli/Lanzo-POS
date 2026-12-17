@@ -79,7 +79,7 @@ function PublicCatalogNotifications({
     refreshStartedRef.current = true;
     loadingToastShownRef.current = false;
     announcedErrorRef.current = null;
-    toast.dismiss(CATALOG_TOAST_ID);
+    toast.remove(CATALOG_TOAST_ID);
 
     const timer = window.setTimeout(() => {
       loadingToastShownRef.current = true;
@@ -107,7 +107,7 @@ function PublicCatalogNotifications({
     if (completedRefresh && loadingWasShown && validated && !offline && online) {
       showCatalogToast('success', designStyleRef.current, CATALOG_RESULT_DURATION_MS);
     } else if (completedRefresh) {
-      toast.dismiss(CATALOG_TOAST_ID);
+      toast.remove(CATALOG_TOAST_ID);
     }
   }, [refreshError, refreshing, validated, offline, online]);
 

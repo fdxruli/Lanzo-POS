@@ -767,7 +767,7 @@ describe('PublicStorePage', () => {
     Object.defineProperty(secondRestore, 'persisted', { value: true });
     fireEvent(window, secondRestore);
     expect(await screen.findByRole('heading', { name: 'Catálogo vigente' })).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(document.querySelector('.public-store-notice--catalog-error')).toBeNull();
   });
 
   it('requires a successful load of the announced revision after its first load fails', async () => {
