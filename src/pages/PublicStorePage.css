@@ -2685,3 +2685,30 @@ body.public-store-body {
 .ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog .public-product-card__add {
   min-height: 2.75rem;
 }
+
+/* Keep the placeholder centered even when the photo sizing stylesheet uses display:block. */
+.ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog .public-product-card__image.public-safe-image--fallback {
+  display: grid;
+  place-items: center;
+}
+.ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog.public-catalog--view-list .public-product-card {
+  grid-template-columns: clamp(5.5rem, 26cqi, 6.5rem) minmax(0, 1fr);
+  min-height: 7rem;
+}
+.ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog.public-catalog--view-list .public-product-card__media {
+  align-self: stretch;
+  min-height: 0;
+}
+.ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog.public-catalog--view-list .public-product-card__image-trigger {
+  position: absolute;
+  inset: 0;
+}
+.ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog.public-catalog--view-list .public-product-card__image.public-safe-image {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  aspect-ratio: auto;
+  object-fit: cover;
+  padding: 0;
+}
