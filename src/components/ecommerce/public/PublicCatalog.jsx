@@ -254,18 +254,6 @@ function PublicCatalog({
         aria-labelledby="public-catalog-title"
         data-catalog-view={viewMode}
       >
-        {showSearch ? (
-          <div className="public-catalog__tools">
-            <label className="public-catalog__search">
-              <Search aria-hidden="true" size={20} />
-              <span className="sr-only">Buscar productos</span>
-              <input type="search" value={searchTerm}
-                onChange={(event) => onSearchChange(event.target.value)}
-                placeholder="Buscar productos" />
-            </label>
-          </div>
-        ) : null}
-
         {showCategories ? (
           <div className="public-catalog__navigation">
             <div className="public-catalog__category-heading">
@@ -291,6 +279,18 @@ function PublicCatalog({
                 </button>
               ))}
             </div>
+          </div>
+        ) : null}
+
+        {showSearch ? (
+          <div className="public-catalog__tools">
+            <label className="public-catalog__search">
+              <Search aria-hidden="true" size={20} />
+              <span className="sr-only">Buscar productos</span>
+              <input type="search" value={searchTerm}
+                onChange={(event) => onSearchChange(event.target.value)}
+                placeholder="Buscar productos" />
+            </label>
           </div>
         ) : null}
 
