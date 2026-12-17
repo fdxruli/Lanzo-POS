@@ -38,6 +38,7 @@ vi.mock('@zxing/library/es2015/core/qrcode/QRCodeWriter.js', () => ({
 }));
 
 vi.mock('../../../services/ecommerce/ecommerceAdminService', () => ({
+  assertEcommerceAdminAuthorizationCurrent: vi.fn(),
   getEcommerceAdminAuthorizationContext: vi.fn(),
   getEcommercePortal: vi.fn(),
   listPublishedProducts: vi.fn(),

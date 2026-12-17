@@ -14,6 +14,7 @@ const render = (ui, options) => {
 };
 
 vi.mock('../../../services/ecommerce/ecommerceAdminService', () => ({
+  assertEcommerceAdminAuthorizationCurrent: vi.fn(),
   getEcommerceAdminAuthorizationContext: vi.fn(),
   getEcommercePortal: vi.fn(),
   listPublishedProducts: vi.fn(),
