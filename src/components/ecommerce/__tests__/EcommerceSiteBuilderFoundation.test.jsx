@@ -8,15 +8,17 @@ import EcommerceSiteBuilderFoundation from '../EcommerceSiteBuilderFoundation';
 const mocks = vi.hoisted(() => ({
   getSiteBuilderState: vi.fn(), listSiteVersions: vi.fn(), saveSiteDraft: vi.fn(),
   publishSiteDraft: vi.fn(), restoreSiteVersion: vi.fn(), deleteSiteVersion: vi.fn(),
-  uploadImageFile: vi.fn(), getImageUploadActorContextFingerprint: vi.fn(),
+  uploadImageFile: vi.fn(), getEcommerceSiteBuilderActorFingerprint: vi.fn(),
   error: vi.fn(), success: vi.fn()
 }));
 
 vi.mock('../../../services/ecommerce/ecommerceSiteBuilderService', () => mocks);
 vi.mock('../../../services/storage/imageUploadService', () => ({
   IMAGE_UPLOAD_PURPOSES: { BUSINESS_LOGO: 'business-logo', BUSINESS_COVER: 'business-cover' },
-  uploadImageFile: mocks.uploadImageFile,
-  getImageUploadActorContextFingerprint: mocks.getImageUploadActorContextFingerprint
+  uploadImageFile: mocks.uploadImageFile
+}));
+vi.mock('../../../services/ecommerce/ecommerceSiteBuilderActorContext', () => ({
+  getEcommerceSiteBuilderActorFingerprint: mocks.getEcommerceSiteBuilderActorFingerprint
 }));
 vi.mock('react-hot-toast', () => ({ toast: { error: mocks.error, success: mocks.success } }));
 vi.mock('../site/EcommerceSiteRenderer', () => ({ default: ({ siteDocument }) => <output data-testid="preview">{JSON.stringify(siteDocument)}</output> }));
@@ -80,7 +82,7 @@ describe('EcommerceSiteBuilderFoundation', () => {
       mocks.getSiteBuilderState.mockResolvedValue(confirmed);
       return Promise.resolve({ success: true, draft: { document: next, revision: 5, documentMode: 'custom' } });
     });
-    mocks.getImageUploadActorContextFingerprint.mockResolvedValue('actor-fingerprint-fixture');
+    mocks.getEcommerceSiteBuilderActorFingerprint.mockResolvedValue('actor-fingerprint-fixture');
     mocks.uploadImageFile.mockImplementation(async ({ purpose }) => ({
       purpose,
       publicUrl: `https://cdn.example/${purpose}.webp`
@@ -144,7 +146,7 @@ describe('EcommerceSiteBuilderFoundation', () => {
     expect(screen.getByRole('button', { name: 'Guardar borrador' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Publicar diseño' })).toBeDisabled();
     expect(mocks.uploadImageFile).not.toHaveBeenCalled();
-    expect(mocks.getImageUploadActorContextFingerprint).not.toHaveBeenCalled();
+    expect(mocks.getEcommerceSiteBuilderActorFingerprint).not.toHaveBeenCalled();
     expect(mocks.saveSiteDraft).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Guardar borrador' }));
@@ -293,7 +295,7 @@ describe('EcommerceSiteBuilderFoundation', () => {
   });
 
   it('keeps local branding and retries when the actor changes during a transfer', async () => {
-    mocks.getImageUploadActorContextFingerprint
+    mocks.getEcommerceSiteBuilderActorFingerprint
       .mockResolvedValueOnce('actor-before-upload')
       .mockResolvedValueOnce('actor-after-upload')
       .mockResolvedValue('actor-after-upload');

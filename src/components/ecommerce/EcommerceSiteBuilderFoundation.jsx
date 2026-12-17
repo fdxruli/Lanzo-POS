@@ -11,10 +11,10 @@ import {
   saveSiteDraft
 } from '../../services/ecommerce/ecommerceSiteBuilderService';
 import {
-  getImageUploadActorContextFingerprint,
   IMAGE_UPLOAD_PURPOSES,
   uploadImageFile
 } from '../../services/storage/imageUploadService';
+import { getEcommerceSiteBuilderActorFingerprint } from '../../services/ecommerce/ecommerceSiteBuilderActorContext';
 import {
   buildEcommerceSiteDocumentChecksum,
   migrateEcommerceSiteDocument,
@@ -353,7 +353,7 @@ export default function EcommerceSiteBuilderFoundation({ isPro, portal, licenseK
     try {
       const uploads = {};
       const hasNewFiles = Object.values(selectedBranding).some((image) => image.intent === 'set');
-      const actorFingerprint = await getImageUploadActorContextFingerprint();
+      const actorFingerprint = await getEcommerceSiteBuilderActorFingerprint();
       if (!isCurrentOperation(operation)) return;
       if (hasNewFiles) {
         setUploading(true);
@@ -388,7 +388,7 @@ export default function EcommerceSiteBuilderFoundation({ isPro, portal, licenseK
         if (uploaded?.purpose !== purpose || !isSafePublicImageUrl(uploaded?.publicUrl)) {
           throw new Error(`No se obtuvo una URL pública válida para ${slot === 'logo' ? 'el logo' : 'la portada'}. Vuelve a intentar la selección.`);
         }
-        const actorAfterUpload = await getImageUploadActorContextFingerprint();
+        const actorAfterUpload = await getEcommerceSiteBuilderActorFingerprint();
         if (!isCurrentOperation(operation)) return;
         if (!actorAfterUpload || actorAfterUpload !== actorFingerprint) {
           throw new Error('La sesión o el actor cambió durante la subida. Vuelve a intentar el guardado.');
@@ -413,7 +413,7 @@ export default function EcommerceSiteBuilderFoundation({ isPro, portal, licenseK
       }
 
       if (actorFingerprint) {
-        const actorBeforeSave = await getImageUploadActorContextFingerprint();
+        const actorBeforeSave = await getEcommerceSiteBuilderActorFingerprint();
         if (!isCurrentOperation(operation)) return;
         if (!actorBeforeSave || actorBeforeSave !== actorFingerprint) {
           throw new Error('La sesión o el actor cambió antes de guardar. Vuelve a intentar el guardado.');
@@ -446,7 +446,7 @@ export default function EcommerceSiteBuilderFoundation({ isPro, portal, licenseK
         return;
       }
       if (actorFingerprint) {
-        const actorAfterPersistence = await getImageUploadActorContextFingerprint();
+        const actorAfterPersistence = await getEcommerceSiteBuilderActorFingerprint();
         if (!isCurrentOperation(operation)) return;
         if (!actorAfterPersistence || actorAfterPersistence !== actorFingerprint) {
           const message = 'El borrador se guardó, pero cambió la sesión del actor. Recarga el borrador antes de continuar.';
@@ -528,7 +528,7 @@ export default function EcommerceSiteBuilderFoundation({ isPro, portal, licenseK
     setPublishing(true);
     let published = false;
     try {
-      const actorBeforePublish = await getImageUploadActorContextFingerprint();
+      const actorBeforePublish = await getEcommerceSiteBuilderActorFingerprint();
       if (!isCurrentOperation(operation)) return;
       if (!actorBeforePublish) {
         const message = 'No se pudo confirmar la sesión del actor. Recarga e intenta de nuevo.';
@@ -547,7 +547,7 @@ export default function EcommerceSiteBuilderFoundation({ isPro, portal, licenseK
         return;
       }
       published = true;
-      const actorAfterPublish = await getImageUploadActorContextFingerprint();
+      const actorAfterPublish = await getEcommerceSiteBuilderActorFingerprint();
       if (!isCurrentOperation(operation)) return;
       const actorChanged = !actorAfterPublish || actorAfterPublish !== actorBeforePublish;
       const [builder, history] = await Promise.all([

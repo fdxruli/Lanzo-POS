@@ -35,7 +35,7 @@ describe('validateImageSelection', () => {
   it('distinguishes empty, invalid, exact-limit, and oversized files', () => {
     const maxBytes = 5 * 1024 * 1024;
     expect(validateImageSelection(image('photo.png', 'image/png', 0))).toMatchObject({
-      valid: false, code: 'IMAGE_EMPTY', maxSizeBytes: 20 * 1024 * 1024
+      valid: false, code: 'IMAGE_EMPTY'
     });
     for (const size of [-1, Number.NaN, Number.POSITIVE_INFINITY, '128']) {
       expect(validateImageSelection(image('photo.png', 'image/png', size)).code).toBe('IMAGE_SIZE_INVALID');
@@ -45,13 +45,13 @@ describe('validateImageSelection', () => {
     });
     const oversized = validateImageSelection(image('photo.png', 'image/png', maxBytes + 1), { maxBytes });
     expect(oversized).toMatchObject({ valid: false, code: 'IMAGE_TOO_LARGE', maxSizeBytes: maxBytes });
-    expect(getImageSelectionMessage(oversized.code, oversized)).toContain('5 MB');
-    expect(getImageSelectionMessage('IMAGE_TOO_LARGE')).toContain('20 MB');
+    expect(getImageSelectionMessage(oversized.code, oversized)).toContain('límite permitido');
+    expect(getImageSelectionMessage(oversized.code, oversized)).not.toMatch(/(?:5|20)\s*MB/i);
   });
 
   it('uses the empty-file message instead of the size-limit message', () => {
     const result = validateImageSelection(image('empty.png', 'image/png', 0));
-    expect(getImageSelectionMessage(result.code, result)).toBe(
+    expect(getImageSelectionMessage(result.code)).toBe(
       'El archivo está vacío o no contiene una imagen válida. Selecciona otra imagen.'
     );
   });

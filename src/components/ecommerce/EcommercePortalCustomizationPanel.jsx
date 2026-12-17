@@ -128,7 +128,7 @@ export default function EcommercePortalCustomizationPanel({
     if (!file || disabled || !isPro) return;
     const validation = validateImageSelection(file);
     if (!validation.valid) {
-      toast.error(getImageSelectionMessage(validation.code, validation));
+      toast.error(getImageSelectionMessage(validation.code));
       return;
     }
     const preview = URL.createObjectURL(file);

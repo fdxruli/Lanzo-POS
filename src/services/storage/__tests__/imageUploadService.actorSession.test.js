@@ -32,10 +32,10 @@ vi.mock('../../Logger', () => ({
 }));
 
 import {
-  getImageUploadActorContextFingerprint,
   uploadImageFile,
   IMAGE_UPLOAD_PURPOSES
 } from '../imageUploadService';
+import { getEcommerceSiteBuilderActorFingerprint } from '../../ecommerce/ecommerceSiteBuilderActorContext';
 
 class TestFile extends Blob {
   constructor(parts, name, options = {}) {
@@ -93,7 +93,7 @@ describe('imageUploadService actor session authorization', () => {
       }
     });
 
-    await expect(getImageUploadActorContextFingerprint()).resolves.toBe('07'.repeat(32));
+    await expect(getEcommerceSiteBuilderActorFingerprint()).resolves.toBe('07'.repeat(32));
   });
 
   it('never retries a rejected actor session without the actor credential', async () => {

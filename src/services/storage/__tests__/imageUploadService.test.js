@@ -95,6 +95,22 @@ afterEach(() => {
 });
 
 describe('imageUploadService image normalization', () => {
+  it('rechaza un archivo vacío con el mensaje específico antes de autorizar la subida', async () => {
+    const empty = new TestFile([], 'empty.png', { type: 'image/png' });
+
+    await expect(uploadImageFile({
+      file: empty,
+      licenseKey: 'license-fixture',
+      purpose: IMAGE_UPLOAD_PURPOSES.BUSINESS_LOGO
+    })).rejects.toMatchObject({
+      code: 'IMAGE_EMPTY',
+      message: 'El archivo está vacío o no contiene una imagen válida. Selecciona otra imagen.'
+    });
+
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(mocks.uploadToSignedUrl).not.toHaveBeenCalled();
+  });
+
   it('autoriza y sube el WebP optimizado en lugar del PNG original', async () => {
     const original = new TestFile(['original-png'], 'portada.png', {
       type: 'image/png',
