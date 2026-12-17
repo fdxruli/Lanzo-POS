@@ -314,6 +314,13 @@ describe('POS search against the operational IndexedDB and store', () => {
     });
     expect(usePosCatalogStore.getState().stockVerificationPendingIds.has('pilas')).toBe(true);
 
+    notifyProductsChanged({
+      source: 'productSyncHandler.pullCatalogChanges', operation: 'synced',
+      productIds: ['pilas'], applied: 1, syncSequence: secondSaleSyncSequence,
+      licenseKey, actorGeneration: actorRuntimeController.getState().generation + 1
+    });
+    expect(usePosCatalogStore.getState().stockVerificationPendingIds.has('pilas')).toBe(true);
+
     await db.table(STORES.MENU).update('pilas', { stock: 18 });
     notifyProductsChanged({
       source: 'productSyncHandler.pullCatalogChanges', operation: 'synced',
