@@ -19,6 +19,7 @@ import {
 } from '../../../services/ecommerce/ecommerceAdminService';
 
 vi.mock('../../../services/ecommerce/ecommerceAdminService', () => ({
+  assertEcommerceAdminAuthorizationCurrent: vi.fn(),
   getEcommerceAdminAuthorizationContext: vi.fn(),
   getEcommercePortal: vi.fn(),
   listPublishedProducts: vi.fn(),
