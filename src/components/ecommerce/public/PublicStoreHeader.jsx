@@ -121,16 +121,16 @@ function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages =
 
 
       <div className="public-store-header__content">
+        <PublicSafeImage
+          src={portal.logoUrl}
+          allowLocalBlobUrl={allowLocalBlobImages}
+          alt={'Logo de ' + portal.name}
+          fallbackLabel={'Logo de ' + portal.name}
+          className="public-store-header__logo"
+          eager
+        />
         <div className="public-store-header__primary">
           <div className="public-store-header__identity-row">
-            <PublicSafeImage
-              src={portal.logoUrl}
-              allowLocalBlobUrl={allowLocalBlobImages}
-              alt={'Logo de ' + portal.name}
-              fallbackLabel={'Logo de ' + portal.name}
-              className="public-store-header__logo"
-              eager
-            />
             <div className="public-store-header__identity">
               <h1>{portal.name}</h1>
               <div className="public-store-header__identity-subline">

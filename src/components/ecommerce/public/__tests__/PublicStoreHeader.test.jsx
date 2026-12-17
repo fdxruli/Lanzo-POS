@@ -176,6 +176,9 @@ describe('PublicStoreHeader', () => {
     );
 
     const primary = document.querySelector('.public-store-header__primary');
+    const logo = screen.getByRole('img', { name: `Logo de ${portal.name}` });
+    expect(logo.parentElement).toHaveClass('public-store-header__content');
+    expect(primary).not.toContainElement(logo);
     expect(primary).toContainElement(screen.getByRole('heading', { name: portal.name }));
     expect(primary).toContainElement(screen.getByText(portal.description));
     expect(primary).toContainElement(screen.getByRole('status'));
