@@ -45,7 +45,7 @@ describe('PublicStoreHeader', () => {
     expect(screen.getByText('Restaurante / Cocina')).toBeInTheDocument();
   });
 
-  it('keeps the fallback for stores without a cover or logo', () => {
+  it('uses a compact decorative cover fallback and keeps the logo fallback', () => {
     render(
       <PublicStoreHeader
         portal={{ ...portal, coverImageUrl: '', logoUrl: '' }}
@@ -54,8 +54,7 @@ describe('PublicStoreHeader', () => {
       />
     );
 
-    expect(screen.getByRole('img', { name: 'Portada de Café Nube' }))
-      .toHaveClass('public-safe-image--fallback');
+    expect(screen.queryByRole('img', { name: 'Portada de Café Nube' })).not.toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Logo de Café Nube' }))
       .toHaveClass('public-safe-image--fallback');
   });
@@ -153,7 +152,7 @@ describe('PublicStoreHeader', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Abierto hoy de 09:00 a 18:00');
   });
 
-  it('keeps published contact, address, minimum order, and fulfillment information in the disclosure', () => {
+  it('keeps secondary information in the disclosure and shows address and fulfillment once', () => {
     render(
       <PublicStoreHeader
         portal={portal}
@@ -167,13 +166,16 @@ describe('PublicStoreHeader', () => {
 
     expect(information.closest('details')).toHaveAttribute('open');
     expect(screen.getByText(portal.description)).toBeInTheDocument();
-    expect(screen.getByText(`Dirección: ${portal.address}`)).toBeInTheDocument();
+    expect(screen.getAllByText(portal.address)).toHaveLength(1);
     expect(screen.getByRole('link', { name: /WhatsApp/ }))
       .toHaveAttribute('href', 'https://wa.me/525512345678');
     expect(screen.getByRole('link', { name: portal.contactEmail }))
       .toHaveAttribute('href', `mailto:${portal.contactEmail}`);
     expect(screen.getByText(/Pedido mínimo/)).toBeInTheDocument();
-    expect(screen.getAllByText('Recoger en negocio')).toHaveLength(2);
-    expect(screen.getAllByText('Entrega a domicilio')).toHaveLength(2);
+    expect(screen.getAllByText('Recoger en negocio')).toHaveLength(1);
+    expect(screen.getAllByText('Entrega a domicilio')).toHaveLength(1);
+    expect(information.closest('details')).not.toHaveTextContent(portal.address);
+    expect(information.closest('details')).not.toHaveTextContent('Recoger en negocio');
+    expect(information.closest('details')).not.toHaveTextContent('Entrega a domicilio');
   });
 });
