@@ -401,7 +401,20 @@ Los resultados de CI siguientes corresponden al código `2a24e73c860c3d7b59eaaec
 | Publicación por revisión esperada | **PASS**. | [Run 49976006989](https://github.com/fdxruli/Lanzo-POS/actions/runs/49976006989). |
 | Recuperación financiera | **PASS**. | [Run 49976006622](https://github.com/fdxruli/Lanzo-POS/actions/runs/49976006622). |
 
-No se eliminaron pruebas, añadieron skips ni debilitaron aserciones. Los tres comparadores exactos BASE/HEAD y PR127 terminaron sobre el código `2a24e73c860c3d7b59eaaec7e53fa34c5c455531`; todos registran 0 regresiones nuevas. Después del commit documental se verificarán los checks del SHA final.
+No se eliminaron pruebas, añadieron skips ni debilitaron aserciones. Los comparadores descritos arriba terminaron sobre el código `2a24e73c860c3d7b59eaaec7e53fa34c5c455531`. La documentación quedó en `4d6644e2e948c977cc494af777081f6dff1347ed`; las Actions de ese HEAD documental también pasaron, como registra la siguiente matriz. El cuerpo actualizado del PR #691 conserva los enlaces de verificación del HEAD más reciente.
+
+#### Verificación del HEAD documental `4d6644e2e948c977cc494af777081f6dff1347ed`
+
+| Gate | Resultado sobre el HEAD documental | Evidencia |
+|---|---|---|
+| PR127 global comparison | **PASS**. 45 firmas exactas compartidas, 0 exclusivas del candidato, 0 nuevas y 0 sin resolver. | [Run 49981799864](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799864). |
+| Device / Actor / Auth | **PASS**. BASE: 10.858 / 30 / 52; HEAD: 10.894 / 30 / 52 en dos repeticiones; 0 nuevas o modificadas y 38 clasificaciones preexistentes estables. | [Run 49981799903](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799903). |
+| ActorRuntime | **PASS**. BASE: 10.860 / 30 / 52 y HEAD: 10.896 / 30 / 52 en ambas repeticiones; 0 nuevas o modificadas, 0 opacas y 38 clasificaciones preexistentes estables. | [Run 49981799990](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799990). |
+| ActorScopedStorage | **PASS**. BASE: 10.859 / 31 / 52 en la primera repetición y 10.860 / 30 / 52 en la segunda; HEAD: 10.896 / 30 / 52 en ambas. El diferencial registra 0 nuevas o modificadas, 0 opacas y 38 clasificaciones preexistentes estables. | [Run 49981799861](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799861). |
+| Updater, persistencia, PWA y continuidad offline | **PASS**. 406/406 updater/persistencia, 25/25 arquitectura PWA, 38 entradas de precaché (6.487,02 KiB) y transición A→B en Chromium con sesión sintética y datos Local preservados. | [Run 49981799893](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799893). |
+| Publicación por revisión esperada | **PASS**. | [Run 49981799909](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799909). |
+
+Los workflows restantes del mismo evento pull_request también terminaron `success`: FREE Local [49981799891](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799891), recuperación financiera [49981799890](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799890), ecommerce público [49981799943](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799943), HOTFIX B [49981799946](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799946), recuperación de incidentes [49981799896](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799896), HOTFIX Dexie [49981799850](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799850) y administración de licencias [49981799884](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799884). El check automático de Vercel también terminó success; no se ejecutó despliegue manual ni promoción.
 
 ### J.6 Estado productivo y migraciones
 
