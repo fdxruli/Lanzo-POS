@@ -70,6 +70,33 @@ describe('EcommerceSiteBuilderPreview', () => {
     expect(document).toEqual(createDefaultEcommerceSiteDocument());
   });
 
+  it('shows temporary branding and explicit unlinking in the integrated site preview', () => {
+    const document = createDefaultEcommerceSiteDocument();
+    document.global.appearance.branding.logoUrl = 'https://fixtures.lanzo.invalid/saved-logo.png';
+    document.global.appearance.branding.coverImageUrl = 'https://fixtures.lanzo.invalid/saved-cover.png';
+    const { rerender } = renderPreview({
+      document,
+      portal: { ...portal, logoUrl: 'blob:http://localhost/new-logo', coverImageUrl: 'blob:http://localhost/new-cover' }
+    });
+
+    expect(screen.getByRole('img', { name: 'Logo de Tienda preview' }))
+      .toHaveAttribute('src', 'blob:http://localhost/new-logo');
+    expect(screen.getByRole('img', { name: 'Portada de Tienda preview' }))
+      .toHaveAttribute('src', 'blob:http://localhost/new-cover');
+
+    rerender(
+      <EcommerceSiteBuilderPreview
+        document={document}
+        viewport="desktop"
+        portal={{ ...portal, logoUrl: null, coverImageUrl: 'https://fixtures.lanzo.invalid/kept-cover.png' }}
+      />
+    );
+    expect(screen.getByRole('img', { name: 'Logo de Tienda preview' }))
+      .toHaveClass('public-safe-image--fallback');
+    expect(screen.getByRole('img', { name: 'Portada de Tienda preview' }))
+      .toHaveAttribute('src', 'https://fixtures.lanzo.invalid/kept-cover.png');
+  });
+
   it('updates renderer attributes and tokens immediately from local visual changes', () => {
     const document = createDefaultEcommerceSiteDocument();
     document.global.appearance.templateCode = 'compact';

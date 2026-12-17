@@ -148,6 +148,49 @@ describe('EcommerceSiteRenderer', () => {
     expect(document.querySelector('[data-site-section="catalog"][data-site-layout="compact"]')).toBeTruthy();
   });
 
+  it('uses explicit temporary branding in the preview without allowing it in public mode', () => {
+    const siteDocument = createDefaultEcommerceSiteDocument();
+    siteDocument.global.appearance.branding.logoUrl = 'https://fixtures.lanzo.invalid/saved-logo.png';
+    siteDocument.global.appearance.branding.coverImageUrl = 'https://fixtures.lanzo.invalid/saved-cover.png';
+    const previewBranding = {
+      logoUrl: 'blob:http://localhost/new-logo',
+      coverImageUrl: 'blob:http://localhost/new-cover'
+    };
+
+    const { rerender } = renderSite({ siteDocument, siteDocumentMode: 'custom', mode: 'preview', previewBranding });
+    expect(screen.getByRole('img', { name: 'Logo de Tienda' })).toHaveAttribute('src', previewBranding.logoUrl);
+    expect(screen.getByRole('img', { name: 'Portada de Tienda' })).toHaveAttribute('src', previewBranding.coverImageUrl);
+
+    rerender(
+      <EcommerceSiteRenderer
+        {...commonProps}
+        siteDocument={siteDocument}
+        siteDocumentMode="custom"
+        mode="public"
+        previewBranding
+      />
+    );
+    expect(screen.getByRole('img', { name: 'Logo de Tienda' }))
+      .toHaveAttribute('src', 'https://fixtures.lanzo.invalid/saved-logo.png');
+    expect(screen.getByRole('img', { name: 'Portada de Tienda' }))
+      .toHaveAttribute('src', 'https://fixtures.lanzo.invalid/saved-cover.png');
+  });
+
+  it('honors explicit null branding in preview instead of falling back to the document', () => {
+    const siteDocument = createDefaultEcommerceSiteDocument();
+    siteDocument.global.appearance.branding.logoUrl = 'https://fixtures.lanzo.invalid/saved-logo.png';
+    siteDocument.global.appearance.branding.coverImageUrl = 'https://fixtures.lanzo.invalid/saved-cover.png';
+    renderSite({
+      siteDocument,
+      siteDocumentMode: 'custom',
+      mode: 'preview',
+      previewBranding: { logoUrl: null, coverImageUrl: null }
+    });
+
+    expect(screen.getByRole('img', { name: 'Logo de Tienda' })).toHaveClass('public-safe-image--fallback');
+    expect(screen.getByRole('img', { name: 'Portada de Tienda' })).toHaveClass('public-safe-image--fallback');
+  });
+
   it.each(['classic', 'showcase', 'compact'])('keeps the shared header available in the %s template and preview', (templateCode) => {
     const siteDocument = createDefaultEcommerceSiteDocument({ templateCode });
     renderSite({

@@ -68,6 +68,16 @@ describe('ProductFormV2', () => {
     await waitFor(() => expect(gallery).toHaveValue(''));
     expect(screen.getByRole('button', { name: 'Guardar producto' })).toBeEnabled();
 
+    imageMocks.toastError.mockClear();
+    fireEvent.change(gallery, { target: { files: [new File([], 'empty.png', { type: 'image/png' })] } });
+    expect(imageMocks.toastError).toHaveBeenCalledWith(
+      'El archivo está vacío o no contiene una imagen válida. Selecciona otra imagen.'
+    );
+    expect(screen.getByAltText('Vista previa del producto')).toHaveAttribute('src', 'https://cdn.example/old.png');
+    expect(imageMocks.compressImage).not.toHaveBeenCalled();
+
+    imageMocks.toastError.mockClear();
+
     vi.stubGlobal('URL', {
       createObjectURL: vi.fn(() => 'blob:valid-preview'),
       revokeObjectURL: vi.fn()

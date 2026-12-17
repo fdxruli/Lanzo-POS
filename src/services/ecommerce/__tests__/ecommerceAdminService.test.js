@@ -145,7 +145,7 @@ describe('ecommerceAdminService', () => {
       getLicenseDetails: () => ({ license_key: 'license-fixture', device_role: 'admin' }),
       buildAuthContext
     })).resolves.toMatchObject({ p_staff_session_token: 'admin-token' });
-    expect(buildAuthContext).toHaveBeenCalledWith({ licenseKey: 'license-fixture', deviceRole: 'admin' });
+    expect(buildAuthContext).toHaveBeenCalledWith({ licenseKey: 'license-fixture', deviceRole: 'admin', actorHandle: null });
   });
 
   it('normalizes the distinct actor-session errors without exposing RPC details', () => {
@@ -158,7 +158,7 @@ describe('ecommerceAdminService', () => {
   it('delegates default auth construction with the canonical actor role', async () => {
     syncMocks.buildPosSyncAuthContext.mockResolvedValue({ deviceFingerprint: 'device-fixture', securityToken: 'security-fixture', staffSessionToken: 'actor-token' });
     await buildDefaultEcommerceAdminAuthContext({ licenseKey: 'license-fixture', deviceRole: 'admin' });
-    expect(syncMocks.buildPosSyncAuthContext).toHaveBeenCalledWith({ licenseKey: 'license-fixture', deviceRole: 'admin' });
+    expect(syncMocks.buildPosSyncAuthContext).toHaveBeenCalledWith({ licenseKey: 'license-fixture', deviceRole: 'admin', actorHandle: null });
   });
 
   it('sends a null staff token for an admin context', async () => {
@@ -187,7 +187,7 @@ describe('ecommerceAdminService', () => {
       isOnline: () => true
     });
     await service.getEcommercePortal();
-    expect(buildAuthContext).toHaveBeenCalledWith({ licenseKey: 'license-fixture', deviceRole: 'staff' });
+    expect(buildAuthContext).toHaveBeenCalledWith({ licenseKey: 'license-fixture', deviceRole: 'staff', actorHandle: null });
     expect(rpc).toHaveBeenCalledWith('ecommerce_admin_get_portal', expect.objectContaining({
       p_staff_session_token: 'actor-token'
     }));

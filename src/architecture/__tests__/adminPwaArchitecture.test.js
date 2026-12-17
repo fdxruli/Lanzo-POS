@@ -293,6 +293,25 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     expect(inventory.uniqueUrls.join('\n')).not.toMatch(/incident-qa|IncidentRecoveryQaGallery|IncidentLabBoot|incidentLabAdapters/);
   });
 
+  itWithAdminBuild('loads optional diagnostics on demand while keeping the Local settings route offline-ready', async () => {
+    const [settings, inventory, emittedAssets] = await Promise.all([
+      readProjectFile('src/pages/SettingsPage.jsx'),
+      precacheInventory(),
+      walk('dist/assets').then((assets) => assets.map((asset) => asset.replace(/^dist\//, ''))),
+    ]);
+    const precached = inventory.uniqueUrls.join('\n');
+
+    expect(settings).toContain("lazy(() => import('../components/debug/DbMigrationTester')");
+    expect(settings).toContain("lazy(() => import('../components/debug/SystemHealthTester')");
+    expect(settings).toContain('Las funciones locales siguen disponibles.');
+    expect(settings).toContain("import GeneralSettings from '../components/settings/GeneralSettings'");
+    expect(settings).toContain("import OperationalSettings from '../components/settings/OperationalSettings'");
+    for (const prefix of ['DbMigrationTester-', 'SystemHealthTester-']) {
+      expect(emittedAssets.some((asset) => asset.startsWith(`assets/${prefix}`))).toBe(true);
+      expect(precached).not.toMatch(new RegExp(`assets/${prefix}`));
+    }
+  });
+
   itWithAdminBuild('precache covers any emitted Local startup chunks while cloud-only lazy surfaces stay excluded', async () => {
     const inventory = await precacheInventory();
     const emittedAssets = (await walk('dist/assets'))

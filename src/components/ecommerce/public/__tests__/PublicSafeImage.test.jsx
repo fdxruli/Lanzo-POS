@@ -41,6 +41,24 @@ describe('PublicSafeImage', () => {
     expect(screen.getByRole('img', { name: 'Producto sin imagen' })).toBeInTheDocument();
   });
 
+  it('allows a locally-created blob URL only when the preview opts in', () => {
+    const blobUrl = 'blob:http://localhost/temporary-logo';
+    const { rerender } = render(
+      <PublicSafeImage src={blobUrl} alt="Logo temporal" fallbackLabel="Sin logo" />
+    );
+
+    expect(screen.getByRole('img', { name: 'Sin logo' })).toBeInTheDocument();
+    rerender(
+      <PublicSafeImage
+        src={blobUrl}
+        alt="Logo temporal"
+        fallbackLabel="Sin logo"
+        allowLocalBlobUrl
+      />
+    );
+    expect(screen.getByRole('img', { name: 'Logo temporal' })).toHaveAttribute('src', blobUrl);
+  });
+
   it('uses the Lanzo mark when the primary image is missing', () => {
     render(
       <PublicSafeImage

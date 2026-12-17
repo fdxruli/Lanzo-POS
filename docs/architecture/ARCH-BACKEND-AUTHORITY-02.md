@@ -252,3 +252,174 @@ No se ejecuta QA destructivo en producción en este PR. La prueba PostgreSQL y l
 - Vercel: [promover una Preview](https://vercel.com/docs/deployments/promote-preview-to-production); el check automático del Preview pasó, no se abrió y no se promovió a producción.
 
 Herramientas usadas: Git/GitHub, GitHub Actions, Supabase MCP de lectura, Node, Vitest, Deno, ESLint, Vite, Docker y PostgreSQL 17.6. El fixture de cron usa Vault y pg_net sintéticos locales; no contiene credenciales reales.
+
+## I. Intervención posterior a PR #690 — QA de Nexo Free y Muse Pro
+
+### I.1 Alcance, base y estado del release
+
+Esta intervención prepara un PR nuevo, sin modificar el PR #690 fusionado ni `main`. La BASE verificada al iniciar y después del `fetch origin main` es `b26cc88828938f4a8019f752943758ffeb7f4b2e`, el commit productivo indicado por los reportes de QA. El HEAD de código probado es `2c2bfb253711ddcdd57ee3a78f02b1c7548512dd`; el commit documental posterior solo añade evidencia. La actualización conserva las garantías y migraciones R1/R2 descritas arriba. No reaplica BACK-01 ni `20261216133500_arch_backend_authority_02_image_lifecycle.sql`, no despliega Edge Functions, no activa reconciliación, no configura secretos y no escribe en tiendas productivas.
+
+Verificación productiva de solo lectura realizada para esta intervención en el proyecto Supabase Lanzo (`odlrhijtfyavryeqivaa`): PostgreSQL 17.6.1.063, 393 migraciones registradas, incluida BACK-01 `20261216070239` y lifecycle `20261216223245`; `20261216231530_ecommerce_site_publish_expected_revision` no está aplicada. `authorize-image-upload` está ACTIVE v33 y `manage-image-upload-lifecycle` ACTIVE v1, ambas con `verify_jwt=true`. RLS y FORCE RLS están activos en el ledger y hay ocho triggers de protección de referencias. La autoridad de reconciliación sigue `enabled=false`, hay cero cron jobs con ese nombre y cero nombres de los cuatro secretos de mantenimiento en Vault. Solo se contó la metadata de nombres; no se leyeron valores. Esta consulta no escribió datos ni activó tareas.
+
+Los informes de QA entregados para esta intervención son `QA-NEXO-FREE-ARCH-BACKEND-AUTHORITY-02-R2` y `QA-MUSE-PRO-ARCH-BACKEND-AUTHORITY-02-R2`. Nexo confirmó selección local, rechazo y recuperación, conservación de imagen, operación Local y continuidad del SHA; su defecto fue clasificar un PNG de 0 bytes como mayor de 20 MiB. Muse confirmó previews blob locales, ausencia de subida inmediata, recuperación y preservación del estado remoto; su defecto fue que la selección no entraba en `hasLocalChanges`, dejando el borrador deshabilitado, el estado engañoso y la publicación habilitada. QA no guardó ni publicó. No se obtuvo evidencia HTTP de las transferencias; esto limita lo que se puede afirmar del tráfico y no demuestra por sí mismo un defecto del backend.
+
+**Estado por evidencia:** los cambios de frontend, servicios, pruebas y migración están **IMPLEMENTADOS** en la rama candidata. Vitest, lint focal, builds y fixtures sintéticos se informan abajo como **PROBADOS**. El candidato no está **DESPLEGADO**. No se realizó nueva verificación en producción; los SHA productivos referidos corresponden al release anterior. El PR queda pendiente de auditoría independiente y de los checks de GitHub; no se fusionará desde esta intervención.
+
+### I.2 UX-IMG-02: validación de archivo vacío
+
+`validateImageSelection` separa `IMAGE_EMPTY`, `IMAGE_SIZE_INVALID` y `IMAGE_TOO_LARGE`: el tamaño debe ser número finito, cero tiene mensaje propio y únicamente un tamaño estrictamente superior al límite genera el aviso de exceso. El límite exacto sigue siendo válido. El mensaje de exceso no fija una cifra; por eso un consumidor con un `maxBytes` diferente no ve por error “20 MB”. Las pruebas confirman que el límite exacto se acepta y el límite + 1 se rechaza con ese mensaje genérico, sin mostrar un valor equivocado. Se conservaron sin expansión las reglas existentes de extensión/MIME y rechazo de GIF; daño del contenido sigue siendo responsabilidad del procesamiento posterior.
+
+Los consumidores compartidos de selector y upload traducen los códigos a avisos coherentes. La sustitución crea una preview nueva solo tras validar, mantiene la anterior ante rechazo y permite seleccionar un archivo válido a continuación. Los casos de panel, productos, ajustes, servicio de upload y límites configurados están cubiertos por pruebas específicas.
+
+### I.3 ECOM-DESIGN-01: autoridad del editor y preview
+
+El estado autoritativo del editor se compone de:
+
+- `remoteState`: revisión confirmada del borrador y publicación/versiones remotas recibidas.
+- `workingDocument`: estructura/theme/branding serializables que se están editando.
+- `pendingBranding.logo` y `.cover`: autoridad local por imagen, cada una con intención `preserve`, `set` o `clear`, el `File` y su blob para previsualizar, y un único resultado de transferencia reutilizable dentro de contexto.
+- revisión esperada derivada del borrador confirmado, más los estados de conflicto, guardado, publicación, error y contexto de actor/portal.
+
+`hasLocalChanges` es una sola autoridad derivada: compara checksum del documento de trabajo con el documento remoto confirmado e incluye cualquier intención de imagen distinta de `preserve`. Tema, plantilla y estructura actualizan el documento sin eliminar el estado de los archivos; seleccionar una imagen no inicia autorización, Storage ni persistencia. Desvincular es una intención explícita y se aplica solo a su slot. La hidratación remota no reemplaza cambios locales por efecto de rerender; el reemplazo ocurre solo en acciones explícitas de cargar, restaurar, descartar o al aceptar un cambio de portal.
+
+La preview del constructor tiene un canal de branding explícito. En modo `preview`, el renderer honra también `null` como desvinculado, en vez de usar fallback al documento; permite `blob:` únicamente para las dos imágenes de ese preview. El modo público no habilita blobs y sigue renderizando el documento persistido. La liberación de Object URLs ocurre después de que el padre pueda renderizar su reemplazo y al desmontar. No se serializan los blobs ni se publica una URL temporal.
+
+### I.4 Contrato de guardar borrador, fallos y publicación
+
+Guardar ejecuta validación del documento/revisión/archivos, autoriza y transfiere solo slots nuevos con `uploadImageFile` y sus propósitos `business-logo` y `business-cover`, forma el documento completo y llama a `saveSiteDraft` con la revisión esperada. Solo se conservan URLs públicas HTTPS de la respuesta autorizada. Archivos, blobs, data URLs, credenciales, tokens y URLs firmadas no forman parte del documento persistido. La transferencia se inicia por el botón Guardar; seleccionar, previsualizar, cancelar y descartar no hacen upload.
+
+El resultado confirmado de una transferencia se conserva en memoria solo si siguen coincidiendo portal/licencia, propósito, selección y fingerprint SHA-256 de la sesión del actor. Si la segunda transferencia falla, se reintenta la primera solo mientras su resultado siga válido en ese mismo contexto. Si el guardado del documento falla tras transferencias exitosas, se conserva el estado recuperable y se reutilizan los resultados válidos; no se emite borrado compensatorio desde navegador. Las cargas sin referencia siguen protegidas por el ledger y las reglas de lifecycle existentes. Respuestas obsoletas por cambio de portal/actor o desmontaje no actualizan la interfaz. Conflictos, errores de sesión, fallos de refresco y conectividad dejan el estado pendiente o bloqueado hasta recargar/descartar, nunca lo declaran limpio sin confirmación.
+
+El RPC existente `ecommerce_admin_save_site_draft_v2` autoriza la misma operación canónica y `private.ecommerce_site_save_draft_v2` actualiza `draft_document`, `document_mode`, `draft_revision` y metadatos del borrador. No modifica `published_version_id`, versiones, ni la proyección `ecommerce_portals`. La creación de una versión y la proyección publicada ocurren en `private.ecommerce_site_publish_v2`; el fixture `ecom_portal_builder_foundation_test.sql` ya verifica la separación del guardado y publicación y los conflictos de revisión.
+
+Para cerrar una carrera concreta de revisión, la intervención añade `ecommerce_admin_publish_site_expected_revision_v2`: primero reutiliza `ecommerce_site_authorize` con el nombre de operación canónico, bloquea la fila del documento, compara `p_expected_revision` y llama al publisher existente dentro de la misma transacción. Así una escritura concurrente no puede cambiar el borrador entre la comprobación y la publicación. Un valor obsoleto falla con `ECOMMERCE_SITE_DRAFT_CONFLICT` sin alterar la versión pública. El RPC anterior `ecommerce_admin_publish_site_v2` no se elimina para compatibilidad, pero el cliente nuevo publica únicamente la revisión confirmada que muestra el editor. Publicar queda bloqueado en UI y handler mientras haya cambios locales, archivos pendientes, trabajo activo, conflicto, error relevante o documento inválido.
+
+### I.5 Protecciones y restricciones comerciales
+
+`onDirtyChange`, confirmación de cambio de portal, `beforeunload`, guards de navegación/recarga y `registerAdminUpdateBlocker` consideran modificaciones de imagen, junto con los cambios del documento. El usuario dispone de guardar, seguir editando y descartar; descartar solo limpia el estado local y nunca llama a Storage. Los estados visuales distinguen cambios locales, subida/guardado, borrador guardado sin publicar, borrador vigente, error recuperable y conflicto.
+
+La ruta básica de `EcommercePortalSettings` conserva su contrato propio de `saveEcommercePortal`; la extensión del panel no sustituye ese flujo por el RPC de documento ni altera el modo Free. Los derechos Pro/Free, autorización y lifecycle del upload siguen en los servicios/backend existentes. El nuevo RPC no cambia Edge Functions ni permisos de upload; los fixtures sintéticos de autoridad/lifecycle se volvieron a ejecutar para verificar que no se debilitan Admin/Staff, entitlements, JWT, ownership, tenant, referencias, protección offline o el estado deshabilitado del reconciliador.
+
+### I.6 Pruebas, BASE/HEAD y checks
+
+Se añadieron pruebas integradas de `EcommerceSiteBuilderFoundation` con el panel real y archivos `File`, además de cobertura de renderer/preview reales para URL blob y desvinculado. Cubren selección independiente y conjunta, preview, no-upload antes de Guardar, propósitos, documento sin datos temporales, revisión esperada, publicación posterior, tema/plantilla/estructura combinados, cancelación/descartar, PWA, fallos parciales, cache de transferencias, conflicto, doble clic, cambio de actor/portal y respuesta tardía. Las suites de validación comprueban PNG vacío, size inválido, límite y límite + 1, MIME/extensión, GIF, mensaje por límite, conservación de preview y recuperación.
+
+| Gate local o fixture | Resultado | Alcance y límite |
+|---|---|---|
+| Vitest focal integrado | 23 archivos, 366 aprobadas, 0 fallidas. | Selector, upload, panel, constructor, preview/renderer, Portal Settings, documentos, servicio, guards PWA, ajustes, formularios, autoridad y página pública offline. No usa una identidad ni tienda productiva. |
+| Node de autorización/lifecycle | 34 aprobadas, 0 fallidas. | Se ejecutó el comando del workflow existente: política/handler de authorize, handler de lifecycle y default privileges. Las dependencias remotas son dobles. |
+| PostgreSQL 17.6 sintético | Fixtures de revisión esperada, default privileges y `storage-image-lifecycle.sql` aprobados. | Contenedor local efímero y roles/datos sintéticos. La prueba nueva valida autorización canónica, grants, bloqueo y rechazo de revisión obsoleta sin tocar publicación. Se conservaron intactas las migraciones lifecycle ya aplicadas en producción. |
+| ESLint focal/global diferencial | Focal de todos los JS/JSX modificados: PASS. Global comparado por regla, severidad, mensaje y archivo relativo: BASE 164 errores / 159 warnings; HEAD 163 / 159; 0 diagnósticos añadidos y 1 resuelto. | El lint global sigue con deuda heredada y no se declara verde; el código modificado pasa el focal. |
+| Build Admin y Store | `npm run build`, `npm run build:store` y `npm run build:store:vercel`: PASS. | El paquete Store quedó validado localmente en `store/dist`; `status: staged`, `deployed: false`. Warnings Rollup existentes de anotaciones PURE, imports mixtos, chunks grandes y patrones glob de precache sin coincidencia. No se desplegó. La aserción independiente del presupuesto PWA no pasa; véase la fila siguiente. |
+| Presupuesto PWA administrativo (Node 24.22.3, entorno sintético CI) | BASE 6.652.536 bytes; candidato local 6.652.816; límite existente 6.650.000. El test de presupuesto falla en ambos árboles. | El exceso de BASE es 2.536 bytes y el del candidato 2.816; el código de validación agrega 280 bytes netos a los recursos precargados. No se relajó el límite ni se modificó la aserción. El workflow remoto confirmó el mismo test como fallo del candidato; es deuda de presupuesto ya presente en BASE, con un incremento pequeño asociado a la corrección solicitada. |
+| Vitest integral repetido, BASE `b26cc88828938f4a8019f752943758ffeb7f4b2e` contra HEAD `3dfc4cf04cca59c23d2211439a38249b8e6b4f8b` | BASE en las dos repeticiones: 10.858 aprobadas / 30 fallidas / 52 omitidas / 10.940 total. Candidato en ambas: 10.879 / 30 / 52 / 10.961. | [Run CI](https://github.com/fdxruli/Lanzo-POS/actions/runs/49951763300). Los jobs integrales son observacionales: Vitest devuelve código 1 por fallos existentes en ambos árboles. El gate diferencial [pasó](https://github.com/fdxruli/Lanzo-POS/actions/runs/49951763300/job/153973166534): 0 fallos nuevos/modificados, 0 fallos opacos y 38 clasificaciones de fallos estables preexistentes; no hubo fallos de BASE ausentes en candidato. Son 30 pruebas fallidas raw; los 38 corresponden a firmas/clasificaciones del comparador. No se declara verde la suite integral. |
+| GitHub Actions en HEAD `3dfc4cf04cca59c23d2211439a38249b8e6b4f8b` | Revisión de revisión esperada/PostgreSQL, autorización y lifecycle, lint/builds, integración local, ecommerce público, navegador offline, comparación PR127 y verificación diferencial integral: PASS. | `updater` falla únicamente porque el presupuesto PWA administrativo mide 6.652.816 bytes, por encima de 6.650.000; la medición BASE equivalente fue 6.652.536. El check no se considera verde. El check de Preview Vercel se generó automáticamente y pasó, sin promoción a producción. [Run Shared Terminal](https://github.com/fdxruli/Lanzo-POS/actions/runs/49951763300), [gate diferencial](https://github.com/fdxruli/Lanzo-POS/actions/runs/49951763300/job/153973166534), [check updater](https://github.com/fdxruli/Lanzo-POS/actions/runs/49951763076/job/153965141038), [PostgreSQL](https://github.com/fdxruli/Lanzo-POS/actions/runs/49951763277/job/153965142204), [comparación PR127](https://github.com/fdxruli/Lanzo-POS/actions/runs/49951763180). |
+
+La repetición integral del SHA final deja 30 fallos Vitest en ambas repeticiones de BASE y las dos de candidato. El comparador sobre los reportes JSON encuentra 0 fallos nuevos o modificados y 38 firmas clasificadas como fallos estables preexistentes; el gate diferencial pasa, pero la suite integral no queda verde. Incluye incompatibilidades heredadas del runner (por ejemplo, archivos `node:test`/Deno recogidos por Vitest) y fallos de POS/caja/Store ajenos a este alcance. No se modificaron esas pruebas ni sus expectativas. No hay scripts ni fuentes TypeScript nuevos que requieran typecheck; el repositorio no define un script de typecheck. `git diff --check`: PASS.
+
+### I.7 Orden de release y QA manual
+
+El cambio de aplicación necesita el RPC aditivo nuevo para publicar con revisión. Orden: auditoría independiente y checks del PR; aplicar solamente `20261216231530_ecommerce_site_publish_expected_revision.sql`; verificar su ledger de migraciones y grants; después desplegar frontend/PWA. No es necesario desplegar Edge Functions. No reaplicar `20261216133500_arch_backend_authority_02_image_lifecycle.sql`, ni activar reconciliación o cron. La migración nueva no toca imágenes, referencias, documentos, ventas, productos o tiendas existentes al aplicarse.
+
+El QA manual residual debe usar un tenant/portal Pro de staging o identidad sintética autorizada: seleccionar solo logo, solo portada y ambos; comprobar previews sin tráfico de autorización/Storage hasta Guardar; guardar borrador y comprobar revisión/documento mientras la publicación permanece intacta; comprobar publicar solo después de guardar y con la revisión confirmada; reproducir cancelar, desvincular, rechazo y recuperación. En producción, si se requiere smoke después del release, limitarlo a una cuenta controlada y al borrador; no publicar, no sobrescribir Nexo/Muse y no hacer transferencias de prueba sobre sus imágenes. Hasta realizarlo, no se declara QA productivo de esta intervención.
+
+### I.8 Riesgos residuales
+
+Los tests validan el contrato de upload con dependencias de aplicación controladas y autoridad/lifecycle con fixtures; no se capturaron requests HTTP de las pruebas productivas anteriores ni se realizaron transferencias de producción. La disponibilidad real de los nuevos checks depende de GitHub Actions. Las imágenes subidas pero no referenciadas antes de un fallo al guardar pueden quedar huérfanas temporalmente por diseño: no se arriesga una eliminación compensatoria; el lifecycle existente determina su elegibilidad según ledger, edad, ownership, referencias y su switch operativo apagado.
+
+## J. Continuación obligatoria de PR #691 — ECOM-CONTEXT-01 y PWA-BUDGET-01
+
+Esta sección registra el cierre de los dos pendientes de I.6. Las cifras y estados de I.6 describen el HEAD previo `e6c8b02f4f0571ae3793dcd0df4941482e1d7744`; los resultados de esta continuación los sustituyen para el código de PR #691.
+
+### J.1 Base, rama y cambios
+
+- BASE: `b26cc88828938f4a8019f752943758ffeb7f4b2e`.
+- Commit de implementación: `e0e378d5cac6c717ccf4fdded2c238b2e3e4cc08`.
+- Commit de soporte de pruebas: `2ad93a1de5a591432af0ed24fc678f28eb5acb5b`; añade al mock de stock alerts el nuevo export de verificación de autoridad que necesita el módulo del constructor.
+- Corrección adicional de mocks: `2a24e73c860c3d7b59eaaec7e53fa34c5c455531`; añade el mismo export a los mocks de los tests de enlaces y QR públicos, detectados por el gate diferencial.
+- Rama publicada: `codex/arch-backend-authority-02-qa-hardening`, la rama existente de [PR #691](https://github.com/fdxruli/Lanzo-POS/pull/691). No se abrió otro PR, no se usó reset y se conservaron las correcciones de UX-IMG-02 y guardado diferido de I.2–I.5.
+- Al publicar los commits de implementación y pruebas, GitHub confirmó el PR abierto, sin fusionar y mergeable. El commit documental de esta sección se publica en el mismo PR después de terminar la verificación de Actions; el HEAD final queda registrado en GitHub.
+
+### J.2 ECOM-CONTEXT-01: autoridad vinculada a cada operación
+
+El servicio del constructor crea una autoridad inmutable al iniciar cada operación. Captura una sola vez licencia, dispositivo, security token, handle del actor y credencial de la sesión exacta; `getActorSessionCredentialForHandle` no vuelve a seleccionar una sesión por rol. El fingerprint SHA-256 vincula licencia, portal, dispositivo, actor, tenant, generación y sesión y solo se usa para decidir si una transferencia temporal puede reutilizarse en el cliente. No autoriza solicitudes ni sustituye la política canónica del backend.
+
+La carga, el guardado, la publicación, el historial, la restauración y la eliminación envían el `portalId` esperado junto con la misma autoridad capturada. Los seis RPC aditivos de `20261216232000_ecommerce_site_builder_portal_context.sql` validan la autorización canónica en servidor, comparan el portal activo con el `license_id` autorizado y retienen un bloqueo `FOR SHARE` sobre la fila del portal hasta terminar la operación. Si el portal no coincide, responden `ECOMMERCE_ADMIN_CONTEXT_STALE` antes de alcanzar la lectura o mutación privada. Una autorización rechazada se conserva tal cual. Las funciones llaman directamente la implementación privada con el resultado de autorización ya validado, de modo que cada RPC hace una sola autorización canónica.
+
+La respuesta de carga añade el `portal.id` canónico y el componente no confirma un documento cuyo portal no coincida. El guardado y la publicación usan la revisión esperada; la publicación comprueba y bloquea la revisión en la misma transacción antes de llamar al publisher existente. Las RPC de historial, restauración y eliminación también quedan atadas al portal de la operación.
+
+Las transferencias de branding usan la misma licencia, dispositivo, token de seguridad y sesión capturados para la autorización y la carga firmada. La preparación asíncrona revalida el contexto antes de enviar la autorización; tras perder autoridad, el paso de transferencia aún no enviado se bloquea. Una transferencia ya enviada conserva su autoridad original. La selección `File`, propósito, documento/checksum, revisión, portal y resultado se cotejan antes de usar una respuesta. Las respuestas tardías de RPC o Storage quedan descartadas si cambió actor, sesión, tenant, licencia, portal, revisión o selección, o si el editor se desmontó.
+
+Al aceptar un cambio de portal/licencia/actor se invalida inmediatamente el documento, el historial y los archivos del editor anterior. Guardar, publicar, restaurar y eliminar permanecen bloqueados hasta que una nueva carga canónica tenga éxito. Si falla la carga, el documento anterior no reaparece y el reintento es la única vía para confirmar el nuevo contexto. Las operaciones legítimas continúan permitidas mientras coincidan autoridad, portal y revisión. El backend mantiene la decisión definitiva de autorización.
+
+### J.3 Pruebas focalizadas de contexto, carreras y guardado
+
+| Grupo | Resultado | Evidencia |
+|---|---|---|
+| Servicio de constructor, servicio admin, UI, storage y aislamiento de tenant | 5 archivos, 77 pruebas PASS. | `ecommerceSiteBuilderService.test.js`, `EcommerceSiteBuilderFoundation.test.jsx`, `imageUploadService.actorSession.test.js`, `ecommerceAdminService.test.js` y `posSyncClient.tenantIsolation.test.js`. |
+| Cambios de licencia/actor/sesión/tenant/dispositivo durante preparación | PASS. | El transporte no recibe solicitudes con la autoridad nueva seleccionada accidentalmente; sesiones ambiguas, ausentes o revocadas fallan cerradas. |
+| Cambio de actor entre transferencias; contexto obsoleto antes de RPC/PUT; respuestas tardías | PASS. | Las pruebas inspeccionan el número y payload de RPC, autorización y transferencia, no solo la disponibilidad de controles. La segunda transferencia y cualquier solicitud pendiente quedan sin despachar tras invalidación. |
+| Portales distintos con la misma revisión; falla de carga y reintento; desmontaje | PASS. | La respuesta de otra licencia/portal no reemplaza el editor; tras error de carga se conserva el editor vacío hasta reintento; el desmontaje impide refrescos posteriores. |
+| Guardado/publicación legítimos y branding diferido | PASS. | Se conserva selección local sin upload anticipado, recuperación tras fallo parcial/reintento, persistencia de documento/revisión y publicación solo después de confirmar el borrador esperado. |
+| Regresión de rutas/RBAC del workflow ActorRuntime | 16 archivos, 351 pruebas PASS en la repetición local. | El primer run de Actions detectó que `EcommercePortalSettings.stockAlerts.test.jsx` no exportaba en su mock el nuevo verificador importado por el módulo del constructor. El commit `2ad93a1d` completa ese mock; el caso no deshabilita el constructor ni omite sus aserciones. |
+| Regresión de enlaces públicos y QR | 2 archivos, 8 pruebas PASS tras corrección. | El gate PR127 reprodujo en ambos archivos un fallo de importación por un export omitido en sus mocks. `2a24e73c` lo agrega; las aserciones de UI permanecen activas. |
+| Fixture SQL de publicación y contexto por portal | PASS, PostgreSQL 17.6 local sintético; `BEGIN … ROLLBACK`. | Rechaza autorización perdida, portal equivocado y revisión obsoleta antes de llegar a helpers; comprueba una autorización canónica por llamada, grants y ejecución legítima de carga/guardado/publicación/historial/restauración/eliminación. |
+
+El fixture se ejecutó en un PostgreSQL Docker desechable y no representa una aplicación de migración productiva. No contiene credenciales ni datos comerciales reales.
+
+### J.4 PWA-BUDGET-01, updater y continuidad offline
+
+El candidato ya queda bajo el máximo existente sin cambiar el límite ni retirar recursos Local. Las páginas opcionales `DbMigrationTester` y `SystemHealthTester` se cargan bajo demanda; sus bundles continúan emitidos pero no forman parte del precache. La compresión Terser se mantiene en la cadena Vite. El shell Local, rutas, chunks startup, Workbox y dependencias offline revisadas siguen precargados.
+
+| Medición | Bytes |
+|---|---:|
+| BASE histórica de updater | 6.652.536 |
+| Candidato previo, referido en I.6 | 6.652.816 |
+| Candidato implementado, 38 recursos precargados / 30 JavaScript | 6.642.704 |
+| Máximo sin cambios | 6.650.000 |
+| Margen final | **7.296** |
+
+Validación local con variables Supabase sintéticas: `npm run build` y sus auditorías postbuild PASS; el inventario Workbox confirma los 38 recursos y deja fuera ambos chunks de diagnóstico. `LANZO_ADMIN_PWA_BUILD_REQUIRED=1 npx vitest run src/architecture/__tests__/adminPwaArchitecture.test.js src/architecture/__tests__/adminLazyRouteRecoveryArchitecture.test.js --maxWorkers=2`: **26/26 PASS**. Las suites de updater y persistencia del workflow: **406/406 PASS**.
+
+`node scripts/qa/pwa-updates/browser.mjs` se ejecutó con Chromium real en un origen local, entre BASE y el commit de implementación. PASS: guardas de checkout protegido y transacción IndexedDB activa; bloqueo mientras queda una lectura HTTP heredada; cierre del último cliente A, activación normal del worker B y reapertura; conservación de sesión sintética, business authorization, clientes, productos, outbox, cursores, datos financieros, lectura diferida y reconciliación programada sintética; modo offline con shell cacheado y registros Local intactos; otra pestaña bloquea la activación; cierre/reapertura recupera el build actual. No se afirma una instalación Android ni aplicación de la actualización mientras el navegador está offline. La evidencia local completa se generó en `/tmp/lanzo-update-browser-pr691-final/evidence.json`.
+
+Builds Store: `npm run build:store` y `npm run build:store:vercel` PASS; el último dejó los artefactos preparados localmente (`deployed: false`). No se ejecutó deploy manual ni promoción. La integración de GitHub/Vercel generó automáticamente su check de Preview al actualizar el PR y reportó success; no se promovió a producción.
+
+`npm run lint` sigue fallando en el árbol completo (163 errores / 159 warnings); ESLint focal de todos los JS/JSX modificados y `vite.config.js` PASS. La falla global se registra sin atribuirla a los archivos cambiados ni declarar verde el lint completo.
+
+### J.5 Gate diferencial y GitHub Actions
+
+Los resultados de CI siguientes corresponden al código `2a24e73c860c3d7b59eaaec7e53fa34c5c455531`, publicado en la misma rama del PR #691:
+
+| Gate | Resultado | Evidencia |
+|---|---|---|
+| PR127 global comparison | **PASS**. 45 firmas exactas compartidas, 0 exclusivas del candidato, 0 nuevas y 0 identidades sin resolver. | [Run 49976006742](https://github.com/fdxruli/Lanzo-POS/actions/runs/49976006742). |
+| Device / Actor / Auth, BASE exacta `b26cc888` contra HEAD | **PASS**. BASE: 10.858 aprobadas / 30 fallidas / 52 omitidas, dos repeticiones. HEAD: 10.894 / 30 / 52, dos repeticiones. 0 regresiones nuevas o modificadas, 38 firmas preexistentes estables. | [Run 49976006749](https://github.com/fdxruli/Lanzo-POS/actions/runs/49976006749), gate diferencial repetido PASS. Las 30 fallas raw se conservan visibles y no se declara verde la suite completa. |
+| ActorRuntime, BASE exacta `b26cc888` contra HEAD | **PASS**. BASE: 10.860 aprobadas / 30 fallidas / 52 omitidas, dos repeticiones. HEAD: 10.896 / 30 / 52, dos repeticiones. 0 regresiones nuevas o modificadas, 38 firmas preexistentes estables. | [Run 49976007055](https://github.com/fdxruli/Lanzo-POS/actions/runs/49976007055), gate diferencial repetido PASS. |
+| ActorScopedStorage, BASE exacta `b26cc888` contra HEAD | **PASS**. BASE: 10.860 aprobadas / 30 fallidas / 52 omitidas, dos repeticiones. HEAD: 10.896 / 30 / 52, dos repeticiones. 0 regresiones nuevas o modificadas, 38 firmas preexistentes estables. | [Run 49976006681](https://github.com/fdxruli/Lanzo-POS/actions/runs/49976006681), gate diferencial repetido PASS. |
+| Updater, persistencia, arquitectura PWA y navegador offline | **PASS**. 406/406 pruebas de updater/persistencia; 25/25 pruebas PWA; 38 entradas de precaché, 6.487,02 KiB en CI; transición real A→B en Chromium conservó sesión sintética, business authorization y los datos Local. | [Run 49976006734](https://github.com/fdxruli/Lanzo-POS/actions/runs/49976006734). |
+| Publicación por revisión esperada | **PASS**. | [Run 49976006989](https://github.com/fdxruli/Lanzo-POS/actions/runs/49976006989). |
+| Recuperación financiera | **PASS**. | [Run 49976006622](https://github.com/fdxruli/Lanzo-POS/actions/runs/49976006622). |
+
+No se eliminaron pruebas, añadieron skips ni debilitaron aserciones. Los comparadores descritos arriba terminaron sobre el código `2a24e73c860c3d7b59eaaec7e53fa34c5c455531`. La documentación quedó en `4d6644e2e948c977cc494af777081f6dff1347ed`; las Actions de ese HEAD documental también pasaron, como registra la siguiente matriz. El cuerpo actualizado del PR #691 conserva los enlaces de verificación del HEAD más reciente.
+
+#### Verificación del HEAD documental `4d6644e2e948c977cc494af777081f6dff1347ed`
+
+| Gate | Resultado sobre el HEAD documental | Evidencia |
+|---|---|---|
+| PR127 global comparison | **PASS**. 45 firmas exactas compartidas, 0 exclusivas del candidato, 0 nuevas y 0 sin resolver. | [Run 49981799864](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799864). |
+| Device / Actor / Auth | **PASS**. BASE: 10.858 / 30 / 52; HEAD: 10.894 / 30 / 52 en dos repeticiones; 0 nuevas o modificadas y 38 clasificaciones preexistentes estables. | [Run 49981799903](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799903). |
+| ActorRuntime | **PASS**. BASE: 10.860 / 30 / 52 y HEAD: 10.896 / 30 / 52 en ambas repeticiones; 0 nuevas o modificadas, 0 opacas y 38 clasificaciones preexistentes estables. | [Run 49981799990](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799990). |
+| ActorScopedStorage | **PASS**. BASE: 10.859 / 31 / 52 en la primera repetición y 10.860 / 30 / 52 en la segunda; HEAD: 10.896 / 30 / 52 en ambas. El diferencial registra 0 nuevas o modificadas, 0 opacas y 38 clasificaciones preexistentes estables. | [Run 49981799861](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799861). |
+| Updater, persistencia, PWA y continuidad offline | **PASS**. 406/406 updater/persistencia, 25/25 arquitectura PWA, 38 entradas de precaché (6.487,02 KiB) y transición A→B en Chromium con sesión sintética y datos Local preservados. | [Run 49981799893](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799893). |
+| Publicación por revisión esperada | **PASS**. | [Run 49981799909](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799909). |
+
+Los workflows restantes del mismo evento pull_request también terminaron `success`: FREE Local [49981799891](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799891), recuperación financiera [49981799890](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799890), ecommerce público [49981799943](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799943), HOTFIX B [49981799946](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799946), recuperación de incidentes [49981799896](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799896), HOTFIX Dexie [49981799850](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799850) y administración de licencias [49981799884](https://github.com/fdxruli/Lanzo-POS/actions/runs/49981799884). El check automático de Vercel también terminó success; no se ejecutó despliegue manual ni promoción.
+
+### J.6 Estado productivo y migraciones
+
+Consulta de solo lectura al proyecto Supabase Lanzo (`odlrhijtfyavryeqivaa`) al cerrar esta intervención: PostgreSQL `170006` / 17.6.1.063; 393 migraciones registradas. Están BACK-01 `20261216070239` y lifecycle `20261216223245`. No están `20261216231530_ecommerce_site_publish_expected_revision` ni la nueva `20261216232000_ecommerce_site_builder_portal_context`.
+
+`authorize-image-upload` sigue ACTIVE v33 y `manage-image-upload-lifecycle` ACTIVE v1, ambas con `verify_jwt=true`. El control `private.storage_image_reconciliation_control` sigue `enabled=false`; hay cero cron jobs `storage-image-upload-reconciliation` y cero nombres Vault entre los cuatro secretos operativos esperados. Solo se contaron nombres, sin leer valores.
+
+Esta intervención no aplicó migraciones a producción, no realizó deploy manual ni promoción a Production, no fusionó, no habilitó cron/reconciliación, no alteró secretos, licencias, permisos ni datos comerciales. El check de Preview de Vercel se generó automáticamente por la integración al actualizar el PR. Las dos migraciones de ecommerce quedan pendientes de un release futuro y revisión independiente. BACK-01 y lifecycle no se reaplicaron.

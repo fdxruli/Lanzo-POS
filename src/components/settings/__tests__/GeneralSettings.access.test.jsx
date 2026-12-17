@@ -102,6 +102,18 @@ describe('GeneralSettings business timezone and access', () => {
     expect(mocks.compressImage).not.toHaveBeenCalled();
   });
 
+  it('explains that an empty logo file contains no image and keeps the previous logo', () => {
+    mocks.allowAccess = true;
+    mocks.state.companyProfile = { ...mocks.state.companyProfile, logo: 'https://placehold.co/logo.png' };
+    render(<GeneralSettings />);
+    const input = screen.getByLabelText('Subir logo del negocio');
+    fireEvent.change(input, { target: { files: [new File([], 'empty.png', { type: 'image/png' })] } });
+
+    expect(toast.error).toHaveBeenCalledWith('El archivo está vacío o no contiene una imagen válida. Selecciona otra imagen.');
+    expect(screen.getByAltText('Logo del negocio')).toHaveAttribute('src', 'https://placehold.co/logo.png');
+    expect(mocks.compressImage).not.toHaveBeenCalled();
+  });
+
   it('keeps the previous preview and allows recovery when image decoding fails', async () => {
     mocks.allowAccess = true;
     mocks.state.companyProfile = { ...mocks.state.companyProfile, logo: 'https://placehold.co/logo.png' };

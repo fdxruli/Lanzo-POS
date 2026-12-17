@@ -78,6 +78,10 @@ export default function EcommerceSiteBuilderPreview({ document, portal, viewport
             siteDocument={document}
             siteDocumentMode="custom"
             portal={portal}
+            previewBranding={{
+              logoUrl: portal?.logoUrl,
+              coverImageUrl: portal?.coverImageUrl
+            }}
             products={previewCatalog.products}
             categories={previewCatalog.categories}
             mode="preview"

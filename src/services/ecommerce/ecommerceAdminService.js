@@ -78,9 +78,9 @@ const SAFE_ERROR_MESSAGES = {
   ECOMMERCE_PORTAL_SAVE_FAILED: 'No se pudo guardar el portal online. Intenta nuevamente.'
 };
 
-export const buildDefaultEcommerceAdminAuthContext = async ({ licenseKey, deviceRole = null }) => {
+export const buildDefaultEcommerceAdminAuthContext = async ({ licenseKey, deviceRole = null, actorHandle = null }) => {
   const { buildPosSyncAuthContext } = await import('../sync/posSyncClient');
-  return buildPosSyncAuthContext({ licenseKey, deviceRole });
+  return buildPosSyncAuthContext({ licenseKey, deviceRole, actorHandle });
 };
 
 const SAFE_CONTEXT_MESSAGES = new Set([
@@ -115,7 +115,9 @@ export const getEcommerceAdminAuthorizationContext = async ({
   isConfigured = () => Boolean(supabaseClient),
   isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false,
   getLicenseDetails = () => getEcommerceAdminStoreState()?.licenseDetails || {},
-  buildAuthContext = buildDefaultEcommerceAdminAuthContext
+  buildAuthContext = buildDefaultEcommerceAdminAuthContext,
+  expectedLicenseKey = null,
+  actorHandle = null
 } = {}) => {
   if (!isConfigured()) throw new Error('La conexion con Supabase no esta configurada.');
   if (!isOnline()) {
@@ -124,13 +126,27 @@ export const getEcommerceAdminAuthorizationContext = async ({
     error.retryable = true;
     throw error;
   }
-  const licenseKey = getLicenseKeyFromDetails(getLicenseDetails());
+  const licenseDetails = getLicenseDetails() || {};
+  const licenseKey = getLicenseKeyFromDetails(licenseDetails);
+  if (expectedLicenseKey && licenseKey !== expectedLicenseKey) {
+    const error = new Error('ECOMMERCE_ADMIN_CONTEXT_STALE');
+    error.code = 'ECOMMERCE_ADMIN_CONTEXT_STALE';
+    throw error;
+  }
+  actorHandle?.assertCurrent?.('settings_data');
   const authContext = await buildAuthContext({
     licenseKey,
-    deviceRole: getLicenseDetails()?.device_role || null
+    deviceRole: licenseDetails?.device_role || null,
+    actorHandle
   });
+  actorHandle?.assertCurrent?.('settings_data');
   if (!authContext?.licenseKey || !authContext?.deviceFingerprint || !authContext?.securityToken) {
     throw new Error('No se pudo confirmar el acceso para administrar el portal. Revalida la licencia o inicia sesion nuevamente.');
+  }
+  if (actorHandle?.deviceRef && authContext.deviceFingerprint !== actorHandle.deviceRef) {
+    const error = new Error('ACTOR_CONTEXT_STALE');
+    error.code = 'ACTOR_CONTEXT_STALE';
+    throw error;
   }
   return {
     p_license_key: authContext.licenseKey,
@@ -138,6 +154,19 @@ export const getEcommerceAdminAuthorizationContext = async ({
     p_security_token: authContext.securityToken,
     p_staff_session_token: authContext.staffSessionToken || null
   };
+};
+
+export const assertEcommerceAdminAuthorizationCurrent = ({ licenseKey, actorHandle } = {}) => {
+  actorHandle?.assertCurrent?.('settings_data');
+  const currentLicenseKey = getLicenseKeyFromDetails(
+    getEcommerceAdminStoreState()?.licenseDetails || {}
+  );
+  if (!licenseKey || currentLicenseKey !== licenseKey) {
+    const error = new Error('ECOMMERCE_ADMIN_CONTEXT_STALE');
+    error.code = 'ECOMMERCE_ADMIN_CONTEXT_STALE';
+    throw error;
+  }
+  actorHandle?.assertCurrent?.('settings_data');
 };
 
 const buildConfigurationFailure = (error, fallback) => normalizeFailure({

@@ -2,11 +2,12 @@ import { useState } from 'react';
 import LogoMark from '../../common/LogoMark';
 import './PublicProductImageSizing.css';
 
-export function isSafePublicImageUrl(value) {
+export function isSafePublicImageUrl(value, { allowLocalBlobUrl = false } = {}) {
   if (typeof value !== 'string' || !value.trim()) return false;
   try {
     const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
+    return url.protocol === 'http:' || url.protocol === 'https:'
+      || (allowLocalBlobUrl && url.protocol === 'blob:');
   } catch {
     return false;
   }
@@ -18,11 +19,12 @@ function PublicSafeImage({
   className = '',
   fallbackLabel = 'Imagen no disponible',
   eager = false,
+  allowLocalBlobUrl = false,
   onLoad,
   onError,
 }) {
   const [failedSrc, setFailedSrc] = useState(null);
-  const safeSrc = isSafePublicImageUrl(src) ? src : null;
+  const safeSrc = isSafePublicImageUrl(src, { allowLocalBlobUrl }) ? src : null;
 
   // Failure belongs to the URL, not the React component reused by the catalog.
   if (!safeSrc || failedSrc === safeSrc) {

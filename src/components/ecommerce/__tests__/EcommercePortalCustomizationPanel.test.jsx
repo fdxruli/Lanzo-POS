@@ -40,6 +40,7 @@ describe('EcommercePortalCustomizationPanel image intents', () => {
     <EcommercePortalCustomizationPanel
       isPro
       portal={portal}
+      resetKey={props.resetKey || 0}
       licenseKey="license-fixture"
       onChange={(value) => changes.push(value)}
       {...props}
@@ -103,6 +104,22 @@ describe('EcommercePortalCustomizationPanel image intents', () => {
     expect(uploadImageFile).not.toHaveBeenCalled();
   });
 
+  it('reports an empty image specifically, preserves the prior preview, then recovers', async () => {
+    renderPanel();
+    const input = document.querySelector('input[type="file"]');
+    fireEvent.change(input, { target: { files: [new File([], 'empty.png', { type: 'image/png' })] } });
+
+    expect(toast.error).toHaveBeenCalledWith('El archivo está vacío o no contiene una imagen válida. Selecciona otra imagen.');
+    expect(lastChange(changes).logo).toEqual({ value: portal.logoUrl, intent: 'preserve' });
+    expect(uploadImageFile).not.toHaveBeenCalled();
+
+    const valid = new File(['image'], 'replacement.png', { type: 'image/png' });
+    fireEvent.change(input, { target: { files: [valid] } });
+    await waitFor(() => expect(lastChange(changes).logo).toMatchObject({
+      value: 'blob:preview-image', intent: 'set', file: valid
+    }));
+  });
+
   it('clears the cover on reset while preserving the logo', async () => {
     renderPanel();
     openIdentity();
@@ -121,6 +138,7 @@ describe('EcommercePortalCustomizationPanel image intents', () => {
       <EcommercePortalCustomizationPanel
         isPro
         portal={{ ...portal, logoUrl: null, coverImageUrl: 'https://cdn.example/cover-saved.png' }}
+        resetKey={1}
         licenseKey="license-fixture"
         onChange={(value) => changes.push(value)}
       />

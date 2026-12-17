@@ -435,6 +435,7 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
   const [designDirty, setDesignDirty] = useState(false);
   const [customization, setCustomization] = useState(() => portalCustomization(null));
   const [customizationBusy, setCustomizationBusy] = useState(false);
+  const [customizationResetKey, setCustomizationResetKey] = useState(0);
   const [activeSection, setActiveSection] = useState('information');
   usePublishBotScreen('/portal-online', activeSection);
   const [productSearch, setProductSearch] = useState('');
@@ -900,7 +901,10 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
       setForm(persistedForm);
       setSavedForm(persistedForm);
     }
-    if (savingDesign || !portal || !canUseAdvancedBranding) setCustomization(portalCustomization(nextPortal));
+    if (savingDesign || !portal || !canUseAdvancedBranding) {
+      setCustomization(portalCustomization(nextPortal));
+      setCustomizationResetKey((key) => key + 1);
+    }
     reconcileStockProducts?.({ portal: nextPortal, publishedProducts: products });
     await evaluateStock({
       nextPortal,
@@ -1542,6 +1546,7 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
             <Save size={22} />
           </div>
           <EcommercePortalCustomizationPanel
+            key={customizationResetKey}
             isPro={canUseAdvancedBranding}
             portal={portal}
             initialLogoUrl={portal ? null : publicUrl(companyProfile?.logo)}

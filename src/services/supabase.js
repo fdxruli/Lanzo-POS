@@ -430,7 +430,7 @@ export async function getActorSessionToken(deviceRole = null) {
     return adminToken || staffToken || null;
 }
 
-const getActorSessionCredentialForHandle = async (actorHandle) => {
+export const getActorSessionCredentialForHandle = async (actorHandle) => {
     if (!actorHandle || typeof actorHandle.assertCurrent !== 'function') {
         throw new ActorRuntimeError(ACTOR_RUNTIME_ERROR_CODES.SESSION_REQUIRED);
     }

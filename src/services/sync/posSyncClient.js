@@ -2,22 +2,33 @@ import {
   supabaseClient,
   getStableDeviceId,
   getDeviceSecurityToken,
-  getActorSessionToken
+  getActorSessionToken,
+  getActorSessionCredentialForHandle
 } from '../supabase';
 import { SYNC_LIMITS } from './syncConstants';
 import { assertLocalTenantSyncAccess } from '../tenant/localTenantGuard';
 import { captureServiceIncidentNotice } from '../diagnostics/incidentEventCenter';
 
-export const buildPosSyncAuthContext = async ({ licenseKey, deviceRole = null }) => {
+export const buildPosSyncAuthContext = async ({ licenseKey, deviceRole = null, actorHandle = null }) => {
+  actorHandle?.assertCurrent?.('settings_data');
   await assertLocalTenantSyncAccess(
     { license_key: licenseKey },
     { reason: 'pos_sync_auth_context' }
   );
-  const deviceFingerprint = await getStableDeviceId();
-  const securityToken = await getDeviceSecurityToken();
-  // El argumento historico p_staff_session_token transporta la sesion del actor:
-  // admin para un dispositivo admin, staff para un dispositivo staff.
-  const staffSessionToken = await getActorSessionToken(deviceRole);
+  actorHandle?.assertCurrent?.('settings_data');
+  const [deviceFingerprint, securityToken, staffSessionToken] = await Promise.all([
+    getStableDeviceId(),
+    getDeviceSecurityToken(),
+    actorHandle
+      ? getActorSessionCredentialForHandle(actorHandle)
+      : getActorSessionToken(deviceRole)
+  ]);
+  actorHandle?.assertCurrent?.('settings_data');
+  if (actorHandle?.deviceRef && actorHandle.deviceRef !== deviceFingerprint) {
+    const error = new Error('ACTOR_CONTEXT_STALE');
+    error.code = 'ACTOR_CONTEXT_STALE';
+    throw error;
+  }
 
   return {
     licenseKey,
