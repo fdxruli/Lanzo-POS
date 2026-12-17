@@ -4,7 +4,8 @@ import { buildEcommerceSiteDesignStyle } from '../../../utils/ecommercePortalThe
 
 const CATALOG_TOAST_ID = 'public-store-catalog-status';
 const CATALOG_TOAST_DELAY_MS = 650;
-const CATALOG_RESULT_DURATION_MS = 3_500;
+const CATALOG_RESULT_DURATION_MS = 1_800;
+const CATALOG_ERROR_DURATION_MS = 5_000;
 
 const getReducedMotionStyle = () => (
   typeof window !== 'undefined'
@@ -15,15 +16,17 @@ const getReducedMotionStyle = () => (
 
 function CatalogToast({ kind, style }) {
   const copy = kind === 'loading'
-    ? ['Actualizando catálogo…', 'Confirmando precios y disponibilidad.']
+    ? ['Actualizando…', '']
     : kind === 'error'
       ? ['No se pudo actualizar el catálogo.', 'El checkout seguirá bloqueado hasta validar precios y disponibilidad.']
-      : ['Catálogo actualizado.', 'Los precios y la disponibilidad están confirmados.'];
+      : ['Catálogo al día', ''];
 
   return (
     <div
       className={`public-catalog-toast public-catalog-toast--${kind}`}
       style={style}
+      role={kind === 'error' ? 'alert' : 'status'}
+      aria-live={kind === 'error' ? 'assertive' : 'polite'}
     >
       <span className="public-catalog-toast__indicator" aria-hidden="true" />
       <span className="public-catalog-toast__copy">
@@ -40,6 +43,7 @@ function showCatalogToast(kind, style, duration) {
     {
       id: CATALOG_TOAST_ID,
       duration,
+      position: 'top-right',
       ariaProps: { role: 'status', 'aria-live': 'polite' },
       style: getReducedMotionStyle()
     }
@@ -95,7 +99,7 @@ function PublicCatalogNotifications({
 
     if (refreshError && refreshError !== announcedErrorRef.current) {
       announcedErrorRef.current = refreshError;
-      showCatalogToast('error', designStyleRef.current, CATALOG_RESULT_DURATION_MS);
+      showCatalogToast('error', designStyleRef.current, CATALOG_ERROR_DURATION_MS);
       return;
     }
 

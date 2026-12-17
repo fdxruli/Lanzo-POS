@@ -695,14 +695,14 @@ describe('PublicStorePage', () => {
     fireEvent(window, pageShow);
 
     expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
-    expect(await screen.findByText(/Actualizando catálogo/)).toBeInTheDocument();
+    expect(await screen.findByText(/Actualizando/)).toBeInTheDocument();
     await waitFor(() => expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2));
     await act(async () => {
       await serviceMocks.getPublicPortalBySlug.mock.results[1].value;
       await Promise.resolve();
     });
     expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
-    expect(await screen.findByText(/Actualizando catálogo/)).toBeInTheDocument();
+    expect(await screen.findByText(/Actualizando/)).toBeInTheDocument();
     await act(async () => {
       pendingCatalog.resolve({
         ...catalogResult,
@@ -719,8 +719,8 @@ describe('PublicStorePage', () => {
     expect(serviceMocks.getPublicPortalBySlug).toHaveBeenCalledTimes(2);
     expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('heading', { name: 'Alitas BBQ' })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Actualizando catálogo/)).not.toBeInTheDocument();
-    expect(await screen.findByText('Catálogo actualizado.')).toBeInTheDocument();
+    expect(screen.queryByText(/Actualizando/)).not.toBeInTheDocument();
+    expect(await screen.findByText('Catálogo al día')).toBeInTheDocument();
   });
 
   it('keeps the existing catalog visible when a recovery refresh fails', async () => {
@@ -894,8 +894,8 @@ describe('PublicStorePage', () => {
     });
 
     expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('Actualizando catálogo…')).not.toBeInTheDocument();
-    expect(screen.queryByText('Catálogo actualizado.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Actualizando…')).not.toBeInTheDocument();
+    expect(screen.queryByText('Catálogo al día')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
   });
 
@@ -919,7 +919,7 @@ describe('PublicStorePage', () => {
 
     await waitFor(() => expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
-    expect(await screen.findByText(/Actualizando catálogo/)).toBeInTheDocument();
+    expect(await screen.findByText(/Actualizando/)).toBeInTheDocument();
 
     await act(async () => {
       pendingRefresh.resolve({
@@ -933,7 +933,7 @@ describe('PublicStorePage', () => {
     expect(await screen.findByRole('heading', { name: 'Catálogo recuperado' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Alitas BBQ' })).not.toBeInTheDocument();
     expect(screen.queryByText(/Sin conexión/)).not.toBeInTheDocument();
-    expect(await screen.findByText('Catálogo actualizado.')).toBeInTheDocument();
+    expect(await screen.findByText('Catálogo al día')).toBeInTheDocument();
     expect(serviceMocks.getPublicCatalog).toHaveBeenLastCalledWith(
       'mi-negocio',
       expect.objectContaining({ offset: 0, catalogRevision: 7, cacheStrategy: 'cache-first' })

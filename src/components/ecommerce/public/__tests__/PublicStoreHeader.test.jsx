@@ -120,7 +120,7 @@ describe('PublicStoreHeader', () => {
     );
 
     expect(screen.getByRole('status')).toHaveTextContent('Pedidos');
-    expect(screen.getByRole('status')).toHaveTextContent('Abierto');
+    expect(screen.getByRole('status')).toHaveTextContent('Pedidos abiertos');
     expect(screen.getByRole('status')).toHaveTextContent('recibiendo pedidos');
     expect(screen.getByRole('status', { name: /Disponibilidad para pedidos: Abierto/ })).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveAttribute('data-order-state', 'open');
@@ -178,6 +178,8 @@ describe('PublicStoreHeader', () => {
     const primary = document.querySelector('.public-store-header__primary');
     expect(primary).toContainElement(screen.getByRole('heading', { name: portal.name }));
     expect(primary).toContainElement(screen.getByText(portal.description));
+    expect(primary).toContainElement(screen.getByRole('status'));
+    expect(document.querySelectorAll('.public-store-header__overview > .public-store-header__info-block')).toHaveLength(3);
     expect(screen.getAllByText(portal.address)).toHaveLength(1);
     expect(screen.getByRole('link', { name: `WhatsApp ${portal.whatsappPhone}` }))
       .toHaveAttribute('href', 'https://wa.me/525512345678');
