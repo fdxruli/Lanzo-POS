@@ -623,6 +623,8 @@ describe('PublicStorePage', () => {
     expect(catalog).toHaveClass('public-catalog--view-grid');
     expect(screen.getByRole('group', { name: 'Vista de productos' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Categorías' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Todos', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('combobox', { name: 'Filtrar por categoría' })).toHaveValue('all');
     expect(screen.getByRole('button', { name: 'Cuadrícula' })).toHaveAttribute('aria-pressed', 'true');
     await user.click(screen.getByRole('button', { name: 'Lista' }));
     expect(catalog).toHaveClass('public-catalog--view-list');
@@ -635,6 +637,7 @@ describe('PublicStorePage', () => {
 
     await user.clear(screen.getByRole('searchbox', { name: 'Buscar productos' }));
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filtrar por categoría' }), 'Alitas');
+    expect(screen.getByRole('button', { name: 'Alitas', exact: true })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Papas' })).not.toBeInTheDocument();
   });

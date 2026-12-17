@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { LayoutGrid, List, Search } from 'lucide-react';
+import { LayoutGrid, List, Search, ChevronDown, Tag } from 'lucide-react';
 import {
   getPublicProductStockLabel,
   isPublicProductAvailable
@@ -250,66 +250,51 @@ function PublicCatalog({
   return (
     <>
       <section
-        className={`public-catalog public-catalog--view-${viewMode}`}
+        className={`public-catalog public-catalog--view-${viewMode}${showCategories ? ' public-catalog--with-categories' : ''}${showSearch ? ' public-catalog--with-search' : ''} `}
         aria-labelledby="public-catalog-title"
         data-catalog-view={viewMode}
       >
-        {(showSearch || showCategories) ? (
+        {showSearch ? (
           <div className="public-catalog__tools">
-          {showSearch ? (
-          <label className="public-catalog__search">
-            <Search aria-hidden="true" size={19} />
-            <span className="sr-only">Buscar productos</span>
-            <input
-              type="search"
-              value={searchTerm}
-              onChange={(event) => onSearchChange(event.target.value)}
-              placeholder="Buscar productos"
-            />
-          </label>
-          ) : null}
-
-          {showCategories ? (
-          <>
-          <label className="public-catalog__category public-catalog__category-select">
-            <span className="sr-only">Filtrar por categoría</span>
-            <select value={selectedCategory} onChange={(event) => onCategoryChange(event.target.value)}>
-              <option value="all">Todos</option>
-              {categories.map((category) => (
-                <option key={category} value={category}>{category}</option>
-              ))}
-            </select>
-          </label>
-          <div
-            className="public-catalog__category-chips"
-            role="group"
-            aria-label="Categorías"
-          >
-            <button
-              type="button"
-              className={selectedCategory === 'all' ? 'is-selected' : ''}
-              aria-pressed={selectedCategory === 'all'}
-              onClick={() => onCategoryChange('all')}
-            >
-              Todos
-            </button>
-            {categories.map((category) => (
-              <button
-                type="button"
-                key={category}
-                className={selectedCategory === category ? 'is-selected' : ''}
-                aria-pressed={selectedCategory === category}
-                onClick={() => onCategoryChange(category)}
-              >
-                {category}
-              </button>
-            ))}
+            <label className="public-catalog__search">
+              <Search aria-hidden="true" size={20} />
+              <span className="sr-only">Buscar productos</span>
+              <input type="search" value={searchTerm}
+                onChange={(event) => onSearchChange(event.target.value)}
+                placeholder="Buscar productos" />
+            </label>
           </div>
-          </>
-          ) : null}
-        </div>
         ) : null}
 
+        {showCategories ? (
+          <div className="public-catalog__navigation">
+            <div className="public-catalog__category-heading">
+              <span><LayoutGrid aria-hidden="true" size={19} /> Categorías</span>
+              <label className="public-catalog__all-categories">
+                <span aria-hidden="true">Ver todas ({categories.length})</span>
+                <ChevronDown aria-hidden="true" size={15} />
+                <span className="sr-only">Filtrar por categoría</span>
+                <select value={selectedCategory} onChange={(event) => onCategoryChange(event.target.value)}>
+                  <option value="all">Todos</option>
+                  {categories.map((category) => <option key={category} value={category}>{category}</option>)}
+                </select>
+              </label>
+            </div>
+            <div className="public-catalog__category-chips" role="group" aria-label="Categorías">
+              {['all', ...categories.filter((category) => category !== 'all')].map((category) => (
+                <button type="button" key={category}
+                  className={selectedCategory === category ? 'is-selected' : ''}
+                  aria-pressed={selectedCategory === category}
+                  onClick={() => onCategoryChange(category)}>
+                  {category === 'all' ? <LayoutGrid aria-hidden="true" size={20} /> : <Tag aria-hidden="true" size={20} />}
+                  <span>{category === 'all' ? 'Todos' : category}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="public-catalog__results">
         <div className="public-catalog__heading">
           <div>
             <p className="public-store-section-kicker">Catálogo</p>
@@ -380,6 +365,7 @@ function PublicCatalog({
             </button>
           </div>
         ) : null}
+        </div>
       </section>
 
       {interactive && configurationProduct ? (
