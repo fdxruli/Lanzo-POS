@@ -19,6 +19,8 @@ import { usePosSearch } from '../usePosSearch';
 import { hasExactInactivePosProduct } from '../../../services/db/productSearch';
 import { createPharmacySearchContext } from '../../../services/pharmacy/pharmacyProductSearch';
 import { isInventoryCatalogEligible } from '../../../services/products/productCatalogQueryService';
+import { getCatalogPullSequence } from '../../../services/products/productSyncHandler';
+import { notifyProductsChanged } from '../../../services/products/productEvents';
 
 const { db, STORES } = database;
 
@@ -36,10 +38,12 @@ const product = (id, name, fields) => ({
 const waitForSearch = (assertion) => waitFor(assertion, { timeout: 1500 });
 const ids = (result) => result.current.menuVisual.map(({ id }) => id);
 let databaseName;
+let licenseKey;
 
 beforeEach(async () => {
   initializeLocalTenantGuard('pos-search-test');
-  await assertLocalTenantAccess({ license_key: `POS-SEARCH-${crypto.randomUUID()}` });
+  licenseKey = `POS-SEARCH-${crypto.randomUUID()}`;
+  await assertLocalTenantAccess({ license_key: licenseKey });
   databaseName = getActiveTenantRuntime().databaseName;
   actorRuntimeController.beginAuthentication({ actorType: 'admin' });
   actorRuntimeController.grant({
@@ -251,6 +255,83 @@ describe('POS search against the operational IndexedDB and store', () => {
     await waitForSearch(() => expect(ids(result)).toEqual(['para']));
     act(() => result.current.setSearchTerm(''));
     expect(ids(result)).toEqual(['pilas', 'para']);
+  });
+
+  it('marks products from catalog pages and IndexedDB search as unverified until targeted reconciliation', async () => {
+    const { result } = renderHook(() => usePosSearch({ debounceMs: 10 }));
+    await waitForSearch(() => expect(ids(result)).toEqual(['pilas', 'para']));
+    await act(async () => {
+      expect(usePosCatalogStore.getState().markStockVerificationPending(['pilas'], () => {}, {
+        minimumCatalogSyncSequence: 0
+      })).toBe(true);
+    });
+    await waitForSearch(() => expect(result.current.menuVisual.find(({ id }) => id === 'pilas'))
+      .toMatchObject({ availabilityVerificationPending: true }));
+
+    act(() => result.current.setSearchTerm('Pilas'));
+    await waitForSearch(() => expect(ids(result)).toEqual(['pilas']));
+    expect(result.current.menuVisual[0]).toMatchObject({ availabilityVerificationPending: true });
+
+    await db.table(STORES.MENU).update('pilas', { stock: 3 });
+    await act(async () => {
+      const state = usePosCatalogStore.getState();
+      await state.reconcileProductById('pilas', {
+        clearStockVerificationPending: true,
+        verifiedCatalogSyncSequence: 0
+      });
+    });
+    await waitForSearch(() => {
+      expect(result.current.menuVisual[0].stock).toBe(3);
+      expect(result.current.menuVisual[0]).not.toHaveProperty('availabilityVerificationPending');
+    });
+  });
+
+  it('does not clear a second sale pending mark when an older catalog sync event arrives later', async () => {
+    const { result } = renderHook(() => usePosSearch({ debounceMs: 10 }));
+    await waitForSearch(() => expect(ids(result)).toEqual(['pilas', 'para']));
+    const unsubscribeCatalogEvents = usePosCatalogStore.getState().initialize();
+
+    const firstSaleSyncSequence = getCatalogPullSequence() + 1;
+    expect(usePosCatalogStore.getState().markStockVerificationPending(['pilas'], () => {}, {
+      minimumCatalogSyncSequence: firstSaleSyncSequence,
+      licenseKey
+    })).toBe(true);
+    const firstBarrier = usePosCatalogStore.getState().stockVerificationBarriers.get('pilas');
+
+    const secondSaleSyncSequence = firstSaleSyncSequence + 1;
+    expect(usePosCatalogStore.getState().markStockVerificationPending(['pilas'], () => {}, {
+      minimumCatalogSyncSequence: secondSaleSyncSequence,
+      licenseKey
+    })).toBe(true);
+    const secondBarrier = usePosCatalogStore.getState().stockVerificationBarriers.get('pilas');
+    expect(secondBarrier.minimumCatalogSyncSequence).toBeGreaterThan(firstBarrier.minimumCatalogSyncSequence);
+
+    notifyProductsChanged({
+      source: 'productSyncHandler.pullCatalogChanges', operation: 'synced',
+      productIds: ['pilas'], applied: 1, syncSequence: firstSaleSyncSequence,
+      licenseKey, actorGeneration: actorRuntimeController.getState().generation
+    });
+    expect(usePosCatalogStore.getState().stockVerificationPendingIds.has('pilas')).toBe(true);
+
+    notifyProductsChanged({
+      source: 'productSyncHandler.pullCatalogChanges', operation: 'synced',
+      productIds: ['pilas'], applied: 1, syncSequence: secondSaleSyncSequence,
+      licenseKey, actorGeneration: actorRuntimeController.getState().generation + 1
+    });
+    expect(usePosCatalogStore.getState().stockVerificationPendingIds.has('pilas')).toBe(true);
+
+    await db.table(STORES.MENU).update('pilas', { stock: 18 });
+    notifyProductsChanged({
+      source: 'productSyncHandler.pullCatalogChanges', operation: 'synced',
+      productIds: ['pilas'], applied: 1, syncSequence: secondSaleSyncSequence,
+      licenseKey, actorGeneration: actorRuntimeController.getState().generation
+    });
+
+    await waitForSearch(() => {
+      expect(usePosCatalogStore.getState().stockVerificationPendingIds.has('pilas')).toBe(false);
+      expect(usePosCatalogStore.getState().items.find(({ id }) => id === 'pilas')?.stock).toBe(18);
+    });
+    unsubscribeCatalogEvents();
   });
 
   it('resumes the search and restores the catalog after a native connection close', async () => {

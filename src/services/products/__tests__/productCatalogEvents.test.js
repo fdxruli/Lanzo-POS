@@ -66,6 +66,9 @@ describe('product catalog event infrastructure', () => {
         productIds: ['product-1'],
         operation: 'updated',
         source: 'productRepository.saveProduct',
+        syncSequence: 12,
+        licenseKey: 'LIC-1',
+        actorGeneration: 4,
         timestamp: 123
       }
     }));
@@ -76,6 +79,9 @@ describe('product catalog event infrastructure', () => {
       productIds: ['product-1'],
       operation: 'updated',
       source: 'productRepository.saveProduct',
+      syncSequence: 12,
+      licenseKey: 'LIC-1',
+      actorGeneration: 4,
       timestamp: 123
     }));
 
@@ -83,6 +89,9 @@ describe('product catalog event infrastructure', () => {
       action: 'product-updated',
       productId: 'product-1',
       source: 'ProductsPage',
+      syncSequence: 14,
+      licenseKey: 'LIC-1',
+      actorGeneration: 4,
       timestamp: 456
     });
     expect(first).toHaveBeenCalledTimes(2);
@@ -104,6 +113,9 @@ describe('product catalog event infrastructure', () => {
             productId: 'product-2',
             operation: 'synced',
             source: 'productSyncHandler.pullCatalogChanges',
+      syncSequence: 15,
+      licenseKey: 'LIC-1',
+      actorGeneration: 4,
             timestamp: 789
           }
         }
@@ -112,6 +124,9 @@ describe('product catalog event infrastructure', () => {
     expect(first).toHaveBeenLastCalledWith(expect.objectContaining({
       productId: 'product-2',
       operation: 'synced',
+      syncSequence: 15,
+      licenseKey: 'LIC-1',
+      actorGeneration: 4,
       timestamp: 789
     }));
 

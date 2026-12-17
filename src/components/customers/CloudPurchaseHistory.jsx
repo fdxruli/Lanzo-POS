@@ -16,6 +16,25 @@ const matching = (a, b) => {
   return getSaleIdentityReferences(b).some((ref) => refs.has(ref));
 };
 const money = (value) => formatMoneyValue(value);
+const ledgerTypeLabel = (type) => ({
+  PAYMENT: 'Abono',
+  CHARGE: 'Cargo por fiado',
+  CANCEL_CHARGE: 'Ajuste de cancelación',
+  REFUND: 'Devolución',
+  INITIAL_BALANCE: 'Saldo inicial'
+})[String(type || '').toUpperCase()] || 'Movimiento de crédito';
+const hasPositiveAmount = (value) => {
+  const normalized = normalizeMoney(value);
+  return normalized.ok && normalized.amount.gt(0);
+};
+const isCreditBalanceReconciled = (summary, row) => (
+  summary?.sale_allocation_status === 'reconciled'
+  && row?.credit_allocation_status === 'reconciled'
+  && normalizeMoney(row?.current_balance_due).ok
+);
+const knownSaleForId = (sales, id) => sales.find((sale) => (
+  getSaleIdentityReferences(sale).some((reference) => String(reference) === String(id))
+)) || null;
 
 // Only verified RPC pages may contribute to a customer's history. Offset
 // pagination is not a snapshot; a changed count or overlapping pages signals
@@ -146,18 +165,42 @@ function CloudHistory({ show, onClose, customer, actor, context, titleId }) {
   }, [show, customer?.id, actor.status, canRead, scope, context, request]);
 
   const summary = financial.summary;
-  const creditRows = useMemo(() => summary?.readOnly !== true && summary?.sale_balances_authoritative === true && Array.isArray(summary.credit_sales) ? summary.credit_sales : [], [summary]);
+  const creditSummaryAuthoritative = summary?.success === true && summary?.readOnly !== true
+    && summary?.sale_allocation_version === 1 && summary?.sale_balances_authoritative === true
+    && Array.isArray(summary?.credit_sales);
+  const creditRows = useMemo(() => creditSummaryAuthoritative ? summary.credit_sales : [], [creditSummaryAuthoritative, summary]);
   const sales = useMemo(() => history.rows.map((sale) => {
     const credit = creditRows.find((row) => matching(row, sale));
-    return { ...sale, abono: credit?.amount_paid, originalBalanceDue: credit?.original_balance_due,
-      assignedPaymentsTotal: credit?.assigned_payments_total, saldoPendiente: credit?.current_balance_due,
-      creditAllocationStatus: credit?.credit_allocation_status };
-  }), [history.rows, creditRows]);
+    const currentBalance = normalizeMoney(credit?.current_balance_due);
+    const reconciled = isCreditBalanceReconciled(summary, credit);
+    return {
+      ...sale,
+      abono: credit?.amount_paid,
+      originalBalanceDue: credit?.original_balance_due,
+      assignedPaymentsTotal: credit?.assigned_payments_total,
+      saldoPendiente: reconciled ? currentBalance.amount.toString() : null,
+      creditAllocationStatus: credit?.credit_allocation_status,
+      creditBalanceReconciled: reconciled
+    };
+  }), [history.rows, creditRows, summary]);
   const validSales = sales.filter((sale) => !cancelled(sale));
   const allAmountsKnown = validSales.every((sale) => normalizeMoney(sale.total).ok);
   const total = allAmountsKnown ? validSales.reduce((sum, sale) => sum.plus(normalizeMoney(sale.total).amount), normalizeMoney(0).amount) : null;
   const shown = sales.filter((sale) => filter === 'all' || (!cancelled(sale) && (filter === 'fiado' ? isCreditPaymentMethod(sale.paymentMethod) : !isCreditPaymentMethod(sale.paymentMethod) && String(sale.paymentStatus || '').toLowerCase() === 'paid')));
   const ledger = summary?.ledger_entries || summary?.ledgerEntries || [];
+  const knownSales = [...creditRows, ...history.rows];
+  const ledgerAllocations = (entry) => {
+    const allocations = entry.allocation_payload || entry.allocationPayload;
+    if (Array.isArray(allocations) && allocations.length > 0) {
+      return allocations.map((allocation) => ({
+        sale: knownSaleForId(knownSales, allocation.sale_id || allocation.saleId),
+        amount: allocation.amount_applied ?? allocation.amountApplied
+      }));
+    }
+    const saleId = entry.sale_id || entry.saleId;
+    if (!saleId) return [];
+    return [{ sale: knownSaleForId(knownSales, saleId), amount: null }];
+  };
   const loadNext = (older = false) => {
     if (requestLock.current || history.loading) return;
     setRequest((r) => older
@@ -186,9 +229,10 @@ function CloudHistory({ show, onClose, customer, actor, context, titleId }) {
           {ledger.length > 0 ? <div className="history-ledger-list" role="region" aria-label="Movimientos del ledger de crédito" tabIndex={0}>{ledger.map((entry) => {
             const createdAt = entry.created_at || entry.createdAt || entry.timestamp;
             const actorName = entry.actor_name || entry.actorName;
-            return <div key={entry.id} className="history-item-header history-ledger-row"><div className="info-col"><div className="info-top"><span className="sale-id">#{String(entry.id).slice(-6)}</span><span className="badge badge-fiado">{entry.type || 'LEDGER'}</span></div><div className="info-sub">{createdAt ? new Date(createdAt).toLocaleString('es-MX') : 'Fecha no disponible'}{actorName ? ` - ${actorName}` : ''}</div></div><div className="amount-col">{money(entry.amount)}</div></div>;
+            const allocations = ledgerAllocations(entry);
+            return <div key={entry.id} className="history-item-header history-ledger-row"><div className="info-col"><div className="info-top"><span className="sale-id">#{String(entry.id).slice(-6)}</span><span className="badge badge-fiado">{ledgerTypeLabel(entry.type)}</span></div><div className="info-sub">{createdAt ? new Date(createdAt).toLocaleString('es-MX') : 'Fecha no disponible'}{actorName ? ` - ${actorName}` : ''}</div>{allocations.length > 0 && <div className="info-sub history-ledger-allocations">{allocations.map((allocation, index) => <span key={`${entry.id}-allocation-${index}`}>Asociado a {allocation.sale ? getSaleDisplayReference(allocation.sale) : 'folio de venta no disponible'}{allocation.amount !== null && allocation.amount !== undefined ? ` · ${money(allocation.amount)}` : ''}{index < allocations.length - 1 ? ' · ' : ''}</span>)}</div>}</div><div className="amount-col">{money(entry.amount)}</div></div>;
           })}</div> : <p>No hay movimientos disponibles en este resumen.</p>}
-          {creditRows.filter((row) => !sales.some((sale) => matching(row, sale))).map((row) => <div key={row.id} className="history-ledger-row"><span>Nota financiera (fuera de las ventas cargadas) {getSaleDisplayReference(row)} · </span><span>Fiado original: {money(row.original_balance_due)} · Abonos asignados: {money(row.assigned_payments_total)} · Saldo vigente: {row.current_balance_due === null || row.current_balance_due === undefined ? 'Sin conciliar por nota' : money(row.current_balance_due)}</span></div>)}
+        {creditRows.filter((row) => !sales.some((sale) => matching(row, sale))).map((row) => <div key={row.id} className="history-ledger-row"><span>Nota financiera (fuera de las ventas cargadas) {getSaleDisplayReference(row)} · </span><span>Fiado original: {money(row.original_balance_due)} · Abonos asignados: {money(row.assigned_payments_total)} · Saldo vigente: {isCreditBalanceReconciled(summary, row) ? money(row.current_balance_due) : 'Sin conciliar por nota'}</span></div>)}
         </>}
       </div></div>
       {canRead && <div className="history-list-container">
@@ -198,11 +242,19 @@ function CloudHistory({ show, onClose, customer, actor, context, titleId }) {
           const isCredit = isCreditPaymentMethod(sale.paymentMethod);
           const isCancelled = cancelled(sale);
           const paymentStatus = String(sale.paymentStatus || '').toLowerCase();
-          const paymentLabel = paymentStatus === 'paid' ? 'Liquidada' : ['partial', 'partially_paid'].includes(paymentStatus) ? 'Pago parcial' : paymentStatus ? 'Pago pendiente' : 'Estado de pago no disponible';
+          const currentBalance = normalizeMoney(sale.saldoPendiente);
+          const hasCurrentBalance = isCredit && sale.creditBalanceReconciled && currentBalance.ok;
+          const initialPaid = hasPositiveAmount(sale.abono);
+          const laterPayments = hasPositiveAmount(sale.assignedPaymentsTotal);
+          const paymentLabel = isCredit
+            ? !hasCurrentBalance ? 'Sin conciliar por nota'
+              : currentBalance.amount.eq(0) ? 'Liquidada'
+                : laterPayments || initialPaid ? 'Pago parcial' : 'Pago pendiente'
+            : paymentStatus === 'paid' ? 'Liquidada' : ['partial', 'partially_paid'].includes(paymentStatus) ? 'Pago parcial' : paymentStatus ? 'Pago pendiente' : 'Estado de pago no disponible';
           return <div key={sale.id} className={`history-item ${isCredit ? 'type-fiado' : 'type-sale'} ${expanded === sale.id ? 'expanded' : ''}`}>
-            <button type="button" className="history-item-header history-item-toggle" aria-expanded={expanded === sale.id} aria-controls={expanded === sale.id ? `${titleId}-sale-${index}` : undefined} onClick={() => setExpanded(expanded === sale.id ? null : sale.id)}><span className="info-col"><span className="info-top"><span className="sale-id">{getSaleDisplayReference(sale) || 'Referencia no disponible'}</span><span className={`badge ${isCredit || isCancelled || paymentStatus !== 'paid' ? 'badge-fiado' : 'badge-paid'}`}>{isCancelled ? 'CANCELADA' : isCredit ? 'CRÉDITO' : sale.paymentStatus === 'paid' ? 'PAGADO' : (sale.paymentStatus || 'VENTA')}</span></span><span className="info-sub">{sale.timestamp ? new Date(sale.timestamp).toLocaleString('es-MX') : 'Fecha no disponible'}{!isCancelled ? ` · ${paymentLabel}` : ''}</span></span><span className="amount-col"><span className="amount">{money(sale.total)}</span></span></button>
+            <button type="button" className="history-item-header history-item-toggle" aria-expanded={expanded === sale.id} aria-controls={expanded === sale.id ? `${titleId}-sale-${index}` : undefined} onClick={() => setExpanded(expanded === sale.id ? null : sale.id)}><span className="info-col"><span className="info-top"><span className="sale-id">{getSaleDisplayReference(sale) || 'Referencia no disponible'}</span><span className={`badge ${isCredit || isCancelled || paymentStatus !== 'paid' ? 'badge-fiado' : 'badge-paid'}`}>{isCancelled ? 'CANCELADA' : isCredit ? 'CRÉDITO' : sale.paymentStatus === 'paid' ? 'PAGADO' : (sale.paymentStatus || 'VENTA')}</span></span><span className="info-sub">{sale.timestamp ? new Date(sale.timestamp).toLocaleString('es-MX') : 'Fecha no disponible'}{!isCancelled ? ` · ${paymentLabel}` : ''}</span></span><span className="amount-col"><span className="amount">{isCredit ? hasCurrentBalance ? money(currentBalance.amount.toString()) : 'Sin conciliar por nota' : money(sale.total)}<small>{isCredit ? 'Saldo vigente' : 'Total'}</small></span></span></button>
             {expanded === sale.id && <div id={`${titleId}-sale-${index}`} className="history-item-details"><ul className="item-list">{(sale.items || []).length === 0 && <li>Detalle de productos no disponible.</li>}{(sale.items || []).map((item, index) => <li key={`${item.id || 'item'}-${index}`} className="detail-row"><span>{item.quantity}x {item.name}</span><span>{money(lineAmount(item))}</span></li>)}</ul>
-              {isCredit && <div className="fiado-breakdown"><div className="breakdown-row"><span>Abono inicial:</span><span>{money(sale.abono)}</span></div><div className="breakdown-row"><span>Fiado original:</span><span>{money(sale.originalBalanceDue)}</span></div><div className="breakdown-row"><span>Abonos asignados:</span><span>{money(sale.assignedPaymentsTotal)}</span></div><div className="breakdown-row total-debt"><span>Saldo vigente:</span><span>{sale.saldoPendiente === null || sale.saldoPendiente === undefined ? 'Sin conciliar por nota' : money(sale.saldoPendiente)}</span></div></div>}
+              {isCredit && <div className="fiado-breakdown"><div className="breakdown-row"><span>Total original:</span><span>{money(sale.total)}</span></div><div className="breakdown-row"><span>Abono inicial:</span><span>{money(sale.abono)}</span></div><div className="breakdown-row"><span>Fiado original:</span><span>{money(sale.originalBalanceDue)}</span></div><div className="breakdown-row"><span>Abonos posteriores asignados:</span><span>{money(sale.assignedPaymentsTotal)}</span></div><div className="breakdown-row total-debt"><span>Saldo vigente:</span><span>{hasCurrentBalance ? money(currentBalance.amount.toString()) : 'Sin conciliar por nota'}</span></div><div className="breakdown-row"><span>Estado:</span><span>{paymentLabel}</span></div></div>}
               <small className="transaction-hash">ID: {sale.id}{sale.folio && sale.folio !== getSaleDisplayReference(sale) ? ` · Folio financiero: ${sale.folio}` : ''}</small></div>}
           </div>;
         })}

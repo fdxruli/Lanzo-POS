@@ -336,6 +336,7 @@ const ProductCard = memo(function ProductCard({
 
   const alerts = useMemo(() => getProductAlerts(product), [product]);
   const stockState = useMemo(() => getPosStockState(product), [product]);
+  const availabilityPending = product?.availabilityVerificationPending === true;
   const availableStock = stockState.snapshot?.availableStock ?? null;
   const physicalStock = stockState.snapshot?.physicalStock ?? null;
   const strictExpiryManaged = isStrictExpiryBatchManagedProduct(product);
@@ -403,7 +404,12 @@ const ProductCard = memo(function ProductCard({
 
   // ── Descriptor del footer (Zona 4) ────────────────────────────────────────
   const footerState = useMemo(
-    () => resolveFooterState({
+    () => product?.availabilityVerificationPending ? {
+      type: 'inventory-verification',
+      Icon: AlertTriangle,
+      label: 'Disponibilidad pendiente de verificación',
+      iconAriaLabel: 'Disponibilidad pendiente de verificación'
+    } : resolveFooterState({
       isOutOfStock,
       stockKind: isRecipeBased ? 'untracked' : stockState.kind,
       committedStock: stockState.snapshot?.committedStock,
@@ -420,33 +426,33 @@ const ProductCard = memo(function ProductCard({
       unit,
       expiryDate,
     }),
-    [isOutOfStock, stockState, isRecipeBased, strictExpiryBlocked, strictExpiryManaged, strictExpiryStatus, businessTimeZone, physicalStock, availableStock, isNearingExpiry, isLowStock, isTracking, unit, expiryDate]
+    [product?.availabilityVerificationPending, isOutOfStock, stockState, isRecipeBased, strictExpiryBlocked, strictExpiryManaged, strictExpiryStatus, businessTimeZone, physicalStock, availableStock, isNearingExpiry, isLowStock, isTracking, unit, expiryDate]
   );
 
   // ── Handlers ─────────────────────────────────────────────────────────────
   const handleClick = useCallback(() => {
     if (selectionDisabled || strictExpiryBlocked) return;
-    if (blockedByInventory) onBlockedClick?.(product);
+    if (!availabilityPending && blockedByInventory) onBlockedClick?.(product);
     else onCardClick?.(product);
-  }, [blockedByInventory, strictExpiryBlocked, selectionDisabled, onBlockedClick, onCardClick, product]);
+  }, [availabilityPending, blockedByInventory, strictExpiryBlocked, selectionDisabled, onBlockedClick, onCardClick, product]);
 
   const handleKeyDown = useCallback((e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     if (selectionDisabled || strictExpiryBlocked) return;
     e.preventDefault();
-    if (blockedByInventory) onBlockedClick?.(product);
+    if (!availabilityPending && blockedByInventory) onBlockedClick?.(product);
     else onCardClick?.(product);
-  }, [blockedByInventory, strictExpiryBlocked, selectionDisabled, onBlockedClick, onCardClick, product]);
+  }, [availabilityPending, blockedByInventory, strictExpiryBlocked, selectionDisabled, onBlockedClick, onCardClick, product]);
 
   // ── Clases dinámicas ───────────────────────────────────────────────────────────────────
   const cardClasses = useMemo(() => [
     'product-card',
     hasPharmacySummary ? 'product-card--pharmacy' : '',
-    (isOutOfStock || stockState.kind === 'committed' || stockState.kind === 'unknown') ? 'product-card--out-of-stock' : '',
+    (!availabilityPending && (isOutOfStock || stockState.kind === 'committed' || stockState.kind === 'unknown')) ? 'product-card--out-of-stock' : '',
     strictExpiryBlocked ? 'product-card--strict-expiry-blocked' : '',
     selectionDisabled ? 'product-card--read-only' : '',
     isLoadingVariant ? 'product-card--loading-variant' : '',
-  ].filter(Boolean).join(' '), [hasPharmacySummary, isOutOfStock, stockState.kind, strictExpiryBlocked, selectionDisabled, isLoadingVariant]);
+  ].filter(Boolean).join(' '), [hasPharmacySummary, availabilityPending, isOutOfStock, stockState.kind, strictExpiryBlocked, selectionDisabled, isLoadingVariant]);
 
   const footerClasses = useMemo(() => [
     'product-card__footer',
@@ -463,7 +469,7 @@ const ProductCard = memo(function ProductCard({
       tabIndex={strictExpiryBlocked || selectionDisabled ? -1 : 0}
       aria-disabled={strictExpiryBlocked || selectionDisabled}
       title={selectionDisabled ? 'Pedido protegido: no se pueden agregar productos.' : undefined}
-      aria-label={`${product?.name || ''} precio ${product?.price || 0}. ${pharmacySummaryLabel ? `Información farmacéutica: ${pharmacySummaryLabel}. ` : ''}${stockState.kind === 'committed' ? 'Sin unidades libres: existencias comprometidas, toca para consultar' : stockState.kind === 'unknown' ? 'Inventario por verificar, toca para consultar' : footerState.label}${footerState.detail ? `. ${footerState.detail}` : ''}`}
+      aria-label={`${product?.name || ''} precio ${product?.price || 0}. ${pharmacySummaryLabel ? `Información farmacéutica: ${pharmacySummaryLabel}. ` : ''}${product?.availabilityVerificationPending ? footerState.label : stockState.kind === 'committed' ? 'Sin unidades libres: existencias comprometidas, toca para consultar' : stockState.kind === 'unknown' ? 'Inventario por verificar, toca para consultar' : footerState.label}${footerState.detail ? `. ${footerState.detail}` : ''}`}
       onKeyDown={handleKeyDown}
     >
       {/* ── ZONA 1: IMAGEN + OVERLAY DE DEGRADADO ── */}
@@ -485,9 +491,9 @@ const ProductCard = memo(function ProductCard({
         )}
 
         {/* Overlay de agotado */}
-        {(isOutOfStock || stockState.kind === 'committed' || stockState.kind === 'unknown') && (
+        {(product?.availabilityVerificationPending || isOutOfStock || stockState.kind === 'committed' || stockState.kind === 'unknown') && (
           <div className="product-card__out-of-stock-overlay">
-            <span>{stockState.kind === 'committed' ? 'Comprometido' : stockState.kind === 'unknown' ? 'Por verificar' : 'Agotado'}</span>
+            <span>{product?.availabilityVerificationPending ? 'Por verificar' : stockState.kind === 'committed' ? 'Comprometido' : stockState.kind === 'unknown' ? 'Por verificar' : 'Agotado'}</span>
           </div>
         )}
 

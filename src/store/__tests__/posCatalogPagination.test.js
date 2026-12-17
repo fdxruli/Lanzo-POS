@@ -77,6 +77,8 @@ const resetStore = (overrides = {}) => {
     loadedPageCount: 0,
     scrollPosition: 0,
     sessionIdentity: 'license-a',
+    stockVerificationPendingIds: new Set(),
+    stockVerificationBarriers: new Map(),
     cursorStack: [null],
     currentPageIndex: 0,
     isLoading: false,
@@ -364,6 +366,54 @@ describe('session cache for POS catalog views', () => {
     expect(cache.get('normal:category:a').items).toEqual([]);
     expect(cache.get('normal:category:b').items.map(({ id }) => id)).toEqual([original.id]);
     expect(cache.get('normal:all').items.map(({ id }) => id)).toEqual([original.id]);
+  });
+
+  it('keeps affected products pending until a current cloud read succeeds and ignores older replies', async () => {
+    const original = makeProducts(0, 1)[0];
+    resetStore({ items: [original], initialized: true, loadedPageCount: 1, sessionIdentity: 'license-a' });
+    const older = makeProducts(1, 1)[0];
+    const latest = { ...original, stock: 3 };
+    let resolveOlder;
+    queryMocks.queryPosCatalogProductById
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOlder = resolve; }))
+      .mockResolvedValueOnce(latest);
+
+    expect(usePosCatalogStore.getState().markStockVerificationPending([original.id], () => {}, {
+      minimumCatalogSyncSequence: 0
+    })).toBe(true);
+    expect(usePosCatalogStore.getState().stockVerificationPendingIds.has(original.id)).toBe(true);
+    const staleRead = usePosCatalogStore.getState().reconcileProductById(original.id, {
+      clearStockVerificationPending: true,
+      verifiedCatalogSyncSequence: 0
+    });
+    const currentRead = usePosCatalogStore.getState().reconcileProductById(original.id, {
+      clearStockVerificationPending: true,
+      verifiedCatalogSyncSequence: 0
+    });
+    await expect(currentRead).resolves.toBe(true);
+    resolveOlder(older);
+    await expect(staleRead).resolves.toBe(false);
+
+    expect(usePosCatalogStore.getState().items.find(({ id }) => id === original.id).stock).toBe(3);
+    expect(usePosCatalogStore.getState().stockVerificationPendingIds.has(original.id)).toBe(false);
+  });
+
+  it('retains pending availability after a failed read and clears it on tenant change', async () => {
+    const product = makeProducts(0, 1)[0];
+    resetStore({ items: [product], initialized: true, loadedPageCount: 1, sessionIdentity: 'license-a' });
+    expect(usePosCatalogStore.getState().markStockVerificationPending(product.id, () => {}, {
+      minimumCatalogSyncSequence: 0
+    })).toBe(true);
+    queryMocks.queryPosCatalogProductById.mockRejectedValueOnce(new Error('local catalog read failed'));
+    await expect(usePosCatalogStore.getState().reconcileProductById(product.id, {
+      clearStockVerificationPending: true,
+      verifiedCatalogSyncSequence: 0
+    }))
+      .resolves.toBe(false);
+    expect(usePosCatalogStore.getState().stockVerificationPendingIds.has(product.id)).toBe(true);
+
+    usePosCatalogStore.getState().setSessionIdentity('license-b');
+    expect(usePosCatalogStore.getState().stockVerificationPendingIds.size).toBe(0);
   });
 
   it('enforces a six-view LRU and never keeps data across license identities', async () => {

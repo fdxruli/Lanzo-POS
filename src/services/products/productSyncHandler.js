@@ -49,8 +49,10 @@ import {
 } from '../auth/productInventoryAuthority';
 
 let registered = false;
+let catalogPullSequence = 0;
 
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+export const getCatalogPullSequence = () => catalogPullSequence;
 const getRuntimeLicenseKey = () => getLicenseKeyFromDetails(useAppStore.getState()?.licenseDetails);
 const PRODUCT_CATALOG_READ_PERMISSIONS = Object.freeze(['products', 'pos', 'inventory']);
 
@@ -191,6 +193,8 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
   if (authorityHandle.dataAuthorityMode !== 'cloud') {
     return { skipped: true, reason: 'cloud_data_authority_unavailable' };
   }
+  const syncSequence = ++catalogPullSequence;
+  const actorGeneration = actorRuntimeController.getState().generation;
   const assertResponseContextCurrent = () => {
     assertProductInventoryMutationCurrent(authorityHandle);
     readHandle.assertCurrent(readPermission);
@@ -224,7 +228,9 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     if (!permission) return { applied: 0, skipped: true, reason: 'actor_permission_missing' };
     const handle = actorHandle?.dataAuthorityMode ? actorHandle : authorityHandle;
     assertResponseContextCurrent();
-    return productMigrationService.pullFullSnapshot({ licenseKey, actorHandle: handle, snapshotProtocol });
+    const snapshot = await productMigrationService.pullFullSnapshot({ licenseKey, actorHandle: handle, snapshotProtocol });
+    assertResponseContextCurrent();
+    return { ...snapshot, syncSequence };
   }
   const snapshotContextId = buildSnapshotContextId({
     licenseKey,
@@ -239,7 +245,8 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
         skipped: true,
         reason: 'snapshot_in_progress',
         syncDeferred: true,
-        latestChangeSeq: Number(await syncMetaService.getMeta(cursorKey, 0, { licenseKey })) || 0
+        latestChangeSeq: Number(await syncMetaService.getMeta(cursorKey, 0, { licenseKey })) || 0,
+        syncSequence
       };
     }
     const permission = getProductCatalogReadPermission();
@@ -248,7 +255,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     const resumed = await productMigrationService.pullFullSnapshot({ licenseKey, actorHandle: resumeHandle, ...(snapshotProtocol ? { snapshotProtocol } : {}) });
     assertResponseContextCurrent();
     if (resumed?.success !== true) {
-      return { applied: 0, skipped: true, reason: 'snapshot_resume_pending', syncDeferred: true };
+      return { applied: 0, skipped: true, reason: 'snapshot_resume_pending', syncDeferred: true, syncSequence };
     }
     actorHandle = resumeHandle;
   }
@@ -338,16 +345,6 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     }
   }
 
-  if (applied > 0) {
-    assertResponseContextCurrent();
-    notifyProductsChanged({
-      source: 'productSyncHandler.pullCatalogChanges',
-      operation: 'synced',
-      productIds: [...changedProductIds],
-      applied,
-      timestamp: Date.now()
-    });
-  }
   const recoveryComplete = await durableSnapshotService.completeRecovery({
     licenseKey,
     streamKey: 'product_catalog',
@@ -359,12 +356,28 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
   });
   assertResponseContextCurrent();
   syncDeferred = syncDeferred || recoveryComplete === false;
+  if (applied > 0) {
+    assertResponseContextCurrent();
+    notifyProductsChanged({
+      source: 'productSyncHandler.pullCatalogChanges',
+      operation: syncDeferred ? 'sync-deferred' : 'synced',
+      productIds: [...changedProductIds],
+      applied,
+      syncDeferred,
+      syncSequence,
+      licenseKey,
+      actorGeneration,
+      timestamp: Date.now()
+    });
+  }
   return {
     success: true,
     applied,
+    productIds: [...changedProductIds],
     reconciledProjections: confirmedProjectionReconciliation.reconciled,
     latestChangeSeq: sinceChangeSeq,
-    syncDeferred
+    syncDeferred,
+    syncSequence
   };
 };
 

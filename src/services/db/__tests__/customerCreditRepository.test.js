@@ -1,10 +1,11 @@
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { customerCreditRepository } from '../customerCreditRepository';
 import { db, STORES } from '../dexie';
 import { customerCreditRepository as paymentFacade } from '../../customerCredit/customerCreditRepository';
 import * as confirmation from '../../customerCredit/localPaymentConfirmation';
+import { customerCreditLocalRepository } from '../../customerCredit/customerCreditLocalRepository';
 import { getActiveTenantDatabase } from '../tenantRuntimeRouter';
 import { reportingService } from '../reporting';
 import { moveCancelledSaleToTrash, permanentlyDeleteCancelledSales } from '../../salesService';
@@ -218,7 +219,7 @@ describe('customerCreditRepository.processPayment', () => {
     expect((await db.table(STORES.SALES).get('note-1')).saldoPendiente).toBe(40);
   });
 
-  it('recupera el abono confirmado tras reabrir Dexie y permite una nueva confirmación igual', async () => {
+  it('libera solo una confirmación con ledger duradero y normaliza la marca tras reabrir Dexie', async () => {
     const actor = actorKey => ({ actorKey, deviceRef: 'device-test', assertCurrent() {} });
     const scope = await confirmation.getLocalPaymentScope(actor('admin:original'));
     await db.table(STORES.CUSTOMERS).add({ id: 'cust-1', debt: '50' });
@@ -234,7 +235,13 @@ describe('customerCreditRepository.processPayment', () => {
       payload.customerId, payload.amount, payload.paymentMethod, payload.cashSessionId,
       payload.note, payload.allocations, { scope }
     );
-    expect(first).toMatchObject({ success: true, newDebt: '40' });
+    expect(first).toMatchObject({ success: true, newDebt: '40', confirmationCleared: true });
+    const marker = {
+      key: 'local-payment-confirmation:v1:cust-1', owner: scope.owner,
+      requestId: first.requestId, payload
+    };
+    // Model a tab closing after the ledger commit but before the marker cleanup.
+    await db.table(STORES.SYNC_CACHE).put(marker);
     const database = getActiveTenantDatabase();
     database.close();
     await database.open();
@@ -243,25 +250,59 @@ describe('customerCreditRepository.processPayment', () => {
       .resolves.toEqual({ blocked: true, canRecover: false });
     await expect(confirmation.recoverLocalPayment(replacement, 'cust-1', first.requestId))
       .resolves.toMatchObject({ success: false });
+    await expect(confirmation.acknowledgeLocalPayment(replacement, 'cust-1', first.requestId))
+      .resolves.toBe(false);
     const reopened = await confirmation.getLocalPaymentScope(actor('admin:original'));
-    await expect(confirmation.getLocalPaymentConfirmation(reopened, 'cust-1'))
-      .resolves.toMatchObject({ intentId: first.requestId });
-    await expect(confirmation.confirmLocalPayment(reopened, { ...payload, amount: '20' }))
-      .resolves.toMatchObject({ success: false, code: 'CUSTOMER_PAYMENT_RESULT_PENDING' });
-    await expect(confirmation.recoverLocalPayment(reopened, 'cust-1', first.requestId))
-      .resolves.toMatchObject({ applied: true, duplicate: true, ledgerId: first.ledgerId });
+    await expect(confirmation.listLocalPaymentConfirmations(reopened)).resolves.toEqual([]);
+    await expect(confirmation.getLocalPaymentConfirmation(reopened, 'cust-1')).resolves.toBeNull();
     expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(1);
     expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(1);
     expect(await db.table(STORES.CAJAS).get('cash-1')).toMatchObject({ entradas_efectivo: '10' });
     expect(await db.table(STORES.SALES).get('note-1')).toMatchObject({
       saldoPendiente: 40, paymentCollections: [expect.objectContaining({ paymentId: first.ledgerId })]
     });
-    await confirmation.acknowledgeLocalPayment(reopened, 'cust-1', first.requestId);
     const next = await confirmation.confirmLocalPayment(reopened, payload);
-    expect(next).toMatchObject({ success: true, newDebt: '30' });
+    expect(next).toMatchObject({ success: true, newDebt: '30', confirmationCleared: true });
     expect(next.requestId).not.toBe(first.requestId);
     expect((await db.table(STORES.CUSTOMERS).get('cust-1')).debt).toBe('30');
     expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(2);
+  });
+
+  it('conserva el intento incierto y bloquea otro pago ajeno al actor o dispositivo', async () => {
+    const actor = (actorKey, deviceRef) => ({ actorKey, deviceRef, assertCurrent() {} });
+    const scope = await confirmation.getLocalPaymentScope(actor('admin:original', 'device-a'));
+    await db.table(STORES.CUSTOMERS).add({ id: 'cust-1', name: 'Cliente Test', debt: '50' });
+    await db.table(STORES.SALES).add({
+      id: 'note-1', customerId: 'cust-1', paymentMethod: 'fiado', saldoPendiente: 50, status: 'closed'
+    });
+    await db.table(STORES.CAJAS).add({ id: 'cash-1', estado: 'abierta', entradas_efectivo: '0' });
+    const payload = {
+      customerId: 'cust-1', amount: '10', paymentMethod: 'efectivo', cashSessionId: 'cash-1',
+      note: 'Original', allocations: [{ saleId: 'note-1', amountApplied: '10' }]
+    };
+    const processPayment = vi.spyOn(customerCreditLocalRepository, 'processPayment')
+      .mockRejectedValue(new Error('resultado de pago incierto'));
+
+    await expect(confirmation.confirmLocalPayment(scope, payload)).resolves.toMatchObject({
+      success: false, code: 'CUSTOMER_PAYMENT_RESULT_PENDING'
+    });
+    const marker = await db.table(STORES.SYNC_CACHE).get('local-payment-confirmation:v1:cust-1');
+    expect(marker?.requestId).toBeTruthy();
+    const otherActor = await confirmation.getLocalPaymentScope(actor('admin:replacement', 'device-a'));
+    const otherDevice = await confirmation.getLocalPaymentScope(actor('admin:original', 'device-b'));
+    await expect(confirmation.getLocalPaymentConfirmation(otherActor, 'cust-1'))
+      .resolves.toEqual({ blocked: true, canRecover: false });
+    await expect(confirmation.acknowledgeLocalPayment(otherActor, 'cust-1', marker.requestId)).resolves.toBe(false);
+    await expect(confirmation.getLocalPaymentConfirmation(otherDevice, 'cust-1'))
+      .resolves.toEqual({ blocked: true, canRecover: false });
+    await expect(confirmation.confirmLocalPayment(scope, payload)).resolves.toMatchObject({
+      success: false, code: 'CUSTOMER_PAYMENT_RESULT_PENDING'
+    });
+    expect(processPayment).toHaveBeenCalledOnce();
+    expect(await db.table(STORES.CUSTOMER_LEDGER).count()).toBe(0);
+    expect(await db.table(STORES.MOVIMIENTOS_CAJA).count()).toBe(0);
+    expect((await db.table(STORES.CAJAS).get('cash-1')).entradas_efectivo).toBe('0');
+    processPayment.mockRestore();
   });
 
   it.each([true, false])('concilia la carrera de abono y cancelación (abono primero: %s)', async paymentFirst => {

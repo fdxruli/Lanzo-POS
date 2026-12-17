@@ -2230,8 +2230,14 @@ export function usePosCheckout({
                     showMessageModal('✅ ¡Venta registrada correctamente!');
                 }
 
-                broadcastDBChange({ action: 'sale-completed', saleId: result.saleId });
-                await posSearch.refreshOutOfStock();
+                const saleProductIds = Array.from(new Set([
+                    ...(snapshot.order || []).map(item => item.parentId || item.productId || item.product_id || item.id),
+                    ...(snapshot.selectedProducts || []).map(product => product.id)
+                ].filter(Boolean)));
+                broadcastDBChange({ action: 'sale-completed', saleId: result.saleId, productIds: saleProductIds });
+                await posSearch.refreshOutOfStock({
+                    refreshCatalog: !(result.cloudCommitted === true && result.sourceMode === 'cloud_committed')
+                });
                 await fetchActiveTablesCount();
             } else if (result.errorType === 'RACE_CONDITION') {
                 showMessageModal('⚠️ El sistema está muy ocupado. Por favor intenta cobrar de nuevo.');

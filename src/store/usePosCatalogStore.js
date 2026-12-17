@@ -229,6 +229,8 @@ export const usePosCatalogStore = create((set, get) => ({
   loadedPageCount: 0,
   scrollPosition: 0,
   sessionIdentity: null,
+  stockVerificationPendingIds: new Set(),
+  stockVerificationBarriers: new Map(),
 
   // Kept as compatibility diagnostics for callers/tests from the previous pager.
   cursorStack: [null],
@@ -246,7 +248,15 @@ export const usePosCatalogStore = create((set, get) => ({
         ].filter(Boolean)));
 
         if (productIds.length > 0) {
-          void Promise.all(productIds.map((productId) => get().reconcileProductById(productId)));
+          const cloudSyncCompleted = event?.operation === 'synced'
+            && String(event?.source || '').includes('productSyncHandler.pullCatalogChanges');
+          const syncSequence = Number(event?.syncSequence);
+          void Promise.all(productIds.map((productId) => get().reconcileProductById(productId, {
+            clearStockVerificationPending: cloudSyncCompleted,
+            verifiedCatalogSyncSequence: cloudSyncCompleted ? syncSequence : null,
+            verificationLicenseKey: event?.licenseKey || null,
+            verificationActorGeneration: event?.actorGeneration ?? null
+          })));
           return;
         }
         markCachedViewsStale();
@@ -327,7 +337,9 @@ export const usePosCatalogStore = create((set, get) => ({
       cursorStack: [null],
       currentPageIndex: 0,
       requestVersion: state.requestVersion + 1,
-      sessionIdentity: normalizedIdentity
+      sessionIdentity: normalizedIdentity,
+      stockVerificationPendingIds: new Set(),
+      stockVerificationBarriers: new Map()
     });
     return true;
   },
@@ -617,8 +629,51 @@ export const usePosCatalogStore = create((set, get) => ({
   checkHasOutOfStockProducts: () => checkPosOutOfStockProducts(),
   checkHasExpiredProducts: () => checkPosExpiredProducts(),
 
-  reconcileProductById: async (productId) => {
+  markStockVerificationPending: (productIds, assertCurrent = null, {
+    minimumCatalogSyncSequence = null,
+    licenseKey = null
+  } = {}) => {
+    const ids = Array.from(new Set((Array.isArray(productIds) ? productIds : [productIds]).filter(Boolean)));
+    if (ids.length === 0) return false;
+    try {
+      assertCurrent?.();
+      const readiness = captureRuntimeReadiness();
+      if (!readiness.ready || !readiness.runtime) return false;
+      const state = get();
+      const nextPendingIds = new Set(state.stockVerificationPendingIds || []);
+      const nextBarriers = new Map(state.stockVerificationBarriers || []);
+      const actorGeneration = actorRuntimeController.getState().generation;
+      ids.forEach((id) => {
+        nextPendingIds.add(id);
+        nextBarriers.set(id, {
+          minimumCatalogSyncSequence: Number.isSafeInteger(minimumCatalogSyncSequence)
+            ? minimumCatalogSyncSequence
+            : Number.MAX_SAFE_INTEGER,
+          licenseKey: licenseKey ? String(licenseKey) : null,
+          actorGeneration,
+          runtimeKey: runtimeKey(readiness.runtime),
+          sessionIdentity: state.sessionIdentity
+        });
+      });
+      set({
+        stockVerificationPendingIds: nextPendingIds,
+        stockVerificationBarriers: nextBarriers
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  reconcileProductById: async (productId, {
+    clearStockVerificationPending = false,
+    assertCurrent = null,
+    verifiedCatalogSyncSequence = null,
+    verificationLicenseKey = null,
+    verificationActorGeneration = null
+  } = {}) => {
     if (!productId || isDatabaseRecoveryPending() || !captureRuntimeReadiness().ready) return false;
+    try { assertCurrent?.(); } catch { return false; }
     const version = (productReconciliationVersions.get(productId) || 0) + 1;
     productReconciliationVersions.set(productId, version);
     catalogReconciliationGeneration += 1;
@@ -647,8 +702,10 @@ export const usePosCatalogStore = create((set, get) => ({
     const readRuntime = runtimeKey(readinessAtStart.runtime);
     const readActorGeneration = actorRuntimeController.getState().generation;
     const assertReadContextCurrent = () => {
+      assertCurrent?.();
       const readiness = captureRuntimeReadiness();
-      if (!readiness.ready || runtimeKey(readiness.runtime) !== readRuntime
+      if (get().sessionIdentity !== sessionIdentity
+        || !readiness.ready || runtimeKey(readiness.runtime) !== readRuntime
         || actorRuntimeController.getState().generation !== readActorGeneration) {
         throw Object.assign(new Error('TENANT_RUNTIME_STALE_HANDLE'), { code: 'TENANT_RUNTIME_STALE_HANDLE' });
       }
@@ -666,9 +723,11 @@ export const usePosCatalogStore = create((set, get) => ({
       if (productReconciliationVersions.get(productId) !== version) return false;
 
       for (const { viewKey, entry, product } of reconciledViews) {
+        const latestEntry = viewCache.get(viewKey);
+        const baseEntry = latestEntry?.sessionIdentity === sessionIdentity ? latestEntry : entry;
         writeViewCache(viewKey, {
-          ...entry,
-          items: reconcileCatalogItems(entry.items, productId, product),
+          ...baseEntry,
+          items: reconcileCatalogItems(baseEntry.items, productId, product),
           stale: false,
           updatedAt: Date.now()
         }, get().viewKey);
@@ -678,6 +737,26 @@ export const usePosCatalogStore = create((set, get) => ({
       const activeEntry = viewCache.get(activeState.viewKey);
       if (activeEntry?.sessionIdentity === activeState.sessionIdentity) {
         set({ items: [...activeEntry.items] });
+      }
+      const currentState = get();
+      const verificationBarrier = currentState.stockVerificationBarriers?.get(productId);
+      const verificationSequence = Number(verifiedCatalogSyncSequence);
+      const canClearVerificationPending = clearStockVerificationPending
+        && verificationBarrier
+        && Number.isSafeInteger(verificationSequence)
+        && verificationSequence >= verificationBarrier.minimumCatalogSyncSequence
+        && verificationBarrier.sessionIdentity === currentState.sessionIdentity
+        && verificationBarrier.runtimeKey === runtimeKey(captureRuntimeReadiness().runtime)
+        && verificationBarrier.actorGeneration === actorRuntimeController.getState().generation
+        && (verificationBarrier.licenseKey || null) === (verificationLicenseKey ? String(verificationLicenseKey) : null)
+        && (verificationActorGeneration === null || verificationActorGeneration === undefined
+          || verificationBarrier.actorGeneration === Number(verificationActorGeneration));
+      if (canClearVerificationPending && productReconciliationVersions.get(productId) === version) {
+        const pendingIds = new Set(currentState.stockVerificationPendingIds || []);
+        const barriers = new Map(currentState.stockVerificationBarriers || []);
+        pendingIds.delete(productId);
+        barriers.delete(productId);
+        set({ stockVerificationPendingIds: pendingIds, stockVerificationBarriers: barriers });
       }
       return true;
     } catch (error) {
@@ -741,7 +820,9 @@ export const usePosCatalogStore = create((set, get) => ({
       initialized: false,
       cursorStack: [null],
       currentPageIndex: 0,
-      requestVersion: version
+      requestVersion: version,
+      stockVerificationPendingIds: new Set(),
+      stockVerificationBarriers: new Map()
     });
   }
 }));

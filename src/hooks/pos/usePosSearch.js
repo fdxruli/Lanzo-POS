@@ -35,6 +35,7 @@ export function usePosSearch({ debounceMs = 300, pharmacySearchEnabled = false }
     const isLoadingNextPage = usePosCatalogStore((state) => state.isLoadingNextPage);
     const activeViewKey = usePosCatalogStore((state) => state.viewKey);
     const sessionIdentity = usePosCatalogStore((state) => state.sessionIdentity);
+    const stockVerificationPendingIds = usePosCatalogStore((state) => state.stockVerificationPendingIds);
     const loadFirstPage = usePosCatalogStore((state) => state.loadFirstPage);
     const { reconnect, catalogLoading, catalogUnavailable } = useCatalogReconnect(loadFirstPage, activeViewKey);
     const catalogBlocked = catalogLoading || catalogUnavailable;
@@ -61,8 +62,8 @@ export function usePosSearch({ debounceMs = 300, pharmacySearchEnabled = false }
     const canSearch = isSearchActive && term === debouncedTerm && !catalogBlocked && !isLoadingInitial;
     const request = useMemo(() => canSearch ? {
         term, categoryId, expiredOnly, outOfStockOnly, menu, reconnect, sessionIdentity,
-        pharmacySearchEnabled, pharmacyFilters
-    } : null, [canSearch, term, categoryId, expiredOnly, outOfStockOnly, menu, reconnect, sessionIdentity, pharmacySearchEnabled, pharmacyFilters]);
+        pharmacySearchEnabled, pharmacyFilters, stockVerificationPendingIds
+    } : null, [canSearch, term, categoryId, expiredOnly, outOfStockOnly, menu, reconnect, sessionIdentity, pharmacySearchEnabled, pharmacyFilters, stockVerificationPendingIds]);
     const currentSearch = searchResult?.request === request ? searchResult : null;
 
     useEffect(() => {
@@ -171,8 +172,8 @@ export function usePosSearch({ debounceMs = 300, pharmacySearchEnabled = false }
             ? CAT_DYNAMIC_EXPIRED
             : categoryId;
 
-    const refreshOutOfStock = useCallback(async () => {
-        await refreshData();
+    const refreshOutOfStock = useCallback(async ({ refreshCatalog = true } = {}) => {
+        if (refreshCatalog) await refreshData();
         const [hasAgotados, hasCaducados] = await Promise.all([
             checkHasOutOfStockProducts(),
             checkHasExpiredProducts()
@@ -181,7 +182,13 @@ export function usePosSearch({ debounceMs = 300, pharmacySearchEnabled = false }
         setHasExpiredItems(hasCaducados);
     }, [refreshData, checkHasOutOfStockProducts, checkHasExpiredProducts]);
 
-    const menuVisual = catalogBlocked ? EMPTY_PRODUCTS : isSearchActive ? currentSearch?.items ?? EMPTY_PRODUCTS : menu;
+    const menuSource = catalogBlocked ? EMPTY_PRODUCTS : isSearchActive ? currentSearch?.items ?? EMPTY_PRODUCTS : menu;
+    const menuVisual = useMemo(() => {
+        if (!stockVerificationPendingIds?.size || menuSource.length === 0) return menuSource;
+        return menuSource.map((product) => stockVerificationPendingIds.has(product.id)
+            ? { ...product, availabilityVerificationPending: true }
+            : product);
+    }, [menuSource, stockVerificationPendingIds]);
 
     return {
         searchTerm,
