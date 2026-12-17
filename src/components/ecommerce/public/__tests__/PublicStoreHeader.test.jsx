@@ -45,7 +45,7 @@ describe('PublicStoreHeader', () => {
     expect(screen.getByText('Restaurante / Cocina')).toBeInTheDocument();
   });
 
-  it('uses a compact decorative cover fallback and keeps the logo fallback', () => {
+  it('keeps the original cover and logo fallback when images are unavailable', () => {
     render(
       <PublicStoreHeader
         portal={{ ...portal, coverImageUrl: '', logoUrl: '' }}
@@ -54,7 +54,8 @@ describe('PublicStoreHeader', () => {
       />
     );
 
-    expect(screen.queryByRole('img', { name: 'Portada de Café Nube' })).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Portada de Café Nube' }))
+      .toHaveClass('public-safe-image--fallback');
     expect(screen.getByRole('img', { name: 'Logo de Café Nube' }))
       .toHaveClass('public-safe-image--fallback');
   });
@@ -152,7 +153,7 @@ describe('PublicStoreHeader', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Abierto hoy de 09:00 a 18:00');
   });
 
-  it('keeps secondary information in the disclosure and shows address and fulfillment once', () => {
+  it('shows store information directly with one accessible contact link per configured channel', () => {
     render(
       <PublicStoreHeader
         portal={portal}
@@ -161,21 +162,16 @@ describe('PublicStoreHeader', () => {
       />
     );
 
-    const information = screen.getByText('Información');
-    fireEvent.click(information);
-
-    expect(information.closest('details')).toHaveAttribute('open');
     expect(screen.getByText(portal.description)).toBeInTheDocument();
     expect(screen.getAllByText(portal.address)).toHaveLength(1);
-    expect(screen.getByRole('link', { name: /WhatsApp/ }))
+    expect(screen.getByRole('link', { name: `WhatsApp ${portal.whatsappPhone}` }))
       .toHaveAttribute('href', 'https://wa.me/525512345678');
     expect(screen.getByRole('link', { name: portal.contactEmail }))
       .toHaveAttribute('href', `mailto:${portal.contactEmail}`);
     expect(screen.getByText(/Pedido mínimo/)).toBeInTheDocument();
     expect(screen.getAllByText('Recoger en negocio')).toHaveLength(1);
     expect(screen.getAllByText('Entrega a domicilio')).toHaveLength(1);
-    expect(information.closest('details')).not.toHaveTextContent(portal.address);
-    expect(information.closest('details')).not.toHaveTextContent('Recoger en negocio');
-    expect(information.closest('details')).not.toHaveTextContent('Entrega a domicilio');
+    expect(screen.queryByText('Información')).not.toBeInTheDocument();
+    expect(document.querySelector('.public-store-header__information')).toBeNull();
   });
 });
