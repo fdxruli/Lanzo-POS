@@ -166,7 +166,7 @@ describe('PublicStoreHeader', () => {
     expect(screen.getAllByText(portal.address)).toHaveLength(1);
     expect(screen.getByRole('link', { name: `WhatsApp ${portal.whatsappPhone}` }))
       .toHaveAttribute('href', 'https://wa.me/525512345678');
-    expect(screen.getByRole('link', { name: portal.contactEmail }))
+    expect(screen.getByRole('link', { name: `Correo electrónico ${portal.contactEmail}` }))
       .toHaveAttribute('href', `mailto:${portal.contactEmail}`);
     expect(screen.getByText(/Pedido mínimo/)).toBeInTheDocument();
     expect(screen.getAllByText('Recoger en negocio')).toHaveLength(1);
