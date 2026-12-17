@@ -183,7 +183,7 @@ describe('PublicStorePage', () => {
     expect(screen.getByText('Comida hecha al momento')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'WhatsApp 529610000000' }))
       .toHaveAttribute('href', 'https://wa.me/529610000000');
-    expect(screen.getByRole('link', { name: 'contacto@example.com' }))
+    expect(screen.getByRole('link', { name: 'Correo electrónico contacto@example.com' }))
       .toHaveAttribute('href', 'mailto:contacto@example.com');
     expect(screen.getByText(/Abierto hoy de 14:00 a 22:00/)).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
