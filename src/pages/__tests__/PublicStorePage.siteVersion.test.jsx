@@ -133,7 +133,7 @@ describe('PublicStorePage published site versions', () => {
       expect(shell).toHaveClass('ecommerce-site-surface');
       expect(shell).toHaveAttribute('data-catalog-revision', '7');
       expect(screen.queryByRole('searchbox')).toBeNull();
-      expect(screen.queryByRole('combobox')).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Ver todas \(/ })).toBeNull();
 
       // A mutable draft is not part of the public response; revalidation still returns v1.
       await focusAndWaitForRevalidation(2);
@@ -152,7 +152,7 @@ describe('PublicStorePage published site versions', () => {
       await waitFor(() => expect(document.querySelector('.public-store-shell')).toHaveAttribute('data-site-version', '2'));
       expect(document.querySelector('.public-store-shell')).toHaveAttribute('data-catalog-revision', '7');
       expect(screen.getByRole('searchbox')).toBeInTheDocument();
-      expect(screen.getByRole('combobox')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Ver todas \(/ })).toBeInTheDocument();
     } finally {
       listenerSpy.mockRestore();
     }
