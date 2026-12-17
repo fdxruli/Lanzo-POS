@@ -79,7 +79,7 @@ describe('EcommerceSiteRenderer', () => {
       'ecommerce-site-section--layout-grid'
     );
     expect(screen.queryByRole('searchbox')).toBeNull();
-    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Ver todas \(/ })).toBeNull();
   });
 
   it('does not alter a versioned document when templateCode changes', () => {
@@ -254,7 +254,7 @@ describe('EcommerceSiteRenderer', () => {
     hiddenControls.sections[1].props = { showSearch: false, showCategories: false };
     const { rerender } = renderSite({ siteDocument: hiddenControls, siteDocumentMode: 'custom' });
     expect(screen.queryByRole('searchbox')).toBeNull();
-    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Ver todas \(/ })).toBeNull();
 
     const visibleControls = createDefaultEcommerceSiteDocument();
     rerender(
@@ -265,6 +265,6 @@ describe('EcommerceSiteRenderer', () => {
       />
     );
     expect(screen.getByRole('searchbox')).toBeTruthy();
-    expect(screen.getByRole('combobox')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Ver todas \(/ })).toBeTruthy();
   });
 });
