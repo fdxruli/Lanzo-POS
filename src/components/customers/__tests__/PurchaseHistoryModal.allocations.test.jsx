@@ -21,12 +21,23 @@ const credit = { id: 'cloud-note', local_sale_id: 'local-note', original_balance
 const sale = { id: 'sal_mx6svdjj_9c6d268d', cloudSaleId: 'sal_mx6svdjj_9c6d268d', posFolio: 'FM-01-000044', folio: 'V-000044', total: 81, paymentMethod: 'cash', paymentStatus: 'paid', status: 'closed', timestamp: '2026-12-01T12:00:00Z', items: [{ id: 'item', name: 'Producto QA', quantity: 1, line_total: 81 }] };
 const creditSale = { id: 'cloud-note', cloudSaleId: 'cloud-note', posFolio: 'FM-01-000045', total: 100, paymentMethod: 'mixed_credit', paymentStatus: 'partial', status: 'closed', timestamp: '2026-12-01T11:00:00Z', items: [] };
 const page = (filters, rows = [], extra = {}) => ({ success: true, rows, raw: { success: true, rows: rows.map((row) => ({ ...row, customer_id: row.customer_id ?? filters.customerId })), date_range: { date_from: filters.dateFrom, date_to: filters.dateTo }, total_count: rows.length, limit: 500, has_more: false, offset: filters.offset, scope: filters.scope, ...extra } });
+const creditSummary = (overrides = {}) => ({
+  success: true,
+  customer: { debt: 55 },
+  sale_allocation_version: 1,
+  sale_balances_authoritative: true,
+  sale_allocation_status: 'reconciled',
+  credit_sales: [credit],
+  ledger_entries: [{ id: 'l1', type: 'ABONO', amount: -5 }],
+  ledger_reconciliation_complete: false,
+  ...overrides
+});
 const props = { show: true, isCloudCredit: true, customer: { id: 'c', name: 'Cliente', debt: 999 }, onClose: vi.fn() };
 beforeEach(() => {
   io.actor = { status: 'granted', actorKey: 'admin:qa', actorId: 'admin', actorType: 'admin', sessionId: 'session', generation: 1, permissions: ['*'], tenant: { opaqueId: 'tenant-a', databaseName: 'tenant_a' } };
   io.app = { licenseDetails: { license_id: 'license-a' }, companyProfile: { id: 'business-a' } };
   io.local.mockResolvedValue([]);
-  io.summary.mockResolvedValue({ success: true, customer: { debt: 55 }, sale_balances_authoritative: true, credit_sales: [credit], ledger_entries: [{ id: 'l1', type: 'ABONO', amount: -5 }], ledger_reconciliation_complete: false });
+  io.summary.mockResolvedValue(creditSummary());
   io.history.mockImplementation(async (filters) => page(filters, [sale, creditSale]));
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -49,16 +60,23 @@ describe('Cloud purchase history', () => {
     fireEvent.click(await screen.findByText('FM-01-000045'));
     expect(screen.getAllByText('FM-01-000045')).toHaveLength(1);
     expect(screen.getByText('Fiado original:').nextElementSibling.textContent).toContain('60.00');
-    expect(screen.getByText('Abonos asignados:').nextElementSibling.textContent).toContain('5.00');
+    expect(screen.getByText('Abonos posteriores asignados:').nextElementSibling.textContent).toContain('5.00');
     expect(screen.getByText('Saldo vigente:').nextElementSibling.textContent).toContain('55.00');
     expect(screen.getByText('Deuda Actual').nextElementSibling.textContent).toContain('55.00');
     expect(screen.getByText(/ledger histórico no está completo/)).toBeTruthy();
   });
   it('does not treat an unreconciled historical note as paid', async () => {
-    io.summary.mockResolvedValue({ success: true, customer: { debt: 55 }, sale_balances_authoritative: true, credit_sales: [{ ...credit, current_balance_due: null, credit_allocation_status: 'historical_unallocated' }] });
+    io.summary.mockResolvedValue(creditSummary({
+      sale_allocation_status: 'historical_unallocated',
+      credit_sales: [{ ...credit, current_balance_due: null, credit_allocation_status: 'historical_unallocated' }]
+    }));
     render(<PurchaseHistoryModal {...props} />);
     fireEvent.click(await screen.findByText('FM-01-000045'));
-    expect(screen.getByText('Sin conciliar por nota')).toBeTruthy();
+    const saleButton = screen.getByRole('button', { name: /FM-01-000045/ });
+    expect(saleButton.querySelector('.info-sub')?.textContent).toContain('Sin conciliar por nota');
+    expect(saleButton.querySelector('.amount')?.textContent).toContain('Sin conciliar por nota');
+    expect(saleButton.textContent).not.toContain('Pago pendiente');
+    expect(screen.getByText('Saldo vigente:').parentElement.textContent).toContain('Sin conciliar por nota');
   });
   it('excludes cancelled sales from valid totals and filters while retaining traceability', async () => {
     io.history.mockImplementation(async (filters) => page(filters, [sale, creditSale, { ...creditSale, id: 'cancelled', cloudSaleId: 'cancelled', posFolio: 'CANCEL-1', total: 40, status: 'cancelled' }]));
@@ -256,7 +274,7 @@ describe('Cloud purchase history', () => {
     render(<PurchaseHistoryModal {...props} />);
     expect(await screen.findByText('Crédito local sin conexión')).toBeTruthy();
     expect(screen.getByText(/cobertura es limitada/)).toBeTruthy();
-    expect(screen.getByText('LOCAL')).toBeTruthy();
+    expect(screen.getByText('Movimiento de crédito')).toBeTruthy();
     expect(screen.getByText('Deuda Actual').nextElementSibling.textContent).toBe('—');
     expect(screen.queryByText('Crédito cloud')).toBeNull();
   });
