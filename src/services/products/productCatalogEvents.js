@@ -49,6 +49,11 @@ export const normalizeProductCatalogEvent = (source, detail = null) => {
     operation: normalizeOperation(metadata),
     productId: metadata.productId || productIds[0] || null,
     productIds,
+    syncSequence: metadata.syncSequence !== null && metadata.syncSequence !== undefined
+      && Number.isSafeInteger(Number(metadata.syncSequence)) ? Number(metadata.syncSequence) : null,
+    licenseKey: metadata.licenseKey ? String(metadata.licenseKey) : null,
+    actorGeneration: metadata.actorGeneration !== null && metadata.actorGeneration !== undefined
+      && Number.isSafeInteger(Number(metadata.actorGeneration)) ? Number(metadata.actorGeneration) : null,
     timestamp: Number(metadata.timestamp || detail?.timestamp) || Date.now(),
     detail
   };
@@ -112,6 +117,9 @@ const installInfrastructure = () => {
         productIds: catalogEvent.productIds,
         operation: catalogEvent.operation,
         source: catalogEvent.source,
+        syncSequence: catalogEvent.syncSequence,
+        licenseKey: catalogEvent.licenseKey,
+        actorGeneration: catalogEvent.actorGeneration,
         timestamp: catalogEvent.timestamp
       }
     });

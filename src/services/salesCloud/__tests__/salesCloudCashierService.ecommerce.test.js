@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   markProjectionFailed: vi.fn(),
   pullCatalogChanges: vi.fn(),
   markStockVerificationPending: vi.fn(),
+  getStockVerificationGeneration: vi.fn(),
+  stockVerificationGenerations: new Map(),
   reconcileProductById: vi.fn(),
   recoveryTrace: [],
   cloudCashierEnabled: true,
@@ -41,6 +43,7 @@ vi.mock('../../../store/usePosCatalogStore', () => ({
   usePosCatalogStore: {
     getState: () => ({
       markStockVerificationPending: (...args) => mocks.markStockVerificationPending(...args),
+      getStockVerificationGeneration: (...args) => mocks.getStockVerificationGeneration(...args),
       reconcileProductById: (...args) => mocks.reconcileProductById(...args)
     })
   }
@@ -123,10 +126,13 @@ vi.mock('../../sync/syncConstants', () => ({
   isCloudLayawaysEnabled: vi.fn(() => false)
 }));
 
-vi.mock('../../products/productSyncHandler', () => ({ pullCatalogChanges: mocks.pullCatalogChanges }));
+vi.mock('../../products/productSyncHandler', () => ({
+  getCatalogPullSequence: () => 0,
+  pullCatalogChanges: mocks.pullCatalogChanges
+}));
 vi.mock('../../auth/actorRuntimeController', () => ({
   actorRuntimeController: {
-    getState: () => ({ status: 'granted' }),
+    getState: () => ({ status: 'granted', generation: 1 }),
     capture: () => mocks.actorHandle,
     subscribe: () => () => {}
   }
@@ -195,7 +201,19 @@ beforeEach(() => {
   mocks.markProjectionApplied.mockResolvedValue(undefined);
   mocks.markProjectionFailed.mockResolvedValue(undefined);
   mocks.pullCatalogChanges.mockResolvedValue(undefined);
-  mocks.markStockVerificationPending.mockReturnValue(true);
+  mocks.stockVerificationGenerations.clear();
+  mocks.markStockVerificationPending.mockImplementation((productIds) => {
+    for (const productId of productIds) {
+      mocks.stockVerificationGenerations.set(
+        productId,
+        (mocks.stockVerificationGenerations.get(productId) || 0) + 1
+      );
+    }
+    return true;
+  });
+  mocks.getStockVerificationGeneration.mockImplementation((productId) => (
+    mocks.stockVerificationGenerations.get(productId) || null
+  ));
   mocks.reconcileProductById.mockResolvedValue(true);
   mocks.createCloudSplitTableSale.mockResolvedValue({
     success: true,
@@ -720,7 +738,8 @@ it('recognizes confirmed money while the existing local projection needs repair'
   await expect(salesCloudCashierService.processCloudCashierSale({ sale: makeSale(), processedItems: makeSale().items,
     paymentData: { paymentMethod: 'cash', amountPaid: 10, cashSessionId: 'session-1' }, total: '10' }))
     .resolves.toMatchObject({ success: true, projectionDeferred: true, financialIntentId: 'intent-1' });
-  expect(mocks.pullCatalogChanges).not.toHaveBeenCalled();
+  expect(mocks.markStockVerificationPending).toHaveBeenCalledOnce();
+  expect(mocks.pullCatalogChanges).toHaveBeenCalledOnce();
 });
 
 it('blocks a cloud credit sale before financial dispatch when Staff credit sales are revoked', async () => {
@@ -875,7 +894,9 @@ describe('confirmed Cloud inventory reconciliation', () => {
     } else {
       mocks.createCloudCashierInventorySale.mockImplementation((options) => projectResponse(options, response));
     }
-    mocks.pullCatalogChanges.mockResolvedValue({ success: true, applied: 1, productIds: ['product-1'], syncDeferred: false });
+    mocks.pullCatalogChanges.mockResolvedValue({
+      success: true, applied: 1, productIds: ['product-1'], syncDeferred: false, syncSequence: 1
+    });
 
     const result = await salesCloudCashierService.processCloudCashierSale({
       sale: { ...makeSale(), paymentMethod, saldoPendiente: paymentMethod === 'credit' ? '10.00' : '0.00' },
@@ -891,33 +912,66 @@ describe('confirmed Cloud inventory reconciliation', () => {
     });
 
     expect(result).toMatchObject({ success: true });
-    expect(mocks.markStockVerificationPending).toHaveBeenCalledWith(['product-1'], expect.any(Function));
+    expect(mocks.markStockVerificationPending).toHaveBeenCalledWith(['product-1'], expect.any(Function), {
+      minimumCatalogSyncSequence: 1,
+      licenseKey: 'LIC-1'
+    });
     expect(mocks.pullCatalogChanges).toHaveBeenCalledWith('LIC-1', { actorHandle: expect.any(Object) });
+    await vi.waitFor(() => expect(mocks.reconcileProductById).toHaveBeenCalledOnce());
     expect(mocks.reconcileProductById).toHaveBeenCalledWith('product-1', {
       clearStockVerificationPending: true,
-      assertCurrent: expect.any(Function)
+      assertCurrent: expect.any(Function),
+      expectedStockVerificationGeneration: 1,
+      verifiedCatalogSyncSequence: 1,
+      verificationLicenseKey: 'LIC-1',
+      verificationActorGeneration: 1
     });
   });
 
-  it('keeps stock pending after a delayed deferred refresh without failing the committed sale', async () => {
-    let resolvePull;
-    mocks.createCloudCashierInventorySale.mockImplementation((options) => projectResponse(options, makeResponse()));
-    mocks.pullCatalogChanges.mockImplementation(() => new Promise((resolve) => { resolvePull = resolve; }));
+  it('marks stock pending when the Cloud inventory effect is applied even if local projection is deferred', async () => {
+    const response = {
+      ...makeResponse(),
+      projection: { outcome: 'projection_deferred', reason: 'local_projection_waiting' }
+    };
+    mocks.createCloudCashierInventorySale.mockResolvedValue(response);
+    mocks.pullCatalogChanges.mockResolvedValue({
+      success: true, applied: 1, productIds: ['product-1'], syncDeferred: false, syncSequence: 1
+    });
 
-    const resultPromise = salesCloudCashierService.processCloudCashierSale({
+    const result = await salesCloudCashierService.processCloudCashierSale({
       sale: makeSale(), processedItems: makeSale().items,
       paymentData: { paymentMethod: 'cash', amountPaid: 10, cashSessionId: 'cash-session-1' },
       total: '10.00'
     });
-    await vi.waitFor(() => expect(mocks.markStockVerificationPending).toHaveBeenCalledOnce());
-    expect(mocks.reconcileProductById).not.toHaveBeenCalled();
-    resolvePull({ success: false, syncDeferred: true, reason: 'snapshot_in_progress' });
 
-    await expect(resultPromise).resolves.toMatchObject({ success: true });
-    expect(mocks.reconcileProductById).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: true, projectionDeferred: true });
+    expect(mocks.markStockVerificationPending).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(mocks.reconcileProductById).toHaveBeenCalledOnce());
+    expect(mocks.createCloudCashierInventorySale).toHaveBeenCalledOnce();
   });
 
-  it('keeps stock pending after a refresh error while returning the confirmed financial result', async () => {
+  it('returns the confirmed charge without waiting for a delayed catalog refresh', async () => {
+    let resolvePull;
+    mocks.createCloudCashierInventorySale.mockImplementation((options) => projectResponse(options, makeResponse()));
+    mocks.pullCatalogChanges.mockImplementation(() => new Promise((resolve) => { resolvePull = resolve; }));
+
+    const result = await salesCloudCashierService.processCloudCashierSale({
+      sale: makeSale(), processedItems: makeSale().items,
+      paymentData: { paymentMethod: 'cash', amountPaid: 10, cashSessionId: 'cash-session-1' },
+      total: '10.00'
+    });
+
+    expect(result).toMatchObject({ success: true });
+    await vi.waitFor(() => expect(mocks.markStockVerificationPending).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.pullCatalogChanges).toHaveBeenCalledOnce());
+    expect(mocks.reconcileProductById).not.toHaveBeenCalled();
+    resolvePull({ success: false, syncDeferred: true, reason: 'snapshot_in_progress' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.reconcileProductById).not.toHaveBeenCalled();
+    expect(mocks.createCloudCashierInventorySale).toHaveBeenCalledOnce();
+  });
+
+  it('keeps stock pending after a refresh error without retrying the confirmed charge', async () => {
     mocks.createCloudCashierInventorySale.mockImplementation((options) => projectResponse(options, makeResponse()));
     mocks.pullCatalogChanges.mockRejectedValue(new Error('offline after commit'));
 
@@ -929,12 +983,16 @@ describe('confirmed Cloud inventory reconciliation', () => {
 
     expect(result).toMatchObject({ success: true });
     expect(mocks.markStockVerificationPending).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(mocks.pullCatalogChanges).toHaveBeenCalledOnce());
     expect(mocks.reconcileProductById).not.toHaveBeenCalled();
+    expect(mocks.createCloudCashierInventorySale).toHaveBeenCalledOnce();
   });
 
   it('does not treat an unrelated catalog delta as proof of affected stock freshness', async () => {
     mocks.createCloudCashierInventorySale.mockImplementation((options) => projectResponse(options, makeResponse()));
-    mocks.pullCatalogChanges.mockResolvedValue({ success: true, applied: 1, productIds: ['unrelated-product'], syncDeferred: false });
+    mocks.pullCatalogChanges.mockResolvedValue({
+      success: true, applied: 1, productIds: ['unrelated-product'], syncDeferred: false, syncSequence: 1
+    });
 
     const result = await salesCloudCashierService.processCloudCashierSale({
       sale: makeSale(), processedItems: makeSale().items,

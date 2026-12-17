@@ -32,7 +32,7 @@ import { buildSnapshotContextId, durableSnapshotService } from '../../sync/durab
 import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../sync/syncConstants';
 import { PRODUCT_CATALOG_LAST_SEQ_KEY } from '../productConstants';
 import { productLocalRepository } from '../productLocalRepository';
-import { productSyncHandler, pullCatalogChanges } from '../productSyncHandler';
+import { getCatalogPullSequence, productSyncHandler, pullCatalogChanges } from '../productSyncHandler';
 import { batchToCloudPayload, productToCloudPayload } from '../productMapper';
 
 const TEST_LICENSE_KEY = 'license-key-sha256:test-tenant-runtime-a';
@@ -349,6 +349,7 @@ describe('product sync read cursor safety', () => {
 
   it('keeps the pull cursor monotonic when older pull responses finish last', async () => {
     await syncMetaService.setMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, 40, { licenseKey: TEST_LICENSE_KEY });
+    const initialPullSequence = getCatalogPullSequence();
     let resolveOlderPage;
     let resolveNewerPage;
     mocks.cloud.pullCatalogChanges
@@ -358,17 +359,20 @@ describe('product sync read cursor safety', () => {
     const olderPull = pullCatalogChanges(TEST_LICENSE_KEY);
     const newerPull = pullCatalogChanges(TEST_LICENSE_KEY);
     await vi.waitFor(() => expect(mocks.cloud.pullCatalogChanges).toHaveBeenCalledTimes(2));
+    expect(getCatalogPullSequence()).toBe(initialPullSequence + 2);
     resolveNewerPage({
       success: true, categories: [], products: [cloudProduct('pull-seq-42', 'Página 42')],
       batches: [], latest_change_seq: 42, has_more: false
     });
-    await newerPull;
+    const newerResult = await newerPull;
     resolveOlderPage({
       success: true, categories: [], products: [cloudProduct('pull-seq-41', 'Página 41')],
       batches: [], latest_change_seq: 41, has_more: false
     });
-    await olderPull;
+    const olderResult = await olderPull;
 
+    expect(newerResult.syncSequence).toBe(initialPullSequence + 2);
+    expect(olderResult.syncSequence).toBe(initialPullSequence + 1);
     expect(mocks.cloud.pullCatalogChanges.mock.calls.map(([request]) => request.sinceChangeSeq)).toEqual([40, 40]);
     expect(await db.table(STORES.MENU).count()).toBe(2);
     expect(await syncMetaService.getMeta(PRODUCT_CATALOG_LAST_SEQ_KEY, 0, { licenseKey: TEST_LICENSE_KEY })).toBe(42);

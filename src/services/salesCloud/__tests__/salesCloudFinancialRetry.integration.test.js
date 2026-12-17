@@ -267,7 +267,7 @@ vi.mock('../../sync/syncConstants', () => ({
   isCloudPosSyncEnabled: vi.fn(() => true)
 }));
 
-vi.mock('../../products/productSyncHandler', () => ({ pullCatalogChanges: vi.fn() }));
+vi.mock('../../products/productSyncHandler', () => ({ getCatalogPullSequence: () => 0, pullCatalogChanges: vi.fn() }));
 vi.mock('../../cash/cashRepository', () => ({
   cashRepository: { getCurrentCashSession: async () => ({
     success: true,
