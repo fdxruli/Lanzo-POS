@@ -41,7 +41,10 @@ function usePublicStoreCatalog({
   const requestGenerationRef = useRef(0);
   const requestedOffsetsRef = useRef(new Set());
   const paginationRef = useRef(INITIAL_PAGINATION);
+  // activeCatalogRevisionRef tracks what the portal announced. This ref tracks
+  // the revision represented by products we actually loaded successfully.
   const activeCatalogRevisionRef = useRef(null);
+  const loadedCatalogRevisionRef = useRef(null);
   const cachePolicyRef = useRef(null);
   const availabilityRef = useRef(null);
   const catalogReadyRef = useRef(false);
@@ -82,6 +85,7 @@ function usePublicStoreCatalog({
     requestGenerationRef.current += 1;
     activePortalIdRef.current = null;
     activeCatalogRevisionRef.current = null;
+    loadedCatalogRevisionRef.current = null;
     cachePolicyRef.current = null;
     requestedOffsetsRef.current = new Set();
     paginationRef.current = INITIAL_PAGINATION;
@@ -156,8 +160,10 @@ function usePublicStoreCatalog({
 
     if (isCurrentRequest()) {
       if (replace) {
-        setCatalogLoading(true);
-        setCatalogReady(false);
+        const keepCurrentCatalog = catalogReadyRef.current;
+        setCatalogLoading(!keepCurrentCatalog);
+        if (!keepCurrentCatalog) setCatalogReady(false);
+        else setCatalogRefreshing(true);
       } else {
         setCatalogLoadingMore(true);
       }
@@ -208,6 +214,7 @@ function usePublicStoreCatalog({
       setCatalogSource(result.source === 'cache' ? 'cache' : 'network');
       setOfflineCatalog(result.offline === true);
       setCatalogValidated(result.offline !== true && isOnlineNow());
+      loadedCatalogRevisionRef.current = expectedRevision;
       setCatalogReady(true);
       setCatalogRefreshing(false);
       setCatalogRefreshError(null);
@@ -234,7 +241,16 @@ function usePublicStoreCatalog({
       }
 
       setCatalogValidated(false);
-      setCatalogError({ error, offset: normalizedOffset, replace });
+      setCatalogRefreshing(false);
+      const isOnline = isOnlineNow();
+      setConnectionOnline(isOnline);
+      if (!isOnline) setOfflineCatalog(true);
+      if (replace && catalogReadyRef.current) {
+        setCatalogReady(true);
+        setCatalogRefreshError(error);
+      } else {
+        setCatalogError({ error, offset: normalizedOffset, replace });
+      }
       return false;
     } finally {
       if (isCurrentRequest()) {
@@ -252,6 +268,7 @@ function usePublicStoreCatalog({
     requestedOffsetsRef.current = new Set();
     paginationRef.current = INITIAL_PAGINATION;
     activeCatalogRevisionRef.current = null;
+    loadedCatalogRevisionRef.current = null;
     cachePolicyRef.current = null;
     revisionRevalidationPromiseRef.current = null;
     recoveryPromiseRef.current = null;
@@ -359,6 +376,7 @@ function usePublicStoreCatalog({
         const result = await getPublicPortalBySlug(requestSlug, { cache: false, reason });
         if (!isCurrentRequest()) return false;
         setConnectionOnline(true);
+        setCatalogRefreshError(null);
         const sharingAuthorizationChanged = (
           portalResult?.features?.productSharing === true
         ) !== (result.features?.productSharing === true);
@@ -368,9 +386,20 @@ function usePublicStoreCatalog({
         cachePolicyRef.current = result.cachePolicy || null;
 
         const nextRevision = normalizeRevision(result.catalogRevision);
-        if (nextRevision === requestRevision && !forceCatalog && !sharingAuthorizationChanged) {
+        const loadedCatalogIsCurrent = (
+          catalogReadyRef.current
+          && loadedCatalogRevisionRef.current === nextRevision
+          && catalogValidated
+          && !offlineCatalog
+        );
+        if (
+          nextRevision === requestRevision
+          && loadedCatalogIsCurrent
+          && !forceCatalog
+          && !sharingAuthorizationChanged
+        ) {
           setOfflineCatalog(false);
-          setCatalogValidated(catalogReady);
+          setCatalogValidated(true);
           return true;
         }
 
@@ -385,7 +414,6 @@ function usePublicStoreCatalog({
         setCatalogValidated(false);
         setOfflineCatalog(false);
         setCatalogError(null);
-        setCatalogReady(false);
 
         return loadCatalog({
           requestSlug,
@@ -398,9 +426,15 @@ function usePublicStoreCatalog({
       } catch (error) {
         if (!isCurrentRequest()) return false;
         if (applyAuthoritativePortalStatus(error)) return false;
-        setConnectionOnline(isOnlineNow());
-        setOfflineCatalog(true);
+        const isOnline = isOnlineNow();
+        setConnectionOnline(isOnline);
+        setOfflineCatalog(!isOnline);
         setCatalogValidated(false);
+        if (isOnline && catalogReadyRef.current) {
+          setCatalogRefreshError(error);
+        } else if (!catalogReadyRef.current) {
+          setCatalogError({ error, offset: 0, replace: true });
+        }
         return false;
       }
     })();
@@ -413,7 +447,14 @@ function usePublicStoreCatalog({
     };
     request.then(release, release);
     return request;
-  }, [applyAuthoritativePortalStatus, catalogReady, loadCatalog, portal, portalResult]);
+  }, [
+    applyAuthoritativePortalStatus,
+    catalogValidated,
+    loadCatalog,
+    offlineCatalog,
+    portal,
+    portalResult
+  ]);
 
   const recoverPublicStore = useCallback((reason = 'resume', { closeOverlays = false } = {}) => {
     if (recoveryPromiseRef.current) return recoveryPromiseRef.current;
@@ -467,6 +508,7 @@ function usePublicStoreCatalog({
 
         const nextPagination = nextCatalog.pagination;
         activeCatalogRevisionRef.current = nextRevision;
+        loadedCatalogRevisionRef.current = nextRevision;
         cachePolicyRef.current = nextCachePolicy;
         paginationRef.current = nextPagination;
         availabilityRef.current = resolveAvailability(nextPortal);

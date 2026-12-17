@@ -45,7 +45,7 @@ describe('PublicStoreHeader', () => {
     expect(screen.getByText('Restaurante / Cocina')).toBeInTheDocument();
   });
 
-  it('keeps the fallback for stores without a cover or logo', () => {
+  it('keeps the original cover and logo fallback when images are unavailable', () => {
     render(
       <PublicStoreHeader
         portal={{ ...portal, coverImageUrl: '', logoUrl: '' }}
@@ -120,9 +120,21 @@ describe('PublicStoreHeader', () => {
     );
 
     expect(screen.getByRole('status')).toHaveTextContent('Pedidos');
-    expect(screen.getByRole('status')).toHaveTextContent('Abierto');
+    expect(screen.getByRole('status')).toHaveTextContent('Pedidos abiertos');
     expect(screen.getByRole('status')).toHaveTextContent('recibiendo pedidos');
     expect(screen.getByRole('status', { name: /Disponibilidad para pedidos: Abierto/ })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveAttribute('data-order-state', 'open');
+
+    rerender(
+      <PublicStoreHeader
+        portal={portal}
+        hours={{ weekly: [], exceptions: [] }}
+        availability={{ code: 'OUTSIDE_BUSINESS_HOURS', acceptingOrders: false }}
+      />
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('Cerrado');
+    expect(screen.getByRole('status')).toHaveAttribute('data-order-state', 'closed');
 
     rerender(
       <PublicStoreHeader
@@ -133,6 +145,7 @@ describe('PublicStoreHeader', () => {
     );
 
     expect(screen.getByRole('status')).toHaveTextContent('Pedidos pausados');
+    expect(screen.getByRole('status')).toHaveAttribute('data-order-state', 'paused');
     expect(screen.getByRole('status')).not.toHaveTextContent('Abierto');
   });
 
@@ -153,7 +166,7 @@ describe('PublicStoreHeader', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Abierto hoy de 09:00 a 18:00');
   });
 
-  it('keeps published contact, address, minimum order, and fulfillment information in the disclosure', () => {
+  it('shows store information directly with one accessible contact link per configured channel', () => {
     render(
       <PublicStoreHeader
         portal={portal}
@@ -162,18 +175,23 @@ describe('PublicStoreHeader', () => {
       />
     );
 
-    const information = screen.getByText('Información');
-    fireEvent.click(information);
-
-    expect(information.closest('details')).toHaveAttribute('open');
-    expect(screen.getByText(portal.description)).toBeInTheDocument();
-    expect(screen.getByText(`Dirección: ${portal.address}`)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /WhatsApp/ }))
+    const primary = document.querySelector('.public-store-header__primary');
+    const logo = screen.getByRole('img', { name: `Logo de ${portal.name}` });
+    expect(logo.parentElement).toHaveClass('public-store-header__content');
+    expect(primary).not.toContainElement(logo);
+    expect(primary).toContainElement(screen.getByRole('heading', { name: portal.name }));
+    expect(primary).toContainElement(screen.getByText(portal.description));
+    expect(primary).toContainElement(screen.getByRole('status'));
+    expect(document.querySelectorAll('.public-store-header__overview > .public-store-header__info-block')).toHaveLength(3);
+    expect(screen.getAllByText(portal.address)).toHaveLength(1);
+    expect(screen.getByRole('link', { name: `WhatsApp ${portal.whatsappPhone}` }))
       .toHaveAttribute('href', 'https://wa.me/525512345678');
-    expect(screen.getByRole('link', { name: portal.contactEmail }))
+    expect(screen.getByRole('link', { name: `Correo electrónico ${portal.contactEmail}` }))
       .toHaveAttribute('href', `mailto:${portal.contactEmail}`);
     expect(screen.getByText(/Pedido mínimo/)).toBeInTheDocument();
-    expect(screen.getAllByText('Recoger en negocio')).toHaveLength(2);
-    expect(screen.getAllByText('Entrega a domicilio')).toHaveLength(2);
+    expect(screen.getAllByText('Recoger en negocio')).toHaveLength(1);
+    expect(screen.getAllByText('Entrega a domicilio')).toHaveLength(1);
+    expect(screen.queryByText('Información')).not.toBeInTheDocument();
+    expect(document.querySelector('.public-store-header__information')).toBeNull();
   });
 });

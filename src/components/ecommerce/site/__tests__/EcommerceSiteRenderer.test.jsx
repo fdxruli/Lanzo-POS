@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import EcommerceSiteRenderer from '../EcommerceSiteRenderer';
 import { createDefaultEcommerceSiteDocument } from '../../../../utils/ecommerceSiteDocument';
@@ -122,13 +122,14 @@ describe('EcommerceSiteRenderer', () => {
     );
   });
 
-  it('shows the configured business type beside the online store label', () => {
+  it('shows the configured business type in the store identity', () => {
     renderSite({
       portal: { ...portal, businessType: ['abarrotes'] }
     });
 
-    expect(screen.getByText('Tienda online')).toBeTruthy();
-    expect(screen.getByText('Abarrotes / Tienda')).toBeTruthy();
+    const identity = document.querySelector('.public-store-header__identity');
+    expect(within(identity).getByRole('heading', { level: 1, name: 'Tienda' })).toBeTruthy();
+    expect(within(identity).getByText('Abarrotes / Tienda')).toBeTruthy();
   });
 
   it('uses the current portal preset only when the document is absent or invalid', () => {
@@ -202,8 +203,13 @@ describe('EcommerceSiteRenderer', () => {
     expect(document.querySelector(`[data-site-template="${templateCode}"]`)).toBeTruthy();
     expect(document.querySelector('[data-site-section="header"] [data-cover-orientation="landscape"]')).toBeTruthy();
     expect(screen.getByRole('heading', { level: 1, name: 'Tienda' })).toBeTruthy();
-    expect(screen.getByText('Información')).toBeTruthy();
-    expect(screen.getByRole('status')).toBeTruthy();
+    const header = document.querySelector('[data-site-section="header"]');
+    const content = header.querySelector('.public-store-header__content');
+    const logo = within(header).getByRole('img', { name: 'Logo de Tienda' });
+    expect(logo.parentElement).toBe(content);
+    expect(within(header).getByRole('group', { name: 'Información del negocio' })).toBeTruthy();
+    expect(within(header).getByText('Recoger en negocio')).toBeTruthy();
+    expect(within(header).getByRole('status')).toBeTruthy();
   });
 
   it('uses the same derived profile for preview and public render modes without global styles', () => {

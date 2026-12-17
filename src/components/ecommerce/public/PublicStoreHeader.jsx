@@ -1,8 +1,5 @@
 import { useState } from 'react';
 import {
-  ChevronDown,
-  Clock3,
-  Info,
   Mail,
   MapPin,
   MessageCircle,
@@ -74,11 +71,27 @@ function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages =
   const availabilityDetail = availability?.legacy
     ? getTodayHoursLabel(hours)
     : getAvailabilityDetail(availability);
+  const availabilityState = availability?.code === 'OPEN' && availability?.acceptingOrders === true
+    ? 'open'
+    : availability?.code === 'ORDERS_PAUSED'
+      ? 'paused'
+      : availability?.code === 'OUTSIDE_BUSINESS_HOURS'
+        ? 'closed'
+        : 'unavailable';
   const hasFulfillment = portal.pickupEnabled === true || portal.deliveryEnabled === true;
-  const whatsappDigits = String(portal.whatsappPhone || '').replace(/\D/g, '');
+  const whatsappPhone = String(portal.whatsappPhone || '').trim();
+  const whatsappDigits = whatsappPhone.replace(/\D/g, '');
+  const contactEmail = String(portal.contactEmail || '').trim();
   const businessTypeLabel = getBusinessTypeLabel(portal.businessType);
   const coverSource = String(portal.coverImageUrl || '');
   const coverOrientation = coverState.src === coverSource ? coverState.orientation : 'landscape';
+  const headline = String(portal.headline || '').trim();
+  const description = String(portal.description || '').trim();
+  const hasDescription = Boolean(description && description !== headline);
+  const minOrderTotal = Number(portal.minOrderTotal);
+  const hasMinimumOrder = Number.isFinite(minOrderTotal) && minOrderTotal > 0;
+  const hasContactsOrMinimum = Boolean(whatsappDigits || contactEmail || hasMinimumOrder);
+  const hasStoreDetails = Boolean(portal.address || hasFulfillment || hasContactsOrMinimum);
 
   const handleCoverLoad = (event) => {
     const { naturalWidth, naturalHeight } = event.currentTarget;
@@ -86,10 +99,6 @@ function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages =
       src: coverSource,
       orientation: naturalHeight > naturalWidth ? 'portrait' : 'landscape'
     });
-  };
-
-  const handleCoverError = () => {
-    setCoverState({ src: coverSource, orientation: 'landscape' });
   };
 
   return (
@@ -106,109 +115,111 @@ function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages =
           className={`public-store-header__cover${coverOrientation === 'portrait' ? ' public-store-header__cover--portrait' : ''}`}
           eager
           onLoad={handleCoverLoad}
-          onError={handleCoverError}
         />
         <div className="public-store-header__cover-shade" aria-hidden="true" />
       </div>
 
+
       <div className="public-store-header__content">
-        <div className="public-store-header__identity-row">
-          <PublicSafeImage
-            src={portal.logoUrl}
-            allowLocalBlobUrl={allowLocalBlobImages}
-            alt={`Logo de ${portal.name}`}
-            fallbackLabel={`Logo de ${portal.name}`}
-            className="public-store-header__logo"
-            eager
-          />
-
-          <div className="public-store-header__identity">
-            <p className="public-store-header__eyebrow">
-              <span>Tienda online</span>
-              {businessTypeLabel ? (
-                <span className="public-store-header__business-type">{businessTypeLabel}</span>
-              ) : null}
-            </p>
-            <h1>{portal.name}</h1>
-            {portal.headline ? <p className="public-store-header__headline">{portal.headline}</p> : null}
+        <PublicSafeImage
+          src={portal.logoUrl}
+          allowLocalBlobUrl={allowLocalBlobImages}
+          alt={'Logo de ' + portal.name}
+          fallbackLabel={'Logo de ' + portal.name}
+          className="public-store-header__logo"
+          eager
+        />
+        <div className="public-store-header__primary">
+          <div className="public-store-header__identity-row">
+            <div className="public-store-header__identity">
+              <h1>{portal.name}</h1>
+              <div className="public-store-header__identity-subline">
+                {businessTypeLabel ? <span className="public-store-header__business-type">{businessTypeLabel}</span> : null}
+                {headline ? <p className="public-store-header__headline">{headline}</p> : null}
+              </div>
+            </div>
           </div>
-        </div>
-
-        <div className="public-store-header__overview">
-          <div className="public-store-header__summary" role="group" aria-label="Estado y ubicación del negocio">
-            <span
-              className="public-store-availability"
-              role="status"
-              aria-live="polite"
-              aria-label={`Disponibilidad para pedidos: ${availabilityLabel}${availabilityDetail ? `. ${availabilityDetail}` : ''}`}
-            >
-              <Clock3 aria-hidden="true" size={18} />
-              <span className="public-store-availability__copy">
-                <small>Pedidos</small>
-                <strong>{availabilityLabel}</strong>
-                {availabilityDetail ? <span>{availabilityDetail}</span> : null}
-              </span>
+          <span
+            className="public-store-availability"
+            data-order-state={availabilityState}
+            role="status"
+            aria-live="polite"
+            aria-label={'Disponibilidad para pedidos: ' + availabilityLabel + (availabilityDetail ? '. ' + availabilityDetail : '')}
+          >
+            <span className="public-store-availability__pill">
+              <span className="public-store-availability__indicator" aria-hidden="true" />
+              <strong>{availabilityLabel === 'Abierto' ? 'Pedidos abiertos' : availabilityLabel}</strong>
             </span>
-            {portal.address ? (
-              <span className="public-store-header__address">
-                <MapPin aria-hidden="true" size={18} />
-                <span>{portal.address}</span>
-              </span>
-            ) : null}
-          </div>
-
-          <div className="public-store-header__options">
-            <details className="public-store-header__information">
-              <summary>
-                <Info aria-hidden="true" size={17} />
-                Información
-                <ChevronDown aria-hidden="true" size={16} />
-              </summary>
-              <div className="public-store-header__details" role="group" aria-label="Información del negocio">
-                {portal.description ? <p className="public-store-header__description">{portal.description}</p> : null}
-                {portal.address ? (
-                  <span><MapPin aria-hidden="true" size={18} />Dirección: {portal.address}</span>
-                ) : null}
-                {whatsappDigits ? (
-                  <a
-                    href={`https://wa.me/${whatsappDigits}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <MessageCircle aria-hidden="true" size={18} />
-                    WhatsApp {portal.whatsappPhone}
-                  </a>
-                ) : null}
-                {portal.contactEmail ? (
-                  <a href={`mailto:${portal.contactEmail}`}>
-                    <Mail aria-hidden="true" size={18} />
-                    {portal.contactEmail}
-                  </a>
-                ) : null}
-                {portal.minOrderTotal > 0 ? (
-                  <span><ShoppingBag aria-hidden="true" size={18} />Pedido mínimo {formatCurrency(portal.minOrderTotal)}</span>
-                ) : null}
-                {portal.pickupEnabled === true ? (
-                  <span><ShoppingBag aria-hidden="true" size={18} />Recoger en negocio</span>
-                ) : null}
-                {portal.deliveryEnabled === true ? (
-                  <span><Truck aria-hidden="true" size={18} />Entrega a domicilio</span>
-                ) : null}
-              </div>
-            </details>
-
-            {hasFulfillment ? (
-              <div className="public-store-header__badges" role="group" aria-label="Modalidades disponibles">
-                {portal.pickupEnabled === true ? (
-                  <span className="public-store-badge"><ShoppingBag aria-hidden="true" size={16} />Recoger en negocio</span>
-                ) : null}
-                {portal.deliveryEnabled === true ? (
-                  <span className="public-store-badge"><Truck aria-hidden="true" size={16} />Entrega a domicilio</span>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+            {availabilityDetail ? <span className="public-store-availability__detail">{availabilityDetail}</span> : null}
+          </span>
+          {hasDescription ? <p className="public-store-header__description">{description}</p> : null}
         </div>
+
+        {hasStoreDetails ? (
+          <div className="public-store-header__overview" role="group" aria-label="Información del negocio">
+            {portal.address ? (
+              <section className="public-store-header__info-block" aria-label="Ubicación">
+                <p className="public-store-header__section-label">Ubicación</p>
+                <address className="public-store-header__address" aria-label="Dirección del negocio">
+                  <MapPin aria-hidden="true" size={18} />
+                  <span>{portal.address}</span>
+                </address>
+              </section>
+            ) : null}
+            {hasFulfillment ? (
+              <section className="public-store-header__info-block" aria-label="Cómo recibir tu pedido">
+                <p className="public-store-header__section-label">Cómo recibir tu pedido</p>
+                <div className="public-store-header__fulfillment" role="group" aria-label="Modalidades disponibles">
+                  {portal.pickupEnabled === true ? (
+                    <span className="public-store-header__fulfillment-item"><ShoppingBag aria-hidden="true" size={17} />Recoger en negocio</span>
+                  ) : null}
+                  {portal.deliveryEnabled === true ? (
+                    <span className="public-store-header__fulfillment-item"><Truck aria-hidden="true" size={17} />Entrega a domicilio</span>
+                  ) : null}
+                </div>
+              </section>
+            ) : null}
+            {hasContactsOrMinimum ? (
+              <section className="public-store-header__info-block public-store-header__options" aria-label="Contacto y condiciones">
+                {whatsappDigits || contactEmail ? (
+                  <>
+                    <p className="public-store-header__section-label">Contacto</p>
+                    <p className="public-store-header__contact-prompt">¿Necesitas ayuda? Contáctanos</p>
+                    <div className="public-store-header__contacts" role="group" aria-label="Contactar al negocio">
+                      {whatsappDigits ? (
+                        <a className="public-store-header__contact-link"
+                          href={'https://wa.me/' + whatsappDigits}
+                          target="_blank" rel="noopener noreferrer"
+                          aria-label={'WhatsApp ' + whatsappPhone}
+                          title={'WhatsApp ' + whatsappPhone}>
+                          <MessageCircle aria-hidden="true" size={19} />
+                          <span className="public-store-header__contact-label">WhatsApp</span>
+                          <span className="public-store-header__contact-value">{whatsappPhone}</span>
+                        </a>
+                      ) : null}
+                      {contactEmail ? (
+                        <a className="public-store-header__contact-link"
+                          href={'mailto:' + contactEmail}
+                          aria-label={'Correo electrónico ' + contactEmail}
+                          title={'Correo electrónico ' + contactEmail}>
+                          <Mail aria-hidden="true" size={19} />
+                          <span className="public-store-header__contact-label">Correo</span>
+                          <span className="public-store-header__contact-value">{contactEmail}</span>
+                        </a>
+                      ) : null}
+                    </div>
+                  </>
+                ) : null}
+                {hasMinimumOrder ? (
+                  <p className="public-store-header__minimum-order">
+                    <ShoppingBag aria-hidden="true" size={17} />
+                    <span>Pedido mínimo <strong>{formatCurrency(minOrderTotal)}</strong></span>
+                  </p>
+                ) : null}
+              </section>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </header>
   );
