@@ -378,7 +378,7 @@ function GeneralSettingsContent() {
 
     const selection = validateImageSelection(file);
     if (!selection.valid) {
-      toast.error(getImageSelectionMessage(selection.code));
+      toast.error(getImageSelectionMessage(selection.code, selection));
       input.value = '';
       return;
     }

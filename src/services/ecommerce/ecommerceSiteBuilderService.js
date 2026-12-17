@@ -53,7 +53,16 @@ export const createEcommerceSiteBuilderService = ({
       if (!validation.valid) return Promise.resolve(failure({ code: validation.code }, 'No se pudo guardar el borrador del sitio.'));
       return call('ecommerce_admin_save_site_draft_v2', { p_expected_revision: expectedRevision, p_document: validation.document }, 'No se pudo guardar el borrador del sitio.');
     },
-    publishSiteDraft: () => call('ecommerce_admin_publish_site_v2', {}, 'No se pudo publicar el sitio.'),
+    publishSiteDraft: ({ expectedRevision } = {}) => {
+      if (!Number.isSafeInteger(Number(expectedRevision)) || Number(expectedRevision) < 0) {
+        return Promise.resolve(failure({ code: 'ECOMMERCE_SITE_DRAFT_CONFLICT' }, 'No se pudo publicar el sitio.'));
+      }
+      return call(
+        'ecommerce_admin_publish_site_expected_revision_v2',
+        { p_expected_revision: Number(expectedRevision) },
+        'No se pudo publicar el sitio.'
+      );
+    },
     listSiteVersions: ({ limit = 20, offset = 0 } = {}) => call(
       'ecommerce_admin_list_site_versions_v2',
       { p_limit: Math.min(50, Math.max(1, Math.floor(Number(limit) || 20))), p_offset: Math.max(0, Math.floor(Number(offset) || 0)) },

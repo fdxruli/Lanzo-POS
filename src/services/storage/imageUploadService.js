@@ -68,6 +68,8 @@ const FRIENDLY_UPLOAD_ERRORS = Object.freeze({
   STORAGE_UPLOAD_RATE_LIMITED: 'Demasiados intentos al subir imágenes. Espera unos minutos e intenta de nuevo.',
   INVALID_IMAGE_TYPE: getImageSelectionMessage('INVALID_IMAGE_TYPE'),
   IMAGE_PRIVACY_UNSUPPORTED: getImageSelectionMessage('IMAGE_PRIVACY_UNSUPPORTED'),
+  IMAGE_EMPTY: getImageSelectionMessage('IMAGE_EMPTY'),
+  IMAGE_SIZE_INVALID: getImageSelectionMessage('IMAGE_SIZE_INVALID'),
   IMAGE_PROCESSING_FAILED: 'No se pudo preparar una imagen sin metadatos. Usa JPG, PNG o WebP e inténtalo de nuevo.',
   IMAGE_TOO_LARGE: 'La imagen supera el tamaño permitido para este uso. Reduce su tamaño e intenta de nuevo.',
   INVALID_IMAGE_PATH: 'No se pudo preparar la ruta segura de la imagen.',
@@ -111,6 +113,22 @@ function validateClientSideImage(file, purpose, { enforcePurposeLimit = true } =
 }
 
 export { validateImageSelection };
+
+// A short-lived digest lets a deferred draft save prove that an upload result
+// belongs to the same actor session without retaining or exposing its token.
+export async function getImageUploadActorContextFingerprint() {
+  try {
+    const actorSessionToken = await getActorSessionToken();
+    if (!actorSessionToken || !globalThis.crypto?.subtle) return null;
+    const digest = await globalThis.crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(actorSessionToken)
+    );
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return null;
+  }
+}
 
 function buildUploadError(code, fallback) {
   const error = new Error(getFriendlyErrorMessage(code, fallback));

@@ -14,6 +14,7 @@ export default function EcommerceSiteRenderer({
   siteDocument,
   siteDocumentMode = 'default',
   portal,
+  previewBranding,
   products,
   categories,
   hours,
@@ -30,12 +31,17 @@ export default function EcommerceSiteRenderer({
     templateCode: portal?.templateCode, theme: portal?.theme,
     logoUrl: portal?.logoUrl, coverImageUrl: portal?.coverImageUrl
   });
+  const localPreviewBranding = mode === 'preview' ? previewBranding : null;
   const renderedPortal = {
     ...portal,
     templateCode: document.global.appearance.templateCode,
     theme: document.global.appearance.theme,
-    logoUrl: document.global.appearance.branding.logoUrl,
-    coverImageUrl: document.global.appearance.branding.coverImageUrl
+    logoUrl: Object.hasOwn(localPreviewBranding || {}, 'logoUrl')
+      ? localPreviewBranding.logoUrl
+      : document.global.appearance.branding.logoUrl,
+    coverImageUrl: Object.hasOwn(localPreviewBranding || {}, 'coverImageUrl')
+      ? localPreviewBranding.coverImageUrl
+      : document.global.appearance.branding.coverImageUrl
   };
 
   return (
@@ -62,6 +68,7 @@ export default function EcommerceSiteRenderer({
             slug={slug}
             storeId={storeId || portal?.id || ''}
             mode={mode}
+            allowLocalBlobImages={Boolean(localPreviewBranding)}
             catalogProps={catalogProps}
             chrome={catalogChrome}
           />

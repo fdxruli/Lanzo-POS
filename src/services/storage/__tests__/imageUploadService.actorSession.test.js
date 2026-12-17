@@ -31,7 +31,11 @@ vi.mock('../../Logger', () => ({
   default: { warn: mocks.warn }
 }));
 
-import { uploadImageFile, IMAGE_UPLOAD_PURPOSES } from '../imageUploadService';
+import {
+  getImageUploadActorContextFingerprint,
+  uploadImageFile,
+  IMAGE_UPLOAD_PURPOSES
+} from '../imageUploadService';
 
 class TestFile extends Blob {
   constructor(parts, name, options = {}) {
@@ -79,6 +83,19 @@ afterEach(() => {
 });
 
 describe('imageUploadService actor session authorization', () => {
+  it('returns only a cryptographic fingerprint of the current actor token', async () => {
+    vi.stubGlobal('crypto', {
+      subtle: {
+        digest: vi.fn(async (_algorithm, input) => {
+          expect(new TextDecoder().decode(input)).toBe('actor-session-token');
+          return new Uint8Array(32).fill(7).buffer;
+        })
+      }
+    });
+
+    await expect(getImageUploadActorContextFingerprint()).resolves.toBe('07'.repeat(32));
+  });
+
   it('never retries a rejected actor session without the actor credential', async () => {
     mocks.invoke.mockResolvedValueOnce({
       data: null,

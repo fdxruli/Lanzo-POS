@@ -25,8 +25,10 @@ describe('ecommerceSiteBuilderService', () => {
     const document = createDefaultEcommerceSiteDocument();
     await service.saveSiteDraft({ expectedRevision: 7, document });
     expect(rpc).toHaveBeenLastCalledWith('ecommerce_admin_save_site_draft_v2', { ...context, p_expected_revision: 7, p_document: document });
-    await service.publishSiteDraft();
-    expect(rpc).toHaveBeenLastCalledWith('ecommerce_admin_publish_site_v2', context);
+    await service.publishSiteDraft({ expectedRevision: 7 });
+    expect(rpc).toHaveBeenLastCalledWith('ecommerce_admin_publish_site_expected_revision_v2', {
+      ...context, p_expected_revision: 7
+    });
     await service.restoreSiteVersion('version-id');
     expect(rpc).toHaveBeenLastCalledWith('ecommerce_admin_restore_site_version_v2', { ...context, p_version_id: 'version-id' });
     await service.deleteSiteVersion('version-id');
@@ -34,5 +36,14 @@ describe('ecommerceSiteBuilderService', () => {
     await service.getSiteBuilderState();
     expect(rpc).toHaveBeenLastCalledWith('ecommerce_admin_get_site_builder_v2', context);
     expect(rpc).toHaveBeenCalledTimes(5);
+  });
+
+  it('requires a confirmed revision before publication and never falls back to the unguarded RPC', async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: { success: true }, error: null });
+    const service = createEcommerceSiteBuilderService({ rpc, getContext: vi.fn().mockResolvedValue(context) });
+    await expect(service.publishSiteDraft()).resolves.toMatchObject({
+      success: false, code: 'ECOMMERCE_SITE_DRAFT_CONFLICT'
+    });
+    expect(rpc).not.toHaveBeenCalled();
   });
 });

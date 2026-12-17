@@ -372,7 +372,7 @@ export function useProductFormV2({ activeRubro, capabilities, productToEdit, ini
     const selection = validateImageSelection(file);
     if (!selection.valid) {
       setIsProcessingImage(false);
-      toast.error(getImageSelectionMessage(selection.code));
+      toast.error(getImageSelectionMessage(selection.code, selection));
       return false;
     }
     setIsProcessingImage(true);

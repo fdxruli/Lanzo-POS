@@ -68,7 +68,7 @@ const MXN_CURRENCY_FORMATTER = new Intl.NumberFormat('es-MX', {
 
 const formatCurrency = (value) => MXN_CURRENCY_FORMATTER.format(Number(value) || 0);
 
-function PublicStoreHeader({ portal, hours, availability }) {
+function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages = false }) {
   const [coverState, setCoverState] = useState({ src: '', orientation: 'landscape' });
   const availabilityLabel = getAvailabilityLabel(availability);
   const availabilityDetail = availability?.legacy
@@ -100,6 +100,7 @@ function PublicStoreHeader({ portal, hours, availability }) {
       >
         <PublicSafeImage
           src={coverSource}
+          allowLocalBlobUrl={allowLocalBlobImages}
           alt={`Portada de ${portal.name}`}
           fallbackLabel={`Portada de ${portal.name}`}
           className={`public-store-header__cover${coverOrientation === 'portrait' ? ' public-store-header__cover--portrait' : ''}`}
@@ -114,6 +115,7 @@ function PublicStoreHeader({ portal, hours, availability }) {
         <div className="public-store-header__identity-row">
           <PublicSafeImage
             src={portal.logoUrl}
+            allowLocalBlobUrl={allowLocalBlobImages}
             alt={`Logo de ${portal.name}`}
             fallbackLabel={`Logo de ${portal.name}`}
             className="public-store-header__logo"
