@@ -2485,7 +2485,7 @@ body.public-store-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: 1rem;
+  gap: .75rem;
 }
 .ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog__tools {
   margin: 0;
@@ -2497,7 +2497,7 @@ body.public-store-body {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: .35rem;
-  margin-bottom: .55rem;
+  margin-bottom: .2rem;
   color: var(--store-text-strong, var(--ui-text-strong));
   font-size: 1rem;
   font-weight: 750;
@@ -2541,9 +2541,13 @@ body.public-store-body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: .4rem;
-  width: 7rem;
-  min-height: 4.6rem;
+  gap: .2rem;
+  width: auto;
+  min-width: 4.25rem;
+  max-width: 8rem;
+  min-height: 2.75rem;
+  padding: .35rem .55rem;
+  font-size: .75rem;
   border-radius: var(--store-radius-button, .75rem);
   overflow-wrap: anywhere;
   white-space: normal;
@@ -2553,43 +2557,15 @@ body.public-store-body {
   color: var(--store-text-strong, var(--ui-text-strong));
   border-color: var(--store-primary, var(--ui-color-primary));
 }
+.ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog__category-chips button svg {
+  width: 1rem;
+  height: 1rem;
+  flex: 0 0 auto;
+}
 @container ecommerce-site (min-width: 60rem) {
-  .ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog--with-categories {
-    grid-template-columns: minmax(11rem, 15rem) minmax(0, 1fr);
-    column-gap: clamp(1rem, 2cqi, 1.75rem);
-  }
-  .public-catalog--with-categories .public-catalog__navigation {
-    grid-column: 1;
-    grid-row: 1 / span 2;
-    border-inline-end: 1px solid var(--store-border, var(--ui-border-color));
-    padding-inline-end: 1rem;
-  }
-  .public-catalog--with-categories .public-catalog__tools,
-  .public-catalog--with-categories .public-catalog__results { grid-column: 2; }
-  .public-catalog--with-categories .public-catalog__results { grid-row: 1; }
-  .public-catalog--with-categories.public-catalog--with-search .public-catalog__results { grid-row: 2; }
-  .public-catalog--with-categories .public-catalog__tools { grid-row: 1; }
-  .public-catalog__all-categories { display: none; }
-  .ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog__category-chips {
-    flex-direction: column;
-    max-height: 28rem;
-    overflow-y: auto;
-    overflow-x: hidden;
-  }
   .ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog__category-chips button {
-    flex-direction: row;
-    justify-content: flex-start;
-    width: 100%;
-    min-height: 2.75rem;
-    text-align: start;
-    border-color: transparent;
-    background: transparent;
-  }
-  .public-catalog__category-chips button svg { flex: 0 0 auto; }
-  .ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog--with-categories.public-catalog--view-grid .public-catalog__grid {
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
-  }
-  .ecommerce-site-surface .ecommerce-site-renderer [data-site-section="catalog"] .public-catalog--with-categories.public-catalog--view-list .public-catalog__grid {
-    grid-template-columns: minmax(0, 1fr);
+    max-width: 11rem;
+    padding-inline: .85rem;
+    font-size: .8rem;
   }
 }
