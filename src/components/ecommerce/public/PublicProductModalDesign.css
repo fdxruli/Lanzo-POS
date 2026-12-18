@@ -40,3 +40,10 @@
 @media (prefers-reduced-motion: reduce) {
   .public-product-detail, .public-product-config { animation: none; }
 }
+
+/* Dialog headings must use the same foreground as the product price. */
+.public-product-detail .public-product-detail__header h2,
+.public-product-config .public-product-config__header h2 {
+  color: var(--store-text-strong, var(--public-text, #172033));
+  opacity: 1;
+}
