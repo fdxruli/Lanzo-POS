@@ -122,6 +122,7 @@ function PublicCheckoutDialog({
   onRefreshCart,
   onContinue,
   acceptingOrders = true,
+  acceptTotalOnConfirm = false,
 }) {
   const closeButtonRef = useRef(null);
   const submitPromiseRef = useRef(null);
@@ -207,7 +208,7 @@ function PublicCheckoutDialog({
         return {
           ...current,
           fulfillmentMethod: value,
-          deliveryAddress: createEmptyEcommerceDeliveryAddress()
+          deliveryAddress: current.deliveryAddress
         };
       }
       return { ...current, [field]: value };
@@ -244,7 +245,7 @@ function PublicCheckoutDialog({
     const validation = validateCheckout(form, portal, cart, requestUncertain, acceptedItems);
     setFieldErrors(validation.errors);
     if (Object.keys(validation.errors).length > 0) return;
-    const acceptOnSubmit = pickupOnly && !requestUncertain && !hasAcceptedCurrentTotal;
+    const acceptOnSubmit = directAcceptance && !requestUncertain && !hasAcceptedCurrentTotal;
     if (acceptOnSubmit && (hasCheckoutPriceChanged || !hasValidCurrentPricing
       || !cart?.isReconciled || acceptingOrders !== true || !Array.isArray(observedItems))) return;
     const submitPromise = Promise.resolve(acceptOnSubmit
@@ -271,9 +272,11 @@ function PublicCheckoutDialog({
   const acceptedItemsMissing = requestUncertain && !Array.isArray(acceptedItems);
   const requiresOrderCheck = requestUncertain && error?.action === 'check_orders';
   const pickupOnly = pickupEnabled && !deliveryEnabled && !isConfirmed;
+  const redesigned = !isConfirmed && (pickupEnabled || deliveryEnabled);
+  const directAcceptance = pickupOnly || (redesigned && acceptTotalOnConfirm);
 
   return (
-    <div className={`public-checkout-modal${pickupOnly ? " public-checkout-modal--pickup" : ""}`}>
+    <div className={`public-checkout-modal${redesigned ? " public-checkout-modal--redesigned" : ""}${pickupOnly ? " public-checkout-modal--pickup" : ""}`}>
       <button
         type="button"
         className="public-checkout-modal__backdrop"
@@ -289,11 +292,11 @@ function PublicCheckoutDialog({
       >
         <header className="public-checkout-dialog__header">
           <div>
-            <p className="public-store-section-kicker" hidden={pickupOnly}>
+            <p className="public-store-section-kicker" hidden={redesigned}>
               {isConfirmed ? 'Confirmación' : 'Datos del pedido'}
             </p>
             {!isConfirmed ? <h2 id="public-checkout-title">Finalizar pedido</h2> : null}
-            {pickupOnly ? <p className="public-checkout-pickup-lead">Completa tus datos para realizar el pedido.</p> : null}
+            {redesigned ? <p className="public-checkout-pickup-lead">Completa tus datos para realizar el pedido.</p> : null}
           </div>
           <button
             ref={closeButtonRef}
@@ -318,142 +321,10 @@ function PublicCheckoutDialog({
             />
           ) : (
             <form className="public-checkout-form" onSubmit={submit} noValidate>
-              <div className="public-checkout-summary-group">
-              {pickupOnly ? <h3 className="public-checkout-pickup-summary-title">Resumen del pedido</h3> : null}
-              <div className="public-checkout-summary">
-                <span>{cart?.totalUnits || 0} unidades{pickupOnly ? <small>Total del pedido</small> : null}</span>
-                <strong>{hasValidCurrentPricing
-                  ? formatCurrency(currentTotal, cart?.currency)
-                  : 'Precio no disponible'}</strong>
-              </div>
-
-              {!hasValidCurrentPricing ? (
-                <p className="public-checkout-field-error" role="alert">
-                  No se pudo validar el precio de uno o más productos. Actualiza el catálogo antes de aceptar el total.
-                </p>
-              ) : null}
-
-              {hasCheckoutPriceChanged ? (
-                <section className="public-checkout-price-change" aria-live="polite">
-                  <strong>El precio de tu pedido cambió</strong>
-                  <dl>
-                    <div><dt>Antes</dt><dd>{previousTotal === null
-                      ? 'No disponible'
-                      : formatCurrency(previousTotal, checkoutCurrency)}</dd></div>
-                    <div><dt>Ahora</dt><dd>{currentTotal === null
-                      ? 'No disponible'
-                      : formatCurrency(currentTotal, checkoutCurrency)}</dd></div>
-                    <div><dt>Diferencia</dt><dd>{deltaTotal === null
-                      ? 'No disponible'
-                      : `${Number(deltaTotal) > 0 ? '+' : ''}${formatCurrency(deltaTotal, checkoutCurrency)}`}</dd></div>
-                  </dl>
-                  {requestUncertain ? (
-                    <p>El envío anterior pudo haberse registrado. Reintenta con la aceptación guardada para conocer su resultado.</p>
-                  ) : (
-                    <p>Revisa el carrito. El total nuevo solo se usará cuando lo aceptes.</p>
-                  )}
-                  <div className="public-checkout-price-change__actions">
-                    <button type="button" onClick={onReviewCart} disabled={isSubmitting}>
-                      Revisar carrito
-                    </button>
-                    {!requestUncertain ? (
-                      <button
-                        type="button"
-                        className="ui-button ui-button--primary"
-                        onClick={onAcceptCurrentTotal}
-                        disabled={isSubmitting || !hasValidCurrentPricing
-                          || !cart?.isReconciled || cart?.items?.length === 0}
-                      >
-                        Aceptar nuevo total y continuar
-                      </button>
-                    ) : null}
-                  </div>
-                </section>
-              ) : null}
-
-              {!pickupOnly && !hasCheckoutPriceChanged && !requestUncertain && hasValidCurrentPricing ? (
-                <label className="public-checkout-price-acceptance">
-                  <input
-                    type="checkbox"
-                    checked={hasAcceptedCurrentTotal}
-                    onChange={(event) => (
-                      event.target.checked
-                        ? onAcceptCurrentTotal?.()
-                        : onClearPriceAcceptance?.()
-                    )}
-                    disabled={isSubmitting || !cart?.isReconciled}
-                  />
-                  <span>Acepto el total de <strong>{formatCurrency(currentTotal, checkoutCurrency)}</strong>.</span>
-                </label>
-              ) : null}
-
-              {acceptedItemsMissing ? (
-                <p className="public-checkout-field-error" role="alert">
-                  Este envío pendiente no conservó su aceptación de precios. Revisa si el negocio recibió el pedido antes de iniciar otro.
-                </p>
-              ) : null}
-
-              {requiresOrderCheck ? (
-                <p className="public-checkout-field-error" role="alert">
-                  Esta clave ya está asociada a un pedido o a un envío en curso. Confirma con el negocio si lo recibió antes de intentar otro.
-                </p>
-              ) : null}
-
-              {error ? (
-                <div className="public-checkout-error" role="alert">
-                  <AlertCircle aria-hidden="true" size={20} />
-                  <div>
-                    <strong>No se pudo confirmar el pedido</strong>
-                    <p>{error.message}</p>
-                    {showRefresh ? (
-                      <button type="button" onClick={onRefreshCart}>
-                        Actualizar carrito
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
-
-              </div>
               <div className="public-checkout-fields-group">
               {pickupOnly ? <div className="public-checkout-pickup-intro"><PackageCheck aria-hidden="true" size={24} /><span><strong>Recoger en tienda</strong><small>Recoge tu pedido en el negocio.</small></span></div> : null}
-              {pickupOnly ? <h3 className="public-checkout-pickup-fields-title">Tus datos</h3> : null}
-              <label className="public-checkout-field">
-                <span>Nombre *</span>
-                <input
-                  type="text"
-                  name="name"
-                  autoComplete="name"
-                  placeholder={pickupOnly ? "Escribe tu nombre" : undefined}
-                  maxLength={120}
-                  value={form.name}
-                  onChange={(event) => updateField('name', event.target.value)}
-                  aria-invalid={Boolean(fieldErrors.name)}
-                  aria-describedby={fieldErrors.name ? 'public-checkout-name-error' : undefined}
-                  disabled={isSubmitting}
-                />
-                {fieldErrors.name ? <small id="public-checkout-name-error">{fieldErrors.name}</small> : null}
-              </label>
-
-              <label className="public-checkout-field">
-                <span>Teléfono *</span>
-                <input
-                  type="tel"
-                  name="phone"
-                  autoComplete="tel"
-                  placeholder={pickupOnly ? "Número de teléfono" : undefined}
-                  inputMode="tel"
-                  maxLength={40}
-                  value={form.phone}
-                  onChange={(event) => updateField('phone', event.target.value)}
-                  aria-invalid={Boolean(fieldErrors.phone)}
-                  aria-describedby={fieldErrors.phone ? 'public-checkout-phone-error' : undefined}
-                  disabled={isSubmitting}
-                />
-                {fieldErrors.phone ? <small id="public-checkout-phone-error">{fieldErrors.phone}</small> : null}
-              </label>
-
-              <fieldset className={`public-checkout-methods${pickupOnly ? " public-checkout-methods--single" : ""}`} disabled={isSubmitting}>
+              {deliveryEnabled && !pickupEnabled ? <div className="public-checkout-pickup-intro"><Truck aria-hidden="true" size={24} /><span><strong>Enviar a domicilio</strong><small>El negocio coordinará la entrega.</small></span></div> : null}
+              <fieldset className={`public-checkout-methods${availableMethods.length === 1 ? " public-checkout-methods--single" : " public-checkout-methods--multiple"}`} disabled={isSubmitting}>
                 <legend>Modalidad *</legend>
                 {availableMethods.includes('pickup') ? (
                   <label>
@@ -489,6 +360,43 @@ function PublicCheckoutDialog({
                 ) : null}
                 {fieldErrors.fulfillmentMethod ? <small>{fieldErrors.fulfillmentMethod}</small> : null}
               </fieldset>
+              {redesigned ? <h3 className="public-checkout-pickup-fields-title">Tus datos</h3> : null}
+              <label className="public-checkout-field">
+                <span>Nombre *</span>
+                <input
+                  type="text"
+                  name="name"
+                  autoComplete="name"
+                  placeholder={redesigned ? "Escribe tu nombre" : undefined}
+                  maxLength={120}
+                  value={form.name}
+                  onChange={(event) => updateField('name', event.target.value)}
+                  aria-invalid={Boolean(fieldErrors.name)}
+                  aria-describedby={fieldErrors.name ? 'public-checkout-name-error' : undefined}
+                  disabled={isSubmitting}
+                />
+                {fieldErrors.name ? <small id="public-checkout-name-error">{fieldErrors.name}</small> : null}
+              </label>
+
+              <label className="public-checkout-field">
+                <span>Teléfono *</span>
+                <input
+                  type="tel"
+                  name="phone"
+                  autoComplete="tel"
+                  placeholder={redesigned ? "Número de teléfono" : undefined}
+                  inputMode="tel"
+                  maxLength={40}
+                  value={form.phone}
+                  onChange={(event) => updateField('phone', event.target.value)}
+                  aria-invalid={Boolean(fieldErrors.phone)}
+                  aria-describedby={fieldErrors.phone ? 'public-checkout-phone-error' : undefined}
+                  disabled={isSubmitting}
+                />
+                {fieldErrors.phone ? <small id="public-checkout-phone-error">{fieldErrors.phone}</small> : null}
+              </label>
+
+
 
               {form.fulfillmentMethod === 'delivery' ? (
                 <fieldset className="public-checkout-address-fields" disabled={isSubmitting}>
@@ -614,11 +522,11 @@ function PublicCheckoutDialog({
               ) : null}
 
               <label className="public-checkout-field">
-                <span>Notas {pickupOnly ? <small className="public-checkout-optional" aria-hidden="true">Opcional</small> : null}</span>
+                <span>Notas {redesigned ? <small className="public-checkout-optional" aria-hidden="true">Opcional</small> : null}</span>
                 <textarea
-                  aria-label={pickupOnly ? "Notas" : undefined}
+                  aria-label={redesigned ? "Notas" : undefined}
                   name="notes"
-                  placeholder={pickupOnly ? "¿Algo que deba saber el negocio?" : undefined}
+                  placeholder={redesigned ? "¿Algo que deba saber el negocio?" : undefined}
                   maxLength={1000}
                   rows={3}
                   value={form.notes}
@@ -636,7 +544,103 @@ function PublicCheckoutDialog({
               </p>
 
               </div>
-              {pickupOnly && !requestUncertain && !hasCheckoutPriceChanged && hasValidCurrentPricing ? (
+              <div className="public-checkout-summary-group">
+              {redesigned ? <h3 className="public-checkout-pickup-summary-title">Resumen del pedido</h3> : null}
+              <div className="public-checkout-summary">
+                <span>{cart?.totalUnits || 0} unidades{redesigned ? <small>Total del pedido</small> : null}</span>
+                <strong>{hasValidCurrentPricing
+                  ? formatCurrency(currentTotal, cart?.currency)
+                  : 'Precio no disponible'}</strong>
+              </div>
+
+              {!hasValidCurrentPricing ? (
+                <p className="public-checkout-field-error" role="alert">
+                  No se pudo validar el precio de uno o más productos. Actualiza el catálogo antes de aceptar el total.
+                </p>
+              ) : null}
+
+              {hasCheckoutPriceChanged ? (
+                <section className="public-checkout-price-change" aria-live="polite">
+                  <strong>El precio de tu pedido cambió</strong>
+                  <dl>
+                    <div><dt>Antes</dt><dd>{previousTotal === null
+                      ? 'No disponible'
+                      : formatCurrency(previousTotal, checkoutCurrency)}</dd></div>
+                    <div><dt>Ahora</dt><dd>{currentTotal === null
+                      ? 'No disponible'
+                      : formatCurrency(currentTotal, checkoutCurrency)}</dd></div>
+                    <div><dt>Diferencia</dt><dd>{deltaTotal === null
+                      ? 'No disponible'
+                      : `${Number(deltaTotal) > 0 ? '+' : ''}${formatCurrency(deltaTotal, checkoutCurrency)}`}</dd></div>
+                  </dl>
+                  {requestUncertain ? (
+                    <p>El envío anterior pudo haberse registrado. Reintenta con la aceptación guardada para conocer su resultado.</p>
+                  ) : (
+                    <p>Revisa el carrito. El total nuevo solo se usará cuando lo aceptes.</p>
+                  )}
+                  <div className="public-checkout-price-change__actions">
+                    <button type="button" onClick={onReviewCart} disabled={isSubmitting}>
+                      Revisar carrito
+                    </button>
+                    {!requestUncertain ? (
+                      <button
+                        type="button"
+                        className="ui-button ui-button--primary"
+                        onClick={onAcceptCurrentTotal}
+                        disabled={isSubmitting || !hasValidCurrentPricing
+                          || !cart?.isReconciled || cart?.items?.length === 0}
+                      >
+                        Aceptar nuevo total y continuar
+                      </button>
+                    ) : null}
+                  </div>
+                </section>
+              ) : null}
+
+              {!directAcceptance && !hasCheckoutPriceChanged && !requestUncertain && hasValidCurrentPricing ? (
+                <label className="public-checkout-price-acceptance">
+                  <input
+                    type="checkbox"
+                    checked={hasAcceptedCurrentTotal}
+                    onChange={(event) => (
+                      event.target.checked
+                        ? onAcceptCurrentTotal?.()
+                        : onClearPriceAcceptance?.()
+                    )}
+                    disabled={isSubmitting || !cart?.isReconciled}
+                  />
+                  <span>Acepto el total de <strong>{formatCurrency(currentTotal, checkoutCurrency)}</strong>.</span>
+                </label>
+              ) : null}
+
+              {acceptedItemsMissing ? (
+                <p className="public-checkout-field-error" role="alert">
+                  Este envío pendiente no conservó su aceptación de precios. Revisa si el negocio recibió el pedido antes de iniciar otro.
+                </p>
+              ) : null}
+
+              {requiresOrderCheck ? (
+                <p className="public-checkout-field-error" role="alert">
+                  Esta clave ya está asociada a un pedido o a un envío en curso. Confirma con el negocio si lo recibió antes de intentar otro.
+                </p>
+              ) : null}
+
+              {error ? (
+                <div className="public-checkout-error" role="alert">
+                  <AlertCircle aria-hidden="true" size={20} />
+                  <div>
+                    <strong>No se pudo confirmar el pedido</strong>
+                    <p>{error.message}</p>
+                    {showRefresh ? (
+                      <button type="button" onClick={onRefreshCart}>
+                        Actualizar carrito
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {directAcceptance && !requestUncertain && !hasCheckoutPriceChanged && hasValidCurrentPricing ? (
                 <p className="public-checkout-privacy public-checkout-pickup-consent">Al confirmar, aceptas el total indicado.</p>
               ) : null}
               <button
@@ -645,7 +649,7 @@ function PublicCheckoutDialog({
                 disabled={isSubmitting || (!requestUncertain && acceptingOrders !== true)
                   || acceptedItemsMissing
                   || requiresOrderCheck
-                  || (!hasAcceptedCurrentTotal && !requestUncertain && (!pickupOnly || hasCheckoutPriceChanged
+                  || (!hasAcceptedCurrentTotal && !requestUncertain && (!directAcceptance || hasCheckoutPriceChanged
                     || !hasValidCurrentPricing || !cart?.isReconciled || !Array.isArray(observedItems)))}
               >
                 {isSubmitting ? (
@@ -659,6 +663,7 @@ function PublicCheckoutDialog({
                     : requestUncertain ? 'Reintentar envío seguro' : 'Confirmar pedido'
                 )}
               </button>
+              </div>
             </form>
           )}
         </div>
