@@ -1756,15 +1756,15 @@ begin
         loyalty_wallet_sales_total = coalesce(loyalty_wallet_sales_total, 0) + v_wallet_component,
         expected_cash_total = coalesce(expected_cash_total, 0) + v_cash_component,$replacement$);
 
-  v_anchor := $anchor$      'payment_sum', v_payment_sum,
-      'cash_received', v_cash_received,$anchor$;
+  v_anchor := $anchor$        'payment_sum', v_payment_sum,
+        'cash_received', v_cash_received,$anchor$;
   if cardinality(string_to_array(v_definition, v_anchor)) is distinct from 2 then
     raise exception 'LOY_FOUNDATION_CASHIER_WRITER_AUDIT_SUMMARY_CHANGED';
   end if;
-  v_definition := replace(v_definition, v_anchor, $replacement$      'payment_sum', v_payment_sum,
-      'loyalty_wallet_component', v_wallet_component,
-      'external_money_component', v_cash_component + v_non_cash_component,
-      'cash_received', v_cash_received,$replacement$);
+  v_definition := replace(v_definition, v_anchor, $replacement$        'payment_sum', v_payment_sum,
+        'loyalty_wallet_component', v_wallet_component,
+        'external_money_component', v_cash_component + v_non_cash_component,
+        'cash_received', v_cash_received,$replacement$);
   perform set_config('lock_timeout', '5s', true);
   execute v_definition;
 end;

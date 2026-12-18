@@ -69,6 +69,7 @@ test('FIN01 evolution is pinned to inspected live definitions and leaves old con
 test('sale economics remain separate from cash and excluded authorities', async () => {
   assert.match(normalizedMigration, /loyalty_wallet_sales_total = coalesce\(loyalty_wallet_sales_total, 0\) \+ v_wallet_component/u);
   assert.match(normalizedMigration, /external_money_component', v_cash_component \+ v_non_cash_component/u);
+  assert.match(normalizedMigration, /v_anchor := \$anchor\$        'payment_sum', v_payment_sum,\n        'cash_received', v_cash_received,\$anchor\$/u);
   assert.match(normalizedMigration, /if v_wallet_sum > 0[\s\S]*LOYALTY_PAYMENT_NOT_AUTHORIZED/u);
   assert.match(normalizedMigration, /when d\.requires_prescription is distinct from false/u);
   assert.match(normalizedMigration, /movement_type = 'sale_out'/u);
