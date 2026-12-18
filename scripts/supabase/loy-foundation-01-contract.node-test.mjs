@@ -47,6 +47,7 @@ test('FIN01 evolution is pinned to inspected live definitions and leaves old con
     '2a82b211dcc758b892a48b6a0627ecaa',
     '4fbafa5c44faa5544e316abe3362e23d',
     'ac04a6da6ce3cca64eedb5fa8522a190',
+    '2214cc204c85294d8e256d2560fdb456',
     'd13e2d848e7deb2fad1050867c5395a6',
     'e758a784bce48c81e6d6d6dc3020b60f'
   ];

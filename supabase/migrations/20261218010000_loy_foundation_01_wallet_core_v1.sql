@@ -1599,7 +1599,12 @@ declare
   v_definition text := pg_get_functiondef(v_target);
   v_anchor text;
 begin
-  if md5(replace(v_definition, chr(13), '')) <> 'ac04a6da6ce3cca64eedb5fa8522a190' then
+  -- Production and the disposable PR338 fixture reach the same inspected
+  -- authorization structure through different, verified migration histories.
+  if md5(replace(v_definition, chr(13), '')) not in (
+    'ac04a6da6ce3cca64eedb5fa8522a190',
+    '2214cc204c85294d8e256d2560fdb456'
+  ) then
     raise exception 'LOY_FOUNDATION_SALE_AUTHORIZER_DEFINITION_CHANGED';
   end if;
   v_anchor := '  v_non_cash_sum numeric := 0;' || chr(10);

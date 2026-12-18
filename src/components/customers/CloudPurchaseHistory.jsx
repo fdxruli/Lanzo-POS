@@ -4,7 +4,7 @@ import { actorRuntimeController } from '../../services/auth/actorRuntimeControll
 import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnapshot';
 import { canReadSalesReports, getSalesFinalHistoryScope } from '../../services/auth/salesPermissionPolicy';
 import { customerCreditRepository } from '../../services/customerCredit/customerCreditRepository';
-import { salesCloudRepository } from '../../services/salesCloud/salesCloudRepository';
+import { getLoyaltyCustomerSummary } from '../../services/salesCloud/loyaltyWalletRepository';
 import { reportsRepository } from '../../services/reports/reportsRepository';
 import { getSaleDisplayReference, getSaleIdentityReferences } from '../../services/sales/saleReference';
 import { formatMoneyValue, isCreditPaymentMethod, normalizeMoney } from '../../services/customerMessaging';
@@ -154,7 +154,7 @@ function CloudHistory({ show, onClose, customer, actor, context, titleId }) {
     let active = true;
     let handle;
     try { handle = actorRuntimeController.capture(); } catch { return undefined; }
-    salesCloudRepository.getLoyaltyCustomerSummary({
+    getLoyaltyCustomerSummary({
       licenseKey: getLicenseKeyFromDetails(licenseDetails),
       customerId: customer.id,
       actorHandle: handle
