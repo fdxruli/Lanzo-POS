@@ -68,7 +68,7 @@ function PublicProductDetailModal({
 
   useEffect(() => {
     lockPublicDocumentScroll('public-product-detail');
-    closeButtonRef.current?.focus();
+    closeButtonRef.current?.focus({ preventScroll: true });
 
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
@@ -96,7 +96,7 @@ function PublicProductDetailModal({
     return () => {
       unlockPublicDocumentScroll('public-product-detail');
       window.removeEventListener('keydown', handleKeyDown);
-      if (returnFocusElement?.isConnected) returnFocusElement.focus();
+      if (returnFocusElement?.isConnected) returnFocusElement.focus({ preventScroll: true });
     };
   }, [returnFocusElement]);
 

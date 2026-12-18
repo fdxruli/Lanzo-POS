@@ -10,6 +10,13 @@ export default function usePublicOverlayHistory({ active, onBack, blocked = fals
   const navigationType = useNavigationType();
   const owned = useRef(null);
   const closing = useRef(false);
+  const restoration = useRef(null);
+  const finishRestoration = () => {
+    if (restoration.current === null) return;
+    window.history.scrollRestoration = restoration.current;
+    restoration.current = null;
+  };
+  useEffect(() => () => finishRestoration(), []);
   const callback = useRef(onBack);
   callback.current = onBack;
   useEffect(() => {
@@ -17,7 +24,10 @@ export default function usePublicOverlayHistory({ active, onBack, blocked = fals
     const marker = location.state?.[KEY];
     const path = location.pathname + location.search + location.hash;
     if (closing.current) {
-      if (!marker) closing.current = false;
+      if (!marker) {
+        closing.current = false;
+        finishRestoration();
+      }
       return;
     }
     if (owned.current && marker !== owned.current && navigationType === 'POP') {
@@ -26,10 +36,17 @@ export default function usePublicOverlayHistory({ active, onBack, blocked = fals
         const next = crypto.randomUUID();
         owned.current = next;
         navigate(path, { state: { ...location.state, [KEY]: next }, preventScrollReset: true });
-      } else if (active) callback.current?.();
+      } else {
+        if (active) callback.current?.();
+        finishRestoration();
+      }
       return;
     }
     if (active && !owned.current) {
+      if ('scrollRestoration' in window.history && restoration.current === null) {
+        restoration.current = window.history.scrollRestoration;
+        window.history.scrollRestoration = 'manual';
+      }
       if (marker) {
         owned.current = marker;
         return;

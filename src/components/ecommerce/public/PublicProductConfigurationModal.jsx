@@ -114,7 +114,7 @@ function PublicProductConfigurationModal({
   useEffect(() => {
     if (!isOpen) return undefined;
     lockPublicDocumentScroll('public-product-configuration');
-    closeButtonRef.current?.focus();
+    closeButtonRef.current?.focus({ preventScroll: true });
 
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
@@ -142,7 +142,7 @@ function PublicProductConfigurationModal({
     return () => {
       unlockPublicDocumentScroll('public-product-configuration');
       window.removeEventListener('keydown', handleKeyDown);
-      if (returnFocusElement?.isConnected) returnFocusElement.focus();
+      if (returnFocusElement?.isConnected) returnFocusElement.focus({ preventScroll: true });
     };
   }, [isOpen, returnFocusElement]);
 
