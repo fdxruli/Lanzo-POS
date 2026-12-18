@@ -29,13 +29,9 @@ const renderCard = (props = {}) => render(
 describe('PublicProductCard', () => {
   afterEach(cleanup);
 
-  it('shares from the public surface in the Store voice', () => {
-    renderCard({ product: { ...product, sharingAvailable: true, shareCode: 'Ab12Cd34Ef56Gh', shareRevision: '0123456789abcdef01234567' }, slug: 'tienda', canShareProducts: true });
-    const link = document.querySelector('.product-share-menu a[href^="https://wa.me/"]');
-    expect(link).not.toBeNull();
-    const message = new URL(link.href).searchParams.get('text');
-    expect(message).toContain('Mira este producto');
-    expect(message).not.toContain('nuestra tienda en línea');
+  it('does not render sharing controls on the card', () => {
+    renderCard({ product: { ...product, sharingAvailable: true }, canShareProducts: true });
+    expect(document.querySelector('.product-share-menu')).toBeNull();
   });
 
   it('renders a simple product without a router and reports its primary action', () => {
@@ -48,8 +44,8 @@ describe('PublicProductCard', () => {
       'public-product-card__image',
       'public-safe-image--fallback'
     );
-    expect(screen.getByText('General')).toBeInTheDocument();
-    expect(screen.getByText('Descripción del producto')).toBeInTheDocument();
+    expect(screen.queryByText('General')).not.toBeInTheDocument();
+    expect(screen.queryByText('Descripción del producto')).not.toBeInTheDocument();
     expect(screen.getByText('$125.00')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Agregar Producto sencillo' }));
     expect(onPrimaryAction).toHaveBeenCalledWith(product, expect.any(Object));
@@ -63,25 +59,28 @@ describe('PublicProductCard', () => {
   it('renders configurable product pricing and wholesale tiers', () => {
     const configurableProduct = {
       ...product,
+      configuration: { hasVariants: true, hasOptionGroups: true },
       wholesaleEnabled: true,
       wholesaleTiers: [{ sourceTierRef: 'tier-1', minQuantity: 6, unitPrice: 110 }]
     };
     renderCard({ product: configurableProduct, isConfigurable: true, stockLabel: 'Disponible' });
 
     expect(screen.getByText('Desde $125.00')).toBeInTheDocument();
-    expect(screen.getByText('Compra 6 o más: $110.00 c/u')).toBeInTheDocument();
+    expect(screen.getByText('Mayoreo')).toBeInTheDocument();
+    expect(screen.getByText('Variantes')).toBeInTheDocument();
+    expect(screen.getByText('Opciones')).toBeInTheDocument();
     expect(screen.getByText('Disponible')).toHaveClass('public-product-card__stock');
     expect(screen.getByRole('button', { name: 'Seleccionar opciones Producto sencillo' })).toBeEnabled();
   });
 
-  it('keeps unusually long product names and descriptions in the accessible card content', () => {
+  it('keeps full accessible names while omitting descriptions', () => {
     const longName = `Producto ${'extraordinario'.repeat(8)}`;
     const longDescription = 'Descripción completa del producto. '.repeat(18).trim();
     renderCard({ product: { ...product, name: longName, description: longDescription } });
 
     expect(screen.getByRole('heading', { name: longName })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: `Ver detalle de ${longName}` })).toBeInTheDocument();
-    expect(screen.getByText(longDescription)).toBeInTheDocument();
+    expect(screen.queryByText(longDescription)).not.toBeInTheDocument();
   });
 
   it('opens the product detail from the keyboard-focusable name', async () => {
