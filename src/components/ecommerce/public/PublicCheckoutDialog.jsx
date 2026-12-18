@@ -247,8 +247,9 @@ function PublicCheckoutDialog({
     const acceptOnSubmit = pickupOnly && !requestUncertain && !hasAcceptedCurrentTotal;
     if (acceptOnSubmit && (hasCheckoutPriceChanged || !hasValidCurrentPricing
       || !cart?.isReconciled || acceptingOrders !== true || !Array.isArray(observedItems))) return;
-    const submitPromise = Promise.resolve(onSubmit(validation.normalized,
-      acceptOnSubmit ? currentAcceptedItems : undefined));
+    const submitPromise = Promise.resolve(acceptOnSubmit
+      ? onSubmit(validation.normalized, currentAcceptedItems)
+      : onSubmit(validation.normalized));
     submitPromiseRef.current = submitPromise;
     try {
       await submitPromise;
@@ -613,8 +614,9 @@ function PublicCheckoutDialog({
               ) : null}
 
               <label className="public-checkout-field">
-                <span>Notas {pickupOnly ? <small className="public-checkout-optional">Opcional</small> : null}</span>
+                <span>Notas {pickupOnly ? <small className="public-checkout-optional" aria-hidden="true">Opcional</small> : null}</span>
                 <textarea
+                  aria-label={pickupOnly ? "Notas" : undefined}
                   name="notes"
                   placeholder={pickupOnly ? "¿Algo que deba saber el negocio?" : undefined}
                   maxLength={1000}
