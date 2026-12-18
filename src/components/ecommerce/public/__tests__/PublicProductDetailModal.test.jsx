@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
+import { buildProductPromotionalMessage } from '../../../../config/publicProductShare';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PublicProductDetailModal from '../PublicProductDetailModal';
 
@@ -39,9 +40,10 @@ describe('PublicProductDetailModal', () => {
 
   it('shares from the public surface in the Store voice', () => {
     renderDetail({ product: { ...product, shareCode: 'Ab12Cd34Ef56Gh', shareRevision: '0123456789abcdef01234567' }, slug: 'tienda', canShareProducts: true });
-    const link = document.querySelector('.product-share-menu a[href^="https://wa.me/"]');
-    expect(link).not.toBeNull();
-    const message = new URL(link.href).searchParams.get('text');
+    const button = screen.getByRole('button', { name: /^Compartir / });
+    expect(button).toBeInTheDocument();
+    expect(document.querySelector('.product-share-menu')).toBeNull();
+    const message = buildProductPromotionalMessage(product, 'https://example.com/producto', { context: 'store' });
     expect(message).toContain('Mira este producto');
     expect(message).not.toContain('nuestra tienda en línea');
   });

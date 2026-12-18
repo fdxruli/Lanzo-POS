@@ -148,6 +148,7 @@ function PublicCatalog({
   storeName = '',
   selectedProductId = '',
   onCloseSharedProduct,
+  onProductOverlayChange,
   interactive = true,
   showSearch = true,
   showCategories = true,
@@ -196,6 +197,12 @@ function PublicCatalog({
   const detailProduct = hasSharedProductSelection
     ? sharedDetailProduct
     : localDetailProduct;
+  const productOverlayOpen = interactive && Boolean(configurationProduct || detailProduct);
+  useEffect(() => {
+    onProductOverlayChange?.(productOverlayOpen);
+    return () => onProductOverlayChange?.(false);
+  }, [onProductOverlayChange, productOverlayOpen]);
+
   const configurationModalTarget = sharedConfigurationProduct
     ? { productId: sharedConfigurationProduct.id, returnFocusElement: null }
     : configurationTarget;
