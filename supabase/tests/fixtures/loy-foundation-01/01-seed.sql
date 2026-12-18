@@ -2,7 +2,13 @@
 begin;
 
 insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at)
-values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,clock_timestamp());
+values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,clock_timestamp())
+on conflict (license_id) do update set protocol=2,activated_at=now();
+
+select private.pos_fin01_enter_pilot_v2(
+  '{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1","loyalty_wallet_v1"]}'::jsonb,
+  'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',false
+);
 
 update public.plans
 set code = 'pro_monthly',
@@ -64,5 +70,7 @@ begin
     and program_key = 'pharmacy.wallet';
 end;
 $setup$;
+
+select private.pos_fin01_leave_pilot_v2('00000000-0000-0000-0000-000000000001');
 
 commit;

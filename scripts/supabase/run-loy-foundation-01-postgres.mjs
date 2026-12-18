@@ -30,6 +30,9 @@ const contract = {
   ]
 };
 const contractSql = sqlLiteral(JSON.stringify(contract)) + '::jsonb';
+const pilotUpsertSql = `insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at)
+values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,clock_timestamp())
+on conflict (license_id) do update set protocol=2,activated_at=now();`;
 
 await mkdir(evidence, { recursive: true });
 
@@ -142,8 +145,7 @@ function saleOperationSql(request, operationKey, operationType = 'sale.cashier_i
   const barrier = mode.barrier ? 'select pg_advisory_xact_lock_shared(907001); select pg_sleep(0.75);' : '';
   return `
 begin;
-insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at)
-values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,clock_timestamp());
+${pilotUpsertSql}
 ${barrier}
 do $sale$
 declare
@@ -200,8 +202,7 @@ async function runCancelSale(saleId) {
   const keySql = sqlLiteral(operationKey);
   const sql = `
 begin;
-insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at)
-values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,clock_timestamp());
+${pilotUpsertSql}
 do $cancel$
 declare
   v_request jsonb := ${requestSql};
@@ -424,8 +425,7 @@ const replayRequest = belowTen;
 await runSql("update private.pos_loyalty_programs set status='closed' where license_id='00000000-0000-0000-0000-000000000001' and program_key='pharmacy.wallet';", 'close-program-for-replay');
 const receiptRecovery = `
 begin;
-insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at)
-values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,clock_timestamp());
+${pilotUpsertSql}
 do $replay$
 declare
   v_request jsonb := ${sqlLiteral(JSON.stringify(replayRequest))}::jsonb;

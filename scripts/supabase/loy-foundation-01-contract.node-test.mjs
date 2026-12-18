@@ -118,7 +118,14 @@ test('tenant and program identities are enforced by composite foreign keys', () 
 test('disposable PostgreSQL seed opts into the v2 financial test fixture before customer writes', async () => {
   const seed = await read('supabase/tests/fixtures/loy-foundation-01/01-seed.sql');
   const pilotMarker = seed.indexOf('insert into private.pos_fin01_qa_pilots_v2');
+  const enterPilot = seed.indexOf('private.pos_fin01_enter_pilot_v2');
   const customerSeed = seed.indexOf('insert into public.pos_customers');
-  assert.ok(pilotMarker >= 0 && customerSeed > pilotMarker);
+  const leavePilot = seed.indexOf('private.pos_fin01_leave_pilot_v2');
+  assert.ok(pilotMarker >= 0 && enterPilot > pilotMarker && customerSeed > enterPilot && leavePilot > customerSeed);
   assert.match(seed, /pg_current_xact_id\(\),2,clock_timestamp\(\)/u);
+  assert.match(seed, /on conflict \(license_id\) do update set protocol=2,activated_at=now\(\)/u);
+
+  const runner = await read('scripts/supabase/run-loy-foundation-01-postgres.mjs');
+  assert.equal((runner.match(/insert into private\.pos_fin01_qa_pilots_v2/gu) || []).length, 1);
+  assert.match(runner, /const pilotUpsertSql = `insert into private\.pos_fin01_qa_pilots_v2[\s\S]*?on conflict \(license_id\) do update set protocol=2,activated_at=now\(\);`/u);
 });
