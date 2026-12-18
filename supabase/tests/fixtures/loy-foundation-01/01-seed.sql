@@ -26,6 +26,10 @@ update public.business_profiles
 set business_type = array['farmacia'::public.business_category]
 where license_id in ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002');
 
+insert into public.pos_categories (id,license_id,name,name_key)
+values ('loy-category','00000000-0000-0000-0000-000000000001','Synthetic LOY category','synthetic loy category')
+on conflict (id) do nothing;
+
 insert into public.pos_customers (id, license_id, name)
 values
   ('loy-wallet-customer','00000000-0000-0000-0000-000000000001','Synthetic wallet customer'),

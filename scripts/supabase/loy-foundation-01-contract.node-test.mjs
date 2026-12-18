@@ -120,8 +120,10 @@ test('disposable PostgreSQL seed opts into the v2 financial test fixture before 
   const pilotMarker = seed.indexOf('insert into private.pos_fin01_qa_pilots_v2');
   const enterPilot = seed.indexOf('private.pos_fin01_enter_pilot_v2');
   const customerSeed = seed.indexOf('insert into public.pos_customers');
+  const categorySeed = seed.indexOf('insert into public.pos_categories');
+  const productSeed = seed.indexOf('insert into public.pos_products');
   const leavePilot = seed.indexOf('private.pos_fin01_leave_pilot_v2');
-  assert.ok(pilotMarker >= 0 && enterPilot > pilotMarker && customerSeed > enterPilot && leavePilot > customerSeed);
+  assert.ok(pilotMarker >= 0 && enterPilot > pilotMarker && customerSeed > enterPilot && categorySeed > enterPilot && productSeed > categorySeed && leavePilot > productSeed);
   assert.match(seed, /pg_current_xact_id\(\),2,clock_timestamp\(\)/u);
   assert.match(seed, /on conflict \(license_id\) do update set protocol=2,activated_at=now\(\)/u);
 
