@@ -126,8 +126,10 @@ test('disposable PostgreSQL seed opts into the v2 financial test fixture before 
   assert.ok(pilotMarker >= 0 && enterPilot > pilotMarker && customerSeed > enterPilot && categorySeed > enterPilot && productSeed > categorySeed && leavePilot > productSeed);
   assert.match(seed, /pg_current_xact_id\(\),2,clock_timestamp\(\)/u);
   assert.match(seed, /on conflict \(license_id\) do update set protocol=2,activated_at=now\(\)/u);
+  assert.match(seed, /'loy-cash-a',[\s\S]*?'open','lab-station-a'/u);
 
   const runner = await read('scripts/supabase/run-loy-foundation-01-postgres.mjs');
+  assert.match(runner, /cash_session_id: 'loy-cash-a'/u);
   assert.equal((runner.match(/insert into private\.pos_fin01_qa_pilots_v2/gu) || []).length, 1);
   assert.match(runner, /const pilotUpsertSql = `insert into private\.pos_fin01_qa_pilots_v2[\s\S]*?on conflict \(license_id\) do update set protocol=2,activated_at=now\(\);`/u);
 });

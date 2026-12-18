@@ -101,7 +101,7 @@ function makeSale({ saleId, customerId, productId, total, walletAmount = 0, exte
     });
   }
   return {
-    cash_session_id: 'lab-cash-a',
+    cash_session_id: 'loy-cash-a',
     customer_id: customerId,
     sale: {
       id: saleId, customer_id: customerId, subtotal: total, total,

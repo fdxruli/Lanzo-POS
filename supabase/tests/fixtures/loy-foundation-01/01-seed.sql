@@ -10,6 +10,15 @@ select private.pos_fin01_enter_pilot_v2(
   'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',false
 );
 
+-- The preceding financial acceptance suite closes lab-cash-a to test the
+-- close-vs-refund race. Give LOY its own open session on the same bound station.
+insert into public.pos_cash_sessions (
+  id,license_id,device_id,actor_key,status,cash_station_id,responsible_name,device_role
+) values (
+  'loy-cash-a','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000000a',
+  'admin:00000000-0000-0000-0000-0000000000aa','open','lab-station-a','Synthetic LOY Admin','admin'
+);
+
 update public.plans
 set code = 'pro_monthly',
     features = coalesce(features, '{}'::jsonb) || '{"cloud_pos_sync":true,"cloud_sales_sync_base":true,"cloud_sales_cashier":true,"cloud_cash_sync":true}'::jsonb
