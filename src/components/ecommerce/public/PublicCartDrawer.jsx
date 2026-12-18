@@ -277,7 +277,7 @@ function PublicCartDrawer({
         <div className="public-cart-drawer__footer">
           {items.length > 0 ? (
             <div className="public-cart-clear-actions">
-              {confirmClear ? <div className="public-cart-clear-confirm"><p>¿Vaciar todos los productos?</p><div className="public-cart-clear-confirm__buttons"><button type="button" onClick={() => setConfirmClear(false)}>Cancelar</button><button type="button" className="public-cart-clear-confirm__danger" onClick={() => { onClear(); setConfirmClear(false); }}>Vaciar</button></div></div> : <button type="button" className="public-cart-clear" onClick={() => setConfirmClear(true)} aria-expanded={confirmClear}><Trash2 size={15} aria-hidden="true" /> Vaciar carrito</button>}
+              {confirmClear ? <div className="public-cart-clear-confirm"><p>¿Vaciar todos los productos?</p><div className="public-cart-clear-confirm__buttons"><button type="button" onClick={() => setConfirmClear(false)}>Cancelar</button><button type="button" className="public-cart-clear-confirm__danger" onClick={() => { onClear(); setConfirmClear(false); onClose(); }}>Vaciar</button></div></div> : <button type="button" className="public-cart-clear" onClick={() => setConfirmClear(true)} aria-expanded={confirmClear}><Trash2 size={15} aria-hidden="true" /> Vaciar carrito</button>}
             </div>
           ) : null}
           <h3 className="public-cart-summary-title">Resumen del pedido</h3>
