@@ -877,6 +877,9 @@ function PublicStorePage() {
         minOrderTotal={portal.minOrderTotal}
         minimumRemaining={cart.minimumRemaining}
         minimumReached={cart.minimumReached}
+        connectionOnline={connectionOnline}
+        offlineCatalog={offlineCatalog}
+        catalogReadyForCheckout={checkoutCatalogReady}
         isReconciled={cart.isReconciled && checkoutCatalogReady}
         hasStaleConfigurations={cart.hasStaleConfigurations}
         orderingEnabled={portal.orderingEnabled && checkoutCatalogReady && availability?.acceptingOrders === true}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Minus, Pencil, Plus, ShoppingCart, Trash2, X } from 'lucide-react';
 import {
   lockPublicDocumentScroll,
@@ -71,6 +71,9 @@ function PublicCartDrawer({
   minimumRemaining,
   minimumReached,
   isReconciled,
+  connectionOnline = true,
+  offlineCatalog = false,
+  catalogReadyForCheckout = true,
   hasStaleConfigurations,
   orderingEnabled,
   availability,
@@ -86,6 +89,9 @@ function PublicCartDrawer({
   onCheckout
 }) {
   const closeButtonRef = useRef(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const offline = !connectionOnline || offlineCatalog;
+  useEffect(() => { if (!isOpen) setConfirmClear(false); }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -109,6 +115,8 @@ function PublicCartDrawer({
     : 100;
   const hasFulfillmentMethod = pickupEnabled === true || deliveryEnabled === true;
   const checkoutDisabled = items.length === 0
+    || offline
+    || !catalogReadyForCheckout
     || !isReconciled
     || hasStaleConfigurations
     || isCheckoutLoading
@@ -118,9 +126,11 @@ function PublicCartDrawer({
     || !hasFulfillmentMethod;
 
   let checkoutNotice = 'Tus productos y el total se confirmarán nuevamente al enviar.';
-  if (hasStaleConfigurations) {
+  if (offline) {
+    checkoutNotice = 'Tu carrito se conserva. Conéctate a Internet para continuar.';
+  } else if (hasStaleConfigurations) {
     checkoutNotice = 'Actualiza las opciones desactualizadas antes de continuar.';
-  } else if (!isReconciled || isCheckoutLoading) {
+  } else if (!catalogReadyForCheckout || !isReconciled || isCheckoutLoading) {
     checkoutNotice = 'Actualizando carrito...';
   } else if (orderingEnabled !== true || orderInboxEnabled !== true) {
     checkoutNotice = availability?.detail || 'Este negocio no está recibiendo pedidos por ahora.';
@@ -129,6 +139,9 @@ function PublicCartDrawer({
   } else if (!minimumReached) {
     checkoutNotice = `Faltan ${formatCurrency(minimumRemaining, currency)} para realizar el pedido`;
   }
+
+  const status = offline ? 'offline' : hasStaleConfigurations ? 'pending' : !catalogReadyForCheckout || !isReconciled || isCheckoutLoading ? 'pending' : orderingEnabled !== true || orderInboxEnabled !== true || !hasFulfillmentMethod ? 'closed' : 'online';
+  const statusLabel = offline ? 'Sin conexión a Internet' : hasStaleConfigurations ? 'Revisa tus opciones' : status === 'pending' ? 'Verificando carrito…' : status === 'closed' ? 'Pedidos no disponibles' : 'Conectado · Pedidos disponibles';
 
   const editLine = (line) => {
     if (!line?.lineKey) return;
@@ -152,8 +165,8 @@ function PublicCartDrawer({
       >
         <div className="public-cart-drawer__header">
           <div>
-            <p className="public-store-section-kicker">Tu selección</p>
-            <h2 id="public-cart-title">Carrito ({totalUnits})</h2>
+            <h2 id="public-cart-title">Tu carrito</h2>
+            <p className={`public-cart-status public-cart-status--${status}`} role="status">{statusLabel}</p>
           </div>
           <button
             ref={closeButtonRef}
@@ -187,6 +200,10 @@ function PublicCartDrawer({
                 const configuredLine = product.configurationLine || null;
                 return (
                   <li key={product.id} className="public-cart-item">
+                    <div className="public-cart-item__image" aria-hidden="true">
+                      {product.imageUrl ? <img src={product.imageUrl} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true; }} /> : null}
+                      <ShoppingCart size={24} />
+                    </div>
                     <div className="public-cart-item__top">
                       <div>
                         <h3>{product.name}</h3>
@@ -204,7 +221,7 @@ function PublicCartDrawer({
                             onClick={() => editLine(configuredLine)}
                           >
                             <Pencil aria-hidden="true" size={15} />
-                            {configuredLine.configurationStale ? 'Actualizar opciones' : 'Editar opciones'}
+                            {configuredLine.configurationStale ? 'Actualizar opciones' : configuredLine.display?.variantName && !configuredLine.display?.groups?.length ? 'Editar variante' : 'Editar opciones'}
                           </button>
                         ) : null}
                       </div>
@@ -259,10 +276,12 @@ function PublicCartDrawer({
 
         <div className="public-cart-drawer__footer">
           {items.length > 0 ? (
-            <button type="button" className="public-cart-clear" onClick={onClear}>
-              Vaciar carrito
-            </button>
+            <div className="public-cart-clear-actions">
+              {confirmClear ? <><p>¿Vaciar todos los productos?</p><button type="button" onClick={() => { onClear(); setConfirmClear(false); }}>Confirmar</button><button type="button" onClick={() => setConfirmClear(false)}>Cancelar</button></> : <button type="button" className="public-cart-clear" onClick={() => setConfirmClear(true)}>Vaciar carrito</button>}
+            </div>
           ) : null}
+          <h3 className="public-cart-summary-title">Resumen del pedido</h3>
+          <p className="public-cart-units">{totalUnits} artículos</p>
           <div className="public-cart-summary">
             <span>Subtotal</span>
             <strong>{formatCurrency(subtotal, currency)}</strong>
@@ -285,7 +304,7 @@ function PublicCartDrawer({
             disabled={checkoutDisabled}
             onClick={onCheckout}
           >
-            Continuar pedido
+            {offline ? 'Esperando conexión' : status === 'pending' ? 'Verificando productos…' : status === 'closed' ? 'Pedidos no disponibles' : 'Continuar pedido'}
           </button>
           <p className="public-cart-coming-soon" aria-live="polite">{checkoutNotice}</p>
         </div>
