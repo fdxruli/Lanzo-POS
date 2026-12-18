@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
 import { getPublicProductMaxQuantity, getPublicProductStockLabel, isPublicProductAvailable } from '../../../services/ecommerce/ecommercePublicProductRules';
-import ProductShareMenu from '../ProductShareMenu';
+import PublicProductShareButton from './PublicProductShareButton';
 import { lockPublicDocumentScroll, unlockPublicDocumentScroll } from '../../../utils/publicDocumentScroll';
 import PublicSafeImage from './PublicSafeImage';
 import { normalizePublicPharmacyDetails, PUBLIC_PHARMACY_DETAIL_LABELS } from '../../../services/ecommerce/ecommercePublicPharmacyDetails';
 import './PublicProductDetailModal.css';
+import './PublicProductModalDesign.css';
 
 const formatCurrency = (value, currency = 'MXN') => new Intl.NumberFormat('es-MX', {
   style: 'currency',
@@ -29,7 +30,6 @@ function PublicProductDetailModal({
   returnFocusElement = null,
   canShareProducts = false,
   slug = '',
-  storeName = ''
 }) {
   const dialogRef = useRef(null);
   const closeButtonRef = useRef(null);
@@ -135,9 +135,10 @@ function PublicProductDetailModal({
       >
         <header className="public-product-detail__header">
           <div>
-            <p className="public-store-section-kicker">Detalle del producto</p>
             <h2 id="public-product-detail-title">{product.name}</h2>
           </div>
+          <div className="public-product-modal__actions">
+          <PublicProductShareButton product={product} slug={slug} enabled={canShareProducts} />
           <button
             ref={closeButtonRef}
             type="button"
@@ -147,6 +148,7 @@ function PublicProductDetailModal({
           >
             <X aria-hidden="true" size={22} />
           </button>
+          </div>
         </header>
 
         <div className="public-product-detail__body">
@@ -159,6 +161,15 @@ function PublicProductDetailModal({
           />
 
           <div className="public-product-detail__content">
+            <div className="public-product-detail__price-block">
+              <strong>{formatCurrency(product.price, product.currency)}</strong>
+              {stockLabel ? (
+                <span className={`public-product-detail__availability${isAvailable ? '' : ' is-unavailable'}`}>
+                  {stockLabel}
+                </span>
+              ) : null}
+            </div>
+
             {product.categoryName ? <p className="public-product-detail__category">{product.categoryName}</p> : null}
             {product.description ? <p className="public-product-detail__description">{product.description}</p> : null}
             {normalizePublicPharmacyDetails(product.pharmacy) ? (
@@ -169,15 +180,6 @@ function PublicProductDetailModal({
                 })}
               </dl>
             ) : null}
-
-            <div className="public-product-detail__price-block">
-              <strong>{formatCurrency(product.price, product.currency)}</strong>
-              {stockLabel ? (
-                <span className={`public-product-detail__availability${isAvailable ? '' : ' is-unavailable'}`}>
-                  {stockLabel}
-                </span>
-              ) : null}
-            </div>
 
             {productHasWholesale ? (
               <div className="public-product-detail__wholesale" aria-label="Precios por mayoreo">
@@ -200,9 +202,6 @@ function PublicProductDetailModal({
         </div>
 
         <footer className="public-product-detail__footer">
-          {canShareProducts ? (
-            <ProductShareMenu context="store" product={product} slug={slug} storeName={storeName} enabled />
-          ) : null}
           <div className="public-product-detail__quantity">
             <label htmlFor="public-product-detail-quantity">Cantidad</label>
             <div className="public-quantity-control">

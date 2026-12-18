@@ -14,13 +14,14 @@ import {
   getPublicProductStockLabel,
   isPublicProductAvailable
 } from '../../../services/ecommerce/ecommercePublicProductRules';
-import ProductShareMenu from '../ProductShareMenu';
+import PublicProductShareButton from './PublicProductShareButton';
 import PublicSafeImage from './PublicSafeImage';
 import {
   lockPublicDocumentScroll,
   unlockPublicDocumentScroll
 } from '../../../utils/publicDocumentScroll';
 import './PublicProductConfiguration.css';
+import './PublicProductModalDesign.css';
 
 const formatCurrency = (value, currency = 'MXN') => new Intl.NumberFormat('es-MX', {
   style: 'currency',
@@ -48,7 +49,6 @@ function PublicProductConfigurationModal({
   maxItemQuantity,
   returnFocusElement = null,
   canShareProducts = false,
-  storeName = '',
   onClose,
   onAdd
 }) {
@@ -295,6 +295,8 @@ function PublicProductConfigurationModal({
             </p>
             <h2 id="public-product-config-title">{product?.name || 'Producto'}</h2>
           </div>
+          <div className="public-product-modal__actions">
+          <PublicProductShareButton product={product} slug={slug} enabled={canShareProducts} />
           <button
             ref={closeButtonRef}
             type="button"
@@ -304,6 +306,7 @@ function PublicProductConfigurationModal({
           >
             <X aria-hidden="true" size={22} />
           </button>
+          </div>
         </header>
 
         <div className="public-product-config__body">
@@ -316,14 +319,12 @@ function PublicProductConfigurationModal({
             />
             <div>
               {product?.categoryName ? <p className="public-product-config__category">{product.categoryName}</p> : null}
-              {displayedProduct?.description ? (
-                <p className="public-product-config__description">{displayedProduct.description}</p>
-              ) : null}
               <strong>
                 {detail?.product?.requiresConfiguration ?? requiresConfiguration ? 'Desde ' : ''}
                 {formatCurrency(detail?.product?.basePrice ?? product?.price, detail?.product?.currency || product?.currency)}
               </strong>
               {displayedAvailability ? <span>{displayedAvailability}</span> : null}
+              {displayedProduct?.description ? <p className="public-product-config__description">{displayedProduct.description}</p> : null}
               {wholesaleTiers.map((tier) => (
                 <small key={tier.sourceTierRef || tier.minQuantity}>
                   Compra {tier.minQuantity} o más: {formatCurrency(tier.unitPrice, product.currency)} c/u
@@ -604,9 +605,6 @@ function PublicProductConfigurationModal({
         </div>
 
         <footer className="public-product-config__footer">
-          {canShareProducts ? (
-            <ProductShareMenu context="store" product={product} slug={slug} storeName={storeName} enabled />
-          ) : null}
           <div>
             <span>
               {configurationDataError

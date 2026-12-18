@@ -230,7 +230,7 @@ describe('PublicStorePage', () => {
     renderPage(`/mi-negocio/producto/${productId}`);
 
     expect(await screen.findByRole('dialog', { name: 'Producto compartido' })).toBeInTheDocument();
-    expect(screen.getAllByRole('group', { name: 'Compartir Producto compartido' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Compartir Producto compartido' })).toHaveLength(1);
     expect(serviceMocks.getPublicProduct).toHaveBeenCalledWith('mi-negocio', productId);
     await waitFor(() => expect(serviceMocks.getPublicProductByShareCode)
       .toHaveBeenCalledWith('mi-negocio', 'Ab12Cd34Ef56Gh'));
@@ -310,7 +310,7 @@ describe('PublicStorePage', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
-    expect(screen.queryByRole('group', { name: /Compartir/u })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Compartir/u })).not.toBeInTheDocument();
   });
 
   it('returns a revoked direct link to the catalog without resolving product data', async () => {
