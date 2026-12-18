@@ -1,15 +1,17 @@
-import { useSyncExternalStore } from 'react';
+import { Suspense, lazy, useSyncExternalStore } from 'react';
 import { getDevConsolePreference, subscribeDevConsolePreference, setDevConsoleVisible } from '../../services/devConsolePreferences';
 import { Bell, Bot, Bug, FileText, ShieldCheck } from 'lucide-react';
 import { useFeatureConfig } from '../../hooks/useFeatureConfig';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { countCommercialOrders } from '../../services/financial/checkoutAttemptRecovery';
 import { CASH_OPENING_POLICY } from '../../services/cashOpeningPolicyService.js';
-import { isCloudCashSyncEnabled } from '../../services/sync/syncConstants.js';
+import { getLicenseKeyFromDetails, isCloudCashSyncEnabled, isCloudSalesCashierEnabled } from '../../services/sync/syncConstants.js';
 import { getNotificationCapabilities } from '../../services/notifications/notificationCapabilities.js';
 import { useAppStore } from '../../store/useAppStore';
 import { useSettingsAccess, useSettingsActionGuard } from '../../services/auth/useSettingsAccess';
 import NoPermission from '../common/NoPermission';
+
+const PharmacyWalletSettings = lazy(() => import('./PharmacyWalletSettings'));
 
 function SettingsSwitch({ checked, disabled = false, warning = false, onChange, ariaLabel }) {
   return (
@@ -46,6 +48,7 @@ function OperationalSettingsContent() {
   const cashOpeningPolicy = useAppStore((state) => state.cashOpeningPolicy);
   const setCashOpeningPolicy = useAppStore((state) => state.setCashOpeningPolicy);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
+  const companyProfile = useAppStore((state) => state.companyProfile);
   const activeOrdersCount = useActiveOrders((state) => countCommercialOrders(state.activeOrders));
   const features = useFeatureConfig();
 
@@ -53,6 +56,12 @@ function OperationalSettingsContent() {
   const multipleOrdersLocked = enableMultipleOrders && hasMultipleActiveOrders;
   const shouldShowMultipleOrdersControl = !features.hasTables;
   const cloudCashSyncEnabled = isCloudCashSyncEnabled(licenseDetails);
+  const businessTypes = Array.isArray(companyProfile?.business_type)
+    ? companyProfile.business_type
+    : [companyProfile?.business_type].filter(Boolean);
+  const isPharmacyProCloud = String(licenseDetails?.plan_code || licenseDetails?.plan?.code || '').toLowerCase() === 'pro_monthly'
+    && businessTypes.map((type) => String(type).toLowerCase()).includes('farmacia')
+    && isCloudSalesCashierEnabled(licenseDetails);
   const notificationCapabilities = getNotificationCapabilities(licenseDetails);
   const usesCloudNotificationCenter = (
     notificationCapabilities.notification_center
@@ -92,7 +101,8 @@ function OperationalSettingsContent() {
   };
 
   return (
-    <div className="company-form-container settings-control-panel">
+    <>
+      <div className="company-form-container settings-control-panel">
       <div className="settings-panel-header">
         <div className="settings-title-row">
           <h3 className="subtitle settings-title-inline">Controles operativos</h3>
@@ -236,5 +246,14 @@ function OperationalSettingsContent() {
         </div>
       </div>
     </div>
+      {isPharmacyProCloud && (
+        <Suspense fallback={null}>
+          <PharmacyWalletSettings
+            licenseKey={getLicenseKeyFromDetails(licenseDetails)}
+            captureSettingsAction={captureSettingsAction}
+          />
+        </Suspense>
+      )}
+    </>
   );
 }

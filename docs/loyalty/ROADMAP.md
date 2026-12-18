@@ -11,7 +11,8 @@
 | LOY-FIX-R3 · ciclo de checkout ecommerce | Base reconciliada `871929af`; corrección de propiedad del modal/intento, reanudación prepayment durable y recuperación de recibo FIN01. Aceptación integrada UI→PostgreSQL PASS. Sin migración nueva; gates finales, merge y despliegue pendientes. | La matriz focalizada de Muse se entrega tras la liberación. | No reenviar EC-00000203/204 ni alterar sus registros; ambos siguen protegidos e indeterminados. No activar LOY-01. |
 | Auditoría final de Codex | Referencia de la aceptación diferencial | Sin repetición en esta intervención | Fuera de esta etapa |
 | AUD-FINAL-PROD y R1 | Ejecutadas sobre infraestructura productiva dedicada a QA | Validación focalizada posterior pendiente | Compatibilidad universal de builds requerida antes de comercialización |
-| LOY-01 · fidelización y monedero | Pendiente de aceptación de la base | Pendiente | Requiere aprobación específica |
+| LOY-FOUNDATION-01 · núcleo y adaptador Farmacia Pro | Candidata creada desde `main` `0b101f4`; PR borrador [#700](https://github.com/fdxruli/Lanzo-POS/pull/700), dirigido a `main`. Migración `20261218010000` preparada, no aplicada. | Integración PostgreSQL aislada y matriz manual de Muse pendientes. | En borrador; programa de Farmacia permanece `draft`, sin backfill ni activación comercial. |
+| LOY-01 · elegibilidad y reglas comerciales finales | Pendiente de aceptación de LOY-FOUNDATION-01 y autorización del propietario | Pendiente | Requiere aprobación específica |
 
 [Contratos](TRANSACTIONAL-CONTRACTS.md) · [Registro de hallazgos](FINDINGS-REGISTER.md)
 

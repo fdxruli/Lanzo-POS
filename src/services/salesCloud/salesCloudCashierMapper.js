@@ -1,5 +1,10 @@
-import { getExplicitSalePaymentRows, normalizeRestaurantSplitPaymentMethod } from '../sales/paymentMethodContract';
+import { getExplicitSalePaymentRows } from '../sales/paymentMethodContract';
 import { isCommercialVariantLine } from '../products/commercialVariants';
+import {
+  isCloudCashierCompatiblePayment,
+  isCreditLikePaymentMethod,
+  normalizeCloudCashierPaymentMethod
+} from './salesCloudPaymentContract';
 
 const isMissingNumber = (value) => value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
 
@@ -160,26 +165,6 @@ const getCatalogBatches = (catalog, productId) => {
   return catalog[productId] || [];
 };
 
-export const normalizeCloudCashierPaymentMethod = (method) => {
-  const raw = String(method || '').trim().toLowerCase();
-  return normalizeRestaurantSplitPaymentMethod(raw) || raw || 'unknown';
-};
-
-export const isCreditLikePaymentMethod = (method) => normalizeCloudCashierPaymentMethod(method) === 'credit';
-
-export const isCloudCashierCompatiblePayment = (paymentData = {}) => {
-  const method = normalizeCloudCashierPaymentMethod(paymentData.paymentMethod || paymentData.method);
-  if (method === 'credit') return false;
-  if (method === 'mixed') {
-    const payments = paymentData.payments || paymentData.paymentBreakdown || paymentData.paymentDetails?.payments;
-    return Array.isArray(payments) && payments.length > 0 && payments.every((payment) => {
-      const paymentMethod = normalizeCloudCashierPaymentMethod(payment.method || payment.paymentMethod);
-      return ['cash', 'card', 'transfer'].includes(paymentMethod) && toNumber(payment.amount ?? payment.total, 0) > 0;
-    });
-  }
-  return ['cash', 'card', 'transfer'].includes(method);
-};
-
 const mapItem = (item = {}, index = 0, options = {}) => {
   const productId = firstText(item.productId, item.parentId, item.id);
   const productIdSource = firstText(item.productId, item.parentId) ? 'explicit' : 'line_identity';
@@ -303,8 +288,8 @@ const mapPayment = (payment = {}, sale = {}, index = 0) => {
   });
 };
 
-const extractPayments = (sale = {}) => {
-  const explicitPayments = getExplicitSalePaymentRows(sale);
+const extractPayments = (sale = {}, options = {}) => {
+  const explicitPayments = getExplicitSalePaymentRows(sale, options);
   if (explicitPayments !== null) return explicitPayments.map((payment, index) => mapPayment(payment, sale, index));
   return [buildSyntheticPayment(sale)].filter((payment) => toNumber(payment.amount, 0) >= 0);
 };
@@ -389,7 +374,7 @@ export const localSaleToCloudShadowPayload = (localSale = {}, options = {}) => {
   return {
     sale,
     items: (Array.isArray(localSale.items) ? localSale.items : []).map((item, index) => mapItem(item, index, { includePrescription: false })),
-    payments: extractPayments(localSale),
+    payments: extractPayments(localSale).filter((payment) => payment.method !== 'loyalty_wallet'),
     idempotencyKey: `sales.shadow_upsert:${localSale.id}:${options.deviceId || 'device'}`
   };
 };
@@ -427,8 +412,8 @@ export const mapLocalCheckoutToCloudSale = ({ sale = {}, processedItems = [], pa
     abono: saleTotal,
     saldoPendiente: 0,
     receivedAmount
-  })
-    .filter((payment) => ['cash', 'card', 'transfer'].includes(payment.method) && toNumber(payment.amount, 0) > 0);
+  }, { allowLoyaltyWallet: true })
+    .filter((payment) => ['cash', 'card', 'transfer', 'loyalty_wallet'].includes(payment.method) && toNumber(payment.amount, 0) > 0);
   const paymentChangeTotal = roundMoney(
     payments.reduce((sum, payment) => sum + toNumber(payment.change_amount, 0), 0)
   );
@@ -527,5 +512,11 @@ export default {
   localSaleToCloudShadowPayload,
   mapLocalCheckoutToCloudSale,
   mapLocalCreditCheckoutToCloudSale,
+  normalizeCloudCashierPaymentMethod
+};
+
+export {
+  isCloudCashierCompatiblePayment,
+  isCreditLikePaymentMethod,
   normalizeCloudCashierPaymentMethod
 };

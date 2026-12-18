@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   mapLocalCheckoutToCloudSale,
-  mapLocalCreditCheckoutToCloudSale
+  mapLocalCreditCheckoutToCloudSale,
+  isCloudCashierCompatiblePayment
 } from '../salesCloudCashierMapper';
 import { localSaleToCloudShadowPayload, cloudSaleToLocalSyncPatch } from '../salesCloudMapper';
 import { canonicalFinancialRequestV1 } from '../../financial/financialCanonicalV1';
@@ -25,6 +26,34 @@ describe('explicit payment source priority in Cloud mappers', () => {
       expect(mapLocalCreditCheckoutToCloudSale({ sale, total: '100', paymentData: { ...explicit, amountPaid: '25' } }).payments).toEqual([]);
     }
   );
+});
+
+describe('Pharmacy Pro wallet tender mapping', () => {
+  it('preserves a wallet tender only inside a mixed ordinary checkout and never in Shadow', () => {
+    const paymentData = {
+      paymentMethod: 'mixed',
+      payments: [
+        { method: 'loyalty_wallet', amount: '20', receivedAmount: '20', changeAmount: '0' },
+        { method: 'card', amount: '80', receivedAmount: '80', changeAmount: '0' }
+      ]
+    };
+    const payload = mapLocalCheckoutToCloudSale({
+      sale: { id: 'wallet-sale-1', total: '100', customerId: 'customer-1' },
+      paymentData,
+      total: '100'
+    });
+
+    expect(isCloudCashierCompatiblePayment(paymentData)).toBe(true);
+    expect(payload.sale.customer_id).toBe('customer-1');
+    expect(payload.payments.map((payment) => [payment.method, payment.amount])).toEqual([
+      ['loyalty_wallet', 20], ['card', 80]
+    ]);
+    expect(localSaleToCloudShadowPayload({ id: 'shadow-wallet', total: '100', ...paymentData }).payments)
+      .not.toContainEqual(expect.objectContaining({ method: 'loyalty_wallet' }));
+    expect(isCloudCashierCompatiblePayment({
+      paymentMethod: 'mixed', payments: [{ method: 'loyalty_wallet', amount: 100 }]
+    })).toBe(false);
+  });
 });
 
 describe('salesCloudMapper operational folio', () => {

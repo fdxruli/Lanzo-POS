@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { Suspense, lazy, useState, useEffect, useCallback } from 'react';
 import { loadData, STORES, db } from '../../services/database';
 import QuickAddCustomerModal from './QuickAddCustomerModal';
 import './PaymentModal.css';
@@ -8,11 +8,16 @@ import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { orderTotals } from '../../services/sales/orderTotals';
 import { isCreditPaymentMethod, isOverdueCreditNote } from '../../services/customerMessaging';
 import { isMoneyInputDraft, normalizeMoneyInputDraft, parseMoneyInputDraft } from '../../utils/moneyInputDraft';
+import { useAppStore } from '../../store/useAppStore';
+import { FINANCIAL_DATA_AUTHORITY } from '../../services/auth/financialDataAuthority';
+import { getLicenseKeyFromDetails, isCloudSalesCashierEnabled } from '../../services/sync/syncConstants';
+import { salesCloudCashierService } from '../../services/salesCloud/salesCloudCashierService';
 
 const MIXED_METHODS = [['cash', 'Efectivo aplicado'], ['card', 'Tarjeta'], ['transfer', 'Transferencia']];
-const EMPTY_MIXED_AMOUNTS = { cash: '', card: '', transfer: '', received: '' };
+const EMPTY_MIXED_AMOUNTS = { cash: '', card: '', transfer: '', loyalty_wallet: '', received: '' };
 
 const CASH_DENOMINATIONS = [20, 50, 100, 200, 500, 1000];
+const LoyaltyWalletTender = lazy(() => import('./LoyaltyWalletTender').catch(() => ({ default: () => null })));
 const selectCurrentOrder = (state) => (state.currentOrderId ? state.activeOrders.get(state.currentOrderId) || null : null);
 const getCheckoutResultMessage = (result) => {
   if (result?.staleAttempt || result?.ignored) {
@@ -38,6 +43,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const [sendReceipt, setSendReceipt] = useState(true);
   const [dueDate, setDueDate] = useState('');
   const [hasOverdueCredit, setHasOverdueCredit] = useState(false);
+  const [loyaltyWallet, setLoyaltyWallet] = useState({ loading: false, summary: null, error: false });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkoutMessage, setCheckoutMessage] = useState(null);
   const activeTotals = orderTotals(currentOrder || {});
@@ -60,6 +66,22 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const effectiveDiscountTotal = isEcommerceOrder && Number.isFinite(ecommerceExpectedDiscount)
     ? ecommerceExpectedDiscount
     : Number(activeTotals.discountTotal || 0);
+  const licenseDetails = useAppStore((state) => state.licenseDetails);
+  const licenseKey = getLicenseKeyFromDetails(licenseDetails);
+  const cashierAuthority = salesCloudCashierService.captureCashierAuthoritySnapshot();
+  const isStandardCashier = allowMixed
+    && !isEcommerceOrder
+    && !currentOrder?.tableData
+    && !['table', 'restaurant', 'dine_in'].includes(String(currentOrder?.orderType || '').toLowerCase());
+  const canQueryLoyaltyWallet = Boolean(
+    show && selectedCustomerId && isStandardCashier
+    && cashierAuthority?.dataAuthority === FINANCIAL_DATA_AUTHORITY.CLOUD
+    && isCloudSalesCashierEnabled(licenseDetails)
+  );
+
+  useEffect(() => {
+    if (!canQueryLoyaltyWallet) setLoyaltyWallet({ loading: false, summary: null, error: false });
+  }, [canQueryLoyaltyWallet]);
 
   useEffect(() => {
     if (show) {
@@ -78,6 +100,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
       setIsSubmitting(false);
       setDueDate('');
       setHasOverdueCredit(false);
+      setLoyaltyWallet({ loading: false, summary: null, error: false });
       setIsQuickAddOpen(false);
       setCheckoutMessage(null);
     }
@@ -127,17 +150,27 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const safeTotal = Money.init(effectiveTotal);
   const canUseMixed = allowMixed && currentOrder?.origin !== 'ecommerce' && !currentOrder?.ecommerceOrderId;
   const isMixed = paymentMethod === 'mixed';
+  const canRedeemWallet = Boolean(canQueryLoyaltyWallet && loyaltyWallet.summary?.can_redeem === true);
+  const walletBalanceCents = Money.toCents(Money.init(loyaltyWallet.summary?.spendable_balance || 0));
+  const walletPercentCapCents = Math.floor(
+    Money.toCents(safeTotal) * Number(loyaltyWallet.summary?.maximum_redemption_percent || 0) / 100
+  );
+  const walletUiMaxCents = Math.max(0, Math.min(walletBalanceCents, walletPercentCapCents));
   const mixedDrafts = MIXED_METHODS.map(([method]) => ({
     method, ...parseMoneyInputDraft(mixedAmounts[method], { allowEmpty: true })
   }));
-  const mixedApplied = mixedDrafts.reduce((sum, draft) => sum + (draft.cents ?? 0), 0);
-  const mixedCash = mixedDrafts[0].cents ?? 0;
+  const walletDraft = parseMoneyInputDraft(mixedAmounts.loyalty_wallet, { allowEmpty: true });
+  const mixedWallet = walletDraft.cents ?? 0;
+  const mixedApplied = mixedDrafts.reduce((sum, draft) => sum + (draft.cents ?? 0), mixedWallet);
+  const mixedCash = mixedDrafts.find((draft) => draft.method === 'cash')?.cents ?? 0;
   const mixedReceivedDraft = parseMoneyInputDraft(mixedAmounts.received, { allowEmpty: true });
   const mixedReceived = mixedAmounts.received.trim() ? mixedReceivedDraft.cents : mixedCash;
   const mixedChange = mixedCash > 0 && mixedReceived !== null ? Math.max(0, mixedReceived - mixedCash) : 0;
   const validMixed = canUseMixed && mixedApplied === Money.toCents(safeTotal)
     && mixedDrafts.every(draft => draft.status === 'valid')
-    && mixedDrafts.filter(draft => draft.cents > 0).length >= 2
+    && mixedDrafts.filter(draft => draft.cents > 0).length + Number(mixedWallet > 0) >= 2
+    && (!mixedAmounts.loyalty_wallet.trim() || walletDraft.status === 'valid')
+    && (mixedWallet === 0 || (canRedeemWallet && mixedWallet <= walletUiMaxCents))
     && (mixedCash === 0 || (mixedReceivedDraft.status === 'valid' && mixedReceived !== null && mixedReceived >= mixedCash));
   const isEfectivo = paymentMethod === 'efectivo';
   const isFiado = isCreditPaymentMethod(paymentMethod);
@@ -186,7 +219,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     try {
       const amountToRecord = isDirectNonCash || isMixed ? safeTotal : safePaid;
       const asAmount = cents => Money.toExactString(Money.fromCents(cents));
-      const mixedPayments = isMixed ? mixedDrafts.filter(draft => draft.cents > 0).map(({ method, cents }) => ({
+      const mixedPayments = isMixed ? [...mixedDrafts, { method: 'loyalty_wallet', cents: mixedWallet }].filter(draft => draft.cents > 0).map(({ method, cents }) => ({
         method,
         amount: asAmount(cents),
         receivedAmount: asAmount(method === 'cash' ? mixedReceived : cents),
@@ -225,6 +258,8 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     const query = event.target.value;
     setCustomerSearch(query);
     setSelectedCustomerId(null);
+    setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: '' }));
+    setLoyaltyWallet({ loading: false, summary: null, error: false });
     if (query.trim().length > 2) {
       setFilteredCustomers(customers.filter((customer) => customer.name.toLowerCase().includes(query.toLowerCase()) || customer.phone.includes(query)));
     } else {
@@ -233,6 +268,10 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   };
 
   const handleCustomerClick = (customer) => {
+    if (selectedCustomerId !== customer.id) {
+      setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: '' }));
+      setLoyaltyWallet({ loading: false, summary: null, error: false });
+    }
     setSelectedCustomerId(customer.id);
     setCustomerSearch(`${customer.name} - ${customer.phone}`);
     setFilteredCustomers([]);
@@ -247,6 +286,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const handlePaymentMethodChange = (method) => {
     setPaymentMethod(method);
     if (method !== 'mixed') setMixedAmounts(EMPTY_MIXED_AMOUNTS);
+    if (method !== 'mixed') setLoyaltyWallet({ loading: false, summary: null, error: false });
     setInitialPaymentMethod('efectivo');
     if (method === 'fiado') {
       setAmountPaid('');
@@ -328,6 +368,18 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
                             onChange={event => setMixedAmounts(previous => ({ ...previous, [method]: event.target.value }))} />
                         </label>
                       ))}
+                      {canQueryLoyaltyWallet && <Suspense fallback={<p role="status">Consultando monedero…</p>}>
+                        <LoyaltyWalletTender
+                          key={`${licenseKey}:${selectedCustomerId}`}
+                          licenseKey={licenseKey}
+                          customerId={selectedCustomerId}
+                          total={safeTotal}
+                          value={mixedAmounts.loyalty_wallet}
+                          onChange={(value) => setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: value }))}
+                          onSummaryChange={setLoyaltyWallet}
+                        />
+                      </Suspense>}
+                      {canRedeemWallet && <p className="ui-inline-help payment-inline-message">Canje estimado hasta ${Money.toExactString(Money.fromCents(walletUiMaxCents))}; el servidor confirma el monto elegible de esta venta.</p>}
                       {mixedCash > 0 && (
                         <label className="payment-input-label">
                           Efectivo recibido

@@ -134,6 +134,8 @@ export const cloudCashSessionToLocal = (session = {}, existing = null) => {
       ? null
       : asStringAmount(session.next_shift_fund),
     ventas_efectivo: asStringAmount(session.cash_sales_total),
+    loyalty_wallet_sales_total: asStringAmount(session.loyalty_wallet_sales_total),
+    ventas_monedero: asStringAmount(session.loyalty_wallet_sales_total),
     abonos_fiado: asStringAmount(session.customer_payments_total),
     entradas_efectivo: asStringAmount(session.cash_entries_total),
     salidas_efectivo: asStringAmount(session.cash_exits_total),

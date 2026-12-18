@@ -52,6 +52,21 @@ describe('cashMapper cloud opening contract', () => {
     expect(local.apertura_origen).toBe('manual');
   });
 
+  it('keeps wallet tenders visible separately from physical cash', () => {
+    const local = cloudCashSessionToLocal({
+      id: 'cash-wallet-total', status: 'open',
+      cash_sales_total: '40.00', loyalty_wallet_sales_total: '10.00',
+      expected_cash_total: '90.00'
+    });
+
+    expect(local).toMatchObject({
+      ventas_efectivo: '40.00',
+      loyalty_wallet_sales_total: '10.00',
+      ventas_monedero: '10.00',
+      total_teorico_cloud: '90.00'
+    });
+  });
+
   it.each([
     ['first complete response', { sales_total: '300', sales_count: 3 }, { sales_total: '50', sales_count: 1 }, '300', 3],
     ['new complete response', { sales_total: '500', sales_count: 4 }, { sales_total: '300', sales_count: 3 }, '500', 4],

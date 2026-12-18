@@ -1,0 +1,145 @@
+.pharmacy-wallet-settings {
+  margin-top: 16px;
+}
+
+.pharmacy-wallet-settings__header,
+.pharmacy-wallet-settings__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pharmacy-wallet-settings__header h3 {
+  margin: 0;
+}
+
+.pharmacy-wallet-settings__header p,
+.pharmacy-wallet-settings__notice {
+  margin: 6px 0 0;
+}
+
+.pharmacy-wallet-settings__status {
+  border: 1px solid var(--border-color, #d3d8e0);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pharmacy-wallet-settings__notice {
+  padding: 10px 12px;
+  border-inline-start: 3px solid var(--color-warning, #b7791f);
+  background: var(--surface-muted, rgba(120, 120, 120, .08));
+}
+
+.pharmacy-wallet-settings__metrics,
+.pharmacy-wallet-settings__fields,
+.pharmacy-wallet-settings__exclusions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+}
+
+.pharmacy-wallet-settings__metrics {
+  margin: 16px 0;
+  padding: 12px;
+  border-block: 1px solid var(--border-color, #d3d8e0);
+}
+
+.pharmacy-wallet-settings__metrics span {
+  overflow-wrap: anywhere;
+}
+
+.pharmacy-wallet-settings__fields label,
+.pharmacy-wallet-settings__tier label,
+.pharmacy-wallet-settings__exclusions label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.pharmacy-wallet-settings__fields input,
+.pharmacy-wallet-settings__tier input,
+.pharmacy-wallet-settings__exclusions textarea {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--border-color, #b9c0ca);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: inherit;
+  background: var(--input-background, transparent);
+}
+
+.pharmacy-wallet-settings__fields small {
+  font-weight: 400;
+}
+
+.pharmacy-wallet-settings__tiers {
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid var(--border-color, #d3d8e0);
+  border-radius: 8px;
+}
+
+.pharmacy-wallet-settings__tier {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.pharmacy-wallet-settings__toggles {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0;
+}
+
+.pharmacy-wallet-settings__toggles label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.pharmacy-wallet-settings__toggles input {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+}
+
+.pharmacy-wallet-settings__exclusions textarea {
+  min-height: 84px;
+  resize: vertical;
+}
+
+.pharmacy-wallet-settings__saved {
+  color: var(--color-success, #16794b);
+}
+
+.pharmacy-wallet-settings__actions {
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.pharmacy-wallet-settings__actions button {
+  min-height: 44px;
+}
+
+@media (max-width: 480px) {
+  .pharmacy-wallet-settings__header {
+    align-items: flex-start;
+  }
+
+  .pharmacy-wallet-settings__metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .pharmacy-wallet-settings__tier {
+    grid-template-columns: 1fr;
+  }
+
+  .pharmacy-wallet-settings__actions button {
+    width: 100%;
+  }
+}
