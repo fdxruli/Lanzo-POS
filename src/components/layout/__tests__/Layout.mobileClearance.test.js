@@ -32,7 +32,7 @@ describe('mobile bottom navigation clearance contract', () => {
     );
   });
 
-  it('keeps all six ui-page roots on the shared contract without Settings workarounds', () => {
+  it('keeps all seven ui-page roots on the shared contract without Settings workarounds', () => {
     const pagesDirectory = new URL('../../../pages/', import.meta.url);
     const uiPageRoots = readdirSync(pagesDirectory)
       .filter((fileName) => fileName.endsWith('.jsx'))
@@ -44,6 +44,7 @@ describe('mobile bottom navigation clearance contract', () => {
       'CustomersPage.jsx',
       'DashboardPage.jsx',
       'EcommercePortalPage.jsx',
+      'PharmacyLoyaltyPage.jsx',
       'ProductsPage.jsx',
       'SettingsPage.jsx',
     ]);

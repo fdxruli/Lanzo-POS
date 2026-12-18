@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 import { ADMIN_NOT_FOUND_ROUTE } from '../adminNotFoundRoute';
-import { ADMIN_VALID_ROUTE_PATHS, isAdminNotFoundPath } from '../adminRoutePaths';
+import { ADMIN_ROUTE_PATHS, ADMIN_VALID_ROUTE_PATHS, isAdminNotFoundPath } from '../adminRoutePaths';
 import {
   encodeNotFoundBarcodeValue,
   getNotFoundBarcodeValue,
@@ -25,6 +25,7 @@ const createAdminRouter = (initialEntries) => createMemoryRouter([
       { path: 'acerca-de', element: <h1>Acerca de</h1> },
       { path: 'configuracion', element: <h1>Configuración</h1> },
       { path: 'productos', element: <h1>Productos</h1> },
+      { path: ADMIN_ROUTE_PATHS.loyalty, element: <h1>Fidelización</h1> },
       ADMIN_NOT_FOUND_ROUTE,
     ],
   },
@@ -38,6 +39,8 @@ afterEach(() => {
 
 describe('ruta 404 del POS', () => {
   it('reconoce rutas administrativas válidas y limita el wildcard a rutas desconocidas', () => {
+    expect(ADMIN_ROUTE_PATHS.loyalty).toBe('fidelizacion');
+    expect(ADMIN_VALID_ROUTE_PATHS).toContain('/fidelizacion');
     ADMIN_VALID_ROUTE_PATHS.forEach((path) => {
       expect(isAdminNotFoundPath(path)).toBe(false);
       expect(isAdminNotFoundPath(path === '/' ? '/' : `${path}/`)).toBe(false);
@@ -85,6 +88,7 @@ describe('ruta 404 del POS', () => {
     ['/acerca-de', 'Acerca de'],
     ['/configuracion', 'Configuración'],
     ['/productos', 'Productos'],
+    ['/fidelizacion', 'Fidelización'],
   ])('deja que la ruta válida %s gane sobre el fallback', (path, heading) => {
     render(<RouterProvider router={createAdminRouter([path])} />);
 

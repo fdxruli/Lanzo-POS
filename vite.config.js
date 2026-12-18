@@ -62,6 +62,8 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/devConsoleCapture-*.js',
   'assets/devConsolePreferences-*.js',
   'assets/settingsAccessPolicy-*.js',
+  // Shared by the lazy cloud loyalty page and the offline Bot authorization path.
+  'assets/useSettingsAccess-*.js',
   'assets/incidentEventCenter-*.js',
   'assets/incidentCapture-*.js',
   'assets/IncidentReportEntry-*.js',

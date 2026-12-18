@@ -100,6 +100,7 @@ const lazyRetry = (importFn, componentName = 'Component') => (
 // que Lanzo POS terminó de arrancar con Internet, navegar entre ellas no
 // dependa de resolver un chunk lazy durante una caída de red.
 const EcommerceOrdersPage = lazyRetry(() => import('./pages/EcommerceOrdersPage'), 'EcommerceOrdersPage');
+const PharmacyLoyaltyPage = lazyRetry(() => import('./pages/PharmacyLoyaltyPage'), 'PharmacyLoyaltyPage');
 const CommercialAIAgentsPage = lazyRetry(() => import('./components/ai/CommercialAIAgentsPage'), 'CommercialAIAgentsPage');
 const EcommercePortalPage = lazyRetry(() => import('./pages/EcommercePortalPage'), 'EcommercePortalPage');
 
@@ -364,6 +365,7 @@ function App() {
                   <Route path={ADMIN_ROUTE_PATHS.onlineOrders} element={<EcommerceOrdersRoute><Suspense fallback={<PageLoader />}><EcommerceOrdersPage /></Suspense></EcommerceOrdersRoute>} />
                   <Route path={ADMIN_ROUTE_PATHS.products} element={<PermissionRoute permission={ROUTE_PERMISSIONS['/productos']}><Suspense fallback={<PageLoader />}><ProductsPage /></Suspense></PermissionRoute>} />
                   <Route path={ADMIN_ROUTE_PATHS.customers} element={<PermissionRoute permission={ROUTE_PERMISSIONS['/clientes']}><Suspense fallback={<PageLoader />}><CustomersPage /></Suspense></PermissionRoute>} />
+                  <Route path={ADMIN_ROUTE_PATHS.loyalty} element={<Suspense fallback={<PageLoader />}><PharmacyLoyaltyPage /></Suspense>} />
                   <Route path={ADMIN_ROUTE_PATHS.sales} element={<SalesReportsRoute><Suspense fallback={<PageLoader />}><DashboardPage /></Suspense></SalesReportsRoute>} />
                   {Object.entries(ADMIN_ROUTE_ALIASES).map(([path, to]) => (
                     <Route key={path} path={path} element={<AdminRouteAlias to={to} />} />

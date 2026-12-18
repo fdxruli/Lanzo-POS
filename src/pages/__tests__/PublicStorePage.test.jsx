@@ -984,31 +984,43 @@ describe('PublicStorePage', () => {
     renderPage();
     expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
 
-    fireEvent.offline(window);
-    expect(await screen.findByText(/Sin conexión/)).toBeInTheDocument();
-    fireEvent.online(window);
+    vi.useFakeTimers();
+    try {
+      fireEvent.offline(window);
+      expect(screen.getByText(/Sin conexión/)).toBeInTheDocument();
 
-    await waitFor(() => expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
-    expect(await screen.findByText(/Actualizando/)).toBeInTheDocument();
-
-    await act(async () => {
-      pendingRefresh.resolve({
-        ...catalogResult,
-        catalogRevision: 7,
-        items: [makeProduct('reconnected', { name: 'Catálogo recuperado' })]
+      await act(async () => {
+        fireEvent.online(window);
       });
-      await pendingRefresh.promise;
-    });
+      expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
 
-    expect(await screen.findByRole('heading', { name: 'Catálogo recuperado' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Alitas BBQ' })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Sin conexión/)).not.toBeInTheDocument();
-    expect(await screen.findByText('Catálogo al día')).toBeInTheDocument();
-    expect(serviceMocks.getPublicCatalog).toHaveBeenLastCalledWith(
-      'mi-negocio',
-      expect.objectContaining({ offset: 0, catalogRevision: 7, cacheStrategy: 'cache-first' })
-    );
+      // Keep the response pending and advance the clock past the loading notice delay.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(800);
+      });
+      expect(screen.getByText(/Actualizando/)).toBeInTheDocument();
+
+      await act(async () => {
+        pendingRefresh.resolve({
+          ...catalogResult,
+          catalogRevision: 7,
+          items: [makeProduct('reconnected', { name: 'Catálogo recuperado' })]
+        });
+        await pendingRefresh.promise;
+      });
+
+      expect(screen.getByRole('heading', { name: 'Catálogo recuperado' })).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: 'Alitas BBQ' })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Sin conexión/)).not.toBeInTheDocument();
+      expect(screen.getByText('Catálogo al día')).toBeInTheDocument();
+      expect(serviceMocks.getPublicCatalog).toHaveBeenLastCalledWith(
+        'mi-negocio',
+        expect.objectContaining({ offset: 0, catalogRevision: 7, cacheStrategy: 'cache-first' })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('deduplicates a persisted pageshow followed immediately by focus', async () => {

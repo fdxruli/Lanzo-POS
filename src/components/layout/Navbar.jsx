@@ -10,6 +10,7 @@ import { useSettingsAccess } from '../../services/auth/useSettingsAccess';
 import { canReadSalesReports } from '../../services/auth/salesPermissionPolicy';
 import { useActorAccess } from '../../services/auth/useActorAccess';
 import { ROUTE_PERMISSIONS } from '../../services/auth/routePermissions';
+import { evaluatePharmacyLoyaltyAccess } from '../../services/auth/pharmacyLoyaltyAccess';
 import { hasKitchenContext } from '../../services/restaurant/kitchenAccess';
 import { getCommercialAIAgentAccessState } from '../../services/auth/aiAgentAuthorization';
 import usePostDowngradeCashPending from '../../hooks/usePostDowngradeCashPending';
@@ -23,6 +24,7 @@ import {
   X,
   Inbox,
   Users,
+  Wallet,
   Settings,
   Info,
   ChefHat,
@@ -63,7 +65,12 @@ function Navbar({ isSuppressed = false } = {}) {
   const setVolatileDismissed = useAppStore((state) => state.setVolatileDismissed);
   const backupRiskLevel = useBackupRiskStore((state) => state.riskLevel);
 
-  const companyName = useAppStore((state) => state.companyProfile?.name);
+  const companyProfile = useAppStore((state) => state.companyProfile);
+  const companyName = companyProfile?.name;
+  const appStatus = useAppStore((state) => state.appStatus);
+  const licenseStatus = useAppStore((state) => state.licenseStatus);
+  const licenseValidation = useAppStore((state) => state.licenseValidation);
+  const gracePeriodEnds = useAppStore((state) => state.gracePeriodEnds);
   const updateAvailable = useAppStore((state) => state.updateAvailable);
   const isInstallable = useAppStore((state) => state.isInstallable);
   const isIOS = useAppStore((state) => state.isIOS);
@@ -73,7 +80,7 @@ function Navbar({ isSuppressed = false } = {}) {
   const runUpdate = useAppStore((state) => state.runUpdate);
   const requestInstall = useAppStore((state) => state.requestInstall);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
-  const kitchenBusinessTypes = useAppStore((state) => state.companyProfile?.business_type);
+  const kitchenBusinessTypes = companyProfile?.business_type;
   const kitchenAvailable = hasKitchenContext(kitchenBusinessTypes, licenseDetails);
   const showAssistantBot = useAppStore((state) => state.showAssistantBot);
   const ecommerceNewCount = useAppStore((state) => state.ecommerceOrderCounts?.new || 0);
@@ -97,6 +104,15 @@ function Navbar({ isSuppressed = false } = {}) {
   const commercialAIAgentAccess = getCommercialAIAgentAccessState({
     licenseDetails,
     actorSnapshot: actorRuntime
+  });
+  const pharmacyLoyaltyAccess = evaluatePharmacyLoyaltyAccess({
+    licenseDetails,
+    companyProfile,
+    appStatus,
+    licenseStatus,
+    licenseValidation,
+    gracePeriodEnds,
+    settingsAccess
   });
 
   const location = useLocation();
@@ -286,6 +302,12 @@ function Navbar({ isSuppressed = false } = {}) {
       description: 'Directorio, crédito y apartados',
       icon: <Users size={21} />
     },
+    {
+      to: '/fidelizacion',
+      label: 'Fidelización',
+      description: 'Monedero de farmacia',
+      icon: <Wallet size={21} />
+    },
     ...(commercialAIAgentAccess.canSeeEntry ? [{
       to: '/agentes-ia',
       label: 'Agentes IA',
@@ -320,6 +342,7 @@ function Navbar({ isSuppressed = false } = {}) {
     if (path === '/configuracion') return settingsAccess.canEnterSettings;
     if (path === '/ventas') return canReadReports;
     if (path === '/agentes-ia') return commercialAIAgentAccess.canSeeEntry;
+    if (path === '/fidelizacion') return pharmacyLoyaltyAccess.canEnter;
     const requiredPermissions = ROUTE_PERMISSIONS[path];
     return !requiredPermissions || (Array.isArray(requiredPermissions)
       ? requiredPermissions.some((permission) => canAccess(permission))
@@ -810,6 +833,17 @@ function Navbar({ isSuppressed = false } = {}) {
             tabIndex={isBackupLoading ? -1 : 0}
           >
             <Users size={20} /> Clientes
+          </NavLink>
+
+          <NavLink
+            to="/fidelizacion"
+            className={getDesktopClass}
+            onClick={handleProtectedNavClick}
+            hidden={!isRouteAllowed('/fidelizacion')}
+            aria-disabled={isBackupLoading}
+            tabIndex={isBackupLoading ? -1 : 0}
+          >
+            <Wallet size={20} /> Fidelización
           </NavLink>
 
           <NavLink

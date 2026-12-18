@@ -6,6 +6,7 @@ export const ADMIN_ROUTE_PATHS = Object.freeze({
   onlineOrders: 'pedidos-online',
   products: 'productos',
   customers: 'clientes',
+  loyalty: 'fidelizacion',
   sales: 'ventas',
   reportsAlias: 'reportes',
   layawaysAlias: 'apartados',
