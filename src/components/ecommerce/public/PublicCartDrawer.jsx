@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Minus, Pencil, Plus, ShoppingCart, Trash2, X } from 'lucide-react';
+import { ChevronRight, Minus, Pencil, Plus, ShoppingCart, Trash2, X } from 'lucide-react';
 import {
   lockPublicDocumentScroll,
   unlockPublicDocumentScroll
@@ -22,12 +22,17 @@ export function PublicMobileCartBar({ totalUnits, subtotal, currency, onOpen }) 
       onClick={onOpen}
       aria-label={`Ver carrito, ${totalUnits} unidades, subtotal ${formatCurrency(subtotal, currency)}`}
     >
-      <span className="public-cart-bar__count">
-        <ShoppingCart aria-hidden="true" size={19} />
-        {totalUnits}
+      <span className="public-cart-bar__count" aria-hidden="true">
+        <ShoppingCart size={22} />
+        <span key={totalUnits} className="public-cart-bar__badge">{totalUnits}</span>
       </span>
-      <span>Ver carrito</span>
-      <strong>{formatCurrency(subtotal, currency)}</strong>
+      <span className="public-cart-bar__summary">
+        <span>Subtotal</span>
+        <strong>{formatCurrency(subtotal, currency)}</strong>
+      </span>
+      <span className="public-cart-bar__action">
+        Ver carrito <ChevronRight aria-hidden="true" size={18} />
+      </span>
     </button>
   );
 }
