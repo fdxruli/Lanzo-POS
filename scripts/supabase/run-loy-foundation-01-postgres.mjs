@@ -397,7 +397,7 @@ const creditSale = makeSale({
 await runRejectedSale(creditSale, 'loy-wallet-excluded-credit-key', 'LOYALTY_OPERATION_UNSUPPORTED', 'sale.credit');
 
 await runSql("insert into public.pos_sales (id,license_id,subtotal,total,amount_paid,balance_due) values ('loy-fk-sale-b','00000000-0000-0000-0000-000000000002',1,1,1,0);", 'seed-cross-tenant-sale');
-await runSql(resolve(root, 'supabase/tests/loy_foundation_01_composite_fk_test.sql'), 'composite-foreign-keys');
+await runFile(resolve(root, 'supabase/tests/loy_foundation_01_composite_fk_test.sql'), 'composite-foreign-keys');
 const crossTenantSummary = `
 begin;
 do $tenant$

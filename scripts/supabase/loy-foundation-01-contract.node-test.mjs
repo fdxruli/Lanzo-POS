@@ -138,4 +138,5 @@ test('disposable PostgreSQL seed opts into the v2 financial test fixture before 
   const expirySale = runner.indexOf('const expirySale');
   assert.ok(issuancePause >= 0 && walletRace > issuancePause && issuanceResume > walletRace && expirySale > issuanceResume,
     'Expiry case must re-enable issuance after the wallet race');
+  assert.match(runner, /runFile\(resolve\(root, 'supabase\/tests\/loy_foundation_01_composite_fk_test\.sql'\), 'composite-foreign-keys'\)/u);
 });
