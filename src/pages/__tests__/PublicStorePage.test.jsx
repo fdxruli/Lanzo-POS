@@ -348,7 +348,7 @@ describe('PublicStorePage', () => {
       name: 'Ver carrito, 2 unidades, subtotal $110.00'
     }));
 
-    expect(screen.getByRole('dialog', { name: 'Carrito (2)' })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Tu carrito' })).toBeInTheDocument();
     expect(screen.getAllByRole('heading', { name: 'Producto 120' })).toHaveLength(2);
     expect(screen.getByText('$55.00 cada uno')).toBeInTheDocument();
     expect(screen.getAllByText('$110.00').length).toBeGreaterThan(0);
@@ -720,7 +720,7 @@ describe('PublicStorePage', () => {
       name: 'Ver carrito, 1 unidades, subtotal $80.00'
     }));
 
-    expect(screen.getByRole('dialog', { name: 'Carrito (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Tu carrito' })).toBeInTheDocument();
     expect(screen.getAllByText('$80.00').length).toBeGreaterThan(0);
     expect(screen.getByText(/Te faltan.*20\.00.*pedido mínimo/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
@@ -831,7 +831,7 @@ describe('PublicStorePage', () => {
     await user.click(screen.getByRole('button', {
       name: 'Ver carrito, 1 unidades, subtotal $80.00'
     }));
-    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Verificando productos…' })).toBeDisabled();
     fireEvent.click(screen.getAllByRole('button', { name: 'Cerrar carrito' })[0]);
 
     const secondRestore = new Event('pageshow');
@@ -876,7 +876,7 @@ describe('PublicStorePage', () => {
     await user.click(screen.getByRole('button', {
       name: 'Ver carrito, 1 unidades, subtotal $80.00'
     }));
-    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Verificando productos…' })).toBeDisabled();
 
     fireEvent.focus(window);
     await waitFor(() => expect(serviceMocks.getPublicPortalBySlug).toHaveBeenCalledTimes(3));
@@ -887,7 +887,7 @@ describe('PublicStorePage', () => {
     );
     expect(screen.getAllByRole('heading', { name: 'Alitas BBQ' }).length).toBeGreaterThan(0);
     expect(screen.getByRole('main')).toHaveAttribute('data-catalog-revision', '8');
-    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Verificando productos…' })).toBeDisabled();
 
     await act(async () => {
       revisionEightCatalog.resolve({
@@ -945,9 +945,9 @@ describe('PublicStorePage', () => {
     await user.click(screen.getByRole('button', {
       name: 'Ver carrito, 1 unidades, subtotal $80.00'
     }));
-    const cart = screen.getByRole('dialog', { name: /Carrito \(1\)/ });
+    const cart = screen.getByRole('dialog', { name: 'Tu carrito' });
     expect(within(cart).getByText(detail)).toBeInTheDocument();
-    expect(within(cart).getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(within(cart).getByRole('button', { name: 'Pedidos no disponibles' })).toBeDisabled();
   });
 
   it('keeps silent same-revision checks free of progress and success notifications', async () => {
