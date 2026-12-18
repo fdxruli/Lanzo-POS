@@ -501,7 +501,7 @@ function PublicStorePage() {
     revalidateCatalogRevision
   ]);
 
-  const submitCheckout = useCallback((customer) => {
+  const submitCheckout = useCallback((customer, displayedAcceptedItems) => {
     if (
       !checkoutCatalogReady
       || (!checkoutRequestUncertain && (!cart.isReconciled || cart.hasStaleConfigurations))
@@ -513,7 +513,16 @@ function PublicStorePage() {
     }
     if (activeCheckoutPromiseRef.current) return activeCheckoutPromiseRef.current;
 
-    const acceptedItems = checkoutAcceptedItems;
+    const acceptOnSubmit = !checkoutRequestUncertain
+      && portal?.pickupEnabled === true && portal?.deliveryEnabled !== true
+      && customer.fulfillmentMethod === 'pickup'
+      && Array.isArray(displayedAcceptedItems)
+      && Array.isArray(checkoutObservedItems)
+      && haveSameAcceptedEcommerceEconomics(checkoutObservedItems, cart.items)
+      && (!Array.isArray(checkoutAcceptedItems)
+        || haveSameAcceptedEcommerceEconomics(checkoutAcceptedItems, cart.items))
+      && haveSameAcceptedEcommerceEconomics(displayedAcceptedItems, cart.items);
+    const acceptedItems = acceptOnSubmit ? displayedAcceptedItems : checkoutAcceptedItems;
     const acceptedStillCurrent = Array.isArray(acceptedItems)
       && haveSameAcceptedEcommerceEconomics(acceptedItems, cart.items);
     if (!Array.isArray(acceptedItems) || (!acceptedStillCurrent && !checkoutRequestUncertain)) {
@@ -526,6 +535,10 @@ function PublicStorePage() {
     const requestContext = getCurrentCatalogContext();
     const requestSlug = requestContext.slug;
     const items = acceptedItems;
+    if (acceptOnSubmit) {
+      setCheckoutAcceptedItems(items);
+      setCheckoutObservedItems(items);
+    }
 
     const requestPromise = (async () => {
       setCheckoutError(null);
@@ -607,8 +620,10 @@ function PublicStorePage() {
     cart,
     catalogValidated,
     checkoutAcceptedItems,
+    checkoutObservedItems,
     checkoutCatalogReady,
     checkoutRequestUncertain,
+    portal,
     getCurrentCatalogContext,
     isCurrentCatalogContext,
     revalidateCatalogRevision

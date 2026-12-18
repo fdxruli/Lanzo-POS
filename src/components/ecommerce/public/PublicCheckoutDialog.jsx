@@ -244,7 +244,11 @@ function PublicCheckoutDialog({
     const validation = validateCheckout(form, portal, cart, requestUncertain, acceptedItems);
     setFieldErrors(validation.errors);
     if (Object.keys(validation.errors).length > 0) return;
-    const submitPromise = Promise.resolve(onSubmit(validation.normalized));
+    const acceptOnSubmit = pickupOnly && !requestUncertain && !hasAcceptedCurrentTotal;
+    if (acceptOnSubmit && (hasCheckoutPriceChanged || !hasValidCurrentPricing
+      || !cart?.isReconciled || acceptingOrders !== true || !Array.isArray(observedItems))) return;
+    const submitPromise = Promise.resolve(onSubmit(validation.normalized,
+      acceptOnSubmit ? currentAcceptedItems : undefined));
     submitPromiseRef.current = submitPromise;
     try {
       await submitPromise;
@@ -366,7 +370,7 @@ function PublicCheckoutDialog({
                 </section>
               ) : null}
 
-              {!hasCheckoutPriceChanged && !requestUncertain && hasValidCurrentPricing ? (
+              {!pickupOnly && !hasCheckoutPriceChanged && !requestUncertain && hasValidCurrentPricing ? (
                 <label className="public-checkout-price-acceptance">
                   <input
                     type="checkbox"
@@ -630,13 +634,17 @@ function PublicCheckoutDialog({
               </p>
 
               </div>
+              {pickupOnly && !requestUncertain && !hasCheckoutPriceChanged && hasValidCurrentPricing ? (
+                <p className="public-checkout-privacy public-checkout-pickup-consent">Al confirmar, aceptas el total indicado.</p>
+              ) : null}
               <button
                 type="submit"
                 className="ui-button ui-button--primary public-checkout-submit"
                 disabled={isSubmitting || (!requestUncertain && acceptingOrders !== true)
                   || acceptedItemsMissing
                   || requiresOrderCheck
-                  || (!hasAcceptedCurrentTotal && !requestUncertain)}
+                  || (!hasAcceptedCurrentTotal && !requestUncertain && (!pickupOnly || hasCheckoutPriceChanged
+                    || !hasValidCurrentPricing || !cart?.isReconciled || !Array.isArray(observedItems)))}
               >
                 {isSubmitting ? (
                   <>
