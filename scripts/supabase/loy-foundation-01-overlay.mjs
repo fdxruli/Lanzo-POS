@@ -110,7 +110,15 @@ function assertSnapshotPath(snapshotPath, fetchedDirectory) {
   }
 }
 
-function inventory(directory) {
+function fetchedSqlHash(bytes, filename) {
+  const suffix = Buffer.from(';\n', 'utf8');
+  if (bytes.length < suffix.length || !bytes.subarray(-suffix.length).equals(suffix)) {
+    fail(`invalid Supabase CLI fetch terminator: ${filename}`);
+  }
+  return sha256(bytes.subarray(0, bytes.length - suffix.length));
+}
+
+function inventory(directory, { fromCliFetch = false } = {}) {
   const rows = fs.readdirSync(directory, { withFileTypes: true }).map(entry => {
     if (!entry.isFile() || entry.isSymbolicLink()) fail(`invalid migration entry: ${entry.name}`);
     const match = entry.name.match(MIGRATION_FILE);
@@ -118,12 +126,15 @@ function inventory(directory) {
     const fullPath = path.join(directory, entry.name);
     const stat = fs.lstatSync(fullPath);
     if (!stat.isFile() || stat.isSymbolicLink()) fail(`invalid migration entry: ${entry.name}`);
-    return {
+    const bytes = fs.readFileSync(fullPath);
+    const row = {
       filename: entry.name,
       version: match[1],
       name: match[2],
-      sha256: sha256(fs.readFileSync(fullPath))
+      sha256: sha256(bytes)
     };
+    if (fromCliFetch) row.storedSqlSha256 = fetchedSqlHash(bytes, entry.name);
+    return row;
   }).sort((left, right) => left.version.localeCompare(right.version));
   if (new Set(rows.map(row => row.version)).size !== rows.length) fail('duplicate migration version');
   return rows;
@@ -154,7 +165,7 @@ export function validate({ historical, canonical, expected, spec = SPEC, gitBlob
   const remoteSet = new Set(remoteVersions);
   const localSet = new Set(local.map(row => row.version));
   const remoteOnly = remote.filter(row => !localSet.has(row.version))
-    .map(({ version, name, sha256: sqlHash }) => ({ version, name, sha256: sqlHash }));
+    .map(({ version, name, storedSqlSha256 }) => ({ version, name, sha256: storedSqlSha256 }));
   if (!same(remoteOnly, spec.remoteOnly)) fail('remote-only version/name/SQL identity changed');
 
   const candidateNames = expectedCandidateNames(spec);
@@ -190,7 +201,7 @@ export function prepare(fetchedDirectory, canonicalDirectory, snapshotPath, expe
   assertUnderRunnerTemp(fetched);
   assertOutside(canonical, fetched);
   assertSnapshotPath(snapshotPath, fetched);
-  const historical = inventory(fetched);
+  const historical = inventory(fetched, { fromCliFetch: true });
   const canonicalRows = inventory(canonical);
   const candidates = validate({ historical, canonical: canonicalRows, expected, spec, gitBlob });
 
@@ -202,7 +213,8 @@ export function prepare(fetchedDirectory, canonicalDirectory, snapshotPath, expe
   }
   const overlay = inventory(fetched);
   const remoteRows = overlay.filter(row => !own(spec.candidates, row.filename));
-  if (!same(remoteRows, historical) || overlay.length !== historical.length + candidates.length) {
+  const historicalFiles = historical.map(({ storedSqlSha256, ...row }) => row);
+  if (!same(remoteRows, historicalFiles) || overlay.length !== historical.length + candidates.length) {
     fail('private overlay contains unexpected files');
   }
 
@@ -243,7 +255,10 @@ export function verify(fetchedDirectory, canonicalDirectory, snapshotPath, expec
   }
   const overlay = inventory(fetched);
   if (!same(snapshot.files, overlay)) fail('private overlay changed after prepare');
-  const historical = overlay.filter(row => !own(spec.candidates, row.filename));
+  const historical = overlay.filter(row => !own(spec.candidates, row.filename)).map(row => ({
+    ...row,
+    storedSqlSha256: fetchedSqlHash(fs.readFileSync(path.join(fetched, row.filename)), row.filename)
+  }));
   const candidates = validate({ historical, canonical: inventory(canonical), expected, spec, gitBlob });
   if (overlay.length !== spec.count + candidates.length) fail('private overlay version count changed');
   return {

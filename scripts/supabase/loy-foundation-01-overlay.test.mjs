@@ -13,6 +13,7 @@ import { SPEC as POS_SYNC_SPEC } from './pos-sync-593-overlay.mjs';
 import { assertCanonicalLedger } from './verify-canonical-migration-ledger.mjs';
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+const cliFetchBytes = sql => Buffer.concat([Buffer.from(sql), Buffer.from(';\n')]);
 const expected = '20261218010000';
 const candidateName = `${expected}_candidate.sql`;
 const approvedCandidateName = `${expected}_loy_foundation_01_wallet_core_v1.sql`;
@@ -28,8 +29,8 @@ const identityHash = rows => sha256(`${rowsForIdentity(rows).map(row => `${row.v
 
 function fixtureSpec(overrides = {}) {
   const historical = [
-    { filename: baseName, version: '20260101000000', name: 'base', sha256: sha256(baseSql) },
-    { filename: remoteName, version: '20260102000000', name: 'remote', sha256: sha256(remoteSql) }
+    { filename: baseName, version: '20260101000000', name: 'base', sha256: sha256(cliFetchBytes(baseSql)), storedSqlSha256: sha256(baseSql) },
+    { filename: remoteName, version: '20260102000000', name: 'remote', sha256: sha256(cliFetchBytes(remoteSql)), storedSqlSha256: sha256(remoteSql) }
   ];
   return {
     count: 2,
@@ -45,8 +46,8 @@ function fixtureSpec(overrides = {}) {
 
 function fixtureData(spec = fixtureSpec()) {
   const historical = [
-    { filename: baseName, version: '20260101000000', name: 'base', sha256: sha256(baseSql) },
-    { filename: remoteName, version: '20260102000000', name: 'remote', sha256: sha256(remoteSql) }
+    { filename: baseName, version: '20260101000000', name: 'base', sha256: sha256(cliFetchBytes(baseSql)), storedSqlSha256: sha256(baseSql) },
+    { filename: remoteName, version: '20260102000000', name: 'remote', sha256: sha256(cliFetchBytes(remoteSql)), storedSqlSha256: sha256(remoteSql) }
   ];
   const canonical = [
     { filename: baseName, version: '20260101000000', name: 'base', sha256: sha256(baseSql) },
@@ -68,8 +69,8 @@ function tempDirs() {
 }
 
 function writeFixtureFiles(paths) {
-  fs.writeFileSync(path.join(paths.fetched, baseName), baseSql);
-  fs.writeFileSync(path.join(paths.fetched, remoteName), remoteSql);
+  fs.writeFileSync(path.join(paths.fetched, baseName), cliFetchBytes(baseSql));
+  fs.writeFileSync(path.join(paths.fetched, remoteName), cliFetchBytes(remoteSql));
   fs.writeFileSync(path.join(paths.canonical, baseName), baseSql);
   fs.writeFileSync(path.join(paths.canonical, excludedName), excludedSql);
   fs.writeFileSync(path.join(paths.canonical, candidateName), candidateSql);
@@ -126,8 +127,45 @@ test('rejects changed names and altered recovered SQL even with stable version n
   wrongName[1].name = 'different';
   assert.throws(() => validate({ ...args, historical: wrongName }), /remote ledger version\/name identity changed/);
   const changedSql = args.historical.map(row => ({ ...row }));
-  changedSql[1].sha256 = sha256('altered remote SQL');
+  changedSql[1].storedSqlSha256 = sha256('altered remote SQL');
   assert.throws(() => validate({ ...args, historical: changedSql }), /remote-only version\/name\/SQL identity changed/);
+});
+
+test('matches CLI v2.79 serialization by removing only the required final semicolon and newline', () => {
+  const paths = tempDirs();
+  try {
+    writeFixtureFiles(paths);
+    const fetchedBytes = fs.readFileSync(path.join(paths.fetched, remoteName));
+    assert.equal(fetchedBytes.toString(), 'select 2;;\n');
+    assert.equal(sha256(fetchedBytes.subarray(0, -2)), sha256(remoteSql));
+    assert.deepEqual(prepare(paths.fetched, paths.canonical, paths.snapshot, expected, fixtureSpec(), () => 'git-blob-pinned').pending, [candidateName]);
+    const snapshot = JSON.parse(fs.readFileSync(paths.snapshot, 'utf8'));
+    assert.equal(snapshot.files.find(row => row.filename === remoteName).sha256, sha256(fetchedBytes));
+    assert.equal(Object.hasOwn(snapshot.files.find(row => row.filename === remoteName), 'storedSqlSha256'), false);
+  } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+});
+
+test('rejects missing or altered CLI suffixes, extra bytes, and changed original SQL bytes', () => {
+  const invalidFetches = [
+    { label: 'missing CLI suffix', bytes: Buffer.from(remoteSql), error: /CLI fetch terminator/ },
+    { label: 'altered CLI suffix', bytes: Buffer.from(`${remoteSql};\r\n`), error: /CLI fetch terminator/ },
+    { label: 'extra trailing bytes', bytes: Buffer.from(`${remoteSql};\n `), error: /CLI fetch terminator/ },
+    { label: 'extra serialized content', bytes: Buffer.from(`${remoteSql} extra;\n`), error: /remote-only version\/name\/SQL identity changed/ },
+    { label: 'changed original SQL byte', bytes: cliFetchBytes(remoteSql.replace('2', '9')), error: /remote-only version\/name\/SQL identity changed/ },
+    { label: 'additional terminator', bytes: Buffer.from(`${remoteSql};;\n`), error: /remote-only version\/name\/SQL identity changed/ }
+  ];
+  for (const item of invalidFetches) {
+    const paths = tempDirs();
+    try {
+      writeFixtureFiles(paths);
+      fs.writeFileSync(path.join(paths.fetched, remoteName), item.bytes);
+      assert.throws(
+        () => prepare(paths.fetched, paths.canonical, paths.snapshot, expected, fixtureSpec(), () => 'git-blob-pinned'),
+        item.error,
+        item.label
+      );
+    } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+  }
 });
 
 test('rejects a modified candidate and any additional local pending migration', () => {
