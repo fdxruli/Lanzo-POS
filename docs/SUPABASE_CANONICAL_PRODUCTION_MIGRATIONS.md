@@ -76,6 +76,38 @@ Run only from `main` with its current exact SHA and
 change or broaden the canonical guard, and it does not authorize other
 migrations, ledger repair, `--include-all`, or direct SQL application.
 
+## LOY-FOUNDATION-01 history overlay
+
+`loy_foundation_01` is a separate, narrowly pinned recovery package for the
+wallet foundation migration. Its baseline was captured with read-only queries
+from Production on 2026-12-18: 395 rows ending at `20261217070147`, ordered
+version SHA-256
+`abc41632b928af51c4213646414f8183004be951d6cdee2bf80806106f9096bc`, and
+ordered `(version,name)` identity SHA-256
+`e1a63bb780cd391b50cef35a3b2bb4beff583abad1c2f24c7d8ec09bb82ea0a1`.
+The complete remote-only version/name set and each recoverable SQL SHA-256,
+the 12 canonical local-only Git blob identities, and the LOY candidate SHA-256
+are fixed in `scripts/supabase/loy-foundation-01-overlay.mjs`. A changed row,
+hash, name, local exclusion, or candidate fails closed.
+
+The package fetches the current remote migration files into a private
+`RUNNER_TEMP` directory. It snapshots every fetched filename and SQL SHA-256,
+copies only
+`20261218010000_loy_foundation_01_wallet_core_v1.sql`, and checks the same
+snapshot again before and during APPLY. Fetch output and SQL stay in the
+temporary runner directory and are deleted on success and failure. The
+canonical migration guard remains unchanged. The CLI 2.79.0 dry-run output
+must list exactly the one expected filename in order; a successful exit code
+without that exact row is insufficient.
+
+Run only from `main` with the live SHA,
+`release_package=loy_foundation_01`,
+`expected_versions=20261218010000`, and `DRY_RUN` first. Proceed to APPLY only
+after reviewing a successful DRY_RUN; use the same SHA and version set with
+the literal confirmation `APPLY 20261218010000`. This package does not
+reconcile or edit the remote ledger, include any other pending migration, or
+change the behavior of existing release packages.
+
 ### LOY-00 activation record · 2026-12-01
 
 - Release PR #615 merged as `2f47a7db280c12bedbecddcfa6550f779d079fe0`.
