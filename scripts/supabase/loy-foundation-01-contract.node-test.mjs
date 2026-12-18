@@ -132,4 +132,10 @@ test('disposable PostgreSQL seed opts into the v2 financial test fixture before 
   assert.match(runner, /cash_session_id: 'loy-cash-a'/u);
   assert.equal((runner.match(/insert into private\.pos_fin01_qa_pilots_v2/gu) || []).length, 1);
   assert.match(runner, /const pilotUpsertSql = `insert into private\.pos_fin01_qa_pilots_v2[\s\S]*?on conflict \(license_id\) do update set protocol=2,activated_at=now\(\);`/u);
+  const issuancePause = runner.indexOf("'policy-issuance-paused'");
+  const walletRace = runner.indexOf('assert.equal(walletRaceSuccesses.length, 1,');
+  const issuanceResume = runner.indexOf("'policy-issuance-resumed'");
+  const expirySale = runner.indexOf('const expirySale');
+  assert.ok(issuancePause >= 0 && walletRace > issuancePause && issuanceResume > walletRace && expirySale > issuanceResume,
+    'Expiry case must re-enable issuance after the wallet race');
 });

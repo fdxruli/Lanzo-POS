@@ -345,6 +345,9 @@ assert.match(String(walletRaceFailures[0].reason), /LOYALTY_BALANCE_INSUFFICIENT
 const walletRaceEffects = await query("select count(*) from public.pos_sales where id in ('loy-wallet-race-1','loy-wallet-race-2')");
 assert.equal(walletRaceEffects, '1', 'Wallet race left more or fewer than one committed sale');
 
+policyVersion = Number(await query("select current_policy_version from private.pos_loyalty_programs where license_id='00000000-0000-0000-0000-000000000001' and program_key='pharmacy.wallet'"));
+await savePolicy(policyVersion, { monthly_budget: 1000, issuance_enabled: true }, 'policy-issuance-resumed');
+
 const expirySale = makeSale({ saleId: 'loy-expiry-sale', customerId: 'loy-expiry-customer', productId: 'loy-expiry-product', total: 100 });
 await runSale(expirySale, 'loy-expiry-sale-key');
 await runSql(`update private.pos_loyalty_rights_lots
