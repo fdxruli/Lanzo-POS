@@ -90,9 +90,17 @@ the 12 canonical local-only Git blob identities, and the LOY candidate SHA-256
 are fixed in `scripts/supabase/loy-foundation-01-overlay.mjs`. A changed row,
 hash, name, local exclusion, or candidate fails closed.
 
+Supabase CLI 2.79.0 reconstructs each fetched file as
+`strings.Join(statements, ";\n") + ";\n"`. For comparison to the pinned SQL
+hashes, the overlay requires the exact final two bytes `;\n` and removes only
+those bytes before hashing. It does not normalize the SQL body; an originally
+stored semicolon remains part of the hashed body. The private snapshot records
+the SHA-256 of the complete fetched file, including the CLI suffix, so later
+verification also detects any byte-level change.
+
 The package fetches the current remote migration files into a private
-`RUNNER_TEMP` directory. It snapshots every fetched filename and SQL SHA-256,
-copies only
+`RUNNER_TEMP` directory. It snapshots every fetched filename and full-file
+SHA-256, copies only
 `20261218010000_loy_foundation_01_wallet_core_v1.sql`, and checks the same
 snapshot again before and during APPLY. Fetch output and SQL stay in the
 temporary runner directory and are deleted on success and failure. The
