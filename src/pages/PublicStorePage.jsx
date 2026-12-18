@@ -7,6 +7,7 @@ import PublicCartDrawer, { PublicMobileCartBar } from '../components/ecommerce/p
 import PublicCheckoutDialog from '../components/ecommerce/public/PublicCheckoutDialog';
 import PublicCatalogNotifications from '../components/ecommerce/public/PublicCatalogNotifications';
 import PublicStoreStatusScreen from '../components/ecommerce/public/PublicStoreStatusScreen';
+import usePublicOverlayHistory from '../hooks/ecommerce/usePublicOverlayHistory';
 import usePublicCart from '../hooks/ecommerce/usePublicCart';
 import usePublicStoreCatalog from '../hooks/ecommerce/usePublicStoreCatalog';
 import {
@@ -88,6 +89,7 @@ function PublicStorePage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [productOverlayOpen, setProductOverlayOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [checkoutStatus, setCheckoutStatus] = useState('idle');
   const [confirmedOrder, setConfirmedOrder] = useState(null);
@@ -679,6 +681,18 @@ function PublicStorePage() {
     setSharedProductRetryKey((current) => current + 1);
   }, []);
 
+  usePublicOverlayHistory({
+    enabled: storeStatus === 'ready' && !sharedProductIdentifier,
+    active: productOverlayOpen || isCartOpen || checkoutOpen,
+    blocked: checkoutOpen && checkoutStatus === 'submitting',
+    onBack: () => {
+      if (productOverlayOpen) {
+        window.dispatchEvent(new Event('lanzo:public-store-close-transient-overlays'));
+      } else if (checkoutOpen) closeCheckout();
+      else setIsCartOpen(false);
+    }
+  });
+
   if (storeStatus === 'loading') {
     return (
       <PublicStoreStatusScreen
@@ -773,7 +787,8 @@ function PublicStorePage() {
           canShareProducts,
           storeName: portal.name,
           selectedProductId: sharedProductState === 'ready' ? sharedProductTargetId : '',
-          onCloseSharedProduct: closeSharedProduct
+          onCloseSharedProduct: closeSharedProduct,
+          onProductOverlayChange: setProductOverlayOpen
         }}
         catalogChrome={<>
         {sharedProductNotice ? (
