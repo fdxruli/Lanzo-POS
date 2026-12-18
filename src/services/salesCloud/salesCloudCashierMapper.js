@@ -172,10 +172,18 @@ export const isCloudCashierCompatiblePayment = (paymentData = {}) => {
   if (method === 'credit') return false;
   if (method === 'mixed') {
     const payments = paymentData.payments || paymentData.paymentBreakdown || paymentData.paymentDetails?.payments;
-    return Array.isArray(payments) && payments.length > 0 && payments.every((payment) => {
+    if (!Array.isArray(payments) || payments.length === 0) return false;
+    const isWallet = (payment) => normalizeCloudCashierPaymentMethod(payment.method || payment.paymentMethod) === 'loyalty_wallet';
+    const validRows = payments.every((payment) => {
       const paymentMethod = normalizeCloudCashierPaymentMethod(payment.method || payment.paymentMethod);
-      return ['cash', 'card', 'transfer'].includes(paymentMethod) && toNumber(payment.amount ?? payment.total, 0) > 0;
+      return ['cash', 'card', 'transfer', 'loyalty_wallet'].includes(paymentMethod) && toNumber(payment.amount ?? payment.total, 0) > 0;
     });
+    if (!validRows) return false;
+    return !payments.some(isWallet) || (
+      payments.length > 1 && payments.some((payment) => (
+        ['cash', 'card', 'transfer'].includes(normalizeCloudCashierPaymentMethod(payment.method || payment.paymentMethod))
+      ))
+    );
   }
   return ['cash', 'card', 'transfer'].includes(method);
 };
@@ -303,8 +311,8 @@ const mapPayment = (payment = {}, sale = {}, index = 0) => {
   });
 };
 
-const extractPayments = (sale = {}) => {
-  const explicitPayments = getExplicitSalePaymentRows(sale);
+const extractPayments = (sale = {}, options = {}) => {
+  const explicitPayments = getExplicitSalePaymentRows(sale, options);
   if (explicitPayments !== null) return explicitPayments.map((payment, index) => mapPayment(payment, sale, index));
   return [buildSyntheticPayment(sale)].filter((payment) => toNumber(payment.amount, 0) >= 0);
 };
@@ -389,7 +397,7 @@ export const localSaleToCloudShadowPayload = (localSale = {}, options = {}) => {
   return {
     sale,
     items: (Array.isArray(localSale.items) ? localSale.items : []).map((item, index) => mapItem(item, index, { includePrescription: false })),
-    payments: extractPayments(localSale),
+    payments: extractPayments(localSale).filter((payment) => payment.method !== 'loyalty_wallet'),
     idempotencyKey: `sales.shadow_upsert:${localSale.id}:${options.deviceId || 'device'}`
   };
 };
@@ -427,8 +435,8 @@ export const mapLocalCheckoutToCloudSale = ({ sale = {}, processedItems = [], pa
     abono: saleTotal,
     saldoPendiente: 0,
     receivedAmount
-  })
-    .filter((payment) => ['cash', 'card', 'transfer'].includes(payment.method) && toNumber(payment.amount, 0) > 0);
+  }, { allowLoyaltyWallet: true })
+    .filter((payment) => ['cash', 'card', 'transfer', 'loyalty_wallet'].includes(payment.method) && toNumber(payment.amount, 0) > 0);
   const paymentChangeTotal = roundMoney(
     payments.reduce((sum, payment) => sum + toNumber(payment.change_amount, 0), 0)
   );

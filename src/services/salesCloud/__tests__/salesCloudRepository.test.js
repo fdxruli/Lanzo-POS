@@ -90,6 +90,7 @@ describe('salesCloudRepository projection callback transport', () => {
       operationType,
       project,
       request: expect.objectContaining({
+        customer_id: 'customer-1',
         restaurant_settlement: {
           parent_order_id: 'sale-1',
           parent_order_version: '2026-01-02T03:04:05.123456Z',
@@ -184,5 +185,23 @@ describe('salesCloudRepository projection callback transport', () => {
       p_layaway_id: 'layaway-1'
     }));
     expect(result).toEqual({ success: true });
+  });
+
+  it('reads and saves loyalty policy and customer balance through authenticated RPCs', async () => {
+    const actorHandle = { assertCurrent: vi.fn() };
+    await salesCloudRepository.getLoyaltyCustomerSummary({
+      licenseKey: 'license-1', customerId: 'customer-1', actorHandle
+    });
+    expect(mocks.rpc).toHaveBeenCalledWith('pos_loyalty_customer_summary_v1', expect.objectContaining({
+      p_license_key: 'license-1', p_customer_id: 'customer-1'
+    }));
+
+    await salesCloudRepository.saveLoyaltyProgramPolicy({
+      licenseKey: 'license-1', expectedVersion: 3, policy: { expiry_days: 180 }, actorHandle
+    });
+    expect(mocks.rpc).toHaveBeenCalledWith('pos_loyalty_save_program_policy_v1', expect.objectContaining({
+      p_license_key: 'license-1', p_expected_version: 3, p_policy: { expiry_days: 180 }
+    }));
+    expect(actorHandle.assertCurrent).toHaveBeenCalled();
   });
 });

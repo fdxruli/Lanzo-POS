@@ -33,11 +33,11 @@ export const isRestaurantSplitCashPayment = (payment = {}) => (
   normalizeRestaurantSplitPaymentMethod(payment.method || payment.paymentMethod || payment.payment_method) === 'cash'
 );
 
-const isValidSalePaymentRow = (payment) => {
+const isValidSalePaymentRow = (payment, { allowLoyaltyWallet = false } = {}) => {
   if (!payment || typeof payment !== 'object' || Array.isArray(payment)) return false;
-  const method = normalizeRestaurantSplitPaymentMethod(
-    payment.method || payment.paymentMethod || payment.payment_method
-  );
+  const rawMethod = String(payment.method || payment.paymentMethod || payment.payment_method || '').trim().toLowerCase();
+  const method = normalizeRestaurantSplitPaymentMethod(rawMethod)
+    || (allowLoyaltyWallet && rawMethod === 'loyalty_wallet' ? 'loyalty_wallet' : null);
   const amountValue = payment.amount ?? payment.total;
   const numericAmount = Number(amountValue);
   return Boolean(method) && amountValue !== null && amountValue !== undefined
@@ -65,7 +65,7 @@ export const getExplicitSalePaymentSource = (sale = {}) => {
  * `null`: no non-empty source, legacy fallback allowed.
  * `[]`: authoritative source without valid positive rows, fallback prohibited.
  */
-export const getExplicitSalePaymentRows = (sale = {}) => {
+export const getExplicitSalePaymentRows = (sale = {}, { allowLoyaltyWallet = false } = {}) => {
   const source = getExplicitSalePaymentSource(sale);
-  return source === null ? null : source.filter(isValidSalePaymentRow);
+  return source === null ? null : source.filter((payment) => isValidSalePaymentRow(payment, { allowLoyaltyWallet }));
 };

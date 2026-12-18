@@ -65,6 +65,21 @@ const invalidateAfterSaleSuccess = (licenseKey, response) => {
   return response;
 };
 
+const runLoyaltyRpc = async ({ rpcName, licenseKey, params = {}, actorHandle = null, permission = null }) => {
+  assertSupabase();
+  const handle = actorHandle || actorRuntimeController.capture(permission);
+  if (permission) handle.assertCurrent(permission);
+  else handle.assertCurrent();
+  const baseArgs = await buildBaseRpcArgs(licenseKey);
+  if (permission) handle.assertCurrent(permission);
+  else handle.assertCurrent();
+  const { data, error } = await supabaseClient.rpc(rpcName, { ...baseArgs, ...params });
+  if (permission) handle.assertCurrent(permission);
+  else handle.assertCurrent();
+  if (error) throw error;
+  return parseRpcPayload(data);
+};
+
 const cachedSalesRpc = ({
   rpcName,
   licenseKey,
@@ -92,6 +107,28 @@ const cachedSalesRpc = ({
 });
 
 export const salesCloudRepository = {
+  async getLoyaltyProgramPolicy({ licenseKey, actorHandle = null } = {}) {
+    return runLoyaltyRpc({
+      rpcName: 'pos_loyalty_get_program_policy_v1', licenseKey, actorHandle,
+      permission: 'settings_controls'
+    });
+  },
+
+  async saveLoyaltyProgramPolicy({ licenseKey, expectedVersion = 0, policy, actorHandle = null } = {}) {
+    return runLoyaltyRpc({
+      rpcName: 'pos_loyalty_save_program_policy_v1', licenseKey, actorHandle,
+      permission: 'settings_controls',
+      params: { p_expected_version: expectedVersion, p_policy: policy || {} }
+    });
+  },
+
+  async getLoyaltyCustomerSummary({ licenseKey, customerId, actorHandle = null } = {}) {
+    return runLoyaltyRpc({
+      rpcName: 'pos_loyalty_customer_summary_v1', licenseKey, actorHandle,
+      params: { p_customer_id: customerId || null }
+    });
+  },
+
   async negotiateSnapshotProtocol({ licenseKey, actorHandle = null, force = false } = {}) {
     assertSupabase();
     const authArgs = await buildBaseRpcArgs(licenseKey);
@@ -158,8 +195,9 @@ export const salesCloudRepository = {
     return event.kind === 'inspect' ? response : invalidateAfterSaleSuccess(licenseKey, response);
   },
 
-  async createCloudCashierSale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
-    const result = await executeNewFinancialIntent({ operationType: 'sale.cashier', request: { sale: sale || {}, items: Array.isArray(items) ? items : [], payments: Array.isArray(payments) ? payments : [], cash_session_id: cashSessionId, customer_id: null, ...(restaurantSettlement ? { restaurant_settlement: restaurantSettlement } : {}) }, licenseKey, idempotencyKey, cashSessionId, actorHandle, project, ...(checkoutBinding ? { checkoutBinding } : {}) });
+  async createCloudCashierSale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, customerId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
+    const resolvedCustomerId = customerId || sale?.customer_id || sale?.customerId || null;
+    const result = await executeNewFinancialIntent({ operationType: 'sale.cashier', request: { sale: sale || {}, items: Array.isArray(items) ? items : [], payments: Array.isArray(payments) ? payments : [], cash_session_id: cashSessionId, customer_id: resolvedCustomerId, ...(restaurantSettlement ? { restaurant_settlement: restaurantSettlement } : {}) }, licenseKey, idempotencyKey, cashSessionId, actorHandle, project, ...(checkoutBinding ? { checkoutBinding } : {}) });
     return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };
   },
 
@@ -181,8 +219,9 @@ export const salesCloudRepository = {
     return true;
   },
 
-  async createCloudCashierInventorySale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
-    const result = await executeNewFinancialIntent({ operationType: 'sale.cashier_inventory', request: { sale: sale || {}, items: Array.isArray(items) ? items : [], payments: Array.isArray(payments) ? payments : [], cash_session_id: cashSessionId, customer_id: null, ...(restaurantSettlement ? { restaurant_settlement: restaurantSettlement } : {}) }, licenseKey, idempotencyKey, cashSessionId, actorHandle, project, ...(checkoutBinding ? { checkoutBinding } : {}) });
+  async createCloudCashierInventorySale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, customerId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
+    const resolvedCustomerId = customerId || sale?.customer_id || sale?.customerId || null;
+    const result = await executeNewFinancialIntent({ operationType: 'sale.cashier_inventory', request: { sale: sale || {}, items: Array.isArray(items) ? items : [], payments: Array.isArray(payments) ? payments : [], cash_session_id: cashSessionId, customer_id: resolvedCustomerId, ...(restaurantSettlement ? { restaurant_settlement: restaurantSettlement } : {}) }, licenseKey, idempotencyKey, cashSessionId, actorHandle, project, ...(checkoutBinding ? { checkoutBinding } : {}) });
     return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };
   },
 

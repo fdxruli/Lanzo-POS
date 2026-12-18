@@ -12,7 +12,7 @@ import { checkoutDispatchSaleIds, requiresCheckoutDispatchReview } from './check
 import { isCashierRollbackCode, readCashierRollbackCode, readCreditRefundRollbackCode } from './checkoutRollbackEvidence';
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
-import { callCloudSyncRpc, executeCloudEcommerceAuthorityRpc } from '../sync/cloudSyncProtocolV2';
+import { callCloudSyncRpc, executeCloudEcommerceAuthorityRpc, CLOUD_LOYALTY_WALLET_CAPABILITY } from '../sync/cloudSyncProtocolV2';
 import { localAllocationsToCloud } from '../customerCredit/customerCreditMapper';
 import {
   canonicalFinancialRequestV1,
@@ -51,6 +51,11 @@ const IMMUTABLE_FIELDS = new Set([
 const SECRET_FIELD = new Set(['licensekey', 'securitytoken', 'previoussecuritytoken', 'staffsessiontoken', 'adminsessionsecret', 'admintoken', 'adminsessiontoken', 'password', 'passwordhash', 'supabasetoken', 'serviceroletoken', 'jwt', 'authorization', 'accesstoken', 'refreshtoken']);
 const now = () => new Date().toISOString();
 const parseRpcPayload = (data) => typeof data === 'string' ? JSON.parse(data) : (data || {});
+const hasWalletTender = (request = {}) => {
+  const methodOf = (row) => String(row?.method || row?.payment_method || row?.paymentMethod || '').trim().toLowerCase();
+  return methodOf(request?.sale) === 'loyalty_wallet'
+    || (Array.isArray(request?.payments) && request.payments.some((row) => methodOf(row) === 'loyalty_wallet'));
+};
 
 const assertNoSecretPayload = (value, path = '') => {
   if (Array.isArray(value)) return value.forEach((item, index) => assertNoSecretPayload(item, `${path}[${index}]`));
@@ -1838,6 +1843,12 @@ const executeDurableFinancialIntentForRecovery = async ({
           expectedIdempotencyKey: durableIntent.idempotencyKey,
           expectedRequestHash: durableIntent.requestHash,
           actorHandle: handle,
+          ...( ['sale.cashier', 'sale.cashier_inventory'].includes(durableIntent.operationType) ? {
+            optionalCapabilities: [CLOUD_LOYALTY_WALLET_CAPABILITY],
+            ...(hasWalletTender(durableIntent.requestPayload) ? {
+              requireOptionalCapabilities: [CLOUD_LOYALTY_WALLET_CAPABILITY]
+            } : {})
+          } : {}),
           ...((checkoutSale || layawayPayment || creditRefund || beforeFinancialDispatch) ? {
             beforeFinancialDispatch: async () => {
               await beforeFinancialDispatch?.({ intent: durableIntent });

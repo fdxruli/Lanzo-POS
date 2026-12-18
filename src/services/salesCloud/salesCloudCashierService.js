@@ -179,6 +179,14 @@ const hasCreditPayer = (paymentData = {}) => [
   && toFiniteAmount(payment?.amount ?? payment?.total, 0) > 0
 ));
 
+const hasLoyaltyWalletTender = (paymentData = {}) => {
+  const methodOf = (payment) => String(payment?.method || payment?.payment_method || payment?.paymentMethod || '').trim().toLowerCase();
+  return methodOf(paymentData) === 'loyalty_wallet'
+    || (Array.isArray(paymentData.payments) && paymentData.payments.some((payment) => methodOf(payment) === 'loyalty_wallet'))
+    || (Array.isArray(paymentData.paymentBreakdown) && paymentData.paymentBreakdown.some((payment) => methodOf(payment) === 'loyalty_wallet'))
+    || (Array.isArray(paymentData.paymentDetails?.payments) && paymentData.paymentDetails.payments.some((payment) => methodOf(payment) === 'loyalty_wallet'));
+};
+
 const isExperimentalFlagEnabled = () => {
   try {
     return import.meta.env?.VITE_ENABLE_CLOUD_CASHIER_SALES === 'true';
@@ -799,6 +807,16 @@ export const salesCloudCashierService = {
       };
     }
 
+    if ((Array.isArray(tickets) ? tickets : []).some((ticket) => hasLoyaltyWalletTender(ticket?.paymentData || {}))) {
+      return {
+        allowed: false,
+        route: 'unavailable',
+        authority: FINANCIAL_DATA_AUTHORITY.UNAVAILABLE,
+        reason: 'loyalty_wallet_split_unsupported',
+        authoritySnapshot: currentAuthority
+      };
+    }
+
     if (capturedAuthority.dataAuthority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
       return {
         allowed: false,
@@ -831,6 +849,9 @@ export const salesCloudCashierService = {
       isCreditLikePaymentMethod(ticket?.paymentData?.paymentMethod || ticket?.paymentData?.method)
       || hasCreditPayer(ticket?.paymentData || {})
     ));
+    const hasWalletTender = (Array.isArray(tickets) ? tickets : []).some((ticket) => (
+      hasLoyaltyWalletTender(ticket?.paymentData || {})
+    ));
     const hasUnsupportedPayment = (Array.isArray(tickets) ? tickets : []).some((ticket) => (
       !isCreditLikePaymentMethod(ticket?.paymentData?.paymentMethod || ticket?.paymentData?.method)
       && !hasCreditPayer(ticket?.paymentData || {})
@@ -838,7 +859,8 @@ export const salesCloudCashierService = {
     ));
 
     let reason = null;
-    if (!context.online) reason = 'cloud_split_offline';
+    if (hasWalletTender) reason = 'loyalty_wallet_split_unsupported';
+    else if (!context.online) reason = 'cloud_split_offline';
     else if (!context.experimentalEnabled) reason = 'experimental_flag_disabled';
     else if (!context.licenseKey || !isCloudSalesCashierEnabled(details)) reason = 'cloud_cashier_disabled';
     else if (hasCredit && !isCloudSalesCreditEnabled(details)) reason = 'cloud_credit_disabled';
@@ -1349,6 +1371,9 @@ export const salesCloudCashierService = {
       isCreditLikePaymentMethod(child?.paymentData?.paymentMethod || child?.paymentData?.method)
       || hasCreditPayer(child?.paymentData)
     ));
+    if (childDefinitions.some((child) => hasLoyaltyWalletTender(child?.paymentData || {}))) {
+      throw friendlyCloudCashierError(new Error('LOYALTY_WALLET_SPLIT_UNSUPPORTED'));
+    }
     const hasCreditDebt = childDefinitions.some((child) => {
       const paymentData = child?.paymentData || {};
       const creditIntent = isCreditLikePaymentMethod(paymentData.paymentMethod || paymentData.method)

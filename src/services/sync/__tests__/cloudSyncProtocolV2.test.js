@@ -7,6 +7,7 @@ import {
   CLOUD_SNAPSHOT_CONTRACT_RPC,
   CLOUD_SNAPSHOT_CONTRACT_VERSION,
   CLOUD_FINANCIAL_RESULT_CAPABILITY,
+  CLOUD_LOYALTY_WALLET_CAPABILITY,
   CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY,
   callCloudSyncRpc,
   callCloudSnapshotRpc,
@@ -231,6 +232,45 @@ describe('cloud sync protocol v2', () => {
     endpoints: ['pos_pull_product_catalog_snapshot_v2', 'pos_pull_customers_snapshot_v3',
       'pos_pull_customer_credit_snapshot_v3', 'pos_pull_sales_snapshot_v2', 'pos_pull_cash_snapshot_v2']
   };
+
+  it('negotiates the loyalty wallet as an optional FIN01 capability and requires it for wallet tenders', async () => {
+    const financialContract = {
+      ...contract,
+      endpoint_families: ['financial_operations'],
+      endpoints: ['pos_execute_financial_operation_v2'],
+      capabilities: [...contract.capabilities, CLOUD_FINANCIAL_RESULT_CAPABILITY, CLOUD_LOYALTY_WALLET_CAPABILITY]
+    };
+    const response = {
+      contract_version: 2, tenant_id: 'tenant-1', endpoint: 'pos_execute_financial_operation_v2',
+      family: 'financial_operations', customer_projection_scope: 'OPERATION_RESULT',
+      customer_projections: [], payload: { success: true },
+      operation: { idempotency_key: 'sale-key', request_hash: 'sale-hash', status: 'COMPLETED' }
+    };
+    const rpc = vi.fn().mockResolvedValueOnce({ data: financialContract, error: null })
+      .mockResolvedValueOnce({ data: response, error: null });
+    await callCloudSyncRpc({
+      client: { rpc }, rpcName: 'pos_execute_financial_operation_v2',
+      authArgs: { p_license_key: 'license-key' },
+      params: { p_idempotency_key: 'sale-key', p_request_hash: 'sale-hash' },
+      family: 'financial_operations', expectedIdempotencyKey: 'sale-key', expectedRequestHash: 'sale-hash',
+      optionalCapabilities: [CLOUD_LOYALTY_WALLET_CAPABILITY],
+      requireOptionalCapabilities: [CLOUD_LOYALTY_WALLET_CAPABILITY]
+    });
+    expect(rpc.mock.calls[0][1].p_capabilities).toContain(CLOUD_LOYALTY_WALLET_CAPABILITY);
+    expect(rpc.mock.calls[1][1].p_sync_contract.capabilities).toContain(CLOUD_LOYALTY_WALLET_CAPABILITY);
+
+    const unsupported = vi.fn().mockResolvedValueOnce({
+      data: { ...financialContract, capabilities: financialContract.capabilities.filter((capability) => capability !== CLOUD_LOYALTY_WALLET_CAPABILITY) },
+      error: null
+    });
+    await expect(callCloudSyncRpc({
+      client: { rpc: unsupported }, rpcName: 'pos_execute_financial_operation_v2',
+      authArgs: { p_license_key: 'license-key' }, family: 'financial_operations',
+      optionalCapabilities: [CLOUD_LOYALTY_WALLET_CAPABILITY],
+      requireOptionalCapabilities: [CLOUD_LOYALTY_WALLET_CAPABILITY]
+    })).rejects.toMatchObject({ code: 'CLOUD_SYNC_OPTIONAL_CAPABILITY_REQUIRED' });
+    expect(unsupported).toHaveBeenCalledOnce();
+  });
 
   it('gates snapshot RPC dispatch on the read-only contract and reuses negotiation for pages', async () => {
     const authArgs = { p_license_key: 'snapshot-negotiate-license', p_device_fingerprint: 'device-1',
