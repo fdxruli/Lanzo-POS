@@ -723,7 +723,7 @@ describe('PublicStorePage', () => {
     expect(screen.getByRole('dialog', { name: 'Tu carrito' })).toBeInTheDocument();
     expect(screen.getAllByText('$80.00').length).toBeGreaterThan(0);
     expect(screen.getByText(/Te faltan.*20\.00.*pedido mínimo/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(within(screen.getByRole('dialog', { name: 'Tu carrito' })).getByRole('button', { name: 'Pedidos no disponibles' })).toBeDisabled();
     expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(1);
   });
 
