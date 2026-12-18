@@ -1,6 +1,9 @@
 \set ON_ERROR_STOP on
 begin;
 
+insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at)
+values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,clock_timestamp());
+
 update public.plans
 set code = 'pro_monthly',
     features = coalesce(features, '{}'::jsonb) || '{"cloud_pos_sync":true,"cloud_sales_sync_base":true,"cloud_sales_cashier":true,"cloud_cash_sync":true}'::jsonb

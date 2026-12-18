@@ -114,3 +114,11 @@ test('tenant and program identities are enforced by composite foreign keys', () 
   assert.match(normalizedMigration, /idx_pos_sales_license_id_id/u);
   assert.match(normalizedMigration, /deferrable initially deferred/u);
 });
+
+test('disposable PostgreSQL seed opts into the v2 financial test fixture before customer writes', async () => {
+  const seed = await read('supabase/tests/fixtures/loy-foundation-01/01-seed.sql');
+  const pilotMarker = seed.indexOf('insert into private.pos_fin01_qa_pilots_v2');
+  const customerSeed = seed.indexOf('insert into public.pos_customers');
+  assert.ok(pilotMarker >= 0 && customerSeed > pilotMarker);
+  assert.match(seed, /pg_current_xact_id\(\),2,clock_timestamp\(\)/u);
+});
