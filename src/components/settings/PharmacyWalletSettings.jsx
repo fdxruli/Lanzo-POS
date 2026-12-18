@@ -40,37 +40,90 @@ const friendlyError = (error) => {
   if (code.includes('POLICY_')) return 'Revisa los porcentajes, importes y listas de exclusión.';
   return 'No se pudo guardar la configuración. Verifica tu conexión e inténtalo de nuevo.';
 };
+const isPharmacyLicenseRequired = (error) => String(error?.code || error?.message || '')
+  .includes('PHARMACY_PRO_CLOUD_REQUIRED');
 
-export default function PharmacyWalletSettings({ licenseKey, captureSettingsAction }) {
-  const [state, setState] = useState({ loading: true, saving: false, unavailable: false, version: 0, status: 'draft', metrics: null, policy: toForm(), error: null, saved: false });
+const createInitialState = (contextKey) => ({
+  loading: true,
+  saving: false,
+  unavailable: false,
+  unavailableMessage: null,
+  version: 0,
+  status: 'draft',
+  metrics: null,
+  policy: toForm(),
+  error: null,
+  loadError: null,
+  saved: false,
+  contextKey
+});
+
+export default function PharmacyWalletSettings({ licenseKey, contextKey = licenseKey, captureSettingsAction }) {
+  const requestContextKey = contextKey || licenseKey || 'unknown';
+  const [state, setState] = useState(() => createInitialState(requestContextKey));
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setState(createInitialState(requestContextKey));
     let handle;
     try { handle = captureSettingsAction('settings_controls'); } catch {
-      setState((current) => ({ ...current, loading: false, error: 'No tienes permiso para editar controles operativos.' }));
-      return undefined;
+      setState({
+        ...createInitialState(requestContextKey),
+        loading: false,
+        loadError: 'La sesión o el permiso de configuración no autoriza esta consulta.'
+      });
+      return () => { active = false; };
     }
-    setState((current) => ({ ...current, loading: true, error: null }));
     getLoyaltyProgramPolicy({ licenseKey, actorHandle: handle }).then((result) => {
       handle.assertCurrent('settings_controls');
       if (!active) return;
       if (result?.success !== true) {
-        setState((current) => ({ ...current, loading: false, unavailable: true, error: null }));
+        const isLicenseIneligible = result?.code === 'PHARMACY_PRO_CLOUD_REQUIRED';
+        setState({
+          ...createInitialState(requestContextKey),
+          loading: false,
+          unavailable: true,
+          unavailableMessage: isLicenseIneligible
+            ? 'La licencia actual no cumple los requisitos de Farmacia Pro Cloud.'
+            : 'El servidor indica que el programa de fidelización no está disponible para esta licencia.'
+        });
         return;
       }
       setState({
         loading: false, saving: false, unavailable: false,
         version: Number(result.policy_version || 0),
         status: result.program_status || 'draft',
-        metrics: result, policy: toForm(result.policy), error: null, saved: false
+        metrics: result, policy: toForm(result.policy), error: null, loadError: null, saved: false,
+        contextKey: requestContextKey
       });
     }).catch((error) => {
-      try { handle.assertCurrent('settings_controls'); } catch { return; }
-      if (active) setState((current) => ({ ...current, loading: false, unavailable: false, error: friendlyError(error) }));
+      if (!active) return;
+      try { handle.assertCurrent('settings_controls'); } catch {
+        setState({
+          ...createInitialState(requestContextKey),
+          loading: false,
+          loadError: 'La sesión o el permiso de configuración cambió. Vuelve a verificar tu acceso.'
+        });
+        return;
+      }
+      if (isPharmacyLicenseRequired(error)) {
+        setState({
+          ...createInitialState(requestContextKey),
+          loading: false,
+          unavailable: true,
+          unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
+        });
+        return;
+      }
+      setState({
+        ...createInitialState(requestContextKey),
+        loading: false,
+        loadError: friendlyError(error).replace('guardar', 'consultar')
+      });
     });
     return () => { active = false; };
-  }, [captureSettingsAction, licenseKey]);
+  }, [captureSettingsAction, licenseKey, requestContextKey, retryCount]);
 
   const update = (key, value) => setState((current) => ({
     ...current,
@@ -93,7 +146,7 @@ export default function PharmacyWalletSettings({ licenseKey, captureSettingsActi
 
   const save = async (event) => {
     event.preventDefault();
-    if (state.saving || state.loading || state.unavailable) return;
+    if (state.saving || state.loading || state.unavailable || state.loadError) return;
     let handle;
     try {
       handle = captureSettingsAction('settings_controls');
@@ -124,19 +177,67 @@ export default function PharmacyWalletSettings({ licenseKey, captureSettingsActi
         licenseKey, expectedVersion: state.version, policy, actorHandle: handle
       });
       handle.assertCurrent('settings_controls');
-      if (result?.success !== true) throw new Error(result?.code || 'LOYALTY_POLICY_SAVE_FAILED');
+      if (result?.success !== true) {
+        if (result?.code === 'PHARMACY_PRO_CLOUD_REQUIRED') {
+          setState({
+            ...createInitialState(requestContextKey),
+            loading: false,
+            unavailable: true,
+            unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
+          });
+          return;
+        }
+        throw new Error(result?.code || 'LOYALTY_POLICY_SAVE_FAILED');
+      }
       setState((current) => ({
         ...current, saving: false, saved: true, version: Number(result.policy_version || current.version),
         status: result.program_status || current.status, policy: toForm(result.policy), error: null
       }));
     } catch (error) {
-      try { handle.assertCurrent('settings_controls'); } catch { return; }
+      try { handle.assertCurrent('settings_controls'); } catch {
+        setState({
+          ...createInitialState(requestContextKey),
+          loading: false,
+          loadError: 'La sesión o el permiso de configuración cambió. Vuelve a verificar tu acceso.'
+        });
+        return;
+      }
+      if (isPharmacyLicenseRequired(error)) {
+        setState({
+          ...createInitialState(requestContextKey),
+          loading: false,
+          unavailable: true,
+          unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
+        });
+        return;
+      }
       setState((current) => ({ ...current, saving: false, error: friendlyError(error) }));
     }
   };
 
+  if (state.contextKey !== requestContextKey) {
+    return <section className="ui-card pharmacy-wallet-settings" aria-busy="true"><h3>Monedero de farmacia</h3><p role="status">Verificando el contexto de la licencia…</p></section>;
+  }
   if (state.loading) return <section className="ui-card pharmacy-wallet-settings" aria-busy="true"><h3>Monedero de farmacia</h3><p role="status">Consultando configuración cloud…</p></section>;
-  if (state.unavailable) return null;
+  if (state.unavailable) {
+    return (
+      <section className="ui-card pharmacy-wallet-settings" role="status" aria-labelledby="pharmacy-wallet-unavailable-title">
+        <h3 id="pharmacy-wallet-unavailable-title">Monedero de farmacia no disponible</h3>
+        <p>{state.unavailableMessage}</p>
+      </section>
+    );
+  }
+  if (state.loadError) {
+    return (
+      <section className="ui-card pharmacy-wallet-settings" role="alert" aria-labelledby="pharmacy-wallet-load-error-title">
+        <h3 id="pharmacy-wallet-load-error-title">No se pudo consultar el monedero de farmacia</h3>
+        <p>{state.loadError}</p>
+        <button className="ui-button ui-button--primary" type="button" onClick={() => setRetryCount((current) => current + 1)}>
+          Reintentar consulta
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section className="ui-card pharmacy-wallet-settings" aria-labelledby="pharmacy-wallet-title">

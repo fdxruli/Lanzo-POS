@@ -66,4 +66,14 @@ describe('Navigation authority', () => {
     expect(canOpenBotAction('/configuracion?tab=backup', permission => permission === 'settings_backup')).toBe(true);
     expect(canOpenBotAction('/configuracion?tab=controls', permission => permission === 'settings_controls')).toBe(true);
   });
+
+  it('authorizes Bot navigation to Fidelización only through the settings_controls section', () => {
+    const context = {
+      settingsAccess: { canAccessSection: section => section === 'controls' }
+    };
+    expect(canOpenBotAction('/fidelizacion', () => false, context)).toBe(true);
+    context.settingsAccess = { canAccessSection: () => false };
+    expect(canOpenBotAction('/fidelizacion', () => true, context)).toBe(false);
+    expect(canOpenBotAction('/fidelizacion', () => true)).toBe(false);
+  });
 });

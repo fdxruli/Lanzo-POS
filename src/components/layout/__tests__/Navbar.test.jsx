@@ -3,7 +3,7 @@ import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTest
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { lazy, Suspense } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startTenantRuntimeTrace, stopTenantRuntimeTrace } from '../../../services/diagnostics/tenantRuntimeTrace';
 import {
@@ -18,7 +18,8 @@ const state = vi.hoisted(() => ({
   app: null,
   actorRuntime: null,
   postDowngradeCash: null,
-  showMenuBell: true
+  showMenuBell: true,
+  pharmacyCommerciallyEligible: false
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
@@ -27,6 +28,18 @@ vi.mock('../../../store/useAppStore', () => ({
 
 vi.mock('../../../services/auth/useActorRuntimeSnapshot', () => ({
   useActorRuntimeSnapshot: () => state.actorRuntime
+}));
+
+vi.mock('../../../services/auth/pharmacyLoyaltyAccess', () => ({
+  evaluatePharmacyLoyaltyAccess: ({ settingsAccess }) => {
+    const canManage = settingsAccess?.isAuthorizedActor === true
+      && settingsAccess.canAccessSection?.('controls') === true;
+    return {
+      isEligible: state.pharmacyCommerciallyEligible,
+      canManage,
+      canEnter: state.pharmacyCommerciallyEligible && canManage
+    };
+  }
 }));
 
 vi.mock('../../../hooks/pos/useActiveOrders', () => ({
@@ -131,10 +144,15 @@ const boundAdminActor = {
   tenant: { opaqueId: 'tenant-1', databaseName: 'LanzoDB_t_tenant-1', generation: 1 }
 };
 
-function renderNavbar(entry = '/', isSuppressed = false) {
+function CurrentPath() {
+  return <span data-testid="current-path">{useLocation().pathname}</span>;
+}
+
+function renderNavbar(entry = '/', isSuppressed = false, showCurrentPath = false) {
   return render(
     <MemoryRouter initialEntries={[entry]}>
       <Navbar isSuppressed={isSuppressed} />
+      {showCurrentPath && <CurrentPath />}
     </MemoryRouter>
   );
 }
@@ -164,6 +182,7 @@ beforeEach(() => {
   stopTenantRuntimeTrace();
   state.app = createAppState();
   state.showMenuBell = true;
+  state.pharmacyCommerciallyEligible = false;
   state.postDowngradeCash = {
     eligible: false,
     pendingCount: null,
@@ -346,6 +365,75 @@ describe('Navbar Settings shell access', () => {
     );
 
     expect(document.querySelector('.desktop-sidebar a[href="/configuracion"]')).toHaveAttribute('hidden');
+  });
+});
+
+describe('Navbar Fidelización navigation', () => {
+  it('places Fidelización immediately after Clientes on desktop and marks its route active', () => {
+    state.pharmacyCommerciallyEligible = true;
+    renderNavbar('/fidelizacion');
+
+    const desktopLinks = [...document.querySelectorAll('.desktop-sidebar .sidebar-links a[href]')]
+      .filter((link) => !link.hidden)
+      .map((link) => link.getAttribute('href'));
+    const customersIndex = desktopLinks.indexOf('/clientes');
+    const loyaltyLink = document.querySelector('.desktop-sidebar a[href="/fidelizacion"]');
+
+    expect(desktopLinks.slice(customersIndex, customersIndex + 3)).toEqual([
+      '/clientes', '/fidelizacion', '/ventas'
+    ]);
+    expect(loyaltyLink).toHaveTextContent('Fidelización');
+    expect(loyaltyLink).toHaveClass('active');
+    const { drawer } = openMobileDrawer();
+    expect(drawer.querySelector('a[href="/fidelizacion"]')).toHaveClass('active');
+    expect(document.querySelector('.mobile-bottom-nav a[href="/fidelizacion"]')).toBeNull();
+  });
+
+  it('places Fidelización after Clientes in the mobile drawer and closes the drawer after navigation', () => {
+    state.pharmacyCommerciallyEligible = true;
+    renderNavbar('/', false, true);
+    const { menuButton, drawer } = openMobileDrawer();
+    const drawerLinks = [...drawer.querySelectorAll('.drawer-links a[href]')]
+      .map((link) => link.getAttribute('href'));
+    const customersIndex = drawerLinks.indexOf('/clientes');
+    const loyaltyLink = within(drawer).getByRole('link', { name: /Fidelización/ });
+
+    expect(drawerLinks.slice(customersIndex, customersIndex + 2)).toEqual([
+      '/clientes', '/fidelizacion'
+    ]);
+    fireEvent.click(loyaltyLink);
+
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/fidelizacion');
+    expect(menuButton).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelector('.mobile-bottom-nav a[href="/fidelizacion"]')).toBeNull();
+  });
+
+  it('does not grant Fidelización to a staff user who has only customer access', () => {
+    state.pharmacyCommerciallyEligible = true;
+    state.app = createAppState({
+      currentDeviceRole: 'staff',
+      currentAdminUser: null,
+      currentStaffUser: { id: 'staff-a', permissions: { customers: true } }
+    });
+    state.actorRuntime = grantTestActor({ actorType: 'staff', actorId: 'staff-a', permissions: ['customers'] });
+    renderNavbar();
+
+    expect(document.querySelector('.desktop-sidebar a[href="/fidelizacion"]')).toHaveAttribute('hidden');
+    openMobileDrawer();
+    expect(document.querySelector('#mobile-main-menu a[href="/fidelizacion"]')).toBeNull();
+  });
+
+  it('shows the entry to staff with the existing settings_controls permission', () => {
+    state.pharmacyCommerciallyEligible = true;
+    state.app = createAppState({
+      currentDeviceRole: 'staff',
+      currentAdminUser: null,
+      currentStaffUser: { id: 'staff-a', permissions: { settings_controls: true } }
+    });
+    state.actorRuntime = grantTestActor({ actorType: 'staff', actorId: 'staff-a', permissions: ['settings_controls'] });
+    renderNavbar();
+
+    expect(document.querySelector('.desktop-sidebar a[href="/fidelizacion"]')).not.toHaveAttribute('hidden');
   });
 });
 

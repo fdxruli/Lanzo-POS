@@ -4,7 +4,8 @@ export const ROUTE_PERMISSIONS = Object.freeze({
   '/caja': 'cash_register',
   '/pedidos': 'orders',
   '/productos': Object.freeze(['products', 'inventory']),
-  '/clientes': 'customers'
+  '/clientes': 'customers',
+  '/fidelizacion': 'settings_controls'
 });
 
 // Use the same contracts as the route guards. Never return the blocked URL.

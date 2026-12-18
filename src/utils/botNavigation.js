@@ -6,6 +6,7 @@ import { SETTINGS_SECTION_PERMISSIONS } from '../services/auth/settingsAccessPol
 const routePermissions = {
   '/': ['pos'], '/productos': ['products', 'inventory'], '/clientes': ['customers'],
   '/caja': ['cash_register'], '/pedidos': ['orders'], '/ventas': ['reports'],
+  '/fidelizacion': ['settings_controls'],
   '/portal-online': ['settings'], '/pedidos-online': ['ecommerce'], '/agentes-ia': ['ai_agents']
 };
 export const canOpenBotAction = (path, canAccess, context = null) => {
@@ -20,6 +21,9 @@ export const canOpenBotAction = (path, canAccess, context = null) => {
     permissions: Object.fromEntries((context.actorSnapshot?.permissions || []).map(permission => [permission, true]))
   });
   if (context && pathname === '/agentes-ia') return getCommercialAIAgentAccessState(context).canSeeEntry;
+  if (pathname === '/fidelizacion') {
+    return context?.settingsAccess?.canAccessSection?.('controls') === true;
+  }
   if (pathname === '/configuracion') {
     if (typeof context?.settingsAccess?.canAccessSection === 'function') {
       return context.settingsAccess.canAccessSection(tab || 'general');

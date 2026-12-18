@@ -55,4 +55,87 @@ describe('PharmacyWalletSettings', () => {
     })));
     expect(await screen.findByText(/versión 3\. El estado del programa sigue siendo draft/)).toBeInTheDocument();
   });
+
+  it('shows a safe unavailable state when the server says the program is not available', async () => {
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({ success: false, code: 'LOYALTY_PROGRAM_UNAVAILABLE' });
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+    expect(await screen.findByRole('status')).toHaveTextContent('no está disponible para esta licencia');
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Guardar política' })).not.toBeInTheDocument();
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+  });
+
+  it('shows a retryable network error without exposing a default policy form', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+      .mockResolvedValueOnce({
+        success: true,
+        program_status: 'draft',
+        policy_version: 0,
+        policy: {
+          reference_reward_rate_percent: 4,
+          margin_tiers: [],
+          expiry_days: 90,
+          minimum_available_balance: 5,
+          maximum_redemption_percent: 10,
+          monthly_budget: 0,
+          maximum_reward_per_sale: 100,
+          issuance_enabled: true,
+          redemption_enabled: true,
+          excluded_product_ids: [],
+          excluded_category_ids: [],
+          excluded_laboratory_ids: []
+        }
+      });
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Verifica tu conexión');
+    expect(screen.queryByRole('button', { name: 'Guardar política' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Reintentar consulta' }));
+
+    expect(await screen.findByText('Borrador')).toBeInTheDocument();
+    expect(screen.getByLabelText('Saldo mínimo disponible para usar ($)')).toHaveValue(5);
+  });
+
+  it('clears the previous license data while a new license context loads', async () => {
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    const firstPolicy = {
+      success: true,
+      program_status: 'draft',
+      policy_version: 7,
+      account_count: 3,
+      spendable_balance_total: 40,
+      deficit_balance_total: 0,
+      monthly_budget_used: 10,
+      monthly_budget_limit: 100,
+      policy: { minimum_available_balance: 10 }
+    };
+    mocks.getPolicy.mockResolvedValueOnce(firstPolicy).mockReturnValueOnce(new Promise(() => {}));
+    const view = render(
+      <PharmacyWalletSettings
+        licenseKey="license-1"
+        contextKey="tenant-a:license-1"
+        captureSettingsAction={captureSettingsAction}
+      />
+    );
+    expect(await screen.findByText('Versión 7')).toBeInTheDocument();
+
+    view.rerender(
+      <PharmacyWalletSettings
+        licenseKey="license-2"
+        contextKey="tenant-b:license-2"
+        captureSettingsAction={captureSettingsAction}
+      />
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent(/Verificando el contexto|Consultando configuración cloud/);
+    expect(screen.queryByText('Versión 7')).not.toBeInTheDocument();
+    expect(screen.queryByText(/3 cuentas/)).not.toBeInTheDocument();
+  });
 });
