@@ -244,7 +244,12 @@ function PublicCheckoutDialog({
     const validation = validateCheckout(form, portal, cart, requestUncertain, acceptedItems);
     setFieldErrors(validation.errors);
     if (Object.keys(validation.errors).length > 0) return;
-    const submitPromise = Promise.resolve(onSubmit(validation.normalized));
+    const acceptOnSubmit = pickupOnly && !requestUncertain && !hasAcceptedCurrentTotal;
+    if (acceptOnSubmit && (hasCheckoutPriceChanged || !hasValidCurrentPricing
+      || !cart?.isReconciled || acceptingOrders !== true || !Array.isArray(observedItems))) return;
+    const submitPromise = Promise.resolve(acceptOnSubmit
+      ? onSubmit(validation.normalized, currentAcceptedItems)
+      : onSubmit(validation.normalized));
     submitPromiseRef.current = submitPromise;
     try {
       await submitPromise;
@@ -265,9 +270,10 @@ function PublicCheckoutDialog({
   const checkoutCurrency = cart?.currency || 'MXN';
   const acceptedItemsMissing = requestUncertain && !Array.isArray(acceptedItems);
   const requiresOrderCheck = requestUncertain && error?.action === 'check_orders';
+  const pickupOnly = pickupEnabled && !deliveryEnabled && !isConfirmed;
 
   return (
-    <div className="public-checkout-modal">
+    <div className={`public-checkout-modal${pickupOnly ? " public-checkout-modal--pickup" : ""}`}>
       <button
         type="button"
         className="public-checkout-modal__backdrop"
@@ -283,10 +289,11 @@ function PublicCheckoutDialog({
       >
         <header className="public-checkout-dialog__header">
           <div>
-            <p className="public-store-section-kicker">
+            <p className="public-store-section-kicker" hidden={pickupOnly}>
               {isConfirmed ? 'Confirmación' : 'Datos del pedido'}
             </p>
             {!isConfirmed ? <h2 id="public-checkout-title">Finalizar pedido</h2> : null}
+            {pickupOnly ? <p className="public-checkout-pickup-lead">Completa tus datos para realizar el pedido.</p> : null}
           </div>
           <button
             ref={closeButtonRef}
@@ -311,8 +318,10 @@ function PublicCheckoutDialog({
             />
           ) : (
             <form className="public-checkout-form" onSubmit={submit} noValidate>
+              <div className="public-checkout-summary-group">
+              {pickupOnly ? <h3 className="public-checkout-pickup-summary-title">Resumen del pedido</h3> : null}
               <div className="public-checkout-summary">
-                <span>{cart?.totalUnits || 0} unidades</span>
+                <span>{cart?.totalUnits || 0} unidades{pickupOnly ? <small>Total del pedido</small> : null}</span>
                 <strong>{hasValidCurrentPricing
                   ? formatCurrency(currentTotal, cart?.currency)
                   : 'Precio no disponible'}</strong>
@@ -362,7 +371,7 @@ function PublicCheckoutDialog({
                 </section>
               ) : null}
 
-              {!hasCheckoutPriceChanged && !requestUncertain && hasValidCurrentPricing ? (
+              {!pickupOnly && !hasCheckoutPriceChanged && !requestUncertain && hasValidCurrentPricing ? (
                 <label className="public-checkout-price-acceptance">
                   <input
                     type="checkbox"
@@ -405,12 +414,17 @@ function PublicCheckoutDialog({
                 </div>
               ) : null}
 
+              </div>
+              <div className="public-checkout-fields-group">
+              {pickupOnly ? <div className="public-checkout-pickup-intro"><PackageCheck aria-hidden="true" size={24} /><span><strong>Recoger en tienda</strong><small>Recoge tu pedido en el negocio.</small></span></div> : null}
+              {pickupOnly ? <h3 className="public-checkout-pickup-fields-title">Tus datos</h3> : null}
               <label className="public-checkout-field">
                 <span>Nombre *</span>
                 <input
                   type="text"
                   name="name"
                   autoComplete="name"
+                  placeholder={pickupOnly ? "Escribe tu nombre" : undefined}
                   maxLength={120}
                   value={form.name}
                   onChange={(event) => updateField('name', event.target.value)}
@@ -427,6 +441,7 @@ function PublicCheckoutDialog({
                   type="tel"
                   name="phone"
                   autoComplete="tel"
+                  placeholder={pickupOnly ? "Número de teléfono" : undefined}
                   inputMode="tel"
                   maxLength={40}
                   value={form.phone}
@@ -438,7 +453,7 @@ function PublicCheckoutDialog({
                 {fieldErrors.phone ? <small id="public-checkout-phone-error">{fieldErrors.phone}</small> : null}
               </label>
 
-              <fieldset className="public-checkout-methods" disabled={isSubmitting}>
+              <fieldset className={`public-checkout-methods${pickupOnly ? " public-checkout-methods--single" : ""}`} disabled={isSubmitting}>
                 <legend>Modalidad *</legend>
                 {availableMethods.includes('pickup') ? (
                   <label>
@@ -599,9 +614,11 @@ function PublicCheckoutDialog({
               ) : null}
 
               <label className="public-checkout-field">
-                <span>Notas</span>
+                <span>Notas {pickupOnly ? <small className="public-checkout-optional" aria-hidden="true">Opcional</small> : null}</span>
                 <textarea
+                  aria-label={pickupOnly ? "Notas" : undefined}
                   name="notes"
+                  placeholder={pickupOnly ? "¿Algo que deba saber el negocio?" : undefined}
                   maxLength={1000}
                   rows={3}
                   value={form.notes}
@@ -618,13 +635,18 @@ function PublicCheckoutDialog({
                 Tus datos se usarán únicamente para coordinar este pedido con el negocio.
               </p>
 
+              </div>
+              {pickupOnly && !requestUncertain && !hasCheckoutPriceChanged && hasValidCurrentPricing ? (
+                <p className="public-checkout-privacy public-checkout-pickup-consent">Al confirmar, aceptas el total indicado.</p>
+              ) : null}
               <button
                 type="submit"
                 className="ui-button ui-button--primary public-checkout-submit"
                 disabled={isSubmitting || (!requestUncertain && acceptingOrders !== true)
                   || acceptedItemsMissing
                   || requiresOrderCheck
-                  || (!hasAcceptedCurrentTotal && !requestUncertain)}
+                  || (!hasAcceptedCurrentTotal && !requestUncertain && (!pickupOnly || hasCheckoutPriceChanged
+                    || !hasValidCurrentPricing || !cart?.isReconciled || !Array.isArray(observedItems)))}
               >
                 {isSubmitting ? (
                   <>

@@ -284,6 +284,22 @@ describe('PublicStorePage checkout integration', () => {
     expect(serviceMocks.getPublicPortalBySlug).toHaveBeenCalledTimes(2);
   });
 
+  it('accepts the displayed pickup-only total on confirmation without a checkbox', async () => {
+    serviceMocks.getPublicPortalBySlug.mockResolvedValue(portalResult({ portal: { deliveryEnabled: false } }));
+    const user = userEvent.setup();
+    renderPage();
+    await addAndOpenCart(user);
+    await user.click(screen.getByRole('button', { name: 'Continuar pedido' }));
+    await user.type(await screen.findByLabelText('Nombre *'), 'Cliente QA');
+    await user.type(screen.getByLabelText('Teléfono *'), '9610000000');
+    expect(screen.queryByRole('checkbox', { name: /Acepto el total de/ })).not.toBeInTheDocument();
+    expect(serviceMocks.createPublicOrder).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }));
+    expect(await screen.findByText('PED-1001')).toBeInTheDocument();
+    expect(serviceMocks.createPublicOrder).toHaveBeenCalledTimes(1);
+    expect(serviceMocks.createPublicOrder.mock.calls[0][1].items[0].acceptedPricing.lineTotal).toBe('80.00');
+  });
+
   it('submits once, confirms with server total and clears the cart on success', async () => {
     const user = userEvent.setup();
     renderPage();
