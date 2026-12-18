@@ -4,7 +4,7 @@
 
 **Responsable:** Ruly Sebastián Montejo, persona física que opera Lanzo POS, con domicilio en Ejido 20 de Abril, municipio de La Trinitaria, Chiapas, C.P. 30165, México. Para privacidad y derechos ARCO escribe a **lanzocontacto@gmail.com**.
 
-Lanzo trata datos de cuenta, licencia, dispositivo, seguridad y soporte para operar el servicio. El comercio decide qué datos de clientes y personal registra; Lanzo puede procesarlos por cuenta del comercio para prestar sus funciones. Lanzo Local guarda la información operativa localmente, mientras que la tienda Free transmite los datos necesarios para mostrar el catálogo y recibir pedidos, y Lanzo Nube sincroniza la información de los módulos utilizados. Al usar ciertas funciones de Lía, la pregunta y el contexto comercial pueden enviarse a un proveedor externo identificado actualmente en la política como DeepSeek.
+Lanzo trata datos de cuenta, licencia, dispositivo, seguridad y soporte para operar el servicio. El comercio decide qué datos de clientes y personal registra; Lanzo puede procesarlos por cuenta del comercio para prestar sus funciones. Lanzo Local guarda la información operativa localmente, mientras que la tienda Free transmite los datos necesarios para mostrar el catálogo y recibir pedidos, y Lanzo Nube sincroniza la información de los módulos utilizados. Al pedir un análisis externo de Lía, se envían la pregunta y el contexto comercial necesario a un servicio de inteligencia artificial. Los registros de uso recientes de Lanzo reportan el modelo DeepSeek V4 Flash; el nombre del modelo no identifica por sí solo al operador del servicio ni sus condiciones.
 
 Consulta este aviso integral en **Configuración → Legal y privacidad → Aviso de privacidad**. Para limitar el uso o divulgación de tus datos o revocar un consentimiento cuando proceda, solicita la medida por correo a **lanzocontacto@gmail.com**, con el asunto “Privacidad: limitar uso/divulgación” o “Revocación de consentimiento”.
 
@@ -32,13 +32,13 @@ Tratamos los datos para administrar cuenta y licencia, autorizar dispositivos, p
 - **Tienda en línea Free:** se transmiten el catálogo publicado y la información de negocio necesaria para presentar la tienda; al realizar un pedido, se reciben datos del pedido y los datos de contacto o entrega que el comprador complete. La información se muestra al comercio para administrar el pedido y al comprador según el flujo de compra.
 - **Lanzo Nube (Pro):** se sincroniza la información operativa de los módulos Cloud utilizados. El servicio de Nube utiliza infraestructura remota para proporcionar sincronización y operación.
 
-La tienda y Nube dependen de servicios remotos. Los plazos concretos de conservación por categoría se informarán cuando estén definidos y verificados para cada sistema; no se establece aquí un periodo no comprobado.
+La tienda y Nube dependen de servicios remotos. Lanzo conserva los datos durante el tiempo necesario para prestar las funciones solicitadas y atender obligaciones legales o responsabilidades derivadas del tratamiento. Cuando corresponda, los datos se bloquean antes de su supresión conforme a la ley.
 
 ### 4. Lía y proveedores externos
 
-La información vigente que se muestra en la Política de Lía identifica a **DeepSeek** como proveedor externo. Cuando solicitas un análisis que usa ese servicio, se envían la pregunta escrita y el contexto comercial requerido por la función, que puede incluir periodo, métricas, productos o categorías, precios, costos o márgenes. El texto libre puede incluir datos que el usuario escriba. Las consultas resueltas localmente no implican por sí mismas una transmisión externa.
+Cuando solicitas un análisis externo, se envían la pregunta escrita y el contexto comercial requerido por la función, que puede incluir periodo, métricas, productos o categorías, precios, costos o márgenes. El texto libre puede incluir datos que el usuario escriba. Las consultas resueltas localmente no implican por sí mismas una transmisión externa. Los registros de uso recientes de Lanzo reportan el modelo **DeepSeek V4 Flash** mediante una interfaz de API compatible con OpenAI. Ese registro identifica el modelo y el formato de comunicación, pero no confirma por sí solo quién opera el endpoint que recibe la solicitud.
 
-La política publicada de Lía informa que la documentación pública de DeepSeek contempla procesamiento en China y conservación de entradas para prestar y mejorar sus servicios. Consulta los enlaces vigentes a los términos de DeepSeek Open Platform y su aviso de privacidad desde la Política de Lía. Lanzo no garantiza que el proveedor elimine de inmediato una solicitud ni que excluya el uso descrito en sus condiciones. La configuración actual de la conexión y las condiciones aplicables deben confirmarse antes de publicar este aviso.
+La Política de Lía actualmente publicada identifica a DeepSeek y remite a documentación pública que contempla procesamiento en China y conservación de entradas para prestar y mejorar sus servicios. Consulta los enlaces vigentes a los términos de DeepSeek Open Platform y su aviso de privacidad desde la Política de Lía. Esa documentación describe las condiciones publicadas por DeepSeek; no confirma por sí sola que DeepSeek opere el endpoint usado por Lanzo ni las condiciones del servicio contratado. Lanzo no garantiza eliminación inmediata ni exclusión de usos descritos por un proveedor externo.
 
 Lanzo utiliza Supabase para la base de datos y funciones de servidor de Nube; el proyecto de Lanzo consultado se encuentra en Estados Unidos. La aplicación web se aloja mediante Vercel. Estos proveedores reciben la información necesaria para prestar sus servicios, que puede incluir datos operativos sincronizados y datos técnicos de conexión, seguridad y disponibilidad.
 
@@ -62,7 +62,7 @@ Para rectificación, señala los cambios y acompaña documentos que los sustente
 
 ### 7. Conservación, seguridad e incidentes
 
-Lanzo conserva los datos el tiempo necesario para las finalidades informadas y las obligaciones legales aplicables. La cancelación puede implicar bloqueo antes de la supresión cuando así lo establezca la ley. Los plazos de datos operativos, respaldos, soporte y registros técnicos deben definirse por categoría antes de publicar.
+Lanzo conserva los datos durante el tiempo necesario para prestar las funciones solicitadas y atender las obligaciones legales aplicables. Cuando corresponda, los datos se bloquean antes de su supresión conforme a la ley.
 
 Lanzo mantiene medidas administrativas, técnicas y físicas de seguridad acordes con el tratamiento. Si ocurre una vulneración que afecte significativamente derechos patrimoniales o morales, Lanzo informará de forma inmediata a las personas titulares y comunicará medidas para que puedan proteger sus derechos.
 

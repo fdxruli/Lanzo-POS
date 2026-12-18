@@ -6,4 +6,4 @@ Lanzo revisará solicitudes de devolución o solución cuando se confirme un pag
 
 Envía tu solicitud a **lanzocontacto@gmail.com**, asunto “Pago, cancelación o reembolso”. Incluye correo de contacto, fecha e importe, licencia parcialmente oculta, explicación y comprobante con la información bancaria no necesaria ocultada. No envíes contraseñas, NIP, CVV ni números completos de tarjeta.
 
-Lanzo confirmará la recepción, revisará la solicitud y comunicará la resolución. Si procede un reembolso, confirmará el medio y el tiempo estimado de devolución. Los plazos comerciales de acuse, resolución y devolución se comunicarán cuando sean aprobados; no cambian los plazos legales de derechos ARCO. Esta política no limita derechos de devolución, revocación, rescisión o reclamación reconocidos por la ley.
+Lanzo confirmará la recepción, revisará la solicitud y comunicará la resolución. Si procede un reembolso, confirmará el medio y el tiempo estimado de devolución. Esta atención comercial es independiente de los plazos legales para solicitudes de derechos ARCO. Esta política no limita derechos de devolución, revocación, rescisión o reclamación reconocidos por la ley.

@@ -18,7 +18,7 @@ La sincronización, tienda, pedidos en línea y algunas funciones de Lía requie
 
 Exportar descarga archivos de datos, como CSV o JSON, para consulta o traslado; no restaura por sí solo el estado de una instalación. Un respaldo es una copia preparada para recuperación. Restaurarlo importa información al dispositivo de destino y puede afectar datos que ya existan ahí. Antes de restaurar, revisa el contenido, el dispositivo y las operaciones pendientes. Protege los archivos exportados y respaldos porque pueden contener información personal y comercial.
 
-Al terminar o cancelarse Lanzo Nube (Pro), podrás exportar la información durante **siete días naturales**. Al concluir ese plazo, Lanzo iniciará la eliminación de los datos operativos de sus sistemas activos, salvo los que deban conservarse por ley, seguridad o atención de reclamaciones. Las copias de respaldo pueden seguir el ciclo de retención de la infraestructura y no necesariamente se eliminan al mismo tiempo.
+Al terminar o cancelarse Lanzo Nube (Pro), podrás exportar la información durante **siete días naturales**. Este plazo conserva el compromiso vigente y no significa que exista un respaldo cifrado restaurable. La ventana de exportación no determina por sí sola la fecha de eliminación: la conservación y eliminación se rigen por el Aviso de privacidad y las obligaciones legales aplicables.
 
 ## 4. Licencias, dispositivos y accesos
 
