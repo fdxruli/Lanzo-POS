@@ -196,7 +196,7 @@ describe('PublicStorePage checkout integration', () => {
     renderPage();
     await addAndOpenCart(user);
 
-    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pedidos no disponibles' })).toBeDisabled();
     expect(screen.getAllByText('Este negocio no está recibiendo pedidos por ahora.').length).toBeGreaterThan(0);
   });
 
@@ -216,7 +216,7 @@ describe('PublicStorePage checkout integration', () => {
     await addAndOpenCart(user);
 
     expect(screen.getAllByRole('heading', { name: 'Alitas BBQ' }).length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pedidos no disponibles' })).toBeDisabled();
     expect(screen.getAllByText('Cerrado').length).toBeGreaterThan(0);
     expect(window.sessionStorage.getItem(getPublicCartStorageKey('mi-negocio'))).not.toBeNull();
   });
@@ -235,7 +235,7 @@ describe('PublicStorePage checkout integration', () => {
     renderPage();
     await addAndOpenCart(user);
 
-    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pedidos no disponibles' })).toBeDisabled();
     expect(screen.getAllByText('Pedidos pausados').length).toBeGreaterThan(0);
     expect(window.sessionStorage.getItem(getPublicCartStorageKey('mi-negocio'))).not.toBeNull();
   });
@@ -248,7 +248,7 @@ describe('PublicStorePage checkout integration', () => {
     renderPage();
     await addAndOpenCart(user);
 
-    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pedidos no disponibles' })).toBeDisabled();
   });
 
   it('blocks checkout until the minimum is reached', async () => {
@@ -269,7 +269,7 @@ describe('PublicStorePage checkout integration', () => {
     renderPage();
     await addAndOpenCart(user);
 
-    expect(screen.getByRole('button', { name: 'Continuar pedido' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Esperando conexión' })).toBeDisabled();
     expect(screen.queryByRole('dialog', { name: 'Finalizar pedido' })).not.toBeInTheDocument();
     expect(serviceMocks.createPublicOrder).not.toHaveBeenCalled();
   });
