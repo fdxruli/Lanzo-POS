@@ -33,12 +33,7 @@ import { cashRepository } from '../cash/cashRepository';
 import { areCashStationsEquivalent, isCanonicalCashStation } from '../cash/cashStation';
 import { layawayRepository } from '../db/layaways';
 import { preflightCloudRestaurantOrderSettlement } from '../restaurant/restaurantSplitCloudPreflight';
-import {
-  isCloudCashierCompatiblePayment,
-  isCreditLikePaymentMethod,
-  mapLocalCheckoutToCloudSale,
-  mapLocalCreditCheckoutToCloudSale
-} from './salesCloudCashierMapper';
+import { isCloudCashierCompatiblePayment, isCreditLikePaymentMethod } from './salesCloudPaymentContract';
 
 const CLOUD_RECOVERY_PAGE_LIMIT = 500;
 const CLOUD_RECOVERY_MAX_PAGES = 20;
@@ -1460,6 +1455,7 @@ export const salesCloudCashierService = {
       };
 
       const inventoryEnabled = isCloudSalesInventoryEnabled(details);
+      const { mapLocalCheckoutToCloudSale, mapLocalCreditCheckoutToCloudSale } = await import('./salesCloudCashierMapper');
       const children = childDefinitions.map((child) => {
         const paymentData = {
           ...(child.paymentData || {}),
@@ -1699,6 +1695,7 @@ export const salesCloudCashierService = {
       throw friendlyCloudCashierError(new Error('CLOUD_SALES_CASHIER_DISABLED'));
     }
 
+    const { mapLocalCheckoutToCloudSale, mapLocalCreditCheckoutToCloudSale } = await import('./salesCloudCashierMapper');
     const payload = creditSale
       ? mapLocalCreditCheckoutToCloudSale({ sale, processedItems, paymentData, total, inventoryEnabled, productCatalog, batchCatalog })
       : mapLocalCheckoutToCloudSale({ sale, processedItems, paymentData, total, inventoryEnabled, productCatalog, batchCatalog });

@@ -45,6 +45,11 @@ vi.mock('../../cloud', () => ({
 }));
 
 import { salesCloudRepository } from '../salesCloudRepository';
+import {
+  getLoyaltyCustomerSummary,
+  getLoyaltyProgramPolicy,
+  saveLoyaltyProgramPolicy
+} from '../loyaltyWalletRepository';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -189,14 +194,19 @@ describe('salesCloudRepository projection callback transport', () => {
 
   it('reads and saves loyalty policy and customer balance through authenticated RPCs', async () => {
     const actorHandle = { assertCurrent: vi.fn() };
-    await salesCloudRepository.getLoyaltyCustomerSummary({
+    await getLoyaltyProgramPolicy({ licenseKey: 'license-1', actorHandle });
+    expect(mocks.rpc).toHaveBeenCalledWith('pos_loyalty_get_program_policy_v1', expect.objectContaining({
+      p_license_key: 'license-1'
+    }));
+
+    await getLoyaltyCustomerSummary({
       licenseKey: 'license-1', customerId: 'customer-1', actorHandle
     });
     expect(mocks.rpc).toHaveBeenCalledWith('pos_loyalty_customer_summary_v1', expect.objectContaining({
       p_license_key: 'license-1', p_customer_id: 'customer-1'
     }));
 
-    await salesCloudRepository.saveLoyaltyProgramPolicy({
+    await saveLoyaltyProgramPolicy({
       licenseKey: 'license-1', expectedVersion: 3, policy: { expiry_days: 180 }, actorHandle
     });
     expect(mocks.rpc).toHaveBeenCalledWith('pos_loyalty_save_program_policy_v1', expect.objectContaining({

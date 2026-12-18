@@ -23,6 +23,14 @@ begin
 end;
 $cash_check$;
 
+-- These parent identifiers are globally primary-keyed today. The composite
+-- keys let new loyalty rows prove that a referenced sale/customer belongs to
+-- the same license without changing either table's existing identity.
+create unique index if not exists idx_pos_customers_license_id_id
+  on public.pos_customers (license_id, id);
+create unique index if not exists idx_pos_sales_license_id_id
+  on public.pos_sales (license_id, id);
+
 create table if not exists private.pos_loyalty_programs (
   id uuid primary key default gen_random_uuid(),
   license_id uuid not null references public.licenses(id) on delete cascade,
@@ -57,7 +65,7 @@ create table if not exists private.pos_loyalty_accounts (
   id uuid primary key default gen_random_uuid(),
   license_id uuid not null,
   program_id uuid not null,
-  customer_id text not null references public.pos_customers(id) on delete restrict,
+  customer_id text not null,
   unit_code text not null,
   spendable_balance numeric(20, 6) not null default 0 check (spendable_balance >= 0),
   deficit_balance numeric(20, 6) not null default 0 check (deficit_balance >= 0),
@@ -65,9 +73,12 @@ create table if not exists private.pos_loyalty_accounts (
   created_at timestamptz not null default clock_timestamp(),
   updated_at timestamptz not null default clock_timestamp(),
   unique (license_id, id),
+  unique (license_id, program_id, id),
   unique (license_id, program_id, customer_id),
   foreign key (license_id, program_id)
-    references private.pos_loyalty_programs(license_id, id) on delete restrict
+    references private.pos_loyalty_programs(license_id, id) on delete restrict,
+  foreign key (license_id, customer_id)
+    references public.pos_customers(license_id, id) on delete restrict
 );
 
 create table if not exists private.pos_loyalty_entries (
@@ -85,17 +96,22 @@ create table if not exists private.pos_loyalty_entries (
   idempotency_key text not null,
   operation_key text,
   request_hash text,
-  source_sale_id text references public.pos_sales(id) on delete restrict,
-  reference_entry_id uuid references private.pos_loyalty_entries(id) on delete restrict,
+  source_sale_id text,
+  reference_entry_id uuid,
   expires_at timestamptz,
   metadata jsonb not null default '{}'::jsonb check (jsonb_typeof(metadata) = 'object'),
   created_at timestamptz not null default clock_timestamp(),
   unique (license_id, id),
+  unique (license_id, program_id, account_id, id),
   unique (license_id, idempotency_key),
   foreign key (license_id, program_id)
     references private.pos_loyalty_programs(license_id, id) on delete restrict,
-  foreign key (license_id, account_id)
-    references private.pos_loyalty_accounts(license_id, id) on delete restrict
+  foreign key (license_id, program_id, account_id)
+    references private.pos_loyalty_accounts(license_id, program_id, id) on delete restrict,
+  foreign key (license_id, source_sale_id)
+    references public.pos_sales(license_id, id) on delete restrict,
+  foreign key (license_id, program_id, account_id, reference_entry_id)
+    references private.pos_loyalty_entries(license_id, program_id, account_id, id) on delete restrict
 );
 
 create table if not exists private.pos_loyalty_rights_lots (
@@ -114,28 +130,32 @@ create table if not exists private.pos_loyalty_rights_lots (
   created_at timestamptz not null default clock_timestamp(),
   check (granted_amount = available_amount + spent_amount + expired_amount + reversed_amount),
   unique (license_id, id),
+  unique (license_id, program_id, account_id, id),
   unique (license_id, source_entry_id),
+  unique (license_id, program_id, account_id, source_entry_id),
   foreign key (license_id, program_id)
     references private.pos_loyalty_programs(license_id, id) on delete restrict,
-  foreign key (license_id, account_id)
-    references private.pos_loyalty_accounts(license_id, id) on delete restrict,
-  foreign key (license_id, source_entry_id)
-    references private.pos_loyalty_entries(license_id, id) on delete restrict
+  foreign key (license_id, program_id, account_id)
+    references private.pos_loyalty_accounts(license_id, program_id, id) on delete restrict,
+  foreign key (license_id, program_id, account_id, source_entry_id)
+    references private.pos_loyalty_entries(license_id, program_id, account_id, id) on delete restrict
 );
 
 create table if not exists private.pos_loyalty_redemption_allocations (
   id uuid primary key default gen_random_uuid(),
   license_id uuid not null,
+  program_id uuid not null,
+  account_id uuid not null,
   redemption_entry_id uuid not null,
   rights_lot_id uuid not null,
   amount numeric(20, 6) not null check (amount > 0),
   restored_amount numeric(20, 6) not null default 0 check (restored_amount >= 0 and restored_amount <= amount),
   created_at timestamptz not null default clock_timestamp(),
-  unique (license_id, redemption_entry_id, rights_lot_id),
-  foreign key (license_id, redemption_entry_id)
-    references private.pos_loyalty_entries(license_id, id) on delete restrict,
-  foreign key (license_id, rights_lot_id)
-    references private.pos_loyalty_rights_lots(license_id, id) on delete restrict
+  unique (license_id, program_id, account_id, redemption_entry_id, rights_lot_id),
+  foreign key (license_id, program_id, account_id, redemption_entry_id)
+    references private.pos_loyalty_entries(license_id, program_id, account_id, id) on delete restrict,
+  foreign key (license_id, program_id, account_id, rights_lot_id)
+    references private.pos_loyalty_rights_lots(license_id, program_id, account_id, id) on delete restrict
 );
 
 create table if not exists private.pos_loyalty_period_budgets (
@@ -148,7 +168,9 @@ create table if not exists private.pos_loyalty_period_budgets (
   updated_at timestamptz not null default clock_timestamp(),
   primary key (license_id, program_id, period_start),
   foreign key (license_id, program_id)
-    references private.pos_loyalty_programs(license_id, id) on delete restrict
+    references private.pos_loyalty_programs(license_id, id) on delete restrict,
+  foreign key (license_id, program_id, policy_version)
+    references private.pos_loyalty_program_policies(license_id, program_id, version) on delete restrict
 );
 
 -- This short-lived marker is created only by the authenticated FIN01 v2 wrapper.
@@ -163,7 +185,11 @@ create table if not exists private.pos_loyalty_fin01_authorizations (
   customer_id text,
   wallet_amount numeric(20, 6) not null default 0 check (wallet_amount >= 0),
   created_at timestamptz not null default clock_timestamp(),
-  primary key (transaction_id, license_id, sale_id)
+  primary key (transaction_id, license_id, sale_id),
+  foreign key (license_id, sale_id)
+    references public.pos_sales(license_id, id) on delete restrict deferrable initially deferred,
+  foreign key (license_id, customer_id)
+    references public.pos_customers(license_id, id) on delete restrict
 );
 
 create index if not exists idx_pos_loyalty_entries_account_created
@@ -173,6 +199,9 @@ create index if not exists idx_pos_loyalty_entries_sale
   where source_sale_id is not null;
 create index if not exists idx_pos_loyalty_rights_fefo
   on private.pos_loyalty_rights_lots (license_id, account_id, expires_at, created_at, id)
+  where available_amount > 0;
+create index if not exists idx_pos_loyalty_rights_program_expiry
+  on private.pos_loyalty_rights_lots (license_id, program_id, expires_at)
   where available_amount > 0;
 
 alter table private.pos_loyalty_programs enable row level security;
@@ -212,7 +241,7 @@ as $function$
       jsonb_build_object('minimum_margin_percent', 40, 'reward_rate_percent', 3)
     ),
     'expiry_days', 180,
-    'minimum_redemption_amount', 10,
+    'minimum_available_balance', 10,
     'maximum_redemption_percent', 20,
     'monthly_budget', 0,
     'maximum_reward_per_sale', 500,
@@ -482,8 +511,11 @@ begin
     'policy', coalesce(v_policy, private.pos_loyalty_default_pharmacy_policy_v1()),
     'account_count', (select count(*) from private.pos_loyalty_accounts a
       where a.license_id = v_license_id and a.program_id = v_program.id),
-    'spendable_balance_total', (select coalesce(sum(a.spendable_balance), 0)
-      from private.pos_loyalty_accounts a where a.license_id = v_license_id and a.program_id = v_program.id),
+    'spendable_balance_total', (select coalesce(sum(r.available_amount), 0)
+      from private.pos_loyalty_rights_lots r
+      where r.license_id = v_license_id and r.program_id = v_program.id
+        and r.available_amount > 0
+        and (r.expires_at is null or r.expires_at > clock_timestamp())),
     'deficit_balance_total', (select coalesce(sum(a.deficit_balance), 0)
       from private.pos_loyalty_accounts a where a.license_id = v_license_id and a.program_id = v_program.id),
     'monthly_budget_used', (select coalesce(b.used_amount, 0)
@@ -522,7 +554,7 @@ declare
   v_idx integer;
   v_monthly_budget numeric;
   v_maximum_reward numeric;
-  v_minimum_redemption numeric;
+  v_minimum_available_balance numeric;
   v_maximum_redemption numeric;
   v_reference_rate numeric;
   v_expiry_days integer;
@@ -544,7 +576,7 @@ begin
     select 1 from jsonb_object_keys(p_policy) as keys(key)
     where key not in (
       'reference_reward_rate_percent', 'margin_tiers', 'expiry_days',
-      'minimum_redemption_amount', 'maximum_redemption_percent', 'monthly_budget',
+      'minimum_available_balance', 'maximum_redemption_percent', 'monthly_budget',
       'maximum_reward_per_sale', 'issuance_enabled', 'redemption_enabled',
       'excluded_product_ids', 'excluded_category_ids', 'excluded_laboratory_ids'
     )
@@ -560,7 +592,7 @@ begin
   if not coalesce((v_input->>'expiry_days') ~ '^([1-9][0-9]{0,3})$', false)
      or not coalesce((v_input->>'monthly_budget') ~ '^[0-9]{1,12}([.][0-9]{1,2})?$', false)
      or not coalesce((v_input->>'maximum_reward_per_sale') ~ '^[0-9]{1,12}([.][0-9]{1,2})?$', false)
-     or not coalesce((v_input->>'minimum_redemption_amount') ~ '^[0-9]{1,12}([.][0-9]{1,2})?$', false)
+     or not coalesce((v_input->>'minimum_available_balance') ~ '^[0-9]{1,12}([.][0-9]{1,2})?$', false)
      or not coalesce((v_input->>'maximum_redemption_percent') ~ '^[0-9]{1,3}([.][0-9]{1,4})?$', false)
      or not coalesce((v_input->>'reference_reward_rate_percent') ~ '^[0-9]{1,3}([.][0-9]{1,4})?$', false) then
     raise exception 'LOYALTY_POLICY_NUMBER_INVALID' using errcode = 'P0001';
@@ -568,11 +600,11 @@ begin
   v_expiry_days := (v_input->>'expiry_days')::integer;
   v_monthly_budget := (v_input->>'monthly_budget')::numeric;
   v_maximum_reward := (v_input->>'maximum_reward_per_sale')::numeric;
-  v_minimum_redemption := (v_input->>'minimum_redemption_amount')::numeric;
+  v_minimum_available_balance := (v_input->>'minimum_available_balance')::numeric;
   v_maximum_redemption := (v_input->>'maximum_redemption_percent')::numeric;
   v_reference_rate := (v_input->>'reference_reward_rate_percent')::numeric;
   if v_expiry_days > 3650 or v_monthly_budget > 999999999999
-     or v_maximum_reward > 999999999999 or v_minimum_redemption > 999999999999
+     or v_maximum_reward > 999999999999 or v_minimum_available_balance > 999999999999
      or v_maximum_redemption > 100 or v_reference_rate > 100 then
     raise exception 'LOYALTY_POLICY_VALUE_OUT_OF_RANGE' using errcode = 'P0001';
   end if;
@@ -616,7 +648,7 @@ begin
     'reference_reward_rate_percent', v_reference_rate,
     'margin_tiers', v_input->'margin_tiers',
     'expiry_days', v_expiry_days,
-    'minimum_redemption_amount', v_minimum_redemption,
+    'minimum_available_balance', v_minimum_available_balance,
     'maximum_redemption_percent', v_maximum_redemption,
     'monthly_budget', v_monthly_budget,
     'maximum_reward_per_sale', v_maximum_reward,
@@ -740,8 +772,8 @@ begin
     'next_expiry_at', v_next_expiry,
     'can_redeem', v_program.status in ('active', 'suspended')
       and coalesce((v_policy->>'redemption_enabled')::boolean, false)
-      and coalesce(v_account.spendable_balance, 0) >= coalesce((v_policy->>'minimum_redemption_amount')::numeric, 10),
-    'minimum_redemption_amount', coalesce((v_policy->>'minimum_redemption_amount')::numeric, 10),
+      and coalesce(v_account.spendable_balance, 0) >= coalesce((v_policy->>'minimum_available_balance')::numeric, 10),
+    'minimum_available_balance', coalesce((v_policy->>'minimum_available_balance')::numeric, 10),
     'maximum_redemption_percent', coalesce((v_policy->>'maximum_redemption_percent')::numeric, 20),
     'entries', v_entries
   );
@@ -1011,10 +1043,8 @@ begin
   if v_marker.wallet_amount > 0 and not v_program_can_redeem then
     raise exception 'LOYALTY_REDEMPTION_DISABLED' using errcode = 'P0001';
   end if;
-  if v_marker.wallet_amount > 0 and (
-    v_marker.wallet_amount < (v_policy->>'minimum_redemption_amount')::numeric
-    or v_marker.wallet_amount > round(v_eligible_amount * (v_policy->>'maximum_redemption_percent')::numeric / 100, 2)
-  ) then
+  if v_marker.wallet_amount > 0 and
+     v_marker.wallet_amount > round(v_eligible_amount * (v_policy->>'maximum_redemption_percent')::numeric / 100, 2) then
     raise exception 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED' using errcode = 'P0001';
   end if;
 
@@ -1035,6 +1065,9 @@ begin
   where a.license_id = p_license_id and a.id = v_account.id;
 
   if v_marker.wallet_amount > 0 then
+    if v_account.spendable_balance < coalesce((v_policy->>'minimum_available_balance')::numeric, 10) then
+      raise exception 'LOYALTY_BALANCE_BELOW_MINIMUM_AVAILABLE' using errcode = 'P0001';
+    end if;
     if v_account.spendable_balance < v_marker.wallet_amount then
       raise exception 'LOYALTY_BALANCE_INSUFFICIENT' using errcode = 'P0001';
     end if;
@@ -1065,8 +1098,8 @@ begin
           spent_amount = spent_amount + v_take
       where license_id = p_license_id and id = v_lot.id;
       insert into private.pos_loyalty_redemption_allocations (
-        license_id, redemption_entry_id, rights_lot_id, amount
-      ) values (p_license_id, v_entry_id, v_lot.id, v_take);
+        license_id, program_id, account_id, redemption_entry_id, rights_lot_id, amount
+      ) values (p_license_id, v_program.id, v_account.id, v_entry_id, v_lot.id, v_take);
       v_remaining := v_remaining - v_take;
     end loop;
     if v_remaining > 0 then
@@ -1799,4 +1832,3 @@ comment on function public.pos_loyalty_customer_summary_v1(text,text,text,text,t
 notify pgrst, 'reload schema';
 
 commit;
-

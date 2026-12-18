@@ -85,3 +85,30 @@ test('sale economics remain separate from cash and excluded authorities', async 
   assert.match(checkout, /LOYALTY_WALLET_PARTIAL_INVENTORY_UNSUPPORTED/u);
 });
 
+test('expiry reporting and the wallet availability threshold use authoritative rights', () => {
+  assert.match(normalizedMigration, /'minimum_available_balance', 10/u);
+  assert.match(normalizedMigration, /'minimum_available_balance', v_minimum_available_balance/u);
+  assert.match(normalizedMigration, /coalesce\(v_account\.spendable_balance, 0\)\s*>=\s*coalesce\(\(v_policy->>'minimum_available_balance'\)::numeric, 10\)/u);
+  assert.match(normalizedMigration, /v_account\.spendable_balance < coalesce\(\(v_policy->>'minimum_available_balance'\)::numeric, 10\)/u);
+  assert.doesNotMatch(normalizedMigration, /minimum_redemption_amount/u);
+  assert.doesNotMatch(normalizedMigration, /v_marker\.wallet_amount\s*</u);
+  assert.match(normalizedMigration, /sum\(r\.available_amount\)[\s\S]*r\.expires_at is null or r\.expires_at > clock_timestamp\(\)/u);
+  assert.match(normalizedMigration, /idx_pos_loyalty_rights_program_expiry/u);
+});
+
+test('tenant and program identities are enforced by composite foreign keys', () => {
+  for (const fragment of [
+    'foreign key (license_id, customer_id)',
+    'foreign key (license_id, program_id, account_id)',
+    'foreign key (license_id, source_sale_id)',
+    'foreign key (license_id, program_id, account_id, reference_entry_id)',
+    'foreign key (license_id, program_id, account_id, source_entry_id)',
+    'foreign key (license_id, program_id, account_id, redemption_entry_id)',
+    'foreign key (license_id, program_id, account_id, rights_lot_id)',
+    'foreign key (license_id, program_id, policy_version)',
+    'foreign key (license_id, sale_id)'
+  ]) assert.ok(normalizedMigration.includes(fragment), `missing composite relation ${fragment}`);
+  assert.match(normalizedMigration, /idx_pos_customers_license_id_id/u);
+  assert.match(normalizedMigration, /idx_pos_sales_license_id_id/u);
+  assert.match(normalizedMigration, /deferrable initially deferred/u);
+});

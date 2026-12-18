@@ -65,21 +65,6 @@ const invalidateAfterSaleSuccess = (licenseKey, response) => {
   return response;
 };
 
-const runLoyaltyRpc = async ({ rpcName, licenseKey, params = {}, actorHandle = null, permission = null }) => {
-  assertSupabase();
-  const handle = actorHandle || actorRuntimeController.capture(permission);
-  if (permission) handle.assertCurrent(permission);
-  else handle.assertCurrent();
-  const baseArgs = await buildBaseRpcArgs(licenseKey);
-  if (permission) handle.assertCurrent(permission);
-  else handle.assertCurrent();
-  const { data, error } = await supabaseClient.rpc(rpcName, { ...baseArgs, ...params });
-  if (permission) handle.assertCurrent(permission);
-  else handle.assertCurrent();
-  if (error) throw error;
-  return parseRpcPayload(data);
-};
-
 const cachedSalesRpc = ({
   rpcName,
   licenseKey,
@@ -107,28 +92,6 @@ const cachedSalesRpc = ({
 });
 
 export const salesCloudRepository = {
-  async getLoyaltyProgramPolicy({ licenseKey, actorHandle = null } = {}) {
-    return runLoyaltyRpc({
-      rpcName: 'pos_loyalty_get_program_policy_v1', licenseKey, actorHandle,
-      permission: 'settings_controls'
-    });
-  },
-
-  async saveLoyaltyProgramPolicy({ licenseKey, expectedVersion = 0, policy, actorHandle = null } = {}) {
-    return runLoyaltyRpc({
-      rpcName: 'pos_loyalty_save_program_policy_v1', licenseKey, actorHandle,
-      permission: 'settings_controls',
-      params: { p_expected_version: expectedVersion, p_policy: policy || {} }
-    });
-  },
-
-  async getLoyaltyCustomerSummary({ licenseKey, customerId, actorHandle = null } = {}) {
-    return runLoyaltyRpc({
-      rpcName: 'pos_loyalty_customer_summary_v1', licenseKey, actorHandle,
-      params: { p_customer_id: customerId || null }
-    });
-  },
-
   async negotiateSnapshotProtocol({ licenseKey, actorHandle = null, force = false } = {}) {
     assertSupabase();
     const authArgs = await buildBaseRpcArgs(licenseKey);

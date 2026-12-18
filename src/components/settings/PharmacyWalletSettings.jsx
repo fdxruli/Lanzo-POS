@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { salesCloudRepository } from '../../services/salesCloud/salesCloudRepository';
+import { getLoyaltyProgramPolicy, saveLoyaltyProgramPolicy } from '../../services/salesCloud/loyaltyWalletRepository';
 import './PharmacyWalletSettings.css';
 
 const DEFAULT_POLICY = {
@@ -10,7 +10,7 @@ const DEFAULT_POLICY = {
     { minimum_margin_percent: 40, reward_rate_percent: 3 }
   ],
   expiry_days: 180,
-  minimum_redemption_amount: 10,
+  minimum_available_balance: 10,
   maximum_redemption_percent: 20,
   monthly_budget: 0,
   maximum_reward_per_sale: 500,
@@ -52,7 +52,7 @@ export default function PharmacyWalletSettings({ licenseKey, captureSettingsActi
       return undefined;
     }
     setState((current) => ({ ...current, loading: true, error: null }));
-    salesCloudRepository.getLoyaltyProgramPolicy({ licenseKey, actorHandle: handle }).then((result) => {
+    getLoyaltyProgramPolicy({ licenseKey, actorHandle: handle }).then((result) => {
       handle.assertCurrent('settings_controls');
       if (!active) return;
       if (result?.success !== true) {
@@ -110,7 +110,7 @@ export default function PharmacyWalletSettings({ licenseKey, captureSettingsActi
         reward_rate_percent: numberValue(tier.reward_rate_percent)
       })),
       expiry_days: numberValue(state.policy.expiry_days),
-      minimum_redemption_amount: numberValue(state.policy.minimum_redemption_amount),
+      minimum_available_balance: numberValue(state.policy.minimum_available_balance),
       maximum_redemption_percent: numberValue(state.policy.maximum_redemption_percent),
       monthly_budget: numberValue(state.policy.monthly_budget),
       maximum_reward_per_sale: numberValue(state.policy.maximum_reward_per_sale),
@@ -120,7 +120,7 @@ export default function PharmacyWalletSettings({ licenseKey, captureSettingsActi
     };
     setState((current) => ({ ...current, saving: true, error: null, saved: false }));
     try {
-      const result = await salesCloudRepository.saveLoyaltyProgramPolicy({
+      const result = await saveLoyaltyProgramPolicy({
         licenseKey, expectedVersion: state.version, policy, actorHandle: handle
       });
       handle.assertCurrent('settings_controls');
@@ -159,7 +159,7 @@ export default function PharmacyWalletSettings({ licenseKey, captureSettingsActi
         <div className="pharmacy-wallet-settings__fields">
           <label>Tasa de referencia (%)<input type="number" min="0" max="100" step="0.01" value={state.policy.reference_reward_rate_percent} onChange={(event) => update('reference_reward_rate_percent', event.target.value)} /></label>
           <label>Vigencia de saldo (días)<input type="number" min="1" max="3650" step="1" value={state.policy.expiry_days} onChange={(event) => update('expiry_days', event.target.value)} /></label>
-          <label>Canje mínimo ($)<input type="number" min="0" step="0.01" value={state.policy.minimum_redemption_amount} onChange={(event) => update('minimum_redemption_amount', event.target.value)} /></label>
+          <label>Saldo mínimo disponible para usar ($)<input type="number" min="0" step="0.01" value={state.policy.minimum_available_balance} onChange={(event) => update('minimum_available_balance', event.target.value)} /></label>
           <label>Canje máximo por venta (%)<input type="number" min="0" max="100" step="0.01" value={state.policy.maximum_redemption_percent} onChange={(event) => update('maximum_redemption_percent', event.target.value)} /></label>
           <label>Presupuesto mensual ($)<input type="number" min="0" step="0.01" value={state.policy.monthly_budget} onChange={(event) => update('monthly_budget', event.target.value)} /><small>Cero pausa la acumulación por presupuesto.</small></label>
           <label>Recompensa máxima por venta ($)<input type="number" min="0" step="0.01" value={state.policy.maximum_reward_per_sale} onChange={(event) => update('maximum_reward_per_sale', event.target.value)} /></label>

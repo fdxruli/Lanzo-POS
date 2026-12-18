@@ -49,10 +49,8 @@ vi.mock('../../../services/salesCloud/salesCloudCashierService', () => ({
   salesCloudCashierService: { captureCashierAuthoritySnapshot: () => ({ dataAuthority: 'cloud' }) }
 }));
 
-vi.mock('../../../services/salesCloud/salesCloudRepository', () => ({
-  salesCloudRepository: {
-    getLoyaltyCustomerSummary: (...args) => mocks.getLoyaltyCustomerSummary(...args)
-  }
+vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
+  getLoyaltyCustomerSummary: (...args) => mocks.getLoyaltyCustomerSummary(...args)
 }));
 
 vi.mock('../../../hooks/pos/useActiveOrders', () => ({
@@ -713,15 +711,15 @@ describe('ordinary Cloud mixed payment', () => {
     mocks.loadData.mockResolvedValue([customer]);
     mocks.getLoyaltyCustomerSummary.mockResolvedValue({
       success: true, available: true, can_redeem: true,
-      spendable_balance: '120.00', minimum_redemption_amount: '10.00', maximum_redemption_percent: 20
+      spendable_balance: '120.00', minimum_available_balance: '10.00', maximum_redemption_percent: 20
     });
     render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
     await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente monedero');
     await user.click(await screen.findByText('Cliente monedero (5552223333)'));
     await user.click(screen.getByRole('button', { name: 'Mixto' }));
     const walletInput = await screen.findByLabelText(/Monedero \(/);
-    await user.type(walletInput, '20');
-    await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '80');
+    await user.type(walletInput, '5');
+    await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '95');
 
     const confirm = screen.getByRole('button', { name: 'Confirmar Pago' });
     expect(confirm).toBeEnabled();
@@ -729,8 +727,8 @@ describe('ordinary Cloud mixed payment', () => {
     expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({
       paymentMethod: 'mixed', customerId: 'wallet-customer', ordinaryCloudMixed: true,
       payments: [
-        { method: 'card', amount: '80', receivedAmount: '80', changeAmount: '0' },
-        { method: 'loyalty_wallet', amount: '20', receivedAmount: '20', changeAmount: '0' }
+        { method: 'card', amount: '95', receivedAmount: '95', changeAmount: '0' },
+        { method: 'loyalty_wallet', amount: '5', receivedAmount: '5', changeAmount: '0' }
       ]
     }));
   });

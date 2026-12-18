@@ -10,6 +10,8 @@ declare
   v_rls boolean;
   v_definition text;
   v_trigger boolean;
+  v_constraint_deferrable boolean;
+  v_constraint_initially_deferred boolean;
   v_private_function regprocedure;
   v_public_function regprocedure;
 begin
@@ -34,6 +36,61 @@ begin
     where a.attrelid = 'public.pos_cash_sessions'::regclass
       and a.attname = 'loyalty_wallet_sales_total' and a.attnotnull
   ) then raise exception 'LOYALTY_CASH_TOTAL_COLUMN_MISSING'; end if;
+
+  if to_regclass('public.idx_pos_customers_license_id_id') is null
+     or to_regclass('public.idx_pos_sales_license_id_id') is null then
+    raise exception 'LOYALTY_PARENT_TENANT_KEYS_MISSING';
+  end if;
+
+  if not exists (
+    select 1 from pg_catalog.pg_constraint c
+    where c.conrelid = 'private.pos_loyalty_accounts'::regclass and c.contype = 'f'
+      and lower(pg_get_constraintdef(c.oid)) like 'foreign key (license_id, customer_id)%'
+  ) or not exists (
+    select 1 from pg_catalog.pg_constraint c
+    where c.conrelid = 'private.pos_loyalty_entries'::regclass and c.contype = 'f'
+      and lower(pg_get_constraintdef(c.oid)) like 'foreign key (license_id, program_id, account_id)%'
+  ) or not exists (
+    select 1 from pg_catalog.pg_constraint c
+    where c.conrelid = 'private.pos_loyalty_entries'::regclass and c.contype = 'f'
+      and lower(pg_get_constraintdef(c.oid)) like 'foreign key (license_id, source_sale_id)%'
+  ) or not exists (
+    select 1 from pg_catalog.pg_constraint c
+    where c.conrelid = 'private.pos_loyalty_rights_lots'::regclass and c.contype = 'f'
+      and lower(pg_get_constraintdef(c.oid)) like 'foreign key (license_id, program_id, account_id, source_entry_id)%'
+  ) or not exists (
+    select 1 from pg_catalog.pg_constraint c
+    where c.conrelid = 'private.pos_loyalty_redemption_allocations'::regclass and c.contype = 'f'
+      and lower(pg_get_constraintdef(c.oid)) like 'foreign key (license_id, program_id, account_id, redemption_entry_id)%'
+  ) or not exists (
+    select 1 from pg_catalog.pg_constraint c
+    where c.conrelid = 'private.pos_loyalty_period_budgets'::regclass and c.contype = 'f'
+      and lower(pg_get_constraintdef(c.oid)) like 'foreign key (license_id, program_id, policy_version)%'
+  ) then
+    raise exception 'LOYALTY_COMPOSITE_TENANT_KEYS_MISSING';
+  end if;
+
+  select c.condeferrable, c.condeferred
+  into v_constraint_deferrable, v_constraint_initially_deferred
+  from pg_catalog.pg_constraint c
+  where c.conrelid = 'private.pos_loyalty_fin01_authorizations'::regclass
+    and c.contype = 'f'
+    and lower(pg_get_constraintdef(c.oid)) like 'foreign key (license_id, sale_id)%';
+  if v_constraint_deferrable is distinct from true or v_constraint_initially_deferred is distinct from true then
+    raise exception 'LOYALTY_AUTHORIZATION_SALE_FK_MUST_BE_DEFERRED';
+  end if;
+
+  v_definition := pg_get_functiondef('private.pos_loyalty_default_pharmacy_policy_v1()'::regprocedure);
+  if position('minimum_available_balance' in v_definition) = 0
+     or position('minimum_redemption_amount' in v_definition) > 0 then
+    raise exception 'LOYALTY_AVAILABLE_BALANCE_THRESHOLD_INVALID';
+  end if;
+
+  v_definition := pg_get_functiondef('public.pos_loyalty_get_program_policy_v1(text,text,text,text)'::regprocedure);
+  if position('r.available_amount' in v_definition) = 0
+     or position('r.expires_at' in v_definition) = 0 then
+    raise exception 'LOYALTY_EXPIRY_AGGREGATE_NOT_AUTHORITATIVE';
+  end if;
 
   v_private_function := to_regprocedure('private.pos_loyalty_process_financial_sale_v1(uuid,text,text,text,text)');
   if v_private_function is null

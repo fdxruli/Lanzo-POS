@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { Suspense, lazy, useSyncExternalStore } from 'react';
 import { getDevConsolePreference, subscribeDevConsolePreference, setDevConsoleVisible } from '../../services/devConsolePreferences';
 import { Bell, Bot, Bug, FileText, ShieldCheck } from 'lucide-react';
 import { useFeatureConfig } from '../../hooks/useFeatureConfig';
@@ -10,7 +10,8 @@ import { getNotificationCapabilities } from '../../services/notifications/notifi
 import { useAppStore } from '../../store/useAppStore';
 import { useSettingsAccess, useSettingsActionGuard } from '../../services/auth/useSettingsAccess';
 import NoPermission from '../common/NoPermission';
-import PharmacyWalletSettings from './PharmacyWalletSettings';
+
+const PharmacyWalletSettings = lazy(() => import('./PharmacyWalletSettings'));
 
 function SettingsSwitch({ checked, disabled = false, warning = false, onChange, ariaLabel }) {
   return (
@@ -245,10 +246,14 @@ function OperationalSettingsContent() {
         </div>
       </div>
     </div>
-      {isPharmacyProCloud && <PharmacyWalletSettings
-        licenseKey={getLicenseKeyFromDetails(licenseDetails)}
-        captureSettingsAction={captureSettingsAction}
-      />}
+      {isPharmacyProCloud && (
+        <Suspense fallback={null}>
+          <PharmacyWalletSettings
+            licenseKey={getLicenseKeyFromDetails(licenseDetails)}
+            captureSettingsAction={captureSettingsAction}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

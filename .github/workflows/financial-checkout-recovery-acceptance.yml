@@ -31,6 +31,7 @@ on:
       - 'src/services/salesCloud/**'
       - 'scripts/fin01/run-shadow-replication-tests.mjs'
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
+      - 'scripts/supabase/run-loy-foundation-01-postgres.mjs'
       - 'scripts/supabase/pos-ecom-financial-review-fencing-pg.mjs'
       - 'supabase/tests/fixtures/pr338-real-financial/**'
       - 'scripts/supabase/pharmacy_stage3_deferred_pg_regression.py'
@@ -42,6 +43,8 @@ on:
       - 'supabase/tests/fixtures/loy-credit-reversal/**'
       - 'supabase/tests/loy_residual_ecommerce_reservation_sync.sql'
       - 'supabase/tests/loy_residual_reservation_race.sql'
+      - 'supabase/tests/loy_foundation_01_*'
+      - 'supabase/tests/fixtures/loy-foundation-01/**'
       - 'supabase/tests/fixtures/loy-residual/**'
       - 'scripts/supabase/loy-residual-reservation-pg.py'
       - 'scripts/supabase/run-pharmacy-ecommerce-f02-postgres.mjs'
@@ -196,6 +199,23 @@ jobs:
           LOY_FIN01_SQL_REJECTION="$PR338_LAB_EVIDENCE_DIR/loy-v2-rejection.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
           cp "$PR338_LAB_EVIDENCE_DIR/result.json" "$PR338_LAB_EVIDENCE_DIR/postgres-validation.json"
+      - name: Apply and exercise LOY Foundation on a disposable PostgreSQL clone
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: loy_foundation_01_fixture
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_FOUNDATION_01_EVIDENCE_DIR: ${{ runner.temp }}/checkout-postgres/loy-foundation-01
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -n "$POSTGRES_SERVICE"
+          test -x "$PSQL_BIN"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_foundation_01_fixture
+          node --check scripts/supabase/run-loy-foundation-01-postgres.mjs
+          node scripts/supabase/run-loy-foundation-01-postgres.mjs --isolated-fixture
       - name: Apply ecommerce fencing and combined FAR/FEFO acceptance in a disposable PostgreSQL clone
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}

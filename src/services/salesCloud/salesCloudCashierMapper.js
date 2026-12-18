@@ -1,5 +1,10 @@
-import { getExplicitSalePaymentRows, normalizeRestaurantSplitPaymentMethod } from '../sales/paymentMethodContract';
+import { getExplicitSalePaymentRows } from '../sales/paymentMethodContract';
 import { isCommercialVariantLine } from '../products/commercialVariants';
+import {
+  isCloudCashierCompatiblePayment,
+  isCreditLikePaymentMethod,
+  normalizeCloudCashierPaymentMethod
+} from './salesCloudPaymentContract';
 
 const isMissingNumber = (value) => value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
 
@@ -158,34 +163,6 @@ const getCatalogBatches = (catalog, productId) => {
     return catalog.find((entry) => String(entry?.productId || entry?.product_id || '') === String(productId))?.batches || [];
   }
   return catalog[productId] || [];
-};
-
-export const normalizeCloudCashierPaymentMethod = (method) => {
-  const raw = String(method || '').trim().toLowerCase();
-  return normalizeRestaurantSplitPaymentMethod(raw) || raw || 'unknown';
-};
-
-export const isCreditLikePaymentMethod = (method) => normalizeCloudCashierPaymentMethod(method) === 'credit';
-
-export const isCloudCashierCompatiblePayment = (paymentData = {}) => {
-  const method = normalizeCloudCashierPaymentMethod(paymentData.paymentMethod || paymentData.method);
-  if (method === 'credit') return false;
-  if (method === 'mixed') {
-    const payments = paymentData.payments || paymentData.paymentBreakdown || paymentData.paymentDetails?.payments;
-    if (!Array.isArray(payments) || payments.length === 0) return false;
-    const isWallet = (payment) => normalizeCloudCashierPaymentMethod(payment.method || payment.paymentMethod) === 'loyalty_wallet';
-    const validRows = payments.every((payment) => {
-      const paymentMethod = normalizeCloudCashierPaymentMethod(payment.method || payment.paymentMethod);
-      return ['cash', 'card', 'transfer', 'loyalty_wallet'].includes(paymentMethod) && toNumber(payment.amount ?? payment.total, 0) > 0;
-    });
-    if (!validRows) return false;
-    return !payments.some(isWallet) || (
-      payments.length > 1 && payments.some((payment) => (
-        ['cash', 'card', 'transfer'].includes(normalizeCloudCashierPaymentMethod(payment.method || payment.paymentMethod))
-      ))
-    );
-  }
-  return ['cash', 'card', 'transfer'].includes(method);
 };
 
 const mapItem = (item = {}, index = 0, options = {}) => {
@@ -535,5 +512,11 @@ export default {
   localSaleToCloudShadowPayload,
   mapLocalCheckoutToCloudSale,
   mapLocalCreditCheckoutToCloudSale,
+  normalizeCloudCashierPaymentMethod
+};
+
+export {
+  isCloudCashierCompatiblePayment,
+  isCreditLikePaymentMethod,
   normalizeCloudCashierPaymentMethod
 };

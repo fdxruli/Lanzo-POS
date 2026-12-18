@@ -6,11 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ getPolicy: vi.fn(), savePolicy: vi.fn() }));
 
-vi.mock('../../../services/salesCloud/salesCloudRepository', () => ({
-  salesCloudRepository: {
-    getLoyaltyProgramPolicy: (...args) => mocks.getPolicy(...args),
-    saveLoyaltyProgramPolicy: (...args) => mocks.savePolicy(...args)
-  }
+vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
+  getLoyaltyProgramPolicy: (...args) => mocks.getPolicy(...args),
+  saveLoyaltyProgramPolicy: (...args) => mocks.savePolicy(...args)
 }));
 
 import PharmacyWalletSettings from '../PharmacyWalletSettings';
@@ -35,7 +33,7 @@ describe('PharmacyWalletSettings', () => {
           { minimum_margin_percent: 25, reward_rate_percent: 2 },
           { minimum_margin_percent: 40, reward_rate_percent: 3 }
         ],
-        expiry_days: 180, minimum_redemption_amount: 10, maximum_redemption_percent: 20,
+        expiry_days: 180, minimum_available_balance: 10, maximum_redemption_percent: 20,
         monthly_budget: 0, maximum_reward_per_sale: 500, issuance_enabled: true,
         redemption_enabled: true, excluded_product_ids: [], excluded_category_ids: [], excluded_laboratory_ids: []
       }
@@ -45,6 +43,7 @@ describe('PharmacyWalletSettings', () => {
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
     expect(await screen.findByText('Borrador')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /activar/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Saldo mínimo disponible para usar ($)')).toHaveValue(10);
     const monthlyBudget = screen.getByRole('spinbutton', { name: /Presupuesto mensual/ });
     await user.clear(monthlyBudget);
     await user.type(monthlyBudget, '250');
