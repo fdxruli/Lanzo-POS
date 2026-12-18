@@ -158,8 +158,9 @@ export const salesCloudRepository = {
     return event.kind === 'inspect' ? response : invalidateAfterSaleSuccess(licenseKey, response);
   },
 
-  async createCloudCashierSale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
-    const result = await executeNewFinancialIntent({ operationType: 'sale.cashier', request: { sale: sale || {}, items: Array.isArray(items) ? items : [], payments: Array.isArray(payments) ? payments : [], cash_session_id: cashSessionId, customer_id: null, ...(restaurantSettlement ? { restaurant_settlement: restaurantSettlement } : {}) }, licenseKey, idempotencyKey, cashSessionId, actorHandle, project, ...(checkoutBinding ? { checkoutBinding } : {}) });
+  async createCloudCashierSale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, customerId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
+    const resolvedCustomerId = customerId || sale?.customer_id || sale?.customerId || null;
+    const result = await executeNewFinancialIntent({ operationType: 'sale.cashier', request: { sale: sale || {}, items: Array.isArray(items) ? items : [], payments: Array.isArray(payments) ? payments : [], cash_session_id: cashSessionId, customer_id: resolvedCustomerId, ...(restaurantSettlement ? { restaurant_settlement: restaurantSettlement } : {}) }, licenseKey, idempotencyKey, cashSessionId, actorHandle, project, ...(checkoutBinding ? { checkoutBinding } : {}) });
     return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };
   },
 
@@ -181,8 +182,9 @@ export const salesCloudRepository = {
     return true;
   },
 
-  async createCloudCashierInventorySale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
-    const result = await executeNewFinancialIntent({ operationType: 'sale.cashier_inventory', request: { sale: sale || {}, items: Array.isArray(items) ? items : [], payments: Array.isArray(payments) ? payments : [], cash_session_id: cashSessionId, customer_id: null, ...(restaurantSettlement ? { restaurant_settlement: restaurantSettlement } : {}) }, licenseKey, idempotencyKey, cashSessionId, actorHandle, project, ...(checkoutBinding ? { checkoutBinding } : {}) });
+  async createCloudCashierInventorySale({ licenseKey, sale, items = [], payments = [], cashSessionId = null, customerId = null, restaurantSettlement = null, idempotencyKey = null, actorHandle = null, project = null, checkoutBinding = null }) {
+    const resolvedCustomerId = customerId || sale?.customer_id || sale?.customerId || null;
+    const result = await executeNewFinancialIntent({ operationType: 'sale.cashier_inventory', request: { sale: sale || {}, items: Array.isArray(items) ? items : [], payments: Array.isArray(payments) ? payments : [], cash_session_id: cashSessionId, customer_id: resolvedCustomerId, ...(restaurantSettlement ? { restaurant_settlement: restaurantSettlement } : {}) }, licenseKey, idempotencyKey, cashSessionId, actorHandle, project, ...(checkoutBinding ? { checkoutBinding } : {}) });
     return { ...invalidateAfterSaleSuccess(licenseKey, result.response), financialIntentId: result.intentId, projection: result.projection || null };
   },
 

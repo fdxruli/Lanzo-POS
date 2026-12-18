@@ -4,13 +4,14 @@ import userEvent from '@testing-library/user-event';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const io = vi.hoisted(() => ({
-  local: vi.fn(), summary: vi.fn(), history: vi.fn(), assertCurrent: vi.fn(),
+  local: vi.fn(), summary: vi.fn(), history: vi.fn(), loyalty: vi.fn(), assertCurrent: vi.fn(),
   actor: { status: 'granted', actorKey: 'admin:qa', actorId: 'admin', actorType: 'admin', sessionId: 'session', generation: 1, permissions: ['*'], tenant: { opaqueId: 'tenant-a', databaseName: 'tenant_a' } },
-  app: { licenseDetails: { license_id: 'license-a' }, companyProfile: { id: 'business-a' } }
+  app: { licenseDetails: { license_id: 'license-a', license_key: 'license-a' }, companyProfile: { id: 'business-a' } }
 }));
 vi.mock('../../../services/database', () => ({ queryByIndex: io.local, STORES: { SALES: 'sales' } }));
 vi.mock('../../../services/customerCredit/customerCreditRepository', () => ({ customerCreditRepository: { getCustomerCreditSummary: io.summary } }));
 vi.mock('../../../services/reports/reportsRepository', () => ({ reportsRepository: { getSalesFinalHistory: io.history } }));
+vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({ getLoyaltyCustomerSummary: io.loyalty }));
 vi.mock('../../../services/customerMessaging', () => import('../../../services/customerMessaging/normalizers'));
 vi.mock('../../../services/auth/useActorRuntimeSnapshot', () => ({ useActorRuntimeSnapshot: () => io.actor }));
 vi.mock('../../../services/auth/actorRuntimeController', () => ({ actorRuntimeController: { capture: () => ({ assertCurrent: io.assertCurrent }) } }));
@@ -35,10 +36,11 @@ const creditSummary = (overrides = {}) => ({
 const props = { show: true, isCloudCredit: true, customer: { id: 'c', name: 'Cliente', debt: 999 }, onClose: vi.fn() };
 beforeEach(() => {
   io.actor = { status: 'granted', actorKey: 'admin:qa', actorId: 'admin', actorType: 'admin', sessionId: 'session', generation: 1, permissions: ['*'], tenant: { opaqueId: 'tenant-a', databaseName: 'tenant_a' } };
-  io.app = { licenseDetails: { license_id: 'license-a' }, companyProfile: { id: 'business-a' } };
+  io.app = { licenseDetails: { license_id: 'license-a', license_key: 'license-a' }, companyProfile: { id: 'business-a' } };
   io.local.mockResolvedValue([]);
   io.summary.mockResolvedValue(creditSummary());
   io.history.mockImplementation(async (filters) => page(filters, [sale, creditSale]));
+  io.loyalty.mockResolvedValue({ success: false });
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
@@ -46,6 +48,7 @@ describe('Cloud purchase history', () => {
   it('shows the remote cash sale once in Todos and Pagados, with its recorded folio and line amount', async () => {
     render(<PurchaseHistoryModal {...props} />);
     expect(await screen.findByText('FM-01-000044')).toBeTruthy();
+    expect(io.loyalty).toHaveBeenCalledWith(expect.objectContaining({ licenseKey: 'license-a', customerId: 'c' }));
     expect(io.local).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('FM-01-000044'));
     expect(screen.getByText('Producto QA', { exact: false })).toBeTruthy();

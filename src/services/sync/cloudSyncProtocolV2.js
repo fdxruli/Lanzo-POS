@@ -8,6 +8,7 @@ export const CLOUD_FINANCIAL_RESULT_CAPABILITY = 'financial_operation_result_v1'
 export const CLOUD_SNAPSHOT_KEYSET_CAPABILITY = 'snapshot_keyset_reference_v1';
 export const CLOUD_PHARMACY_ACTIVE_INGREDIENT_CAPABILITY = 'pharmacy_active_ingredient_catalog_v1';
 export const CLOUD_PHARMACY_LABORATORY_CAPABILITY = 'pharmacy_laboratory_catalog_v1';
+export const CLOUD_LOYALTY_WALLET_CAPABILITY = 'loyalty_wallet_v1';
 export const CLOUD_SYNC_CAPABILITIES = Object.freeze([
   'historical_credit_preservation_v1',
   'customer_projection_safe_apply_v1'
@@ -102,7 +103,7 @@ const validatePayloadCollections = (payload, { layawayPayment = false } = {}) =>
       || !hasText(stationId)) {
       throw new Error('CLOUD_SYNC_PROTOCOL_INVALID_CASH_SESSION');
     }
-    for (const key of ['opening_amount', 'opening_counted_amount', 'opening_suggested_amount', 'opening_difference', 'closing_counted_amount', 'next_shift_fund', 'cash_sales_total', 'customer_payments_total', 'cash_entries_total', 'cash_exits_total', 'expected_cash_total', 'cash_difference']) {
+    for (const key of ['opening_amount', 'opening_counted_amount', 'opening_suggested_amount', 'opening_difference', 'closing_counted_amount', 'next_shift_fund', 'cash_sales_total', 'loyalty_wallet_sales_total', 'customer_payments_total', 'cash_entries_total', 'cash_exits_total', 'expected_cash_total', 'cash_difference']) {
       if (session[key] !== undefined && session[key] !== null) {
         requireValidMoney(session[key], 'CLOUD_SYNC_PROTOCOL_INVALID_CASH_SESSION', { allowNegative: key.endsWith('difference') });
       }
@@ -558,7 +559,9 @@ const callNegotiatedRpc = async ({
   expectedChangeSeq = null,
   actorHandle = null,
   beforeFinancialDispatch = null,
-  onValidatedFinancialResponse = null
+  onValidatedFinancialResponse = null,
+  optionalCapabilities = [],
+  requireOptionalCapabilities = []
 }, allowLegacy = false) => {
   if (!client?.rpc || typeof rpcName !== 'string' || !isRecord(authArgs)) {
     throw new Error('CLOUD_SYNC_PROTOCOL_CLIENT_INVALID');
@@ -578,10 +581,13 @@ const callNegotiatedRpc = async ({
   const requestedCapabilities = family === 'financial_operations'
     ? [...CLOUD_SYNC_CAPABILITIES, CLOUD_FINANCIAL_RESULT_CAPABILITY]
     : CLOUD_SYNC_CAPABILITIES;
+  const optionalCapabilityList = [...new Set(optionalCapabilities.filter(hasText))];
+  const requiredOptionalCapabilityList = [...new Set(requireOptionalCapabilities.filter(hasText))];
+  const discoveryCapabilities = [...new Set([...requestedCapabilities, ...optionalCapabilityList])];
   const { data: discoveryData, error: discoveryError } = await client.rpc(CLOUD_SYNC_CONTRACT_RPC, {
     ...authArgs,
     p_requested_contract: CLOUD_SYNC_CONTRACT_VERSION,
-    p_capabilities: requestedCapabilities
+    p_capabilities: discoveryCapabilities
   });
   actorHandle?.assertCurrent?.();
   if (discoveryError) {
@@ -605,6 +611,11 @@ const callNegotiatedRpc = async ({
       && hasText(discovery.tenant_id) && discovery.mode === undefined
       && discovery.success !== false;
     if (legacy) {
+      if (requiredOptionalCapabilityList.length) {
+        throw Object.assign(new Error('CLOUD_SYNC_OPTIONAL_CAPABILITY_REQUIRED'), {
+          code: 'CLOUD_SYNC_OPTIONAL_CAPABILITY_REQUIRED'
+        });
+      }
       if (fencedFinancialDispatch) {
         await beforeFinancialDispatch?.();
         actorHandle?.assertCurrent?.();
@@ -624,9 +635,15 @@ const callNegotiatedRpc = async ({
     throw error;
   }
   actorHandle?.assertCurrent?.();
+  const serverCapabilities = Array.isArray(contract.capabilities) ? contract.capabilities : [];
+  if (requiredOptionalCapabilityList.some((capability) => !serverCapabilities.includes(capability))) {
+    throw Object.assign(new Error('CLOUD_SYNC_OPTIONAL_CAPABILITY_REQUIRED'), {
+      code: 'CLOUD_SYNC_OPTIONAL_CAPABILITY_REQUIRED'
+    });
+  }
   const syncContract = {
     contract_version: CLOUD_SYNC_CONTRACT_VERSION,
-    capabilities: requestedCapabilities
+    capabilities: [...requestedCapabilities, ...optionalCapabilityList.filter((capability) => serverCapabilities.includes(capability))]
   };
   if (fencedFinancialDispatch) {
     await beforeFinancialDispatch?.();

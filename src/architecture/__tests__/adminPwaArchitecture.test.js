@@ -312,6 +312,42 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     }
   });
 
+  itWithAdminBuild('loads the cloud-only pharmacy wallet settings on demand without adding it to the offline shell', async () => {
+    const [settings, app, inventory, emittedAssets] = await Promise.all([
+      readProjectFile('src/components/settings/OperationalSettings.jsx'),
+      readProjectFile('src/App.jsx'),
+      precacheInventory(),
+      walk('dist/assets').then((assets) => assets.map((asset) => asset.replace(/^dist\//, ''))),
+    ]);
+    const walletChunks = emittedAssets.filter((asset) => /^assets\/PharmacyWalletSettings-[^/]+\.(?:js|css)$/.test(asset));
+    const walletTenderChunks = emittedAssets.filter((asset) => /^assets\/LoyaltyWalletTender-[^/]+\.js$/.test(asset));
+    const precached = inventory.uniqueUrls.join('\n');
+
+    expect(settings).toContain("lazy(() => import('./PharmacyWalletSettings'))");
+    expect(settings).toContain('<Suspense fallback={null}>');
+    expect(walletChunks.some((asset) => asset.endsWith('.js'))).toBe(true);
+    expect(walletChunks.some((asset) => asset.endsWith('.css'))).toBe(true);
+    for (const asset of walletChunks) expect(precached).not.toContain(asset);
+    expect(walletTenderChunks).toHaveLength(1);
+    for (const asset of walletTenderChunks) expect(precached).not.toContain(asset);
+    expect(app).toContain("import SettingsPage from './pages/SettingsPage'");
+    expect(precached).toMatch(/assets\/App-.*\.js/);
+  });
+
+  itWithAdminBuild('loads the cloud cashier sale mapper only when a cloud sale is submitted', async () => {
+    const [cashier, inventory, emittedAssets] = await Promise.all([
+      readProjectFile('src/services/salesCloud/salesCloudCashierService.js'),
+      precacheInventory(),
+      walk('dist/assets').then((assets) => assets.map((asset) => asset.replace(/^dist\//, ''))),
+    ]);
+    const mapperChunks = emittedAssets.filter((asset) => /^assets\/salesCloudCashierMapper-[^/]+\.js$/.test(asset));
+    const precached = inventory.uniqueUrls.join('\n');
+
+    expect(cashier).toContain("await import('./salesCloudCashierMapper')");
+    expect(mapperChunks.length).toBeGreaterThan(0);
+    for (const asset of mapperChunks) expect(precached).not.toContain(asset);
+  });
+
   itWithAdminBuild('precache covers any emitted Local startup chunks while cloud-only lazy surfaces stay excluded', async () => {
     const inventory = await precacheInventory();
     const emittedAssets = (await walk('dist/assets'))

@@ -291,6 +291,7 @@ const CajaAdminCashAuditModal = ({
                   ? 'Dato no disponible'
                   : formatDifference(openingDifference)}</DetailValue>
                 <DetailValue label="Ventas efectivo">{formatMoney(session.cash_sales_total ?? session.ventas_efectivo)}</DetailValue>
+                <DetailValue label="Monedero (no es efectivo)">{formatMoney(session.loyalty_wallet_sales_total ?? session.ventas_monedero)}</DetailValue>
                 <DetailValue label="Abonos">{formatMoney(session.customer_payments_total ?? session.abonos_fiado)}</DetailValue>
                 <DetailValue label="Entradas / Salidas">{formatMoney(session.cash_entries_total ?? session.entradas_efectivo)} / {formatMoney(session.cash_exits_total ?? session.salidas_efectivo)}</DetailValue>
                 <DetailValue label="Efectivo contado al cerrar">{sessionCountDisplay}</DetailValue>

@@ -145,6 +145,18 @@ const toFiniteNumber = (value, fallback = 0) => {
 };
 
 const toCents = (value) => Math.round((toFiniteNumber(value) + Number.EPSILON) * 100);
+const isCreditLikeCheckoutPayment = (method) => ['credit', 'fiado', 'mixed_credit', 'partial_credit'].includes(
+    String(method || '').trim().toLowerCase()
+);
+const hasWalletTender = (paymentData = {}) => {
+    const methodOf = (payment) => String(payment?.method || payment?.payment_method || payment?.paymentMethod || '').trim().toLowerCase();
+    return methodOf(paymentData) === 'loyalty_wallet'
+        || ['payments', 'paymentBreakdown', 'paymentDetails'].some((key) => {
+            const value = paymentData[key];
+            const rows = Array.isArray(value) ? value : value?.payments;
+            return Array.isArray(rows) && rows.some((payment) => methodOf(payment) === 'loyalty_wallet');
+        });
+};
 
 const getLineId = (item = {}, index = 0) => (
     item.lineId || item.uniqueLineId || item.ecommerceOrderItemId || `${item.parentId || item.id || 'item'}-${index}`
@@ -480,6 +492,7 @@ export const processSaleCore = async ({
             Logger.warn('No se pudo determinar la autoridad de checkout:', decisionError);
             return { useCloud: false, reason: 'decision_error' };
         });
+        const requestedWalletTender = hasWalletTender(safePaymentData);
 
         if (!isProtectedEcommerceCheckoutReady({ order: persistedOrder, isEcommerceSale, checkoutAttemptId,
             cloudCashierDecision })) {
@@ -509,8 +522,24 @@ export const processSaleCore = async ({
             });
         }
 
+        if (requestedWalletTender && (
+            !cloudCashierDecision?.useCloud
+            || isEcommerceSale
+            || isCreditLikeCheckoutPayment(safePaymentData.paymentMethod)
+            || Boolean(persistedOrder?.tableData || persistedOrder?.orderType === 'table')
+            || isRestaurantCloudTableShadow(persistedOrder)
+        )) {
+            return withFinancialFailure({
+                success: false,
+                code: 'LOYALTY_WALLET_CLOUD_CASHIER_REQUIRED',
+                message: 'El monedero requiere un cobro contado normal con autoridad Cloud. No se registró el pago.'
+            });
+        }
+
         if (safePaymentData.ordinaryCloudMixed === true
-            && (isEcommerceSale || !cloudCashierDecision?.useCloud || cloudCashierDecision.mode !== 'cloud_cashier_inventory')) {
+            && (isEcommerceSale || !cloudCashierDecision?.useCloud
+                || (cloudCashierDecision.mode !== 'cloud_cashier_inventory'
+                    && !(requestedWalletTender && cloudCashierDecision.mode === 'cloud_cashier')))) {
             return withFinancialFailure({
                 success: false,
                 code: 'MIXED_PAYMENT_CLOUD_AUTHORITY_REQUIRED',
@@ -618,6 +647,14 @@ export const processSaleCore = async ({
             return withFinancialFailure({
                 success: false, code: 'DIRECT_PARTIAL_CLOUD_INVENTORY_REQUIRED',
                 message: 'Este cobro requiere inventario autoritativo cloud. No se cobró ni se descontó stock local.'
+            });
+        }
+
+        if (requestedWalletTender && directPartialApproved) {
+            return withFinancialFailure({
+                success: false,
+                code: 'LOYALTY_WALLET_PARTIAL_INVENTORY_UNSUPPORTED',
+                message: 'El monedero no se puede combinar con ventas con faltantes de inventario. No se cobró.'
             });
         }
 
@@ -1019,6 +1056,7 @@ export const processSaleCore = async ({
                 status: 'success',
                 saleId: cloudSale.id,
                 cloudSaleId: cloudResult.response?.sale?.id || null,
+                loyalty: cloudResult.response?.loyalty || null,
                 timestamp: cloudSale.timestamp,
                 folio: cloudSale.folio,
                 sourceMode: 'cloud_committed',
