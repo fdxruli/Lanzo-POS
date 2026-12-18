@@ -349,9 +349,9 @@ describe('PublicCheckoutDialog', () => {
     expect(screen.getByLabelText('Notas')).toHaveValue('Sin cebolla');
   });
 
-  it('clears the structured address immediately when changing delivery to pickup', async () => {
+  it('retains the delivery draft when switching methods but never submits it for pickup', async () => {
     const user = userEvent.setup();
-    renderDialog();
+    const { props } = renderDialog({ acceptTotalOnConfirm: true, acceptedItems: null });
 
     await user.click(screen.getByRole('radio', { name: /Domicilio/ }));
     await user.type(screen.getByLabelText('Calle / avenida / camino *'), 'Dirección temporal');
@@ -359,7 +359,19 @@ describe('PublicCheckoutDialog', () => {
     expect(screen.queryByLabelText('Calle / avenida / camino *')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('radio', { name: /Domicilio/ }));
-    expect(screen.getByLabelText('Calle / avenida / camino *')).toHaveValue('');
+    expect(screen.getByLabelText('Calle / avenida / camino *')).toHaveValue('Dirección temporal');
+    await user.click(screen.getByRole('radio', { name: /Recoger/ }));
+    await user.type(screen.getByLabelText('Nombre *'), 'Cliente QA');
+    await user.type(screen.getByLabelText('Teléfono *'), '9610000000');
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }));
+    expect(props.onSubmit).toHaveBeenCalledTimes(1);
+    expect(props.onSubmit).toHaveBeenCalledWith({
+      name: 'Cliente QA',
+      phone: '9610000000',
+      address: '',
+      notes: '',
+      fulfillmentMethod: 'pickup',
+    }, baseAcceptedItems);
   });
 
   it('clears personal data and recalculates the method when the portal changes', async () => {

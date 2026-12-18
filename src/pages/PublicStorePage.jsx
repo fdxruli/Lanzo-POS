@@ -514,8 +514,8 @@ function PublicStorePage() {
     if (activeCheckoutPromiseRef.current) return activeCheckoutPromiseRef.current;
 
     const acceptOnSubmit = !checkoutRequestUncertain
-      && portal?.pickupEnabled === true && portal?.deliveryEnabled !== true
-      && customer.fulfillmentMethod === 'pickup'
+      && ((portal?.pickupEnabled === true && customer.fulfillmentMethod === 'pickup')
+        || (portal?.deliveryEnabled === true && customer.fulfillmentMethod === 'delivery'))
       && Array.isArray(displayedAcceptedItems)
       && Array.isArray(checkoutObservedItems)
       && haveSameAcceptedEcommerceEconomics(checkoutObservedItems, cart.items)
@@ -933,6 +933,7 @@ function PublicStorePage() {
         onRefreshCart={refreshStaleCart}
         onContinue={continueShopping}
         acceptingOrders={availability?.acceptingOrders === true}
+        acceptTotalOnConfirm
       />
       </EcommerceSiteRenderer>
     </main>

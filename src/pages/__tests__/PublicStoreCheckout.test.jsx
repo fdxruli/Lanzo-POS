@@ -143,7 +143,7 @@ async function openAndFillCheckout(user) {
   await user.click(screen.getByRole('button', { name: 'Continuar pedido' }));
   await user.type(await screen.findByLabelText('Nombre *'), 'Cliente QA');
   await user.type(screen.getByLabelText('Teléfono *'), '9610000000');
-  await user.click(screen.getByRole('checkbox', { name: /Acepto el total de/ }));
+  expect(screen.queryByRole('checkbox', { name: /Acepto el total de/ })).not.toBeInTheDocument();
 }
 
 async function fillDeliveryAddress(user, {
