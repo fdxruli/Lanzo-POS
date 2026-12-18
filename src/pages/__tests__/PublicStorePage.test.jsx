@@ -230,7 +230,7 @@ describe('PublicStorePage', () => {
     renderPage(`/mi-negocio/producto/${productId}`);
 
     expect(await screen.findByRole('dialog', { name: 'Producto compartido' })).toBeInTheDocument();
-    expect(screen.getAllByRole('group', { name: 'Compartir Producto compartido' })).toHaveLength(2);
+    expect(screen.getAllByRole('group', { name: 'Compartir Producto compartido' })).toHaveLength(1);
     expect(serviceMocks.getPublicProduct).toHaveBeenCalledWith('mi-negocio', productId);
     await waitFor(() => expect(serviceMocks.getPublicProductByShareCode)
       .toHaveBeenCalledWith('mi-negocio', 'Ab12Cd34Ef56Gh'));

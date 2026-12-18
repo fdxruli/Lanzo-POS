@@ -1,5 +1,4 @@
 import { Plus } from 'lucide-react';
-import ProductShareMenu from '../ProductShareMenu';
 import PublicSafeImage from './PublicSafeImage';
 
 const formatCurrency = (value, currency = 'MXN') => new Intl.NumberFormat('es-MX', {
@@ -17,16 +16,20 @@ export default function PublicProductCard({
   isAvailable,
   stockLabel,
   onPrimaryAction,
-  onOpenProduct,
-  slug = '',
-  storeName = '',
-  canShareProducts = false
+  onOpenProduct
 }) {
   const isUnavailableStockLabel = stockLabel === 'Agotado' || stockLabel === 'No disponible';
   const buttonLabel = isConfigurable ? 'Seleccionar opciones' : 'Agregar';
 
+  const labels = [
+    product.wholesaleEnabled && product.wholesaleTiers?.length > 0 ? 'Mayoreo' : null,
+    product.configuration?.hasVariants === true ? 'Variantes' : null,
+    product.configuration?.hasOptionGroups === true ? 'Opciones' : null
+  ].filter(Boolean);
+
   return (
     <article className="public-product-card ui-card">
+      <div className="public-product-card__media">
       <button
         type="button"
         className="public-product-card__detail-trigger public-product-card__image-trigger"
@@ -40,9 +43,14 @@ export default function PublicProductCard({
           className="public-product-card__image"
         />
       </button>
+      {labels.length > 0 && (
+        <div className="public-product-card__labels">
+          {labels.map((label) => <span key={label}>{label}</span>)}
+        </div>
+      )}
+      </div>
       <div className="public-product-card__body">
         <div className="public-product-card__copy">
-          {product.categoryName ? <p className="public-product-card__category">{product.categoryName}</p> : null}
           <h3>
             <button
               type="button"
@@ -52,7 +60,6 @@ export default function PublicProductCard({
               {product.name}
             </button>
           </h3>
-          {product.description ? <p className="public-product-card__description">{product.description}</p> : null}
         </div>
         <div className="public-product-card__footer">
           <div>
@@ -60,15 +67,6 @@ export default function PublicProductCard({
               {isConfigurable ? 'Desde ' : ''}
               {formatCurrency(product.price, product.currency)}
             </strong>
-            {product.wholesaleEnabled && product.wholesaleTiers?.length > 0 ? (
-              <span className="public-product-card__wholesale">
-                {product.wholesaleTiers.map((tier) => (
-                  <small key={tier.sourceTierRef || tier.minQuantity}>
-                    Compra {tier.minQuantity} o más: {formatCurrency(tier.unitPrice, product.currency)} c/u
-                  </small>
-                ))}
-              </span>
-            ) : null}
             {stockLabel ? (
               <span className={`public-product-card__stock${isUnavailableStockLabel ? ' is-unavailable' : ''}`}>
                 {stockLabel}
@@ -83,18 +81,9 @@ export default function PublicProductCard({
             aria-label={isAvailable ? `${buttonLabel} ${product.name}` : `${product.name} no disponible`}
           >
             <Plus aria-hidden="true" size={18} />
-            {isAvailable ? buttonLabel : 'No disponible'}
+            {isAvailable ? 'Agregar' : 'No disponible'}
           </button>
         </div>
-          {canShareProducts && product.sharingAvailable === true ? (
-            <ProductShareMenu
-              context="store"
-              product={product}
-              slug={slug}
-              storeName={storeName}
-              enabled
-            />
-          ) : null}
       </div>
     </article>
   );
