@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Minus, Plus, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Minus, Pill, Plus, X } from 'lucide-react';
 import { getPublicProductMaxQuantity, getPublicProductStockLabel, isPublicProductAvailable } from '../../../services/ecommerce/ecommercePublicProductRules';
 import PublicProductShareButton from './PublicProductShareButton';
 import { lockPublicDocumentScroll, unlockPublicDocumentScroll } from '../../../utils/publicDocumentScroll';
@@ -19,6 +19,48 @@ const normalizeMaximum = (value, fallback = 99) => {
   const maximum = Math.floor(Number(value));
   return Number.isFinite(maximum) && maximum > 0 ? maximum : fallback;
 };
+
+function ProductDescription({ description }) {
+  const paragraphRef = useRef(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+
+  useEffect(() => {
+    const paragraph = paragraphRef.current;
+    if (!paragraph) return undefined;
+    const measure = () => {
+      const lineHeight = Number.parseFloat(window.getComputedStyle(paragraph).lineHeight);
+      if (Number.isFinite(lineHeight) && lineHeight > 0) {
+        setOverflowing(paragraph.scrollHeight > lineHeight * 4 + 1);
+      }
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    observer?.observe(paragraph);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [description, expanded]);
+
+  return (
+    <div>
+      <p ref={paragraphRef} id="public-product-detail-description"
+        className={`public-product-detail__description${expanded ? '' : ' is-collapsed'}`}>
+        {description}
+      </p>
+      {overflowing || expanded ? (
+        <button type="button" className="public-product-detail__description-toggle"
+          aria-expanded={expanded} aria-controls="public-product-detail-description"
+          onClick={() => setExpanded((current) => !current)}>
+          {expanded ? 'Leer menos' : 'Leer más'}
+          {expanded ? <ChevronUp aria-hidden="true" size={16} /> : <ChevronDown aria-hidden="true" size={16} />}
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 function PublicProductDetailModal({
   product,
@@ -53,6 +95,7 @@ function PublicProductDetailModal({
   const canAddLine = hasExistingLine || cartItems.length < normalizedMaxOrderItems;
   const isAvailable = isPublicProductAvailable(product);
   const stockLabel = getPublicProductStockLabel(product);
+  const pharmacyDetails = normalizePublicPharmacyDetails(product.pharmacy);
   const productHasWholesale = product.wholesaleEnabled === true
     && Array.isArray(product.wholesaleTiers)
     && product.wholesaleTiers.length > 0;
@@ -171,14 +214,17 @@ function PublicProductDetailModal({
             </div>
 
             {product.categoryName ? <p className="public-product-detail__category">{product.categoryName}</p> : null}
-            {product.description ? <p className="public-product-detail__description">{product.description}</p> : null}
-            {normalizePublicPharmacyDetails(product.pharmacy) ? (
-              <dl className="public-product-detail__pharmacy" aria-label="Información farmacéutica">
+            {product.description ? <ProductDescription key={product.id} description={product.description} /> : null}
+            {pharmacyDetails ? (
+              <section aria-labelledby="public-product-detail-pharmacy-title">
+                <h3 id="public-product-detail-pharmacy-title" className="public-product-detail__pharmacy-title"><Pill aria-hidden="true" size={20} /> Información del medicamento</h3>
+                <dl className="public-product-detail__pharmacy" aria-label="Información farmacéutica">
                 {PUBLIC_PHARMACY_DETAIL_LABELS.map(([key, label]) => {
-                  const value = normalizePublicPharmacyDetails(product.pharmacy)?.[key];
+                  const value = pharmacyDetails[key];
                   return value ? <div key={key}><dt>{label}</dt><dd>{value}</dd></div> : null;
                 })}
-              </dl>
+                </dl>
+              </section>
             ) : null}
 
             {productHasWholesale ? (
@@ -193,11 +239,6 @@ function PublicProductDetailModal({
               </div>
             ) : null}
 
-            {!isAvailable ? (
-              <p className="public-product-detail__unavailable" role="status">
-                Puedes consultar el producto, pero no está disponible para compra.
-              </p>
-            ) : null}
           </div>
         </div>
 

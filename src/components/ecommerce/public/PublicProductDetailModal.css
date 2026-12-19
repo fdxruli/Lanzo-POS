@@ -144,7 +144,6 @@
   color: var(--store-text-strong, var(--public-text, #172033));
 }
 
-.public-product-detail__unavailable,
 .public-product-detail__limit {
   margin: 12px 0 0;
   color: var(--ui-text-danger, #b91c1c);
@@ -295,3 +294,41 @@
 .public-product-detail__pharmacy { display: grid; gap: 0.5rem; margin: 0.75rem 0; }
 .public-product-detail__pharmacy dt { font-weight: 600; }
 .public-product-detail__pharmacy dd { margin: 0; overflow-wrap: anywhere; }
+
+.public-product-detail__description.is-collapsed {
+  max-height: 6.4em;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.public-product-detail__description-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--store-text-brand, var(--public-primary, #2563eb));
+  font: inherit;
+  font-size: .88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.public-product-detail__description-toggle:focus-visible {
+  outline: 2px solid var(--store-focus-ring, var(--store-primary, #2563eb));
+  outline-offset: 2px;
+}
+.public-product-detail__pharmacy-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0 0;
+  font-size: 1rem;
+  color: var(--store-text-strong, var(--public-text, #172033));
+}
+.public-product-detail__pharmacy-title svg {
+  flex: 0 0 auto;
+  color: var(--store-text-brand, var(--public-primary, #2563eb));
+}
