@@ -51,6 +51,7 @@ import {
   requestGlobalShellTool,
   subscribeGlobalShellTools
 } from '../common/globalShellTools';
+import MobileBottomNavigation from './MobileBottomNavigation';
 import './Navbar.css';
 import './NavbarEcommerce.css';
 
@@ -510,13 +511,13 @@ function Navbar({ isSuppressed = false, isMobileNavCollapsed = false, onExpandMo
         </div>
       )}
 
-      <nav className={`mobile-bottom-nav${isMobileNavCollapsed ? ' mobile-bottom-nav--collapsed' : ''}`} aria-label="Navegación principal">
+      <MobileBottomNavigation isCollapsed={isMobileNavCollapsed}>
         {isMobileNavCollapsed ? (
           <button
             type="button"
             className="bottom-nav-compact-trigger"
             onClick={onExpandMobileNav}
-            disabled={isBackupLoading}
+            aria-expanded={false}
             aria-label={`Expandir navegación. Módulo actual: ${compactNavEntry.label}`}
             title={`Expandir navegación: ${compactNavEntry.label}`}
           >
@@ -617,7 +618,7 @@ function Navbar({ isSuppressed = false, isMobileNavCollapsed = false, onExpandMo
         )}
           </>
         )}
-      </nav>
+      </MobileBottomNavigation>
 
       <button
         type="button"

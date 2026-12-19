@@ -40,6 +40,32 @@ describe('mobile navigation collapse', () => {
     expect(result.current.isCollapsed).toBe(false);
   });
 
+  it('keeps the expanded navigation while a keyboard-focused tab is in use', () => {
+    const nav = document.createElement('nav');
+    nav.className = 'mobile-bottom-nav';
+    const link = document.createElement('a');
+    link.href = '/productos';
+    nav.appendChild(link);
+    scroller.parentElement.appendChild(nav);
+    const { result } = renderHook(() => useMobileNavCollapse('/'));
+    act(() => scroll(scroller, 0));
+    link.focus();
+    expect(link.matches(':focus-visible')).toBe(true);
+    fireEvent.keyDown(link, { key: ' ' });
+    act(() => scroll(scroller, 70));
+    expect(result.current.isCollapsed).toBe(false);
+    fireEvent.wheel(scroller);
+    act(() => scroll(scroller, 150));
+    expect(result.current.isCollapsed).toBe(false);
+    expect(document.activeElement).toBe(link);
+    link.blur();
+    fireEvent.wheel(scroller);
+    act(() => scroll(scroller, 180));
+    expect(result.current.isCollapsed).toBe(false);
+    act(() => scroll(scroller, 210));
+    expect(result.current.isCollapsed).toBe(true);
+  });
+
   it('ignores programmatic restoration without user input', () => {
     const { result } = renderHook(() => useMobileNavCollapse('/'));
     act(() => scroll(scroller, 0));

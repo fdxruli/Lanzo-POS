@@ -48,6 +48,12 @@ export default function useMobileNavCollapse(pathname) {
     };
 
     const noteKeyboardInput = (event) => {
+      if (event.target instanceof Element && event.target.closest('.mobile-bottom-nav')) {
+        // Keyboard interaction with navigation is not a page-scroll gesture.
+        movement.current = null;
+        lastInputAt.current = 0;
+        return;
+      }
       if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) {
         noteInput(event);
       }
@@ -78,6 +84,14 @@ export default function useMobileNavCollapse(pathname) {
       }
       const direction = delta > 0 ? 'down' : 'up';
       if (direction === 'down' && top < 48) return;
+      if (direction === 'down' && !collapsedRef.current &&
+          document.activeElement?.closest('.mobile-bottom-nav') &&
+          document.activeElement.matches(':focus-visible')) {
+        // Do not remove the controls while a keyboard user is working in them.
+        // Keep the scroll baseline current without accumulating deferred movement.
+        movement.current = null;
+        return;
+      }
 
       const previousMovement = movement.current;
       const distance = previousMovement?.target === target && previousMovement.direction === direction
