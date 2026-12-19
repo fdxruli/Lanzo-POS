@@ -8,6 +8,8 @@ import {
   Ban,
   Info,
   MessageSquareText,
+  MessageCircle,
+  ChevronRight,
   PackageCheck,
   RefreshCw,
   ShoppingBag,
@@ -23,6 +25,8 @@ import {
   subscribeToPublicTrackingSignals,
   writeTrackingCache
 } from '../services/ecommerce/ecommerceOrderTrackingService';
+import { getPublicPortalBySlug } from '../services/ecommerce/ecommercePublicService';
+import { buildPausedWhatsappUrl } from '../utils/pausedWhatsappContact';
 import { buildEcommercePortalThemeStyle } from '../utils/ecommercePortalTheme';
 import { buildPublicStorePath } from '../config/publicOrigins';
 import PublicSafeImage from '../components/ecommerce/public/PublicSafeImage';
@@ -94,6 +98,24 @@ export default function PublicOrderTrackingPage() {
   const [tracking, setTracking] = useState(null);
   const [networkState, setNetworkState] = useState('loading');
   const [message, setMessage] = useState('');
+  const [contact, setContact] = useState(null);
+  const canConsult = Boolean(tracking?.orderCode && tracking.storefrontAvailable && tracking.status !== 'completed' && networkState === 'ready');
+  const contactEligible = Boolean(tracking?.orderCode && tracking.storefrontAvailable && tracking.status !== 'completed');
+
+  useEffect(() => {
+    let cancelled = false;
+    setContact(null);
+    if (!slug || !contactEligible) return undefined;
+    getPublicPortalBySlug(slug, { cache: false }).then((result) => {
+      const url = buildPausedWhatsappUrl(result?.portal?.whatsappPhone);
+      if (!cancelled && url) setContact({ slug, trackingToken, url });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [slug, trackingToken, contactEligible]);
+
+  const consultationUrl = canConsult && contact?.slug === slug && contact?.trackingToken === trackingToken
+    ? `${contact.url}?text=${encodeURIComponent(`Hola, quisiera consultar mi pedido.\n\nP: ${tracking.orderCode}\n\n¿Podría proporcionarme información sobre el avance? Gracias.`)}`
+    : '';
 
   const refresh = useCallback(async ({ background = false } = {}) => {
     const requestEpoch = ++requestEpochRef.current;
@@ -227,6 +249,20 @@ export default function PublicOrderTrackingPage() {
         </section>
 
         {!terminalProblem ? <ol className="public-tracking-timeline" aria-label="Progreso del pedido" style={{ '--tracking-step-count': steps.length }}>{steps.map((step, index) => { const StepIcon = step.icon; const completed = progressIndex >= 0 && index <= progressIndex; const current = index === progressIndex; return <li key={step.key} className={completed ? 'is-complete' : ''} aria-current={current ? 'step' : undefined}><span className="public-tracking-step-icon"><StepIcon aria-hidden="true" size={18} /></span><span>{step.label}</span></li>; })}</ol> : null}
+
+        {consultationUrl ? (
+          <section className="public-tracking-consult" aria-labelledby="public-tracking-consult-title">
+            <div>
+              <h2 id="public-tracking-consult-title">¿Necesitas ayuda con tu pedido?</h2>
+              <p>Consulta directamente al negocio.</p>
+            </div>
+            <a className="public-tracking-consult-link" href={consultationUrl} target="_blank" rel="noopener noreferrer">
+              <MessageCircle aria-hidden="true" size={20} />
+              Consultar por WhatsApp
+              <ChevronRight aria-hidden="true" size={18} />
+            </a>
+          </section>
+        ) : null}
 
         <div className="public-tracking-content">
           <section className="public-tracking-details-section" aria-labelledby="public-tracking-details-title"><h2 id="public-tracking-details-title">Detalles del pedido</h2><dl className="public-tracking-details"><div><dt>Modalidad</dt><dd>{tracking.fulfillmentMethod === 'delivery' ? 'Entrega a domicilio' : 'Recoger en el negocio'}</dd></div><div><dt>Creado</dt><dd>{formatDateTime(tracking.createdAt)}</dd></div><div><dt>Última actualización</dt><dd>{formatDateTime(tracking.updatedAt)}</dd></div><div><dt>Total</dt><dd>{formatCurrency(tracking.total, tracking.currency)}</dd></div></dl></section>
