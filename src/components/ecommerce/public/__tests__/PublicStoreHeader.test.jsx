@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it } from 'vitest';
 import PublicStoreHeader from '../PublicStoreHeader';
@@ -188,10 +188,24 @@ describe('PublicStoreHeader', () => {
       .toHaveAttribute('href', 'https://wa.me/525512345678');
     expect(screen.getByRole('link', { name: `Correo electrónico ${portal.contactEmail}` }))
       .toHaveAttribute('href', `mailto:${portal.contactEmail}`);
-    expect(screen.getByText(/Pedido mínimo/)).toBeInTheDocument();
+    const sales = screen.getByRole('region', { name: 'Cómo recibir tu pedido' });
+    expect(within(sales).getByText('Pedido mínimo')).toBeInTheDocument();
+    expect(within(sales).getByText('$350.00')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Contacto' })).queryByText('Pedido mínimo')).not.toBeInTheDocument();
     expect(screen.getAllByText('Recoger en negocio')).toHaveLength(1);
     expect(screen.getAllByText('Entrega a domicilio')).toHaveLength(1);
     expect(screen.queryByText('Información')).not.toBeInTheDocument();
     expect(document.querySelector('.public-store-header__information')).toBeNull();
+  });
+  it.each([0, null, -1, 'invalid'])('omits an unconfigured minimum (%s)', (minOrderTotal) => {
+    render(<PublicStoreHeader portal={{ ...portal, minOrderTotal }} availability={openAvailability} />);
+    expect(screen.queryByText('Pedido mínimo')).not.toBeInTheDocument();
+  });
+
+  it('keeps a configured minimum visible without contacts or fulfillment', () => {
+    render(<PublicStoreHeader portal={{ ...portal, whatsappPhone: '', contactEmail: '', pickupEnabled: false, deliveryEnabled: false }} availability={openAvailability} />);
+    expect(within(screen.getByRole('region', { name: 'Cómo recibir tu pedido' })).getByText('$350.00')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Contacto' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Modalidades disponibles' })).not.toBeInTheDocument();
   });
 });

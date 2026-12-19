@@ -90,8 +90,8 @@ function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages =
   const hasDescription = Boolean(description && description !== headline);
   const minOrderTotal = Number(portal.minOrderTotal);
   const hasMinimumOrder = Number.isFinite(minOrderTotal) && minOrderTotal > 0;
-  const hasContactsOrMinimum = Boolean(whatsappDigits || contactEmail || hasMinimumOrder);
-  const hasStoreDetails = Boolean(portal.address || hasFulfillment || hasContactsOrMinimum);
+  const hasContacts = Boolean(whatsappDigits || contactEmail);
+  const hasStoreDetails = Boolean(portal.address || hasFulfillment || hasMinimumOrder || hasContacts);
 
   const handleCoverLoad = (event) => {
     const { naturalWidth, naturalHeight } = event.currentTarget;
@@ -166,21 +166,28 @@ function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages =
                 </address>
               </section>
             ) : null}
-            {hasFulfillment ? (
+            {hasFulfillment || hasMinimumOrder ? (
               <section className="public-store-header__info-block" aria-label="Cómo recibir tu pedido">
-                <p className="public-store-header__section-label">Cómo recibir tu pedido</p>
-                <div className="public-store-header__fulfillment" role="group" aria-label="Modalidades disponibles">
+                <p className="public-store-header__section-label public-store-header__sales-label">Modalidades de venta</p>
+                {hasFulfillment ? <div className="public-store-header__fulfillment" role="group" aria-label="Modalidades disponibles">
                   {portal.pickupEnabled === true ? (
                     <span className="public-store-header__fulfillment-item"><ShoppingBag aria-hidden="true" size={17} />Recoger en negocio</span>
                   ) : null}
                   {portal.deliveryEnabled === true ? (
                     <span className="public-store-header__fulfillment-item"><Truck aria-hidden="true" size={17} />Entrega a domicilio</span>
                   ) : null}
-                </div>
+                </div> : null}
+                {hasMinimumOrder ? (
+                  <p className="public-store-header__minimum-order">
+                    <ShoppingBag aria-hidden="true" size={17} />
+                    <span>Pedido mínimo</span>
+                    <strong>{formatCurrency(minOrderTotal)}</strong>
+                  </p>
+                ) : null}
               </section>
             ) : null}
-            {hasContactsOrMinimum ? (
-              <section className="public-store-header__info-block public-store-header__options" aria-label="Contacto y condiciones">
+            {hasContacts ? (
+              <section className="public-store-header__info-block public-store-header__options" aria-label="Contacto">
                 {whatsappDigits || contactEmail ? (
                   <>
                     <p className="public-store-header__section-label">Contacto</p>
@@ -209,12 +216,6 @@ function PublicStoreHeader({ portal, hours, availability, allowLocalBlobImages =
                       ) : null}
                     </div>
                   </>
-                ) : null}
-                {hasMinimumOrder ? (
-                  <p className="public-store-header__minimum-order">
-                    <ShoppingBag aria-hidden="true" size={17} />
-                    <span>Pedido mínimo <strong>{formatCurrency(minOrderTotal)}</strong></span>
-                  </p>
                 ) : null}
               </section>
             ) : null}
