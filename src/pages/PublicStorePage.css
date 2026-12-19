@@ -465,13 +465,26 @@ body.public-store-body {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.public-store-header__sales-label { display: block; }
 .public-store-header__minimum-order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.55rem;
   margin: 0;
-  color: var(--store-text-muted, var(--ui-text-muted));
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--store-radius-button, 0.75rem);
+  background: var(--store-surface-brand-soft, var(--store-primary-soft, var(--ui-bg-muted)));
+  color: var(--store-text-brand, var(--ui-text-brand));
+  font-weight: 600;
 }
+.public-store-header__fulfillment + .public-store-header__minimum-order { margin-top: 0.75rem; }
 .public-store-header__minimum-order strong {
-  color: var(--store-text-strong, var(--ui-text-strong));
-  font-weight: 700;
+  margin-inline-start: auto;
+  color: inherit;
+  font-size: 1.05rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
 }
 @container ecommerce-site (min-width: 42rem) {
   .public-store-header__content {
@@ -528,16 +541,21 @@ body.public-store-body {
   .public-store-header__contact-label,
   .public-store-header__contact-value { display: inline; }
 }
-@container ecommerce-site (max-width: 42rem) {
+@container ecommerce-site (width < 42rem) {
   .public-store-header__options {
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
   }
   .public-store-header__options .public-store-header__section-label { display: none; }
   .public-store-header__contacts { justify-content: flex-end; }
-  .public-store-header__minimum-order {
-    grid-column: 1 / -1;
-    margin-top: 0.35rem;
+  .public-store-header__fulfillment {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem 1rem;
+  }
+  .public-store-header__fulfillment-item {
+    flex: 0 0 auto;
+    max-width: 100%;
   }
 }
 
