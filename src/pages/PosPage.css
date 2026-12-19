@@ -314,3 +314,60 @@
     transform: translateX(-50%);
   }
 }
+
+
+/* UI-NAV-ADAPTIVE-01: preserve operational actions as the nav morphs.
+   Clearance stays stable to avoid jumping the catalog's internal scroll. */
+@media (max-width: 1023px) {
+  .floating-pos-bar {
+    bottom: calc(82px + var(--safe-area-bottom));
+    gap: 10px;
+    animation: none;
+    transition: bottom .24s ease, left .24s ease, right .24s ease, width .24s ease;
+  }
+
+  .app-layout--mobile-nav-collapsed .floating-pos-bar {
+    bottom: calc(12px + var(--safe-area-bottom));
+    left: auto;
+    right: max(12px, var(--safe-area-right));
+    transform: none;
+    width: min(calc(100% - 88px - var(--safe-area-left) - var(--safe-area-right)), 440px);
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .app-layout--mobile-nav-collapsed .floating-btn {
+    flex: 0 1 auto;
+    min-height: 56px;
+    min-width: 0;
+    padding: 10px 12px;
+    gap: 6px;
+    font-size: .9rem;
+  }
+
+  .app-layout--mobile-nav-collapsed .tables-badge {
+    padding: 2px 6px;
+    margin-left: 0;
+  }
+
+  .app-layout--mobile-nav-collapsed .cart-count {
+    flex: 0 0 24px;
+    min-width: 24px;
+    height: 24px;
+    font-size: .8rem;
+  }
+
+  .app-layout--mobile-nav-collapsed .cart-summary-content {
+    gap: 6px;
+  }
+
+  .app-layout--mobile-nav-collapsed .cart-total {
+    font-size: .9rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .floating-pos-bar {
+    transition: none;
+  }
+}

@@ -999,3 +999,93 @@
 .sidebar-links .nav-link[hidden] {
   display: none;
 }
+
+
+/* UI-NAV-ADAPTIVE-01: mobile-only floating, morphing navigation pill. */
+@media (max-width: 1023px) {
+  .mobile-bottom-nav {
+    left: 50%;
+    bottom: calc(12px + var(--safe-area-bottom));
+    width: min(calc(100% - 24px - var(--safe-area-left) - var(--safe-area-right)), 520px);
+    height: 60px;
+    box-sizing: border-box;
+    padding: 5px 6px;
+    transform: translateX(-50%);
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background-color: var(--card-background-color);
+    background-color: color-mix(in srgb, var(--card-background-color) 88%, transparent);
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, .18);
+    overflow: hidden;
+    transition: width .24s ease, left .24s ease, transform .24s ease;
+  }
+
+  .mobile-bottom-nav .bottom-nav-item {
+    border-radius: 999px;
+    padding-inline: 2px;
+    white-space: nowrap;
+  }
+
+  .mobile-bottom-nav .bottom-nav-item.active svg {
+    transform: none;
+  }
+
+  .mobile-bottom-nav--collapsed {
+    left: max(12px, var(--safe-area-left));
+    transform: none;
+    width: 56px;
+    height: 56px;
+    padding: 0;
+  }
+
+  .bottom-nav-compact-trigger {
+    width: 100%;
+    height: 100%;
+    min-width: 44px;
+    min-height: 44px;
+    border: 0;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    color: var(--brand-accent-text);
+    background: var(--brand-accent-soft);
+    position: relative;
+  }
+
+  .bottom-nav-compact-trigger:focus-visible {
+    outline: 2px solid var(--ui-focus-color);
+    outline-offset: -4px;
+  }
+
+  .bottom-nav-compact-trigger:disabled {
+    opacity: .5;
+    cursor: not-allowed;
+  }
+
+  .bottom-nav-compact-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--ui-action-danger-bg);
+    border: 1px solid var(--card-background-color);
+  }
+}
+
+@media (max-width: 360px) {
+  .mobile-bottom-nav .bottom-nav-item {
+    font-size: .6rem;
+    gap: 3px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-bottom-nav {
+    transition: none;
+  }
+}

@@ -4,6 +4,7 @@ import { X } from 'lucide-react';
 import { ADMIN_ROUTE_PATHS, isAdminNotFoundPath } from '../../router/adminRoutePaths';
 import GlobalToaster from './GlobalToaster';
 import Navbar from './Navbar';
+import useMobileNavCollapse from '../../hooks/useMobileNavCollapse';
 import Ticker from './Ticker';
 import MessageModal from '../common/MessageModal';
 import DataSafetyModal from '../common/DataSafetyModal';
@@ -144,6 +145,7 @@ function LayoutContent() {
   const canReadReports = canReadSalesReports(actorRuntime);
   const location = useLocation();
   const { pathname } = location;
+  const { isCollapsed: isMobileNavCollapsed, expand: expandMobileNav } = useMobileNavCollapse(pathname);
   const [noticeRevision, setNoticeRevision] = useState(0);
   const [dismissedTimezoneNoticeKey, setDismissedTimezoneNoticeKey] = useState(null);
   const isPosPage = pathname === '/';
@@ -243,11 +245,11 @@ function LayoutContent() {
   }, [canReadReports, loadSales, loadStats]);
 
   return (
-    <div className={`app-layout ${isNotFoundPage ? 'app-layout--not-found' : ''}`.trim()}>
+    <div className={`app-layout ${isNotFoundPage ? 'app-layout--not-found' : ''} ${isMobileNavCollapsed ? 'app-layout--mobile-nav-collapsed' : ''}`.trim()}>
       <GlobalToaster />
 
       <LocalInventoryOperationalAlertsRuntime />
-      <Navbar isSuppressed={isNotFoundPage} />
+      <Navbar isSuppressed={isNotFoundPage} isMobileNavCollapsed={isMobileNavCollapsed} onExpandMobileNav={expandMobileNav} />
       <EcommerceOrdersRuntime />
       <EcommercePublishedStockAlertRuntime />
       <EcommerceCatalogSyncRuntime />
