@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   getTracking: vi.fn(),
+  getPortal: vi.fn(),
   readCache: vi.fn(),
   writeCache: vi.fn(),
   clearCache: vi.fn(),
@@ -19,6 +20,8 @@ vi.mock('../../services/ecommerce/ecommerceOrderTrackingService', () => ({
   clearTrackingCache: mocks.clearCache,
   subscribeToPublicTrackingSignals: mocks.subscribe
 }));
+
+vi.mock('../../services/ecommerce/ecommercePublicService', () => ({ getPublicPortalBySlug: mocks.getPortal }));
 
 import PublicOrderTrackingPage from '../PublicOrderTrackingPage';
 
@@ -41,6 +44,7 @@ const tracking = (overrides = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getPortal.mockResolvedValue({ portal: {} });
   mocks.readCache.mockResolvedValue(null);
   mocks.writeCache.mockResolvedValue(true);
   mocks.clearCache.mockResolvedValue(true);
@@ -180,5 +184,42 @@ describe('PublicOrderTrackingPage unpublished portal', () => {
     expect(await screen.findByRole('heading', { name: 'No se encontró el seguimiento' })).toBeInTheDocument();
     expect(screen.getByText('No se pudo encontrar este seguimiento.')).toBeInTheDocument();
     expect(screen.queryByText(/demasiadas|límite|espera/i)).not.toBeInTheDocument();
+  });
+  it('opens the public business contact with only the order code in the consultation message', async () => {
+    mocks.getTracking.mockResolvedValue(tracking({ storefrontAvailable: true }));
+    mocks.getPortal.mockResolvedValue({ portal: { whatsappPhone: '+52 961 123 4567' } });
+    renderTracking('W');
+    const link = await screen.findByRole('link', { name: 'Consultar por WhatsApp' });
+    const url = new URL(link.href);
+    expect(url.origin + url.pathname).toBe('https://wa.me/529611234567');
+    expect(url.searchParams.get('text')).toBe('Hola, quisiera consultar mi pedido.\n\nP: EC-101\n\n¿Podría proporcionarme información sobre el avance? Gracias.');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(mocks.getPortal).toHaveBeenCalledExactlyOnceWith('mi-negocio', { cache: false });
+  });
+
+  it.each(['', 'https://example.com/123456789'])('hides unavailable or invalid contact (%s)', async (whatsappPhone) => {
+    mocks.getTracking.mockResolvedValue(tracking({ storefrontAvailable: true }));
+    mocks.getPortal.mockResolvedValue({ portal: { whatsappPhone } });
+    renderTracking();
+    await screen.findByRole('heading', { name: 'EC-101' });
+    await waitFor(() => expect(mocks.getPortal).toHaveBeenCalled());
+    expect(screen.queryByRole('link', { name: 'Consultar por WhatsApp' })).not.toBeInTheDocument();
+  });
+
+  it('does not query contact for a completed order', async () => {
+    mocks.getTracking.mockResolvedValue(tracking({ storefrontAvailable: true, status: 'completed' }));
+    renderTracking();
+    await screen.findByRole('heading', { name: 'EC-101' });
+    expect(mocks.getPortal).not.toHaveBeenCalled();
+    expect(screen.queryByRole('link', { name: 'Consultar por WhatsApp' })).not.toBeInTheDocument();
+  });
+
+  it('preserves tracking when the contact request fails', async () => {
+    mocks.getTracking.mockResolvedValue(tracking({ storefrontAvailable: true }));
+    mocks.getPortal.mockRejectedValue(new Error('Unavailable'));
+    renderTracking();
+    await screen.findByRole('heading', { name: 'EC-101' });
+    await waitFor(() => expect(mocks.getPortal).toHaveBeenCalled());
+    expect(screen.queryByRole('link', { name: 'Consultar por WhatsApp' })).not.toBeInTheDocument();
   });
 });
