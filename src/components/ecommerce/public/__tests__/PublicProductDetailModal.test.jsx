@@ -103,6 +103,7 @@ describe('PublicProductDetailModal', () => {
     );
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText('Agotado')).toBeInTheDocument();
+    expect(screen.queryByText(/Puedes consultar el producto/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'No disponible' })).toBeDisabled();
     expect(onAdd).toHaveBeenCalledTimes(1);
   });
@@ -122,6 +123,38 @@ describe('PublicProductDetailModal', () => {
     expect(screen.getByRole('button', { name: 'Agregar al carrito' })).toBeDisabled();
     expect(screen.getByText(/máximo de 1 producto distinto/)).toBeInTheDocument();
     expect(onAdd).not.toHaveBeenCalled();
+  });
+
+  it('expands and collapses a description exceeding four lines', () => {
+    const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(200);
+    const original = window.getComputedStyle;
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, ...args) => {
+      if (element.id === 'public-product-detail-description') return { lineHeight: '24px' };
+      return original.call(window, element, ...args);
+    });
+    try {
+      renderDetail();
+      const toggle = screen.getByRole('button', { name: 'Leer más' });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      fireEvent.click(toggle);
+      expect(screen.getByRole('button', { name: 'Leer menos' })).toHaveAttribute('aria-expanded', 'true');
+      expect(document.getElementById('public-product-detail-description')).not.toHaveClass('is-collapsed');
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    } finally {
+      style.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it('shows the medication heading only with public pharmacy details', () => {
+    const view = renderDetail({ product: { ...product, pharmacy: { laboratory: 'Lab QA', activeSubstance: 'Paracetamol' } } });
+    expect(screen.getByRole('heading', { name: 'Información del medicamento' })).toBeInTheDocument();
+    expect(screen.getByText('Lab QA')).toBeInTheDocument();
+    view.unmount();
+    renderDetail();
+    expect(screen.queryByRole('heading', { name: 'Información del medicamento' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Leer más' })).not.toBeInTheDocument();
   });
 
   it('closes with Escape, restores scroll and returns focus to the trigger', () => {
