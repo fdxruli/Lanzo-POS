@@ -512,22 +512,12 @@ function Navbar({ isSuppressed = false, isMobileNavCollapsed = false, onExpandMo
       )}
 
       <MobileBottomNavigation isCollapsed={isMobileNavCollapsed}>
-        {isMobileNavCollapsed ? (
-          <button
-            type="button"
-            className="bottom-nav-compact-trigger"
-            onClick={onExpandMobileNav}
-            aria-expanded={false}
-            aria-label={`Expandir navegación. Módulo actual: ${compactNavEntry.label}`}
-            title={`Expandir navegación: ${compactNavEntry.label}`}
-          >
-            {compactNavEntry.icon}
-            {(hasMenuAction || (cashPendingCount > 0 && location.pathname.startsWith('/caja'))) && (
-              <span className="bottom-nav-compact-dot" aria-hidden="true" />
-            )}
-          </button>
-        ) : (
-          <>
+        {/* Keep both states mounted for crossfade; inert prevents hidden keyboard interaction. */}
+        <div
+          className="bottom-nav-expanded-actions"
+          inert={isMobileNavCollapsed}
+          aria-hidden={isMobileNavCollapsed}
+        >
         <NavLink
           to="/caja"
           className={(route) => `${getBottomClass(route)} ${cashPendingCount > 0 ? 'bottom-nav-item--cash-attention' : ''}`.trim()}
@@ -616,8 +606,23 @@ function Navbar({ isSuppressed = false, isMobileNavCollapsed = false, onExpandMo
             )}
           </button>
         )}
-          </>
-        )}
+        </div>
+        <button
+          type="button"
+          className="bottom-nav-compact-trigger"
+          onClick={onExpandMobileNav}
+          inert={!isMobileNavCollapsed}
+          aria-hidden={!isMobileNavCollapsed}
+          tabIndex={isMobileNavCollapsed ? 0 : -1}
+          aria-expanded={false}
+          aria-label={`Expandir navegación. Módulo actual: ${compactNavEntry.label}`}
+          title={`Expandir navegación: ${compactNavEntry.label}`}
+        >
+          {compactNavEntry.icon}
+          {(hasMenuAction || (cashPendingCount > 0 && location.pathname.startsWith('/caja'))) && (
+            <span className="bottom-nav-compact-dot" aria-hidden="true" />
+          )}
+        </button>
       </MobileBottomNavigation>
 
       <button

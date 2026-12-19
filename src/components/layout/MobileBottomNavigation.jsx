@@ -27,7 +27,10 @@ export default class MobileBottomNavigation extends Component {
     if (focused && focused !== previouslyFocused &&
         focused !== document.body && focused !== document.documentElement) return;
 
-    const actions = [...nav.querySelectorAll(actionableSelector)];
+    // Both visual states stay mounted; never restore focus into an inert group.
+    const actions = [...nav.querySelectorAll(actionableSelector)].filter((action) => (
+      !action.closest('[inert], [aria-hidden="true"], [hidden]')
+    ));
     const next = actions.find(action => action.matches('[aria-current="page"], .active'))
       || actions[0]
       || nav;
