@@ -658,10 +658,14 @@ function PublicStorePage() {
   const closeCheckout = useCallback(() => {
     if (checkoutStatus === 'submitting') return;
     setCheckoutOpen(false);
-    if (checkoutStatus !== 'confirmed') {
-      setCheckoutStatus('idle');
-      setCheckoutError(null);
+    if (checkoutStatus === 'confirmed') {
+      setConfirmedOrder(null);
+      setCheckoutAcceptedItems(null);
+      setCheckoutObservedItems(null);
+      setCheckoutRequestUncertain(false);
     }
+    setCheckoutStatus('idle');
+    setCheckoutError(null);
   }, [checkoutStatus]);
 
   const continueShopping = useCallback(() => {

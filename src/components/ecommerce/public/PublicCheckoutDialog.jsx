@@ -276,7 +276,7 @@ function PublicCheckoutDialog({
   const directAcceptance = pickupOnly || (redesigned && acceptTotalOnConfirm);
 
   return (
-    <div className={`public-checkout-modal${redesigned ? " public-checkout-modal--redesigned" : ""}${pickupOnly ? " public-checkout-modal--pickup" : ""}`}>
+    <div className={`public-checkout-modal${isConfirmed ? " public-checkout-modal--confirmed" : ""}${redesigned ? " public-checkout-modal--redesigned" : ""}${pickupOnly ? " public-checkout-modal--pickup" : ""}`}>
       <button
         type="button"
         className="public-checkout-modal__backdrop"
@@ -292,7 +292,7 @@ function PublicCheckoutDialog({
       >
         <header className="public-checkout-dialog__header">
           <div>
-            <p className="public-store-section-kicker" hidden={redesigned}>
+            <p className="public-store-section-kicker" hidden={redesigned || isConfirmed}>
               {isConfirmed ? 'Confirmación' : 'Datos del pedido'}
             </p>
             {!isConfirmed ? <h2 id="public-checkout-title">Finalizar pedido</h2> : null}
@@ -302,7 +302,7 @@ function PublicCheckoutDialog({
             ref={closeButtonRef}
             type="button"
             className="public-icon-button"
-            onClick={onClose}
+            onClick={isConfirmed ? handleContinue : onClose}
             disabled={isSubmitting}
             aria-label="Cerrar checkout"
           >
@@ -317,7 +317,6 @@ function PublicCheckoutDialog({
               slug={portal?.slug}
               whatsapp={confirmedOrder?.whatsapp}
               whatsappEnabled={features?.whatsappCheckout === true}
-              onContinue={handleContinue}
             />
           ) : (
             <form className="public-checkout-form" onSubmit={submit} noValidate>

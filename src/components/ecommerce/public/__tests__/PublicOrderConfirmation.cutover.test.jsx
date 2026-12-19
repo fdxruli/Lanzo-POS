@@ -22,7 +22,6 @@ const renderConfirmation = () => render(
     slug="negocio-ejemplo"
     whatsapp={{ url: 'https://wa.me/525500000000?text=Pedido%20confirmado' }}
     whatsappEnabled
-    onContinue={vi.fn()}
   />
 );
 
@@ -53,7 +52,7 @@ describe('PublicOrderConfirmation cutover links', () => {
 
   it('includes the standalone public tracking URL in WhatsApp', () => {
     renderConfirmation();
-    const href = screen.getByRole('link', { name: 'Enviar resumen por WhatsApp' })
+    const href = screen.getByRole('link', { name: 'Notificar por WhatsApp' })
       .getAttribute('href');
     expect(new URL(href).origin).toBe('https://wa.me');
     expect(new URL(href).searchParams.get('text')).toContain(canonicalTrackingUrl);

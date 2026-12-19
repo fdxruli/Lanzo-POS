@@ -412,9 +412,11 @@ describe('PublicCheckoutDialog', () => {
     expect(screen.getByText('PED-1001')).toBeInTheDocument();
     expect(screen.getByText('$125.00')).toBeInTheDocument();
     expect(screen.getByText('Entrega a domicilio')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Enviar resumen por WhatsApp' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Notificar por WhatsApp' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Seguir comprando' }));
+    expect(screen.queryByRole('button', { name: 'Seguir comprando' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copiar código del pedido' })).not.toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: 'Cerrar checkout' }).at(-1));
     expect(onContinue).toHaveBeenCalledTimes(1);
 
     view.rerenderDialog({ status: 'editing', confirmedOrder: null });
@@ -430,7 +432,7 @@ describe('PublicCheckoutDialog', () => {
     expect(screen.getByRole('heading', { name: 'Pedido enviado' })).toBeInTheDocument();
     expect(screen.getByText('PED-1001')).toBeInTheDocument();
     expect(screen.getByText('$125.00')).toBeInTheDocument();
-    const link = screen.getByRole('link', { name: 'Enviar resumen por WhatsApp' });
+    const link = screen.getByRole('link', { name: 'Notificar por WhatsApp' });
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   });
@@ -452,7 +454,7 @@ describe('PublicCheckoutDialog', () => {
     });
 
     expect(screen.getByText('PED-1002')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Enviar resumen por WhatsApp' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Notificar por WhatsApp' })).not.toBeInTheDocument();
     expect(screen.getByText(/El pedido ya fue registrado/)).toBeInTheDocument();
   });
 });
