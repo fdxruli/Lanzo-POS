@@ -47,6 +47,7 @@ values
   ('loy-budget-customer-2','00000000-0000-0000-0000-000000000001','Synthetic budget customer 2'),
   ('loy-expiry-customer','00000000-0000-0000-0000-000000000001','Synthetic expiry customer'),
   ('loy-restitution-customer','00000000-0000-0000-0000-000000000001','Synthetic restitution customer'),
+  ('loy-close-restoration-customer','00000000-0000-0000-0000-000000000001','Synthetic close restoration customer'),
   ('loy-fk-customer-a','00000000-0000-0000-0000-000000000001','Synthetic FK customer A'),
   ('loy-fk-customer-b','00000000-0000-0000-0000-000000000002','Synthetic FK customer B')
 on conflict (id) do nothing;

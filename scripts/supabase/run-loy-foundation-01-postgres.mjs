@@ -6,7 +6,12 @@ import { join, resolve } from 'node:path';
 
 assert.ok(process.argv.includes('--isolated-fixture'), 'Explicit disposable PostgreSQL fixture acknowledgement required');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only the loopback fixture is permitted');
-assert.equal(process.env.PGDATABASE, 'loy_foundation_01_fixture', 'Use the dedicated disposable database clone');
+const lifecycleRestitutionOnly = process.env.LOY_INT_01_RESTITUTION_ONLY === 'true';
+assert.equal(
+  process.env.PGDATABASE,
+  lifecycleRestitutionOnly ? 'loy_int_01_restitution_fixture' : 'loy_foundation_01_fixture',
+  'Use the dedicated disposable database clone for the selected contract'
+);
 assert.ok(process.env.PGPORT && process.env.PSQL_BIN && process.env.LOY_FOUNDATION_01_EVIDENCE_DIR,
   'PGPORT, PSQL_BIN and LOY_FOUNDATION_01_EVIDENCE_DIR are required');
 
@@ -17,7 +22,7 @@ const psql = process.env.PSQL_BIN;
 const env = process.env;
 const exec = promisify(execFile);
 const baseArgs = ['-X', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', process.env.PGPORT,
-  '-d', 'loy_foundation_01_fixture'];
+  '-d', process.env.PGDATABASE];
 const tenantKey = 'lab-license-a';
 const actor = 'admin:00000000-0000-0000-0000-0000000000aa';
 const contract = {
@@ -38,6 +43,11 @@ await mkdir(evidence, { recursive: true });
 
 function sqlLiteral(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
+}
+
+function transactionBody(sql) {
+  assert.match(sql, /^\s*begin;[\s\S]*commit;\s*$/iu, 'Expected a single-transaction fixture operation');
+  return sql.replace(/^\s*begin;\s*/iu, '').replace(/\s*commit;\s*$/iu, '');
 }
 
 async function query(sql) {
@@ -193,16 +203,17 @@ async function runRejectedSale(request, operationKey, expectedCode, operationTyp
   assert.equal(effects, '0|0|0|0|0|0', `Rejected sale left economic effects: ${request.sale.id}: ${effects}`);
 }
 
-async function runCancelSale(saleId) {
+function cancelSaleSql(saleId, { barrier = false } = {}) {
   const operationType = 'sale.cancel';
   const operationKey = `${saleId}-cancel-key`;
   const request = { sale_id: saleId, reason: `Synthetic LOY test cancellation ${saleId}` };
   const requestSql = `${sqlLiteral(JSON.stringify(request))}::jsonb`;
   const operationSql = sqlLiteral(operationType);
   const keySql = sqlLiteral(operationKey);
-  const sql = `
+  return `
 begin;
 ${pilotUpsertSql}
+${barrier ? 'select pg_advisory_xact_lock_shared(907002); select pg_sleep(0.75);' : ''}
 do $cancel$
 declare
   v_request jsonb := ${requestSql};
@@ -215,13 +226,17 @@ begin
 end;
 $cancel$;
 commit;`;
+}
+
+async function runCancelSale(saleId, options = {}) {
+  const sql = cancelSaleSql(saleId, options);
   await runSql(sql, `cancel-${saleId}`);
   assert.equal(await query(`select status from public.pos_sales where id=${sqlLiteral(saleId)}`), 'cancelled');
 }
 
-async function savePolicy(expectedVersion, policy, label) {
+function savePolicySql(expectedVersion, policy) {
   const json = `${sqlLiteral(JSON.stringify(policy))}::jsonb`;
-  const sql = `
+  return `
 begin;
 do $policy$
 declare v_result jsonb;
@@ -231,6 +246,10 @@ begin
 end;
 $policy$;
 commit;`;
+}
+
+async function savePolicy(expectedVersion, policy, label) {
+  const sql = savePolicySql(expectedVersion, policy);
   await runSql(sql, label);
 }
 
@@ -246,14 +265,241 @@ async function expectedFailure(sql, label, pattern) {
   assert.match(result.output, pattern, `${label} failed for an unexpected reason: ${result.output}`);
 }
 
+function lifecycleTransitionExpression({ transition, expectedStatus, expectedPolicyVersion, idempotencyKey, confirmation = null }) {
+  const confirmationSql = confirmation === null ? 'null' : sqlLiteral(confirmation);
+  return `public.pos_loyalty_transition_program_v1(
+    ${sqlLiteral(tenantKey)}, 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    ${sqlLiteral(transition)}, ${sqlLiteral(expectedStatus)}, ${expectedPolicyVersion},
+    ${sqlLiteral(idempotencyKey)}, ${confirmationSql}
+  )`;
+}
+
+function lifecycleCloseRestitutionScenarioSql({ guarded }) {
+  const funding = makeSale({
+    saleId: 'loy-close-restitution-funding',
+    customerId: 'loy-close-restoration-customer',
+    productId: 'loy-wallet-product',
+    total: 1000
+  });
+  const redemption = makeSale({
+    saleId: 'loy-close-restitution-redemption',
+    customerId: 'loy-close-restoration-customer',
+    productId: 'loy-wallet-product',
+    total: 1000,
+    walletAmount: 30,
+    externalMethod: 'cash'
+  });
+  const suspend = lifecycleTransitionExpression({
+    transition: 'suspend', expectedStatus: 'active', expectedPolicyVersion: 3,
+    idempotencyKey: `loy-close-restitution-${guarded ? 'fixed' : 'baseline'}-suspend`
+  });
+  const close = lifecycleTransitionExpression({
+    transition: 'close', expectedStatus: 'suspended', expectedPolicyVersion: 3,
+    idempotencyKey: `loy-close-restitution-${guarded ? 'fixed' : 'baseline'}-close`,
+    confirmation: 'CLOSE PHARMACY WALLET'
+  });
+  const cancel = transactionBody(cancelSaleSql(redemption.sale.id));
+  const closeCheck = guarded
+    ? `
+      v_close := ${close};
+      if v_close->>'success' is distinct from 'false'
+         or v_close->>'code' is distinct from 'LOYALTY_RESTORABLE_REDEMPTIONS_OUTSTANDING' then
+        raise exception 'LOY_RESTORABLE_REDEMPTION_CLOSE_WAS_NOT_BLOCKED: %', v_close;
+      end if;
+      v_replay := ${close};
+      if v_replay->>'success' is distinct from 'false'
+         or v_replay->>'idempotent_replay' is distinct from 'true'
+         or v_replay->>'code' is distinct from 'LOYALTY_RESTORABLE_REDEMPTIONS_OUTSTANDING' then
+        raise exception 'LOY_RESTORABLE_REDEMPTION_CLOSE_REPLAY_MISMATCH: %', v_replay;
+      end if;`
+    : `
+      v_close := ${close};
+      if v_close->>'success' is distinct from 'true' or v_close->>'program_status' is distinct from 'closed' then
+        raise exception 'LOY_BASELINE_CLOSE_DID_NOT_REPRODUCE_DEFECT: %', v_close;
+      end if;
+      v_replay := ${close};
+      if v_replay->>'success' is distinct from 'true'
+         or v_replay->>'idempotent_replay' is distinct from 'true' then
+        raise exception 'LOY_BASELINE_CLOSE_REPLAY_MISMATCH: %', v_replay;
+      end if;`;
+  const afterCancel = guarded
+    ? `
+      if (select status from private.pos_loyalty_programs where license_id='00000000-0000-0000-0000-000000000001' and program_key='pharmacy.wallet') is distinct from 'suspended'
+         or (select spendable_balance from private.pos_loyalty_accounts where license_id='00000000-0000-0000-0000-000000000001' and customer_id='loy-close-restoration-customer') <> 30 then
+        raise exception 'LOY_GUARDED_CANCEL_DID_NOT_PRESERVE_RESTITUTED_RIGHTS';
+      end if;
+      v_summary := public.pos_loyalty_customer_summary_v1('lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session','loy-close-restoration-customer');
+      if v_summary->>'can_redeem' is distinct from 'true' or v_summary->>'program_status' is distinct from 'suspended' then
+        raise exception 'LOY_RESTITUTION_NOT_USABLE_WHILE_SUSPENDED: %', v_summary;
+      end if;
+      v_close := ${lifecycleTransitionExpression({
+        transition: 'close', expectedStatus: 'suspended', expectedPolicyVersion: 3,
+        idempotencyKey: 'loy-close-restitution-fixed-close-after-restore',
+        confirmation: 'CLOSE PHARMACY WALLET'
+      })};
+      if v_close->>'success' is distinct from 'false'
+         or v_close->>'code' is distinct from 'LOYALTY_CUSTOMER_BALANCES_OUTSTANDING' then
+        raise exception 'LOY_RESTORED_BALANCE_CLOSE_WAS_NOT_BLOCKED: %', v_close;
+      end if;`
+    : `
+      if (select status from private.pos_loyalty_programs where license_id='00000000-0000-0000-0000-000000000001' and program_key='pharmacy.wallet') is distinct from 'closed'
+         or (select spendable_balance from private.pos_loyalty_accounts where license_id='00000000-0000-0000-0000-000000000001' and customer_id='loy-close-restoration-customer') <> 30 then
+        raise exception 'LOY_BASELINE_CANCEL_DID_NOT_REPRODUCE_UNUSABLE_RESTITUTION';
+      end if;
+      v_summary := public.pos_loyalty_customer_summary_v1('lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session','loy-close-restoration-customer');
+      if v_summary->>'can_redeem' is distinct from 'false' then
+        raise exception 'LOY_BASELINE_CLOSED_PROGRAM_STILL_REDEEMABLE: %', v_summary;
+      end if;`;
+
+  return `begin;
+${transactionBody(savePolicySql(1, { monthly_budget: 1000, issuance_enabled: true, redemption_enabled: true }))}
+${transactionBody(saleOperationSql(funding, 'loy-close-restitution-funding-key'))}
+${transactionBody(savePolicySql(2, { monthly_budget: 1000, issuance_enabled: false, redemption_enabled: true }))}
+${transactionBody(saleOperationSql(redemption, 'loy-close-restitution-redemption-key'))}
+do $precondition$
+begin
+  if (select spendable_balance from private.pos_loyalty_accounts where license_id='00000000-0000-0000-0000-000000000001' and customer_id='loy-close-restoration-customer') <> 0
+     or (select deficit_balance from private.pos_loyalty_accounts where license_id='00000000-0000-0000-0000-000000000001' and customer_id='loy-close-restoration-customer') <> 0
+     or not exists (
+       select 1 from private.pos_loyalty_redemption_allocations a
+       join private.pos_loyalty_entries e on e.license_id=a.license_id and e.program_id=a.program_id and e.account_id=a.account_id and e.id=a.redemption_entry_id
+       join public.pos_sales s on s.license_id=e.license_id and s.id=e.source_sale_id
+       where a.license_id='00000000-0000-0000-0000-000000000001'
+         and a.program_id=(select id from private.pos_loyalty_programs where license_id='00000000-0000-0000-0000-000000000001' and program_key='pharmacy.wallet')
+         and e.source_sale_id=${sqlLiteral(redemption.sale.id)}
+         and a.amount=30 and a.restored_amount=0 and s.cancelled_at is null
+     ) then
+    raise exception 'LOY_CLOSE_RESTITUTION_PRECONDITION_FAILED';
+  end if;
+end;
+$precondition$;
+do $suspend$
+declare v_result jsonb;
+begin
+  v_result := ${suspend};
+  if v_result->>'success' is distinct from 'true' or v_result->>'program_status' is distinct from 'suspended' then
+    raise exception 'LOY_CLOSE_RESTITUTION_SUSPEND_FAILED: %', v_result;
+  end if;
+end;
+$suspend$;
+do $close$
+declare v_close jsonb; v_replay jsonb; v_summary jsonb;
+begin
+  ${closeCheck}
+end;
+$close$;
+${cancel}
+do $post_cancel$
+declare v_summary jsonb; v_close jsonb;
+begin
+  if not exists (
+    select 1 from private.pos_loyalty_entries e
+    join private.pos_loyalty_redemption_allocations a on a.license_id=e.license_id and a.program_id=e.program_id and a.account_id=e.account_id and a.redemption_entry_id=e.id
+    where e.license_id='00000000-0000-0000-0000-000000000001'
+      and e.source_sale_id=${sqlLiteral(redemption.sale.id)} and e.event_type='redeem'
+      and a.restored_amount=a.amount
+      and exists (select 1 from private.pos_loyalty_entries r where r.license_id=e.license_id and r.account_id=e.account_id and r.event_type='redemption_restitution' and r.reference_entry_id=e.id and r.amount=a.amount)
+  ) then raise exception 'LOY_REDEMPTION_RESTITUTION_LEDGER_MISMATCH'; end if;
+  ${afterCancel}
+end;
+$post_cancel$;
+rollback;`;
+}
+
+async function runLifecycleCloseRestitutionRegression() {
+  await runSql(lifecycleCloseRestitutionScenarioSql({ guarded: false }), 'loy-int-01-close-restitution-before-fix');
+  await runFile(resolve(root, 'supabase/migrations/20261220003000_loy_int_01_pending_restitution_close_guard.sql'), 'loy-int-01-close-restitution-guard');
+  await runSql(lifecycleCloseRestitutionScenarioSql({ guarded: true }), 'loy-int-01-close-restitution-after-fix');
+}
+
+async function runLifecycleCloseRestitutionRace() {
+  const funding = makeSale({
+    saleId: 'loy-close-race-funding',
+    customerId: 'loy-close-restoration-customer',
+    productId: 'loy-wallet-product',
+    total: 1000
+  });
+  const redemption = makeSale({
+    saleId: 'loy-close-race-redemption',
+    customerId: 'loy-close-restoration-customer',
+    productId: 'loy-wallet-product',
+    total: 1000,
+    walletAmount: 30,
+    externalMethod: 'cash'
+  });
+  await savePolicy(1, { monthly_budget: 1000, issuance_enabled: true, redemption_enabled: true }, 'loy-close-race-policy-issuance');
+  await runSale(funding, 'loy-close-race-funding-key');
+  await savePolicy(2, { monthly_budget: 1000, issuance_enabled: false, redemption_enabled: true }, 'loy-close-race-policy-redemption');
+  await runSale(redemption, 'loy-close-race-redemption-key');
+  const emptyBalance = await query("select spendable_balance || '|' || deficit_balance from private.pos_loyalty_accounts where license_id='00000000-0000-0000-0000-000000000001' and customer_id='loy-close-restoration-customer'");
+  assert.equal(emptyBalance, '0.000000|0.000000', `Race precondition did not empty wallet: ${emptyBalance}`);
+  const suspended = JSON.parse(await query(`select ${lifecycleTransitionExpression({
+    transition: 'suspend', expectedStatus: 'active', expectedPolicyVersion: 3,
+    idempotencyKey: 'loy-close-race-suspend'
+  })}::text`));
+  assert.equal(suspended.success, true);
+
+  const closeExpression = lifecycleTransitionExpression({
+    transition: 'close', expectedStatus: 'suspended', expectedPolicyVersion: 3,
+    idempotencyKey: 'loy-close-race-close', confirmation: 'CLOSE PHARMACY WALLET'
+  });
+  const closeSql = `begin;
+select pg_advisory_xact_lock_shared(907002); select pg_sleep(0.75);
+do $close_race$ begin perform ${closeExpression}; end; $close_race$;
+commit;`;
+  const race = await Promise.allSettled([
+    runSql(closeSql, 'loy-close-restoration-close-cancel-race'),
+    runCancelSale(redemption.sale.id, { barrier: true })
+  ]);
+  for (const result of race) if (result.status === 'rejected') throw result.reason;
+
+  const closeCode = await query("select result->>'code' from private.pos_loyalty_program_lifecycle_events where license_id='00000000-0000-0000-0000-000000000001' and idempotency_key='loy-close-race-close'");
+  assert.ok(
+    ['LOYALTY_RESTORABLE_REDEMPTIONS_OUTSTANDING', 'LOYALTY_CUSTOMER_BALANCES_OUTSTANDING'].includes(closeCode),
+    `Concurrent close was not rejected safely: ${closeCode}`
+  );
+  const finalState = await query("select p.status || '|' || a.spendable_balance || '|' || a.deficit_balance || '|' || s.status from private.pos_loyalty_programs p join private.pos_loyalty_accounts a on a.license_id=p.license_id and a.program_id=p.id join public.pos_sales s on s.license_id=p.license_id and s.id='loy-close-race-redemption' where p.license_id='00000000-0000-0000-0000-000000000001' and p.program_key='pharmacy.wallet' and a.customer_id='loy-close-restoration-customer'");
+  assert.equal(finalState, 'suspended|30.000000|0.000000|cancelled', `Close/cancel race lost restitution or closed the program: ${finalState}`);
+  const finalSummary = await summary('loy-close-restoration-customer', 'loy-close-race-restored');
+  assert.equal(finalSummary.can_redeem, true);
+  assert.equal(finalSummary.program_status, 'suspended');
+  assert.equal(await query("select count(*) from private.pos_loyalty_entries where source_sale_id='loy-close-race-redemption' and event_type='redemption_restitution'"), '1');
+  assert.equal(await query("select count(*) from private.pos_loyalty_redemption_allocations where restored_amount=amount and redemption_entry_id=(select id from private.pos_loyalty_entries where source_sale_id='loy-close-race-redemption' and event_type='redeem')"), '1');
+}
+
 const endpoint = await query("select host(inet_server_addr()) || '|' || current_database() || '|' || current_setting('server_version_num')");
-assert.match(endpoint, /^127\.0\.0\.1\|loy_foundation_01_fixture\|17[0-9]{4}$/);
+assert.match(endpoint, new RegExp(`^127\\.0\\.0\\.1\\|${process.env.PGDATABASE}\\|17[0-9]{4}$`, 'u'));
 await writeFile(join(evidence, 'endpoint.txt'), `${endpoint}\n`, 'utf8');
 
 await runFile(join(fixture, '00-schema-compat.sql'), '00-schema-compat');
 await runFile(resolve(root, 'supabase/migrations/20261218010000_loy_foundation_01_wallet_core_v1.sql'), 'candidate-migration');
+if (lifecycleRestitutionOnly) {
+  await runFile(resolve(root, 'supabase/migrations/20261220001155_loy_int_01_program_lifecycle.sql'), 'loy-int-01-lifecycle-baseline');
+}
 await runFile(resolve(root, 'supabase/tests/loy_foundation_01_schema_contract.sql'), 'schema-contract');
 await runFile(join(fixture, '01-seed.sql'), '01-seed');
+
+if (lifecycleRestitutionOnly) {
+  await runLifecycleCloseRestitutionRegression();
+  await runLifecycleCloseRestitutionRace();
+  await writeFile(join(evidence, 'result.json'), JSON.stringify({
+    status: 'PASS',
+    database: endpoint,
+    assertions: [
+      'baseline reproduces close success at zero balance before a redemption sale is canceled',
+      'baseline cancellation restores rights that a closed program cannot redeem',
+      'fixed close rejects a pending, un-restored redemption allocation and idempotently replays the rejection',
+      'cancellation after rejection restores spendable rights while the suspended program remains redeemable',
+      'fixed close also rejects the restored positive customer balance',
+      'concurrent close and cancellation cannot close the program or strand the restored rights'
+    ]
+  }, null, 2) + '\n', 'utf8');
+  await new Promise((resolveOutput) => process.stdout.write(
+    '[LOY-INT-01 close/restitution] PASS: disposable PostgreSQL 17 regression and race fixture completed.\n',
+    resolveOutput
+  ));
+  process.exit(0);
+}
 
 const budgetSale1 = makeSale({ saleId: 'loy-budget-sale-1', customerId: 'loy-budget-customer-1', productId: 'loy-budget-product-1', total: 100 });
 const budgetSale2 = makeSale({ saleId: 'loy-budget-sale-2', customerId: 'loy-budget-customer-2', productId: 'loy-budget-product-2', total: 100 });

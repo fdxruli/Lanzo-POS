@@ -7,6 +7,8 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (path) => readFile(`${root}/${path}`, 'utf8');
 const migration = await read('supabase/migrations/20261220001155_loy_int_01_program_lifecycle.sql');
 const normalizedMigration = migration.replace(/\r\n/gu, '\n').toLowerCase();
+const restitutionGuard = await read('supabase/migrations/20261220003000_loy_int_01_pending_restitution_close_guard.sql');
+const normalizedRestitutionGuard = restitutionGuard.replace(/\r\n/gu, '\n').toLowerCase();
 
 test('LOY-INT-01 migration is additive and leaves every wallet inactive', () => {
   const transaction = migration.replace(/^(?:--[^\n]*\n|\s)*/u, '');
@@ -63,6 +65,29 @@ test('only explicit transitions are supported and activation has commercial guar
   assert.match(normalizedMigration, /grant execute on function public\.pos_loyalty_transition_program_v1[\s\S]*to anon, authenticated/u);
 });
 
+test('closure preserves future causal restitution and keeps the existing cancellation writer intact', async () => {
+  const foundation = await read('supabase/migrations/20261218010000_loy_foundation_01_wallet_core_v1.sql');
+  const runner = await read('scripts/supabase/run-loy-foundation-01-postgres.mjs');
+  const workflow = await read('.github/workflows/financial-checkout-recovery-acceptance.yml');
+
+  assert.match(normalizedRestitutionGuard, /^--[\s\S]*begin;[\s\S]*commit;\s*$/u);
+  assert.match(normalizedRestitutionGuard, /create or replace function public\.pos_loyalty_transition_program_v1/u);
+  assert.match(normalizedRestitutionGuard, /a\.restored_amount < a\.amount/u);
+  assert.match(normalizedRestitutionGuard, /e\.event_type = 'redeem'/u);
+  assert.match(normalizedRestitutionGuard, /s\.cancelled_at is null/u);
+  assert.match(normalizedRestitutionGuard, /loyalty_restorable_redemptions_outstanding/u);
+  assert.match(normalizedRestitutionGuard, /revoke all on function public\.pos_loyalty_transition_program_v1[\s\S]*from public, anon, authenticated, service_role/u);
+  assert.match(normalizedRestitutionGuard, /grant execute on function public\.pos_loyalty_transition_program_v1[\s\S]*to anon, authenticated/u);
+  assert.doesNotMatch(normalizedRestitutionGuard, /create or replace function private\.pos_loyalty_reverse_cancelled_sale_v1/u);
+  assert.match(foundation, /'redemption_restitution'[\s\S]*update private\.pos_loyalty_redemption_allocations[\s\S]*set restored_amount = amount/u);
+  assert.match(runner, /loy-int-01-close-restitution-before-fix/u);
+  assert.match(runner, /loy-int-01-close-restitution-after-fix/u);
+  assert.match(runner, /runLifecycleCloseRestitutionRace/u);
+  assert.match(runner, /20261220003000_loy_int_01_pending_restitution_close_guard\.sql/u);
+  assert.match(runner, /loy_int_01_restitution_fixture/u);
+  assert.match(workflow, /loy_int_01_restitution_fixture/u);
+});
+
 test('admin UI uses persisted policy defaults and the old-terminal capability gate stays before writes', async () => {
   const repository = await read('src/services/salesCloud/loyaltyWalletRepository.js');
   const settings = await read('src/components/settings/PharmacyWalletSettings.jsx');
@@ -82,6 +107,7 @@ test('admin UI uses persisted policy defaults and the old-terminal capability ga
   assert.match(settings, /disabled=\{!canActivate/u);
   assert.match(settings, /setPendingTransition\(transition\)/u);
   assert.match(settings, /ACTIVATE PHARMACY WALLET/u);
+  assert.match(settings, /RESTORABLE_REDEMPTIONS_OUTSTANDING/u);
 
   const capabilityGate = protocol.indexOf('requiredOptionalCapabilityList.some');
   const financialWrite = protocol.indexOf('client.rpc(rpcName, rpcArgs)');

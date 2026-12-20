@@ -216,6 +216,25 @@ jobs:
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_foundation_01_fixture
           node --check scripts/supabase/run-loy-foundation-01-postgres.mjs
           node scripts/supabase/run-loy-foundation-01-postgres.mjs --isolated-fixture
+      - name: Reproduce and guard LOY close/restoration on a separate disposable clone
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: loy_int_01_restitution_fixture
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_FOUNDATION_01_EVIDENCE_DIR: ${{ runner.temp }}/checkout-postgres/loy-int-01-restitution
+          LOY_INT_01_RESTITUTION_ONLY: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -n "$POSTGRES_SERVICE"
+          test -x "$PSQL_BIN"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_int_01_restitution_fixture
+          node --check scripts/supabase/run-loy-foundation-01-postgres.mjs
+          node --test scripts/supabase/loy-int-01-lifecycle-contract.node-test.mjs
+          node scripts/supabase/run-loy-foundation-01-postgres.mjs --isolated-fixture
       - name: Apply ecommerce fencing and combined FAR/FEFO acceptance in a disposable PostgreSQL clone
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}

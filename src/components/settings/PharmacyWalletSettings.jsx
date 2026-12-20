@@ -63,6 +63,7 @@ const friendlyError = (error) => {
   if (code.includes('CLOSURE_CONFIRMATION_REQUIRED')) return 'Confirma el cierre con la frase solicitada.';
   if (code.includes('MONTHLY_BUDGET_BELOW_USAGE')) return 'El presupuesto mensual es menor que el monto ya utilizado.';
   if (code.includes('CUSTOMER_BALANCES_OUTSTANDING')) return 'No se puede cerrar mientras existan saldos de clientes o recuperaciones pendientes.';
+  if (code.includes('RESTORABLE_REDEMPTIONS_OUTSTANDING')) return 'No se puede cerrar mientras haya ventas con canjes cuya cancelación aún pueda restituir derechos.';
   if (code.includes('POLICY_FEATURES_DISABLED')) return 'Activa explícitamente la acumulación o el canje y guarda la política antes de continuar.';
   if (code.includes('POLICY_COMMERCIAL_LIMITS_INVALID')) return 'La política requiere límites comerciales válidos antes de activar el monedero.';
   if (code.includes('STATUS_CONFLICT') || code.includes('TRANSITION_INVALID')) return 'El estado cambió en otra sesión. Se actualizará la información antes de reintentar.';
