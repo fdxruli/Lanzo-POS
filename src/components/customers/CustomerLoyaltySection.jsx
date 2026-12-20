@@ -92,7 +92,7 @@ export default function CustomerLoyaltySection({ customer, licenseKey, actor, co
       <div className="history-ledger-content">
         <h3 id="customer-loyalty-title" className="history-ledger-title">Monedero de farmacia</h3>
         {state.loading ? <p role="status">Consultando monedero de {customer?.name || 'este cliente'}…</p> : null}
-        {state.error ? <p role="alert">{queryErrorMessage()} <button type="button" onClick={() => setRetryCount((count) => count + 1)}>Reintentar</button></p> : null}
+        {state.error ? <p role="alert">{queryErrorMessage()} <button type="button" onClick={() => setRetryCount((count) => count + 1)}>Reintentar consulta del monedero</button></p> : null}
         {summary && <>
           <p>Estado del programa: <strong>{statusLabel}</strong>{summary.available === false ? ' · No disponible para canje' : ''}</p>
           <p>Saldo disponible: <strong>{formatMoney(summary.spendable_balance ?? 0)} MXN</strong></p>

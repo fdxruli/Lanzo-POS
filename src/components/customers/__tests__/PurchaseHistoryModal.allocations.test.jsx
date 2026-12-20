@@ -111,6 +111,27 @@ describe('Cloud purchase history', () => {
     expect(await screen.findByText(/No se pudo consultar el historial comercial/)).toBeTruthy();
     expect(screen.queryByText(/Sin transacciones confirmadas/)).toBeNull();
   });
+  it('keeps wallet and commercial history recovery controls independent', async () => {
+    io.history.mockRejectedValueOnce(new Error('REPORT_CACHE_UNAVAILABLE'))
+      .mockImplementationOnce(async (filters) => page(filters, [sale, creditSale]));
+    io.loyalty.mockRejectedValueOnce(new Error('Network unavailable'))
+      .mockResolvedValueOnce({
+        success: true, available: true, program_status: 'active', unit_code: 'MXN',
+        spendable_balance: '4.00', deficit_balance: '0.00', entries: []
+      });
+    render(<PurchaseHistoryModal {...props} />);
+
+    const walletRetry = await screen.findByRole('button', { name: 'Reintentar consulta del monedero' });
+    const historyRetry = screen.getByRole('button', { name: 'Reintentar' });
+    expect(screen.getByText(/No se pudo consultar el monedero/)).toBeTruthy();
+    fireEvent.click(historyRetry);
+    expect(await screen.findByText('FM-01-000044')).toBeTruthy();
+    expect(screen.getByText(/No se pudo consultar el monedero/)).toBeTruthy();
+
+    fireEvent.click(walletRetry);
+    expect(await screen.findByText(/Estado del programa:/)).toHaveTextContent('Activo');
+    expect(screen.getByText('FM-01-000044')).toBeTruthy();
+  });
   it('uses mine scope for ordinary staff and makes no commercial request without reports permission', async () => {
     io.actor = { ...io.actor, actorType: 'staff', permissions: ['reports'] };
     const view = render(<PurchaseHistoryModal {...props} />);
@@ -164,7 +185,7 @@ describe('Cloud purchase history', () => {
     const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
     io.history.mockRejectedValue(new Error('REPORT_CACHE_UNAVAILABLE'));
     render(<PurchaseHistoryModal {...props} />);
-    expect(await screen.findByText(/Sin conexión/)).toBeTruthy();
+    expect(await screen.findByText(/Conéctate y vuelve a intentar/)).toBeTruthy();
     expect(screen.queryByText(/Sin transacciones confirmadas/)).toBeNull();
     online.mockRestore();
   });

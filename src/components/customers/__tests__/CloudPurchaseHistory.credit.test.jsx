@@ -262,8 +262,9 @@ describe('Cloud purchase credit balances', () => {
     renderHistory();
 
     expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo consultar el monedero');
-    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    await user.click(screen.getByRole('button', { name: 'Reintentar consulta del monedero' }));
     expect(await screen.findByText('Movimientos recientes (hasta 50)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /FM-01-000076/ })).toBeInTheDocument();
   });
 
   it('discards a pending wallet response after the customer and license context change', async () => {
