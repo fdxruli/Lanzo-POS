@@ -27,6 +27,7 @@ vi.mock('../../../hooks/pos/usePosCheckout', () => ({
     handleInitiateCheckout: () => modal.openModal('payment'),
     handleProcessOrder: fixture.confirm,
     getPaymentModalOwner: () => null,
+    getCheckoutModalOwner: () => null,
     isCurrentPaymentAttempt: () => true
   })
 }));
