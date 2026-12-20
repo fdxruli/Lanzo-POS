@@ -6,6 +6,17 @@ const assertSupabase = () => {
   if (!supabaseClient) throw new Error('SUPABASE_NOT_CONFIGURED');
 };
 
+const FIN01_REQUIRED_LOYALTY_CAPABILITIES = Object.freeze([
+  'historical_credit_preservation_v1',
+  'customer_projection_safe_apply_v1',
+  'financial_operation_result_v1',
+  'loyalty_wallet_v1'
+]);
+const FIN01_REQUIRED_LOYALTY_ENDPOINTS = Object.freeze([
+  'pos_execute_financial_operation_v2',
+  'pos_get_financial_operation_receipt_v2'
+]);
+
 const buildBaseRpcArgs = async (licenseKey) => {
   const context = await buildPosSyncAuthContext({ licenseKey });
   const authTokenKey = 'security' + 'Token';
@@ -39,6 +50,42 @@ export const getLoyaltyProgramPolicy = ({ licenseKey, actorHandle = null } = {})
   rpcName: 'pos_loyalty_get_program_policy_v1', licenseKey, actorHandle,
   permission: 'settings_controls'
 });
+
+export const getLoyaltyFin01Compatibility = async ({ licenseKey, actorHandle = null } = {}) => {
+  const contract = await runLoyaltyRpc({
+    rpcName: 'pos_fin01_sync_contract_v1', licenseKey, actorHandle,
+    permission: 'settings_controls',
+    params: {
+      p_requested_contract: 2,
+      p_capabilities: FIN01_REQUIRED_LOYALTY_CAPABILITIES
+    }
+  });
+  const capabilities = Array.isArray(contract?.capabilities) ? contract.capabilities : [];
+  const endpoints = Array.isArray(contract?.endpoints) ? contract.endpoints : [];
+  const endpointFamilies = Array.isArray(contract?.endpoint_families) ? contract.endpoint_families : [];
+  const capabilityAdvertised = capabilities.includes('loyalty_wallet_v1');
+  const endpointsAvailable = FIN01_REQUIRED_LOYALTY_ENDPOINTS.every(endpoint => endpoints.includes(endpoint));
+  const effective = contract?.contract_version === 2
+    && contract?.server_status === 'SUPPORTED'
+    && contract?.active_protocol === 2
+    && contract?.mode === undefined
+    && typeof contract?.tenant_id === 'string'
+    && contract.tenant_id.trim() !== ''
+    && endpointFamilies.includes('financial_operations')
+    && FIN01_REQUIRED_LOYALTY_CAPABILITIES.every(capability => capabilities.includes(capability))
+    && endpointsAvailable;
+
+  return {
+    effective,
+    activeProtocol: Number.isInteger(contract?.active_protocol) ? contract.active_protocol : null,
+    serverStatus: contract?.server_status || 'UNKNOWN',
+    mode: contract?.mode || null,
+    reason: contract?.reason || null,
+    capabilityAdvertised,
+    endpointsAvailable,
+    tenantId: contract?.tenant_id || null
+  };
+};
 
 export const saveLoyaltyProgramPolicy = ({ licenseKey, expectedVersion = 0, policy, actorHandle = null } = {}) => runLoyaltyRpc({
   rpcName: 'pos_loyalty_save_program_policy_v1', licenseKey, actorHandle,

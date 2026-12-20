@@ -2,12 +2,15 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ getPolicy: vi.fn(), savePolicy: vi.fn(), transitionProgram: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  getPolicy: vi.fn(), getCompatibility: vi.fn(), savePolicy: vi.fn(), transitionProgram: vi.fn()
+}));
 
 vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
   getLoyaltyProgramPolicy: (...args) => mocks.getPolicy(...args),
+  getLoyaltyFin01Compatibility: (...args) => mocks.getCompatibility(...args),
   saveLoyaltyProgramPolicy: (...args) => mocks.savePolicy(...args),
   transitionLoyaltyProgram: (...args) => mocks.transitionProgram(...args)
 }));
@@ -18,6 +21,13 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+beforeEach(() => {
+  mocks.getCompatibility.mockResolvedValue({
+    effective: true, activeProtocol: 2, serverStatus: 'SUPPORTED',
+    capabilityAdvertised: true, endpointsAvailable: true
+  });
 });
 
 describe('PharmacyWalletSettings', () => {
@@ -74,6 +84,57 @@ describe('PharmacyWalletSettings', () => {
     expect(activate).toBeDisabled();
     expect(screen.getByRole('status')).toHaveTextContent('Guarda una política versionada antes de activar el monedero.');
     expect(mocks.transitionProgram).not.toHaveBeenCalled();
+  });
+
+  it('keeps activation unavailable when wallet functions exist but this license still selects FIN01 v1', async () => {
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({
+      success: true,
+      program_status: 'suspended',
+      policy_version: 4,
+      monthly_budget_used: 0,
+      policy: {
+        issuance_enabled: true, redemption_enabled: true,
+        monthly_budget: 250, maximum_reward_per_sale: 500, expiry_days: 180,
+        margin_tiers: [
+          { minimum_margin_percent: 15, reward_rate_percent: 1 },
+          { minimum_margin_percent: 25, reward_rate_percent: 2 },
+          { minimum_margin_percent: 40, reward_rate_percent: 3 }
+        ],
+        maximum_redemption_percent: 20
+      }
+    });
+    mocks.getCompatibility.mockResolvedValue({
+      effective: false, activeProtocol: 1, serverStatus: 'UPDATE_REQUIRED',
+      reason: 'QA_PILOT_NOT_ENABLED', capabilityAdvertised: false, endpointsAvailable: false
+    });
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+    expect(await screen.findByText('Suspendido')).toBeInTheDocument();
+    expect(screen.getByText('Disponibles')).toBeInTheDocument();
+    expect(screen.getByText('No')).toBeInTheDocument();
+    expect(screen.getByText('FIN01 v1')).toBeInTheDocument();
+    const resume = screen.getByRole('button', { name: 'Reanudar monedero' });
+    expect(resume).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('la ruta efectiva sigue en FIN01 v1');
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when FIN01 compatibility could not be verified', async () => {
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'draft', policy_version: 1,
+      policy: { issuance_enabled: true, monthly_budget: 250, maximum_reward_per_sale: 250,
+        expiry_days: 180, margin_tiers: [{ reward_rate_percent: 1 }, { reward_rate_percent: 2 }, { reward_rate_percent: 3 }] }
+    });
+    mocks.getCompatibility.mockRejectedValue(new Error('FIN01 discovery unavailable'));
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+    expect(await screen.findByRole('button', { name: 'Activar monedero' })).toBeDisabled();
+    expect(screen.getByText('No verificada')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('No se pudo verificar la compatibilidad FIN01');
   });
 
   it('requires a persisted policy and typed confirmation before an explicit activation', async () => {
