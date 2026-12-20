@@ -499,6 +499,7 @@ jobs:
       - name: Exercise Free Local ecommerce checkout with closed cash
         if: ${{ !cancelled() }}
         env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
           PGHOST: 127.0.0.1
           PGPORT: '5432'
