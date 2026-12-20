@@ -112,7 +112,7 @@ describe('PharmacyWalletSettings', () => {
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
     expect(await screen.findByText('Suspendido')).toBeInTheDocument();
-    expect(screen.getByText('Disponibles')).toBeInTheDocument();
+    expect(screen.getByText('Disponible')).toBeInTheDocument();
     expect(screen.getByText('No')).toBeInTheDocument();
     expect(screen.getByText('FIN01 v1')).toBeInTheDocument();
     const resume = screen.getByRole('button', { name: 'Reanudar monedero' });

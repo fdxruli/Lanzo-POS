@@ -490,7 +490,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       <section className="pharmacy-wallet-settings__compatibility" aria-labelledby="wallet-fin01-compatibility-title">
         <strong id="wallet-fin01-compatibility-title">Compatibilidad con FIN01 para ventas</strong>
         <dl>
-          <div><dt>Funciones de configuración del monedero</dt><dd>Disponibles</dd></div>
+          <div><dt>Lectura de configuración del monedero</dt><dd>Disponible</dd></div>
           <div><dt>Capacidad loyalty_wallet_v1 anunciada</dt><dd>{state.fin01Compatibility?.capabilityAdvertised === true ? 'Sí' : state.fin01Compatibility?.capabilityAdvertised === false ? 'No' : 'No verificada'}</dd></div>
           <div><dt>Protocolo financiero efectivo en esta licencia</dt><dd>{state.fin01Compatibility?.activeProtocol === 2 && state.fin01Compatibility.effective ? 'FIN01 v2' : state.fin01Compatibility?.mode === 'RECOVERY_ONLY' ? 'Solo recuperación' : state.fin01Compatibility?.activeProtocol === 1 ? 'FIN01 v1' : 'No verificado'}</dd></div>
         </dl>
