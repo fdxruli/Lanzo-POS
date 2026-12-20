@@ -4,7 +4,7 @@ import {
   actorRuntimeController,
   ActorRuntimeError
 } from './actorRuntimeController';
-import { isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
+import { isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
 
 export const ACTOR_HANDOFF_PENDING_OPERATIONS = 'ACTOR_HANDOFF_PENDING_OPERATIONS';
 export const ACTOR_HANDOFF_CHECKOUT_OWNED = 'ACTOR_HANDOFF_CHECKOUT_OWNED';
@@ -94,7 +94,9 @@ export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null } =
   }
 
   const lockedSales = await operationalDb.table(operationalStores.SALES)
-    .filter((sale) => sale?.isLockedForCheckout === true && !isParkedEcommerceFinancialReview(sale))
+    .filter((sale) => sale?.isLockedForCheckout === true
+      && !isParkedCloudEcommerceReview(sale)
+      && !isParkedEcommerceFinancialReview(sale))
     .toArray();
   const persistedIds = new Set(lockedSales.map((sale) => sale.id).filter(Boolean));
   let changed = false;
@@ -159,6 +161,8 @@ export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null } =
 export const detachProtectedEcommerceReviewCheckoutOwnership = async ({
   orderId,
   generation,
+  checkoutAttemptId = null,
+  licenseIdentity = null,
   actorHandle
 } = {}) => {
   if (!orderId || !generation || !actorHandle || typeof actorHandle.assertCurrent !== 'function'
@@ -166,16 +170,33 @@ export const detachProtectedEcommerceReviewCheckoutOwnership = async ({
   actorHandle.assertCurrent('pos');
   const sale = await operationalDb.table(operationalStores.SALES).get(orderId);
   actorHandle.assertCurrent('pos');
-  if (sale?.isLockedForCheckout !== true
-    || sale.ecommerceFinancialReviewGeneration !== generation
-    || !isParkedEcommerceFinancialReview(sale)) return false;
+  const historicalReview = sale?.isLockedForCheckout === true
+    && sale.ecommerceFinancialReviewGeneration === generation
+    && isParkedEcommerceFinancialReview(sale)
+    && sale.ecommerceLicenseIdentity === licenseIdentity
+    && sale.ecommerceFinancialReview?.licenseIdentity === licenseIdentity
+    && sale.ecommerceFinancialReview?.protectedByActorKey === actorHandle.actorKey
+    && sale.ecommerceFinancialReview?.protectedByDeviceRef === actorHandle.deviceRef;
+  const cloudReview = sale?.isLockedForCheckout === true
+    && sale.ecommerceCloudAuthorityGeneration === generation
+    && sale.checkoutAttemptId === checkoutAttemptId
+    && sale.ecommerceLicenseIdentity === licenseIdentity
+    && isParkedCloudEcommerceReview(sale)
+    && sale.checkoutEcommerceReview?.actorKey === actorHandle.actorKey
+    && sale.checkoutEcommerceReview?.deviceRef === actorHandle.deviceRef
+    && sale.checkoutEcommerceReview?.tenantOpaqueId === actorHandle.tenant?.opaqueId
+    && sale.checkoutEcommerceReview?.tenantDatabaseName === actorHandle.tenant?.databaseName;
+  if (!historicalReview && !cloudReview) return false;
   if (getPendingActorOperations().some(operation => (
     operation.tenantOpaqueId === actorHandle.tenant?.opaqueId
     && ['sales.processSale', 'activeOrders.lockOrderForCheckout'].includes(operation.label)
   ))) return false;
 
   const ownership = checkoutOwnership.get(orderId);
-  if (ownership && ownership.tenantOpaqueId !== actorHandle.tenant?.opaqueId) return false;
+  if (ownership && (ownership.tenantOpaqueId !== actorHandle.tenant?.opaqueId
+    || ownership.actorKey && ownership.actorKey !== actorHandle.actorKey
+    || ownership.handle?.deviceRef && ownership.handle.deviceRef !== actorHandle.deviceRef)) return false;
+  actorHandle.assertCurrent('pos');
   if (ownership && checkoutOwnership.delete(orderId)) notifyActorOperationalActivity();
   return true;
 };

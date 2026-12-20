@@ -519,7 +519,13 @@ describe('EcommercePosConversionPanel', () => {
     const order = createOrder({
       ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE,
       ecommerceRemoteConversionStatus: 'reserved',
-      ecommerceRemoteConversionOwned: true
+      ecommerceRemoteConversionOwned: true,
+      ecommerceRemoteStateVerifiedAt: '2026-12-20T12:00:00.000Z',
+      ecommerceRemoteDraftStatus: 'released',
+      ecommerceRemoteClaimOwned: false,
+      ecommerceRemoteClaimValid: false,
+      ecommercePaymentConfirmedAt: '2026-12-20T12:01:00.000Z',
+      checkoutFinancialIntentId: 'intent-original'
     });
     mocks.state.activeOrders = new Map([[order.id, order]]);
 
@@ -527,6 +533,7 @@ describe('EcommercePosConversionPanel', () => {
 
     expect(screen.getAllByText('Registrando venta…')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Verificar o recuperar FIN01' })).toBeEnabled();
+    expect(screen.queryByText('Reserva ecommerce liberada')).not.toBeInTheDocument();
   });
 
   it('does not run automatic recovery while the payment modal owns checkout', async () => {
@@ -621,11 +628,23 @@ describe('EcommercePosConversionPanel', () => {
       ecommerceConvertedSaleId: 'sale-1'
     });
     mocks.state.activeOrders = new Map([[order.id, order]]);
+    mocks.remote.mockResolvedValue({
+      success: true,
+      remoteContractVersion: ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION,
+      draftStatus: 'none',
+      claimOwned: false,
+      claimValid: false,
+      conversionStatus: 'completed',
+      conversionOwned: false,
+      convertedSaleId: 'sale-1'
+    });
 
     render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} />);
 
     expect(screen.queryByRole('button', { name: 'Cobrar pedido' })).not.toBeInTheDocument();
     expect(screen.getByText('La venta fue registrada, pero falta confirmar el pedido online.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reintentar confirmación' })).toBeEnabled());
+    expect(screen.queryByRole('button', { name: 'Dejar pendiente y continuar vendiendo' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar confirmación' }));
     await waitFor(() => expect(mocks.retry).toHaveBeenCalledWith({ orderId: order.id }));

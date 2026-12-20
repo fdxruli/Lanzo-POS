@@ -172,6 +172,76 @@ export const isPendingEcommerceFinancialReviewFence = order => {
     && !order.ecommerceFinancialReviewGeneration);
 };
 
+export const ECOMMERCE_CHECKOUT_RECOVERY_STATE = Object.freeze({
+  IDLE: 'idle',
+  ACTIVE_CHECKOUT: 'active_checkout',
+  PREPARED_NO_DISPATCH: 'prepared_no_dispatch',
+  FINANCIAL_RESULT_UNCERTAIN: 'financial_result_uncertain',
+  RECEIPT_CONFIRMED_PROJECTION_PENDING: 'receipt_confirmed_projection_pending',
+  SALE_CONFIRMED_CONVERSION_PENDING: 'sale_confirmed_conversion_pending',
+  REVIEW_PROTECTION_PENDING: 'review_protection_pending',
+  DURABLE_REVIEW: 'durable_review',
+  TERMINAL: 'terminal'
+});
+
+// One conservative reading for POS, diagnostics and restart gates. Local
+// payment confirmation is never promoted to a confirmed FIN01 receipt; that
+// classification requires the matching persisted intent to be supplied.
+export const getEcommerceCheckoutRecoveryState = (order, { financialIntent = null, liveCheckout = false } = {}) => {
+  if (order?.origin !== 'ecommerce') return null;
+  if (isParkedCloudEcommerceReview(order) || isParkedEcommerceFinancialReview(order)) {
+    return ECOMMERCE_CHECKOUT_RECOVERY_STATE.DURABLE_REVIEW;
+  }
+  if (isPendingEcommerceFinancialReviewFence(order)) {
+    return ECOMMERCE_CHECKOUT_RECOVERY_STATE.REVIEW_PROTECTION_PENDING;
+  }
+
+  const conversionStatus = String(order.ecommerceConversionStatus || '').toLowerCase();
+  const intentStatus = String(financialIntent?.status || '').toUpperCase();
+  const dispatchAttemptCount = Number(financialIntent?.dispatchAttemptCount || 0);
+  if (intentStatus === 'COMPLETED' && financialIntent?.projectionStatus !== 'APPLIED') {
+    return ECOMMERCE_CHECKOUT_RECOVERY_STATE.RECEIPT_CONFIRMED_PROJECTION_PENDING;
+  }
+
+  if (order.ecommerceCloudAuthorityState === 'cloud_sale_confirmed'
+    || (conversionStatus === 'completed'
+      && order.ecommerceRemoteConversionStatus === 'completed'
+      && Boolean(order.ecommerceConvertedSaleId || order.ecommerceRemoteConvertedSaleId))) {
+    return ECOMMERCE_CHECKOUT_RECOVERY_STATE.TERMINAL;
+  }
+
+  if (order.ecommerceConvertedSaleId || order.ecommerceRemoteConvertedSaleId
+    || ['sale_created', 'confirmation_pending'].includes(conversionStatus)) {
+    return ECOMMERCE_CHECKOUT_RECOVERY_STATE.SALE_CONFIRMED_CONVERSION_PENDING;
+  }
+
+  if (['DISPATCHING', 'PENDING_RECEIPT', 'CONFLICT', 'BLOCKED'].includes(intentStatus)
+    || dispatchAttemptCount > 0) {
+    return ECOMMERCE_CHECKOUT_RECOVERY_STATE.FINANCIAL_RESULT_UNCERTAIN;
+  }
+  if (intentStatus === 'PREPARED' && dispatchAttemptCount === 0) {
+    return ECOMMERCE_CHECKOUT_RECOVERY_STATE.PREPARED_NO_DISPATCH;
+  }
+
+  if (order.ecommercePaymentConfirmedAt || order.checkoutFinancialIntentId
+    || order.checkoutFinancialIdempotencyKey
+    || conversionStatus === 'processing_sale'
+    || (conversionStatus === 'error'
+      && (order.ecommerceConversionRecoveryFromStatus === 'processing_sale'
+        || (typeof order.ecommerceConversionError?.code === 'string'
+          && order.ecommerceConversionError.code.startsWith('ECOMMERCE_FINANCIAL_'))))) {
+    return ECOMMERCE_CHECKOUT_RECOVERY_STATE.FINANCIAL_RESULT_UNCERTAIN;
+  }
+
+  if (liveCheckout) return ECOMMERCE_CHECKOUT_RECOVERY_STATE.ACTIVE_CHECKOUT;
+  if (order.ecommerceCheckoutLifecycleVersion === 1
+    && !order.ecommercePaymentConfirmedAt
+    && ['validating', 'payment_pending'].includes(conversionStatus)) {
+    return ECOMMERCE_CHECKOUT_RECOVERY_STATE.PREPARED_NO_DISPATCH;
+  }
+  return ECOMMERCE_CHECKOUT_RECOVERY_STATE.IDLE;
+};
+
 // `createOrder()` keeps an empty, unsaved POS placeholder in the session.
 // It is usable as the next cart, but it must not consume the single
 // commercial-order slot while an ecommerce order is being prepared or a

@@ -418,6 +418,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
     const checkoutOwnershipDetached = await detachProtectedEcommerceReviewCheckoutOwnership({
       orderId,
       generation: protectedState.generation,
+      licenseIdentity,
       actorHandle
     });
     if (!checkoutOwnershipDetached) {
@@ -667,6 +668,7 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
     const checkoutOwnershipDetached = await detachProtectedEcommerceReviewCheckoutOwnership({
       orderId,
       generation: financialReview.generation,
+      licenseIdentity,
       actorHandle
     });
     if (!checkoutOwnershipDetached) {

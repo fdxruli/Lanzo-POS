@@ -1,6 +1,11 @@
 import { db, getTenantRuntimeReadiness } from '../db/tenantRuntimeRouter';
 import { resolveStableActorId } from '../auth/actorIdentity';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
+import { getActorCheckoutOwnerships, getPendingActorOperations } from '../auth/actorOperationalHandoff';
+import {
+  ECOMMERCE_CHECKOUT_RECOVERY_STATE,
+  getEcommerceCheckoutRecoveryState
+} from '../financial/checkoutAttemptRecovery';
 
 // Diagnostic only: never return local sale rows, identifiers, amounts or timestamps.
 // It does not decide ownership transfer, whether a payment succeeded, or whether
@@ -31,6 +36,7 @@ export const classifyProtectedCheckoutForDiagnosis = (sale, expectedAdminKey) =>
     owner,
     localStatus,
     attemptMarked: Boolean(sale?.checkoutAttemptId || sale?.localCheckoutAttemptId),
+    checkoutState: getEcommerceCheckoutRecoveryState(sale) || 'checkout_locked',
     // Local state and a checkout lock cannot establish a financial outcome.
     financialOutcome: 'unverified'
   });
@@ -50,6 +56,9 @@ export const readProtectedCheckoutDiagnosis = async ({ verifiedAdminActor } = {}
 
   try {
     let total = 0;
+    let protectedReviewCount = 0;
+    let pendingReviewProtectionCount = 0;
+    let financialRecoveryCount = 0;
     const entries = [];
     // Dexie Collection.each uses an IndexedDB read cursor. No transactions
     // with rw, writes, deletions, localStorage, sync, or actor grants.
@@ -57,10 +66,29 @@ export const readProtectedCheckoutDiagnosis = async ({ verifiedAdminActor } = {}
       .filter(sale => sale?.isLockedForCheckout === true)
       .each(sale => {
         total += 1;
+        const diagnosis = classifyProtectedCheckoutForDiagnosis(sale, `admin:${adminId}`);
+        if (diagnosis.checkoutState === ECOMMERCE_CHECKOUT_RECOVERY_STATE.DURABLE_REVIEW) {
+          protectedReviewCount += 1;
+        } else if (diagnosis.checkoutState === ECOMMERCE_CHECKOUT_RECOVERY_STATE.REVIEW_PROTECTION_PENDING) {
+          pendingReviewProtectionCount += 1;
+        } else if ([
+          ECOMMERCE_CHECKOUT_RECOVERY_STATE.FINANCIAL_RESULT_UNCERTAIN,
+          ECOMMERCE_CHECKOUT_RECOVERY_STATE.RECEIPT_CONFIRMED_PROJECTION_PENDING,
+          ECOMMERCE_CHECKOUT_RECOVERY_STATE.SALE_CONFIRMED_CONVERSION_PENDING
+        ].includes(diagnosis.checkoutState)) {
+          financialRecoveryCount += 1;
+        }
         if (entries.length < MAX_VISIBLE_LOCKS) {
-          entries.push(classifyProtectedCheckoutForDiagnosis(sale, `admin:${adminId}`));
+          entries.push(diagnosis);
         }
       });
+
+    const tenantOperations = getPendingActorOperations().filter(operation => (
+      operation.tenantOpaqueId === before.runtime.opaqueId
+    ));
+    const tenantCheckoutOwnerships = getActorCheckoutOwnerships().filter(ownership => (
+      ownership.tenantOpaqueId === before.runtime.opaqueId
+    ));
 
     const after = getTenantRuntimeReadiness();
     if (!after.ready || !after.runtime
@@ -73,6 +101,11 @@ export const readProtectedCheckoutDiagnosis = async ({ verifiedAdminActor } = {}
     return Object.freeze({
       status: 'ready',
       total,
+      activeOperationCount: tenantOperations.length,
+      runtimeCheckoutOwnershipCount: tenantCheckoutOwnerships.length,
+      protectedReviewCount,
+      pendingReviewProtectionCount,
+      financialRecoveryCount,
       truncated: total > entries.length,
       entries: Object.freeze(entries)
     });

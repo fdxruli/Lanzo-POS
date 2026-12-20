@@ -123,17 +123,19 @@ describe('Admin preparation recovery UI', () => {
       verificationStatus: 'verified'
     };
     diagnosisMocks.readProtectedCheckoutDiagnosis.mockResolvedValue({
-      status: 'ready', total: 2, truncated: false,
+      status: 'ready', total: 2, truncated: false, activeOperationCount: 0,
+      runtimeCheckoutOwnershipCount: 1, protectedReviewCount: 1,
+      pendingReviewProtectionCount: 0, financialRecoveryCount: 0,
       entries: [
-        { owner: 'staff', localStatus: 'open', attemptMarked: true, financialOutcome: 'unverified' },
+        { owner: 'staff', localStatus: 'open', checkoutState: 'durable_review', attemptMarked: true, financialOutcome: 'unverified' },
         { owner: 'no_owner_proof', localStatus: 'unknown', attemptMarked: false, financialOutcome: 'unverified' }
       ]
     });
     render(<AdminLoginModal />);
     fireEvent.click(screen.getByRole('button', { name: 'Inspeccionar bloqueos locales' }));
     expect(await screen.findByRole('status', { name: 'Resultado de la inspección local' }))
-      .toHaveTextContent(/Bloqueos guardados: 2/);
-    expect(screen.getByText(/Registro 1:/).closest('p')).toHaveTextContent(/Staff.*Abierto.*Intento registrado: Sí/);
+      .toHaveTextContent(/Bloqueos guardados: 2.*Operaciones activas: 0.*Revisiones financieras apartadas: 1/);
+    expect(screen.getByText(/Registro 1:/).closest('p')).toHaveTextContent(/Staff.*Abierto.*Revisión financiera apartada.*Intento registrado: Sí/);
     expect(screen.getByText(/Registro 2:/).closest('p')).toHaveTextContent(/Sin propietario verificable.*No determinado/);
     expect(diagnosisMocks.readProtectedCheckoutDiagnosis).toHaveBeenCalledWith({
       verifiedAdminActor: { id: 'secret-admin' }
@@ -145,6 +147,9 @@ describe('Admin preparation recovery UI', () => {
     await waitFor(() => expect(supportMocks.copyTextToClipboard).toHaveBeenCalledTimes(1));
     const report = supportMocks.copyTextToClipboard.mock.calls[0][0];
     expect(report).toContain('Bloqueos locales: 2');
+    expect(report).toContain('Operaciones activas: 0');
+    expect(report).toContain('Revisiones financieras apartadas: 1');
+    expect(report).toContain('Propiedades de checkout en memoria: 1');
     expect(report).toContain('propietario=Staff');
     expect(report).toContain('resultado financiero=no verificable');
     expect(report).not.toMatch(/secret-admin|QA-LICENSE|checkoutAttemptId|customerId|deviceId/);

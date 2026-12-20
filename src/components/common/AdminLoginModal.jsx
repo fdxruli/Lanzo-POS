@@ -71,6 +71,18 @@ const LOCAL_SALE_LABELS = Object.freeze({
   requires_review: 'Requiere revisión',
   unknown: 'No determinado'
 });
+const CHECKOUT_STATE_LABELS = Object.freeze({
+  checkout_locked: 'Checkout protegido',
+  idle: 'Sin operación financiera activa',
+  active_checkout: 'Cobro activo',
+  prepared_no_dispatch: 'Preparado sin despacho demostrado',
+  financial_result_uncertain: 'Resultado financiero por verificar',
+  receipt_confirmed_projection_pending: 'Recibo confirmado; proyección local pendiente',
+  sale_confirmed_conversion_pending: 'Venta confirmada; conversión online pendiente',
+  review_protection_pending: 'Protección local pendiente de confirmar',
+  durable_review: 'Revisión financiera apartada',
+  terminal: 'Conversión conciliada'
+});
 const LOCAL_DIAG_CODES = new Set([
   'ADMIN_IDENTITY_UNAVAILABLE',
   'TENANT_RUNTIME_UNAVAILABLE',
@@ -83,6 +95,8 @@ const safeLockOwner = value => Object.hasOwn(LOCK_OWNER_LABELS, value)
   ? LOCK_OWNER_LABELS[value] : 'No clasificable';
 const safeLocalSaleState = value => Object.hasOwn(LOCAL_SALE_LABELS, value)
   ? LOCAL_SALE_LABELS[value] : 'No determinado';
+const safeCheckoutState = value => Object.hasOwn(CHECKOUT_STATE_LABELS, value)
+  ? CHECKOUT_STATE_LABELS[value] : 'Checkout protegido';
 const safeLocalDiagCode = value => LOCAL_DIAG_CODES.has(value) ? value : 'LOCAL_READ_UNAVAILABLE';
 
 
@@ -342,8 +356,13 @@ export default function AdminLoginModal() {
       `Conexión: ${online ? 'Online' : 'Offline'}`,
       ...(localLockDiagnosis?.status === 'ready' ? [
         `Bloqueos locales: ${localLockDiagnosis.total}`,
+        `Operaciones activas: ${localLockDiagnosis.activeOperationCount ?? 0}`,
+        `Revisiones financieras apartadas: ${localLockDiagnosis.protectedReviewCount ?? 0}`,
+        `Protecciones locales pendientes: ${localLockDiagnosis.pendingReviewProtectionCount ?? 0}`,
+        `Operaciones financieras para recuperar: ${localLockDiagnosis.financialRecoveryCount ?? 0}`,
+        `Propiedades de checkout en memoria: ${localLockDiagnosis.runtimeCheckoutOwnershipCount ?? 0}`,
         ...localLockDiagnosis.entries.map((item, index) =>
-          `Registro ${index + 1}: propietario=${safeLockOwner(item.owner)}; estado local=${safeLocalSaleState(item.localStatus)}; intento registrado=${item.attemptMarked === true ? 'sí' : 'no'}; resultado financiero=no verificable`),
+          `Registro ${index + 1}: propietario=${safeLockOwner(item.owner)}; estado local=${safeLocalSaleState(item.localStatus)}; estado de checkout=${safeCheckoutState(item.checkoutState)}; intento registrado=${item.attemptMarked === true ? 'sí' : 'no'}; resultado financiero=no verificable`),
         ...(localLockDiagnosis.truncated ? ['Hay más bloqueos no detallados en este diagnóstico.'] : [])
       ] : [`Inspección local: ${localLockDiagnosis ? safeLocalDiagCode(localLockDiagnosis.code) : 'NO_EJECUTADA'}`]),
       'La lectura local no demuestra si un pago se realizó ni permite liberar cobros.',
@@ -614,10 +633,16 @@ export default function AdminLoginModal() {
                 {localLockDiagnosis?.status === 'ready' && (
                   <div role="status" aria-label="Resultado de la inspección local">
                     <p><strong>Bloqueos guardados:</strong> {localLockDiagnosis.total}</p>
+                    <p><strong>Operaciones activas:</strong> {localLockDiagnosis.activeOperationCount ?? 0}</p>
+                    <p><strong>Revisiones financieras apartadas:</strong> {localLockDiagnosis.protectedReviewCount ?? 0}</p>
+                    <p><strong>Protecciones locales pendientes:</strong> {localLockDiagnosis.pendingReviewProtectionCount ?? 0}</p>
+                    <p><strong>Operaciones financieras para recuperar:</strong> {localLockDiagnosis.financialRecoveryCount ?? 0}</p>
+                    <p><strong>Propiedades de checkout en memoria:</strong> {localLockDiagnosis.runtimeCheckoutOwnershipCount ?? 0}</p>
                     {localLockDiagnosis.entries.map((item, index) => (
                       <p key={index}>
                         <strong>Registro {index + 1}:</strong>{' '}
                         {safeLockOwner(item.owner)} · {safeLocalSaleState(item.localStatus)}
+                        {' · '}{safeCheckoutState(item.checkoutState)}
                         {' · '}Intento registrado: {item.attemptMarked === true ? 'Sí' : 'No'}
                       </p>
                     ))}

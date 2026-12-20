@@ -5,6 +5,8 @@ import {
   bindCheckoutFinancialIntent,
   checkoutAttemptFields,
   countCommercialOrders,
+  ECOMMERCE_CHECKOUT_RECOVERY_STATE,
+  getEcommerceCheckoutRecoveryState,
   isParkedEcommerceFinancialReview,
   isPendingEcommerceFinancialReviewFence,
   preferredCommercialOrderId,
@@ -39,6 +41,31 @@ beforeEach(async () => {
 });
 afterEach(async () => { await db.delete(); });
 describe('durable checkout recovery transaction', () => {
+  it('classifies financial uncertainty without inferring a confirmed receipt from local confirmation', () => {
+    expect(getEcommerceCheckoutRecoveryState({
+      id: 'ecom-order-a', origin: 'ecommerce',
+      ecommercePaymentConfirmedAt: '2026-12-20T12:00:00.000Z',
+      ecommerceConversionStatus: 'processing_sale'
+    })).toBe(ECOMMERCE_CHECKOUT_RECOVERY_STATE.FINANCIAL_RESULT_UNCERTAIN);
+
+    expect(getEcommerceCheckoutRecoveryState({ id: 'ecom-order-a', origin: 'ecommerce' }, {
+      financialIntent: { status: 'COMPLETED', dispatchAttemptCount: 1, projectionStatus: 'PENDING' }
+    })).toBe(ECOMMERCE_CHECKOUT_RECOVERY_STATE.RECEIPT_CONFIRMED_PROJECTION_PENDING);
+    expect(getEcommerceCheckoutRecoveryState({ id: 'ecom-order-a', origin: 'ecommerce' }, {
+      financialIntent: { status: 'PREPARED', dispatchAttemptCount: 0 }
+    })).toBe(ECOMMERCE_CHECKOUT_RECOVERY_STATE.PREPARED_NO_DISPATCH);
+  });
+
+  it('gives a sale-confirmation recovery path precedence over an expired ecommerce claim', () => {
+    const order = {
+      id: 'ecom-order-a', origin: 'ecommerce',
+      ecommerceConversionStatus: 'confirmation_pending', ecommerceConvertedSaleId: 'sale-a',
+      ecommerceRemoteDraftStatus: 'none', ecommerceRemoteClaimOwned: false, ecommerceRemoteClaimValid: false
+    };
+    expect(getEcommerceCheckoutRecoveryState(order))
+      .toBe(ECOMMERCE_CHECKOUT_RECOVERY_STATE.SALE_CONFIRMED_CONVERSION_PENDING);
+  });
+
   it('counts a server-protected historical review outside commercial slots and never selects it as a fallback cart', () => {
     const review = {
       id: 'ecom-order-209', origin: 'ecommerce', ecommerceOrderId: 'order-209',

@@ -13,7 +13,7 @@ import { useNavigate } from 'react-router-dom';
 import { ADMIN_ROUTE_PATHS } from '../../router/adminRoutePaths';
 import { getEcommerceCheckoutInitiation } from '../../hooks/pos/ecommerceCheckoutInitiationSingleFlight';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
-import { isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, preferredCommercialOrderId } from '../../services/financial/checkoutAttemptRecovery';
+import { ECOMMERCE_CHECKOUT_RECOVERY_STATE, getEcommerceCheckoutRecoveryState, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, preferredCommercialOrderId } from '../../services/financial/checkoutAttemptRecovery';
 import {
   ECOMMERCE_CONVERSION_STATUS,
   ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION
@@ -172,6 +172,17 @@ const hasVerifiedRemoteState = (order = {}) => Boolean(order.ecommerceRemoteStat
 const hasLostRemoteClaim = (order = {}) => {
   if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) return false;
   if (order.ecommerceCloudAuthorityGeneration) return false;
+  const recoveryState = getEcommerceCheckoutRecoveryState(order, {
+    liveCheckout: hasLiveCheckoutOwnership(order, order.id)
+  });
+  if ([
+    ECOMMERCE_CHECKOUT_RECOVERY_STATE.ACTIVE_CHECKOUT,
+    ECOMMERCE_CHECKOUT_RECOVERY_STATE.FINANCIAL_RESULT_UNCERTAIN,
+    ECOMMERCE_CHECKOUT_RECOVERY_STATE.RECEIPT_CONFIRMED_PROJECTION_PENDING,
+    ECOMMERCE_CHECKOUT_RECOVERY_STATE.SALE_CONFIRMED_CONVERSION_PENDING,
+    ECOMMERCE_CHECKOUT_RECOVERY_STATE.DURABLE_REVIEW,
+    ECOMMERCE_CHECKOUT_RECOVERY_STATE.TERMINAL
+  ].includes(recoveryState)) return false;
   if (!hasVerifiedRemoteState(order)) return false;
   if (['none', 'released'].includes(order.ecommerceRemoteDraftStatus)) return true;
   return order.ecommerceRemoteClaimOwned === false || order.ecommerceRemoteClaimValid === false;
@@ -396,15 +407,19 @@ export default function EcommercePosConversionPanel({
     && !hasLiveInitiation
     && !ownsPaymentModal
   );
+  const recoveryState = getEcommerceCheckoutRecoveryState(order, {
+    liveCheckout: hasLiveInitiation || ownsPaymentModal
+  });
   const requiresFinancialVerification = Boolean(
     !isParkedEcommerceFinancialReview(order)
     && !isConfirmationPending
-    && ((order?.ecommerceCloudAuthorityGeneration && order?.ecommercePaymentConfirmedAt)
-      || conversionStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
+    && ([
+      ECOMMERCE_CHECKOUT_RECOVERY_STATE.FINANCIAL_RESULT_UNCERTAIN,
+      ECOMMERCE_CHECKOUT_RECOVERY_STATE.RECEIPT_CONFIRMED_PROJECTION_PENDING
+    ].includes(recoveryState)
+      || (order?.ecommerceCloudAuthorityGeneration && order?.ecommercePaymentConfirmedAt)
       || (conversionStatus === ECOMMERCE_CONVERSION_STATUS.ERROR
-        && (order?.ecommerceConversionRecoveryFromStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE
-          || order?.ecommerceConversionError?.code?.startsWith('ECOMMERCE_FINANCIAL_')
-          || order?.ecommerceConversionError?.code === ECOMMERCE_SALE_VERIFICATION_PENDING)))
+        && order?.ecommerceConversionError?.code === ECOMMERCE_SALE_VERIFICATION_PENDING))
   );
 
   const parkingAttempt = order?.checkoutAttemptId;
