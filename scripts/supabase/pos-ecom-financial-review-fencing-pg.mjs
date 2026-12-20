@@ -545,7 +545,7 @@ try {
   const expiryRaceApp='ecom-review-late-expiry';
   const reconcileRaceApp='ecom-review-late-reconcile';
   const expiryRace=sqlWithApp(expiryRaceApp,'select private.ecommerce_expire_abandoned_stock_reservations()');
-  const reconcileRace=jsonWithApp(reconcileRaceApp,'select '+reconcileExpr(guardedPaidExpiry,B)+'::text');
+  const reconcileRace=jsonWithApp(reconcileRaceApp,'select '+reconcileExpr(guardedPaidExpiry,A)+'::text');
   let expiryRaceError;
   let reconcileRaceError;
   let reconcileRaceSettled=false;
@@ -589,7 +589,7 @@ try {
   assert.ok(guardedPaidAfterReconcile.reservations.length>0);
   assert.ok(guardedPaidAfterReconcile.reservations.every(r=>r.status==='consumed'));
   assert.deepEqual(await events(guardedPaidExpiry),{conversion:1,productConsumed:1,batchConsumed:1});
-  const guardedPaidReplay=await reconcile(guardedPaidExpiry,B);
+  const guardedPaidReplay=await reconcile(guardedPaidExpiry,A);
   assert.equal(guardedPaidReplay.success,true,JSON.stringify(guardedPaidReplay));
   assert.equal(guardedPaidReplay.idempotent,true,JSON.stringify(guardedPaidReplay));
   assert.deepEqual(await counts(guardedPaidExpiry),guardedPaidAfterReconcile);
