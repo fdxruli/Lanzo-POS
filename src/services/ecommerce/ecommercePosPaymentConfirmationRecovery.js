@@ -109,4 +109,3 @@ export async function rollbackEcommercePaymentConfirmationBeforeDispatch({
     ? { success: true, reverted: true }
     : { success: false, code: 'ECOMMERCE_PREPAYMENT_LOCAL_STATE_STALE' };
 }
-
