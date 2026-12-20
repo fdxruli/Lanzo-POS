@@ -20,6 +20,10 @@ const json = async statement => {
   const result = await sql(statement);
   return JSON.parse(result.split('\n').filter(Boolean).at(-1));
 };
+const sqlWithApp = async (app, statement) =>
+  (await psql('-c', 'begin;set local application_name='+q(app)+';'+statement+';commit;')).stdout.trim();
+const jsonWithApp = async (app, statement) =>
+  JSON.parse((await sqlWithApp(app,statement)).split('\n').filter(Boolean).at(-1));
 const extractFunctionDefinition = (source, prefix, label) => {
   const start = source.indexOf(prefix);
   assert.ok(start >= 0, label + ' source anchor drift');
@@ -57,6 +61,7 @@ assert.match(assertEndpoint, /^127\.0\.0\.1\|pos_ecom_recovery_fence\|17[0-9]{4}
 
 const migration = 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql';
 const correctiveMigration = 'supabase/migrations/20261212131414_pos_ecom_reconciliation_guards_v1.sql';
+const readyConversionMigration = 'supabase/migrations/20261220065400_pos_ecom_ready_conversion_p1.sql';
 const baseline = 'supabase/tests/loy_residual_reservation_sale_test.sql';
 const baselineSql = await readFile(baseline, 'utf8');
 const seedAnchor = '  insert into private.pos_fin01_qa_pilots_v2';
@@ -108,8 +113,9 @@ const setup = async (f, mode) => {
   return f;
 };
 const expire = f => sql("update public.ecommerce_orders set pos_claimed_at=now()-interval '1 hour',pos_claim_expires_at=now()-interval '30 minutes' where id=" + q(f.id));
+const expireFulfillmentHold = f => sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id=" + q(f.id));
 const expireReservation = async f => {
-  await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id=" + q(f.id));
+  await expireFulfillmentHold(f);
   return Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()'));
 };
 const order = f => json('select to_jsonb(o)::text from public.ecommerce_orders o where id=' + q(f.id));
@@ -399,6 +405,60 @@ try {
   assert.equal(legacyPaidEffects.reservations.length, 1);
   assert.equal(legacyPaidEffects.reservations[0].status, 'expired');
 
+  // A second completed generationless sale reaches ready before its original
+  // hold expires. Seed it before the candidate guard so the fixture reproduces
+  // the real expiration lifecycle rather than extending a hold in recovery.
+  const expiredReady = await setup(fixture(27,'ready-expired-reconcile'),'idle');
+  const expiredReadyAdvance = await updateFulfillment(
+    expiredReady,'ready',await fulfillmentVersion(expiredReady),'ready-before-expiry');
+  assert.equal(expiredReadyAdvance.success,true,JSON.stringify(expiredReadyAdvance));
+  assert.equal((await order(expiredReady)).fulfillment_status,'ready');
+  const expiredReadyBegin = await begin(expiredReady);
+  assert.equal(expiredReadyBegin.success,true,JSON.stringify(expiredReadyBegin));
+  const expiredReadyBeforeSale = await counts(expiredReady);
+  await sql("insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at) values ("+
+    q(tenant)+",pg_current_xact_id(),2,now())");
+  const expiredReadyOperation = financial(expiredReady);
+  const expiredReadyReceipt = await json('select ('+expiredReadyOperation.execute+"->'payload')::text");
+  assert.equal(expiredReadyReceipt.success,true,JSON.stringify(expiredReadyReceipt));
+  await sql('delete from private.pos_fin01_qa_pilots_v2 where license_id='+q(tenant));
+  const expiredReadyAfterSale = await counts(expiredReady);
+  await expire(expiredReady);
+  assert.equal(await expireReservation(expiredReady),1);
+  const expiredReadyOrder = await order(expiredReady);
+  assert.equal(expiredReadyOrder.fulfillment_status,'ready');
+  assert.equal(expiredReadyOrder.stock_reservation_status,'expired');
+  assert.equal(expiredReadyOrder.pos_conversion_status,'reserved');
+  assert.equal(expiredReadyOrder.converted_sale_id,null);
+
+  // These overdue holds remain reserved until after the real corrective guards
+  // are installed. The later cron call must expire the ordinary hold, skip an
+  // uncertain conversion, and leave a completed FIN01 sale for reconciliation.
+  const guardedNormalExpiry = await setup(fixture(30,'guarded-normal-expiry'),'idle');
+  await expireFulfillmentHold(guardedNormalExpiry);
+  const guardedUnknownExpiry = await setup(fixture(31,'guarded-unknown-expiry'),'idle');
+  assert.equal((await begin(guardedUnknownExpiry)).success,true);
+  await expireFulfillmentHold(guardedUnknownExpiry);
+  const guardedPaidExpiry = await setup(fixture(32,'guarded-paid-expiry'),'idle');
+  const guardedPaidReady = await updateFulfillment(
+    guardedPaidExpiry,'ready',await fulfillmentVersion(guardedPaidExpiry),'ready-before-expiry');
+  assert.equal(guardedPaidReady.success,true,JSON.stringify(guardedPaidReady));
+  assert.equal((await begin(guardedPaidExpiry)).success,true);
+  await sql("insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at) values ("+
+    q(tenant)+",pg_current_xact_id(),2,now())");
+  const guardedPaidOperation = financial(guardedPaidExpiry);
+  const guardedPaidReceipt = await json('select ('+guardedPaidOperation.execute+"->'payload')::text");
+  assert.equal(guardedPaidReceipt.success,true,JSON.stringify(guardedPaidReceipt));
+  await sql('delete from private.pos_fin01_qa_pilots_v2 where license_id='+q(tenant));
+  await expireFulfillmentHold(guardedPaidExpiry);
+  for(const f of [guardedNormalExpiry,guardedUnknownExpiry,guardedPaidExpiry]) {
+    const overdue=await order(f);
+    assert.ok(Date.parse(overdue.fulfillment_hold_expires_at)<=Date.now());
+    assert.equal(overdue.stock_reservation_status,'reserved');
+  }
+  assert.equal((await order(guardedUnknownExpiry)).pos_conversion_status,'reserved');
+  assert.equal((await order(guardedPaidExpiry)).pos_conversion_status,'reserved');
+
   await psql('-f', correctiveMigration);
   if (process.env.POS_ECOM_CREATE_BROWSER_CLONE === 'true') {
     await exec(process.env.PSQL_BIN, [
@@ -409,13 +469,136 @@ try {
       correctiveMigrationInstalled: true, productionEnrollmentDisabled: true
     });
   }
+  await psql('-f', readyConversionMigration);
+  if (process.env.POS_ECOM_CREATE_BROWSER_CLONE === 'true') {
+    await exec(process.env.PSQL_BIN, [
+      '-d', 'pos_ecom_cloud_browser', '-X', '-v', 'ON_ERROR_STOP=1', '-f', readyConversionMigration
+    ], { maxBuffer: 1024 * 1024 });
+  }
   assert.equal(await sql("select position('pos_ecom_order_has_financial_conflict_v1' in prosrc)>0 from pg_proc where oid='public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)'::regprocedure"),
     't', 'Fulfillment must translate an incompatible financial-state rejection');
   record('corrective-migration-installed-in-fixture', {
     status: 'PASS', migration: correctiveMigration,
+    readyConversionMigration,
     saleCreatedBeforeCandidate: true, claimExpired: true, reservationExpired: true,
     generationlessLegacyOrder: true
   });
+
+  // Exercise automatic expiration after both real reconciliation guards and
+  // the candidate exceptions are installed. The ordinary overdue hold expires;
+  // the uncertain conversion and the completed FIN01 sale stay reserved.
+  const guardedNormalBeforeExpiry = await counts(guardedNormalExpiry);
+  const guardedUnknownBeforeExpiry = await counts(guardedUnknownExpiry);
+  const guardedPaidBeforeExpiry = await counts(guardedPaidExpiry);
+  assert.equal(Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()')),1);
+  const guardedNormalAfterExpiry = await counts(guardedNormalExpiry);
+  assert.equal((await order(guardedNormalExpiry)).stock_reservation_status,'expired');
+  assert.ok(guardedNormalAfterExpiry.reservations.length>0);
+  assert.ok(guardedNormalAfterExpiry.reservations.every(r=>r.status==='expired'));
+  assert.equal(guardedNormalAfterExpiry.stock.stock,guardedNormalBeforeExpiry.stock.stock);
+  assert.equal(guardedNormalAfterExpiry.batch.stock,guardedNormalBeforeExpiry.batch.stock);
+  assert.equal(guardedNormalAfterExpiry.stock.committed,guardedNormalBeforeExpiry.stock.committed-1);
+  assert.equal(guardedNormalAfterExpiry.batch.committed,guardedNormalBeforeExpiry.batch.committed-1);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) {
+    assert.deepEqual(guardedNormalAfterExpiry[field],guardedNormalBeforeExpiry[field],
+      field+' must not change during normal reservation expiry');
+  }
+
+  const guardedUnknownAfterExpiry = await counts(guardedUnknownExpiry);
+  assert.equal((await order(guardedUnknownExpiry)).stock_reservation_status,'reserved');
+  assert.equal((await order(guardedUnknownExpiry)).pos_conversion_status,'reserved');
+  assert.deepEqual(guardedUnknownAfterExpiry,guardedUnknownBeforeExpiry,
+    'An uncertain conversion must remain protected during the expiration sweep');
+  assert.equal((await reconcile(guardedUnknownExpiry,B)).success,false,
+    'Reconciliation without a completed FIN01 sale must be rejected');
+  const guardedUnknownProof = await json("select jsonb_build_object("+
+    "'operations',(select count(*) from public.pos_financial_operations where license_id="+q(tenant)+
+      " and (idempotency_key="+q(guardedUnknownExpiry.key)+" or canonical_request #>> '{sale,id}'="+q(guardedUnknownExpiry.draft)+")),"+
+    "'sales',(select count(*) from public.pos_sales where license_id="+q(tenant)+
+      " and (id="+q(guardedUnknownExpiry.draft)+" or local_sale_id="+q(guardedUnknownExpiry.draft)+" or ecommerce_order_id="+q(guardedUnknownExpiry.id)+")))::text");
+  assert.deepEqual(guardedUnknownProof,{operations:0,sales:0});
+  assert.deepEqual(await counts(guardedUnknownExpiry),guardedUnknownBeforeExpiry);
+
+  const guardedPaidAfterExpiry = await counts(guardedPaidExpiry);
+  const guardedPaidOverdueOrder = await order(guardedPaidExpiry);
+  assert.equal(guardedPaidOverdueOrder.stock_reservation_status,'reserved');
+  assert.equal(guardedPaidOverdueOrder.stock_reservation_phase,'fulfillment');
+  assert.ok(Date.parse(guardedPaidOverdueOrder.fulfillment_hold_expires_at)<=Date.now());
+  assert.deepEqual(guardedPaidAfterExpiry,guardedPaidBeforeExpiry,
+    'The completed-sale reservation must be skipped by automatic expiry');
+  assert.equal((await reconcile(guardedPaidExpiry,foreign)).success,false);
+  const guardedPaidWrongLicense = await counts(guardedPaidExpiry);
+  assert.deepEqual(guardedPaidWrongLicense,guardedPaidAfterExpiry);
+
+  // Hold the exact completed FIN01 row while reconciliation and the cron
+  // overlap on separate connections. The cron must skip the protected order,
+  // then reconciliation proceeds after the operation lock is released.
+  const guardedPaidOperationId = await sql("select id::text from public.pos_financial_operations where license_id="+
+    q(tenant)+" and idempotency_key="+q(guardedPaidExpiry.key));
+  assert.match(guardedPaidOperationId,/^[0-9a-f-]{36}$/);
+  const holderApp='ecom-review-late-op-lock';
+  const holder=psql('-c',hold(holderApp,"select id from public.pos_financial_operations where license_id="+
+    q(tenant)+" and id="+q(guardedPaidOperationId)+" for update"));
+  let holderError;
+  holder.catch(error=>{holderError=error;});
+  await waitFor(holderApp,"wait_event='PgSleep'");
+  const expiryRaceApp='ecom-review-late-expiry';
+  const reconcileRaceApp='ecom-review-late-reconcile';
+  const expiryRace=sqlWithApp(expiryRaceApp,'select private.ecommerce_expire_abandoned_stock_reservations()');
+  const reconcileRace=jsonWithApp(reconcileRaceApp,'select '+reconcileExpr(guardedPaidExpiry,A)+'::text');
+  let expiryRaceError;
+  let reconcileRaceError;
+  let reconcileRaceSettled=false;
+  let reconcileRaceValue;
+  reconcileRace.then(value=>{reconcileRaceSettled=true;reconcileRaceValue=value;},error=>{
+    reconcileRaceSettled=true;reconcileRaceError=error;
+  });
+  expiryRace.catch(error=>{expiryRaceError=error;});
+  let guardedPaidResolution;
+  try {
+    assert.equal(Number(await expiryRace),0,
+      'The concurrent expiry worker must skip the protected completed sale');
+    await new Promise(resolve=>setTimeout(resolve,150));
+    assert.equal(reconcileRaceSettled,false,
+      'Reconciliation must wait for the held completed FIN01 row lock: '+
+        JSON.stringify(reconcileRaceValue??reconcileRaceError));
+    guardedPaidResolution=await reconcileRace;
+    assert.equal(guardedPaidResolution.success,true,JSON.stringify(guardedPaidResolution));
+    assert.equal(guardedPaidResolution.changed,true,JSON.stringify(guardedPaidResolution));
+    assert.equal(guardedPaidResolution.convertedSaleId,guardedPaidExpiry.draft);
+  } catch(error) {
+    if(holderError) throw holderError;
+    if(expiryRaceError) throw expiryRaceError;
+    if(reconcileRaceError) throw reconcileRaceError;
+    throw error;
+  } finally {
+    await Promise.allSettled([holder,expiryRace,reconcileRace]);
+  }
+
+  const guardedPaidAfterReconcile=await counts(guardedPaidExpiry);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) {
+    assert.deepEqual(guardedPaidAfterReconcile[field],guardedPaidAfterExpiry[field],
+      field+' must not change during overdue-hold reconciliation');
+  }
+  assert.equal(guardedPaidAfterReconcile.stock.stock,guardedPaidAfterExpiry.stock.stock);
+  assert.equal(guardedPaidAfterReconcile.batch.stock,guardedPaidAfterExpiry.batch.stock);
+  assert.equal(guardedPaidAfterReconcile.stock.committed,guardedPaidAfterExpiry.stock.committed-1);
+  assert.equal(guardedPaidAfterReconcile.batch.committed,guardedPaidAfterExpiry.batch.committed-1);
+  assert.equal((await order(guardedPaidExpiry)).stock_reservation_status,'consumed');
+  assert.equal((await order(guardedPaidExpiry)).fulfillment_hold_expires_at,null);
+  assert.ok(guardedPaidAfterReconcile.reservations.length>0);
+  assert.ok(guardedPaidAfterReconcile.reservations.every(r=>r.status==='consumed'));
+  assert.deepEqual(await events(guardedPaidExpiry),{conversion:1,productConsumed:1,batchConsumed:1});
+  const guardedPaidReplay=await reconcile(guardedPaidExpiry,A);
+  assert.equal(guardedPaidReplay.success,true,JSON.stringify(guardedPaidReplay));
+  assert.equal(guardedPaidReplay.idempotent,true,JSON.stringify(guardedPaidReplay));
+  assert.deepEqual(await counts(guardedPaidExpiry),guardedPaidAfterReconcile);
+  record('guarded-expiry-and-late-paid-reconciliation',{status:'PASS',
+    normalExpiredAfterGuards:true,uncertainConversionRemainsReserved:true,
+    noSaleOrFin01UnprovedReconciliationRejected:true,paidReservedHoldSkippedByCron:true,
+    concurrentExpiryAndReconcileNoDeadlock:true,completedFin01SaleReconciled:true,
+    physicalStockPreserved:true,committedStockResolvedOnce:true,financialEffectsUnchanged:true,
+    idempotentReplay:true,wrongLicenseRejected:true});
 
   const capabilities = await call('ecommerce_pos_financial_review_capabilities_v1', A);
   // Feature is seeded by the real setup below; verify authorized capabilities
@@ -454,8 +637,15 @@ try {
     "'anonProof',has_function_privilege('anon','private.pos_ecom_review_cloud_proof_v1(public.ecommerce_orders,text,text)','EXECUTE'),"+
     "'authenticatedProof',has_function_privilege('authenticated','private.pos_ecom_review_cloud_proof_v1(public.ecommerce_orders,text,text)','EXECUTE'),"+
     "'serviceProof',has_function_privilege('service_role','private.pos_ecom_review_cloud_proof_v1(public.ecommerce_orders,text,text)','EXECUTE'),"+
+    "'anonCompletionGate',has_function_privilege('anon','private.pos_ecom_legacy_sale_completion_allowed_v1(public.ecommerce_orders,jsonb,uuid,text,text,text,text)','EXECUTE'),"+
+    "'authenticatedCompletionGate',has_function_privilege('authenticated','private.pos_ecom_legacy_sale_completion_allowed_v1(public.ecommerce_orders,jsonb,uuid,text,text,text,text)','EXECUTE'),"+
+    "'serviceCompletionGate',has_function_privilege('service_role','private.pos_ecom_legacy_sale_completion_allowed_v1(public.ecommerce_orders,jsonb,uuid,text,text,text,text)','EXECUTE'),"+
+    "'proofSafePath',(select prosecdef and proowner='postgres'::regrole and proconfig @> array['search_path='||chr(34)||chr(34)] from pg_proc where oid='private.pos_ecom_review_cloud_proof_v1(public.ecommerce_orders,text,text)'::regprocedure),"+
+    "'completionGateSafePath',(select prosecdef and proowner='postgres'::regrole and proconfig @> array['search_path='||chr(34)||chr(34)] from pg_proc where oid='private.pos_ecom_legacy_sale_completion_allowed_v1(public.ecommerce_orders,jsonb,uuid,text,text,text,text)'::regprocedure),"+
     "'safePath',(select prosecdef and proconfig @> array['search_path='||chr(34)||chr(34)] from pg_proc where oid='public.ecommerce_resolve_pos_cloud_sale_v1(text,text,text,text,uuid,uuid,uuid,text,text)'::regprocedure))::text");
-  assert.deepEqual(resolutionPerms,{anonRpc:true,authenticatedRpc:true,anonProof:false,authenticatedProof:false,serviceProof:false,safePath:true});
+  assert.deepEqual(resolutionPerms,{anonRpc:true,authenticatedRpc:true,anonProof:false,authenticatedProof:false,serviceProof:false,
+    anonCompletionGate:false,authenticatedCompletionGate:false,serviceCompletionGate:false,
+    proofSafePath:true,completionGateSafePath:true,safePath:true});
   evidence.resolutionPermissions=resolutionPerms;
 
   const idleBefore = await originalOrder(idle);
@@ -560,6 +750,166 @@ try {
     assert.equal((await call('ecommerce_pos_financial_review_capabilities_v1',auth)).success,true,'Terminal must reach the authorized ecommerce boundary');
   };
   await verifyAuth(B,tenant,uid(81),actor);
+
+  // The live-reservation path must accept ready only after the same exact
+  // generationless FIN01 proof is complete. A ready order without a sale is
+  // still rejected; no payment or inventory side effect is created here.
+  const readyPaid = await setup(fixture(25,'ready-positive-completion'),'idle');
+  assert.equal((await order(readyPaid)).fulfillment_status,'preparing');
+  const movedToReady = await updateFulfillment(readyPaid,'ready',await fulfillmentVersion(readyPaid),'ready-before-fin01');
+  assert.equal(movedToReady.success,true,JSON.stringify(movedToReady));
+  const readyBegin = await begin(readyPaid);
+  assert.equal(readyBegin.success,true,JSON.stringify(readyBegin));
+  const readyWithoutSaleOrder = await order(readyPaid);
+  assert.equal(readyWithoutSaleOrder.fulfillment_status,'ready');
+  assert.equal(readyWithoutSaleOrder.stock_reservation_status,'reserved');
+  assert.equal(readyWithoutSaleOrder.stock_reservation_phase,'fulfillment');
+  assert.ok(Date.parse(readyWithoutSaleOrder.fulfillment_hold_expires_at)>Date.now());
+  const readyWithoutSaleEffects = await counts(readyPaid);
+  const readyNoSaleCounts = await json("select jsonb_build_object("+
+    "'sales',(select count(*) from public.pos_sales where license_id="+q(tenant)+" and ecommerce_order_id="+q(readyPaid.id)+"),"+
+    "'payments',(select count(*) from public.pos_sale_payments where license_id="+q(tenant)+" and sale_id="+q(readyPaid.draft)+"),"+
+    "'operations',(select count(*) from public.pos_financial_operations where license_id="+q(tenant)+" and idempotency_key="+q(readyPaid.key)+"))::text");
+  assert.deepEqual(readyNoSaleCounts,{sales:0,payments:0,operations:0});
+  assert.equal(await sql('select private.pos_ecom_existing_sale_proof_v1(o) is null from public.ecommerce_orders o where id='+q(readyPaid.id)),'t');
+  assertRejected(await complete(readyPaid));
+  assertRejected(await complete(readyPaid,B));
+  assertRejected(await complete(readyPaid,foreign));
+  assert.deepEqual(await order(readyPaid),readyWithoutSaleOrder);
+  assert.deepEqual(await counts(readyPaid),readyWithoutSaleEffects);
+
+  // A second live order is used as a foreign-order proof target. It has the
+  // same synthetic license and preparation flow but no matching sale identity.
+  const readyOtherOrder = await setup(fixture(26,'ready-other-order'),'reserved');
+  const readyBeforeSale = await counts(readyPaid);
+  await sql("insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at) values ("+
+    q(tenant)+",pg_current_xact_id(),2,now())");
+  const readyOperation = financial(readyPaid);
+  const readyReceipt = await json('select ('+readyOperation.execute+"->'payload')::text");
+  assert.equal(readyReceipt.success,true,JSON.stringify(readyReceipt));
+  await sql('delete from private.pos_fin01_qa_pilots_v2 where license_id='+q(tenant));
+  const readyAfterSale = await counts(readyPaid);
+  for(const field of ['sales','payments','cash','inventory','fin01']) assert.equal(readyAfterSale[field],readyBeforeSale[field]+1,field);
+  assert.equal(readyAfterSale.stock.stock,readyBeforeSale.stock.stock-1);
+  assert.equal(readyAfterSale.batch.stock,readyBeforeSale.batch.stock-1);
+  assert.equal(readyAfterSale.stock.committed,readyBeforeSale.stock.committed);
+  assert.equal(readyAfterSale.batch.committed,readyBeforeSale.batch.committed);
+
+  const readyProofChecks = await json(`with auth_context as (
+      select private.ecommerce_pos_draft_authorize_v1(
+        'lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session',
+        'ecommerce_complete_pos_conversion') as auth
+    ), order_context as (
+      select o,auth_context.auth as auth from public.ecommerce_orders o cross join auth_context
+       where o.id=${q(readyPaid.id)}
+    )
+    select jsonb_build_object(
+      'readyProof',private.pos_ecom_review_cloud_proof_v1(o,${q(readyOperation.key)},${readyOperation.digest}) is not null,
+      'readyCompletionGate',private.pos_ecom_legacy_sale_completion_allowed_v1(
+        o,auth,(o).pos_claim_token,(o).pos_draft_id,(o).pos_conversion_attempt_id,
+        (o).pos_conversion_sale_id,(o).pos_conversion_key),
+      'otherOrderRejected',(select private.pos_ecom_review_cloud_proof_v1(
+        other,${q(readyOperation.key)},${readyOperation.digest}) is null
+        from public.ecommerce_orders other where other.id=${q(readyOtherOrder.id)}),
+      'otherActorRejected',not private.pos_ecom_legacy_sale_completion_allowed_v1(
+        o,auth||jsonb_build_object('actor_key','admin:00000000-0000-0000-0000-000000000099'),
+        (o).pos_claim_token,(o).pos_draft_id,(o).pos_conversion_attempt_id,
+        (o).pos_conversion_sale_id,(o).pos_conversion_key),
+      'otherDeviceRejected',not private.pos_ecom_legacy_sale_completion_allowed_v1(
+        o,auth||jsonb_build_object('device_id',${q(uid(81))}),
+        (o).pos_claim_token,(o).pos_draft_id,(o).pos_conversion_attempt_id,
+        (o).pos_conversion_sale_id,(o).pos_conversion_key),
+      'otherLicenseRejected',not private.pos_ecom_legacy_sale_completion_allowed_v1(
+        o,auth||jsonb_build_object('license_id',${q(foreignTenant)}),
+        (o).pos_claim_token,(o).pos_draft_id,(o).pos_conversion_attempt_id,
+        (o).pos_conversion_sale_id,(o).pos_conversion_key),
+      'wrongKeyRejected',private.pos_ecom_review_cloud_proof_v1(o,${q(readyOperation.key+':wrong')},${readyOperation.digest}) is null,
+      'wrongHashRejected',private.pos_ecom_review_cloud_proof_v1(o,${q(readyOperation.key)},'wrong-fin01-hash') is null,
+      'terminalCompletedRejected',private.pos_ecom_review_cloud_proof_v1(
+        jsonb_populate_record(o,to_jsonb(o)||jsonb_build_object('fulfillment_status','completed')),
+        ${q(readyOperation.key)},${readyOperation.digest}) is null,
+      'terminalCancelledRejected',private.pos_ecom_review_cloud_proof_v1(
+        jsonb_populate_record(o,to_jsonb(o)||jsonb_build_object('fulfillment_status','cancelled')),
+        ${q(readyOperation.key)},${readyOperation.digest}) is null,
+      'nullFulfillmentRejected',private.pos_ecom_review_cloud_proof_v1(
+        jsonb_populate_record(o,to_jsonb(o)||jsonb_build_object('fulfillment_status',null)),
+        ${q(readyOperation.key)},${readyOperation.digest}) is null
+    )::text from order_context`);
+  assert.deepEqual(readyProofChecks,{
+    readyProof:true,readyCompletionGate:true,otherOrderRejected:true,
+    otherActorRejected:true,otherDeviceRejected:true,otherLicenseRejected:true,
+    wrongKeyRejected:true,wrongHashRejected:true,terminalCompletedRejected:true,
+    terminalCancelledRejected:true,nullFulfillmentRejected:true
+  });
+  const missingPaymentProof = await sql(`begin;
+    delete from public.pos_sale_payments where license_id=${q(tenant)} and sale_id=${q(readyPaid.draft)};
+    select private.pos_ecom_review_cloud_proof_v1(o,${q(readyOperation.key)},${readyOperation.digest}) is null
+      from public.ecommerce_orders o where o.id=${q(readyPaid.id)};
+    rollback;`);
+  assert.equal(missingPaymentProof,'t','A completed operation without its complete sale payment rows must not prove conversion');
+  assertRejected(await complete(readyPaid,B));
+  assertRejected(await complete(readyPaid,foreign));
+  assert.deepEqual(await counts(readyPaid),readyAfterSale);
+
+  const completedReady = await complete(readyPaid);
+  assert.equal(completedReady.success,true,JSON.stringify(completedReady));
+  assert.equal(completedReady.changed,true,JSON.stringify(completedReady));
+  assert.equal(completedReady.convertedSaleId,readyPaid.draft);
+  const readyAfterCompletion = await counts(readyPaid);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) {
+    assert.deepEqual(readyAfterCompletion[field],readyAfterSale[field],field+' must not change during ready conversion');
+  }
+  assert.equal(readyAfterCompletion.stock.stock,readyAfterSale.stock.stock);
+  assert.equal(readyAfterCompletion.batch.stock,readyAfterSale.batch.stock);
+  assert.equal(readyAfterCompletion.stock.committed,readyAfterSale.stock.committed-1);
+  assert.equal(readyAfterCompletion.batch.committed,readyAfterSale.batch.committed-1);
+  assert.ok(readyAfterCompletion.reservations.length>0);
+  assert.ok(readyAfterCompletion.reservations.every(reservation=>reservation.status==='consumed'));
+  assert.equal((await order(readyPaid)).fulfillment_status,'ready');
+  assert.deepEqual(await events(readyPaid),{conversion:1,productConsumed:1,batchConsumed:1});
+  const readyReplay = await complete(readyPaid);
+  assert.equal(readyReplay.success,true,JSON.stringify(readyReplay));
+  assert.equal(readyReplay.changed,false,JSON.stringify(readyReplay));
+  assert.equal(readyReplay.idempotent,true,JSON.stringify(readyReplay));
+  assert.deepEqual(await counts(readyPaid),readyAfterCompletion);
+  record('ready-live-reservation-positive-completion',{status:'PASS',
+    noSaleOrPaymentRejected:true,exactFin01ProofRequired:true,identityKeyHashAndTerminalFences:readyProofChecks,
+    reservationConsumedOnce:true,physicalStockPreserved:true,committedStockReleasedOnce:true,
+    idempotentReplay:true,originalFulfillmentPreserved:true});
+
+  // Expired ready holds may only be reconciled from the existing completed
+  // sale. Reconciliation preserves the expired reservation and every FIN01,
+  // payment, cash and physical-inventory effect.
+  // This helper also snapshots tenant-wide ledgers, so take the comparison
+  // after the intervening fixtures have finished creating their own sales.
+  const expiredReadyBeforeReconcile = await counts(expiredReady);
+  reviewRejected(await complete(expiredReady));
+  assert.deepEqual(await counts(expiredReady),expiredReadyBeforeReconcile);
+  const expiredReadyResolution = await reconcile(expiredReady,B);
+  assert.equal(expiredReadyResolution.success,true,JSON.stringify(expiredReadyResolution));
+  assert.equal(expiredReadyResolution.changed,true,JSON.stringify(expiredReadyResolution));
+  assert.equal(expiredReadyResolution.inventoryDisposition,'sale_effects_applied_reservation_expired');
+  const expiredReadyAfterReconcile = await counts(expiredReady);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) {
+    assert.deepEqual(expiredReadyAfterReconcile[field],expiredReadyBeforeReconcile[field],field+' must not change during expired reconciliation');
+  }
+  assert.equal(expiredReadyAfterReconcile.stock.stock,expiredReadyAfterSale.stock.stock);
+  assert.equal(expiredReadyAfterReconcile.batch.stock,expiredReadyAfterSale.batch.stock);
+  assert.deepEqual(expiredReadyAfterReconcile.reservations,expiredReadyBeforeReconcile.reservations);
+  assert.equal((await order(expiredReady)).stock_reservation_status,'expired');
+  const expiredReadyReplay = await reconcile(expiredReady,B);
+  assert.equal(expiredReadyReplay.success,true,JSON.stringify(expiredReadyReplay));
+  assert.equal(expiredReadyReplay.idempotent,true,JSON.stringify(expiredReadyReplay));
+  assert.equal((await reconcile(expiredReady,foreign)).success,false);
+  assert.deepEqual(await counts(expiredReady),expiredReadyAfterReconcile);
+  assert.equal(await sql("select count(*) from public.ecommerce_order_events where order_id="+q(expiredReady.id)+" and event_type='order_converted_to_pos_sale'"),'1');
+  assert.deepEqual(await events(expiredReady),{conversion:1,productConsumed:0,batchConsumed:0});
+  record('ready-expired-hold-authorized-reconciliation',{status:'PASS',
+    reservationExpiredBeforeReconcile:true,normalCompletionRejected:true,adminCrossDeviceReconcile:true,
+    expiredReservationPreserved:true,holdNotExtendedOrRecreated:true,physicalStockPreserved:true,
+    oneSaleAndOneFinancialEffectSet:true,idempotentReplay:true,unauthorizedLicenseRejected:true,
+    initialSaleCounts:expiredReadyBeforeSale,postSaleCounts:expiredReadyAfterSale});
+
   const legacySnapshot = await financialSnapshot(legacyPaid,A);
   assert.equal(legacySnapshot.financialState,'sale_confirmed_pending_reconciliation');
   assert.equal(legacySnapshot.claimState,'expired');
@@ -816,6 +1166,7 @@ try {
     before.folios.find(x=>x.sequence_name==='sale').current_value+1);
   assert.deepEqual(await events(dispatchWins),{conversion:0,productConsumed:0,batchConsumed:0});
   const unresolvedOrder = await order(dispatchWins);
+  assert.equal(unresolvedOrder.fulfillment_status,'preparing');
   assert.equal(unresolvedOrder.pos_financial_review_generation, null,
     'A newly created review generation must not wrap an already completed legacy sale');
   assert.equal(unresolvedOrder.pos_conversion_status, 'reserved');
@@ -869,7 +1220,8 @@ try {
   assert.deepEqual(await counts(dispatchWins),afterCompletion);
   assert.deepEqual(await events(dispatchWins),{conversion:1,productConsumed:1,batchConsumed:1});
   record('REC-08-dispatch-wins-protection-is-denied',{status:'PASS',actualConcurrentConnections:true,
-    newReviewGenerationDenied:true,originalDeviceCompletion:true,successorDeviceDenied:true,
+    preparingLiveReservationPositiveCompletion:true,newReviewGenerationDenied:true,
+    originalDeviceCompletion:true,successorDeviceDenied:true,
     originalSaleAndFolioPreserved:true,idempotentCompletionAndReceiptReplay:true,zeroAdditionalFinancialOrInventoryEffects:true});
   record('SQL-08',{status:'PASS',scope:'pre-reconciliation receipt and FIN01 replay',originalReceiptPreserved:true,noNewEffects:true});
 
