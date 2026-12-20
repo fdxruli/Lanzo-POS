@@ -20,7 +20,8 @@ const mocks = vi.hoisted(() => ({
   actorHandle: null,
   actorState: null,
   getReceipt: vi.fn(),
-  intentKeyLookup: vi.fn()
+  intentKeyLookup: vi.fn(),
+  refreshOwnership: vi.fn()
 }));
 
 vi.mock('../../../hooks/pos/useActiveOrders', () => ({
@@ -81,6 +82,10 @@ vi.mock('../../auth/actorRuntimeController', () => ({
     getState: () => mocks.actorState,
     capture: vi.fn(() => mocks.actorHandle)
   }
+}));
+
+vi.mock('../../auth/actorOperationalHandoff', () => ({
+  refreshPersistedActorCheckoutOwnership: (...args) => mocks.refreshOwnership(...args)
 }));
 
 vi.mock('../../sync/posSyncClient', () => ({
@@ -174,8 +179,9 @@ const configureState = (order) => {
     updateOrder: mocks.updateOrder,
     updateEcommerceCheckoutState: (orderId, patch) => {
       const current = mocks.state.activeOrders.get(orderId);
-      mocks.state.activeOrders.set(orderId, { ...current, ...patch });
-      return true;
+      const updated = { ...current, ...patch };
+      mocks.state.activeOrders.set(orderId, updated);
+      return updated;
     },
     unlockOrder: mocks.unlockOrder,
     removeEcommerceDraftLocal: mocks.removeEcommerceDraftLocal
@@ -188,9 +194,109 @@ const configureState = (order) => {
   mocks.updateSale.mockResolvedValue(1);
 };
 
+const configureCompletedCloudRecovery = ({ rowOverrides = {}, extraIntents = [] } = {}) => {
+  const generation = 'cloud-generation-1';
+  const financialKey = `ecommerce:order-1:${generation}`;
+  const order = createOrder({
+    ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.ERROR,
+    ecommerceCloudAuthorityGeneration: generation,
+    ecommerceCloudAuthorityState: 'cloud_active',
+    ecommerceCloudAuthorityDeviceRef: 'server-device',
+    ecommerceCloudLocalDeviceRef: 'device-a',
+    ecommerceCloudTenantOpaqueId: 'tenant-a',
+    ecommerceCloudTenantDatabaseName: 'lanzo-tenant-a',
+    ecommerceConversionAttemptId: 'cloud-attempt-1',
+    ecommercePaymentConfirmedAt: '2026-12-10T12:00:00.000Z',
+    ecommerceCheckoutSnapshot: {
+      ecommerceOrderId: 'order-1',
+      ecommerceConversionKey: getEcommerceConversionKey('order-1')
+    },
+    ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1',
+    checkoutActorKey: 'admin:device',
+    checkoutDeviceRef: 'device-a',
+    checkoutTenantOpaqueId: 'tenant-a',
+    checkoutTenantDatabaseName: 'lanzo-tenant-a'
+  });
+  configureState(order);
+  const intent = {
+    id: 'intent-cloud-1',
+    operationType: 'sale.cashier_inventory',
+    idempotencyKey: financialKey,
+    requestHash: 'sha256:cloud-request',
+    requestPayload: { sale: {
+      id: order.id,
+      local_sale_id: order.id,
+      sales_channel: 'ecommerce',
+      ecommerce_order_id: order.ecommerceOrderId,
+      metadata: {
+        ecommerceConversionKey: getEcommerceConversionKey(order.ecommerceOrderId),
+        cloudInventoryEffects: true
+      }
+    } },
+    responsePayload: { success: true, sale: { id: order.id } },
+    originActorKey: 'admin:device',
+    originDeviceRef: 'device-a',
+    originTenantOpaqueId: 'tenant-a',
+    originTenantDatabaseName: 'lanzo-tenant-a',
+    status: 'COMPLETED',
+    projectionStatus: 'APPLIED',
+    dispatchAttemptCount: 1
+  };
+  let durable = {
+    id: order.id,
+    origin: 'ecommerce',
+    status: 'closed',
+    sourceMode: 'cloud_committed',
+    isLockedForCheckout: false,
+    fulfillmentStatus: 'cancelled',
+    ecommerceOrderId: order.ecommerceOrderId,
+    ecommerceLicenseIdentity: order.ecommerceLicenseIdentity,
+    ecommerceClaimToken: order.ecommerceClaimToken,
+    ecommerceCloudAuthorityGeneration: generation,
+    ecommerceCloudAuthorityState: 'cloud_active',
+    ecommerceCloudAuthorityDeviceRef: 'server-device',
+    ecommerceCloudLocalDeviceRef: 'device-a',
+    ecommerceCloudTenantOpaqueId: 'tenant-a',
+    ecommerceCloudTenantDatabaseName: 'lanzo-tenant-a',
+    ecommerceCloudBoundRequestHash: intent.requestHash,
+    ecommerceConversionAttemptId: order.ecommerceConversionAttemptId,
+    ecommerceConversionActorIdentity: order.ecommerceConversionActorIdentity,
+    checkoutAttemptId: order.checkoutAttemptId,
+    checkoutActorKey: 'admin:device',
+    checkoutDeviceRef: 'device-a',
+    checkoutTenantOpaqueId: 'tenant-a',
+    checkoutTenantDatabaseName: 'lanzo-tenant-a',
+    checkoutFinancialIntentId: intent.id,
+    checkoutFinancialIdempotencyKey: intent.idempotencyKey,
+    cashSessionId: 'session-original',
+    inventoryEffectStatus: 'applied',
+    ...rowOverrides
+  };
+  mocks.financialIntent = intent;
+  mocks.financialIntents = [intent, ...extraIntents];
+  mocks.getFinancialIntent.mockResolvedValue(intent);
+  mocks.inspectReceipt.mockResolvedValue({ receipt: { status: 'COMPLETED' } });
+  mocks.recoverFinancialIntent.mockResolvedValue({ outcome: 'receipt_confirmed' });
+  mocks.getSale.mockImplementation(async id => id === order.id ? durable : undefined);
+  mocks.updateSale.mockImplementation(async (id, patch) => {
+    if (id !== order.id) return 0;
+    durable = { ...durable, ...patch };
+    return 1;
+  });
+  mocks.removeEcommerceDraftLocal.mockImplementation(id => {
+    mocks.state.activeOrders.delete(id);
+    return { success: true };
+  });
+  return { order, intent, getDurable: () => durable };
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   configureState(createOrder());
+  mocks.removeEcommerceDraftLocal.mockImplementation(id => {
+    mocks.state.activeOrders.delete(id);
+    return { success: true };
+  });
   mocks.getSale.mockResolvedValue(undefined);
   mocks.actorHandle = {
     actorKey: 'admin:device',
@@ -202,6 +308,7 @@ beforeEach(() => {
   mocks.firstSale.mockResolvedValue(null);
   mocks.verifyCommittedSale.mockResolvedValue({ success: true, exists: false });
   mocks.getReceipt.mockReset();
+  mocks.refreshOwnership.mockResolvedValue([]);
   mocks.financialIntent = null;
   mocks.financialIntents = [];
   mocks.getFinancialIntent.mockImplementation(async () => mocks.financialIntent);
@@ -848,6 +955,11 @@ describe('recoverEcommercePosConversion', () => {
       ecommerceCloudTenantOpaqueId: 'tenant-a',
       ecommerceCloudTenantDatabaseName: 'lanzo-tenant-a',
       ecommerceCloudBoundRequestHash: null,
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1',
+      checkoutActorKey: 'admin:device',
+      checkoutDeviceRef: 'device-a',
+      checkoutTenantOpaqueId: 'tenant-a',
+      checkoutTenantDatabaseName: 'lanzo-tenant-a',
       ecommerceConversionAttemptId: 'cloud-attempt-1',
       ecommercePaymentConfirmedAt: '2026-12-10T12:00:00.000Z',
       checkoutFinancialIntentId: 'intent-cloud-1',
@@ -878,6 +990,7 @@ describe('recoverEcommercePosConversion', () => {
       status: 'PREPARED',
       dispatchAttemptCount: 0
     };
+    mocks.financialIntents = [mocks.financialIntent];
 
     const automatic = await recoverEcommercePosConversion({ orderId: order.id });
     expect(automatic).toMatchObject({ success: true, needsExplicitRecovery: true, receiptStatus: 'NOT_FOUND' });
@@ -885,8 +998,18 @@ describe('recoverEcommercePosConversion', () => {
     expect(mocks.recoverFinancialIntent).not.toHaveBeenCalled();
 
     mocks.getSale.mockResolvedValue({
-      id: order.id, status: 'closed', sourceMode: 'cloud_committed',
-      ecommerceCloudAuthorityGeneration: generation, ecommerceConversionAttemptId: order.ecommerceConversionAttemptId,
+      id: order.id, origin: 'ecommerce', status: 'closed', sourceMode: 'cloud_committed',
+      ecommerceOrderId: order.ecommerceOrderId, ecommerceLicenseIdentity: order.ecommerceLicenseIdentity,
+      ecommerceClaimToken: order.ecommerceClaimToken,
+      ecommerceCloudAuthorityGeneration: generation, ecommerceCloudAuthorityState: 'cloud_active',
+      ecommerceCloudAuthorityDeviceRef: 'server-device', ecommerceCloudLocalDeviceRef: 'device-a',
+      ecommerceCloudTenantOpaqueId: 'tenant-a', ecommerceCloudTenantDatabaseName: 'lanzo-tenant-a',
+      ecommerceCloudBoundRequestHash: 'sha256:cloud-request',
+      ecommerceConversionActorIdentity: order.ecommerceConversionActorIdentity,
+      ecommerceConversionAttemptId: order.ecommerceConversionAttemptId,
+      checkoutAttemptId: order.checkoutAttemptId, checkoutActorKey: 'admin:device',
+      checkoutDeviceRef: 'device-a', checkoutTenantOpaqueId: 'tenant-a',
+      checkoutTenantDatabaseName: 'lanzo-tenant-a',
       checkoutFinancialIntentId: 'intent-cloud-1', checkoutFinancialIdempotencyKey: key
     });
     mocks.recoverFinancialIntent.mockImplementation(async () => {
@@ -913,6 +1036,81 @@ describe('recoverEcommercePosConversion', () => {
       p_request_hash: 'sha256:cloud-request'
     }));
     expect(mocks.updateSale).toHaveBeenCalled();
+  });
+
+  it('recognizes an already confirmed Cloud sale, projects only its local state, and clears its settled PWA checkout ownership', async () => {
+    const { order, getDurable } = configureCompletedCloudRecovery();
+
+    const result = await recoverEcommercePosConversion({ orderId: order.id });
+
+    expect(result).toMatchObject({ success: true, recoveredStatus: 'completed', saleId: order.id });
+    expect(mocks.recoverFinancialIntent).toHaveBeenCalledOnce();
+    expect(mocks.bindPreparedCloudIntent).not.toHaveBeenCalled();
+    expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_resolve_pos_cloud_sale_v1', expect.objectContaining({
+      p_order_id: order.ecommerceOrderId,
+      p_generation: order.ecommerceCloudAuthorityGeneration,
+      p_financial_key: 'ecommerce:order-1:cloud-generation-1',
+      p_request_hash: 'sha256:cloud-request'
+    }));
+    expect(mocks.updateSale).toHaveBeenCalledWith(order.id, expect.objectContaining({
+      ecommerceCloudAuthorityState: 'cloud_sale_confirmed',
+      ecommerceConversionStatus: 'completed',
+      ecommerceConvertedSaleId: order.id,
+      isLockedForCheckout: false
+    }));
+    expect(getDurable()).toMatchObject({
+      status: 'closed', sourceMode: 'cloud_committed', fulfillmentStatus: 'cancelled',
+      cashSessionId: 'session-original', inventoryEffectStatus: 'applied'
+    });
+    expect(mocks.refreshOwnership).toHaveBeenCalledExactlyOnceWith({ tenant: mocks.actorHandle.tenant });
+    expect(mocks.state.activeOrders.has(order.id)).toBe(false);
+    expect(mocks.refreshOwnership.mock.invocationCallOrder[0])
+      .toBeGreaterThan(mocks.removeEcommerceDraftLocal.mock.invocationCallOrder[0]);
+  });
+
+  it.each([
+    ['license', { ecommerceLicenseIdentity: 'other-license' }],
+    ['order', { ecommerceOrderId: 'other-order' }],
+    ['sale', { id: 'other-sale' }],
+    ['actor', { ecommerceConversionActorIdentity: 'admin:other' }],
+    ['device', { ecommerceCloudLocalDeviceRef: 'device-b' }],
+    ['financial intent', { checkoutFinancialIntentId: 'intent-other' }],
+    ['financial key', { checkoutFinancialIdempotencyKey: 'ecommerce:other' }],
+    ['request hash', { ecommerceCloudBoundRequestHash: 'sha256:other' }]
+  ])('preserves the local protection when the confirmed projection has a mismatched %s', async (_label, rowOverrides) => {
+    const { order } = configureCompletedCloudRecovery({ rowOverrides });
+
+    const result = await recoverEcommercePosConversion({ orderId: order.id });
+
+    expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_CLOUD_FINALIZATION_PENDING' });
+    expect(mocks.refreshOwnership).not.toHaveBeenCalled();
+    expect(mocks.removeEcommerceDraftLocal).not.toHaveBeenCalled();
+    expect(mocks.state.activeOrders.get(order.id)).toMatchObject({
+      ecommerceCloudAuthorityGeneration: order.ecommerceCloudAuthorityGeneration,
+      ecommerceConversionAttemptId: order.ecommerceConversionAttemptId,
+      isLockedForCheckout: true
+    });
+  });
+
+  it('keeps a completed Cloud sale protected when a distinct financial intent is still pending for its local sale', async () => {
+    const orderId = 'ecom-order-1';
+    const { order } = configureCompletedCloudRecovery({ extraIntents: [{
+      id: 'intent-distinct-pending',
+      operationType: 'sale.cashier_inventory',
+      idempotencyKey: 'ecommerce:order-1:other-generation',
+      requestHash: 'sha256:distinct-request',
+      requestPayload: { sale: { local_sale_id: orderId } },
+      status: 'PENDING_RECEIPT',
+      dispatchAttemptCount: 1
+    }] });
+
+    const result = await recoverEcommercePosConversion({ orderId: order.id });
+
+    expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_FINANCIAL_INTENT_IDENTITY_MISMATCH' });
+    expect(mocks.inspectReceipt).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('ecommerce_resolve_pos_cloud_sale_v1', expect.anything());
+    expect(mocks.refreshOwnership).not.toHaveBeenCalled();
+    expect(mocks.removeEcommerceDraftLocal).not.toHaveBeenCalled();
   });
 });
 
