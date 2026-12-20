@@ -384,7 +384,18 @@ const boot = async () => {
     { key: 'admin_session_token', value: adminSessionToken },
     { key: 'admin_session_id', value: adminSessionToken }
   ]);
-  await db.table(STORES.MENU).bulkPut(products.map(([id, name]) => makeProduct(id, name)));
+  const menu = db.table(STORES.MENU);
+  const seed = products.map(([id, name]) => makeProduct(id, name));
+  if (import.meta.env.VITE_QA_ECOMMERCE_FREE_LOCAL === 'true') {
+    // Reload must exercise recovery of the real IndexedDB data, not refill it.
+    await db.transaction('rw', menu, async () => {
+      const existing = await menu.bulkGet(seed.map(product => product.id));
+      const missing = seed.filter((_, index) => !existing[index]);
+      if (missing.length) await menu.bulkAdd(missing);
+    });
+  } else {
+    await menu.bulkPut(seed);
+  }
   bootStage = 'restore_admin_actor_runtime';
   const grantedActor = await authenticateFixtureAdmin();
   if (grantedActor?.status !== 'granted') throw new Error('Synthetic Admin authentication did not grant ActorRuntime.');
