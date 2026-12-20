@@ -33,7 +33,7 @@ vi.mock('../../../hooks/pos/useActiveOrders', () => ({
 vi.mock('../../../store/useAppStore', () => ({
   useAppStore: {
     getState: () => ({
-      licenseDetails: { license_key: 'LIC-1' },
+      licenseDetails: { license_key: 'LIC-1', device_id: 'server-device-a' },
       currentDeviceRole: 'admin',
       currentStaffUser: null
     })
@@ -98,7 +98,8 @@ vi.mock('../../sync/posSyncClient', () => ({
 }));
 
 vi.mock('../ecommercePosDraftServiceBase', () => ({
-  getEcommercePosContextIdentity: () => 'license-a'
+  getEcommercePosContextIdentity: () => 'license-a',
+  getEcommercePosDeviceIdentity: (licenseDetails) => licenseDetails?.device_id || null
 }));
 
 vi.mock('../../financial/financialIntentLedger', () => ({
@@ -421,6 +422,8 @@ describe('protectEcommercePosFinancialReview', () => {
         generation: 'review-generation-1',
         state: 'review_protected',
         financialMode: 'unknown',
+        protectedByActorKey: 'admin:device',
+        protectedByDeviceRef: 'server-device-a',
         dispatchAuthorized: false,
         terminalResolutionAuthorized: false
       },
@@ -442,6 +445,29 @@ describe('protectEcommercePosFinancialReview', () => {
       p_order_id: order.ecommerceOrderId,
       p_claim_token: null
     }));
+  });
+
+  it.each([
+    ['actor', { protectedByActorKey: 'admin:other', protectedByDeviceRef: 'server-device-a' }],
+    ['device', { protectedByActorKey: 'admin:device', protectedByDeviceRef: 'server-device-other' }]
+  ])('rejects a protected review response bound to another %s', async (_identity, identity) => {
+    const order = createOrder({ ecommerceClaimToken: null });
+    mocks.rpc.mockResolvedValueOnce({
+      data: {
+        success: true,
+        orderId: order.ecommerceOrderId,
+        generation: 'review-generation-foreign',
+        state: 'review_protected',
+        financialMode: 'unknown',
+        ...identity,
+        dispatchAuthorized: false,
+        terminalResolutionAuthorized: false
+      },
+      error: null
+    });
+
+    await expect(protectEcommercePosFinancialReview({ order, claimTokenOverride: null }))
+      .resolves.toMatchObject({ success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' });
   });
 });
 

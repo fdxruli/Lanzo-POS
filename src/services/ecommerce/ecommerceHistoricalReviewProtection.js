@@ -19,7 +19,11 @@ import {
   protectEcommercePosFinancialReview
 } from './ecommercePosConversionServiceBase';
 import { getEcommerceOrder } from './ecommerceOrderServiceBase';
-import { getEcommercePosContextIdentity, getEcommercePosDraftId } from './ecommercePosDraftServiceBase';
+import {
+  getEcommercePosContextIdentity,
+  getEcommercePosDeviceIdentity,
+  getEcommercePosDraftId
+} from './ecommercePosDraftServiceBase';
 
 const REVIEW_GATE_MESSAGE = 'El resultado financiero anterior sigue incierto. El pedido permanece protegido y no se iniciará otro cobro.';
 
@@ -419,6 +423,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
       orderId,
       generation: protectedState.generation,
       licenseIdentity,
+      serverDeviceId: protectedState.protectedByDeviceRef,
       actorHandle
     });
     if (!checkoutOwnershipDetached) {
@@ -494,9 +499,12 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
     actorHandle = actorRuntimeController.capture('pos');
     let initial = useActiveOrders.getState().activeOrders.get(orderId);
     const licenseIdentity = getEcommercePosContextIdentity();
+    const serverDeviceId = getEcommercePosDeviceIdentity(useAppStore.getState().licenseDetails);
     const ecommerceOrderId = financialReview?.orderId || remoteOrder?.id || initial?.ecommerceOrderId;
     if (!ecommerceOrderId || !licenseIdentity
-      || !financialReview || financialReview.orderId !== ecommerceOrderId
+      || !financialReview || !serverDeviceId
+      || financialReview.protectedByDeviceRef !== serverDeviceId
+      || financialReview.orderId !== ecommerceOrderId
       || financialReview.ecommerceOrderId !== ecommerceOrderId
       || !financialReview.generation || financialReview.state !== 'review_protected'
       || financialReview.financialMode !== 'unknown'
@@ -669,6 +677,7 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
       orderId,
       generation: financialReview.generation,
       licenseIdentity,
+      serverDeviceId,
       actorHandle
     });
     if (!checkoutOwnershipDetached) {

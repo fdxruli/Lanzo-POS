@@ -196,12 +196,13 @@ describe('actor operational handoff barrier', () => {
         ecommerceOrderId: 'order-2', licenseIdentity: 'ecom-context-a',
         generation: 'review-generation-b', state: 'review_protected', financialMode: 'unknown',
         terminalResolution: null, protectedAt: '2026-12-10T10:00:00.000Z',
-        protectedByActorKey: 'admin:admin-a', protectedByDeviceRef: 'device-a'
+        protectedByActorKey: 'admin:admin-a', protectedByDeviceRef: 'server-device-a'
       }
     });
 
     const detached = await detachProtectedEcommerceReviewCheckoutOwnership({
-      orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-context-a', actorHandle: createHandle()
+      orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-context-a',
+      serverDeviceId: 'server-device-a', actorHandle: createHandle()
     });
 
     expect(detached).toBe(true);
@@ -267,21 +268,27 @@ describe('actor operational handoff barrier', () => {
         ecommerceOrderId: 'order-2', licenseIdentity: 'ecom-context-a',
         generation: 'review-generation-b', state: 'review_protected', financialMode: 'unknown',
         terminalResolution: null, protectedAt: '2026-12-10T10:00:00.000Z',
-        protectedByActorKey: 'admin:admin-a', protectedByDeviceRef: 'device-a'
+        protectedByActorKey: 'admin:admin-a', protectedByDeviceRef: 'server-device-a'
       }
     });
 
     await expect(detachProtectedEcommerceReviewCheckoutOwnership({
       orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-context-a',
+      serverDeviceId: 'server-device-a',
       actorHandle: createHandle({ actorKey: 'admin:other' })
     })).resolves.toBe(false);
     await expect(detachProtectedEcommerceReviewCheckoutOwnership({
       orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-context-a',
-      actorHandle: createHandle({ deviceRef: 'device-b' })
+      serverDeviceId: 'server-device-b', actorHandle: createHandle({ deviceRef: 'device-b' })
     })).resolves.toBe(false);
     await expect(detachProtectedEcommerceReviewCheckoutOwnership({
       orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-other-license',
+      serverDeviceId: 'server-device-a',
       actorHandle: createHandle()
+    })).resolves.toBe(false);
+    await expect(detachProtectedEcommerceReviewCheckoutOwnership({
+      orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-context-a',
+      serverDeviceId: 'server-device-other', actorHandle: createHandle()
     })).resolves.toBe(false);
     expect(getActorCheckoutOwnerships()).toHaveLength(1);
   });

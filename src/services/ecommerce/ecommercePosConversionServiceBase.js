@@ -19,7 +19,7 @@ import {
   getFinancialIntentReceiptForRecovery
 } from '../financial/financialIntentLedger';
 import { FINANCIAL_RECEIPT_CLASSIFICATION, classifyFinancialReceipt } from '../financial/financialReceiptClassifier';
-import { getEcommercePosContextIdentity } from './ecommercePosDraftServiceBase';
+import { getEcommercePosContextIdentity, getEcommercePosDeviceIdentity } from './ecommercePosDraftServiceBase';
 import {
   getEcommerceActorIdentity,
   hashText,
@@ -275,6 +275,7 @@ export async function protectEcommercePosFinancialReview({
   try {
     const actorHandle = actorRuntimeController.capture('pos');
     actorHandle.assertCurrent('pos');
+    const authorizedDeviceId = getEcommercePosDeviceIdentity(licenseDetails);
     const authArgs = await buildAuthArgs(licenseDetails);
     actorHandle.assertCurrent('pos');
     const payload = await callConversionRpc('ecommerce_protect_pos_financial_review_v1', {
@@ -290,6 +291,9 @@ export async function protectEcommercePosFinancialReview({
       || !payload.generation
       || payload.state !== 'review_protected'
       || payload.financialMode !== 'unknown'
+      || !authorizedDeviceId
+      || payload.protectedByDeviceRef !== authorizedDeviceId
+      || payload.protectedByActorKey !== actorHandle.actorKey
       || payload.dispatchAuthorized !== false
       || payload.terminalResolutionAuthorized !== false) {
       return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };

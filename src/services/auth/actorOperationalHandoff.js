@@ -163,6 +163,7 @@ export const detachProtectedEcommerceReviewCheckoutOwnership = async ({
   generation,
   checkoutAttemptId = null,
   licenseIdentity = null,
+  serverDeviceId = null,
   actorHandle
 } = {}) => {
   if (!orderId || !generation || !actorHandle || typeof actorHandle.assertCurrent !== 'function'
@@ -176,7 +177,8 @@ export const detachProtectedEcommerceReviewCheckoutOwnership = async ({
     && sale.ecommerceLicenseIdentity === licenseIdentity
     && sale.ecommerceFinancialReview?.licenseIdentity === licenseIdentity
     && sale.ecommerceFinancialReview?.protectedByActorKey === actorHandle.actorKey
-    && sale.ecommerceFinancialReview?.protectedByDeviceRef === actorHandle.deviceRef;
+    && typeof serverDeviceId === 'string' && serverDeviceId.length > 0
+    && sale.ecommerceFinancialReview?.protectedByDeviceRef === serverDeviceId;
   const cloudReview = sale?.isLockedForCheckout === true
     && sale.ecommerceCloudAuthorityGeneration === generation
     && sale.checkoutAttemptId === checkoutAttemptId
