@@ -157,6 +157,26 @@ describe('actor operational handoff barrier', () => {
     expect(fixtures.state.sales[0].isLockedForCheckout).toBe(true);
   });
 
+  it('drops only the runtime ownership after the exact committed sale row is durably unlocked', async () => {
+    const row = {
+      id: 'ecom-order-committed', origin: 'ecommerce', ecommerceOrderId: 'order-committed',
+      status: 'closed', sourceMode: 'cloud_committed', isLockedForCheckout: true,
+      checkoutActorKey: 'admin:admin-a', checkoutActorGeneration: 5
+    };
+    fixtures.state.sales = [row];
+    await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
+    expect(getActorCheckoutOwnerships()).toHaveLength(1);
+
+    Object.assign(row, { isLockedForCheckout: false, ecommerceCloudAuthorityState: 'cloud_sale_confirmed' });
+    await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
+
+    expect(getActorCheckoutOwnerships()).toEqual([]);
+    expect(fixtures.state.sales).toEqual([expect.objectContaining({
+      id: 'ecom-order-committed', status: 'closed', sourceMode: 'cloud_committed',
+      isLockedForCheckout: false, ecommerceCloudAuthorityState: 'cloud_sale_confirmed'
+    })]);
+  });
+
   it('detaches only the runtime checkout owner after verifying the durable review marker', async () => {
     const row = {
       id: 'ecom-order-2', origin: 'ecommerce', ecommerceOrderId: 'order-2',
