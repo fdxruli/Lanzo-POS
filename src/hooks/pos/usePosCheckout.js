@@ -773,11 +773,10 @@ export function usePosCheckout({
 
         snapshot.lockReleaseInFlight = true;
         const releasePromise = (async () => {
+            let unlockResult = null;
+            let ownershipResult = 'owned';
             try {
-                let unlockResult = null;
-                let ownershipResult = 'owned';
-
-                await db.transaction('rw', db.table(STORES.SALES), async () => {
+                const unlock = async () => {
                     const persisted = await db.table(STORES.SALES).get(snapshot.orderId);
                     const memoryOrder = useActiveOrders.getState().activeOrders.get(snapshot.orderId) || null;
                     const persistedOwner = persisted?.checkoutAttemptId || null;
@@ -808,19 +807,29 @@ export function usePosCheckout({
                     }
                     snapshot.recoveryHandle?.assertCurrent('pos');
                     if (persisted?.checkoutFinancialIntentId && persisted.status === 'open') throw new Error('CHECKOUT_FINANCIAL_PENDING');
+                    if (snapshot.origin === 'ecommerce') snapshot.presentationHandle?.assertCurrent('pos');
                     unlockResult = await useActiveOrders.getState().unlockOrder(snapshot.orderId, { expectedAttemptId: snapshot.checkoutAttemptId });
                     if (unlockResult?.success === false) {
                         throw new Error(unlockResult?.reason || 'unlock_order_failed');
                     }
+                };
 
-                    const latestPersisted = await db.table(STORES.SALES).get(snapshot.orderId);
-                    if (latestPersisted) {
-                        await db.table(STORES.SALES).update(snapshot.orderId, {
-                            checkoutAttemptId: null,
-                            checkoutSaleTimestamp: null
-                        });
-                    }
-                });
+                if (snapshot.origin === 'ecommerce') {
+                    // The order store releases ecommerce checkout ownership in its
+                    // own transaction and checks the expected checkout attempt there.
+                    await unlock();
+                } else {
+                    const sales = db.table(STORES.SALES);
+                    await db.transaction('rw', sales, async () => {
+                        await unlock();
+                        if (ownershipResult === 'owned' && await sales.get(snapshot.orderId)) {
+                            await sales.update(snapshot.orderId, {
+                                checkoutAttemptId: null,
+                                checkoutSaleTimestamp: null
+                            });
+                        }
+                    });
+                }
 
                 if (ownershipResult !== 'owned') {
                     snapshot.lockReleased = true;
@@ -1476,7 +1485,7 @@ export function usePosCheckout({
             tableData: null,
             saleTimestamp: durable.checkoutSaleTimestamp || null,
             createdAt: resolveImmutableOrderCreatedAt({ durableOrder: durable }),
-            recoveryHandle: actorHandle,
+            recoveryHandle: order.ecommerceCloudAuthorityGeneration ? actorHandle : null,
             presentationHandle: actorHandle,
             presentationOwner: presentationOwnerFor(expectedOrderId, expectedCheckoutAttemptId, actorHandle),
             // Resume requires durable evidence that payment was never confirmed.
@@ -2611,8 +2620,7 @@ export function usePosCheckout({
     const getCheckoutModalOwner = () => {
         const snapshot = checkoutSnapshotRef.current;
         if (!snapshot || !['payment', 'quickCaja', 'prescription'].includes(modal.activeModal)
-            || snapshot.consumed || snapshot.invalidated || snapshot.localCommitUncertain
-            || snapshot.orderId !== useActiveOrders.getState().currentOrderId) return null;
+            || snapshot.consumed || snapshot.invalidated || snapshot.localCommitUncertain) return null;
         try {
             snapshot.presentationHandle.assertCurrent('pos');
         } catch {

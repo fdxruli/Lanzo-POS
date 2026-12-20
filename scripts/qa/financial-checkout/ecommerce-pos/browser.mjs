@@ -1552,7 +1552,11 @@ try {
   assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id='${orderIdFor('1')}'`]), 'reserved');
   await page.evaluate(() => globalThis.loyR3POS.switchOrder('ecom-ef000000-0000-4000-8000-000000000121'));
   await page.getByRole('button', { name: 'Cancelar' }).click();
-  await page.locator('#payment-modal').waitFor({ state: 'detached' });
+  await page.locator('#payment-modal').waitFor({ state: 'detached' }).catch(async error => {
+    const message = await page.locator('.payment-inline-message').allTextContents();
+    const active = await page.evaluate(() => globalThis.loyR3POS.getCurrentOrder());
+    throw new Error(`${error.message}\nCancel response: ${message.join(' ')}\nCheckout state: ${active?.ecommerceConversionStatus || 'unavailable'}`);
+  });
   const cancelled = await readUiEvidence();
   assert.equal(cancelled.activeOrder.isLockedForCheckout, false);
   assert.equal(cancelled.activeOrder.expectedTotal, 10);

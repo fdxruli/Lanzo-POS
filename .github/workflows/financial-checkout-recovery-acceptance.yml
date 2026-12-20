@@ -497,6 +497,7 @@ jobs:
           docker exec "$POSTGRES_SERVICE" createdb -U postgres loy_residual_reservation
           python3 scripts/supabase/loy-residual-reservation-pg.py --race docker exec -i "$POSTGRES_SERVICE" psql -U postgres -d loy_residual_reservation | tee "$RUNNER_TEMP/checkout-postgres/reservation-catalog-sync.log"
       - name: Exercise Free Local ecommerce checkout with closed cash
+        if: ${{ !cancelled() }}
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
           PGHOST: 127.0.0.1
