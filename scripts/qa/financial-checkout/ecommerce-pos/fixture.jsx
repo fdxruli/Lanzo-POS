@@ -83,9 +83,10 @@ const licenseDetails = {
   }
 };
 if (import.meta.env.VITE_QA_ECOMMERCE_FREE_LOCAL === 'true') {
-  licenseDetails.plan_code = 'free_local';
+  licenseDetails.plan_code = 'free_trial';
   licenseDetails.plan = 'free';
   licenseDetails.features.cloud_sales_credit = false;
+  licenseDetails.features.ecommerce_stock_reservation = false;
   for (const key of Object.keys(licenseDetails.features).filter(key => key.startsWith('cloud_'))) {
     licenseDetails.features[key] = false;
   }

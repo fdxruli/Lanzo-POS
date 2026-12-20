@@ -56,7 +56,8 @@ if (cloudAuthorityOnly || freeLocalCashOnly) {
     });
   }
 }
-execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1', '-f', fixtureSql], {
+execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1',
+  ...(freeLocalCashOnly ? ['-v', 'free_local_cash=true'] : []), '-f', fixtureSql], {
   encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
 });
 const storeInboxFunctionMigration = resolve(root,
@@ -736,6 +737,25 @@ try {
         [saleId, 'loy-r3-product-sale']);
       const remoteSaleId = () => psql(['-c', `select coalesce(converted_sale_id,'') from public.ecommerce_orders where id=${uuid(orderId)}`]);
 
+      const beforeExpiry = await readLocal();
+      const expiredId = orderIdFor('1');
+      const checkout = await clickPrepare(page, '121');
+      const expiry = psql(['-c', `update public.ecommerce_orders set pos_claim_expires_at=now()+interval '12 seconds'
+        where id=${uuid(expiredId)} and pos_conversion_status='idle' returning pos_claim_expires_at`]);
+      assert.ok(expiry);
+      await checkout.click();
+      await page.locator('#payment-modal').waitFor({ state: 'visible' });
+      await waitFor(() => psql(['-c', `select (pos_claim_expires_at <= now())::text
+        from public.ecommerce_orders where id=${uuid(expiredId)}`]) === 'true', 'original claim expires');
+      await page.reload();
+      await page.getByRole('button', { name: 'Cancelar intento vencido' }).click();
+      await page.getByRole('button', { name: 'Cancelar intento', exact: true }).click();
+      await waitFor(() => psql(['-c', `select pos_conversion_status || ':' || pos_draft_status
+        from public.ecommerce_orders where id=${uuid(expiredId)}`]) === 'idle:released',
+        'expired reservation cancelled and the draft released through the original attempt');
+      assert.deepEqual(await readLocal(), beforeExpiry);
+      evidence.steps.push({ name: 'Free Local expired original claim can be cancelled without financial effects', status: 'PASS' });
+
       await openPayment(page, '124');
       const before = await readLocal();
       const original = (await readUiEvidence()).activeOrder;
@@ -760,6 +780,7 @@ try {
       assert.equal(opened.cash[0].opening, 0);
       assert.deepEqual({ ...opened, cash: [] }, before);
       assert.equal(remoteSaleId(), '');
+      await page.getByLabel('Ofrecer comprobante como imagen al terminar').uncheck();
       await confirmExactCash(page);
       await waitFor(async () => (await readLocal()).sales.length === 1, 'one completed local sale');
       const sold = await readLocal();
@@ -771,20 +792,20 @@ try {
       assert.equal(sold.stock, before.stock - 1);
       assert.equal(sold.intents, 0);
       assert.equal(sold.cash.length, 1);
-      await waitFor(() => remoteSaleId() === saleId, 'one local sale linked in Store');
-      evidence.steps.push({ name: 'Free Local, reload during opening and resume the same order before charging once', status: 'PASS', before, opened, sold });
+      await waitFor(() => callsFor('ecommerce_complete_pos_conversion').some(call => call.response), 'local conversion RPC reply');
+      evidence.steps.push({ name: 'Free Local opens with zero after reload, returns to the same attempt and charges exactly once',
+        status: 'PASS', before, opened, sold });
+      const completion = callsFor('ecommerce_complete_pos_conversion').find(call => call.response);
+      if (completion.response.success !== true) {
+        await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
+        await waitFor(() => callsFor('ecommerce_complete_pos_conversion').filter(call => call.response).length === 2,
+          'reconciliation without charging again');
+        assert.deepEqual(await readLocal(), sold);
+        evidence.steps.push({ name: 'Free Local confirmation retry preserves the only sale and its effects', status: 'PASS' });
+      }
 
-      const expiredId = orderIdFor('1');
-      await openPayment(page, '121');
-      psql(['-c', `update public.ecommerce_orders set pos_claimed_at=now()-interval '2 minutes',
-        pos_claim_expires_at=now()-interval '1 minute' where id=${uuid(expiredId)}`]);
-      await page.reload();
-      await page.getByRole('button', { name: 'Cancelar intento vencido' }).click();
-      await page.getByRole('button', { name: 'Cancelar intento', exact: true }).click();
-      await waitFor(() => psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id=${uuid(expiredId)}`]) === 'idle',
-        'expired reservation cancelled through the original attempt');
-      assert.deepEqual(await readLocal(), sold);
-      evidence.steps.push({ name: 'Free Local expired original claim can be cancelled without financial effects', status: 'PASS' });
+      assert.equal(remoteSaleId(), saleId,
+        `Free Local Store must link the committed sale; completion returned ${completion.response.code || 'success'}`);
       break causalScenario;
     }
     if (cloudAuthorityOnly) {

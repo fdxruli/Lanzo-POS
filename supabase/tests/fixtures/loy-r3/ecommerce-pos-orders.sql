@@ -5,6 +5,16 @@ update public.licenses
    set features = features || '{"ecommerce_order_inbox":true,"ecommerce_stock_reservation":true,"ecommerce_max_published_products":20}'::jsonb
  where id = '00000000-0000-0000-0000-000000000001';
 
+\if :{?free_local_cash}
+update public.plans set code='free_trial' where code='qa_real_lab';
+update public.licenses set features=features || '{
+  "cloud_pos_sync":false,"cloud_products_sync":false,"cloud_sales_sync_base":false,
+  "cloud_sales_cashier":false,"cloud_sales_credit":false,"cloud_sales_inventory":false,
+  "cloud_customer_credit_sync":false,"cloud_sales_cancellations":false,"cloud_cash_sync":false,
+  "ecommerce_stock_reservation":false
+}'::jsonb where id='00000000-0000-0000-0000-000000000001';
+\endif
+
 insert into public.business_profiles (license_id, business_name, business_type)
 values ('00000000-0000-0000-0000-000000000001', 'FARMACIA MUSE QA — synthetic LOY R3', array['farmacia']::business_category[])
 on conflict (license_id) do update

@@ -88,7 +88,9 @@ export default function CashOpeningForm({
         origen: origin
       });
 
-      if (success?.cashOpened === true || success?.staleAttempt || success?.ignored || success?.success === false || success === false) {
+      if (success?.staleAttempt || success?.ignored) {
+        setError(success.message || 'El intento de cobro cambió. Verifica el pedido activo.');
+      } else if (success?.cashOpened === true || success?.success === false || success === false) {
         setError(success?.message || 'No se pudo abrir la caja. Revisa los datos e intenta de nuevo.');
       }
     } catch (submitError) {

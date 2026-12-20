@@ -11,7 +11,6 @@ import {
   checkoutIntentsForOrder,
   clearedCheckoutAttempt,
   isPendingEcommerceFinancialReviewFence,
-  releaseCheckoutWithoutIntent,
   cloudEcommerceFinancialKey,
   isParkedEcommerceFinancialReview
 } from '../financial/checkoutAttemptRecovery';
@@ -1025,17 +1024,17 @@ export async function cancelExpiredEcommercePrepayment({ orderId, conversionAtte
         || !isExpiredOwnPrepaymentReservation(live, remote)
         || durable.status !== SALE_STATUS.OPEN
         || durable.checkoutAttemptId !== live.checkoutAttemptId) return false;
-      if (durable.isLockedForCheckout) {
-        // The sale writer and FIN01 allocator both reject this attempt after
-        // its local lock has been removed in the SALES + FINANCIAL_INTENTS transaction.
-        const result = await releaseCheckoutWithoutIntent({
-          db, stores: STORES, orderId, attemptId: durable.checkoutAttemptId, actorHandle: handle
-        });
-        if (result.outcome !== 'released') return false;
-      } else if (live.isLockedForCheckout || await checkoutIntentsForOrder(intents, orderId).then(rows => rows.length)) {
-        return false;
-      }
-      await sales.update(orderId, { ecommerceCheckoutGateStatus: 'blocked' });
+      if (durable.isLockedForCheckout !== live.isLockedForCheckout
+        || (durable.isLockedForCheckout && !durable.checkoutAttemptId)
+        || (await checkoutIntentsForOrder(intents, orderId)).length > 0) return false;
+
+      // Fence the original Local writer in the same transaction as the
+      // intent check. Keep the ecommerce identity for the authenticated RPC.
+      handle.assertCurrent('pos');
+      await sales.update(orderId, {
+        ...clearedCheckoutAttempt,
+        ecommerceCheckoutGateStatus: 'blocked'
+      });
       handle.assertCurrent('pos');
       return true;
     });

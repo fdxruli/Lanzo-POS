@@ -1233,6 +1233,12 @@ export function createEcommercePosCheckoutGate({ checkout }) {
 
     const orderId = order.id;
     const requestedOwner = closeArgs[0] && typeof closeArgs[0] === 'object' ? closeArgs[0] : {};
+    if (reason === 'quick_cash_cancelled' && (
+      !requestedOwner.expectedOrderId || !requestedOwner.expectedCheckoutAttemptId
+      || requestedOwner.conversionAttemptId !== order.ecommerceConversionAttemptId
+      || requestedOwner.actorKey !== getEcommerceActorIdentity()
+      || requestedOwner.contextIdentity !== getEcommercePosContextIdentity()
+    )) return buildStaleAttemptResult();
     if ((requestedOwner.expectedOrderId && requestedOwner.expectedOrderId !== orderId)
       || (requestedOwner.expectedCheckoutAttemptId
         && requestedOwner.expectedCheckoutAttemptId !== order.ecommerceCanonicalCheckoutAttemptId)) {
@@ -1283,7 +1289,7 @@ export function createEcommercePosCheckoutGate({ checkout }) {
       ECOMMERCE_CONVERSION_STATUS.VALIDATING,
       ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING
     ]);
-    if (!prepaymentStatuses.has(order.ecommerceConversionStatus)) {
+    if (!prepaymentStatuses.has(order.ecommerceConversionStatus) || order.ecommercePaymentConfirmedAt) {
       return {
         success: false,
         code: 'ECOMMERCE_CHECKOUT_NOT_PREPAYMENT',

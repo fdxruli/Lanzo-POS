@@ -42,7 +42,7 @@ describe('CashOpeningForm shift receipt', () => {
   it.each([
     [false, 'No se pudo abrir la caja. Revisa los datos e intenta de nuevo.'],
     [{ success: false, message: 'Apertura rechazada.' }, 'Apertura rechazada.'],
-    [{ success: true, ignored: true, staleAttempt: true }, 'No se pudo abrir la caja. Revisa los datos e intenta de nuevo.']
+    [{ success: true, ignored: true, staleAttempt: true }, 'El intento de cobro cambió. Verifica el pedido activo.']
   ])('shows a failed or stale opening outcome inline', async (outcome, message) => {
     const onConfirm = vi.fn().mockResolvedValue(outcome);
     render(<CashOpeningForm responsibleName="Operador QA" onConfirm={onConfirm} submitLabel="Abrir caja y continuar" />);
