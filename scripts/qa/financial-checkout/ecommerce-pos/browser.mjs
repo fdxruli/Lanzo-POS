@@ -781,6 +781,12 @@ try {
       assert.deepEqual({ ...opened, cash: [] }, before);
       assert.equal(remoteSaleId(), '');
       await page.getByLabel('Ofrecer comprobante como imagen al terminar').uncheck();
+      const completionRpc = 'ecommerce_complete_pos_conversion';
+      const firstCompletionIndex = callsFor(completionRpc).length;
+      // The completed local sale must survive a failed request to the Store.
+      // Stop this request before SQL so recovery must perform the first link,
+      // not merely observe a link that the original request already created.
+      await control({ action: 'armTransportFailure', name: completionRpc, phase: 'before' });
       await confirmExactCash(page);
       await waitFor(async () => (await readLocal()).sales.length === 1, 'one completed local sale');
       const sold = await readLocal();
@@ -792,20 +798,37 @@ try {
       assert.equal(sold.stock, before.stock - 1);
       assert.equal(sold.intents, 0);
       assert.equal(sold.cash.length, 1);
-      await waitFor(() => callsFor('ecommerce_complete_pos_conversion').some(call => call.response), 'local conversion RPC reply');
+      await waitFor(() => callsFor(completionRpc)[firstCompletionIndex]?.sqlDispatched === false,
+        'Store completion request lost after the local sale');
+      const retry = page.getByRole('button', { name: 'Reintentar confirmación' });
+      await retry.waitFor({ state: 'visible' });
+      assert.equal(remoteSaleId(), '');
       evidence.steps.push({ name: 'Free Local opens with zero after reload, returns to the same attempt and charges exactly once',
         status: 'PASS', before, opened, sold });
-      const completion = callsFor('ecommerce_complete_pos_conversion').find(call => call.response);
-      if (completion.response.success !== true) {
-        await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
-        await waitFor(() => callsFor('ecommerce_complete_pos_conversion').filter(call => call.response).length === 2,
-          'reconciliation without charging again');
-        assert.deepEqual(await readLocal(), sold);
-        evidence.steps.push({ name: 'Free Local confirmation retry preserves the only sale and its effects', status: 'PASS' });
-      }
+      evidence.steps.push({ name: 'Free Local sale is durable before Store reconciliation', status: 'PASS', sold });
+
+      const retryIndex = callsFor(completionRpc).length;
+      await page.reload();
+      await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), 'fixture reboot');
+      assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+      assert.deepEqual(await readLocal(), sold, 'reload must preserve the original sale, cash and inventory effects');
+      await waitFor(async () => callsFor(completionRpc).length > retryIndex
+        || (await retry.isVisible() && await retry.isEnabled()), 'recovery available after reload');
+      if (callsFor(completionRpc).length === retryIndex) await retry.click();
+      await waitFor(() => {
+        const call = callsFor(completionRpc)[retryIndex];
+        return call?.response || call?.error;
+      }, 'Store confirmation reply after reload');
+      const completion = callsFor(completionRpc)[retryIndex];
+      assert.deepEqual(await readLocal(), sold, 'retry must not charge or apply stock again');
+      evidence.steps.push({ name: 'Free Local retry after reload preserves the only sale and its effects', status: 'PASS' });
 
       assert.equal(remoteSaleId(), saleId,
-        `Free Local Store must link the committed sale; completion returned ${completion.response.code || 'success'}`);
+        `Free Local Store must link the committed sale; completion returned ${completion.response?.code || completion.error?.message || 'success'}`);
+      await waitFor(async () => await page.evaluate((id) => !globalThis.loyR3POS.getOrder(id), saleId),
+        'completed Free Local draft removed locally');
+      assert.deepEqual(await readLocal(), sold);
+      evidence.steps.push({ name: 'Free Local links the original sale after transport loss and reload', status: 'PASS' });
       break causalScenario;
     }
     if (cloudAuthorityOnly) {
