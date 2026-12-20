@@ -548,13 +548,20 @@ try {
   const reconcileRace=jsonWithApp(reconcileRaceApp,'select '+reconcileExpr(guardedPaidExpiry,B)+'::text');
   let expiryRaceError;
   let reconcileRaceError;
+  let reconcileRaceSettled=false;
+  let reconcileRaceValue;
+  reconcileRace.then(value=>{reconcileRaceSettled=true;reconcileRaceValue=value;},error=>{
+    reconcileRaceSettled=true;reconcileRaceError=error;
+  });
   expiryRace.catch(error=>{expiryRaceError=error;});
-  reconcileRace.catch(error=>{reconcileRaceError=error;});
   let guardedPaidResolution;
   try {
-    await waitFor(reconcileRaceApp,"wait_event_type='Lock'");
     assert.equal(Number(await expiryRace),0,
       'The concurrent expiry worker must skip the protected completed sale');
+    await new Promise(resolve=>setTimeout(resolve,150));
+    assert.equal(reconcileRaceSettled,false,
+      'Reconciliation must wait for the held completed FIN01 row lock: '+
+        JSON.stringify(reconcileRaceValue??reconcileRaceError));
     guardedPaidResolution=await reconcileRace;
     assert.equal(guardedPaidResolution.success,true,JSON.stringify(guardedPaidResolution));
     assert.equal(guardedPaidResolution.changed,true,JSON.stringify(guardedPaidResolution));
