@@ -468,6 +468,34 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     expect(mocks.processSale).not.toHaveBeenCalled();
   });
 
+  it.each(['cash', 'card', 'transfer', 'credit', 'mixed'])(
+    'preflights an open Cloud cash session for %s before payment confirmation',
+    async (paymentMethod) => {
+      grantTestActor({ permissions: ['pos', 'pos_credit_sales'] });
+      setOrders([makeOrder()]);
+      mocks.cloudCashierEnabled = true;
+      mocks.cloudCreditEnabled = true;
+      const deps = makeDeps();
+      deps.pos.asegurarCajaAbierta.mockRejectedValueOnce(needsOpening());
+      const { result } = renderCheckoutWithModal(deps);
+      await initiateCheckout(result);
+
+      let response;
+      await act(async () => {
+        response = await result.current.preparePaymentCashSession(
+          { paymentMethod, ...(paymentMethod === 'credit' ? { dueDate: '2099-01-01' } : {}) },
+          result.current.getPaymentModalOwner()
+        );
+      });
+
+      expect(response).toMatchObject({ success: false, code: 'CAJA_NEEDS_OPENING' });
+      expect(result.current.activeModal).toBe('quickCaja');
+      expect(deps.pos.asegurarCajaAbierta).toHaveBeenCalledOnce();
+      expect(mocks.processSale).not.toHaveBeenCalled();
+      expect(mocks.activeState.activeOrders.get('order-a').isLockedForCheckout).toBe(true);
+    }
+  );
+
   it('does not overwrite the return to payment when the first prepayment check completes late', async () => {
     setOrders([makeOrder()]);
     const deps = makeDeps();

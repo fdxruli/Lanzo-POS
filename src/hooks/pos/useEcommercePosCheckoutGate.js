@@ -27,6 +27,7 @@ export function useEcommercePosCheckoutGate({ checkout }) {
   const checkoutRef = useRef(checkout);
   checkoutRef.current = checkout;
   const runtimeModulePromise = useRef(null);
+  const paymentFlightsRef = useRef(new Map());
 
   const loadRuntime = useCallback(() => {
     if (!runtimeModulePromise.current) {
@@ -63,11 +64,28 @@ export function useEcommercePosCheckoutGate({ checkout }) {
     return runEcommerceCheckout('handleInitiateCheckout', [options]);
   }, [checkout, runEcommerceCheckout]);
 
-  const handleProcessOrder = useCallback(async (paymentData, paymentOwner = null) => {
-    if (!isEcommerceOrder(getCurrentOrder())) {
+  const handleProcessOrder = useCallback((paymentData, paymentOwner = null) => {
+    const order = getCurrentOrder();
+    if (!isEcommerceOrder(order)) {
       return checkout.handleProcessOrder(paymentData, false, null, paymentOwner);
     }
-    return runEcommerceCheckout('handleProcessOrder', [paymentData, paymentOwner]);
+
+    const flightKey = [
+      order.id,
+      order.ecommerceConversionAttemptId || '',
+      paymentOwner?.expectedCheckoutAttemptId || ''
+    ].join(':');
+    const existing = paymentFlightsRef.current.get(flightKey);
+    if (existing) return existing;
+
+    const flight = runEcommerceCheckout('handleProcessOrder', [paymentData, paymentOwner])
+      .finally(() => {
+        if (paymentFlightsRef.current.get(flightKey) === flight) {
+          paymentFlightsRef.current.delete(flightKey);
+        }
+      });
+    paymentFlightsRef.current.set(flightKey, flight);
+    return flight;
   }, [checkout, runEcommerceCheckout]);
 
   const runCloseHandler = useCallback((method, canonicalHandler, closeArgs) => {

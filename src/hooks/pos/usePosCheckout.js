@@ -392,6 +392,29 @@ const normalizePaymentMethod = (method) => {
     return normalizeRestaurantSplitPaymentMethod(raw) || raw;
 };
 
+const getPaymentCashSessionRequirement = (paymentData = {}, licenseDetails = null) => {
+    const paymentMethod = normalizePaymentMethod(paymentData.paymentMethod);
+    const initialPaymentMethod = normalizePaymentMethod(
+        paymentData.initialPaymentMethod ||
+        paymentData.abonoPaymentMethod ||
+        paymentData.creditPaymentMethod ||
+        paymentData.partialPaymentMethod ||
+        'efectivo'
+    );
+    const hasInitialCreditPayment = paymentMethod === 'credit'
+        && Money.init(paymentData.amountPaid || 0).gt(0);
+    const hasMixedCash = paymentMethod === 'mixed' && Array.isArray(paymentData.payments)
+        && paymentData.payments.some(payment => normalizePaymentMethod(payment?.method) === 'cash');
+    const hasCashComponent = paymentMethod === 'cash'
+        || hasMixedCash
+        || (hasInitialCreditPayment && initialPaymentMethod === 'cash');
+    const requiresOpenCashSession = shouldRequireOpenCashSessionForCloudSale(licenseDetails)
+        ? CLOUD_TURN_REQUIRED_PAYMENT_METHODS.has(paymentMethod)
+        : hasCashComponent;
+
+    return { paymentMethod, requiresOpenCashSession };
+};
+
 const deepClone = (value) => {
     if (typeof structuredClone === 'function') return structuredClone(value);
     if (!value || typeof value !== 'object') return value;
@@ -1912,11 +1935,19 @@ export function usePosCheckout({
 
         const isSessionValid = await verifySessionIntegrity(CHECKOUT_INTEGRITY_OPTIONS);
         if (!isSessionValid) {
-            await invalidateCheckoutSnapshot(snapshot, { releaseLock: true, reason: 'session_invalid' });
             const integrityFailure = useAppStore.getState().lastIntegrityFailure;
             const failureCode = integrityFailure?.code || 'SESSION_INVALID';
             const failureMessage = integrityFailure?.message || 'No se pudo validar la sesión para completar la venta.';
             showMessageModal(failureMessage, null, { type: 'warning' });
+            if (snapshot.origin === 'ecommerce') {
+                return {
+                    success: false,
+                    code: failureCode,
+                    message: failureMessage,
+                    preDispatchPreconditionFailed: true
+                };
+            }
+            await invalidateCheckoutSnapshot(snapshot, { releaseLock: true, reason: 'session_invalid' });
             return { success: false, code: failureCode, message: failureMessage };
         }
 
@@ -1925,19 +1956,27 @@ export function usePosCheckout({
 
         if (normalizePaymentMethod(paymentData.paymentMethod) === 'credit') {
             if (!paymentData.dueDate) {
+                const message = '⚠️ Fecha de vencimiento es requerida para ventas a crédito.';
+                showMessageModal(message);
+                if (snapshot.origin === 'ecommerce') {
+                    return { success: false, code: 'CREDIT_DUE_DATE_REQUIRED', message, preDispatchPreconditionFailed: true };
+                }
                 await invalidateCheckoutSnapshot(snapshot, { releaseLock: true, reason: 'credit_due_date_required' });
-                showMessageModal('⚠️ Fecha de vencimiento es requerida para ventas a crédito.');
                 if (!checkoutSnapshotRef.current) modal.closeModal('payment');
-                return { success: false, code: 'CREDIT_DUE_DATE_REQUIRED' };
+                return { success: false, code: 'CREDIT_DUE_DATE_REQUIRED', message };
             }
 
             const todayStr = new Date().toISOString().split('T')[0];
-            const dueDateStr = paymentData.dueDate.split('T')[0];
+            const dueDateStr = String(paymentData.dueDate).split('T')[0];
             if (dueDateStr < todayStr) {
+                const message = '⚠️ La fecha de vencimiento no puede ser en el pasado.';
+                showMessageModal(message);
+                if (snapshot.origin === 'ecommerce') {
+                    return { success: false, code: 'CREDIT_DUE_DATE_INVALID', message, preDispatchPreconditionFailed: true };
+                }
                 await invalidateCheckoutSnapshot(snapshot, { releaseLock: true, reason: 'credit_due_date_invalid' });
-                showMessageModal('⚠️ La fecha de vencimiento no puede ser en el pasado.');
                 if (!checkoutSnapshotRef.current) modal.closeModal('payment');
-                return { success: false, code: 'CREDIT_DUE_DATE_INVALID' };
+                return { success: false, code: 'CREDIT_DUE_DATE_INVALID', message };
             }
         }
 
@@ -1952,6 +1991,15 @@ export function usePosCheckout({
 
         if (createsNewDebt && !canCreateCreditSale(actorRuntimeController.getState())) {
             const message = 'Tu usuario no tiene autorización para generar saldos pendientes mediante ventas.';
+            if (snapshot.origin === 'ecommerce') {
+                showMessageModal(message, null, { type: 'warning' });
+                return {
+                    success: false,
+                    code: 'POS_PERMISSION_DENIED:pos_credit_sales',
+                    message,
+                    preDispatchPreconditionFailed: true
+                };
+            }
             await invalidateCheckoutSnapshot(snapshot, {
                 releaseLock: true,
                 reason: 'credit_sale_permission_denied'
@@ -1960,20 +2008,6 @@ export function usePosCheckout({
             return { success: false, code: 'POS_PERMISSION_DENIED:pos_credit_sales', message };
         }
 
-        const initialPaymentMethod = normalizePaymentMethod(
-            paymentData.initialPaymentMethod ||
-            paymentData.abonoPaymentMethod ||
-            paymentData.creditPaymentMethod ||
-            paymentData.partialPaymentMethod ||
-            'efectivo'
-        );
-
-        const hasInitialCreditPayment = paymentMethod === 'credit' && Money.init(paymentData.amountPaid || 0).gt(0);
-        const hasMixedCash = paymentMethod === 'mixed' && Array.isArray(paymentData.payments)
-            && paymentData.payments.some(payment => normalizePaymentMethod(payment?.method) === 'cash');
-        const hasCashComponent = paymentMethod === 'cash' || hasMixedCash || (hasInitialCreditPayment && initialPaymentMethod === 'cash');
-
-        const cloudSalesTurnRequired = shouldRequireOpenCashSessionForCloudSale(licenseDetails);
         if (
             durableRestaurantSettlementRequired
             && (!isRestaurantOrdersCloudEnabled(licenseDetails)
@@ -1989,9 +2023,8 @@ export function usePosCheckout({
             showMessageModal(blocked.message, null, { type: 'warning' });
             return blocked;
         }
-        const requiresOpenCashSession = cloudSalesTurnRequired
-            ? CLOUD_TURN_REQUIRED_PAYMENT_METHODS.has(paymentMethod)
-            : hasCashComponent;
+        const requiresOpenCashSession = getPaymentCashSessionRequirement(paymentData, licenseDetails)
+            .requiresOpenCashSession;
 
         let cashSessionForSale = null;
         if (requiresOpenCashSession) {
@@ -1999,7 +2032,9 @@ export function usePosCheckout({
             if (beforeCajaSnapshotError) return beforeCajaSnapshotError;
 
             try {
-                const ensuredCashSession = await asegurarCajaAbierta?.();
+                const ensuredCashSession = await asegurarCajaAbierta?.({
+                    requireExplicitOpening: snapshot.origin === 'ecommerce'
+                });
                 if (!hasOpenCashSession(ensuredCashSession)) throw buildCashNeedsOpeningError();
                 cashSessionForSale = ensuredCashSession;
             } catch (cashError) {
@@ -2012,7 +2047,27 @@ export function usePosCheckout({
                     const closeResult = closeModalIfOwned('payment', snapshot);
                     if (closeResult.staleAttempt) return closeResult;
                     modal.openModal('quickCaja');
-                    return { success: false, code: 'CAJA_NEEDS_OPENING' };
+                    return {
+                        success: false,
+                        code: 'CAJA_NEEDS_OPENING',
+                        preDispatchPreconditionFailed: true
+                    };
+                }
+
+                if (snapshot.origin === 'ecommerce') {
+                    const message = cashError?.message
+                        || 'No se pudo verificar la caja de esta estación. No se envió el cobro.';
+                    showMessageModal(message, null, {
+                        title: 'No se pudo verificar la caja',
+                        type: 'warning',
+                        confirmButtonText: 'Entendido'
+                    });
+                    return {
+                        success: false,
+                        code: cashError?.code || 'CASH_VALIDATION_FAILED',
+                        message,
+                        preDispatchPreconditionFailed: true
+                    };
                 }
 
                 await invalidateCheckoutSnapshot(snapshot, { releaseLock: true, reason: 'cash_validation_failed' });
@@ -2054,7 +2109,9 @@ export function usePosCheckout({
                     `No se puede cobrar: la venta ${provisionalBlock.origin} tiene prioridad provisional de estas unidades.`,
                     null, { type: 'warning' }
                 );
-                return provisionalBlock;
+                return snapshot.origin === 'ecommerce'
+                    ? { ...provisionalBlock, preDispatchPreconditionFailed: true }
+                    : provisionalBlock;
             }
 
             const closeResult = closeModalIfOwned('payment', snapshot);
@@ -2066,7 +2123,9 @@ export function usePosCheckout({
                 checkoutAttemptId: snapshot.checkoutAttemptId,
                 candidateTimestamp: snapshot.saleTimestamp
             });
-            if (!timestampResult.success) return timestampResult;
+            if (!timestampResult.success) return snapshot.origin === 'ecommerce'
+                ? { ...timestampResult, preDispatchPreconditionFailed: true }
+                : timestampResult;
             snapshot.saleTimestamp = timestampResult.timestamp;
 
             snapshot.presentationFinancialStarted = true;
@@ -2369,6 +2428,118 @@ export function usePosCheckout({
         verifySessionIntegrity
     ]);
 
+    const preparePaymentCashSession = useCallback(async (paymentData, expectedOwner = null) => {
+        const snapshot = checkoutSnapshotRef.current;
+        if (expectedOwner && !ownsCheckoutSnapshot({
+            snapshot,
+            expectedOrderId: expectedOwner.expectedOrderId,
+            expectedCheckoutAttemptId: expectedOwner.expectedCheckoutAttemptId
+        })) return buildStaleCheckoutAttemptResult();
+
+        const initialSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+        if (initialSnapshotError) return initialSnapshotError;
+
+        let isSessionValid = false;
+        try {
+            isSessionValid = await verifySessionIntegrity(CHECKOUT_INTEGRITY_OPTIONS);
+        } catch (error) {
+            const authorityResult = handlePosActorAuthorityError(error, 'checkout');
+            if (authorityResult) return authorityResult;
+        }
+        if (!isSessionValid) {
+            const integrityFailure = useAppStore.getState().lastIntegrityFailure;
+            const message = integrityFailure?.message || 'No se pudo validar la sesión para completar la venta.';
+            showMessageModal(message, null, { type: 'warning' });
+            return { success: false, code: integrityFailure?.code || 'SESSION_INVALID', message };
+        }
+
+        const afterSessionSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+        if (afterSessionSnapshotError) return afterSessionSnapshotError;
+
+        const licenseDetails = useAppStore.getState().licenseDetails;
+        const { paymentMethod, requiresOpenCashSession } = getPaymentCashSessionRequirement(paymentData, licenseDetails);
+        if (paymentMethod === 'credit') {
+            if (!paymentData.dueDate) {
+                const message = '⚠️ Fecha de vencimiento es requerida para ventas a crédito.';
+                showMessageModal(message);
+                return { success: false, code: 'CREDIT_DUE_DATE_REQUIRED', message };
+            }
+
+            const todayStr = new Date().toISOString().split('T')[0];
+            const dueDateStr = String(paymentData.dueDate).split('T')[0];
+            if (dueDateStr < todayStr) {
+                const message = '⚠️ La fecha de vencimiento no puede ser en el pasado.';
+                showMessageModal(message);
+                return { success: false, code: 'CREDIT_DUE_DATE_INVALID', message };
+            }
+        }
+
+        const reportedBalanceDue = paymentData.saldoPendiente ?? paymentData.balanceDue ?? paymentData.balance_due;
+        const reportedAmountPaid = paymentData.amountPaid ?? paymentData.amount_paid ?? paymentData.abono;
+        const createsNewDebt = reportedBalanceDue !== undefined && reportedBalanceDue !== null
+            ? Money.init(reportedBalanceDue).gt(0)
+            : reportedAmountPaid !== undefined && reportedAmountPaid !== null
+                ? Money.init(snapshot.total).gt(Money.init(reportedAmountPaid))
+                : paymentMethod === 'credit';
+        if (createsNewDebt && !canCreateCreditSale(actorRuntimeController.getState())) {
+            const message = 'Tu usuario no tiene autorización para generar saldos pendientes mediante ventas.';
+            showMessageModal(message, null, { type: 'warning' });
+            return { success: false, code: 'POS_PERMISSION_DENIED:pos_credit_sales', message };
+        }
+
+        if (!requiresOpenCashSession) return { success: true, required: false, cashSession: null };
+
+        try {
+            const cashSession = await asegurarCajaAbierta?.({
+                requireExplicitOpening: snapshot.origin === 'ecommerce'
+            });
+            if (!hasOpenCashSession(cashSession)) throw buildCashNeedsOpeningError();
+            const finalSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+            if (finalSnapshotError) return finalSnapshotError;
+            return { success: true, required: true, cashSession };
+        } catch (cashError) {
+            const authorityResult = handlePosActorAuthorityError(cashError, 'checkout');
+            if (authorityResult) return authorityResult;
+
+            if (cashError?.code === 'CAJA_NEEDS_OPENING') {
+                if (!await canPresentPrepayment(snapshot)) return getPosCheckoutSnapshotStaleResult();
+                const beforeQuickCajaSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+                if (beforeQuickCajaSnapshotError) return beforeQuickCajaSnapshotError;
+
+                const closeResult = closeModalIfOwned('payment', snapshot);
+                if (closeResult.staleAttempt) return closeResult;
+                modal.openModal('quickCaja');
+                setCheckoutPresentation(current => samePresentationOwner(current, snapshot.presentationOwner)
+                    ? { ...current, phase: 'quickCaja' } : current);
+                return {
+                    success: false,
+                    code: 'CAJA_NEEDS_OPENING',
+                    message: 'Abre la caja de esta estación antes de confirmar el pago.'
+                };
+            }
+
+            const message = cashError?.message
+                || 'No se pudo verificar la autoridad de caja para esta estación. No se confirmó el pago.';
+            showMessageModal(message, null, {
+                title: 'No se pudo verificar la caja',
+                type: 'warning',
+                confirmButtonText: 'Entendido'
+            });
+            return { success: false, code: cashError?.code || 'CASH_SESSION_UNVERIFIED', message };
+        }
+    }, [
+        asegurarCajaAbierta,
+        canPresentPrepayment,
+        closeModalIfOwned,
+        modal,
+        validateLiveCheckoutSnapshot,
+        verifySessionIntegrity
+    ]);
+
+    const safePreparePaymentCashSession = useCallback((...args) => (
+        runPosCheckoutOperation(preparePaymentCashSession, ...args)
+    ), [preparePaymentCashSession]);
+
     const safeHandleProcessOrder = useCallback(async (...args) => {
         if (processInFlightRef.current) return { success: false, code: 'CHECKOUT_PROCESSING' };
         const snapshot = checkoutSnapshotRef.current;
@@ -2424,7 +2595,9 @@ export function usePosCheckout({
             if (afterOpenSnapshotError) return afterOpenSnapshotError;
 
             try {
-                const ensuredCashSession = await asegurarCajaAbierta?.();
+                const ensuredCashSession = await asegurarCajaAbierta?.({
+                    requireExplicitOpening: snapshot.origin === 'ecommerce'
+                });
                 if (!hasOpenCashSession(ensuredCashSession)) throw buildCashNeedsOpeningError();
             } catch (cashError) {
                 const authorityResult = handlePosActorAuthorityError(cashError, 'checkout');
@@ -2549,6 +2722,7 @@ export function usePosCheckout({
         handleInitiateCheckout: safeInitiateCheckout,
         resumeEcommercePrepayment: safeResumeEcommercePrepayment,
         handleProcessOrder: safeHandleProcessOrder,
+        preparePaymentCashSession: safePreparePaymentCashSession,
         handlePaymentModalClose: safePaymentModalClose,
         handleQuickCajaClose: safeQuickCajaClose,
         handleQuickCajaSubmit: safeQuickCajaSubmit

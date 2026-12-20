@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getSale: vi.fn(),
   firstSale: vi.fn(),
   financialIntent: null,
+  financialIntents: [],
   getFinancialIntent: vi.fn(),
   inspectReceipt: vi.fn(),
   bindPreparedCloudIntent: vi.fn(),
@@ -43,10 +44,19 @@ vi.mock('../../db/dexie', () => ({
     transaction: async (...args) => args.at(-1)(),
     table: () => ({
       get: (...args) => mocks.getSale(...args),
-      where: () => ({ equals: (...args) => {
-        mocks.intentKeyLookup(...args);
-        return { first: vi.fn(async () => mocks.financialIntent) };
-      } }),
+      where: () => ({
+        equals: (...args) => {
+          mocks.intentKeyLookup(...args);
+          return { first: vi.fn(async () => mocks.financialIntent) };
+        },
+        anyOf: types => ({
+          filter: predicate => ({
+            toArray: async () => mocks.financialIntents
+              .filter(intent => types.includes(intent.operationType))
+              .filter(predicate)
+          })
+        })
+      }),
       update: (...args) => mocks.updateSale(...args),
       filter: () => ({ first: (...args) => mocks.firstSale(...args) })
     })
@@ -111,6 +121,7 @@ import {
   inspectEcommercePosOrderFinancialState,
   getEcommercePosConversionRemoteState,
   persistEcommerceCheckoutMetadata,
+  rollbackEcommercePaymentConfirmationBeforeDispatch,
   protectEcommercePosFinancialReview,
   recoverEcommercePosConversion
 } from '../ecommercePosConversionService';
@@ -190,6 +201,7 @@ beforeEach(() => {
   mocks.verifyCommittedSale.mockResolvedValue({ success: true, exists: false });
   mocks.getReceipt.mockReset();
   mocks.financialIntent = null;
+  mocks.financialIntents = [];
   mocks.getFinancialIntent.mockImplementation(async () => mocks.financialIntent);
   mocks.inspectReceipt.mockResolvedValue({ receipt: { status: 'NOT_FOUND' } });
   mocks.bindPreparedCloudIntent.mockResolvedValue({
@@ -955,6 +967,73 @@ describe('durable ecommerce checkout ownership', () => {
     const persistedFields = mocks.updateSale.mock.calls[0][1];
     expect(persistedFields).not.toHaveProperty('total');
     expect(persistedFields).not.toHaveProperty('items');
+  });
+
+  it('reverts a confirmed payment only with exact durable ownership and no FIN01 intent', async () => {
+    const confirmedAt = '2026-07-12T05:01:00.000Z';
+    const order = createOrder({
+      checkoutAttemptId: 'checkout-attempt-1',
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1',
+      ecommercePaymentConfirmedAt: confirmedAt,
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE,
+      checkoutActorKey: 'admin:device',
+      checkoutDeviceRef: 'device-a'
+    });
+    configureState(order);
+    mocks.getSale.mockResolvedValue({ ...order, status: 'open' });
+
+    await expect(rollbackEcommercePaymentConfirmationBeforeDispatch({
+      orderId: order.id,
+      attemptId: order.ecommerceConversionAttemptId,
+      checkoutAttemptId: order.checkoutAttemptId,
+      expectedConfirmedAt: confirmedAt,
+      expectedLicenseIdentity: order.ecommerceLicenseIdentity
+    })).resolves.toMatchObject({ success: true, reverted: true });
+
+    expect(mocks.updateSale).toHaveBeenCalledWith(order.id, expect.objectContaining({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommercePaymentConfirmedAt: null,
+      ecommerceSaleExecutionMode: null
+    }));
+    expect(mocks.state.activeOrders.get(order.id)).toMatchObject({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommercePaymentConfirmedAt: null,
+      ecommerceRemoteConversionStatus: 'reserved'
+    });
+  });
+
+  it('keeps the attempt protected when a FIN01 intent exists even without dispatch evidence', async () => {
+    const confirmedAt = '2026-07-12T05:01:00.000Z';
+    const order = createOrder({
+      checkoutAttemptId: 'checkout-attempt-1',
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1',
+      ecommercePaymentConfirmedAt: confirmedAt,
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE,
+      checkoutActorKey: 'admin:device',
+      checkoutDeviceRef: 'device-a'
+    });
+    configureState(order);
+    mocks.getSale.mockResolvedValue({ ...order, status: 'open' });
+    mocks.financialIntents = [{
+      operationType: 'sale.cashier_inventory',
+      status: 'PREPARED',
+      dispatchAttemptCount: 0,
+      requestPayload: { sale: { local_sale_id: order.id } }
+    }];
+
+    await expect(rollbackEcommercePaymentConfirmationBeforeDispatch({
+      orderId: order.id,
+      attemptId: order.ecommerceConversionAttemptId,
+      checkoutAttemptId: order.checkoutAttemptId,
+      expectedConfirmedAt: confirmedAt,
+      expectedLicenseIdentity: order.ecommerceLicenseIdentity
+    })).resolves.toMatchObject({ success: false, code: 'ECOMMERCE_PREPAYMENT_EVIDENCE_INCOMPLETE' });
+
+    expect(mocks.updateSale).not.toHaveBeenCalled();
+    expect(mocks.state.activeOrders.get(order.id)).toMatchObject({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE,
+      ecommercePaymentConfirmedAt: confirmedAt
+    });
   });
 
   it('uses the active ActorRuntime key to distinguish administrators sharing the same device', () => {
