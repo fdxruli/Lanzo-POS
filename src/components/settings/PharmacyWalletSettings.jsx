@@ -39,21 +39,36 @@ const displayList = (value) => (Array.isArray(value) ? value.join('\n') : '');
 const numberValue = (value) => Number(value);
 const activationConfirmation = 'ACTIVAR MONEDERO';
 const closureConfirmation = 'CERRAR MONEDERO';
-const activationReadyFor = (policy = {}) => {
+const activationBlockersFor = (policy = {}, version = 0, metrics = {}) => {
+  if (Number(version) <= 0) return ['Guarda una política versionada antes de activar el monedero.'];
+
+  const blockers = [];
   const issuanceEnabled = policy.issuance_enabled === true;
   const redemptionEnabled = policy.redemption_enabled === true;
-  if (!issuanceEnabled && !redemptionEnabled) return false;
-  if (issuanceEnabled && (
-    numberValue(policy.monthly_budget) <= 0
-    || numberValue(policy.maximum_reward_per_sale) <= 0
-    || numberValue(policy.expiry_days) < 1
-    || !policy.margin_tiers?.some((tier) => numberValue(tier.reward_rate_percent) > 0)
-  )) return false;
-  if (redemptionEnabled && (
-    numberValue(policy.maximum_redemption_percent) <= 0
-    || numberValue(policy.maximum_redemption_percent) > 100
-  )) return false;
-  return true;
+  if (!issuanceEnabled && !redemptionEnabled) {
+    blockers.push('Activa y guarda la acumulación o el canje en la política.');
+  }
+  if (issuanceEnabled) {
+    const monthlyBudget = numberValue(policy.monthly_budget);
+    const maximumReward = numberValue(policy.maximum_reward_per_sale);
+    const expiryDays = numberValue(policy.expiry_days);
+    if (!Number.isFinite(monthlyBudget) || monthlyBudget <= 0) blockers.push('La acumulación requiere un presupuesto mensual mayor que cero.');
+    if (!Number.isFinite(maximumReward) || maximumReward <= 0) blockers.push('Define una recompensa máxima por venta mayor que cero.');
+    if (!Number.isInteger(expiryDays) || expiryDays < 1 || expiryDays > 3650) blockers.push('Define una vigencia de recompensa de 1 a 3650 días.');
+    if (policy.margin_tiers?.length !== 3 || !policy.margin_tiers?.some((tier) => numberValue(tier.reward_rate_percent) > 0)) {
+      blockers.push('Define tres niveles de margen y al menos una tasa de acumulación mayor que cero.');
+    }
+    const monthlyUsed = numberValue(metrics.monthly_budget_used);
+    if (Number.isFinite(monthlyBudget) && Number.isFinite(monthlyUsed) && monthlyBudget < monthlyUsed) {
+      blockers.push('El presupuesto mensual es menor que lo ya utilizado.');
+    }
+  }
+  const maximumRedemption = numberValue(policy.maximum_redemption_percent);
+  if (redemptionEnabled && (!Number.isFinite(maximumRedemption)
+    || maximumRedemption <= 0 || maximumRedemption > 100)) {
+    blockers.push('El canje requiere un porcentaje máximo mayor que 0 y hasta 100.');
+  }
+  return blockers;
 };
 const friendlyError = (error) => {
   const code = String(error?.code || error?.message || '');
@@ -393,7 +408,8 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   };
 
   const persistedPolicy = state.metrics?.policy || {};
-  const canActivate = state.version > 0 && activationReadyFor(persistedPolicy);
+  const activationBlockers = activationBlockersFor(persistedPolicy, state.version, state.metrics || {});
+  const canActivate = activationBlockers.length === 0;
   const confirmationPhrase = pendingTransition === 'close' ? closureConfirmation : activationConfirmation;
   const confirmationTitle = pendingTransition === 'close'
     ? 'Cerrar programa de monedero'
@@ -459,6 +475,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
             className="ui-button ui-button--primary"
             type="button"
             disabled={!canActivate || state.saving || state.transitioning}
+            aria-describedby={!canActivate ? 'pharmacy-wallet-activation-readiness' : undefined}
             onClick={() => startTransition(state.status === 'draft' ? 'activate' : 'resume')}
           >
             {state.transitioning ? 'Actualizando…' : state.status === 'draft' ? 'Activar monedero' : 'Reanudar monedero'}
@@ -477,6 +494,9 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           >Cerrar programa</button>}
         </div>
       </div>
+      {!canActivate && ['draft', 'suspended'].includes(state.status) && <p id="pharmacy-wallet-activation-readiness" className="pharmacy-wallet-settings__readiness" role="status">
+        <strong>Condiciones para activar:</strong> {activationBlockers.join(' ')}
+      </p>}
       {pendingTransition && <div className="pharmacy-wallet-settings__confirmation-backdrop">
         <div className="pharmacy-wallet-settings__confirmation" role="dialog" aria-modal="true" aria-labelledby="wallet-transition-title"
           onKeyDown={(event) => {

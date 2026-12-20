@@ -27,7 +27,7 @@ const resolveCustomer = async ({ sale = {}, paymentData = {}, loadData, STORES }
     };
 };
 
-const buildConfirmedSaleSnapshot = ({ sale = {}, items = [], paymentData = {}, total }) => ({
+const buildConfirmedSaleSnapshot = ({ sale = {}, items = [], paymentData = {}, total, loyaltyResult = null }) => ({
     ...sale,
     items: Array.isArray(sale.items) && sale.items.length > 0 ? sale.items : items,
     folio: selectDisplayReference(sale),
@@ -46,6 +46,14 @@ const buildConfirmedSaleSnapshot = ({ sale = {}, items = [], paymentData = {}, t
     posFolio: getSaleOperationalFolio(sale),
     saleDiscount: sale.saleDiscount ?? sale.metadata?.discount ?? null,
     prescriptionDetails: sale.prescriptionDetails ?? sale.prescription_details ?? null,
+    loyalty: loyaltyResult?.status === 'processed' && loyaltyResult?.unit_code === 'MXN'
+        ? {
+            status: 'processed',
+            unitCode: 'MXN',
+            earnedAmount: loyaltyResult.earned_amount,
+            redeemedAmount: loyaltyResult.redeemed_amount
+        }
+        : null,
     metadata: sale.metadata ?? null
 });
 
@@ -70,6 +78,7 @@ export async function sendReceiptWhatsApp({
     total,
     companyName,
     features,
+    loyaltyResult = null,
     loadData,
     STORES,
     Logger
@@ -77,7 +86,7 @@ export async function sendReceiptWhatsApp({
     if (paymentData.sendReceipt === false) return notificationNotRequested();
 
     try {
-        const confirmedSale = buildConfirmedSaleSnapshot({ sale, items, paymentData, total });
+        const confirmedSale = buildConfirmedSaleSnapshot({ sale, items, paymentData, total, loyaltyResult });
         const customer = await resolveCustomer({ sale: confirmedSale, paymentData, loadData, STORES });
         const payloadResult = buildCustomerMessagePayload({
             eventType: isCreditPaymentMethod(confirmedSale.paymentMethod) ? 'sale_credit' : 'sale_paid',

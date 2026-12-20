@@ -9,7 +9,13 @@ const mocks = vi.hoisted(() => ({
   saveDataSafe: vi.fn(),
   saveCustomer: vi.fn(),
   loggerError: vi.fn(),
-  getLoyaltyCustomerSummary: vi.fn()
+  getLoyaltyCustomerSummary: vi.fn(),
+  licenseDetails: { valid: true, plan_code: 'pro_monthly', license_key: 'license-1', license_id: 'license-id-1', features: { cloud_sales_cashier: true } },
+  actorSnapshot: {
+    status: 'granted', actorKey: 'staff:cashier-1', actorId: 'cashier-1', actorType: 'staff',
+    sessionId: 'session-1', generation: 1, permissions: ['pos'],
+    tenant: { opaqueId: 'tenant-1', databaseName: 'tenant-1' }
+  }
 }));
 
 vi.mock('../../../services/database', () => ({
@@ -31,18 +37,19 @@ vi.mock('../../../services/Logger', () => ({
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
-  useAppStore: (selector) => selector({
-    licenseDetails: { valid: true, plan_code: 'pro_monthly', license_key: 'license-1', features: { cloud_sales_cashier: true } }
-  })
+  useAppStore: (selector) => selector({ licenseDetails: mocks.licenseDetails })
 }));
 
 vi.mock('../../../services/auth/actorRuntimeController', () => ({
   actorRuntimeController: { capture: () => ({ assertCurrent: vi.fn() }) }
 }));
+vi.mock('../../../services/auth/useActorRuntimeSnapshot', () => ({
+  useActorRuntimeSnapshot: () => mocks.actorSnapshot
+}));
 
 vi.mock('../../../services/sync/syncConstants', async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, getLicenseKeyFromDetails: () => 'license-1', isCloudSalesCashierEnabled: () => true };
+  return { ...actual, getLicenseKeyFromDetails: (details) => details?.license_key || null, isCloudSalesCashierEnabled: () => true };
 });
 
 vi.mock('../../../services/salesCloud/salesCloudCashierService', () => ({
@@ -69,9 +76,20 @@ vi.mock('../../../hooks/useDismissibleHistoryLayer', () => ({
 import PaymentModal from '../PaymentModal';
 import { mapLocalCheckoutToCloudSale } from '../../../services/salesCloud/salesCloudCashierMapper';
 
+const queryWalletBalance = (amount) => screen.queryByText((_, element) => (
+  element?.tagName === 'P'
+  && element.textContent?.replace(/\s+/g, ' ').trim() === `Saldo disponible: $${amount} MXN`
+));
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  mocks.licenseDetails = { valid: true, plan_code: 'pro_monthly', license_key: 'license-1', license_id: 'license-id-1', features: { cloud_sales_cashier: true } };
+  mocks.actorSnapshot = {
+    status: 'granted', actorKey: 'staff:cashier-1', actorId: 'cashier-1', actorType: 'staff',
+    sessionId: 'session-1', generation: 1, permissions: ['pos'],
+    tenant: { opaqueId: 'tenant-1', databaseName: 'tenant-1' }
+  };
 });
 
 const startFiadoCheckout = async ({ total = 100, creditLimit = 0, debt = 500 } = {}) => {
@@ -710,14 +728,15 @@ describe('ordinary Cloud mixed payment', () => {
     const onConfirm = vi.fn().mockResolvedValue({ success: true });
     mocks.loadData.mockResolvedValue([customer]);
     mocks.getLoyaltyCustomerSummary.mockResolvedValue({
-      success: true, available: true, can_redeem: true,
+      success: true, available: true, program_status: 'active', can_redeem: true,
       spendable_balance: '120.00', minimum_available_balance: '10.00', maximum_redemption_percent: 20
     });
     render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
     await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente monedero');
     await user.click(await screen.findByText('Cliente monedero (5552223333)'));
     await user.click(screen.getByRole('button', { name: 'Mixto' }));
-    const walletInput = await screen.findByLabelText(/Monedero \(/);
+    const walletInput = await screen.findByLabelText('Monto a canjear del monedero');
+    expect(screen.getAllByText(/Canje estimado hasta/)).toHaveLength(1);
     await user.type(walletInput, '5');
     await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '95');
 
@@ -731,5 +750,149 @@ describe('ordinary Cloud mixed payment', () => {
         { method: 'loyalty_wallet', amount: '5', receivedAmount: '5', changeAmount: '0' }
       ]
     }));
+  });
+
+  it.each([
+    {
+      label: 'draft',
+      summary: { success: true, available: false, program_status: 'draft', can_redeem: false, spendable_balance: '0', entries: [] },
+      status: 'Borrador', input: false
+    },
+    {
+      label: 'active with redemption disabled',
+      summary: { success: true, available: true, program_status: 'active', can_redeem: false, spendable_balance: '20', minimum_available_balance: '10' },
+      status: 'Activo', input: false
+    },
+    {
+      label: 'suspended with redemption permitted',
+      summary: { success: true, available: true, program_status: 'suspended', can_redeem: true, spendable_balance: '20', maximum_redemption_percent: 20 },
+      status: 'Suspendido', input: true
+    },
+    {
+      label: 'closed even if an inconsistent response claims redemption',
+      summary: { success: true, available: false, program_status: 'closed', can_redeem: true, spendable_balance: '20', maximum_redemption_percent: 20 },
+      status: 'Cerrado', input: false
+    }
+  ])('respects the server program state: $label', async ({ summary, status, input }) => {
+    const user = userEvent.setup();
+    mocks.loadData.mockResolvedValue([{ id: 'wallet-state-customer', name: 'Cliente estado', phone: '5552223333' }]);
+    mocks.getLoyaltyCustomerSummary.mockResolvedValue(summary);
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente estado');
+    await user.click(await screen.findByText('Cliente estado (5552223333)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+
+    expect(await screen.findByText(new RegExp(`Estado: ${status}`))).toBeInTheDocument();
+    expect(Boolean(screen.queryByLabelText('Monto a canjear del monedero'))).toBe(input);
+    expect(screen.getByLabelText('Tarjeta', { selector: 'input' })).toBeEnabled();
+    if (status === 'Suspendido') {
+      expect(screen.getByText(/no acumula nuevas recompensas/)).toBeInTheDocument();
+    }
+  });
+
+  it('keeps mixed external payments available and retries a failed wallet summary', async () => {
+    const user = userEvent.setup();
+    mocks.loadData.mockResolvedValue([{ id: 'wallet-retry-customer', name: 'Cliente reintento', phone: '5553334444' }]);
+    mocks.getLoyaltyCustomerSummary
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+      .mockResolvedValueOnce({
+        success: true, available: true, program_status: 'active', can_redeem: true,
+        spendable_balance: '30.00', maximum_redemption_percent: 20
+      });
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente reintento');
+    await user.click(await screen.findByText('Cliente reintento (5553334444)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('El pago mixto sigue disponible');
+    expect(screen.getByLabelText('Tarjeta', { selector: 'input' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Reintentar consulta' }));
+    expect(await screen.findByLabelText('Monto a canjear del monedero')).toBeInTheDocument();
+  });
+
+  it('clears the prior customer balance and draft amount while the new customer query is pending', async () => {
+    const user = userEvent.setup();
+    const firstCustomer = { id: 'wallet-customer-a', name: 'Cliente Alfa', phone: '5551111111' };
+    const secondCustomer = { id: 'wallet-customer-b', name: 'Cliente Beta', phone: '5552222222' };
+    let resolveFirst;
+    let resolveSecond;
+    const firstRequest = new Promise((resolve) => { resolveFirst = resolve; });
+    const secondRequest = new Promise((resolve) => { resolveSecond = resolve; });
+    mocks.loadData.mockResolvedValue([firstCustomer, secondCustomer]);
+    mocks.getLoyaltyCustomerSummary.mockImplementation(({ customerId }) => (
+      customerId === firstCustomer.id ? firstRequest : secondRequest
+    ));
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+
+    const customerInput = screen.getByLabelText('Asignar a Cliente (Opcional):');
+    await user.type(customerInput, 'Cliente Alfa');
+    await user.click(await screen.findByText('Cliente Alfa (5551111111)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await screen.findByText('Consultando monedero de Cliente Alfa…');
+    await act(async () => resolveFirst({
+      success: true, available: true, program_status: 'active', can_redeem: true,
+      spendable_balance: '45.00', maximum_redemption_percent: 20
+    }));
+
+    const firstWalletInput = await screen.findByLabelText('Monto a canjear del monedero');
+    await user.type(firstWalletInput, '5');
+    await user.clear(customerInput);
+    await user.type(customerInput, 'Cliente Beta');
+    await user.click(await screen.findByText('Cliente Beta (5552222222)'));
+
+    expect(await screen.findByText('Consultando monedero de Cliente Beta…')).toBeInTheDocument();
+    expect(queryWalletBalance('45')).not.toBeInTheDocument();
+    await act(async () => resolveSecond({
+      success: true, available: true, program_status: 'active', can_redeem: true,
+      spendable_balance: '8.00', maximum_redemption_percent: 20
+    }));
+    expect(await screen.findByLabelText('Monto a canjear del monedero')).toHaveValue('');
+    expect(queryWalletBalance('8')).toBeInTheDocument();
+  });
+
+  it('clears wallet data across actor-session and license changes', async () => {
+    const user = userEvent.setup();
+    const customer = { id: 'wallet-context-customer', name: 'Cliente contexto', phone: '5559990000' };
+    let resolveSession;
+    let resolveLicense;
+    const sessionRequest = new Promise((resolve) => { resolveSession = resolve; });
+    const licenseRequest = new Promise((resolve) => { resolveLicense = resolve; });
+    let requestIndex = 0;
+    mocks.loadData.mockResolvedValue([customer]);
+    mocks.getLoyaltyCustomerSummary.mockImplementation(() => {
+      requestIndex += 1;
+      if (requestIndex === 1) return Promise.resolve({
+        success: true, available: true, program_status: 'active', can_redeem: true,
+        spendable_balance: '45.00', maximum_redemption_percent: 20
+      });
+      return requestIndex === 2 ? sessionRequest : licenseRequest;
+    });
+    const view = render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente contexto');
+    await user.click(await screen.findByText('Cliente contexto (5559990000)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await screen.findByLabelText('Monto a canjear del monedero');
+    expect(queryWalletBalance('45')).toBeInTheDocument();
+
+    mocks.actorSnapshot = { ...mocks.actorSnapshot, sessionId: 'session-2', generation: 2 };
+    view.rerender(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    expect(await screen.findByText('Consultando monedero de Cliente contexto…')).toBeInTheDocument();
+    expect(queryWalletBalance('45')).not.toBeInTheDocument();
+    await act(async () => resolveSession({
+      success: true, available: true, program_status: 'active', can_redeem: true,
+      spendable_balance: '20.00', maximum_redemption_percent: 20
+    }));
+    await waitFor(() => expect(queryWalletBalance('20')).toBeInTheDocument());
+
+    mocks.licenseDetails = { ...mocks.licenseDetails, license_id: 'license-id-2', license_key: 'license-2' };
+    view.rerender(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    expect(await screen.findByText('Consultando monedero de Cliente contexto…')).toBeInTheDocument();
+    expect(queryWalletBalance('20')).not.toBeInTheDocument();
+    await act(async () => resolveLicense({
+      success: true, available: true, program_status: 'active', can_redeem: true,
+      spendable_balance: '8.00', maximum_redemption_percent: 20
+    }));
+    await waitFor(() => expect(queryWalletBalance('8')).toBeInTheDocument());
+    expect(mocks.getLoyaltyCustomerSummary).toHaveBeenNthCalledWith(3, expect.objectContaining({ licenseKey: 'license-2' }));
   });
 });

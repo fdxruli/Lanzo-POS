@@ -227,6 +227,27 @@ describe('customer messaging reliable outbox', () => {
     expect([repeated.duplicate, afterReload.duplicate, reopenedReceipt.duplicate]).toContain(true);
   });
 
+  it('keeps confirmed loyalty details in the single receipt record across retries', async () => {
+    const { repository } = createMemoryRepository();
+    const confirmed = payload({ saleId: 'sale-loyalty-confirmed' });
+    confirmed.sale.loyaltyEarnedAmount = '3.50';
+    confirmed.sale.loyaltyRedeemedAmount = '10.00';
+    const retry = structuredClone(confirmed);
+    retry.sale.loyaltyEarnedAmount = '9.00';
+
+    const first = await prepare(repository, confirmed);
+    const replay = await prepare(repository, retry);
+
+    expect(replay.record.idempotencyKey).toBe(first.record.idempotencyKey);
+    expect(replay.duplicate).toBe(true);
+    expect(repository.list()).toHaveLength(1);
+    expect(first.record.payloadSnapshot.sale).toMatchObject({
+      loyaltyEarnedAmount: '3.50',
+      loyaltyRedeemedAmount: '10.00'
+    });
+    expect(payloadContainsTechnicalIds(first.record.payloadSnapshot)).toBe(false);
+  });
+
   it('derives the key from technical operation identity without persisting those ids in the renderer snapshot', async () => {
     const { repository } = createMemoryRepository();
     const firstPayload = payload({ saleId: 'sale-tech-A' });

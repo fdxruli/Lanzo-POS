@@ -69,6 +69,8 @@ const templateValues = (payload, currency) => ({
   'sale.paymentMethodLabel': getPaymentMethodDisplayLabel(payload.sale?.originalPaymentMethod, payload.sale?.paymentMethod),
   'sale.dueDate': cleanText(payload.sale?.dueDate),
   'sale.creditStatus': cleanText(payload.sale?.creditStatus),
+  'sale.loyaltyEarnedAmount': money(payload.sale?.loyaltyEarnedAmount, currency),
+  'sale.loyaltyRedeemedAmount': money(payload.sale?.loyaltyRedeemedAmount, currency),
   'payment.amount': money(payload.payment?.amount, currency),
   'payment.previousBalance': money(payload.payment?.previousBalance, currency),
   'payment.newBalance': money(payload.payment?.newBalance, currency),
@@ -118,6 +120,10 @@ export const buildImageReceiptModel = (payload = {}, { template = null } = {}) =
     add(rows, 'Método de pago', getPaymentMethodDisplayLabel(payload.sale?.originalPaymentMethod, payload.sale?.paymentMethod));
     add(rows, 'Fecha limite', payload.sale?.dueDate);
     add(rows, 'Estado', payload.sale?.creditStatus);
+    if (['sale_paid', 'sale_credit'].includes(payload.eventType)) {
+      add(rows, 'Recompensa registrada', money(payload.sale?.loyaltyEarnedAmount, currency));
+      add(rows, 'Canje de monedero', money(payload.sale?.loyaltyRedeemedAmount, currency));
+    }
   } else if (payload.eventType === 'payment_partial' || payload.eventType === 'account_settled') {
     add(rows, 'Saldo anterior', money(payload.payment?.previousBalance, currency));
     add(rows, 'Importe del abono', money(payload.payment?.amount, currency));

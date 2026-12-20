@@ -33,6 +33,12 @@ const normalizePrescriptionDetails = (details) => {
   return doctorName || licenseNumber || notes ? { doctorName, licenseNumber, notes } : null;
 };
 
+const normalizePositiveLoyaltyAmount = (value) => {
+  if (isValueMissing(value)) return null;
+  const normalized = normalizeMoney(value);
+  return normalized.ok && normalized.amount.gt(0) ? normalized.exact : null;
+};
+
 const normalizeMoneyField = (value, path, errors, { required = false } = {}) => {
   if (isValueMissing(value)) {
     if (required) errors.push({ path, code: 'MONEY_VALUE_MISSING' });
@@ -89,6 +95,9 @@ const normalizePaymentAllocations = (allocations, errors) => (Array.isArray(allo
 const normalizeSale = (sale = {}, errors, timeZone) => {
   const originalMethod = read(sale, 'payment_method', 'paymentMethod');
   const paymentMethod = normalizePaymentMethod(originalMethod);
+  const loyalty = sale?.loyalty?.status === 'processed' && sale?.loyalty?.unitCode === 'MXN'
+    ? sale.loyalty
+    : null;
   return {
     id: read(sale, 'id', 'saleId', 'sale_id'),
     folio: selectDisplayReference(sale),
@@ -103,6 +112,8 @@ const normalizeSale = (sale = {}, errors, timeZone) => {
     balanceDue: normalizeMoneyField(read(sale, 'balance_due', 'saldoPendiente', 'balanceDue'), 'sale.balanceDue', errors),
     dueDate: normalizeDateField(read(sale, 'dueDate', 'due_date'), 'sale.dueDate', errors, timeZone),
     creditStatus: read(sale, 'creditStatus', 'credit_status'),
+    loyaltyEarnedAmount: loyalty ? normalizePositiveLoyaltyAmount(loyalty.earnedAmount) : null,
+    loyaltyRedeemedAmount: loyalty ? normalizePositiveLoyaltyAmount(loyalty.redeemedAmount) : null,
     salesChannel: read(sale, 'salesChannel', 'sales_channel'),
     ecommerceOrderCode: read(sale, 'ecommerceOrderCode', 'ecommerce_order_code'),
     posFolio: read(sale, 'posFolio', 'pos_folio', 'operationalFolio', 'operational_folio'),

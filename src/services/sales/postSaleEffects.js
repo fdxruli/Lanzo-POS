@@ -36,6 +36,7 @@ export const runPostSaleEffects = async ({
     total,
     companyName,
     features,
+    loyaltyResult = null,
     loadData: _loadData,
     saveData: _saveData,
     STORES,
@@ -87,7 +88,8 @@ export const runPostSaleEffects = async ({
                         paymentData,
                         total,
                         companyName,
-                        features
+                        features,
+                        loyaltyResult
                     })
                     : { status: 'unsupported', code: 'IMAGE_PAYLOAD_BUILDER_UNAVAILABLE' };
                 notificationResult = normalizeNotificationResult(result);
