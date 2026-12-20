@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ getPolicy: vi.fn(), savePolicy: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getPolicy: vi.fn(), savePolicy: vi.fn(), transitionProgram: vi.fn() }));
 
 vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
   getLoyaltyProgramPolicy: (...args) => mocks.getPolicy(...args),
-  saveLoyaltyProgramPolicy: (...args) => mocks.savePolicy(...args)
+  saveLoyaltyProgramPolicy: (...args) => mocks.savePolicy(...args),
+  transitionLoyaltyProgram: (...args) => mocks.transitionProgram(...args)
 }));
 
 import PharmacyWalletSettings from '../PharmacyWalletSettings';
@@ -16,6 +17,7 @@ import PharmacyWalletSettings from '../PharmacyWalletSettings';
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('PharmacyWalletSettings', () => {
@@ -42,7 +44,7 @@ describe('PharmacyWalletSettings', () => {
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
     expect(await screen.findByText('Borrador')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /activar/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Activar monedero' })).toBeDisabled();
     expect(screen.getByLabelText('Saldo mínimo disponible para usar ($)')).toHaveValue(10);
     const monthlyBudget = screen.getByRole('spinbutton', { name: /Presupuesto mensual/ });
     await user.clear(monthlyBudget);
@@ -54,6 +56,61 @@ describe('PharmacyWalletSettings', () => {
       policy: expect.objectContaining({ monthly_budget: 250 })
     })));
     expect(await screen.findByText(/versión 3\. El estado del programa sigue siendo draft/)).toBeInTheDocument();
+  });
+
+  it('requires a persisted policy and typed confirmation before an explicit activation', async () => {
+    const user = userEvent.setup();
+    const actorHandle = { assertCurrent: vi.fn() };
+    const captureSettingsAction = vi.fn(() => actorHandle);
+    vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'wallet-transition-key') });
+    mocks.getPolicy.mockResolvedValue({
+      success: true,
+      program_status: 'draft',
+      policy_version: 4,
+      policy: {
+        reference_reward_rate_percent: 2,
+        margin_tiers: [
+          { minimum_margin_percent: 15, reward_rate_percent: 1 },
+          { minimum_margin_percent: 25, reward_rate_percent: 2 },
+          { minimum_margin_percent: 40, reward_rate_percent: 3 }
+        ],
+        expiry_days: 180,
+        minimum_available_balance: 10,
+        maximum_redemption_percent: 20,
+        monthly_budget: 250,
+        maximum_reward_per_sale: 500,
+        issuance_enabled: true,
+        redemption_enabled: false,
+        excluded_product_ids: [],
+        excluded_category_ids: [],
+        excluded_laboratory_ids: []
+      }
+    });
+    mocks.transitionProgram.mockResolvedValue({
+      success: true, transition: 'activate', program_status: 'active', policy_version: 4
+    });
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    const activate = await screen.findByRole('button', { name: 'Activar monedero' });
+    expect(activate).toBeEnabled();
+    await user.click(activate);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Activar monedero' });
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+    const confirmation = within(dialog).getByLabelText(/Escribe ACTIVAR MONEDERO/);
+    await user.type(confirmation, 'ACTIVAR MONEDERO');
+    await user.click(within(dialog).getByRole('button', { name: 'Confirmar cambio' }));
+
+    await waitFor(() => expect(mocks.transitionProgram).toHaveBeenCalledWith(expect.objectContaining({
+      licenseKey: 'license-1',
+      transition: 'activate',
+      expectedStatus: 'draft',
+      expectedPolicyVersion: 4,
+      idempotencyKey: 'wallet-transition-key',
+      confirmation: 'ACTIVATE PHARMACY WALLET',
+      actorHandle
+    })));
+    expect(await screen.findByText('Activo')).toBeInTheDocument();
   });
 
   it('shows a safe unavailable state when the server says the program is not available', async () => {

@@ -48,7 +48,8 @@ import { salesCloudRepository } from '../salesCloudRepository';
 import {
   getLoyaltyCustomerSummary,
   getLoyaltyProgramPolicy,
-  saveLoyaltyProgramPolicy
+  saveLoyaltyProgramPolicy,
+  transitionLoyaltyProgram
 } from '../loyaltyWalletRepository';
 
 beforeEach(() => {
@@ -211,6 +212,20 @@ describe('salesCloudRepository projection callback transport', () => {
     });
     expect(mocks.rpc).toHaveBeenCalledWith('pos_loyalty_save_program_policy_v1', expect.objectContaining({
       p_license_key: 'license-1', p_expected_version: 3, p_policy: { expiry_days: 180 }
+    }));
+
+    await transitionLoyaltyProgram({
+      licenseKey: 'license-1', transition: 'activate', expectedStatus: 'draft',
+      expectedPolicyVersion: 4, idempotencyKey: 'lifecycle-key',
+      confirmation: 'ACTIVATE PHARMACY WALLET', actorHandle
+    });
+    expect(mocks.rpc).toHaveBeenCalledWith('pos_loyalty_transition_program_v1', expect.objectContaining({
+      p_license_key: 'license-1',
+      p_transition: 'activate',
+      p_expected_status: 'draft',
+      p_expected_policy_version: 4,
+      p_idempotency_key: 'lifecycle-key',
+      p_confirmation: 'ACTIVATE PHARMACY WALLET'
     }));
     expect(actorHandle.assertCurrent).toHaveBeenCalled();
   });
