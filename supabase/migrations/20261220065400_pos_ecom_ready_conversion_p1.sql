@@ -188,10 +188,101 @@ revoke all on function private.pos_ecom_reserved_expired_reconciliation_projecti
   public.ecommerce_orders,public.ecommerce_orders
 ) from public,anon,authenticated,service_role;
 
+-- A terminal Cloud close has a durable no-dispatch proof, so expiry may
+-- release its hold. Keep every active, historical-unknown, or sale-linked
+-- conversion blocked. Revalidate the closed state, original identity,
+-- reservation ownership, and absence of financial/idempotency evidence.
+create function private.pos_ecom_closed_no_dispatch_expiry_valid_v1(
+  p_order public.ecommerce_orders
+) returns boolean language sql stable security definer set search_path = ''
+as $function$
+  select coalesce(
+    (p_order).pos_financial_review_generation is not null
+    and (p_order).pos_financial_review->>'state' in (
+      'cloud_closed_before_binding','cloud_closed_without_dispatch')
+    and (p_order).pos_financial_review->>'financialMode'='cloud'
+    and (p_order).pos_financial_review->>'freshCloudProtocol'='true'
+    and (p_order).pos_financial_review #>> '{terminalResolution,kind}'=
+      (p_order).pos_financial_review->>'state'
+    and (p_order).pos_financial_review #>> '{terminalResolution,generation}'=
+      (p_order).pos_financial_review_generation::text
+    and (p_order).pos_financial_review #>> '{terminalResolution,attemptId}'=
+      (p_order).pos_conversion_attempt_id
+    and nullif((p_order).pos_financial_review #>> '{terminalResolution,closedAt}','') is not null
+    and (p_order).pos_financial_review->>'originalConversionAttemptId'=
+      (p_order).pos_conversion_attempt_id
+    and (p_order).pos_financial_review->>'originalConversionSaleId'=
+      (p_order).pos_conversion_sale_id
+    and (p_order).pos_financial_review->>'originalConversionKey'=
+      (p_order).pos_conversion_key
+    and (p_order).pos_conversion_key='ecommerce:'||(p_order).id::text
+    and (p_order).pos_conversion_sale_id='ecom-'||(p_order).id::text
+    and (p_order).pos_draft_id=(p_order).pos_conversion_sale_id
+    and (p_order).status='accepted'
+    and (p_order).pos_draft_status='prepared'
+    and (p_order).pos_conversion_status='reserved'
+    and (p_order).converted_sale_id is null
+    and (p_order).pos_claim_actor_ref=(p_order).pos_conversion_actor_ref
+    and nullif((p_order).pos_financial_review->>'protectedByActorKey','') is not null
+    and (p_order).pos_financial_review->>'protectedByDeviceRef'=(p_order).pos_conversion_actor_ref
+    and (p_order).stock_reservation_status='reserved'
+    and (p_order).stock_reservation_phase='fulfillment'
+    and (p_order).fulfillment_hold_expires_at<=now()
+    and case (p_order).pos_financial_review->>'state'
+      when 'cloud_closed_before_binding' then
+        (p_order).pos_financial_review->>'financialKey' is null
+        and (p_order).pos_financial_review->>'requestHash' is null
+        and (p_order).pos_financial_review->>'requestDigest' is null
+        and (p_order).pos_financial_review->>'operationType' is null
+        and (p_order).pos_financial_review #>> '{terminalResolution,saleId}' is null
+      when 'cloud_closed_without_dispatch' then
+        (p_order).pos_financial_review #>> '{terminalResolution,financialKey}'=
+          (p_order).pos_financial_review->>'financialKey'
+        and (p_order).pos_financial_review #>> '{terminalResolution,requestHash}'=
+          (p_order).pos_financial_review->>'requestHash'
+        and (p_order).pos_financial_review #>> '{terminalResolution,requestDigest}'=
+          (p_order).pos_financial_review->>'requestDigest'
+        and (p_order).pos_financial_review #>> '{terminalResolution,operationType}'=
+          (p_order).pos_financial_review->>'operationType'
+        and (p_order).pos_financial_review->>'operationType' in ('sale.cashier_inventory','sale.credit')
+        and (p_order).pos_financial_review #>> '{terminalResolution,saleId}'=
+          (p_order).pos_conversion_sale_id
+      else false
+    end
+    and exists(select 1 from public.ecommerce_order_inventory_reservations r
+      where r.license_id=(p_order).license_id and r.order_id=(p_order).id)
+    and not exists(select 1 from public.ecommerce_order_inventory_reservations r
+      where r.license_id=(p_order).license_id and r.order_id=(p_order).id
+        and (r.status is distinct from 'reserved' or r.reservation_phase is distinct from 'fulfillment'))
+    and not exists(select 1 from public.pos_sales s
+      where s.license_id=(p_order).license_id
+        and (s.ecommerce_order_id=(p_order).id or s.id=(p_order).pos_conversion_sale_id
+          or s.local_sale_id=(p_order).pos_conversion_sale_id))
+    and not exists(select 1 from public.pos_financial_operations f
+      where f.license_id=(p_order).license_id
+        and (f.idempotency_key in ((p_order).pos_conversion_key,
+              (p_order).pos_financial_review->>'financialKey')
+          or f.canonical_request #>> '{sale,id}'=(p_order).pos_conversion_sale_id))
+    and not exists(select 1 from public.pos_idempotency_keys k
+      where k.license_id=(p_order).license_id
+        and k.idempotency_key in ((p_order).pos_conversion_key,
+              (p_order).pos_financial_review->>'financialKey')),
+    false);
+$function$;
+alter function private.pos_ecom_closed_no_dispatch_expiry_valid_v1(public.ecommerce_orders)
+  owner to postgres;
+alter function private.pos_ecom_closed_no_dispatch_expiry_valid_v1(public.ecommerce_orders)
+  security definer;
+alter function private.pos_ecom_closed_no_dispatch_expiry_valid_v1(public.ecommerce_orders)
+  set search_path = '';
+revoke all on function private.pos_ecom_closed_no_dispatch_expiry_valid_v1(public.ecommerce_orders)
+  from public,anon,authenticated,service_role;
+
 -- Skip orders already blocked by durable conversion/financial evidence before
--- and after taking the order lock. Their holds remain reserved for an
--- authorized resolution; unrelated expired reservations continue in this
--- invocation. Unexpected errors still abort visibly.
+-- and after taking the order lock, except a terminal Cloud no-dispatch proof
+-- may release its expired hold. Financially uncertain holds remain reserved;
+-- unrelated expired reservations continue in this invocation. Unexpected
+-- errors still abort visibly.
 do $protected_expiration_patch$
 declare
   v_oid regprocedure := 'private.ecommerce_expire_abandoned_stock_reservations()'::regprocedure;
@@ -208,7 +299,8 @@ declare
   v_query_patch constant text := $patch$    select o.* from public.ecommerce_orders o
      where o.stock_reservation_status = 'reserved'
        and o.status not in ('rejected', 'cancelled', 'converted_to_sale', 'completed')
-       and not private.pos_ecom_order_blocks_reservation_v1(o)
+       and (not private.pos_ecom_order_blocks_reservation_v1(o)
+         or private.pos_ecom_closed_no_dispatch_expiry_valid_v1(o))
        and case coalesce(o.stock_reservation_phase, 'checkout')
          when 'fulfillment' then o.fulfillment_hold_expires_at <= now()
          else o.stock_reservation_expires_at <= now()
@@ -216,7 +308,8 @@ declare
      order by coalesce(o.fulfillment_hold_expires_at, o.stock_reservation_expires_at), o.id
      for update skip locked$patch$;
   v_loop_anchor constant text := $anchor$    v_phase := coalesce(v_order.stock_reservation_phase, 'checkout');$anchor$;
-  v_loop_patch constant text := $patch$    if private.pos_ecom_order_blocks_reservation_v1(v_order) then
+  v_loop_patch constant text := $patch$    if private.pos_ecom_order_blocks_reservation_v1(v_order)
+       and not private.pos_ecom_closed_no_dispatch_expiry_valid_v1(v_order) then
       continue;
     end if;
     v_phase := coalesce(v_order.stock_reservation_phase, 'checkout');$patch$;
