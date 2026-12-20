@@ -57,7 +57,7 @@ assert.match(assertEndpoint, /^127\.0\.0\.1\|pos_ecom_recovery_fence\|17[0-9]{4}
 
 const migration = 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql';
 const correctiveMigration = 'supabase/migrations/20261212131414_pos_ecom_reconciliation_guards_v1.sql';
-const readyConversionMigration = 'supabase/migrations/20261220120000_pos_ecom_ready_conversion_p1.sql';
+const readyConversionMigration = 'supabase/migrations/20261220065400_pos_ecom_ready_conversion_p1.sql';
 const baseline = 'supabase/tests/loy_residual_reservation_sale_test.sql';
 const baselineSql = await readFile(baseline, 'utf8');
 const seedAnchor = '  insert into private.pos_fin01_qa_pilots_v2';
