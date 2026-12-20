@@ -13,6 +13,7 @@ const runtime = vi.hoisted(() => ({
     licenseKey: 'license-test',
     actor: { actorKey: 'admin:one', isStaff: false, responsibleName: 'Admin' }
   },
+  openingPolicy: 'manual',
   getCurrent: vi.fn(),
   invalidateReadGenerations: vi.fn(),
   open: vi.fn(),
@@ -65,7 +66,7 @@ vi.mock('../../services/cashOpeningPolicyService.js', () => ({
   CASH_OPENING_POLICY_EVENT: 'cash-opening-policy-changed',
   buildAutomaticOpeningData: vi.fn(),
   buildManualOpeningData: vi.fn(),
-  getCashOpeningPolicy: vi.fn(() => 'manual'),
+  getCashOpeningPolicy: vi.fn(() => runtime.openingPolicy),
   setCashOpeningPolicy: vi.fn()
 }));
 vi.mock('../../store/useAppStore', () => {
@@ -133,6 +134,7 @@ beforeEach(() => {
   runtime.mode.readOnly = false;
   runtime.mode.stateKnown = false;
   runtime.mode.networkUnavailable = false;
+  runtime.openingPolicy = 'manual';
   runtime.getCurrent.mockReset();
   runtime.invalidateReadGenerations.mockReset();
   runtime.open.mockReset();
@@ -173,6 +175,59 @@ describe('useCaja network recovery', () => {
     });
     expect(runtime.open).not.toHaveBeenCalled();
     expect(runtime.movement).not.toHaveBeenCalled();
+  });
+
+  it('requires QuickCaja confirmation for ecommerce even when local Caja opening is automatic', async () => {
+    runtime.mode.cloudEnabled = false;
+    runtime.mode.online = false;
+    runtime.mode.stateKnown = true;
+    runtime.openingPolicy = 'automatic';
+    runtime.getCurrent.mockResolvedValue({
+      success: true,
+      readOnly: false,
+      stateKnown: true,
+      networkUnavailable: false,
+      cashSession: null,
+      cashSessions: [],
+      movements: [],
+      totals: { ventasContado: '0', abonosFiado: '0' },
+      cashStationId: STATION_A,
+      localStationKey: 'local:device:a',
+      actor: runtime.mode.actor,
+      mode: { ...runtime.mode }
+    });
+    const { result } = renderHook(() => useCaja());
+
+    await expect(result.current.asegurarCajaAbierta({ requireExplicitOpening: true }))
+      .rejects.toMatchObject({ code: 'CAJA_NEEDS_OPENING' });
+
+    expect(runtime.open).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['station', { cashStationId: STATION_B, actorKey: 'admin:one' }, 'CASH_SESSION_STATION_MISMATCH'],
+    ['actor', { cashStationId: STATION_A, actorKey: 'staff:other' }, 'CASH_SESSION_ACTOR_MISMATCH']
+  ])('blocks an open Cloud cash session with mismatched %s authority', async (_label, patch, code) => {
+    runtime.mode.stateKnown = true;
+    runtime.getCurrent.mockResolvedValue({
+      success: true,
+      readOnly: false,
+      stateKnown: true,
+      networkUnavailable: false,
+      cashSession: { ...cachedSession, ...patch },
+      cashSessions: [{ ...cachedSession, ...patch }],
+      movements: [],
+      totals: { ventasContado: '0', abonosFiado: '0' },
+      cashStationId: STATION_A,
+      localStationKey: 'local:device:a',
+      actor: runtime.mode.actor,
+      mode: { ...runtime.mode }
+    });
+    const { result } = renderHook(() => useCaja());
+
+    await expect(result.current.asegurarCajaAbierta({ requireExplicitOpening: true }))
+      .rejects.toMatchObject({ code });
+    expect(runtime.open).not.toHaveBeenCalled();
   });
 
   it('keeps the known local session visible but read-only, then unlocks only after forced verification', async () => {

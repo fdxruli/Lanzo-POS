@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => {
     findSale: vi.fn(),
     getRemoteState: vi.fn(),
     persistMetadata: vi.fn(),
+    rollbackPaymentConfirmation: vi.fn(),
     revalidateInventory: vi.fn(),
     shouldUseCloudCashierSale: vi.fn(),
     authoritySnapshot: { dataAuthority: 'cloud', scope: { licenseKey: 'license-1', tenant: 'tenant-1' } },
@@ -78,6 +79,10 @@ vi.mock('../../../services/ecommerce/ecommercePosConversionService', () => ({
   updateEcommerceConversionState: (...args) => mocks.updateConversion(...args)
 }));
 
+vi.mock('../../../services/ecommerce/ecommercePosPaymentConfirmationRecovery', () => ({
+  rollbackEcommercePaymentConfirmationBeforeDispatch: (...args) => mocks.rollbackPaymentConfirmation(...args)
+}));
+
 vi.mock('../../../services/ecommerce/ecommercePosConversionState', () => ({
   getEcommerceActorIdentity: vi.fn(() => 'admin:device'),
   getEcommerceClaimIdentity: vi.fn(() => 'claim-1'),
@@ -109,6 +114,80 @@ beforeEach(() => {
     }
   ]]);
 });
+
+const buildPreparedEcommerceOrder = (orderId = 'ecom-order-1') => {
+  const order = {
+    id: orderId,
+    origin: 'ecommerce',
+    items: [{
+      id: 'product-1', lineId: 'line-1', ecommerceOrderItemId: 'order-item-1',
+      quantity: 1, price: 100, ecommerceSnapshotPrice: 100,
+      needsInventoryResolution: false,
+      inventoryResolution: { status: 'resolved', mode: 'stock', requiredInventoryQuantity: 1 }
+    }],
+    revision: 1,
+    updatedAt: '2026-07-12T05:00:00.000Z',
+    ecommerceOrderId: `online-${orderId}`,
+    ecommerceOrderCode: 'WEB-1',
+    ecommerceLicenseIdentity: 'context-1',
+    ecommerceDraftStatus: 'prepared',
+    ecommerceClaimToken: 'claim-1',
+    ecommerceInventoryStatus: 'ready',
+    ecommerceInventoryResolvedAt: '2026-07-12T05:00:00.000Z',
+    ecommerceInventoryResolutionVersion: 1,
+    ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.IDLE,
+    ecommerceConversionAttemptId: 'attempt-1',
+    ecommerceConversionActorIdentity: 'admin:device',
+    ecommerceCheckoutLockAttemptId: 'attempt-1',
+    ecommerceCheckoutLockActorIdentity: 'admin:device',
+    ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1',
+    ecommerceCheckoutLifecycleVersion: 1,
+    ecommerceRemoteConversionStatus: 'reserved',
+    isLockedForCheckout: true,
+    expectedSubtotal: 100,
+    expectedDeliveryFee: 0,
+    expectedDiscountTotal: 0,
+    expectedTaxTotal: 0,
+    expectedTotal: 100,
+    currency: 'MXN'
+  };
+  const snapshotResult = buildEcommerceCheckoutSnapshot(order, {
+    contextIdentity: 'context-1',
+    permissionsAllowed: true,
+    claimOwned: true,
+    cloudPreparationAuthorized: true,
+    remoteContractVersion: 2,
+    actorIdentity: 'admin:device',
+    claimIdentity: 'claim-1'
+  });
+  order.ecommerceCheckoutSnapshot = snapshotResult.snapshot;
+  order.ecommerceConversionStatus = ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING;
+  return { order, snapshot: snapshotResult.snapshot };
+};
+
+const configureReadyConversion = ({ order, snapshot }) => {
+  mocks.state.activeOrders = new Map([[order.id, order]]);
+  mocks.state.currentOrderId = order.id;
+  mocks.getRemoteState.mockResolvedValue({
+    success: true,
+    remoteContractVersion: 2,
+    draftStatus: 'prepared',
+    draftId: order.id,
+    claimOwned: true,
+    claimValid: true,
+    conversionStatus: 'reserved',
+    conversionOwned: true,
+    conversionAttemptId: order.ecommerceConversionAttemptId,
+    reservedSaleId: order.id,
+    conversionKey: snapshot.ecommerceConversionKey,
+    convertedSaleId: null
+  });
+  mocks.findSale.mockResolvedValue(null);
+  mocks.revalidateInventory.mockResolvedValue({ success: true });
+  mocks.shouldUseCloudCashierSale.mockResolvedValue({ useCloud: true, mode: 'cloud_cashier_inventory' });
+  mocks.assertCashierOperationContextCurrent.mockResolvedValue(true);
+  mocks.persistMetadata.mockResolvedValue(true);
+};
 
 describe('useEcommercePosCheckoutGate internals', () => {
   it.each([
@@ -307,6 +386,115 @@ describe('useEcommercePosCheckoutGate internals', () => {
     }));
   });
 
+  it('waits for explicit payment confirmation after QuickCaja opens', async () => {
+    const { order, snapshot } = buildPreparedEcommerceOrder();
+    configureReadyConversion({ order, snapshot });
+    mocks.completeConversion.mockResolvedValue({ success: true });
+    mocks.finalizeConversion.mockResolvedValue({ success: true });
+    const checkout = {
+      preparePaymentCashSession: vi.fn()
+        .mockResolvedValueOnce({
+          success: false,
+          code: 'CAJA_NEEDS_OPENING',
+          message: 'Abre la caja de esta estación antes de confirmar el pago.'
+        })
+        .mockResolvedValueOnce({ success: true, required: true }),
+      handleProcessOrder: vi.fn().mockResolvedValue({ success: true, saleId: order.id })
+    };
+    const gate = createEcommercePosCheckoutGate({ checkout });
+
+    const owner = {
+      expectedOrderId: order.id,
+      expectedCheckoutAttemptId: order.ecommerceCanonicalCheckoutAttemptId
+    };
+    const result = await gate.handleProcessOrder({ paymentMethod: 'cash', amountPaid: 100 }, owner);
+
+    expect(result).toMatchObject({ success: false, code: 'CAJA_NEEDS_OPENING' });
+    expect(checkout.preparePaymentCashSession).toHaveBeenCalledOnce();
+    expect(checkout.handleProcessOrder).not.toHaveBeenCalled();
+    expect(mocks.persistMetadata).not.toHaveBeenCalled();
+    expect(mocks.updateConversion).not.toHaveBeenCalledWith(
+      order.id,
+      ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE,
+      expect.anything()
+    );
+    expect(mocks.state.activeOrders.get(order.id)).toMatchObject({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceRemoteConversionStatus: 'reserved',
+      ecommerceConversionAttemptId: 'attempt-1'
+    });
+    expect(mocks.state.activeOrders.get(order.id)).not.toHaveProperty('ecommercePaymentConfirmedAt');
+
+    await expect(gate.handleProcessOrder({ paymentMethod: 'cash', amountPaid: 100 }, owner))
+      .resolves.toMatchObject({ success: true, saleId: order.id });
+    const confirmed = mocks.state.activeOrders.get(order.id);
+    expect(checkout.preparePaymentCashSession).toHaveBeenCalledTimes(2);
+    expect(checkout.handleProcessOrder).toHaveBeenCalledOnce();
+    expect(mocks.persistMetadata).toHaveBeenCalledOnce();
+    expect(checkout.handleProcessOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        paymentMethod: 'cash',
+        amountPaid: 100,
+        __ecommerceCheckout: expect.objectContaining({
+          origin: 'ecommerce',
+          ecommerceOrderId: order.ecommerceOrderId,
+          idempotencyKey: snapshot.ecommerceConversionKey
+        })
+      }),
+      false,
+      null,
+      owner
+    );
+    expect(mocks.completeConversion).toHaveBeenCalledOnce();
+    expect(mocks.finalizeConversion).toHaveBeenCalledOnce();
+    expect(confirmed.ecommercePaymentConfirmedAt).toEqual(expect.any(String));
+  });
+
+  it('reverts only the same confirmed attempt when the final cash check closes before FIN01', async () => {
+    const { order, snapshot } = buildPreparedEcommerceOrder();
+    configureReadyConversion({ order, snapshot });
+    mocks.rollbackPaymentConfirmation.mockImplementation(async () => {
+      const current = mocks.state.activeOrders.get(order.id);
+      mocks.state.activeOrders.set(order.id, {
+        ...current,
+        ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+        ecommercePaymentConfirmedAt: null,
+        ecommerceSaleExecutionMode: null
+      });
+      return { success: true, reverted: true };
+    });
+    const checkout = {
+      preparePaymentCashSession: vi.fn().mockResolvedValue({ success: true, required: true }),
+      handleProcessOrder: vi.fn().mockResolvedValue({
+        success: false,
+        code: 'CAJA_NEEDS_OPENING',
+        preDispatchPreconditionFailed: true
+      })
+    };
+    const gate = createEcommercePosCheckoutGate({ checkout });
+
+    const result = await gate.handleProcessOrder({ paymentMethod: 'cash', amountPaid: 100 }, {
+      expectedOrderId: order.id,
+      expectedCheckoutAttemptId: order.ecommerceCanonicalCheckoutAttemptId
+    });
+
+    expect(result).toMatchObject({ success: false, code: 'CAJA_NEEDS_OPENING', paymentConfirmationReverted: true });
+    expect(mocks.rollbackPaymentConfirmation).toHaveBeenCalledWith(expect.objectContaining({
+      orderId: order.id,
+      attemptId: 'attempt-1',
+      checkoutAttemptId: 'checkout-attempt-1',
+      expectedConfirmedAt: expect.any(String),
+      expectedLicenseIdentity: 'context-1'
+    }));
+    expect(mocks.completeConversion).not.toHaveBeenCalled();
+    expect(checkout.handleProcessOrder).toHaveBeenCalledOnce();
+    expect(mocks.state.activeOrders.get(order.id)).toMatchObject({
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommercePaymentConfirmedAt: null,
+      ecommerceRemoteConversionStatus: 'reserved'
+    });
+  });
+
   it('holds online completion when a confirmed cloud sale still needs local projection', async () => {
     const orderId = 'ecom-order-1';
     const actorIdentity = 'admin:device';
@@ -380,10 +568,12 @@ describe('useEcommercePosCheckoutGate internals', () => {
     mocks.findSale.mockResolvedValue(null);
     mocks.revalidateInventory.mockResolvedValue({ success: true });
     mocks.persistMetadata.mockResolvedValue(true);
+    const preparePaymentCashSession = vi.fn().mockResolvedValue({ success: true, required: true });
     mocks.shouldUseCloudCashierSale.mockResolvedValue({ useCloud: true, mode: 'cloud' });
   mocks.assertCashierOperationContextCurrent.mockResolvedValue(true);
 
     const checkout = {
+      preparePaymentCashSession,
       handleProcessOrder: vi.fn().mockResolvedValue({
         success: true,
         saleId: orderId,
@@ -393,7 +583,10 @@ describe('useEcommercePosCheckoutGate internals', () => {
       })
     };
     const gate = createEcommercePosCheckoutGate({ checkout });
-    const result = await gate.handleProcessOrder({ paymentMethod: 'cash', amountPaid: 100 });
+    const result = await gate.handleProcessOrder({ paymentMethod: 'cash', amountPaid: 100 }, {
+      expectedOrderId: orderId,
+      expectedCheckoutAttemptId: 'checkout-attempt-1'
+    });
 
     expect(result).toMatchObject({
       success: false,
@@ -403,6 +596,7 @@ describe('useEcommercePosCheckoutGate internals', () => {
       financialIntentId: 'intent-1',
       saleId: orderId
     });
+    expect(preparePaymentCashSession).toHaveBeenCalledOnce();
     expect(mocks.completeConversion).not.toHaveBeenCalled();
     expect(mocks.finalizeConversion).not.toHaveBeenCalled();
     expect(mocks.state.activeOrders.get(orderId)).toMatchObject({

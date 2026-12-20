@@ -299,9 +299,10 @@ const exposeFinancialIntentPreparation = {
       ));
     }
     if (file.endsWith('/src/hooks/pos/usePosCheckout.js')) {
-      const cashResultLine = 'const ensuredCashSession = await asegurarCajaAbierta?.();';
-      assert.ok(source.includes(cashResultLine), 'The integrated probe must observe live cash preflight');
-      return source.replaceAll(cashResultLine, `${cashResultLine}\n                globalThis.__loyR3CashChecks = [...(globalThis.__loyR3CashChecks || []), ensuredCashSession];`)
+      const cashResultPattern = /const ensuredCashSession = await asegurarCajaAbierta\?\.\((?:\{\s*requireExplicitOpening:\s*snapshot\.origin === 'ecommerce'\s*\})?\);/g;
+      assert.ok(cashResultPattern.test(source), 'The integrated probe must observe live cash preflight');
+      cashResultPattern.lastIndex = 0;
+      return source.replace(cashResultPattern, cashResultLine => `${cashResultLine}\n                globalThis.__loyR3CashChecks = [...(globalThis.__loyR3CashChecks || []), ensuredCashSession];`)
         .replaceAll('catch (cashError) {', `catch (cashError) {\n                globalThis.__loyR3CashErrors = [...(globalThis.__loyR3CashErrors || []), { code: cashError?.code || null, message: cashError?.message || String(cashError) }];`);
     }
     if (file.endsWith('/src/hooks/useCaja.js')) {

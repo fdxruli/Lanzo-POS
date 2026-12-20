@@ -716,7 +716,7 @@ export function useCaja({ executionScope = null } = {}) {
     }
   }, [aperturaPendiente, ensureMutableCloudCash, sincronizarEstadoCaja]);
 
-  const asegurarCajaAbierta = useCallback(async () => {
+  const asegurarCajaAbierta = useCallback(async ({ requireExplicitOpening = false } = {}) => {
     const mode = cashRepository.getMode();
     setCashMode(mode);
     setCashActor(mode.actor);
@@ -772,6 +772,19 @@ export function useCaja({ executionScope = null } = {}) {
         result.localStationKey
       )) return current;
 
+      if (isOpenCashSession(current)) {
+        if (!isSessionFromStation(current, result.cashStationId, result.localStationKey)) {
+          throw createCashFinancialGateError(
+            'CASH_SESSION_STATION_MISMATCH',
+            'La caja abierta pertenece a otra estación. Verifica la sesión de esta terminal antes de cobrar.'
+          );
+        }
+        throw createCashFinancialGateError(
+          'CASH_SESSION_ACTOR_MISMATCH',
+          'La caja está abierta con otro operador. Cambia a una sesión autorizada para esta estación.'
+        );
+      }
+
       throw createCajaNeedsOpeningError();
     }
 
@@ -805,6 +818,23 @@ export function useCaja({ executionScope = null } = {}) {
       return localCurrent;
     }
     applyCashState(localState);
+
+    if (isOpenCashSession(localCurrent)) {
+      if (!isSessionFromStation(localCurrent, localState?.cashStationId, localState?.localStationKey)) {
+        throw createCashFinancialGateError(
+          'CASH_SESSION_STATION_MISMATCH',
+          'La caja abierta pertenece a otra estación. Verifica la sesión de esta terminal antes de cobrar.'
+        );
+      }
+      throw createCashFinancialGateError(
+        'CASH_SESSION_ACTOR_MISMATCH',
+        'La caja está abierta con otro operador. Cambia a una sesión autorizada para esta estación.'
+      );
+    }
+
+    if (requireExplicitOpening) {
+      throw createCajaNeedsOpeningError('La caja de esta estación requiere apertura manual. Confirma el fondo inicial.');
+    }
 
     if (getCashOpeningPolicy() !== CASH_OPENING_POLICY.AUTOMATIC) {
       throw createCajaNeedsOpeningError('La caja requiere apertura manual. Confirma el fondo, el conteo y el empleado responsable.');

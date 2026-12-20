@@ -15,6 +15,7 @@ import {
   updateEcommerceConversionState
 } from '../../services/ecommerce/ecommercePosConversionState';
 import * as conversionService from '../../services/ecommerce/ecommercePosConversionService';
+import { rollbackEcommercePaymentConfirmationBeforeDispatch } from '../../services/ecommerce/ecommercePosPaymentConfirmationRecovery';
 import { ensureEcommercePosActiveOrderGuards } from '../../services/ecommerce/installEcommercePosActiveOrderGuards';
 import {
   canPrepareEcommercePosDraft,
@@ -685,13 +686,14 @@ export function createEcommercePosCheckoutGate({ checkout }) {
     if (!isEcommerceOrder(order)) return checkout.handleProcessOrder(paymentData, false, null, paymentOwner);
 
     const orderId = order.id;
-    if (order.ecommerceCloudAuthorityGeneration && (!paymentOwner || order.ecommercePaymentConfirmedAt)) {
-      return cloudPreparationFailure('ECOMMERCE_CLOUD_PAYMENT_REVIEW_REQUIRED', 'Confirma el pago desde el modal original. Si ya se confirmó, verifica FIN01 sin repetirlo.');
-    }
-    if (paymentOwner && (
+    if (!paymentOwner || (
       paymentOwner.expectedOrderId !== orderId
       || paymentOwner.expectedCheckoutAttemptId !== order.ecommerceCanonicalCheckoutAttemptId
     )) return buildStaleAttemptResult();
+    if (order.ecommercePaymentConfirmedAt
+      || order.ecommerceConversionStatus === ECOMMERCE_CONVERSION_STATUS.PROCESSING_SALE) {
+      return cloudPreparationFailure('ECOMMERCE_CLOUD_PAYMENT_REVIEW_REQUIRED', 'El pago ya inició su fase financiera. Verifica FIN01 antes de volver a confirmar.');
+    }
     const ownedAttemptId = order.ecommerceConversionAttemptId;
     const expectedCheckoutAttemptId = order.ecommerceCanonicalCheckoutAttemptId;
     const storedSnapshot = order.ecommerceCheckoutSnapshot;
@@ -980,6 +982,37 @@ export function createEcommercePosCheckoutGate({ checkout }) {
         'Esta generación requiere un cobro Cloud con inventario. No se registró una venta Local ni un crédito.');
     }
 
+    if (typeof checkout.preparePaymentCashSession !== 'function') {
+      return cloudPreparationFailure('ECOMMERCE_CASH_PREFLIGHT_UNAVAILABLE',
+        'No se pudo verificar la caja antes del cobro. El pedido y su reserva siguen preparados.');
+    }
+
+    let cashPreflight;
+    try {
+      cashPreflight = await checkout.preparePaymentCashSession(authorizedEcommercePaymentData, paymentOwner);
+    } catch (error) {
+      return cloudPreparationFailure(error?.code || 'ECOMMERCE_CASH_PREFLIGHT_FAILED',
+        'No se pudo verificar la caja antes del cobro. No se confirmó el pago; revisa la caja de esta estación.');
+    }
+    if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult();
+    if (!isCheckoutTargetStillActive({ orderId })) return buildTargetChangedResult();
+    if (cashPreflight?.success !== true) {
+      return cashPreflight || cloudPreparationFailure('ECOMMERCE_CASH_PREFLIGHT_FAILED',
+        'No se pudo verificar la caja antes del cobro. No se confirmó el pago.');
+    }
+
+    try {
+      await salesCloudCashierService.assertCashierOperationContextCurrent?.({
+        snapshot: cashierDecision?.authoritySnapshot || cashierAuthoritySnapshot,
+        deviceId: cashierDecision?.deviceId || null,
+        actorContext: cashierActorContext
+      });
+      cashierActorContext.assertCurrent('pos');
+    } catch (error) {
+      return cloudPreparationFailure(error?.code || 'ECOMMERCE_FINANCIAL_AUTHORITY_STALE',
+        'La autoridad cambió mientras se verificaba la caja. No se confirmó el pago; el pedido permanece preparado.');
+    }
+
     // Re-read after the asynchronous preflight: a second click cannot replace
     // the confirmed timestamp or begin another payment.
     if (order.ecommerceCloudAuthorityGeneration && getOrderById(orderId)?.ecommercePaymentConfirmedAt) {
@@ -1029,6 +1062,23 @@ export function createEcommercePosCheckoutGate({ checkout }) {
 
     const saleResult = await checkout.handleProcessOrder(authorizedEcommercePaymentData, false, null, paymentOwner);
     if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult(saleResult);
+
+    if (saleResult?.preDispatchPreconditionFailed === true) {
+      const latest = getOrderById(orderId);
+      const reverted = await rollbackEcommercePaymentConfirmationBeforeDispatch({
+        orderId,
+        attemptId: ownedAttemptId,
+        checkoutAttemptId: expectedCheckoutAttemptId,
+        expectedConfirmedAt: latest?.ecommercePaymentConfirmedAt || null,
+        expectedLicenseIdentity: latest?.ecommerceLicenseIdentity || null
+      });
+      if (!isAttemptOwner(orderId, ownedAttemptId)) return buildStaleAttemptResult(saleResult);
+      if (reverted?.success !== true) {
+        return cloudPreparationFailure('ECOMMERCE_PREPAYMENT_RECOVERY_REQUIRED',
+          'La caja cambió antes de enviar el cobro y no se pudo acreditar que FIN01 siga sin intención. Verifica el intento original; no repitas el pago.');
+      }
+      return { ...saleResult, paymentConfirmationReverted: true };
+    }
 
     if ((saleResult?.success === true || saleResult?.cloudCommitted === true)
       && (saleResult.projectionPending === true

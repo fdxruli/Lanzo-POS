@@ -6,7 +6,10 @@ import { SALE_STATUS } from '../sales/financialStats';
 import { salesCloudCashierService } from '../salesCloud/salesCloudCashierService';
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
-import { cloudEcommerceFinancialKey, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
+import {
+  cloudEcommerceFinancialKey,
+  isParkedEcommerceFinancialReview
+} from '../financial/checkoutAttemptRecovery';
 import {
   bindPreparedCloudEcommerceFinancialIntent,
   getFinancialIntent,

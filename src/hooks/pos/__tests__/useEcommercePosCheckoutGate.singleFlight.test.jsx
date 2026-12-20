@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
 
 const mocks = vi.hoisted(() => {
   const state = {
@@ -19,8 +20,11 @@ const mocks = vi.hoisted(() => {
     recoverConversion: vi.fn(),
     getRemoteState: vi.fn(),
     findSale: vi.fn(),
+    revalidateInventory: vi.fn(),
     cancelRemote: vi.fn(),
     persistMetadata: vi.fn().mockResolvedValue(true),
+    completeConversion: vi.fn(),
+    finalizeConversion: vi.fn(),
     updateConversion: vi.fn((orderId, status, values = {}) => {
       state.updateOrder(orderId, {
         ecommerceConversionStatus: status,
@@ -69,8 +73,8 @@ vi.mock('../../../services/ecommerce/ecommercePosConversionService', () => ({
   ECOMMERCE_SALE_READ_FAILED: 'ECOMMERCE_SALE_READ_FAILED',
   ECOMMERCE_SALE_VERIFICATION_PENDING: 'ECOMMERCE_SALE_VERIFICATION_PENDING',
   cancelEcommercePosConversionRemote: (...args) => mocks.cancelRemote(...args),
-  completeEcommercePosConversionRemote: vi.fn(),
-  finalizeEcommerceConversionLocally: vi.fn(),
+  completeEcommercePosConversionRemote: (...args) => mocks.completeConversion(...args),
+  finalizeEcommerceConversionLocally: (...args) => mocks.finalizeConversion(...args),
   findEcommerceSale: (...args) => mocks.findSale(...args),
   getEcommerceActorIdentity: vi.fn(() => 'admin:device'),
   getEcommerceClaimIdentity: vi.fn(() => 'claim-1'),
@@ -93,10 +97,13 @@ vi.mock('../../../services/ecommerce/ecommercePosDraftService', () => ({
 
 vi.mock('../../../services/ecommerce/ecommercePosInventoryResolution', () => ({
   ECOMMERCE_INVENTORY_STALE_RESPONSE: 'STALE_RESPONSE',
-  revalidateEcommerceDraftInventory: vi.fn()
+  revalidateEcommerceDraftInventory: (...args) => mocks.revalidateInventory(...args)
 }));
 
-import { ECOMMERCE_CONVERSION_STATUS } from '../../../services/ecommerce/ecommercePosCheckoutConversion';
+import {
+  buildEcommerceCheckoutSnapshot,
+  ECOMMERCE_CONVERSION_STATUS
+} from '../../../services/ecommerce/ecommercePosCheckoutConversion';
 import { ecommercePosActiveOrderGuardsInternals } from '../../../services/ecommerce/installEcommercePosActiveOrderGuards';
 import { localTenantAccessController } from '../../../services/tenant/localTenantPolicy';
 import { ecommerceCheckoutInitiationSingleFlightInternals } from '../ecommerceCheckoutInitiationSingleFlight';
@@ -324,6 +331,83 @@ describe('ecommerce checkout gate single-flight integration', () => {
     expect(finalOrder.ecommerceCanonicalCheckoutAttemptId).toBe('canonical-attempt-a');
     expect(finalOrder.ecommerceConversionStatus).toBe(ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING);
     expect(finalOrder.ecommerceCheckoutInitiationStatus).toBeNull();
+  });
+
+  it('shares rapid payment confirmations for one ecommerce checkout attempt', async () => {
+    grantTestActor({ actorType: 'admin', actorId: 'device', permissions: ['pos'] });
+    const order = buildReadyOrder('ecom-order-a', {
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.IDLE,
+      ecommerceConversionAttemptId: 'ecommerce-attempt-a',
+      ecommerceConversionActorIdentity: 'admin:device',
+      ecommerceCheckoutLockAttemptId: 'ecommerce-attempt-a',
+      ecommerceCheckoutLockActorIdentity: 'admin:device',
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-a',
+      ecommerceRemoteConversionStatus: 'reserved',
+      isLockedForCheckout: true
+    });
+    const snapshotResult = buildEcommerceCheckoutSnapshot(order, {
+      contextIdentity: 'context-1',
+      permissionsAllowed: true,
+      claimOwned: true,
+      cloudPreparationAuthorized: true,
+      remoteContractVersion: 2,
+      actorIdentity: 'admin:device',
+      claimIdentity: 'claim-1'
+    });
+    expect(snapshotResult.eligible).toBe(true);
+    order.ecommerceCheckoutSnapshot = snapshotResult.snapshot;
+    order.ecommerceConversionStatus = ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING;
+    mocks.state.activeOrders = new Map([[order.id, order]]);
+    mocks.state.currentOrderId = order.id;
+
+    const remoteRead = createDeferred();
+    mocks.getRemoteState.mockReturnValue(remoteRead.promise);
+    mocks.findSale.mockResolvedValue(null);
+    mocks.revalidateInventory.mockResolvedValue({ success: true });
+    mocks.persistMetadata.mockResolvedValue(true);
+    mocks.completeConversion.mockResolvedValue({ success: true });
+    mocks.finalizeConversion.mockResolvedValue({ success: true });
+    const checkout = {
+      preparePaymentCashSession: vi.fn().mockResolvedValue({ success: true, required: true }),
+      handleProcessOrder: vi.fn().mockResolvedValue({ success: true, saleId: order.id })
+    };
+    const { result } = renderHook(() => {
+      const gatedCheckout = useEcommercePosCheckoutGate({ checkout });
+      return useEcommercePosCheckoutSingleFlight({ checkout: gatedCheckout });
+    });
+    const owner = {
+      expectedOrderId: order.id,
+      expectedCheckoutAttemptId: order.ecommerceCanonicalCheckoutAttemptId
+    };
+
+    let first;
+    let second;
+    act(() => {
+      first = result.current.handleProcessOrder({ paymentMethod: 'cash', amountPaid: 100 }, owner);
+      second = result.current.handleProcessOrder({ paymentMethod: 'cash', amountPaid: 100 }, owner);
+    });
+
+    expect(second).toBe(first);
+    await waitFor(() => expect(mocks.getRemoteState).toHaveBeenCalledOnce());
+    remoteRead.resolve({
+      success: true,
+      remoteContractVersion: 2,
+      draftStatus: 'prepared',
+      draftId: order.id,
+      claimOwned: true,
+      claimValid: true,
+      conversionStatus: 'reserved',
+      conversionOwned: true,
+      conversionAttemptId: order.ecommerceConversionAttemptId,
+      reservedSaleId: order.id,
+      conversionKey: snapshotResult.snapshot.ecommerceConversionKey,
+      convertedSaleId: null
+    });
+    let paymentResult;
+    await act(async () => { paymentResult = await first; });
+    expect(paymentResult).toMatchObject({ success: true, saleId: order.id });
+    expect(checkout.preparePaymentCashSession).toHaveBeenCalledOnce();
+    expect(checkout.handleProcessOrder).toHaveBeenCalledOnce();
   });
 
   it('aborts A before canonical checkout when recovery resolves after selection changes to B', async () => {
