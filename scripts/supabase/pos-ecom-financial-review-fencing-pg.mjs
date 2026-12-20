@@ -509,7 +509,8 @@ try {
   assert.equal((await order(guardedUnknownExpiry)).pos_conversion_status,'reserved');
   assert.deepEqual(guardedUnknownAfterExpiry,guardedUnknownBeforeExpiry,
     'An uncertain conversion must remain protected during the expiration sweep');
-  reviewRejected(await reconcile(guardedUnknownExpiry,B));
+  assert.equal((await reconcile(guardedUnknownExpiry,B)).success,false,
+    'Reconciliation without a completed FIN01 sale must be rejected');
   const guardedUnknownProof = await json("select jsonb_build_object("+
     "'operations',(select count(*) from public.pos_financial_operations where license_id="+q(tenant)+
       " and (idempotency_key="+q(guardedUnknownExpiry.key)+" or canonical_request #>> '{sale,id}'="+q(guardedUnknownExpiry.draft)+")),"+
