@@ -112,6 +112,9 @@ import {
   getEcommerceConversionKey
 } from '../ecommercePosCheckoutConversion';
 import {
+  rollbackEcommercePaymentConfirmationBeforeDispatch
+} from '../ecommercePosPaymentConfirmationRecovery';
+import {
   ECOMMERCE_SALE_READ_FAILED,
   ECOMMERCE_SALE_VERIFICATION_PENDING,
   closeEcommerceCloudPreparation,
@@ -121,7 +124,6 @@ import {
   inspectEcommercePosOrderFinancialState,
   getEcommercePosConversionRemoteState,
   persistEcommerceCheckoutMetadata,
-  rollbackEcommercePaymentConfirmationBeforeDispatch,
   protectEcommercePosFinancialReview,
   recoverEcommercePosConversion
 } from '../ecommercePosConversionService';

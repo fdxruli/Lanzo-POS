@@ -75,9 +75,12 @@ vi.mock('../../../services/ecommerce/ecommercePosConversionService', () => ({
   getEcommerceClaimIdentity: vi.fn(() => 'claim-1'),
   getEcommercePosConversionRemoteState: (...args) => mocks.getRemoteState(...args),
   persistEcommerceCheckoutMetadata: (...args) => mocks.persistMetadata(...args),
-  rollbackEcommercePaymentConfirmationBeforeDispatch: (...args) => mocks.rollbackPaymentConfirmation(...args),
   recoverEcommercePosConversion: vi.fn(),
   updateEcommerceConversionState: (...args) => mocks.updateConversion(...args)
+}));
+
+vi.mock('../../../services/ecommerce/ecommercePosPaymentConfirmationRecovery', () => ({
+  rollbackEcommercePaymentConfirmationBeforeDispatch: (...args) => mocks.rollbackPaymentConfirmation(...args)
 }));
 
 vi.mock('../../../services/ecommerce/ecommercePosConversionState', () => ({

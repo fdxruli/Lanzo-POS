@@ -15,6 +15,7 @@ import {
   updateEcommerceConversionState
 } from '../../services/ecommerce/ecommercePosConversionState';
 import * as conversionService from '../../services/ecommerce/ecommercePosConversionService';
+import { rollbackEcommercePaymentConfirmationBeforeDispatch } from '../../services/ecommerce/ecommercePosPaymentConfirmationRecovery';
 import { ensureEcommercePosActiveOrderGuards } from '../../services/ecommerce/installEcommercePosActiveOrderGuards';
 import {
   canPrepareEcommercePosDraft,
@@ -1064,7 +1065,7 @@ export function createEcommercePosCheckoutGate({ checkout }) {
 
     if (saleResult?.preDispatchPreconditionFailed === true) {
       const latest = getOrderById(orderId);
-      const reverted = await conversionService.rollbackEcommercePaymentConfirmationBeforeDispatch({
+      const reverted = await rollbackEcommercePaymentConfirmationBeforeDispatch({
         orderId,
         attemptId: ownedAttemptId,
         checkoutAttemptId: expectedCheckoutAttemptId,
