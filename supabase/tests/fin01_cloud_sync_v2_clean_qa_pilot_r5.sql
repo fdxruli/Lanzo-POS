@@ -78,6 +78,8 @@ begin
 end;
 $baseline$;
 
+
+
 do $pilot$
 declare
   qa uuid:='90000000-0000-0000-0000-000000000001';
@@ -298,5 +300,75 @@ begin
     'v1_replay_retained',true,'new_v2_writes_blocked',true,'used_tenant_reactivation_denied',true));
 end;
 $pilot$;
+do $existing_tenant_cutover$
+declare
+  tenant uuid:='10000000-0000-0000-0000-000000000001';
+  pre jsonb; evidence jsonb; cutover jsonb; request jsonb; response jsonb; old_receipt jsonb;
+  contract jsonb:='{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1","loyalty_wallet_v1"]}';
+  actor_key text:='admin:30000000-0000-0000-0000-000000000001';
+  device_id uuid; station text; operation_hash text; before_counts jsonb; after_counts jsonb;
+begin
+  pre:=private.pos_fin01_existing_tenant_preflight_v1(tenant);
+  assert pre->>'license_id'=tenant::text and pre#>>'{protocol,current}'='1';
+  assert pre#>>'{financial_operations,completed_v1}'='1';
+  evidence:=jsonb_build_object(
+    'license_id',tenant,'verified_at',clock_timestamp(),
+    'deployments',jsonb_build_object('frontend_commit',repeat('a',40),'frontend_deployment_id','synthetic-frontend',
+      'backend_commit',repeat('b',40),'backend_deployment_id','synthetic-backend','fin01_contract_version',2),
+    'cloud_writers_readers_compatible',true,'historical_receipt_recovery_tested',true,'all_devices_accounted_for',true,
+    'devices',(select jsonb_agg(jsonb_build_object('device_id',d.id,
+      'fingerprint_sha256',encode(extensions.digest(convert_to(coalesce(d.device_fingerprint,''),'UTF8'),'sha256'),'hex'),
+      'status','V2_COMPATIBLE','client_commit',repeat('c',40),'fin01_contract_version',2,
+      'local_outbox_pending',0,'unresolved_financial_intents',0,'outbox_manifest_sha256',repeat('d',64)) order by d.id)
+      from public.license_devices d where d.license_id=tenant),
+    'open_sessions',(select coalesce(jsonb_agg(jsonb_build_object('session_id',s.id,'device_id',s.device_id,
+      'actor_key',s.actor_key,'station_id',s.cash_station_id,'quiesced',true,'local_financial_intents',0) order by s.id),'[]'::jsonb)
+      from public.pos_cash_sessions s where s.license_id=tenant and s.status='open' and s.deleted_at is null));
+  select d.id into device_id from public.license_devices d where d.license_id=tenant and d.device_fingerprint='device-a';
+  station:=private.resolve_financial_cash_station_v1(tenant,device_id);
+  select jsonb_build_object('sales',(select count(*) from public.pos_sales where license_id=tenant),
+    'operations',(select count(*) from public.pos_financial_operations where license_id=tenant),
+    'receipts',(select count(*) from public.pos_idempotency_keys where license_id=tenant)) into before_counts;
+  cutover:=private.pos_fin01_existing_tenant_cutover_v2_v1(tenant,1,'R5-SYNTHETIC-EXISTING-CUTOVER',
+    pre->>'snapshot_sha256',evidence);
+  assert cutover->>'result'='APPLIED' and cutover->>'generation'='2' and cutover->>'wallet_compatibility'='READY';
+  assert private.pos_loyalty_fin01_compatibility_v1(tenant)='READY';
+
+  request:=('{"cash_session_id":"cash-a","customer_id":"r5-v1-customer","sale":{"id":"r5-existing-cutover-sale",' ||
+    '"customer_id":"r5-v1-customer","subtotal":10,"total":10,"amount_paid":0,"change_amount":0,"balance_due":10,"payment_method":"credit"},' ||
+    '"items":[{"product_id":"r5-v1-product","quantity":1,"unit_price":10,"line_subtotal":10,"line_total":10}],"payments":[]}')::jsonb;
+  operation_hash:=private.financial_operation_hash('sale.credit',private.canonical_financial_request_v1('sale.credit',request),actor_key,'cash-a',station);
+  response:=public.pos_execute_financial_operation_v2('fixture-a','device-a','synthetic-device','owner-session-a',
+    'r5-existing-v2-key',operation_hash,'sale.credit',request,contract);
+  assert response#>>'{payload,success}'='true';
+  assert (select count(*)=(before_counts->>'operations')::bigint+1 from public.pos_financial_operations where license_id=tenant);
+  assert private.pos_fin01_sync_contract_v1('fixture-a','device-a','synthetic-device','owner-session-a',2,array['loyalty_wallet_v1'])->'capabilities' @> '["loyalty_wallet_v1"]';
+
+  response:=public.pos_execute_financial_operation_v2('fixture-a','device-a','synthetic-device','owner-session-a',
+    'r5-existing-v2-key',operation_hash,'sale.credit',request,contract);
+  assert response->'payload'=(select response_payload from public.pos_financial_operations
+    where license_id=tenant and idempotency_key='r5-existing-v2-key');
+  assert (select count(*)=(before_counts->>'operations')::bigint+1 from public.pos_financial_operations where license_id=tenant);
+
+  old_receipt:=public.pos_get_financial_operation_receipt_v2('fixture-a','device-a','synthetic-device','owner-session-a',
+    'r5-v1-key',(select request_hash from public.pos_financial_operations where license_id=tenant and idempotency_key='r5-v1-key'),contract);
+  assert old_receipt#>>'{payload,status}'='COMPLETED';
+  assert old_receipt#>'{payload,result}' is not null;
+  begin
+    perform public.pos_execute_financial_operation_v1('fixture-a','device-a','synthetic-device','owner-session-a',
+      'r5-v1-after-cutover-key',operation_hash,'sale.credit',request);
+    raise exception 'R5_EXISTING_CUTOVER_ACCEPTED_V1_WRITE';
+  exception when others then
+    if sqlerrm<>'CLOUD_CLIENT_UPDATE_REQUIRED' then raise; end if;
+  end;
+  select jsonb_build_object('sales',(select count(*) from public.pos_sales where license_id=tenant),
+    'operations',(select count(*) from public.pos_financial_operations where license_id=tenant),
+    'receipts',(select count(*) from public.pos_idempotency_keys where license_id=tenant)) into after_counts;
+  assert (after_counts->>'operations')::bigint=(before_counts->>'operations')::bigint+1;
+  insert into r5_results values('existing_tenant_cutover',jsonb_build_object(
+    'v1_history_preserved',true,'v2_sale_idempotent',true,'original_v1_receipt_recovered',true,
+    'new_v1_write_rejected',true,'wallet_compatibility',cutover->>'wallet_compatibility'));
+end;
+$existing_tenant_cutover$;
 select 'R5_CLEAN_QA_PILOT_PASS' as result,jsonb_object_agg(section,evidence) from r5_results;
 rollback;
