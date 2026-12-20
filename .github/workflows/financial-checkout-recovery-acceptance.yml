@@ -299,6 +299,21 @@ jobs:
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
           echo "FINANCIAL_QA_PLAYWRIGHT=$FINANCIAL_QA_PLAYWRIGHT" >> "$GITHUB_ENV"
           echo "FINANCIAL_QA_CHROMIUM=$FINANCIAL_QA_CHROMIUM" >> "$GITHUB_ENV"
+      - name: Exercise Free Local ecommerce checkout with closed cash
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pos_ecom_free_cash_browser
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/free-local-cash-browser
+          ECOM_FREE_LOCAL_CASH_ONLY: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pos_ecom_cloud_browser "$PGDATABASE"
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
       - name: Exercise protected Cloud ecommerce checkout against candidate PostgreSQL
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}

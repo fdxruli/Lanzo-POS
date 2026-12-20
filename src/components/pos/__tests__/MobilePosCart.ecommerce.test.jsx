@@ -16,14 +16,13 @@ vi.mock('../OrderSummary', () => ({
 }));
 
 vi.mock('../EcommercePosConversionPanel', () => ({
-  default: (props) => <div data-testid="conversion-panel" data-payment-modal-open={String(props.isPaymentModalOpen)}>Conversión</div>
+  default: (props) => <div data-testid="conversion-panel" data-checkout-attempt={props.checkoutModalOwner?.expectedCheckoutAttemptId}>Conversión</div>
 }));
 
 import MobilePosCart from '../MobilePosCart';
 
 const props = {
   isOpen: true,
-  isPaymentModalOpen: false,
   onClose: vi.fn(),
   onOpenPayment: vi.fn(),
   onOpenSplit: vi.fn(),
@@ -62,10 +61,10 @@ describe('MobilePosCart ecommerce guard', () => {
     expect(screen.queryByTestId('discount-panel')).not.toBeInTheDocument();
   });
 
-  it('passes live payment modal ownership to the ecommerce panel', async () => {
-    render(<MobilePosCart {...props} isPaymentModalOpen />);
+  it('passes checkout modal ownership to the ecommerce panel', async () => {
+    render(<MobilePosCart {...props} checkoutModalOwner={{ expectedCheckoutAttemptId: 'attempt-a' }} />);
 
-    expect(await screen.findByTestId('conversion-panel')).toHaveAttribute('data-payment-modal-open', 'true');
+    expect(await screen.findByTestId('conversion-panel')).toHaveAttribute('data-checkout-attempt', 'attempt-a');
   });
 
   it('delegates the integrated discount trigger to OrderSummary for normal POS orders', () => {

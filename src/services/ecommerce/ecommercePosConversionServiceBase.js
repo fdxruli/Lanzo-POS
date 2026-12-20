@@ -9,6 +9,9 @@ import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
 import {
   checkoutIntentsForOrder,
+  clearedCheckoutAttempt,
+  isPendingEcommerceFinancialReviewFence,
+  releaseCheckoutWithoutIntent,
   cloudEcommerceFinancialKey,
   isParkedEcommerceFinancialReview
 } from '../financial/checkoutAttemptRecovery';
@@ -964,6 +967,106 @@ const hasPrepaymentWithoutIntentEvidence = (order = {}) => (
     .includes(order.ecommerceConversionStatus)
 );
 
+const isExpiredOwnPrepaymentReservation = (order, remote) => Boolean(
+  order?.origin === 'ecommerce'
+  && hasPrepaymentWithoutIntentEvidence(order)
+  && !order.ecommerceCloudAuthorityGeneration
+  && !order.ecommerceConvertedSaleId
+  && !order.checkoutSaleTimestamp
+  && !order.checkoutFinancialIntentId && !order.checkoutFinancialIdempotencyKey
+  && !isParkedEcommerceFinancialReview(order) && !isPendingEcommerceFinancialReviewFence(order)
+  && remote?.success === true && !remote.financialReview && !remote.convertedSaleId
+  && remote.claimOwned === true && remote.claimValid === false
+  && remote.draftStatus === 'prepared' && remote.draftId === order.id
+  && Date.parse(remote.claimExpiresAt) <= Date.now()
+  && isSameRemoteReservation(order, remote)
+);
+
+// This explicit action uses the original token and attempt with the normal
+// cancellation RPC. Expiry alone cannot release a financial review.
+export async function cancelExpiredEcommercePrepayment({ orderId, conversionAttemptId } = {}) {
+  const blocked = {
+    success: false,
+    code: 'ECOMMERCE_EXPIRED_PREPAYMENT_UNVERIFIED',
+    message: 'No se pudo acreditar que el intento vencido quedó antes del despacho. El pedido sigue protegido.'
+  };
+  try {
+    const handle = actorRuntimeController.capture('pos');
+    const getOrder = () => useActiveOrders.getState().activeOrders.get(orderId);
+    const order = getOrder();
+    const matches = (row) => row?.origin === 'ecommerce'
+      && row.ecommerceOrderId === order.ecommerceOrderId
+      && row.ecommerceClaimToken === order.ecommerceClaimToken
+      && row.ecommerceConversionAttemptId === conversionAttemptId
+      && row.ecommerceConversionActorIdentity === handle.actorKey
+      && row.ecommerceLicenseIdentity === order.ecommerceLicenseIdentity
+      && row.ecommerceCheckoutSnapshot?.ecommerceConversionKey === order.ecommerceCheckoutSnapshot?.ecommerceConversionKey
+      && row.ecommerceLicenseIdentity === getEcommercePosContextIdentity();
+    if (!order || !conversionAttemptId || !matches(order)
+      || useActiveOrders.getState().currentOrderId !== orderId) return blocked;
+
+    const remote = await getEcommercePosConversionRemoteState({ order });
+    if (!isExpiredOwnPrepaymentReservation(order, remote)
+      || await getEcommerceFinancialIntent(order)
+      || await findEcommerceSale({
+        orderId: order.ecommerceOrderId,
+        conversionKey: order.ecommerceCheckoutSnapshot.ecommerceConversionKey
+      })) return blocked;
+
+    const sales = db.table(STORES.SALES);
+    const intents = db.table(STORES.FINANCIAL_INTENTS);
+    const released = await db.transaction('rw', sales, intents, async () => {
+      handle.assertCurrent('pos');
+      const durable = await sales.get(orderId);
+      const live = getOrder();
+      if (useActiveOrders.getState().currentOrderId !== orderId
+        || !matches(durable) || !matches(live)
+        || !isExpiredOwnPrepaymentReservation(durable, remote)
+        || !isExpiredOwnPrepaymentReservation(live, remote)
+        || durable.status !== SALE_STATUS.OPEN
+        || durable.checkoutAttemptId !== live.checkoutAttemptId) return false;
+      if (durable.isLockedForCheckout) {
+        // The sale writer and FIN01 allocator both reject this attempt after
+        // its local lock has been removed in the SALES + FINANCIAL_INTENTS transaction.
+        const result = await releaseCheckoutWithoutIntent({
+          db, stores: STORES, orderId, attemptId: durable.checkoutAttemptId, actorHandle: handle
+        });
+        if (result.outcome !== 'released') return false;
+      } else if (live.isLockedForCheckout || await checkoutIntentsForOrder(intents, orderId).then(rows => rows.length)) {
+        return false;
+      }
+      await sales.update(orderId, { ecommerceCheckoutGateStatus: 'blocked' });
+      handle.assertCurrent('pos');
+      return true;
+    });
+    if (!released) return blocked;
+
+    useActiveOrders.setState(state => {
+      const live = state.activeOrders.get(orderId);
+      if (!matches(live) || live.checkoutAttemptId !== order.checkoutAttemptId) return state;
+      const activeOrders = new Map(state.activeOrders);
+      activeOrders.set(orderId, { ...live, ...clearedCheckoutAttempt, ecommerceCheckoutGateStatus: 'blocked' });
+      return { activeOrders, ...(state.currentOrderId === orderId ? { isCurrentOrderLocked: false } : {}) };
+    });
+    handle.assertCurrent('pos');
+    const cancellation = await cancelEcommercePosConversionRemote({ order, reason: 'expired_prepayment_cancelled' });
+    handle.assertCurrent('pos');
+    if (cancellation.success !== true || cancellation.conversionStatus !== 'idle') return cancellation;
+    if (!matches(getOrder())) return blocked;
+
+    updateEcommerceConversionState(orderId, ECOMMERCE_CONVERSION_STATUS.IDLE, {
+      ecommerceCheckoutGateStatus: 'blocked',
+      ecommerceRemoteConversionStatus: 'idle',
+      ecommerceConversionError: null
+    });
+    await persistEcommerceCheckoutMetadata(orderId, conversionAttemptId);
+    const release = await useActiveOrders.getState().releaseEcommerceDraft(orderId, 'expired_prepayment_cancelled');
+    return { success: true, draftReleased: release?.success === true };
+  } catch {
+    return blocked;
+  }
+}
+
 const verifyUndispatchedEcommerceSale = async ({ order, remote } = {}) => {
   const authority = getEcommerceCheckoutAuthority({ order, remote, phase: 'recovery' });
   const ownershipFailureFields = authority.failureFields;
@@ -1597,6 +1700,9 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
   }
 
   if (!financialIntent && hasPrepaymentWithoutIntentEvidence(order)) {
+    if (isExpiredOwnPrepaymentReservation(order, remote)) {
+      return { success: false, code: 'ECOMMERCE_PREPAYMENT_CLAIM_EXPIRED', prepayment: true, changed: false };
+    }
     const prepayment = await verifyUndispatchedEcommerceSale({ order, remote });
     if (!prepayment.success) {
       return markSaleVerificationPending({

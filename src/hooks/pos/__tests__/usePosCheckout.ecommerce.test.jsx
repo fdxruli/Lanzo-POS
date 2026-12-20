@@ -535,7 +535,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     const { result } = renderCheckoutWithModal(deps);
     await beginQuickCaja(result, deps);
     deps.pos.asegurarCajaAbierta.mockRejectedValueOnce(new Error('No disponible'));
-    await act(async () => expect(await result.current.handleQuickCajaSubmit({})).toBe(false));
+    await act(async () => expect(await result.current.handleQuickCajaSubmit({})).toMatchObject({
+      success: false, cashOpened: true, code: 'CASH_SESSION_UNVERIFIED_AFTER_OPENING'
+    }));
+    expect(result.current.activeModal).toBeNull();
     expect(result.current.checkoutPresentation).toBeNull();
     expect(mocks.processSale).not.toHaveBeenCalled();
   });

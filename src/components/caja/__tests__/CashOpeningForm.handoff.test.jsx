@@ -39,6 +39,18 @@ describe('CashOpeningForm shift receipt', () => {
     })));
   });
 
+  it.each([
+    [false, 'No se pudo abrir la caja. Revisa los datos e intenta de nuevo.'],
+    [{ success: false, message: 'Apertura rechazada.' }, 'Apertura rechazada.'],
+    [{ success: true, ignored: true, staleAttempt: true }, 'No se pudo abrir la caja. Revisa los datos e intenta de nuevo.']
+  ])('shows a failed or stale opening outcome inline', async (outcome, message) => {
+    const onConfirm = vi.fn().mockResolvedValue(outcome);
+    render(<CashOpeningForm responsibleName="Operador QA" onConfirm={onConfirm} submitLabel="Abrir caja y continuar" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir caja y continuar' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ montoInicial: '0', montoContado: '0' }));
+  });
+
   it('does not label a missing prior-close reference as a zero-dollar handoff', () => {
     render(
       <CashOpeningForm

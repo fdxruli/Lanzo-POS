@@ -59,12 +59,21 @@ vi.mock('../../../services/ecommerce/ecommercePosDraftService', async (importOri
 
 import EcommercePosConversionPanel from '../EcommercePosConversionPanel';
 
+const modalOwner = (order) => ({
+  expectedOrderId: order.id,
+  expectedCheckoutAttemptId: order.ecommerceCanonicalCheckoutAttemptId,
+  actorKey: order.ecommerceConversionActorIdentity,
+  conversionAttemptId: order.ecommerceConversionAttemptId,
+  contextIdentity: order.ecommerceLicenseIdentity
+});
+
 const createOrder = (overrides = {}) => ({
   id: 'ecom-order-1',
   origin: 'ecommerce',
   ecommerceOrderId: 'order-1',
   ecommerceOrderCode: 'EC-0001',
   ecommerceDraftStatus: 'prepared',
+  ecommerceLicenseIdentity: 'license:LIC-1',
   ecommerceInventoryStatus: 'ready',
   ecommerceInventoryResolvedAt: '2026-07-11T20:00:00.000Z',
   ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.IDLE,
@@ -434,15 +443,64 @@ describe('EcommercePosConversionPanel', () => {
     render(<EcommercePosConversionPanel
       order={order}
       onCheckout={mocks.onCheckout}
-      isPaymentModalOpen
-      paymentModalOwner={{ expectedOrderId: order.id, expectedCheckoutAttemptId: 'checkout-attempt-a' }}
+      checkoutModalOwner={modalOwner(order)}
     />);
 
     expect(screen.getByText('Cobro en curso', { selector: 'summary strong' })).toBeInTheDocument();
-    expect(screen.getByText('Este pedido ya tiene un cobro abierto. Continúa o cierra el modal de pago actual.')).toBeInTheDocument();
+    expect(screen.getByText('Este pedido ya tiene un cobro abierto. Continúa en el diálogo actual.')).toBeInTheDocument();
     expect(screen.queryByText(/pendiente de recuperación/i)).not.toBeInTheDocument();
     expect(screen.queryByText('Revisión necesaria')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reanudar cobro' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the same authorized reservation across payment → cash opening → payment', async () => {
+    const order = createOrder({
+      ecommerceLicenseIdentity: 'license:LIC-1',
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING,
+      ecommerceCheckoutLifecycleVersion: 1,
+      ecommerceConversionAttemptId: 'attempt-a',
+      ecommerceConversionActorIdentity: 'admin:device',
+      ecommerceCheckoutSnapshot: { ecommerceConversionKey: 'ecommerce:order-1' },
+      ecommerceRemoteStateVerifiedAt: '2026-12-07T00:00:00.000Z',
+      ecommerceRemoteDraftStatus: 'prepared',
+      ecommerceRemoteConversionStatus: 'reserved',
+      ecommerceRemoteConversionOwned: true,
+      ecommerceRemoteConversionAttemptId: 'attempt-a',
+      ecommerceRemoteReservedSaleId: 'ecom-order-1',
+      ecommerceRemoteConversionKey: 'ecommerce:order-1',
+      ecommerceCheckoutGateStatus: 'authorized',
+      ecommerceCheckoutLockAttemptId: 'attempt-a',
+      ecommerceCheckoutLockActorIdentity: 'admin:device',
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-a',
+      checkoutAttemptId: 'checkout-attempt-a',
+      isLockedForCheckout: true
+    });
+    mocks.state.activeOrders = new Map([[order.id, order]]);
+
+    mocks.remote.mockResolvedValue({
+      success: true, claimOwned: true, claimValid: true, draftStatus: 'prepared',
+      draftId: order.id, remoteContractVersion: ECOMMERCE_POS_CONVERSION_CONTRACT_VERSION,
+      conversionStatus: 'reserved', conversionOwned: true, conversionAttemptId: 'attempt-a',
+      reservedSaleId: order.id, conversionKey: 'ecommerce:order-1'
+    });
+    const owner = {
+      expectedOrderId: order.id, expectedCheckoutAttemptId: 'checkout-attempt-a',
+      actorKey: 'admin:device', contextIdentity: 'license:LIC-1', conversionAttemptId: 'attempt-a'
+    };
+    const view = (phase) => <div data-dialog={phase}>
+      <EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} checkoutModalOwner={owner} />
+    </div>;
+    const { rerender } = render(view('payment'));
+    rerender(view('quickCaja'));
+    await act(async () => {});
+    expect(mocks.updateOrder).not.toHaveBeenCalledWith(order.id, 'payment_pending', expect.objectContaining({
+      ecommerceCheckoutGateStatus: 'blocked'
+    }));
+    expect(mocks.recover).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Reanudar cobro' })).not.toBeInTheDocument();
+    expect(screen.getByText('Cobro en curso', { selector: 'summary strong' })).toBeInTheDocument();
+    rerender(view('payment'));
+    expect(screen.getByText('Cobro en curso', { selector: 'summary strong' })).toBeInTheDocument();
   });
 
   it('does not keep checkout disabled for persisted starting and validating state without a live flight', async () => {
@@ -542,11 +600,13 @@ describe('EcommercePosConversionPanel', () => {
       ecommerceRemoteConversionStatus: 'reserved',
       ecommerceRemoteConversionOwned: true,
       isLockedForCheckout: true,
-      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1'
+      ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1',
+      checkoutAttemptId: 'checkout-attempt-1',
+      ecommerceConversionActorIdentity: 'admin:device'
     });
     mocks.state.activeOrders = new Map([[order.id, order]]);
 
-    render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} isPaymentModalOpen />);
+    render(<EcommercePosConversionPanel order={order} onCheckout={mocks.onCheckout} checkoutModalOwner={modalOwner(order)} />);
 
     await act(async () => {
       await Promise.resolve();

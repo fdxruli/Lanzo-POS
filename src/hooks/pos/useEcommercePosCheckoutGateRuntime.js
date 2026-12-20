@@ -555,8 +555,18 @@ export function createEcommercePosCheckoutGate({ checkout }) {
         return { success: false, code: inventoryResult?.code || 'ECOMMERCE_PREPAYMENT_INVENTORY_STALE', message };
       }
 
+      const attemptId = order.ecommerceConversionAttemptId;
       order = getOrderById(orderId);
-      if (!order || !isCheckoutTargetStillActive({ orderId })) return buildTargetChangedResult();
+      if (!order || !isAttemptOwner(orderId, attemptId) || !isCheckoutTargetStillActive({ orderId })
+        || !isSameRemoteReservation(order, remote)
+        || order.ecommercePaymentConfirmedAt
+        || getEcommerceActorIdentity() !== order.ecommerceConversionActorIdentity
+        || getEcommercePosContextIdentity() !== order.ecommerceLicenseIdentity) return buildTargetChangedResult();
+      updateEcommerceConversionState(orderId, order.ecommerceConversionStatus, {
+        ecommerceCheckoutGateStatus: 'authorized',
+        ecommerceCheckoutGateCode: null,
+        ecommerceCheckoutGateMessage: null
+      });
       const canonicalAttemptId = order.ecommerceCanonicalCheckoutAttemptId || order.checkoutAttemptId || null;
       const result = order.isLockedForCheckout === true
         ? await checkout.resumeEcommercePrepayment?.({
@@ -569,11 +579,11 @@ export function createEcommercePosCheckoutGate({ checkout }) {
           expectedOrigin: 'ecommerce'
         });
 
-      if (result?.success !== true) return result || {
-        success: false, code: 'ECOMMERCE_PREPAYMENT_RESUME_UNAVAILABLE'
-      };
+      if (result?.success !== true || result.ignored || result.staleAttempt) {
+        return result || { success: false, code: 'ECOMMERCE_PREPAYMENT_RESUME_UNAVAILABLE' };
+      }
       const latestOrder = getOrderById(orderId);
-      if (!latestOrder || !isAttemptOwner(orderId, latestOrder.ecommerceConversionAttemptId)) {
+      if (!latestOrder || !isAttemptOwner(orderId, attemptId) || !isCheckoutTargetStillActive({ orderId })) {
         return buildStaleAttemptResult(result);
       }
       updateEcommerceConversionState(orderId, ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING, {
@@ -1344,34 +1354,34 @@ export function createEcommercePosCheckoutGate({ checkout }) {
     reason: 'quick_cash_cancelled'
   });
 
-  const handleQuickCajaSubmit = async (...args) => {
-    const initialOrder = getCurrentOrder();
-    const orderId = isEcommerceOrder(initialOrder) ? initialOrder.id : null;
-    const ownedAttemptId = initialOrder?.ecommerceConversionAttemptId || null;
-    const expectedCheckoutAttemptId = initialOrder?.ecommerceCanonicalCheckoutAttemptId || null;
+  const handleQuickCajaSubmit = (opening, owner) => {
+    const order = getCurrentOrder();
+    if (!isEcommerceOrder(order)) return checkout.handleQuickCajaSubmit(opening, owner);
+    if (!owner || owner.expectedOrderId !== order.id
+      || owner.expectedCheckoutAttemptId !== order.ecommerceCanonicalCheckoutAttemptId
+      || owner.conversionAttemptId !== order.ecommerceConversionAttemptId
+      || owner.actorKey !== getEcommerceActorIdentity()
+      || owner.contextIdentity !== getEcommercePosContextIdentity()) return buildStaleAttemptResult();
 
-    if (orderId && (!isAttemptOwner(orderId, ownedAttemptId) || !isCheckoutTargetStillActive({ orderId }))) {
-      return buildStaleAttemptResult();
-    }
+    const isCurrent = () => {
+      const current = getCurrentOrder();
+      return current?.id === order.id
+        && current.checkoutAttemptId === owner.expectedCheckoutAttemptId
+        && current.ecommerceConversionAttemptId === owner.conversionAttemptId
+        && current.ecommerceClaimToken === order.ecommerceClaimToken
+        && current.ecommerceCloudAuthorityGeneration === order.ecommerceCloudAuthorityGeneration
+        && !current.ecommercePaymentConfirmedAt
+        && getEcommerceActorIdentity() === owner.actorKey
+        && getEcommercePosContextIdentity() === owner.contextIdentity;
+    };
 
-    const result = await checkout.handleQuickCajaSubmit(...args);
-    if (!orderId) return result;
-
-    const order = getOrderById(orderId);
-    if (
-      result?.success !== false
-      && isEcommerceOrder(order)
-      && !order.ecommerceConvertedSaleId
-      && isAttemptOwner(orderId, ownedAttemptId)
-      && isCheckoutTargetStillActive({ orderId })
-      && order.ecommerceCanonicalCheckoutAttemptId === expectedCheckoutAttemptId
-    ) {
-      updateEcommerceConversionState(orderId, ECOMMERCE_CONVERSION_STATUS.PAYMENT_PENDING, {
-        ecommerceCheckoutGateStatus: 'authorized',
-        ecommerceRemoteConversionStatus: 'reserved'
-      });
-    }
-    return result;
+    return checkout.handleQuickCajaSubmit(opening, owner, async () => {
+      if (!isCurrent()) return false;
+      const remote = await conversionService.getEcommercePosConversionRemoteState({ order });
+      return isCurrent() && !remote.financialReview && !remote.convertedSaleId
+        && isSameRemoteReservation(order, remote)
+        && getEcommerceCheckoutAuthority({ order, remote, phase: 'resume' }).authorized;
+    });
   };
 
   return {

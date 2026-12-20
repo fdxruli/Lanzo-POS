@@ -10,6 +10,7 @@ import PosPage from '../../../../src/pages/PosPage';
 import MessageModal from '../../../../src/components/common/MessageModal';
 import { useAppStore } from '../../../../src/store/useAppStore';
 import { useActiveOrders } from '../../../../src/hooks/pos/useActiveOrders';
+import { loadCashSessionProjection } from '../../../../src/services/cajaProjection';
 import { db, STORES } from '../../../../src/services/db/dexie';
 import { getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
 import {
@@ -81,6 +82,14 @@ const licenseDetails = {
     ecommerce_max_published_products: 20
   }
 };
+if (import.meta.env.VITE_QA_ECOMMERCE_FREE_LOCAL === 'true') {
+  licenseDetails.plan_code = 'free_local';
+  licenseDetails.plan = 'free';
+  licenseDetails.features.cloud_sales_credit = false;
+  for (const key of Object.keys(licenseDetails.features).filter(key => key.startsWith('cloud_'))) {
+    licenseDetails.features[key] = false;
+  }
+}
 const posRoot = createRoot(document.getElementById('qa-pos'));
 const rpcFailures = [];
 const products = [
@@ -417,6 +426,23 @@ const boot = async () => {
       activeOrders.set(staleTargetId, createStaleTarget());
       useActiveOrders.setState({ activeOrders });
       return staleTargetId;
+    },
+    async readLocalSaleEffects(orderId, productId) {
+      const sales = (await db.table(STORES.SALES).toArray()).filter(row => row.status === 'closed');
+      const cash = (await db.table(STORES.CAJAS).toArray()).filter(row => row.estado === 'abierta');
+      const projections = await Promise.all(cash.map(session => loadCashSessionProjection(db, session)));
+      const cashSales = projections.flatMap(projection => projection.movements.filter(row => row.tipo === 'venta'));
+      const inventoryEvents = await db.table(STORES.INVENTORY_EVENTS).where('saleId').equals(orderId).toArray();
+      const product = await db.table(STORES.MENU).get(productId);
+      return {
+        sales: sales.map(row => ({ id: row.id, total: row.total, ecommerceOrderId: row.ecommerceOrderId })),
+        cash: cash.map(row => ({ id: row.id, opening: Number(row.monto_inicial) })),
+        cashSales: cashSales.map(row => ({ amount: Number(row.monto), saleId: row.saleId })),
+        inventoryEvents: inventoryEvents.length,
+        stock: Number(product?.stock),
+        intents: (await db.table(STORES.FINANCIAL_INTENTS).toArray()).filter(intent =>
+          intent.requestPayload?.sale?.local_sale_id === orderId).length
+      };
     },
     async readOrderEvidence(orderId) {
       const active = useActiveOrders.getState().activeOrders.get(orderId) || null;

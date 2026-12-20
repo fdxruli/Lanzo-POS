@@ -104,10 +104,12 @@ export function useEcommercePosCheckoutGate({ checkout }) {
     runCloseHandler('handleQuickCajaClose', checkout.handleQuickCajaClose, closeArgs)
   ), [checkout.handleQuickCajaClose, runCloseHandler]);
 
-  const handleQuickCajaSubmit = useCallback(async (...args) => {
-    if (!isEcommerceOrder(getCurrentOrder())) return checkout.handleQuickCajaSubmit(...args);
-    return runEcommerceCheckout('handleQuickCajaSubmit', args);
-  }, [checkout, runEcommerceCheckout]);
+  const submitCashOpening = checkout.handleQuickCajaSubmit;
+  const handleQuickCajaSubmit = useCallback((...args) => (
+    isEcommerceOrder(getCurrentOrder())
+      ? runEcommerceCheckout('handleQuickCajaSubmit', args)
+      : submitCashOpening(...args)
+  ), [submitCashOpening, runEcommerceCheckout]);
 
   return {
     ...checkout,
