@@ -10,6 +10,8 @@ import { isCreditPaymentMethod, isOverdueCreditNote } from '../../services/custo
 import { isMoneyInputDraft, normalizeMoneyInputDraft, parseMoneyInputDraft } from '../../utils/moneyInputDraft';
 import { useAppStore } from '../../store/useAppStore';
 import { FINANCIAL_DATA_AUTHORITY } from '../../services/auth/financialDataAuthority';
+import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnapshot';
+import { hasSalesActorPermission } from '../../services/auth/salesPermissionPolicy';
 import { getLicenseKeyFromDetails, isCloudSalesCashierEnabled } from '../../services/sync/syncConstants';
 import { salesCloudCashierService } from '../../services/salesCloud/salesCloudCashierService';
 
@@ -43,7 +45,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const [sendReceipt, setSendReceipt] = useState(true);
   const [dueDate, setDueDate] = useState('');
   const [hasOverdueCredit, setHasOverdueCredit] = useState(false);
-  const [loyaltyWallet, setLoyaltyWallet] = useState({ loading: false, summary: null, error: false });
+  const [loyaltyWalletState, setLoyaltyWalletState] = useState({ loading: false, summary: null, error: false, contextKey: null });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkoutMessage, setCheckoutMessage] = useState(null);
   const activeTotals = orderTotals(currentOrder || {});
@@ -67,21 +69,54 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     ? ecommerceExpectedDiscount
     : Number(activeTotals.discountTotal || 0);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
+  const actor = useActorRuntimeSnapshot();
   const licenseKey = getLicenseKeyFromDetails(licenseDetails);
   const cashierAuthority = salesCloudCashierService.captureCashierAuthoritySnapshot();
   const isStandardCashier = allowMixed
     && !isEcommerceOrder
+    && !currentOrder?.ecommerceOrderId
+    && !currentOrder?.layawayId
+    && !currentOrder?.layaway_id
+    && !currentOrder?.metadata?.layawayId
+    && !currentOrder?.metadata?.layaway_id
+    && !currentOrder?.directPartialInventoryAuthorization
+    && !currentOrder?.direct_partial_inventory_authorization
     && !currentOrder?.tableData
     && !['table', 'restaurant', 'dine_in'].includes(String(currentOrder?.orderType || '').toLowerCase());
   const canQueryLoyaltyWallet = Boolean(
     show && selectedCustomerId && isStandardCashier
     && cashierAuthority?.dataAuthority === FINANCIAL_DATA_AUTHORITY.CLOUD
     && isCloudSalesCashierEnabled(licenseDetails)
+    && hasSalesActorPermission(actor, 'pos')
   );
+  const walletContextKey = JSON.stringify([
+    licenseDetails?.license_id || licenseDetails?.licenseId || licenseKey,
+    licenseKey,
+    licenseDetails?.plan_code || licenseDetails?.plan?.code || null,
+    canQueryLoyaltyWallet,
+    actor.status,
+    actor.actorKey,
+    actor.sessionId,
+    actor.generation,
+    actor.tenant?.opaqueId,
+    actor.tenant?.databaseName,
+    [...(actor.permissions || [])].sort()
+  ]);
+  const loyaltyWallet = loyaltyWalletState.contextKey === walletContextKey
+    ? loyaltyWalletState
+    : { loading: canQueryLoyaltyWallet, summary: null, error: false };
+  const reportLoyaltyWallet = useCallback((next) => {
+    setLoyaltyWalletState({ ...next, contextKey: walletContextKey });
+  }, [walletContextKey]);
 
   useEffect(() => {
-    if (!canQueryLoyaltyWallet) setLoyaltyWallet({ loading: false, summary: null, error: false });
-  }, [canQueryLoyaltyWallet]);
+    if (!canQueryLoyaltyWallet) {
+      setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: walletContextKey });
+    }
+    setMixedAmounts((previous) => previous.loyalty_wallet
+      ? { ...previous, loyalty_wallet: '' }
+      : previous);
+  }, [canQueryLoyaltyWallet, walletContextKey]);
 
   useEffect(() => {
     if (show) {
@@ -100,7 +135,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
       setIsSubmitting(false);
       setDueDate('');
       setHasOverdueCredit(false);
-      setLoyaltyWallet({ loading: false, summary: null, error: false });
+      setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
       setIsQuickAddOpen(false);
       setCheckoutMessage(null);
     }
@@ -150,7 +185,12 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const safeTotal = Money.init(effectiveTotal);
   const canUseMixed = allowMixed && currentOrder?.origin !== 'ecommerce' && !currentOrder?.ecommerceOrderId;
   const isMixed = paymentMethod === 'mixed';
-  const canRedeemWallet = Boolean(canQueryLoyaltyWallet && loyaltyWallet.summary?.can_redeem === true);
+  const canRedeemWallet = Boolean(
+    canQueryLoyaltyWallet
+    && loyaltyWallet.summary?.available === true
+    && ['active', 'suspended'].includes(String(loyaltyWallet.summary?.program_status || '').toLowerCase())
+    && loyaltyWallet.summary?.can_redeem === true
+  );
   const walletBalanceCents = Money.toCents(Money.init(loyaltyWallet.summary?.spendable_balance || 0));
   const walletPercentCapCents = Math.floor(
     Money.toCents(safeTotal) * Number(loyaltyWallet.summary?.maximum_redemption_percent || 0) / 100
@@ -259,7 +299,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     setCustomerSearch(query);
     setSelectedCustomerId(null);
     setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: '' }));
-    setLoyaltyWallet({ loading: false, summary: null, error: false });
+    setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
     if (query.trim().length > 2) {
       setFilteredCustomers(customers.filter((customer) => customer.name.toLowerCase().includes(query.toLowerCase()) || customer.phone.includes(query)));
     } else {
@@ -270,7 +310,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const handleCustomerClick = (customer) => {
     if (selectedCustomerId !== customer.id) {
       setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: '' }));
-      setLoyaltyWallet({ loading: false, summary: null, error: false });
+      setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
     }
     setSelectedCustomerId(customer.id);
     setCustomerSearch(`${customer.name} - ${customer.phone}`);
@@ -286,7 +326,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const handlePaymentMethodChange = (method) => {
     setPaymentMethod(method);
     if (method !== 'mixed') setMixedAmounts(EMPTY_MIXED_AMOUNTS);
-    if (method !== 'mixed') setLoyaltyWallet({ loading: false, summary: null, error: false });
+    if (method !== 'mixed') setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
     setInitialPaymentMethod('efectivo');
     if (method === 'fiado') {
       setAmountPaid('');
@@ -370,16 +410,16 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
                       ))}
                       {canQueryLoyaltyWallet && <Suspense fallback={<p role="status">Consultando monedero…</p>}>
                         <LoyaltyWalletTender
-                          key={`${licenseKey}:${selectedCustomerId}`}
+                          key={walletContextKey}
                           licenseKey={licenseKey}
                           customerId={selectedCustomerId}
+                          customerName={currentCustomer?.name}
                           total={safeTotal}
                           value={mixedAmounts.loyalty_wallet}
                           onChange={(value) => setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: value }))}
-                          onSummaryChange={setLoyaltyWallet}
+                          onSummaryChange={reportLoyaltyWallet}
                         />
                       </Suspense>}
-                      {canRedeemWallet && <p className="ui-inline-help payment-inline-message">Canje estimado hasta ${Money.toExactString(Money.fromCents(walletUiMaxCents))}; el servidor confirma el monto elegible de esta venta.</p>}
                       {mixedCash > 0 && (
                         <label className="payment-input-label">
                           Efectivo recibido

@@ -189,6 +189,32 @@ describe('processSaleCore', () => {
         }
     });
 
+    it('passes the confirmed Cloud loyalty result to the receipt without a second finance operation', async () => {
+        const loyalty = {
+            status: 'processed', unit_code: 'MXN', earned_amount: '2.00', redeemed_amount: '5.00'
+        };
+        const authoritySpy = vi.spyOn(salesCloudCashierService, 'shouldUseCloudCashierSale')
+            .mockResolvedValue({ useCloud: true, mode: 'cloud_cashier_inventory' });
+        const cloudSaleSpy = vi.spyOn(salesCloudCashierService, 'processCloudCashierSale')
+            .mockResolvedValue({
+                success: true,
+                response: { sale: { id: 'cloud-sale-loyalty' }, loyalty }
+            });
+        const deps = makeDeps();
+
+        try {
+            const result = await processSaleCore(makeParams(), deps);
+
+            expect(result).toMatchObject({ success: true, financialResult: { loyalty } });
+            expect(deps.sendReceiptWhatsApp).toHaveBeenCalledWith(expect.objectContaining({ loyaltyResult: loyalty }));
+            expect(deps.executeSaleTransactionSafe).not.toHaveBeenCalled();
+            expect(cloudSaleSpy).toHaveBeenCalledOnce();
+        } finally {
+            authoritySpy.mockRestore();
+            cloudSaleSpy.mockRestore();
+        }
+    });
+
     it('keeps explicit remote-paid evidence authoritative for a stale local-origin table', async () => {
         const deps = makeDeps({ loadData: vi.fn(async () => ({ id: 'origin-table', status: 'open', restaurantCloudTerminalState: 'terminal', restaurantCloudTerminalPaymentStatus: 'paid' })) });
         const result = await processSaleCore(makeParams({ activeOrderId: 'origin-table' }), deps);

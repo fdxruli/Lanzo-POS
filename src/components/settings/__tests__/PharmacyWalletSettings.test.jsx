@@ -44,7 +44,10 @@ describe('PharmacyWalletSettings', () => {
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
     expect(await screen.findByText('Borrador')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Activar monedero' })).toBeDisabled();
+    const activate = screen.getByRole('button', { name: 'Activar monedero' });
+    expect(activate).toBeDisabled();
+    expect(activate).toHaveAttribute('aria-describedby', 'pharmacy-wallet-activation-readiness');
+    expect(screen.getByRole('status')).toHaveTextContent('La acumulación requiere un presupuesto mensual mayor que cero.');
     expect(screen.getByLabelText('Saldo mínimo disponible para usar ($)')).toHaveValue(10);
     const monthlyBudget = screen.getByRole('spinbutton', { name: /Presupuesto mensual/ });
     await user.clear(monthlyBudget);
@@ -56,6 +59,21 @@ describe('PharmacyWalletSettings', () => {
       policy: expect.objectContaining({ monthly_budget: 250 })
     })));
     expect(await screen.findByText(/versión 3\. El estado del programa sigue siendo draft/)).toBeInTheDocument();
+  });
+
+  it('explains that an initial draft needs a saved policy before activation', async () => {
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'draft', policy_version: 0,
+      policy: { issuance_enabled: false, redemption_enabled: false }
+    });
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+    const activate = await screen.findByRole('button', { name: 'Activar monedero' });
+    expect(activate).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('Guarda una política versionada antes de activar el monedero.');
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
   });
 
   it('requires a persisted policy and typed confirmation before an explicit activation', async () => {

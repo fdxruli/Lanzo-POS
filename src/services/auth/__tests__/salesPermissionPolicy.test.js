@@ -3,6 +3,7 @@ import {
   canAuditSalesReports,
   canCreateCreditSale,
   canPerformRefunds,
+  canReadCustomerLoyaltySummary,
   canReadSalesReports,
   getSalesFinalHistoryScope,
   getSalesActorIdentity
@@ -24,6 +25,18 @@ describe('salesPermissionPolicy', () => {
     expect(canPerformRefunds(reportsOnly)).toBe(false);
     expect(canReadSalesReports(refundsOnly)).toBe(false);
     expect(canPerformRefunds(refundsOnly)).toBe(true);
+  });
+
+  it('limits customer wallet reads to the POS and reports permissions accepted by the RPC', () => {
+    const runtime = (permissions) => ({
+      status: 'granted', actorType: 'staff', actorId: 'staff-wallet',
+      sessionId: 'wallet-session', permissions
+    });
+
+    expect(canReadCustomerLoyaltySummary(runtime(['pos']))).toBe(true);
+    expect(canReadCustomerLoyaltySummary(runtime(['reports']))).toBe(true);
+    expect(canReadCustomerLoyaltySummary(runtime(['customers']))).toBe(false);
+    expect(canReadCustomerLoyaltySummary({ ...runtime(['pos']), status: 'locked' })).toBe(false);
   });
 
   it('does not treat historical cancellation or report keys as refunds', () => {

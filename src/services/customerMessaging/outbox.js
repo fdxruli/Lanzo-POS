@@ -267,6 +267,8 @@ export const sanitizeCustomerMessageOutboxPayload = (payload = {}) => ({
     balanceDue: cleanScalar(payload.sale?.balanceDue),
     dueDate: cleanScalar(payload.sale?.dueDate),
     creditStatus: cleanScalar(payload.sale?.creditStatus),
+    loyaltyEarnedAmount: cleanScalar(payload.sale?.loyaltyEarnedAmount),
+    loyaltyRedeemedAmount: cleanScalar(payload.sale?.loyaltyRedeemedAmount),
     salesChannel: cleanScalar(payload.sale?.salesChannel),
     ecommerceOrderCode: cleanScalar(payload.sale?.ecommerceOrderCode),
     posFolio: cleanScalar(payload.sale?.posFolio)

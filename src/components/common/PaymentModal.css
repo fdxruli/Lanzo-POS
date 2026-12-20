@@ -239,6 +239,25 @@
   text-align: center;
 }
 
+#payment-modal .payment-loyalty-wallet {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--ui-border-color);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-bg-muted);
+}
+
+#payment-modal .payment-loyalty-wallet p {
+  margin: 0;
+}
+
+#payment-modal .payment-loyalty-wallet :is(button, input):focus-visible {
+  outline: none;
+  box-shadow: var(--ui-shadow-focus-primary);
+}
+
 /* --- Estilos para los botones de billetes rápidos (CORREGIDOS) --- */
 #payment-modal .quick-cash-options {
   display: grid;

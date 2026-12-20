@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnapshot';
-import { canReadSalesReports, getSalesFinalHistoryScope } from '../../services/auth/salesPermissionPolicy';
+import { canReadCustomerLoyaltySummary, canReadSalesReports, getSalesFinalHistoryScope } from '../../services/auth/salesPermissionPolicy';
 import { customerCreditRepository } from '../../services/customerCredit/customerCreditRepository';
-import { getLoyaltyCustomerSummary } from '../../services/salesCloud/loyaltyWalletRepository';
 import { reportsRepository } from '../../services/reports/reportsRepository';
 import { getSaleDisplayReference, getSaleIdentityReferences } from '../../services/sales/saleReference';
 import { formatMoneyValue, isCreditPaymentMethod, normalizeMoney } from '../../services/customerMessaging';
 import { getLicenseKeyFromDetails } from '../../services/sync/syncConstants';
+import CustomerLoyaltySection from './CustomerLoyaltySection';
 
 const DAY = 86400000;
 const PAGE_SIZE = 500;
@@ -25,12 +25,6 @@ const ledgerTypeLabel = (type) => ({
   REFUND: 'Devolución',
   INITIAL_BALANCE: 'Saldo inicial'
 })[String(type || '').toUpperCase()] || 'Movimiento de crédito';
-const loyaltyTypeLabel = (type) => ({
-  earn: 'Recompensa', redeem: 'Canje', expiry: 'Vencimiento',
-  issuance_reversal: 'Ajuste de recompensa', redemption_restitution: 'Restitución de canje',
-  deficit: 'Déficit por cancelación', deficit_recovery: 'Recuperación de déficit',
-  deficit_reversal: 'Reversión de déficit', restitution_expired: 'Restitución vencida'
-})[String(type || '').toLowerCase()] || 'Movimiento de monedero';
 const hasPositiveAmount = (value) => {
   const normalized = normalizeMoney(value);
   return normalized.ok && normalized.amount.gt(0);
@@ -117,7 +111,6 @@ export default function CloudPurchaseHistory(props) {
 function CloudHistory({ show, onClose, customer, actor, context, titleId }) {
   const [financial, setFinancial] = useState({ loading: true, summary: null, error: false });
   const [financialRetry, setFinancialRetry] = useState(0);
-  const [loyalty, setLoyalty] = useState(null);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const [history, setHistory] = useState({ rows: [], loading: false, error: null, queried: false, hasMore: false, uncertain: false, range: null });
   const [filter, setFilter] = useState('all');
@@ -129,6 +122,7 @@ function CloudHistory({ show, onClose, customer, actor, context, titleId }) {
   const requestLock = useRef(false);
   const verifiedPage = useRef(null);
   const canRead = canReadSalesReports(actor);
+  const canReadWallet = canReadCustomerLoyaltySummary(actor);
   const scope = getSalesFinalHistoryScope(actor);
 
   useEffect(() => {
@@ -145,30 +139,6 @@ function CloudHistory({ show, onClose, customer, actor, context, titleId }) {
     }).catch(() => { if (active) { try { handle.assertCurrent(); setFinancial({ loading: false, summary: null, error: true }); } catch { /* stale actor */ } } });
     return () => { active = false; };
   }, [show, customer?.id, actor.status, context, financialRetry]);
-
-  useEffect(() => {
-    if (!show || !customer?.id || actor.status !== 'granted' || !canRead) {
-      setLoyalty(null);
-      return undefined;
-    }
-    let active = true;
-    let handle;
-    try { handle = actorRuntimeController.capture(); } catch { return undefined; }
-    getLoyaltyCustomerSummary({
-      licenseKey: getLicenseKeyFromDetails(licenseDetails),
-      customerId: customer.id,
-      actorHandle: handle
-    }).then((summary) => {
-      handle.assertCurrent();
-      if (active && summary?.success === true && (summary.available || Number(summary.spendable_balance || 0) > 0 || (summary.entries || []).length > 0)) {
-        setLoyalty(summary);
-      } else if (active) setLoyalty(null);
-    }).catch(() => {
-      try { handle.assertCurrent(); } catch { return; }
-      if (active) setLoyalty(null);
-    });
-    return () => { active = false; };
-  }, [show, customer?.id, actor.status, context, canRead, licenseDetails]);
 
   useEffect(() => {
     if (!show || !customer?.id || actor.status !== 'granted' || !canRead) return undefined;
@@ -269,20 +239,15 @@ function CloudHistory({ show, onClose, customer, actor, context, titleId }) {
         {creditRows.filter((row) => !sales.some((sale) => matching(row, sale))).map((row) => <div key={row.id} className="history-ledger-row"><span>Nota financiera (fuera de las ventas cargadas) {getSaleDisplayReference(row)} · </span><span>Fiado original: {money(row.original_balance_due)} · Abonos asignados: {money(row.assigned_payments_total)} · Saldo vigente: {isCreditBalanceReconciled(summary, row) ? money(row.current_balance_due) : 'Sin conciliar por nota'}</span></div>)}
         </>}
       </div></div>
-      {canRead && loyalty && <div className="history-toolbar history-ledger-toolbar">
-        <div className="history-ledger-content">
-          <strong className="history-ledger-title">Monedero de farmacia</strong>
-          <p>Saldo disponible: {money(loyalty.spendable_balance)} · Déficit: {money(loyalty.deficit_balance)}</p>
-          {loyalty.next_expiry_at && <p>Próximo vencimiento: {new Date(loyalty.next_expiry_at).toLocaleDateString('es-MX')}</p>}
-          {loyalty.entries?.length > 0 ? <div className="history-ledger-list" role="region" aria-label="Movimientos del monedero" tabIndex={0}>
-            {loyalty.entries.map((entry, index) => <div className="history-item-header history-ledger-row" key={`${entry.reference_entry_id || entry.source_sale_id || entry.event_type}-${index}`}>
-              <div className="info-col"><div className="info-top"><span className="badge badge-fiado">{loyaltyTypeLabel(entry.event_type)}</span></div>
-                <div className="info-sub">{entry.created_at ? new Date(entry.created_at).toLocaleString('es-MX') : 'Fecha no disponible'}{entry.expires_at ? ` · Vence ${new Date(entry.expires_at).toLocaleDateString('es-MX')}` : ''}</div>
-              </div><div className="amount-col">{money(entry.amount)}</div>
-            </div>)}
-          </div> : <p>Sin movimientos de monedero.</p>}
-        </div>
-      </div>}
+      <CustomerLoyaltySection
+        key={`${context}:loyalty`}
+        customer={customer}
+        licenseKey={getLicenseKeyFromDetails(licenseDetails)}
+        actor={actor}
+        context={context}
+        canRead={canReadWallet}
+        sales={knownSales}
+      />
       {canRead && <div className="history-list-container">
         {history.loading && <div className="loading-state">Cargando transacciones…</div>}
         {!history.loading && !history.error && history.queried && shown.length === 0 && <div className="empty-state"><p>{history.hasMore || history.uncertain ? 'Sin resultados en la parte cargada del período.' : 'Sin transacciones confirmadas para este filtro en el período consultado.'}</p></div>}

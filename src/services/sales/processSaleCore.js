@@ -1021,6 +1021,7 @@ export const processSaleCore = async ({
             let postEffectsFailed = false;
             let postEffectsError = null;
             let notificationResult = notificationNotRequested();
+            const loyaltyResult = cloudResult.response?.loyalty || null;
 
             try {
                 const postEffectsResult = await runPostSaleEffectsForCloudCommittedSale({
@@ -1030,6 +1031,7 @@ export const processSaleCore = async ({
                     total: Money.toExactString(totalNum),
                     companyName,
                     features,
+                    loyaltyResult,
                     loadData,
                     saveData,
                     STORES,
@@ -1056,7 +1058,7 @@ export const processSaleCore = async ({
                 status: 'success',
                 saleId: cloudSale.id,
                 cloudSaleId: cloudResult.response?.sale?.id || null,
-                loyalty: cloudResult.response?.loyalty || null,
+                loyalty: loyaltyResult,
                 timestamp: cloudSale.timestamp,
                 folio: cloudSale.folio,
                 sourceMode: 'cloud_committed',

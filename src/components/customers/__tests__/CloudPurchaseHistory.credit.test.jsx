@@ -1,13 +1,24 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ summary: null }));
+const mocks = vi.hoisted(() => ({
+  summary: null,
+  loyaltySummary: null,
+  getLoyaltyCustomerSummary: vi.fn(),
+  licenseDetails: { license_id: 'license-1', license_key: 'LANZO-QA-PRO' },
+  actor: {
+    status: 'granted', actorKey: 'admin:qa', actorId: 'admin-1', actorType: 'admin',
+    sessionId: 'session-1', generation: 1, permissions: ['reports'],
+    tenant: { opaqueId: 'tenant-1', databaseName: 'tenant-1' }
+  }
+}));
 
 vi.mock('../../../store/useAppStore', () => ({
   useAppStore: (selector) => selector({
-    licenseDetails: { license_id: 'license-1', license_key: 'LANZO-QA-PRO' },
+    licenseDetails: mocks.licenseDetails,
     companyProfile: { id: 'business-1' }
   })
 }));
@@ -21,18 +32,18 @@ vi.mock('../../../services/auth/actorRuntimeController', () => ({
   }
 }));
 vi.mock('../../../services/auth/useActorRuntimeSnapshot', () => ({
-  useActorRuntimeSnapshot: () => ({
-    status: 'granted', actorKey: 'admin:qa', actorId: 'admin-1', actorType: 'admin',
-    sessionId: 'session-1', generation: 1, permissions: ['reports'],
-    tenant: { opaqueId: 'tenant-1', databaseName: 'tenant-1' }
-  })
+  useActorRuntimeSnapshot: () => mocks.actor
 }));
 vi.mock('../../../services/auth/salesPermissionPolicy', () => ({
   canReadSalesReports: () => true,
+  canReadCustomerLoyaltySummary: () => true,
   getSalesFinalHistoryScope: () => 'license'
 }));
 vi.mock('../../../services/customerCredit/customerCreditRepository', () => ({
   customerCreditRepository: { getCustomerCreditSummary: async () => mocks.summary }
+}));
+vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
+  getLoyaltyCustomerSummary: (...args) => mocks.getLoyaltyCustomerSummary(...args)
 }));
 vi.mock('../../../services/reports/reportsRepository', () => ({
   reportsRepository: {
@@ -77,11 +88,34 @@ const creditSummary = (overrides = {}) => ({
   ...overrides
 });
 
-const renderHistory = () => render(<CloudPurchaseHistory
-  show customer={{ id: 'customer-muse', name: 'Farmacia Muse QA' }} onClose={vi.fn()} titleId="history-title" />);
+const renderHistory = (customer = { id: 'customer-muse', name: 'Farmacia Muse QA' }) => render(<CloudPurchaseHistory
+  show customer={customer} onClose={vi.fn()} titleId="history-title" />);
 
 afterEach(cleanup);
-beforeEach(() => { mocks.summary = creditSummary(); });
+beforeEach(() => {
+  mocks.licenseDetails = { license_id: 'license-1', license_key: 'LANZO-QA-PRO' };
+  mocks.actor = {
+    status: 'granted', actorKey: 'admin:qa', actorId: 'admin-1', actorType: 'admin',
+    sessionId: 'session-1', generation: 1, permissions: ['reports'],
+    tenant: { opaqueId: 'tenant-1', databaseName: 'tenant-1' }
+  };
+  mocks.summary = creditSummary();
+  mocks.loyaltySummary = {
+    success: true,
+    available: true,
+    program_status: 'active',
+    unit_code: 'MXN',
+    spendable_balance: '12.50',
+    deficit_balance: '0.00',
+    next_expiry_at: '2027-01-18T12:00:00.000Z',
+    entries: [{
+      event_type: 'earn', amount: '5.00', created_at: '2026-12-01T10:00:00.000Z',
+      expires_at: '2027-01-18T12:00:00.000Z', source_sale_id: 'sal_mxr96qww_be33f57c'
+    }]
+  };
+  mocks.getLoyaltyCustomerSummary.mockReset();
+  mocks.getLoyaltyCustomerSummary.mockImplementation(async () => mocks.loyaltySummary);
+});
 
 describe('Cloud purchase credit balances', () => {
   it('shows the reconciled partial balance and resolves ledger allocations to the sale folio', async () => {
@@ -176,5 +210,92 @@ describe('Cloud purchase credit balances', () => {
     const saleButton = await screen.findByRole('button', { name: /FM-01-000076/ });
     expect(saleButton).toHaveTextContent('Sin conciliar por nota');
     expect(saleButton).not.toHaveTextContent('$12.00');
+  });
+
+  it('shows the server wallet summary and recent ledger movements without mixing them with credit', async () => {
+    renderHistory();
+
+    expect(await screen.findByText(/Estado del programa:/)).toHaveTextContent('Activo');
+    expect(screen.getByText(/Saldo disponible:/)).toHaveTextContent('$12.50 MXN');
+    expect(screen.getByText(/Déficit:/)).toHaveTextContent('$0.00 MXN');
+    expect(screen.getByText(/Próximo vencimiento:/)).toBeInTheDocument();
+    expect(screen.getByText('Movimientos recientes (hasta 50)')).toBeInTheDocument();
+    expect(screen.getByText('Acumulación')).toBeInTheDocument();
+    expect(screen.getByText(/Venta: FM-01-000076/)).toBeInTheDocument();
+    expect(mocks.getLoyaltyCustomerSummary).toHaveBeenCalledWith(expect.objectContaining({
+      licenseKey: 'LANZO-QA-PRO', customerId: 'customer-muse'
+    }));
+  });
+
+  it('shows a zero balance, draft state, and empty movement message from the server', async () => {
+    mocks.loyaltySummary = {
+      success: true, available: false, program_status: 'draft', unit_code: 'MXN',
+      spendable_balance: '0.00', deficit_balance: '0.00', entries: []
+    };
+    renderHistory();
+
+    expect(await screen.findByText(/Estado del programa:/)).toHaveTextContent('Borrador');
+    expect(screen.getByText(/No disponible para canje/)).toBeInTheDocument();
+    expect(screen.getByText(/Saldo disponible:/)).toHaveTextContent('$0.00 MXN');
+    expect(screen.getByText(/Sin movimientos de monedero/)).toBeInTheDocument();
+  });
+
+  it('shows a suspended program and server deficit as separate wallet information', async () => {
+    mocks.loyaltySummary = {
+      success: true, available: true, program_status: 'suspended', unit_code: 'MXN',
+      spendable_balance: '0.00', deficit_balance: '3.25', entries: [{
+        event_type: 'deficit', amount: '3.25', created_at: '2026-12-02T10:00:00.000Z', source_sale_id: null
+      }]
+    };
+    renderHistory();
+
+    expect(await screen.findByText(/Estado del programa:/)).toHaveTextContent('Suspendido');
+    expect(screen.getByText(/Déficit:/)).toHaveTextContent('$3.25 MXN');
+    expect(screen.getByText('Déficit por cancelación')).toBeInTheDocument();
+  });
+
+  it('lets the operator recover a wallet query after a network failure', async () => {
+    const user = userEvent.setup();
+    mocks.getLoyaltyCustomerSummary
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+      .mockImplementationOnce(async () => mocks.loyaltySummary);
+    renderHistory();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo consultar el monedero');
+    await user.click(screen.getByRole('button', { name: 'Reintentar consulta del monedero' }));
+    expect(await screen.findByText('Movimientos recientes (hasta 50)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /FM-01-000076/ })).toBeInTheDocument();
+  });
+
+  it('discards a pending wallet response after the customer and license context change', async () => {
+    let resolveFirst;
+    let resolveSecond;
+    const firstRequest = new Promise((resolve) => { resolveFirst = resolve; });
+    const secondRequest = new Promise((resolve) => { resolveSecond = resolve; });
+    mocks.getLoyaltyCustomerSummary.mockImplementation(({ customerId }) => (
+      customerId === 'customer-first' ? firstRequest : secondRequest
+    ));
+    const view = renderHistory({ id: 'customer-first', name: 'Cliente uno' });
+    await screen.findByText('Consultando monedero de Cliente uno…');
+
+    mocks.licenseDetails = { license_id: 'license-2', license_key: 'LANZO-QA-OTHER' };
+    view.rerender(<CloudPurchaseHistory
+      show customer={{ id: 'customer-second', name: 'Cliente dos' }} onClose={vi.fn()} titleId="history-title" />);
+    await screen.findByText('Consultando monedero de Cliente dos…');
+    expect(mocks.getLoyaltyCustomerSummary).toHaveBeenCalledWith(expect.objectContaining({
+      licenseKey: 'LANZO-QA-OTHER', customerId: 'customer-second'
+    }));
+
+    await act(async () => resolveFirst({
+      success: true, available: true, program_status: 'active', spendable_balance: '999.00',
+      deficit_balance: '0.00', entries: []
+    }));
+    expect(screen.queryByText(/\$999\.00 MXN/)).not.toBeInTheDocument();
+    await act(async () => resolveSecond({
+      success: true, available: true, program_status: 'active', spendable_balance: '2.00',
+      deficit_balance: '0.00', entries: []
+    }));
+    expect(await screen.findByText(/Saldo disponible:/)).toHaveTextContent('$2.00 MXN');
+    expect(screen.queryByText(/\$999\.00 MXN/)).not.toBeInTheDocument();
   });
 });

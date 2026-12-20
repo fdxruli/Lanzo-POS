@@ -70,6 +70,14 @@ export const canReadSalesReports = (authority = {}) => (
   hasSalesActorPermission(authority, SALES_REPORTS_PERMISSION)
 );
 
+// The loyalty summary RPC permits the same two operational scopes as its
+// server contract: a POS operator can read the selected customer's wallet,
+// and a reports operator can inspect it from customer history.
+export const canReadCustomerLoyaltySummary = (authority = {}) => (
+  hasSalesActorPermission(authority, 'pos')
+  || hasSalesActorPermission(authority, SALES_REPORTS_PERMISSION)
+);
+
 /**
  * This mirrors the *client hint* accepted by the reports RPC. The server still
  * decides whether `scope: license` is authorized from its verified actor
@@ -115,6 +123,7 @@ export const canCreateCreditSale = (authority = {}) => {
 
 export default Object.freeze({
   canReadSalesReports,
+  canReadCustomerLoyaltySummary,
   canAuditSalesReports,
   getSalesFinalHistoryScope,
   canPerformRefunds,
