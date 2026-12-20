@@ -41,6 +41,40 @@
   gap: 12px;
 }
 
+.pharmacy-wallet-settings__compatibility {
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid var(--border-color, #d3d8e0);
+  border-inline-start: 3px solid var(--color-warning, #b7791f);
+  border-radius: 8px;
+  background: var(--surface-muted, rgba(120, 120, 120, .08));
+}
+
+.pharmacy-wallet-settings__compatibility dl {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 0;
+}
+
+.pharmacy-wallet-settings__compatibility dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pharmacy-wallet-settings__compatibility dt {
+  font-weight: 600;
+}
+
+.pharmacy-wallet-settings__compatibility dd {
+  margin: 0;
+  text-align: right;
+}
+
+.pharmacy-wallet-settings__compatibility p {
+  margin: 10px 0 0;
+}
+
 .pharmacy-wallet-settings__metrics {
   margin: 16px 0;
   padding: 12px;

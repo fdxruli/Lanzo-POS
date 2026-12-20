@@ -46,6 +46,7 @@ vi.mock('../../cloud', () => ({
 
 import { salesCloudRepository } from '../salesCloudRepository';
 import {
+  getLoyaltyFin01Compatibility,
   getLoyaltyCustomerSummary,
   getLoyaltyProgramPolicy,
   saveLoyaltyProgramPolicy,
@@ -228,5 +229,57 @@ describe('salesCloudRepository projection callback transport', () => {
       p_confirmation: 'ACTIVATE PHARMACY WALLET'
     }));
     expect(actorHandle.assertCurrent).toHaveBeenCalled();
+  });
+});
+
+describe('loyalty FIN01 compatibility discovery', () => {
+  it('requires the effective v2 protocol, wallet capability, financial family and both recovery endpoints', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: {
+      contract_version: 2,
+      server_status: 'SUPPORTED',
+      tenant_id: 'tenant-1',
+      active_protocol: 2,
+      capabilities: [
+        'historical_credit_preservation_v1', 'customer_projection_safe_apply_v1',
+        'financial_operation_result_v1', 'loyalty_wallet_v1'
+      ],
+      endpoint_families: ['financial_operations'],
+      endpoints: ['pos_execute_financial_operation_v2', 'pos_get_financial_operation_receipt_v2']
+    }, error: null });
+    const actorHandle = { assertCurrent: vi.fn() };
+
+    const result = await getLoyaltyFin01Compatibility({ licenseKey: 'license-1', actorHandle });
+
+    expect(result).toMatchObject({
+      effective: true, activeProtocol: 2, capabilityAdvertised: true, endpointsAvailable: true
+    });
+    expect(mocks.rpc).toHaveBeenCalledWith('pos_fin01_sync_contract_v1', expect.objectContaining({
+      p_license_key: 'license-1',
+      p_requested_contract: 2,
+      p_capabilities: expect.arrayContaining(['financial_operation_result_v1', 'loyalty_wallet_v1'])
+    }));
+    expect(actorHandle.assertCurrent).toHaveBeenCalledWith('settings_controls');
+  });
+
+  it('does not treat an advertised capability or installed server functions as an enabled license protocol', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: {
+      contract_version: 2,
+      server_status: 'SUPPORTED',
+      tenant_id: 'tenant-1',
+      active_protocol: 1,
+      mode: 'RECOVERY_ONLY',
+      capabilities: ['historical_credit_preservation_v1', 'customer_projection_safe_apply_v1',
+        'financial_operation_result_v1', 'loyalty_wallet_v1'],
+      endpoint_families: ['financial_operations'],
+      endpoints: ['pos_get_financial_operation_receipt_v2']
+    }, error: null });
+    const actorHandle = { assertCurrent: vi.fn() };
+
+    const result = await getLoyaltyFin01Compatibility({ licenseKey: 'license-1', actorHandle });
+
+    expect(result).toMatchObject({
+      effective: false, activeProtocol: 1, capabilityAdvertised: true, endpointsAvailable: false,
+      mode: 'RECOVERY_ONLY'
+    });
   });
 });

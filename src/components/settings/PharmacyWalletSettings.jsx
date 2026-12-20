@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   getLoyaltyProgramPolicy,
+  getLoyaltyFin01Compatibility,
   saveLoyaltyProgramPolicy,
   transitionLoyaltyProgram
 } from '../../services/salesCloud/loyaltyWalletRepository';
@@ -39,7 +40,7 @@ const displayList = (value) => (Array.isArray(value) ? value.join('\n') : '');
 const numberValue = (value) => Number(value);
 const activationConfirmation = 'ACTIVAR MONEDERO';
 const closureConfirmation = 'CERRAR MONEDERO';
-const activationBlockersFor = (policy = {}, version = 0, metrics = {}) => {
+const activationBlockersFor = (policy = {}, version = 0, metrics = {}, fin01Compatibility = null) => {
   if (Number(version) <= 0) return ['Guarda una política versionada antes de activar el monedero.'];
 
   const blockers = [];
@@ -68,6 +69,19 @@ const activationBlockersFor = (policy = {}, version = 0, metrics = {}) => {
     || maximumRedemption <= 0 || maximumRedemption > 100)) {
     blockers.push('El canje requiere un porcentaje máximo mayor que 0 y hasta 100.');
   }
+  if (fin01Compatibility?.effective !== true) {
+    if (fin01Compatibility?.mode === 'RECOVERY_ONLY') {
+      blockers.push('FIN01 está en modo de solo recuperación; esta licencia no puede procesar ventas nuevas con el monedero.');
+    } else if (fin01Compatibility?.reason === 'QA_PILOT_NOT_ENABLED' || fin01Compatibility?.activeProtocol === 1) {
+      blockers.push('FIN01 v2 no está habilitado para esta licencia; la ruta efectiva sigue en FIN01 v1.');
+    } else if (fin01Compatibility?.capabilityAdvertised === false) {
+      blockers.push('El servidor no anuncia la capacidad loyalty_wallet_v1 para esta licencia.');
+    } else if (fin01Compatibility) {
+      blockers.push('La respuesta FIN01 no acredita el contrato v2, sus endpoints y la capacidad loyalty_wallet_v1.');
+    } else {
+      blockers.push('No se pudo verificar la compatibilidad FIN01 de esta licencia.');
+    }
+  }
   return blockers;
 };
 const friendlyError = (error) => {
@@ -81,6 +95,7 @@ const friendlyError = (error) => {
   if (code.includes('RESTORABLE_REDEMPTIONS_OUTSTANDING')) return 'No se puede cerrar mientras haya ventas con canjes cuya cancelación aún pueda restituir derechos.';
   if (code.includes('POLICY_FEATURES_DISABLED')) return 'Activa explícitamente la acumulación o el canje y guarda la política antes de continuar.';
   if (code.includes('POLICY_COMMERCIAL_LIMITS_INVALID')) return 'La política requiere límites comerciales válidos antes de activar el monedero.';
+  if (code.includes('LOYALTY_FIN01_V2_REQUIRED')) return 'No se puede activar el monedero: FIN01 v2 efectivo y loyalty_wallet_v1 son requisitos para esta licencia.';
   if (code.includes('STATUS_CONFLICT') || code.includes('TRANSITION_INVALID')) return 'El estado cambió en otra sesión. Se actualizará la información antes de reintentar.';
   if (code.includes('IDEMPOTENCY_CONFLICT')) return 'La operación ya existe con otros datos. Recarga el estado antes de continuar.';
   if (code.includes('POLICY_NOT_PERSISTED') || code.includes('POLICY_UNAVAILABLE')) return 'Guarda una política versionada antes de cambiar el estado del programa.';
@@ -101,6 +116,7 @@ const createInitialState = (contextKey) => ({
   status: 'draft',
   metrics: null,
   policy: toForm(),
+  fin01Compatibility: null,
   error: null,
   loadError: null,
   saved: false,
@@ -131,9 +147,14 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       });
       return () => { active = false; };
     }
-    getLoyaltyProgramPolicy({ licenseKey, actorHandle: handle }).then((result) => {
+    Promise.allSettled([
+      getLoyaltyProgramPolicy({ licenseKey, actorHandle: handle }),
+      getLoyaltyFin01Compatibility({ licenseKey, actorHandle: handle })
+    ]).then(([policyRead, compatibilityRead]) => {
       handle.assertCurrent('settings_controls');
       if (!active) return;
+      if (policyRead.status === 'rejected') throw policyRead.reason;
+      const result = policyRead.value;
       if (result?.success !== true) {
         const isLicenseIneligible = result?.code === 'PHARMACY_PRO_CLOUD_REQUIRED';
         setState({
@@ -150,7 +171,9 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         loading: false, saving: false, unavailable: false,
         version: Number(result.policy_version || 0),
         status: result.program_status || 'draft',
-        metrics: result, policy: toForm(result.policy), error: null, loadError: null, saved: false,
+        metrics: result, policy: toForm(result.policy),
+        fin01Compatibility: compatibilityRead.status === 'fulfilled' ? compatibilityRead.value : null,
+        error: null, loadError: null, saved: false,
         contextKey: requestContextKey
       });
     }).catch((error) => {
@@ -408,7 +431,12 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   };
 
   const persistedPolicy = state.metrics?.policy || {};
-  const activationBlockers = activationBlockersFor(persistedPolicy, state.version, state.metrics || {});
+  const activationBlockers = activationBlockersFor(
+    persistedPolicy,
+    state.version,
+    state.metrics || {},
+    state.fin01Compatibility
+  );
   const canActivate = activationBlockers.length === 0;
   const confirmationPhrase = pendingTransition === 'close' ? closureConfirmation : activationConfirmation;
   const confirmationTitle = pendingTransition === 'close'
@@ -459,6 +487,15 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         <span>Déficit ${Number(state.metrics.deficit_balance_total || 0).toFixed(2)}</span>
         <span>Presupuesto del mes ${Number(state.metrics.monthly_budget_used || 0).toFixed(2)} / ${Number(state.metrics.monthly_budget_limit || 0).toFixed(2)}</span>
       </div>}
+      <section className="pharmacy-wallet-settings__compatibility" aria-labelledby="wallet-fin01-compatibility-title">
+        <strong id="wallet-fin01-compatibility-title">Compatibilidad con FIN01 para ventas</strong>
+        <dl>
+          <div><dt>Lectura de configuración del monedero</dt><dd>Disponible</dd></div>
+          <div><dt>Capacidad loyalty_wallet_v1 anunciada</dt><dd>{state.fin01Compatibility?.capabilityAdvertised === true ? 'Sí' : state.fin01Compatibility?.capabilityAdvertised === false ? 'No' : 'No verificada'}</dd></div>
+          <div><dt>Protocolo financiero efectivo en esta licencia</dt><dd>{state.fin01Compatibility?.activeProtocol === 2 && state.fin01Compatibility.effective ? 'FIN01 v2' : state.fin01Compatibility?.mode === 'RECOVERY_ONLY' ? 'Solo recuperación' : state.fin01Compatibility?.activeProtocol === 1 ? 'FIN01 v1' : 'No verificado'}</dd></div>
+        </dl>
+        {state.fin01Compatibility?.effective !== true && <p>La acumulación y el canje no se pueden activar hasta verificar FIN01 v2 efectivo y la capacidad del monedero para esta licencia.</p>}
+      </section>
       <div className="pharmacy-wallet-settings__lifecycle" aria-label="Administración del ciclo de vida">
         <div>
           <strong>Estado del programa</strong>
