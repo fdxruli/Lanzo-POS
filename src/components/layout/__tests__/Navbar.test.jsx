@@ -2,7 +2,8 @@
 import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useState } from 'react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startTenantRuntimeTrace, stopTenantRuntimeTrace } from '../../../services/diagnostics/tenantRuntimeTrace';
@@ -189,6 +190,61 @@ beforeEach(() => {
     status: 'idle'
   };
   state.actorRuntime = grantTestActor({ actorType: 'admin', actorId: 'admin-1' });
+});
+
+describe('Navbar adaptive mobile focus', () => {
+  const getNav = () => screen.getByRole('navigation', { name: 'Navegación principal' });
+
+  function ExpandableNavbar() {
+    const [collapsed, setCollapsed] = useState(true);
+    return (
+      <MemoryRouter initialEntries={['/productos']}>
+        <Navbar isMobileNavCollapsed={collapsed} onExpandMobileNav={() => setCollapsed(false)} />
+        <CurrentPath />
+      </MemoryRouter>
+    );
+  }
+
+  it('expands with the keyboard and focuses the authorized active tab', async () => {
+    const user = userEvent.setup();
+    render(<ExpandableNavbar />);
+    within(getNav()).getByRole('button', { name: /Expandir navegación/ }).focus();
+    await user.keyboard('{Enter}');
+    expect(within(getNav()).getByRole('link', { name: 'Productos' })).toHaveFocus();
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/productos');
+  });
+
+  it('expands during backup without enabling protected routes or menu', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<ExpandableNavbar />);
+    const compact = within(getNav()).getByRole('button', { name: /Expandir navegación/ });
+    compact.focus();
+    state.app = createAppState({ isBackupLoading: true });
+    rerender(<ExpandableNavbar />);
+    expect(compact).toBeEnabled();
+    expect(compact).toHaveFocus();
+    await user.keyboard(' ');
+    const nav = getNav();
+    expect(nav).toHaveFocus();
+    expect(within(nav).getByRole('button', { name: 'Abrir menú principal' })).toBeDisabled();
+    for (const link of within(nav).getAllByRole('link')) {
+      expect(link).toHaveAttribute('aria-disabled', 'true');
+      expect(link).toHaveAttribute('tabindex', '-1');
+    }
+    fireEvent.click(within(nav).getByRole('link', { name: 'Caja' }));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/productos');
+  });
+
+  it('keeps active diagnostics reachable during backup when expanded by keyboard', async () => {
+    const user = userEvent.setup();
+    state.app = createAppState({ isBackupLoading: true });
+    startTenantRuntimeTrace();
+    render(<ExpandableNavbar />);
+    within(getNav()).getByRole('button', { name: /Expandir navegación/ }).focus();
+    await user.keyboard('{Enter}');
+    expect(within(getNav()).getByRole('button', { name: /Abrir diagnóstico de conexión/ })).toHaveFocus();
+    expect(within(getNav()).getByRole('link', { name: 'Productos' })).toHaveAttribute('aria-disabled', 'true');
+  });
 });
 
 describe('Navbar Settings shell access', () => {

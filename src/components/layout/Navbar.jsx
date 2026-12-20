@@ -51,10 +51,11 @@ import {
   requestGlobalShellTool,
   subscribeGlobalShellTools
 } from '../common/globalShellTools';
+import MobileBottomNavigation from './MobileBottomNavigation';
 import './Navbar.css';
 import './NavbarEcommerce.css';
 
-function Navbar({ isSuppressed = false } = {}) {
+function Navbar({ isSuppressed = false, isMobileNavCollapsed = false, onExpandMobileNav = () => {} } = {}) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const menuButtonRef = useRef(null);
   const drawerRef = useRef(null);
@@ -137,7 +138,10 @@ function Navbar({ isSuppressed = false } = {}) {
     : 'Caja';
 
   const toggleMenu = () => {
-    if (!isMobileMenuOpen) closeGlobalShellTools();
+    if (!isMobileMenuOpen) {
+      closeGlobalShellTools();
+      onExpandMobileNav();
+    }
     setIsMobileMenuOpen((prev) => !prev);
   };
   const closeMenu = () => setIsMobileMenuOpen(false);
@@ -353,6 +357,21 @@ function Navbar({ isSuppressed = false } = {}) {
   const isSectionFromMenu = visibleDrawerLinks.some((link) => (
     location.pathname.startsWith(link.route || link.to.split('?')[0])
   ));
+  // La píldora contraída representa la ruta real (incluidos módulos del menú).
+  const compactDrawerLink = visibleDrawerLinks.find((link) => (
+    location.pathname.startsWith(link.route || link.to.split('?')[0])
+  ));
+  const compactNavEntry = location.pathname === '/'
+    ? { label: 'Punto V', icon: <Store size={22} /> }
+    : location.pathname.startsWith('/caja')
+      ? { label: 'Caja', icon: <Inbox size={22} /> }
+      : location.pathname.startsWith('/productos')
+        ? { label: 'Productos', icon: <Package size={22} /> }
+        : location.pathname.startsWith('/ventas')
+          ? { label: 'Ventas', icon: <TrendingUp size={22} /> }
+          : compactDrawerLink
+            ? { label: compactDrawerLink.label, icon: compactDrawerLink.icon }
+            : { label: 'Menú', icon: <Menu size={22} /> };
   const isCloudLicense = isCloudPosSyncEnabled(licenseDetails);
   const showLocalBackupIndicators = !isCloudLicense;
   const effectiveBackupRiskLevel = showLocalBackupIndicators ? backupRiskLevel : 0;
@@ -492,7 +511,13 @@ function Navbar({ isSuppressed = false } = {}) {
         </div>
       )}
 
-      <nav className="mobile-bottom-nav">
+      <MobileBottomNavigation isCollapsed={isMobileNavCollapsed}>
+        {/* Keep both states mounted for crossfade; inert prevents hidden keyboard interaction. */}
+        <div
+          className="bottom-nav-expanded-actions"
+          inert={isMobileNavCollapsed}
+          aria-hidden={isMobileNavCollapsed}
+        >
         <NavLink
           to="/caja"
           className={(route) => `${getBottomClass(route)} ${cashPendingCount > 0 ? 'bottom-nav-item--cash-attention' : ''}`.trim()}
@@ -581,7 +606,24 @@ function Navbar({ isSuppressed = false } = {}) {
             )}
           </button>
         )}
-      </nav>
+        </div>
+        <button
+          type="button"
+          className="bottom-nav-compact-trigger"
+          onClick={onExpandMobileNav}
+          inert={!isMobileNavCollapsed}
+          aria-hidden={!isMobileNavCollapsed}
+          tabIndex={isMobileNavCollapsed ? 0 : -1}
+          aria-expanded={false}
+          aria-label={`Expandir navegación. Módulo actual: ${compactNavEntry.label}`}
+          title={`Expandir navegación: ${compactNavEntry.label}`}
+        >
+          {compactNavEntry.icon}
+          {(hasMenuAction || (cashPendingCount > 0 && location.pathname.startsWith('/caja'))) && (
+            <span className="bottom-nav-compact-dot" aria-hidden="true" />
+          )}
+        </button>
+      </MobileBottomNavigation>
 
       <button
         type="button"
