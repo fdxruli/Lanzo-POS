@@ -20,6 +20,10 @@ const json = async statement => {
   const result = await sql(statement);
   return JSON.parse(result.split('\n').filter(Boolean).at(-1));
 };
+const sqlWithApp = async (app, statement) =>
+  (await psql('-c', 'set application_name='+q(app)+';'+statement)).stdout.trim();
+const jsonWithApp = async (app, statement) =>
+  JSON.parse((await sqlWithApp(app,statement)).split('\n').filter(Boolean).at(-1));
 const extractFunctionDefinition = (source, prefix, label) => {
   const start = source.indexOf(prefix);
   assert.ok(start >= 0, label + ' source anchor drift');
@@ -109,8 +113,9 @@ const setup = async (f, mode) => {
   return f;
 };
 const expire = f => sql("update public.ecommerce_orders set pos_claimed_at=now()-interval '1 hour',pos_claim_expires_at=now()-interval '30 minutes' where id=" + q(f.id));
+const expireFulfillmentHold = f => sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id=" + q(f.id));
 const expireReservation = async f => {
-  await sql("update public.ecommerce_orders set fulfillment_hold_expires_at=now()-interval '1 second' where id=" + q(f.id));
+  await expireFulfillmentHold(f);
   return Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()'));
 };
 const order = f => json('select to_jsonb(o)::text from public.ecommerce_orders o where id=' + q(f.id));
@@ -426,6 +431,34 @@ try {
   assert.equal(expiredReadyOrder.pos_conversion_status,'reserved');
   assert.equal(expiredReadyOrder.converted_sale_id,null);
 
+  // These overdue holds remain reserved until after the real corrective guards
+  // are installed. The later cron call must expire the ordinary hold, skip an
+  // uncertain conversion, and leave a completed FIN01 sale for reconciliation.
+  const guardedNormalExpiry = await setup(fixture(30,'guarded-normal-expiry'),'idle');
+  await expireFulfillmentHold(guardedNormalExpiry);
+  const guardedUnknownExpiry = await setup(fixture(31,'guarded-unknown-expiry'),'idle');
+  assert.equal((await begin(guardedUnknownExpiry)).success,true);
+  await expireFulfillmentHold(guardedUnknownExpiry);
+  const guardedPaidExpiry = await setup(fixture(32,'guarded-paid-expiry'),'idle');
+  const guardedPaidReady = await updateFulfillment(
+    guardedPaidExpiry,'ready',await fulfillmentVersion(guardedPaidExpiry),'ready-before-expiry');
+  assert.equal(guardedPaidReady.success,true,JSON.stringify(guardedPaidReady));
+  assert.equal((await begin(guardedPaidExpiry)).success,true);
+  await sql("insert into private.pos_fin01_qa_pilots_v2(license_id,creation_xid,protocol,activated_at) values ("+
+    q(tenant)+",pg_current_xact_id(),2,now())");
+  const guardedPaidOperation = financial(guardedPaidExpiry);
+  const guardedPaidReceipt = await json('select ('+guardedPaidOperation.execute+"->'payload')::text");
+  assert.equal(guardedPaidReceipt.success,true,JSON.stringify(guardedPaidReceipt));
+  await sql('delete from private.pos_fin01_qa_pilots_v2 where license_id='+q(tenant));
+  await expireFulfillmentHold(guardedPaidExpiry);
+  for(const f of [guardedNormalExpiry,guardedUnknownExpiry,guardedPaidExpiry]) {
+    const overdue=await order(f);
+    assert.ok(Date.parse(overdue.fulfillment_hold_expires_at)<=Date.now());
+    assert.equal(overdue.stock_reservation_status,'reserved');
+  }
+  assert.equal((await order(guardedUnknownExpiry)).pos_conversion_status,'reserved');
+  assert.equal((await order(guardedPaidExpiry)).pos_conversion_status,'reserved');
+
   await psql('-f', correctiveMigration);
   if (process.env.POS_ECOM_CREATE_BROWSER_CLONE === 'true') {
     await exec(process.env.PSQL_BIN, [
@@ -450,6 +483,114 @@ try {
     saleCreatedBeforeCandidate: true, claimExpired: true, reservationExpired: true,
     generationlessLegacyOrder: true
   });
+
+  // Exercise automatic expiration after both real reconciliation guards and
+  // the candidate exceptions are installed. The ordinary overdue hold expires;
+  // the uncertain conversion and the completed FIN01 sale stay reserved.
+  const guardedNormalBeforeExpiry = await counts(guardedNormalExpiry);
+  const guardedUnknownBeforeExpiry = await counts(guardedUnknownExpiry);
+  const guardedPaidBeforeExpiry = await counts(guardedPaidExpiry);
+  assert.equal(Number(await sql('select private.ecommerce_expire_abandoned_stock_reservations()')),1);
+  const guardedNormalAfterExpiry = await counts(guardedNormalExpiry);
+  assert.equal((await order(guardedNormalExpiry)).stock_reservation_status,'expired');
+  assert.ok(guardedNormalAfterExpiry.reservations.length>0);
+  assert.ok(guardedNormalAfterExpiry.reservations.every(r=>r.status==='expired'));
+  assert.equal(guardedNormalAfterExpiry.stock.stock,guardedNormalBeforeExpiry.stock.stock);
+  assert.equal(guardedNormalAfterExpiry.batch.stock,guardedNormalBeforeExpiry.batch.stock);
+  assert.equal(guardedNormalAfterExpiry.stock.committed,guardedNormalBeforeExpiry.stock.committed-1);
+  assert.equal(guardedNormalAfterExpiry.batch.committed,guardedNormalBeforeExpiry.batch.committed-1);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) {
+    assert.deepEqual(guardedNormalAfterExpiry[field],guardedNormalBeforeExpiry[field],
+      field+' must not change during normal reservation expiry');
+  }
+
+  const guardedUnknownAfterExpiry = await counts(guardedUnknownExpiry);
+  assert.equal((await order(guardedUnknownExpiry)).stock_reservation_status,'reserved');
+  assert.equal((await order(guardedUnknownExpiry)).pos_conversion_status,'reserved');
+  assert.deepEqual(guardedUnknownAfterExpiry,guardedUnknownBeforeExpiry,
+    'An uncertain conversion must remain protected during the expiration sweep');
+  reviewRejected(await reconcile(guardedUnknownExpiry,B));
+  const guardedUnknownProof = await json("select jsonb_build_object("+
+    "'operations',(select count(*) from public.pos_financial_operations where license_id="+q(tenant)+
+      " and (idempotency_key="+q(guardedUnknownExpiry.key)+" or canonical_request #>> '{sale,id}'="+q(guardedUnknownExpiry.draft)+")),"+
+    "'sales',(select count(*) from public.pos_sales where license_id="+q(tenant)+
+      " and (id="+q(guardedUnknownExpiry.draft)+" or local_sale_id="+q(guardedUnknownExpiry.draft)+" or ecommerce_order_id="+q(guardedUnknownExpiry.id)+")))::text");
+  assert.deepEqual(guardedUnknownProof,{operations:0,sales:0});
+  assert.deepEqual(await counts(guardedUnknownExpiry),guardedUnknownBeforeExpiry);
+
+  const guardedPaidAfterExpiry = await counts(guardedPaidExpiry);
+  const guardedPaidOverdueOrder = await order(guardedPaidExpiry);
+  assert.equal(guardedPaidOverdueOrder.stock_reservation_status,'reserved');
+  assert.equal(guardedPaidOverdueOrder.stock_reservation_phase,'fulfillment');
+  assert.ok(Date.parse(guardedPaidOverdueOrder.fulfillment_hold_expires_at)<=Date.now());
+  assert.deepEqual(guardedPaidAfterExpiry,guardedPaidBeforeExpiry,
+    'The completed-sale reservation must be skipped by automatic expiry');
+  assert.equal((await reconcile(guardedPaidExpiry,foreign)).success,false);
+  const guardedPaidWrongLicense = await counts(guardedPaidExpiry);
+  assert.deepEqual(guardedPaidWrongLicense,guardedPaidAfterExpiry);
+
+  // Hold the exact completed FIN01 row while reconciliation and the cron
+  // overlap on separate connections. The cron must skip the protected order,
+  // then reconciliation proceeds after the operation lock is released.
+  const guardedPaidOperationId = await sql("select id::text from public.pos_financial_operations where license_id="+
+    q(tenant)+" and idempotency_key="+q(guardedPaidExpiry.key));
+  assert.match(guardedPaidOperationId,/^[0-9a-f-]{36}$/);
+  const holderApp='ecom-review-late-op-lock';
+  const holder=psql('-c',hold(holderApp,"select id from public.pos_financial_operations where license_id="+
+    q(tenant)+" and id="+q(guardedPaidOperationId)+" for update"));
+  let holderError;
+  holder.catch(error=>{holderError=error;});
+  await waitFor(holderApp,"wait_event='PgSleep'");
+  const expiryRaceApp='ecom-review-late-expiry';
+  const reconcileRaceApp='ecom-review-late-reconcile';
+  const expiryRace=sqlWithApp(expiryRaceApp,'select private.ecommerce_expire_abandoned_stock_reservations()');
+  const reconcileRace=jsonWithApp(reconcileRaceApp,'select '+reconcileExpr(guardedPaidExpiry,B)+'::text');
+  let expiryRaceError;
+  let reconcileRaceError;
+  expiryRace.catch(error=>{expiryRaceError=error;});
+  reconcileRace.catch(error=>{reconcileRaceError=error;});
+  let guardedPaidResolution;
+  try {
+    await waitFor(reconcileRaceApp,"wait_event_type='Lock'");
+    assert.equal(Number(await expiryRace),0,
+      'The concurrent expiry worker must skip the protected completed sale');
+    guardedPaidResolution=await reconcileRace;
+    assert.equal(guardedPaidResolution.success,true,JSON.stringify(guardedPaidResolution));
+    assert.equal(guardedPaidResolution.changed,true,JSON.stringify(guardedPaidResolution));
+    assert.equal(guardedPaidResolution.convertedSaleId,guardedPaidExpiry.draft);
+  } catch(error) {
+    if(holderError) throw holderError;
+    if(expiryRaceError) throw expiryRaceError;
+    if(reconcileRaceError) throw reconcileRaceError;
+    throw error;
+  } finally {
+    await Promise.allSettled([holder,expiryRace,reconcileRace]);
+  }
+
+  const guardedPaidAfterReconcile=await counts(guardedPaidExpiry);
+  for(const field of ['sales','payments','cash','inventory','fin01','folios']) {
+    assert.deepEqual(guardedPaidAfterReconcile[field],guardedPaidAfterExpiry[field],
+      field+' must not change during overdue-hold reconciliation');
+  }
+  assert.equal(guardedPaidAfterReconcile.stock.stock,guardedPaidAfterExpiry.stock.stock);
+  assert.equal(guardedPaidAfterReconcile.batch.stock,guardedPaidAfterExpiry.batch.stock);
+  assert.equal(guardedPaidAfterReconcile.stock.committed,guardedPaidAfterExpiry.stock.committed-1);
+  assert.equal(guardedPaidAfterReconcile.batch.committed,guardedPaidAfterExpiry.batch.committed-1);
+  assert.equal((await order(guardedPaidExpiry)).stock_reservation_status,'consumed');
+  assert.equal((await order(guardedPaidExpiry)).fulfillment_hold_expires_at,null);
+  assert.ok(guardedPaidAfterReconcile.reservations.length>0);
+  assert.ok(guardedPaidAfterReconcile.reservations.every(r=>r.status==='consumed'));
+  assert.deepEqual(await events(guardedPaidExpiry),{conversion:1,productConsumed:1,batchConsumed:1});
+  const guardedPaidReplay=await reconcile(guardedPaidExpiry,B);
+  assert.equal(guardedPaidReplay.success,true,JSON.stringify(guardedPaidReplay));
+  assert.equal(guardedPaidReplay.idempotent,true,JSON.stringify(guardedPaidReplay));
+  assert.deepEqual(await counts(guardedPaidExpiry),guardedPaidAfterReconcile);
+  record('guarded-expiry-and-late-paid-reconciliation',{status:'PASS',
+    normalExpiredAfterGuards:true,uncertainConversionRemainsReserved:true,
+    noSaleOrFin01UnprovedReconciliationRejected:true,paidReservedHoldSkippedByCron:true,
+    concurrentExpiryAndReconcileNoDeadlock:true,completedFin01SaleReconciled:true,
+    physicalStockPreserved:true,committedStockResolvedOnce:true,financialEffectsUnchanged:true,
+    idempotentReplay:true,wrongLicenseRejected:true});
 
   const capabilities = await call('ecommerce_pos_financial_review_capabilities_v1', A);
   // Feature is seeded by the real setup below; verify authorized capabilities
