@@ -46,6 +46,26 @@ export const saveLoyaltyProgramPolicy = ({ licenseKey, expectedVersion = 0, poli
   params: { p_expected_version: expectedVersion, p_policy: policy || {} }
 });
 
+export const transitionLoyaltyProgram = ({
+  licenseKey,
+  transition,
+  expectedStatus,
+  expectedPolicyVersion,
+  idempotencyKey,
+  confirmation = null,
+  actorHandle = null
+} = {}) => runLoyaltyRpc({
+  rpcName: 'pos_loyalty_transition_program_v1', licenseKey, actorHandle,
+  permission: 'settings_controls',
+  params: {
+    p_transition: transition,
+    p_expected_status: expectedStatus,
+    p_expected_policy_version: expectedPolicyVersion,
+    p_idempotency_key: idempotencyKey,
+    p_confirmation: confirmation
+  }
+});
+
 export const getLoyaltyCustomerSummary = ({ licenseKey, customerId, actorHandle = null } = {}) => runLoyaltyRpc({
   rpcName: 'pos_loyalty_customer_summary_v1', licenseKey, actorHandle,
   params: { p_customer_id: customerId || null }
