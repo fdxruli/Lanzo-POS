@@ -21,7 +21,7 @@ const json = async statement => {
   return JSON.parse(result.split('\n').filter(Boolean).at(-1));
 };
 const sqlWithApp = async (app, statement) =>
-  (await psql('-c', 'set application_name='+q(app)+';'+statement)).stdout.trim();
+  (await psql('-c', 'begin;set local application_name='+q(app)+';'+statement+';commit;')).stdout.trim();
 const jsonWithApp = async (app, statement) =>
   JSON.parse((await sqlWithApp(app,statement)).split('\n').filter(Boolean).at(-1));
 const extractFunctionDefinition = (source, prefix, label) => {
