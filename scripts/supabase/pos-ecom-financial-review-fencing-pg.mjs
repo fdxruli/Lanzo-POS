@@ -425,7 +425,6 @@ try {
   assert.equal(expiredReadyOrder.stock_reservation_status,'expired');
   assert.equal(expiredReadyOrder.pos_conversion_status,'reserved');
   assert.equal(expiredReadyOrder.converted_sale_id,null);
-  const expiredReadyBeforeReconcile = await counts(expiredReady);
 
   await psql('-f', correctiveMigration);
   if (process.env.POS_ECOM_CREATE_BROWSER_CLONE === 'true') {
@@ -732,6 +731,9 @@ try {
   // Expired ready holds may only be reconciled from the existing completed
   // sale. Reconciliation preserves the expired reservation and every FIN01,
   // payment, cash and physical-inventory effect.
+  // This helper also snapshots tenant-wide ledgers, so take the comparison
+  // after the intervening fixtures have finished creating their own sales.
+  const expiredReadyBeforeReconcile = await counts(expiredReady);
   reviewRejected(await complete(expiredReady));
   assert.deepEqual(await counts(expiredReady),expiredReadyBeforeReconcile);
   const expiredReadyResolution = await reconcile(expiredReady,B);
