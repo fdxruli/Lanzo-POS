@@ -96,12 +96,8 @@ begin
     return false;
   end if;
 
-  select count(*),
-         count(*) filter(where r.status='reserved' and r.reservation_phase='fulfillment')
-    into v_reservation_count,v_reserved_fulfillment_count
-    from public.ecommerce_order_inventory_reservations r
-   where r.license_id=p_old.license_id and r.order_id=p_old.id;
-  if v_reservation_count=0 or v_reservation_count<>v_reserved_fulfillment_count then
+  if not exists(select 1 from public.ecommerce_order_inventory_reservations r
+     where r.license_id=p_old.license_id and r.order_id=p_old.id) then
     return false;
   end if;
 
@@ -122,7 +118,12 @@ begin
        'pos_conversion_status','pos_visibility_status','updated_at'])
        =(to_jsonb(p_old)-array['public_order_code','status','converted_sale_id','converted_at',
        'pos_conversion_status','pos_visibility_status','updated_at']) then
-    return true;
+    select count(*),
+           count(*) filter(where r.status='reserved' and r.reservation_phase='fulfillment')
+      into v_reservation_count,v_reserved_fulfillment_count
+      from public.ecommerce_order_inventory_reservations r
+     where r.license_id=p_old.license_id and r.order_id=p_old.id;
+    return v_reservation_count>0 and v_reservation_count=v_reserved_fulfillment_count;
   end if;
 
   -- Exact nested projection performed by the established reservation
