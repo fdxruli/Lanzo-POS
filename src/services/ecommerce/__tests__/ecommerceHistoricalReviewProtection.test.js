@@ -23,11 +23,15 @@ vi.mock('../../../hooks/pos/useActiveOrders', () => ({
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
-  useAppStore: { getState: () => ({ licenseDetails: { license_key: 'test-license' }, currentDeviceRole: 'admin' }) }
+  useAppStore: { getState: () => ({
+    licenseDetails: { license_key: 'test-license', device_id: 'server-device-a' },
+    currentDeviceRole: 'admin'
+  }) }
 }));
 
 vi.mock('../ecommercePosDraftServiceBase', () => ({
-  getEcommercePosContextIdentity: () => 'license:test-license'
+  getEcommercePosContextIdentity: () => 'license:test-license',
+  getEcommercePosDeviceIdentity: (licenseDetails) => licenseDetails?.device_id || null
 }));
 
 vi.mock('../ecommerceOrderServiceBase', () => ({
@@ -72,6 +76,7 @@ import {
   protectHistoricalEcommerceFinancialReview,
   restoreProtectedEcommerceFinancialReview
 } from '../ecommerceHistoricalReviewProtection';
+import { detachProtectedEcommerceReviewCheckoutOwnership } from '../../auth/actorOperationalHandoff';
 
 const createOrder = (overrides = {}) => ({
   id: 'ecom-order-1',
@@ -126,6 +131,8 @@ beforeEach(() => {
     generation: 'review-generation-1',
     state: 'review_protected',
     financialMode: 'unknown',
+    protectedByActorKey: 'admin:device-a',
+    protectedByDeviceRef: 'server-device-a',
     dispatchAuthorized: false,
     terminalResolutionAuthorized: false
   });
@@ -147,6 +154,10 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
     }));
     expect(mocks.durableRow.ecommerceFinancialReviewFence).toBeNull();
     expect(mocks.durableRow.ecommerceFinancialReview).toMatchObject({ state: 'review_protected' });
+    expect(mocks.durableRow.ecommerceFinancialReview.protectedByDeviceRef).toBe('server-device-a');
+    expect(detachProtectedEcommerceReviewCheckoutOwnership).toHaveBeenCalledWith(expect.objectContaining({
+      serverDeviceId: 'server-device-a'
+    }));
     expect(mocks.state.activeOrders.get(order.id).ecommerceFinancialReview).toMatchObject({
       state: 'review_protected',
       financialMode: 'unknown',
@@ -258,6 +269,8 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
         generation: 'review-generation-1',
         state: 'review_protected',
         financialMode: 'unknown',
+        protectedByActorKey: 'admin:device-a',
+        protectedByDeviceRef: 'server-device-a',
         dispatchAuthorized: false,
         terminalResolutionAuthorized: false
       });
@@ -277,6 +290,7 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
       .mockResolvedValueOnce({
         success: true, orderId: order.ecommerceOrderId, generation: 'review-generation-1',
         state: 'review_protected', financialMode: 'unknown', dispatchAuthorized: false,
+        protectedByActorKey: 'admin:device-a', protectedByDeviceRef: 'server-device-a',
         terminalResolutionAuthorized: false
       });
     mocks.remoteState = {
@@ -327,7 +341,7 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
     expect(result).toMatchObject({ success: true, generation: 'review-generation-1' });
     expect(mocks.get).toHaveBeenCalledWith(orderId);
     expect(mocks.getRemoteOrder).toHaveBeenCalledWith({
-      licenseDetails: { license_key: 'test-license' },
+      licenseDetails: { license_key: 'test-license', device_id: 'server-device-a' },
       orderId: remoteOrder.id
     });
     expect(mocks.durableRow).toMatchObject({
@@ -396,7 +410,7 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
       orderId: order.ecommerceOrderId, ecommerceOrderId: order.ecommerceOrderId,
       generation: 'server-review-generation', state: 'review_protected', financialMode: 'unknown',
       protectedAt: '2026-12-10T10:00:00.000Z', protectedByActorKey: 'admin:original',
-      protectedByDeviceRef: 'device-original', dispatchAuthorized: false,
+      protectedByDeviceRef: 'server-device-a', dispatchAuthorized: false,
       terminalResolutionAuthorized: false
     };
     mocks.getRemoteOrder.mockResolvedValue({
@@ -415,12 +429,28 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
       ecommerceFinancialReviewState: 'review_protected', isLockedForCheckout: true
     }));
     expect(mocks.state.activeOrders.get(order.id).ecommerceFinancialReview).toMatchObject({
-      protectedByActorKey: 'admin:original', protectedByDeviceRef: 'device-original',
+      protectedByActorKey: 'admin:original', protectedByDeviceRef: 'server-device-a',
       generation: financialReview.generation
     });
     expect(mocks.state.activeOrders.get(order.id).ecommerceFinancialReviewPersistencePending).toBe(false);
     expect(mocks.state.currentOrderId).toBe('new-commercial-order');
     expect(mocks.createOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not restore a protected review from another server device', async () => {
+    const order = mocks.state.activeOrders.get('ecom-order-1');
+    const financialReview = {
+      orderId: order.ecommerceOrderId, ecommerceOrderId: order.ecommerceOrderId,
+      generation: 'server-review-generation', state: 'review_protected', financialMode: 'unknown',
+      protectedAt: '2026-12-10T10:00:00.000Z', protectedByActorKey: 'admin:device-a',
+      protectedByDeviceRef: 'server-device-other', dispatchAuthorized: false,
+      terminalResolutionAuthorized: false
+    };
+
+    await expect(restoreProtectedEcommerceFinancialReview({ orderId: order.id, financialReview }))
+      .resolves.toMatchObject({ success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' });
+    expect(mocks.getRemoteOrder).not.toHaveBeenCalled();
+    expect(mocks.createOrder).not.toHaveBeenCalled();
   });
 
   it('keeps a rehydrated review blocked when its durable row cannot be updated', async () => {
@@ -430,7 +460,7 @@ describe('protectHistoricalEcommerceFinancialReview', () => {
       orderId: order.ecommerceOrderId, ecommerceOrderId: order.ecommerceOrderId,
       generation: 'server-review-generation', state: 'review_protected', financialMode: 'unknown',
       protectedAt: '2026-12-10T10:00:00.000Z', protectedByActorKey: 'admin:original',
-      protectedByDeviceRef: 'device-original', dispatchAuthorized: false,
+      protectedByDeviceRef: 'server-device-a', dispatchAuthorized: false,
       terminalResolutionAuthorized: false
     };
     mocks.getRemoteOrder.mockResolvedValue({

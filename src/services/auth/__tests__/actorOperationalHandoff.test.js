@@ -84,7 +84,8 @@ const TENANT = Object.freeze({
 
 const createHandle = ({
   actorKey = 'admin:admin-a',
-  generation = 5
+  generation = 5,
+  deviceRef = 'device-a'
 } = {}) => {
   let stale = false;
   const [actorType, actorId] = actorKey.split(':');
@@ -93,6 +94,7 @@ const createHandle = ({
     actorType,
     actorId,
     generation,
+    deviceRef,
     tenant: TENANT,
     makeStale() { stale = true; },
     assertCurrent() {
@@ -194,17 +196,101 @@ describe('actor operational handoff barrier', () => {
         ecommerceOrderId: 'order-2', licenseIdentity: 'ecom-context-a',
         generation: 'review-generation-b', state: 'review_protected', financialMode: 'unknown',
         terminalResolution: null, protectedAt: '2026-12-10T10:00:00.000Z',
-        protectedByActorKey: 'admin:admin-a', protectedByDeviceRef: 'device-a'
+        protectedByActorKey: 'admin:admin-a', protectedByDeviceRef: 'server-device-a'
       }
     });
 
     const detached = await detachProtectedEcommerceReviewCheckoutOwnership({
-      orderId: row.id, generation: 'review-generation-b', actorHandle: createHandle()
+      orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-context-a',
+      serverDeviceId: 'server-device-a', actorHandle: createHandle()
     });
 
     expect(detached).toBe(true);
     expect(getActorCheckoutOwnerships()).toEqual([]);
     expect(row.isLockedForCheckout).toBe(true);
+  });
+
+  it('detaches and does not rehydrate runtime ownership for a durably parked Cloud review', async () => {
+    const generation = 'cloud-generation-a';
+    const attemptId = 'checkout-attempt-a';
+    const row = {
+      id: 'ecom-order-cloud', origin: 'ecommerce', ecommerceOrderId: 'order-cloud',
+      ecommerceLicenseIdentity: 'ecom-context-a', status: 'open', isLockedForCheckout: true,
+      ecommerceCloudAuthorityState: 'cloud_active', ecommerceCloudAuthorityGeneration: generation,
+      ecommerceConversionAttemptId: 'conversion-attempt-a', ecommerceConversionActorIdentity: 'admin:admin-a',
+      ecommerceCloudLocalDeviceRef: 'device-a', ecommerceCloudTenantOpaqueId: TENANT.opaqueId,
+      ecommerceCloudTenantDatabaseName: TENANT.databaseName, checkoutAttemptId: attemptId,
+      ecommerceCanonicalCheckoutAttemptId: attemptId, checkoutActorKey: 'admin:admin-a',
+      checkoutDeviceRef: 'device-a', checkoutTenantOpaqueId: TENANT.opaqueId,
+      checkoutTenantDatabaseName: TENANT.databaseName, checkoutFinancialIntentId: 'intent-a',
+      checkoutFinancialIdempotencyKey: `ecommerce:order-cloud:${generation}`,
+      ecommerceCloudBoundRequestHash: 'hash-a'
+    };
+    fixtures.state.sales = [row];
+
+    await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
+
+    expect(getActorCheckoutOwnerships()).toHaveLength(1);
+    row.checkoutEcommerceReview = {
+      version: 1, orderId: row.id, checkoutAttemptId: attemptId, generation,
+      conversionAttemptId: row.ecommerceConversionAttemptId, actorKey: 'admin:admin-a',
+      deviceRef: 'device-a', tenantOpaqueId: TENANT.opaqueId,
+      tenantDatabaseName: TENANT.databaseName, intentId: row.checkoutFinancialIntentId,
+      financialKey: row.checkoutFinancialIdempotencyKey, requestHash: row.ecommerceCloudBoundRequestHash,
+      parkedAt: '2026-12-20T14:00:00.000Z'
+    };
+    expect(await detachProtectedEcommerceReviewCheckoutOwnership({
+      orderId: row.id, generation, checkoutAttemptId: attemptId,
+      licenseIdentity: 'ecom-context-a', actorHandle: createHandle()
+    })).toBe(true);
+    expect(row.isLockedForCheckout).toBe(true);
+
+    await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
+    expect(getActorCheckoutOwnerships()).toEqual([]);
+  });
+
+  it('does not detach a parked review for another actor or device', async () => {
+    const row = {
+      id: 'ecom-order-2', origin: 'ecommerce', ecommerceOrderId: 'order-2',
+      ecommerceLicenseIdentity: 'ecom-context-a', status: 'open', isLockedForCheckout: true,
+      checkoutActorKey: 'admin:admin-a', checkoutActorGeneration: 5,
+      checkoutDeviceRef: 'device-a', checkoutTenantOpaqueId: TENANT.opaqueId,
+      checkoutTenantDatabaseName: TENANT.databaseName,
+      checkoutAttemptId: 'attempt-ecom-order-2'
+    };
+    fixtures.state.sales = [row];
+    await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
+    Object.assign(row, {
+      ecommerceFinancialReviewGeneration: 'review-generation-b',
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1, kind: 'historical_protection', orderId: 'ecom-order-2',
+        ecommerceOrderId: 'order-2', licenseIdentity: 'ecom-context-a',
+        generation: 'review-generation-b', state: 'review_protected', financialMode: 'unknown',
+        terminalResolution: null, protectedAt: '2026-12-10T10:00:00.000Z',
+        protectedByActorKey: 'admin:admin-a', protectedByDeviceRef: 'server-device-a'
+      }
+    });
+
+    await expect(detachProtectedEcommerceReviewCheckoutOwnership({
+      orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-context-a',
+      serverDeviceId: 'server-device-a',
+      actorHandle: createHandle({ actorKey: 'admin:other' })
+    })).resolves.toBe(false);
+    await expect(detachProtectedEcommerceReviewCheckoutOwnership({
+      orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-context-a',
+      serverDeviceId: 'server-device-b', actorHandle: createHandle({ deviceRef: 'device-b' })
+    })).resolves.toBe(false);
+    await expect(detachProtectedEcommerceReviewCheckoutOwnership({
+      orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-other-license',
+      serverDeviceId: 'server-device-a',
+      actorHandle: createHandle()
+    })).resolves.toBe(false);
+    await expect(detachProtectedEcommerceReviewCheckoutOwnership({
+      orderId: row.id, generation: 'review-generation-b', licenseIdentity: 'ecom-context-a',
+      serverDeviceId: 'server-device-other', actorHandle: createHandle()
+    })).resolves.toBe(false);
+    expect(getActorCheckoutOwnerships()).toHaveLength(1);
   });
 
   it('guards ActiveOrders table saving before any durable write while the actor is locked', async () => {

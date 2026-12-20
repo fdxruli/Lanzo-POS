@@ -96,6 +96,7 @@ vi.mock('../../../services/sales/inventoryFlow', () => ({
 
 import { useActiveOrders } from '../useActiveOrders';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
+import { getAdminUpdateCartState } from '../../../pwa/adminUpdateSafety';
 
 const makeOrder = (id) => ({
   id,
@@ -377,6 +378,71 @@ it('persists and recovers the protected Cloud preparation in real IndexedDB and 
     expect(await database.table('sales').get(draft.id)).toEqual(saved);
   } finally {
     actor.mockRestore();
+    dbState.realDatabase = null;
+    database.close();
+    await database.delete();
+  }
+});
+
+it('rehydrates a parked Cloud review intact and lets PWA continue with an independent cart', async () => {
+  const database = new Dexie('lanzo-cloud-review-rehydrate-' + crypto.randomUUID());
+  database.version(1).stores({ sales: 'id,status', financial_intents: 'id,idempotencyKey', transaction_log: '++id', menu: 'id', product_batches: 'id' });
+  await database.open();
+  dbState.realDatabase = database;
+  try {
+    const generation = 'cloud-generation-a';
+    const attemptId = 'checkout-attempt-a';
+    const intent = {
+      id: 'intent-a', operationType: 'sale.cashier_inventory', status: 'PENDING_RECEIPT',
+      dispatchAttemptCount: 1, idempotencyKey: `ecommerce:order-a:${generation}`, requestHash: 'hash-a'
+    };
+    const order = {
+      id: 'ecom-order-a', origin: 'ecommerce', ecommerceOrderId: 'order-a',
+      ecommerceLicenseIdentity: 'context-a', ecommerceDraftStatus: 'prepared',
+      ecommerceCloudAuthorityState: 'cloud_active', ecommerceCloudAuthorityGeneration: generation,
+      ecommerceConversionAttemptId: 'conversion-attempt-a', ecommerceConversionActorIdentity: 'admin:cloud-test',
+      ecommerceCloudLocalDeviceRef: 'local-device', ecommerceCloudTenantOpaqueId: 'tenant-test',
+      ecommerceCloudTenantDatabaseName: 'db-test', ecommerceCheckoutSnapshot: {
+        ecommerceOrderId: 'order-a', ecommerceConversionKey: 'ecommerce:order-a'
+      },
+      status: 'open', checkoutDraft: true, isLockedForCheckout: true,
+      checkoutAttemptId: attemptId, ecommerceCanonicalCheckoutAttemptId: attemptId,
+      checkoutActorKey: 'admin:cloud-test', checkoutDeviceRef: 'local-device',
+      checkoutTenantOpaqueId: 'tenant-test', checkoutTenantDatabaseName: 'db-test',
+      checkoutFinancialIntentId: intent.id, checkoutFinancialIdempotencyKey: intent.idempotencyKey,
+      ecommerceCloudBoundRequestHash: intent.requestHash,
+      checkoutEcommerceReview: {
+        version: 1, orderId: 'ecom-order-a', checkoutAttemptId: attemptId, generation,
+        conversionAttemptId: 'conversion-attempt-a', actorKey: 'admin:cloud-test',
+        deviceRef: 'local-device', tenantOpaqueId: 'tenant-test', tenantDatabaseName: 'db-test',
+        intentId: intent.id, financialKey: intent.idempotencyKey, requestHash: intent.requestHash,
+        parkedAt: '2026-12-20T14:00:00.000Z'
+      },
+      items: [{ id: 'product-1', quantity: 1, price: 10 }], total: 10,
+      timestamp: '2026-12-20T14:00:00.000Z', updatedAt: '2026-12-20T14:00:00.000Z'
+    };
+    await database.table('sales').put(order);
+    await database.table('financial_intents').put(intent);
+    useActiveOrders.setState({ activeOrders: new Map(), currentOrderId: null });
+
+    await useActiveOrders.getState().loadOrdersFromDB();
+
+    const restored = useActiveOrders.getState().activeOrders.get(order.id);
+    expect(restored).toMatchObject({
+      isLockedForCheckout: true, checkoutAttemptId: attemptId,
+      checkoutEcommerceReview: order.checkoutEcommerceReview,
+      checkoutFinancialIntentId: intent.id, checkoutFinancialIdempotencyKey: intent.idempotencyKey
+    });
+    expect(await database.table('financial_intents').get(intent.id)).toEqual(intent);
+    expect(useActiveOrders.getState().currentOrderId).not.toBe(order.id);
+    expect(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId))
+      .toMatchObject({ isSaved: false, items: [] });
+    expect(getAdminUpdateCartState()).toEqual({ checkoutLocked: false, hasOpenCart: false });
+    expect(await database.table('sales').get(order.id)).toMatchObject({
+      isLockedForCheckout: true, checkoutAttemptId: attemptId,
+      checkoutEcommerceReview: order.checkoutEcommerceReview
+    });
+  } finally {
     dbState.realDatabase = null;
     database.close();
     await database.delete();

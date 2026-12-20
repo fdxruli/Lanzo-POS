@@ -1,10 +1,14 @@
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { db, STORES } from '../db/dexie';
-import { getPendingActorOperations } from '../auth/actorOperationalHandoff';
+import {
+  detachProtectedEcommerceReviewCheckoutOwnership,
+  getPendingActorOperations
+} from '../auth/actorOperationalHandoff';
 import { countCommercialOrders, preferredCommercialOrderId } from '../financial/checkoutAttemptRecovery';
 import { parkCloudEcommerceReview } from '../financial/cloudEcommerceReviewParking';
 import { getEcommercePosConversionRemoteState } from './ecommercePosConversionServiceBase';
+import { getEcommercePosContextIdentity } from './ecommercePosDraftServiceBase';
 
 // Explicit commercial parking of a bound Cloud attempt only. No financial
 // writer, cancellation, reservation release or generation admission here.
@@ -30,6 +34,16 @@ export async function reviewCloudEcommerceParking({ orderId, attemptId, inspectO
     if (!result.success || inspectOnly) return result;
     handle.assertCurrent('pos');
     const row = result.order;
+    const checkoutOwnershipDetached = await detachProtectedEcommerceReviewCheckoutOwnership({
+      orderId,
+      generation: active.ecommerceCloudAuthorityGeneration,
+      checkoutAttemptId: attemptId,
+      licenseIdentity: getEcommercePosContextIdentity(),
+      actorHandle: handle
+    });
+    if (!checkoutOwnershipDetached) {
+      return { success: false, protected: true, code: 'ECOMMERCE_REVIEW_OPERATION_STILL_ACTIVE' };
+    }
     useActiveOrders.setState(state => {
       const current = state.activeOrders.get(orderId);
       if (!current || current.checkoutAttemptId !== attemptId

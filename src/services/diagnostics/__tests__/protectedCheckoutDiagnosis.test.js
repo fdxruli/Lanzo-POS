@@ -49,8 +49,8 @@ describe('read-only protected checkout diagnosis', () => {
       status: 'ready',
       total: 4,
       entries: [
-        { owner: 'matching_admin', localStatus: 'open', attemptMarked: true, financialOutcome: 'unverified' },
-        { owner: 'staff', localStatus: 'closed', attemptMarked: false, financialOutcome: 'unverified' },
+        { owner: 'matching_admin', localStatus: 'open', attemptMarked: true, checkoutState: 'checkout_locked', financialOutcome: 'unverified' },
+        { owner: 'staff', localStatus: 'closed', attemptMarked: false, checkoutState: 'checkout_locked', financialOutcome: 'unverified' },
         { owner: 'other_admin', localStatus: 'requires_review' },
         { owner: 'no_owner_proof', localStatus: 'unknown' }
       ]
@@ -66,7 +66,33 @@ describe('read-only protected checkout diagnosis', () => {
       status: 'paid_supposedly', localCommitBinding: { actorKey: 'admin:owner' }
     }, 'admin:owner');
     expect(item).toEqual({ owner: 'unrecognized_owner', localStatus: 'unknown',
-      attemptMarked: false, financialOutcome: 'unverified' });
+      attemptMarked: false, checkoutState: 'checkout_locked', financialOutcome: 'unverified' });
+  });
+
+  it('reports parked review separately from active operation count without exposing checkout identities', async () => {
+    harness.rows = [{
+      id: 'ecom-secret-order', origin: 'ecommerce', ecommerceOrderId: 'secret-order',
+      ecommerceLicenseIdentity: 'private-license', status: 'open', isLockedForCheckout: true,
+      ecommerceFinancialReviewGeneration: 'private-generation',
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1, kind: 'historical_protection', state: 'review_protected',
+        financialMode: 'unknown', terminalResolution: null,
+        orderId: 'ecom-secret-order', ecommerceOrderId: 'secret-order',
+        generation: 'private-generation', licenseIdentity: 'private-license',
+        protectedAt: '2026-12-20T12:00:00.000Z',
+        protectedByActorKey: 'admin:owner', protectedByDeviceRef: 'private-device'
+      }
+    }];
+
+    const result = await readProtectedCheckoutDiagnosis({ verifiedAdminActor: { id: 'owner' } });
+
+    expect(result).toMatchObject({
+      status: 'ready', total: 1, activeOperationCount: 0,
+      protectedReviewCount: 1, financialRecoveryCount: 0,
+      entries: [{ checkoutState: 'durable_review', financialOutcome: 'unverified' }]
+    });
+    expect(JSON.stringify(result)).not.toMatch(/secret-|private|admin:owner/);
   });
 
   it('fails closed without verified actor, a ready real tenant, or a locked actor', async () => {

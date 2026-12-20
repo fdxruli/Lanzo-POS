@@ -117,6 +117,14 @@ export const getEcommercePosContextIdentity = (state = useAppStore.getState()) =
   return `ecomctx-${stableHash(`${licenseKey}:${actor}`)}`;
 };
 
+export const getEcommercePosDeviceIdentity = (licenseDetails = useAppStore.getState().licenseDetails) => {
+  const deviceId = licenseDetails?.device_id
+    || licenseDetails?.deviceId
+    || licenseDetails?.details?.device_id
+    || licenseDetails?.details?.deviceId;
+  return typeof deviceId === 'string' && deviceId.trim() ? deviceId.trim() : null;
+};
+
 export const getEcommercePosDraftId = (orderId) => `ecom-${String(orderId || '').trim()}`;
 
 const isDeletedOrInactive = (product = {}) => (
