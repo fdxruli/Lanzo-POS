@@ -315,6 +315,48 @@ async function readEvidence() {
 
 async function writeEvidence() { return readEvidence(); }
 
+async function readPrepareProbeState(targetOrderId, historicalOrderId = null) {
+  const state = useActiveOrders.getState();
+  const targetDraftId = `ecom-${targetOrderId}`;
+  const historicalDraftId = historicalOrderId ? `ecom-${historicalOrderId}` : null;
+  const historicalActive = historicalDraftId ? state.activeOrders.get(historicalDraftId) || null : null;
+  const historicalDurable = historicalDraftId ? await db.table(STORES.SALES).get(historicalDraftId) : null;
+  const openCashSessions = await db.table(STORES.CAJAS).where('estado').equals('abierta').count();
+  const classify = (order) => {
+    const parked = isCommerciallyParkedCheckout(order);
+    const empty = isEmptyUncommittedCommercialCart(order);
+    return {
+      slot: order.id === targetDraftId ? 'target_draft'
+        : order.id === historicalDraftId ? 'historical_review'
+          : empty ? 'empty_cart' : 'other',
+      origin: order.origin || null,
+      reviewProtected: order.ecommerceFinancialReviewState === 'review_protected',
+      isParked: parked,
+      isEmptyPlaceholder: empty,
+      includedInCommercialCount: !parked && !empty,
+      isSelected: order.id === state.currentOrderId,
+      itemCount: Array.isArray(order.items) ? order.items.length : null
+    };
+  };
+  return {
+    openCashSessions,
+    cashClosed: openCashSessions === 0,
+    enableMultipleOrders: useAppStore.getState().enableMultipleOrders === true,
+    commercialOrderCount: countCommercialOrders(state.activeOrders),
+    selectedOrder: state.activeOrders.has(state.currentOrderId)
+      ? classify(state.activeOrders.get(state.currentOrderId)) : null,
+    classification: Array.from(state.activeOrders.values()).map(classify),
+    historicalStorage: historicalDraftId ? {
+      activePresent: Boolean(historicalActive),
+      activeReviewProtected: historicalActive?.ecommerceFinancialReviewState === 'review_protected',
+      durablePresent: Boolean(historicalDurable),
+      durableReviewProtected: historicalDurable?.ecommerceFinancialReviewState === 'review_protected'
+    } : null,
+    selectedEcommerceOrderMatchesTarget: useAppStore.getState().selectedEcommerceOrder?.id === targetOrderId,
+    selectedEcommerceOrderIsUnset: !useAppStore.getState().selectedEcommerceOrder?.id
+  };
+}
+
 let bootStage = 'starting';
 
 const boot = async () => {
@@ -415,6 +457,7 @@ const boot = async () => {
 
   globalThis.loyR3POS = {
     readEvidence,
+    readPrepareProbeState,
     getRuntime: () => getActiveTenantRuntime(),
     getActor: () => actorRuntimeController.getState(),
     getBootstrapEvidence: () => ({ ...bootstrapEvidence }),

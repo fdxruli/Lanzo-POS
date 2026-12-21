@@ -150,4 +150,128 @@ describe('active orders tenant persistence', () => {
     activatePreparedActorStorage(runtime, 3);
     expect(useActiveOrders.getState().activeOrders.get('updated')).toMatchObject({ total: 99 });
   });
+
+  it('retains the same active historical review when rehydrating its redacted tenant snapshot', async () => {
+    const identity = await resolveActiveTenantIdentity({ license_key: `PERSIST-REVIEW-${crypto.randomUUID()}` });
+    localTenantAccessController.enable('test');
+    await openTenantRuntime(identity);
+    await writeTrustedBindingToActiveRuntime(identity);
+    const runtime = getActiveTenantRuntime();
+    const key = await actorPhysicalKey(runtime);
+    await prepareActorStorage(runtime, 1);
+    await markTenantRuntimeReady();
+    localTenantAccessController.grant(identity, 'ready');
+    markTenantStorageReady();
+    resumeTenantStorageWrites();
+    activatePreparedActorStorage(runtime, 1);
+
+    const orderId = 'ecom-historical-review-order';
+    const ecommerceOrderId = 'historical-review-order';
+    const licenseIdentity = 'license-review-context';
+    const generation = 'review-generation-1';
+    const protectedOrder = {
+      id: orderId,
+      origin: 'ecommerce',
+      ecommerceOrderId,
+      ecommerceLicenseIdentity: licenseIdentity,
+      ecommerceFinancialReviewGeneration: generation,
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1,
+        kind: 'historical_protection',
+        state: 'review_protected',
+        financialMode: 'unknown',
+        terminalResolution: null,
+        orderId,
+        ecommerceOrderId,
+        licenseIdentity,
+        generation,
+        protectedAt: '2026-12-01T00:00:00.000Z',
+        protectedByActorKey: actorKey,
+        protectedByDeviceRef: 'device:review-test'
+      },
+      ecommerceFinancialReviewPersistencePending: false,
+      ecommerceFinancialReviewFence: null,
+      isLockedForCheckout: true,
+      isSaved: false,
+      items: [{ id: 'product-review', quantity: 1 }],
+      total: 10
+    };
+    useActiveOrders.setState({
+      activeOrders: new Map([[orderId, protectedOrder]]),
+      currentOrderId: orderId
+    });
+
+    const stored = JSON.parse(localStorage.getItem(key));
+    expect(stored.state.activeOrders[0][1]).toMatchObject({
+      ecommerceFinancialReview: null,
+      ecommerceFinancialReviewGeneration: null,
+      ecommerceFinancialReviewState: null
+    });
+
+    await useActiveOrders.persist.rehydrate();
+
+    expect(useActiveOrders.getState().activeOrders.get(orderId)).toMatchObject({
+      ecommerceOrderId,
+      ecommerceLicenseIdentity: licenseIdentity,
+      ecommerceFinancialReviewGeneration: generation,
+      ecommerceFinancialReviewState: 'review_protected',
+      isLockedForCheckout: true
+    });
+
+    localStorage.setItem(key, JSON.stringify({
+      state: {
+        activeOrders: [[orderId, { id: orderId, items: [], total: 0 }]],
+        currentOrderId: orderId
+      },
+      version: 0
+    }));
+    await useActiveOrders.persist.rehydrate();
+    expect(useActiveOrders.getState().activeOrders.get(orderId)).toMatchObject({
+      ecommerceFinancialReviewGeneration: generation,
+      ecommerceFinancialReviewState: 'review_protected',
+      isLockedForCheckout: true
+    });
+
+    localStorage.setItem(key, JSON.stringify({
+      state: {
+        activeOrders: [[orderId, {
+          ...protectedOrder,
+          ecommerceFinancialReviewGeneration: 'different-review-attempt',
+          ecommerceFinancialReview: null,
+          ecommerceFinancialReviewState: null
+        }]],
+        currentOrderId: orderId
+      },
+      version: 0
+    }));
+    await useActiveOrders.persist.rehydrate();
+    expect(useActiveOrders.getState().activeOrders.get(orderId)).toMatchObject({
+      ecommerceFinancialReview: null,
+      ecommerceFinancialReviewGeneration: null,
+      ecommerceFinancialReviewState: null
+    });
+
+    localStorage.setItem(key, JSON.stringify({
+      state: {
+        activeOrders: [[orderId, {
+          ...protectedOrder,
+          ecommerceLicenseIdentity: 'other-license-context',
+          ecommerceFinancialReview: null,
+          ecommerceFinancialReviewGeneration: null,
+          ecommerceFinancialReviewState: null
+        }]],
+        currentOrderId: orderId
+      },
+      version: 0
+    }));
+    await useActiveOrders.persist.rehydrate();
+
+    expect(useActiveOrders.getState().activeOrders.get(orderId)).toMatchObject({
+      ecommerceLicenseIdentity: 'other-license-context',
+      ecommerceFinancialReview: null,
+      ecommerceFinancialReviewGeneration: null,
+      ecommerceFinancialReviewState: null
+    });
+  });
 });
