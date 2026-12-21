@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizePublicPharmacyDetails } from '../../src/services/ecommerce/ecommercePublicPharmacyDetails.js';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const vite = await createServer({
+  configFile: false,
+  root: repoRoot,
+  server: { middlewareMode: true },
+  appType: 'custom',
+  logLevel: 'silent'
+});
+test.after(async () => vite.close());
+
+const { normalizePublicPharmacyDetails } = await vite.ssrLoadModule(
+  '/src/services/ecommerce/ecommercePublicPharmacyDetails.js'
+);
 
 test('public pharmacy details are optional for existing contracts', () => {
   for (const value of [undefined, null, [], {}, 'Pisa']) assert.equal(normalizePublicPharmacyDetails(value), null);
