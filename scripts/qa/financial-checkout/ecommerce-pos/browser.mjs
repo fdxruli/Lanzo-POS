@@ -732,7 +732,7 @@ const prepareFixtureClaim = (orderId, requestKey) => {
   assert.equal(prepared.success, true, 'synthetic security order must be prepared by the deployed confirm RPC');
   return { claimToken, draftId };
 };
-const prepareExpiredHistoricalFixture = (orderId) => {
+const prepareExpiredHistoricalFixture = (orderId, { keepReservationCapabilityForProtection = false } = {}) => {
   const itemId = 'ef000000-0000-4000-8000-000000000140';
   if (freeLocalCashOnly) {
     // This legacy review was prepared before the tenant moved to Free Local.
@@ -786,11 +786,18 @@ const prepareExpiredHistoricalFixture = (orderId) => {
   assert.ok(expiredReservation.reservationCount > 0);
   assert.equal(expiredReservation.expiredReservationCount, expiredReservation.reservationCount);
   assert.equal(expiredReservation.reservedReservationCount, 0);
-  if (freeLocalCashOnly) {
+  if (freeLocalCashOnly && !keepReservationCapabilityForProtection) {
     psql(['-c', `update public.licenses set features=features||'{"ecommerce_stock_reservation":false}'::jsonb
       where id='00000000-0000-0000-0000-000000000001'`]);
   }
-  return { orderId, draftId };
+  return {
+    orderId,
+    draftId,
+    restoreFreeLocalFeature: freeLocalCashOnly && keepReservationCapabilityForProtection
+      ? () => psql(['-c', `update public.licenses set features=features||'{"ecommerce_stock_reservation":false}'::jsonb
+          where id='00000000-0000-0000-0000-000000000001'`])
+      : null
+  };
 };
 const orderIdFor = (suffix) => `ef000000-0000-4000-8000-00000000012${suffix}`;
 const orderCustomerFor = (suffix) => ({
@@ -1069,11 +1076,13 @@ const runFreeLocalPreparationDiagnostic = async () => {
   const selectionTargetId = 'ef000000-0000-4000-8000-000000000153';
   const selectionAlternateId = 'ef000000-0000-4000-8000-000000000154';
   createFreeLocalPreparationProbeOrder(controlOrderId, 'LOY R4 diagnostic control', 'ef000000-0000-4000-8000-000000000161');
-  prepareExpiredHistoricalFixture(historicalOrderId);
   diagnosticNoPiiOrderIds.add(historicalOrderId);
   createFreeLocalPreparationProbeOrder(historicalTargetId, 'LOY R4 diagnostic historical target', 'ef000000-0000-4000-8000-000000000162');
   createFreeLocalPreparationProbeOrder(selectionTargetId, 'LOY R4 diagnostic selection target', 'ef000000-0000-4000-8000-000000000163');
   createFreeLocalPreparationProbeOrder(selectionAlternateId, 'LOY R4 diagnostic alternate selection', 'ef000000-0000-4000-8000-000000000164');
+  const historicalFixture = prepareExpiredHistoricalFixture(historicalOrderId, {
+    keepReservationCapabilityForProtection: true
+  });
   const newContext = async () => {
     const probeContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
     await probeContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
@@ -1082,15 +1091,6 @@ const runFreeLocalPreparationDiagnostic = async () => {
   };
   const contexts = [];
   try {
-    const controlContext = await newContext();
-    contexts.push(controlContext);
-    const controlPage = await controlContext.newPage();
-    await controlPage.goto(`${origin}/`);
-    await waitForFixtureBoot(controlPage, 'Free Local no-history control boot');
-    await waitFor(async () => (await controlPage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), controlOrderId))
-      ?.selectedOrder?.isEmptyPlaceholder === true, 'no-history control empty cart selected');
-    const controlResult = await runFreeLocalPreparationCase({ probePage: controlPage, targetOrderId: controlOrderId,
-      label: 'LOY R4 diagnostic control' });
     const historyContext = await newContext();
     contexts.push(historyContext);
     const historyPage = await historyContext.newPage();
@@ -1099,6 +1099,7 @@ const runFreeLocalPreparationDiagnostic = async () => {
     await protectExpiredHistoricalReviewFromInbox(historyPage, '0', {
       targetOrderId: historicalOrderId, customerName: 'LOY R3 historical review'
     });
+    historicalFixture.restoreFreeLocalFeature?.();
     await historyPage.getByRole('button', { name: 'Continuar en carrito comercial', exact: true }).click();
     await waitFor(async () => (await historyPage.evaluate(([target, old]) =>
       globalThis.loyR3POS.readPrepareProbeState(target, old), [historicalTargetId, historicalOrderId]))
@@ -1122,6 +1123,15 @@ const runFreeLocalPreparationDiagnostic = async () => {
         && state?.historicalStorage?.durableReviewProtected === true
         && state?.selectedOrder?.isEmptyPlaceholder === true;
     }, 'historical review remains protected after real page reload');
+    const controlContext = await newContext();
+    contexts.push(controlContext);
+    const controlPage = await controlContext.newPage();
+    await controlPage.goto(`${origin}/`);
+    await waitForFixtureBoot(controlPage, 'Free Local no-history control boot');
+    await waitFor(async () => (await controlPage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), controlOrderId))
+      ?.selectedOrder?.isEmptyPlaceholder === true, 'no-history control empty cart selected');
+    const controlResult = await runFreeLocalPreparationCase({ probePage: controlPage, targetOrderId: controlOrderId,
+      label: 'LOY R4 diagnostic control' });
     const historicalResult = await runFreeLocalPreparationCase({ probePage: historicalPage,
       targetOrderId: historicalTargetId, historicalOrderId, label: 'LOY R4 diagnostic historical target' });
     const selectionContext = await newContext();
@@ -1151,6 +1161,7 @@ const runFreeLocalPreparationDiagnostic = async () => {
     evidence.freeLocalPreparationDiagnostic.status = 'NO_REPRODUCIDO';
     evidence.freeLocalPreparationDiagnostic.note = 'Both real inbox-to-POS cases loaded; the controlled selection-change case returned silently with no exception.';
   } finally {
+    historicalFixture.restoreFreeLocalFeature?.();
     await Promise.all(contexts.map(probeContext => probeContext.close().catch(() => {})));
   }
 };
