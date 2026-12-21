@@ -1100,10 +1100,13 @@ const runFreeLocalPreparationDiagnostic = async () => {
       targetOrderId: historicalOrderId, customerName: 'LOY R3 historical review'
     });
     historicalFixture.restoreFreeLocalFeature?.();
-    await historyPage.getByRole('button', { name: 'Continuar en carrito comercial', exact: true }).click();
-    await waitFor(async () => (await historyPage.evaluate(([target, old]) =>
-      globalThis.loyR3POS.readPrepareProbeState(target, old), [historicalTargetId, historicalOrderId]))
-      ?.selectedOrder?.isEmptyPlaceholder === true, 'historical source tab selects the independent empty cart');
+    await waitFor(async () => {
+      const state = await historyPage.evaluate(([target, old]) =>
+        globalThis.loyR3POS.readPrepareProbeState(target, old), [historicalTargetId, historicalOrderId]);
+      return state?.historicalStorage?.activeReviewProtected === true
+        && state?.historicalStorage?.durableReviewProtected === true
+        && state?.selectedOrder?.isEmptyPlaceholder === true;
+    }, 'protected historical draft and independent empty cart persist in the source tab');
     const historicalPage = await historyContext.newPage();
     await historicalPage.goto(`${origin}/`);
     await waitForFixtureBoot(historicalPage, 'historical review storage rehydration tab boot');
