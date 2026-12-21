@@ -345,6 +345,36 @@ const exposeFinancialIntentPreparation = {
     }`);
       return source;
     }
+    if (file.endsWith('/src/hooks/pos/useActiveOrders.js')
+      && freeLocalCashOnly && !causalReproOnly && !acquisitionReproOnly) {
+      const persistedMerge = '      const currentOrderId = persistedState?.currentOrderId ?? currentState.currentOrderId;';
+      const databaseMerge = '        set({ activeOrders: ordersMap });';
+      assert.equal(source.split(persistedMerge).length - 1, 1, 'Rehydration trace merge anchor must be unique');
+      assert.equal(source.split(databaseMerge).length - 1, 1, 'Database order load trace anchor must be unique');
+      source = source.replace(persistedMerge, `${persistedMerge}
+      const __qaHistoricalId = globalThis.__loyR4PreparationTrace?.historicalOrderId
+        ? 'ecom-' + globalThis.__loyR4PreparationTrace.historicalOrderId : null;
+      if (__qaHistoricalId) {
+        const incoming = Array.isArray(persistedState?.activeOrders)
+          ? new Map(persistedState.activeOrders).get(__qaHistoricalId) : null;
+        const current = currentState.activeOrders?.get?.(__qaHistoricalId) || null;
+        globalThis.__loyR4PreparationTrace.events.push({ stage: 'active_order_persist_merge',
+          incomingPresent: Boolean(incoming), incomingProtected: incoming?.ecommerceFinancialReviewState === 'review_protected',
+          currentPresent: Boolean(current), currentProtected: current?.ecommerceFinancialReviewState === 'review_protected' });
+      }`);
+      source = source.replace(databaseMerge, `        const __qaHistoryId = globalThis.__loyR4PreparationTrace?.historicalOrderId
+          ? 'ecom-' + globalThis.__loyR4PreparationTrace.historicalOrderId : null;
+        if (__qaHistoryId) {
+          const loaded = ordersMap.get(__qaHistoryId) || null;
+          const durable = allOpenSales.find(sale => sale.id === __qaHistoryId) || null;
+          globalThis.__loyR4PreparationTrace.events.push({ stage: 'active_order_database_merge',
+            durablePresent: Boolean(durable), durableStatus: durable?.status || null,
+            durableProtected: isParkedEcommerceFinancialReview(durable),
+            loadedPresent: Boolean(loaded), loadedProtected: loaded?.ecommerceFinancialReviewState === 'review_protected' });
+        }
+${databaseMerge}`);
+      return source;
+    }
     if (file.endsWith('/src/pages/EcommerceOrdersPage.jsx')
       && !causalReproOnly && !acquisitionReproOnly) {
       const prepareResult = '      const result = await prepareEcommerceOrderPosDraft({ order: visibleOrder });';
@@ -930,16 +960,19 @@ const openAcceptedDiagnosticOrder = async (probePage, customerName) => {
   await waitFor(async () => await prepare.count() > 0 || await reopen.count() > 0,
     `accepted diagnostic order action: ${customerName}`);
 };
-const installPreparationTrace = async (probePage, targetOrderId) => {
-  await probePage.evaluate((id) => {
-    globalThis.__loyR4PreparationTrace = { targetOrderId: id, events: [], exceptions: [] };
+const installPreparationTrace = async (probePage, targetOrderId, historicalOrderId = null) => {
+  await probePage.evaluate(({ id, historicalId }) => {
+    const current = globalThis.__loyR4PreparationTrace;
+    if (current?.targetOrderId !== id || current?.historicalOrderId !== historicalId) {
+      globalThis.__loyR4PreparationTrace = { targetOrderId: id, historicalOrderId: historicalId, events: [], exceptions: [] };
+    }
     window.addEventListener('unhandledrejection', (event) => {
       globalThis.__loyR4PreparationTrace?.exceptions.push({
         kind: 'unhandledrejection', name: event.reason?.name || 'Error', code: event.reason?.code || null
       });
       event.preventDefault();
     });
-  }, targetOrderId);
+  }, { id: targetOrderId, historicalId: historicalOrderId });
 };
 const readPreparationTrace = (probePage) => probePage.evaluate(() => ({
   events: globalThis.__loyR4PreparationTrace?.events || [],
@@ -953,8 +986,15 @@ const summaryRpcResult = (call) => call ? {
 const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historicalOrderId = null, label,
   requireEmptyCart = true, expectedFirstStop = null }) => {
   await openAcceptedDiagnosticOrder(probePage, label);
+  await installPreparationTrace(probePage, targetOrderId, historicalOrderId);
   const before = await probePage.evaluate(([target, historical]) =>
     globalThis.loyR3POS.readPrepareProbeState(target, historical), [targetOrderId, historicalOrderId]);
+  if (historicalOrderId) {
+    const trace = await readPreparationTrace(probePage);
+    process.stdout.write(`FREE_LOCAL_REHYDRATION_TRACE:${JSON.stringify({
+      historicalStorage: before.historicalStorage, events: trace.events, exceptions: trace.exceptions
+    })}\n`);
+  }
   assert.equal(before.cashClosed, true, `${label}: Free Local cash must be closed for the preparation probe`);
   assert.equal(before.enableMultipleOrders, false, `${label}: Free Local must keep multiple orders disabled`);
   if (requireEmptyCart) {
@@ -977,7 +1017,6 @@ const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historica
   } else {
     assert.equal(before.classification.some(entry => entry.slot === 'historical_review'), false);
   }
-  await installPreparationTrace(probePage, targetOrderId);
   const readStart = callsFor('ecommerce_admin_get_order').length;
   const claimStart = callsFor('ecommerce_admin_claim_pos_draft').length;
   const pageExceptions = [];
@@ -1234,6 +1273,14 @@ const runFreeLocalPreparationDiagnostic = async () => {
         && state?.historicalStorage?.durablePresent === true
         && state?.selectedOrder?.isEmptyPlaceholder === true;
     }, 'historical review is rehydrated into another tab from IndexedDB');
+    await historicalPage.addInitScript(({ targetOrderId, historicalOrderId: reviewOrderId }) => {
+      globalThis.__loyR4PreparationTrace = {
+        targetOrderId,
+        historicalOrderId: reviewOrderId,
+        events: [],
+        exceptions: []
+      };
+    }, { targetOrderId: historicalTargetId, historicalOrderId });
     await historicalPage.reload();
     await waitForFixtureBoot(historicalPage, 'historical review reload from storage');
     await waitFor(async () => {

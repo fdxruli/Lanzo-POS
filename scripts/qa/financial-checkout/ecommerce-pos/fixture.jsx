@@ -591,6 +591,22 @@ const boot = async () => {
     staleTargetId,
     shutdown() { posRoot.unmount(); }
   };
+  const trace = globalThis.__loyR4PreparationTrace;
+  if (trace?.historicalOrderId && !globalThis.__loyR4ActiveOrderTraceSubscribed) {
+    globalThis.__loyR4ActiveOrderTraceSubscribed = true;
+    useActiveOrders.subscribe((state, previous) => {
+      const historicalDraftId = `ecom-${globalThis.__loyR4PreparationTrace?.historicalOrderId || ''}`;
+      if (historicalDraftId === 'ecom-') return;
+      const before = previous.activeOrders.get(historicalDraftId) || null;
+      const after = state.activeOrders.get(historicalDraftId) || null;
+      const beforeProtected = before?.ecommerceFinancialReviewState === 'review_protected';
+      const afterProtected = after?.ecommerceFinancialReviewState === 'review_protected';
+      if (Boolean(before) !== Boolean(after) || beforeProtected !== afterProtected) {
+        globalThis.__loyR4PreparationTrace?.events.push({ stage: 'active_order_state_change',
+          beforePresent: Boolean(before), beforeProtected, afterPresent: Boolean(after), afterProtected });
+      }
+    });
+  }
   await writeEvidence();
 };
 
