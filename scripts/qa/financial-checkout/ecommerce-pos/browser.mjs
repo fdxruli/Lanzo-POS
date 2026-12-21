@@ -1086,7 +1086,7 @@ const runFreeLocalSelectionChangeProbe = async (probePage, targetOrderId, altern
   const selectedBefore = await probePage.evaluate((id) =>
     globalThis.loyR3POS.readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget), targetOrderId);
   const detail = probePage.getByRole('dialog');
-  await detail.getByRole('button', { name: 'Cerrar detalle' }).click();
+  await detail.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' }).click();
   await probePage.getByRole('button', { name: new RegExp(`Abrir .* de ${alternateCustomerName}`) }).click();
   await probePage.getByRole('dialog').waitFor({ state: 'visible' });
   const selectedAfter = await probePage.evaluate((id) =>
