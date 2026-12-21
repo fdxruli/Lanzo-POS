@@ -1,3 +1,9 @@
+import {
+  ECOMMERCE_ALREADY_CONVERTED,
+  ECOMMERCE_POS_CONVERSION_RESERVATION_LOST,
+  ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
+  ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED
+} from '../../services/ecommerce/ecommercePosErrorCodes';
 import { useActiveOrders } from './useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
@@ -153,7 +159,7 @@ const blockForHistoricalFinancialReview = async ({ orderId, remote } = {}) => {
   } catch { /* The authenticated server hold remains authoritative. */ }
   const message = 'El servidor conserva una revisión financiera incierta. El pedido sigue protegido y no iniciará otro cobro.';
   showMessageModal(message, null, { type: 'warning' });
-  return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED', protected: true, message };
+  return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED, protected: true, message };
 };
 
 const isSameRemoteReservation = (order, remote) => (
@@ -408,7 +414,7 @@ export function createEcommercePosCheckoutGate({ checkout }) {
     if (isParkedEcommerceFinancialReview(order)) {
       const message = 'El pedido conserva una revisión financiera incierta. Permanece protegido y no iniciará otro cobro.';
       showMessageModal(message, null, { type: 'warning' });
-      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED', protected: true, message };
+      return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED, protected: true, message };
     }
 
     if (order.ecommerceLocalConfirmationOnly) {
@@ -480,13 +486,13 @@ export function createEcommercePosCheckoutGate({ checkout }) {
         ecommerceConversionAttemptId: order.ecommerceConversionAttemptId || remote.conversionAttemptId || null,
         ecommerceRemoteConversionStatus: remote.conversionStatus || 'completed',
         ecommerceCheckoutGateStatus: 'blocked',
-        ecommerceCheckoutGateCode: 'ECOMMERCE_ALREADY_CONVERTED',
+        ecommerceCheckoutGateCode: ECOMMERCE_ALREADY_CONVERTED,
         ecommerceCheckoutGateMessage: 'La venta ya existe; no se volverá a cobrar.',
         ecommerceConversionError: null
       });
       const message = 'La venta ya existe; no se volverá a cobrar. Reintenta únicamente la confirmación online.';
       showMessageModal(message, null, { type: 'warning' });
-      return { success: false, code: 'ECOMMERCE_ALREADY_CONVERTED', saleId, message };
+      return { success: false, code: ECOMMERCE_ALREADY_CONVERTED, saleId, message };
     }
 
     const lifecycleStatus = order.ecommerceConversionStatus || ECOMMERCE_CONVERSION_STATUS.IDLE;
@@ -528,7 +534,7 @@ export function createEcommercePosCheckoutGate({ checkout }) {
           || 'No se pudo acreditar la reserva de este mismo intento. El pedido permanece protegido.';
         updateEcommerceConversionState(orderId, order.ecommerceConversionStatus, {
           ecommerceCheckoutGateStatus: 'blocked',
-          ecommerceCheckoutGateCode: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED',
+          ecommerceCheckoutGateCode: ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED,
           ecommerceCheckoutGateMessage: message,
           ecommerceRemoteConversionStatus: remote.conversionStatus || 'unknown',
           ecommerceRemoteConversionAttemptId: remote.conversionAttemptId || null,
@@ -538,7 +544,7 @@ export function createEcommercePosCheckoutGate({ checkout }) {
           ecommerceCheckoutDiagnostic: diagnostic
         });
         showMessageModal(message, null, { type: 'warning' });
-        return { success: false, code: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED', message };
+        return { success: false, code: ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED, message };
       }
 
       const context = buildEligibilityContext({ order, remote, existingSale: null, state });
@@ -780,7 +786,7 @@ export function createEcommercePosCheckoutGate({ checkout }) {
         orderId,
         code: remote.success === false
           ? remote.code || 'ECOMMERCE_REMOTE_STATE_UNAVAILABLE'
-          : (sameOwnedReservation ? 'ECOMMERCE_CLAIM_LOST' : 'ECOMMERCE_POS_CONVERSION_RESERVATION_LOST'),
+          : (sameOwnedReservation ? 'ECOMMERCE_CLAIM_LOST' : ECOMMERCE_POS_CONVERSION_RESERVATION_LOST),
         message: ownershipFailureMessage || remote.message || 'No se autorizó el cobro. El pedido permanece protegido.',
         closeCanonicalCheckout: checkout.handlePaymentModalClose,
         expectedCheckoutAttemptId,

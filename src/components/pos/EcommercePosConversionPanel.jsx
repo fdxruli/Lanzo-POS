@@ -1,3 +1,7 @@
+import {
+  ECOMMERCE_ALREADY_CONVERTED,
+  ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED
+} from '../../services/ecommerce/ecommercePosErrorCodes';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import {
@@ -533,7 +537,7 @@ export default function EcommercePosConversionPanel({
       if (!restored.success && isCurrentVerification()) {
         updateEcommerceConversionState(orderId, latestOrder.ecommerceConversionStatus, {
           ecommerceCheckoutGateStatus: 'blocked',
-          ecommerceCheckoutGateCode: restored.code || 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+          ecommerceCheckoutGateCode: restored.code || ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
           ecommerceCheckoutGateMessage: 'El servidor conserva una revisión financiera incierta. No se iniciará otro cobro.'
         });
       }
@@ -609,7 +613,7 @@ export default function EcommercePosConversionPanel({
       ecommerceCheckoutDiagnostic: diagnostic,
       ecommerceCheckoutGateStatus: keepsAuthority ? 'authorized' : 'blocked',
       ecommerceCheckoutGateCode: keepsAuthority ? null : result.convertedSaleId
-        ? 'ECOMMERCE_ALREADY_CONVERTED'
+        ? ECOMMERCE_ALREADY_CONVERTED
         : (result.conversionStatus === 'reserved'
           ? 'ECOMMERCE_POS_CONVERSION_IN_PROGRESS'
           : null),

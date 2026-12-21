@@ -1,3 +1,4 @@
+import { ECOMMERCE_ALREADY_CONVERTED } from './ecommercePosErrorCodes';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -190,14 +191,14 @@ const revalidateLockedEcommerceCheckout = async ({
       ecommerceConversionAttemptId: order.ecommerceConversionAttemptId || remote.conversionAttemptId || null,
       ecommerceRemoteConversionStatus: remote.conversionStatus || 'reserved',
       ecommerceCheckoutGateStatus: 'blocked',
-      ecommerceCheckoutGateCode: 'ECOMMERCE_ALREADY_CONVERTED',
+      ecommerceCheckoutGateCode: ECOMMERCE_ALREADY_CONVERTED,
       ecommerceCheckoutGateMessage: 'La venta ya existe; solo falta confirmar el pedido online.',
       ecommerceConversionError: null
     });
     await originalUnlockOrder(orderId);
     return {
       success: false,
-      code: 'ECOMMERCE_ALREADY_CONVERTED',
+      code: ECOMMERCE_ALREADY_CONVERTED,
       reason: 'La venta ya existe; no se volverá a cobrar.',
       saleId
     };
@@ -381,7 +382,7 @@ const revalidateLockedEcommerceCheckout = async ({
     await originalUnlockOrder(orderId);
     return {
       success: false,
-      code: 'ECOMMERCE_ALREADY_CONVERTED',
+      code: ECOMMERCE_ALREADY_CONVERTED,
       reason: 'El pedido ya fue convertido; no se volverá a cobrar.',
       saleId
     };

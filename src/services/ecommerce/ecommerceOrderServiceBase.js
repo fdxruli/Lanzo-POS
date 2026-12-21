@@ -1,3 +1,8 @@
+import {
+  ECOMMERCE_ORDER_ACTION_FAILED,
+  ECOMMERCE_ORDER_NOT_FOUND,
+  ECOMMERCE_POS_DRAFT_PREPARE_FAILED
+} from './ecommercePosErrorCodes';
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
 import Logger from '../Logger';
@@ -67,7 +72,7 @@ const safeText = (value, fallback = '') => (
   typeof value === 'string' ? value : fallback
 );
 
-const normalizeCode = (payload = {}) => safeText(payload.code, payload.success === false ? 'ECOMMERCE_ORDER_ACTION_FAILED' : '');
+const normalizeCode = (payload = {}) => safeText(payload.code, payload.success === false ? ECOMMERCE_ORDER_ACTION_FAILED : '');
 
 const normalizeFailure = (payload = {}) => {
   const code = normalizeCode(payload);
@@ -366,7 +371,7 @@ const callRpcAttempt = async (name, args) => {
     logRpcFailure(name, error);
     const code = String(error.code || '') === '42501'
       ? 'ECOMMERCE_ORDERS_RPC_ACCESS_DENIED'
-      : 'ECOMMERCE_ORDER_ACTION_FAILED';
+      : ECOMMERCE_ORDER_ACTION_FAILED;
     throw createSafeRpcError(code);
   }
 
@@ -411,7 +416,7 @@ const callReadRpcWithRetry = async (name, args) => {
 };
 
 export const getEcommerceOrderErrorMessage = (error) => {
-  const code = error?.code || error?.message || 'ECOMMERCE_ORDER_ACTION_FAILED';
+  const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
   return SAFE_MESSAGES[code] || SAFE_MESSAGES.ECOMMERCE_ORDER_ACTION_FAILED;
 };
 
@@ -441,13 +446,13 @@ export async function listEcommerceOrders({
       filter: safeText(payload.filter, status)
     };
   } catch (error) {
-    const code = error?.code || error?.message || 'ECOMMERCE_ORDER_ACTION_FAILED';
+    const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
     return { success: false, code, message: getEcommerceOrderErrorMessage(error) };
   }
 }
 
 export async function getEcommerceOrder({ licenseDetails, orderId } = {}) {
-  if (!orderId) return normalizeFailure({ code: 'ECOMMERCE_ORDER_NOT_FOUND' });
+  if (!orderId) return normalizeFailure({ code: ECOMMERCE_ORDER_NOT_FOUND });
   try {
     const authArgs = await buildAuthArgs(licenseDetails);
     const payload = await callReadRpcWithRetry('ecommerce_admin_get_order', {
@@ -457,13 +462,13 @@ export async function getEcommerceOrder({ licenseDetails, orderId } = {}) {
     if (payload.success === false) return payload;
     return { success: true, order: normalizeDetail(payload.order) };
   } catch (error) {
-    const code = error?.code || error?.message || 'ECOMMERCE_ORDER_ACTION_FAILED';
+    const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
     return { success: false, code, message: getEcommerceOrderErrorMessage(error) };
   }
 }
 
 const mutateOrder = async (rpcName, { licenseDetails, orderId, reason } = {}) => {
-  if (!orderId) return normalizeFailure({ code: 'ECOMMERCE_ORDER_NOT_FOUND' });
+  if (!orderId) return normalizeFailure({ code: ECOMMERCE_ORDER_NOT_FOUND });
   try {
     const authArgs = await buildAuthArgs(licenseDetails);
     const payload = await callRpc(rpcName, {
@@ -478,7 +483,7 @@ const mutateOrder = async (rpcName, { licenseDetails, orderId, reason } = {}) =>
       order: payload.order ? normalizeOrderSummary(payload.order) : null
     };
   } catch (error) {
-    const code = error?.code || error?.message || 'ECOMMERCE_ORDER_ACTION_FAILED';
+    const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
     return { success: false, code, message: getEcommerceOrderErrorMessage(error) };
   }
 };
@@ -496,7 +501,7 @@ const mutatePosDraft = async (rpcName, {
   draftId,
   reason
 } = {}) => {
-  if (!orderId) return normalizeFailure({ code: 'ECOMMERCE_ORDER_NOT_FOUND' });
+  if (!orderId) return normalizeFailure({ code: ECOMMERCE_ORDER_NOT_FOUND });
 
   try {
     const authArgs = await buildAuthArgs(licenseDetails);
@@ -521,7 +526,7 @@ const mutatePosDraft = async (rpcName, {
       order: payload.order ? normalizeDetail(payload.order) : null
     };
   } catch (error) {
-    const code = error?.code || error?.message || 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED';
+    const code = error?.code || error?.message || ECOMMERCE_POS_DRAFT_PREPARE_FAILED;
     return { success: false, code, message: getEcommerceOrderErrorMessage({ code }) };
   }
 };
@@ -560,7 +565,7 @@ export const ecommerceOrderServiceInternals = Object.freeze({
 // Only the authenticated preparation endpoint may return a protected claim.
 // Never treat a missing/failed response as authorization to use legacy.
 export async function prepareEcommerceCloudAuthority({ licenseDetails, orderId } = {}) {
-  if (!orderId) return normalizeFailure({ code: 'ECOMMERCE_ORDER_NOT_FOUND' });
+  if (!orderId) return normalizeFailure({ code: ECOMMERCE_ORDER_NOT_FOUND });
   try {
     const authArgs = await buildAuthArgs(licenseDetails);
     const payload = await callRpc('ecommerce_prepare_pos_cloud_authority_v1', {
@@ -601,7 +606,7 @@ export async function prepareEcommerceCloudAuthority({ licenseDetails, orderId }
       predecessorRequestDigest: payload.predecessorRequestDigest || null,
       predecessorTerminalResolution };
   } catch (error) {
-    const code = error?.code || error?.message || 'ECOMMERCE_ORDER_ACTION_FAILED';
+    const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
     return { success: false, code, message: getEcommerceOrderErrorMessage(error) };
   }
 }

@@ -1,3 +1,13 @@
+import {
+  ECOMMERCE_CLOUD_FINALIZATION_PENDING,
+  ECOMMERCE_FINANCIAL_INTENT_IDENTITY_MISMATCH,
+  ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH,
+  ECOMMERCE_FINANCIAL_RECEIPT_PENDING,
+  ECOMMERCE_POS_CONVERSION_FAILED,
+  ECOMMERCE_POS_CONVERSION_RESERVATION_LOST,
+  ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
+  ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED
+} from './ecommercePosErrorCodes';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
@@ -120,7 +130,7 @@ const callConversionRpc = async (rpcName, args) => {
     if (isMissingRpcError(error)) return missingContractResult();
     return {
       success: false,
-      code: error.code || 'ECOMMERCE_POS_CONVERSION_FAILED',
+      code: error.code || ECOMMERCE_POS_CONVERSION_FAILED,
       message: 'No se pudo verificar o confirmar la conversión del pedido.'
     };
   }
@@ -129,7 +139,7 @@ const callConversionRpc = async (rpcName, args) => {
   if (payload.success === false) {
     return {
       success: false,
-      code: payload.code || 'ECOMMERCE_POS_CONVERSION_FAILED',
+      code: payload.code || ECOMMERCE_POS_CONVERSION_FAILED,
       message: payload.message || 'No se pudo verificar o confirmar la conversión del pedido.',
       details: payload.details || null,
       remoteContractVersion: Number(payload.contractVersion) || 0
@@ -165,7 +175,7 @@ export async function getEcommercePosConversionRemoteState({
       handle.assertCurrent('pos');
       if (handle.actorKey !== order.ecommerceConversionActorIdentity
         || handle.deviceRef !== order.ecommerceCloudLocalDeviceRef
-        || order.ecommerceLicenseIdentity !== getEcommercePosContextIdentity()) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        || order.ecommerceLicenseIdentity !== getEcommercePosContextIdentity()) return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       const payload = await callConversionRpc('ecommerce_get_pos_cloud_authority_v1', {
         ...authArgs, p_order_id: order.ecommerceOrderId,
         p_generation: order.ecommerceCloudAuthorityGeneration, p_claim_token: order.ecommerceClaimToken
@@ -177,7 +187,7 @@ export async function getEcommercePosConversionRemoteState({
         || payload.deviceRef !== order.ecommerceCloudAuthorityDeviceRef || payload.draftId !== order.id
         || payload.reservedSaleId !== order.id || payload.conversionKey !== getEcommerceConversionKey(order.ecommerceOrderId)
         || (payload.financialKey && payload.financialKey !== cloudEcommerceFinancialKey(order))) {
-        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       }
       return {
         success: true, remoteContractVersion: Number(payload.contractVersion) || 0,
@@ -272,7 +282,7 @@ export async function protectEcommercePosFinancialReview({
 } = {}) {
   if (order?.origin !== 'ecommerce' || !order.ecommerceOrderId
     || order.ecommerceCloudAuthorityGeneration) {
-    return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+    return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
   }
 
   try {
@@ -299,7 +309,7 @@ export async function protectEcommercePosFinancialReview({
       || payload.protectedByActorKey !== actorHandle.actorKey
       || payload.dispatchAuthorized !== false
       || payload.terminalResolutionAuthorized !== false) {
-      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
     }
     return {
       success: true,
@@ -358,7 +368,7 @@ const callReservationRpc = async ({ rpcName, order, attemptId, saleId, conversio
   } catch (error) {
     return {
       success: false,
-      code: error?.code || 'ECOMMERCE_POS_CONVERSION_FAILED',
+      code: error?.code || ECOMMERCE_POS_CONVERSION_FAILED,
       message: 'No se pudo completar la operación remota de conversión.'
     };
   }
@@ -371,7 +381,7 @@ export async function beginEcommercePosConversionRemote({
   conversionKey = getEcommerceConversionKey(order?.ecommerceOrderId),
   licenseDetails = useAppStore.getState().licenseDetails
 } = {}) {
-  if (order?.ecommerceCloudAuthorityGeneration) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+  if (order?.ecommerceCloudAuthorityGeneration) return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
   const payload = await callReservationRpc({
     rpcName: 'ecommerce_begin_pos_conversion',
     order,
@@ -414,7 +424,7 @@ export async function cancelEcommercePosConversionRemote({
   reason = 'cancelled_before_sale',
   licenseDetails = useAppStore.getState().licenseDetails
 } = {}) {
-  if (order?.ecommerceCloudAuthorityGeneration) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+  if (order?.ecommerceCloudAuthorityGeneration) return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
   const payload = await callReservationRpc({
     rpcName: 'ecommerce_cancel_pos_conversion',
     order,
@@ -455,7 +465,7 @@ export async function completeEcommercePosConversionRemote({
       const intent = await getEcommerceFinancialIntent(order);
       if (!intent || intent.blocked || intent.status !== 'COMPLETED'
         || intent.responsePayload?.sale?.id !== saleId || saleId !== order.id) {
-        return { success: false, code: 'ECOMMERCE_FINANCIAL_RECEIPT_PENDING' };
+        return { success: false, code: ECOMMERCE_FINANCIAL_RECEIPT_PENDING };
       }
       const authArgs = await buildAuthArgs(licenseDetails);
       actorHandle.assertCurrent('pos');
@@ -467,7 +477,7 @@ export async function completeEcommercePosConversionRemote({
       actorHandle.assertCurrent('pos');
       if (result.success !== true) return result;
       if (result.generation !== order.ecommerceCloudAuthorityGeneration || result.convertedSaleId !== saleId
-        || result.state !== 'cloud_sale_confirmed') return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        || result.state !== 'cloud_sale_confirmed') return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       return result;
     } catch (error) {
       return { success: false, code: error?.code || 'ECOMMERCE_REMOTE_CONFIRMATION_FAILED' };
@@ -478,7 +488,7 @@ export async function completeEcommercePosConversionRemote({
     || order?.ecommerceFinancialReviewState === 'review_protected'
     || order?.ecommerceFinancialReview?.state === 'review_protected');
   if (hasHistoricalProtection) {
-    return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+    return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
   }
   const legacyCheckoutStillOwnsReservation = (
     order?.ecommerceRemoteConversionOwned === true
@@ -600,7 +610,7 @@ export async function reconcileEcommercePosFinancialSaleRemote({
     if (result.success !== true) return result;
     if (result.orderId !== orderId || result.conversionStatus !== 'completed'
       || !result.convertedSaleId || !result.saleFolio) {
-      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
     }
     return {
       success: true,
@@ -707,7 +717,7 @@ export async function getEcommerceFinancialIntent(order = {}) {
   if (metadata.ecommerceConversionKey !== conversionKey
     || String(metadata.ecommerceOrderId || sale.ecommerce_order_id || '') !== String(order.ecommerceOrderId || '')
     || String(sale.local_sale_id || sale.id || '') !== String(order.id || '')) {
-    return { blocked: true, code: 'ECOMMERCE_FINANCIAL_INTENT_IDENTITY_MISMATCH' };
+    return { blocked: true, code: ECOMMERCE_FINANCIAL_INTENT_IDENTITY_MISMATCH };
   }
 
   try {
@@ -719,7 +729,7 @@ export async function getEcommerceFinancialIntent(order = {}) {
         || actor.deviceRef !== order.ecommerceCloudLocalDeviceRef || intent.originDeviceRef !== actor.deviceRef
         || actor.actorKey !== order.ecommerceConversionActorIdentity
         || order.ecommerceLicenseIdentity !== getEcommercePosContextIdentity()))) {
-      return { blocked: true, code: 'ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH' };
+      return { blocked: true, code: ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH };
     }
   } catch {
     return { blocked: true, code: 'ECOMMERCE_FINANCIAL_INTENT_OWNER_UNAVAILABLE' };
@@ -735,7 +745,7 @@ export async function closeEcommerceCloudPreparation({
   order,
   licenseDetails = useAppStore.getState().licenseDetails
 } = {}) {
-  const blocked = { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+  const blocked = { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
   try {
     const handle = actorRuntimeController.capture('pos');
     handle.assertCurrent('pos');
@@ -774,7 +784,7 @@ export async function closeEcommerceCloudPreparation({
     return { success: true, idempotent: payload.idempotent === true,
       generation: payload.generation, attemptId: payload.attemptId, terminalResolution: proof };
   } catch (error) {
-    return { success: false, code: error?.code || 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+    return { success: false, code: error?.code || ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
   }
 }
 
@@ -803,7 +813,7 @@ export async function finalizeEcommerceConversionLocally({ orderId, saleId } = {
         || order.checkoutActorKey !== handle.actorKey || order.checkoutDeviceRef !== handle.deviceRef
         || order.checkoutTenantOpaqueId !== handle.tenant?.opaqueId
         || order.checkoutTenantDatabaseName !== handle.tenant?.databaseName) {
-        return { success: false, code: 'ECOMMERCE_CLOUD_FINALIZATION_PENDING', saleId };
+        return { success: false, code: ECOMMERCE_CLOUD_FINALIZATION_PENDING, saleId };
       }
       const sales = db.table(STORES.SALES);
       const intents = db.table(STORES.FINANCIAL_INTENTS);
@@ -842,7 +852,7 @@ export async function finalizeEcommerceConversionLocally({ orderId, saleId } = {
         handle.assertCurrent('pos');
         return true;
       });
-      if (!saved) return { success: false, code: 'ECOMMERCE_CLOUD_FINALIZATION_PENDING', saleId };
+      if (!saved) return { success: false, code: ECOMMERCE_CLOUD_FINALIZATION_PENDING, saleId };
       handle.assertCurrent('pos');
       const current = useActiveOrders.getState().activeOrders.get(orderId);
       if (current?.ecommerceCloudAuthorityGeneration !== order.ecommerceCloudAuthorityGeneration
@@ -850,25 +860,25 @@ export async function finalizeEcommerceConversionLocally({ orderId, saleId } = {
         || current.ecommerceLicenseIdentity !== order.ecommerceLicenseIdentity
         || current.ecommerceConversionAttemptId !== order.ecommerceConversionAttemptId
         || current.ecommerceConversionActorIdentity !== handle.actorKey
-        || current.ecommerceCloudLocalDeviceRef !== handle.deviceRef) return { success: false, code: 'ECOMMERCE_CLOUD_FINALIZATION_PENDING', saleId };
+        || current.ecommerceCloudLocalDeviceRef !== handle.deviceRef) return { success: false, code: ECOMMERCE_CLOUD_FINALIZATION_PENDING, saleId };
       const updated = useActiveOrders.getState().updateEcommerceCheckoutState(orderId, {
         ecommerceCloudAuthorityState: 'cloud_sale_confirmed', ecommerceConversionStatus: 'completed',
         ecommerceConvertedSaleId: saleId, ecommerceRemoteConversionStatus: 'completed'
       }, { expectedAttemptId: order.ecommerceConversionAttemptId, expectedActorIdentity: handle.actorKey });
       if (updated?.ecommerceCloudAuthorityState !== 'cloud_sale_confirmed') {
-        return { success: false, code: 'ECOMMERCE_CLOUD_FINALIZATION_PENDING', saleId };
+        return { success: false, code: ECOMMERCE_CLOUD_FINALIZATION_PENDING, saleId };
       }
       const removal = useActiveOrders.getState().removeEcommerceDraftLocal(orderId);
       if (removal?.success !== true || useActiveOrders.getState().activeOrders.has(orderId)) {
-        return { success: false, code: 'ECOMMERCE_CLOUD_FINALIZATION_PENDING', saleId };
+        return { success: false, code: ECOMMERCE_CLOUD_FINALIZATION_PENDING, saleId };
       }
       const ownerships = await refreshPersistedActorCheckoutOwnership({ tenant: handle.tenant });
       handle.assertCurrent('pos');
       if (ownerships.some(ownership => ownership.orderId === orderId)) {
-        return { success: false, code: 'ECOMMERCE_CLOUD_FINALIZATION_PENDING', saleId };
+        return { success: false, code: ECOMMERCE_CLOUD_FINALIZATION_PENDING, saleId };
       }
       return { success: true, removed: true, saleId };
-    } catch { return { success: false, code: 'ECOMMERCE_CLOUD_FINALIZATION_PENDING', saleId }; }
+    } catch { return { success: false, code: ECOMMERCE_CLOUD_FINALIZATION_PENDING, saleId }; }
   }
   updateEcommerceConversionState(orderId, ECOMMERCE_CONVERSION_STATUS.COMPLETED, {
     ecommerceConvertedSaleId: saleId,
@@ -1110,7 +1120,7 @@ const verifyUndispatchedEcommerceSale = async ({ order, remote } = {}) => {
     });
     return {
       success: false,
-      code: 'ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED',
+      code: ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED,
       message: `No se pudo acreditar la propiedad remota del checkout sin despacho: ${getRemoteOwnershipFailureMessage(ownershipFailureFields)} Se conserva la protección.`,
       ownershipFailureFields,
       diagnostic
@@ -1492,7 +1502,7 @@ const releaseVerifiedAttemptWithoutSale = async ({ order, orderId, status, remot
   if (remote?.conversionStatus === 'reserved' && !isSameRemoteReservation(order, remote)) {
     return markSaleVerificationPending({
       orderId,
-      code: 'ECOMMERCE_POS_CONVERSION_RESERVATION_LOST',
+      code: ECOMMERCE_POS_CONVERSION_RESERVATION_LOST,
       message: 'La reserva remota pertenece a otro intento. El pedido permanece bloqueado.'
     });
   }
@@ -1647,7 +1657,7 @@ export async function retryEcommerceConversionConfirmation({ orderId } = {}) {
     return markSaleVerificationPending({
       orderId,
       saleId,
-      code: 'ECOMMERCE_POS_CONVERSION_RESERVATION_LOST',
+      code: ECOMMERCE_POS_CONVERSION_RESERVATION_LOST,
       message: 'La venta existe, pero la reserva remota ya no coincide con este intento.'
     });
   }
@@ -1689,7 +1699,7 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
   }
 
   if (isParkedEcommerceFinancialReview(order)) {
-    return { success: false, protected: true, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+    return { success: false, protected: true, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
   }
 
   if (order.ecommerceLocalConfirmationOnly) {
@@ -1707,7 +1717,7 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
         const { restoreProtectedEcommerceFinancialReview } = await import('./ecommerceHistoricalReviewProtection');
         await restoreProtectedEcommerceFinancialReview({ orderId, financialReview: remote.financialReview });
       } catch { /* Keep the authenticated remote hold intact. */ }
-      return { success: false, protected: true, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      return { success: false, protected: true, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
     }
     if (remote.success === false) return { success: false, protected: true, code: remote.code || ECOMMERCE_SALE_VERIFICATION_PENDING };
     useActiveOrders.getState().removeEcommerceDraftLocal(orderId);
@@ -1750,14 +1760,14 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
       const { restoreProtectedEcommerceFinancialReview } = await import('./ecommerceHistoricalReviewProtection');
       await restoreProtectedEcommerceFinancialReview({ orderId, financialReview: remote.financialReview });
     } catch { /* Keep the authenticated remote hold intact. */ }
-    return { success: false, protected: true, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+    return { success: false, protected: true, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
   }
 
   const financialIntent = await getEcommerceFinancialIntent(order);
   if (financialIntent?.blocked) {
     return markSaleVerificationPending({
       orderId,
-      code: financialIntent.code || 'ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH',
+      code: financialIntent.code || ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH,
       message: 'La intención FIN01 pertenece a otro actor o identidad. El pedido permanece protegido para su operador autorizado.'
     });
   }
@@ -1797,7 +1807,7 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
           orderId,
           code: ['BLOCKED', 'CONFLICT'].includes(financialIntent.status)
             ? financialIntent.lastProtocolCode || 'FINANCIAL_INTENT_REVIEW_REQUIRED'
-            : 'ECOMMERCE_FINANCIAL_RECEIPT_PENDING',
+            : ECOMMERCE_FINANCIAL_RECEIPT_PENDING,
           message: financialRecovery?.outcome === 'receipt_processing'
             ? 'FIN01 informa que el cobro sigue en proceso. El pedido permanece protegido; vuelve a verificar el recibo.'
             : 'FIN01 conserva el intento, pero no hay una venta local confirmada. El pedido permanece protegido; no se iniciará otro cobro.'
@@ -1904,7 +1914,7 @@ async function recoverCloudEcommerceCheckout({ order, allowPreparedFirstDispatch
     const handle = actorRuntimeController.capture('pos');
     if (handle.actorKey !== order.ecommerceConversionActorIdentity
       || handle.deviceRef !== order.ecommerceCloudLocalDeviceRef
-      || order.ecommerceLicenseIdentity !== getEcommercePosContextIdentity()) return pending('ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH');
+      || order.ecommerceLicenseIdentity !== getEcommercePosContextIdentity()) return pending(ECOMMERCE_FINANCIAL_INTENT_OWNER_MISMATCH);
     const intent = await getEcommerceFinancialIntent(order);
     handle.assertCurrent('pos');
     if (intent?.blocked) return pending(intent.code);
@@ -1914,14 +1924,14 @@ async function recoverCloudEcommerceCheckout({ order, allowPreparedFirstDispatch
       || (intent && !relatedIntents.some(candidate => candidate.id === intent.id
         && candidate.idempotencyKey === intent.idempotencyKey
         && candidate.requestHash === intent.requestHash))) {
-      return pending('ECOMMERCE_FINANCIAL_INTENT_IDENTITY_MISMATCH');
+      return pending(ECOMMERCE_FINANCIAL_INTENT_IDENTITY_MISMATCH);
     }
     if (!intent) {
       const remote = await getEcommercePosConversionRemoteState({ order });
       if (!order.ecommercePaymentConfirmedAt && remote.cloudPreparationAuthorized === true) {
         return { success: true, prepayment: true, changed: false };
       }
-      return pending('ECOMMERCE_FINANCIAL_RECEIPT_PENDING');
+      return pending(ECOMMERCE_FINANCIAL_RECEIPT_PENDING);
     }
     const licenseKey = getLicenseKey(useAppStore.getState().licenseDetails);
     const preparedWithoutDispatch = intent.status === 'PREPARED'
@@ -1949,13 +1959,13 @@ async function recoverCloudEcommerceCheckout({ order, allowPreparedFirstDispatch
         });
         handle.assertCurrent('pos');
         if (resumed?.outcome !== 'first_dispatch') {
-          return pending('ECOMMERCE_FINANCIAL_RECEIPT_PENDING', {
+          return pending(ECOMMERCE_FINANCIAL_RECEIPT_PENDING, {
             financialIntentStatus: (await getFinancialIntent(intent.id))?.status || intent.status,
             recoveryOutcome: resumed?.outcome || null
           });
         }
       } else {
-        return pending('ECOMMERCE_FINANCIAL_RECEIPT_PENDING', { financialIntentStatus: intent.status });
+        return pending(ECOMMERCE_FINANCIAL_RECEIPT_PENDING, { financialIntentStatus: intent.status });
       }
     }
     const { recoverFinancialIntent } = await import('../financial/financialIntentRecovery');
@@ -1969,7 +1979,7 @@ async function recoverCloudEcommerceCheckout({ order, allowPreparedFirstDispatch
     if (current?.ecommerceCloudAuthorityGeneration !== order.ecommerceCloudAuthorityGeneration
       || current.ecommerceConversionAttemptId !== order.ecommerceConversionAttemptId) return pending('ECOMMERCE_CHECKOUT_TARGET_CHANGED');
     const saleId = confirmed.responsePayload?.sale?.id;
-    if (saleId !== order.id) return pending('ECOMMERCE_FINANCIAL_INTENT_IDENTITY_MISMATCH');
+    if (saleId !== order.id) return pending(ECOMMERCE_FINANCIAL_INTENT_IDENTITY_MISMATCH);
     const resolved = await completeEcommercePosConversionRemote({ order: current, saleId });
     handle.assertCurrent('pos');
     if (resolved.success !== true) return pending(resolved.code, { saleId, confirmationPending: true });

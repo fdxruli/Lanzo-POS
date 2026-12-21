@@ -1,3 +1,7 @@
+import {
+  ECOMMERCE_ORDER_ACTION_FAILED,
+  ECOMMERCE_ORDER_NOT_FOUND
+} from './ecommercePosErrorCodes';
 import { supabaseClient } from '../supabase';
 import { buildPosSyncAuthContext } from '../sync/posSyncClient';
 
@@ -58,7 +62,7 @@ const normalizeFulfillment = (value = {}) => ({
 
 const normalizeResult = (payload = {}) => {
   if (payload?.success !== true) {
-    const code = asText(payload?.code, 'ECOMMERCE_ORDER_ACTION_FAILED');
+    const code = asText(payload?.code, ECOMMERCE_ORDER_ACTION_FAILED);
     return {
       success: false,
       code,
@@ -85,7 +89,7 @@ export async function getEcommerceOrderFulfillment({
   client = supabaseClient
 } = {}) {
   if (!orderId || !client) {
-    return normalizeResult({ success: false, code: 'ECOMMERCE_ORDER_NOT_FOUND' });
+    return normalizeResult({ success: false, code: ECOMMERCE_ORDER_NOT_FOUND });
   }
   try {
     const authArgs = await buildAuthArgs(licenseDetails);
@@ -95,7 +99,7 @@ export async function getEcommerceOrderFulfillment({
       p_order_id: orderId
     });
     if (error || data?.success !== true) {
-      return normalizeResult(data?.success === false ? data : { success: false, code: 'ECOMMERCE_ORDER_ACTION_FAILED' });
+      return normalizeResult(data?.success === false ? data : { success: false, code: ECOMMERCE_ORDER_ACTION_FAILED });
     }
     return {
       success: true,
@@ -108,7 +112,7 @@ export async function getEcommerceOrderFulfillment({
       }
     };
   } catch {
-    return normalizeResult({ success: false, code: 'ECOMMERCE_ORDER_ACTION_FAILED' });
+    return normalizeResult({ success: false, code: ECOMMERCE_ORDER_ACTION_FAILED });
   }
 }
 
@@ -122,7 +126,7 @@ export async function updateEcommerceOrderFulfillment({
   client = supabaseClient
 } = {}) {
   if (!orderId || !transition || !idempotencyKey) {
-    return normalizeResult({ success: false, code: 'ECOMMERCE_ORDER_ACTION_FAILED' });
+    return normalizeResult({ success: false, code: ECOMMERCE_ORDER_ACTION_FAILED });
   }
   if (!client) {
     return normalizeResult({ success: false, code: 'ECOMMERCE_ORDERS_ACCESS_DENIED' });
@@ -139,10 +143,10 @@ export async function updateEcommerceOrderFulfillment({
       p_idempotency_key: asText(idempotencyKey).slice(0, 160),
       p_public_message: asText(publicMessage).slice(0, 280) || null
     });
-    if (error) return normalizeResult({ success: false, code: 'ECOMMERCE_ORDER_ACTION_FAILED' });
+    if (error) return normalizeResult({ success: false, code: ECOMMERCE_ORDER_ACTION_FAILED });
     return normalizeResult(data);
   } catch {
-    return normalizeResult({ success: false, code: 'ECOMMERCE_ORDER_ACTION_FAILED' });
+    return normalizeResult({ success: false, code: ECOMMERCE_ORDER_ACTION_FAILED });
   }
 }
 

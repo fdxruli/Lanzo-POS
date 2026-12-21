@@ -1,3 +1,4 @@
+import { ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED } from '../ecommerce/ecommercePosErrorCodes';
 import { Money } from '../../utils/moneyMath';
 import { normalizeCustomerDebtCents } from '../db/customerDebtIndex';
 import { registrarMovimientoCajaEnTransaccion } from '../cajaService';
@@ -244,7 +245,7 @@ export const cancelSaleCore = async (
         || saleFound.ecommerceFinancialReviewFence
         || saleFound.ecommerceFinancialReviewPersistencePending === true) {
         throw new CancellationError(
-          'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+          ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
           'El pedido ecommerce conserva una revisión financiera incierta y no puede cancelarse localmente.'
         );
       }

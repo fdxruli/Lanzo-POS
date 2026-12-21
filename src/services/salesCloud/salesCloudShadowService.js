@@ -1,3 +1,4 @@
+import { ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED } from '../ecommerce/ecommercePosErrorCodes';
 import Logger from '../Logger';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { hasCommittedCheckoutReceipt } from '../auth/committedCheckoutLockReconciliation';
@@ -450,7 +451,7 @@ export const salesCloudShadowService = {
         await syncOutboxService.markConflict(operation.id, {
           code: 'SHADOW_ECOMMERCE_REVIEW_REQUIRED',
           serverCode: error?.code || null,
-          serverMessage: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
+          serverMessage: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED
         }, { licenseKey: context.licenseKey, claimToken: operation.claimToken });
         return { success: false, pending: true, blocked: true, reason: 'SHADOW_ECOMMERCE_REVIEW_REQUIRED' };
       }

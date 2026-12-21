@@ -1,3 +1,7 @@
+import {
+  ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
+  ECOMMERCE_POS_DRAFT_PERMISSION_DENIED
+} from './ecommercePosErrorCodes';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
@@ -155,10 +159,10 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
     const licenseIdentity = getEcommercePosContextIdentity();
     if (!initial && remoteOrder) {
       if (actorHandle.actorType !== 'admin') {
-        return { success: false, code: 'ECOMMERCE_POS_DRAFT_PERMISSION_DENIED' };
+        return { success: false, code: ECOMMERCE_POS_DRAFT_PERMISSION_DENIED };
       }
       if (!remoteOrder.id || orderId !== `ecom-${remoteOrder.id}`) {
-        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       }
       const refreshed = await getEcommerceOrder({
         licenseDetails: useAppStore.getState().licenseDetails,
@@ -166,17 +170,17 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
       });
       actorHandle.assertCurrent('pos');
       if (refreshed?.success !== true || refreshed.order?.id !== remoteOrder.id) {
-        return { success: false, code: refreshed?.code || 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        return { success: false, code: refreshed?.code || ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       }
       initial = buildExpiredRemoteReviewCandidate({ order: refreshed.order, licenseIdentity });
       isRemoteCandidate = Boolean(initial);
       if (!initial || initial.id !== orderId) {
-        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       }
     }
     if (!initial || initial.origin !== 'ecommerce' || !initial.ecommerceOrderId
       || initial.ecommerceCloudAuthorityGeneration) {
-      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
     }
     if (!licenseIdentity || (initial.ecommerceLicenseIdentity && initial.ecommerceLicenseIdentity !== licenseIdentity)) {
       return { success: false, code: 'ECOMMERCE_REVIEW_TENANT_MISMATCH' };
@@ -217,7 +221,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
         && ['idle', 'reserved'].includes(preverifiedRemoteState.conversionStatus)
         && !preverifiedRemoteState.convertedSaleId;
       if (!expiredPreparedClaim) {
-        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       }
     }
 
@@ -252,7 +256,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
         ecommerceFinancialReviewFence: acquiredFence,
         ecommerceFinancialReviewPersistencePending: true,
         ecommerceCheckoutGateStatus: 'blocked',
-        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateCode: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE,
         updatedAt: protectedAt
       };
@@ -293,7 +297,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
         ecommerceFinancialReviewFence: acquiredFence,
         ecommerceFinancialReviewPersistencePending: true,
         ecommerceCheckoutGateStatus: 'blocked',
-        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateCode: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE
       });
       return { activeOrders };
@@ -323,7 +327,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
     actorHandle.assertCurrent('pos');
     if (!protectedState.success) return protectedState;
     if (existingMarker && existingMarker.generation !== protectedState.generation) {
-      return { success: false, protected: true, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      return { success: false, protected: true, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
     }
 
     const marker = existingMarker || buildReviewMarker({ order: initial, result: protectedState, actorHandle, licenseIdentity, protectedAt });
@@ -347,7 +351,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
         ecommerceFinancialReviewFence: { ...acquiredFence, state: 'server_protected_local_persistence_pending' },
         ecommerceFinancialReviewPersistencePending: true,
         ecommerceCheckoutGateStatus: 'blocked',
-        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateCode: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE
       });
       protectedInMemory = true;
@@ -385,7 +389,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
         ecommerceFinancialReviewFence: null,
         ecommerceFinancialReviewPersistencePending: false,
         ecommerceCheckoutGateStatus: 'blocked',
-        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateCode: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE,
         updatedAt: protectedAt
       };
@@ -455,7 +459,7 @@ export async function protectHistoricalEcommerceFinancialReview({ orderId, remot
         ecommerceFinancialReviewFence: null,
         ecommerceFinancialReviewPersistencePending: false,
         ecommerceCheckoutGateStatus: 'blocked',
-        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateCode: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE
       });
       const selectedOrder = activeOrders.get(state.currentOrderId);
@@ -510,7 +514,7 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
       || financialReview.financialMode !== 'unknown'
       || financialReview.dispatchAuthorized !== false
       || financialReview.terminalResolutionAuthorized !== false) {
-      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
     }
     const refreshed = await getEcommerceOrder({
       licenseDetails: useAppStore.getState().licenseDetails,
@@ -523,24 +527,24 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
       || durableReview?.generation !== financialReview.generation
       || durableReview?.state !== 'review_protected'
       || durableReview?.financialMode !== 'unknown') {
-      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
     }
     if (!initial && remoteOrder) {
       if (orderId !== getEcommercePosDraftId(ecommerceOrderId)) {
-        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       }
       initial = buildExpiredRemoteReviewCandidate({ order: refreshed.order, licenseIdentity });
       if (!initial || initial.id !== orderId) {
-        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       }
     }
     if (!initial || initial.origin !== 'ecommerce' || !initial.ecommerceOrderId
       || initial.ecommerceOrderId !== ecommerceOrderId || initial.ecommerceCloudAuthorityGeneration) {
-      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
     }
     if (initial.ecommerceFinancialReviewGeneration
       && initial.ecommerceFinancialReviewGeneration !== financialReview.generation) {
-      return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+      return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
     }
     actorHandle.assertCurrent('pos');
 
@@ -572,7 +576,7 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
         ecommerceFinancialReviewFence: acquiredFence,
         ecommerceFinancialReviewPersistencePending: true,
         ecommerceCheckoutGateStatus: 'blocked',
-        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateCode: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE,
         updatedAt: protectedAt
       };
@@ -618,13 +622,13 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
         ecommerceFinancialReviewFence: acquiredFence,
         ecommerceFinancialReviewPersistencePending: true,
         ecommerceCheckoutGateStatus: 'blocked',
-        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateCode: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE
       });
       markedInMemory = true;
       return { activeOrders };
     });
-    if (!markedInMemory) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+    if (!markedInMemory) return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
 
     const persisted = await db.transaction('rw', sales, async () => {
       actorHandle.assertCurrent('pos');
@@ -647,7 +651,7 @@ export async function restoreProtectedEcommerceFinancialReview({ orderId, financ
         ecommerceFinancialReviewFence: null,
         ecommerceFinancialReviewPersistencePending: false,
         ecommerceCheckoutGateStatus: 'blocked',
-        ecommerceCheckoutGateCode: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+        ecommerceCheckoutGateCode: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
         ecommerceCheckoutGateMessage: REVIEW_GATE_MESSAGE,
         updatedAt: protectedAt
       };

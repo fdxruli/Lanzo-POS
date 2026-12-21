@@ -1,3 +1,4 @@
+import { ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED } from '../ecommerce/ecommercePosErrorCodes';
 import { isCustomerVisible } from '../customers/customerMapper';
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
 import { isPharmacyCloudAuthorityRequired, POS_SYNC_STORES } from '../sync/syncConstants';
@@ -951,7 +952,7 @@ export const salesRepository = {
                         || existing?.ecommerceFinancialReviewPersistencePending === true
                         || existing?.ecommerceFinancialReview?.state === 'review_protected'
                         || existing?.ecommerceFinancialReviewGeneration
-                        ? 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' : 'CHECKOUT_FINANCIAL_PENDING');
+                        ? ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED : 'CHECKOUT_FINANCIAL_PENDING');
                 }
                 if (sale.localCommitBinding && existing?.checkoutActorKey &&
                     existing.checkoutActorKey !== sale.localCommitBinding.actorKey) {

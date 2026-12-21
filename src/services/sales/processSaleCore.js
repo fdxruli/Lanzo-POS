@@ -1,3 +1,4 @@
+import { ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED } from '../ecommerce/ecommercePosErrorCodes';
 import { useAppStore } from '../../store/useAppStore';
 import { getLicenseKeyFromDetails, isCloudSalesBaseSyncEnabled } from '../sync/syncConstants';
 import { restoreAbortedCheckoutCancellation, forgetPrepaymentCheckout } from '../auth/actorOperationalHandoff';
@@ -421,7 +422,7 @@ export const processSaleCore = async ({
                 || persistedOrder?.ecommerceFinancialReviewPersistencePending === true) {
                 return withFinancialFailure({
                     success: false,
-                    code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED',
+                    code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
                     message: 'El pedido ecommerce conserva una revisión financiera incierta y no puede iniciar otro cobro.'
                 });
             }
