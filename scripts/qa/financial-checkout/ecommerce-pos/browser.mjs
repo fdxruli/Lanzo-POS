@@ -297,6 +297,53 @@ const exposeFinancialIntentPreparation = {
   enforce: 'post',
   transform(source, id) {
     const file = id.split('?')[0];
+    if (file.endsWith('/src/services/ecommerce/ecommercePosDraftServiceBase.js')) {
+      const cartClassifierImport = '  countCommercialOrders,\n  isCommerciallyParkedCheckout,';
+      assert.equal(source.split(cartClassifierImport).length - 1, 1,
+        'Preparation trace must import the production empty-cart classifier');
+      source = source.replace(cartClassifierImport,
+        '  countCommercialOrders,\n  isEmptyUncommittedCommercialCart,\n  isCommerciallyParkedCheckout,');
+      const detailRead = '  const detailResult = await getEcommerceOrder({ licenseDetails, orderId: order.id });';
+      const activeOrderRead = '  const activeOrders = useActiveOrders.getState();\n  const existing = activeOrders.activeOrders.get(draftId);';
+      const claimRead = '    const claimResult = await claimEcommerceOrderPosDraft({\n      licenseDetails,\n      orderId: remoteOrder.id,\n      requestKey: createRequestKey(remoteOrder.id)\n    });';
+      for (const anchor of [detailRead, activeOrderRead, claimRead]) {
+        assert.equal(source.split(anchor).length - 1, 1, `Preparation trace anchor must be unique: ${anchor.split('\n')[0]}`);
+      }
+      source = source.replace(detailRead, `${detailRead}
+  if (globalThis.__loyR4PreparationTrace?.targetOrderId === order.id) {
+    const readOrder = detailResult?.order;
+    globalThis.__loyR4PreparationTrace.events.push({ stage: 'read', requested: true,
+      success: detailResult?.success === true, code: detailResult?.code || null,
+      orderStatus: readOrder?.status || null, draftStatus: readOrder?.posDraft?.status || null,
+      reservationStatus: readOrder?.stockReservation?.status || null });
+  }`);
+      source = source.replace(activeOrderRead, `${activeOrderRead}
+  if (globalThis.__loyR4PreparationTrace?.targetOrderId === order.id) {
+    const entries = Array.from(activeOrders.activeOrders.values());
+    const commercialCount = countCommercialOrders(activeOrders.activeOrders);
+    globalThis.__loyR4PreparationTrace.events.push({ stage: 'count', commercialCount,
+      limit: startState.enableMultipleOrders === true ? 10 : 1,
+      enableMultipleOrders: startState.enableMultipleOrders === true,
+      classification: entries.map(candidate => {
+        const parked = isCommerciallyParkedCheckout(candidate);
+        const empty = isEmptyUncommittedCommercialCart(candidate);
+        const included = !parked && !empty;
+        return { slot: candidate.id === draftId ? 'target_draft'
+          : candidate.ecommerceFinancialReviewState === 'review_protected' ? 'historical_review'
+            : empty ? 'empty_cart' : 'other',
+          reviewProtected: candidate.ecommerceFinancialReviewState === 'review_protected',
+          isParked: parked, isEmptyPlaceholder: empty,
+          includedInCommercialCount: included, isSelected: candidate.id === activeOrders.currentOrderId,
+          itemCount: Array.isArray(candidate.items) ? candidate.items.length : null };
+      }) });
+  }`);
+      source = source.replace(claimRead, `${claimRead}
+    if (globalThis.__loyR4PreparationTrace?.targetOrderId === order.id) {
+      globalThis.__loyR4PreparationTrace.events.push({ stage: 'claim', requested: true,
+        success: claimResult?.success === true, code: claimResult?.code || null });
+    }`);
+      return source;
+    }
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
       assert.match(source, /const persistPreparedFinancialIntent = async/);
       return `${source}\nexport { persistPreparedFinancialIntent as __qaPersistPreparedFinancialIntent };\n`;
@@ -509,6 +556,24 @@ const waitFor = async (predicate, label, timeout = 15000) => {
   throw new Error(`LOY_R3_BROWSER_TIMEOUT:${label}`);
 };
 const callsFor = (name) => rpcCalls.filter((call) => call.name === name);
+const diagnosticNoPiiOrderIds = new Set();
+const rpcEvidenceCall = ({ actorKey: _actorKey, ...call }) => {
+  if (!diagnosticNoPiiOrderIds.has(call.orderId)) return call;
+  const response = call.response;
+  return {
+    name: call.name,
+    transport: call.transport || 'browser RPC',
+    sqlDispatched: call.sqlDispatched ?? null,
+    response: response ? {
+      success: response.success === true,
+      code: response.code || null,
+      orderStatus: response.order?.status || null,
+      draftStatus: response.order?.posDraft?.status || null,
+      reservationStatus: response.order?.stockReservation?.status || null
+    } : null,
+    errorCode: call.error?.code || null
+  };
+};
 const labAdminAuth = {
   p_license_key: 'lab-license-a',
   p_device_fingerprint: 'lab-device-a',
@@ -779,13 +844,15 @@ const clickPrepare = async (page, suffix, { allowProtectedReview = false, collec
   await waitFor(async () => await checkout.isEnabled(), `checkout enabled for ${suffix}`);
   return checkout;
 };
-const protectExpiredHistoricalReviewFromInbox = async (page, suffix) => {
-  const targetOrderId = orderIdFor(suffix.slice(-1));
+const protectExpiredHistoricalReviewFromInbox = async (page, suffix, {
+  targetOrderId = orderIdFor(suffix.slice(-1)),
+  customerName = `LOY R3 ${orderCustomerFor(suffix)}`
+} = {}) => {
   if (new URL(page.url()).pathname !== '/pedidos-online') {
     await page.goto(`${origin}/pedidos-online`);
   }
   await page.getByRole('button', {
-    name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`)
+    name: new RegExp(`Abrir .* de ${customerName}`)
   }).click();
   await page.getByRole('dialog').waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Proteger revisión y continuar vendiendo' })
@@ -799,6 +866,283 @@ const protectExpiredHistoricalReviewFromInbox = async (page, suffix) => {
     return Promise.resolve(local).then(value => value.active?.ecommerceFinancialReviewState === 'review_protected'
       && value.durable?.ecommerceFinancialReviewState === 'review_protected');
   }, targetOrderId), 'remote-only expired review durably fenced before commercial continuation');
+};
+const createFreeLocalPreparationProbeOrder = (orderId, customerName, itemId) => {
+  diagnosticNoPiiOrderIds.add(orderId);
+  psql(['-c', `insert into public.ecommerce_orders
+    (id,portal_id,license_id,customer_name,customer_phone,subtotal,total,fulfillment_method)
+    values (${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
+      '00000000-0000-0000-0000-000000000001',${sqlQuote(customerName)},'9610000599',10,10,'delivery');
+    insert into public.ecommerce_order_items
+      (id,order_id,portal_id,license_id,published_product_id,source_product_id,product_name,unit_price,quantity,line_total)
+    values (${uuid(itemId)},${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
+      '00000000-0000-0000-0000-000000000001','ef000000-0000-4000-8000-000000000114',
+      'loy-r3-product-sale',${sqlQuote(customerName)},10,1,10);`]);
+};
+const waitForFixtureBoot = async (probePage, label) => {
+  await waitFor(() => probePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), label);
+  assert.equal(await probePage.evaluate(() => globalThis.loyR3POSError), undefined);
+};
+const openAndAcceptDiagnosticOrder = async (probePage, customerName) => {
+  await probePage.goto(`${origin}/pedidos-online`);
+  await probePage.getByRole('button', { name: new RegExp(`Abrir .* de ${customerName}`) }).click();
+  const detail = probePage.getByRole('dialog');
+  await detail.waitFor({ state: 'visible' });
+  const accept = detail.getByRole('button', { name: 'Aceptar pedido' });
+  if (await accept.count()) {
+    await accept.click();
+    await probePage.getByRole('button', { name: 'Confirmar aceptación' }).click();
+  }
+  await waitFor(async () => await detail.getByRole('button', {
+    name: /^(Cobrar|Preparar) en Punto de Venta$/
+  }).count() > 0, `accepted diagnostic order action: ${customerName}`);
+};
+const installPreparationTrace = async (probePage, targetOrderId) => {
+  await probePage.evaluate((id) => {
+    globalThis.__loyR4PreparationTrace = { targetOrderId: id, events: [], exceptions: [] };
+    window.addEventListener('unhandledrejection', (event) => {
+      globalThis.__loyR4PreparationTrace?.exceptions.push({
+        kind: 'unhandledrejection', name: event.reason?.name || 'Error', code: event.reason?.code || null
+      });
+      event.preventDefault();
+    });
+  }, targetOrderId);
+};
+const readPreparationTrace = (probePage) => probePage.evaluate(() => ({
+  events: globalThis.__loyR4PreparationTrace?.events || [],
+  exceptions: globalThis.__loyR4PreparationTrace?.exceptions || []
+}));
+const summaryRpcResult = (call) => call ? {
+  requested: true,
+  success: call.response?.success === true,
+  code: call.response?.code || call.error?.code || null
+} : { requested: false, success: null, code: null };
+const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historicalOrderId = null, label }) => {
+  await openAndAcceptDiagnosticOrder(probePage, label);
+  const before = await probePage.evaluate(([target, historical]) =>
+    globalThis.loyR3POS.readPrepareProbeState(target, historical), [targetOrderId, historicalOrderId]);
+  assert.equal(before.cashClosed, true, `${label}: Free Local cash must be closed for the preparation probe`);
+  assert.equal(before.enableMultipleOrders, false, `${label}: Free Local must keep multiple orders disabled`);
+  assert.equal(before.selectedOrder?.isEmptyPlaceholder, true,
+    `${label}: the actual POS empty cart must be selected before opening the ecommerce order`);
+  if (historicalOrderId) {
+    assert.deepEqual(before.historicalStorage, {
+      activePresent: true, activeReviewProtected: true, durablePresent: true, durableReviewProtected: true
+    }, `${label}: protected historical review must be present in the rehydrated active state and IndexedDB`);
+  } else {
+    assert.equal(before.classification.some(entry => entry.slot === 'historical_review'), false);
+  }
+  await installPreparationTrace(probePage, targetOrderId);
+  const readStart = callsFor('ecommerce_admin_get_order').length;
+  const claimStart = callsFor('ecommerce_admin_claim_pos_draft').length;
+  const pageExceptions = [];
+  probePage.on('pageerror', (error) => {
+    pageExceptions.push({ kind: 'pageerror', name: error?.name || 'Error', code: error?.code || null });
+  });
+  await probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ }).click();
+  await waitFor(async () => (new URL(probePage.url()).pathname === '/' && await probePage.evaluate((id) => {
+    const active = globalThis.loyR3POS?.getCurrentOrder();
+    return active?.ecommerceOrderId === id && active?.ecommerceDraftStatus === 'prepared';
+  }, targetOrderId))
+    || await probePage.locator('#message-modal').isVisible().catch(() => false)
+    || pageExceptions.length > 0 || (await readPreparationTrace(probePage)).exceptions.length > 0,
+  `${label}: prepare result`, 20000);
+  const after = await probePage.evaluate(([target, historical]) =>
+    globalThis.loyR3POS.readPrepareProbeState(target, historical), [targetOrderId, historicalOrderId]);
+  const trace = await readPreparationTrace(probePage);
+  trace.exceptions.push(...pageExceptions);
+  const targetRead = callsFor('ecommerce_admin_get_order').slice(readStart)
+    .find(call => call.orderId === targetOrderId);
+  const targetClaim = callsFor('ecommerce_admin_claim_pos_draft').slice(claimStart)
+    .find(call => call.orderId === targetOrderId);
+  const posLoaded = new URL(probePage.url()).pathname === '/' && await probePage.evaluate((id) => {
+    const active = globalThis.loyR3POS?.getCurrentOrder();
+    return active?.ecommerceOrderId === id && active?.ecommerceDraftStatus === 'prepared';
+  }, targetOrderId);
+  const warningVisible = await probePage.locator('#message-modal').isVisible().catch(() => false);
+  const noticeClass = await probePage.locator('#message-modal-title').getAttribute('class').catch(() => null);
+  const result = {
+    label: historicalOrderId ? 'historical_rehydrated' : 'control_no_history',
+    cash: { closed: before.cashClosed, openSessions: before.openCashSessions },
+    multipleOrdersEnabled: before.enableMultipleOrders,
+    selectedEmptyCartBeforeClick: before.selectedOrder?.isEmptyPlaceholder === true,
+    historicalSetup: historicalOrderId ? 'protected_in_other_tab_then_rehydrated_after_reload' : null,
+    rehydratedHistoricalReview: before.historicalStorage,
+    read: trace.events.find(event => event.stage === 'read') || summaryRpcResult(targetRead),
+    count: trace.events.find(event => event.stage === 'count') || {
+      commercialCount: before.commercialOrderCount,
+      limit: before.enableMultipleOrders ? 10 : 1,
+      enableMultipleOrders: before.enableMultipleOrders,
+      classification: before.classification
+    },
+    claim: trace.events.find(event => event.stage === 'claim') || summaryRpcResult(targetClaim),
+    selectionChangedBeforeNavigation: before.selectedEcommerceOrderMatchesTarget !== after.selectedEcommerceOrderMatchesTarget,
+    exception: trace.exceptions[0] || null,
+    warningVisible: warningVisible && /\bwarning\b/.test(noticeClass || ''),
+    noticeType: /\bwarning\b/.test(noticeClass || '') ? 'warning'
+      : /\bsuccess\b/.test(noticeClass || '') ? 'success'
+        : /\berror\b/.test(noticeClass || '') ? 'error' : null,
+    posLoaded
+  };
+  evidence.freeLocalPreparationDiagnostic ||= {};
+  evidence.freeLocalPreparationDiagnostic[label] = result;
+  evidence.steps.push({ name: `Free Local prepare from inbox (${result.label})`, status: posLoaded ? 'PASS' : 'FAIL', result });
+  return result;
+};
+const runFreeLocalSelectionChangeProbe = async (probePage, targetOrderId, alternateCustomerName) => {
+  await openAndAcceptDiagnosticOrder(probePage, 'LOY R4 diagnostic selection target');
+  const initialState = await probePage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), targetOrderId);
+  assert.equal(initialState.cashClosed, true);
+  assert.equal(initialState.enableMultipleOrders, false);
+  assert.equal(initialState.selectedOrder?.isEmptyPlaceholder, true);
+  await installPreparationTrace(probePage, targetOrderId);
+  const readStart = callsFor('ecommerce_admin_get_order').length;
+  const claimStart = callsFor('ecommerce_admin_claim_pos_draft').length;
+  const pageExceptions = [];
+  probePage.on('pageerror', (error) => {
+    pageExceptions.push({ kind: 'pageerror', name: error?.name || 'Error', code: error?.code || null });
+  });
+  await control({ action: 'armRpcBarrier', name: 'ecommerce_admin_get_order', phase: 'before' });
+  await probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ }).click();
+  await waitFor(async () => (await control({ action: 'rpcBarrierState' })).held,
+    'diagnostic order read is held before PostgreSQL');
+  const selectedBefore = await probePage.evaluate((id) =>
+    globalThis.loyR3POS.readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget), targetOrderId);
+  const detail = probePage.getByRole('dialog');
+  await detail.getByRole('button', { name: 'Cerrar detalle' }).click();
+  await probePage.getByRole('button', { name: new RegExp(`Abrir .* de ${alternateCustomerName}`) }).click();
+  await probePage.getByRole('dialog').waitFor({ state: 'visible' });
+  const selectedAfter = await probePage.evaluate((id) =>
+    globalThis.loyR3POS.readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget), targetOrderId);
+  await control({ action: 'releaseRpcBarrier' });
+  await waitFor(async () => {
+    const active = await probePage.evaluate(() => globalThis.loyR3POS?.getCurrentOrder());
+    return (active?.ecommerceOrderId === targetOrderId && active?.ecommerceDraftStatus === 'prepared')
+      || pageExceptions.length > 0
+      || (await readPreparationTrace(probePage)).exceptions.length > 0
+      || await probePage.locator('#message-modal').isVisible().catch(() => false);
+  }, 'selection change probe resolves or reports an error', 20000);
+  const trace = await readPreparationTrace(probePage);
+  trace.exceptions.push(...pageExceptions);
+  const targetRead = callsFor('ecommerce_admin_get_order').slice(readStart)
+    .find(call => call.orderId === targetOrderId);
+  const targetClaim = callsFor('ecommerce_admin_claim_pos_draft').slice(claimStart)
+    .find(call => call.orderId === targetOrderId);
+  const route = new URL(probePage.url()).pathname;
+  const modalVisible = await probePage.locator('#message-modal').isVisible().catch(() => false);
+  const noticeClass = await probePage.locator('#message-modal-title').getAttribute('class').catch(() => null);
+  const active = await probePage.evaluate(() => globalThis.loyR3POS?.getCurrentOrder());
+  const result = {
+    cash: { closed: initialState.cashClosed, openSessions: initialState.openCashSessions },
+    read: trace.events.find(event => event.stage === 'read') || summaryRpcResult(targetRead),
+    count: trace.events.find(event => event.stage === 'count') || null,
+    claim: trace.events.find(event => event.stage === 'claim') || summaryRpcResult(targetClaim),
+    selectedOrderChangedDuringRead: selectedBefore === true && selectedAfter === false,
+    returnedToInboxWithoutNotice: route === '/pedidos-online' && !modalVisible,
+    exception: trace.exceptions[0] || null,
+    noticeType: /\bwarning\b/.test(noticeClass || '') ? 'warning'
+      : /\bsuccess\b/.test(noticeClass || '') ? 'success'
+        : /\berror\b/.test(noticeClass || '') ? 'error' : null,
+    posDraftPreparedInState: active?.ecommerceOrderId === targetOrderId
+      && active?.ecommerceDraftStatus === 'prepared'
+  };
+  evidence.freeLocalPreparationDiagnostic.selection_change_control = result;
+  evidence.steps.push({ name: 'Selection change returns silently without being an exception',
+    status: result.selectedOrderChangedDuringRead && result.returnedToInboxWithoutNotice && !result.exception ? 'PASS' : 'FAIL', result });
+  return result;
+};
+const runFreeLocalPreparationDiagnostic = async () => {
+  assert.ok(freeLocalCashOnly, 'The inbox-to-POS probe belongs to the Free Local disposable workflow');
+  const historicalOrderId = 'ef000000-0000-4000-8000-000000000150';
+  const controlOrderId = 'ef000000-0000-4000-8000-000000000151';
+  const historicalTargetId = 'ef000000-0000-4000-8000-000000000152';
+  const selectionTargetId = 'ef000000-0000-4000-8000-000000000153';
+  const selectionAlternateId = 'ef000000-0000-4000-8000-000000000154';
+  createFreeLocalPreparationProbeOrder(controlOrderId, 'LOY R4 diagnostic control', 'ef000000-0000-4000-8000-000000000161');
+  prepareExpiredHistoricalFixture(historicalOrderId);
+  diagnosticNoPiiOrderIds.add(historicalOrderId);
+  createFreeLocalPreparationProbeOrder(historicalTargetId, 'LOY R4 diagnostic historical target', 'ef000000-0000-4000-8000-000000000162');
+  createFreeLocalPreparationProbeOrder(selectionTargetId, 'LOY R4 diagnostic selection target', 'ef000000-0000-4000-8000-000000000163');
+  createFreeLocalPreparationProbeOrder(selectionAlternateId, 'LOY R4 diagnostic alternate selection', 'ef000000-0000-4000-8000-000000000164');
+  const newContext = async () => {
+    const probeContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+    await probeContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+    await probeContext.route((url) => url.origin !== origin, (route) => route.abort());
+    return probeContext;
+  };
+  const contexts = [];
+  try {
+    const controlContext = await newContext();
+    contexts.push(controlContext);
+    const controlPage = await controlContext.newPage();
+    await controlPage.goto(`${origin}/`);
+    await waitForFixtureBoot(controlPage, 'Free Local no-history control boot');
+    await waitFor(async () => (await controlPage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), controlOrderId))
+      ?.selectedOrder?.isEmptyPlaceholder === true, 'no-history control empty cart selected');
+    const controlResult = await runFreeLocalPreparationCase({ probePage: controlPage, targetOrderId: controlOrderId,
+      label: 'LOY R4 diagnostic control' });
+    const historyContext = await newContext();
+    contexts.push(historyContext);
+    const historyPage = await historyContext.newPage();
+    await historyPage.goto(`${origin}/pedidos-online`);
+    await waitForFixtureBoot(historyPage, 'historical source tab boot');
+    await protectExpiredHistoricalReviewFromInbox(historyPage, '0', {
+      targetOrderId: historicalOrderId, customerName: 'LOY R3 historical review'
+    });
+    await historyPage.getByRole('button', { name: 'Continuar en carrito comercial', exact: true }).click();
+    await waitFor(async () => (await historyPage.evaluate(([target, old]) =>
+      globalThis.loyR3POS.readPrepareProbeState(target, old), [historicalTargetId, historicalOrderId]))
+      ?.selectedOrder?.isEmptyPlaceholder === true, 'historical source tab selects the independent empty cart');
+    const historicalPage = await historyContext.newPage();
+    await historicalPage.goto(`${origin}/`);
+    await waitForFixtureBoot(historicalPage, 'historical review storage rehydration tab boot');
+    await waitFor(async () => {
+      const state = await historicalPage.evaluate(([target, old]) =>
+        globalThis.loyR3POS.readPrepareProbeState(target, old), [historicalTargetId, historicalOrderId]);
+      return state?.historicalStorage?.activePresent === true
+        && state?.historicalStorage?.durablePresent === true
+        && state?.selectedOrder?.isEmptyPlaceholder === true;
+    }, 'historical review is rehydrated into another tab from IndexedDB');
+    await historicalPage.reload();
+    await waitForFixtureBoot(historicalPage, 'historical review reload from storage');
+    await waitFor(async () => {
+      const state = await historicalPage.evaluate(([target, old]) =>
+        globalThis.loyR3POS.readPrepareProbeState(target, old), [historicalTargetId, historicalOrderId]);
+      return state?.historicalStorage?.activeReviewProtected === true
+        && state?.historicalStorage?.durableReviewProtected === true
+        && state?.selectedOrder?.isEmptyPlaceholder === true;
+    }, 'historical review remains protected after real page reload');
+    const historicalResult = await runFreeLocalPreparationCase({ probePage: historicalPage,
+      targetOrderId: historicalTargetId, historicalOrderId, label: 'LOY R4 diagnostic historical target' });
+    const selectionContext = await newContext();
+    contexts.push(selectionContext);
+    const selectionPage = await selectionContext.newPage();
+    await selectionPage.goto(`${origin}/`);
+    await waitForFixtureBoot(selectionPage, 'selection-change probe boot');
+    await waitFor(async () => (await selectionPage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), selectionTargetId))
+      ?.selectedOrder?.isEmptyPlaceholder === true, 'selection-change probe empty cart selected');
+    const selectionChangeResult = await runFreeLocalSelectionChangeProbe(selectionPage, selectionTargetId,
+      'LOY R4 diagnostic alternate selection');
+    const outcomes = [controlResult, historicalResult];
+    const failed = outcomes.find(result => !result.posLoaded);
+    if (failed) {
+      const countGate = failed.count?.commercialCount >= failed.count?.limit;
+      failed.firstStop = !failed.read?.success ? 'ecommerce_admin_get_order read failed'
+        : countGate && failed.claim?.requested !== true ? 'commercial-order limit rejected before claim'
+          : failed.claim?.requested && failed.claim?.success !== true ? 'claim RPC rejected the preparation'
+            : failed.exception ? 'unexpected exception during preparation'
+              : failed.selectionChangedBeforeNavigation ? 'selected ecommerce order changed before navigation'
+                : 'prepare returned without loading the new draft in POS';
+      throw new Error(`FREE_LOCAL_DIAGNOSTIC_STOP:${failed.firstStop}`);
+    }
+    assert.equal(selectionChangeResult.selectedOrderChangedDuringRead, true);
+    assert.equal(selectionChangeResult.returnedToInboxWithoutNotice, true);
+    assert.equal(selectionChangeResult.exception, null);
+    evidence.freeLocalPreparationDiagnostic.status = 'NO_REPRODUCIDO';
+    evidence.freeLocalPreparationDiagnostic.note = 'Both real inbox-to-POS cases loaded; the controlled selection-change case returned silently with no exception.';
+  } finally {
+    await Promise.all(contexts.map(probeContext => probeContext.close().catch(() => {})));
+  }
 };
 const releasePreparedDraft = async (page, suffix) => {
   const orderId = orderIdFor(suffix.slice(-1));
@@ -887,6 +1231,7 @@ try {
 
   causalScenario: {
     if (freeLocalCashOnly) {
+      await runFreeLocalPreparationDiagnostic();
       const orderId = orderIdFor('4');
       const saleId = 'ecom-' + orderId;
       const readLocal = () => page.evaluate(([id, product]) => globalThis.loyR3POS.readLocalSaleEffects(id, product),
@@ -2392,7 +2737,7 @@ try {
   evidence.steps.push({ name: 'indeterminate FIN01 remains protected', status: 'PASS', activeOrder: stillProtected.activeOrder, writerCalls: pendingRpc });
   }
 
-  evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
+  evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
   evidence.status = 'PASS';
   const evidenceFilename = freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
@@ -2410,7 +2755,7 @@ try {
       : (causalReproOnly ? 'loy-r6-bootstrap-base-failure.png' : 'loy-r4-ecommerce-pos-failure.png');
     await page.screenshot({ path: join(output, screenshotFilename), fullPage: true }).catch(() => {});
   }
-  evidence.rpcCalls = rpcCalls.map(({ actorKey: _actorKey, ...call }) => call);
+  evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
   const evidenceFilename = freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
