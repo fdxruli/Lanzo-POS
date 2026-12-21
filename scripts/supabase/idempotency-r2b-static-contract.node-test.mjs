@@ -14,8 +14,20 @@ function helperCalls(source) {
   const marker = 'private.insert_pos_idempotency_processing(';
   let offset = 0;
   while ((offset = source.indexOf(marker, offset)) >= 0) {
-    let depth = 1;
     let cursor = offset + marker.length;
+    const templatePrefix = '$before$, $after$';
+    const templateSuffix = '$after$);';
+    if (source.startsWith(templatePrefix, cursor)) {
+      // The call is a partial prefix used as a dynamic SQL replacement template.
+      offset = cursor + templatePrefix.length;
+      continue;
+    }
+    if (source.startsWith(templateSuffix, cursor)) {
+      // This is the closing sentinel for that partial call prefix, not another caller.
+      offset = cursor + templateSuffix.length;
+      continue;
+    }
+    let depth = 1;
     let quoted = false;
     for (; cursor < source.length && depth; cursor += 1) {
       if (source[cursor] === "'" && source[cursor - 1] !== '\\') quoted = !quoted;
