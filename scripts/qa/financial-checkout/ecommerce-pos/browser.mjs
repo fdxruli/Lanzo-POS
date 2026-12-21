@@ -812,6 +812,11 @@ try {
       await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), 'fixture reboot');
       assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
       assert.deepEqual(await readLocal(), sold, 'reload must preserve the original sale, cash and inventory effects');
+      await page.goto(`${origin}/pedidos-online?order=${orderId}`);
+      await page.getByRole('button', { name: 'Recuperar confirmación local' }).click();
+      await waitFor(() => new URL(page.url()).pathname === '/', 'original Local sale reopened for confirmation from Store');
+      assert.equal(await page.locator('#payment-modal').count(), 0);
+
       await waitFor(async () => callsFor(completionRpc).length > retryIndex
         || (await retry.isVisible() && await retry.isEnabled()), 'recovery available after reload');
       if (callsFor(completionRpc).length === retryIndex) await retry.click();

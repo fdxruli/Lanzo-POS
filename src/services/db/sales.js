@@ -445,8 +445,10 @@ const persistSaleAndLog = async ({ sale, tables, logType = 'SALE', extraLogField
     };
 
     const transactionId = generateID('txn');
-    if (sale.cloudShadowMessageContractVersion === 2) {
+    if (sale.ecommerceLocalConfirmation || sale.cloudShadowMessageContractVersion === 2) {
         saleToSave.localReceiptId = transactionId;
+    }
+    if (sale.cloudShadowMessageContractVersion === 2) {
         await db.table(POS_SYNC_STORES.OUTBOX).add(
             buildShadowSaleRecord(saleToSave, tables.shadowLicenseKey, transactionId)
         );
@@ -957,6 +959,19 @@ export const salesRepository = {
                 }
                 if (sale.localCheckoutAttemptId && existing?.checkoutAttemptId !== sale.localCheckoutAttemptId) {
                     throw new Error('LOCAL_CHECKOUT_ATTEMPT_MISMATCH');
+                }
+                if (sale.salesChannel === 'ecommerce' && existing?.origin === 'ecommerce'
+                    && existing.ecommerceSaleExecutionMode === 'local' && existing.ecommercePaymentConfirmedAt
+                    && existing.ecommerceOrderId === sale.ecommerceOrderId
+                    && existing.ecommerceConversionActorIdentity === sale.localCommitBinding?.actorKey
+                    && existing.checkoutAttemptId === sale.localCheckoutAttemptId) {
+                    sale.ecommerceLocalConfirmation = {
+                        attemptId: existing.ecommerceConversionAttemptId,
+                        claimToken: existing.ecommerceClaimToken,
+                        licenseIdentity: existing.ecommerceLicenseIdentity,
+                        snapshot: existing.ecommerceCheckoutSnapshot,
+                        paymentConfirmedAt: existing.ecommercePaymentConfirmedAt
+                    };
                 }
                 const result = await processSaleWithinTransaction({ sale, deductions, tables, pharmacyCloudAuthority });
                 // Still inside Dexie's transaction: a failed check rolls back

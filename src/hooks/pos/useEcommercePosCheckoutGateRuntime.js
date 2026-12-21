@@ -411,6 +411,10 @@ export function createEcommercePosCheckoutGate({ checkout }) {
       return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED', protected: true, message };
     }
 
+    if (order.ecommerceLocalConfirmationOnly) {
+      return { success: false, code: 'ECOMMERCE_CONFIRMATION_PENDING' };
+    }
+
     const recovered = await conversionService.recoverEcommercePosConversion({ orderId });
     if (!isCheckoutTargetStillActive({ orderId })) return buildTargetChangedResult();
 

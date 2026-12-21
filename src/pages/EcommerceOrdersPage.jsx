@@ -30,6 +30,7 @@ import {
 import { releaseEcommerceOrderPosDraft } from '../services/ecommerce/ecommerceOrderService';
 import {
   inspectEcommercePosOrderFinancialState,
+  restoreLocalEcommerceConfirmation,
   reconcileEcommercePosFinancialSaleRemote
 } from '../services/ecommerce/ecommercePosConversionService';
 import { isEcommerceFulfillmentPaymentRequired } from '../services/ecommerce/ecommerceOrderFulfillmentService';
@@ -615,6 +616,7 @@ export function OrderDetail({
   onRevalidateStock,
   onReject,
   onPrepare,
+  onRestoreLocalConfirmation,
   onProtectExpiredReview,
   onRestoreReview,
   onReconcileFinancialSale,
@@ -965,6 +967,13 @@ export function OrderDetail({
                   </button>
                 )}
 
+              {canPrepareInPos && !order.cloudPreparationRequired && ['reserved', 'completed'].includes(posConversion?.status) && (
+                <button type="button" className="ui-button ui-button--secondary"
+                  onClick={onRestoreLocalConfirmation} disabled={Boolean(posActionLoading) || loading}>
+                  Recuperar confirmación local
+                </button>
+              )}
+
               {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && ['none', 'released'].includes(posDraftStatus) && (
                 <button
                   type="button"
@@ -1285,6 +1294,22 @@ export default function EcommerceOrdersPage() {
       ? await rejectOrder?.(visibleOrderId, reason)
       : await acceptOrder?.(visibleOrderId);
     if (result?.success !== false) setDialogMode(null);
+  };
+
+  const handleRestoreLocalConfirmation = async () => {
+    const orderId = selectedOrder?.id;
+    if (!orderId || posAction || selectedLoading) return;
+    const isCurrent = () => useAppStore.getState().selectedEcommerceOrder?.id === orderId;
+    setPosAction({ type: 'restore_local_confirmation', orderId });
+    try {
+      const result = await restoreLocalEcommerceConfirmation({ ecommerceOrderId: orderId, isCurrent });
+      if (!isCurrent()) return;
+      if (!result.success) showMessageModal(result.message, null, { type: 'warning' });
+      else if (result.completed) await openOrder?.(orderId, { force: true, markSeen: false });
+      else navigate('/');
+    } finally {
+      setPosAction(current => current?.orderId === orderId ? null : current);
+    }
   };
 
   const handlePrepareInPos = async () => {
@@ -1647,6 +1672,7 @@ export default function EcommerceOrdersPage() {
           if (!selectedLoading && !actionLoading) setDialogMode('reject');
         }}
         onPrepare={handlePrepareInPos}
+        onRestoreLocalConfirmation={handleRestoreLocalConfirmation}
         onProtectExpiredReview={handleProtectExpiredHistoricalReview}
         onRestoreReview={handleRestoreReview}
         onReconcileFinancialSale={handleReconcileFinancialSale}

@@ -1488,6 +1488,82 @@ const releaseVerifiedAttemptWithoutSale = async ({ order, orderId, status, remot
   });
 };
 
+export async function restoreLocalEcommerceConfirmation({ ecommerceOrderId, isCurrent = () => true } = {}) {
+  const blocked = { success: false, code: 'ECOMMERCE_LOCAL_CONFIRMATION_UNVERIFIED',
+    message: 'No se pudo acreditar una venta local de este pedido y de esta terminal.' };
+  if (!ecommerceOrderId) return blocked;
+  try {
+    const handle = actorRuntimeController.capture('pos');
+    const id = `ecom-${ecommerceOrderId}`;
+    const key = getEcommerceConversionKey(ecommerceOrderId);
+    const sale = await db.table(STORES.SALES).get(id);
+    const proof = sale?.ecommerceLocalConfirmation;
+    const binding = sale?.localCommitBinding;
+    const matchesLocal = () => Boolean(isValidEcommerceSale(sale, key)
+      && sale.salesChannel === 'ecommerce' && sale.ecommerceOrderId === ecommerceOrderId
+      && sale.postEffectsCompleted === true && sale.localCheckoutAttemptId
+      && sale.checkoutAttemptId === sale.localCheckoutAttemptId
+      && proof?.attemptId && proof.claimToken && proof.paymentConfirmedAt && proof.licenseIdentity
+      && proof.licenseIdentity === getEcommercePosContextIdentity()
+      && proof.snapshot?.ecommerceOrderId === ecommerceOrderId && proof.snapshot?.ecommerceConversionKey === key
+      && binding?.actorKey === handle.actorKey && binding?.deviceRef === handle.deviceRef
+      && binding?.tenant?.opaqueId === handle.tenant?.opaqueId
+      && binding?.tenant?.databaseName === handle.tenant?.databaseName);
+    if (!matchesLocal() || !sale.localReceiptId) return blocked;
+    const receipt = await db.table(STORES.TRANSACTION_LOG).get(sale.localReceiptId);
+    if (receipt?.status !== 'COMPLETED' || receipt.type !== 'SALE' || receipt.saleId !== id) return blocked;
+    const projection = {
+      id, origin: 'ecommerce', ecommerceOrderId, ecommerceOrderCode: sale.ecommerceOrderCode,
+      items: sale.items, total: sale.total, expectedTotal: proof.snapshot.expectedTotal,
+      ecommerceLicenseIdentity: proof.licenseIdentity, ecommerceDraftStatus: 'prepared',
+      ecommerceClaimToken: proof.claimToken, ecommerceConversionAttemptId: proof.attemptId,
+      ecommerceConversionActorIdentity: handle.actorKey, ecommerceCheckoutSnapshot: proof.snapshot,
+      ecommercePaymentConfirmedAt: proof.paymentConfirmedAt, ecommerceSaleExecutionMode: 'local',
+      ecommerceConvertedSaleId: id, ecommerceConvertedSaleFolio: sale.folio,
+      ecommerceConversionStatus: ECOMMERCE_CONVERSION_STATUS.CONFIRMATION_PENDING,
+      ecommerceCheckoutGateStatus: 'blocked', ecommerceLocalConfirmationOnly: true, isLockedForCheckout: false
+    };
+    const remote = await getEcommercePosConversionRemoteState({ order: projection });
+    const currentSale = await db.table(STORES.SALES).get(id);
+    handle.assertCurrent('pos');
+    if (!isValidEcommerceSale(currentSale, key) || currentSale.cancelledAt
+      || currentSale.localReceiptId !== sale.localReceiptId
+      || currentSale.ecommerceLocalConfirmation?.attemptId !== proof.attemptId) return blocked;
+    if (!isCurrent() || !matchesLocal() || remote.success !== true || remote.financialReview
+      || remote.orderId !== ecommerceOrderId || remote.conversionKey !== key || !remote.claimOwned
+      || remote.draftId !== id || (remote.conversionAttemptId && remote.conversionAttemptId !== proof.attemptId)
+      || !((remote.conversionStatus === 'completed' && remote.convertedSaleId === id)
+        || (remote.claimOwned && isSameRemoteReservation(projection, remote)))) return blocked;
+
+    if (remote.conversionStatus === 'completed') {
+      const current = useActiveOrders.getState().activeOrders.get(id);
+      if (current?.ecommerceConversionAttemptId === proof.attemptId
+        && current.ecommerceConvertedSaleId === id
+        && !isParkedEcommerceFinancialReview(current) && !isPendingEcommerceFinancialReviewFence(current)) {
+        await finalizeEcommerceConversionLocally({ orderId: id, saleId: id });
+      }
+      return { success: true, completed: true };
+    }
+
+    let restored = false;
+    useActiveOrders.setState(state => {
+      const existing = state.activeOrders.get(id);
+      if (existing && (isParkedEcommerceFinancialReview(existing)
+        || isPendingEcommerceFinancialReviewFence(existing)
+        || existing.ecommerceCloudAuthorityGeneration || existing.isLockedForCheckout
+        || existing.ecommerceConversionAttemptId !== proof.attemptId)) return state;
+      const activeOrders = new Map(state.activeOrders);
+      activeOrders.set(id, { ...projection, ecommerceRemoteConversionStatus: remote.conversionStatus });
+      restored = true;
+      return { activeOrders, currentOrderId: id, isCurrentOrderLocked: false };
+    });
+    if (!restored) return blocked;
+    return { success: true, draftId: id };
+  } catch {
+    return blocked;
+  }
+}
+
 export async function retryEcommerceConversionConfirmation({ orderId } = {}) {
   let order = useActiveOrders.getState().activeOrders.get(orderId);
   if (!order || order.origin !== 'ecommerce') {
@@ -1580,6 +1656,10 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
 
   if (isParkedEcommerceFinancialReview(order)) {
     return { success: false, protected: true, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+  }
+
+  if (order.ecommerceLocalConfirmationOnly) {
+    return { success: true, recoveredStatus: ECOMMERCE_CONVERSION_STATUS.CONFIRMATION_PENDING, changed: false };
   }
 
   if (order.ecommerceCloudAuthorityGeneration) {
