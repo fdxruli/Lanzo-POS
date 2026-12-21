@@ -906,7 +906,11 @@ const waitForFixtureBoot = async (probePage, label) => {
   assert.equal(await probePage.evaluate(() => globalThis.loyR3POSError), undefined);
 };
 const openAcceptedDiagnosticOrder = async (probePage, customerName) => {
-  await probePage.goto(`${origin}/pedidos-online`);
+  if (new URL(probePage.url()).pathname !== '/pedidos-online') {
+    const trayLink = probePage.getByRole('link', { name: /Pedidos online/i }).first();
+    if (await trayLink.count()) await trayLink.click();
+    else await probePage.goto(`${origin}/pedidos-online`);
+  }
   await probePage.getByRole('button', { name: new RegExp(`Abrir .* de ${customerName}`) }).click();
   await probePage.getByRole('dialog').waitFor({ state: 'visible' });
   const prepare = probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
@@ -936,6 +940,14 @@ const summaryRpcResult = (call) => call ? {
 } : { requested: false, success: null, code: null };
 const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historicalOrderId = null, label }) => {
   await openAcceptedDiagnosticOrder(probePage, label);
+  if (historicalOrderId) {
+    await waitFor(async () => {
+      const state = await probePage.evaluate(([target, historical]) =>
+        globalThis.loyR3POS.readPrepareProbeState(target, historical), [targetOrderId, historicalOrderId]);
+      return state?.historicalStorage?.activeReviewProtected === true
+        && state?.historicalStorage?.durableReviewProtected === true;
+    }, `${label}: protected historical draft remains rehydrated after tray navigation`);
+  }
   const before = await probePage.evaluate(([target, historical]) =>
     globalThis.loyR3POS.readPrepareProbeState(target, historical), [targetOrderId, historicalOrderId]);
   assert.equal(before.cashClosed, true, `${label}: Free Local cash must be closed for the preparation probe`);
