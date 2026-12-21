@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, BadgeCheck, Lock, UserRound } from 'lucide-react';
 import { Money } from '../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../utils/formatCurrencyMXN';
@@ -23,6 +23,7 @@ export default function CashOpeningForm({
   const [responsable, setResponsable] = useState(responsibleName || '');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     setMontoInicial(normalizedSuggestion);
@@ -54,6 +55,7 @@ export default function CashOpeningForm({
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (submittingRef.current) return;
     setError('');
 
     if (readOnly) {
@@ -76,6 +78,7 @@ export default function CashOpeningForm({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const success = await onConfirm({
@@ -85,12 +88,15 @@ export default function CashOpeningForm({
         origen: origin
       });
 
-      if (success === false) {
-        setError('No se pudo abrir la caja. Revisa los datos e intenta de nuevo.');
+      if (success?.staleAttempt || success?.ignored) {
+        setError(success.message || 'El intento de cobro cambió. Verifica el pedido activo.');
+      } else if (success?.cashOpened === true || success?.success === false || success === false) {
+        setError(success?.message || 'No se pudo abrir la caja. Revisa los datos e intenta de nuevo.');
       }
     } catch (submitError) {
       setError(submitError?.message || 'No se pudo abrir la caja.');
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

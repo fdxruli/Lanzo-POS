@@ -1,3 +1,4 @@
+import { ECOMMERCE_INVENTORY_DRAFT_INVALID } from './ecommercePosErrorCodes';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { usePosCatalogStore } from '../../store/usePosCatalogStore';
 import { db as defaultDb, STORES as DEFAULT_STORES } from '../db/dexie';
@@ -238,7 +239,7 @@ const finalizeApparelVariantResolution = ({ baseResult, orderId, now, deps, atte
 export const revalidateEcommerceDraftInventory = async ({ orderId, now = new Date(), deps = {} } = {}) => {
   const products = getProducts(deps);
   let order = reconcileStoredConfiguredItems({ orderId, products, deps });
-  if (!order) return { success: false, changed: false, code: 'ECOMMERCE_INVENTORY_DRAFT_INVALID' };
+  if (!order) return { success: false, changed: false, code: ECOMMERCE_INVENTORY_DRAFT_INVALID };
   const attemptId = beginEcommerceInventoryResolutionAttempt(orderId);
   let expectation = captureEcommerceInventoryOrderExpectation(order);
   const isCurrentAttempt = (expected = expectation) => isEcommerceInventoryResolutionAttemptCurrent({

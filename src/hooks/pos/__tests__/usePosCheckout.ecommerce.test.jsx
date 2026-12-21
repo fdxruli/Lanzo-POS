@@ -535,9 +535,34 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     const { result } = renderCheckoutWithModal(deps);
     await beginQuickCaja(result, deps);
     deps.pos.asegurarCajaAbierta.mockRejectedValueOnce(new Error('No disponible'));
-    await act(async () => expect(await result.current.handleQuickCajaSubmit({})).toBe(false));
+    await act(async () => expect(await result.current.handleQuickCajaSubmit({})).toMatchObject({
+      success: false, cashOpened: true, code: 'CASH_SESSION_UNVERIFIED_AFTER_OPENING'
+    }));
+    expect(result.current.activeModal).toBeNull();
     expect(result.current.checkoutPresentation).toBeNull();
     expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+
+  it('keeps the modal owner available while the operator switches away and back', async () => {
+    const first = makeOrder();
+    const other = makeOrder({ id: 'order-b' });
+    setOrders([first, other]);
+    const deps = makeDeps();
+    const { result, rerender } = renderCheckoutWithModal(deps);
+    const started = await initiateCheckout(result);
+    const owner = result.current.getCheckoutModalOwner();
+    expect(owner).toMatchObject({
+      expectedOrderId: first.id, expectedCheckoutAttemptId: started.checkoutAttemptId
+    });
+
+    switchToOrder(other);
+    rerender();
+    expect(result.current.isCurrentPaymentAttempt(owner)).toBe(false);
+    expect(result.current.getCheckoutModalOwner()).toEqual(owner);
+    switchToOrder(first);
+    rerender();
+    expect(result.current.isCurrentPaymentAttempt(owner)).toBe(true);
+    expect(result.current.getCheckoutModalOwner()).toEqual(owner);
   });
 
   it('does not let a stale payment callback for A alter the presentation of B', async () => {

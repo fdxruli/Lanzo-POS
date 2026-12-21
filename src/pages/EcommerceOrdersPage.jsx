@@ -30,6 +30,7 @@ import {
 import { releaseEcommerceOrderPosDraft } from '../services/ecommerce/ecommerceOrderService';
 import {
   inspectEcommercePosOrderFinancialState,
+  restoreLocalEcommerceConfirmation,
   reconcileEcommercePosFinancialSaleRemote
 } from '../services/ecommerce/ecommercePosConversionService';
 import { isEcommerceFulfillmentPaymentRequired } from '../services/ecommerce/ecommerceOrderFulfillmentService';
@@ -142,6 +143,14 @@ const isFinanciallyBlocked = (order = {}) => {
     || FINANCIAL_ACTION_BLOCK_STATES.has(financial.financialState)
     || ['blocked', 'conflict', 'processing'].includes(financial.operationState);
 };
+
+const canReleaseOtherPreparation = (order) => Boolean(
+  order?.status === 'accepted'
+  && ['claimed', 'prepared'].includes(order.posDraft?.status)
+  && order.posDraft?.isClaimedByCurrentActor !== true
+  && (order.posConversion?.status || 'idle') === 'idle'
+  && !isFinanciallyBlocked(order)
+);
 
 const getFinancialStatusLabel = (financial = {}) => {
   switch (financial.financialState) {
@@ -615,6 +624,7 @@ export function OrderDetail({
   onRevalidateStock,
   onReject,
   onPrepare,
+  onRestoreLocalConfirmation,
   onProtectExpiredReview,
   onRestoreReview,
   onReconcileFinancialSale,
@@ -965,6 +975,13 @@ export function OrderDetail({
                   </button>
                 )}
 
+              {canPrepareInPos && !order.cloudPreparationRequired && ['reserved', 'completed'].includes(posConversion?.status) && (
+                <button type="button" className="ui-button ui-button--secondary"
+                  onClick={onRestoreLocalConfirmation} disabled={Boolean(posActionLoading) || loading}>
+                  Recuperar confirmación local
+                </button>
+              )}
+
               {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && ['none', 'released'].includes(posDraftStatus) && (
                 <button
                   type="button"
@@ -1027,22 +1044,17 @@ export function OrderDetail({
                 </button>
               )}
 
-              {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && isPreparedByAnotherActor && (
-                <>
-                  <button type="button" className="ui-button ui-button--secondary" disabled>
-                    Preparado en otro dispositivo
-                  </button>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      className="ui-button ui-button--danger"
-                      onClick={() => onRelease({ administrative: true })}
-                      disabled={Boolean(posActionLoading) || loading}
-                    >
-                      {posActionLoading === 'release' ? 'Liberando…' : 'Liberar administrativamente'}
-                    </button>
-                  )}
-                </>
+              {order.status === 'accepted' && !financiallyBlocked && canPrepareInPos && isPreparedByAnotherActor && (
+                <button type="button" className="ui-button ui-button--secondary" disabled>
+                  Preparado en otro dispositivo
+                </button>
+              )}
+
+              {isAdmin && canPrepareInPos && canReleaseOtherPreparation(order) && (
+                <button type="button" className="ui-button ui-button--danger"
+                  onClick={() => onRelease({ administrative: true })} disabled={Boolean(posActionLoading) || loading}>
+                  {posActionLoading === 'release' ? 'Liberando…' : 'Liberar administrativamente'}
+                </button>
               )}
 
               {hasUnknownPosDraftState && (
@@ -1287,6 +1299,22 @@ export default function EcommerceOrdersPage() {
     if (result?.success !== false) setDialogMode(null);
   };
 
+  const handleRestoreLocalConfirmation = async () => {
+    const orderId = selectedOrder?.id;
+    if (!orderId || posAction || selectedLoading) return;
+    const isCurrent = () => useAppStore.getState().selectedEcommerceOrder?.id === orderId;
+    setPosAction({ type: 'restore_local_confirmation', orderId });
+    try {
+      const result = await restoreLocalEcommerceConfirmation({ ecommerceOrderId: orderId, isCurrent });
+      if (!isCurrent()) return;
+      if (!result.success) showMessageModal(result.message, null, { type: 'warning' });
+      else if (result.completed) await openOrder?.(orderId, { force: true, markSeen: false });
+      else navigate('/');
+    } finally {
+      setPosAction(current => current?.orderId === orderId ? null : current);
+    }
+  };
+
   const handlePrepareInPos = async () => {
     const visibleOrder = selectedOrder;
     if (!visibleOrder?.id || selectedLoading || actionLoading || posAction || isFinanciallyBlocked(visibleOrder)) return;
@@ -1466,7 +1494,7 @@ export default function EcommerceOrdersPage() {
     const visibleOrder = selectedOrder;
     if (!visibleOrder?.id || selectedLoading || actionLoading || posAction || isFinanciallyBlocked(visibleOrder)) return;
 
-    if (visibleOrder.cloudPreparationRequired === true) {
+    if (administrative ? !isAdmin || !canReleaseOtherPreparation(visibleOrder) : visibleOrder.cloudPreparationRequired === true) {
       showMessageModal('La preparación Cloud debe conservarse para revisión.', null, { type: 'warning' });
       return;
     }
@@ -1647,6 +1675,7 @@ export default function EcommerceOrdersPage() {
           if (!selectedLoading && !actionLoading) setDialogMode('reject');
         }}
         onPrepare={handlePrepareInPos}
+        onRestoreLocalConfirmation={handleRestoreLocalConfirmation}
         onProtectExpiredReview={handleProtectExpiredHistoricalReview}
         onRestoreReview={handleRestoreReview}
         onReconcileFinancialSale={handleReconcileFinancialSale}

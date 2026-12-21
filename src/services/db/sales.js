@@ -1,3 +1,4 @@
+import { ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED } from '../ecommerce/ecommercePosErrorCodes';
 import { isCustomerVisible } from '../customers/customerMapper';
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
 import { isPharmacyCloudAuthorityRequired, POS_SYNC_STORES } from '../sync/syncConstants';
@@ -445,8 +446,10 @@ const persistSaleAndLog = async ({ sale, tables, logType = 'SALE', extraLogField
     };
 
     const transactionId = generateID('txn');
-    if (sale.cloudShadowMessageContractVersion === 2) {
+    if (sale.ecommerceLocalConfirmation || sale.cloudShadowMessageContractVersion === 2) {
         saleToSave.localReceiptId = transactionId;
+    }
+    if (sale.cloudShadowMessageContractVersion === 2) {
         await db.table(POS_SYNC_STORES.OUTBOX).add(
             buildShadowSaleRecord(saleToSave, tables.shadowLicenseKey, transactionId)
         );
@@ -949,7 +952,7 @@ export const salesRepository = {
                         || existing?.ecommerceFinancialReviewPersistencePending === true
                         || existing?.ecommerceFinancialReview?.state === 'review_protected'
                         || existing?.ecommerceFinancialReviewGeneration
-                        ? 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' : 'CHECKOUT_FINANCIAL_PENDING');
+                        ? ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED : 'CHECKOUT_FINANCIAL_PENDING');
                 }
                 if (sale.localCommitBinding && existing?.checkoutActorKey &&
                     existing.checkoutActorKey !== sale.localCommitBinding.actorKey) {
@@ -957,6 +960,19 @@ export const salesRepository = {
                 }
                 if (sale.localCheckoutAttemptId && existing?.checkoutAttemptId !== sale.localCheckoutAttemptId) {
                     throw new Error('LOCAL_CHECKOUT_ATTEMPT_MISMATCH');
+                }
+                if (sale.salesChannel === 'ecommerce' && existing?.origin === 'ecommerce'
+                    && existing.ecommerceSaleExecutionMode === 'local' && existing.ecommercePaymentConfirmedAt
+                    && existing.ecommerceOrderId === sale.ecommerceOrderId
+                    && existing.ecommerceConversionActorIdentity === sale.localCommitBinding?.actorKey
+                    && existing.checkoutAttemptId === sale.localCheckoutAttemptId) {
+                    sale.ecommerceLocalConfirmation = {
+                        attemptId: existing.ecommerceConversionAttemptId,
+                        claimToken: existing.ecommerceClaimToken,
+                        licenseIdentity: existing.ecommerceLicenseIdentity,
+                        snapshot: existing.ecommerceCheckoutSnapshot,
+                        paymentConfirmedAt: existing.ecommercePaymentConfirmedAt
+                    };
                 }
                 const result = await processSaleWithinTransaction({ sale, deductions, tables, pharmacyCloudAuthority });
                 // Still inside Dexie's transaction: a failed check rolls back

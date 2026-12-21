@@ -26,7 +26,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../hooks/pos/useActiveOrders', () => ({
   useActiveOrders: {
-    getState: () => mocks.state
+    getState: () => mocks.state,
+    setState: update => Object.assign(mocks.state, update(mocks.state))
   }
 }));
 
@@ -62,7 +63,7 @@ vi.mock('../../db/dexie', () => ({
       filter: () => ({ first: (...args) => mocks.firstSale(...args) })
     })
   },
-  STORES: { SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' }
+  STORES: { SALES: 'sales', TRANSACTION_LOG: 'transaction_log', FINANCIAL_INTENTS: 'financial_intents' }
 }));
 
 vi.mock('../../salesCloud/salesCloudCashierService', () => ({
@@ -131,7 +132,8 @@ import {
   getEcommercePosConversionRemoteState,
   persistEcommerceCheckoutMetadata,
   protectEcommercePosFinancialReview,
-  recoverEcommercePosConversion
+  recoverEcommercePosConversion,
+  restoreLocalEcommerceConfirmation
 } from '../ecommercePosConversionService';
 
 const createOrder = (overrides = {}) => ({
@@ -1369,5 +1371,55 @@ describe('durable ecommerce checkout ownership', () => {
       success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED'
     });
     expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+});
+
+describe('restoreLocalEcommerceConfirmation', () => {
+  const id = 'ecom-order-1';
+  beforeEach(() => {
+    mocks.state.activeOrders.clear();
+    mocks.getSale.mockImplementation(async key => key === id ? {
+      id, status: 'closed', salesChannel: 'ecommerce', ecommerceOrderId: 'order-1',
+      postEffectsCompleted: true, localReceiptId: 'receipt-a',
+      checkoutAttemptId: 'local-attempt', localCheckoutAttemptId: 'local-attempt',
+      localCommitBinding: mocks.actorHandle,
+      metadata: { ecommerceConversionKey: 'ecommerce:order-1' },
+      ecommerceLocalConfirmation: {
+        attemptId: 'attempt-1', claimToken: 'claim-token', licenseIdentity: 'license-a',
+        paymentConfirmedAt: '2026-12-20T19:00:00Z',
+        snapshot: { ecommerceOrderId: 'order-1', ecommerceConversionKey: 'ecommerce:order-1' }
+      }
+    } : { status: 'COMPLETED', type: 'SALE', saleId: id });
+  });
+
+  it('restores only the original sale for confirmation', async () => {
+    expect(await restoreLocalEcommerceConfirmation({ ecommerceOrderId: 'order-1' }))
+      .toEqual({ success: true, draftId: id });
+    expect(mocks.state.activeOrders.get(id)).toMatchObject({
+      ecommerceCheckoutGateStatus: 'blocked', ecommerceConversionStatus: 'confirmation_pending',
+      ecommerceConvertedSaleId: id, isLockedForCheckout: false
+    });
+  });
+
+  it('rejects a different reservation attempt', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: remoteState({ conversionAttemptId: 'other-attempt' }), error: null });
+    expect(await restoreLocalEcommerceConfirmation({ ecommerceOrderId: 'order-1' })).toMatchObject({ success: false });
+    expect(mocks.state.activeOrders.size).toBe(0);
+  });
+
+  it('rejects uncommitted or missing durable receipt evidence', async () => {
+    mocks.getSale.mockResolvedValueOnce({ id, status: 'closed' });
+    expect(await restoreLocalEcommerceConfirmation({ ecommerceOrderId: 'order-1' })).toMatchObject({ success: false });
+    expect(mocks.state.activeOrders.size).toBe(0);
+  });
+
+  it('observes an already linked sale after response loss without sending another completion', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: remoteState({
+      conversionStatus: 'completed', conversionAttemptId: null, convertedSaleId: id
+    }), error: null });
+    expect(await restoreLocalEcommerceConfirmation({ ecommerceOrderId: 'order-1' }))
+      .toEqual({ success: true, completed: true });
+    expect(mocks.state.activeOrders.size).toBe(0);
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).not.toContain('ecommerce_complete_pos_conversion');
   });
 });

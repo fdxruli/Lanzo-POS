@@ -320,8 +320,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                                 <EcommercePosConversionPanel
                                     order={currentOrder}
                                     onCheckout={actions.handleInitiateCheckout}
-                                    isPaymentModalOpen={ui.activeModal === 'payment'}
-                                    paymentModalOwner={paymentModalOwner}
+                                    checkoutModalOwner={data.checkoutModalOwner}
                                 />
                             </Suspense>
                         )}
@@ -342,8 +341,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
             <MobilePosCart
                 checkoutPresentation={data.checkoutPresentation}
                 isOpen={ui.isMobileCartOpen}
-                isPaymentModalOpen={ui.activeModal === 'payment'}
-                paymentModalOwner={paymentModalOwner}
+                checkoutModalOwner={data.checkoutModalOwner}
                 onClose={ui.closeMobileCart}
                 onOpenPayment={actions.handleInitiateCheckout}
                 onOpenSplit={isEcommerceDraft ? blockUnsupportedEcommerceAction : actions.handleOpenSplitBill}
@@ -387,6 +385,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                     isCloudCashReadOnly: data.isCloudCashReadOnly,
                     activeOrderId: data.activeOrderId,
                     paymentModalOwner,
+                    checkoutModalOwner: data.checkoutModalOwner,
                     tableName: currentOrder?.tableData || '',
                     features
                 }}

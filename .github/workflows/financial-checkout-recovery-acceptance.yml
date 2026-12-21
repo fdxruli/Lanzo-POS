@@ -312,6 +312,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" pos_ecom_free_cash_browser
+          "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql
           node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           node --input-type=module -e 'import { readFileSync } from "node:fs"; const e=JSON.parse(readFileSync(process.env.LOY_R4_INTEGRATION_EVIDENCE+"/cloud-authority-browser.json","utf8")); if(e.status!=="PASS"||e.candidate!==process.env.CANDIDATE) process.exit(1)'
       - name: Checkout the pre-PR-639 BASE for the retained bootstrap reproduction
@@ -495,6 +497,22 @@ jobs:
           set -euo pipefail
           docker exec "$POSTGRES_SERVICE" createdb -U postgres loy_residual_reservation
           python3 scripts/supabase/loy-residual-reservation-pg.py --race docker exec -i "$POSTGRES_SERVICE" psql -U postgres -d loy_residual_reservation | tee "$RUNNER_TEMP/checkout-postgres/reservation-catalog-sync.log"
+      - name: Exercise Free Local ecommerce checkout with closed cash
+        if: ${{ !cancelled() }}
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pos_ecom_free_cash_browser
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/checkout-postgres/free-local-cash-browser
+          ECOM_FREE_LOCAL_CASH_ONLY: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

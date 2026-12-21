@@ -1,3 +1,7 @@
+import {
+  ECOMMERCE_INVENTORY_DRAFT_INVALID,
+  ECOMMERCE_POS_DRAFT_PERMISSION_DENIED
+} from './ecommercePosErrorCodes';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { usePosCatalogStore } from '../../store/usePosCatalogStore';
 import { db as defaultDb, STORES as DEFAULT_STORES } from '../db/dexie';
@@ -751,10 +755,10 @@ export const applyEcommerceInventoryResolution = ({
     return staleResult();
   }
   if (!order || order.origin !== 'ecommerce' || order.ecommerceDraftStatus !== 'prepared') {
-    return { success: false, changed: false, code: 'ECOMMERCE_INVENTORY_DRAFT_INVALID' };
+    return { success: false, changed: false, code: ECOMMERCE_INVENTORY_DRAFT_INVALID };
   }
   if (!order.ecommerceLicenseIdentity || order.ecommerceLicenseIdentity !== getContextIdentity(deps)) {
-    return { success: false, changed: false, code: 'ECOMMERCE_POS_DRAFT_PERMISSION_DENIED' };
+    return { success: false, changed: false, code: ECOMMERCE_POS_DRAFT_PERMISSION_DENIED };
   }
 
   const nextOrder = { ...order, ...resolution };
@@ -855,14 +859,14 @@ export const revalidateEcommerceDraftInventory = async ({
   const order = activeOrders.activeOrders?.get(orderId);
   if (!order) return providedAttemptId
     ? staleResult()
-    : { success: false, changed: false, code: 'ECOMMERCE_INVENTORY_DRAFT_INVALID' };
+    : { success: false, changed: false, code: ECOMMERCE_INVENTORY_DRAFT_INVALID };
   if (
     order.origin !== 'ecommerce'
     || order.ecommerceDraftStatus !== 'prepared'
     || !order.ecommerceLicenseIdentity
     || order.ecommerceLicenseIdentity !== getContextIdentity(deps)
   ) {
-    return { success: false, changed: false, code: 'ECOMMERCE_POS_DRAFT_PERMISSION_DENIED' };
+    return { success: false, changed: false, code: ECOMMERCE_POS_DRAFT_PERMISSION_DENIED };
   }
 
   const expectation = captureEcommerceInventoryOrderExpectation(order);
@@ -915,7 +919,7 @@ export const getEcommerceDraftBatchOptions = async ({ orderId, lineId, now = new
   const activeOrders = getActiveOrdersState(deps);
   const order = activeOrders.activeOrders?.get(orderId);
   if (!order) {
-    return { success: false, changed: false, code: 'ECOMMERCE_INVENTORY_DRAFT_INVALID', options: [] };
+    return { success: false, changed: false, code: ECOMMERCE_INVENTORY_DRAFT_INVALID, options: [] };
   }
   if (
     order.origin !== 'ecommerce'
@@ -923,7 +927,7 @@ export const getEcommerceDraftBatchOptions = async ({ orderId, lineId, now = new
     || !order.ecommerceLicenseIdentity
     || order.ecommerceLicenseIdentity !== getContextIdentity(deps)
   ) {
-    return { success: false, changed: false, code: 'ECOMMERCE_POS_DRAFT_PERMISSION_DENIED', options: [] };
+    return { success: false, changed: false, code: ECOMMERCE_POS_DRAFT_PERMISSION_DENIED, options: [] };
   }
 
   const itemIndex = order.items?.findIndex((entry, index) => String(getLineId(entry, index)) === String(lineId)) ?? -1;
@@ -1024,7 +1028,7 @@ export const selectEcommerceDraftBatch = async ({
     || !order.ecommerceLicenseIdentity
     || order.ecommerceLicenseIdentity !== getContextIdentity(deps)
   ) {
-    return { success: false, changed: false, code: 'ECOMMERCE_POS_DRAFT_PERMISSION_DENIED' };
+    return { success: false, changed: false, code: ECOMMERCE_POS_DRAFT_PERMISSION_DENIED };
   }
 
   const expectation = captureEcommerceInventoryOrderExpectation(order);

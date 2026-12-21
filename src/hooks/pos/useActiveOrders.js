@@ -1,3 +1,7 @@
+import {
+  ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
+  ECOMMERCE_POS_DRAFT_PREPARE_FAILED
+} from '../../services/ecommerce/ecommercePosErrorCodes';
 import { create } from 'zustand';
 import { setAdminUpdateCartStateReader } from '../../pwa/adminUpdateSafety';
 import { createJSONStorage, persist } from 'zustand/middleware';
@@ -165,7 +169,7 @@ const cleanupPersistedOrder = async (orderId, actorHandle, noteLine, cloudConfir
     if (!existing || existing.status !== SALE_STATUS.OPEN || existing.splitReservationReconciledAt) return;
     if (existing.ecommerceCloudAuthorityGeneration || existing.ecommerceFinancialReviewFence
       || existing.ecommerceFinancialReviewPersistencePending === true
-      || isParkedEcommerceFinancialReview(existing)) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+      || isParkedEcommerceFinancialReview(existing)) throw new Error(ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED);
     if (!cloudConfirmed || isRestaurantCloudTableShadow(existing)) assertRestaurantCloudTableEditable(existing, 'cancel');
     const refundActorHandle = actorHandle || captureRefundsActorHandle();
     const assertActorCurrent = () => refundActorHandle.assertCurrent('refunds');
@@ -708,16 +712,16 @@ export const useActiveOrders = create(
         : '';
 
       if (!draftId.startsWith('ecom-') || !licenseIdentity || !Array.isArray(draft?.items)) {
-        return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED' };
+        return { success: false, code: ECOMMERCE_POS_DRAFT_PREPARE_FAILED };
       }
 
       const existing = state.activeOrders.get(draftId);
       if (existing) {
         if (existing.origin !== 'ecommerce' || existing.ecommerceLicenseIdentity !== licenseIdentity) {
-          return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED' };
+          return { success: false, code: ECOMMERCE_POS_DRAFT_PREPARE_FAILED };
         }
         if (isCommerciallyParkedCheckout(existing)) {
-          return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED', message: 'Este pedido permanece protegido para revisión.' };
+          return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED, message: 'Este pedido permanece protegido para revisión.' };
         }
         set({ currentOrderId: draftId, isCurrentOrderLocked: Boolean(existing.isLockedForCheckout) });
         return { success: true, created: false, order: existing };
@@ -725,7 +729,7 @@ export const useActiveOrders = create(
 
       const commercialLimit = useAppStore.getState().enableMultipleOrders === true ? 10 : 1;
       if (countCommercialOrders(state.activeOrders) >= commercialLimit) {
-        return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED', message: commercialLimit === 1
+        return { success: false, code: ECOMMERCE_POS_DRAFT_PREPARE_FAILED, message: commercialLimit === 1
           ? 'Termina la orden activa antes de preparar un pedido ecommerce.'
           : 'Cierra una orden activa antes de preparar este pedido.' };
       }
@@ -794,13 +798,13 @@ export const useActiveOrders = create(
     releaseEcommerceDraft: async (orderId, reason = 'abandoned') => {
       const order = get().activeOrders.get(orderId);
       if (!order || order.origin !== 'ecommerce') {
-        return { success: false, code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED' };
+        return { success: false, code: ECOMMERCE_POS_DRAFT_PREPARE_FAILED };
       }
       if (order.ecommerceCloudAuthorityGeneration) {
-        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       }
       if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) {
-        return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
       }
 
       const result = await releaseEcommerceOrderPosDraft({
@@ -900,7 +904,7 @@ export const useActiveOrders = create(
         const order = state.activeOrders.get(orderId);
         if (order?.ecommerceCloudAuthorityGeneration || isParkedEcommerceFinancialReview(order)
           || isPendingEcommerceFinancialReviewFence(order)) {
-          return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+          return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
         }
         const nextOrders = new Map(state.activeOrders);
         nextOrders.delete(orderId);
@@ -1348,8 +1352,8 @@ export const useActiveOrders = create(
 
       const order = state.activeOrders.get(orderId);
       assertRestaurantCloudTableEditable(order, 'cancel');
-      if (order?.ecommerceCloudAuthorityGeneration) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
-      if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+      if (order?.ecommerceCloudAuthorityGeneration) throw new Error(ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED);
+      if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) throw new Error(ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED);
       if (order?.isLockedForCheckout) {
         throw new Error("No se puede cancelar una orden en proceso de pago.");
       }
@@ -1398,8 +1402,8 @@ export const useActiveOrders = create(
       if (!order) throw new Error("La orden no existe en sesion.");
 
       assertRestaurantCloudTableEditable(order, 'cancel');
-      if (order.ecommerceCloudAuthorityGeneration) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
-      if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+      if (order.ecommerceCloudAuthorityGeneration) throw new Error(ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED);
+      if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) throw new Error(ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED);
       if (order.isLockedForCheckout) {
         throw new Error("No se puede cancelar una orden en proceso de pago.");
       }
@@ -1459,7 +1463,7 @@ export const useActiveOrders = create(
         if (isParkedEcommerceFinancialReview(existing) || isPendingEcommerceFinancialReviewFence(existing)
           || isParkedEcommerceFinancialReview(get().activeOrders.get(orderId))
           || isPendingEcommerceFinancialReviewFence(get().activeOrders.get(orderId))) {
-          return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+          return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
         }
 
         assertRestaurantCloudTableEditable(existing, 'cancel');
@@ -1492,8 +1496,8 @@ export const useActiveOrders = create(
         if (order.actorKey && order.actorKey !== actorHandle?.actorKey) {
           return { success: false, message: 'Esta venta pertenece a otro operador.' };
         }
-        if (order.ecommerceCloudAuthorityGeneration) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
-        if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+        if (order.ecommerceCloudAuthorityGeneration) return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
+        if (isParkedEcommerceFinancialReview(order) || isPendingEcommerceFinancialReviewFence(order)) return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
         if (order.isLockedForCheckout) {
           return { success: false, message: 'La venta está bloqueada para cobro.' };
         }
@@ -1539,7 +1543,7 @@ export const useActiveOrders = create(
             }
             return true;
           });
-          if (!cleanup) return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+          if (!cleanup) return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
         } else {
           // The same Dexie stock reservation transaction for active and inactive
           // tabs. Persisted OPEN is a formal reservation, not a provisional claim.
@@ -1580,7 +1584,7 @@ export const useActiveOrders = create(
           || order.ecommerceFinancialReviewFence || existingSale?.ecommerceFinancialReviewFence
           || order.ecommerceFinancialReviewPersistencePending === true
           || existingSale?.ecommerceFinancialReviewPersistencePending === true) {
-          throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+          throw new Error(ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED);
         }
         assertRestaurantCloudTableEditable(order, 'checkout');
         assertRestaurantCloudTableEditable(existingSale, 'checkout');
@@ -1608,7 +1612,7 @@ export const useActiveOrders = create(
             || durable?.ecommerceFinancialReviewGeneration
             || durable?.checkoutEcommerceReview
             || isParkedEcommerceFinancialReview(durable) || hasCheckoutProtection(durable)) {
-            throw new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+            throw new Error(ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED);
           }
           await sales.put(closedRecord);
         });

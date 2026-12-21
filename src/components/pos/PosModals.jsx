@@ -44,6 +44,7 @@ export default function PosModals({
         activeOrderId,
         tableName,
         paymentModalOwner,
+        checkoutModalOwner,
         features
     } = data;
 
@@ -55,7 +56,7 @@ export default function PosModals({
         }
 
         if (activeModal === 'quickCaja') {
-            handleQuickCajaClose();
+            handleQuickCajaClose(checkoutModalOwner || {});
             return;
         }
 
@@ -65,7 +66,7 @@ export default function PosModals({
         }
 
         onClose(activeModal);
-    }, [activeModal, handlePaymentModalClose, handleQuickCajaClose, onClose, paymentModalOwner]);
+    }, [activeModal, handlePaymentModalClose, handleQuickCajaClose, onClose, paymentModalOwner, checkoutModalOwner]);
 
     const dismissActiveModal = useDismissibleHistoryLayer({
         isOpen: Boolean(activeModal),
@@ -118,9 +119,10 @@ export default function PosModals({
             />
 
             <QuickCajaModal
+                key={checkoutModalOwner ? `quick-caja:${checkoutModalOwner.expectedOrderId}:${checkoutModalOwner.expectedCheckoutAttemptId}` : 'cash-opening'}
                 show={activeModal === 'quickCaja'}
                 onClose={dismissActiveModal}
-                onConfirm={handleQuickCajaSubmit}
+                onConfirm={(opening) => handleQuickCajaSubmit(opening, checkoutModalOwner)}
                 suggestedAmount={aperturaPendiente?.montoSugerido || '0'}
                 responsibleName={quickCajaResponsibleName}
                 lockResponsible={lockQuickCajaResponsible}

@@ -1,3 +1,4 @@
+import { ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED } from '../services/ecommerce/ecommercePosErrorCodes';
 import { calculateCompositePrice, validateWholesaleCondition } from '../services/pricingLogic';
 import { showMessageModal, generateID } from '../services/utils';
 import { db, STORES } from '../services/db/dexie';
@@ -849,7 +850,7 @@ export const createOrderActions = (set, get) => ({
         const activeOrderId = orderId;
         const currentOrder = orderSnapshot || (orderId ? state.activeOrders.get(orderId) || null : null);
         if (hasEcommerceFinancialReviewWriteBlock(currentOrder)) {
-          return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' };
+          return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED };
         }
         if (isRestaurantCloudTableShadow(currentOrder) || isRestaurantCloudTableShadow(state.activeOrders.get(orderId))) {
           return restaurantCloudTableBlockedResult();
@@ -878,8 +879,8 @@ export const createOrderActions = (set, get) => ({
                 durableOrder = await salesTable.get(activeOrderId);
                 assertRestaurantCloudTableEditable(durableOrder);
                 if (hasEcommerceFinancialReviewWriteBlock(durableOrder)) {
-                  const error = new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
-                  error.code = 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED';
+                  const error = new Error(ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED);
+                  error.code = ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED;
                   throw error;
                 }
                 if (durableOrder?.isLockedForCheckout) throw new Error('ORDER_CHECKOUT_LOCKED');
@@ -905,8 +906,8 @@ export const createOrderActions = (set, get) => ({
               if (isSavedOrder && activeOrderId) {
                 existingSale = await salesTable.get(activeOrderId);
                 if (hasEcommerceFinancialReviewWriteBlock(existingSale)) {
-                  const error = new Error('ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
-                  error.code = 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED';
+                  const error = new Error(ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED);
+                  error.code = ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED;
                   throw error;
                 }
                 if (!existingSale) throw new Error('La orden activa ya no existe.');

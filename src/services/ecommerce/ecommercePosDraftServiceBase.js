@@ -1,3 +1,9 @@
+import {
+  ECOMMERCE_ORDERS_STALE_RESPONSE,
+  ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED,
+  ECOMMERCE_POS_DRAFT_PERMISSION_DENIED,
+  ECOMMERCE_POS_DRAFT_PREPARE_FAILED
+} from './ecommercePosErrorCodes';
 import { useActiveOrders } from '../../hooks/pos/useActiveOrders';
 import { useAppStore } from '../../store/useAppStore';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
@@ -16,7 +22,7 @@ import {
   prepareEcommerceCloudAuthority
 } from './ecommerceOrderService';
 
-const PREPARE_FAILED = 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED';
+const PREPARE_FAILED = ECOMMERCE_POS_DRAFT_PREPARE_FAILED;
 const PRODUCT_MISSING = 'ECOMMERCE_POS_DRAFT_PRODUCT_MISSING';
 const CATALOG_NOT_READY = 'ECOMMERCE_POS_DRAFT_CATALOG_NOT_READY';
 const CATALOG_READ_FAILED = 'ECOMMERCE_POS_DRAFT_CATALOG_READ_FAILED';
@@ -225,7 +231,7 @@ const staleResult = () => ({
   success: false,
   stale: true,
   refreshRequired: true,
-  code: 'ECOMMERCE_ORDERS_STALE_RESPONSE',
+  code: ECOMMERCE_ORDERS_STALE_RESPONSE,
   message: 'La sesión cambió antes de completar la preparación.'
 });
 
@@ -306,7 +312,7 @@ export async function retryReleaseEcommerceDraft({ orderId, draftId } = {}) {
   const state = useAppStore.getState();
   const licenseIdentity = getEcommercePosContextIdentity(state);
   if (!licenseIdentity) {
-    return { success: false, code: 'ECOMMERCE_POS_DRAFT_PERMISSION_DENIED' };
+    return { success: false, code: ECOMMERCE_POS_DRAFT_PERMISSION_DENIED };
   }
 
   const resolvedDraftId = draftId || getEcommercePosDraftId(orderId);
@@ -353,7 +359,7 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
   const startState = useAppStore.getState();
   const licenseIdentity = getEcommercePosContextIdentity(startState);
   if (!licenseIdentity) {
-    return { success: false, code: 'ECOMMERCE_POS_DRAFT_PERMISSION_DENIED' };
+    return { success: false, code: ECOMMERCE_POS_DRAFT_PERMISSION_DENIED };
   }
 
   const isContextCurrent = () => getEcommercePosContextIdentity(useAppStore.getState()) === licenseIdentity;
@@ -369,7 +375,7 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
   const existing = activeOrders.activeOrders.get(draftId);
 
   if (isCommerciallyParkedCheckout(existing)) {
-    return { success: false, code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED', message: 'Este pedido permanece protegido para revisión.' };
+    return { success: false, code: ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED, message: 'Este pedido permanece protegido para revisión.' };
   }
 
   const commercialLimit = startState.enableMultipleOrders === true ? 10 : 1;

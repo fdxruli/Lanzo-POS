@@ -1,4 +1,8 @@
 import {
+  ECOMMERCE_ORDERS_STALE_RESPONSE,
+  ECOMMERCE_ORDER_NOT_FOUND
+} from '../../services/ecommerce/ecommercePosErrorCodes';
+import {
   acceptEcommerceOrder as acceptOrderRequest,
   getEcommerceOrder,
   getEcommerceOrderErrorMessage,
@@ -78,7 +82,7 @@ const isDetailIntentCurrent = (context, intentAtStart, orderId, state = {}) => (
 
 const staleResponse = () => ({
   success: false,
-  code: 'ECOMMERCE_ORDERS_STALE_RESPONSE',
+  code: ECOMMERCE_ORDERS_STALE_RESPONSE,
   message: 'La sesión o la selección cambió antes de completar la solicitud.',
   stale: true
 });
@@ -166,7 +170,7 @@ const runOrderAction = async ({
   requestArgs = {},
   requireVisibleSelection = false
 }) => {
-  if (!orderId) return { success: false, code: 'ECOMMERCE_ORDER_NOT_FOUND' };
+  if (!orderId) return { success: false, code: ECOMMERCE_ORDER_NOT_FOUND };
 
   const state = get();
   if (!canUseInbox(state)) {
@@ -488,7 +492,7 @@ export const createEcommerceOrderSlice = (set, get) => ({
     markSeen = true,
     background = false
   } = {}) => {
-    if (!orderId) return { success: false, code: 'ECOMMERCE_ORDER_NOT_FOUND' };
+    if (!orderId) return { success: false, code: ECOMMERCE_ORDER_NOT_FOUND };
 
     const state = get();
     if (!canUseInbox(state)) {
