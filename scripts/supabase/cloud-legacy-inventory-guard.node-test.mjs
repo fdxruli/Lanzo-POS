@@ -51,9 +51,25 @@ test('P1: crédito sin inventario evita un commit sin stock obligatorio', () => 
   assert.match(section, /private\.r2b_finalize_inventory_costs_v1/);
 });
 
-test('P1: migración revierte por drift y no cambia ACL públicas', () => {
+test('P1: migración revierte por drift, conserva ACL y solo libera reservas fallidas', () => {
   assert.match(sql, /CLOUD_LEGACY_GUARD_DEPENDENCY_DRIFT/);
   assert.match(sql, /revoke all on function private\.assert_legacy_cloud_sale_no_inventory_required_v1/);
   assert.doesNotMatch(sql, /grant execute on function public\./i);
-  assert.doesNotMatch(sql, /alter table|drop function|truncate|delete from public\.pos_/i);
+  assert.doesNotMatch(sql, /\balter\s+table\b|\bdrop\s+function\b|\btruncate\b/i);
+  assert.doesNotMatch(sql, /delete\s+from\s+public\.pos_(?!idempotency_keys\b)/i);
+
+  const functionStart = sql.indexOf('CREATE OR REPLACE FUNCTION public.pos_create_cloud_sale_cashier_inventory_legacy_r2b');
+  const functionEnd = sql.indexOf('$function$;', functionStart);
+  assert.ok(functionStart >= 0 && functionEnd > functionStart, 'expected the 6C inventory commit function');
+  const inventoryCommit = sql.slice(functionStart, functionEnd);
+  const reservationDeletes = [...inventoryCommit.matchAll(/delete\s+from\s+public\.pos_idempotency_keys\b[\s\S]*?;/gi)]
+    .map(([statement]) => statement);
+  assert.equal(reservationDeletes.length, 2, 'only the two failed 6C attempts may release their pending reservation');
+  assert.ok(reservationDeletes.every((statement) =>
+    /where\s+license_id\s*=\s*v_license_id\s+and\s+idempotency_key\s*=\s*v_idempotency_key\s*;/i.test(statement)),
+  'reservation cleanup must remain scoped to the current tenant and idempotency key');
+  assert.match(inventoryCommit,
+    /if coalesce\(\(v_preflight->>'ok'\)::boolean, false\) is not true then\s*delete\s+from\s+public\.pos_idempotency_keys\s+where\s+license_id\s*=\s*v_license_id\s+and\s+idempotency_key\s*=\s*v_idempotency_key\s*;\s*return v_preflight;/i);
+  assert.match(inventoryCommit,
+    /if coalesce\(\(v_core_response->>'success'\)::boolean, false\) is not true then\s*delete\s+from\s+public\.pos_idempotency_keys\s+where\s+license_id\s*=\s*v_license_id\s+and\s+idempotency_key\s*=\s*v_idempotency_key\s*;\s*return v_core_response;/i);
 });
