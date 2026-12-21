@@ -187,6 +187,8 @@ const rpcSql = (name, args) => {
       return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
     case 'ecommerce_admin_get_order':
       return `select public.${name}(${auth[0]},${auth[1]},${auth[2]},${uuid(args.p_order_id)},${auth[3]})::text`;
+    case 'ecommerce_admin_update_order_fulfillment':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_transition)},${Number(args.p_expected_version)},${sqlQuote(args.p_idempotency_key)},${sqlQuote(args.p_public_message)})::text`;
     case 'ecommerce_prepare_pos_cloud_authority_v1':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
     case 'ecommerce_get_pos_cloud_authority_v1':
@@ -718,7 +720,7 @@ const orderIdFor = (suffix) => `ef000000-0000-4000-8000-00000000012${suffix}`;
 const orderCustomerFor = (suffix) => ({
   '0': 'historical review', '1': 'cancel', '2': 'escape', '3': 'reload', '4': 'sale', '5': 'pending', '6': 'finalize'
 })[suffix.slice(-1)];
-const clickPrepare = async (page, suffix, { allowProtectedReview = false } = {}) => {
+const clickPrepare = async (page, suffix, { allowProtectedReview = false, collectionStage = null } = {}) => {
   const targetOrderId = orderIdFor(suffix.slice(-1));
   if (new URL(page.url()).pathname !== '/pedidos-online') {
     await page.goto(`${origin}/pedidos-online`);
@@ -737,6 +739,24 @@ const clickPrepare = async (page, suffix, { allowProtectedReview = false } = {})
     await confirmAcceptance.waitFor({ state: 'visible' });
     await confirmAcceptance.click();
     await waitFor(storeActionAvailable, `post-acceptance Store action loaded for ${suffix}`);
+  }
+  if (collectionStage) {
+    assert.ok(freeLocalCashOnly, 'Collection stage seeding is limited to the disposable Free Local fixture');
+    const { method, stage, action } = collectionStage;
+    // Seed the fulfillment precondition, not the payment/confirmation path.
+    // The actual POS still has to reserve, charge and convert this order.
+    const steps = ['accepted', 'preparing', 'ready', ...(stage === 'out_for_delivery' ? [stage] : [])];
+    for (let i = 1; i < steps.length; i += 1) {
+      const advanced = psql(['-c', `update public.ecommerce_orders set fulfillment_status=${sqlQuote(steps[i])},
+         fulfillment_version=fulfillment_version+1, fulfillment_updated_at=now(), updated_at=now()
+         where id=${uuid(targetOrderId)} and status='accepted' and fulfillment_method=${sqlQuote(method)}
+           and fulfillment_status=${sqlQuote(steps[i - 1])} and pos_conversion_status='idle' and converted_sale_id is null
+         returning fulfillment_status`]);
+      assert.equal(advanced, steps[i]);
+    }
+    await page.reload();
+    await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`) }).click();
+    await page.getByRole('button', { name: action, exact: true }).waitFor();
   }
   if (await prepareOrder.count()) await prepareOrder.click();
   else await reopenPrepared.click();
@@ -803,8 +823,8 @@ const releasePreparedDraft = async (page, suffix) => {
   await detail.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' }).click();
   await detail.waitFor({ state: 'detached' });
 };
-const openPayment = async (page, suffix) => {
-  const checkout = await clickPrepare(page, suffix);
+const openPayment = async (page, suffix, options) => {
+  const checkout = await clickPrepare(page, suffix, options);
   await checkout.click();
   try {
     await page.locator('#payment-modal').waitFor({ state: 'visible', timeout: 12000 });
@@ -1012,7 +1032,80 @@ try {
       assert.equal(callsFor(completionRpc).length, secondIndex + 1);
       assert.deepEqual(await readSecond(), second);
       assert.equal(psql(['-c', `select status from public.ecommerce_orders where id=${uuid(secondOrderId)}`]), 'converted_to_sale');
-      for (const id of [orderId, secondOrderId]) {
+      const collectionOrders = [];
+      for (const { suffix, method, stage, action, product } of [
+        { suffix: '2', method: 'pickup', stage: 'ready', action: 'Cobrar en Punto de Venta', product: 'loy-r3-product-escape' },
+        { suffix: '3', method: 'delivery', stage: 'ready', action: 'Preparar en Punto de Venta', product: 'loy-r3-product-reload' },
+        { suffix: '6', method: 'delivery', stage: 'out_for_delivery', action: 'Cobrar en Punto de Venta', product: 'loy-r3-product-finalize' }
+      ]) {
+        const collectionContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+        await collectionContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+        await collectionContext.route((url) => url.origin !== origin, (route) => route.abort());
+        try {
+          const collectionPage = await collectionContext.newPage();
+          const id = orderIdFor(suffix);
+          const localSaleId = 'ecom-' + id;
+          const readCollection = () => collectionPage.evaluate(([sale, item]) =>
+            globalThis.loyR3POS.readLocalSaleEffects(sale, item), [localSaleId, product]);
+          await collectionPage.goto(`${origin}/pedidos-online`);
+          await openPayment(collectionPage, `12${suffix}`, { collectionStage: { method, stage, action } });
+          await confirmExactCash(collectionPage);
+          await openZeroCashAndReturn(collectionPage);
+          const initial = await readCollection();
+          assert.equal(initial.sales.length, 0);
+          assert.equal(initial.cashSales.length, 0);
+          assert.equal(initial.inventoryEvents, 0);
+          const index = callsFor(completionRpc).length;
+          await collectionPage.getByLabel('Ofrecer comprobante como imagen al terminar').uncheck();
+          await confirmExactCash(collectionPage);
+          await waitFor(() => callsFor(completionRpc)[index]?.response || callsFor(completionRpc)[index]?.error,
+            `Free Local ${method}/${stage} confirmation response`);
+          const completion = callsFor(completionRpc)[index];
+          assert.equal(completion.response?.convertedSaleId, localSaleId,
+            `Free Local ${method}/${stage} must link the same sale, got ${completion.response?.code || completion.error?.message}`);
+          const local = await readCollection();
+          assert.deepEqual(local.sales.map(sale => ({ ...sale, total: Number(sale.total) })),
+            [{ id: localSaleId, total: 10, ecommerceOrderId: id }]);
+          assert.deepEqual(local.cashSales, [{ amount: 10, saleId: localSaleId }]);
+          assert.equal(local.inventoryEvents, 1);
+          assert.equal(local.stock, initial.stock - 1);
+          assert.equal(local.intents, 0);
+          assert.equal(psql(['-c', `select status || ':' || fulfillment_status from public.ecommerce_orders where id=${uuid(id)}`]),
+            `converted_to_sale:${stage}`, 'payment must not advance fulfillment automatically');
+          const retryPayload = JSON.parse(psql(['-c', `select jsonb_build_object('p_order_id',order_id,
+            'p_claim_token',claim_token,'p_draft_id',draft_id,'p_attempt_id',attempt_id,'p_sale_id',sale_id,
+            'p_conversion_key',conversion_key,'p_local_receipt_id',local_receipt_id)::text
+            from private.ecommerce_free_local_confirmations where order_id=${uuid(id)}`]));
+          assert.deepEqual(callFixtureRpcDirectly(completionRpc, { ...labAdminAuth, ...retryPayload }), {
+            ...completion.response, changed: false, idempotent: true
+          });
+          assert.deepEqual(await readCollection(), local);
+          await collectionPage.goto(`${origin}/pedidos-online?order=${id}`);
+          await collectionPage.getByText('Venta convertida', { exact: true }).first().waitFor();
+          assert.equal(await collectionPage.locator('#payment-modal').count(), 0);
+          // Complete fulfillment through the authorized Store RPC, without another POS charge.
+          const finish = stage === 'ready' && method === 'delivery' ? ['out_for_delivery', 'completed'] : ['completed'];
+          for (const transition of finish) {
+            const version = Number(psql(['-c', `select fulfillment_version from public.ecommerce_orders where id=${uuid(id)}`]));
+            const result = callFixtureRpcDirectly('ecommerce_admin_update_order_fulfillment', {
+              ...labAdminAuth, p_order_id: id, p_transition: transition, p_expected_version: version,
+              p_idempotency_key: `free-local-collection-${suffix}-${transition}`, p_public_message: null
+            });
+            assert.equal(result.success, true, `Free Local ${method}/${stage} must permit ${transition} after linkage, got ${result.code}`);
+          }
+          assert.equal(psql(['-c', `select fulfillment_status from public.ecommerce_orders where id=${uuid(id)}`]), 'completed');
+          assert.deepEqual(callFixtureRpcDirectly(completionRpc, { ...labAdminAuth, ...retryPayload }), {
+            ...completion.response, changed: false, idempotent: true
+          });
+          assert.deepEqual(await readCollection(), local);
+          collectionOrders.push(id);
+          evidence.steps.push({ name: `Free Local ${method}/${stage}: one sale, one cash income, one stock deduction and one commercial link`,
+            status: 'PASS', before: initial, sold: local });
+        } finally {
+          await collectionContext.close();
+        }
+      }
+      for (const id of [orderId, secondOrderId, ...collectionOrders]) {
         const linkedSale = sqlQuote('ecom-' + id);
         assert.deepEqual(JSON.parse(psql(['-c', `select jsonb_build_object(
           'confirmations',(select count(*) from private.ecommerce_free_local_confirmations where order_id=${uuid(id)} and confirmed_at is not null),

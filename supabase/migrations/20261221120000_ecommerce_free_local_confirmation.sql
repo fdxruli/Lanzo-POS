@@ -76,6 +76,27 @@ $$;
 revoke all on function private.ecommerce_free_local_projection_allowed(public.ecommerce_orders,public.ecommerce_orders)
   from public, anon, authenticated, service_role;
 
+-- The completed Local acknowledgement is only commercial evidence for this
+-- exact order. It can authorize ordinary delivery progression, not a Cloud
+-- sale, stock write, FIN01 operation, charge, cancellation or claim change.
+create function private.ecommerce_free_local_linked_v1(p_order public.ecommerce_orders)
+returns boolean language sql stable security definer set search_path='' as $$
+  select coalesce(p_order.status='converted_to_sale'
+    and p_order.pos_conversion_status='completed'
+    and p_order.pos_financial_review_generation is null
+    and p_order.pos_financial_review is null
+    and exists(select 1 from private.ecommerce_free_local_confirmations c
+      where c.license_id=p_order.license_id and c.order_id=p_order.id
+        and c.attempt_id=p_order.pos_conversion_attempt_id
+        and c.sale_id=p_order.converted_sale_id and c.sale_id=p_order.pos_conversion_sale_id
+        and c.claim_token=p_order.pos_claim_token and c.draft_id=p_order.pos_draft_id
+        and c.device_ref=p_order.pos_conversion_actor_ref and c.device_ref=p_order.pos_claim_actor_ref
+        and c.conversion_key=p_order.pos_conversion_key and c.confirmed_at=p_order.converted_at
+        and c.local_receipt_id is not null and c.confirmation_xid is not null),false);
+$$;
+revoke all on function private.ecommerce_free_local_linked_v1(public.ecommerce_orders)
+  from public, anon, authenticated, service_role;
+
 do $$
 declare
   body text := pg_get_functiondef('private.pos_ecom_legacy_reconciliation_guard_v1()'::regprocedure);
@@ -84,6 +105,11 @@ begin
   if cardinality(string_to_array(body,anchor)) <> 2 then raise exception 'ECOMMERCE_FREE_LOCAL_GUARD_DRIFT'; end if;
   execute replace(body, anchor, $inject$
   if private.ecommerce_free_local_projection_allowed(old,new) then
+    return new;
+  end if;
+  if new.fulfillment_status in ('ready','out_for_delivery','completed')
+     and private.ecommerce_free_local_linked_v1(old)
+     and private.pos_ecom_fulfillment_advance_projection_v1(old,new) then
     return new;
   end if;
 $inject$ || anchor);
@@ -98,11 +124,7 @@ declare
 begin
   if cardinality(string_to_array(body,anchor)) <> 2 then raise exception 'ECOMMERCE_FREE_LOCAL_SNAPSHOT_DRIFT'; end if;
   execute replace(body, anchor, $inject$
-  elsif v_order.status='converted_to_sale' and v_order.pos_conversion_status='completed'
-    and exists(select 1 from private.ecommerce_free_local_confirmations c
-      where c.license_id=p_license_id and c.order_id=v_order.id
-        and c.attempt_id=v_order.pos_conversion_attempt_id and c.sale_id=v_order.converted_sale_id
-        and c.confirmed_at=v_order.converted_at) then
+  elsif v_order.license_id=p_license_id and private.ecommerce_free_local_linked_v1(v_order) then
     v_financial_state := 'converted_sale';
 $inject$ || anchor);
 end;
@@ -155,7 +177,9 @@ begin
     v_at := c.confirmed_at;
   else
     if o.status is distinct from 'accepted' or o.pos_conversion_status is distinct from 'reserved'
-      or o.fulfillment_status is distinct from 'preparing'
+      -- The Store also collects for ready orders and deliveries already in transit.
+      or not coalesce(o.fulfillment_status in ('preparing','ready')
+        or (o.fulfillment_status='out_for_delivery' and o.fulfillment_method='delivery'),false)
       or private.pos_ecom_order_has_financial_conflict_v1(o)
       or exists(select 1 from public.ecommerce_order_inventory_reservations r
         where r.license_id=v_license and r.order_id=p_order_id and r.status='reserved') then
