@@ -6,7 +6,7 @@ on:
       release_package:
         description: canonical preserves the normal guard; reviewed release packages use private historical overlays.
         type: choice
-        options: [canonical, restaurant_backend_v1, pos_sync_593, loy_stabilization_614, loy_final_shadow, loy_fix_prod, loy_fix_residual, loy_fix_r2, loy_foundation_01]
+        options: [canonical, restaurant_backend_v1, pos_sync_593, loy_stabilization_614, loy_final_shadow, loy_fix_prod, loy_fix_residual, loy_fix_r2, loy_foundation_01, ecom_free_local_720]
         default: canonical
         required: true
       mode:
@@ -69,7 +69,8 @@ jobs:
             test "${EXPECTED_VERSIONS}" != NONE
             test "${APPLY_CONFIRMATION}" = "APPLY ${EXPECTED_VERSIONS}"
           fi
-      - name: Prepare canonical or private verified release directory
+      - id: prepare_release
+        name: Prepare canonical or private verified release directory
         shell: bash
         env:
           RELEASE_PACKAGE: ${{ inputs.release_package }}
@@ -109,6 +110,9 @@ jobs:
             loy_foundation_01)
               release_root="$(mktemp -d "${RUNNER_TEMP}/loy-foundation-01.XXXXXX")"
               ;;
+            ecom_free_local_720)
+              release_root="$(mktemp -d "${RUNNER_TEMP}/ecom-free-local-720.XXXXXX")"
+              ;;
             *) exit 1 ;;
           esac
           echo "RELEASE_ROOT=${release_root}" >> "${GITHUB_ENV}"
@@ -139,6 +143,19 @@ jobs:
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-foundation-01-overlay.mjs" prepare \
               "${release_root}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
               "${release_root}/snapshot.private.json" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            node --test "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-overlay.test.mjs"
+            # Fetch the fixed PR ref only to prove it still resolves to the pinned commit.
+            git -C "${GITHUB_WORKSPACE}" fetch --no-tags origin \
+              +refs/pull/720/head:refs/remotes/origin/pr/720/head
+            supabase migration fetch --linked > "${release_root}/fetch.private.log" 2>&1
+            supabase migration list --linked > "${release_root}/migration-list.before.txt"
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-catalog-probe.sql" \
+              > "${release_root}/catalog-probe.before.csv"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-overlay.mjs" prepare \
+              "${release_root}/supabase/migrations" "${release_root}/snapshot.private.json" \
+              "${release_root}/migration-list.before.txt" "${release_root}/catalog-probe.before.csv" "${EXPECTED_VERSIONS}"
           elif [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow || "${RELEASE_PACKAGE}" = loy_fix_prod || "${RELEASE_PACKAGE}" = loy_fix_residual || "${RELEASE_PACKAGE}" = loy_fix_r2 ]]; then
             # Historical SQL and snapshots stay in this private temporary directory.
             node --test "${GITHUB_WORKSPACE}/scripts/supabase/loy-release-614-overlay.test.mjs"
@@ -154,7 +171,14 @@ jobs:
               "${release_root}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
               "${release_root}/snapshot.private.json" "${EXPECTED_VERSIONS}"
           fi
+      - name: Stop if production state is uncertain
+        if: inputs.release_package == 'ecom_free_local_720' && steps.prepare_release.outputs.release_state == 'uncertain'
+        shell: bash
+        run: |
+          echo "Production history is uncertain. No migration SQL was run. Reconcile read-only before another release attempt." >&2
+          exit 1
       - name: Validate exact pending set and dry-run
+        if: inputs.release_package != 'ecom_free_local_720' || steps.prepare_release.outputs.release_state == 'pending'
         shell: bash
         env:
           RELEASE_PACKAGE: ${{ inputs.release_package }}
@@ -166,6 +190,11 @@ jobs:
           cd "${RELEASE_ROOT}"
           test "$(cat supabase/.temp/project-ref)" = "${SUPABASE_PROJECT_REF}"
           supabase migration list --linked > "${RUNNER_TEMP}/migration-list.before.txt"
+          if [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-catalog-probe.sql" \
+              > "${RUNNER_TEMP}/catalog-probe.before.csv"
+          fi
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.before.txt"
           if [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow || "${RELEASE_PACKAGE}" = loy_fix_prod || "${RELEASE_PACKAGE}" = loy_fix_residual || "${RELEASE_PACKAGE}" = loy_fix_r2 || "${RELEASE_PACKAGE}" = loy_foundation_01 ]]; then
@@ -178,6 +207,14 @@ jobs:
                 "${RELEASE_ROOT}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
                 "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_VERSIONS}"
             fi
+          elif [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            node "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-overlay.mjs" verify \
+              "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
+              "${RUNNER_TEMP}/migration-list.before.txt" "${RUNNER_TEMP}/catalog-probe.before.csv" "${EXPECTED_VERSIONS}"
+            dry_run_output="${RELEASE_ROOT}/db-push-dry-run.private.txt"
+            supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-overlay.mjs" verify-dry-run \
+              "${dry_run_output}" "${EXPECTED_VERSIONS}"
           else
             supabase db push --dry-run --linked | tee "${RUNNER_TEMP}/db-push-dry-run.txt"
           fi
@@ -186,7 +223,7 @@ jobs:
             exit 1
           fi
       - name: Apply exactly the reviewed set
-        if: inputs.mode == 'APPLY'
+        if: inputs.mode == 'APPLY' && (inputs.release_package != 'ecom_free_local_720' || steps.prepare_release.outputs.release_state == 'pending')
         shell: bash
         env:
           RELEASE_PACKAGE: ${{ inputs.release_package }}
@@ -197,6 +234,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git ls-remote origin refs/heads/main | awk '{print $1}')" = "${EXPECTED_GIT_SHA}"
+          if [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            git -C "${GITHUB_WORKSPACE}" fetch --no-tags origin \
+              +refs/pull/720/head:refs/remotes/origin/pr/720/head
+          fi
           if [ "${RELEASE_PACKAGE}" = restaurant_backend_v1 ]; then
             node scripts/supabase/pr352-prepare-production-ledger-overlay.mjs verify \
               docs/fixtures/restaurant-backend-release.json "${RELEASE_ROOT}/supabase/migrations" \
@@ -213,8 +254,18 @@ jobs:
           cd "${RELEASE_ROOT}"
           test "$(cat supabase/.temp/project-ref)" = "${SUPABASE_PROJECT_REF}"
           supabase migration list --linked > "${RUNNER_TEMP}/migration-list.apply.txt"
+          if [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-catalog-probe.sql" \
+              > "${RUNNER_TEMP}/catalog-probe.apply.csv"
+          fi
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.apply.txt"
+          if [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            node "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-overlay.mjs" verify \
+              "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
+              "${RUNNER_TEMP}/migration-list.apply.txt" "${RUNNER_TEMP}/catalog-probe.apply.csv" "${EXPECTED_VERSIONS}"
+          fi
           if [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow || "${RELEASE_PACKAGE}" = loy_fix_prod || "${RELEASE_PACKAGE}" = loy_fix_residual || "${RELEASE_PACKAGE}" = loy_fix_r2 || "${RELEASE_PACKAGE}" = loy_foundation_01 ]]; then
             dry_run_output="${RELEASE_ROOT}/db-push-apply-dry-run.private.txt"
             supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
@@ -225,17 +276,33 @@ jobs:
                 "${RELEASE_ROOT}/supabase/migrations" "${GITHUB_WORKSPACE}/supabase/migrations" \
                 "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_VERSIONS}"
             fi
+          elif [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            dry_run_output="${RELEASE_ROOT}/db-push-apply-dry-run.private.txt"
+            supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-overlay.mjs" verify-dry-run \
+              "${dry_run_output}" "${EXPECTED_VERSIONS}"
           else
             supabase db push --dry-run --linked
           fi
           supabase migration list --linked > "${RUNNER_TEMP}/migration-list.apply-confirm.txt"
+          if [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-catalog-probe.sql" \
+              > "${RUNNER_TEMP}/catalog-probe.apply-confirm.csv"
+          fi
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.apply-confirm.txt"
+          if [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            node "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-overlay.mjs" verify \
+              "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
+              "${RUNNER_TEMP}/migration-list.apply-confirm.txt" "${RUNNER_TEMP}/catalog-probe.apply-confirm.csv" "${EXPECTED_VERSIONS}"
+          fi
           supabase db push --linked --yes
       - name: Verify final canonical ledger
-        if: inputs.mode == 'APPLY'
+        if: inputs.mode == 'APPLY' && (inputs.release_package != 'ecom_free_local_720' || steps.prepare_release.outputs.release_state == 'pending')
         shell: bash
         env:
+          RELEASE_PACKAGE: ${{ inputs.release_package }}
           EXPECTED_VERSIONS: ${{ inputs.expected_versions }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_PRODUCTION_DB_PASSWORD }}
@@ -245,12 +312,32 @@ jobs:
           supabase migration list --linked > "${RUNNER_TEMP}/migration-list.after.txt"
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.after.txt" after-apply
+          if [ "${RELEASE_PACKAGE}" = ecom_free_local_720 ]; then
+            verification_root="$(mktemp -d "${RUNNER_TEMP}/ecom-free-local-720-verify.XXXXXX")"
+            echo "VERIFICATION_ROOT=${verification_root}" >> "${GITHUB_ENV}"
+            mkdir -p "${verification_root}/supabase/migrations"
+            cp "${GITHUB_WORKSPACE}/supabase/config.toml" "${verification_root}/supabase/config.toml"
+            cd "${verification_root}"
+            supabase link --project-ref "${SUPABASE_PROJECT_REF}" --password "${SUPABASE_DB_PASSWORD}"
+            supabase migration fetch --linked > "${verification_root}/fetch.private.log" 2>&1
+            supabase migration list --linked > "${verification_root}/migration-list.after.txt"
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-catalog-probe.sql" \
+              > "${verification_root}/catalog-probe.after.csv"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/ecom-free-local-720-overlay.mjs" verify-applied \
+              "${verification_root}/supabase/migrations" "${verification_root}/migration-list.after.txt" \
+              "${verification_root}/catalog-probe.after.csv" "${EXPECTED_VERSIONS}"
+          fi
       - name: Remove private historical SQL and connection metadata
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pr352-backend."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pos-sync-593."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-stabilization-614."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-final-shadow."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-prod."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-residual."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-r2."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-foundation-01."* ]]; then
+          if [[ "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pr352-backend."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pos-sync-593."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-stabilization-614."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-final-shadow."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-prod."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-residual."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-r2."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-foundation-01."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/ecom-free-local-720."* ]]; then
             test ! -L "${RELEASE_ROOT}"
             rm -rf -- "${RELEASE_ROOT}"
+          fi
+          if [[ "${VERIFICATION_ROOT:-}" == "${RUNNER_TEMP}/ecom-free-local-720-verify."* ]]; then
+            test ! -L "${VERIFICATION_ROOT}"
+            rm -rf -- "${VERIFICATION_ROOT}"
           fi
