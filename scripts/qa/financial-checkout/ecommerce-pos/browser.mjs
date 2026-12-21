@@ -889,25 +889,23 @@ const createFreeLocalPreparationProbeOrder = (orderId, customerName, itemId) => 
     values (${uuid(itemId)},${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
       '00000000-0000-0000-0000-000000000001','ef000000-0000-4000-8000-000000000114',
       'loy-r3-product-sale',${sqlQuote(customerName)},10,1,10);`]);
+  const accepted = callFixtureRpcDirectly('ecommerce_admin_accept_order', {
+    ...labAdminAuth, p_order_id: orderId
+  });
+  assert.equal(accepted.success, true, 'synthetic diagnostic order must start accepted before the real inbox prepare action');
 };
 const waitForFixtureBoot = async (probePage, label) => {
   await waitFor(() => probePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), label);
   assert.equal(await probePage.evaluate(() => globalThis.loyR3POSError), undefined);
 };
-const openAndAcceptDiagnosticOrder = async (probePage, customerName) => {
+const openAcceptedDiagnosticOrder = async (probePage, customerName) => {
   await probePage.goto(`${origin}/pedidos-online`);
   await probePage.getByRole('button', { name: new RegExp(`Abrir .* de ${customerName}`) }).click();
   await probePage.getByRole('dialog').waitFor({ state: 'visible' });
-  const accept = probePage.getByRole('button', { name: 'Aceptar pedido' });
   const prepare = probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
   const reopen = probePage.getByRole('button', { name: 'Abrir en Punto de Venta' });
-  const storeActionAvailable = async () => await accept.count() > 0
-    || await prepare.count() > 0 || await reopen.count() > 0;
-  if (await accept.count()) {
-    await accept.click();
-    await probePage.getByRole('button', { name: 'Confirmar aceptación' }).click();
-  }
-  await waitFor(storeActionAvailable, `accepted diagnostic order action: ${customerName}`);
+  await waitFor(async () => await prepare.count() > 0 || await reopen.count() > 0,
+    `accepted diagnostic order action: ${customerName}`);
 };
 const installPreparationTrace = async (probePage, targetOrderId) => {
   await probePage.evaluate((id) => {
@@ -930,7 +928,7 @@ const summaryRpcResult = (call) => call ? {
   code: call.response?.code || call.error?.code || null
 } : { requested: false, success: null, code: null };
 const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historicalOrderId = null, label }) => {
-  await openAndAcceptDiagnosticOrder(probePage, label);
+  await openAcceptedDiagnosticOrder(probePage, label);
   const before = await probePage.evaluate(([target, historical]) =>
     globalThis.loyR3POS.readPrepareProbeState(target, historical), [targetOrderId, historicalOrderId]);
   assert.equal(before.cashClosed, true, `${label}: Free Local cash must be closed for the preparation probe`);
@@ -1002,7 +1000,7 @@ const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historica
   return result;
 };
 const runFreeLocalSelectionChangeProbe = async (probePage, targetOrderId, alternateCustomerName) => {
-  await openAndAcceptDiagnosticOrder(probePage, 'LOY R4 diagnostic selection target');
+  await openAcceptedDiagnosticOrder(probePage, 'LOY R4 diagnostic selection target');
   const initialState = await probePage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), targetOrderId);
   assert.equal(initialState.cashClosed, true);
   assert.equal(initialState.enableMultipleOrders, false);
