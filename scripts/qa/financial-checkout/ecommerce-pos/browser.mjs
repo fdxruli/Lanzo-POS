@@ -734,6 +734,13 @@ const prepareFixtureClaim = (orderId, requestKey) => {
 };
 const prepareExpiredHistoricalFixture = (orderId) => {
   const itemId = 'ef000000-0000-4000-8000-000000000140';
+  if (freeLocalCashOnly) {
+    // This legacy review was prepared before the tenant moved to Free Local.
+    // Give only its synthetic seed the prior reservation capability, expire it
+    // through the real lifecycle, then restore the disposable tenant policy.
+    psql(['-c', `update public.licenses set features=features||'{"ecommerce_stock_reservation":true}'::jsonb
+      where id='00000000-0000-0000-0000-000000000001'`]);
+  }
   psql(['-c', `insert into public.ecommerce_orders
     (id,portal_id,license_id,customer_name,customer_phone,subtotal,total)
     values (${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
@@ -779,6 +786,10 @@ const prepareExpiredHistoricalFixture = (orderId) => {
   assert.ok(expiredReservation.reservationCount > 0);
   assert.equal(expiredReservation.expiredReservationCount, expiredReservation.reservationCount);
   assert.equal(expiredReservation.reservedReservationCount, 0);
+  if (freeLocalCashOnly) {
+    psql(['-c', `update public.licenses set features=features||'{"ecommerce_stock_reservation":false}'::jsonb
+      where id='00000000-0000-0000-0000-000000000001'`]);
+  }
   return { orderId, draftId };
 };
 const orderIdFor = (suffix) => `ef000000-0000-4000-8000-00000000012${suffix}`;
