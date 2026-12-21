@@ -179,7 +179,7 @@ export default defineConfig(() => ({
     terserOptions: {
       module: true,
       ecma: 2020,
-      compress: { passes: 6, pure_getters: 'strict', unsafe_arrows: true },
+      compress: { passes: 6, pure_getters: 'strict', unsafe_arrows: true, booleans_as_integers: true },
       mangle: { toplevel: true },
     },
     cssMinify: 'lightningcss',
