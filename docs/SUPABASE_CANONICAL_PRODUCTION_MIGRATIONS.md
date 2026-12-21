@@ -116,6 +116,44 @@ the literal confirmation `APPLY 20261218010000`. This package does not
 reconcile or edit the remote ledger, include any other pending migration, or
 change the behavior of existing release packages.
 
+## Free Local confirmation · PR #720
+
+`ecom_free_local_720` is a one-migration package for
+`20261221120000_ecommerce_free_local_confirmation.sql`. It reads the SQL only
+from PR #720 commit `367357bbe7dde52705b50c132e75da3a9e3aa8ca`, verifies the
+PR head still equals that commit, and pins the raw file SHA-256
+`77be3fca1c40b839765068aeb2863392e72fa2217c18b59cfc0ec0cccfbd7855`. There
+is no branch, file, SQL, or version input. The package fetches the complete
+remote migration history into a private runner directory and adds only that
+file when its version is absent. It never copies the repository migration
+directory, so the Preview-only legal policy migration cannot become pending.
+The fixed read-only catalog probe checks the private table, new helper and RPC
+signatures, the expected three function patches, RLS, and effective grants.
+It also checks `SECURITY DEFINER` and the empty `search_path` on the new RPC
+and private helpers.
+An absent history row with any candidate catalog effect is `uncertain` and
+stops before `db push`.
+
+Before running, confirm PR #720 still has the pinned head. Dispatch the
+workflow from `main` with its current full SHA, `release_package=ecom_free_local_720`,
+`expected_versions=20261221120000`, and `mode=DRY_RUN`. Inspect the workflow
+summary and output. Continue only if the state is `pending` and the CLI dry-run
+lists exactly `20261221120000_ecommerce_free_local_confirmation.sql` once.
+Then dispatch again from `main` with its then-current full SHA, select `APPLY`,
+and enter the exact confirmation `APPLY 20261221120000`. The workflow repeats
+the preflight and exact dry-run checks before applying.
+
+If the fetched ledger and `migration list` already contain the target version,
+the fetched SQL matches the pinned bytes, and the catalog probe confirms the
+expected objects and permissions, the workflow reports
+`already_applied_verified` and skips both dry-run and SQL execution. Any
+version/name/SQL mismatch, Preview version, ledger/fetch disagreement, moved
+PR head, changed candidate, partial catalog state, changed history, or dry-run
+with a different set fails closed. `uncertain` never reaches `db push`; reconcile
+it read-only before starting another workflow. After a successful APPLY, the workflow
+fetches into a new private directory and verifies the recorded SQL against the
+pinned hash. The overlay and fetched history are removed on every exit path.
+
 ### LOY-00 activation record · 2026-12-01
 
 - Release PR #615 merged as `2f47a7db280c12bedbecddcfa6550f779d079fe0`.
