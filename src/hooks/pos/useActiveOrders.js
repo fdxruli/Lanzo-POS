@@ -160,24 +160,6 @@ const hydrateOpenSale = (sale, { explicit = false } = {}) => {
   };
 };
 
-const canPreserveActiveEcommerceReview = (persistedOrder, activeOrder) => {
-  if (!isParkedEcommerceFinancialReview(activeOrder)) return false;
-  if (persistedOrder?.id && persistedOrder.id !== activeOrder.id) return false;
-  if (persistedOrder?.origin && persistedOrder.origin !== 'ecommerce') return false;
-  if (persistedOrder?.ecommerceOrderId
-    && persistedOrder.ecommerceOrderId !== activeOrder.ecommerceOrderId) return false;
-  if (persistedOrder?.ecommerceLicenseIdentity
-    && persistedOrder.ecommerceLicenseIdentity !== activeOrder.ecommerceLicenseIdentity) return false;
-  if (persistedOrder?.ecommerceFinancialReviewGeneration
-    && persistedOrder.ecommerceFinancialReviewGeneration !== activeOrder.ecommerceFinancialReviewGeneration) return false;
-
-  const review = activeOrder.ecommerceFinancialReview;
-  return review.orderId === activeOrder.id
-    && review.ecommerceOrderId === activeOrder.ecommerceOrderId
-    && review.licenseIdentity === activeOrder.ecommerceLicenseIdentity
-    && review.generation === activeOrder.ecommerceFinancialReviewGeneration;
-};
-
 const EMPTY_ORDER_ITEMS = Object.freeze([]);
 
 const cleanupPersistedOrder = async (orderId, actorHandle, noteLine, cloudConfirmed = false) => db.transaction(
@@ -1667,7 +1649,9 @@ export const useActiveOrders = create(
         const allOpenSales = await db.table(STORES.SALES)
           .where('status')
           .anyOf(SALE_STATUS.OPEN, SALE_STATUS.CLOSED)
-          .filter(sale => sale.status === SALE_STATUS.OPEN || isParkedCloudEcommerceReview(sale))
+          .filter(sale => sale.status === SALE_STATUS.OPEN
+            || isParkedCloudEcommerceReview(sale)
+            || isParkedEcommerceFinancialReview(sale))
           .toArray();
         actorHandle?.assertCurrent();
         const pendingTableIds = new Set(allOpenSales
@@ -2081,26 +2065,16 @@ export const useActiveOrders = create(
         ...persistedState,
         activeOrders: new Map(Array.from(persistedOrders.entries()).map(([orderId, order]) => [
           orderId,
-          (() => {
-            const activeOrder = currentState.activeOrders?.get?.(orderId);
-            const preserveReview = canPreserveActiveEcommerceReview(order, activeOrder);
-            return {
-              ...order,
-              checkoutParkedAttemptId: null,
-              checkoutEcommerceReview: null,
-              ecommerceFinancialReview: preserveReview ? activeOrder.ecommerceFinancialReview : null,
-              ecommerceFinancialReviewGeneration: preserveReview
-                ? activeOrder.ecommerceFinancialReviewGeneration : null,
-              ecommerceFinancialReviewState: preserveReview ? activeOrder.ecommerceFinancialReviewState : null,
-              ecommerceFinancialReviewFence: preserveReview
-                ? activeOrder.ecommerceFinancialReviewFence : order?.ecommerceFinancialReviewFence || null,
-              ecommerceFinancialReviewPersistencePending: preserveReview
-                ? activeOrder.ecommerceFinancialReviewPersistencePending === true : false,
-              ...(preserveReview && activeOrder.isLockedForCheckout === true
-                ? { isLockedForCheckout: true } : {}),
-              items: normalizeCartItems(order?.items)
-            };
-          })()
+          {
+            ...order,
+            checkoutParkedAttemptId: null,
+            checkoutEcommerceReview: null,
+            ecommerceFinancialReview: null,
+            ecommerceFinancialReviewGeneration: null,
+            ecommerceFinancialReviewState: null,
+            ecommerceFinancialReviewPersistencePending: false,
+            items: normalizeCartItems(order?.items)
+          }
         ])),
         currentOrderId
       };

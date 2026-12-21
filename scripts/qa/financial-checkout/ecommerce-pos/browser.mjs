@@ -297,7 +297,8 @@ const exposeFinancialIntentPreparation = {
   enforce: 'post',
   transform(source, id) {
     const file = id.split('?')[0];
-    if (file.endsWith('/src/services/ecommerce/ecommercePosDraftServiceBase.js')) {
+    if (file.endsWith('/src/services/ecommerce/ecommercePosDraftServiceBase.js')
+      && !causalReproOnly && !acquisitionReproOnly) {
       const cartClassifierImport = '  countCommercialOrders,\n  isCommerciallyParkedCheckout,';
       assert.equal(source.split(cartClassifierImport).length - 1, 1,
         'Preparation trace must import the production empty-cart classifier');
@@ -344,7 +345,8 @@ const exposeFinancialIntentPreparation = {
     }`);
       return source;
     }
-    if (file.endsWith('/src/pages/EcommerceOrdersPage.jsx')) {
+    if (file.endsWith('/src/pages/EcommerceOrdersPage.jsx')
+      && !causalReproOnly && !acquisitionReproOnly) {
       const prepareResult = '      const result = await prepareEcommerceOrderPosDraft({ order: visibleOrder });';
       assert.equal(source.split(prepareResult).length - 1, 1,
         'Preparation trace must observe the real tray handler result');
