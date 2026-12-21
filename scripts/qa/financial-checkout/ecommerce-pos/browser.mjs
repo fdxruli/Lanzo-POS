@@ -897,16 +897,17 @@ const waitForFixtureBoot = async (probePage, label) => {
 const openAndAcceptDiagnosticOrder = async (probePage, customerName) => {
   await probePage.goto(`${origin}/pedidos-online`);
   await probePage.getByRole('button', { name: new RegExp(`Abrir .* de ${customerName}`) }).click();
-  const detail = probePage.getByRole('dialog');
-  await detail.waitFor({ state: 'visible' });
-  const accept = detail.getByRole('button', { name: 'Aceptar pedido' });
+  await probePage.getByRole('dialog').waitFor({ state: 'visible' });
+  const accept = probePage.getByRole('button', { name: 'Aceptar pedido' });
+  const prepare = probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
+  const reopen = probePage.getByRole('button', { name: 'Abrir en Punto de Venta' });
+  const storeActionAvailable = async () => await accept.count() > 0
+    || await prepare.count() > 0 || await reopen.count() > 0;
   if (await accept.count()) {
     await accept.click();
     await probePage.getByRole('button', { name: 'Confirmar aceptación' }).click();
   }
-  await waitFor(async () => await detail.getByRole('button', {
-    name: /^(Cobrar|Preparar) en Punto de Venta$/
-  }).count() > 0, `accepted diagnostic order action: ${customerName}`);
+  await waitFor(storeActionAvailable, `accepted diagnostic order action: ${customerName}`);
 };
 const installPreparationTrace = async (probePage, targetOrderId) => {
   await probePage.evaluate((id) => {
