@@ -97,12 +97,156 @@ function inventory(directory) {
   }).sort((left, right) => left.version.localeCompare(right.version));
 }
 
-function fetchedSqlHash(bytes, filename) {
-  const suffix = Buffer.from(';\n', 'utf8');
-  if (bytes.length < suffix.length || !bytes.subarray(-suffix.length).equals(suffix)) {
-    fail(`cannot verify Supabase CLI fetch serialization: ${filename}`);
+function trimStatementBoundary(value) {
+  return value.replace(/^[\t\n\v\f\r ]+/, '').replace(/[\t\n\v\f\r ]+$/, '');
+}
+
+function hasEscapeStringPrefix(source, quoteIndex) {
+  const before = source[quoteIndex - 1];
+  const isIdentifier = value => value !== undefined && /[A-Za-z0-9_$]/u.test(value);
+  if ((before === 'e' || before === 'E') && !isIdentifier(source[quoteIndex - 2])) return true;
+  return before === '&'
+    && (source[quoteIndex - 2] === 'u' || source[quoteIndex - 2] === 'U')
+    && !isIdentifier(source[quoteIndex - 3]);
+}
+
+/**
+ * Split SQL at top-level semicolons. Quoted strings, identifiers, comments,
+ * and dollar-quoted procedure bodies stay intact. Only whitespace surrounding
+ * statement boundaries is trimmed; statement contents are returned verbatim.
+ */
+export function parseSqlStatements(source) {
+  if (typeof source !== 'string') fail('SQL statement parser requires text');
+  if (source.includes('\0')) fail('SQL statement parser does not accept NUL bytes');
+
+  const statements = [];
+  let start = 0;
+  let index = 0;
+  let mode = 'normal';
+  let dollarTag = '';
+  let blockDepth = 0;
+  let escapeString = false;
+
+  while (index < source.length) {
+    const current = source[index];
+    const next = source[index + 1];
+
+    if (mode === 'single-quoted string') {
+      if (current === "'" && next === "'") {
+        index += 2;
+        continue;
+      }
+      if (current === '\\' && escapeString) {
+        index += Math.min(2, source.length - index);
+        continue;
+      }
+      if (current === "'") mode = 'normal';
+      index += 1;
+      continue;
+    }
+    if (mode === 'double-quoted identifier') {
+      if (current === '"' && next === '"') {
+        index += 2;
+        continue;
+      }
+      if (current === '"') mode = 'normal';
+      index += 1;
+      continue;
+    }
+    if (mode === 'line comment') {
+      if (current === '\n') mode = 'normal';
+      index += 1;
+      continue;
+    }
+    if (mode === 'block comment') {
+      if (current === '/' && next === '*') {
+        blockDepth += 1;
+        index += 2;
+        continue;
+      }
+      if (current === '*' && next === '/') {
+        blockDepth -= 1;
+        index += 2;
+        if (blockDepth === 0) mode = 'normal';
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (mode === 'dollar-quoted string') {
+      if (source.startsWith(dollarTag, index)) {
+        index += dollarTag.length;
+        mode = 'normal';
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+
+    if (current === '-' && next === '-') {
+      mode = 'line comment';
+      index += 2;
+      continue;
+    }
+    if (current === '/' && next === '*') {
+      mode = 'block comment';
+      blockDepth = 1;
+      index += 2;
+      continue;
+    }
+    if (current === "'") {
+      mode = 'single-quoted string';
+      escapeString = hasEscapeStringPrefix(source, index);
+      index += 1;
+      continue;
+    }
+    if (current === '"') {
+      mode = 'double-quoted identifier';
+      index += 1;
+      continue;
+    }
+    if (current === '$') {
+      const match = source.slice(index).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/u);
+      if (match) {
+        dollarTag = match[0];
+        mode = 'dollar-quoted string';
+        index += dollarTag.length;
+        continue;
+      }
+    }
+    if (current === ';') {
+      const statement = trimStatementBoundary(source.slice(start, index));
+      if (statement) statements.push(statement);
+      start = index + 1;
+    }
+    index += 1;
   }
-  return sha256(bytes.subarray(0, bytes.length - suffix.length));
+
+  if (mode !== 'normal' && mode !== 'line comment') {
+    fail(`SQL statement parser found an unterminated ${mode}`);
+  }
+  const trailing = trimStatementBoundary(source.slice(start));
+  if (trailing) statements.push(trailing);
+  return statements;
+}
+
+function decodeSqlBytes(bytes, filename) {
+  const text = bytes.toString('utf8');
+  if (!Buffer.from(text, 'utf8').equals(bytes)) fail(`recorded SQL is not valid UTF-8: ${filename}`);
+  return text;
+}
+
+function compareSqlStatements(candidateBytes, fetchedBytes, filename) {
+  const candidateStatements = parseSqlStatements(decodeSqlBytes(candidateBytes, filename));
+  const fetchedStatements = parseSqlStatements(decodeSqlBytes(fetchedBytes, filename));
+  if (candidateStatements.length !== fetchedStatements.length) {
+    return { matches: false, reason: 'recorded candidate SQL statement count differs from the pinned file' };
+  }
+  const differentIndex = candidateStatements.findIndex((statement, index) => statement !== fetchedStatements[index]);
+  if (differentIndex >= 0) {
+    return { matches: false, reason: `recorded candidate SQL statement ${differentIndex + 1} differs from the pinned file` };
+  }
+  return { matches: true };
 }
 
 function readRemoteVersions(output) {
@@ -153,22 +297,24 @@ function classifyFetchedHistory({ directory, rows, remoteVersions, catalog, cand
   if (remoteVersions.includes(spec.previewOnlyVersion)) {
     return { state: 'uncertain', reason: `Preview-only migration ${spec.previewOnlyVersion} appeared in production history` };
   }
-  const existing = rows.find(row => row.version === spec.candidateVersion);
-  if (!existing) {
+  const candidateRows = rows.filter(row => row.version === spec.candidateVersion);
+  if (candidateRows.length === 0) {
     return catalogHasArtifacts(catalog)
       ? { state: 'uncertain', reason: 'candidate history is absent but catalog objects or function patches are present' }
       : { state: 'pending', reason: 'candidate version and all candidate catalog effects are absent' };
   }
+  if (candidateRows.length !== 1) {
+    return { state: 'uncertain', reason: 'candidate version is not recorded exactly once' };
+  }
+  const existing = candidateRows[0];
   if (existing.filename !== spec.candidateFile) {
     return { state: 'uncertain', reason: 'candidate version is recorded under a different migration name' };
   }
   try {
-    const actual = fetchedSqlHash(fs.readFileSync(path.join(directory, existing.filename)), existing.filename);
-    if (actual !== sha256(candidateBytes)) {
-      return { state: 'uncertain', reason: 'recorded candidate SQL differs from the pinned file' };
-    }
+    const comparison = compareSqlStatements(candidateBytes, fs.readFileSync(path.join(directory, existing.filename)), existing.filename);
+    if (!comparison.matches) return { state: 'uncertain', reason: comparison.reason };
     if (!catalogIsComplete(catalog)) {
-      return { state: 'uncertain', reason: 'recorded candidate SQL matches but catalog objects, function patches, or ACLs do not' };
+      return { state: 'uncertain', reason: 'recorded candidate SQL statements match but catalog objects, function patches, or ACLs do not' };
     }
   } catch (error) {
     return { state: 'uncertain', reason: error instanceof Error ? error.message : String(error) };

@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   SPEC,
   assertCandidatePin,
+  parseSqlStatements,
   parseDryRunOutput,
   prepare,
   verifyApplied,
@@ -18,7 +19,8 @@ const candidateSql = Buffer.from('create table private.fixture_candidate (id int
 const candidateSpec = { ...SPEC, candidateSha256: sha256(candidateSql) };
 const baseFile = '20260101000000_base.sql';
 const baseSql = Buffer.from('select 1;\n');
-const cliFetched = bytes => Buffer.concat([bytes, Buffer.from(';\n')]);
+const cliFetched = bytes => Buffer.from(`${parseSqlStatements(bytes.toString('utf8')).join(';\n')};\n`);
+const cliSerialized = statements => Buffer.from(`${statements.join(';\n')};\n`);
 const catalogKeys = [
   'table_exists', 'enabled_function_exists', 'projection_function_exists', 'linked_function_exists',
   'public_rpc_exists', 'private_helper_name_exists', 'public_rpc_name_exists', 'begin_patch',
@@ -82,6 +84,99 @@ test('classifies an exact fetched candidate as already applied and verified with
     assert.deepEqual(fs.readdirSync(paths.fetched).sort(), before);
     assert.equal(verifyApplied({ fetchedDirectory: paths.fetched, migrationListOutput: migrationList(['20260101000000', SPEC.candidateVersion]), catalogProbeOutput: catalogOutput(completeCatalog), expectedVersions: SPEC.expectedVersions, ...pinned() }).state, 'already_applied_verified');
   } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+});
+
+test('accepts the observed eight-byte inter-statement serialization difference without changing the SQL pin', () => {
+  const statements = [
+    'begin',
+    "create function private.fixture() returns void language plpgsql as $body$ begin perform 'semi;colon'; end; $body$",
+    `select 'single;quoted', "double;quoted"`,
+    'select 1',
+    'select 2',
+    'select 3',
+    'select 4',
+    'select 5',
+    'commit'
+  ];
+  const candidateBytes = Buffer.from(`${statements.join(';\n\n')};\n`);
+  const fetchedBytes = cliSerialized(statements);
+  const spec = { ...SPEC, candidateSha256: sha256(candidateBytes) };
+  const paths = tempDirs();
+  try {
+    assert.equal(candidateBytes.length - fetchedBytes.length, 8);
+    assert.deepEqual(parseSqlStatements(candidateBytes.toString('utf8')), statements);
+    assert.deepEqual(parseSqlStatements(fetchedBytes.toString('utf8')), statements);
+    fs.writeFileSync(path.join(paths.fetched, SPEC.candidateFile), fetchedBytes);
+    assert.equal(verifyApplied({
+      fetchedDirectory: paths.fetched,
+      migrationListOutput: migrationList(['20260101000000', SPEC.candidateVersion]),
+      catalogProbeOutput: catalogOutput(completeCatalog),
+      expectedVersions: SPEC.expectedVersions,
+      candidateBytes,
+      spec
+    }).state, 'already_applied_verified');
+  } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+});
+
+test('requires exactly one candidate history row, every recorded statement, and a complete catalog', () => {
+  const statements = [
+    'begin',
+    "create function private.fixture() returns void language plpgsql as $body$ begin perform 'semi;colon'; end; $body$",
+    `select 'single;quoted', "double;quoted"`,
+    'commit'
+  ];
+  const candidateBytes = Buffer.from(`${statements.join(';\n\n')};\n`);
+  const spec = { ...SPEC, candidateSha256: sha256(candidateBytes) };
+  const recordedVariants = [
+    { name: 'modified statement', statements: [statements[0], statements[1].replace('semi;colon', 'changed;colon'), ...statements.slice(2)] },
+    { name: 'omitted statement', statements: [statements[0], statements[1], statements[3]] },
+    { name: 'added statement', statements: [...statements.slice(0, 2), 'select 9', ...statements.slice(2)] },
+    { name: 'reordered statements', statements: [statements[0], statements[2], statements[1], statements[3]] }
+  ];
+  for (const variant of recordedVariants) {
+    const paths = tempDirs();
+    try {
+      fs.writeFileSync(path.join(paths.fetched, SPEC.candidateFile), cliSerialized(variant.statements));
+      const result = verifyApplied({
+        fetchedDirectory: paths.fetched,
+        migrationListOutput: migrationList(['20260101000000', SPEC.candidateVersion]),
+        catalogProbeOutput: catalogOutput(completeCatalog),
+        expectedVersions: SPEC.expectedVersions,
+        candidateBytes,
+        spec
+      });
+      assert.equal(result.state, 'uncertain', variant.name);
+    } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+  }
+
+  const duplicate = tempDirs();
+  try {
+    fs.writeFileSync(path.join(duplicate.fetched, SPEC.candidateFile), cliSerialized(statements));
+    fs.writeFileSync(path.join(duplicate.fetched, `${SPEC.candidateVersion}_duplicate.sql`), cliSerialized(['select 2']));
+    const result = verifyApplied({
+      fetchedDirectory: duplicate.fetched,
+      migrationListOutput: migrationList(['20260101000000', SPEC.candidateVersion, SPEC.candidateVersion]),
+      catalogProbeOutput: catalogOutput(completeCatalog),
+      expectedVersions: SPEC.expectedVersions,
+      candidateBytes,
+      spec
+    });
+    assert.equal(result.state, 'uncertain');
+  } finally { fs.rmSync(duplicate.root, { recursive: true, force: true }); }
+
+  const incompleteCatalog = tempDirs();
+  try {
+    fs.writeFileSync(path.join(incompleteCatalog.fetched, SPEC.candidateFile), cliSerialized(statements));
+    const result = verifyApplied({
+      fetchedDirectory: incompleteCatalog.fetched,
+      migrationListOutput: migrationList(['20260101000000', SPEC.candidateVersion]),
+      catalogProbeOutput: catalogOutput({ ...completeCatalog, rpc_acl_matches: false }),
+      expectedVersions: SPEC.expectedVersions,
+      candidateBytes,
+      spec
+    });
+    assert.equal(result.state, 'uncertain');
+  } finally { fs.rmSync(incompleteCatalog.root, { recursive: true, force: true }); }
 });
 
 test('classifies mismatched or inconsistent production history as uncertain without creating a candidate overlay', () => {
