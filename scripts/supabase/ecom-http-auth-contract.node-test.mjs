@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { createBroker } from '../../supabase/functions/lanzo-ecom-bridge-qa/broker.mjs';
 import { applicationKeysFromEnvironment, createHandler } from '../../supabase/functions/lanzo-ecom-bridge-qa/handler.mjs';
 import { createVault } from '../../supabase/functions/lanzo-ecom-bridge-qa/secrets.mjs';
@@ -220,6 +220,24 @@ test('HTTP error responses do not disclose backend details', async () => {
 test('deployment config scopes verify_jwt=false to this QA function only', async () => {
   const config = await readFile(new URL('../../supabase/config.toml', import.meta.url), 'utf8');
   const functionSections = [...config.matchAll(/^\[functions\.([^\]]+)\]\s*$/gm)];
-  assert.deepEqual(functionSections.map(match => match[1]), ['lanzo-ecom-bridge-qa']);
+  // This is a project-wide config; the image-upload Edge Functions are separate packages.
+  // Keep an exact allowlist for Native Bridge's function namespace and for every disabled JWT gate.
+  const nativeBridgeFunctions = functionSections.map(match => match[1])
+    .filter(name => name.startsWith('lanzo-ecom-bridge-')).sort();
+  const functionDirectories = await readdir(new URL('../../supabase/functions/', import.meta.url), { withFileTypes: true });
+  const nativeBridgeDirectories = functionDirectories
+    .filter(entry => entry.isDirectory() && entry.name.startsWith('lanzo-ecom-bridge-'))
+    .map(entry => entry.name).sort();
+  assert.deepEqual(nativeBridgeFunctions, ['lanzo-ecom-bridge-qa']);
+  assert.deepEqual(nativeBridgeDirectories, ['lanzo-ecom-bridge-qa']);
+  const jwtDisabledFunctions = functionSections
+    .filter(match => {
+      const start = match.index + match[0].length;
+      const nextSection = config.slice(start).search(/^\[/m);
+      const body = config.slice(start, nextSection < 0 ? undefined : start + nextSection);
+      return /^\s*verify_jwt\s*=\s*false\s*$/m.test(body);
+    })
+    .map(match => match[1]).sort();
+  assert.deepEqual(jwtDisabledFunctions, ['lanzo-ecom-bridge-qa']);
   assert.match(config, /^\[functions\.lanzo-ecom-bridge-qa\]\s*\r?\n(?:[^\r\n]*\r?\n)*?verify_jwt\s*=\s*false\s*$/m);
 });
