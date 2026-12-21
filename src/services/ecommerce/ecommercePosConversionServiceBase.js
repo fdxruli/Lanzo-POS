@@ -3,6 +3,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 import { refreshPersistedActorCheckoutOwnership } from '../auth/actorOperationalHandoff';
 import { db, STORES } from '../db/dexie';
+import { resolveCommercialTier } from '../license/commercialTier';
 import { SALE_STATUS } from '../sales/financialStats';
 import { salesCloudCashierService } from '../salesCloud/salesCloudCashierService';
 import { supabaseClient } from '../supabase';
@@ -494,7 +495,7 @@ export async function completeEcommercePosConversionRemote({
   // server-side order reconciliation; never dispatch or project financial
   // effects again. A live checkout reservation remains on the established
   // completion RPC; only a detached historical sale uses positive recovery.
-  // Local and Shadow sales keep their established contract.
+  // Shadow sales keep their established contract.
   if (!legacyCheckoutStillOwnsReservation && order?.ecommerceOrderId && saleId) {
     try {
       const actorHandle = actorRuntimeController.capture('pos');
@@ -513,6 +514,39 @@ export async function completeEcommercePosConversionRemote({
       return { success: false, code: error?.code || ECOMMERCE_REMOTE_CONFIRMATION_FAILED };
     }
   }
+  if (order?.ecommerceSaleExecutionMode === 'local'
+    && resolveCommercialTier(licenseDetails) === 'free') {
+    const blocked = { success: false, code: 'ECOMMERCE_FREE_LOCAL_CONFIRMATION_UNVERIFIED' };
+    try {
+      const actor = actorRuntimeController.capture('pos');
+      const sale = await db.table(STORES.SALES).get(saleId);
+      const proof = sale?.ecommerceLocalConfirmation;
+      const binding = sale?.localCommitBinding;
+      if (!isValidEcommerceSale(sale, conversionKey) || sale.cancelledAt || sale.postEffectsCompleted !== true
+        || sale.ecommerceOrderId !== order.ecommerceOrderId || sale.id !== order.id || !sale.localReceiptId
+        || proof?.attemptId !== attemptId || proof?.claimToken !== order.ecommerceClaimToken
+        || proof?.licenseIdentity !== getEcommercePosContextIdentity()
+        || binding?.actorKey !== actor.actorKey || binding?.deviceRef !== actor.deviceRef
+        || binding?.tenant?.opaqueId !== actor.tenant?.opaqueId
+        || binding?.tenant?.databaseName !== actor.tenant?.databaseName) return blocked;
+      const receipt = await db.table(STORES.TRANSACTION_LOG).get(sale.localReceiptId);
+      if (receipt?.status !== 'COMPLETED' || receipt.type !== 'SALE' || receipt.saleId !== saleId) return blocked;
+      const auth = await buildAuthArgs(licenseDetails);
+      actor.assertCurrent('pos');
+      const result = await callConversionRpc('ecommerce_confirm_free_local_sale_v1', {
+        ...auth, p_order_id: order.ecommerceOrderId, p_claim_token: proof.claimToken,
+        p_draft_id: order.id, p_attempt_id: attemptId, p_sale_id: saleId,
+        p_conversion_key: conversionKey, p_local_receipt_id: sale.localReceiptId
+      });
+      actor.assertCurrent('pos');
+      if (result.success !== true) return result;
+      return result.convertedSaleId === saleId && result.orderId === order.ecommerceOrderId
+        && result.conversionKey === conversionKey && result.conversionStatus === 'completed' ? result : blocked;
+    } catch {
+      return blocked;
+    }
+  }
+
   const payload = await callReservationRpc({
     rpcName: 'ecommerce_complete_pos_conversion',
     order,

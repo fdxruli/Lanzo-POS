@@ -439,6 +439,9 @@ const boot = async () => {
       useActiveOrders.setState({ activeOrders });
       return staleTargetId;
     },
+    async getLocalSaleReceiptId(orderId) {
+      return (await db.table(STORES.SALES).get(orderId))?.localReceiptId;
+    },
     async readLocalSaleEffects(orderId, productId) {
       const sales = (await db.table(STORES.SALES).toArray()).filter(row => row.status === 'closed');
       const cash = (await db.table(STORES.CAJAS).toArray()).filter(row => row.estado === 'abierta');

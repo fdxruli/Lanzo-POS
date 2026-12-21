@@ -166,6 +166,24 @@ describe('EcommerceOrdersPage claim ownership', () => {
     })));
   });
 
+  it.each([
+    ['claimed', 'idle', true],
+    ['prepared', 'idle', true],
+    ['prepared', 'reserved', false]
+  ])('checks administrative release for a Cloud order with %s preparation and %s conversion', (draftStatus, conversionStatus, canRelease) => {
+    const fixture = makeOrder({
+      status: draftStatus,
+      isClaimedByCurrentActor: false
+    }, 'admin');
+    fixture.order.cloudPreparationRequired = true;
+    fixture.order.posConversion = { status: conversionStatus };
+    renderOrder(fixture);
+
+    const action = screen.queryByRole('button', { name: 'Liberar administrativamente' });
+    if (canRelease) expect(action).toBeEnabled();
+    else expect(action).not.toBeInTheDocument();
+  });
+
   it('shows continue only for a claimed draft with a valid current-actor token', () => {
     renderOrder(makeOrder({
       status: 'claimed',

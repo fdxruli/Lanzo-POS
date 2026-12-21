@@ -144,6 +144,14 @@ const isFinanciallyBlocked = (order = {}) => {
     || ['blocked', 'conflict', 'processing'].includes(financial.operationState);
 };
 
+const canReleaseOtherPreparation = (order) => Boolean(
+  order?.status === 'accepted'
+  && ['claimed', 'prepared'].includes(order.posDraft?.status)
+  && order.posDraft?.isClaimedByCurrentActor !== true
+  && (order.posConversion?.status || 'idle') === 'idle'
+  && !isFinanciallyBlocked(order)
+);
+
 const getFinancialStatusLabel = (financial = {}) => {
   switch (financial.financialState) {
     case 'review_protected': return 'Revisión financiera protegida';
@@ -1036,22 +1044,17 @@ export function OrderDetail({
                 </button>
               )}
 
-              {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && isPreparedByAnotherActor && (
-                <>
-                  <button type="button" className="ui-button ui-button--secondary" disabled>
-                    Preparado en otro dispositivo
-                  </button>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      className="ui-button ui-button--danger"
-                      onClick={() => onRelease({ administrative: true })}
-                      disabled={Boolean(posActionLoading) || loading}
-                    >
-                      {posActionLoading === 'release' ? 'Liberando…' : 'Liberar administrativamente'}
-                    </button>
-                  )}
-                </>
+              {order.status === 'accepted' && !financiallyBlocked && canPrepareInPos && isPreparedByAnotherActor && (
+                <button type="button" className="ui-button ui-button--secondary" disabled>
+                  Preparado en otro dispositivo
+                </button>
+              )}
+
+              {isAdmin && canPrepareInPos && canReleaseOtherPreparation(order) && (
+                <button type="button" className="ui-button ui-button--danger"
+                  onClick={() => onRelease({ administrative: true })} disabled={Boolean(posActionLoading) || loading}>
+                  {posActionLoading === 'release' ? 'Liberando…' : 'Liberar administrativamente'}
+                </button>
               )}
 
               {hasUnknownPosDraftState && (
@@ -1491,7 +1494,7 @@ export default function EcommerceOrdersPage() {
     const visibleOrder = selectedOrder;
     if (!visibleOrder?.id || selectedLoading || actionLoading || posAction || isFinanciallyBlocked(visibleOrder)) return;
 
-    if (visibleOrder.cloudPreparationRequired === true) {
+    if (administrative ? !isAdmin || !canReleaseOtherPreparation(visibleOrder) : visibleOrder.cloudPreparationRequired === true) {
       showMessageModal('La preparación Cloud debe conservarse para revisión.', null, { type: 'warning' });
       return;
     }
