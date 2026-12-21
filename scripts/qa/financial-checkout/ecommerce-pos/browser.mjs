@@ -964,13 +964,56 @@ const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historica
     pageExceptions.push({ kind: 'pageerror', name: error?.name || 'Error', code: error?.code || null });
   });
   await probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ }).click();
-  await waitFor(async () => (new URL(probePage.url()).pathname === '/' && await probePage.evaluate((id) => {
-    const active = globalThis.loyR3POS?.getCurrentOrder();
-    return active?.ecommerceOrderId === id && active?.ecommerceDraftStatus === 'prepared';
-  }, targetOrderId))
-    || await probePage.locator('#message-modal').isVisible().catch(() => false)
-    || pageExceptions.length > 0 || (await readPreparationTrace(probePage)).exceptions.length > 0,
-  `${label}: prepare result`, 20000);
+  try {
+    await waitFor(async () => (new URL(probePage.url()).pathname === '/' && await probePage.evaluate((id) => {
+      const active = globalThis.loyR3POS?.getCurrentOrder();
+      return active?.ecommerceOrderId === id && active?.ecommerceDraftStatus === 'prepared';
+    }, targetOrderId))
+      || await probePage.locator('#message-modal').isVisible().catch(() => false)
+      || pageExceptions.length > 0 || (await readPreparationTrace(probePage)).exceptions.length > 0
+      || await probePage.evaluate((id) => globalThis.loyR3POS
+        .readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget === false), targetOrderId),
+    `${label}: prepare result`, 20000);
+  } catch (error) {
+    const afterTimeout = await probePage.evaluate(([target, historical]) =>
+      globalThis.loyR3POS.readPrepareProbeState(target, historical), [targetOrderId, historicalOrderId]);
+    const traceAtTimeout = await readPreparationTrace(probePage);
+    traceAtTimeout.exceptions.push(...pageExceptions);
+    const targetReadAtTimeout = callsFor('ecommerce_admin_get_order').slice(readStart)
+      .find(call => call.orderId === targetOrderId);
+    const targetClaimAtTimeout = callsFor('ecommerce_admin_claim_pos_draft').slice(claimStart)
+      .find(call => call.orderId === targetOrderId);
+    const modalVisibleAtTimeout = await probePage.locator('#message-modal').isVisible().catch(() => false);
+    const timeoutEvidence = {
+      label: historicalOrderId ? 'historical_rehydrated' : 'control_no_history',
+      route: new URL(probePage.url()).pathname,
+      cashClosed: before.cashClosed,
+      enableMultipleOrders: before.enableMultipleOrders,
+      selectedEmptyCartBeforeClick: before.selectedOrder?.isEmptyPlaceholder === true,
+      rehydratedHistoricalReview: before.historicalStorage,
+      read: traceAtTimeout.events.find(event => event.stage === 'read') || summaryRpcResult(targetReadAtTimeout),
+      count: traceAtTimeout.events.find(event => event.stage === 'count') || {
+        commercialCount: before.commercialOrderCount,
+        limit: before.enableMultipleOrders ? 10 : 1,
+        enableMultipleOrders: before.enableMultipleOrders,
+        classification: before.classification
+      },
+      claim: traceAtTimeout.events.find(event => event.stage === 'claim') || summaryRpcResult(targetClaimAtTimeout),
+      selectedEcommerceOrderMatchesTargetBefore: before.selectedEcommerceOrderMatchesTarget,
+      selectedEcommerceOrderMatchesTargetAfter: afterTimeout.selectedEcommerceOrderMatchesTarget,
+      exception: traceAtTimeout.exceptions[0] || null,
+      warningVisible: modalVisibleAtTimeout,
+      targetLoadedInPos: new URL(probePage.url()).pathname === '/' && await probePage.evaluate((id) => {
+        const active = globalThis.loyR3POS?.getCurrentOrder();
+        return active?.ecommerceOrderId === id && active?.ecommerceDraftStatus === 'prepared';
+      }, targetOrderId),
+      harnessWaitTimedOut: true
+    };
+    evidence.freeLocalPreparationDiagnostic ||= {};
+    evidence.freeLocalPreparationDiagnostic[label] = timeoutEvidence;
+    process.stdout.write(`FREE_LOCAL_PREPARATION_TRACE:${JSON.stringify(timeoutEvidence)}\n`);
+    throw error;
+  }
   const after = await probePage.evaluate(([target, historical]) =>
     globalThis.loyR3POS.readPrepareProbeState(target, historical), [targetOrderId, historicalOrderId]);
   const trace = await readPreparationTrace(probePage);
