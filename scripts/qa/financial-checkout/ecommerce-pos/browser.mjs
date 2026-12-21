@@ -1001,6 +1001,8 @@ const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historica
       claim: traceAtTimeout.events.find(event => event.stage === 'claim') || summaryRpcResult(targetClaimAtTimeout),
       selectedEcommerceOrderMatchesTargetBefore: before.selectedEcommerceOrderMatchesTarget,
       selectedEcommerceOrderMatchesTargetAfter: afterTimeout.selectedEcommerceOrderMatchesTarget,
+      selectionChangedBeforeNavigation: before.selectedEcommerceOrderMatchesTarget
+        !== afterTimeout.selectedEcommerceOrderMatchesTarget,
       exception: traceAtTimeout.exceptions[0] || null,
       warningVisible: modalVisibleAtTimeout,
       targetLoadedInPos: new URL(probePage.url()).pathname === '/' && await probePage.evaluate((id) => {
@@ -1009,10 +1011,18 @@ const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historica
       }, targetOrderId),
       harnessWaitTimedOut: true
     };
+    const countGate = timeoutEvidence.count?.commercialCount >= timeoutEvidence.count?.limit;
+    timeoutEvidence.firstStop = !timeoutEvidence.read?.success ? 'ecommerce_admin_get_order read failed'
+      : countGate && timeoutEvidence.claim?.requested !== true ? 'commercial-order limit rejected before claim'
+        : timeoutEvidence.claim?.requested && timeoutEvidence.claim?.success !== true ? 'claim RPC rejected the preparation'
+          : timeoutEvidence.exception ? 'unexpected exception during preparation'
+            : timeoutEvidence.selectionChangedBeforeNavigation ? 'selected ecommerce order changed before navigation'
+              : 'prepare returned without loading the new draft in POS';
     evidence.freeLocalPreparationDiagnostic ||= {};
     evidence.freeLocalPreparationDiagnostic[label] = timeoutEvidence;
+    evidence.steps.push({ name: `Free Local prepare from inbox (${timeoutEvidence.label})`, status: 'FAIL', result: timeoutEvidence });
     process.stdout.write(`FREE_LOCAL_PREPARATION_TRACE:${JSON.stringify(timeoutEvidence)}\n`);
-    throw error;
+    return timeoutEvidence;
   }
   const after = await probePage.evaluate(([target, historical]) =>
     globalThis.loyR3POS.readPrepareProbeState(target, historical), [targetOrderId, historicalOrderId]);
@@ -1185,8 +1195,6 @@ const runFreeLocalPreparationDiagnostic = async () => {
       ?.selectedOrder?.isEmptyPlaceholder === true, 'no-history control empty cart selected');
     const controlResult = await runFreeLocalPreparationCase({ probePage: controlPage, targetOrderId: controlOrderId,
       label: 'LOY R4 diagnostic control' });
-    const historicalResult = await runFreeLocalPreparationCase({ probePage: historicalPage,
-      targetOrderId: historicalTargetId, historicalOrderId, label: 'LOY R4 diagnostic historical target' });
     const selectionContext = await newContext();
     contexts.push(selectionContext);
     const selectionPage = await selectionContext.newPage();
@@ -1196,6 +1204,8 @@ const runFreeLocalPreparationDiagnostic = async () => {
       ?.selectedOrder?.isEmptyPlaceholder === true, 'selection-change probe empty cart selected');
     const selectionChangeResult = await runFreeLocalSelectionChangeProbe(selectionPage, selectionTargetId,
       'LOY R4 diagnostic alternate selection');
+    const historicalResult = await runFreeLocalPreparationCase({ probePage: historicalPage,
+      targetOrderId: historicalTargetId, historicalOrderId, label: 'LOY R4 diagnostic historical target' });
     const outcomes = [controlResult, historicalResult];
     const failed = outcomes.find(result => !result.posLoaded);
     if (failed) {
