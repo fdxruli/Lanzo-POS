@@ -11,8 +11,9 @@ const MIGRATION_FILE = /^(\d{14})_([A-Za-z0-9][A-Za-z0-9_-]*)\.sql$/;
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const CATALOG_COLUMNS = [
   'table_exists', 'enabled_function_exists', 'projection_function_exists', 'linked_function_exists',
-  'public_rpc_exists', 'begin_patch', 'guard_projection_patch', 'guard_fulfillment_patch',
-  'snapshot_patch', 'table_rls_enabled', 'table_acl_closed', 'rpc_acl_matches', 'rpc_security_definer',
+  'public_rpc_exists', 'private_helper_name_exists', 'public_rpc_name_exists', 'begin_patch',
+  'guard_projection_patch', 'guard_fulfillment_patch', 'snapshot_patch', 'table_rls_enabled',
+  'table_is_ordinary', 'table_acl_closed', 'rpc_acl_matches', 'rpc_security_definer',
   'rpc_search_path_empty', 'private_helpers_acl_closed', 'private_helpers_security_match'
 ];
 
@@ -130,8 +131,8 @@ function catalogHasArtifacts(catalog) {
   if (catalog.uncertain) return true;
   return [
     'table_exists', 'enabled_function_exists', 'projection_function_exists', 'linked_function_exists',
-    'public_rpc_exists', 'begin_patch', 'guard_projection_patch', 'guard_fulfillment_patch',
-    'snapshot_patch', 'table_rls_enabled'
+    'public_rpc_exists', 'private_helper_name_exists', 'public_rpc_name_exists', 'begin_patch',
+    'guard_projection_patch', 'guard_fulfillment_patch', 'snapshot_patch', 'table_rls_enabled', 'table_is_ordinary'
   ].some(key => catalog[key] === true);
 }
 
