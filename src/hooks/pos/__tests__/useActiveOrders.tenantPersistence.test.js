@@ -237,14 +237,6 @@ describe('active orders tenant persistence', () => {
       ecommerceFinancialReviewGeneration: null,
       ecommerceFinancialReviewState: null
     });
-    expect(useActiveOrders.getState().activeOrders.get(orderId)).toMatchObject({
-      ecommerceFinancialReview: null,
-      ecommerceFinancialReviewGeneration: null,
-      ecommerceFinancialReviewState: null
-    });
-
-    await useActiveOrders.getState().loadOrdersFromDB();
-
     const restored = useActiveOrders.getState().activeOrders.get(orderId);
     expect(restored).toMatchObject({
       status: 'closed',
@@ -267,6 +259,13 @@ describe('active orders tenant persistence', () => {
       isLockedForCheckout: false,
       items: [],
       total: 0
+    });
+
+    await useActiveOrders.getState().loadOrdersFromDB();
+    expect(useActiveOrders.getState().activeOrders.get(orderId)).toMatchObject({
+      ecommerceFinancialReviewGeneration: generation,
+      ecommerceFinancialReviewState: 'review_protected',
+      isLockedForCheckout: true
     });
   });
 });
