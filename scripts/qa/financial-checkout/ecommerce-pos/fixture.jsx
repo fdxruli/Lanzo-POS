@@ -483,6 +483,17 @@ const boot = async () => {
       }
       return true;
     },
+    async seedOfflineExistingCartForProbe() {
+      const state = useActiveOrders.getState();
+      let orderId = state.currentOrderId;
+      const current = orderId ? state.activeOrders.get(orderId) : null;
+      if (!current || current.items?.length) orderId = state.createOrder();
+      if (!orderId) throw new Error('QA_OFFLINE_CART_CREATE_FAILED');
+      const item = { ...makeProduct('loy-r3-product-sale', 'LOY R3 sale product'), quantity: 1 };
+      const updated = await useActiveOrders.getState().updateOrderItems(orderId, [item]);
+      if (updated?.success === false) throw new Error(updated.code || 'QA_OFFLINE_CART_UPDATE_FAILED');
+      return orderId;
+    },
     setSingleCommercialOrderMode() {
       useAppStore.setState({ enableMultipleOrders: false });
       const state = useActiveOrders.getState();

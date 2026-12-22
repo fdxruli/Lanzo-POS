@@ -19,15 +19,20 @@ const causalReproOnly = process.env.LOY_R6_CAUSAL_ONLY === 'true';
 const acquisitionReproOnly = process.env.LOY_R7_CAUSAL_ONLY === 'true';
 const cloudAuthorityOnly = process.env.LOY_CLOUD_AUTHORITY_ONLY === 'true';
 const freeLocalCashOnly = process.env.ECOM_FREE_LOCAL_CASH_ONLY === 'true';
+const dynamicChunkFailureOnly = process.env.ECOM_DYNAMIC_CHUNK_FAILURE_ONLY === 'true';
 assert.ok([causalReproOnly, acquisitionReproOnly, cloudAuthorityOnly, freeLocalCashOnly].filter(Boolean).length <= 1, 'Only one integration mode may run at a time');
-if (cloudAuthorityOnly) assert.equal(database, 'pos_ecom_cloud_browser');
-if (freeLocalCashOnly) assert.equal(database, 'pos_ecom_free_cash_browser');
+if (dynamicChunkFailureOnly) assert.equal(cloudAuthorityOnly || freeLocalCashOnly, true,
+  'Dynamic chunk failure probe requires either the Pro Cloud or Free Local disposable fixture');
+if (cloudAuthorityOnly) assert.ok(['pos_ecom_cloud_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_cloud_725qa'] : [])].includes(database));
+if (freeLocalCashOnly) assert.ok(['pos_ecom_free_cash_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_free_725qa'] : [])].includes(database));
 assert.ok(psqlBin, 'PSQL_BIN must point to the disposable PostgreSQL wrapper');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only loopback PostgreSQL is permitted');
 assert.ok(
   (['pr338_integrated_fixture', 'loy_r6_causal_base', 'loy_r7_causal_base'].includes(database) && !cloudAuthorityOnly)
     || (cloudAuthorityOnly && database === 'pos_ecom_cloud_browser')
-    || (freeLocalCashOnly && database === 'pos_ecom_free_cash_browser'),
+    || (freeLocalCashOnly && database === 'pos_ecom_free_cash_browser')
+    || (dynamicChunkFailureOnly && cloudAuthorityOnly && database === 'ecom_chunk_cloud_725qa')
+    || (dynamicChunkFailureOnly && freeLocalCashOnly && database === 'ecom_chunk_free_725qa'),
   'Only the candidate or BASE disposable financial fixture is permitted'
 );
 await mkdir(output, { recursive: true });
@@ -61,10 +66,12 @@ if (cloudAuthorityOnly || freeLocalCashOnly) {
     });
   }
 }
-execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1',
-  ...(freeLocalCashOnly ? ['-v', 'free_local_cash=true'] : []), '-f', fixtureSql], {
-  encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
-});
+if (!dynamicChunkFailureOnly) {
+  execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1',
+    ...(freeLocalCashOnly ? ['-v', 'free_local_cash=true'] : []), '-f', fixtureSql], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+  });
+}
 const storeInboxFunctionMigration = resolve(root,
   'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql');
 const storeInboxGrantMigration = resolve(root,
@@ -161,7 +168,7 @@ if (cloudAuthorityOnly) {
     values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,now())
     on conflict (license_id) do update set protocol=2,activated_at=now();
     insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id)
-    values ('00000000-0000-0000-0000-000000000001');
+    values ('00000000-0000-0000-0000-000000000001') on conflict (license_id) do nothing;
     commit;`]);
 }
 const policy = JSON.parse(psql(['-c', `select jsonb_build_object(
@@ -428,6 +435,15 @@ ${databaseMerge}`);
           success: result?.success === true, code: result?.code || null, message: result?.message || null });
       }`);
     }
+    if (dynamicChunkFailureOnly && file.endsWith('/src/services/utils.js')) {
+      const messageModalAnchor = 'export function showMessageModal(message, onConfirm = null, options = {}) {';
+      assert.equal(source.split(messageModalAnchor).length - 1, 1,
+        'Dynamic chunk probe must observe the production user-message function');
+      return source.replace(messageModalAnchor, `${messageModalAnchor}
+  if (globalThis.__loyR4ShownMessages) globalThis.__loyR4ShownMessages.push({
+    message: String(message), type: options?.type || null, hasConfirm: typeof onConfirm === 'function'
+  });`);
+    }
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
       assert.match(source, /const persistPreparedFinancialIntent = async/);
       return `${source}\nexport { persistPreparedFinancialIntent as __qaPersistPreparedFinancialIntent };\n`;
@@ -528,6 +544,12 @@ await build({
 const assets = (await readdir(dist, { recursive: true, withFileTypes: true }))
   .filter((entry) => entry.isFile())
   .map((entry) => '/' + join(entry.parentPath, entry.name).slice(dist.length + 1));
+const preparationChunkPath = assets.find(asset => /ecommercePosDraftPreparation(?:-[A-Za-z0-9_-]+)?\.js$/u.test(asset)) || null;
+if (dynamicChunkFailureOnly) assert.ok(preparationChunkPath,
+  'The ecommerce POS preparation module must remain a separate dynamic build chunk');
+let preparationChunkFailureRemaining = dynamicChunkFailureOnly ? 1 : 0;
+const preparationChunkResponses = [];
+const dynamicChunkBrowserLogs = [];
 const contentTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 server = createServer(async (request, response) => {
   try {
@@ -616,6 +638,14 @@ server = createServer(async (request, response) => {
         return writeJson(response, { transportFailure: true, error: { code: 'ECONNRESET', message: 'Synthetic post-commit transport loss.' } }, 502);
       }
       return writeJson(response, { data: call.response, error: null });
+    }
+    if (dynamicChunkFailureOnly && url.pathname === preparationChunkPath) {
+      if (preparationChunkFailureRemaining > 0) {
+        preparationChunkFailureRemaining -= 1;
+        preparationChunkResponses.push({ status: 503, injectedFailure: true });
+        return response.writeHead(503, { 'cache-control': 'no-store' }).end('Synthetic first-request module download failure.');
+      }
+      preparationChunkResponses.push({ status: 200, injectedFailure: false });
     }
     const file = assets.includes(url.pathname) ? url.pathname : '/index.html';
     if (!assets.includes(file)) return response.writeHead(404).end();
@@ -1045,14 +1075,18 @@ const createFreeLocalPreparationProbeOrder = (orderId, customerName, itemId) => 
 const createCloudPreparationProbeOrder = (orderId, customerName, itemId) => {
   diagnosticNoPiiOrderIds.add(orderId);
   psql(['-c', `insert into public.ecommerce_orders
-    (id,portal_id,license_id,customer_name,customer_phone,subtotal,total,fulfillment_method,status,accepted_at)
+    (id,portal_id,license_id,customer_name,customer_phone,subtotal,total,fulfillment_method)
     values (${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
-      '00000000-0000-0000-0000-000000000001',${sqlQuote(customerName)},'9610000599',10,10,'delivery','accepted',now());
+      '00000000-0000-0000-0000-000000000001',${sqlQuote(customerName)},'9610000599',10,10,'delivery');
     insert into public.ecommerce_order_items
       (id,order_id,portal_id,license_id,published_product_id,source_product_id,product_name,unit_price,quantity,line_total)
     values (${uuid(itemId)},${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
       '00000000-0000-0000-0000-000000000001','ef000000-0000-4000-8000-000000000114',
       'loy-r3-product-sale',${sqlQuote(customerName)},10,1,10);`]);
+  const accepted = callFixtureRpcDirectly('ecommerce_admin_accept_order', {
+    ...labAdminAuth, p_order_id: orderId
+  });
+  assert.equal(accepted.success, true, 'synthetic Cloud preparation order must meet the real accepted-order and reservation contract');
 };
 const waitForFixtureBoot = async (probePage, label) => {
   await waitFor(() => probePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), label);
@@ -1070,6 +1104,168 @@ const openAcceptedDiagnosticOrder = async (probePage, customerName) => {
   const reopen = probePage.getByRole('button', { name: 'Abrir en Punto de Venta' });
   await waitFor(async () => await prepare.count() > 0 || await reopen.count() > 0,
     `accepted diagnostic order action: ${customerName}`);
+};
+const runDynamicChunkFailureProbe = async () => {
+  assert.equal(dynamicChunkFailureOnly, true);
+  const orderId = 'ef000000-0000-4000-8000-000000000190';
+  const itemId = 'ef000000-0000-4000-8000-000000000191';
+  const customerName = 'LOY R4 dynamic chunk target';
+  diagnosticNoPiiOrderIds.add(orderId);
+  if (freeLocalCashOnly) createFreeLocalPreparationProbeOrder(orderId, customerName, itemId);
+  else createCloudPreparationProbeOrder(orderId, customerName, itemId);
+  assert.equal(await page.evaluate(() => globalThis.loyR3POS.openCajaForProbe()), true,
+    'the chunk test starts with a valid Caja in the synthetic fixture');
+
+  const offlineContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await offlineContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: false }));
+  await offlineContext.route((url) => url.origin !== origin, (route) => route.abort());
+  try {
+    const offlinePage = await offlineContext.newPage();
+    await offlinePage.goto(`${origin}/pedidos-online`);
+    await waitForFixtureBoot(offlinePage, 'offline tray and POS browser boot');
+    assert.equal(preparationChunkResponses.length, 0,
+      'opening the online order tray must not request the preparation module');
+    const offlineCartId = await offlinePage.evaluate(() => globalThis.loyR3POS.seedOfflineExistingCartForProbe());
+    await offlinePage.goto(`${origin}/`);
+    await waitForFixtureBoot(offlinePage, 'offline POS cart boot');
+    const offlineCart = await offlinePage.evaluate(() => globalThis.loyR3POS.getCurrentOrder());
+    assert.equal(offlineCart?.id, offlineCartId);
+    assert.equal(offlineCart?.items?.[0]?.name, 'LOY R3 sale product');
+    assert.match(await offlinePage.locator('body').innerText(), /LOY R3 sale product/,
+      'the existing local cart remains viewable in POS while offline');
+    assert.equal(preparationChunkResponses.length, 0,
+      'opening and consulting a local POS cart offline must not request the preparation module');
+
+    if (cloudAuthorityOnly) {
+      const reviewId = 'ef000000-0000-4000-8000-000000000192';
+      prepareExpiredHistoricalFixture(reviewId);
+      await offlinePage.evaluate(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+      await protectExpiredHistoricalReviewFromInbox(offlinePage, '0', {
+        targetOrderId: reviewId,
+        customerName: 'LOY R3 historical review'
+      });
+      await offlinePage.goto(`${origin}/pedidos-online`);
+      await offlinePage.getByRole('button', { name: /Abrir .* de LOY R3 historical review/ }).click();
+      const reviewDetail = offlinePage.getByRole('dialog');
+      await reviewDetail.waitFor({ state: 'visible' });
+      await reviewDetail.getByRole('button', { name: 'Consultar intento local' }).click();
+      await waitFor(async () => (await reviewDetail.locator('[role="status"]').count()) > 0,
+        'protected financial review consultation completes');
+      assert.equal(preparationChunkResponses.length, 0,
+        'consulting an existing protected financial review must not request the preparation module');
+    }
+  } finally {
+    await offlineContext.close();
+  }
+
+  await page.goto(`${origin}/pedidos-online`);
+  await openAcceptedDiagnosticOrder(page, customerName);
+  await waitFor(async () => page.evaluate(id => globalThis.loyR3POS.readEvidence()
+    .then(state => state.selectedEcommerceOrderId === id), orderId), 'selected target order is bound to the preparation action');
+  assert.equal(preparationChunkResponses.length, 0,
+    'opening the target order detail must not request the preparation module');
+  const prepare = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+  const before = readPreparationEffects(orderId);
+  const mutationNames = ['ecommerce_admin_claim_pos_draft', 'ecommerce_admin_confirm_pos_draft',
+    'ecommerce_prepare_pos_cloud_authority_v1', 'ecommerce_prepare_pos_cloud_authority_v2'];
+  const countMutations = () => mutationNames.reduce((sum, name) => sum
+    + callsFor(name).filter(call => call.orderId === orderId && call.transport !== 'PostgreSQL direct public RPC').length, 0);
+  const mutationCountBefore = countMutations();
+  const chunkResponsesAtStart = preparationChunkResponses.length;
+  await installPreparationTrace(page, orderId);
+  await page.evaluate(() => {
+    globalThis.__loyR4ChunkFailureToastTexts = [];
+    globalThis.__loyR4ShownMessages = [];
+    const observer = new MutationObserver(() => {
+      const text = document.body?.innerText || '';
+      if (text.includes('No se pudo cargar la preparación del pedido en Punto de Venta. Recarga la página y vuelve a intentarlo.')) {
+        globalThis.__loyR4ChunkFailureToastTexts.push(text.slice(-600));
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+  });
+  await prepare.click();
+  await waitFor(() => preparationChunkResponses.length > chunkResponsesAtStart
+    || readPreparationTrace(page).then(trace => trace.events.some(event => event.stage === 'prepare_result')),
+  'controlled lazy preparation module request or returned attempt', 7000);
+  await waitFor(() => page.evaluate(() => globalThis.__loyR4ShownMessages?.some(item =>
+    item.message === 'No se pudo cargar la preparación del pedido en Punto de Venta. Recarga la página y vuelve a intentarlo.')),
+  'operator message utility receives a comprehensible preparation error', 6000);
+  const failureMessage = await page.evaluate(() => globalThis.__loyR4ShownMessages.at(-1)?.message || null);
+  const toastDomText = await page.evaluate(() => Array.from(document.querySelectorAll('[role="status"], [aria-live]'))
+    .map(node => node.innerText || node.textContent || '').filter(Boolean).join(' | '));
+  assert.match(failureMessage, /No se pudo cargar la preparación del pedido en Punto de Venta/i,
+    'the raw chunk error must be replaced with the safe fallback');
+  assert.match(toastDomText, /No se pudo cargar la preparación del pedido en Punto de Venta/i,
+    'the actual toaster must expose the message in the rendered UI');
+  assert.doesNotMatch(failureMessage, /https?:\/\/|ecommercePosDraftPreparation/i,
+    'the user-facing message must not expose the chunk URL or module name');
+  assert.equal(preparationChunkResponses.length, chunkResponsesAtStart + 1,
+    'the first lazy module request must be the one controlled failure');
+  assert.equal(preparationChunkResponses.at(-1).status, 503);
+  assert.equal(countMutations(), mutationCountBefore,
+    'failed chunk delivery must not dispatch claims or Cloud preparation');
+  assert.deepEqual(readPreparationEffects(orderId), before,
+    'failed chunk delivery must leave the synthetic order, reservation and financial state untouched');
+  const buttonAfterFailure = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+  await buttonAfterFailure.waitFor({ state: 'visible' });
+  assert.equal(await buttonAfterFailure.isEnabled(), true,
+    'the preparation loading state must clear after a failed module download');
+
+  const retryMutationStart = countMutations();
+  await page.reload();
+  await waitForFixtureBoot(page, 'safe reload after a dynamic module download failure');
+  await openAcceptedDiagnosticOrder(page, customerName);
+  await waitFor(async () => page.evaluate(id => globalThis.loyR3POS.readEvidence()
+    .then(state => state.selectedEcommerceOrderId === id), orderId),
+  'same synthetic folio is selected after safe reload');
+  await installPreparationTrace(page, orderId);
+  await page.evaluate(() => {
+    globalThis.__loyR4ShownMessages = [];
+    globalThis.__loyR4ChunkFailureToastTexts = [];
+  });
+  const prepareAfterReload = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+  assert.equal(await prepareAfterReload.isEnabled(), true,
+    'the same folio remains actionable after a safe reload');
+  await prepareAfterReload.click();
+  await waitFor(async () => new URL(page.url()).pathname === '/'
+    || (await readPreparationTrace(page)).events.some(event => event.stage === 'prepare_result')
+    || await page.evaluate(() => globalThis.__loyR4ShownMessages?.length > 0),
+  'same folio retry resolves after the module becomes available');
+  assert.equal(new URL(page.url()).pathname, '/',
+    `same folio retry should prepare after reload; trace=${JSON.stringify(await readPreparationTrace(page))}; messages=${JSON.stringify(await page.evaluate(() => globalThis.__loyR4ShownMessages))}`);
+  assert.deepEqual(preparationChunkResponses.slice(chunkResponsesAtStart).map(item => item.status), [503, 200],
+    'the restored dynamic resource must load successfully on retry');
+  const afterRetry = readPreparationEffects(orderId);
+  assert.equal(afterRetry.order.status, 'accepted');
+  assert.equal(afterRetry.order.draftStatus, 'prepared');
+  assert.equal(afterRetry.sales, 0);
+  assert.equal(afterRetry.payments, 0);
+  assert.equal(afterRetry.income, 0);
+  assert.equal(afterRetry.discounts, 0);
+  assert.equal(afterRetry.inventoryMovements, 0);
+  assert.equal(afterRetry.financialOperations, 0);
+  if (freeLocalCashOnly) {
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').filter(call => call.orderId === orderId).length, 1);
+    assert.equal(callsFor('ecommerce_admin_confirm_pos_draft').filter(call => call.orderId === orderId).length, 1);
+  } else {
+    assert.equal(callsFor('ecommerce_prepare_pos_cloud_authority_v2').filter(call => call.orderId === orderId).length, 1);
+  }
+  assert.equal(countMutations(), retryMutationStart + (freeLocalCashOnly ? 2 : 1),
+    'one successful retry must create one preparation only');
+  evidence.dynamicChunkFailure = {
+    status: 'PASS', plan: freeLocalCashOnly ? 'Free Local' : 'Pro Cloud',
+    chunkPath: preparationChunkPath, responseStatuses: preparationChunkResponses.slice(chunkResponsesAtStart).map(item => item.status),
+    firstFailureMessage: failureMessage, toastDomText, failedAttemptMutations: 0,
+    recoveryPath: 'reload then retry the same folio',
+    orderUnchangedOnFailure: true, loadingReleased: true,
+    safeRetryPreparations: freeLocalCashOnly ? { claims: 1, draftConfirmations: 1 } : { cloudPreparationCalls: 1 },
+    payments: 0, income: 0, discounts: 0, inventoryMovements: 0, financialOperations: 0,
+    offlineCartAvailable: true,
+    protectedReviewConsultationDidNotFetchChunk: cloudAuthorityOnly
+  };
+  evidence.steps.push({ name: 'first preparation chunk failure is clear, has zero writes, and retries once', status: 'PASS' });
 };
 const installPreparationTrace = async (probePage, targetOrderId, historicalOrderId = null) => {
   await probePage.evaluate(({ id, historicalId }) => {
@@ -1758,6 +1954,7 @@ const evidence = {
   status: 'NOT RUN',
   steps: []
 };
+if (dynamicChunkFailureOnly) evidence.dynamicChunkBuildAsset = preparationChunkPath;
 let browser;
 let page;
 try {
@@ -1767,6 +1964,12 @@ try {
   await context.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
   await context.route((url) => url.origin !== origin, (route) => route.abort());
   page = await context.newPage();
+  if (dynamicChunkFailureOnly) {
+    page.on('pageerror', error => dynamicChunkBrowserLogs.push({ kind: 'pageerror', message: error.message }));
+    page.on('console', message => {
+      if (message.type() === 'error') dynamicChunkBrowserLogs.push({ kind: 'console', message: message.text() });
+    });
+  }
   await page.goto(`${origin}/pedidos-online`);
   await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), 'fixture boot');
   assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
@@ -1774,6 +1977,10 @@ try {
   evidence.bootstrap = bootstrapEvidence;
 
   causalScenario: {
+    if (dynamicChunkFailureOnly) {
+      await runDynamicChunkFailureProbe();
+      break causalScenario;
+    }
     if (freeLocalCashOnly) {
       await runFreeLocalCashBeforeCapacityProbe();
       await runFreeLocalCredentialDispatchRaceProbe();
@@ -3470,7 +3677,8 @@ try {
 
   evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
   evidence.status = 'PASS';
-  const evidenceFilename = freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
+  const evidenceFilename = dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
+    : freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));
@@ -3478,6 +3686,19 @@ try {
 } catch (error) {
   evidence.status = 'FAIL';
   evidence.error = { name: error?.name, message: String(error?.message || error), stack: error?.stack || null };
+  if (dynamicChunkFailureOnly) {
+    evidence.dynamicChunkFailure = {
+      status: 'FAIL', chunkPath: preparationChunkPath,
+      responseStatuses: preparationChunkResponses.map(item => item.status),
+      responses: preparationChunkResponses,
+      browserLogs: dynamicChunkBrowserLogs,
+      preparationTrace: page ? await readPreparationTrace(page).catch(() => null) : null,
+      shownMessages: page ? await page.evaluate(() => globalThis.__loyR4ShownMessages || null).catch(() => null) : null,
+      toastNodes: page ? await page.evaluate(() => Array.from(document.querySelectorAll('[role="status"], [aria-live]'))
+        .map(node => ({ role: node.getAttribute('role'), live: node.getAttribute('aria-live'), text: node.innerText || node.textContent || '' }))).catch(() => null) : null,
+      userMessage: page ? await page.locator('#message-modal').innerText().catch(() => null) : null
+    };
+  }
   if (page) {
     evidence.ui = await page.locator('body').innerText().catch(() => null);
     evidence.uiEvidence = await page.evaluate(() => globalThis.loyR3POS?.readEvidence()).catch(() => null);
@@ -3487,7 +3708,8 @@ try {
     await page.screenshot({ path: join(output, screenshotFilename), fullPage: true }).catch(() => {});
   }
   evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
-  const evidenceFilename = freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
+  const evidenceFilename = dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
+    : freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));
