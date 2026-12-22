@@ -1446,27 +1446,18 @@ const runFreeLocalCredentialDispatchRaceProbe = async () => {
     const probePage = await probeContext.newPage();
     await probePage.goto(`${origin}/pedidos-online`);
     await waitForFixtureBoot(probePage, 'Free Local credential dispatch browser boot');
+    assert.equal(await probePage.evaluate(() => globalThis.loyR3POS.openCajaForProbe()), true,
+      'Free Local race starts with Caja opened through the existing cash repository');
     await openAcceptedDiagnosticOrder(probePage, 'LOY R4 credencial objetivo');
+    assert.equal((await probePage.evaluate(id => globalThis.loyR3POS.readPrepareProbeState(id), targetOrderId)).cashClosed, false);
     await installPreparationTrace(probePage, targetOrderId);
     const targetPrepare = probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
     const before = readPreparationEffects(targetOrderId);
     const claimStart = callsFor('ecommerce_admin_claim_pos_draft').length;
     const confirmStart = callsFor('ecommerce_admin_confirm_pos_draft').length;
     const prepareStart = rpcCalls.length;
-    await targetPrepare.click();
-    const cashPrompt = probePage.getByRole('dialog', { name: 'Abre Caja para continuar' });
-    await cashPrompt.waitFor({ state: 'visible' });
-    await cashPrompt.getByRole('button', { name: 'Abrir Caja' }).click();
-    const opening = probePage.getByRole('dialog', { name: 'Apertura de Caja' });
-    await opening.waitFor({ state: 'visible' });
-    const responsible = opening.getByLabel('Empleado responsable');
-    if (!(await responsible.inputValue())) await responsible.fill('QA Free Local');
-    const amounts = await opening.getByRole('spinbutton').all();
-    assert.equal(amounts.length, 2);
-    await amounts[0].fill('0');
-    await amounts[1].fill('0');
     await armCredentialDispatchBarrier(probePage, 'ecommerce_admin_claim_pos_draft');
-    await opening.getByRole('button', { name: 'Abrir Caja y continuar' }).click();
+    await targetPrepare.click();
     await waitFor(async () => (await credentialDispatchBarrierState(probePage)).held,
       'Free Local credentials resolved and held before the claim dispatch');
     const held = await credentialDispatchBarrierState(probePage);
@@ -1481,7 +1472,7 @@ const runFreeLocalCredentialDispatchRaceProbe = async () => {
       globalThis.loyR3POS.readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget), alternateOrderId);
     assert.equal(alternateSelected, true, 'the tray selection must be the alternate synthetic folio before releasing credentials');
     const cajaAfterOpen = await probePage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), targetOrderId);
-    assert.equal(cajaAfterOpen.cashClosed, false, 'the operator-opened Local Caja remains open while the dispatch waits');
+    assert.equal(cajaAfterOpen.cashClosed, false, 'the Local Caja remains open while the dispatch waits');
     assert.equal(await releaseCredentialDispatchBarrier(probePage), true);
     await waitFor(async () => (await readPreparationTrace(probePage)).events.some(event => event.stage === 'prepare_result'),
       'stale Free Local prepare continuation resolves after selection change');
@@ -2123,20 +2114,11 @@ try {
         'Escape must cancel without creating a Cloud attempt');
       assert.deepEqual(readPreparationIdentity(), beforeCajaIdentity);
 
-      await prepareOnlineOrder.click();
-      const openCajaPrompt = page.getByRole('dialog', { name: 'Abre Caja para continuar' });
-      await openCajaPrompt.waitFor({ state: 'visible' });
-      await openCajaPrompt.getByRole('button', { name: 'Abrir Caja' }).click();
-      const cashOpening = page.getByRole('dialog', { name: 'Apertura de Caja' });
-      await cashOpening.waitFor({ state: 'visible' });
-      const responsible = cashOpening.getByLabel('Empleado responsable');
-      if (!(await responsible.inputValue())) await responsible.fill('QA operador');
-      const openingAmounts = await cashOpening.getByRole('spinbutton').all();
-      assert.equal(openingAmounts.length, 2);
-      await openingAmounts[0].fill('0');
-      await openingAmounts[1].fill('0');
+      assert.equal(await page.evaluate(() => globalThis.loyR3POS.openCajaForProbe()), true,
+        'Cloud race opens Caja through the existing cash repository before pressing Prepare');
+      assert.equal(readTurn().count, 1, 'the Cloud race begins with a verified open Caja in this station');
       await armCredentialDispatchBarrier(page, prepareRpcName);
-      await cashOpening.getByRole('button', { name: 'Abrir Caja y continuar' }).click();
+      await prepareOnlineOrder.click();
       await waitFor(async () => (await credentialDispatchBarrierState(page)).held,
         'Cloud credentials resolved and held immediately before preparation dispatch');
       const heldCloudDispatch = await credentialDispatchBarrierState(page);
@@ -2149,7 +2131,7 @@ try {
       const alternateSelected = await page.evaluate((id) =>
         globalThis.loyR3POS.readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget), alternateOrderId);
       assert.equal(alternateSelected, true, 'Cloud inbox selection must change before delayed credentials are released');
-      assert.equal(readTurn().count, 1, 'the Caja explicitly opened while waiting remains open');
+      assert.equal(readTurn().count, 1, 'the Caja remains open while the dispatch waits');
       assert.equal(await releaseCredentialDispatchBarrier(page), true);
       await waitFor(async () => (await readPreparationTrace(page)).events.some(event => event.stage === 'prepare_result'),
         'stale Cloud prepare continuation resolves after selection change');
@@ -2227,14 +2209,14 @@ try {
         status: 'PASS',
         cajaClosed: { promptShown: true, cancelAndEscapeMadeNoWrites: true, preparationMutations: 0 },
         delayedCredentialDispatch: { changedToAlternateFolio: alternateSelected,
-          stalePreparationRpcCount: 0, staleOrderStateUnchanged: true, operatorOpenedCajaRemainsOpen: true },
+          stalePreparationRpcCount: 0, staleOrderStateUnchanged: true, cajaRemainsOpen: true },
         cajaOpened: { onePreparationMutation: true, responseLostAfterCommit: true },
         reloadRecovery: { sameGenerationAttemptAndReservation: true, secondPreparationMutation: false,
           separateLocalAndAuthorityDeviceRefs: true },
         financialEffectsDuringPreparation: { sales: 0, payments: 0, income: 0, discounts: 0, inventoryMovements: 0 },
         paymentUiExecuted: false
       });
-      assert.deepEqual(readTurn(), { count: 1, openingAmount: 0 }, 'the Caja explicitly opened by the operator stays open');
+      assert.deepEqual(readTurn(), { count: 1, openingAmount: 0 }, 'the Caja stays open during preparation recovery');
       // Keep payment and historical checkout probes opt-in so this preparation
       // recovery run itself cannot create sales, cash, inventory or FIN01 rows.
       if (process.env.LOY_CLOUD_AUTHORITY_FULL_CHECKOUT === 'true') {

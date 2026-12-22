@@ -12,6 +12,7 @@ import GlobalToaster from '../../../../src/components/layout/GlobalToaster';
 import { useAppStore } from '../../../../src/store/useAppStore';
 import { useActiveOrders } from '../../../../src/hooks/pos/useActiveOrders';
 import { loadCashSessionProjection } from '../../../../src/services/cajaProjection';
+import { cashRepository } from '../../../../src/services/cash/cashRepository';
 import { db, STORES } from '../../../../src/services/db/dexie';
 import { getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
 import {
@@ -471,6 +472,17 @@ const boot = async () => {
     getLastInitiationResult: () => globalThis.__loyR3CheckoutInitiationResult || null,
     getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
+    async openCajaForProbe() {
+      const current = await cashRepository.getCurrentCashSession({ force: true });
+      const currentSession = current?.cashSession;
+      if (current?.success !== false
+        && (currentSession?.estado === 'abierta' || currentSession?.status === 'open')) return true;
+      const result = await cashRepository.openCashSession({ montoInicial: '0' });
+      if (result?.success !== true || !result.cashSession) {
+        throw new Error(result?.code || 'QA_CASH_OPEN_FAILED');
+      }
+      return true;
+    },
     setSingleCommercialOrderMode() {
       useAppStore.setState({ enableMultipleOrders: false });
       const state = useActiveOrders.getState();
