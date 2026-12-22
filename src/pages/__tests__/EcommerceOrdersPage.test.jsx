@@ -1021,6 +1021,42 @@ describe('EcommerceOrdersPage', () => {
     expect(screen.queryByText('Tocar el timbre azul')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['folio selection', 'selection'],
+    ['leaving the screen', 'unmount']
+  ])('invalidates the network continuation after %s changes', async (_label, invalidation) => {
+    let resolvePreparation;
+    let isRequestCurrent;
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(orderId, 'accepted') };
+    store.preparePosDraft.mockImplementationOnce((request) => {
+      isRequestCurrent = request.isRequestCurrent;
+      return new Promise((resolve) => { resolvePreparation = resolve; });
+    });
+    const view = renderPreparationFlow();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    await waitFor(() => expect(typeof isRequestCurrent).toBe('function'));
+    expect(isRequestCurrent()).toBe(true);
+
+    if (invalidation === 'selection') {
+      store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(secondOrderId, 'accepted') };
+      view.rerender(
+        <MemoryRouter initialEntries={['/pedidos-online']}>
+          <Routes><Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} /></Routes>
+        </MemoryRouter>
+      );
+    } else {
+      view.unmount();
+    }
+
+    expect(isRequestCurrent()).toBe(false);
+    resolvePreparation({ success: true, draftId: `ecom-${orderId}` });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.claimRemoteDraft).not.toHaveBeenCalled();
+    expect(store.confirmRemoteDraft).not.toHaveBeenCalled();
+  });
+
   it('does not call the inbox RPC while the device role is unresolved', async () => {
     store.state = {
       ...baseState(),

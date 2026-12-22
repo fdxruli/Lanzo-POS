@@ -18,7 +18,7 @@ import {
   claimEcommerceOrderPosDraft,
   confirmEcommerceOrderPosDraft,
   getEcommerceOrder,
-  getEcommerceCloudAuthority,
+  getEcommerceCloudPreparationState,
   releaseEcommerceOrderPosDraft,
   prepareEcommerceCloudAuthority
 } from './ecommerceOrderService';
@@ -34,12 +34,7 @@ const CATALOG_READ_FAILED = 'ECOMMERCE_POS_DRAFT_CATALOG_READ_FAILED';
 const REMOTE_CONFLICT = 'ECOMMERCE_POS_DRAFT_REMOTE_CONFLICT';
 const preparePromises = new Map();
 const releaseRecoveryClaims = new Map();
-const pendingCloudAuthorities = new Map();
 const isAbsent = value => value === null || value === undefined;
-
-const pendingCloudAuthorityKey = (licenseIdentity, orderId) => `${licenseIdentity}:${orderId}`;
-
-const cloudTerminalStates = new Set(['cloud_closed_before_binding', 'cloud_closed_without_dispatch']);
 
 const isCloudOrderSnapshotForSuccessor = (order, read, draftId) => (
   order?.status === 'accepted'
@@ -455,117 +450,124 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
     return { success: true, created: false, draftId, order: existing };
   }
 
-  const pendingKey = pendingCloudAuthorityKey(licenseIdentity, order.id);
-  const pendingCloud = pendingCloudAuthorities.get(pendingKey) || null;
-  const knownCloudIdentity = existing?.ecommerceCloudAuthorityGeneration
-    ? existing
-    : pendingCloud;
   let cloudAuthority = null;
   let cloudHandle = null;
   let cloudRecoveryMode = null;
+  let cloudExpectedGeneration = null;
   let cloudIdentityToRecover = null;
   let predecessor = null;
   let successor = false;
-  if (cloudRequired && knownCloudIdentity) {
+  if (cloudRequired) {
     try {
       cloudHandle = actorRuntimeController.capture('pos');
       cloudHandle.assertCurrent('pos');
-      const recoveryIdentity = {
-        ecommerceLicenseIdentity: knownCloudIdentity.ecommerceLicenseIdentity || knownCloudIdentity.licenseIdentity,
-        ecommerceOrderId: knownCloudIdentity.ecommerceOrderId || knownCloudIdentity.orderId,
-        ecommerceCloudAuthorityGeneration: knownCloudIdentity.ecommerceCloudAuthorityGeneration || knownCloudIdentity.generation,
-        ecommerceConversionAttemptId: knownCloudIdentity.ecommerceConversionAttemptId || knownCloudIdentity.attemptId,
-        ecommerceClaimToken: knownCloudIdentity.ecommerceClaimToken || knownCloudIdentity.claimToken,
-        ecommerceConversionActorIdentity: knownCloudIdentity.ecommerceConversionActorIdentity || knownCloudIdentity.actorKey,
-        ecommerceCloudAuthorityDeviceRef: knownCloudIdentity.ecommerceCloudAuthorityDeviceRef || knownCloudIdentity.deviceRef,
-        ecommerceCloudLocalDeviceRef: knownCloudIdentity.ecommerceCloudLocalDeviceRef || knownCloudIdentity.localDeviceRef,
-        ecommerceCloudTenantOpaqueId: knownCloudIdentity.ecommerceCloudTenantOpaqueId || knownCloudIdentity.tenantOpaqueId,
-        ecommerceCloudTenantDatabaseName: knownCloudIdentity.ecommerceCloudTenantDatabaseName || knownCloudIdentity.tenantDatabaseName
-      };
-      if (recoveryIdentity.ecommerceLicenseIdentity !== licenseIdentity
-        || recoveryIdentity.ecommerceOrderId !== order.id
-        || !recoveryIdentity.ecommerceCloudAuthorityGeneration
-        || !recoveryIdentity.ecommerceClaimToken
-        || recoveryIdentity.ecommerceConversionActorIdentity !== cloudHandle.actorKey
-        || recoveryIdentity.ecommerceCloudLocalDeviceRef !== cloudHandle.deviceRef
-        || recoveryIdentity.ecommerceCloudTenantOpaqueId !== cloudHandle.tenant?.opaqueId
-        || recoveryIdentity.ecommerceCloudTenantDatabaseName !== cloudHandle.tenant?.databaseName) {
-        return conflictResult('La identidad local no coincide con la preparación Cloud protegida.');
-      }
-      cloudIdentityToRecover = recoveryIdentity;
-      cloudAuthority = await getEcommerceCloudAuthority({
+      const preparationState = await getEcommerceCloudPreparationState({
         licenseDetails,
         orderId: order.id,
-        generation: recoveryIdentity.ecommerceCloudAuthorityGeneration,
-        claimToken: recoveryIdentity.ecommerceClaimToken
+        isRequestCurrent: isPreparationCurrent
       });
       cloudHandle.assertCurrent('pos');
+      if (!isPreparationCurrent()) return staleResult();
+      if (preparationState?.success !== true || preparationState.orderId !== order.id) {
+        return { ...conflictResult('No se pudo verificar el estado protegido de la preparación Cloud. Vuelve a cargar el pedido.'),
+          causeCode: preparationState?.code || null };
+      }
+      if (preparationState.decision === 'blocked') {
+        return conflictResult('El servidor no acredita una preparación Cloud recuperable ni un intento nuevo autorizado. Solicita revisión antes de continuar.');
+      }
+      if (preparationState.decision === 'recover_same_attempt') {
+        if (preparationState.actorKey !== cloudHandle.actorKey
+          || preparationState.deviceRef !== cloudHandle.deviceRef
+          || preparationState.orderStatus !== 'accepted'
+          || preparationState.draftStatus !== 'prepared'
+          || preparationState.conversionStatus !== 'reserved'
+          || preparationState.draftId !== draftId
+          || preparationState.reservedSaleId !== draftId
+          || preparationState.conversionKey !== `ecommerce:${order.id}`) {
+          return conflictResult('La identidad remota no coincide con la preparación Cloud de este pedido.');
+        }
+        cloudRecoveryMode = 'same-attempt';
+        cloudAuthority = {
+          success: true,
+          generation: preparationState.generation,
+          attemptId: preparationState.attemptId,
+          claimToken: preparationState.claimToken,
+          actorKey: preparationState.actorKey,
+          deviceRef: preparationState.deviceRef,
+          predecessorGeneration: preparationState.predecessorGeneration,
+          predecessorAttemptId: preparationState.predecessorAttemptId,
+          predecessorFinancialKey: preparationState.predecessorFinancialKey,
+          predecessorRequestHash: preparationState.predecessorRequestHash,
+          predecessorRequestDigest: preparationState.predecessorRequestDigest,
+          predecessorTerminalResolution: preparationState.predecessorTerminalResolution
+        };
+        if (preparationState.predecessorGeneration) {
+          predecessor = {
+            generation: preparationState.predecessorGeneration,
+            attemptId: preparationState.predecessorAttemptId,
+            financialKey: preparationState.predecessorFinancialKey,
+            requestHash: preparationState.predecessorRequestHash,
+            requestDigest: preparationState.predecessorRequestDigest,
+            terminalResolution: preparationState.predecessorTerminalResolution
+          };
+        }
+        if (existing?.ecommerceCloudAuthorityGeneration === preparationState.generation
+          && existing.ecommerceConversionAttemptId === preparationState.attemptId
+          && existing.ecommerceClaimToken === preparationState.claimToken
+          && existing.ecommerceConversionActorIdentity === cloudHandle.actorKey
+          && existing.ecommerceCloudAuthorityDeviceRef === cloudHandle.deviceRef
+          && existing.ecommerceCloudLocalDeviceRef === cloudHandle.deviceRef
+          && existing.ecommerceCloudTenantOpaqueId === cloudHandle.tenant?.opaqueId
+          && existing.ecommerceCloudTenantDatabaseName === cloudHandle.tenant?.databaseName) {
+          activeOrders.switchOrder(draftId);
+          return { success: true, created: false, draftId, order: existing, cloudPreparationPending: true };
+        }
+        if (existing?.ecommerceCloudAuthorityGeneration && predecessor
+          && matchesCloudSuccessorPredecessor(existing, predecessor, cloudHandle)) {
+          cloudIdentityToRecover = existing;
+          successor = true;
+        } else if (existing?.ecommerceCloudAuthorityGeneration || existing?.origin === 'ecommerce') {
+          return conflictResult('El borrador local no coincide con el intento Cloud que el servidor autoriza recuperar.');
+        }
+      } else if (preparationState.decision === 'initial') {
+        cloudRecoveryMode = 'initial';
+        if (existing?.ecommerceCloudAuthorityGeneration) {
+          return conflictResult('El pedido local conserva una autoridad Cloud que el servidor no reconoce.');
+        }
+      } else if (preparationState.decision === 'successor') {
+        if (preparationState.successorEligible !== true
+          || !isCloudOrderSnapshotForSuccessor(remoteOrder, preparationState, draftId)) {
+          return conflictResult('La reserva o el estado financiero Cloud no permiten preparar un sucesor. Recarga el pedido o solicita revisión.');
+        }
+        cloudRecoveryMode = 'successor';
+        cloudExpectedGeneration = preparationState.generation;
+        cloudAuthority = preparationState;
+        if (existing?.ecommerceCloudAuthorityGeneration) {
+          if (existing.ecommerceCloudAuthorityGeneration !== preparationState.generation
+            || existing.ecommerceConversionAttemptId !== preparationState.attemptId
+            || existing.ecommerceConversionActorIdentity !== cloudHandle.actorKey
+            || existing.ecommerceCloudLocalDeviceRef !== cloudHandle.deviceRef
+            || existing.ecommerceCloudTenantOpaqueId !== cloudHandle.tenant?.opaqueId
+            || existing.ecommerceCloudTenantDatabaseName !== cloudHandle.tenant?.databaseName) {
+            return conflictResult('La generación local cambió antes de preparar el sucesor Cloud.');
+          }
+          cloudIdentityToRecover = existing;
+        } else if (existing?.origin === 'ecommerce') {
+          return conflictResult('El borrador local no acredita la generación terminal Cloud.');
+        }
+      } else {
+        return conflictResult('El servidor devolvió un estado Cloud desconocido. Vuelve a cargar el pedido.');
+      }
     } catch {
       return staleResult();
     }
-    if (!isPreparationCurrent()) return staleResult();
-    if (cloudAuthority?.success !== true) {
-      return { ...conflictResult('No se pudo verificar la identidad de la preparación Cloud. Vuelve a cargar el pedido.'),
-        causeCode: cloudAuthority?.code || null };
-    }
-    if (cloudAuthority.generation !== cloudIdentityToRecover.ecommerceCloudAuthorityGeneration
-      || cloudAuthority.attemptId !== cloudIdentityToRecover.ecommerceConversionAttemptId
-      || cloudAuthority.actorKey !== cloudHandle.actorKey
-      || cloudAuthority.deviceRef !== cloudIdentityToRecover.ecommerceCloudAuthorityDeviceRef
-      || cloudAuthority.draftId !== draftId
-      || cloudAuthority.reservedSaleId !== draftId
-      || cloudAuthority.conversionKey !== `ecommerce:${order.id}`) {
-      return conflictResult('La identidad remota no coincide con la preparación Cloud guardada.');
-    }
-    if (cloudAuthority.state === 'cloud_preparing' && cloudAuthority.preparationEligible === true
-      && cloudAuthority.orderStatus === 'accepted' && cloudAuthority.draftStatus === 'prepared'
-      && cloudAuthority.conversionStatus === 'reserved') {
-      cloudRecoveryMode = 'same-attempt';
-      const knownPredecessor = {
-        predecessorGeneration: knownCloudIdentity.predecessorGeneration || null,
-        predecessorAttemptId: knownCloudIdentity.predecessorAttemptId || null,
-        predecessorFinancialKey: knownCloudIdentity.predecessorFinancialKey || null,
-        predecessorRequestHash: knownCloudIdentity.predecessorRequestHash || null,
-        predecessorRequestDigest: knownCloudIdentity.predecessorRequestDigest || null,
-        predecessorTerminalResolution: knownCloudIdentity.predecessorTerminalResolution || null
-      };
-      cloudAuthority = {
-        success: true,
-        generation: cloudAuthority.generation,
-        attemptId: cloudAuthority.attemptId,
-        claimToken: cloudIdentityToRecover.ecommerceClaimToken,
-        actorKey: cloudAuthority.actorKey,
-        deviceRef: cloudAuthority.deviceRef,
-        ...knownPredecessor
-      };
-      if (existing?.ecommerceCloudAuthorityGeneration) {
-        activeOrders.switchOrder(draftId);
-        return { success: true, created: false, draftId, order: existing, cloudPreparationPending: true };
-      }
-    } else if (cloudTerminalStates.has(cloudAuthority.state)) {
-      if (cloudAuthority.successorEligible !== true) {
-        return conflictResult('El contrato Cloud no confirma que pueda iniciarse un sucesor seguro. Actualiza la verificación de autoridad antes de continuar.');
-      }
-      if (!isCloudOrderSnapshotForSuccessor(remoteOrder, cloudAuthority, draftId)) {
-        return conflictResult('La reserva o el estado financiero Cloud no permiten preparar un sucesor. Recarga el pedido o solicita revisión.');
-      }
-      cloudRecoveryMode = 'successor';
-    } else {
-      return conflictResult('La preparación Cloud no está en un estado verificable para continuar. Recarga el pedido o solicita revisión.');
-    }
-  } else if (cloudRequired && ['claimed', 'prepared'].includes(initialRemoteStatus)) {
-    return conflictResult('No se pudo acreditar la identidad del intento Cloud existente. Recarga el pedido antes de continuar.');
-  } else if (!cloudRequired && ['claimed', 'prepared'].includes(initialRemoteStatus) && !initialRemoteOwner) {
+  } else if (['claimed', 'prepared'].includes(initialRemoteStatus) && !initialRemoteOwner) {
     if (existing?.origin === 'ecommerce') removeLocalDraft(draftId);
     return initialRemoteStatus === 'prepared'
       ? { success: false, refreshRequired: true, code: 'ECOMMERCE_POS_DRAFT_ALREADY_PREPARED',
         message: 'Este pedido fue preparado en otro dispositivo.' }
       : { success: false, refreshRequired: true, code: 'ECOMMERCE_POS_DRAFT_IN_PROGRESS',
         message: 'Este pedido está en preparación en otro dispositivo.' };
-  }
-
-  if (cloudRequired && !knownCloudIdentity && !['none', 'released'].includes(initialRemoteStatus)) {
-    return conflictResult('No se pudo acreditar la identidad del intento Cloud existente. Recarga el pedido antes de continuar.');
   }
 
   const hasOwnedPreparedAttempt = initialRemoteStatus === 'prepared' && initialRemoteOwner && initialRemoteToken;
@@ -606,27 +608,13 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
     try {
       cloudHandle = cloudHandle || actorRuntimeController.capture('pos');
       cloudHandle.assertCurrent('pos');
-      cloudAuthority = await prepareEcommerceCloudAuthority({ licenseDetails, orderId: order.id });
-      if (cloudAuthority?.success === true) {
-        pendingCloudAuthorities.set(pendingKey, {
-          licenseIdentity,
-          orderId: order.id,
-          generation: cloudAuthority.generation,
-          attemptId: cloudAuthority.attemptId,
-          claimToken: cloudAuthority.claimToken,
-          actorKey: cloudAuthority.actorKey,
-          deviceRef: cloudAuthority.deviceRef,
-          localDeviceRef: cloudHandle.deviceRef,
-          tenantOpaqueId: cloudHandle.tenant?.opaqueId,
-          tenantDatabaseName: cloudHandle.tenant?.databaseName,
-          predecessorGeneration: cloudAuthority.predecessorGeneration || null,
-          predecessorAttemptId: cloudAuthority.predecessorAttemptId || null,
-          predecessorFinancialKey: cloudAuthority.predecessorFinancialKey || null,
-          predecessorRequestHash: cloudAuthority.predecessorRequestHash || null,
-          predecessorRequestDigest: cloudAuthority.predecessorRequestDigest || null,
-          predecessorTerminalResolution: cloudAuthority.predecessorTerminalResolution || null
-        });
-      }
+      cloudAuthority = await prepareEcommerceCloudAuthority({
+        licenseDetails,
+        orderId: order.id,
+        mode: cloudRecoveryMode === 'successor' ? 'successor' : 'initial',
+        expectedGeneration: cloudRecoveryMode === 'successor' ? cloudExpectedGeneration : null,
+        isRequestCurrent: isPreparationCurrent
+      });
       cloudHandle.assertCurrent('pos');
     } catch {
       return { ...staleResult(), preserveEcommerceReservation: true, cloudPreparationPending: true };
@@ -634,12 +622,6 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
     if (!isPreparationCurrent()) return { ...staleResult(), preserveEcommerceReservation: true, cloudPreparationPending: true };
     if (cloudAuthority.success !== true) return cloudAuthority;
     if (cloudAuthority.actorKey !== cloudHandle.actorKey || !cloudHandle.deviceRef) return conflictResult('El actor Cloud no coincide con el contexto local.');
-    if (cloudRecoveryMode === 'same-attempt'
-      && (cloudAuthority.generation !== cloudIdentityToRecover.ecommerceCloudAuthorityGeneration
-        || cloudAuthority.attemptId !== cloudIdentityToRecover.ecommerceConversionAttemptId
-        || cloudAuthority.claimToken !== cloudIdentityToRecover.ecommerceClaimToken)) {
-      return conflictResult('La operación Cloud devolvió otra identidad protegida. Continúa con revisión antes de reabrirla.');
-    }
     predecessor = cloudAuthority.predecessorGeneration ? {
       generation: cloudAuthority.predecessorGeneration,
       attemptId: cloudAuthority.predecessorAttemptId,
@@ -651,8 +633,8 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
     successor = Boolean(existing && predecessor
       && matchesCloudSuccessorPredecessor(existing, predecessor, cloudHandle));
     if (cloudRecoveryMode === 'successor' && (!predecessor
-      || predecessor.generation !== cloudIdentityToRecover.ecommerceCloudAuthorityGeneration
-      || !successor)) {
+      || predecessor.generation !== cloudExpectedGeneration
+      || (existing && (!cloudIdentityToRecover || !successor)))) {
       return conflictResult('La respuesta no acredita el sucesor autorizado de esta preparación Cloud.');
     }
     if (predecessor && existing?.ecommerceCloudAuthorityGeneration === predecessor.generation && !successor) {
@@ -663,9 +645,12 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
       || existing.ecommerceClaimToken !== cloudAuthority.claimToken) && !successor) {
       return conflictResult('El borrador local no coincide con la generación Cloud original.');
     }
+  }
+
+  if (cloudAuthority?.success === true) {
     // The server performed claim/confirm/begin in one transaction. Its
-    // legacy snapshot deliberately hides the token; only this response
-    // provides the original protected preparation identity.
+    // legacy snapshot deliberately hides the token; only the owner-scoped
+    // read/reply provides the original protected preparation identity.
     remoteOrder = {
       ...remoteOrder,
       posDraft: { ...remoteOrder.posDraft, status: 'prepared', draftId,
@@ -730,7 +715,8 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
     const claimResult = await claimEcommerceOrderPosDraft({
       licenseDetails,
       orderId: remoteOrder.id,
-      requestKey: createRequestKey(remoteOrder.id)
+      requestKey: createRequestKey(remoteOrder.id),
+      isRequestCurrent: isPreparationCurrent
     });
     if (!isPreparationCurrent()) {
       return { ...staleResult(), preserveEcommerceReservation: true, claimRecoveryRequired: true };
@@ -873,7 +859,6 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
       cloudHandle.assertCurrent('pos');
       if (!isPreparationCurrent()) return { ...staleResult(), preserveEcommerceReservation: true, cloudPreparationPending: true };
       if (persisted?.success !== true) return failAfterClaim(persisted || conflictResult(), 'local_prepare_failed');
-      pendingCloudAuthorities.delete(pendingKey);
       return { ...persisted, draftId, cloudPreparationPending: true };
     } catch {
       return failAfterClaim({ success: false, code: 'ECOMMERCE_CHECKOUT_STATE_PERSIST_FAILED',
@@ -904,7 +889,8 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
       licenseDetails,
       orderId: remoteOrder.id,
       claimToken,
-      draftId
+      draftId,
+      isRequestCurrent: isPreparationCurrent
     });
     if (!isPreparationCurrent()) return { ...staleResult(), preserveEcommerceReservation: true, claimRecoveryRequired: true };
     if (confirmResult.success === false) {

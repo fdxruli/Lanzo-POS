@@ -1374,6 +1374,11 @@ export default function EcommerceOrdersPage() {
     }
   };
 
+  useEffect(() => () => {
+    prepareActionRef.current = null;
+    pendingCashPreparationRef.current = null;
+  }, []);
+
   useEffect(() => {
     const pending = pendingCashPreparationRef.current;
     if (!pending || isPreparationScopeCurrent(pending.scope)) return;
