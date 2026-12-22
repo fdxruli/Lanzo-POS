@@ -545,6 +545,29 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql
           node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+      - name: Verify first preparation chunk failure and safe same-folio retry
+        if: ${{ !cancelled() }}
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pos_ecom_cloud_browser ecom_chunk_cloud_725qa
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pos_ecom_free_cash_browser ecom_chunk_free_725qa
+          ECOM_DYNAMIC_CHUNK_FAILURE_ONLY=true \
+          LOY_CLOUD_AUTHORITY_ONLY=true \
+          PGDATABASE=ecom_chunk_cloud_725qa \
+          LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/checkout-postgres/dynamic-chunk-cloud" \
+            node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          ECOM_DYNAMIC_CHUNK_FAILURE_ONLY=true \
+          ECOM_FREE_LOCAL_CASH_ONLY=true \
+          PGDATABASE=ecom_chunk_free_725qa \
+          LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/checkout-postgres/dynamic-chunk-free" \
+            node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
