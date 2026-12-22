@@ -798,13 +798,16 @@ describe('EcommerceOrdersPage', () => {
     expect(screen.queryByRole('dialog', { name: 'Abre Caja para continuar' })).not.toBeInTheDocument();
   });
 
-  it('opens Caja through the existing opening callback, revalidates and prepares the same order once', async () => {
+  it.each([
+    ['Free Local', false],
+    ['Pro Cloud', true]
+  ])('%s opens Caja through the existing callback, revalidates and prepares the same order once', async (_plan, isCloudCash) => {
     const order = selectedOrder(orderId, 'accepted');
     store.state = { ...baseState(), selectedEcommerceOrder: order };
     store.cashState = {
       ...store.cashState,
       estadoCaja: 'needs_opening',
-      isCloudCash: true,
+      isCloudCash,
       cashActor: { isStaff: true, responsibleName: 'Operadora QA' }
     };
     const cashContext = { fixture: 'business-1:operator-1:station-1' };
@@ -931,7 +934,10 @@ describe('EcommerceOrdersPage', () => {
     expect(screen.queryByRole('dialog', { name: 'Apertura de Caja' })).not.toBeInTheDocument();
   });
 
-  it('stops after Caja opens when the selected folio changes during the post-open verification', async () => {
+  it.each([
+    ['Free Local', false],
+    ['Pro Cloud', true]
+  ])('%s stops after Caja opens when the selected folio changes during the post-open verification', async (_plan, isCloudCash) => {
     let resolvePostOpenVerification;
     const order = selectedOrder(orderId, 'accepted');
     const cashContext = { fixture: 'business-1:operator-1:station-1' };
@@ -939,7 +945,7 @@ describe('EcommerceOrdersPage', () => {
     store.cashState = {
       ...store.cashState,
       estadoCaja: 'needs_opening',
-      isCloudCash: true,
+      isCloudCash,
       cashActor: { isStaff: true, responsibleName: 'Operadora QA' }
     };
     store.preparePosDraft.mockResolvedValueOnce({
@@ -971,6 +977,9 @@ describe('EcommerceOrdersPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Apertura de Caja' })).not.toBeInTheDocument());
     expect(store.openCaja).toHaveBeenCalledTimes(1);
     expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
+    expect(store.state.selectedEcommerceOrder.id).toBe(secondOrderId);
+    expect(store.claimRemoteDraft).not.toHaveBeenCalled();
+    expect(store.confirmRemoteDraft).not.toHaveBeenCalled();
     expect(screen.queryByTestId('prepared-pos-route')).not.toBeInTheDocument();
   });
 

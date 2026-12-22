@@ -10,7 +10,7 @@
 
 ## Regresiones y evidencia roja → verde
 
-En un worktree aislado del HEAD auditado se ejecutaron las nuevas regresiones de servicio y pantalla: **16 casos/assertions fallaron**, incluido cada uno de los tres hallazgos. En el candidato, el conjunto focalizado pasó:
+En un worktree aislado del HEAD auditado se ejecutaron las regresiones de servicio y pantalla: **17 pruebas fallaron**, incluido cada uno de los tres hallazgos. En el candidato, el conjunto focalizado pasó:
 
 ```sh
 npm test -- --run \
@@ -24,7 +24,7 @@ npm test -- --run \
   src/hooks/pos/__tests__/useEcommercePosCheckoutGate.test.js
 ```
 
-Resultado candidato: **8 archivos, 260 pruebas aprobadas**.
+Resultado candidato: **8 archivos, 262 pruebas aprobadas**.
 
 1. **Caja antes del cupo:** el HEAD auditado informaba el cupo ocupado antes de pedir Caja. Ahora, en Free Local y Pro Cloud, Caja cerrada devuelve primero el estado de Caja sin claim, preparación Cloud, borrador, confirmación ni liberación. Después de abrir, se relee el cupo; si sigue ocupado, devuelve `Termina la orden activa antes de preparar un pedido ecommerce.` y no prepara.
 2. **Folio/contexto después de esperas:** el HEAD auditado permitía que el servicio siguiera con el folio previo tras una respuesta demorada de Caja. La pantalla valida selección, contexto y operación pendiente tras la comprobación posterior a abrir; además pasa esa guarda al servicio, que la comprueba antes del primer despacho mutador. Las pruebas cubren cambio durante la lectura demorada de Caja (Free/Pro) y cambio mientras se verifica Caja después de abrir. Si un claim u operación ya fue despachado, se conserva su recuperación y no se libera automáticamente.
