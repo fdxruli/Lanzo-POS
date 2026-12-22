@@ -313,7 +313,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          BACKEND_SHA=39bce2ee38e6d8f9af5cc0666d76f97d05655da8
+          BACKEND_SHA=9b8b3bde459c3069beae4bea275b92a28b973a12
           git fetch --no-tags origin "refs/pull/726/head:refs/remotes/origin/pr-726-head"
           test "$(git rev-parse refs/remotes/origin/pr-726-head)" = "$BACKEND_SHA"
           COMBINED_ROOT="$RUNNER_TEMP/lanzo-pos-725-726-combined"
