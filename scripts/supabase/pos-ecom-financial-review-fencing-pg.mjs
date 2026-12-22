@@ -62,6 +62,7 @@ assert.match(assertEndpoint, /^127\.0\.0\.1\|pos_ecom_recovery_fence\|17[0-9]{4}
 const migration = 'supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql';
 const correctiveMigration = 'supabase/migrations/20261212131414_pos_ecom_reconciliation_guards_v1.sql';
 const readyConversionMigration = 'supabase/migrations/20261220065400_pos_ecom_ready_conversion_p1.sql';
+const cloudRecoveryMigration = 'supabase/migrations/20261222035017_pos_ecom_cloud_preparation_recovery_v2.sql';
 const baseline = 'supabase/tests/loy_residual_reservation_sale_test.sql';
 const baselineSql = await readFile(baseline, 'utf8');
 const seedAnchor = '  insert into private.pos_fin01_qa_pilots_v2';
@@ -195,6 +196,10 @@ const acquireExpr=(f,op,auth=A)=>rpc('ecommerce_acquire_pos_cloud_authority_v1',
 const acquire=(f,op,auth=A)=>json('select '+acquireExpr(f,op,auth)+'::text');
 const prepareExpr=(f,auth=A)=>rpc('ecommerce_prepare_pos_cloud_authority_v1',auth,q(f.id));
 const prepare=(f,auth=A)=>json('select '+prepareExpr(f,auth)+'::text');
+const readPreparationV2=(f,auth=A)=>call('ecommerce_get_pos_cloud_preparation_v2',auth,q(f.id));
+const prepareV2Expr=(f,mode,generation=null,auth=A)=>rpc('ecommerce_prepare_pos_cloud_authority_v2',auth,
+  q(f.id),q(mode),generation?q(generation):'NULL');
+const prepareV2=(f,mode,generation=null,auth=A)=>json('select '+prepareV2Expr(f,mode,generation,auth)+'::text');
 const executeActive=(f,gen,op,auth=A)=>rpc('ecommerce_execute_pos_cloud_authority_v1',auth,q(f.id),q(gen),q(op.key),op.digest,op.payload,q(contract)+'::jsonb',q(op.operationType||'sale.cashier_inventory'));
 const closeExpr=(f,gen,op,auth=A)=>rpc('ecommerce_close_pos_cloud_authority_v1',auth,q(f.id),q(gen),q(op.key),op.digest);
 const closeActive=(f,gen,op,auth=A)=>json('select '+closeExpr(f,gen,op,auth)+'::text');
@@ -475,6 +480,16 @@ try {
       '-d', 'pos_ecom_cloud_browser', '-X', '-v', 'ON_ERROR_STOP=1', '-f', readyConversionMigration
     ], { maxBuffer: 1024 * 1024 });
   }
+  await psql('-f', cloudRecoveryMigration);
+  if (process.env.POS_ECOM_CREATE_BROWSER_CLONE === 'true') {
+    await exec(process.env.PSQL_BIN, [
+      '-d', 'pos_ecom_cloud_browser', '-X', '-v', 'ON_ERROR_STOP=1', '-f', cloudRecoveryMigration
+    ], { maxBuffer: 1024 * 1024 });
+  }
+  record('cloud-preparation-recovery-contract-installed', {
+    status: 'PASS', migration: cloudRecoveryMigration, browserCloneInstalled: process.env.POS_ECOM_CREATE_BROWSER_CLONE === 'true',
+    additiveLegacyV1Retained: true, productionEnrollmentDisabled: true
+  });
   assert.equal(await sql("select position('pos_ecom_order_has_financial_conflict_v1' in prosrc)>0 from pg_proc where oid='public.ecommerce_admin_update_order_fulfillment(text,text,text,text,uuid,text,bigint,text,text)'::regprocedure"),
     't', 'Fulfillment must translate an incompatible financial-state rejection');
   record('corrective-migration-installed-in-fixture', {
@@ -1444,6 +1459,72 @@ try {
   record('cloud-generation-successor',{status:'PASS',actualConcurrentConnections:true,previousGenerationArchived:true,
     originalKHPreserved:true,lateCallbackDenied:true,sameClaimAndReservation:true,successorSaleAppliedOnce:true,
     receiptAndTerminalProofPreserved:true});
+
+  // The additive v2 contract recovers a committed preparation after the
+  // transport response is lost, and fences any successor against the exact
+  // generation that the operator observed before opening Caja.
+  const recoveryV2Order=await setup(fixture(34,'cloud-preparation-v2-recovery'),'fresh');
+  const recoveryV2Before=await counts(recoveryV2Order);
+  assert.equal((await readPreparationV2(recoveryV2Order)).decision,'initial');
+  const committedButUnobserved=await prepareV2(recoveryV2Order,'initial');
+  assert.equal(committedButUnobserved.success,true,JSON.stringify(committedButUnobserved));
+  assert.equal((await order(recoveryV2Order)).pos_financial_review_generation,committedButUnobserved.generation);
+  const recoveryV2Identity=await readPreparationV2(recoveryV2Order);
+  assert.equal(recoveryV2Identity.decision,'recover_same_attempt');
+  for(const field of ['generation','attemptId','claimToken','actorKey','deviceRef','draftId','reservedSaleId','conversionKey']) {
+    assert.equal(recoveryV2Identity[field],committedButUnobserved[field] ??
+      (field==='reservedSaleId'?recoveryV2Order.draft:field==='conversionKey'?recoveryV2Order.key:undefined),field);
+  }
+  reviewRejected(await readPreparationV2(recoveryV2Order,B));
+  const generalRecoverySnapshot=await json("select public.ecommerce_admin_get_order('lab-license-a','lab-device-a','lab-device-token-a',"+
+    q(recoveryV2Order.id)+",'lab-admin-session')::text");
+  assert.equal(generalRecoverySnapshot.order.posDraft.claimToken,undefined);
+  assert.deepEqual(await counts(recoveryV2Order),recoveryV2Before);
+
+  const recoveryV2Closed=await call('ecommerce_close_pos_cloud_preparation_v1',A,q(recoveryV2Order.id),q(committedButUnobserved.generation));
+  assert.equal(recoveryV2Closed.success,true,JSON.stringify(recoveryV2Closed));
+  const observedTerminal=await readPreparationV2(recoveryV2Order);
+  assert.equal(observedTerminal.decision,'successor');
+  assert.equal(observedTerminal.generation,committedButUnobserved.generation);
+  assert.equal(observedTerminal.claimToken,undefined);
+  const cashClosed=await sql("update public.pos_cash_sessions set status='closed',closed_at=now() where id='lab-cash-a'");
+  assert.equal(cashClosed,'UPDATE 1');
+  const closedCajaSuccessor=await prepareV2(recoveryV2Order,'successor',observedTerminal.generation);
+  assert.equal(closedCajaSuccessor.success,false,JSON.stringify(closedCajaSuccessor));
+  assert.equal(closedCajaSuccessor.code,'ECOMMERCE_POS_CASH_REQUIRED');
+  assert.equal((await order(recoveryV2Order)).pos_financial_review_generation,observedTerminal.generation);
+  assert.deepEqual(await counts(recoveryV2Order),recoveryV2Before);
+  assert.equal(await sql("update public.pos_cash_sessions set status='open',closed_at=null where id='lab-cash-a'"),'UPDATE 1');
+
+  const [casFirst,casSecond]=await race('cloud-preparation-v2-successor-cas',
+    'select '+prepareV2Expr(recoveryV2Order,'successor',observedTerminal.generation)+'::text',
+    'select '+prepareV2Expr(recoveryV2Order,'successor',observedTerminal.generation)+'::text');
+  const casOutcomes=[casFirst[0],casSecond[0]];
+  const casWinners=casOutcomes.filter(result=>result.success===true);
+  const casLosers=casOutcomes.filter(result=>result.success===false);
+  assert.equal(casWinners.length,1,JSON.stringify(casOutcomes));
+  assert.equal(casLosers.length,1,JSON.stringify(casOutcomes));
+  assert.equal(casLosers[0].code,'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED');
+  assert.notEqual(casWinners[0].generation,observedTerminal.generation);
+  assert.equal((await order(recoveryV2Order)).pos_financial_review_generation,casWinners[0].generation);
+  assert.equal(await sql('select count(*) from private.pos_ecom_cloud_authority_history_v1 where order_id='+q(recoveryV2Order.id)),'1');
+  const sameAttemptAfterLostSuccessor=await readPreparationV2(recoveryV2Order);
+  assert.equal(sameAttemptAfterLostSuccessor.decision,'recover_same_attempt');
+  assert.equal(sameAttemptAfterLostSuccessor.generation,casWinners[0].generation);
+  assert.equal(sameAttemptAfterLostSuccessor.attemptId,casWinners[0].attemptId);
+  assert.equal(sameAttemptAfterLostSuccessor.claimToken,casWinners[0].claimToken);
+  assert.equal(sameAttemptAfterLostSuccessor.predecessorGeneration,observedTerminal.generation);
+  assert.deepEqual(await counts(recoveryV2Order),recoveryV2Before);
+  const indeterminateBefore=await counts(oldAttempt);
+  assert.equal((await readPreparationV2(oldAttempt)).decision,'blocked');
+  reviewRejected(await prepareV2(oldAttempt,'initial'));
+  assert.deepEqual(await counts(oldAttempt),indeterminateBefore);
+  record('cloud-preparation-v2-recovery-and-successor-cas',{status:'PASS',
+    serverCommittedThenResponseDiscarded:true,sameActorDeviceReadReturnedExactAttempt:true,
+    otherActorDeviceDenied:true,generalInboxTokenHidden:true,closedCajaDenied:true,
+    openCajaSuccessorCreatedOnce:true,staleExpectedGenerationRejected:true,
+    successorResponseCanBeRecovered:true,indeterminateOrderBlocked:true,
+    reservationsAndFinancialEffectsUnchanged:true,actualConcurrentConnections:true});
 
   const creditFull=await setup(fixture(18,'active-credit-full'),'fresh');
   const creditMixed=await setup(fixture(19,'active-credit-mixed'),'fresh');
