@@ -32,6 +32,7 @@ vi.mock('../../services/ecommerce/ecommerceOrderService', () => ({
 
 vi.mock('../../services/ecommerce/ecommercePosDraftService', () => ({
   getEcommercePosDraftId: (id) => `ecom-${id}`,
+  getEcommercePosContextIdentity: () => 'test-ecommerce-pos-context',
   prepareEcommerceOrderPosDraft: mocks.prepare
 }));
 
