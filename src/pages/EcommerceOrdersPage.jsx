@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   BellRing,
@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAppStore } from '../store/useAppStore';
+import { useCaja } from '../hooks/useCaja';
+import { canUseCashRegister } from '../services/cash/cashPermissions';
 import {
   canAccessEcommerceOrders,
   canPrepareEcommerceOrderInPos
@@ -33,14 +35,16 @@ import {
   restoreLocalEcommerceConfirmation,
   reconcileEcommercePosFinancialSaleRemote
 } from '../services/ecommerce/ecommercePosConversionService';
-import { isEcommerceFulfillmentPaymentRequired } from '../services/ecommerce/ecommerceOrderFulfillmentService';
 import {
+  getEcommercePosContextIdentity,
   getEcommercePosDraftId,
   prepareEcommerceOrderPosDraft
 } from '../services/ecommerce/ecommercePosDraftService';
+import { ECOMMERCE_POS_CASH_REQUIRED, verifyEcommercePosPreparationCash } from '../services/ecommerce/ecommercePosCashGate';
 import { useActiveOrders } from '../hooks/pos/useActiveOrders';
 import { showConfirmModal, showMessageModal } from '../services/utils';
 import EcommerceFulfillmentPanel from '../components/ecommerce/orders/EcommerceFulfillmentPanel';
+import EcommerceCashPreparationDialog from '../components/ecommerce/orders/EcommerceCashPreparationDialog';
 import EcommerceOrderStatusBadge from '../components/ecommerce/orders/EcommerceOrderStatusBadge';
 import { formatEcommerceDeliveryAddress } from '../utils/ecommerceDeliveryAddress';
 import './EcommerceOrdersPage.css';
@@ -631,6 +635,8 @@ export function OrderDetail({
   onRelease,
   canPrepareInPos,
   isAdmin,
+  showCashPreparationHint = false,
+  prepareButtonRef = null,
   actionLoading,
   posActionLoading,
   financialVerification,
@@ -681,7 +687,6 @@ export function OrderDetail({
       deliveryAddress.postalCode ? `CP ${deliveryAddress.postalCode}` : ''
     ].filter(Boolean).join(' · ')
     : '';
-  const isPaymentRequired = isEcommerceFulfillmentPaymentRequired(order);
   const paymentLabel = order?.payment?.status === 'paid'
     ? 'Pagado'
     : order?.fulfillment?.paymentRegistered
@@ -983,21 +988,50 @@ export function OrderDetail({
               )}
 
               {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && ['none', 'released'].includes(posDraftStatus) && (
-                <button
-                  type="button"
-                  className="ui-button ui-button--primary"
-                  onClick={onPrepare}
-                  disabled={Boolean(actionLoading) || Boolean(posActionLoading) || loading}
-                >
-                  <Store size={17} />
-                  {posActionLoading === 'prepare'
-                    ? 'Preparando…'
-                    : isPaymentRequired ? 'Cobrar en Punto de Venta' : 'Preparar en Punto de Venta'}
-                </button>
+                <>
+                  {showCashPreparationHint && (
+                    <p className="ecommerce-order-cash-note" role="note">
+                      Abre Caja para pasar pedidos en línea al Punto de Venta
+                    </p>
+                  )}
+                  <button
+                    ref={prepareButtonRef}
+                    type="button"
+                    className="ui-button ui-button--primary"
+                    onClick={onPrepare}
+                    disabled={Boolean(actionLoading) || Boolean(posActionLoading) || loading}
+                  >
+                    <Store size={17} />
+                    {posActionLoading === 'prepare' ? 'Preparando…' : 'Preparar en Punto de Venta'}
+                  </button>
+                </>
               )}
 
               {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && isClaimedByCurrentActor && (
+                <>
+                  {showCashPreparationHint && (
+                    <p className="ecommerce-order-cash-note" role="note">
+                      Abre Caja para pasar pedidos en línea al Punto de Venta
+                    </p>
+                  )}
+                  <button
+                    ref={prepareButtonRef}
+                    type="button"
+                    className="ui-button ui-button--primary"
+                    onClick={onPrepare}
+                    disabled={Boolean(posActionLoading) || loading}
+                  >
+                    <Store size={17} />
+                    {posActionLoading === 'prepare' ? 'Preparando…' : 'Continuar preparación'}
+                  </button>
+                </>
+              )}
+
+              {order.status === 'accepted' && !reservationExpired && canPrepareInPos
+                && isCloudPrepared && posConversion?.status === 'reserved'
+                && financialStatus.reviewProtected !== true && !saleConfirmedPending && !convertedSale && (
                 <button
+                  ref={prepareButtonRef}
                   type="button"
                   className="ui-button ui-button--primary"
                   onClick={onPrepare}
@@ -1120,9 +1154,16 @@ export default function EcommerceOrdersPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [dialogMode, setDialogMode] = useState(null);
   const [posAction, setPosAction] = useState(null);
+  const [cashPreparationDialog, setCashPreparationDialog] = useState(null);
+  const cashPreparationFocusReturnRef = useRef(false);
+  const [cashOpeningBusy, setCashOpeningBusy] = useState(false);
   const [financialVerification, setFinancialVerification] = useState(null);
   const [financialVerificationLoadingOrderId, setFinancialVerificationLoadingOrderId] = useState(null);
   const financialVerificationRequestRef = useRef(0);
+  const prepareActionRef = useRef(false);
+  const cashOpeningActionRef = useRef(false);
+  const pendingCashPreparationRef = useRef(null);
+  const prepareButtonRef = useRef(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileGroup, setMobileGroup] = useState('attention');
   const [expandedMobileGroups, setExpandedMobileGroups] = useState(() => new Set());
@@ -1150,11 +1191,17 @@ export default function EcommerceOrdersPage() {
   const rejectOrder = useAppStore((state) => state.rejectEcommerceOrder);
   const selectedOrderLicenseIdentity = useAppStore((state) => state.selectedEcommerceOrderLicenseIdentity);
   const selectedOrderActorIdentity = useAppStore((state) => state.selectedEcommerceOrderActorIdentity);
+  const caja = useCaja();
+  const ecommercePosContextIdentity = getEcommercePosContextIdentity(useAppStore.getState());
 
   const staffSession = useMemo(() => ({ currentDeviceRole, currentStaffUser }), [currentDeviceRole, currentStaffUser]);
   const canAccess = canAccessEcommerceOrders(licenseDetails, staffSession);
   const canPrepareInPos = canPrepareEcommerceOrderInPos(licenseDetails, staffSession);
   const isAdmin = currentDeviceRole === 'admin';
+  const showCashPreparationHint = caja.estadoCaja === 'needs_opening'
+    && !caja.isCashAuthorityUnavailable
+    && !caja.isCloudCashReadOnly
+    && canUseCashRegister();
   const visibleOrders = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase('es-MX');
     if (!query) return orders;
@@ -1315,15 +1362,90 @@ export default function EcommerceOrdersPage() {
     }
   };
 
-  const handlePrepareInPos = async () => {
-    const visibleOrder = selectedOrder;
-    if (!visibleOrder?.id || selectedLoading || actionLoading || posAction || isFinanciallyBlocked(visibleOrder)) return;
-    const visibleOrderId = visibleOrder.id;
-    setPosAction({ type: 'prepare', orderId: visibleOrderId });
+  const capturePreparationScope = (order) => {
+    const state = useAppStore.getState();
+    return {
+      orderId: order?.id || null,
+      contextIdentity: getEcommercePosContextIdentity(state),
+      licenseIdentity: state.selectedEcommerceOrderLicenseIdentity || null,
+      actorIdentity: state.selectedEcommerceOrderActorIdentity || null
+    };
+  };
 
+  const isPreparationScopeCurrent = (scope) => {
+    const state = useAppStore.getState();
+    return Boolean(scope?.orderId
+      && state.selectedEcommerceOrder?.id === scope.orderId
+      && getEcommercePosContextIdentity(state) === scope.contextIdentity
+      && (state.selectedEcommerceOrderLicenseIdentity || null) === scope.licenseIdentity
+      && (state.selectedEcommerceOrderActorIdentity || null) === scope.actorIdentity);
+  };
+
+  const clearCashPreparationDialog = ({ restoreFocus = true } = {}) => {
+    pendingCashPreparationRef.current = null;
+    cashPreparationFocusReturnRef.current = restoreFocus;
+    setCashPreparationDialog(null);
+    setCashOpeningBusy(false);
+  };
+
+  useLayoutEffect(() => {
+    if (cashPreparationDialog || !cashPreparationFocusReturnRef.current) return;
+    cashPreparationFocusReturnRef.current = false;
+    prepareButtonRef.current?.focus();
+  }, [cashPreparationDialog]);
+
+  useEffect(() => () => {
+    prepareActionRef.current = null;
+    pendingCashPreparationRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingCashPreparationRef.current;
+    if (!pending || isPreparationScopeCurrent(pending.scope)) return;
+    clearCashPreparationDialog({ restoreFocus: false });
+    showMessageModal(
+      'Cambió el pedido, el negocio o el operador mientras esperabas. Selecciona el mismo pedido y verifica Caja antes de continuar.',
+      null,
+      { type: 'warning' }
+    );
+  }, [selectedOrder?.id, selectedOrderLicenseIdentity, selectedOrderActorIdentity, ecommercePosContextIdentity]);
+
+  const runPrepareAttempt = async ({ order, scope, expectedCashContext = null, pendingPreparation = null }) => {
+    if (prepareActionRef.current) return false;
+    const operation = {};
+    prepareActionRef.current = operation;
+    const isRequestCurrent = () => prepareActionRef.current === operation
+      && isPreparationScopeCurrent(scope)
+      && (!pendingPreparation || pendingCashPreparationRef.current === pendingPreparation);
+    setPosAction({ type: 'prepare', orderId: scope.orderId });
     try {
-      const result = await prepareEcommerceOrderPosDraft({ order: visibleOrder });
-      if (useAppStore.getState().selectedEcommerceOrder?.id !== visibleOrderId) return;
+      let result;
+      try {
+        result = await prepareEcommerceOrderPosDraft({ order, expectedCashContext, isRequestCurrent });
+      } catch (error) {
+        if (!isRequestCurrent()) return false;
+        pendingCashPreparationRef.current = null;
+        setCashPreparationDialog(null);
+        showMessageModal(
+          error?.message || 'No se pudo preparar el pedido en Punto de Venta.',
+          null,
+          { type: 'warning' }
+        );
+        await openOrder?.(scope.orderId, { force: true, markSeen: false });
+        return false;
+      }
+      if (!isRequestCurrent()) return false;
+
+      if (result?.success === false && result.code === ECOMMERCE_POS_CASH_REQUIRED) {
+        pendingCashPreparationRef.current = {
+          order,
+          scope,
+          cashContext: result.cashContext || null
+        };
+        setCashPreparationDialog({ stage: 'prompt' });
+        return 'cash-required';
+      }
+
       if (result?.success === false) {
         const missing = (result.missingProducts || []).map((item) => item.productName).join(', ');
         showMessageModal(
@@ -1331,14 +1453,126 @@ export default function EcommerceOrdersPage() {
           null,
           { type: 'warning' }
         );
-        await openOrder?.(visibleOrderId, { force: true, markSeen: false });
-        return;
+        pendingCashPreparationRef.current = null;
+        setCashPreparationDialog(null);
+        await openOrder?.(scope.orderId, { force: true, markSeen: false });
+        window.setTimeout(() => prepareButtonRef.current?.focus(), 0);
+        return false;
       }
 
+      pendingCashPreparationRef.current = null;
+      setCashPreparationDialog(null);
       navigate('/');
-      showMessageModal(`Pedido ${visibleOrder.code || 'online'} preparado en Punto de Venta.`, null, { type: 'success' });
+      showMessageModal(`Pedido ${order.code || 'online'} preparado en Punto de Venta.`, null, { type: 'success' });
+      return true;
     } finally {
-      setPosAction((current) => current?.orderId === visibleOrderId ? null : current);
+      if (prepareActionRef.current === operation) prepareActionRef.current = false;
+      setPosAction((current) => current?.orderId === scope.orderId ? null : current);
+    }
+  };
+
+  const handlePrepareInPos = async () => {
+    const visibleOrder = selectedOrder;
+    const canReadCloudPreparationRecovery = visibleOrder?.cloudPreparationRequired === true
+      && visibleOrder?.posDraft?.status === 'prepared'
+      && visibleOrder?.posConversion?.status === 'reserved'
+      && visibleOrder?.financialStatus?.reviewProtected !== true
+      && !['sale_confirmed_pending_reconciliation', 'converted_sale']
+        .includes(visibleOrder?.financialStatus?.financialState);
+    if (!visibleOrder?.id || selectedLoading || actionLoading || posAction
+      || prepareActionRef.current || pendingCashPreparationRef.current
+      || (isFinanciallyBlocked(visibleOrder) && !canReadCloudPreparationRecovery)) return;
+    await runPrepareAttempt({ order: visibleOrder, scope: capturePreparationScope(visibleOrder) });
+  };
+
+  const handleStartCashOpening = async () => {
+    const pending = pendingCashPreparationRef.current;
+    if (!pending) return;
+    if (!isPreparationScopeCurrent(pending.scope)) {
+      clearCashPreparationDialog({ restoreFocus: false });
+      showMessageModal('Cambió el pedido, el negocio o el operador. Selecciona el pedido de nuevo antes de continuar.', null, { type: 'warning' });
+      return;
+    }
+
+    const cash = await verifyEcommercePosPreparationCash({ expectedContext: pending.cashContext });
+    if (pendingCashPreparationRef.current !== pending || !isPreparationScopeCurrent(pending.scope)) return;
+    if (cash.status === 'open') {
+      await runPrepareAttempt({ order: pending.order, scope: pending.scope,
+        expectedCashContext: pending.cashContext, pendingPreparation: pending });
+      return;
+    }
+    if (cash.status === 'closed') {
+      pendingCashPreparationRef.current = { ...pending, cashContext: cash.context || pending.cashContext };
+      setCashPreparationDialog({ stage: 'opening' });
+      return;
+    }
+
+    clearCashPreparationDialog();
+    showMessageModal(cash.message || 'No pudimos verificar tu Caja. Intenta de nuevo.', null, { type: 'warning' });
+  };
+
+  const handleConfirmCashOpening = async (openingData) => {
+    if (cashOpeningActionRef.current) return false;
+    const pending = pendingCashPreparationRef.current;
+    if (!pending || !isPreparationScopeCurrent(pending.scope)) {
+      clearCashPreparationDialog({ restoreFocus: false });
+      showMessageModal('Cambió el pedido, el negocio o el operador. Selecciona el pedido de nuevo antes de continuar.', null, { type: 'warning' });
+      return false;
+    }
+
+    cashOpeningActionRef.current = true;
+    setCashOpeningBusy(true);
+    try {
+      const beforeOpen = await verifyEcommercePosPreparationCash({ expectedContext: pending.cashContext });
+      if (pendingCashPreparationRef.current !== pending || !isPreparationScopeCurrent(pending.scope)) {
+        if (pendingCashPreparationRef.current === pending) {
+          clearCashPreparationDialog({ restoreFocus: false });
+          showMessageModal('Cambió el pedido, el negocio o el operador. Selecciona el pedido de nuevo antes de continuar.', null, { type: 'warning' });
+        }
+        return false;
+      }
+      if (beforeOpen.status === 'open') {
+        return runPrepareAttempt({ order: pending.order, scope: pending.scope, expectedCashContext: pending.cashContext,
+          pendingPreparation: pending });
+      }
+      if (beforeOpen.status !== 'closed') {
+        clearCashPreparationDialog();
+        showMessageModal(beforeOpen.message || 'No pudimos verificar tu Caja. Intenta de nuevo.', null, { type: 'warning' });
+        return false;
+      }
+
+      const opened = await caja.abrirCaja(openingData);
+      if (!opened) return false;
+      if (pendingCashPreparationRef.current !== pending || !isPreparationScopeCurrent(pending.scope)) {
+        clearCashPreparationDialog({ restoreFocus: false });
+        showMessageModal('Caja se abrió, pero cambió el pedido o el contexto. La Caja permanece abierta; vuelve a seleccionar el pedido.', null, { type: 'warning' });
+        return false;
+      }
+
+      const afterOpen = await verifyEcommercePosPreparationCash({ expectedContext: pending.cashContext });
+      if (pendingCashPreparationRef.current !== pending || !isPreparationScopeCurrent(pending.scope)) {
+        if (pendingCashPreparationRef.current === pending) {
+          clearCashPreparationDialog({ restoreFocus: false });
+          showMessageModal('Caja se abrió, pero cambió el pedido o el contexto. La Caja permanece abierta; vuelve a seleccionar el pedido.', null, { type: 'warning' });
+        }
+        return false;
+      }
+      if (afterOpen.status !== 'open') {
+        clearCashPreparationDialog();
+        showMessageModal(afterOpen.message || 'Caja se abrió, pero no pudimos verificarla en esta terminal. El pedido permanece en la bandeja.', null, { type: 'warning' });
+        return false;
+      }
+
+      const prepared = await runPrepareAttempt({
+        order: pending.order,
+        scope: pending.scope,
+        expectedCashContext: pending.cashContext,
+        pendingPreparation: pending
+      });
+      return prepared === true;
+    } finally {
+      cashOpeningActionRef.current = false;
+      setCashOpeningBusy(false);
     }
   };
 
@@ -1666,6 +1900,8 @@ export default function EcommerceOrdersPage() {
         onVerifyFinancialState={handleVerifyFinancialState}
         canPrepareInPos={canPrepareInPos}
         isAdmin={isAdmin}
+        showCashPreparationHint={showCashPreparationHint}
+        prepareButtonRef={prepareButtonRef}
         onClose={handleCloseDetail}
         onAccept={() => {
           if (!selectedLoading && !actionLoading) setDialogMode('accept');
@@ -1690,6 +1926,26 @@ export default function EcommerceOrdersPage() {
           busy={Boolean(actionLoading)}
           onCancel={() => setDialogMode(null)}
           onConfirm={handleConfirmAction}
+        />
+      )}
+
+      {cashPreparationDialog && (
+        <EcommerceCashPreparationDialog
+          stage={cashPreparationDialog.stage}
+          onStartOpening={handleStartCashOpening}
+          onCancel={() => { if (!cashOpeningActionRef.current) clearCashPreparationDialog(); }}
+          onConfirmOpening={handleConfirmCashOpening}
+          openingBusy={cashOpeningBusy}
+          suggestedAmount={caja.aperturaPendiente?.montoSugerido || '0'}
+          hasSuggestedAmount={Boolean(caja.aperturaPendiente?.referenceAvailable
+            || (!caja.isCloudCash && caja.aperturaPendiente?.ultimaCajaId))}
+          referenceLabel={caja.isCloudCash
+            ? 'Fondo declarado en el cierre anterior'
+            : 'Fondo sugerido por el cierre anterior'}
+          responsibleName={caja.cashActor?.responsibleName || caja.cashActor?.displayName || ''}
+          lockResponsible={Boolean(caja.cashActor?.isStaff)}
+          readOnly={Boolean(caja.isCloudCashReadOnly)}
+          requirePhysicalCount={Boolean(caja.isCloudCash)}
         />
       )}
     </main>

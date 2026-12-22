@@ -720,6 +720,67 @@
 .ecommerce-order-dialog small { color: var(--text-secondary-color, #64748b); font-weight: 500; }
 .ecommerce-order-dialog__actions { display: grid; grid-template-columns: 1fr; gap: 9px; margin-top: 18px; }
 
+.ecommerce-order-cash-note {
+  margin: 0;
+  color: var(--ui-text-muted, var(--text-light));
+  font-size: .82rem;
+  line-height: 1.4;
+}
+
+.ecommerce-cash-preparation-shell {
+  z-index: calc(var(--z-modal, 1100) + 10);
+}
+
+.ecommerce-cash-preparation-dialog {
+  width: min(520px, 100%);
+  padding: 22px;
+}
+
+.ecommerce-cash-preparation-dialog__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ecommerce-cash-preparation-dialog__header h2 {
+  margin: 0 0 8px;
+}
+
+.ecommerce-cash-preparation-dialog__header p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.ecommerce-cash-preparation-dialog__close {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--ui-border-color, var(--border-color));
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ui-text-strong, var(--text-dark, #1f2937));
+}
+
+.ecommerce-cash-preparation-dialog__close svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  max-width: none;
+  color: #1f2937;
+  stroke: #1f2937;
+}
+
+.ecommerce-cash-preparation-dialog__actions {
+  margin-top: 20px;
+}
+
+.ecommerce-cash-preparation-dialog .cash-opening-form {
+  margin-top: 18px;
+}
+
 .is-spinning { animation: ecommerce-orders-spin .8s linear infinite; }
 @keyframes ecommerce-orders-spin { to { transform: rotate(360deg); } }
 
@@ -859,6 +920,24 @@
     display: flex;
     grid-template-columns: none;
     justify-content: flex-end;
+  }
+
+  .ecommerce-cash-preparation-dialog__actions .ui-button {
+    min-width: 120px;
+  }
+}
+
+@media (max-width: 640px) {
+  .ecommerce-cash-preparation-shell {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .ecommerce-cash-preparation-dialog {
+    width: 100%;
+    max-height: min(90dvh, 760px);
+    border-radius: 18px 18px 0 0;
+    padding: 20px 18px max(20px, env(safe-area-inset-bottom));
   }
 }
 

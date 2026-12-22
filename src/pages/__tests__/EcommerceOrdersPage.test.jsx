@@ -24,11 +24,23 @@ const store = vi.hoisted(() => ({
   reconcileFinancialSale: vi.fn(),
   inspectFinancialState: vi.fn(),
   queryCatalogProduct: vi.fn(),
+  verifyCash: vi.fn(),
+  openCaja: vi.fn(),
+  cashState: null,
   catalogRuntime: { ready: true, runtime: { opaqueId: 'tenant-a', databaseName: 'db-a', generation: 1 } },
   posCatalogItems: [],
   showMessageModal: vi.fn(),
   showConfirmModal: vi.fn(),
   activeState: { activeOrders: new Map(), releaseEcommerceDraft: vi.fn() }
+}));
+
+vi.mock('../../hooks/useCaja', () => ({
+  useCaja: () => store.cashState
+}));
+
+vi.mock('../../services/ecommerce/ecommercePosCashGate', () => ({
+  ECOMMERCE_POS_CASH_REQUIRED: 'ECOMMERCE_POS_CASH_REQUIRED',
+  verifyEcommercePosPreparationCash: (...args) => store.verifyCash(...args)
 }));
 
 vi.mock('../../store/useAppStore', () => ({
@@ -40,6 +52,11 @@ vi.mock('../../store/useAppStore', () => ({
 
 vi.mock('../../services/ecommerce/ecommercePosDraftService', () => ({
   getEcommercePosDraftId: (id) => `ecom-${id}`,
+  getEcommercePosContextIdentity: (state) => {
+    const licenseKey = state?.licenseDetails?.license_key || 'fixture-license';
+    const actorId = state?.currentStaffUser?.id || 'admin';
+    return `${licenseKey}:${state?.currentDeviceRole || 'unknown'}:${actorId}`;
+  },
   prepareEcommerceOrderPosDraft: store.preparePosDraft
 }));
 
@@ -206,6 +223,17 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  store.verifyCash.mockResolvedValue({ status: 'open', success: true, context: { fixture: 'cash-context' } });
+  store.openCaja.mockResolvedValue(true);
+  store.cashState = {
+    estadoCaja: 'open',
+    aperturaPendiente: { montoSugerido: '0' },
+    abrirCaja: store.openCaja,
+    cashActor: { isStaff: false, responsibleName: 'Admin' },
+    isCloudCash: false,
+    isCloudCashReadOnly: false,
+    isCashAuthorityUnavailable: false
+  };
   store.loadEcommerceOrders.mockResolvedValue({ success: true });
   store.openEcommerceOrder.mockResolvedValue({ success: true });
   store.refreshEcommerceOrders.mockResolvedValue({ success: true });
@@ -330,6 +358,31 @@ describe('EcommerceOrdersPage', () => {
     };
     renderPage();
     expect(screen.queryByRole('button', { name: /Preparar en Punto de Venta/i })).not.toBeInTheDocument();
+  });
+
+  it('lets the authorized Cloud operator continue the prepared generation after the first reply was lost', async () => {
+    const order = selectedOrder(orderId, 'accepted');
+    order.cloudPreparationRequired = true;
+    order.posDraft = {
+      status: 'prepared', draftId: `ecom-${orderId}`, isClaimedByCurrentActor: false,
+      claimToken: null, expiresAt: '2999-01-01T00:00:00.000Z'
+    };
+    order.posConversion = { status: 'reserved', convertedSaleId: null };
+    order.stockReservation = { status: 'reserved', phase: 'fulfillment' };
+    order.financialStatus = {
+      financialState: 'financial_result_unknown', reviewProtected: false,
+      claimState: 'active', reservationState: 'active'
+    };
+    store.state = { ...baseState(), selectedEcommerceOrder: order };
+
+    renderPreparationFlow();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continuar preparación' }));
+    await waitFor(() => expect(store.preparePosDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ order })
+    ));
+    await screen.findByTestId('prepared-pos-route');
+    expect(store.showConfirmModal).not.toHaveBeenCalled();
   });
 
   it('offers an admin a fenced review action for an accepted order with expired claim and reservation', async () => {
@@ -685,6 +738,276 @@ describe('EcommerceOrdersPage', () => {
     expect(store.activeState.currentOrderId).toBe(`ecom-${orderId}`);
   });
 
+  it('keeps preparation available, shows the confirmed-closed hint and returns focus after Ahora no', async () => {
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(orderId, 'accepted') };
+    store.cashState = { ...store.cashState, estadoCaja: 'needs_opening' };
+    store.preparePosDraft.mockResolvedValueOnce({
+      success: false,
+      code: 'ECOMMERCE_POS_CASH_REQUIRED',
+      cashContext: { fixture: 'cash-context' },
+      message: 'Abre Caja para pasar pedidos en línea al Punto de Venta.'
+    });
+
+    renderPreparationFlow();
+
+    expect(screen.getByText('Abre Caja para pasar pedidos en línea al Punto de Venta')).toBeInTheDocument();
+    const prepareButton = screen.getByRole('button', { name: 'Preparar en Punto de Venta' });
+    expect(prepareButton).toBeEnabled();
+    fireEvent.click(prepareButton);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
+    expect(dialog).toHaveTextContent('Necesitas una Caja abierta en esta terminal para pasar este pedido al Punto de Venta. El pedido seguirá en la bandeja si decides no abrirla ahora');
+    expect(within(dialog).getByRole('button', { name: 'Abrir Caja' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Ahora no' })).toHaveFocus();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Ahora no' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Abre Caja para continuar' })).not.toBeInTheDocument());
+    await waitFor(() => expect(prepareButton).toHaveFocus());
+    expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
+    expect(store.openCaja).not.toHaveBeenCalled();
+  });
+
+  it('treats Escape as Ahora no and does not retry the same folio', async () => {
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(orderId, 'accepted') };
+    store.preparePosDraft.mockResolvedValueOnce({
+      success: false,
+      code: 'ECOMMERCE_POS_CASH_REQUIRED',
+      cashContext: { fixture: 'cash-context' }
+    });
+
+    renderPreparationFlow();
+    const prepareButton = screen.getByRole('button', { name: 'Preparar en Punto de Venta' });
+    fireEvent.click(prepareButton);
+    const dialog = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Abre Caja para continuar' })).not.toBeInTheDocument());
+    await waitFor(() => expect(prepareButton).toHaveFocus());
+    expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not offer the opening modal when Caja permission is missing or verification fails', async () => {
+    store.state = {
+      ...baseState(),
+      currentDeviceRole: 'staff',
+      currentStaffUser: { id: 'staff-1', permissions: { ecommerce: true, pos: true, cash_register: false } },
+      selectedEcommerceOrder: selectedOrder(orderId, 'accepted')
+    };
+    store.cashState = { ...store.cashState, estadoCaja: 'needs_opening' };
+    store.preparePosDraft.mockResolvedValueOnce({
+      success: false,
+      code: 'CASH_PERMISSION_REQUIRED',
+      message: 'No tienes permiso para abrir Caja.'
+    });
+
+    const { unmount } = renderPreparationFlow();
+    expect(screen.queryByText('Abre Caja para pasar pedidos en línea al Punto de Venta')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    await waitFor(() => expect(store.showMessageModal).toHaveBeenCalledWith(
+      'No tienes permiso para abrir Caja.', null, { type: 'warning' }
+    ));
+    expect(screen.queryByRole('dialog', { name: 'Abre Caja para continuar' })).not.toBeInTheDocument();
+    unmount();
+
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(orderId, 'accepted') };
+    store.preparePosDraft.mockResolvedValueOnce({
+      success: false,
+      code: 'CASH_STATE_UNKNOWN',
+      message: 'No pudimos verificar tu Caja. Intenta de nuevo.'
+    });
+    renderPreparationFlow();
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    await waitFor(() => expect(store.showMessageModal).toHaveBeenCalledWith(
+      'No pudimos verificar tu Caja. Intenta de nuevo.', null, { type: 'warning' }
+    ));
+    expect(screen.queryByRole('dialog', { name: 'Abre Caja para continuar' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['Free Local', false],
+    ['Pro Cloud', true]
+  ])('%s opens Caja through the existing callback, revalidates and prepares the same order once', async (_plan, isCloudCash) => {
+    const order = selectedOrder(orderId, 'accepted');
+    store.state = { ...baseState(), selectedEcommerceOrder: order };
+    store.cashState = {
+      ...store.cashState,
+      estadoCaja: 'needs_opening',
+      isCloudCash,
+      cashActor: { isStaff: true, responsibleName: 'Operadora QA' }
+    };
+    const cashContext = { fixture: 'business-1:operator-1:station-1' };
+    store.preparePosDraft
+      .mockResolvedValueOnce({ success: false, code: 'ECOMMERCE_POS_CASH_REQUIRED', cashContext })
+      .mockResolvedValueOnce({ success: true, draftId: `ecom-${orderId}` });
+    store.verifyCash
+      .mockResolvedValueOnce({ status: 'closed', context: cashContext })
+      .mockResolvedValueOnce({ status: 'closed', context: cashContext })
+      .mockResolvedValueOnce({ status: 'open', context: cashContext });
+
+    renderPreparationFlow();
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
+    const openingDialog = await screen.findByRole('dialog', { name: 'Apertura de Caja' });
+    expect(within(openingDialog).getByPlaceholderText('Nombre del operador')).toHaveValue('Operadora QA');
+    const openingAmounts = within(openingDialog).getAllByRole('spinbutton');
+    fireEvent.change(openingAmounts[1], { target: { value: '0' } });
+    expect(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' })).toBeEnabled();
+    fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' }));
+
+    await screen.findByTestId('prepared-pos-route');
+    expect(store.openCaja).toHaveBeenCalledTimes(1);
+    expect(store.preparePosDraft).toHaveBeenCalledTimes(2);
+    expect(store.preparePosDraft.mock.calls[1][0]).toMatchObject({ order, expectedCashContext: cashContext });
+    expect(store.verifyCash).toHaveBeenCalledTimes(3);
+    expect(store.showMessageModal).toHaveBeenCalledWith(expect.stringContaining('Pedido EC-00000011 preparado'), null, { type: 'success' });
+  });
+
+  it('keeps the online order when preparation throws after Caja was opened and shows the cause', async () => {
+    const order = selectedOrder(orderId, 'accepted');
+    store.state = { ...baseState(), selectedEcommerceOrder: order };
+    store.cashState = {
+      ...store.cashState,
+      estadoCaja: 'needs_opening',
+      isCloudCash: true,
+      cashActor: { isStaff: true, responsibleName: 'Operadora QA' }
+    };
+    const cashContext = { fixture: 'business-1:operator-1:station-1' };
+    store.preparePosDraft
+      .mockResolvedValueOnce({ success: false, code: 'ECOMMERCE_POS_CASH_REQUIRED', cashContext })
+      .mockRejectedValueOnce(new Error('Falló la lectura del catálogo'));
+    store.verifyCash
+      .mockResolvedValueOnce({ status: 'closed', context: cashContext })
+      .mockResolvedValueOnce({ status: 'closed', context: cashContext })
+      .mockResolvedValueOnce({ status: 'open', context: cashContext });
+
+    renderPreparationFlow();
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
+    const openingDialog = await screen.findByRole('dialog', { name: 'Apertura de Caja' });
+    const openingAmounts = within(openingDialog).getAllByRole('spinbutton');
+    fireEvent.change(openingAmounts[1], { target: { value: '0' } });
+    fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' }));
+
+    await waitFor(() => expect(store.showMessageModal).toHaveBeenCalledWith(
+      'Falló la lectura del catálogo', null, { type: 'warning' }
+    ));
+    expect(store.openCaja).toHaveBeenCalledTimes(1);
+    expect(store.preparePosDraft).toHaveBeenCalledTimes(2);
+    expect(store.state.selectedEcommerceOrder.id).toBe(orderId);
+    expect(screen.queryByTestId('prepared-pos-route')).not.toBeInTheDocument();
+  });
+
+  it('stops if selection changes while the Caja prompt is open', async () => {
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(orderId, 'accepted') };
+    const view = renderPreparationFlow();
+    const firstOrder = selectedOrder(orderId, 'accepted');
+    store.state = { ...baseState(), selectedEcommerceOrder: firstOrder };
+    view.rerender(
+      <MemoryRouter initialEntries={['/pedidos-online']}>
+        <Routes><Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} /><Route path="/" element={<><div data-testid="prepared-pos-route" /><LocationProbe /></>} /></Routes>
+      </MemoryRouter>
+    );
+    store.preparePosDraft.mockResolvedValueOnce({
+      success: false,
+      code: 'ECOMMERCE_POS_CASH_REQUIRED',
+      cashContext: { fixture: 'cash-context' }
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
+
+    store.state = { ...store.state, selectedEcommerceOrder: selectedOrder(secondOrderId, 'accepted') };
+    view.rerender(
+      <MemoryRouter initialEntries={['/pedidos-online']}>
+        <Routes><Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} /><Route path="/" element={<><div data-testid="prepared-pos-route" /><LocationProbe /></>} /></Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Abre Caja para continuar' })).not.toBeInTheDocument());
+    expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
+    expect(store.openCaja).not.toHaveBeenCalled();
+    expect(store.showMessageModal).toHaveBeenCalledWith(expect.stringContaining('Cambió el pedido'), null, { type: 'warning' });
+  });
+
+  it('stops before opening Caja when the selected order changes during the pre-open verification', async () => {
+    let resolveVerification;
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(orderId, 'accepted') };
+    store.preparePosDraft.mockResolvedValueOnce({
+      success: false,
+      code: 'ECOMMERCE_POS_CASH_REQUIRED',
+      cashContext: { fixture: 'cash-context' }
+    });
+    store.verifyCash.mockReturnValueOnce(new Promise((resolve) => { resolveVerification = resolve; }));
+    const view = renderPreparationFlow();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
+    await waitFor(() => expect(store.verifyCash).toHaveBeenCalledTimes(1));
+
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(secondOrderId, 'accepted') };
+    view.rerender(
+      <MemoryRouter initialEntries={['/pedidos-online']}>
+        <Routes><Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} /><Route path="/" element={<><div data-testid="prepared-pos-route" /><LocationProbe /></>} /></Routes>
+      </MemoryRouter>
+    );
+    resolveVerification({ status: 'closed', context: { fixture: 'cash-context' } });
+
+    await waitFor(() => expect(store.openCaja).not.toHaveBeenCalled());
+    expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog', { name: 'Apertura de Caja' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['Free Local', false],
+    ['Pro Cloud', true]
+  ])('%s stops after Caja opens when the selected folio changes during the post-open verification', async (_plan, isCloudCash) => {
+    let resolvePostOpenVerification;
+    const order = selectedOrder(orderId, 'accepted');
+    const cashContext = { fixture: 'business-1:operator-1:station-1' };
+    store.state = { ...baseState(), selectedEcommerceOrder: order };
+    store.cashState = {
+      ...store.cashState,
+      estadoCaja: 'needs_opening',
+      isCloudCash,
+      cashActor: { isStaff: true, responsibleName: 'Operadora QA' }
+    };
+    store.preparePosDraft.mockResolvedValueOnce({
+      success: false, code: 'ECOMMERCE_POS_CASH_REQUIRED', cashContext
+    });
+    store.verifyCash
+      .mockResolvedValueOnce({ status: 'closed', context: cashContext })
+      .mockResolvedValueOnce({ status: 'closed', context: cashContext })
+      .mockReturnValueOnce(new Promise((resolve) => { resolvePostOpenVerification = resolve; }));
+    const view = renderPreparationFlow();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
+    const openingDialog = await screen.findByRole('dialog', { name: 'Apertura de Caja' });
+    const openingAmounts = within(openingDialog).getAllByRole('spinbutton');
+    fireEvent.change(openingAmounts[1], { target: { value: '0' } });
+    fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' }));
+    await waitFor(() => expect(store.verifyCash).toHaveBeenCalledTimes(3));
+
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(secondOrderId, 'accepted') };
+    view.rerender(
+      <MemoryRouter initialEntries={['/pedidos-online']}>
+        <Routes><Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} /><Route path="/" element={<><div data-testid="prepared-pos-route" /><LocationProbe /></>} /></Routes>
+      </MemoryRouter>
+    );
+    resolvePostOpenVerification({ status: 'open', context: cashContext });
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Apertura de Caja' })).not.toBeInTheDocument());
+    expect(store.openCaja).toHaveBeenCalledTimes(1);
+    expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
+    expect(store.state.selectedEcommerceOrder.id).toBe(secondOrderId);
+    expect(store.claimRemoteDraft).not.toHaveBeenCalled();
+    expect(store.confirmRemoteDraft).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('prepared-pos-route')).not.toBeInTheDocument();
+  });
+
   it('shows a safe conflict state when another device owns the claim', () => {
     const order = selectedOrder(orderId, 'accepted');
     order.posDraft = { status: 'claimed', isClaimedByCurrentActor: false };
@@ -721,6 +1044,42 @@ describe('EcommerceOrdersPage', () => {
     expect(screen.getByText('Cliente de prueba')).toBeInTheDocument();
     expect(screen.queryByText('Calle Central 123')).not.toBeInTheDocument();
     expect(screen.queryByText('Tocar el timbre azul')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['folio selection', 'selection'],
+    ['leaving the screen', 'unmount']
+  ])('invalidates the network continuation after %s changes', async (_label, invalidation) => {
+    let resolvePreparation;
+    let isRequestCurrent;
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(orderId, 'accepted') };
+    store.preparePosDraft.mockImplementationOnce((request) => {
+      isRequestCurrent = request.isRequestCurrent;
+      return new Promise((resolve) => { resolvePreparation = resolve; });
+    });
+    const view = renderPreparationFlow();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    await waitFor(() => expect(typeof isRequestCurrent).toBe('function'));
+    expect(isRequestCurrent()).toBe(true);
+
+    if (invalidation === 'selection') {
+      store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(secondOrderId, 'accepted') };
+      view.rerender(
+        <MemoryRouter initialEntries={['/pedidos-online']}>
+          <Routes><Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} /></Routes>
+        </MemoryRouter>
+      );
+    } else {
+      view.unmount();
+    }
+
+    expect(isRequestCurrent()).toBe(false);
+    resolvePreparation({ success: true, draftId: `ecom-${orderId}` });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.claimRemoteDraft).not.toHaveBeenCalled();
+    expect(store.confirmRemoteDraft).not.toHaveBeenCalled();
   });
 
   it('does not call the inbox RPC while the device role is unresolved', async () => {
@@ -1010,7 +1369,7 @@ describe('EcommerceOrdersPage', () => {
     expect(screen.getByText('No encontramos pedidos')).toBeInTheDocument();
   });
 
-  it('labels the terminal unpaid POS action as Cobrar en Punto de Venta', () => {
+  it('labels the new online POS preparation action as Preparar en Punto de Venta', () => {
     const order = selectedOrder(orderId, 'accepted');
     order.fulfillmentMethod = 'delivery';
     order.fulfillment = {
@@ -1023,7 +1382,7 @@ describe('EcommerceOrdersPage', () => {
 
     renderPage();
 
-    expect(screen.getByRole('button', { name: 'Cobrar en Punto de Venta' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preparar en Punto de Venta' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Completar pedido' })).not.toBeInTheDocument();
   });
 

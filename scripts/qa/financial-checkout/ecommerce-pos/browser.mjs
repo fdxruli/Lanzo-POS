@@ -19,15 +19,20 @@ const causalReproOnly = process.env.LOY_R6_CAUSAL_ONLY === 'true';
 const acquisitionReproOnly = process.env.LOY_R7_CAUSAL_ONLY === 'true';
 const cloudAuthorityOnly = process.env.LOY_CLOUD_AUTHORITY_ONLY === 'true';
 const freeLocalCashOnly = process.env.ECOM_FREE_LOCAL_CASH_ONLY === 'true';
+const dynamicChunkFailureOnly = process.env.ECOM_DYNAMIC_CHUNK_FAILURE_ONLY === 'true';
 assert.ok([causalReproOnly, acquisitionReproOnly, cloudAuthorityOnly, freeLocalCashOnly].filter(Boolean).length <= 1, 'Only one integration mode may run at a time');
-if (cloudAuthorityOnly) assert.equal(database, 'pos_ecom_cloud_browser');
-if (freeLocalCashOnly) assert.equal(database, 'pos_ecom_free_cash_browser');
+if (dynamicChunkFailureOnly) assert.equal(cloudAuthorityOnly || freeLocalCashOnly, true,
+  'Dynamic chunk failure probe requires either the Pro Cloud or Free Local disposable fixture');
+if (cloudAuthorityOnly) assert.ok(['pos_ecom_cloud_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_cloud_725qa'] : [])].includes(database));
+if (freeLocalCashOnly) assert.ok(['pos_ecom_free_cash_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_free_725qa'] : [])].includes(database));
 assert.ok(psqlBin, 'PSQL_BIN must point to the disposable PostgreSQL wrapper');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only loopback PostgreSQL is permitted');
 assert.ok(
   (['pr338_integrated_fixture', 'loy_r6_causal_base', 'loy_r7_causal_base'].includes(database) && !cloudAuthorityOnly)
     || (cloudAuthorityOnly && database === 'pos_ecom_cloud_browser')
-    || (freeLocalCashOnly && database === 'pos_ecom_free_cash_browser'),
+    || (freeLocalCashOnly && database === 'pos_ecom_free_cash_browser')
+    || (dynamicChunkFailureOnly && cloudAuthorityOnly && database === 'ecom_chunk_cloud_725qa')
+    || (dynamicChunkFailureOnly && freeLocalCashOnly && database === 'ecom_chunk_free_725qa'),
   'Only the candidate or BASE disposable financial fixture is permitted'
 );
 await mkdir(output, { recursive: true });
@@ -61,10 +66,12 @@ if (cloudAuthorityOnly || freeLocalCashOnly) {
     });
   }
 }
-execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1',
-  ...(freeLocalCashOnly ? ['-v', 'free_local_cash=true'] : []), '-f', fixtureSql], {
-  encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
-});
+if (!dynamicChunkFailureOnly) {
+  execFileSync(psqlBin, ['-d', database, '-X', '-v', 'ON_ERROR_STOP=1',
+    ...(freeLocalCashOnly ? ['-v', 'free_local_cash=true'] : []), '-f', fixtureSql], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
+  });
+}
 const storeInboxFunctionMigration = resolve(root,
   'supabase/migrations/20260910082620_ecommerce_phase3_reservation_admin_summary_r1.sql');
 const storeInboxGrantMigration = resolve(root,
@@ -161,7 +168,7 @@ if (cloudAuthorityOnly) {
     values ('00000000-0000-0000-0000-000000000001',pg_current_xact_id(),2,now())
     on conflict (license_id) do update set protocol=2,activated_at=now();
     insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id)
-    values ('00000000-0000-0000-0000-000000000001');
+    values ('00000000-0000-0000-0000-000000000001') on conflict (license_id) do nothing;
     commit;`]);
 }
 const policy = JSON.parse(psql(['-c', `select jsonb_build_object(
@@ -191,6 +198,10 @@ const rpcSql = (name, args) => {
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_transition)},${Number(args.p_expected_version)},${sqlQuote(args.p_idempotency_key)},${sqlQuote(args.p_public_message)})::text`;
     case 'ecommerce_prepare_pos_cloud_authority_v1':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
+    case 'ecommerce_get_pos_cloud_preparation_v2':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
+    case 'ecommerce_prepare_pos_cloud_authority_v2':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_mode)},${args.p_expected_generation ? uuid(args.p_expected_generation) : 'NULL'})::text`;
     case 'ecommerce_get_pos_cloud_authority_v1':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_generation)},${uuid(args.p_claim_token)})::text`;
     case 'ecommerce_acquire_pos_cloud_authority_v1':
@@ -297,7 +308,45 @@ const exposeFinancialIntentPreparation = {
   enforce: 'post',
   transform(source, id) {
     const file = id.split('?')[0];
-    if (file.endsWith('/src/services/ecommerce/ecommercePosDraftServiceBase.js')
+    if ((cloudAuthorityOnly || freeLocalCashOnly)
+      && file.endsWith('/src/services/ecommerce/ecommerceOrderServiceBase.js')) {
+      const authArgsSignature = 'const buildAuthArgs = async (licenseDetails = {}) => {';
+      const authContextRead = '  const authContext = await buildPosSyncAuthContext({ licenseKey });';
+      assert.equal(source.split(authArgsSignature).length - 1, 1,
+        'Credential race must observe the real auth-context resolver');
+      assert.equal(source.split(authContextRead).length - 1, 1,
+        'Credential race must pause only after the real credential context resolves');
+      source = source.replace(authArgsSignature,
+        'const buildAuthArgs = async (licenseDetails = {}, operation = null, orderId = null) => {')
+        .replace(authContextRead,
+          `${authContextRead}\n  await globalThis.__loyR4WaitDuringCredentialResolution?.(operation, orderId);`);
+      const localStart = source.indexOf('const mutatePosDraft = async');
+      const localEnd = source.indexOf('\nexport const claimEcommerceOrderPosDraft', localStart);
+      assert.ok(localStart >= 0 && localEnd > localStart,
+        'Credential dispatch race must instrument the real Local POS draft service');
+      let localMutation = source.slice(localStart, localEnd);
+      const localAuthCall = '    const authArgs = await buildAuthArgs(licenseDetails);';
+      assert.equal(localMutation.split(localAuthCall).length - 1, 1,
+        'Local claim/confirm must carry its exact folio into the credential wait');
+      localMutation = localMutation.replace(localAuthCall,
+        '    const authArgs = await buildAuthArgs(licenseDetails, rpcName, orderId);');
+      source = `${source.slice(0, localStart)}${localMutation}${source.slice(localEnd)}`;
+
+      const cloudStart = source.indexOf('export async function prepareEcommerceCloudAuthority');
+      const cloudEnd = source.indexOf('\nexport async function getEcommerceCloudPreparationState', cloudStart);
+      assert.ok(cloudStart >= 0 && cloudEnd > cloudStart, 'Cloud preparation service must remain present');
+      const cloudAuthCall = '    const authArgs = await buildAuthArgs(licenseDetails);';
+      let cloudMutation = source.slice(cloudStart, cloudEnd);
+      assert.equal(cloudMutation.split(cloudAuthCall).length - 1, 1,
+        'Cloud v2 preparation must carry its exact folio into the credential wait');
+      if (cloudAuthorityOnly) {
+        cloudMutation = cloudMutation.replace(cloudAuthCall,
+          "    const authArgs = await buildAuthArgs(licenseDetails, 'ecommerce_prepare_pos_cloud_authority_v2', orderId);");
+        source = `${source.slice(0, cloudStart)}${cloudMutation}${source.slice(cloudEnd)}`;
+      }
+      return source;
+    }
+    if (file.endsWith('/src/services/ecommerce/ecommercePosDraftPreparation.js')
       && !causalReproOnly && !acquisitionReproOnly) {
       const cartClassifierImport = '  countCommercialOrders,\n  isCommerciallyParkedCheckout,';
       assert.equal(source.split(cartClassifierImport).length - 1, 1,
@@ -305,8 +354,8 @@ const exposeFinancialIntentPreparation = {
       source = source.replace(cartClassifierImport,
         '  countCommercialOrders,\n  isEmptyUncommittedCommercialCart,\n  isCommerciallyParkedCheckout,');
       const detailRead = '  const detailResult = await getEcommerceOrder({ licenseDetails, orderId: order.id });';
-      const activeOrderRead = '  const activeOrders = useActiveOrders.getState();\n  const existing = activeOrders.activeOrders.get(draftId);';
-      const claimRead = '    const claimResult = await claimEcommerceOrderPosDraft({\n      licenseDetails,\n      orderId: remoteOrder.id,\n      requestKey: createRequestKey(remoteOrder.id)\n    });';
+      const activeOrderRead = '  let activeOrders = useActiveOrders.getState();\n  let existing = activeOrders.activeOrders.get(draftId);';
+      const claimRead = '    const claimResult = await claimEcommerceOrderPosDraft({\n      licenseDetails,\n      orderId: remoteOrder.id,\n      requestKey: createRequestKey(remoteOrder.id),\n      isRequestCurrent: isPreparationCurrent\n    });';
       for (const anchor of [detailRead, activeOrderRead, claimRead]) {
         assert.equal(source.split(anchor).length - 1, 1, `Preparation trace anchor must be unique: ${anchor.split('\n')[0]}`);
       }
@@ -377,14 +426,23 @@ ${databaseMerge}`);
     }
     if (file.endsWith('/src/pages/EcommerceOrdersPage.jsx')
       && !causalReproOnly && !acquisitionReproOnly) {
-      const prepareResult = '      const result = await prepareEcommerceOrderPosDraft({ order: visibleOrder });';
+      const prepareResult = '        result = await prepareEcommerceOrderPosDraft({ order, expectedCashContext, isRequestCurrent });';
       assert.equal(source.split(prepareResult).length - 1, 1,
         'Preparation trace must observe the real tray handler result');
       return source.replace(prepareResult, `${prepareResult}
-      if (globalThis.__loyR4PreparationTrace?.targetOrderId === visibleOrderId) {
+      if (globalThis.__loyR4PreparationTrace?.targetOrderId === scope.orderId) {
         globalThis.__loyR4PreparationTrace.events.push({ stage: 'prepare_result',
-          success: result?.success === true, code: result?.code || null });
+          success: result?.success === true, code: result?.code || null, message: result?.message || null });
       }`);
+    }
+    if (dynamicChunkFailureOnly && file.endsWith('/src/services/utils.js')) {
+      const messageModalAnchor = 'export function showMessageModal(message, onConfirm = null, options = {}) {';
+      assert.equal(source.split(messageModalAnchor).length - 1, 1,
+        'Dynamic chunk probe must observe the production user-message function');
+      return source.replace(messageModalAnchor, `${messageModalAnchor}
+  if (globalThis.__loyR4ShownMessages) globalThis.__loyR4ShownMessages.push({
+    message: String(message), type: options?.type || null, hasConfirm: typeof onConfirm === 'function'
+  });`);
     }
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
       assert.match(source, /const persistPreparedFinancialIntent = async/);
@@ -486,6 +544,12 @@ await build({
 const assets = (await readdir(dist, { recursive: true, withFileTypes: true }))
   .filter((entry) => entry.isFile())
   .map((entry) => '/' + join(entry.parentPath, entry.name).slice(dist.length + 1));
+const preparationChunkPath = assets.find(asset => /ecommercePosDraftPreparation(?:-[A-Za-z0-9_-]+)?\.js$/u.test(asset)) || null;
+if (dynamicChunkFailureOnly) assert.ok(preparationChunkPath,
+  'The ecommerce POS preparation module must remain a separate dynamic build chunk');
+let preparationChunkFailureRemaining = dynamicChunkFailureOnly ? 1 : 0;
+const preparationChunkResponses = [];
+const dynamicChunkBrowserLogs = [];
 const contentTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 server = createServer(async (request, response) => {
   try {
@@ -570,9 +634,18 @@ server = createServer(async (request, response) => {
       }
       if (armedTransportFailure?.name === name && armedTransportFailure.phase === 'after') {
         armedTransportFailure = null;
+        call.transportResponseLost = true;
         return writeJson(response, { transportFailure: true, error: { code: 'ECONNRESET', message: 'Synthetic post-commit transport loss.' } }, 502);
       }
       return writeJson(response, { data: call.response, error: null });
+    }
+    if (dynamicChunkFailureOnly && url.pathname === preparationChunkPath) {
+      if (preparationChunkFailureRemaining > 0) {
+        preparationChunkFailureRemaining -= 1;
+        preparationChunkResponses.push({ status: 503, injectedFailure: true });
+        return response.writeHead(503, { 'cache-control': 'no-store' }).end('Synthetic first-request module download failure.');
+      }
+      preparationChunkResponses.push({ status: 200, injectedFailure: false });
     }
     const file = assets.includes(url.pathname) ? url.pathname : '/index.html';
     if (!assets.includes(file)) return response.writeHead(404).end();
@@ -598,6 +671,35 @@ const waitFor = async (predicate, label, timeout = 15000) => {
   throw new Error(`LOY_R3_BROWSER_TIMEOUT:${label}`);
 };
 const callsFor = (name) => rpcCalls.filter((call) => call.name === name);
+const armCredentialDispatchBarrier = async (probePage, rpcName) => {
+  await probePage.evaluate((operation) => {
+    const barrier = { rpcName: operation, held: false, used: false, released: false, call: null, release: null };
+    globalThis.__loyR4CredentialBarrier = barrier;
+    globalThis.__loyR4WaitDuringCredentialResolution = async (name, orderId) => {
+      const pending = globalThis.__loyR4CredentialBarrier;
+      if (!pending || pending.rpcName !== name || pending.used) return;
+      pending.used = true;
+      pending.held = true;
+      pending.call = { rpcName: name, orderId };
+      await new Promise((resolve) => { pending.release = resolve; });
+      pending.released = true;
+    };
+  }, rpcName);
+};
+const credentialDispatchBarrierState = (probePage) => probePage.evaluate(() => ({
+  rpcName: globalThis.__loyR4CredentialBarrier?.rpcName || null,
+  held: globalThis.__loyR4CredentialBarrier?.held === true,
+  used: globalThis.__loyR4CredentialBarrier?.used === true,
+  released: globalThis.__loyR4CredentialBarrier?.released === true,
+  call: globalThis.__loyR4CredentialBarrier?.call || null
+}));
+const releaseCredentialDispatchBarrier = (probePage) => probePage.evaluate(() => {
+  const barrier = globalThis.__loyR4CredentialBarrier;
+  if (!barrier?.held || typeof barrier.release !== 'function') return false;
+  barrier.release();
+  barrier.release = null;
+  return true;
+});
 const diagnosticNoPiiOrderIds = new Set();
 const rpcEvidenceCall = ({ actorKey: _actorKey, ...call }) => {
   if (!diagnosticNoPiiOrderIds.has(call.orderId)) return call;
@@ -629,6 +731,33 @@ const callFixtureRpcDirectly = (name, args) => {
   rpcCalls.push(call);
   return response;
 };
+const readPreparationEffects = (orderId) => JSON.parse(psql(['-c', `select jsonb_build_object(
+  'order',jsonb_build_object(
+    'status',o.status,
+    'draftStatus',to_jsonb(o)->>'pos_draft_status',
+    'conversionStatus',to_jsonb(o)->>'pos_conversion_status',
+    'draftId',to_jsonb(o)->>'pos_draft_id',
+    'hasClaim',nullif(to_jsonb(o)->>'pos_claim_token','') is not null,
+    'generation',to_jsonb(o)->>'pos_financial_review_generation',
+    'attemptId',to_jsonb(o)->>'pos_conversion_attempt_id'),
+  'reservationRows',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id),
+  'reservedReservations',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id and r.status='reserved'),
+  'reservationEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events r where r.order_id=o.id),
+  'sales',(select count(*) from public.pos_sales s where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)}),
+  'payments',(select count(*) from public.pos_sale_payments p where p.sale_id in (
+    select s.id from public.pos_sales s where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)})),
+  'income',(select count(*) from public.pos_cash_movements c where c.sale_id in (
+    select s.id from public.pos_sales s where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)})),
+  'discounts',(select coalesce(sum(coalesce(nullif(to_jsonb(s)->>'discount_total','')::numeric,0)),0) from public.pos_sales s
+    where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)}),
+  'inventoryMovements',(select count(*) from public.pos_inventory_movements i where i.sale_id in (
+    select s.id from public.pos_sales s where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)})),
+  'financialOperations',(select count(*) from public.pos_financial_operations f
+    where to_jsonb(f)->>'idempotency_key' like ${sqlQuote(`ecommerce:${orderId}:%`)}
+      or to_jsonb(f)->'canonical_request' #>> '{sale,id}'=${sqlQuote(`ecom-${orderId}`)}),
+  'stock',(select to_jsonb(p)->>'stock' from public.pos_products p where p.id='loy-r3-product-sale'),
+  'committedStock',(select to_jsonb(p)->>'committed_stock' from public.pos_products p where p.id='loy-r3-product-sale'))::text
+  from public.ecommerce_orders o where o.id=${uuid(orderId)}`]));
 const exerciseFreeLocalConfirmationEvidence = (orderId, localReceiptId) => {
   const name = 'ecommerce_confirm_free_local_sale_v1';
   const tenant = '00000000-0000-0000-0000-000000000001';
@@ -853,7 +982,7 @@ const clickPrepare = async (page, suffix, { allowProtectedReview = false, collec
   await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`) }).click();
   await page.getByRole('dialog').waitFor({ state: 'visible' });
   const acceptOrder = page.getByRole('button', { name: 'Aceptar pedido' });
-  const prepareOrder = page.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
+  const prepareOrder = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
   const reopenPrepared = page.getByRole('button', { name: 'Abrir en Punto de Venta' });
   const storeActionAvailable = async () =>
     (await acceptOrder.count()) > 0 || (await prepareOrder.count()) > 0 || (await reopenPrepared.count()) > 0;
@@ -943,6 +1072,22 @@ const createFreeLocalPreparationProbeOrder = (orderId, customerName, itemId) => 
   });
   assert.equal(accepted.success, true, 'synthetic diagnostic order must start accepted before the real inbox prepare action');
 };
+const createCloudPreparationProbeOrder = (orderId, customerName, itemId) => {
+  diagnosticNoPiiOrderIds.add(orderId);
+  psql(['-c', `insert into public.ecommerce_orders
+    (id,portal_id,license_id,customer_name,customer_phone,subtotal,total,fulfillment_method)
+    values (${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
+      '00000000-0000-0000-0000-000000000001',${sqlQuote(customerName)},'9610000599',10,10,'delivery');
+    insert into public.ecommerce_order_items
+      (id,order_id,portal_id,license_id,published_product_id,source_product_id,product_name,unit_price,quantity,line_total)
+    values (${uuid(itemId)},${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
+      '00000000-0000-0000-0000-000000000001','ef000000-0000-4000-8000-000000000114',
+      'loy-r3-product-sale',${sqlQuote(customerName)},10,1,10);`]);
+  const accepted = callFixtureRpcDirectly('ecommerce_admin_accept_order', {
+    ...labAdminAuth, p_order_id: orderId
+  });
+  assert.equal(accepted.success, true, 'synthetic Cloud preparation order must meet the real accepted-order and reservation contract');
+};
 const waitForFixtureBoot = async (probePage, label) => {
   await waitFor(() => probePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), label);
   assert.equal(await probePage.evaluate(() => globalThis.loyR3POSError), undefined);
@@ -955,10 +1100,172 @@ const openAcceptedDiagnosticOrder = async (probePage, customerName) => {
   }
   await probePage.getByRole('button', { name: new RegExp(`Abrir .* de ${customerName}`) }).click();
   await probePage.getByRole('dialog').waitFor({ state: 'visible' });
-  const prepare = probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
+  const prepare = probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
   const reopen = probePage.getByRole('button', { name: 'Abrir en Punto de Venta' });
   await waitFor(async () => await prepare.count() > 0 || await reopen.count() > 0,
     `accepted diagnostic order action: ${customerName}`);
+};
+const runDynamicChunkFailureProbe = async () => {
+  assert.equal(dynamicChunkFailureOnly, true);
+  const orderId = 'ef000000-0000-4000-8000-000000000190';
+  const itemId = 'ef000000-0000-4000-8000-000000000191';
+  const customerName = 'LOY R4 dynamic chunk target';
+  diagnosticNoPiiOrderIds.add(orderId);
+  if (freeLocalCashOnly) createFreeLocalPreparationProbeOrder(orderId, customerName, itemId);
+  else createCloudPreparationProbeOrder(orderId, customerName, itemId);
+  assert.equal(await page.evaluate(() => globalThis.loyR3POS.openCajaForProbe()), true,
+    'the chunk test starts with a valid Caja in the synthetic fixture');
+
+  const offlineContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await offlineContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: false }));
+  await offlineContext.route((url) => url.origin !== origin, (route) => route.abort());
+  try {
+    const offlinePage = await offlineContext.newPage();
+    await offlinePage.goto(`${origin}/pedidos-online`);
+    await waitForFixtureBoot(offlinePage, 'offline tray and POS browser boot');
+    assert.equal(preparationChunkResponses.length, 0,
+      'opening the online order tray must not request the preparation module');
+    const offlineCartId = await offlinePage.evaluate(() => globalThis.loyR3POS.seedOfflineExistingCartForProbe());
+    await offlinePage.goto(`${origin}/`);
+    await waitForFixtureBoot(offlinePage, 'offline POS cart boot');
+    const offlineCart = await offlinePage.evaluate(() => globalThis.loyR3POS.getCurrentOrder());
+    assert.equal(offlineCart?.id, offlineCartId);
+    assert.equal(offlineCart?.items?.[0]?.name, 'LOY R3 sale product');
+    assert.match(await offlinePage.locator('body').innerText(), /LOY R3 sale product/,
+      'the existing local cart remains viewable in POS while offline');
+    assert.equal(preparationChunkResponses.length, 0,
+      'opening and consulting a local POS cart offline must not request the preparation module');
+
+    if (cloudAuthorityOnly) {
+      const reviewId = 'ef000000-0000-4000-8000-000000000192';
+      prepareExpiredHistoricalFixture(reviewId);
+      await offlinePage.evaluate(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+      await protectExpiredHistoricalReviewFromInbox(offlinePage, '0', {
+        targetOrderId: reviewId,
+        customerName: 'LOY R3 historical review'
+      });
+      await offlinePage.goto(`${origin}/pedidos-online`);
+      await offlinePage.getByRole('button', { name: /Abrir .* de LOY R3 historical review/ }).click();
+      const reviewDetail = offlinePage.getByRole('dialog');
+      await reviewDetail.waitFor({ state: 'visible' });
+      await reviewDetail.getByRole('button', { name: 'Consultar intento local' }).click();
+      await waitFor(async () => (await reviewDetail.locator('[role="status"]').count()) > 0,
+        'protected financial review consultation completes');
+      assert.equal(preparationChunkResponses.length, 0,
+        'consulting an existing protected financial review must not request the preparation module');
+    }
+  } finally {
+    await offlineContext.close();
+  }
+
+  await page.goto(`${origin}/pedidos-online`);
+  await openAcceptedDiagnosticOrder(page, customerName);
+  await waitFor(async () => page.evaluate(id => globalThis.loyR3POS.readEvidence()
+    .then(state => state.selectedEcommerceOrderId === id), orderId), 'selected target order is bound to the preparation action');
+  assert.equal(preparationChunkResponses.length, 0,
+    'opening the target order detail must not request the preparation module');
+  const prepare = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+  const before = readPreparationEffects(orderId);
+  const mutationNames = ['ecommerce_admin_claim_pos_draft', 'ecommerce_admin_confirm_pos_draft',
+    'ecommerce_prepare_pos_cloud_authority_v1', 'ecommerce_prepare_pos_cloud_authority_v2'];
+  const countMutations = () => mutationNames.reduce((sum, name) => sum
+    + callsFor(name).filter(call => call.orderId === orderId && call.transport !== 'PostgreSQL direct public RPC').length, 0);
+  const mutationCountBefore = countMutations();
+  const chunkResponsesAtStart = preparationChunkResponses.length;
+  await installPreparationTrace(page, orderId);
+  await page.evaluate(() => {
+    globalThis.__loyR4ChunkFailureToastTexts = [];
+    globalThis.__loyR4ShownMessages = [];
+    const observer = new MutationObserver(() => {
+      const text = document.body?.innerText || '';
+      if (text.includes('No se pudo cargar la preparación del pedido en Punto de Venta. Recarga la página y vuelve a intentarlo.')) {
+        globalThis.__loyR4ChunkFailureToastTexts.push(text.slice(-600));
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+  });
+  await prepare.click();
+  await waitFor(() => preparationChunkResponses.length > chunkResponsesAtStart
+    || readPreparationTrace(page).then(trace => trace.events.some(event => event.stage === 'prepare_result')),
+  'controlled lazy preparation module request or returned attempt', 7000);
+  await waitFor(() => page.evaluate(() => globalThis.__loyR4ShownMessages?.some(item =>
+    item.message === 'No se pudo cargar la preparación del pedido en Punto de Venta. Recarga la página y vuelve a intentarlo.')),
+  'operator message utility receives a comprehensible preparation error', 6000);
+  const failureMessage = await page.evaluate(() => globalThis.__loyR4ShownMessages.at(-1)?.message || null);
+  const toastDomText = await page.evaluate(() => Array.from(document.querySelectorAll('[role="status"], [aria-live]'))
+    .map(node => node.innerText || node.textContent || '').filter(Boolean).join(' | '));
+  assert.match(failureMessage, /No se pudo cargar la preparación del pedido en Punto de Venta/i,
+    'the raw chunk error must be replaced with the safe fallback');
+  assert.match(toastDomText, /No se pudo cargar la preparación del pedido en Punto de Venta/i,
+    'the actual toaster must expose the message in the rendered UI');
+  assert.doesNotMatch(failureMessage, /https?:\/\/|ecommercePosDraftPreparation/i,
+    'the user-facing message must not expose the chunk URL or module name');
+  assert.equal(preparationChunkResponses.length, chunkResponsesAtStart + 1,
+    'the first lazy module request must be the one controlled failure');
+  assert.equal(preparationChunkResponses.at(-1).status, 503);
+  assert.equal(countMutations(), mutationCountBefore,
+    'failed chunk delivery must not dispatch claims or Cloud preparation');
+  assert.deepEqual(readPreparationEffects(orderId), before,
+    'failed chunk delivery must leave the synthetic order, reservation and financial state untouched');
+  const buttonAfterFailure = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+  await buttonAfterFailure.waitFor({ state: 'visible' });
+  assert.equal(await buttonAfterFailure.isEnabled(), true,
+    'the preparation loading state must clear after a failed module download');
+
+  const retryMutationStart = countMutations();
+  await page.reload();
+  await waitForFixtureBoot(page, 'safe reload after a dynamic module download failure');
+  await openAcceptedDiagnosticOrder(page, customerName);
+  await waitFor(async () => page.evaluate(id => globalThis.loyR3POS.readEvidence()
+    .then(state => state.selectedEcommerceOrderId === id), orderId),
+  'same synthetic folio is selected after safe reload');
+  await installPreparationTrace(page, orderId);
+  await page.evaluate(() => {
+    globalThis.__loyR4ShownMessages = [];
+    globalThis.__loyR4ChunkFailureToastTexts = [];
+  });
+  const prepareAfterReload = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+  assert.equal(await prepareAfterReload.isEnabled(), true,
+    'the same folio remains actionable after a safe reload');
+  await prepareAfterReload.click();
+  await waitFor(async () => new URL(page.url()).pathname === '/'
+    || (await readPreparationTrace(page)).events.some(event => event.stage === 'prepare_result')
+    || await page.evaluate(() => globalThis.__loyR4ShownMessages?.length > 0),
+  'same folio retry resolves after the module becomes available');
+  assert.equal(new URL(page.url()).pathname, '/',
+    `same folio retry should prepare after reload; trace=${JSON.stringify(await readPreparationTrace(page))}; messages=${JSON.stringify(await page.evaluate(() => globalThis.__loyR4ShownMessages))}`);
+  assert.deepEqual(preparationChunkResponses.slice(chunkResponsesAtStart).map(item => item.status), [503, 200],
+    'the restored dynamic resource must load successfully on retry');
+  const afterRetry = readPreparationEffects(orderId);
+  assert.equal(afterRetry.order.status, 'accepted');
+  assert.equal(afterRetry.order.draftStatus, 'prepared');
+  assert.equal(afterRetry.sales, 0);
+  assert.equal(afterRetry.payments, 0);
+  assert.equal(afterRetry.income, 0);
+  assert.equal(afterRetry.discounts, 0);
+  assert.equal(afterRetry.inventoryMovements, 0);
+  assert.equal(afterRetry.financialOperations, 0);
+  if (freeLocalCashOnly) {
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').filter(call => call.orderId === orderId).length, 1);
+    assert.equal(callsFor('ecommerce_admin_confirm_pos_draft').filter(call => call.orderId === orderId).length, 1);
+  } else {
+    assert.equal(callsFor('ecommerce_prepare_pos_cloud_authority_v2').filter(call => call.orderId === orderId).length, 1);
+  }
+  assert.equal(countMutations(), retryMutationStart + (freeLocalCashOnly ? 2 : 1),
+    'one successful retry must create one preparation only');
+  evidence.dynamicChunkFailure = {
+    status: 'PASS', plan: freeLocalCashOnly ? 'Free Local' : 'Pro Cloud',
+    chunkPath: preparationChunkPath, responseStatuses: preparationChunkResponses.slice(chunkResponsesAtStart).map(item => item.status),
+    firstFailureMessage: failureMessage, toastDomText, failedAttemptMutations: 0,
+    recoveryPath: 'reload then retry the same folio',
+    orderUnchangedOnFailure: true, loadingReleased: true,
+    safeRetryPreparations: freeLocalCashOnly ? { claims: 1, draftConfirmations: 1 } : { cloudPreparationCalls: 1 },
+    payments: 0, income: 0, discounts: 0, inventoryMovements: 0, financialOperations: 0,
+    offlineCartAvailable: true,
+    protectedReviewConsultationDidNotFetchChunk: cloudAuthorityOnly
+  };
+  evidence.steps.push({ name: 'first preparation chunk failure is clear, has zero writes, and retries once', status: 'PASS' });
 };
 const installPreparationTrace = async (probePage, targetOrderId, historicalOrderId = null) => {
   await probePage.evaluate(({ id, historicalId }) => {
@@ -1023,7 +1330,7 @@ const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historica
   probePage.on('pageerror', (error) => {
     pageExceptions.push({ kind: 'pageerror', name: error?.name || 'Error', code: error?.code || null });
   });
-  await probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ }).click();
+  await probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ }).click();
   try {
     await waitFor(async () => (new URL(probePage.url()).pathname === '/' && await probePage.evaluate((id) => {
       const active = globalThis.loyR3POS?.getCurrentOrder();
@@ -1166,7 +1473,7 @@ const runFreeLocalSelectionChangeProbe = async (probePage, targetOrderId, altern
     pageExceptions.push({ kind: 'pageerror', name: error?.name || 'Error', code: error?.code || null });
   });
   await control({ action: 'armRpcBarrier', name: 'ecommerce_admin_get_order', phase: 'before' });
-  await probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ }).click();
+  await probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ }).click();
   await waitFor(async () => (await control({ action: 'rpcBarrierState' })).held,
     'diagnostic order read is held before PostgreSQL');
   const selectedBefore = await probePage.evaluate((id) =>
@@ -1221,6 +1528,202 @@ const runFreeLocalSelectionChangeProbe = async (probePage, targetOrderId, altern
   evidence.steps.push({ name: 'Selection change returns silently without being an exception',
     status: result.selectedOrderChangedDuringRead && result.returnedToInboxWithoutNotice && !result.exception ? 'PASS' : 'FAIL', result });
   return result;
+};
+const runFreeLocalCashBeforeCapacityProbe = async () => {
+  assert.ok(freeLocalCashOnly, 'The closed-Caja capacity probe belongs to the Free Local disposable workflow');
+  const orderId = 'ef000000-0000-4000-8000-000000000156';
+  const itemId = 'ef000000-0000-4000-8000-000000000166';
+  const customerName = 'LOY R4 Caja cupo';
+  createFreeLocalPreparationProbeOrder(orderId, customerName, itemId);
+  const probeContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await probeContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+  await probeContext.route((url) => url.origin !== origin, (route) => route.abort());
+  try {
+    const probePage = await probeContext.newPage();
+    await probePage.goto(`${origin}/`);
+    await waitForFixtureBoot(probePage, 'Free Local closed-Caja capacity probe boot');
+    await waitFor(async () => probePage.evaluate((id) => globalThis.loyR3POS
+      .readPrepareProbeState(id).then(state => state.selectedOrder?.isEmptyPlaceholder === true), orderId),
+    'Free Local probe starts with an empty POS cart');
+    await probePage.locator('#pos-product-search').fill('LOY R3 sale product');
+    const product = probePage.getByRole('button', { name: /LOY R3 sale product precio 10/i });
+    await waitFor(async () => await product.count() === 1, 'Free Local POS product is available');
+    await product.click();
+    await waitFor(async () => probePage.evaluate(() => {
+      const active = globalThis.loyR3POS.getCurrentOrder();
+      return active?.origin !== 'ecommerce' && active?.items?.length === 1;
+    }), 'Free Local active cart occupies the one-order limit');
+    await probePage.goto(`${origin}/pedidos-online`);
+    await openAcceptedDiagnosticOrder(probePage, customerName);
+    await installPreparationTrace(probePage, orderId);
+    const prepare = probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+    const claimStart = callsFor('ecommerce_admin_claim_pos_draft').length;
+    const readServer = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+      'draftStatus',pos_draft_status,'conversionStatus',pos_conversion_status,
+      'claimToken',pos_claim_token,'attemptId',pos_conversion_attempt_id,
+      'draftId',pos_draft_id,'saleId',pos_conversion_sale_id,'conversionKey',pos_conversion_key,
+      'reservationStatus',stock_reservation_status,
+      'reservationRows',(select count(*) from public.ecommerce_order_inventory_reservations where order_id=${uuid(orderId)}),
+      'reservationEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id=${uuid(orderId)}),
+      'sales',(select count(*) from public.pos_sales where id=${sqlQuote(`ecom-${orderId}`)}),
+      'payments',(select count(*) from public.pos_sale_payments where sale_id=${sqlQuote(`ecom-${orderId}`)}),
+      'cash',(select count(*) from public.pos_cash_movements where sale_id=${sqlQuote(`ecom-${orderId}`)}),
+      'inventory',(select count(*) from public.pos_inventory_movements where sale_id=${sqlQuote(`ecom-${orderId}`)})
+    )::text from public.ecommerce_orders where id=${uuid(orderId)}`]));
+    const before = readServer();
+    const beforePreparationState = await probePage.evaluate(id => globalThis.loyR3POS.readPrepareProbeState(id), orderId);
+    evidence.freeLocalCapacityPreflight = beforePreparationState;
+    await prepare.click();
+    const prompt = probePage.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await prompt.waitFor({ state: 'visible' });
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart);
+    assert.deepEqual(readServer(), before, 'Free Local closed-Caja prompt must make zero order, reservation or financial writes');
+    await prompt.getByRole('button', { name: 'Ahora no' }).click();
+    await prompt.waitFor({ state: 'detached' });
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart);
+    assert.deepEqual(readServer(), before, 'Free Local cancellation must leave the accepted order untouched');
+
+    await prepare.click();
+    const reopenPrompt = probePage.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await reopenPrompt.waitFor({ state: 'visible' });
+    await reopenPrompt.getByRole('button', { name: 'Abrir Caja' }).click();
+    const opening = probePage.getByRole('dialog', { name: 'Apertura de Caja' });
+    await opening.waitFor({ state: 'visible' });
+    const responsible = opening.getByLabel('Empleado responsable');
+    if (!(await responsible.inputValue())) await responsible.fill('QA Free Local');
+    const amounts = await opening.getByRole('spinbutton').all();
+    assert.equal(amounts.length, 2);
+    await amounts[0].fill('0');
+    await amounts[1].fill('0');
+    await opening.getByRole('button', { name: 'Abrir Caja y continuar' }).click();
+    const limitMessage = probePage.getByText('Termina la orden activa antes de preparar un pedido ecommerce.', { exact: true });
+    const limitVisible = await limitMessage.waitFor({ state: 'visible', timeout: 5000 })
+      .then(() => true, () => false);
+    if (!limitVisible) {
+      evidence.freeLocalCapacityDiagnostic = {
+        beforePreparationState,
+        state: await probePage.evaluate(id => globalThis.loyR3POS.readPrepareProbeState(id), orderId),
+        trace: await readPreparationTrace(probePage),
+        bodyText: (await probePage.locator('body').innerText()).slice(0, 6000),
+        recentRpcCalls: rpcCalls.slice(-15).map(call => ({
+          name: call.name, success: call.response?.success === true,
+          code: call.response?.code || call.error?.code || null
+        }))
+      };
+    }
+    assert.equal(limitVisible, true, 'After Caja opens, the occupied Free Local cupo message must be visible');
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart,
+      'Free Local limit must be checked before a claim after Caja opens');
+    assert.deepEqual(readServer(), before, 'Free Local cupo rejection must create no draft, reservation or financial effect');
+    const cashState = await probePage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), orderId);
+    evidence.freeLocalCapacityAfterOpen = cashState;
+    assert.equal(cashState.cashClosed, false, 'the operator-opened Caja stays open after the capacity rejection');
+    assert.ok(cashState.classification.some((row) => row.id === beforePreparationState.selectedOrder?.id
+      && row.itemCount === 1 && row.includedInCommercialCount),
+    'the original commercial cart remains available after the cupo message');
+    assert.equal(await probePage.evaluate(id => globalThis.loyR3POS.getOrder(`ecom-${id}`), orderId), null);
+    evidence.steps.push({ name: 'Free Local: closed Caja prompt and cancel precede occupied-cupo rejection', status: 'PASS',
+      cancelledWithoutWrites: true, openedCajaRemainsOpen: true, claims: 0, drafts: 0, reservationsCreated: 0,
+      sales: 0, payments: 0, income: 0, discounts: 0, inventoryMovements: 0 });
+  } finally {
+    await probeContext.close();
+  }
+};
+const runFreeLocalCredentialDispatchRaceProbe = async () => {
+  assert.ok(freeLocalCashOnly, 'The Local credential dispatch probe belongs to the disposable Free Local workflow');
+  const targetOrderId = 'ef000000-0000-4000-8000-000000000157';
+  const alternateOrderId = 'ef000000-0000-4000-8000-000000000158';
+  createFreeLocalPreparationProbeOrder(targetOrderId, 'LOY R4 credencial objetivo', 'ef000000-0000-4000-8000-000000000167');
+  createFreeLocalPreparationProbeOrder(alternateOrderId, 'LOY R4 credencial alterno', 'ef000000-0000-4000-8000-000000000168');
+  const probeContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await probeContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+  await probeContext.route((url) => url.origin !== origin, (route) => route.abort());
+  try {
+    const probePage = await probeContext.newPage();
+    await probePage.goto(`${origin}/pedidos-online`);
+    await waitForFixtureBoot(probePage, 'Free Local credential dispatch browser boot');
+    assert.equal(await probePage.evaluate(() => globalThis.loyR3POS.openCajaForProbe()), true,
+      'Free Local race starts with Caja opened through the existing cash repository');
+    await openAcceptedDiagnosticOrder(probePage, 'LOY R4 credencial objetivo');
+    assert.equal((await probePage.evaluate(id => globalThis.loyR3POS.readPrepareProbeState(id), targetOrderId)).cashClosed, false);
+    await installPreparationTrace(probePage, targetOrderId);
+    const targetPrepare = probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+    const before = readPreparationEffects(targetOrderId);
+    const claimStart = callsFor('ecommerce_admin_claim_pos_draft').length;
+    const confirmStart = callsFor('ecommerce_admin_confirm_pos_draft').length;
+    const prepareStart = rpcCalls.length;
+    await armCredentialDispatchBarrier(probePage, 'ecommerce_admin_claim_pos_draft');
+    await targetPrepare.click();
+    await waitFor(async () => (await credentialDispatchBarrierState(probePage)).held,
+      'Free Local credentials resolved and held before the claim dispatch');
+    const held = await credentialDispatchBarrierState(probePage);
+    assert.deepEqual(held.call, { rpcName: 'ecommerce_admin_claim_pos_draft', orderId: targetOrderId });
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart,
+      'the claim has not entered the network while the credential continuation is held');
+
+    const closeTarget = probePage.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' });
+    if (await closeTarget.count()) await closeTarget.click();
+    await openAcceptedDiagnosticOrder(probePage, 'LOY R4 credencial alterno');
+    const alternateSelected = await probePage.evaluate((id) =>
+      globalThis.loyR3POS.readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget), alternateOrderId);
+    assert.equal(alternateSelected, true, 'the tray selection must be the alternate synthetic folio before releasing credentials');
+    const cajaAfterOpen = await probePage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), targetOrderId);
+    assert.equal(cajaAfterOpen.cashClosed, false, 'the Local Caja remains open while the dispatch waits');
+    assert.equal(await releaseCredentialDispatchBarrier(probePage), true);
+    await waitFor(async () => (await readPreparationTrace(probePage)).events.some(event => event.stage === 'prepare_result'),
+      'stale Free Local prepare continuation resolves after selection change');
+    const afterStale = readPreparationEffects(targetOrderId);
+    assert.deepEqual(afterStale, before, 'stale Local continuation must leave the original order and effects untouched');
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart);
+    assert.equal(callsFor('ecommerce_admin_confirm_pos_draft').length, confirmStart);
+    assert.equal(rpcCalls.slice(prepareStart).filter(call => ['ecommerce_admin_claim_pos_draft',
+      'ecommerce_admin_confirm_pos_draft'].includes(call.name)
+      && [targetOrderId, alternateOrderId].includes(call.orderId)).length, 0,
+    'the network must receive no Local preparation mutation for either folio');
+
+    const closeAlternate = probePage.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' });
+    if (await closeAlternate.count()) await closeAlternate.click();
+    await openAcceptedDiagnosticOrder(probePage, 'LOY R4 credencial objetivo');
+    const controlPrepare = probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+    const controlStart = rpcCalls.length;
+    await controlPrepare.click();
+    await waitFor(() => callsFor('ecommerce_admin_claim_pos_draft').filter(call => call.orderId === targetOrderId).length === claimStart + 1,
+      'same-folio Free Local control claim', 20000);
+    await waitFor(() => callsFor('ecommerce_admin_confirm_pos_draft').filter(call => call.orderId === targetOrderId).length === confirmStart + 1,
+      'same-folio Free Local control confirmation', 20000);
+    await waitFor(() => new URL(probePage.url()).pathname === '/', 'same-folio Local draft appears in POS');
+    await waitFor(async () => probePage.evaluate((id) => {
+      const active = globalThis.loyR3POS.getCurrentOrder();
+      return active?.ecommerceOrderId === id && active?.ecommerceDraftStatus === 'prepared';
+    }, targetOrderId), 'the current Local folio is prepared once');
+    const controlCalls = rpcCalls.slice(controlStart).filter(call => call.orderId === targetOrderId
+      && ['ecommerce_admin_claim_pos_draft', 'ecommerce_admin_confirm_pos_draft'].includes(call.name));
+    assert.equal(controlCalls.length, 2);
+    assert.ok(controlCalls.every(call => call.sqlDispatched === true && call.response?.success === true));
+    const afterControl = readPreparationEffects(targetOrderId);
+    assert.equal(afterControl.order.draftStatus, 'prepared');
+    assert.equal(afterControl.reservationRows, before.reservationRows);
+    for (const field of ['sales', 'payments', 'income', 'discounts', 'inventoryMovements', 'financialOperations']) {
+      assert.equal(Number(afterControl[field]), Number(before[field]), `Local preparation must not create ${field}`);
+    }
+    assert.equal(afterControl.stock, before.stock);
+    assert.equal(afterControl.committedStock, before.committedStock);
+    evidence.steps.push({
+      name: 'Free Local real Chromium credential delay blocks both stale folios before network dispatch',
+      status: 'PASS',
+      credentialBarrier: held,
+      alternateSelectedBeforeRelease: alternateSelected,
+      staleMutationRpcCount: 0,
+      staleOrderStateUnchanged: true,
+      sameFolioControl: { claimRpcCount: 1, confirmRpcCount: 1, draftPrepared: true },
+      financialEffects: { sales: afterControl.sales, payments: afterControl.payments, income: afterControl.income,
+        discounts: afterControl.discounts, inventoryMovements: afterControl.inventoryMovements,
+        financialOperations: afterControl.financialOperations, stockUnchanged: true,
+        reservationRowsUnchanged: true }
+    });
+  } finally {
+    await probeContext.close();
+  }
 };
 const runFreeLocalPreparationDiagnostic = async () => {
   assert.ok(freeLocalCashOnly, 'The inbox-to-POS probe belongs to the Free Local disposable workflow');
@@ -1439,6 +1942,9 @@ const evidence = {
   ...(acquisitionReproOnly
     ? { revision: { role: 'HISTORICAL_BASE', sha } }
     : { candidate: sha }),
+  ...(process.env.LOY_CLOUD_FRONTEND_SHA ? { frontendSha: process.env.LOY_CLOUD_FRONTEND_SHA } : {}),
+  ...(process.env.LOY_CLOUD_BACKEND_CONTRACT_SHA
+    ? { backendContractSha: process.env.LOY_CLOUD_BACKEND_CONTRACT_SHA } : {}),
   business: policy.business,
   fin01ActiveProtocol: policy.protocol,
   storeInboxSqlContract,
@@ -1448,6 +1954,7 @@ const evidence = {
   status: 'NOT RUN',
   steps: []
 };
+if (dynamicChunkFailureOnly) evidence.dynamicChunkBuildAsset = preparationChunkPath;
 let browser;
 let page;
 try {
@@ -1457,6 +1964,12 @@ try {
   await context.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
   await context.route((url) => url.origin !== origin, (route) => route.abort());
   page = await context.newPage();
+  if (dynamicChunkFailureOnly) {
+    page.on('pageerror', error => dynamicChunkBrowserLogs.push({ kind: 'pageerror', message: error.message }));
+    page.on('console', message => {
+      if (message.type() === 'error') dynamicChunkBrowserLogs.push({ kind: 'console', message: message.text() });
+    });
+  }
   await page.goto(`${origin}/pedidos-online`);
   await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), 'fixture boot');
   assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
@@ -1464,8 +1977,16 @@ try {
   evidence.bootstrap = bootstrapEvidence;
 
   causalScenario: {
+    if (dynamicChunkFailureOnly) {
+      await runDynamicChunkFailureProbe();
+      break causalScenario;
+    }
     if (freeLocalCashOnly) {
-      await runFreeLocalPreparationDiagnostic();
+      await runFreeLocalCashBeforeCapacityProbe();
+      await runFreeLocalCredentialDispatchRaceProbe();
+      // This dedicated probe uses its own browser context and ends after the
+      // closed-Caja/cupo path. The legacy full checkout workflow is opt-in.
+      if (process.env.ECOM_FREE_LOCAL_FULL_CHECKOUT !== 'true') break causalScenario;
       const orderId = orderIdFor('4');
       const saleId = 'ecom-' + orderId;
       const readLocal = () => page.evaluate(([id, product]) => globalThis.loyR3POS.readLocalSaleEffects(id, product),
@@ -1709,6 +2230,9 @@ try {
         from public.pos_cash_sessions where device_id='00000000-0000-0000-0000-00000000000a' and status='open'`]));
       assert.equal(readTurn().count, 0);
       const orderId = orderIdFor('4'), saleId = 'ecom-' + orderId;
+      const alternateOrderId = 'ef000000-0000-4000-8000-000000000159';
+      createCloudPreparationProbeOrder(alternateOrderId, 'LOY R4 credencial alterno',
+        'ef000000-0000-4000-8000-000000000169');
       const readEffects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
         'order',(select jsonb_build_object('generation',pos_financial_review_generation,'state',pos_financial_review->>'state',
           'financialKey',pos_financial_review->>'financialKey','requestHash',pos_financial_review->>'requestHash',
@@ -1717,6 +2241,7 @@ try {
         'payments',(select count(*) from public.pos_sale_payments where sale_id=${sqlQuote(saleId)}),
         'cash',(select count(*) from public.pos_cash_movements where sale_id=${sqlQuote(saleId)}),
         'cashAmount',(select sum(amount) from public.pos_cash_movements where sale_id=${sqlQuote(saleId)}),
+        'discountTotal',(select coalesce(sum(discount_total),0) from public.pos_sales where id=${sqlQuote(saleId)}),
         'stock',(select stock from public.pos_products where id='loy-r3-product-sale'),
         'committed',(select committed_stock from public.pos_products where id='loy-r3-product-sale'),
         'otherReservations',(select coalesce(jsonb_agg(to_jsonb(r) order by r.order_id),'[]'::jsonb)
@@ -1727,6 +2252,182 @@ try {
         'folio',(select folio from public.pos_sales where id=${sqlQuote(saleId)}),
         'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id=${uuid(orderId)}),
         'consumed',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id=${uuid(orderId)} and transition='consumed'))::text`]));
+      const readPreparationIdentity = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+        'generation',o.pos_financial_review_generation,'attemptId',o.pos_conversion_attempt_id,
+        'claimToken',o.pos_claim_token,'draftId',o.pos_draft_id,
+        'reservedSaleId',o.pos_conversion_sale_id,'conversionKey',o.pos_conversion_key,
+        'reservations',(select jsonb_agg(jsonb_build_object('id',r.id,'status',r.status,'quantity',r.quantity) order by r.id)
+          from public.ecommerce_order_inventory_reservations r where r.order_id=o.id))::text
+        from public.ecommerce_orders o where o.id=${uuid(orderId)}`]));
+      const localDeviceRef = await page.evaluate(() => localStorage.getItem('lanzo_device_id'));
+      const remoteDeviceRef = psql(['-c', `select a->>'device_id'
+        from private.validate_pos_sync_context(${quoteAuth(labAdminAuth).join(',')}) a`]);
+      assert.equal(localDeviceRef, labAdminAuth.p_device_fingerprint,
+        'the browser ActorRuntime must use the durable synthetic fingerprint');
+      assert.match(remoteDeviceRef, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+      assert.notEqual(localDeviceRef, remoteDeviceRef,
+        'the backend UUID must be distinct from the fingerprint and resolved by real SQL credentials');
+      const pseudonym = value => createHash('sha256').update(value).digest('hex').slice(0, 16);
+      evidence.deviceBinding = {
+        localRefHash: pseudonym(localDeviceRef),
+        authorityRefHash: pseudonym(remoteDeviceRef),
+        distinct: true,
+        sameDeviceValidatedBy: 'private.validate_pos_sync_context'
+      };
+
+      const onlineOrderAction = page.getByRole('button', { name: /Abrir .* de LOY R3 sale/ });
+      await onlineOrderAction.click();
+      await page.getByRole('dialog').waitFor({ state: 'visible' });
+      const acceptOnlineOrder = page.getByRole('button', { name: 'Aceptar pedido' });
+      const prepareOnlineOrder = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+      await waitFor(async () => await acceptOnlineOrder.count() > 0 || await prepareOnlineOrder.count() > 0,
+        'Cloud order action becomes available');
+      if (await acceptOnlineOrder.count()) {
+        await acceptOnlineOrder.click();
+        await page.getByRole('button', { name: 'Confirmar aceptación' }).click();
+        await prepareOnlineOrder.waitFor({ state: 'visible' });
+      }
+
+      const beforeCajaGate = readEffects();
+      const beforeCajaIdentity = readPreparationIdentity();
+      const beforeCredentialDelay = readPreparationEffects(orderId);
+      const prepareRpcName = 'ecommerce_prepare_pos_cloud_authority_v2';
+      const prepareCountBefore = callsFor(prepareRpcName).length;
+      const claimCountBefore = callsFor('ecommerce_admin_claim_pos_draft').length;
+      await installPreparationTrace(page, orderId);
+      await prepareOnlineOrder.click();
+      const cajaPrompt = page.getByRole('dialog', { name: 'Abre Caja para continuar' });
+      await cajaPrompt.waitFor({ state: 'visible' });
+      assert.equal(await cajaPrompt.getByText(
+        'Necesitas una Caja abierta en esta terminal para pasar este pedido al Punto de Venta. El pedido seguirá en la bandeja si decides no abrirla ahora.'
+      ).count(), 1);
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore,
+        'closed Caja must be checked before any Cloud preparation mutation');
+      assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimCountBefore,
+        'closed Caja must not dispatch a Local claim');
+      await cajaPrompt.getByRole('button', { name: 'Ahora no' }).click();
+      await cajaPrompt.waitFor({ state: 'detached' });
+      assert.deepEqual(readPreparationIdentity(), beforeCajaIdentity);
+      assert.deepEqual(readEffects(), beforeCajaGate);
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()),
+        'Preparar en Punto de Venta', 'focus returns to the preparation button after cancel');
+
+      await prepareOnlineOrder.click();
+      const escapePrompt = page.getByRole('dialog', { name: 'Abre Caja para continuar' });
+      await escapePrompt.waitFor({ state: 'visible' });
+      await page.keyboard.press('Escape');
+      await escapePrompt.waitFor({ state: 'detached' });
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore,
+        'Escape must cancel without creating a Cloud attempt');
+      assert.deepEqual(readPreparationIdentity(), beforeCajaIdentity);
+
+      assert.equal(await page.evaluate(() => globalThis.loyR3POS.openCajaForProbe()), true,
+        'Cloud race opens Caja through the existing cash repository before pressing Prepare');
+      assert.equal(readTurn().count, 1, 'the Cloud race begins with a verified open Caja in this station');
+      await armCredentialDispatchBarrier(page, prepareRpcName);
+      await prepareOnlineOrder.click();
+      await waitFor(async () => (await credentialDispatchBarrierState(page)).held,
+        'Cloud credentials resolved and held immediately before preparation dispatch');
+      const heldCloudDispatch = await credentialDispatchBarrierState(page);
+      assert.deepEqual(heldCloudDispatch.call, { rpcName: prepareRpcName, orderId });
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore,
+        'the Cloud mutation is not on the network while credential resolution is held');
+      const closeCloudTarget = page.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' });
+      if (await closeCloudTarget.count()) await closeCloudTarget.click();
+      await openAcceptedDiagnosticOrder(page, 'LOY R4 credencial alterno');
+      const alternateSelected = await page.evaluate((id) =>
+        globalThis.loyR3POS.readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget), alternateOrderId);
+      assert.equal(alternateSelected, true, 'Cloud inbox selection must change before delayed credentials are released');
+      assert.equal(readTurn().count, 1, 'the Caja remains open while the dispatch waits');
+      assert.equal(await releaseCredentialDispatchBarrier(page), true);
+      await waitFor(async () => (await readPreparationTrace(page)).events.some(event => event.stage === 'prepare_result'),
+        'stale Cloud prepare continuation resolves after selection change');
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore,
+        'the stale Cloud continuation must not reach the v2 preparation RPC');
+      assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimCountBefore,
+        'Cloud preparation must not fall back to a Local claim');
+      assert.deepEqual(readPreparationIdentity(), beforeCajaIdentity,
+        'stale Cloud continuation must preserve the pre-preparation identity');
+      assert.deepEqual(readEffects(), beforeCajaGate,
+        'stale Cloud continuation must preserve the server order and financial state');
+      assert.deepEqual(readPreparationEffects(orderId), beforeCredentialDelay,
+        'stale Cloud continuation must not add a generation, reservation or other order effects');
+      const prepareReadCountBeforeCommit = callsFor('ecommerce_get_pos_cloud_preparation_v2').length;
+      const closeCloudAlternate = page.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' });
+      if (await closeCloudAlternate.count()) await closeCloudAlternate.click();
+      await openAcceptedDiagnosticOrder(page, 'LOY R3 sale');
+      const currentCloudPrepare = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+      await control({ action: 'armTransportFailure', name: prepareRpcName, phase: 'after' });
+      await currentCloudPrepare.click();
+      await waitFor(() => callsFor(prepareRpcName).length === prepareCountBefore + 1
+        && callsFor(prepareRpcName).at(-1)?.response?.success === true
+        && callsFor(prepareRpcName).at(-1)?.transportResponseLost === true,
+      'Cloud preparation committed before the browser lost its reply', 30000);
+      const lostPreparationCall = callsFor(prepareRpcName).at(-1);
+      assert.equal(lostPreparationCall.sqlDispatched, true);
+      const committedIdentity = readPreparationIdentity();
+      assert.ok(committedIdentity.generation);
+      assert.ok(committedIdentity.attemptId);
+      assert.ok(committedIdentity.claimToken);
+      const committedEffects = readEffects();
+      assert.equal(committedEffects.order.state, 'cloud_preparing');
+      assert.equal(committedEffects.reservation, 'reserved');
+      assert.equal(callsFor('ecommerce_get_pos_cloud_preparation_v2').length, prepareReadCountBeforeCommit + 1);
+      for (const field of ['sales', 'payments', 'cash', 'inventory', 'fin01', 'consumed']) {
+        assert.equal(Number(committedEffects[field]), 0, field);
+      }
+      assert.equal(Number(committedEffects.discountTotal), 0);
+      assert.equal(committedEffects.stock, beforeCajaGate.stock);
+      assert.equal(committedEffects.committed, beforeCajaGate.committed);
+      assert.equal(committedIdentity.reservations.length, beforeCajaIdentity.reservations.length);
+      assert.equal(await page.evaluate(id => globalThis.loyR3POS.readOrderEvidence(`ecom-${id}`)
+        .then(e => Boolean(e.active || e.durable)), orderId), false,
+      'the client must not have stored an identity before the response was lost');
+
+      await page.reload();
+      await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+        'fixture reload after lost Cloud preparation response');
+      assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+      assert.equal(await page.evaluate(id => globalThis.loyR3POS.readOrderEvidence(`ecom-${id}`)
+        .then(e => Boolean(e.active || e.durable)), orderId), false,
+      'reload must begin without a client-side claim token or generation');
+      const readCountBeforeRecovery = callsFor('ecommerce_get_pos_cloud_preparation_v2').length;
+      await clickPrepare(page, '124');
+      const recoveryRead = callsFor('ecommerce_get_pos_cloud_preparation_v2').at(-1);
+      assert.equal(callsFor('ecommerce_get_pos_cloud_preparation_v2').length, readCountBeforeRecovery + 1);
+      assert.equal(recoveryRead?.response?.decision, 'recover_same_attempt');
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore + 1,
+        'same-attempt recovery must not call the preparation mutator again');
+      const recoveredIdentity = readPreparationIdentity();
+      assert.deepEqual(recoveredIdentity, committedIdentity,
+        'reload must restore the exact original generation, attempt, claim and reservation rows');
+      const recoveredLocalOrder = await page.evaluate(id => globalThis.loyR3POS.readOrderEvidence(`ecom-${id}`), orderId);
+      assert.equal(recoveredLocalOrder.active?.ecommerceCloudAuthorityDeviceRef, remoteDeviceRef);
+      assert.equal(recoveredLocalOrder.active?.ecommerceCloudLocalDeviceRef, localDeviceRef);
+      const recoveredEffects = readEffects();
+      for (const field of ['sales', 'payments', 'cash', 'inventory', 'fin01', 'consumed']) {
+        assert.equal(Number(recoveredEffects[field]), 0, field);
+      }
+      assert.equal(Number(recoveredEffects.discountTotal), 0);
+      assert.equal(recoveredEffects.stock, committedEffects.stock);
+      assert.equal(recoveredEffects.committed, committedEffects.committed);
+      evidence.steps.push({
+        name: 'Pro real Chromium credential race, Caja gate, lost reply and same-attempt reload recovery',
+        status: 'PASS',
+        cajaClosed: { promptShown: true, cancelAndEscapeMadeNoWrites: true, preparationMutations: 0 },
+        delayedCredentialDispatch: { changedToAlternateFolio: alternateSelected,
+          stalePreparationRpcCount: 0, staleOrderStateUnchanged: true, cajaRemainsOpen: true },
+        cajaOpened: { onePreparationMutation: true, responseLostAfterCommit: true },
+        reloadRecovery: { sameGenerationAttemptAndReservation: true, secondPreparationMutation: false,
+          separateLocalAndAuthorityDeviceRefs: true },
+        financialEffectsDuringPreparation: { sales: 0, payments: 0, income: 0, discounts: 0, inventoryMovements: 0 },
+        paymentUiExecuted: false
+      });
+      assert.deepEqual(readTurn(), { count: 1, openingAmount: 0 }, 'the Caja stays open during preparation recovery');
+      // Keep payment and historical checkout probes opt-in so this preparation
+      // recovery run itself cannot create sales, cash, inventory or FIN01 rows.
+      if (process.env.LOY_CLOUD_AUTHORITY_FULL_CHECKOUT === 'true') {
+
       await openPayment(page, '124');
       const before = readEffects(), prepayment = await readUiEvidence();
       assert.equal(before.order.state, 'cloud_preparing');
@@ -1743,7 +2444,9 @@ try {
       assert.equal(callsFor('ecommerce_acquire_pos_cloud_authority_v1').length,0);
       assert.equal(callsFor('ecommerce_execute_pos_cloud_authority_v1').length,0);
       await confirmExactCash(page);
-      await openZeroCashAndReturn(page);
+      if (await page.getByRole('dialog', { name: 'Abrir caja antes de cobrar' }).count()) {
+        await openZeroCashAndReturn(page);
+      }
       const openedWithoutSale = readEffects();
       assert.deepEqual(readTurn(), { count: 1, openingAmount: 0 });
       assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.operationType === 'cash.open').length, 1);
@@ -2083,6 +2786,7 @@ try {
         historicalAfterProtection, historicalLocal, historicalReloaded, restoredReviewRead,
         historicalEffects: historicalAfterEffects,
         independentSaleIds, independentSales, parkedAfterSales });
+      }
       break causalScenario;
     }
     if (causalReproOnly) {
@@ -2973,7 +3677,8 @@ try {
 
   evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
   evidence.status = 'PASS';
-  const evidenceFilename = freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
+  const evidenceFilename = dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
+    : freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));
@@ -2981,6 +3686,19 @@ try {
 } catch (error) {
   evidence.status = 'FAIL';
   evidence.error = { name: error?.name, message: String(error?.message || error), stack: error?.stack || null };
+  if (dynamicChunkFailureOnly) {
+    evidence.dynamicChunkFailure = {
+      status: 'FAIL', chunkPath: preparationChunkPath,
+      responseStatuses: preparationChunkResponses.map(item => item.status),
+      responses: preparationChunkResponses,
+      browserLogs: dynamicChunkBrowserLogs,
+      preparationTrace: page ? await readPreparationTrace(page).catch(() => null) : null,
+      shownMessages: page ? await page.evaluate(() => globalThis.__loyR4ShownMessages || null).catch(() => null) : null,
+      toastNodes: page ? await page.evaluate(() => Array.from(document.querySelectorAll('[role="status"], [aria-live]'))
+        .map(node => ({ role: node.getAttribute('role'), live: node.getAttribute('aria-live'), text: node.innerText || node.textContent || '' }))).catch(() => null) : null,
+      userMessage: page ? await page.locator('#message-modal').innerText().catch(() => null) : null
+    };
+  }
   if (page) {
     evidence.ui = await page.locator('body').innerText().catch(() => null);
     evidence.uiEvidence = await page.evaluate(() => globalThis.loyR3POS?.readEvidence()).catch(() => null);
@@ -2990,7 +3708,8 @@ try {
     await page.screenshot({ path: join(output, screenshotFilename), fullPage: true }).catch(() => {});
   }
   evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
-  const evidenceFilename = freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
+  const evidenceFilename = dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
+    : freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
   await writeFile(join(output, evidenceFilename), serializeSafeEvidence(evidence));

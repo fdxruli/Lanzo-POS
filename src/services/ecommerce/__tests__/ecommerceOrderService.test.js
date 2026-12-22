@@ -24,6 +24,8 @@ import {
   acceptEcommerceOrder,
   claimEcommerceOrderPosDraft,
   confirmEcommerceOrderPosDraft,
+  getEcommerceCloudAuthority,
+  getEcommerceCloudPreparationState,
   getEcommerceOrder,
   getEcommerceOrderErrorMessage,
   ecommerceOrderServiceInternals,
@@ -568,13 +570,150 @@ describe('ecommerceOrderService', () => {
         closedAt: '2026-12-11T10:00:00.000Z' }
     }, error: null });
 
-    const result = await prepareEcommerceCloudAuthority({ licenseDetails, orderId: orderDetail.id });
+    const result = await prepareEcommerceCloudAuthority({
+      licenseDetails, orderId: orderDetail.id, mode: 'successor', expectedGeneration: predecessorGeneration
+    });
 
-    expect(result).toMatchObject({ success: true, predecessorGeneration, predecessorAttemptId,
+    expect(result).toMatchObject({ success: true, authorityDeviceRef: '77777777-7777-4777-8777-777777777777',
+      predecessorGeneration, predecessorAttemptId,
       predecessorTerminalResolution: { kind: 'cloud_closed_before_binding' } });
-    expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_prepare_pos_cloud_authority_v1', expect.objectContaining({
+    expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_prepare_pos_cloud_authority_v2', expect.objectContaining({
+      p_order_id: orderDetail.id, p_license_key: 'license-fixture', p_mode: 'successor',
+      p_expected_generation: predecessorGeneration
+    }));
+  });
+
+  it('reads the exact current Cloud preparation identity without a generation or token argument', async () => {
+    const generation = '44444444-4444-4444-8444-444444444444';
+    const attemptId = '55555555-5555-4555-8555-555555555555';
+    const claimToken = '66666666-6666-4666-8666-666666666666';
+    const authorityDeviceRef = '77777777-7777-4777-8777-777777777777';
+    mocks.rpc.mockResolvedValue({ data: {
+      success: true, contractVersion: 3, decision: 'recover_same_attempt',
+      orderId: orderDetail.id, state: 'cloud_preparing', generation, attemptId, claimToken,
+      actorKey: 'admin:1', deviceRef: authorityDeviceRef, draftId: `ecom-${orderDetail.id}`,
+      orderStatus: 'accepted', draftStatus: 'prepared', conversionStatus: 'reserved',
+      reservedSaleId: `ecom-${orderDetail.id}`, conversionKey: `ecommerce:${orderDetail.id}`,
+      preparationEligible: true
+    }, error: null });
+
+    const result = await getEcommerceCloudPreparationState({ licenseDetails, orderId: orderDetail.id });
+
+    expect(result).toMatchObject({
+      success: true, decision: 'recover_same_attempt', generation, attemptId, claimToken,
+      authorityDeviceRef
+    });
+    expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_get_pos_cloud_preparation_v2', expect.objectContaining({
       p_order_id: orderDetail.id, p_license_key: 'license-fixture'
     }));
+    expect(mocks.rpc.mock.calls[0][1]).not.toHaveProperty('p_generation');
+    expect(mocks.rpc.mock.calls[0][1]).not.toHaveProperty('p_claim_token');
+  });
+
+  it('does not return a claim token for a terminal successor decision', async () => {
+    const generation = '44444444-4444-4444-8444-444444444444';
+    mocks.rpc.mockResolvedValue({ data: {
+      success: true, contractVersion: 3, decision: 'successor',
+      orderId: orderDetail.id, state: 'cloud_closed_before_binding', generation,
+      attemptId: '55555555-5555-4555-8555-555555555555', actorKey: 'admin:1',
+      deviceRef: '77777777-7777-4777-8777-777777777777', successorEligible: true
+    }, error: null });
+
+    const result = await getEcommerceCloudPreparationState({ licenseDetails, orderId: orderDetail.id });
+
+    expect(result).toMatchObject({ success: true, decision: 'successor', generation, successorEligible: true });
+    expect(result.claimToken).toBeNull();
+  });
+
+  it('reads Cloud authority only with the known generation and claim token', async () => {
+    const generation = '44444444-4444-4444-8444-444444444444';
+    const claimToken = '66666666-6666-4666-8666-666666666666';
+    mocks.rpc.mockResolvedValue({ data: {
+      success: true, contractVersion: 2, orderId: orderDetail.id, generation,
+      state: 'cloud_preparing', actorKey: 'admin:1',
+      deviceRef: '77777777-7777-4777-8777-777777777777',
+      orderStatus: 'accepted', draftStatus: 'prepared', draftId: `ecom-${orderDetail.id}`,
+      conversionStatus: 'reserved', attemptId: '55555555-5555-4555-8555-555555555555',
+      reservedSaleId: `ecom-${orderDetail.id}`, conversionKey: `ecommerce:${orderDetail.id}`,
+      preparationEligible: true
+    }, error: null });
+
+    const result = await getEcommerceCloudAuthority({
+      licenseDetails, orderId: orderDetail.id, generation, claimToken
+    });
+
+    expect(result).toMatchObject({ success: true, state: 'cloud_preparing', generation, preparationEligible: true });
+    expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_get_pos_cloud_authority_v1', expect.objectContaining({
+      p_order_id: orderDetail.id, p_generation: generation, p_claim_token: claimToken,
+      p_license_key: 'license-fixture'
+    }));
+  });
+
+  it.each([
+    ['Local claim', (isRequestCurrent) => claimEcommerceOrderPosDraft({
+      licenseDetails, orderId: orderDetail.id, requestKey: 'request-1', isRequestCurrent
+    })],
+    ['Local confirmation', (isRequestCurrent) => confirmEcommerceOrderPosDraft({
+      licenseDetails, orderId: orderDetail.id, claimToken: 'claim-token',
+      draftId: `ecom-${orderDetail.id}`, isRequestCurrent
+    })],
+    ['Cloud preparation', (isRequestCurrent) => prepareEcommerceCloudAuthority({
+      licenseDetails, orderId: orderDetail.id, isRequestCurrent
+    })]
+  ])('%s does not call supabaseClient.rpc when its action goes stale during credential resolution', async (_label, invoke) => {
+    let finishAuth;
+    let actionCurrent = true;
+    mocks.buildPosSyncAuthContext.mockReturnValueOnce(new Promise((resolve) => { finishAuth = resolve; }));
+
+    const pending = invoke(() => actionCurrent);
+    await vi.waitFor(() => expect(mocks.buildPosSyncAuthContext).toHaveBeenCalledTimes(1));
+    actionCurrent = false;
+    finishAuth({
+      licenseKey: 'license-fixture',
+      deviceFingerprint: 'device-fixture',
+      securityToken: 'security-fixture',
+      staffSessionToken: 'staff-session-fixture'
+    });
+
+    const result = await pending;
+    expect(result).toMatchObject({ success: false, code: 'ECOMMERCE_ORDERS_STALE_RESPONSE' });
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Local claim', (isRequestCurrent) => claimEcommerceOrderPosDraft({
+      licenseDetails, orderId: orderDetail.id, requestKey: 'request-1', isRequestCurrent
+    })],
+    ['Local confirmation', (isRequestCurrent) => confirmEcommerceOrderPosDraft({
+      licenseDetails, orderId: orderDetail.id, claimToken: 'claim-token',
+      draftId: `ecom-${orderDetail.id}`, isRequestCurrent
+    })],
+    ['Cloud preparation', (isRequestCurrent) => prepareEcommerceCloudAuthority({
+      licenseDetails, orderId: orderDetail.id, isRequestCurrent
+    })]
+  ])('%s sends one RPC for its still-current original folio', async (_label, invoke) => {
+    mocks.rpc.mockResolvedValue({ data: { success: true, changed: true }, error: null });
+
+    await invoke(() => true);
+
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    expect(mocks.rpc.mock.calls[0][1]).toMatchObject({ p_order_id: orderDetail.id });
+  });
+
+  it('rejects a Cloud authority read that returns a different generation', async () => {
+    mocks.rpc.mockResolvedValue({ data: {
+      success: true, contractVersion: 2, orderId: orderDetail.id,
+      generation: '44444444-4444-4444-8444-444444444444', state: 'cloud_preparing',
+      actorKey: 'admin:1', deviceRef: '77777777-7777-4777-8777-777777777777'
+    }, error: null });
+
+    const result = await getEcommerceCloudAuthority({
+      licenseDetails, orderId: orderDetail.id,
+      generation: '88888888-8888-4888-8888-888888888888',
+      claimToken: '66666666-6666-4666-8666-666666666666'
+    });
+
+    expect(result).toMatchObject({ success: false, code: 'INVALID_RPC_RESPONSE' });
   });
 
   it('rejects a bound predecessor whose terminal proof does not preserve its K/H and digest', async () => {

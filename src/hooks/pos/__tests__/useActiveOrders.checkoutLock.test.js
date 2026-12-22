@@ -357,7 +357,8 @@ it('persists and recovers the protected Cloud preparation in real IndexedDB and 
     expect(first).toMatchObject({ success: true, created: true });
     const saved = await database.table('sales').get(draft.id);
     expect(saved).toMatchObject({ origin: 'ecommerce', status: 'open', checkoutDraft: true,
-      ecommerceCloudAuthorityGeneration: 'generation-a', ecommerceCloudLocalDeviceRef: handle.deviceRef,
+      ecommerceCloudAuthorityGeneration: 'generation-a',
+      ecommerceCloudAuthorityDeviceRef: 'server-device', ecommerceCloudLocalDeviceRef: handle.deviceRef,
       ecommerceConversionAttemptId: 'attempt-a', ecommerceClaimToken: 'token-a', total: 10 });
     expect(await database.table('sales').count()).toBe(1);
     useActiveOrders.setState({ activeOrders: new Map(), currentOrderId: null });

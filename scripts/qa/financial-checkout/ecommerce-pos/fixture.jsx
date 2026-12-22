@@ -8,9 +8,11 @@ import EcommerceOrdersRoute from '../../../../src/components/ecommerce/orders/Ec
 import EcommerceOrdersPage from '../../../../src/pages/EcommerceOrdersPage';
 import PosPage from '../../../../src/pages/PosPage';
 import MessageModal from '../../../../src/components/common/MessageModal';
+import GlobalToaster from '../../../../src/components/layout/GlobalToaster';
 import { useAppStore } from '../../../../src/store/useAppStore';
 import { useActiveOrders } from '../../../../src/hooks/pos/useActiveOrders';
 import { loadCashSessionProjection } from '../../../../src/services/cajaProjection';
+import { cashRepository } from '../../../../src/services/cash/cashRepository';
 import { db, STORES } from '../../../../src/services/db/dexie';
 import { getActiveTenantRuntime } from '../../../../src/services/db/tenantRuntimeRouter';
 import {
@@ -185,6 +187,7 @@ const renderFixture = () => {
         <Route path="/pedidos-online" element={<EcommerceOrdersRoute><EcommerceOrdersPage /></EcommerceOrdersRoute>} />
       </Routes>
       <MessageModal />
+      <GlobalToaster />
     </BrowserRouter>
   );
 };
@@ -195,6 +198,10 @@ const safeOrder = (order) => order ? ({
   origin: order.origin,
   ecommerceOrderId: order.ecommerceOrderId,
   ecommerceDraftStatus: order.ecommerceDraftStatus,
+  // Test-only recovery assertions need to distinguish the browser fingerprint
+  // from Supabase's registered device UUID. Test reports hash both values.
+  ecommerceCloudAuthorityDeviceRef: order.ecommerceCloudAuthorityDeviceRef || null,
+  ecommerceCloudLocalDeviceRef: order.ecommerceCloudLocalDeviceRef || null,
   ...(order.ecommerceCloudAuthorityGeneration ? { ecommerceCloudAuthorityGeneration: order.ecommerceCloudAuthorityGeneration,
     ecommerceCloudAuthorityState: order.ecommerceCloudAuthorityState } : {}),
   ecommerceCheckoutInitiationStatus: order.ecommerceCheckoutInitiationStatus || null,
@@ -326,6 +333,7 @@ async function readPrepareProbeState(targetOrderId, historicalOrderId = null) {
     const parked = isCommerciallyParkedCheckout(order);
     const empty = isEmptyUncommittedCommercialCart(order);
     return {
+      id: order.id,
       slot: order.id === targetDraftId ? 'target_draft'
         : order.id === historicalDraftId ? 'historical_review'
           : empty ? 'empty_cart' : 'other',
@@ -464,6 +472,28 @@ const boot = async () => {
     getLastInitiationResult: () => globalThis.__loyR3CheckoutInitiationResult || null,
     getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
+    async openCajaForProbe() {
+      const current = await cashRepository.getCurrentCashSession({ force: true });
+      const currentSession = current?.cashSession;
+      if (current?.success !== false
+        && (currentSession?.estado === 'abierta' || currentSession?.status === 'open')) return true;
+      const result = await cashRepository.openCashSession({ montoInicial: '0' });
+      if (result?.success !== true || !result.cashSession) {
+        throw new Error(result?.code || 'QA_CASH_OPEN_FAILED');
+      }
+      return true;
+    },
+    async seedOfflineExistingCartForProbe() {
+      const state = useActiveOrders.getState();
+      let orderId = state.currentOrderId;
+      const current = orderId ? state.activeOrders.get(orderId) : null;
+      if (!current || current.items?.length) orderId = state.createOrder();
+      if (!orderId) throw new Error('QA_OFFLINE_CART_CREATE_FAILED');
+      const item = { ...makeProduct('loy-r3-product-sale', 'LOY R3 sale product'), quantity: 1 };
+      const updated = await useActiveOrders.getState().updateOrderItems(orderId, [item]);
+      if (updated?.success === false) throw new Error(updated.code || 'QA_OFFLINE_CART_UPDATE_FAILED');
+      return orderId;
+    },
     setSingleCommercialOrderMode() {
       useAppStore.setState({ enableMultipleOrders: false });
       const state = useActiveOrders.getState();

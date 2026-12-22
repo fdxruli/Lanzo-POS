@@ -32,12 +32,14 @@ const SAFE_MESSAGES = Object.freeze({
   ECOMMERCE_POS_DRAFT_CLAIM_EXPIRED: 'La reserva para preparar este pedido venció. Intenta nuevamente.',
   ECOMMERCE_POS_DRAFT_TOKEN_INVALID: 'No se pudo validar la reserva de este borrador.',
   ECOMMERCE_POS_DRAFT_PERMISSION_DENIED: 'Necesitas permisos de ecommerce y Punto de Venta para preparar este pedido.',
+  ECOMMERCE_POS_CASH_REQUIRED: 'Abre Caja para pasar pedidos en línea al Punto de Venta.',
   ECOMMERCE_POS_DRAFT_PRODUCT_MISSING: 'Uno o más productos del pedido ya no están disponibles en el Punto de Venta.',
   ECOMMERCE_POS_DRAFT_PREPARE_FAILED: 'No se pudo preparar el pedido en Punto de Venta.',
   ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED: 'Este pedido tiene un cobro en revisión y no puede liberarse todavía. Verifica la venta antes de continuar.',
   ECOMMERCE_ORDER_ACTION_FAILED: 'No se pudo completar la acción sobre el pedido.',
   INVALID_RPC_RESPONSE: 'El servidor devolvió una respuesta inválida.',
   ECOMMERCE_ORDERS_NETWORK_UNAVAILABLE: 'No se pudo actualizar los pedidos por un problema temporal de conexión. Conservamos la información disponible e intentaremos nuevamente.',
+  ECOMMERCE_ORDERS_STALE_RESPONSE: 'La acción dejó de estar vigente antes de enviarse al servidor.',
   SUPABASE_NOT_CONFIGURED: 'No se pudo conectar con el servicio de pedidos.',
   LICENSE_KEY_REQUIRED: 'No hay una licencia activa para cargar pedidos.',
   ECOMMERCE_ORDERS_AUTH_CONTEXT_INCOMPLETE: 'No se pudo confirmar este dispositivo. Vuelve a validar la licencia.'
@@ -45,7 +47,9 @@ const SAFE_MESSAGES = Object.freeze({
 
 const READ_RPC_NAMES = new Set([
   'ecommerce_admin_list_orders',
-  'ecommerce_admin_get_order'
+  'ecommerce_admin_get_order',
+  'ecommerce_get_pos_cloud_authority_v1',
+  'ecommerce_get_pos_cloud_preparation_v2'
 ]);
 const NETWORK_UNAVAILABLE_CODE = 'ECOMMERCE_ORDERS_NETWORK_UNAVAILABLE';
 const READ_RPC_RETRY_DELAY_MS = 150;
@@ -362,8 +366,18 @@ const logNetworkFailure = (level, rpcName, attempt) => {
   });
 };
 
-const callRpcAttempt = async (name, args) => {
+const callRpcAttempt = async (name, args, isRequestCurrent = null) => {
   if (!supabaseClient) throw new Error('SUPABASE_NOT_CONFIGURED');
+
+  if (typeof isRequestCurrent === 'function') {
+    let current = false;
+    try {
+      current = isRequestCurrent() === true;
+    } catch {
+      current = false;
+    }
+    if (!current) return normalizeFailure({ code: 'ECOMMERCE_ORDERS_STALE_RESPONSE' });
+  }
 
   const { data, error } = await supabaseClient.rpc(name, args);
   if (error) {
@@ -380,9 +394,9 @@ const callRpcAttempt = async (name, args) => {
   return payload;
 };
 
-const callRpc = async (name, args) => {
+const callRpc = async (name, args, { isRequestCurrent = null } = {}) => {
   try {
-    return await callRpcAttempt(name, args);
+    return await callRpcAttempt(name, args, isRequestCurrent);
   } catch (error) {
     if (!isTransientNetworkError(error)) throw error;
     Logger.error('[ecommerceOrderService] RPC network failure', {
@@ -394,19 +408,24 @@ const callRpc = async (name, args) => {
   }
 };
 
-const callReadRpcWithRetry = async (name, args) => {
-  if (!READ_RPC_NAMES.has(name)) return callRpc(name, args);
+const callReadRpcWithRetry = async (name, args, isRequestCurrent = null) => {
+  if (!READ_RPC_NAMES.has(name)) return callRpc(name, args, { isRequestCurrent });
 
   try {
-    return await callRpcAttempt(name, args);
+    return await callRpcAttempt(name, args, isRequestCurrent);
   } catch (firstError) {
     if (!isTransientNetworkError(firstError)) throw firstError;
 
     logNetworkFailure('warn', name, 1);
     await waitForReadRpcRetry(READ_RPC_RETRY_DELAY_MS);
+    if (typeof isRequestCurrent === 'function') {
+      let current = false;
+      try { current = isRequestCurrent() === true; } catch { current = false; }
+      if (!current) return normalizeFailure({ code: 'ECOMMERCE_ORDERS_STALE_RESPONSE' });
+    }
 
     try {
-      return await callRpcAttempt(name, args);
+      return await callRpcAttempt(name, args, isRequestCurrent);
     } catch (retryError) {
       if (!isTransientNetworkError(retryError)) throw retryError;
       logNetworkFailure('error', name, 2);
@@ -499,7 +518,8 @@ const mutatePosDraft = async (rpcName, {
   requestKey,
   claimToken,
   draftId,
-  reason
+  reason,
+  isRequestCurrent = null
 } = {}) => {
   if (!orderId) return normalizeFailure({ code: ECOMMERCE_ORDER_NOT_FOUND });
 
@@ -517,7 +537,7 @@ const mutatePosDraft = async (rpcName, {
         p_claim_token: safeText(claimToken) || null,
         p_reason: safeText(reason, 'abandoned')
       } : {})
-    });
+    }, { isRequestCurrent });
 
     if (payload.success === false) return payload;
     return {
@@ -564,13 +584,20 @@ export const ecommerceOrderServiceInternals = Object.freeze({
 
 // Only the authenticated preparation endpoint may return a protected claim.
 // Never treat a missing/failed response as authorization to use legacy.
-export async function prepareEcommerceCloudAuthority({ licenseDetails, orderId } = {}) {
+export async function prepareEcommerceCloudAuthority({
+  licenseDetails, orderId, mode = 'initial', expectedGeneration = null, isRequestCurrent = null
+} = {}) {
   if (!orderId) return normalizeFailure({ code: ECOMMERCE_ORDER_NOT_FOUND });
+  if (!['initial', 'successor'].includes(mode)
+    || (mode === 'initial' && expectedGeneration !== null)
+    || (mode === 'successor' && !expectedGeneration)) {
+    return normalizeFailure({ code: 'ECOMMERCE_POS_CONVERSION_REVIEW_REQUIRED' });
+  }
   try {
     const authArgs = await buildAuthArgs(licenseDetails);
-    const payload = await callRpc('ecommerce_prepare_pos_cloud_authority_v1', {
-      ...authArgs, p_order_id: orderId
-    });
+    const payload = await callRpc('ecommerce_prepare_pos_cloud_authority_v2', {
+      ...authArgs, p_order_id: orderId, p_mode: mode, p_expected_generation: expectedGeneration
+    }, { isRequestCurrent });
     if (payload.success === false) return payload;
     const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
     const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -599,12 +626,132 @@ export async function prepareEcommerceCloudAuthority({ licenseDetails, orderId }
       return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
     }
     return { success: true, generation: payload.generation, attemptId: payload.attemptId,
-      claimToken: payload.claimToken, actorKey: payload.actorKey, deviceRef: payload.deviceRef,
+      claimToken: payload.claimToken, actorKey: payload.actorKey, authorityDeviceRef: payload.deviceRef,
       predecessorGeneration, predecessorAttemptId: payload.predecessorAttemptId || null,
       predecessorFinancialKey: payload.predecessorFinancialKey || null,
       predecessorRequestHash: payload.predecessorRequestHash || null,
       predecessorRequestDigest: payload.predecessorRequestDigest || null,
       predecessorTerminalResolution };
+  } catch (error) {
+    const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
+    return { success: false, code, message: getEcommerceOrderErrorMessage(error) };
+  }
+}
+
+// Read-only server decision for new preparations. Only the same authenticated
+// actor and device can receive a claim token, and only while recovering the
+// exact active generation. The inbox snapshot remains token-free.
+export async function getEcommerceCloudPreparationState({
+  licenseDetails, orderId, isRequestCurrent = null
+} = {}) {
+  if (!orderId) return normalizeFailure({ code: ECOMMERCE_ORDER_NOT_FOUND });
+  try {
+    const authArgs = await buildAuthArgs(licenseDetails);
+    const payload = await callReadRpcWithRetry('ecommerce_get_pos_cloud_preparation_v2', {
+      ...authArgs, p_order_id: orderId
+    }, isRequestCurrent);
+    if (payload.success === false) return payload;
+    const uuid = value => typeof value === 'string'
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+    const validDecision = ['recover_same_attempt', 'initial', 'successor', 'blocked'].includes(payload.decision);
+    if (payload.success !== true || Number(payload.contractVersion) !== 3
+      || payload.orderId !== orderId || !validDecision || typeof payload.state !== 'string') {
+      return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+    }
+    if (payload.decision === 'recover_same_attempt'
+      && (!uuid(payload.generation) || !uuid(payload.attemptId) || !uuid(payload.claimToken)
+        || !uuid(payload.deviceRef) || !payload.actorKey || payload.draftId !== `ecom-${orderId}`
+        || payload.reservedSaleId !== payload.draftId || payload.conversionKey !== `ecommerce:${orderId}`
+        || payload.preparationEligible !== true || payload.state !== 'cloud_preparing')) {
+      return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+    }
+    if (payload.decision === 'initial' && (payload.initialEligible !== true || payload.state !== 'none')) {
+      return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+    }
+    if (payload.decision === 'successor'
+      && (!uuid(payload.generation) || !uuid(payload.attemptId) || !uuid(payload.deviceRef)
+        || !payload.actorKey || payload.successorEligible !== true
+        || !['cloud_closed_before_binding', 'cloud_closed_without_dispatch'].includes(payload.state))) {
+      return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+    }
+    return {
+      success: true,
+      contractVersion: 3,
+      orderId: payload.orderId,
+      decision: payload.decision,
+      state: payload.state,
+      generation: payload.generation || null,
+      attemptId: payload.attemptId || null,
+      claimToken: payload.decision === 'recover_same_attempt' ? payload.claimToken : null,
+      actorKey: payload.actorKey || null,
+      // `deviceRef` is the UUID resolved by Supabase, not the local browser
+      // fingerprint held by ActorRuntime. Keep the authority domain explicit.
+      authorityDeviceRef: payload.deviceRef || null,
+      draftId: payload.draftId || null,
+      orderStatus: payload.orderStatus || null,
+      draftStatus: payload.draftStatus || null,
+      conversionStatus: payload.conversionStatus || null,
+      reservedSaleId: payload.reservedSaleId || null,
+      conversionKey: payload.conversionKey || null,
+      convertedSaleId: payload.convertedSaleId || null,
+      preparationEligible: payload.preparationEligible === true,
+      initialEligible: payload.initialEligible === true,
+      successorEligible: payload.successorEligible === true,
+      predecessorGeneration: payload.predecessorGeneration || null,
+      predecessorAttemptId: payload.predecessorAttemptId || null,
+      predecessorFinancialKey: payload.predecessorFinancialKey || null,
+      predecessorRequestHash: payload.predecessorRequestHash || null,
+      predecessorRequestDigest: payload.predecessorRequestDigest || null,
+      predecessorTerminalResolution: payload.predecessorTerminalResolution || null,
+      terminalResolution: payload.terminalResolution || null
+    };
+  } catch (error) {
+    const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
+    return { success: false, code, message: getEcommerceOrderErrorMessage(error) };
+  }
+}
+
+// Read the current generation only when the caller already holds its exact
+// generation and claim token. The legacy order snapshot intentionally hides
+// both values for Cloud preparations, so it cannot authorize recovery by itself.
+export async function getEcommerceCloudAuthority({ licenseDetails, orderId, generation, claimToken } = {}) {
+  if (!orderId || !generation || !claimToken) return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+  try {
+    const authArgs = await buildAuthArgs(licenseDetails);
+    const payload = await callReadRpcWithRetry('ecommerce_get_pos_cloud_authority_v1', {
+      ...authArgs,
+      p_order_id: orderId,
+      p_generation: generation,
+      p_claim_token: claimToken
+    });
+    if (payload.success === false) return payload;
+    if (payload.success !== true || Number(payload.contractVersion) !== 2
+      || payload.orderId !== orderId || payload.generation !== generation
+      || !payload.actorKey || !payload.deviceRef || typeof payload.state !== 'string') {
+      return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+    }
+    return {
+      success: true,
+      contractVersion: 2,
+      orderId: payload.orderId,
+      generation: payload.generation,
+      state: payload.state,
+      actorKey: payload.actorKey,
+      deviceRef: payload.deviceRef,
+      orderStatus: payload.orderStatus || null,
+      draftStatus: payload.draftStatus || null,
+      draftId: payload.draftId || null,
+      conversionStatus: payload.conversionStatus || null,
+      attemptId: payload.attemptId || null,
+      reservedSaleId: payload.reservedSaleId || null,
+      conversionKey: payload.conversionKey || null,
+      convertedSaleId: payload.convertedSaleId || null,
+      financialKey: payload.financialKey || null,
+      requestHash: payload.requestHash || null,
+      operationType: payload.operationType || null,
+      preparationEligible: payload.preparationEligible === true,
+      successorEligible: payload.successorEligible === true
+    };
   } catch (error) {
     const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
     return { success: false, code, message: getEcommerceOrderErrorMessage(error) };
