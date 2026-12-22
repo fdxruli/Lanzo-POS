@@ -313,23 +313,18 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          BACKEND_SHA=ca2cc2e0cbf69b7b168ca5620a2b2a0f10af7ee8
-          git fetch --no-tags origin "refs/pull/726/head:refs/remotes/origin/pr-726-head"
-          test "$(git rev-parse refs/remotes/origin/pr-726-head)" = "$BACKEND_SHA"
-          COMBINED_ROOT="$RUNNER_TEMP/lanzo-pos-725-726-combined"
-          git worktree add --detach "$COMBINED_ROOT" "$CANDIDATE"
-          git -C "$COMBINED_ROOT" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' merge --no-edit "$BACKEND_SHA"
-          COMBINED_SHA="$(git -C "$COMBINED_ROOT" rev-parse HEAD)"
-          ln -s "$GITHUB_WORKSPACE/node_modules" "$COMBINED_ROOT/node_modules"
           mkdir -p "$RUNNER_TEMP/checkout-postgres/cloud-authority-browser"
           echo "$CANDIDATE" > "$RUNNER_TEMP/checkout-postgres/cloud-authority-browser/frontend-sha.txt"
+          migration="$GITHUB_WORKSPACE/supabase/migrations/20261222035017_pos_ecom_cloud_preparation_recovery_v2.sql"
+          BACKEND_SHA="$(git log -1 --format=%H -- "$migration")"
+          test -n "$BACKEND_SHA"
+          git merge-base --is-ancestor "$BACKEND_SHA" "$CANDIDATE"
           echo "$BACKEND_SHA" > "$RUNNER_TEMP/checkout-postgres/cloud-authority-browser/backend-sha.txt"
-          echo "$COMBINED_SHA" > "$RUNNER_TEMP/checkout-postgres/cloud-authority-browser/combined-sha.txt"
-          migration="$COMBINED_ROOT/supabase/migrations/20261222035017_pos_ecom_cloud_preparation_recovery_v2.sql"
+          echo "$CANDIDATE" > "$RUNNER_TEMP/checkout-postgres/cloud-authority-browser/combined-sha.txt"
           expected_migration_sha=581484ed8d82a2b68d0087d855d69eb816c8b725515c41145998c433fea7c69a
           test "$(sha256sum "$migration" | cut -d ' ' -f 1)" = "$expected_migration_sha"
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" pos_ecom_free_cash_browser
-          "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f "$COMBINED_ROOT/supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql"
+          "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql"
           "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f "$migration"
           v2_contract="$($PSQL_BIN -d "$PGDATABASE" -qAt -c "select
             (to_regprocedure('public.ecommerce_get_pos_cloud_preparation_v2(text,text,text,text,uuid)') is not null
@@ -342,10 +337,8 @@ jobs:
              and has_function_privilege('service_role','public.ecommerce_prepare_pos_cloud_authority_v2(text,text,text,text,uuid,text,uuid)','execute')
              and to_regprocedure('public.ecommerce_prepare_pos_cloud_authority_v1(text,text,text,text,uuid)') is not null)::text")"
           test "$v2_contract" = 'true'
-          cd "$COMBINED_ROOT"
-          export CANDIDATE="$COMBINED_SHA"
           export LOY_CLOUD_BACKEND_CONTRACT_SHA="$BACKEND_SHA"
-          export LOY_CLOUD_FRONTEND_SHA="$(git rev-parse "$CANDIDATE^1")"
+          export LOY_CLOUD_FRONTEND_SHA="$CANDIDATE"
           node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           node --input-type=module -e 'import { readFileSync } from "node:fs"; const e=JSON.parse(readFileSync(process.env.LOY_R4_INTEGRATION_EVIDENCE+"/cloud-authority-browser.json","utf8")); if(e.status!=="PASS"||e.candidate!==process.env.CANDIDATE||e.backendContractSha!==process.env.LOY_CLOUD_BACKEND_CONTRACT_SHA) process.exit(1)'
       - name: Checkout the pre-PR-639 BASE for the retained bootstrap reproduction
