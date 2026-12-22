@@ -1235,7 +1235,7 @@ const runFreeLocalPreparationDiagnostic = async () => {
   createFreeLocalPreparationProbeOrder(historicalTargetId, 'LOY R4 diagnostic historical target', 'ef000000-0000-4000-8000-000000000162');
   createFreeLocalPreparationProbeOrder(selectionTargetId, 'LOY R4 diagnostic selection target', 'ef000000-0000-4000-8000-000000000163');
   createFreeLocalPreparationProbeOrder(selectionAlternateId, 'LOY R4 diagnostic alternate selection', 'ef000000-0000-4000-8000-000000000164');
-  createFreeLocalPreparationProbeOrder(ordinaryCartTargetId, 'LOY R4 diagnostic ordinary cart target', 'ef000000-0000-4000-8000-000000000165');
+  createFreeLocalPreparationProbeOrder(ordinaryCartTargetId, 'LOY R4 diagnostic ordinary commercial cart', 'ef000000-0000-4000-8000-000000000165');
   const historicalFixture = prepareExpiredHistoricalFixture(historicalOrderId, {
     keepReservationCapabilityForProtection: true
   });
