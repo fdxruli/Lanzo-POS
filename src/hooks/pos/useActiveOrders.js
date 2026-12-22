@@ -1649,7 +1649,9 @@ export const useActiveOrders = create(
         const allOpenSales = await db.table(STORES.SALES)
           .where('status')
           .anyOf(SALE_STATUS.OPEN, SALE_STATUS.CLOSED)
-          .filter(sale => sale.status === SALE_STATUS.OPEN || isParkedCloudEcommerceReview(sale))
+          .filter(sale => sale.status === SALE_STATUS.OPEN
+            || isParkedCloudEcommerceReview(sale)
+            || isParkedEcommerceFinancialReview(sale))
           .toArray();
         actorHandle?.assertCurrent();
         const pendingTableIds = new Set(allOpenSales
@@ -2123,13 +2125,29 @@ export const resetAndHydrateActiveOrdersForTenant = async () => {
   if (!canAccessTenantOwnedRuntimeCache()) return;
   // Handoff hydration runs with writes suspended before GRANTED. These are
   // reads and internal reconstruction only, never a replay of the table save.
-  const allOpenSales = await db.table(STORES.SALES).where('status').equals(SALE_STATUS.OPEN).toArray();
+  // Tenant snapshots redact financial review markers, so re-read locked
+  // ecommerce IDs from Dexie before exposing the active order map.
+  const sales = db.table(STORES.SALES);
+  const protectedReviewCandidateIds = Array.from(useActiveOrders.getState().activeOrders.values())
+    .filter(order => order?.origin === 'ecommerce' && order.isLockedForCheckout === true)
+    .map(order => order.id);
+  const [allOpenSales, protectedHistoricalReviews] = await Promise.all([
+    sales.where('status').equals(SALE_STATUS.OPEN).toArray(),
+    Promise.all(protectedReviewCandidateIds.map(orderId => sales.get(orderId)))
+      .then(rows => rows.filter(sale => isParkedEcommerceFinancialReview(sale)))
+  ]);
   const pendingTableIds = new Set(allOpenSales
     .filter((sale) => sale.tableTabCleanup?.status === 'pending')
     .map((sale) => sale.id));
   const hydrated = useActiveOrders.getState();
   const activeOrders = new Map(hydrated.activeOrders);
   let normalized = false;
+  for (const durableReview of protectedHistoricalReviews) {
+    const activeReview = activeOrders.get(durableReview.id);
+    if (isParkedEcommerceFinancialReview(activeReview)) continue;
+    activeOrders.set(durableReview.id, hydrateOpenSale(durableReview));
+    normalized = true;
+  }
   for (const orderId of pendingTableIds) {
     if (activeOrders.has(orderId) && activeOrders.get(orderId)?.isSaved !== true) {
       activeOrders.delete(orderId);

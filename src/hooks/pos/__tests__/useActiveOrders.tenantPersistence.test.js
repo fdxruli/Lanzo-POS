@@ -20,6 +20,7 @@ import {
   resumeActorScopedStorageWrites
 } from '../../../services/auth/actorScopedStorage';
 import { closeTenantRuntime, db, getActiveTenantRuntime, markTenantRuntimeReady, openTenantRuntime } from '../../../services/db/tenantRuntimeRouter';
+import { STORES } from '../../../services/db/dexie';
 import { DATABASE_RECOVERY_STATUS, getDatabaseRecoveryState } from '../../../services/db/databaseRecoveryState';
 import { resolveActiveTenantIdentity } from '../../../services/tenant/localTenantGuard';
 
@@ -149,5 +150,122 @@ describe('active orders tenant persistence', () => {
     await resetAndHydrateActiveOrdersForTenant();
     activatePreparedActorStorage(runtime, 3);
     expect(useActiveOrders.getState().activeOrders.get('updated')).toMatchObject({ total: 99 });
+  });
+
+  it('rehydrates a closed protected ecommerce review from IndexedDB after the tenant snapshot is redacted', async () => {
+    const identity = await resolveActiveTenantIdentity({ license_key: `PERSIST-REVIEW-${crypto.randomUUID()}` });
+    localTenantAccessController.enable('test');
+    await openTenantRuntime(identity);
+    await writeTrustedBindingToActiveRuntime(identity);
+    const runtime = getActiveTenantRuntime();
+    const key = await actorPhysicalKey(runtime);
+    await prepareActorStorage(runtime, 1);
+    await markTenantRuntimeReady();
+    localTenantAccessController.grant(identity, 'ready');
+    markTenantStorageReady();
+    resumeTenantStorageWrites();
+    activatePreparedActorStorage(runtime, 1);
+
+    const orderId = 'ecom-historical-review-order';
+    const ecommerceOrderId = 'historical-review-order';
+    const licenseIdentity = 'license-review-context';
+    const generation = 'review-generation-1';
+    const protectedOrder = {
+      id: orderId,
+      origin: 'ecommerce',
+      ecommerceOrderId,
+      ecommerceLicenseIdentity: licenseIdentity,
+      ecommerceFinancialReviewGeneration: generation,
+      ecommerceFinancialReviewState: 'review_protected',
+      ecommerceFinancialReview: {
+        version: 1,
+        kind: 'historical_protection',
+        state: 'review_protected',
+        financialMode: 'unknown',
+        terminalResolution: null,
+        orderId,
+        ecommerceOrderId,
+        licenseIdentity,
+        generation,
+        protectedAt: '2026-12-01T00:00:00.000Z',
+        protectedByActorKey: actorKey,
+        protectedByDeviceRef: 'device:review-test'
+      },
+      ecommerceFinancialReviewPersistencePending: false,
+      ecommerceFinancialReviewFence: null,
+      isLockedForCheckout: true,
+      isSaved: false,
+      items: [{ id: 'product-review', quantity: 1 }],
+      total: 10
+    };
+    const cartId = 'sal-empty-review-test';
+    const emptyCart = {
+      id: cartId,
+      origin: 'local',
+      isSaved: false,
+      isLockedForCheckout: false,
+      items: [],
+      total: 0
+    };
+    await db.table(STORES.SALES).put({
+      ...protectedOrder,
+      status: 'closed',
+      isSaved: true,
+      updatedAt: '2026-12-01T00:00:00.000Z'
+    });
+    localStorage.setItem(key, JSON.stringify({
+      state: {
+        activeOrders: [
+          [orderId, {
+            ...protectedOrder,
+            ecommerceFinancialReview: null,
+            ecommerceFinancialReviewGeneration: null,
+            ecommerceFinancialReviewState: null,
+            ecommerceFinancialReviewPersistencePending: false
+          }],
+          [cartId, emptyCart]
+        ],
+        currentOrderId: cartId
+      },
+      version: 0
+    }));
+
+    await resetAndHydrateActiveOrdersForTenant();
+    const stored = JSON.parse(localStorage.getItem(key));
+    expect(stored.state.activeOrders.find(([id]) => id === orderId)[1]).toMatchObject({
+      ecommerceFinancialReview: null,
+      ecommerceFinancialReviewGeneration: null,
+      ecommerceFinancialReviewState: null
+    });
+    const restored = useActiveOrders.getState().activeOrders.get(orderId);
+    expect(restored).toMatchObject({
+      status: 'closed',
+      ecommerceOrderId,
+      ecommerceLicenseIdentity: licenseIdentity,
+      ecommerceFinancialReviewGeneration: generation,
+      ecommerceFinancialReviewState: 'review_protected',
+      isLockedForCheckout: true
+    });
+    expect(restored.ecommerceFinancialReview).toMatchObject({
+      kind: 'historical_protection',
+      state: 'review_protected',
+      orderId,
+      ecommerceOrderId,
+      licenseIdentity,
+      generation
+    });
+    expect(useActiveOrders.getState().currentOrderId).toBe(cartId);
+    expect(useActiveOrders.getState().activeOrders.get(cartId)).toMatchObject({
+      isLockedForCheckout: false,
+      items: [],
+      total: 0
+    });
+
+    await useActiveOrders.getState().loadOrdersFromDB();
+    expect(useActiveOrders.getState().activeOrders.get(orderId)).toMatchObject({
+      ecommerceFinancialReviewGeneration: generation,
+      ecommerceFinancialReviewState: 'review_protected',
+      isLockedForCheckout: true
+    });
   });
 });
