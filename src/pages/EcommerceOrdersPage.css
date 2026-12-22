@@ -765,6 +765,10 @@
 }
 
 .ecommerce-cash-preparation-dialog__close svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  max-width: none;
   color: #1f2937;
   stroke: #1f2937;
 }
