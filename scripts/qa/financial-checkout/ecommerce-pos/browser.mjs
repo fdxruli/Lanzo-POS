@@ -303,31 +303,39 @@ const exposeFinancialIntentPreparation = {
     const file = id.split('?')[0];
     if ((cloudAuthorityOnly || freeLocalCashOnly)
       && file.endsWith('/src/services/ecommerce/ecommerceOrderServiceBase.js')) {
+      const authArgsSignature = 'const buildAuthArgs = async (licenseDetails = {}) => {';
+      const authContextRead = '  const authContext = await buildPosSyncAuthContext({ licenseKey });';
+      assert.equal(source.split(authArgsSignature).length - 1, 1,
+        'Credential race must observe the real auth-context resolver');
+      assert.equal(source.split(authContextRead).length - 1, 1,
+        'Credential race must pause only after the real credential context resolves');
+      source = source.replace(authArgsSignature,
+        'const buildAuthArgs = async (licenseDetails = {}, operation = null, orderId = null) => {')
+        .replace(authContextRead,
+          `${authContextRead}\n  await globalThis.__loyR4WaitDuringCredentialResolution?.(operation, orderId);`);
       const localStart = source.indexOf('const mutatePosDraft = async');
       const localEnd = source.indexOf('\nexport const claimEcommerceOrderPosDraft', localStart);
       assert.ok(localStart >= 0 && localEnd > localStart,
         'Credential dispatch race must instrument the real Local POS draft service');
       let localMutation = source.slice(localStart, localEnd);
-      const localDispatchAnchor = '    const authArgs = await buildAuthArgs(licenseDetails);\n    const payload = await callRpc(rpcName, {';
-      assert.equal(localMutation.split(localDispatchAnchor).length - 1, 1,
-        'Local credential barrier must be immediately before the real draft RPC wrapper');
-      localMutation = localMutation.replace(localDispatchAnchor,
-        '    const authArgs = await buildAuthArgs(licenseDetails);\n' +
-        '    await globalThis.__loyR4WaitBeforeCredentialDispatch?.(rpcName, orderId);\n' +
-        '    const payload = await callRpc(rpcName, {');
+      const localAuthCall = '    const authArgs = await buildAuthArgs(licenseDetails);';
+      assert.equal(localMutation.split(localAuthCall).length - 1, 1,
+        'Local claim/confirm must carry its exact folio into the credential wait');
+      localMutation = localMutation.replace(localAuthCall,
+        '    const authArgs = await buildAuthArgs(licenseDetails, rpcName, orderId);');
       source = `${source.slice(0, localStart)}${localMutation}${source.slice(localEnd)}`;
 
       const cloudStart = source.indexOf('export async function prepareEcommerceCloudAuthority');
-      assert.ok(cloudStart >= 0, 'Cloud preparation service must remain present');
-      const cloudDispatchAnchor = "    const authArgs = await buildAuthArgs(licenseDetails);\n    const payload = await callRpc('ecommerce_prepare_pos_cloud_authority_v2', {";
-      const cloudMutation = source.slice(cloudStart);
-      assert.equal(cloudMutation.split(cloudDispatchAnchor).length - 1, cloudAuthorityOnly ? 1 : 0,
-        'Cloud credential barrier must instrument only the real v2 preparation RPC');
+      const cloudEnd = source.indexOf('\nexport async function getEcommerceCloudPreparationState', cloudStart);
+      assert.ok(cloudStart >= 0 && cloudEnd > cloudStart, 'Cloud preparation service must remain present');
+      const cloudAuthCall = '    const authArgs = await buildAuthArgs(licenseDetails);';
+      let cloudMutation = source.slice(cloudStart, cloudEnd);
+      assert.equal(cloudMutation.split(cloudAuthCall).length - 1, 1,
+        'Cloud v2 preparation must carry its exact folio into the credential wait');
       if (cloudAuthorityOnly) {
-        source = source.replace(cloudDispatchAnchor,
-          "    const authArgs = await buildAuthArgs(licenseDetails);\n" +
-          "    await globalThis.__loyR4WaitBeforeCredentialDispatch?.('ecommerce_prepare_pos_cloud_authority_v2', orderId);\n" +
-          "    const payload = await callRpc('ecommerce_prepare_pos_cloud_authority_v2', {");
+        cloudMutation = cloudMutation.replace(cloudAuthCall,
+          "    const authArgs = await buildAuthArgs(licenseDetails, 'ecommerce_prepare_pos_cloud_authority_v2', orderId);");
+        source = `${source.slice(0, cloudStart)}${cloudMutation}${source.slice(cloudEnd)}`;
       }
       return source;
     }
@@ -637,7 +645,7 @@ const armCredentialDispatchBarrier = async (probePage, rpcName) => {
   await probePage.evaluate((operation) => {
     const barrier = { rpcName: operation, held: false, used: false, released: false, call: null, release: null };
     globalThis.__loyR4CredentialBarrier = barrier;
-    globalThis.__loyR4WaitBeforeCredentialDispatch = async (name, orderId) => {
+    globalThis.__loyR4WaitDuringCredentialResolution = async (name, orderId) => {
       const pending = globalThis.__loyR4CredentialBarrier;
       if (!pending || pending.rpcName !== name || pending.used) return;
       pending.used = true;
