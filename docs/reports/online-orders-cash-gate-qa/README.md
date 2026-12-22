@@ -1,78 +1,76 @@
 # QA: Caja obligatoria para preparar pedidos en línea
 
-## Base, alcance y estado
+## Estado del PR y alcance
 
-- Repositorio: `fdxruli/Lanzo-POS`; PR existente #725, rama `codex/online-orders-require-open-register` (en borrador).
-- HEAD auditado antes del parche: `3fae4f1d397f291724853742084d3455d0539f9f`.
-- BASE auditada: `e0dc8222932928af503f3fd7e1de6d3b88554013` (`origin/main`).
-- Fixtures automatizados con folios sintéticos. No se usaron pedidos productivos ni se tocaron `EC-00000220`, `EC-00000221` o `EC-00000223`.
-- Sin cambios SQL/Supabase, licencias, datos productivos ni configuración de despliegue. No se ejecutaron migraciones ni despliegues.
+- Repositorio: `fdxruli/Lanzo-POS`; PR #725 en la rama `codex/online-orders-require-open-register`.
+- BASE integrada: `334bd48a1c85a4c1b60ce6a2f1ac31eb423e5ba9` (main con #726 y #727).
+- HEAD validado por las corridas indicadas abajo: `70dcd5492ded4b993cded34405294b2e10cee186`.
+- La migración aditiva `20261222035017_pos_ecom_cloud_preparation_recovery_v2.sql` ya forma parte de main y fue aplicada/verificada en la intervención autorizada de #726. Este PR no duplica ni modifica SQL.
+- Fixtures automatizados con folios sintéticos. No se usaron pedidos productivos, ni se tocaron `EC-00000220`, `EC-00000221` o `EC-00000223`.
+- No se modificaron licencias, enrollment, datos financieros ni configuración productiva. No se ejecutaron migraciones ni ventas en esta validación.
 
-## Regresiones y evidencia roja → verde
+## Cambios funcionales comprobados
 
-En un worktree aislado del HEAD auditado se ejecutaron las regresiones de servicio y pantalla: **17 pruebas fallaron**, incluido cada uno de los tres hallazgos. En el candidato, el conjunto focalizado pasó:
+- En Free Local, la verificación de Caja reutiliza el repositorio local y exige el turno del actor y la estación actuales. No agrega dependencia de nube.
+- En Pro Cloud, el contrato v2 autoriza lectura y preparación en servidor. La lectura distingue recuperación del mismo intento protegido de un intento nuevo o sucesor. La mutación valida Caja y generación esperada con bloqueo transaccional antes de delegar al contrato v1.
+- La recuperación del mismo intento usa identidad del servidor. La referencia de dispositivo local y el UUID remoto se conservan por separado y se vinculan mediante el contexto validado por Supabase.
+- La Caja se comprueba antes del cupo en preparaciones nuevas. Cancelar el modal o invalidar la selección antes del despacho no reclama ni modifica el pedido. Tras abrir Caja se revalidan folio y contexto; no hay cobro automático.
+- La revisión FIN01, idempotencia, retoma administrativa autorizada y los contratos v1 se conservan. El contador comercial y el mensaje `Termina la orden activa antes de preparar un pedido ecommerce.` mantienen su comportamiento.
+- El carrito ordinario de mostrador sigue aceptando productos con Caja cerrada; Caja se solicita al intentar confirmar el pago.
 
-```sh
-npm test -- --run \
-  src/services/ecommerce/__tests__/ecommercePosCashGate.test.js \
-  src/services/ecommerce/__tests__/ecommercePosDraftService.test.js \
-  src/services/ecommerce/__tests__/ecommerceOrderService.test.js \
-  src/services/ecommerce/__tests__/ecommercePosConversionService.test.js \
-  src/pages/__tests__/EcommerceOrdersPage.test.jsx \
-  src/hooks/pos/__tests__/useCheckoutFlow.ecommerce.test.jsx \
-  src/hooks/pos/__tests__/usePosCheckout.ecommerce.test.jsx \
-  src/hooks/pos/__tests__/useEcommercePosCheckoutGate.test.js
-```
+## Validaciones automatizadas
 
-Resultado candidato: **8 archivos, 262 pruebas aprobadas**.
+### Chromium y PostgreSQL 17.6 desechable
 
-1. **Caja antes del cupo:** el HEAD auditado informaba el cupo ocupado antes de pedir Caja. Ahora, en Free Local y Pro Cloud, Caja cerrada devuelve primero el estado de Caja sin claim, preparación Cloud, borrador, confirmación ni liberación. Después de abrir, se relee el cupo; si sigue ocupado, devuelve `Termina la orden activa antes de preparar un pedido ecommerce.` y no prepara.
-2. **Folio/contexto después de esperas:** el HEAD auditado permitía que el servicio siguiera con el folio previo tras una respuesta demorada de Caja. La pantalla valida selección, contexto y operación pendiente tras la comprobación posterior a abrir; además pasa esa guarda al servicio, que la comprueba antes del primer despacho mutador. Las pruebas cubren cambio durante la lectura demorada de Caja (Free/Pro) y cambio mientras se verifica Caja después de abrir. Si un claim u operación ya fue despachado, se conserva su recuperación y no se libera automáticamente.
-3. **Mismo intento frente a sucesor Cloud:** la recuperación omite Caja solo con generación/token/contexto exactos y una lectura de autoridad coincidente. Un intento terminal no llama a la RPC de preparación sin Caja; estado desconocido, prueba ausente y reserva no atribuible bloquean. El test positivo de creación de sucesor usa un mock que entrega `successorEligible: true`; el contrato SQL vigente no expone esa propiedad, por lo que esa ruta queda bloqueada con el backend actual (detalle abajo).
+[Financial Checkout Recovery Acceptance](https://github.com/fdxruli/Lanzo-POS/actions/runs/51133625687) pasó en el HEAD indicado. Usa PostgreSQL 17.6 desechable, el SQL real del candidato y Chromium con datos sintéticos.
 
-Las pruebas de servicios y página usan mocks para Caja, órdenes, permisos, repositorios, RPC y escrituras; no son E2E. Las aserciones comprueban escrituras/claims/preparación y no solo textos o navegación.
+- **Pro Cloud:** con Caja cerrada, el modal aparece y cancelar/Escape producen cero mutaciones. Con Caja abierta, se valida el folio y se prepara una vez. El fingerprint local y el UUID remoto eran distintos y la correspondencia se resolvió con `validate_pos_sync_context`.
+- **Carrera de credenciales:** al cambiar al folio alterno durante la espera anterior al despacho, Chromium observó cero RPC mutadoras para ambos folios; la Caja abierta permaneció abierta.
+- **Respuesta perdida:** el servidor confirmó la preparación, se cortó la respuesta y se recargó el navegador. La lectura v2 recuperó la misma generación, intento, token y reserva, sin segunda mutación.
+- **Aislamiento y sucesor:** la fixture SQL v2 denegó actor, dispositivo y negocio ajenos; recuperó el mismo intento con la Caja cerrada; bloqueó el sucesor con Caja cerrada; y, con Caja abierta, una carrera de dos mutaciones con la misma generación esperada produjo un solo sucesor. El estado indeterminado quedó bloqueado.
+- **Efectos:** durante preparación y recuperación hubo cero ventas, pagos, ingresos de Caja, descuentos, movimientos de inventario, operaciones FIN01 o reservas duplicadas.
+- **Free Local:** con Caja cerrada se mostró el modal antes del mensaje de cupo. Cancelar dejó cero escrituras; tras abrir Caja, el cupo siguió mostrando su mensaje sin claim, borrador ni reserva nueva.
+- El paso de fallo de primera descarga del chunk de preparación verificó mensaje comprensible, liberación de carga, cero mutaciones y reintento seguro con el mismo folio.
 
-## Revisión visual y teclado
+`browser-offline-acceptance` también pasó en la corrida anterior: POS de mostrador, carrito existente y recuperación offline se verificaron con Chromium y datos sintéticos.
 
-Las imágenes usan el `OrderDetail` y `EcommerceCashPreparationDialog` reales, montados en una página de fixture sintética `QA-ONLINE-725`; no representan una sesión conectada a Nexo o Muse.
+### Build y presupuesto PWA
 
-- Escritorio, 1440×1000: [captura](./evidence-desktop.png).
-- Móvil, 390×844: [captura](./evidence-mobile.png).
-- El modal muestra los textos y acciones acordados, y el aviso permanece junto al botón.
-- Las pruebas DOM cubren foco inicial, Escape/cancelación y retorno del foco al botón. No se hizo revisión con lector de pantalla.
-- La integración real con repositorios de Caja y pedidos no pudo probarse: este entorno no contiene perfiles/estaciones Nexo o Muse. El intento de inicializar CUA falló, por lo que la revisión visual se hizo con Chromium headless sobre el fixture local.
+[PWA Update Validation](https://github.com/fdxruli/Lanzo-POS/actions/runs/51133625629) pasó: build de POS y Tienda, pruebas del updater, auditoría de arquitectura y actualización PWA en navegador.
 
-## Build y lint
+- Precaché: **38 recursos, 6.663.578 bytes**.
+- Límite: 6.675.000 bytes; margen: **11.422 bytes**.
+- Se conservaron los recursos offline requeridos y el chunk de preparación se carga bajo demanda.
 
-- `npm run build`: pasó, incluyendo PWA y `postbuild`.
-- PWA: 44 recursos en precaché (3805.42 KiB), 26 recursos de arranque y 0 recursos core de rutas Local; auditoría del bot: 5 recursos y 27 dependencias estáticas. El plugin reportó patrones opcionales sin coincidencias. No se amplió el presupuesto ni se retiraron recursos offline.
-- ESLint directo sobre los seis archivos JS/JSX modificados: pasó.
-- `npm run lint -- --no-fix` global: falló en código preexistente fuera de este alcance, con 166 errores y 159 warnings.
+### Comparación diferencial global
 
-## Límite técnico Cloud
+[PR #127 Global Comparison](https://github.com/fdxruli/Lanzo-POS/actions/runs/51133625714) ejecutó la suite en candidato y BASE. Ambos conservaron fallos globales; el resultado clasificado informa **48 firmas compartidas, 0 fallos exclusivos del candidato, 0 fallos base fluctuantes, 0 targets exclusivos estables y 0 identidades semánticas sin resolver**. Por tanto, existe evidencia comparativa de cero regresiones nuevas detectadas, no una suite global libre de fallos.
 
-La definición vigente de `ecommerce_get_pos_cloud_authority_v1` está en `supabase/migrations/20261209220000_pos_ecom_financial_review_fencing_v1.sql` (aprox. líneas 1535–1583). Es de solo lectura y exige orden, generación y claim token ya conocidos; entrega identidad/estado y `preparationEligible`, pero no una decisión fiable de elegibilidad del sucesor. La RPC `ecommerce_prepare_pos_cloud_authority_v1` puede crear una generación sucesora al ver una generación terminal y sus condiciones de elegibilidad están dentro del servidor. No se llama esa RPC para averiguar el estado.
+Las pruebas focalizadas de lógica se ejecutaron localmente: **8 archivos, 278 pruebas aprobadas**. La cobertura con mocks verifica decisiones, mutaciones y conteos de llamadas; no sustituye el recorrido Chromium/PostgreSQL descrito arriba.
 
-El cambio mínimo pendiente del contrato es una lectura autorizada, no mutadora, que acredite para el actor/estación la generación terminal y exponga una decisión de sucesor derivada de las mismas condiciones protegidas del servidor; la RPC mutadora posterior debe aceptar/fijar la generación y modo comprobados para evitar una carrera. No se añadió migración en este PR. Con el contrato actual, la ruta terminal se detiene con un mensaje explícito y no crea el sucesor; la recuperación acreditada del mismo intento se conserva.
+## Evidencia visual y límites
 
-## Guion breve para QA aislado en Nexo y Muse
+- Escritorio, 1440×1000: [captura del fixture](./evidence-desktop.png).
+- Móvil, 390×844: [captura del fixture](./evidence-mobile.png).
+- Las capturas y las comprobaciones DOM/teclado usan el modal real en un fixture sintético; no son sesiones de Farmacia Nexo o Farmacia Muse. No se realizó revisión con lector de pantalla.
+- No se ejecutó QA manual con los repositorios ni estaciones productivas de Nexo/Muse. Esa comprobación queda para el guion de liberación.
+- No se declara eliminado el problema de pedidos zombie ni corregido el bloqueo histórico por cupo.
 
-Usar una tienda de prueba, folio recién aceptado sintético y estación/operador dedicados. Registrar antes/después pedido, claim, borrador, reserva y eventos financieros.
+## Guion de QA posterior
 
-### Nexo · Free Local
+Usar un folio de prueba nuevo y una estación/operador autorizados en cada plan. No utilizar los folios históricos citados arriba ni intentar cobrar.
 
-1. Con Caja cerrada en la terminal actual, abrir el detalle y verificar el aviso. Pulsar preparar: debe abrirse el modal; “Ahora no” y Escape deben dejar el folio intacto y devolver foco.
-2. Verificar cero claim, borrador, reserva nueva e intento financiero al cancelar. Abrir Caja con el flujo existente; debe regresar al mismo folio. Si el cupo está ocupado, debe aparecer su mensaje, sin preparación; esta prueba conserva una Caja ya abierta.
-3. Con Caja abierta en esta terminal, preparar una vez y confirmar que no se cobra. Repetir con Caja abierta solo en otra terminal, permiso ausente y lectura fallida. Probar cambio de folio/contexto mientras se verifica Caja.
-4. Con Caja cerrada, agregar artículos al carrito de mostrador y confirmar que la apertura siga solicitándose al confirmar pago.
+### Farmacia Nexo · Free Local
 
-### Muse · Pro Cloud
+1. Con Caja cerrada en la terminal actual, abrir Pedidos en línea. Verificar el aviso cercano a Preparar. Pulsar el botón y confirmar título, mensaje, botones, Escape y retorno de foco.
+2. Cancelar y comprobar que no cambió el pedido y que no aparecieron claim, borrador, reserva ni intento financiero.
+3. Abrir Caja por el flujo existente y continuar desde el mismo folio. Verificar una preparación, cero cobros y que la Caja quede abierta. Probar lectura no verificable y Caja abierta solo en otra terminal.
+4. Mantener el cupo como comprobación aparte: si está ocupado, debe conservarse el mensaje actual después de abrir Caja, sin preparar el pedido.
+5. Con Caja cerrada, armar un carrito de mostrador y confirmar que solo se solicite abrir Caja al intentar pagar.
 
-1. Repetir con Caja Cloud abierta para negocio, operador y estación actuales; preparar una vez y confirmar cero cobro automático.
-2. Con Caja cerrada, verificar modal y ausencia de efectos al cancelar. Abrir Caja con el flujo Cloud y confirmar revalidación de cupo y folio. Probar otra terminal, otra identidad, permiso ausente, lectura fallida y cambio de selección/contexto.
-3. Probar la recuperación de un intento protegido con la misma identidad y, por separado, intento terminal/sucesor. Con el contrato actual, el sucesor terminal debe quedar detenido antes de la RPC que lo crea; no usar la ruta mock como validación de integración.
-4. Mantener como control separado recuperación protegida, FIN01 y cupo. El mensaje `Termina la orden activa antes de preparar un pedido ecommerce.` debe distinguirse de Caja. Esta entrega no corrige el bloqueo histórico por cupo.
+### Farmacia Muse · QA Pro Cloud
 
-## Pendiente de validación
-
-No se ejecutó E2E con los repositorios reales ni con sesiones de Nexo Free Local/Muse Pro Cloud. La creación de sucesor Cloud con autoridad positiva está probada solo con mock y no puede validarse contra el contrato actual. El bloqueo histórico por cupo permanece fuera del alcance.
+1. Verificar negocio, operador, dispositivo y estación de prueba. Con Caja cerrada, revisar modal y cero cambios al cancelar; luego abrir Caja y preparar el mismo folio una vez, sin cobro.
+2. Verificar que Caja de otra estación no habilite la preparación. Probar recuperación de una preparación protegida del mismo intento, incluida una recarga, y confirmar misma identidad/reserva sin requerir nueva Caja.
+3. En folios de prueba dedicados, probar sucesor legítimo con Caja cerrada (bloqueado) y abierta (solo uno); confirmar denegación para identidad ajena y estado indeterminado.
+4. Mantener como controles separados FIN01 y cupo; no liberar intentos inciertos ni atribuir el mensaje de orden activa a Caja.
