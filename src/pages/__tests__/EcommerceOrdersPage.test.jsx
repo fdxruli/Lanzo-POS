@@ -931,6 +931,49 @@ describe('EcommerceOrdersPage', () => {
     expect(screen.queryByRole('dialog', { name: 'Apertura de Caja' })).not.toBeInTheDocument();
   });
 
+  it('stops after Caja opens when the selected folio changes during the post-open verification', async () => {
+    let resolvePostOpenVerification;
+    const order = selectedOrder(orderId, 'accepted');
+    const cashContext = { fixture: 'business-1:operator-1:station-1' };
+    store.state = { ...baseState(), selectedEcommerceOrder: order };
+    store.cashState = {
+      ...store.cashState,
+      estadoCaja: 'needs_opening',
+      isCloudCash: true,
+      cashActor: { isStaff: true, responsibleName: 'Operadora QA' }
+    };
+    store.preparePosDraft.mockResolvedValueOnce({
+      success: false, code: 'ECOMMERCE_POS_CASH_REQUIRED', cashContext
+    });
+    store.verifyCash
+      .mockResolvedValueOnce({ status: 'closed', context: cashContext })
+      .mockResolvedValueOnce({ status: 'closed', context: cashContext })
+      .mockReturnValueOnce(new Promise((resolve) => { resolvePostOpenVerification = resolve; }));
+    const view = renderPreparationFlow();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
+    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
+    const openingDialog = await screen.findByRole('dialog', { name: 'Apertura de Caja' });
+    const openingAmounts = within(openingDialog).getAllByRole('spinbutton');
+    fireEvent.change(openingAmounts[1], { target: { value: '0' } });
+    fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' }));
+    await waitFor(() => expect(store.verifyCash).toHaveBeenCalledTimes(3));
+
+    store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(secondOrderId, 'accepted') };
+    view.rerender(
+      <MemoryRouter initialEntries={['/pedidos-online']}>
+        <Routes><Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} /><Route path="/" element={<><div data-testid="prepared-pos-route" /><LocationProbe /></>} /></Routes>
+      </MemoryRouter>
+    );
+    resolvePostOpenVerification({ status: 'open', context: cashContext });
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Apertura de Caja' })).not.toBeInTheDocument());
+    expect(store.openCaja).toHaveBeenCalledTimes(1);
+    expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('prepared-pos-route')).not.toBeInTheDocument();
+  });
+
   it('shows a safe conflict state when another device owns the claim', () => {
     const order = selectedOrder(orderId, 'accepted');
     order.posDraft = { status: 'claimed', isClaimedByCurrentActor: false };

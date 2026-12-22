@@ -1385,16 +1385,20 @@ export default function EcommerceOrdersPage() {
     );
   }, [selectedOrder?.id, selectedOrderLicenseIdentity, selectedOrderActorIdentity, ecommercePosContextIdentity]);
 
-  const runPrepareAttempt = async ({ order, scope, expectedCashContext = null }) => {
+  const runPrepareAttempt = async ({ order, scope, expectedCashContext = null, pendingPreparation = null }) => {
     if (prepareActionRef.current) return false;
-    prepareActionRef.current = true;
+    const operation = {};
+    prepareActionRef.current = operation;
+    const isRequestCurrent = () => prepareActionRef.current === operation
+      && isPreparationScopeCurrent(scope)
+      && (!pendingPreparation || pendingCashPreparationRef.current === pendingPreparation);
     setPosAction({ type: 'prepare', orderId: scope.orderId });
     try {
       let result;
       try {
-        result = await prepareEcommerceOrderPosDraft({ order, expectedCashContext });
+        result = await prepareEcommerceOrderPosDraft({ order, expectedCashContext, isRequestCurrent });
       } catch (error) {
-        if (!isPreparationScopeCurrent(scope)) return false;
+        if (!isRequestCurrent()) return false;
         pendingCashPreparationRef.current = null;
         setCashPreparationDialog(null);
         showMessageModal(
@@ -1405,7 +1409,7 @@ export default function EcommerceOrdersPage() {
         await openOrder?.(scope.orderId, { force: true, markSeen: false });
         return false;
       }
-      if (!isPreparationScopeCurrent(scope)) return false;
+      if (!isRequestCurrent()) return false;
 
       if (result?.success === false && result.code === ECOMMERCE_POS_CASH_REQUIRED) {
         pendingCashPreparationRef.current = {
@@ -1437,7 +1441,7 @@ export default function EcommerceOrdersPage() {
       showMessageModal(`Pedido ${order.code || 'online'} preparado en Punto de Venta.`, null, { type: 'success' });
       return true;
     } finally {
-      prepareActionRef.current = false;
+      if (prepareActionRef.current === operation) prepareActionRef.current = false;
       setPosAction((current) => current?.orderId === scope.orderId ? null : current);
     }
   };
@@ -1462,7 +1466,8 @@ export default function EcommerceOrdersPage() {
     const cash = await verifyEcommercePosPreparationCash({ expectedContext: pending.cashContext });
     if (pendingCashPreparationRef.current !== pending || !isPreparationScopeCurrent(pending.scope)) return;
     if (cash.status === 'open') {
-      await runPrepareAttempt({ order: pending.order, scope: pending.scope, expectedCashContext: pending.cashContext });
+      await runPrepareAttempt({ order: pending.order, scope: pending.scope,
+        expectedCashContext: pending.cashContext, pendingPreparation: pending });
       return;
     }
     if (cash.status === 'closed') {
@@ -1496,7 +1501,8 @@ export default function EcommerceOrdersPage() {
         return false;
       }
       if (beforeOpen.status === 'open') {
-        return runPrepareAttempt({ order: pending.order, scope: pending.scope, expectedCashContext: pending.cashContext });
+        return runPrepareAttempt({ order: pending.order, scope: pending.scope, expectedCashContext: pending.cashContext,
+          pendingPreparation: pending });
       }
       if (beforeOpen.status !== 'closed') {
         clearCashPreparationDialog();
@@ -1513,6 +1519,13 @@ export default function EcommerceOrdersPage() {
       }
 
       const afterOpen = await verifyEcommercePosPreparationCash({ expectedContext: pending.cashContext });
+      if (pendingCashPreparationRef.current !== pending || !isPreparationScopeCurrent(pending.scope)) {
+        if (pendingCashPreparationRef.current === pending) {
+          clearCashPreparationDialog({ restoreFocus: false });
+          showMessageModal('Caja se abrió, pero cambió el pedido o el contexto. La Caja permanece abierta; vuelve a seleccionar el pedido.', null, { type: 'warning' });
+        }
+        return false;
+      }
       if (afterOpen.status !== 'open') {
         clearCashPreparationDialog();
         showMessageModal(afterOpen.message || 'Caja se abrió, pero no pudimos verificarla en esta terminal. El pedido permanece en la bandeja.', null, { type: 'warning' });
@@ -1522,7 +1535,8 @@ export default function EcommerceOrdersPage() {
       const prepared = await runPrepareAttempt({
         order: pending.order,
         scope: pending.scope,
-        expectedCashContext: pending.cashContext
+        expectedCashContext: pending.cashContext,
+        pendingPreparation: pending
       });
       return prepared === true;
     } finally {

@@ -24,6 +24,7 @@ import {
   acceptEcommerceOrder,
   claimEcommerceOrderPosDraft,
   confirmEcommerceOrderPosDraft,
+  getEcommerceCloudAuthority,
   getEcommerceOrder,
   getEcommerceOrderErrorMessage,
   ecommerceOrderServiceInternals,
@@ -575,6 +576,46 @@ describe('ecommerceOrderService', () => {
     expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_prepare_pos_cloud_authority_v1', expect.objectContaining({
       p_order_id: orderDetail.id, p_license_key: 'license-fixture'
     }));
+  });
+
+  it('reads Cloud authority only with the known generation and claim token', async () => {
+    const generation = '44444444-4444-4444-8444-444444444444';
+    const claimToken = '66666666-6666-4666-8666-666666666666';
+    mocks.rpc.mockResolvedValue({ data: {
+      success: true, contractVersion: 2, orderId: orderDetail.id, generation,
+      state: 'cloud_preparing', actorKey: 'admin:1',
+      deviceRef: '77777777-7777-4777-8777-777777777777',
+      orderStatus: 'accepted', draftStatus: 'prepared', draftId: `ecom-${orderDetail.id}`,
+      conversionStatus: 'reserved', attemptId: '55555555-5555-4555-8555-555555555555',
+      reservedSaleId: `ecom-${orderDetail.id}`, conversionKey: `ecommerce:${orderDetail.id}`,
+      preparationEligible: true
+    }, error: null });
+
+    const result = await getEcommerceCloudAuthority({
+      licenseDetails, orderId: orderDetail.id, generation, claimToken
+    });
+
+    expect(result).toMatchObject({ success: true, state: 'cloud_preparing', generation, preparationEligible: true });
+    expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_get_pos_cloud_authority_v1', expect.objectContaining({
+      p_order_id: orderDetail.id, p_generation: generation, p_claim_token: claimToken,
+      p_license_key: 'license-fixture'
+    }));
+  });
+
+  it('rejects a Cloud authority read that returns a different generation', async () => {
+    mocks.rpc.mockResolvedValue({ data: {
+      success: true, contractVersion: 2, orderId: orderDetail.id,
+      generation: '44444444-4444-4444-8444-444444444444', state: 'cloud_preparing',
+      actorKey: 'admin:1', deviceRef: '77777777-7777-4777-8777-777777777777'
+    }, error: null });
+
+    const result = await getEcommerceCloudAuthority({
+      licenseDetails, orderId: orderDetail.id,
+      generation: '88888888-8888-4888-8888-888888888888',
+      claimToken: '66666666-6666-4666-8666-666666666666'
+    });
+
+    expect(result).toMatchObject({ success: false, code: 'INVALID_RPC_RESPONSE' });
   });
 
   it('rejects a bound predecessor whose terminal proof does not preserve its K/H and digest', async () => {

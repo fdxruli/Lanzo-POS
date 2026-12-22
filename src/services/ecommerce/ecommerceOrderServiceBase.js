@@ -45,7 +45,8 @@ const SAFE_MESSAGES = Object.freeze({
 
 const READ_RPC_NAMES = new Set([
   'ecommerce_admin_list_orders',
-  'ecommerce_admin_get_order'
+  'ecommerce_admin_get_order',
+  'ecommerce_get_pos_cloud_authority_v1'
 ]);
 const NETWORK_UNAVAILABLE_CODE = 'ECOMMERCE_ORDERS_NETWORK_UNAVAILABLE';
 const READ_RPC_RETRY_DELAY_MS = 150;
@@ -605,6 +606,53 @@ export async function prepareEcommerceCloudAuthority({ licenseDetails, orderId }
       predecessorRequestHash: payload.predecessorRequestHash || null,
       predecessorRequestDigest: payload.predecessorRequestDigest || null,
       predecessorTerminalResolution };
+  } catch (error) {
+    const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
+    return { success: false, code, message: getEcommerceOrderErrorMessage(error) };
+  }
+}
+
+// Read the current generation only when the caller already holds its exact
+// generation and claim token. The legacy order snapshot intentionally hides
+// both values for Cloud preparations, so it cannot authorize recovery by itself.
+export async function getEcommerceCloudAuthority({ licenseDetails, orderId, generation, claimToken } = {}) {
+  if (!orderId || !generation || !claimToken) return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+  try {
+    const authArgs = await buildAuthArgs(licenseDetails);
+    const payload = await callReadRpcWithRetry('ecommerce_get_pos_cloud_authority_v1', {
+      ...authArgs,
+      p_order_id: orderId,
+      p_generation: generation,
+      p_claim_token: claimToken
+    });
+    if (payload.success === false) return payload;
+    if (payload.success !== true || Number(payload.contractVersion) !== 2
+      || payload.orderId !== orderId || payload.generation !== generation
+      || !payload.actorKey || !payload.deviceRef || typeof payload.state !== 'string') {
+      return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
+    }
+    return {
+      success: true,
+      contractVersion: 2,
+      orderId: payload.orderId,
+      generation: payload.generation,
+      state: payload.state,
+      actorKey: payload.actorKey,
+      deviceRef: payload.deviceRef,
+      orderStatus: payload.orderStatus || null,
+      draftStatus: payload.draftStatus || null,
+      draftId: payload.draftId || null,
+      conversionStatus: payload.conversionStatus || null,
+      attemptId: payload.attemptId || null,
+      reservedSaleId: payload.reservedSaleId || null,
+      conversionKey: payload.conversionKey || null,
+      convertedSaleId: payload.convertedSaleId || null,
+      financialKey: payload.financialKey || null,
+      requestHash: payload.requestHash || null,
+      operationType: payload.operationType || null,
+      preparationEligible: payload.preparationEligible === true,
+      successorEligible: payload.successorEligible === true
+    };
   } catch (error) {
     const code = error?.code || error?.message || ECOMMERCE_ORDER_ACTION_FAILED;
     return { success: false, code, message: getEcommerceOrderErrorMessage(error) };

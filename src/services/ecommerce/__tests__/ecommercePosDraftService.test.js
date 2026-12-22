@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   tenantReadiness: vi.fn(),
   activeState: null,
   getOrder: vi.fn(),
+  getCloudAuthority: vi.fn(),
   claim: vi.fn(),
   prepareCloud: vi.fn(),
   cloudHandle: null,
@@ -53,6 +54,7 @@ vi.mock('../../../hooks/pos/useActiveOrders', () => ({
 
 vi.mock('../ecommerceOrderService', () => ({
   getEcommerceOrder: mocks.getOrder,
+  getEcommerceCloudAuthority: mocks.getCloudAuthority,
   claimEcommerceOrderPosDraft: mocks.claim,
   prepareEcommerceCloudAuthority: mocks.prepareCloud,
   confirmEcommerceOrderPosDraft: mocks.confirm,
@@ -119,6 +121,49 @@ const localDraft = ({ token = 'opaque-claim', status = 'prepared', id = draftId 
   ecommerceDraftStatus: status
 });
 
+const cloudOrderSnapshot = ({ status = 'prepared', reservation = { status: 'reserved', phase: 'fulfillment' } } = {}) => ({
+  ...baseOrder({ status, draftId, isClaimedByCurrentActor: false }),
+  cloudPreparationRequired: true,
+  posConversion: { status: 'reserved', convertedSaleId: null },
+  stockReservation: reservation,
+  financialStatus: { financialState: 'not_started', reviewProtected: false },
+  fulfillment: { internalStatus: 'preparing', status: 'preparing' }
+});
+
+const cloudRead = ({ state = 'cloud_preparing', generation = 'generation-cloud', attemptId = 'attempt-cloud', eligible = true,
+  successorEligible = false } = {}) => ({
+  success: true,
+  contractVersion: 2,
+  orderId,
+  generation,
+  state,
+  actorKey: 'staff:staff-1',
+  deviceRef: 'device-cloud',
+  orderStatus: 'accepted',
+  draftStatus: 'prepared',
+  draftId,
+  conversionStatus: 'reserved',
+  attemptId,
+  reservedSaleId: draftId,
+  conversionKey: `ecommerce:${orderId}`,
+  preparationEligible: eligible,
+  successorEligible
+});
+
+const localCloudIdentity = (patch = {}) => ({
+  ...localDraft({ token: 'token-cloud', status: 'prepared' }),
+  ecommerceCloudAuthorityGeneration: 'generation-cloud',
+  ecommerceCloudAuthorityState: 'cloud_preparing',
+  ecommerceCloudAuthorityDeviceRef: 'device-cloud',
+  ecommerceCloudLocalDeviceRef: 'device-cloud',
+  ecommerceConversionAttemptId: 'attempt-cloud',
+  ecommerceConversionActorIdentity: 'staff:staff-1',
+  ecommerceCloudTenantOpaqueId: 'tenant-cloud',
+  ecommerceCloudTenantDatabaseName: 'cloud-db',
+  ecommerceConversionStatus: 'cloud_preparing',
+  ...patch
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.verifyCash.mockResolvedValue({ status: 'open', success: true, context: { fixture: 'open-cash' } });
@@ -176,13 +221,19 @@ beforeEach(() => {
     order: { fulfillment: { internalStatus: 'preparing', status: 'preparing', version: 2 } }
   });
   mocks.release.mockResolvedValue({ success: true, changed: true });
-  mocks.cloudHandle = { actorKey: 'staff:staff-1', deviceRef: 'local-device', assertCurrent: vi.fn() };
+  mocks.cloudHandle = { actorKey: 'staff:staff-1', deviceRef: 'device-cloud',
+    tenant: { opaqueId: 'tenant-cloud', databaseName: 'cloud-db' }, assertCurrent: vi.fn() };
   mocks.prepareCloud.mockResolvedValue({ success: true, generation: 'generation-cloud',
     attemptId: 'attempt-cloud', claimToken: 'token-cloud', actorKey: 'staff:staff-1', deviceRef: 'device-cloud' });
   mocks.persistCloud.mockImplementation(async draft => {
     mocks.activeState.activeOrders.set(draft.id, draft);
     return { success: true, created: true, order: draft };
   });
+  mocks.getCloudAuthority.mockResolvedValue({ success: true, contractVersion: 2,
+    orderId, generation: 'generation-cloud', state: 'cloud_preparing',
+    actorKey: 'staff:staff-1', deviceRef: 'device-cloud', orderStatus: 'accepted',
+    draftStatus: 'prepared', draftId, conversionStatus: 'reserved', attemptId: 'attempt-cloud',
+    reservedSaleId: draftId, conversionKey: `ecommerce:${orderId}`, preparationEligible: true });
 });
 
 describe('ecommercePosDraftService', () => {
@@ -307,21 +358,101 @@ describe('ecommercePosDraftService', () => {
     expect(mocks.activeState.activeOrders.size).toBe(0);
   });
 
-  it('keeps the active-order limit message before the Caja preflight', async () => {
+  it('shows the closed Caja prompt before reporting a full order limit without creating effects', async () => {
     mocks.appState.enableMultipleOrders = false;
     mocks.activeState.activeOrders.set('cashier-cart', {
       id: 'cashier-cart', checkoutDraft: true, status: 'open', items: [{ id: 'local-item' }], total: 25
+    });
+    mocks.verifyCash.mockResolvedValueOnce({
+      status: 'closed',
+      success: false,
+      code: 'ECOMMERCE_POS_CASH_REQUIRED',
+      message: 'Abre Caja para pasar pedidos en línea al Punto de Venta.',
+      context: { fixture: 'closed-cash' }
     });
 
     const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
 
     expect(result).toMatchObject({
       success: false,
+      code: 'ECOMMERCE_POS_CASH_REQUIRED',
+      message: 'Abre Caja para pasar pedidos en línea al Punto de Venta.'
+    });
+    expect(mocks.verifyCash).toHaveBeenCalledTimes(1);
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.prepareCloud).not.toHaveBeenCalled();
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Free Local', false],
+    ['Pro Cloud', true]
+  ])('%s revalidates Caja before the active-order limit after opening', async (_plan, cloudRequired) => {
+    mocks.appState.enableMultipleOrders = false;
+    mocks.activeState.activeOrders.set('cashier-cart', {
+      id: 'cashier-cart', checkoutDraft: true, status: 'open', items: [{ id: 'local-item' }], total: 25
+    });
+    const remoteOrder = { ...baseOrder(), ...(cloudRequired ? { cloudPreparationRequired: true } : {}) };
+    mocks.getOrder.mockResolvedValue({ success: true, order: remoteOrder });
+    mocks.verifyCash
+      .mockResolvedValueOnce({ status: 'closed', code: 'ECOMMERCE_POS_CASH_REQUIRED', context: { fixture: 'closed' } })
+      .mockResolvedValueOnce({ status: 'open', context: { fixture: 'opened-here' } });
+
+    const closed = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+    expect(closed).toMatchObject({ success: false, code: 'ECOMMERCE_POS_CASH_REQUIRED' });
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.prepareCloud).not.toHaveBeenCalled();
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+
+    const opened = await prepareEcommerceOrderPosDraft({ order: baseOrder(), expectedCashContext: { fixture: 'closed' } });
+    expect(opened).toMatchObject({
+      success: false,
+      code: 'ECOMMERCE_POS_DRAFT_PREPARE_FAILED',
       message: 'Termina la orden activa antes de preparar un pedido ecommerce.'
     });
-    expect(mocks.verifyCash).not.toHaveBeenCalled();
+    expect(mocks.verifyCash).toHaveBeenCalledTimes(2);
     expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.prepareCloud).not.toHaveBeenCalled();
     expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Free Local', false],
+    ['Pro Cloud', true]
+  ])('%s does not dispatch preparation when the folio changes during the Caja read', async (_plan, cloudRequired) => {
+    let resolveCash;
+    let requestCurrent = true;
+    mocks.getOrder.mockResolvedValue({ success: true, order: {
+      ...baseOrder(), ...(cloudRequired ? { cloudPreparationRequired: true } : {})
+    } });
+    mocks.verifyCash.mockReturnValueOnce(new Promise((resolve) => { resolveCash = resolve; }));
+
+    const pending = prepareEcommerceOrderPosDraft({
+      order: baseOrder(),
+      isRequestCurrent: () => requestCurrent
+    });
+    await vi.waitFor(() => expect(mocks.verifyCash).toHaveBeenCalledTimes(1));
+    requestCurrent = false;
+    resolveCash({ status: 'open', context: { fixture: 'opened-here' } });
+
+    const result = await pending;
+    expect(result).toMatchObject({ success: false, stale: true, code: 'ECOMMERCE_ORDERS_STALE_RESPONSE' });
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.prepareCloud).not.toHaveBeenCalled();
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+    expect(mocks.activeState.activeOrders.has(draftId)).toBe(false);
   });
 
   it('queries each unique source product ID once and never searches by name or price', async () => {
@@ -379,15 +510,12 @@ describe('ecommercePosDraftService', () => {
     const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
 
     expect(result).toMatchObject({ success: false, stale: true, code: 'ECOMMERCE_ORDERS_STALE_RESPONSE' });
-    expect(mocks.release).toHaveBeenCalledWith(expect.objectContaining({
-      orderId,
-      claimToken: 'opaque-claim',
-      reason: 'stale_context'
-    }));
+    expect(result.preserveEcommerceReservation).toBe(true);
+    expect(mocks.release).not.toHaveBeenCalled();
     expect(mocks.upsert).not.toHaveBeenCalled();
   });
 
-  it('releases the claim when the actor changes during a canonical product read', async () => {
+  it('preserves the dispatched claim when the actor changes during a canonical product read', async () => {
     let resolveProduct;
     mocks.queryProductById.mockReturnValue(new Promise((resolve) => { resolveProduct = resolve; }));
     const pending = prepareEcommerceOrderPosDraft({ order: baseOrder() });
@@ -402,11 +530,8 @@ describe('ecommercePosDraftService', () => {
     const result = await pending;
 
     expect(result).toMatchObject({ success: false, stale: true, code: 'ECOMMERCE_ORDERS_STALE_RESPONSE' });
-    expect(mocks.release).toHaveBeenCalledWith(expect.objectContaining({
-      orderId,
-      claimToken: 'opaque-claim',
-      reason: 'stale_context'
-    }));
+    expect(result).toMatchObject({ preserveEcommerceReservation: true, claimRecoveryRequired: true });
+    expect(mocks.release).not.toHaveBeenCalled();
     expect(mocks.upsert).not.toHaveBeenCalled();
   });
 
@@ -633,6 +758,7 @@ describe('protected Cloud preparation consumer', () => {
       success: false, code: 'ECOMMERCE_CHECKOUT_STATE_PERSIST_FAILED', preserveEcommerceReservation: true
     });
     expect(await prepareEcommerceOrderPosDraft({ order: baseOrder() })).toMatchObject({ success: true });
+    expect(mocks.prepareCloud).toHaveBeenCalledTimes(1);
     expect(mocks.persistCloud.mock.calls[0][0].ecommerceCloudAuthorityGeneration)
       .toBe(mocks.persistCloud.mock.calls[1][0].ecommerceCloudAuthorityGeneration);
     expect(mocks.release).not.toHaveBeenCalled();
@@ -661,5 +787,112 @@ describe('protected Cloud preparation consumer', () => {
     });
     expect(mocks.claim).not.toHaveBeenCalled();
     expect(mocks.removeLocal).not.toHaveBeenCalled();
+  });
+
+  it('recovers the same protected generation with closed Caja only after a read proves exact identity', async () => {
+    const local = localCloudIdentity();
+    mocks.activeState.activeOrders.set(draftId, local);
+    mocks.getOrder.mockResolvedValue({ success: true, order: cloudOrderSnapshot() });
+    mocks.getCloudAuthority.mockResolvedValue(cloudRead({ state: 'cloud_preparing', eligible: true }));
+    mocks.verifyCash.mockResolvedValue({ status: 'closed', code: 'ECOMMERCE_POS_CASH_REQUIRED' });
+
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+
+    expect(result).toMatchObject({ success: true, draftId, cloudPreparationPending: true });
+    expect(mocks.getCloudAuthority).toHaveBeenCalledWith(expect.objectContaining({
+      orderId,
+      generation: local.ecommerceCloudAuthorityGeneration,
+      claimToken: local.ecommerceClaimToken
+    }));
+    expect(mocks.verifyCash).not.toHaveBeenCalled();
+    expect(mocks.prepareCloud).not.toHaveBeenCalled();
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(mocks.switchOrder).toHaveBeenCalledWith(draftId);
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
+
+  it('requires Caja before attempting a Cloud successor and creates it once after a successful opening', async () => {
+    const terminalResolution = {
+      kind: 'cloud_closed_before_binding',
+      generation: 'generation-cloud',
+      attemptId: 'attempt-cloud',
+      closedAt: '2026-12-01T12:00:00.000Z'
+    };
+    const local = localCloudIdentity({
+      ecommerceCloudAuthorityState: terminalResolution.kind,
+      ecommerceCloudTerminalResolution: terminalResolution,
+      ecommerceConversionStatus: 'idle'
+    });
+    mocks.activeState.activeOrders.set(draftId, local);
+    mocks.getOrder.mockResolvedValue({ success: true, order: cloudOrderSnapshot() });
+    mocks.getCloudAuthority.mockResolvedValue(cloudRead({
+      state: 'cloud_closed_before_binding', eligible: false, successorEligible: true
+    }));
+    mocks.verifyCash.mockResolvedValueOnce({
+      status: 'closed', code: 'ECOMMERCE_POS_CASH_REQUIRED', context: { fixture: 'closed-cash' }
+    });
+
+    const closed = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+    expect(closed).toMatchObject({ success: false, code: 'ECOMMERCE_POS_CASH_REQUIRED' });
+    expect(mocks.getCloudAuthority).toHaveBeenCalledTimes(1);
+    expect(mocks.prepareCloud).not.toHaveBeenCalled();
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+
+    mocks.verifyCash.mockResolvedValueOnce({ status: 'open', context: { fixture: 'opened-here' } });
+    mocks.prepareCloud.mockResolvedValueOnce({
+      success: true,
+      generation: 'successor-generation',
+      attemptId: 'successor-attempt',
+      claimToken: 'successor-token',
+      actorKey: 'staff:staff-1',
+      deviceRef: 'device-cloud',
+      predecessorGeneration: 'generation-cloud',
+      predecessorAttemptId: 'attempt-cloud',
+      predecessorTerminalResolution: terminalResolution
+    });
+    const successor = await prepareEcommerceOrderPosDraft({
+      order: baseOrder(), expectedCashContext: { fixture: 'closed-cash' }
+    });
+
+    expect(successor).toMatchObject({ success: true, draftId, cloudPreparationPending: true });
+    expect(mocks.prepareCloud).toHaveBeenCalledTimes(1);
+    expect(mocks.persistCloud).toHaveBeenCalledTimes(1);
+    expect(mocks.persistCloud.mock.calls[0][2]).toMatchObject({ generation: 'generation-cloud' });
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing successor eligibility proof', { state: 'cloud_closed_before_binding', eligible: false }, { status: 'reserved', phase: 'fulfillment' }],
+    ['unknown state', { state: 'cloud_unknown', eligible: false }, { status: 'reserved', phase: 'fulfillment' }],
+    ['foreign reservation phase', { state: 'cloud_closed_before_binding', eligible: false }, { status: 'reserved', phase: 'checkout' }],
+    ['indeterminate reservation', { state: 'cloud_closed_before_binding', eligible: false }, { status: 'unknown', phase: null }]
+  ])('blocks a Cloud successor when the read is indeterminate or the reservation is %s', async (_case, read, reservation) => {
+    const terminalResolution = {
+      kind: 'cloud_closed_before_binding', generation: 'generation-cloud',
+      attemptId: 'attempt-cloud', closedAt: '2026-12-01T12:00:00.000Z'
+    };
+    mocks.activeState.activeOrders.set(draftId, localCloudIdentity({
+      ecommerceCloudAuthorityState: terminalResolution.kind,
+      ecommerceCloudTerminalResolution: terminalResolution,
+      ecommerceConversionStatus: 'idle'
+    }));
+    mocks.getOrder.mockResolvedValue({ success: true, order: cloudOrderSnapshot({ reservation }) });
+    mocks.getCloudAuthority.mockResolvedValue(cloudRead(read));
+
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('ECOMMERCE_POS_DRAFT_REMOTE_CONFLICT');
+    expect(mocks.verifyCash).not.toHaveBeenCalled();
+    expect(mocks.prepareCloud).not.toHaveBeenCalled();
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(mocks.claim).not.toHaveBeenCalled();
   });
 });
