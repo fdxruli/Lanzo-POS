@@ -179,6 +179,11 @@
   font-weight: 400;
 }
 
+.pharmacy-wallet-settings__field-error {
+  color: var(--color-danger, #b42318);
+  font-weight: 500;
+}
+
 .pharmacy-wallet-settings__tiers {
   margin: 16px 0;
   padding: 12px;

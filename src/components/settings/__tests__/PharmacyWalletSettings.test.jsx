@@ -71,6 +71,96 @@ describe('PharmacyWalletSettings', () => {
     expect(await screen.findByText(/versión 3\. El estado del programa sigue siendo draft/)).toBeInTheDocument();
   });
 
+  it.each([
+    ['150', 'rangeOverflow'],
+    ['-1', 'rangeUnderflow']
+  ])('shows accessible feedback and blocks saving a reference rate of %s', async (value, constraint) => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+    const rate = await screen.findByRole('spinbutton', { name: 'Tasa de referencia (%)' });
+    await user.clear(rate);
+    await user.type(rate, value);
+
+    expect(rate.validity[constraint]).toBe(true);
+    expect(rate).toHaveAttribute('aria-invalid', 'true');
+    expect(rate).toHaveAttribute('aria-describedby', 'pharmacy-wallet-reference-reward-rate-percent-error');
+    expect(screen.getByRole('alert')).toHaveTextContent('Tasa de referencia: usa un porcentaje de 0 a 100');
+    const save = screen.getByRole('button', { name: 'Guardar política' });
+    expect(save).toBeDisabled();
+    await user.click(save);
+
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+    expect(screen.getByText('Borrador')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['Vigencia de saldo (días)', '3651', 'La vigencia debe ser un número entero entre 1 y 3650 días.'],
+    ['Presupuesto mensual ($)', '1000000000000', 'Presupuesto mensual: usa un importe de 0 a 999,999,999,999'],
+    ['Saldo mínimo disponible para usar ($)', '1000000000000', 'Saldo mínimo: usa un importe de 0 a 999,999,999,999'],
+    ['Recompensa máxima por venta ($)', '1000000000000', 'Recompensa máxima por venta: usa un importe de 0 a 999,999,999,999']
+  ])('validates server limits for %s before save', async (label, value, expectedError) => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+    const field = await screen.findByRole('spinbutton', { name: new RegExp(label.replace(/[()$]/g, '\\$&')) });
+    await user.clear(field);
+    await user.type(field, value);
+
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent(expectedError);
+    expect(screen.getByRole('button', { name: 'Guardar política' })).toBeDisabled();
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+  });
+
+  it('accepts server-supported percentage precision and retains valid input beside another field error', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+    const rate = await screen.findByRole('spinbutton', { name: 'Tasa de referencia (%)' });
+    await user.clear(rate);
+    await user.type(rate, '1.2345');
+    expect(rate).toHaveValue(1.2345);
+    expect(rate).not.toHaveAttribute('aria-invalid', 'true');
+
+    const budget = screen.getByRole('spinbutton', { name: /Presupuesto mensual/ });
+    await user.clear(budget);
+    await user.type(budget, '1000000000000');
+
+    expect(rate).toHaveValue(1.2345);
+    expect(budget).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: 'Guardar política' })).toBeDisabled();
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+  });
+
+  it('blocks saving margin thresholds that are not strictly increasing', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+    const thresholds = await screen.findAllByRole('spinbutton', { name: 'Margen mínimo (%)' });
+    await user.clear(thresholds[1]);
+    await user.type(thresholds[1], '15');
+
+    expect(thresholds[1]).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('El margen mínimo debe ser mayor que el del tramo anterior.');
+    expect(screen.getByRole('button', { name: 'Guardar política' })).toBeDisabled();
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+  });
+
   it('explains that an initial draft needs a saved policy before activation', async () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({

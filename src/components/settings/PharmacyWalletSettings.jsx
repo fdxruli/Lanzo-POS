@@ -38,6 +38,55 @@ const toForm = (policy = {}) => ({
 const parseList = (value) => String(value || '').split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
 const displayList = (value) => (Array.isArray(value) ? value.join('\n') : '');
 const numberValue = (value) => Number(value);
+const MONEY_PATTERN = /^[0-9]{1,12}(?:\.[0-9]{1,2})?$/;
+const PERCENT_PATTERN = /^[0-9]{1,3}(?:\.[0-9]{1,4})?$/;
+const MAX_MONEY = 999999999999;
+const validatePolicy = (policy = {}) => {
+  const errors = {};
+  const validatePercent = (key, value, label) => {
+    const text = String(value ?? '').trim();
+    if (!PERCENT_PATTERN.test(text) || numberValue(text) > 100) {
+      errors[key] = `${label}: usa un porcentaje de 0 a 100 con hasta 4 decimales.`;
+      return false;
+    }
+    return true;
+  };
+  const validateMoney = (key, value, label) => {
+    const text = String(value ?? '').trim();
+    if (!MONEY_PATTERN.test(text) || numberValue(text) > MAX_MONEY) {
+      errors[key] = `${label}: usa un importe de 0 a 999,999,999,999 con hasta 2 decimales.`;
+    }
+  };
+
+  validatePercent('reference_reward_rate_percent', policy.reference_reward_rate_percent, 'Tasa de referencia');
+  const expiryText = String(policy.expiry_days ?? '').trim();
+  if (!/^[1-9][0-9]{0,3}$/.test(expiryText) || numberValue(expiryText) > 3650) {
+    errors.expiry_days = 'La vigencia debe ser un número entero entre 1 y 3650 días.';
+  }
+  validateMoney('minimum_available_balance', policy.minimum_available_balance, 'Saldo mínimo');
+  validatePercent('maximum_redemption_percent', policy.maximum_redemption_percent, 'Canje máximo por venta');
+  validateMoney('monthly_budget', policy.monthly_budget, 'Presupuesto mensual');
+  validateMoney('maximum_reward_per_sale', policy.maximum_reward_per_sale, 'Recompensa máxima por venta');
+
+  if (!Array.isArray(policy.margin_tiers) || policy.margin_tiers.length !== 3) {
+    errors.margin_tiers = 'Se requieren exactamente tres tramos de margen.';
+  } else {
+    let previousMargin = null;
+    policy.margin_tiers.forEach((tier, index) => {
+      const minimumKey = `margin_tiers.${index}.minimum_margin_percent`;
+      const rewardKey = `margin_tiers.${index}.reward_rate_percent`;
+      const minimumValid = validatePercent(minimumKey, tier?.minimum_margin_percent, `Margen mínimo del tramo ${index + 1}`);
+      validatePercent(rewardKey, tier?.reward_rate_percent, `Acumulación del tramo ${index + 1}`);
+      const margin = numberValue(tier?.minimum_margin_percent);
+      if (minimumValid && previousMargin !== null && margin <= previousMargin) {
+        errors[minimumKey] = 'El margen mínimo debe ser mayor que el del tramo anterior.';
+      }
+      if (minimumValid) previousMargin = margin;
+    });
+  }
+
+  return errors;
+};
 const activationConfirmation = 'ACTIVAR MONEDERO';
 const closureConfirmation = 'CERRAR MONEDERO';
 const activationBlockersFor = (policy = {}, version = 0, metrics = {}, fin01Compatibility = null) => {
@@ -126,6 +175,8 @@ const createInitialState = (contextKey) => ({
 export default function PharmacyWalletSettings({ licenseKey, contextKey = licenseKey, captureSettingsAction }) {
   const requestContextKey = contextKey || licenseKey || 'unknown';
   const [state, setState] = useState(() => createInitialState(requestContextKey));
+  const validationErrors = validatePolicy(state.policy);
+  const hasValidationErrors = Object.keys(validationErrors).length > 0;
   const [retryCount, setRetryCount] = useState(0);
   const [pendingTransition, setPendingTransition] = useState(null);
   const [confirmationText, setConfirmationText] = useState('');
@@ -230,6 +281,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   const save = async (event) => {
     event.preventDefault();
     if (state.saving || state.transitioning || state.loading || state.unavailable || state.loadError || state.status === 'closed') return;
+    if (Object.keys(validatePolicy(state.policy)).length > 0) return;
     let handle;
     try {
       handle = captureSettingsAction('settings_controls');
@@ -445,6 +497,52 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   const confirmationDescription = pendingTransition === 'close'
     ? 'El cierre es definitivo. No elimina movimientos ni saldos históricos, y se rechazará si quedan saldos de clientes o recuperaciones pendientes.'
     : 'El cambio solo se aplicará tras validar otra vez la licencia, la política guardada, el presupuesto y el actor administrativo.';
+  const renderNumberField = (key, label, { min, max, step, hint } = {}) => {
+    const inputId = `pharmacy-wallet-${key.replaceAll('_', '-')}`;
+    const error = validationErrors[key];
+    return (
+      <label key={key} htmlFor={inputId}>
+        {label}
+        <input
+          id={inputId}
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          required
+          aria-invalid={error ? 'true' : undefined}
+          aria-describedby={error ? `${inputId}-error` : undefined}
+          value={state.policy[key] ?? ''}
+          onChange={(event) => update(key, event.target.value)}
+        />
+        {hint && <small>{hint}</small>}
+        {error && <span id={`${inputId}-error`} className="pharmacy-wallet-settings__field-error" role="alert">{error}</span>}
+      </label>
+    );
+  };
+  const renderTierField = (index, key, label) => {
+    const fieldKey = `margin_tiers.${index}.${key}`;
+    const inputId = `pharmacy-wallet-margin-${index}-${key.replaceAll('_', '-')}`;
+    const error = validationErrors[fieldKey];
+    return (
+      <label key={fieldKey} htmlFor={inputId}>
+        {label}
+        <input
+          id={inputId}
+          type="number"
+          min="0"
+          max="100"
+          step="0.0001"
+          required
+          aria-invalid={error ? 'true' : undefined}
+          aria-describedby={error ? `${inputId}-error` : undefined}
+          value={state.policy.margin_tiers[index]?.[key] ?? ''}
+          onChange={(event) => updateTier(index, key, event.target.value)}
+        />
+        {error && <span id={`${inputId}-error`} className="pharmacy-wallet-settings__field-error" role="alert">{error}</span>}
+      </label>
+    );
+  };
 
   if (state.contextKey !== requestContextKey) {
     return <section className="ui-card pharmacy-wallet-settings" aria-busy="true"><h3>Monedero de farmacia</h3><p role="status">Verificando el contexto de la licencia…</p></section>;
@@ -580,19 +678,20 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       </div>}
       <form onSubmit={save}>
         <div className="pharmacy-wallet-settings__fields">
-          <label>Tasa de referencia (%)<input type="number" min="0" max="100" step="0.01" value={state.policy.reference_reward_rate_percent} onChange={(event) => update('reference_reward_rate_percent', event.target.value)} /></label>
-          <label>Vigencia de saldo (días)<input type="number" min="1" max="3650" step="1" value={state.policy.expiry_days} onChange={(event) => update('expiry_days', event.target.value)} /></label>
-          <label>Saldo mínimo disponible para usar ($)<input type="number" min="0" step="0.01" value={state.policy.minimum_available_balance} onChange={(event) => update('minimum_available_balance', event.target.value)} /></label>
-          <label>Canje máximo por venta (%)<input type="number" min="0" max="100" step="0.01" value={state.policy.maximum_redemption_percent} onChange={(event) => update('maximum_redemption_percent', event.target.value)} /></label>
-          <label>Presupuesto mensual ($)<input type="number" min="0" step="0.01" value={state.policy.monthly_budget} onChange={(event) => update('monthly_budget', event.target.value)} /><small>Cero pausa la acumulación por presupuesto.</small></label>
-          <label>Recompensa máxima por venta ($)<input type="number" min="0" step="0.01" value={state.policy.maximum_reward_per_sale} onChange={(event) => update('maximum_reward_per_sale', event.target.value)} /></label>
+          {renderNumberField('reference_reward_rate_percent', 'Tasa de referencia (%)', { min: 0, max: 100, step: '0.0001' })}
+          {renderNumberField('expiry_days', 'Vigencia de saldo (días)', { min: 1, max: 3650, step: 1 })}
+          {renderNumberField('minimum_available_balance', 'Saldo mínimo disponible para usar ($)', { min: 0, max: MAX_MONEY, step: '0.01' })}
+          {renderNumberField('maximum_redemption_percent', 'Canje máximo por venta (%)', { min: 0, max: 100, step: '0.0001' })}
+          {renderNumberField('monthly_budget', 'Presupuesto mensual ($)', { min: 0, max: MAX_MONEY, step: '0.01', hint: 'Cero pausa la acumulación por presupuesto.' })}
+          {renderNumberField('maximum_reward_per_sale', 'Recompensa máxima por venta ($)', { min: 0, max: MAX_MONEY, step: '0.01' })}
         </div>
 
         <fieldset className="pharmacy-wallet-settings__tiers">
           <legend>Acumulación según margen bruto verificado</legend>
+          {validationErrors.margin_tiers && <p className="pharmacy-wallet-settings__field-error" role="alert">{validationErrors.margin_tiers}</p>}
           {state.policy.margin_tiers.map((tier, index) => <div className="pharmacy-wallet-settings__tier" key={index}>
-            <label>Margen mínimo (%)<input type="number" min="0" max="100" step="0.01" value={tier.minimum_margin_percent} onChange={(event) => updateTier(index, 'minimum_margin_percent', event.target.value)} /></label>
-            <label>Acumulación (%)<input type="number" min="0" max="100" step="0.01" value={tier.reward_rate_percent} onChange={(event) => updateTier(index, 'reward_rate_percent', event.target.value)} /></label>
+            {renderTierField(index, 'minimum_margin_percent', 'Margen mínimo (%)')}
+            {renderTierField(index, 'reward_rate_percent', 'Acumulación (%)')}
           </div>)}
         </fieldset>
 
@@ -609,7 +708,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
 
         {state.error && <p className="ui-inline-error" role="alert">{state.error}</p>}
         {state.saved && <p className="pharmacy-wallet-settings__saved" role="status">Política guardada en la versión {state.version}. El estado del programa sigue siendo {state.status}.</p>}
-        <div className="pharmacy-wallet-settings__actions"><button className="ui-button ui-button--primary" type="submit" disabled={state.saving || state.transitioning || state.status === 'closed'}>{state.saving ? 'Guardando…' : 'Guardar política'}</button></div>
+        <div className="pharmacy-wallet-settings__actions"><button className="ui-button ui-button--primary" type="submit" disabled={state.saving || state.transitioning || state.status === 'closed' || hasValidationErrors}>{state.saving ? 'Guardando…' : 'Guardar política'}</button></div>
       </form>
     </section>
   );
