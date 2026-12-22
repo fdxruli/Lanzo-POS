@@ -341,6 +341,15 @@ try {
 
   // Apply the candidate file itself, not a test copy or reconstructed helper.
   await psql('-f', migration);
+  // The disposable PR338 snapshot restores lab-cash-a as a closed session.
+  // The legacy positive-sale fixture below needs its established open session;
+  // seed that precondition only in this loopback-only test database. The v2
+  // Cash close/open acceptance later in this runner still uses real FIN01 RPCs.
+  await sql("update public.pos_cash_sessions set status='open',closed_at=null,expected_cash_total=0 " +
+    "where id='lab-cash-a' and license_id="+q(tenant)+" and cash_station_id='lab-station-a' " +
+    "and actor_key="+q(actor)+" and device_id='00000000-0000-0000-0000-00000000000a'");
+  assert.equal(await sql("select status from public.pos_cash_sessions where id='lab-cash-a' and license_id="+
+    q(tenant)+" and cash_station_id='lab-station-a'"),'open','Disposable legacy-sale session must be open before its isolated fixture');
   // The unprotected legacy real reservation/checkout/finalization test must
   // remain valid under the candidate. It rolls back its pilot and effects.
   const legacy = await psql('-f', baseline);
