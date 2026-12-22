@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -174,10 +175,76 @@ test('accepts a dry-run only for the one pinned filename and writes a minimal pr
     const safeProof = JSON.parse(fs.readFileSync(proofPath, 'utf8'));
     assert.equal(safeProof.mode, 'DRY_RUN');
     assert.equal(safeProof.expectedVersions, SPEC.expectedVersions);
+    assert.equal(safeProof.dryRunSha256, hash(fs.readFileSync(dryRunPath)));
     assert.equal(Object.hasOwn(safeProof, 'remoteVersions'), false);
     assert.equal(verifyProof({ proofPath, snapshotPath: paths.snapshotPath, expectedGitSha: 'a'.repeat(40), expectedRunId: '725123', candidateBytes }).proofVerified, true);
-    assert.throws(() => verifyProof({ proofPath, snapshotPath: paths.snapshotPath, expectedGitSha: 'b'.repeat(40), expectedRunId: '725123', candidateBytes }), /proof mismatch/);
+    const proofMismatches = [
+      ['schema', 2], ['package', 'another_package'], ['mode', 'APPLY'], ['state', 'already_applied_verified'],
+      ['expectedGitSha', 'b'.repeat(40)], ['runId', '725124'], ['expectedVersions', '20261222035018'],
+      ['candidateFile', '20261222035018_other.sql'], ['candidateSha256', 'c'.repeat(64)],
+      ['baselineFingerprint', 'd'.repeat(64)], ['dryRunSha256', 'not-a-sha256'], ['dryRunSha256', undefined]
+    ];
+    for (const [key, value] of proofMismatches) {
+      fs.writeFileSync(proofPath, JSON.stringify({ ...safeProof, [key]: value }));
+      assert.throws(() => verifyProof({ proofPath, snapshotPath: paths.snapshotPath, expectedGitSha: 'a'.repeat(40), expectedRunId: '725123', candidateBytes }), /proof mismatch|valid output fingerprint/, `rejects mismatched ${key}`);
+    }
   } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+});
+
+function extractWorkflowRunGuard() {
+  const workflow = fs.readFileSync(new URL('../../.github/workflows/supabase-production-migrations.yml', import.meta.url), 'utf8');
+  const match = workflow.match(/jq -e --arg sha "\$\{EXPECTED_GIT_SHA\}" --arg repo "\$\{GITHUB_REPOSITORY\}" --arg run_id "\$\{DRY_RUN_RUN_ID\}" \\\s*'([^']+)'/u);
+  assert.ok(match, 'the test must execute the jq predicate used by the APPLY workflow');
+  return match[1];
+}
+
+function workflowRunPasses(run, expectedSha = 'ccc2606282adcfe37dcc7f12e17daae496fcff9f', expectedRunId = '51107777125', expectedRepo = 'fdxruli/Lanzo-POS') {
+  const result = spawnSync('jq', [
+    '-e', '--arg', 'sha', expectedSha, '--arg', 'repo', expectedRepo, '--arg', 'run_id', expectedRunId,
+    extractWorkflowRunGuard()
+  ], { input: JSON.stringify(run), encoding: 'utf8' });
+  if (result.error) throw result.error;
+  return result.status === 0;
+}
+
+test('accepts the observed GitHub Actions DRY_RUN metadata and rejects mismatched run identity', () => {
+  const observedGitHubRun = {
+    id: 51107777125,
+    status: 'completed',
+    conclusion: 'success',
+    event: 'workflow_dispatch',
+    head_branch: 'main',
+    head_sha: 'ccc2606282adcfe37dcc7f12e17daae496fcff9f',
+    path: '.github/workflows/supabase-production-migrations.yml',
+    repository: { full_name: 'fdxruli/Lanzo-POS' }
+  };
+  assert.equal(observedGitHubRun.path.startsWith('.github/workflows/supabase-production-migrations.yml@refs/heads/main'), false, 'reproduces the old false rejection from the real API path shape');
+  assert.equal(workflowRunPasses(observedGitHubRun), true);
+
+  const incomplete = { ...observedGitHubRun, repository: {} };
+  const invalidRuns = [
+    { ...observedGitHubRun, path: '.github/workflows/supabase-production-migrations.yml-similar' },
+    { ...observedGitHubRun, path: '.github/workflows/supabase-production-migrations.yml@refs/heads/main' },
+    { ...observedGitHubRun, path: '.github/workflows/another.yml' },
+    { ...observedGitHubRun, head_branch: 'release' },
+    { ...observedGitHubRun, head_sha: 'e'.repeat(40) },
+    { ...observedGitHubRun, repository: { full_name: 'other/Lanzo-POS' } },
+    { ...observedGitHubRun, id: 51109814495 },
+    { ...observedGitHubRun, status: 'in_progress' },
+    { ...observedGitHubRun, conclusion: 'failure' },
+    { ...observedGitHubRun, event: 'pull_request' },
+    { ...observedGitHubRun, repository: incomplete.repository, path: undefined },
+    { ...observedGitHubRun, repository: incomplete.repository },
+    { ...observedGitHubRun, id: undefined },
+    { ...observedGitHubRun, status: undefined },
+    { ...observedGitHubRun, conclusion: undefined },
+    { ...observedGitHubRun, event: undefined },
+    { ...observedGitHubRun, head_branch: undefined },
+    { ...observedGitHubRun, head_sha: undefined }
+  ];
+  for (const run of invalidRuns) assert.equal(workflowRunPasses(run), false, `rejects invalid metadata: ${JSON.stringify(run)}`);
+  assert.equal(workflowRunPasses(observedGitHubRun, 'f'.repeat(40)), false, 'rejects a different expected main SHA');
+  assert.equal(workflowRunPasses(observedGitHubRun, 'ccc2606282adcfe37dcc7f12e17daae496fcff9f', '51109814495'), false, 'rejects another run ID');
 });
 
 test('post-apply verification requires exactly the pinned new ledger row and preserves the pre-apply enrollment and v1 fingerprints', () => {
