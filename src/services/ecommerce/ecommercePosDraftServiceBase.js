@@ -55,13 +55,14 @@ const isCloudOrderSnapshotForSuccessor = (order, read, draftId) => (
   && read?.conversionKey === `ecommerce:${order.id}`
 );
 
-const matchesCloudSuccessorPredecessor = (order, predecessor, handle) => Boolean(
+const matchesCloudSuccessorPredecessor = (order, predecessor, handle, authorityDeviceRef) => Boolean(
   order?.origin === 'ecommerce' && predecessor?.generation
   && order.ecommerceCloudAuthorityGeneration === predecessor.generation
   && order.ecommerceConversionAttemptId === predecessor.attemptId
   && order.ecommerceOrderId && order.id === `ecom-${order.ecommerceOrderId}`
   && order.ecommerceConversionActorIdentity === handle?.actorKey
   && order.ecommerceCloudLocalDeviceRef === handle?.deviceRef
+  && order.ecommerceCloudAuthorityDeviceRef === authorityDeviceRef
   && order.ecommerceCloudTenantOpaqueId === handle?.tenant?.opaqueId
   && order.ecommerceCloudTenantDatabaseName === handle?.tenant?.databaseName
   && !order.ecommercePaymentConfirmedAt && !order.ecommerceConvertedSaleId
@@ -477,7 +478,7 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
       }
       if (preparationState.decision === 'recover_same_attempt') {
         if (preparationState.actorKey !== cloudHandle.actorKey
-          || preparationState.deviceRef !== cloudHandle.deviceRef
+          || !preparationState.authorityDeviceRef
           || preparationState.orderStatus !== 'accepted'
           || preparationState.draftStatus !== 'prepared'
           || preparationState.conversionStatus !== 'reserved'
@@ -493,7 +494,7 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
           attemptId: preparationState.attemptId,
           claimToken: preparationState.claimToken,
           actorKey: preparationState.actorKey,
-          deviceRef: preparationState.deviceRef,
+          authorityDeviceRef: preparationState.authorityDeviceRef,
           predecessorGeneration: preparationState.predecessorGeneration,
           predecessorAttemptId: preparationState.predecessorAttemptId,
           predecessorFinancialKey: preparationState.predecessorFinancialKey,
@@ -515,7 +516,7 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
           && existing.ecommerceConversionAttemptId === preparationState.attemptId
           && existing.ecommerceClaimToken === preparationState.claimToken
           && existing.ecommerceConversionActorIdentity === cloudHandle.actorKey
-          && existing.ecommerceCloudAuthorityDeviceRef === cloudHandle.deviceRef
+          && existing.ecommerceCloudAuthorityDeviceRef === preparationState.authorityDeviceRef
           && existing.ecommerceCloudLocalDeviceRef === cloudHandle.deviceRef
           && existing.ecommerceCloudTenantOpaqueId === cloudHandle.tenant?.opaqueId
           && existing.ecommerceCloudTenantDatabaseName === cloudHandle.tenant?.databaseName) {
@@ -523,7 +524,7 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
           return { success: true, created: false, draftId, order: existing, cloudPreparationPending: true };
         }
         if (existing?.ecommerceCloudAuthorityGeneration && predecessor
-          && matchesCloudSuccessorPredecessor(existing, predecessor, cloudHandle)) {
+          && matchesCloudSuccessorPredecessor(existing, predecessor, cloudHandle, preparationState.authorityDeviceRef)) {
           cloudIdentityToRecover = existing;
           successor = true;
         } else if (existing?.ecommerceCloudAuthorityGeneration || existing?.origin === 'ecommerce') {
@@ -547,6 +548,7 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
             || existing.ecommerceConversionAttemptId !== preparationState.attemptId
             || existing.ecommerceConversionActorIdentity !== cloudHandle.actorKey
             || existing.ecommerceCloudLocalDeviceRef !== cloudHandle.deviceRef
+            || existing.ecommerceCloudAuthorityDeviceRef !== preparationState.authorityDeviceRef
             || existing.ecommerceCloudTenantOpaqueId !== cloudHandle.tenant?.opaqueId
             || existing.ecommerceCloudTenantDatabaseName !== cloudHandle.tenant?.databaseName) {
             return conflictResult('La generación local cambió antes de preparar el sucesor Cloud.');
@@ -621,7 +623,9 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
     }
     if (!isPreparationCurrent()) return { ...staleResult(), preserveEcommerceReservation: true, cloudPreparationPending: true };
     if (cloudAuthority.success !== true) return cloudAuthority;
-    if (cloudAuthority.actorKey !== cloudHandle.actorKey || !cloudHandle.deviceRef) return conflictResult('El actor Cloud no coincide con el contexto local.');
+    if (cloudAuthority.actorKey !== cloudHandle.actorKey || !cloudHandle.deviceRef || !cloudAuthority.authorityDeviceRef) {
+      return conflictResult('No pudimos confirmar que este dispositivo corresponde a la identidad Cloud. No se continuará; solicita una revisión administrativa para recuperar el mismo intento.');
+    }
     predecessor = cloudAuthority.predecessorGeneration ? {
       generation: cloudAuthority.predecessorGeneration,
       attemptId: cloudAuthority.predecessorAttemptId,
@@ -631,7 +635,7 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
       terminalResolution: cloudAuthority.predecessorTerminalResolution
     } : null;
     successor = Boolean(existing && predecessor
-      && matchesCloudSuccessorPredecessor(existing, predecessor, cloudHandle));
+      && matchesCloudSuccessorPredecessor(existing, predecessor, cloudHandle, cloudAuthority.authorityDeviceRef));
     if (cloudRecoveryMode === 'successor' && (!predecessor
       || predecessor.generation !== cloudExpectedGeneration
       || (existing && (!cloudIdentityToRecover || !successor)))) {
@@ -849,7 +853,7 @@ async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = n
         ...mapped.draft,
         ecommerceCloudAuthorityGeneration: cloudAuthority.generation,
         ecommerceCloudAuthorityState: 'cloud_preparing',
-        ecommerceCloudAuthorityDeviceRef: cloudAuthority.deviceRef,
+        ecommerceCloudAuthorityDeviceRef: cloudAuthority.authorityDeviceRef,
         ecommerceConversionAttemptId: cloudAuthority.attemptId,
         ecommerceConversionActorIdentity: cloudAuthority.actorKey,
         ecommerceRemoteConversionStatus: 'reserved',

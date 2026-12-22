@@ -626,7 +626,7 @@ export async function prepareEcommerceCloudAuthority({
       return normalizeFailure({ code: 'INVALID_RPC_RESPONSE' });
     }
     return { success: true, generation: payload.generation, attemptId: payload.attemptId,
-      claimToken: payload.claimToken, actorKey: payload.actorKey, deviceRef: payload.deviceRef,
+      claimToken: payload.claimToken, actorKey: payload.actorKey, authorityDeviceRef: payload.deviceRef,
       predecessorGeneration, predecessorAttemptId: payload.predecessorAttemptId || null,
       predecessorFinancialKey: payload.predecessorFinancialKey || null,
       predecessorRequestHash: payload.predecessorRequestHash || null,
@@ -684,7 +684,9 @@ export async function getEcommerceCloudPreparationState({
       attemptId: payload.attemptId || null,
       claimToken: payload.decision === 'recover_same_attempt' ? payload.claimToken : null,
       actorKey: payload.actorKey || null,
-      deviceRef: payload.deviceRef || null,
+      // `deviceRef` is the UUID resolved by Supabase, not the local browser
+      // fingerprint held by ActorRuntime. Keep the authority domain explicit.
+      authorityDeviceRef: payload.deviceRef || null,
       draftId: payload.draftId || null,
       orderStatus: payload.orderStatus || null,
       draftStatus: payload.draftStatus || null,

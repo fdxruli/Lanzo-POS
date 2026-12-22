@@ -191,6 +191,10 @@ const rpcSql = (name, args) => {
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_transition)},${Number(args.p_expected_version)},${sqlQuote(args.p_idempotency_key)},${sqlQuote(args.p_public_message)})::text`;
     case 'ecommerce_prepare_pos_cloud_authority_v1':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
+    case 'ecommerce_get_pos_cloud_preparation_v2':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)})::text`;
+    case 'ecommerce_prepare_pos_cloud_authority_v2':
+      return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${sqlQuote(args.p_mode)},${args.p_expected_generation ? uuid(args.p_expected_generation) : 'NULL'})::text`;
     case 'ecommerce_get_pos_cloud_authority_v1':
       return `select public.${name}(${auth.join(',')},${uuid(args.p_order_id)},${uuid(args.p_generation)},${uuid(args.p_claim_token)})::text`;
     case 'ecommerce_acquire_pos_cloud_authority_v1':
@@ -305,8 +309,8 @@ const exposeFinancialIntentPreparation = {
       source = source.replace(cartClassifierImport,
         '  countCommercialOrders,\n  isEmptyUncommittedCommercialCart,\n  isCommerciallyParkedCheckout,');
       const detailRead = '  const detailResult = await getEcommerceOrder({ licenseDetails, orderId: order.id });';
-      const activeOrderRead = '  const activeOrders = useActiveOrders.getState();\n  const existing = activeOrders.activeOrders.get(draftId);';
-      const claimRead = '    const claimResult = await claimEcommerceOrderPosDraft({\n      licenseDetails,\n      orderId: remoteOrder.id,\n      requestKey: createRequestKey(remoteOrder.id)\n    });';
+      const activeOrderRead = '  let activeOrders = useActiveOrders.getState();\n  let existing = activeOrders.activeOrders.get(draftId);';
+      const claimRead = '    const claimResult = await claimEcommerceOrderPosDraft({\n      licenseDetails,\n      orderId: remoteOrder.id,\n      requestKey: createRequestKey(remoteOrder.id),\n      isRequestCurrent: isPreparationCurrent\n    });';
       for (const anchor of [detailRead, activeOrderRead, claimRead]) {
         assert.equal(source.split(anchor).length - 1, 1, `Preparation trace anchor must be unique: ${anchor.split('\n')[0]}`);
       }
@@ -377,13 +381,13 @@ ${databaseMerge}`);
     }
     if (file.endsWith('/src/pages/EcommerceOrdersPage.jsx')
       && !causalReproOnly && !acquisitionReproOnly) {
-      const prepareResult = '      const result = await prepareEcommerceOrderPosDraft({ order: visibleOrder });';
+      const prepareResult = '        result = await prepareEcommerceOrderPosDraft({ order, expectedCashContext, isRequestCurrent });';
       assert.equal(source.split(prepareResult).length - 1, 1,
         'Preparation trace must observe the real tray handler result');
       return source.replace(prepareResult, `${prepareResult}
-      if (globalThis.__loyR4PreparationTrace?.targetOrderId === visibleOrderId) {
+      if (globalThis.__loyR4PreparationTrace?.targetOrderId === scope.orderId) {
         globalThis.__loyR4PreparationTrace.events.push({ stage: 'prepare_result',
-          success: result?.success === true, code: result?.code || null });
+          success: result?.success === true, code: result?.code || null, message: result?.message || null });
       }`);
     }
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
@@ -570,6 +574,7 @@ server = createServer(async (request, response) => {
       }
       if (armedTransportFailure?.name === name && armedTransportFailure.phase === 'after') {
         armedTransportFailure = null;
+        call.transportResponseLost = true;
         return writeJson(response, { transportFailure: true, error: { code: 'ECONNRESET', message: 'Synthetic post-commit transport loss.' } }, 502);
       }
       return writeJson(response, { data: call.response, error: null });
@@ -853,7 +858,7 @@ const clickPrepare = async (page, suffix, { allowProtectedReview = false, collec
   await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor(suffix)}`) }).click();
   await page.getByRole('dialog').waitFor({ state: 'visible' });
   const acceptOrder = page.getByRole('button', { name: 'Aceptar pedido' });
-  const prepareOrder = page.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
+  const prepareOrder = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
   const reopenPrepared = page.getByRole('button', { name: 'Abrir en Punto de Venta' });
   const storeActionAvailable = async () =>
     (await acceptOrder.count()) > 0 || (await prepareOrder.count()) > 0 || (await reopenPrepared.count()) > 0;
@@ -955,7 +960,7 @@ const openAcceptedDiagnosticOrder = async (probePage, customerName) => {
   }
   await probePage.getByRole('button', { name: new RegExp(`Abrir .* de ${customerName}`) }).click();
   await probePage.getByRole('dialog').waitFor({ state: 'visible' });
-  const prepare = probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ });
+  const prepare = probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
   const reopen = probePage.getByRole('button', { name: 'Abrir en Punto de Venta' });
   await waitFor(async () => await prepare.count() > 0 || await reopen.count() > 0,
     `accepted diagnostic order action: ${customerName}`);
@@ -1023,7 +1028,7 @@ const runFreeLocalPreparationCase = async ({ probePage, targetOrderId, historica
   probePage.on('pageerror', (error) => {
     pageExceptions.push({ kind: 'pageerror', name: error?.name || 'Error', code: error?.code || null });
   });
-  await probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ }).click();
+  await probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ }).click();
   try {
     await waitFor(async () => (new URL(probePage.url()).pathname === '/' && await probePage.evaluate((id) => {
       const active = globalThis.loyR3POS?.getCurrentOrder();
@@ -1166,7 +1171,7 @@ const runFreeLocalSelectionChangeProbe = async (probePage, targetOrderId, altern
     pageExceptions.push({ kind: 'pageerror', name: error?.name || 'Error', code: error?.code || null });
   });
   await control({ action: 'armRpcBarrier', name: 'ecommerce_admin_get_order', phase: 'before' });
-  await probePage.getByRole('button', { name: /^(Cobrar|Preparar) en Punto de Venta$/ }).click();
+  await probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ }).click();
   await waitFor(async () => (await control({ action: 'rpcBarrierState' })).held,
     'diagnostic order read is held before PostgreSQL');
   const selectedBefore = await probePage.evaluate((id) =>
@@ -1221,6 +1226,106 @@ const runFreeLocalSelectionChangeProbe = async (probePage, targetOrderId, altern
   evidence.steps.push({ name: 'Selection change returns silently without being an exception',
     status: result.selectedOrderChangedDuringRead && result.returnedToInboxWithoutNotice && !result.exception ? 'PASS' : 'FAIL', result });
   return result;
+};
+const runFreeLocalCashBeforeCapacityProbe = async () => {
+  assert.ok(freeLocalCashOnly, 'The closed-Caja capacity probe belongs to the Free Local disposable workflow');
+  const orderId = 'ef000000-0000-4000-8000-000000000156';
+  const itemId = 'ef000000-0000-4000-8000-000000000166';
+  const customerName = 'LOY R4 Caja cupo';
+  createFreeLocalPreparationProbeOrder(orderId, customerName, itemId);
+  const probeContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await probeContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+  await probeContext.route((url) => url.origin !== origin, (route) => route.abort());
+  try {
+    const probePage = await probeContext.newPage();
+    await probePage.goto(`${origin}/`);
+    await waitForFixtureBoot(probePage, 'Free Local closed-Caja capacity probe boot');
+    await waitFor(async () => probePage.evaluate((id) => globalThis.loyR3POS
+      .readPrepareProbeState(id).then(state => state.selectedOrder?.isEmptyPlaceholder === true), orderId),
+    'Free Local probe starts with an empty POS cart');
+    await probePage.locator('#pos-product-search').fill('LOY R3 sale product');
+    const product = probePage.getByRole('button', { name: /LOY R3 sale product precio 10/i });
+    await waitFor(async () => await product.count() === 1, 'Free Local POS product is available');
+    await product.click();
+    await waitFor(async () => probePage.evaluate(() => {
+      const active = globalThis.loyR3POS.getCurrentOrder();
+      return active?.origin !== 'ecommerce' && active?.items?.length === 1;
+    }), 'Free Local active cart occupies the one-order limit');
+    await probePage.goto(`${origin}/pedidos-online`);
+    await openAcceptedDiagnosticOrder(probePage, customerName);
+    await installPreparationTrace(probePage, orderId);
+    const prepare = probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+    const claimStart = callsFor('ecommerce_admin_claim_pos_draft').length;
+    const readServer = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+      'draftStatus',pos_draft_status,'conversionStatus',pos_conversion_status,
+      'claimToken',pos_claim_token,'attemptId',pos_conversion_attempt_id,
+      'draftId',pos_draft_id,'saleId',pos_conversion_sale_id,'conversionKey',pos_conversion_key,
+      'reservationStatus',stock_reservation_status,
+      'reservationRows',(select count(*) from public.ecommerce_order_inventory_reservations where order_id=${uuid(orderId)}),
+      'reservationEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id=${uuid(orderId)}),
+      'sales',(select count(*) from public.pos_sales where id=${sqlQuote(`ecom-${orderId}`)}),
+      'payments',(select count(*) from public.pos_sale_payments where sale_id=${sqlQuote(`ecom-${orderId}`)}),
+      'cash',(select count(*) from public.pos_cash_movements where sale_id=${sqlQuote(`ecom-${orderId}`)}),
+      'inventory',(select count(*) from public.pos_inventory_movements where sale_id=${sqlQuote(`ecom-${orderId}`)})
+    )::text from public.ecommerce_orders where id=${uuid(orderId)}`]));
+    const before = readServer();
+    const beforePreparationState = await probePage.evaluate(id => globalThis.loyR3POS.readPrepareProbeState(id), orderId);
+    evidence.freeLocalCapacityPreflight = beforePreparationState;
+    await prepare.click();
+    const prompt = probePage.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await prompt.waitFor({ state: 'visible' });
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart);
+    assert.deepEqual(readServer(), before, 'Free Local closed-Caja prompt must make zero order, reservation or financial writes');
+    await prompt.getByRole('button', { name: 'Ahora no' }).click();
+    await prompt.waitFor({ state: 'detached' });
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart);
+    assert.deepEqual(readServer(), before, 'Free Local cancellation must leave the accepted order untouched');
+
+    await prepare.click();
+    const reopenPrompt = probePage.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await reopenPrompt.waitFor({ state: 'visible' });
+    await reopenPrompt.getByRole('button', { name: 'Abrir Caja' }).click();
+    const opening = probePage.getByRole('dialog', { name: 'Apertura de Caja' });
+    await opening.waitFor({ state: 'visible' });
+    const responsible = opening.getByLabel('Empleado responsable');
+    if (!(await responsible.inputValue())) await responsible.fill('QA Free Local');
+    const amounts = await opening.getByRole('spinbutton').all();
+    assert.equal(amounts.length, 2);
+    await amounts[0].fill('0');
+    await amounts[1].fill('0');
+    await opening.getByRole('button', { name: 'Abrir Caja y continuar' }).click();
+    const limitMessage = probePage.getByText('Termina la orden activa antes de preparar un pedido ecommerce.', { exact: true });
+    const limitVisible = await limitMessage.waitFor({ state: 'visible', timeout: 5000 })
+      .then(() => true, () => false);
+    if (!limitVisible) {
+      evidence.freeLocalCapacityDiagnostic = {
+        beforePreparationState,
+        state: await probePage.evaluate(id => globalThis.loyR3POS.readPrepareProbeState(id), orderId),
+        trace: await readPreparationTrace(probePage),
+        bodyText: (await probePage.locator('body').innerText()).slice(0, 6000),
+        recentRpcCalls: rpcCalls.slice(-15).map(call => ({
+          name: call.name, success: call.response?.success === true,
+          code: call.response?.code || call.error?.code || null
+        }))
+      };
+    }
+    assert.equal(limitVisible, true, 'After Caja opens, the occupied Free Local cupo message must be visible');
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart,
+      'Free Local limit must be checked before a claim after Caja opens');
+    assert.deepEqual(readServer(), before, 'Free Local cupo rejection must create no draft, reservation or financial effect');
+    const cashState = await probePage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), orderId);
+    evidence.freeLocalCapacityAfterOpen = cashState;
+    assert.equal(cashState.cashClosed, false, 'the operator-opened Caja stays open after the capacity rejection');
+    assert.ok(cashState.classification.some((row) => row.id === beforePreparationState.selectedOrder?.id
+      && row.itemCount === 1 && row.includedInCommercialCount),
+    'the original commercial cart remains available after the cupo message');
+    assert.equal(await probePage.evaluate(id => globalThis.loyR3POS.getOrder(`ecom-${id}`), orderId), null);
+    evidence.steps.push({ name: 'Free Local: closed Caja prompt and cancel precede occupied-cupo rejection', status: 'PASS',
+      cancelledWithoutWrites: true, openedCajaRemainsOpen: true, claims: 0, drafts: 0, reservationsCreated: 0,
+      sales: 0, payments: 0, income: 0, discounts: 0, inventoryMovements: 0 });
+  } finally {
+    await probeContext.close();
+  }
 };
 const runFreeLocalPreparationDiagnostic = async () => {
   assert.ok(freeLocalCashOnly, 'The inbox-to-POS probe belongs to the Free Local disposable workflow');
@@ -1465,7 +1570,10 @@ try {
 
   causalScenario: {
     if (freeLocalCashOnly) {
-      await runFreeLocalPreparationDiagnostic();
+      await runFreeLocalCashBeforeCapacityProbe();
+      // This dedicated probe uses its own browser context and ends after the
+      // closed-Caja/cupo path. The legacy full checkout workflow is opt-in.
+      if (process.env.ECOM_FREE_LOCAL_FULL_CHECKOUT !== 'true') break causalScenario;
       const orderId = orderIdFor('4');
       const saleId = 'ecom-' + orderId;
       const readLocal = () => page.evaluate(([id, product]) => globalThis.loyR3POS.readLocalSaleEffects(id, product),
@@ -1717,6 +1825,7 @@ try {
         'payments',(select count(*) from public.pos_sale_payments where sale_id=${sqlQuote(saleId)}),
         'cash',(select count(*) from public.pos_cash_movements where sale_id=${sqlQuote(saleId)}),
         'cashAmount',(select sum(amount) from public.pos_cash_movements where sale_id=${sqlQuote(saleId)}),
+        'discountTotal',(select coalesce(sum(discount_total),0) from public.pos_sales where id=${sqlQuote(saleId)}),
         'stock',(select stock from public.pos_products where id='loy-r3-product-sale'),
         'committed',(select committed_stock from public.pos_products where id='loy-r3-product-sale'),
         'otherReservations',(select coalesce(jsonb_agg(to_jsonb(r) order by r.order_id),'[]'::jsonb)
@@ -1727,6 +1836,155 @@ try {
         'folio',(select folio from public.pos_sales where id=${sqlQuote(saleId)}),
         'reservation',(select status from public.ecommerce_order_inventory_reservations where order_id=${uuid(orderId)}),
         'consumed',(select count(*) from public.ecommerce_order_inventory_reservation_events where order_id=${uuid(orderId)} and transition='consumed'))::text`]));
+      const readPreparationIdentity = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+        'generation',o.pos_financial_review_generation,'attemptId',o.pos_conversion_attempt_id,
+        'claimToken',o.pos_claim_token,'draftId',o.pos_draft_id,
+        'reservedSaleId',o.pos_conversion_sale_id,'conversionKey',o.pos_conversion_key,
+        'reservations',(select jsonb_agg(jsonb_build_object('id',r.id,'status',r.status,'quantity',r.quantity) order by r.id)
+          from public.ecommerce_order_inventory_reservations r where r.order_id=o.id))::text
+        from public.ecommerce_orders o where o.id=${uuid(orderId)}`]));
+      const localDeviceRef = await page.evaluate(() => localStorage.getItem('lanzo_device_id'));
+      const remoteDeviceRef = psql(['-c', `select a->>'device_id'
+        from private.validate_pos_sync_context(${quoteAuth(labAdminAuth).join(',')}) a`]);
+      assert.equal(localDeviceRef, labAdminAuth.p_device_fingerprint,
+        'the browser ActorRuntime must use the durable synthetic fingerprint');
+      assert.match(remoteDeviceRef, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+      assert.notEqual(localDeviceRef, remoteDeviceRef,
+        'the backend UUID must be distinct from the fingerprint and resolved by real SQL credentials');
+      const pseudonym = value => createHash('sha256').update(value).digest('hex').slice(0, 16);
+      evidence.deviceBinding = {
+        localRefHash: pseudonym(localDeviceRef),
+        authorityRefHash: pseudonym(remoteDeviceRef),
+        distinct: true,
+        sameDeviceValidatedBy: 'private.validate_pos_sync_context'
+      };
+
+      const onlineOrderAction = page.getByRole('button', { name: /Abrir .* de LOY R3 sale/ });
+      await onlineOrderAction.click();
+      await page.getByRole('dialog').waitFor({ state: 'visible' });
+      const acceptOnlineOrder = page.getByRole('button', { name: 'Aceptar pedido' });
+      const prepareOnlineOrder = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+      await waitFor(async () => await acceptOnlineOrder.count() > 0 || await prepareOnlineOrder.count() > 0,
+        'Cloud order action becomes available');
+      if (await acceptOnlineOrder.count()) {
+        await acceptOnlineOrder.click();
+        await page.getByRole('button', { name: 'Confirmar aceptación' }).click();
+        await prepareOnlineOrder.waitFor({ state: 'visible' });
+      }
+
+      const beforeCajaGate = readEffects();
+      const beforeCajaIdentity = readPreparationIdentity();
+      const prepareRpcName = 'ecommerce_prepare_pos_cloud_authority_v2';
+      const prepareCountBefore = callsFor(prepareRpcName).length;
+      const claimCountBefore = callsFor('ecommerce_admin_claim_pos_draft').length;
+      await prepareOnlineOrder.click();
+      const cajaPrompt = page.getByRole('dialog', { name: 'Abre Caja para continuar' });
+      await cajaPrompt.waitFor({ state: 'visible' });
+      assert.equal(await cajaPrompt.getByText(
+        'Necesitas una Caja abierta en esta terminal para pasar este pedido al Punto de Venta. El pedido seguirá en la bandeja si decides no abrirla ahora.'
+      ).count(), 1);
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore,
+        'closed Caja must be checked before any Cloud preparation mutation');
+      assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimCountBefore,
+        'closed Caja must not dispatch a Local claim');
+      await cajaPrompt.getByRole('button', { name: 'Ahora no' }).click();
+      await cajaPrompt.waitFor({ state: 'detached' });
+      assert.deepEqual(readPreparationIdentity(), beforeCajaIdentity);
+      assert.deepEqual(readEffects(), beforeCajaGate);
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()),
+        'Preparar en Punto de Venta', 'focus returns to the preparation button after cancel');
+
+      await prepareOnlineOrder.click();
+      const escapePrompt = page.getByRole('dialog', { name: 'Abre Caja para continuar' });
+      await escapePrompt.waitFor({ state: 'visible' });
+      await page.keyboard.press('Escape');
+      await escapePrompt.waitFor({ state: 'detached' });
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore,
+        'Escape must cancel without creating a Cloud attempt');
+      assert.deepEqual(readPreparationIdentity(), beforeCajaIdentity);
+
+      await prepareOnlineOrder.click();
+      const openCajaPrompt = page.getByRole('dialog', { name: 'Abre Caja para continuar' });
+      await openCajaPrompt.waitFor({ state: 'visible' });
+      await openCajaPrompt.getByRole('button', { name: 'Abrir Caja' }).click();
+      const cashOpening = page.getByRole('dialog', { name: 'Apertura de Caja' });
+      await cashOpening.waitFor({ state: 'visible' });
+      const responsible = cashOpening.getByLabel('Empleado responsable');
+      if (!(await responsible.inputValue())) await responsible.fill('QA operador');
+      const openingAmounts = await cashOpening.getByRole('spinbutton').all();
+      assert.equal(openingAmounts.length, 2);
+      await openingAmounts[0].fill('0');
+      await openingAmounts[1].fill('0');
+      const prepareReadCountBeforeCommit = callsFor('ecommerce_get_pos_cloud_preparation_v2').length;
+      await control({ action: 'armTransportFailure', name: prepareRpcName, phase: 'after' });
+      await cashOpening.getByRole('button', { name: 'Abrir Caja y continuar' }).click();
+      await waitFor(() => callsFor(prepareRpcName).length === prepareCountBefore + 1
+        && callsFor(prepareRpcName).at(-1)?.response?.success === true
+        && callsFor(prepareRpcName).at(-1)?.transportResponseLost === true,
+      'Cloud preparation committed before the browser lost its reply', 30000);
+      const lostPreparationCall = callsFor(prepareRpcName).at(-1);
+      assert.equal(lostPreparationCall.sqlDispatched, true);
+      const committedIdentity = readPreparationIdentity();
+      assert.ok(committedIdentity.generation);
+      assert.ok(committedIdentity.attemptId);
+      assert.ok(committedIdentity.claimToken);
+      const committedEffects = readEffects();
+      assert.equal(committedEffects.order.state, 'cloud_preparing');
+      assert.equal(committedEffects.reservation, 'reserved');
+      assert.equal(callsFor('ecommerce_get_pos_cloud_preparation_v2').length, prepareReadCountBeforeCommit + 1);
+      for (const field of ['sales', 'payments', 'cash', 'inventory', 'fin01', 'consumed']) {
+        assert.equal(Number(committedEffects[field]), 0, field);
+      }
+      assert.equal(Number(committedEffects.discountTotal), 0);
+      assert.equal(committedEffects.stock, beforeCajaGate.stock);
+      assert.equal(committedEffects.committed, beforeCajaGate.committed);
+      assert.equal(committedIdentity.reservations.length, beforeCajaIdentity.reservations.length);
+      assert.equal(await page.evaluate(id => globalThis.loyR3POS.readOrderEvidence(`ecom-${id}`)
+        .then(e => Boolean(e.active || e.durable)), orderId), false,
+      'the client must not have stored an identity before the response was lost');
+
+      await page.reload();
+      await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+        'fixture reload after lost Cloud preparation response');
+      assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+      assert.equal(await page.evaluate(id => globalThis.loyR3POS.readOrderEvidence(`ecom-${id}`)
+        .then(e => Boolean(e.active || e.durable)), orderId), false,
+      'reload must begin without a client-side claim token or generation');
+      const readCountBeforeRecovery = callsFor('ecommerce_get_pos_cloud_preparation_v2').length;
+      await clickPrepare(page, '124');
+      const recoveryRead = callsFor('ecommerce_get_pos_cloud_preparation_v2').at(-1);
+      assert.equal(callsFor('ecommerce_get_pos_cloud_preparation_v2').length, readCountBeforeRecovery + 1);
+      assert.equal(recoveryRead?.response?.decision, 'recover_same_attempt');
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore + 1,
+        'same-attempt recovery must not call the preparation mutator again');
+      const recoveredIdentity = readPreparationIdentity();
+      assert.deepEqual(recoveredIdentity, committedIdentity,
+        'reload must restore the exact original generation, attempt, claim and reservation rows');
+      const recoveredLocalOrder = await page.evaluate(id => globalThis.loyR3POS.readOrderEvidence(`ecom-${id}`), orderId);
+      assert.equal(recoveredLocalOrder.active?.ecommerceCloudAuthorityDeviceRef, remoteDeviceRef);
+      assert.equal(recoveredLocalOrder.active?.ecommerceCloudLocalDeviceRef, localDeviceRef);
+      const recoveredEffects = readEffects();
+      for (const field of ['sales', 'payments', 'cash', 'inventory', 'fin01', 'consumed']) {
+        assert.equal(Number(recoveredEffects[field]), 0, field);
+      }
+      assert.equal(Number(recoveredEffects.discountTotal), 0);
+      assert.equal(recoveredEffects.stock, committedEffects.stock);
+      assert.equal(recoveredEffects.committed, committedEffects.committed);
+      evidence.steps.push({
+        name: 'Pro preparation requires Caja, loses one committed response, then recovers the same attempt across reload',
+        status: 'PASS',
+        cajaClosed: { promptShown: true, cancelAndEscapeMadeNoWrites: true, preparationMutations: 0 },
+        cajaOpened: { onePreparationMutation: true, responseLostAfterCommit: true },
+        reloadRecovery: { sameGenerationAttemptAndReservation: true, secondPreparationMutation: false,
+          separateLocalAndAuthorityDeviceRefs: true },
+        financialEffectsDuringPreparation: { sales: 0, payments: 0, income: 0, discounts: 0, inventoryMovements: 0 },
+        paymentUiExecuted: false
+      });
+      assert.deepEqual(readTurn(), { count: 1, openingAmount: 0 }, 'the Caja explicitly opened by the operator stays open');
+      // Keep payment and historical checkout probes opt-in so this preparation
+      // recovery run itself cannot create sales, cash, inventory or FIN01 rows.
+      if (process.env.LOY_CLOUD_AUTHORITY_FULL_CHECKOUT === 'true') {
+
       await openPayment(page, '124');
       const before = readEffects(), prepayment = await readUiEvidence();
       assert.equal(before.order.state, 'cloud_preparing');
@@ -1743,7 +2001,9 @@ try {
       assert.equal(callsFor('ecommerce_acquire_pos_cloud_authority_v1').length,0);
       assert.equal(callsFor('ecommerce_execute_pos_cloud_authority_v1').length,0);
       await confirmExactCash(page);
-      await openZeroCashAndReturn(page);
+      if (await page.getByRole('dialog', { name: 'Abrir caja antes de cobrar' }).count()) {
+        await openZeroCashAndReturn(page);
+      }
       const openedWithoutSale = readEffects();
       assert.deepEqual(readTurn(), { count: 1, openingAmount: 0 });
       assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.operationType === 'cash.open').length, 1);
@@ -2083,6 +2343,7 @@ try {
         historicalAfterProtection, historicalLocal, historicalReloaded, restoredReviewRead,
         historicalEffects: historicalAfterEffects,
         independentSaleIds, independentSales, parkedAfterSales });
+      }
       break causalScenario;
     }
     if (causalReproOnly) {

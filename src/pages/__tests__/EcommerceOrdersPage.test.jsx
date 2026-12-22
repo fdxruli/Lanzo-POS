@@ -360,6 +360,31 @@ describe('EcommerceOrdersPage', () => {
     expect(screen.queryByRole('button', { name: /Preparar en Punto de Venta/i })).not.toBeInTheDocument();
   });
 
+  it('lets the authorized Cloud operator continue the prepared generation after the first reply was lost', async () => {
+    const order = selectedOrder(orderId, 'accepted');
+    order.cloudPreparationRequired = true;
+    order.posDraft = {
+      status: 'prepared', draftId: `ecom-${orderId}`, isClaimedByCurrentActor: false,
+      claimToken: null, expiresAt: '2999-01-01T00:00:00.000Z'
+    };
+    order.posConversion = { status: 'reserved', convertedSaleId: null };
+    order.stockReservation = { status: 'reserved', phase: 'fulfillment' };
+    order.financialStatus = {
+      financialState: 'financial_result_unknown', reviewProtected: false,
+      claimState: 'active', reservationState: 'active'
+    };
+    store.state = { ...baseState(), selectedEcommerceOrder: order };
+
+    renderPreparationFlow();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continuar preparación' }));
+    await waitFor(() => expect(store.preparePosDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ order })
+    ));
+    await screen.findByTestId('prepared-pos-route');
+    expect(store.showConfirmModal).not.toHaveBeenCalled();
+  });
+
   it('offers an admin a fenced review action for an accepted order with expired claim and reservation', async () => {
     const order = selectedOrder(orderId, 'accepted');
     order.posDraft = {

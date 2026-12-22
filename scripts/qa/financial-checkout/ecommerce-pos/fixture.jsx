@@ -8,6 +8,7 @@ import EcommerceOrdersRoute from '../../../../src/components/ecommerce/orders/Ec
 import EcommerceOrdersPage from '../../../../src/pages/EcommerceOrdersPage';
 import PosPage from '../../../../src/pages/PosPage';
 import MessageModal from '../../../../src/components/common/MessageModal';
+import GlobalToaster from '../../../../src/components/layout/GlobalToaster';
 import { useAppStore } from '../../../../src/store/useAppStore';
 import { useActiveOrders } from '../../../../src/hooks/pos/useActiveOrders';
 import { loadCashSessionProjection } from '../../../../src/services/cajaProjection';
@@ -185,6 +186,7 @@ const renderFixture = () => {
         <Route path="/pedidos-online" element={<EcommerceOrdersRoute><EcommerceOrdersPage /></EcommerceOrdersRoute>} />
       </Routes>
       <MessageModal />
+      <GlobalToaster />
     </BrowserRouter>
   );
 };
@@ -195,6 +197,10 @@ const safeOrder = (order) => order ? ({
   origin: order.origin,
   ecommerceOrderId: order.ecommerceOrderId,
   ecommerceDraftStatus: order.ecommerceDraftStatus,
+  // Test-only recovery assertions need to distinguish the browser fingerprint
+  // from Supabase's registered device UUID. Test reports hash both values.
+  ecommerceCloudAuthorityDeviceRef: order.ecommerceCloudAuthorityDeviceRef || null,
+  ecommerceCloudLocalDeviceRef: order.ecommerceCloudLocalDeviceRef || null,
   ...(order.ecommerceCloudAuthorityGeneration ? { ecommerceCloudAuthorityGeneration: order.ecommerceCloudAuthorityGeneration,
     ecommerceCloudAuthorityState: order.ecommerceCloudAuthorityState } : {}),
   ecommerceCheckoutInitiationStatus: order.ecommerceCheckoutInitiationStatus || null,
@@ -326,6 +332,7 @@ async function readPrepareProbeState(targetOrderId, historicalOrderId = null) {
     const parked = isCommerciallyParkedCheckout(order);
     const empty = isEmptyUncommittedCommercialCart(order);
     return {
+      id: order.id,
       slot: order.id === targetDraftId ? 'target_draft'
         : order.id === historicalDraftId ? 'historical_review'
           : empty ? 'empty_cart' : 'other',

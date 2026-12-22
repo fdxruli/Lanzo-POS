@@ -574,7 +574,8 @@ describe('ecommerceOrderService', () => {
       licenseDetails, orderId: orderDetail.id, mode: 'successor', expectedGeneration: predecessorGeneration
     });
 
-    expect(result).toMatchObject({ success: true, predecessorGeneration, predecessorAttemptId,
+    expect(result).toMatchObject({ success: true, authorityDeviceRef: '77777777-7777-4777-8777-777777777777',
+      predecessorGeneration, predecessorAttemptId,
       predecessorTerminalResolution: { kind: 'cloud_closed_before_binding' } });
     expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_prepare_pos_cloud_authority_v2', expect.objectContaining({
       p_order_id: orderDetail.id, p_license_key: 'license-fixture', p_mode: 'successor',
@@ -586,11 +587,11 @@ describe('ecommerceOrderService', () => {
     const generation = '44444444-4444-4444-8444-444444444444';
     const attemptId = '55555555-5555-4555-8555-555555555555';
     const claimToken = '66666666-6666-4666-8666-666666666666';
-    const deviceRef = '77777777-7777-4777-8777-777777777777';
+    const authorityDeviceRef = '77777777-7777-4777-8777-777777777777';
     mocks.rpc.mockResolvedValue({ data: {
       success: true, contractVersion: 3, decision: 'recover_same_attempt',
       orderId: orderDetail.id, state: 'cloud_preparing', generation, attemptId, claimToken,
-      actorKey: 'admin:1', deviceRef, draftId: `ecom-${orderDetail.id}`,
+      actorKey: 'admin:1', deviceRef: authorityDeviceRef, draftId: `ecom-${orderDetail.id}`,
       orderStatus: 'accepted', draftStatus: 'prepared', conversionStatus: 'reserved',
       reservedSaleId: `ecom-${orderDetail.id}`, conversionKey: `ecommerce:${orderDetail.id}`,
       preparationEligible: true
@@ -599,7 +600,8 @@ describe('ecommerceOrderService', () => {
     const result = await getEcommerceCloudPreparationState({ licenseDetails, orderId: orderDetail.id });
 
     expect(result).toMatchObject({
-      success: true, decision: 'recover_same_attempt', generation, attemptId, claimToken, deviceRef
+      success: true, decision: 'recover_same_attempt', generation, attemptId, claimToken,
+      authorityDeviceRef
     });
     expect(mocks.rpc).toHaveBeenCalledWith('ecommerce_get_pos_cloud_preparation_v2', expect.objectContaining({
       p_order_id: orderDetail.id, p_license_key: 'license-fixture'

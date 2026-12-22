@@ -1027,6 +1027,21 @@ export function OrderDetail({
                 </>
               )}
 
+              {order.status === 'accepted' && !reservationExpired && canPrepareInPos
+                && isCloudPrepared && posConversion?.status === 'reserved'
+                && financialStatus.reviewProtected !== true && !saleConfirmedPending && !convertedSale && (
+                <button
+                  ref={prepareButtonRef}
+                  type="button"
+                  className="ui-button ui-button--primary"
+                  onClick={onPrepare}
+                  disabled={Boolean(posActionLoading) || loading}
+                >
+                  <Store size={17} />
+                  {posActionLoading === 'prepare' ? 'Preparando…' : 'Continuar preparación'}
+                </button>
+              )}
+
               {order.status === 'accepted' && !reservationExpired && !financiallyBlocked && canPrepareInPos && isClaimedByAnotherActor && (
                 <button type="button" className="ui-button ui-button--secondary" disabled>
                   En preparación en otro dispositivo
@@ -1453,9 +1468,15 @@ export default function EcommerceOrdersPage() {
 
   const handlePrepareInPos = async () => {
     const visibleOrder = selectedOrder;
+    const canReadCloudPreparationRecovery = visibleOrder?.cloudPreparationRequired === true
+      && visibleOrder?.posDraft?.status === 'prepared'
+      && visibleOrder?.posConversion?.status === 'reserved'
+      && visibleOrder?.financialStatus?.reviewProtected !== true
+      && !['sale_confirmed_pending_reconciliation', 'converted_sale']
+        .includes(visibleOrder?.financialStatus?.financialState);
     if (!visibleOrder?.id || selectedLoading || actionLoading || posAction
       || prepareActionRef.current || pendingCashPreparationRef.current
-      || isFinanciallyBlocked(visibleOrder)) return;
+      || (isFinanciallyBlocked(visibleOrder) && !canReadCloudPreparationRecovery)) return;
     await runPrepareAttempt({ order: visibleOrder, scope: capturePreparationScope(visibleOrder) });
   };
 
