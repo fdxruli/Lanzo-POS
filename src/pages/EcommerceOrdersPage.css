@@ -761,7 +761,7 @@
   border: 1px solid var(--ui-border-color, var(--border-color));
   border-radius: 10px;
   background: transparent;
-  color: inherit;
+  color: var(--ui-text-strong, var(--text-dark, #1f2937));
 }
 
 .ecommerce-cash-preparation-dialog__actions {
