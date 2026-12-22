@@ -21,6 +21,10 @@ import {
   releaseEcommerceOrderPosDraft,
   prepareEcommerceCloudAuthority
 } from './ecommerceOrderService';
+import {
+  ECOMMERCE_POS_CASH_REQUIRED,
+  verifyEcommercePosPreparationCash
+} from './ecommercePosCashGate';
 
 const PREPARE_FAILED = ECOMMERCE_POS_DRAFT_PREPARE_FAILED;
 const PRODUCT_MISSING = 'ECOMMERCE_POS_DRAFT_PRODUCT_MISSING';
@@ -351,7 +355,7 @@ export async function retryReleaseEcommerceDraft({ orderId, draftId } = {}) {
   return result;
 }
 
-async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
+async function runPrepareEcommerceOrderPosDraft({ order, expectedCashContext = null } = {}) {
   if (!order?.id) {
     return { success: false, code: PREPARE_FAILED, message: 'No se encontró el pedido.' };
   }
@@ -397,6 +401,28 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
       code: 'ECOMMERCE_ORDER_INVALID_TRANSITION',
       message: 'Solo los pedidos aceptados pueden prepararse.'
     };
+  }
+
+  const initialRemoteStatus = remoteOrder?.posDraft?.status || 'none';
+  const initialRemoteOwner = remoteOrder?.posDraft?.isClaimedByCurrentActor === true;
+  const initialRemoteToken = remoteOrder?.posDraft?.claimToken || null;
+  // A matching prepared claim or an already established Cloud generation is
+  // a recovery path. New and unfinished preparations must pass Caja before
+  // they can claim, reserve, persist, or associate a POS draft.
+  const existingPreparationRecovery = (initialRemoteStatus === 'prepared' && initialRemoteOwner && initialRemoteToken)
+    || Boolean(existing?.ecommerceCloudAuthorityGeneration)
+    || (['claimed', 'prepared'].includes(initialRemoteStatus) && !initialRemoteOwner);
+  if (!existingPreparationRecovery) {
+    const cashGate = await verifyEcommercePosPreparationCash({ expectedContext: expectedCashContext });
+    if (cashGate.status !== 'open') {
+      return {
+        success: false,
+        code: cashGate.code || ECOMMERCE_POS_CASH_REQUIRED,
+        message: cashGate.message,
+        cashContext: cashGate.context || null
+      };
+    }
+    if (!isContextCurrent()) return staleResult();
   }
 
   const cloudRequired = remoteOrder?.cloudPreparationRequired === true;
@@ -721,12 +747,12 @@ async function runPrepareEcommerceOrderPosDraft({ order } = {}) {
   };
 }
 
-export function prepareEcommerceOrderPosDraft({ order } = {}) {
+export function prepareEcommerceOrderPosDraft({ order, expectedCashContext = null } = {}) {
   const contextIdentity = getEcommercePosContextIdentity(useAppStore.getState());
   const key = `${contextIdentity || 'none'}:${order?.id || 'missing'}`;
   if (preparePromises.has(key)) return preparePromises.get(key);
 
-  const request = runPrepareEcommerceOrderPosDraft({ order });
+  const request = runPrepareEcommerceOrderPosDraft({ order, expectedCashContext });
   preparePromises.set(key, request);
   return request.finally(() => {
     if (preparePromises.get(key) === request) preparePromises.delete(key);

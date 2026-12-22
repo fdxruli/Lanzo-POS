@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   persistCloud: vi.fn(),
   confirm: vi.fn(),
   release: vi.fn(),
+  verifyCash: vi.fn(),
   upsert: vi.fn(),
   switchOrder: vi.fn(),
   updateStatus: vi.fn(),
@@ -56,6 +57,11 @@ vi.mock('../ecommerceOrderService', () => ({
   prepareEcommerceCloudAuthority: mocks.prepareCloud,
   confirmEcommerceOrderPosDraft: mocks.confirm,
   releaseEcommerceOrderPosDraft: mocks.release
+}));
+
+vi.mock('../ecommercePosCashGate', () => ({
+  ECOMMERCE_POS_CASH_REQUIRED: 'ECOMMERCE_POS_CASH_REQUIRED',
+  verifyEcommercePosPreparationCash: (...args) => mocks.verifyCash(...args)
 }));
 
 import {
@@ -115,6 +121,7 @@ const localDraft = ({ token = 'opaque-claim', status = 'prepared', id = draftId 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.verifyCash.mockResolvedValue({ status: 'open', success: true, context: { fixture: 'open-cash' } });
   mocks.appState = {
     licenseDetails: { license_key: 'license-secret' },
     currentDeviceRole: 'staff',
@@ -273,6 +280,50 @@ describe('ecommercePosDraftService', () => {
     }));
   });
 
+  it('blocks a new preparation before claim, local draft, reservation or Cloud preparation when Caja is closed', async () => {
+    const cashContext = { licenseKey: 'business-1', actorKey: 'staff:staff-1', localStationKey: 'local:device:one' };
+    mocks.verifyCash.mockResolvedValueOnce({
+      status: 'closed',
+      success: false,
+      code: 'ECOMMERCE_POS_CASH_REQUIRED',
+      message: 'Abre Caja para pasar pedidos en línea al Punto de Venta.',
+      context: cashContext
+    });
+
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+
+    expect(result).toMatchObject({
+      success: false,
+      code: 'ECOMMERCE_POS_CASH_REQUIRED',
+      cashContext
+    });
+    expect(mocks.getOrder).toHaveBeenCalledTimes(1);
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.prepareCloud).not.toHaveBeenCalled();
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.persistCloud).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+    expect(mocks.activeState.activeOrders.size).toBe(0);
+  });
+
+  it('keeps the active-order limit message before the Caja preflight', async () => {
+    mocks.appState.enableMultipleOrders = false;
+    mocks.activeState.activeOrders.set('cashier-cart', {
+      id: 'cashier-cart', checkoutDraft: true, status: 'open', items: [{ id: 'local-item' }], total: 25
+    });
+
+    const result = await prepareEcommerceOrderPosDraft({ order: baseOrder() });
+
+    expect(result).toMatchObject({
+      success: false,
+      message: 'Termina la orden activa antes de preparar un pedido ecommerce.'
+    });
+    expect(mocks.verifyCash).not.toHaveBeenCalled();
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.upsert).not.toHaveBeenCalled();
+  });
+
   it('queries each unique source product ID once and never searches by name or price', async () => {
     mocks.catalogProducts.set('product-2', { ...localProduct(), id: 'product-2', price: 45 });
     const order = baseOrder();
@@ -376,6 +427,7 @@ describe('ecommercePosDraftService', () => {
 
     expect(result).toMatchObject({ success: true, created: false, draftId });
     expect(mocks.switchOrder).toHaveBeenCalledWith(draftId);
+    expect(mocks.verifyCash).not.toHaveBeenCalled();
     expect(mocks.claim).not.toHaveBeenCalled();
     expect(mocks.upsert).not.toHaveBeenCalled();
   });
