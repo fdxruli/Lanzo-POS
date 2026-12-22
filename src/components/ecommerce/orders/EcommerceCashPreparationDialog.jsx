@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import CashOpeningForm from '../../caja/CashOpeningForm';
 import '../../caja/modals/CajaModals.css';
@@ -24,7 +24,7 @@ export default function EcommerceCashPreparationDialog({
   const dialogRef = useRef(null);
   const cancelButtonRef = useRef(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (stage === 'prompt') cancelButtonRef.current?.focus();
     else getFocusable(dialogRef.current)[1]?.focus();
   }, [stage]);

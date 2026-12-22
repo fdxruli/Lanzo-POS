@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   BellRing,
@@ -1155,6 +1155,7 @@ export default function EcommerceOrdersPage() {
   const [dialogMode, setDialogMode] = useState(null);
   const [posAction, setPosAction] = useState(null);
   const [cashPreparationDialog, setCashPreparationDialog] = useState(null);
+  const cashPreparationFocusReturnRef = useRef(false);
   const [cashOpeningBusy, setCashOpeningBusy] = useState(false);
   const [financialVerification, setFinancialVerification] = useState(null);
   const [financialVerificationLoadingOrderId, setFinancialVerificationLoadingOrderId] = useState(null);
@@ -1382,12 +1383,16 @@ export default function EcommerceOrdersPage() {
 
   const clearCashPreparationDialog = ({ restoreFocus = true } = {}) => {
     pendingCashPreparationRef.current = null;
+    cashPreparationFocusReturnRef.current = restoreFocus;
     setCashPreparationDialog(null);
     setCashOpeningBusy(false);
-    if (restoreFocus) {
-      window.setTimeout(() => prepareButtonRef.current?.focus(), 0);
-    }
   };
+
+  useLayoutEffect(() => {
+    if (cashPreparationDialog || !cashPreparationFocusReturnRef.current) return;
+    cashPreparationFocusReturnRef.current = false;
+    prepareButtonRef.current?.focus();
+  }, [cashPreparationDialog]);
 
   useEffect(() => () => {
     prepareActionRef.current = null;

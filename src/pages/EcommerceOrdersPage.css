@@ -764,6 +764,11 @@
   color: var(--ui-text-strong, var(--text-dark, #1f2937));
 }
 
+.ecommerce-cash-preparation-dialog__close svg {
+  color: #1f2937;
+  stroke: #1f2937;
+}
+
 .ecommerce-cash-preparation-dialog__actions {
   margin-top: 20px;
 }
