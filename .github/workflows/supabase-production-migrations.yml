@@ -216,10 +216,9 @@ jobs:
           prior_log="${RUNNER_TEMP}/ecom-cloud-preparation-726-prior-run.log"
           mkdir -m 700 "${proof_dir}"
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${DRY_RUN_RUN_ID}" > "${run_json}"
-          jq -e --arg sha "${EXPECTED_GIT_SHA}" \
-            '.status == "completed" and .conclusion == "success" and .event == "workflow_dispatch" and .head_branch == "main" and .head_sha == $sha and (.path | startswith(".github/workflows/supabase-production-migrations.yml@refs/heads/main"))' \
+          jq -e --arg sha "${EXPECTED_GIT_SHA}" --arg repo "${GITHUB_REPOSITORY}" --arg run_id "${DRY_RUN_RUN_ID}" \
+            '(.id | tostring) == $run_id and .status == "completed" and .conclusion == "success" and .event == "workflow_dispatch" and .head_branch == "main" and .head_sha == $sha and .path == ".github/workflows/supabase-production-migrations.yml" and .repository.full_name == $repo' \
             "${run_json}" >/dev/null
-          test "$(jq -r '.id' "${run_json}")" = "${DRY_RUN_RUN_ID}"
           umask 077
           gh run view "${DRY_RUN_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --log > "${prior_log}"
           mapfile -t proof_lines < <(grep -Eo 'ECOM_CLOUD_PREPARATION_726_PROOF:[A-Za-z0-9+/=]+' "${prior_log}" || true)
