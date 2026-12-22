@@ -342,9 +342,12 @@ try {
   // Apply the candidate file itself, not a test copy or reconstructed helper.
   await psql('-f', migration);
   // The disposable PR338 snapshot restores lab-cash-a as a closed session.
-  // The legacy positive-sale fixture below needs its established open session;
-  // seed that precondition only in this loopback-only test database. The v2
-  // Cash close/open acceptance later in this runner still uses real FIN01 RPCs.
+  // It also carries a v2 QA pilot row. Remove that synthetic enrollment before
+  // the legacy positive-sale fixture: this legacy regression seeds its own
+  // pilot inside a rolled-back transaction, and the fixture needs its original
+  // open cash session. All v2 cash close/open acceptance below still uses the
+  // real FIN01 RPCs. This reset is confined to the loopback disposable clone.
+  await sql("delete from private.pos_fin01_qa_pilots_v2 where license_id=" + q(tenant));
   await sql("update public.pos_cash_sessions set status='open',closed_at=null,expected_cash_total=0 " +
     "where id='lab-cash-a' and license_id="+q(tenant)+" and cash_station_id='lab-station-a' " +
     "and actor_key="+q(actor)+" and device_id='00000000-0000-0000-0000-00000000000a'");
