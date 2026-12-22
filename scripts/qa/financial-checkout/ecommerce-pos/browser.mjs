@@ -301,7 +301,37 @@ const exposeFinancialIntentPreparation = {
   enforce: 'post',
   transform(source, id) {
     const file = id.split('?')[0];
-    if (file.endsWith('/src/services/ecommerce/ecommercePosDraftServiceBase.js')
+    if ((cloudAuthorityOnly || freeLocalCashOnly)
+      && file.endsWith('/src/services/ecommerce/ecommerceOrderServiceBase.js')) {
+      const localStart = source.indexOf('const mutatePosDraft = async');
+      const localEnd = source.indexOf('\nexport const claimEcommerceOrderPosDraft', localStart);
+      assert.ok(localStart >= 0 && localEnd > localStart,
+        'Credential dispatch race must instrument the real Local POS draft service');
+      let localMutation = source.slice(localStart, localEnd);
+      const localDispatchAnchor = '    const authArgs = await buildAuthArgs(licenseDetails);\n    const payload = await callRpc(rpcName, {';
+      assert.equal(localMutation.split(localDispatchAnchor).length - 1, 1,
+        'Local credential barrier must be immediately before the real draft RPC wrapper');
+      localMutation = localMutation.replace(localDispatchAnchor,
+        '    const authArgs = await buildAuthArgs(licenseDetails);\n' +
+        '    await globalThis.__loyR4WaitBeforeCredentialDispatch?.(rpcName, orderId);\n' +
+        '    const payload = await callRpc(rpcName, {');
+      source = `${source.slice(0, localStart)}${localMutation}${source.slice(localEnd)}`;
+
+      const cloudStart = source.indexOf('export async function prepareEcommerceCloudAuthority');
+      assert.ok(cloudStart >= 0, 'Cloud preparation service must remain present');
+      const cloudDispatchAnchor = "    const authArgs = await buildAuthArgs(licenseDetails);\n    const payload = await callRpc('ecommerce_prepare_pos_cloud_authority_v2', {";
+      const cloudMutation = source.slice(cloudStart);
+      assert.equal(cloudMutation.split(cloudDispatchAnchor).length - 1, cloudAuthorityOnly ? 1 : 0,
+        'Cloud credential barrier must instrument only the real v2 preparation RPC');
+      if (cloudAuthorityOnly) {
+        source = source.replace(cloudDispatchAnchor,
+          "    const authArgs = await buildAuthArgs(licenseDetails);\n" +
+          "    await globalThis.__loyR4WaitBeforeCredentialDispatch?.('ecommerce_prepare_pos_cloud_authority_v2', orderId);\n" +
+          "    const payload = await callRpc('ecommerce_prepare_pos_cloud_authority_v2', {");
+      }
+      return source;
+    }
+    if (file.endsWith('/src/services/ecommerce/ecommercePosDraftPreparation.js')
       && !causalReproOnly && !acquisitionReproOnly) {
       const cartClassifierImport = '  countCommercialOrders,\n  isCommerciallyParkedCheckout,';
       assert.equal(source.split(cartClassifierImport).length - 1, 1,
@@ -603,6 +633,35 @@ const waitFor = async (predicate, label, timeout = 15000) => {
   throw new Error(`LOY_R3_BROWSER_TIMEOUT:${label}`);
 };
 const callsFor = (name) => rpcCalls.filter((call) => call.name === name);
+const armCredentialDispatchBarrier = async (probePage, rpcName) => {
+  await probePage.evaluate((operation) => {
+    const barrier = { rpcName: operation, held: false, used: false, released: false, call: null, release: null };
+    globalThis.__loyR4CredentialBarrier = barrier;
+    globalThis.__loyR4WaitBeforeCredentialDispatch = async (name, orderId) => {
+      const pending = globalThis.__loyR4CredentialBarrier;
+      if (!pending || pending.rpcName !== name || pending.used) return;
+      pending.used = true;
+      pending.held = true;
+      pending.call = { rpcName: name, orderId };
+      await new Promise((resolve) => { pending.release = resolve; });
+      pending.released = true;
+    };
+  }, rpcName);
+};
+const credentialDispatchBarrierState = (probePage) => probePage.evaluate(() => ({
+  rpcName: globalThis.__loyR4CredentialBarrier?.rpcName || null,
+  held: globalThis.__loyR4CredentialBarrier?.held === true,
+  used: globalThis.__loyR4CredentialBarrier?.used === true,
+  released: globalThis.__loyR4CredentialBarrier?.released === true,
+  call: globalThis.__loyR4CredentialBarrier?.call || null
+}));
+const releaseCredentialDispatchBarrier = (probePage) => probePage.evaluate(() => {
+  const barrier = globalThis.__loyR4CredentialBarrier;
+  if (!barrier?.held || typeof barrier.release !== 'function') return false;
+  barrier.release();
+  barrier.release = null;
+  return true;
+});
 const diagnosticNoPiiOrderIds = new Set();
 const rpcEvidenceCall = ({ actorKey: _actorKey, ...call }) => {
   if (!diagnosticNoPiiOrderIds.has(call.orderId)) return call;
@@ -634,6 +693,33 @@ const callFixtureRpcDirectly = (name, args) => {
   rpcCalls.push(call);
   return response;
 };
+const readPreparationEffects = (orderId) => JSON.parse(psql(['-c', `select jsonb_build_object(
+  'order',jsonb_build_object(
+    'status',o.status,
+    'draftStatus',to_jsonb(o)->>'pos_draft_status',
+    'conversionStatus',to_jsonb(o)->>'pos_conversion_status',
+    'draftId',to_jsonb(o)->>'pos_draft_id',
+    'hasClaim',nullif(to_jsonb(o)->>'pos_claim_token','') is not null,
+    'generation',to_jsonb(o)->>'pos_financial_review_generation',
+    'attemptId',to_jsonb(o)->>'pos_conversion_attempt_id'),
+  'reservationRows',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id),
+  'reservedReservations',(select count(*) from public.ecommerce_order_inventory_reservations r where r.order_id=o.id and r.status='reserved'),
+  'reservationEvents',(select count(*) from public.ecommerce_order_inventory_reservation_events r where r.order_id=o.id),
+  'sales',(select count(*) from public.pos_sales s where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)}),
+  'payments',(select count(*) from public.pos_sale_payments p where p.sale_id in (
+    select s.id from public.pos_sales s where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)})),
+  'income',(select count(*) from public.pos_cash_movements c where c.sale_id in (
+    select s.id from public.pos_sales s where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)})),
+  'discounts',(select coalesce(sum(coalesce(nullif(to_jsonb(s)->>'discount_total','')::numeric,0)),0) from public.pos_sales s
+    where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)}),
+  'inventoryMovements',(select count(*) from public.pos_inventory_movements i where i.sale_id in (
+    select s.id from public.pos_sales s where s.id=${sqlQuote(`ecom-${orderId}`)} or to_jsonb(s)->>'ecommerce_order_id'=${sqlQuote(orderId)})),
+  'financialOperations',(select count(*) from public.pos_financial_operations f
+    where to_jsonb(f)->>'idempotency_key' like ${sqlQuote(`ecommerce:${orderId}:%`)}
+      or to_jsonb(f)->'canonical_request' #>> '{sale,id}'=${sqlQuote(`ecom-${orderId}`)}),
+  'stock',(select to_jsonb(p)->>'stock' from public.pos_products p where p.id='loy-r3-product-sale'),
+  'committedStock',(select to_jsonb(p)->>'committed_stock' from public.pos_products p where p.id='loy-r3-product-sale'))::text
+  from public.ecommerce_orders o where o.id=${uuid(orderId)}`]));
 const exerciseFreeLocalConfirmationEvidence = (orderId, localReceiptId) => {
   const name = 'ecommerce_confirm_free_local_sale_v1';
   const tenant = '00000000-0000-0000-0000-000000000001';
@@ -947,6 +1033,18 @@ const createFreeLocalPreparationProbeOrder = (orderId, customerName, itemId) => 
     ...labAdminAuth, p_order_id: orderId
   });
   assert.equal(accepted.success, true, 'synthetic diagnostic order must start accepted before the real inbox prepare action');
+};
+const createCloudPreparationProbeOrder = (orderId, customerName, itemId) => {
+  diagnosticNoPiiOrderIds.add(orderId);
+  psql(['-c', `insert into public.ecommerce_orders
+    (id,portal_id,license_id,customer_name,customer_phone,subtotal,total,fulfillment_method,status,accepted_at)
+    values (${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
+      '00000000-0000-0000-0000-000000000001',${sqlQuote(customerName)},'9610000599',10,10,'delivery','accepted',now());
+    insert into public.ecommerce_order_items
+      (id,order_id,portal_id,license_id,published_product_id,source_product_id,product_name,unit_price,quantity,line_total)
+    values (${uuid(itemId)},${uuid(orderId)},'ef000000-0000-4000-8000-000000000101',
+      '00000000-0000-0000-0000-000000000001','ef000000-0000-4000-8000-000000000114',
+      'loy-r3-product-sale',${sqlQuote(customerName)},10,1,10);`]);
 };
 const waitForFixtureBoot = async (probePage, label) => {
   await waitFor(() => probePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)), label);
@@ -1327,6 +1425,111 @@ const runFreeLocalCashBeforeCapacityProbe = async () => {
     await probeContext.close();
   }
 };
+const runFreeLocalCredentialDispatchRaceProbe = async () => {
+  assert.ok(freeLocalCashOnly, 'The Local credential dispatch probe belongs to the disposable Free Local workflow');
+  const targetOrderId = 'ef000000-0000-4000-8000-000000000157';
+  const alternateOrderId = 'ef000000-0000-4000-8000-000000000158';
+  createFreeLocalPreparationProbeOrder(targetOrderId, 'LOY R4 credencial objetivo', 'ef000000-0000-4000-8000-000000000167');
+  createFreeLocalPreparationProbeOrder(alternateOrderId, 'LOY R4 credencial alterno', 'ef000000-0000-4000-8000-000000000168');
+  const probeContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await probeContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+  await probeContext.route((url) => url.origin !== origin, (route) => route.abort());
+  try {
+    const probePage = await probeContext.newPage();
+    await probePage.goto(`${origin}/pedidos-online`);
+    await waitForFixtureBoot(probePage, 'Free Local credential dispatch browser boot');
+    await openAcceptedDiagnosticOrder(probePage, 'LOY R4 credencial objetivo');
+    await installPreparationTrace(probePage, targetOrderId);
+    const targetPrepare = probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+    const before = readPreparationEffects(targetOrderId);
+    const claimStart = callsFor('ecommerce_admin_claim_pos_draft').length;
+    const confirmStart = callsFor('ecommerce_admin_confirm_pos_draft').length;
+    const prepareStart = rpcCalls.length;
+    await targetPrepare.click();
+    const cashPrompt = probePage.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await cashPrompt.waitFor({ state: 'visible' });
+    await cashPrompt.getByRole('button', { name: 'Abrir Caja' }).click();
+    const opening = probePage.getByRole('dialog', { name: 'Apertura de Caja' });
+    await opening.waitFor({ state: 'visible' });
+    const responsible = opening.getByLabel('Empleado responsable');
+    if (!(await responsible.inputValue())) await responsible.fill('QA Free Local');
+    const amounts = await opening.getByRole('spinbutton').all();
+    assert.equal(amounts.length, 2);
+    await amounts[0].fill('0');
+    await amounts[1].fill('0');
+    await armCredentialDispatchBarrier(probePage, 'ecommerce_admin_claim_pos_draft');
+    await opening.getByRole('button', { name: 'Abrir Caja y continuar' }).click();
+    await waitFor(async () => (await credentialDispatchBarrierState(probePage)).held,
+      'Free Local credentials resolved and held before the claim dispatch');
+    const held = await credentialDispatchBarrierState(probePage);
+    assert.deepEqual(held.call, { rpcName: 'ecommerce_admin_claim_pos_draft', orderId: targetOrderId });
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart,
+      'the claim has not entered the network while the credential continuation is held');
+
+    const closeTarget = probePage.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' });
+    if (await closeTarget.count()) await closeTarget.click();
+    await openAcceptedDiagnosticOrder(probePage, 'LOY R4 credencial alterno');
+    const alternateSelected = await probePage.evaluate((id) =>
+      globalThis.loyR3POS.readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget), alternateOrderId);
+    assert.equal(alternateSelected, true, 'the tray selection must be the alternate synthetic folio before releasing credentials');
+    const cajaAfterOpen = await probePage.evaluate((id) => globalThis.loyR3POS.readPrepareProbeState(id), targetOrderId);
+    assert.equal(cajaAfterOpen.cashClosed, false, 'the operator-opened Local Caja remains open while the dispatch waits');
+    assert.equal(await releaseCredentialDispatchBarrier(probePage), true);
+    await waitFor(async () => (await readPreparationTrace(probePage)).events.some(event => event.stage === 'prepare_result'),
+      'stale Free Local prepare continuation resolves after selection change');
+    const afterStale = readPreparationEffects(targetOrderId);
+    assert.deepEqual(afterStale, before, 'stale Local continuation must leave the original order and effects untouched');
+    assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimStart);
+    assert.equal(callsFor('ecommerce_admin_confirm_pos_draft').length, confirmStart);
+    assert.equal(rpcCalls.slice(prepareStart).filter(call => ['ecommerce_admin_claim_pos_draft',
+      'ecommerce_admin_confirm_pos_draft'].includes(call.name)
+      && [targetOrderId, alternateOrderId].includes(call.orderId)).length, 0,
+    'the network must receive no Local preparation mutation for either folio');
+
+    const closeAlternate = probePage.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' });
+    if (await closeAlternate.count()) await closeAlternate.click();
+    await openAcceptedDiagnosticOrder(probePage, 'LOY R4 credencial objetivo');
+    const controlPrepare = probePage.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+    const controlStart = rpcCalls.length;
+    await controlPrepare.click();
+    await waitFor(() => callsFor('ecommerce_admin_claim_pos_draft').filter(call => call.orderId === targetOrderId).length === claimStart + 1,
+      'same-folio Free Local control claim', 20000);
+    await waitFor(() => callsFor('ecommerce_admin_confirm_pos_draft').filter(call => call.orderId === targetOrderId).length === confirmStart + 1,
+      'same-folio Free Local control confirmation', 20000);
+    await waitFor(() => new URL(probePage.url()).pathname === '/', 'same-folio Local draft appears in POS');
+    await waitFor(async () => probePage.evaluate((id) => {
+      const active = globalThis.loyR3POS.getCurrentOrder();
+      return active?.ecommerceOrderId === id && active?.ecommerceDraftStatus === 'prepared';
+    }, targetOrderId), 'the current Local folio is prepared once');
+    const controlCalls = rpcCalls.slice(controlStart).filter(call => call.orderId === targetOrderId
+      && ['ecommerce_admin_claim_pos_draft', 'ecommerce_admin_confirm_pos_draft'].includes(call.name));
+    assert.equal(controlCalls.length, 2);
+    assert.ok(controlCalls.every(call => call.sqlDispatched === true && call.response?.success === true));
+    const afterControl = readPreparationEffects(targetOrderId);
+    assert.equal(afterControl.order.draftStatus, 'prepared');
+    assert.equal(afterControl.reservationRows, before.reservationRows);
+    for (const field of ['sales', 'payments', 'income', 'discounts', 'inventoryMovements', 'financialOperations']) {
+      assert.equal(Number(afterControl[field]), Number(before[field]), `Local preparation must not create ${field}`);
+    }
+    assert.equal(afterControl.stock, before.stock);
+    assert.equal(afterControl.committedStock, before.committedStock);
+    evidence.steps.push({
+      name: 'Free Local real Chromium credential delay blocks both stale folios before network dispatch',
+      status: 'PASS',
+      credentialBarrier: held,
+      alternateSelectedBeforeRelease: alternateSelected,
+      staleMutationRpcCount: 0,
+      staleOrderStateUnchanged: true,
+      sameFolioControl: { claimRpcCount: 1, confirmRpcCount: 1, draftPrepared: true },
+      financialEffects: { sales: afterControl.sales, payments: afterControl.payments, income: afterControl.income,
+        discounts: afterControl.discounts, inventoryMovements: afterControl.inventoryMovements,
+        financialOperations: afterControl.financialOperations, stockUnchanged: true,
+        reservationRowsUnchanged: true }
+    });
+  } finally {
+    await probeContext.close();
+  }
+};
 const runFreeLocalPreparationDiagnostic = async () => {
   assert.ok(freeLocalCashOnly, 'The inbox-to-POS probe belongs to the Free Local disposable workflow');
   const historicalOrderId = 'ef000000-0000-4000-8000-000000000150';
@@ -1544,6 +1747,9 @@ const evidence = {
   ...(acquisitionReproOnly
     ? { revision: { role: 'HISTORICAL_BASE', sha } }
     : { candidate: sha }),
+  ...(process.env.LOY_CLOUD_FRONTEND_SHA ? { frontendSha: process.env.LOY_CLOUD_FRONTEND_SHA } : {}),
+  ...(process.env.LOY_CLOUD_BACKEND_CONTRACT_SHA
+    ? { backendContractSha: process.env.LOY_CLOUD_BACKEND_CONTRACT_SHA } : {}),
   business: policy.business,
   fin01ActiveProtocol: policy.protocol,
   storeInboxSqlContract,
@@ -1571,6 +1777,7 @@ try {
   causalScenario: {
     if (freeLocalCashOnly) {
       await runFreeLocalCashBeforeCapacityProbe();
+      await runFreeLocalCredentialDispatchRaceProbe();
       // This dedicated probe uses its own browser context and ends after the
       // closed-Caja/cupo path. The legacy full checkout workflow is opt-in.
       if (process.env.ECOM_FREE_LOCAL_FULL_CHECKOUT !== 'true') break causalScenario;
@@ -1817,6 +2024,9 @@ try {
         from public.pos_cash_sessions where device_id='00000000-0000-0000-0000-00000000000a' and status='open'`]));
       assert.equal(readTurn().count, 0);
       const orderId = orderIdFor('4'), saleId = 'ecom-' + orderId;
+      const alternateOrderId = 'ef000000-0000-4000-8000-000000000159';
+      createCloudPreparationProbeOrder(alternateOrderId, 'LOY R4 credencial alterno',
+        'ef000000-0000-4000-8000-000000000169');
       const readEffects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
         'order',(select jsonb_build_object('generation',pos_financial_review_generation,'state',pos_financial_review->>'state',
           'financialKey',pos_financial_review->>'financialKey','requestHash',pos_financial_review->>'requestHash',
@@ -1874,9 +2084,11 @@ try {
 
       const beforeCajaGate = readEffects();
       const beforeCajaIdentity = readPreparationIdentity();
+      const beforeCredentialDelay = readPreparationEffects(orderId);
       const prepareRpcName = 'ecommerce_prepare_pos_cloud_authority_v2';
       const prepareCountBefore = callsFor(prepareRpcName).length;
       const claimCountBefore = callsFor('ecommerce_admin_claim_pos_draft').length;
+      await installPreparationTrace(page, orderId);
       await prepareOnlineOrder.click();
       const cajaPrompt = page.getByRole('dialog', { name: 'Abre Caja para continuar' });
       await cajaPrompt.waitFor({ state: 'visible' });
@@ -1915,9 +2127,41 @@ try {
       assert.equal(openingAmounts.length, 2);
       await openingAmounts[0].fill('0');
       await openingAmounts[1].fill('0');
-      const prepareReadCountBeforeCommit = callsFor('ecommerce_get_pos_cloud_preparation_v2').length;
-      await control({ action: 'armTransportFailure', name: prepareRpcName, phase: 'after' });
+      await armCredentialDispatchBarrier(page, prepareRpcName);
       await cashOpening.getByRole('button', { name: 'Abrir Caja y continuar' }).click();
+      await waitFor(async () => (await credentialDispatchBarrierState(page)).held,
+        'Cloud credentials resolved and held immediately before preparation dispatch');
+      const heldCloudDispatch = await credentialDispatchBarrierState(page);
+      assert.deepEqual(heldCloudDispatch.call, { rpcName: prepareRpcName, orderId });
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore,
+        'the Cloud mutation is not on the network while credential resolution is held');
+      const closeCloudTarget = page.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' });
+      if (await closeCloudTarget.count()) await closeCloudTarget.click();
+      await openAcceptedDiagnosticOrder(page, 'LOY R4 credencial alterno');
+      const alternateSelected = await page.evaluate((id) =>
+        globalThis.loyR3POS.readPrepareProbeState(id).then(state => state.selectedEcommerceOrderMatchesTarget), alternateOrderId);
+      assert.equal(alternateSelected, true, 'Cloud inbox selection must change before delayed credentials are released');
+      assert.equal(readTurn().count, 1, 'the Caja explicitly opened while waiting remains open');
+      assert.equal(await releaseCredentialDispatchBarrier(page), true);
+      await waitFor(async () => (await readPreparationTrace(page)).events.some(event => event.stage === 'prepare_result'),
+        'stale Cloud prepare continuation resolves after selection change');
+      assert.equal(callsFor(prepareRpcName).length, prepareCountBefore,
+        'the stale Cloud continuation must not reach the v2 preparation RPC');
+      assert.equal(callsFor('ecommerce_admin_claim_pos_draft').length, claimCountBefore,
+        'Cloud preparation must not fall back to a Local claim');
+      assert.deepEqual(readPreparationIdentity(), beforeCajaIdentity,
+        'stale Cloud continuation must preserve the pre-preparation identity');
+      assert.deepEqual(readEffects(), beforeCajaGate,
+        'stale Cloud continuation must preserve the server order and financial state');
+      assert.deepEqual(readPreparationEffects(orderId), beforeCredentialDelay,
+        'stale Cloud continuation must not add a generation, reservation or other order effects');
+      const prepareReadCountBeforeCommit = callsFor('ecommerce_get_pos_cloud_preparation_v2').length;
+      const closeCloudAlternate = page.locator('.ecommerce-order-detail__header').getByRole('button', { name: 'Cerrar detalle' });
+      if (await closeCloudAlternate.count()) await closeCloudAlternate.click();
+      await openAcceptedDiagnosticOrder(page, 'LOY R3 sale');
+      const currentCloudPrepare = page.getByRole('button', { name: /^(Cobrar en Punto de Venta|Preparar en Punto de Venta|Continuar preparación)$/ });
+      await control({ action: 'armTransportFailure', name: prepareRpcName, phase: 'after' });
+      await currentCloudPrepare.click();
       await waitFor(() => callsFor(prepareRpcName).length === prepareCountBefore + 1
         && callsFor(prepareRpcName).at(-1)?.response?.success === true
         && callsFor(prepareRpcName).at(-1)?.transportResponseLost === true,
@@ -1971,9 +2215,11 @@ try {
       assert.equal(recoveredEffects.stock, committedEffects.stock);
       assert.equal(recoveredEffects.committed, committedEffects.committed);
       evidence.steps.push({
-        name: 'Pro preparation requires Caja, loses one committed response, then recovers the same attempt across reload',
+        name: 'Pro real Chromium credential race, Caja gate, lost reply and same-attempt reload recovery',
         status: 'PASS',
         cajaClosed: { promptShown: true, cancelAndEscapeMadeNoWrites: true, preparationMutations: 0 },
+        delayedCredentialDispatch: { changedToAlternateFolio: alternateSelected,
+          stalePreparationRpcCount: 0, staleOrderStateUnchanged: true, operatorOpenedCajaRemainsOpen: true },
         cajaOpened: { onePreparationMutation: true, responseLostAfterCommit: true },
         reloadRecovery: { sameGenerationAttemptAndReservation: true, secondPreparationMutation: false,
           separateLocalAndAuthorityDeviceRefs: true },

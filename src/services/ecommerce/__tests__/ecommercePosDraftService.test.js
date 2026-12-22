@@ -293,7 +293,7 @@ describe('ecommercePosDraftService', () => {
 
     const first = prepareEcommerceOrderPosDraft({ order: baseOrder() });
     const second = prepareEcommerceOrderPosDraft({ order: baseOrder() });
-    expect(mocks.getOrder).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(mocks.getOrder).toHaveBeenCalledTimes(1));
 
     resolveRemote({ success: true, order: baseOrder() });
     await Promise.all([first, second]);
@@ -694,6 +694,7 @@ describe('ecommercePosDraftService', () => {
     let resolveRemote;
     mocks.getOrder.mockReturnValue(new Promise((resolve) => { resolveRemote = resolve; }));
     const pending = prepareEcommerceOrderPosDraft({ order: baseOrder() });
+    await vi.waitFor(() => expect(mocks.getOrder).toHaveBeenCalledTimes(1));
     mocks.appState = { licenseDetails: null, currentDeviceRole: null, currentStaffUser: null };
 
     resolveRemote({ success: true, order: baseOrder() });
