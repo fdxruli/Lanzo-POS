@@ -325,7 +325,8 @@ jobs:
           test "$(sha256sum "$migration" | cut -d ' ' -f 1)" = "$expected_migration_sha"
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" pos_ecom_free_cash_browser
           "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql"
-          "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f "$migration"
+          # The preceding isolated PostgreSQL fixture already installed v2 in
+          # pos_ecom_cloud_browser from this exact candidate; verify it below.
           v2_contract="$($PSQL_BIN -d "$PGDATABASE" -qAt -c "select
             (to_regprocedure('public.ecommerce_get_pos_cloud_preparation_v2(text,text,text,text,uuid)') is not null
              and to_regprocedure('public.ecommerce_prepare_pos_cloud_authority_v2(text,text,text,text,uuid,text,uuid)') is not null
