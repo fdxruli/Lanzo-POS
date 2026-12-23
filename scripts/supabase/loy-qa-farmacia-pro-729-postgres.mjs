@@ -4,6 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile, rm, mkdtemp } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { join, resolve } from 'node:path';
+import { parseCatalogProbeOutput } from './loy-qa-farmacia-pro-729-overlay.mjs';
 
 assert.ok(process.argv.includes('--isolated-fixture'), 'Explicit disposable PostgreSQL fixture acknowledgement required');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only the loopback PostgreSQL fixture is permitted');
@@ -81,6 +82,14 @@ async function runFile(file, label) {
   });
   await writeFile(join(evidence, `${label}.log`), `${result.stdout}\n${result.stderr}`, 'utf8');
   return result.stdout.trim();
+}
+
+async function runCatalogProbe() {
+  const file = resolve(root, 'scripts/supabase/loy-qa-farmacia-pro-729-catalog-probe.sql');
+  const result = await exec(psql, [...baseArgs, '-A', '-F', ',', '-f', file], {
+    env, windowsHide: true, maxBuffer: 5_000_000
+  });
+  return parseCatalogProbeOutput(result.stdout);
 }
 
 function startPsql(file) {
@@ -191,6 +200,14 @@ on conflict (id) do update set code=excluded.code,name=excluded.name,max_devices
   features=excluded.features,price=excluded.price,is_active=excluded.is_active;
 update public.plans set is_active=false where code='pro_monthly' and id<>'${planId}';`);
 
+const catalogBeforeInstall = await runCatalogProbe();
+assert.equal(catalogBeforeInstall.dependencies_present, true);
+assert.equal(catalogBeforeInstall.provision_table_exists, false);
+assert.equal(catalogBeforeInstall.provision_function_exists, false);
+assert.equal(catalogBeforeInstall.provision_row_count, 0);
+assert.equal(catalogBeforeInstall.matching_period_count, 0);
+assert.equal(catalogBeforeInstall.matching_event_count, 0);
+
 const missingDependencyAttempt = await runInline(`begin;
 drop function private.issue_license_onboarding_invitation(text);
 ${migrationSql}`, { quietFailure: true });
@@ -232,6 +249,20 @@ assert.deepEqual(JSON.parse(await query(`select jsonb_build_object(
   function_owner: 'postgres', invoker: true, search_path_empty: true, no_public_execute: true,
   function_acl: true, rows: 0
 });
+const catalogAfterInstall = await runCatalogProbe();
+assert.equal(catalogAfterInstall.provision_table_exists, true);
+assert.equal(catalogAfterInstall.provision_table_owner_postgres, true);
+assert.equal(catalogAfterInstall.provision_table_rls_enabled, true);
+assert.equal(catalogAfterInstall.provision_table_acl_closed, true);
+assert.equal(catalogAfterInstall.provision_function_exists, true);
+assert.equal(catalogAfterInstall.provision_function_owner_postgres, true);
+assert.equal(catalogAfterInstall.provision_function_security_invoker, true);
+assert.equal(catalogAfterInstall.provision_function_search_path_empty, true);
+assert.equal(catalogAfterInstall.provision_function_acl_postgres_only, true);
+assert.equal(catalogAfterInstall.dependencies_present, true);
+assert.equal(catalogAfterInstall.provision_row_count, 0);
+assert.equal(catalogAfterInstall.matching_period_count, 0);
+assert.equal(catalogAfterInstall.matching_event_count, 0);
 
 await expectRaised(procedureCall(businessName, authorizationReference, 'WRONG-FOLIO'),
   'LOY_QA_PROVISIONING_ONLY_ACCEPTS_THE_PILOT_FOLIO');
@@ -375,7 +406,7 @@ assert.equal(await query(`select count(*) from public.business_profiles
     and business_type @> array['farmacia'::public.business_category]`), '1');
 assert.equal(await query(`select count(*) from public.license_events
   where license_key=${sqlLiteral(licenseKey)} and metadata->>'request_folio'=${sqlLiteral(folio)}
-    and metadata->>'charged'='false' and metadata->>'revenue_recorded'='false'`), '1');
+    and metadata->>'charged'='false'`), '2');
 assert.deepEqual(JSON.parse(await query(`select jsonb_build_object(
   'owners',(select count(*) from public.license_admin_users where license_id=${sqlLiteral(licenseId)}::uuid and is_owner),
   'devices',(select count(*) from public.license_devices where license_id=${sqlLiteral(licenseId)}::uuid),

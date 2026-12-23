@@ -82,7 +82,7 @@ function inventory(directory) {
   return rows;
 }
 
-function parseCatalogProbeOutput(output) {
+export function parseCatalogProbeOutput(output) {
   const lines = String(output).replace(/\r/g, '').split('\n').map(line => line.trim()).filter(Boolean);
   const parsed = lines.map(line => line.split(',').map(value => value.trim().replace(/^"|"$/g, '')));
   const matchingHeaders = parsed.map((row, index) => same(row, CATALOG_COLUMNS) ? index : -1).filter(index => index >= 0);
