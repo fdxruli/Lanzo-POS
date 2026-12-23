@@ -47,25 +47,26 @@ function latestFunction(name) {
 }
 
 async function query(sql) {
-  const result = await exec(psql, [...baseArgs, '-A', '-t', '-c', sql], {
-    env, windowsHide: true, maxBuffer: 5_000_000
-  });
-  return result.stdout.trim();
+  return runInline(sql, { capture: true });
 }
 
 async function runInline(sql, { capture = false, quietFailure = false } = {}) {
   const temporary = await mkdtemp(join(process.env.RUNNER_TEMP || '/tmp', 'loy-qa-729-sql-'));
   const file = join(temporary, 'request.sql');
   try {
-    await writeFile(file, `\\set ON_ERROR_STOP on\n${sql}\n`, { encoding: 'utf8', mode: 0o600 });
+    await writeFile(file, `\\set ON_ERROR_STOP on\nset log_min_error_statement = 'panic';\n${sql}\n`, { encoding: 'utf8', mode: 0o600 });
     const result = await exec(psql, [...baseArgs, ...(capture ? ['-A', '-t'] : []), '-f', file], {
       env, windowsHide: true, maxBuffer: 10_000_000
     });
     return capture ? result.stdout.trim() : '';
   } catch (error) {
     if (quietFailure) return { ok: false };
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Disposable PostgreSQL statement failed: ${message}`);
+    const rawStderr = typeof error?.stderr === 'string' ? error.stderr
+      : Buffer.isBuffer(error?.stderr) ? error.stderr.toString('utf8') : '';
+    const safeStderr = rawStderr.replace(/LANZO-[A-Z0-9-]+/gu, '[redacted-license-key]')
+      .replace(/\bQx[0-9a-f]{36}9a\b/giu, '[redacted-password]')
+      .replace(/\b[0-9a-f]{64}\b/giu, '[redacted-token]');
+    throw new Error(`Disposable PostgreSQL statement failed${safeStderr ? `: ${safeStderr}` : ''}`);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
