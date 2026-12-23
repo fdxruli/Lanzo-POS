@@ -1665,3 +1665,131 @@ it('verifies the original Local sale after an unavailable read without executing
   }));
   expect(mocks.activeState.removeOrder).toHaveBeenCalledWith('order-a');
 });
+
+describe('direct FIN01 BLOCKED commercial continuity', () => {
+  const makeBlockedIntent = async ({order, actor, ...overrides}) => {
+    const operationType = 'sale.cashier';
+    const requestPayload = {sale:{local_sale_id:order.id},items:[],payments:[]};
+    const cashSessionId = 'cash-a';
+    const cashStationId = 'station-a';
+    const evidence = await financialRequestHashV1({operationType,request:requestPayload,actorKey:actor.actorKey,cashSessionId,cashStationId});
+    return {
+      id:'intent-blocked',idempotencyKey:'key-blocked',ledgerVersion:1,requestContractVersion:1,
+      operationType,requestPayload,status:'BLOCKED',dispatchAttemptCount:1,
+      firstDispatchAt:'2026-12-23T13:40:00Z',lastDispatchAt:'2026-12-23T13:40:00Z',
+      lastReceiptStatus:'BLOCKED',originActorKey:actor.actorKey,originActorType:actor.actorType,originActorId:actor.actorId,
+      originActorSessionId:actor.sessionId,originActorGeneration:actor.generation,
+      originTenantOpaqueId:actor.tenant.opaqueId,originTenantDatabaseName:actor.tenant.databaseName,
+      originDeviceRef:actor.deviceRef,cashSessionId,cashStationId,...evidence,...overrides
+    };
+  };
+
+  const populate = ({order,attemptId,actor,intent, historicalGeneration}) => {
+    const bound = {...order,status:'open',isLockedForCheckout:true,checkoutDraft:true,
+      ...checkoutAttemptFields(order,attemptId,actor,'2026-12-23T13:40:00Z'),
+      ...(historicalGeneration === undefined ? {} : {checkoutActorGeneration:historicalGeneration}),
+      checkoutFinancialIntentId:'intent-blocked',checkoutFinancialIdempotencyKey:'key-blocked'};
+    mocks.sales.set(order.id,bound);
+    mocks.intents.set('intent-blocked',intent);
+    return bound;
+  };
+
+  it.each([
+    ['valid',{},true],
+    ['wrong-device',{originDeviceRef:'wrong'},false],
+    ['wrong-actor',{originActorKey:'wrong'},false],
+    ['wrong-tenant',{originTenantOpaqueId:'wrong'},false],
+    ['wrong-hash',{requestHash:'wrong'},false],
+    ['wrong-generation',{originActorGeneration:-1},false],
+    ['zero-dispatch',{dispatchAttemptCount:0},false],
+    ['no-last-dispatch',{lastDispatchAt:null},false],
+    ['exact-rollback',{lastReceiptStatus:'SERVER_ROLLBACK'},false],
+    ['conflict',{status:'CONFLICT',lastReceiptStatus:'CONFLICT'},false],
+    ['response-payload',{responsePayload:{success:true}},false]
+  ])('parks deterministic direct failure only with durable evidence (%s)',async (_case,overrides,parked) => {
+    vi.stubGlobal('crypto',webcrypto);
+    const {countCommercialOrders}=await import('../../../services/financial/checkoutAttemptRecovery');
+    const order=makeOrder({id:'sal_blocked',isSaved:false,tableData:null});
+    setOrders([order]);
+    const deps=makeDeps();
+    const hook=renderHook(()=>usePosCheckout(deps.args));
+    const {checkoutAttemptId}=await initiateCheckout(hook.result,{expectedOrderId:order.id});
+    deps.modal.activeModal='payment';hook.rerender();
+    const actor=actorRuntimeController.capture('pos');
+    const intent=await makeBlockedIntent({order,actor,...overrides});
+    mocks.processSale.mockImplementationOnce(async()=>{
+      populate({order:mocks.sales.get(order.id),attemptId:checkoutAttemptId,actor,intent});
+      return {success:false,errorType:'CLOUD_CASHIER_FAILED',code:'P0001',message:'LOYALTY_REDEMPTION_LIMIT_EXCEEDED'};
+    });
+    let result;
+    await act(async()=>{result=await hook.result.current.handleProcessOrder({paymentMethod:'efectivo',amountPaid:20});});
+    expect(result.success).toBe(false);
+    expect(Boolean(result.commerciallyParked)).toBe(parked);
+    expect(countCommercialOrders(mocks.activeState.activeOrders)).toBe(parked?0:1);
+    expect(mocks.sales.get(order.id).checkoutParkedAttemptId).toBe(parked?checkoutAttemptId:null);
+    expect(mocks.sales.get(order.id).isLockedForCheckout).toBe(true);
+    expect(mocks.intents.get(intent.id)).toEqual(intent);
+    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
+    expect(mocks.processSale).toHaveBeenCalledTimes(1);
+    if (parked) {
+      const next=makeOrder({id:'sal_next',isSaved:false,tableData:null});
+      switchToOrder(next);
+      expect(await initiateCheckout(hook.result,{expectedOrderId:next.id})).toMatchObject({success:true,orderId:next.id});
+      expect(mocks.sales.get(order.id)).toMatchObject({checkoutParkedAttemptId:checkoutAttemptId,isLockedForCheckout:true});
+      expect(mocks.processSale).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('does not park if the durable BLOCKED status changes during evidence inspection', async () => {
+    vi.stubGlobal('crypto',webcrypto);
+    const order=makeOrder({id:'sal_race',isSaved:false,tableData:null});
+    setOrders([order]);
+    const deps=makeDeps();
+    const hook=renderHook(()=>usePosCheckout(deps.args));
+    const {checkoutAttemptId}=await initiateCheckout(hook.result,{expectedOrderId:order.id});
+    deps.modal.activeModal='payment';hook.rerender();
+    const actor=actorRuntimeController.capture('pos');
+    const intent=await makeBlockedIntent({order,actor});
+    const gate=createDeferred();
+    mocks.processSale.mockImplementationOnce(async()=>{
+      populate({order:mocks.sales.get(order.id),attemptId:checkoutAttemptId,actor,intent});
+      mocks.intentReadGate=gate.promise;
+      return {success:false,errorType:'CLOUD_CASHIER_FAILED',code:'P0001',message:'LOYALTY_REDEMPTION_LIMIT_EXCEEDED'};
+    });
+    let pending;
+    await act(async()=>{pending=hook.result.current.handleProcessOrder({paymentMethod:'efectivo',amountPaid:20});});
+    await waitFor(()=>expect(mocks.intentReadGate).toBeNull());
+    const changed={...intent,status:'CONFLICT',lastReceiptStatus:'CONFLICT'};
+    mocks.intents.set(intent.id,changed);
+    let result;
+    await act(async()=>{gate.resolve();result=await pending;});
+    expect(result.commerciallyParked).toBeUndefined();
+    expect(mocks.sales.get(order.id)).toMatchObject({isLockedForCheckout:true,checkoutParkedAttemptId:null});
+    expect(mocks.intents.get(intent.id)).toEqual(changed);
+    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
+    expect(mocks.processSale).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['valid','duplicate','wrong-generation','wrong-device'])('parks a historical direct rejection only during authorized verification (%s)',async scenario=>{
+    vi.stubGlobal('crypto',webcrypto);
+    const {countCommercialOrders}=await import('../../../services/financial/checkoutAttemptRecovery');
+    const actor=actorRuntimeController.capture('pos');
+    const order=makeOrder({id:'sal_historical',isSaved:false,tableData:null,isLockedForCheckout:true});
+    const generation=actor.generation-1;
+    const intent=await makeBlockedIntent({order,actor,originActorGeneration:scenario==='wrong-generation'?generation-1:generation,
+      ...(scenario==='wrong-device'?{originDeviceRef:'foreign-device'}:{})});
+    const row=populate({order,attemptId:'historic-attempt',actor,intent,historicalGeneration:generation});
+    if(scenario==='duplicate') mocks.intents.set('duplicate',{...intent,id:'duplicate',idempotencyKey:'other-key'});
+    setOrders([row]);
+    const deps=makeDeps();
+    const hook=renderHook(()=>usePosCheckout(deps.args));
+    const result=await initiateCheckout(hook.result,{expectedOrderId:order.id});
+    expect(result.success).toBe(false);
+    expect(Boolean(result.commerciallyParked)).toBe(scenario==='valid');
+    expect(countCommercialOrders(mocks.activeState.activeOrders)).toBe(scenario==='valid'?0:1);
+    expect(mocks.sales.get(order.id)).toEqual({...row,checkoutParkedAttemptId:scenario==='valid'?'historic-attempt':null});
+    expect(mocks.intents.get(intent.id)).toEqual(intent);
+    expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
+    expect(mocks.processSale).not.toHaveBeenCalled();
+  });
+});
