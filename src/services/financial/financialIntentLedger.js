@@ -671,7 +671,11 @@ export const releaseUnsentCheckoutFinancialIntent = async ({
       await sales.update(orderId, clearedCheckoutAttempt);
       handle.assertCurrent('pos');
       if (!serverRolledBack) return { outcome: 'released' };
-      const reason = intent.lastProtocolCode === 'DISCOUNT_REASON_REQUIRED' ? 'discount_rollback' : 'customer_rollback';
+      const reason = intent.lastProtocolCode === 'DISCOUNT_REASON_REQUIRED'
+        ? 'discount_rollback'
+        : intent.lastProtocolCode === 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED'
+          ? 'loyalty_eligibility_rollback'
+          : 'customer_rollback';
       return { outcome: 'released', reason };
     });
   } finally {

@@ -440,11 +440,18 @@ describe('financial intent real Dexie fencing', () => {
     ['P0001', 'customer_rollback'],
     ['NETWORK_ERROR', null],
     ['P0001', 'discount_rollback'],
+    ['P0001', 'loyalty_eligibility_rollback'],
     ['P0001', null]
   ])('verifies exact server rollback evidence (%s, %s)', async (code, reason) => {
     const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
     const discountRejection = code === 'P0001' && reason !== 'customer_rollback';
-    const rejection = discountRejection
+    const rejection = reason === 'loyalty_eligibility_rollback'
+      ? {
+        code,
+        message: 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED',
+        details: 'LOY_LOYALTY_REDEMPTION_LIMIT_PRE_EFFECT_ROLLBACK_V1'
+      }
+      : discountRejection
       ? { code, message: 'DISCOUNT_REASON_REQUIRED', details: reason ? 'LOY_CHECKOUT_DISCOUNT_PRE_EFFECT_ROLLBACK_V1' : null }
       : process.env.LOY_FIN01_SQL_REJECTION
       ? JSON.parse(readFileSync(process.env.LOY_FIN01_SQL_REJECTION, 'utf8'))
@@ -470,6 +477,25 @@ describe('financial intent real Dexie fencing', () => {
       expect(storedOrder.isLockedForCheckout).toBe(true);
       expect(activeIntents.map((row) => row.id)).toEqual([intent.id]);
     }
+    expect(runtime.rpcCalls.filter(({ name }) => name === 'pos_execute_financial_operation_v2')).toHaveLength(1);
+  });
+
+  it('keeps the checkout protected when the eligibility rejection lacks its exact PostgreSQL detail', async () => {
+    const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('checkout-loyalty-unverified-k');
+    runtime.execute.mockRejectedValueOnce({
+      code: 'P0001',
+      message: 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED',
+      details: 'wrong-or-missing-detail'
+    });
+    await expect(executePreparedFinancialIntentForRecovery({
+      intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle
+    })).rejects.toMatchObject({ code: 'P0001' });
+
+    await expect(releaseUnsentCheckoutFinancialIntent({
+      intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle
+    })).resolves.toEqual({ outcome: 'pending' });
+    expect(await runtime.database.table('sales').get(orderId)).toMatchObject({ isLockedForCheckout: true });
+    expect(await getFinancialIntent(intent.id)).toMatchObject({ status: 'BLOCKED', dispatchAttemptCount: 1 });
     expect(runtime.rpcCalls.filter(({ name }) => name === 'pos_execute_financial_operation_v2')).toHaveLength(1);
   });
 

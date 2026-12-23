@@ -133,6 +133,13 @@ function makeSale({ saleId, customerId, productId, total, walletAmount = 0, exte
 function saleOperationSql(request, operationKey, operationType = 'sale.cashier_inventory', mode = 'success') {
   const isSuccess = mode === 'success' || !mode.expectedCode;
   const expectedCode = mode.expectedCode;
+  const expectedDetailsCheck = mode.expectedDetails
+    ? `
+        get stacked diagnostics v_error_detail = pg_exception_detail;
+        if v_error_detail is distinct from ${sqlLiteral(mode.expectedDetails)} then
+          raise exception 'LOY_EXPECTED_REJECTION_DETAIL_%: %', ${sqlLiteral(expectedCode)}, v_error_detail;
+        end if;`
+    : '';
   const requestSql = `${sqlLiteral(JSON.stringify(request))}::jsonb`;
   const opSql = sqlLiteral(operationType);
   const keySql = sqlLiteral(operationKey);
@@ -164,6 +171,7 @@ declare
   v_response jsonb;
   v_receipt jsonb;
   v_replay jsonb;
+  v_error_detail text;
 begin
   v_hash := ${digest};
   ${isSuccess
@@ -173,6 +181,7 @@ begin
         v_response := ${execute};
       exception when others then
         if sqlerrm <> ${sqlLiteral(expectedCode)} then raise; end if;
+        ${expectedDetailsCheck}
         v_response := jsonb_build_object('success', false, 'code', ${sqlLiteral(expectedCode)});
       end;
       if v_response->>'success' = 'true' then raise exception 'LOY_UNEXPECTED_SUCCESS'; end if;
@@ -190,8 +199,8 @@ async function runSale(request, operationKey, options = {}) {
   }), `sale-${request.sale.id}`);
 }
 
-async function runRejectedSale(request, operationKey, expectedCode, operationType = 'sale.cashier_inventory') {
-  const sql = saleOperationSql(request, operationKey, operationType, { expectedCode });
+async function runRejectedSale(request, operationKey, expectedCode, operationType = 'sale.cashier_inventory', expectedDetails = null) {
+  const sql = saleOperationSql(request, operationKey, operationType, { expectedCode, expectedDetails });
   await runSql(sql, `rejected-${request.sale.id}`);
   const effects = await query(`select
     (select count(*) from public.pos_sales where id=${sqlLiteral(request.sale.id)}) || '|' ||
@@ -473,10 +482,12 @@ await writeFile(join(evidence, 'endpoint.txt'), `${endpoint}\n`, 'utf8');
 
 await runFile(join(fixture, '00-schema-compat.sql'), '00-schema-compat');
 await runFile(resolve(root, 'supabase/migrations/20261218010000_loy_foundation_01_wallet_core_v1.sql'), 'candidate-migration');
+await runFile(resolve(root, 'supabase/migrations/20261223050000_loy_checkout_eligibility_01.sql'), 'loy-checkout-eligibility-01-migration');
 if (lifecycleRestitutionOnly) {
   await runFile(resolve(root, 'supabase/migrations/20261220001155_loy_int_01_program_lifecycle.sql'), 'loy-int-01-lifecycle-baseline');
 }
 await runFile(resolve(root, 'supabase/tests/loy_foundation_01_schema_contract.sql'), 'schema-contract');
+await runFile(resolve(root, 'supabase/tests/loy_checkout_eligibility_01_schema_contract.sql'), 'loy-checkout-eligibility-01-schema-contract');
 await runFile(join(fixture, '01-seed.sql'), '01-seed');
 
 if (lifecycleRestitutionOnly) {
@@ -522,6 +533,58 @@ await runSale(mainFunding, 'loy-wallet-funding-main-key');
 const mainSummary = await summary('loy-wallet-customer', 'main-funded');
 assert.equal(mainSummary.can_redeem, true);
 assert.equal(Number(mainSummary.spendable_balance), 30);
+assert.equal(mainSummary.policy.redemption_enabled, true, 'POS summary omitted the active policy');
+assert.deepEqual(mainSummary.policy.excluded_product_ids, []);
+
+const eligibilityFunding = makeSale({
+  saleId: 'loy-eligibility-funding', customerId: 'loy-eligibility-customer',
+  productId: 'loy-wallet-product', total: 1000
+});
+await runSale(eligibilityFunding, 'loy-eligibility-funding-key');
+const uncategorizedEligibilityRejection = makeSale({
+  saleId: 'loy-eligibility-uncategorized', customerId: 'loy-eligibility-customer',
+  productId: 'loy-tender-product', total: 100, walletAmount: 3, externalMethod: 'cash',
+  extraRequest: {
+    items: [{
+      id: 'loy-eligibility-uncategorized-line', product_id: 'loy-tender-product',
+      product_name: 'Uncategorized OTC product', category_id: null,
+      quantity: 1, unit_price: 100, unit_cost: 1, line_subtotal: 100, line_total: 100
+    }]
+  }
+});
+const uncategorizedStock = await query("select stock from public.pos_products where id='loy-tender-product'");
+await runRejectedSale(
+  uncategorizedEligibilityRejection,
+  'loy-eligibility-uncategorized-key',
+  'LOYALTY_REDEMPTION_LIMIT_EXCEEDED',
+  'sale.cashier_inventory',
+  'LOY_LOYALTY_REDEMPTION_LIMIT_PRE_EFFECT_ROLLBACK_V1'
+);
+assert.equal(await query("select spendable_balance from private.pos_loyalty_accounts where license_id='00000000-0000-0000-0000-000000000001' and customer_id='loy-eligibility-customer'"), '30.000000');
+assert.equal(await query("select stock from public.pos_products where id='loy-tender-product'"), uncategorizedStock);
+
+const mixedEligibleCart = makeSale({
+  saleId: 'loy-eligibility-mixed-valid', customerId: 'loy-eligibility-customer',
+  productId: 'loy-wallet-product', total: 100, walletAmount: 3, externalMethod: 'cash',
+  extraRequest: {
+    items: [
+      {
+        id: 'loy-eligibility-mixed-eligible-line', product_id: 'loy-wallet-product',
+        category_id: 'loy-category', quantity: 1, unit_price: 15, unit_cost: 1,
+        line_subtotal: 15, line_total: 15
+      },
+      {
+        id: 'loy-eligibility-mixed-uncategorized-line', product_id: 'loy-tender-product',
+        category_id: null, quantity: 1, unit_price: 85, unit_cost: 1,
+        line_subtotal: 85, line_total: 85
+      }
+    ]
+  }
+});
+await runSale(mixedEligibleCart, 'loy-eligibility-mixed-valid-key');
+assert.equal(await query("select count(*) from public.pos_sales where id='loy-eligibility-mixed-valid'"), '1');
+assert.equal(await query("select count(*) from public.pos_sale_payments where sale_id='loy-eligibility-mixed-valid' and method='loyalty_wallet' and amount=3"), '1');
+assert.equal(await query("select count(*) from public.pos_sale_payments where sale_id='loy-eligibility-mixed-valid' and method='cash' and amount=97"), '1');
 
 const belowTen = makeSale({
   saleId: 'loy-wallet-under-ten', customerId: 'loy-wallet-customer', productId: 'loy-tender-product',
@@ -699,6 +762,8 @@ await writeFile(join(evidence, 'result.json'), JSON.stringify({
   database: endpoint,
   assertions: [
     'FIN01 sale earn and replay', 'cash/card/transfer wallet redemption', 'minimum available balance vs transaction amount',
+    'uncategorized wallet rejection rolls back sale, payments, cash, inventory and loyalty while preserving balance and stock',
+    'mixed $3 wallet plus $97 cash replay creates one sale and each tender once',
     'atomic insufficient-balance rejection', 'concurrent budget cap', 'concurrent wallet overdraft rejection',
     'cancel earn and redemption', 'deficit and recovery', 'expired unvisited aggregate', 'expiry event',
     'expired restitution', 'tenant and program composite foreign keys', 'cross-tenant RPC isolation',

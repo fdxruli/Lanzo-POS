@@ -1,4 +1,4 @@
-import { Suspense, lazy, useState, useEffect, useCallback } from 'react';
+import { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { loadData, STORES, db } from '../../services/database';
 import QuickAddCustomerModal from './QuickAddCustomerModal';
 import './PaymentModal.css';
@@ -11,9 +11,16 @@ import { isMoneyInputDraft, normalizeMoneyInputDraft, parseMoneyInputDraft } fro
 import { useAppStore } from '../../store/useAppStore';
 import { FINANCIAL_DATA_AUTHORITY } from '../../services/auth/financialDataAuthority';
 import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnapshot';
+import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { hasSalesActorPermission } from '../../services/auth/salesPermissionPolicy';
 import { getLicenseKeyFromDetails, isCloudSalesCashierEnabled } from '../../services/sync/syncConstants';
 import { salesCloudCashierService } from '../../services/salesCloud/salesCloudCashierService';
+import { getLoyaltyCustomerSummary } from '../../services/salesCloud/loyaltyWalletRepository';
+import {
+  calculateLoyaltyWalletEligibility,
+  getLoyaltyCartFingerprint
+} from '../../services/salesCloud/loyaltyWalletEligibility';
+import { readCashierRollbackCode } from '../../services/financial/checkoutRollbackEvidence';
 
 const MIXED_METHODS = [['cash', 'Efectivo aplicado'], ['card', 'Tarjeta'], ['transfer', 'Transferencia']];
 const EMPTY_MIXED_AMOUNTS = { cash: '', card: '', transfer: '', loyalty_wallet: '', received: '' };
@@ -37,6 +44,10 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const [amountPaid, setAmountPaid] = useState('');
   const [customers, setCustomers] = useState([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);
+  const selectedCustomerIdRef = useRef(null);
+  const mixedAmountsRef = useRef(mixedAmounts);
+  selectedCustomerIdRef.current = selectedCustomerId;
+  mixedAmountsRef.current = mixedAmounts;
   const [paymentMethod, setPaymentMethod] = useState('efectivo');
   const [initialPaymentMethod, setInitialPaymentMethod] = useState('efectivo');
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
@@ -105,6 +116,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const loyaltyWallet = loyaltyWalletState.contextKey === walletContextKey
     ? loyaltyWalletState
     : { loading: canQueryLoyaltyWallet, summary: null, error: false };
+  const walletEligibility = calculateLoyaltyWalletEligibility({ order: currentOrder, summary: loyaltyWallet.summary });
   const reportLoyaltyWallet = useCallback((next) => {
     setLoyaltyWalletState({ ...next, contextKey: walletContextKey });
   }, [walletContextKey]);
@@ -119,6 +131,14 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   }, [canQueryLoyaltyWallet, walletContextKey]);
 
   useEffect(() => {
+    if (!walletEligibility.allowed && mixedAmounts.loyalty_wallet) {
+      setMixedAmounts((previous) => previous.loyalty_wallet
+        ? { ...previous, loyalty_wallet: '' }
+        : previous);
+    }
+  }, [mixedAmounts.loyalty_wallet, walletEligibility.allowed]);
+
+  useEffect(() => {
     if (show) {
       loadData(STORES.CUSTOMERS).then((customerData) => setCustomers(customerData || []));
       if (!isCreditPaymentMethod(paymentMethod)) setAmountPaid(Money.toNumber(Money.init(effectiveTotal)).toFixed(2).toString());
@@ -127,6 +147,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
       setAmountPaid('');
       setMixedAmounts(EMPTY_MIXED_AMOUNTS);
       setSelectedCustomerId(null);
+      selectedCustomerIdRef.current = null;
       setCustomerSearch('');
       setFilteredCustomers([]);
       setPaymentMethod('efectivo');
@@ -185,17 +206,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const safeTotal = Money.init(effectiveTotal);
   const canUseMixed = allowMixed && currentOrder?.origin !== 'ecommerce' && !currentOrder?.ecommerceOrderId;
   const isMixed = paymentMethod === 'mixed';
-  const canRedeemWallet = Boolean(
-    canQueryLoyaltyWallet
-    && loyaltyWallet.summary?.available === true
-    && ['active', 'suspended'].includes(String(loyaltyWallet.summary?.program_status || '').toLowerCase())
-    && loyaltyWallet.summary?.can_redeem === true
-  );
-  const walletBalanceCents = Money.toCents(Money.init(loyaltyWallet.summary?.spendable_balance || 0));
-  const walletPercentCapCents = Math.floor(
-    Money.toCents(safeTotal) * Number(loyaltyWallet.summary?.maximum_redemption_percent || 0) / 100
-  );
-  const walletUiMaxCents = Math.max(0, Math.min(walletBalanceCents, walletPercentCapCents));
+  const canRedeemWallet = canQueryLoyaltyWallet && walletEligibility.allowed;
   const mixedDrafts = MIXED_METHODS.map(([method]) => ({
     method, ...parseMoneyInputDraft(mixedAmounts[method], { allowEmpty: true })
   }));
@@ -210,7 +221,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     && mixedDrafts.every(draft => draft.status === 'valid')
     && mixedDrafts.filter(draft => draft.cents > 0).length + Number(mixedWallet > 0) >= 2
     && (!mixedAmounts.loyalty_wallet.trim() || walletDraft.status === 'valid')
-    && (mixedWallet === 0 || (canRedeemWallet && mixedWallet <= walletUiMaxCents))
+    && (mixedWallet === 0 || (canRedeemWallet && mixedWallet <= walletEligibility.maximumCents))
     && (mixedCash === 0 || (mixedReceivedDraft.status === 'valid' && mixedReceived !== null && mixedReceived >= mixedCash));
   const isEfectivo = paymentMethod === 'efectivo';
   const isFiado = isCreditPaymentMethod(paymentMethod);
@@ -257,6 +268,78 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     setIsSubmitting(true);
 
     try {
+      let walletActorHandle = null;
+      if (isMixed && mixedWallet > 0) {
+        const customerIdAtStart = selectedCustomerId;
+        const cartAtStart = currentOrder;
+        const cartFingerprintAtStart = getLoyaltyCartFingerprint(cartAtStart);
+        const walletAmountAtStart = mixedWallet;
+        const readLiveOrder = () => {
+          const latestOrderState = typeof useActiveOrders.getState === 'function'
+            ? useActiveOrders.getState()
+            : null;
+          return latestOrderState
+            ? (latestOrderState.currentOrderId
+              ? latestOrderState.activeOrders?.get(latestOrderState.currentOrderId) || null
+              : null)
+            : currentOrder;
+        };
+        const latestLicenseDetails = typeof useAppStore.getState === 'function'
+          ? (useAppStore.getState()?.licenseDetails || licenseDetails)
+          : licenseDetails;
+        const latestLicenseKey = getLicenseKeyFromDetails(latestLicenseDetails);
+        const latestCashierAuthority = salesCloudCashierService.captureCashierAuthoritySnapshot({
+          licenseDetails: latestLicenseDetails
+        });
+        if (!customerIdAtStart || !latestLicenseKey || latestLicenseKey !== licenseKey
+            || !isCloudSalesCashierEnabled(latestLicenseDetails)
+            || latestCashierAuthority?.dataAuthority !== FINANCIAL_DATA_AUTHORITY.CLOUD) {
+          throw new Error('No se pudo validar la autoridad Cloud del monedero. El pedido no se envió; conserva efectivo, tarjeta o transferencia.');
+        }
+        walletActorHandle = actorRuntimeController.capture('pos');
+        walletActorHandle.assertCurrent('pos');
+        if (!hasSalesActorPermission(walletActorHandle, 'pos')) {
+          throw new Error('La autorización POS cambió. El pedido no se envió; vuelve a validar el medio de pago.');
+        }
+
+        const liveOrder = readLiveOrder();
+        if (!liveOrder || getLoyaltyCartFingerprint(liveOrder) !== cartFingerprintAtStart) {
+          throw new Error('El carrito cambió mientras se validaba el monedero. Revisa los importes y vuelve a confirmar.');
+        }
+        const liveCustomerId = selectedCustomerIdRef.current;
+        const liveWalletAmount = parseMoneyInputDraft(mixedAmountsRef.current.loyalty_wallet, { allowEmpty: true }).cents ?? 0;
+        if (liveCustomerId !== customerIdAtStart || liveWalletAmount !== walletAmountAtStart) {
+          throw new Error('El cliente o el monto del monedero cambió durante la validación. Revisa el pago y vuelve a confirmar.');
+        }
+
+        const currentSummary = await getLoyaltyCustomerSummary({
+          licenseKey: latestLicenseKey,
+          customerId: customerIdAtStart,
+          actorHandle: walletActorHandle
+        });
+        walletActorHandle.assertCurrent('pos');
+        const orderAfterSummary = readLiveOrder();
+        const latestLicenseAfterSummary = typeof useAppStore.getState === 'function'
+          ? (useAppStore.getState()?.licenseDetails || licenseDetails)
+          : licenseDetails;
+        const latestAuthorityAfterSummary = salesCloudCashierService.captureCashierAuthoritySnapshot({
+          licenseDetails: latestLicenseAfterSummary
+        });
+        const finalWalletAmount = parseMoneyInputDraft(mixedAmountsRef.current.loyalty_wallet, { allowEmpty: true }).cents ?? 0;
+        if (selectedCustomerIdRef.current !== customerIdAtStart || finalWalletAmount !== walletAmountAtStart
+            || getLicenseKeyFromDetails(latestLicenseAfterSummary) !== latestLicenseKey
+            || !isCloudSalesCashierEnabled(latestLicenseAfterSummary)
+            || latestAuthorityAfterSummary?.dataAuthority !== FINANCIAL_DATA_AUTHORITY.CLOUD
+            || !orderAfterSummary
+            || getLoyaltyCartFingerprint(orderAfterSummary) !== cartFingerprintAtStart) {
+          throw new Error('El carrito o el cliente cambió durante la validación. Revisa el pago y vuelve a confirmar.');
+        }
+        const currentEligibility = calculateLoyaltyWalletEligibility({ order: orderAfterSummary, summary: currentSummary });
+        if (!currentEligibility.allowed || walletAmountAtStart > currentEligibility.maximumCents) {
+          throw new Error(currentEligibility.message
+            || `El canje supera el máximo actualizado de $${Money.toExactString(Money.fromCents(currentEligibility.maximumCents))} MXN. Reduce el monto o usa otro medio de pago.`);
+        }
+      }
       const amountToRecord = isDirectNonCash || isMixed ? safeTotal : safePaid;
       const asAmount = cents => Money.toExactString(Money.fromCents(cents));
       const mixedPayments = isMixed ? [...mixedDrafts, { method: 'loyalty_wallet', cents: mixedWallet }].filter(draft => draft.cents > 0).map(({ method, cents }) => ({
@@ -282,13 +365,18 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
         saleDiscount: activeTotals.saleDiscount || null,
         discount: activeTotals.saleDiscount || null
       };
+      walletActorHandle?.assertCurrent('pos');
       const result = checkoutOwner
         ? await onConfirm(paymentData, checkoutOwner)
         : await onConfirm(paymentData);
       setCheckoutMessage(getCheckoutResultMessage(result));
     } catch (error) {
       Logger.error('Error al procesar pago:', error);
-      setCheckoutMessage(error?.message || 'No se pudo confirmar el pago. Verifica su estado antes de continuar.');
+      if (readCashierRollbackCode(error) === 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED') {
+        setCheckoutMessage('Cloud rechazó y revirtió el canje. El pedido sigue protegido por FIN01; recupera el intento y luego reduce el monto del monedero o usa efectivo, tarjeta o transferencia.');
+      } else {
+        setCheckoutMessage(error?.message || 'No se pudo confirmar el pago. Verifica su estado antes de continuar.');
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -298,6 +386,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     const query = event.target.value;
     setCustomerSearch(query);
     setSelectedCustomerId(null);
+    selectedCustomerIdRef.current = null;
     setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: '' }));
     setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
     if (query.trim().length > 2) {
@@ -312,6 +401,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
       setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: '' }));
       setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
     }
+    selectedCustomerIdRef.current = customer.id;
     setSelectedCustomerId(customer.id);
     setCustomerSearch(`${customer.name} - ${customer.phone}`);
     setFilteredCustomers([]);
@@ -414,7 +504,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
                           licenseKey={licenseKey}
                           customerId={selectedCustomerId}
                           customerName={currentCustomer?.name}
-                          total={safeTotal}
+                          eligibility={walletEligibility}
                           value={mixedAmounts.loyalty_wallet}
                           onChange={(value) => setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: value }))}
                           onSummaryChange={reportLoyaltyWallet}
