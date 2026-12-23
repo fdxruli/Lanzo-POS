@@ -483,7 +483,7 @@ const login = JSON.parse(await runInline(`select public.admin_login_on_device(
 assert.equal(login.success, true);
 assert.equal(login.details.plan_code, 'pro_monthly');
 const discovery = await json(`select public.pos_fin01_sync_contract_v1(
-  ${sqlLiteral(licenseKey)},${sqlLiteral(fingerprint)},${sqlLiteral(enrolled.device_security_token)},
+  ${sqlLiteral(licenseKey)},${sqlLiteral(fingerprint)},${sqlLiteral(login.device_security_token)},
   ${sqlLiteral(login.admin_session_token)},2,array['loyalty_wallet_v1']::text[]
 )::text;`);
 assert.equal(discovery.server_status, 'SUPPORTED');
