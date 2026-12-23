@@ -47,6 +47,7 @@ vi.mock('../PosFloatingBar', () => ({
 }));
 
 import PosPageContent from '../PosPageContent';
+import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 
 const data = {
   activeTablesCount: 0,
@@ -176,4 +177,21 @@ it('shows a protected direct checkout in restaurant mode without showing table t
   expect(screen.queryByRole('button', { name: /Mesa de prueba/i })).toBeNull();
   fireEvent.click(tab);
   expect(mocks.activeState.switchOrder).toHaveBeenCalledWith(pending.id);
+});
+
+it('R1 a different cashier cannot see or switch to the original protected direct tab',async()=>{
+  const actor=vi.spyOn(actorRuntimeController,'getState').mockReturnValue({actorKey:'staff:current'});
+  try{
+    const parked={id:'sal_foreign',isSaved:false,checkoutDraft:true,isLockedForCheckout:true,checkoutContinuityVersion:1,
+      checkoutActorKey:'staff:original',checkoutAttemptId:'attempt-a',checkoutParkedAttemptId:'attempt-a',checkoutFinancialIntentId:'intent-a',
+      checkoutFinancialIdempotencyKey:'key-a',items:[{id:'1',quantity:1}],total:99};
+    const current={id:'sal_current',isSaved:false,items:[],total:0};
+    mocks.activeState.activeOrders=new Map([[parked.id,parked],[current.id,current]]);
+    mocks.activeState.currentOrderId=current.id;
+    render(<PosPageContent data={data} ui={ui} actions={actions} features={{hasTables:false}}/>);
+    expect(await screen.findByTestId('order-summary')).toBeInTheDocument();
+    expect(screen.queryByRole('button',{name:/Cobro pendiente/i})).toBeNull();
+    expect(screen.queryByText('$99.00')).toBeNull();
+    expect(mocks.activeState.activeOrders.get(parked.id)).toEqual(parked);
+  }finally{actor.mockRestore();}
 });

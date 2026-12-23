@@ -4,7 +4,7 @@ import {
   actorRuntimeController,
   ActorRuntimeError
 } from './actorRuntimeController';
-import { isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
+import { checkoutIntentsForOrder, isQuiescentDirectCheckoutReview, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
 
 export const ACTOR_HANDOFF_PENDING_OPERATIONS = 'ACTOR_HANDOFF_PENDING_OPERATIONS';
 export const ACTOR_HANDOFF_CHECKOUT_OWNED = 'ACTOR_HANDOFF_CHECKOUT_OWNED';
@@ -98,7 +98,34 @@ export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null } =
       && !isParkedCloudEcommerceReview(sale)
       && !isParkedEcommerceFinancialReview(sale))
     .toArray();
-  const persistedIds = new Set(lockedSales.map((sale) => sale.id).filter(Boolean));
+  // The commercial marker alone is not enough to detach actor ownership.
+  // Recheck the exact new review and its unique intent in one transaction.
+  // Legacy reviews, active leases, failed reads and live writers stay fenced.
+  const directReviews = lockedSales.filter(sale => sale.checkoutDirectReviewHashV1);
+  const quiescent = new Set();
+  if (directReviews.length && tenant?.opaqueId && tenant?.databaseName) {
+    try {
+      const sales = operationalDb.table(operationalStores.SALES);
+      const intents = operationalDb.table(operationalStores.FINANCIAL_INTENTS || 'financial_intents');
+      const verified = await operationalDb.transaction('r', sales, intents, async () => {
+        const ids = [];
+        for (const candidate of directReviews) {
+          const order = await sales.get(candidate.id);
+          if (order?.checkoutAttemptId !== candidate.checkoutAttemptId
+            || order.checkoutDirectReviewHashV1 !== candidate.checkoutDirectReviewHashV1) continue;
+          const linked = await checkoutIntentsForOrder(intents, candidate.id);
+          if (linked.length === 1 && isQuiescentDirectCheckoutReview(order, linked[0], tenant)) ids.push(order.id);
+        }
+        return ids;
+      });
+      if (!getPendingActorOperations().some(op => op.tenantOpaqueId === tenant.opaqueId
+        && ['sales.processSale', 'activeOrders.lockOrderForCheckout'].includes(op.label))) {
+        verified.forEach(id => quiescent.add(id));
+      }
+    } catch { /* The conservative ownership list is unchanged. */ }
+  }
+  const activeSales = lockedSales.filter(sale => !quiescent.has(sale.id));
+  const persistedIds = new Set(activeSales.map((sale) => sale.id).filter(Boolean));
   let changed = false;
 
   for (const [orderId, ownership] of checkoutOwnership.entries()) {
@@ -112,7 +139,7 @@ export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null } =
     }
   }
 
-  for (const sale of lockedSales) {
+  for (const sale of activeSales) {
     if (!sale?.id) continue;
     const existing = checkoutOwnership.get(sale.id);
     const actorKey = typeof sale.checkoutActorKey === 'string' && sale.checkoutActorKey.trim()

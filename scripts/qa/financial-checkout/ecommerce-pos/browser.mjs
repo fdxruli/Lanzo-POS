@@ -1940,7 +1940,10 @@ const openZeroCashAndReturn = async (page) => {
 // context. A deterministic PostgreSQL fault recreates the old rejection
 // envelope (P0001 without a rollback detail); actual FIN01 dispatch, POS,
 // ledger persistence, verification and the next sale remain unmocked.
-const runDirectBlockedContinuityProbe = async browser => {
+const runDirectBlockedContinuityProbe = async (browser, conflict = false) => {
+  const rejectionMessage = conflict ? 'IDEMPOTENCY_CONFLICT' : 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED';
+  const expectedStatus = conflict ? 'CONFLICT' : 'BLOCKED';
+  const tag = conflict ? 'direct-conflict-r1' : 'direct-blocked-733';
   assert.equal(database, 'pos_ecom_cloud_browser');
   assert.equal(psql(['-c', 'select current_database()']), database);
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
@@ -1996,7 +1999,7 @@ const runDirectBlockedContinuityProbe = async browser => {
     // Scoped, disposable fault injection. It fails inside the real writer's
     // transaction, with the exact legacy message and no proof detail.
     psql(['-c', `create function private.qa_direct_blocked_733() returns trigger language plpgsql as $qa$
-      begin raise exception 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED' using errcode='P0001'; end; $qa$;
+      begin raise exception '${rejectionMessage}' using errcode='P0001'; end; $qa$;
       create trigger qa_direct_blocked_733 before insert on public.pos_sales for each row
       when (new.license_id=${tenant} and (new.id=${sqlQuote(rejectedId)} or new.local_sale_id=${sqlQuote(rejectedId)}))
       execute function private.qa_direct_blocked_733();`]);
@@ -2012,19 +2015,34 @@ const runDirectBlockedContinuityProbe = async browser => {
     assert.equal(rejection.length,1);
     assert.equal(rejection[0].sqlDispatched,true);
     assert.equal(rejection[0].error?.code,'P0001');
-    assert.equal(rejection[0].error?.message,'LOYALTY_REDEMPTION_LIMIT_EXCEEDED');
+    assert.equal(rejection[0].error?.message,rejectionMessage);
     assert.equal(rejection[0].error?.details,null);
-    assert.equal(parked.intentStatus,'BLOCKED');
-    assert.equal(parked.receiptStatus,'BLOCKED');
+    assert.equal(parked.intentStatus,expectedStatus);
+    assert.equal(parked.receiptStatus,expectedStatus);
     assert.equal(parked.dispatchCount,1);
     assert.equal(parked.receiptPresent,false);
     assert.equal(parked.durableLocked,true);
     assert.equal(parked.activeParked,true);
     assert.equal(parked.commercialCount,0);
     assert.deepEqual(effects(rejectedId,parked.idempotencyKey),before,'rejection must roll back every economic effect');
-    // Keep the genuine ledger and lock, only restore the old marker shape.
-    // Close and reload the browser using the same IndexedDB, then inspect via UI.
-    await directPage.evaluate(id => globalThis.loyR3POS.simulatePrePatchDirectBlockedMarker(id),rejectedId);
+    // Validate both independent barriers before and after actual browser reload.
+    // This exercises the real runtime guards, not a service-worker activation or
+    // an actual staff login (those remain distinct acceptance checks).
+    if (conflict) {
+      const safe = state => !state.updateCheckoutLocked && !state.actorOwnershipPresent
+        && state.sessionCloseAllowed && state.nextActorAllowed;
+      await waitFor(async () => safe(await readLocal(rejectedId)), 'direct review leaves the runtime safe for restart and cashier handoff');
+      await directPage.reload();
+      await waitForFixtureBoot(directPage, 'R1 conflict marker reload');
+      await waitFor(async () => {
+        const reloaded=await readLocal(rejectedId);
+        return reloaded.activeParked && reloaded.durableLocked && reloaded.commercialCount===0 && safe(reloaded);
+      },'R1 parked review preserves separate restart and cashier guards');
+      assert.equal((await readLocal(rejectedId)).intentFingerprint,parked.intentFingerprint);
+    }
+    // Keep the genuine ledger and lock. Simulate the missing commercial marker
+    // after a storage failure; the R1 conflict retains the prospective version.
+    await directPage.evaluate(([id,future]) => globalThis.loyR3POS.simulatePrePatchDirectBlockedMarker(id,future),[rejectedId,conflict]);
     await directPage.reload();
     await waitForFixtureBoot(directPage,'direct historical reload');
     await waitFor(async () => {
@@ -2048,7 +2066,7 @@ const runDirectBlockedContinuityProbe = async browser => {
     assert.equal(verified.orderFingerprint,legacy.orderFingerprint);
     assert.equal(financialCalls().length,beforeVerifyWriters,'verification must never dispatch a payment');
     assert.deepEqual(effects(rejectedId,parked.idempotencyKey),before);
-    await directPage.screenshot({path:join(output,'direct-blocked-733-verified.png'),fullPage:true});
+    await directPage.screenshot({path:join(output,tag+'-verified.png'),fullPage:true});
     await directPage.getByRole('button',{name:'Crear nueva orden'}).click();
     await directPage.locator('.order-tab-form button[type=submit]').click();
     await waitFor(() => directPage.evaluate(id => globalThis.loyR3POS.getCurrentOrder()?.id !== id,rejectedId),
@@ -2089,15 +2107,16 @@ const runDirectBlockedContinuityProbe = async browser => {
     assert.deepEqual(effects(nextId,null),sold);
     assert.deepEqual(effects(rejectedId,parked.idempotencyKey),rejectedAfter);
     assert.equal(financialCalls().slice(writersBefore).filter(call=>call.saleId===rejectedId).length,1);
-    await directPage.screenshot({path:join(output,'direct-blocked-733-reloaded.png'),fullPage:true});
+    await directPage.screenshot({path:join(output,tag+'-reloaded.png'),fullPage:true});
     evidence.steps.push({
-      name:'Direct historical BLOCKED FIN01: genuine SQL rejection, verification, independent sale and reload',
-      status:'PASS',fault:'P0001 without rollback detail; disposable scoped trigger',
+      name:conflict?'Direct prospective CONFLICT FIN01: genuine SQL rejection, reload, verification and independent sale':'Direct historical BLOCKED FIN01: genuine SQL rejection, verification, independent sale and reload',
+      status:'PASS',fault:'P0001 '+rejectionMessage+' without rollback detail; disposable scoped trigger',
+      ...(conflict?{actorHandoffGuardVerified:true,pwaCartAndOwnershipGuardsVerified:true}:{}),
       oldSlot:legacy.commercialCount,verifiedSlot:verified.commercialCount,reloadedSlot:final.commercialCount,
       historicalLedgerAndOrderUnchanged:true,rejectedSaleEffects:rejectedAfter,independentSale:sold
     });
   } catch (error) {
-    await directPage.screenshot({path:join(output,'direct-blocked-733-failure.png'),fullPage:true}).catch(()=>{});
+    await directPage.screenshot({path:join(output,tag+'-failure.png'),fullPage:true}).catch(()=>{});
     evidence.directBlockedFailure = { error:String(error.message), ui:(await directPage.locator('body').innerText().catch(()=>'')), state:await directPage.evaluate(()=>globalThis.loyR3POS?.readEvidence()).catch(()=>null) };
     throw error;
   } finally {
@@ -2957,6 +2976,7 @@ try {
         independentSaleIds, independentSales, parkedAfterSales });
       }
       await runDirectBlockedContinuityProbe(browser);
+      await runDirectBlockedContinuityProbe(browser,true);
       break causalScenario;
     }
     if (causalReproOnly) {

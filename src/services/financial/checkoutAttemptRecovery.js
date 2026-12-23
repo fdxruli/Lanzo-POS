@@ -25,6 +25,45 @@ export const isCheckoutPendingReview = order => Boolean(
   && present(order.checkoutFinancialIntentId) && present(order.checkoutFinancialIdempotencyKey)
 );
 
+// Keep another cashier's protected draft out of the editable/visible session,
+// without deleting the durable row or its provisional inventory claims.
+export const isForeignDirectCheckoutReview = (order, actorKey) => (
+  order?.checkoutContinuityVersion === 1 && isCheckoutPendingReview(order)
+  && order.checkoutActorKey !== actorKey
+);
+
+// One durable identity/status classifier shared by parking and handoff.
+// A dispatched review is not evidence of successful payment or rollback.
+export const hasBoundDispatchedDirectReview = (order, intent) => Boolean(
+  isCheckoutSaleIntent(intent) && intent.ledgerVersion === 1 && intent.requestContractVersion === 1
+  && ownsDurableCheckout(order, order?.checkoutAttemptId, {
+    actorKey: intent.originActorKey, deviceRef: intent.originDeviceRef,
+    tenant: { opaqueId: intent.originTenantOpaqueId, databaseName: intent.originTenantDatabaseName }
+  })
+  && samePresent(intent.id, order.checkoutFinancialIntentId)
+  && samePresent(intent.idempotencyKey, order.checkoutFinancialIdempotencyKey)
+  && intent.requestPayload?.sale?.local_sale_id === order.id
+  && Number.isInteger(order.checkoutActorGeneration)
+  && intent.originActorGeneration === order.checkoutActorGeneration
+  && present(intent.originActorSessionId)
+  && ['DISPATCHING', 'PENDING_RECEIPT', 'BLOCKED', 'CONFLICT', 'COMPLETED'].includes(intent.status)
+  && Number.isInteger(intent.dispatchAttemptCount) && intent.dispatchAttemptCount > 0
+  && intent.firstDispatchAt && intent.lastDispatchAt
+  && intent.lastReceiptStatus !== 'SERVER_ROLLBACK'
+  && (intent.status === 'COMPLETED' ? present(intent.responsePayload?.sale?.id) : !intent.responsePayload)
+);
+
+// Only a new, hash-bound, quiescent review can vacate actor ownership.
+export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolean(
+  isCheckoutPendingReview(order) && order.checkoutContinuityVersion === 1
+  && /^sha256:[a-f0-9]{64}$/.test(order.checkoutDirectReviewHashV1 || '')
+  && order.checkoutTenantOpaqueId === tenant?.opaqueId
+  && order.checkoutTenantDatabaseName === tenant?.databaseName
+  && intent?.requestHash === order.checkoutDirectReviewHashV1
+  && hasBoundDispatchedDirectReview(order, intent)
+  && !intent.recoveryLeaseId && !intent.recoveryLeaseUntil
+);
+
 // Cloud preparation has independent remote, conversion and local checkout
 // identities. Do not classify it as a direct cart or permit direct release.
 export const cloudEcommerceFinancialKey = order => order?.ecommerceCloudAuthorityGeneration
@@ -297,7 +336,7 @@ export const checkoutAttemptFields = (order, attemptId, handle, at) => {
     checkoutLockedAt: at, checkoutDeviceRef: handle.deviceRef,
     checkoutTenantOpaqueId: handle.tenant.opaqueId,
     checkoutTenantDatabaseName: handle.tenant.databaseName,
-    checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null, checkoutParkedAttemptId: null
+    checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null, checkoutParkedAttemptId: null, checkoutDirectReviewHashV1: null, checkoutContinuityVersion: 1
   };
 };
 
@@ -306,7 +345,7 @@ export const clearedCheckoutAttempt = Object.freeze({
   checkoutSaleTimestamp: null, checkoutActorKey: null, checkoutActorGeneration: null, checkoutCloudAuthorityVersion: null,
   checkoutLockedAt: null, checkoutRecoveryVersion: null, checkoutDeviceRef: null,
   checkoutTenantOpaqueId: null, checkoutTenantDatabaseName: null,
-  checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null, checkoutParkedAttemptId: null
+  checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null, checkoutParkedAttemptId: null, checkoutDirectReviewHashV1: null, checkoutContinuityVersion: null
 });
 
 export const ownsDurableCheckout = (order, attemptId, handle) => Boolean(

@@ -38,7 +38,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
+import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, isForeignDirectCheckoutReview, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -848,7 +848,7 @@ export const useActiveOrders = create(
     switchOrder: (orderId) => {
       const state = get();
       const order = state.activeOrders.get(orderId);
-      if (!order) return;
+      if (!order || isForeignDirectCheckoutReview(order, actorRuntimeController.getState().actorKey)) return;
 
       set({
         currentOrderId: orderId,
@@ -867,6 +867,9 @@ export const useActiveOrders = create(
           return { success: false, message: 'La orden abierta ya no existe.' };
         }
 
+        if (isForeignDirectCheckoutReview(sale, actorHandle?.actorKey)) {
+          return { success: false, code: 'CHECKOUT_OWNER_MISMATCH', message: 'La revisión pertenece a otro operador.' };
+        }
         const order = hydrateOpenSale(sale, { explicit: true });
 
         const nextOrders = new Map(get().activeOrders);
@@ -2047,8 +2050,8 @@ export const useActiveOrders = create(
     storage: createJSONStorage(() => tenantScopedZustandStorage),
     skipHydration: true,
     partialize: (state) => ({
-      activeOrders: Array.from(state.activeOrders.entries(), ([id, order]) => [
-        id, { ...order, checkoutParkedAttemptId: null, checkoutEcommerceReview: null,
+      activeOrders: Array.from(state.activeOrders.entries()).filter(([, order]) => !isForeignDirectCheckoutReview(order, actorRuntimeController.getState().actorKey)).map(([id, order]) => [
+        id, { ...order, checkoutParkedAttemptId: null, checkoutDirectReviewHashV1: null, checkoutContinuityVersion: null, checkoutEcommerceReview: null,
           ecommerceFinancialReview: null, ecommerceFinancialReviewGeneration: null,
           ecommerceFinancialReviewState: null, ecommerceFinancialReviewPersistencePending: false }
       ]),
@@ -2068,6 +2071,8 @@ export const useActiveOrders = create(
           {
             ...order,
             checkoutParkedAttemptId: null,
+            checkoutDirectReviewHashV1: null,
+            checkoutContinuityVersion: null,
             checkoutEcommerceReview: null,
             ecommerceFinancialReview: null,
             ecommerceFinancialReviewGeneration: null,

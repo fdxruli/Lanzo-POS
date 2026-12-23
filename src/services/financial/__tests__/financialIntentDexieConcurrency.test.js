@@ -119,6 +119,7 @@ import {
   executeNewFinancialIntent,
   executeNewCloudEcommerceFinancialIntent,
   executePreparedFinancialIntentForRecovery,
+  executeBlockedFinancialIntentForRecovery,
   getFinancialIntent,
   inspectCheckoutFinancialReceipt,
   releaseUnsentCheckoutFinancialIntent,
@@ -1076,4 +1077,38 @@ describe('protected Cloud ecommerce allocation', () => {
       requestHash: row.requestHash, requestPayload: row.requestPayload
     });
   });
+});
+
+// R0: connect the hook's injected conflict to the real ledger classifier.
+it('R0 a real FIN01 dispatch conflict persists protected identity and cannot be cancelled as rollback', async () => {
+  const {intent,orderId,attemptId}=await createLinkedUnsentCheckout('r0-conflict-k');
+  runtime.execute.mockRejectedValueOnce({code:'P0001',message:'IDEMPOTENCY_CONFLICT',details:null});
+  await expect(executePreparedFinancialIntentForRecovery({intentId:intent.id,licenseKey:'fixture-license',actorHandle:runtime.handle}))
+    .rejects.toMatchObject({code:'P0001'});
+  const persisted=await getFinancialIntent(intent.id);
+  expect(persisted).toMatchObject({status:'CONFLICT',lastReceiptStatus:'CONFLICT',lastProtocolCode:'IDEMPOTENCY_CONFLICT',dispatchAttemptCount:1,
+    idempotencyKey:intent.idempotencyKey,requestHash:intent.requestHash});
+  const row=await runtime.database.table('sales').get(orderId);
+  await expect(releaseUnsentCheckoutFinancialIntent({intentId:intent.id,orderId,attemptId,actorHandle:runtime.handle})).resolves.toMatchObject({outcome:'pending'});
+  expect(await runtime.database.table('sales').get(orderId)).toEqual(row);
+  expect((await getFinancialIntent(intent.id)).dispatchAttemptCount).toBe(1);
+  expect(executeCalls()).toHaveLength(1);
+  console.info('R0 LEDGER OBSERVED',JSON.stringify({status:persisted.status,receipt:persisted.lastReceiptStatus,dispatch:1,locked:row.isLockedForCheckout}));
+});
+
+it('R1 a commercially parked review cannot redispatch even under a new explicit recovery lease',async()=>{
+  const {intent,orderId,attemptId}=await createLinkedUnsentCheckout('r1-blocked-no-redispatch');
+  runtime.execute.mockRejectedValueOnce({code:'P0001',message:'Generic rejected cashier transaction',details:null});
+  await expect(executePreparedFinancialIntentForRecovery({intentId:intent.id,licenseKey:'fixture-license',actorHandle:runtime.handle})).rejects.toMatchObject({code:'P0001'});
+  const blocked=await getFinancialIntent(intent.id);
+  expect(blocked).toMatchObject({status:'BLOCKED',dispatchAttemptCount:1});
+  await runtime.database.table('sales').update(orderId,{checkoutContinuityVersion:1,checkoutParkedAttemptId:attemptId,checkoutDirectReviewHashV1:blocked.requestHash});
+  const claim=await claimFinancialIntentRecovery({intentId:intent.id,actorHandle:runtime.handle});
+  try {
+    await expect(executeBlockedFinancialIntentForRecovery({intentId:intent.id,licenseKey:'fixture-license',actorHandle:runtime.handle,recoveryLeaseId:claim.recoveryLeaseId}))
+      .rejects.toMatchObject({code:'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED'});
+    expect(executeCalls()).toHaveLength(1);
+    expect(await getFinancialIntent(intent.id)).toMatchObject({status:'BLOCKED',dispatchAttemptCount:1,requestHash:blocked.requestHash});
+    expect(await runtime.database.table('sales').get(orderId)).toMatchObject({isLockedForCheckout:true,checkoutParkedAttemptId:attemptId});
+  }finally{await releaseFinancialIntentRecoveryClaim({intentId:intent.id,leaseId:claim.recoveryLeaseId,actorHandle:runtime.handle});}
 });
