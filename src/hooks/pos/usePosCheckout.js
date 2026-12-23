@@ -1345,7 +1345,7 @@ export function usePosCheckout({
                         return { success: true, code: 'CHECKOUT_RECOVERED_DISCOUNT_REJECTED' };
                     }
                     if (unsent.reason === 'loyalty_eligibility_rollback') {
-                        showMessageModal('Cloud rechazó el canje y confirmó la reversión transaccional. El pedido quedó liberado; reduce el monto del monedero o usa efectivo, tarjeta o transferencia antes de confirmar un nuevo cobro.', null, { type: 'warning' });
+                        showMessageModal('Cloud rechazó el canje y confirmó la reversión transaccional. El pedido quedó liberado; verifica cualquier pago externo y corrige el medio de pago antes de confirmar un nuevo cobro.', null, { type: 'warning' });
                         return { success: true, code: 'CHECKOUT_RECOVERED_LOYALTY_REJECTED' };
                     }
                     if (unsent.reason === 'customer_rollback') {

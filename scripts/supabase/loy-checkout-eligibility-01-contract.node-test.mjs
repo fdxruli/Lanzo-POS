@@ -10,7 +10,10 @@ const migration = await read('supabase/migrations/20261223050000_loy_checkout_el
 test('LOY-CHECKOUT-ELIGIBILITY-01 adds only an authorized policy read and exact rollback evidence', () => {
   assert.match(migration, /^begin;[\s\S]*commit;\s*$/iu);
   assert.match(migration, /pg_get_functiondef\([\s\S]*pos_loyalty_customer_summary_v1/u);
-  assert.match(migration, /'policy', coalesce\(v_policy, private\.pos_loyalty_default_pharmacy_policy_v1\(\)\)/u);
+  assert.match(migration, /'policy', case when jsonb_typeof\(v_policy\) = 'object' then jsonb_build_object/u);
+  assert.doesNotMatch(migration, /'policy', coalesce\(v_policy/u);
+  assert.match(migration, /59ca2b7da13fc0ec05e91cae2ff5c00a/u);
+  assert.match(migration, /eba3f89a1ef07356c899839f7030b4b7/u);
   assert.match(migration, /LOY_LOYALTY_REDEMPTION_LIMIT_PRE_EFFECT_ROLLBACK_V1/u);
   assert.match(migration, /execute replace\(v_definition, v_expected, v_replacement\)/gu);
   assert.doesNotMatch(migration, /\b(?:drop|truncate)\s+table\b|\bupdate\s+public\.(?:pos_sales|pos_sale_items|pos_sale_payments)\b/iu);

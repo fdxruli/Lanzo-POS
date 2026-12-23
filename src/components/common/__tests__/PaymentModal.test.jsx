@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   loggerError: vi.fn(),
   getLoyaltyCustomerSummary: vi.fn(),
   activeOrder: null,
+  catalog: new Map(),
+  actorController: null,
   licenseDetails: { valid: true, plan_code: 'pro_monthly', license_key: 'license-1', license_id: 'license-id-1', features: { cloud_sales_cashier: true } },
   actorSnapshot: {
     status: 'granted', actorKey: 'staff:cashier-1', actorId: 'cashier-1', actorType: 'staff',
@@ -20,10 +22,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../services/database', () => ({
-  loadData: (...args) => mocks.loadData(...args),
+  loadData: (store, key) => store === 'menu' ? Promise.resolve(mocks.catalog.get(key) || null) : mocks.loadData(store, key),
   saveDataSafe: (...args) => mocks.saveDataSafe(...args),
   DB_ERROR_CODES: { CONSTRAINT_VIOLATION: 'CONSTRAINT_VIOLATION' },
-  STORES: { CUSTOMERS: 'customers', SALES: 'sales' },
+  STORES: { CUSTOMERS: 'customers', SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches' },
   db: {
     table: () => ({
       where: () => ({
@@ -41,9 +43,21 @@ vi.mock('../../../store/useAppStore', () => ({
   useAppStore: (selector) => selector({ licenseDetails: mocks.licenseDetails })
 }));
 
-vi.mock('../../../services/auth/actorRuntimeController', () => ({
-  actorRuntimeController: { capture: () => ({ ...mocks.actorSnapshot, assertCurrent: vi.fn() }) }
-}));
+vi.mock('../../../services/auth/actorRuntimeController', async importOriginal => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    actorRuntimeController: {
+      capture: permission => {
+        if (mocks.actorController) return mocks.actorController.capture(permission);
+        // A captured handle is not a granted snapshot.
+        const { actorKey, actorId, actorType, sessionId, generation, tenant } = mocks.actorSnapshot;
+        return { actorKey, actorId, actorType, sessionId, generation, tenant,
+          assertCurrent: vi.fn(() => mocks.actorSnapshot) };
+      }
+    }
+  };
+});
 vi.mock('../../../services/auth/useActorRuntimeSnapshot', () => ({
   useActorRuntimeSnapshot: () => mocks.actorSnapshot
 }));
@@ -83,6 +97,7 @@ vi.mock('../../../hooks/useDismissibleHistoryLayer', () => ({
 }));
 
 import PaymentModal from '../PaymentModal';
+import { createActorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { mapLocalCheckoutToCloudSale } from '../../../services/salesCloud/salesCloudCashierMapper';
 
 const queryWalletBalance = (amount) => screen.queryByText((_, element) => (
@@ -108,15 +123,24 @@ const walletItem = (productId, amount, fields = {}) => ({
   requiresPrescription: false, prescriptionType: 'otc', cost: 1,
   price: amount, quantity: 1, ...fields
 });
-const walletOrder = (...items) => ({
-  id: 'sale-wallet-test', items, saleDiscount: null,
-  total: items.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0)
-});
+const walletOrder = (...items) => {
+  for (const item of items) {
+    if (!mocks.catalog.has(item.productId)) mocks.catalog.set(item.productId, {
+      id: item.productId, categoryId: item.catalogCategoryId,
+      requiresPrescription: item.requiresPrescription, prescriptionType: item.prescriptionType,
+      cost: item.cost, syncStatus: 'synced', serverVersion: 1, lastSyncedAt: '2026-12-23T00:00:00Z'
+    });
+  }
+  return { id: 'sale-wallet-test', items, saleDiscount: null,
+    total: items.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0) };
+};
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   mocks.activeOrder = null;
+  mocks.catalog.clear();
+  mocks.actorController = null;
   mocks.licenseDetails = { valid: true, plan_code: 'pro_monthly', license_key: 'license-1', license_id: 'license-id-1', features: { cloud_sales_cashier: true } };
   mocks.actorSnapshot = {
     status: 'granted', actorKey: 'staff:cashier-1', actorId: 'cashier-1', actorType: 'staff',
@@ -834,6 +858,60 @@ describe('ordinary Cloud mixed payment', () => {
         { method: 'card', amount: '50', receivedAmount: '50', changeAmount: '0' }
       ]
     }));
+  });
+
+  it.each(['admin', 'staff'])('dispatches a valid canje with a real %s ActorRuntime handle', async actorType => {
+    const controller = createActorRuntimeController({
+      getTenantAuthority: () => ({ opaqueId: 'tenant-qa', databaseName: 'db-qa', generation: 1 })
+    });
+    controller.beginAuthentication({ actorType });
+    mocks.actorSnapshot = controller.grant({
+      actorType, actorId: 'qa-id', sessionId: 'qa-session', permissions: ['pos'],
+      authorizationExpiresAt: new Date(Date.now() + 60_000).toISOString()
+    });
+    mocks.actorController = controller;
+    expect(controller.capture('pos')).not.toHaveProperty('status');
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    mocks.activeOrder = walletOrder(walletItem('runtime-product', 100));
+    mocks.loadData.mockResolvedValue([{ id: 'runtime-customer', name: 'Cliente runtime', phone: '5552223333' }]);
+    mocks.getLoyaltyCustomerSummary.mockResolvedValue(walletSummary());
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente runtime');
+    await user.click(await screen.findByText('Cliente runtime (5552223333)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await user.type(await screen.findByLabelText('Monto a canjear del monedero'), '3');
+    await user.type(screen.getByLabelText('Efectivo aplicado'), '97');
+    await user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledOnce());
+  });
+
+  it('blocks the preflight when the real staff permission is revoked during the policy read', async () => {
+    const controller = createActorRuntimeController({
+      getTenantAuthority: () => ({ opaqueId: 'tenant-qa', databaseName: 'db-qa', generation: 1 })
+    });
+    controller.beginAuthentication({ actorType: 'staff' });
+    mocks.actorSnapshot = controller.grant({ actorType: 'staff', actorId: 'qa-id', sessionId: 'qa-session', permissions: ['pos'] });
+    mocks.actorController = controller;
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    let resolvePolicy;
+    mocks.activeOrder = walletOrder(walletItem('revoked-product', 100));
+    mocks.loadData.mockResolvedValue([{ id: 'runtime-customer', name: 'Cliente runtime', phone: '5552223333' }]);
+    mocks.getLoyaltyCustomerSummary.mockResolvedValueOnce(walletSummary())
+      .mockImplementationOnce(() => new Promise(resolve => { resolvePolicy = resolve; }));
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente runtime');
+    await user.click(await screen.findByText('Cliente runtime (5552223333)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await user.type(await screen.findByLabelText('Monto a canjear del monedero'), '3');
+    await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '97');
+    await user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+    await waitFor(() => expect(resolvePolicy).toBeTypeOf('function'));
+    controller.refreshStaffPermissions({ captured: controller.capture('pos'), actorId: 'qa-id', permissions: [] });
+    await act(async () => resolvePolicy(walletSummary()));
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(await screen.findByText(/ACTOR_PERMISSION_DENIED/)).toBeInTheDocument();
   });
 
   it('rechecks the current policy and rejects a stale wallet amount before dispatch', async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  calculateLoyaltyWalletEligibility,
+  calculateLoyaltyWalletEligibility as calculateEligibility,
+  readLoyaltyCartCatalogEvidence,
   getLoyaltyCartFingerprint
 } from '../loyaltyWalletEligibility';
 
@@ -36,6 +37,20 @@ const line = (productId, amount, fields = {}) => ({
 });
 const order = (...items) => ({ id: 'sale-eligibility-test', items, saleDiscount: null });
 
+
+const catalogRecord = (item, overrides = {}) => ({
+  id: item.productId, categoryId: item.catalogCategoryId,
+  requiresPrescription: item.requiresPrescription, prescriptionType: item.prescriptionType,
+  cost: 1, syncStatus: 'synced', serverVersion: 1, lastSyncedAt: '2026-12-23T00:00:00Z',
+  ...overrides
+});
+const evidenceFor = order => ({
+  products: new Map(order.items.map(item => [item.productId, catalogRecord(item)])),
+  batches: new Map()
+});
+const calculateLoyaltyWalletEligibility = ({ order, summary, catalogEvidence = evidenceFor(order) }) =>
+  calculateEligibility({ order, summary, catalogEvidence });
+
 describe('loyalty wallet checkout eligibility', () => {
   it('blocks a cart line without an accredited category before a wallet dispatch', () => {
     const result = calculateLoyaltyWalletEligibility({
@@ -49,6 +64,44 @@ describe('loyalty wallet checkout eligibility', () => {
       reasonCode: 'category_unverified'
     });
     expect(result.message).toMatch(/sin categoría acreditada/);
+  });
+
+  it('excludes a confirmed uncategorized line without blocking an eligible mixed cart', () => {
+    const mixed = order(line('valid', 15), line('uncategorized', 85, { categoryId: null, catalogCategoryId: null }));
+    expect(calculateLoyaltyWalletEligibility({ order: mixed, summary: summary() }))
+      .toMatchObject({ allowed: true, eligibleSubtotalCents: 1500, maximumCents: 300 });
+  });
+
+  it('does not substitute cart attributes for an independent catalog read or a missing batch cost', () => {
+    const item = line('batch-product', 100, { batchId: 'lot-a', cost: 70 });
+    const cart = order(item);
+    const evidence = { products: new Map(), batches: new Map() };
+    expect(calculateEligibility({ order: cart, summary: summary(), catalogEvidence: evidence }))
+      .toMatchObject({ allowed: false, reasonCode: 'product_unverified' });
+    evidence.products.set(item.productId, catalogRecord(item, { batchManagement: { enabled: true } }));
+    evidence.batches.set('lot-a', { ...catalogRecord(item), id: 'lot-a', productId: item.productId, isActive: true, cost: null });
+    expect(calculateEligibility({ order: cart, summary: summary(), catalogEvidence: evidence }))
+      .toMatchObject({ allowed: false, reasonCode: 'historical_cost_unverified' });
+    evidence.batches.set('lot-a', { ...evidence.batches.get('lot-a'), cost: 70 });
+    expect(calculateEligibility({ order: cart, summary: summary(), catalogEvidence: evidence }))
+      .toMatchObject({ allowed: true, maximumCents: 2000 });
+    evidence.products.set(item.productId, { ...evidence.products.get(item.productId), categoryId: null });
+    expect(calculateEligibility({ order: cart, summary: summary(), catalogEvidence: evidence }))
+      .toMatchObject({ allowed: false, reasonCode: 'category_unverified' });
+  });
+
+  it('reads products and lots only through guarded independent readers', async () => {
+    const item = line('p', 100, { batchId: 'lot' });
+    const seen = [];
+    const evidence = await readLoyaltyCartCatalogEvidence({
+      order: order(item, item),
+      readProduct: async id => { seen.push(id); return catalogRecord(item); },
+      readBatch: async id => { seen.push(id); return { id, productId: 'p' }; },
+      assertCurrent: () => seen.push('guard')
+    });
+    expect(seen).toEqual(['guard', 'p', 'guard', 'lot', 'guard']);
+    expect(evidence.products.get('p')).toMatchObject({ id: 'p' });
+    expect(evidence.batches.get('lot')).toMatchObject({ productId: 'p' });
   });
 
   it('caps a mixed cart using only eligible net lines and the allocated sale discount', () => {

@@ -41,6 +41,7 @@ on conflict (id) do nothing;
 
 insert into public.pos_customers (id, license_id, name)
 values
+  ('loy-eligibility-customer','00000000-0000-0000-0000-000000000001','Synthetic eligibility customer'),
   ('loy-wallet-customer','00000000-0000-0000-0000-000000000001','Synthetic wallet customer'),
   ('loy-wallet-tenders','00000000-0000-0000-0000-000000000001','Synthetic tender customer'),
   ('loy-budget-customer-1','00000000-0000-0000-0000-000000000001','Synthetic budget customer 1'),
@@ -59,6 +60,9 @@ insert into public.pos_products (
 values
   ('loy-budget-product-1','00000000-0000-0000-0000-000000000001','loy-category','Synthetic budget product 1','loy budget product 1',100,20,10000,true,null,false,'otc'),
   ('loy-budget-product-2','00000000-0000-0000-0000-000000000001','loy-category','Synthetic budget product 2','loy budget product 2',100,20,10000,true,null,false,'otc'),
+  ('loy-eligibility-valid-product','00000000-0000-0000-0000-000000000001','loy-category','Synthetic eligibility product','synthetic eligibility product',15,1,10000,true,null,false,'otc'),
+  ('loy-eligibility-uncategorized-product','00000000-0000-0000-0000-000000000001',null,'Synthetic uncategorized product','synthetic uncategorized product',100,1,10000,true,null,false,'otc'),
+  ('loy-eligibility-uncategorized-mixed','00000000-0000-0000-0000-000000000001',null,'Synthetic mixed uncategorized','synthetic mixed uncategorized',85,1,10000,true,null,false,'otc'),
   ('loy-wallet-product','00000000-0000-0000-0000-000000000001','loy-category','Synthetic wallet product','loy wallet product',1000,20,10000,true,null,false,'otc'),
   ('loy-tender-product','00000000-0000-0000-0000-000000000001','loy-category','Synthetic tender product','loy tender product',100,20,10000,true,null,false,'otc'),
   ('loy-expiry-product','00000000-0000-0000-0000-000000000001','loy-category','Synthetic expiry product','loy expiry product',100,20,10000,true,null,false,'otc'),

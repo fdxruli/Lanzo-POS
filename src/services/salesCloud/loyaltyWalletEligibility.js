@@ -1,5 +1,7 @@
 import { orderTotals } from '../sales/orderTotals';
 import { Money } from '../../utils/moneyMath';
+import { getCartProductId } from '../../utils/cartLineIdentity';
+import { isCatalogRecordReadyForCloud } from '../products/productConstants';
 
 const text = (value) => {
   if (value === undefined || value === null) return null;
@@ -38,43 +40,48 @@ const cloudSaleItemId = (saleId, item, index) => {
 
 const evidenceFailure = (code) => ({ status: 'unknown', reasonCode: code });
 
-const classifyLine = (item, policy) => {
-  const product = item.product && typeof item.product === 'object' ? item.product : {};
-  const productId = firstText(item.productId, item.parentId, item.id);
-  const catalogProductId = firstText(
-    item.catalogProductId, item.catalog_product_id, product.id, product.productId,
-    product.product_id, productId
-  );
-  const categoryId = firstText(item.categoryId, item.category_id);
-  const catalogCategoryId = firstText(
-    item.catalogCategoryId, item.catalog_category_id,
-    product.categoryId, product.category_id, categoryId
-  );
-  const deletedAt = item.deletedAt ?? item.deleted_at ?? item.catalogDeletedAt ?? item.catalog_deleted_at
-    ?? product.deletedAt ?? product.deleted_at;
+const verifiedRecord = (record) => isCatalogRecordReadyForCloud(record)
+  && !record.pendingOperationId && record.projectionStatus !== 'partial'
+  && !record.deletionPending && !record.deletedAt && !record.deleted_at;
 
-  if (!productId || !catalogProductId || productId !== catalogProductId || deletedAt) {
+const positiveCost = value => value !== undefined && value !== null && value !== ''
+  && Number.isFinite(Number(value)) && Number(value) > 0;
+
+// Only the authorized tenant's independently read, synchronized catalog is
+// evidence. Cart snapshots and nested product fields are not catalog reads.
+export const readLoyaltyCartCatalogEvidence = async ({ order, readProduct, readBatch, assertCurrent }) => {
+  const items = Array.isArray(order?.items) ? order.items.filter(item => Number(item.quantity) > 0) : [];
+  const productIds = [...new Set(items.map(item => firstText(getCartProductId(item))).filter(Boolean))];
+  const batchIds = [...new Set(items.map(item => firstText(item.batchId, item.batch_id)).filter(Boolean))];
+  assertCurrent();
+  const products = await Promise.all(productIds.map(async id => [id, await readProduct(id)]));
+  assertCurrent();
+  const batches = await Promise.all(batchIds.map(async id => [id, await readBatch(id)]));
+  assertCurrent();
+  return { products: new Map(products), batches: new Map(batches) };
+};
+
+const classifyLine = (item, policy, catalogEvidence) => {
+  const productId = firstText(getCartProductId(item));
+  const product = catalogEvidence?.products?.get(productId);
+  if (!productId || !verifiedRecord(product) || firstText(product.id) !== productId) {
     return evidenceFailure('product_unverified');
   }
+  const categoryId = firstText(item.categoryId, item.category_id);
+  const catalogCategoryId = firstText(product.categoryId, product.category_id);
+  // The outgoing line category and the synchronized catalog category must agree.
+  // A confirmed missing/mismatched category is excluded, not an unknown read.
   if (!categoryId || !catalogCategoryId || categoryId !== catalogCategoryId) {
-    return evidenceFailure('category_unverified');
+    return { status: 'excluded', reasonCode: 'category_unverified' };
   }
 
-  const prescriptionFlags = [
-    item.requiresPrescription, item.requires_prescription,
-    product.requiresPrescription, product.requires_prescription
-  ].filter(value => value !== undefined && value !== null);
-  const prescriptionTypes = [
-    item.prescriptionType, item.prescription_type,
-    product.prescriptionType, product.prescription_type
-  ].filter(value => value !== undefined && value !== null && String(value).trim() !== '')
-    .map(value => String(value).trim().toLowerCase());
-  if (prescriptionFlags.includes(true)
-      || prescriptionTypes.some(type => ['antibiotic', 'controlled', 'prescription'].includes(type))) {
+  const prescriptionFlag = product.requiresPrescription ?? product.requires_prescription;
+  const prescriptionType = firstText(product.prescriptionType, product.prescription_type)?.toLowerCase();
+  if (prescriptionFlag === true || ['antibiotic', 'controlled', 'prescription'].includes(prescriptionType)
+      || item.requiresPrescription === true || item.requires_prescription === true) {
     return { status: 'excluded', reasonCode: 'prescription_restricted' };
   }
-  if (prescriptionFlags.length === 0 || prescriptionFlags.some(value => value !== false)
-      || prescriptionTypes.length === 0 || prescriptionTypes.some(type => type !== 'otc')) {
+  if (prescriptionFlag !== false || prescriptionType !== 'otc') {
     return evidenceFailure('prescription_class_unverified');
   }
 
@@ -87,19 +94,29 @@ const classifyLine = (item, policy) => {
   if (excludedProducts.includes(productId)) return { status: 'excluded', reasonCode: 'product_excluded' };
   if (excludedCategories.includes(categoryId)) return { status: 'excluded', reasonCode: 'category_excluded' };
 
-  const laboratoryId = firstText(
-    item.laboratoryIdSnapshot, item.laboratory_id_snapshot, item.laboratoryId, item.laboratory_id,
-    product.laboratoryId, product.laboratory_id
-  );
-  if (excludedLaboratories.length > 0 && !laboratoryId) {
+  const catalogLaboratoryId = firstText(product.laboratoryId, product.laboratory_id);
+  const laboratorySnapshot = firstText(item.laboratoryIdSnapshot, item.laboratory_id_snapshot);
+  if (excludedLaboratories.length > 0 && !catalogLaboratoryId && !laboratorySnapshot) {
     return evidenceFailure('laboratory_unverified');
   }
-  if (laboratoryId && excludedLaboratories.includes(laboratoryId)) {
+  if ([catalogLaboratoryId, laboratorySnapshot].some(id => id && excludedLaboratories.includes(id))) {
     return { status: 'excluded', reasonCode: 'laboratory_excluded' };
   }
 
-  const cost = item.cost ?? item.unitCost;
-  if (cost === undefined || cost === null || cost === '' || !Number.isFinite(Number(cost)) || Number(cost) <= 0) {
+  // Do not turn a cart cost into proof of the cost of a different lot.
+  const batchId = firstText(item.batchId, item.batch_id);
+  if (product.batchManagement?.enabled === true || batchId) {
+    const batch = catalogEvidence?.batches?.get(batchId);
+    if (!verifiedRecord(batch) || firstText(batch.productId, batch.product_id) !== productId
+        || batch.isActive !== true || !positiveCost(batch.cost)
+        || batch.costSource === 'far_cost_unknown'
+        || batch.metadata?.farCostAuthorityV1?.state === 'unknown') {
+      return evidenceFailure('historical_cost_unverified');
+    }
+  } else if (!positiveCost(product.cost)) {
+    return evidenceFailure('historical_cost_unverified');
+  }
+  if (!positiveCost(item.cost ?? item.unitCost)) {
     return evidenceFailure('historical_cost_unverified');
   }
   return { status: 'eligible', reasonCode: null };
@@ -160,7 +177,10 @@ export const getLoyaltyCartFingerprint = (order = null) => {
     items: items.map((item = {}) => ({
       id: item.id ?? null,
       productId: item.productId ?? item.product_id ?? item.parentId ?? null,
-      lineId: item.lineId ?? item.cartLineId ?? item.localLineId ?? item.local_line_id ?? null,
+      lineId: sourceLineId(item),
+      batchId: item.batchId ?? item.batch_id ?? null,
+      batchesUsed: item.batchesUsed ?? item.batches_used ?? null,
+      automaticPharmacyBatch: item.automaticPharmacyBatch ?? null,
       splitBasePrice: item.splitBasePrice ?? item.split_base_price ?? null,
       splitRoundingAdjustment: item.splitRoundingAdjustment ?? item.split_rounding_adjustment ?? null,
       unitPrice: item.unitPrice ?? item.unit_price ?? null,
@@ -189,7 +209,7 @@ export const getLoyaltyCartFingerprint = (order = null) => {
 };
 
 /** Mirrors private.pos_loyalty_sale_lines_v1 for the current cart snapshot. */
-export const calculateLoyaltyWalletEligibility = ({ order = null, summary = null } = {}) => {
+export const calculateLoyaltyWalletEligibility = ({ order = null, summary = null, catalogEvidence = null } = {}) => {
   const unavailableMessage = summaryFailure(summary);
   if (unavailableMessage) return { allowed: false, maximumCents: 0, eligibleSubtotalCents: 0, message: unavailableMessage };
 
@@ -243,13 +263,13 @@ export const calculateLoyaltyWalletEligibility = ({ order = null, summary = null
   const centsLeft = discountCents - discountRows.reduce((sum, line) => sum + line.discountFloor, 0);
   const ranked = [...discountRows].sort((left, right) => (
     right.discountRemainder - left.discountRemainder
-    || (left.id === null ? 1 : right.id === null ? -1 : left.id.localeCompare(right.id))
+    || (left.id === null ? 1 : right.id === null ? -1 : left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
   ));
   const remainderRecipient = new Set(ranked.slice(0, centsLeft).map((line) => line.index));
 
   const classified = discountRows.map((line) => {
     const netCents = Math.max(line.lineCents - line.discountFloor - Number(remainderRecipient.has(line.index)), 0);
-    return { ...line, netCents, classification: classifyLine(line.item, policy) };
+    return { ...line, netCents, classification: classifyLine(line.item, policy, catalogEvidence) };
   });
   const unknownLine = classified.find((line) => line.classification.status === 'unknown');
   if (unknownLine) {

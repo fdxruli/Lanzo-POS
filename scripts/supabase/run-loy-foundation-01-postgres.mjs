@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join, resolve } from 'node:path';
@@ -135,10 +135,13 @@ function saleOperationSql(request, operationKey, operationType = 'sale.cashier_i
   const expectedCode = mode.expectedCode;
   const expectedDetailsCheck = mode.expectedDetails
     ? `
-        get stacked diagnostics v_error_detail = pg_exception_detail;
-        if v_error_detail is distinct from ${sqlLiteral(mode.expectedDetails)} then
+        get stacked diagnostics v_error_detail = pg_exception_detail,
+          v_error_code = returned_sqlstate, v_error_message = message_text;
+        if v_error_code is distinct from 'P0001' or v_error_detail is distinct from ${sqlLiteral(mode.expectedDetails)} then
           raise exception 'LOY_EXPECTED_REJECTION_DETAIL_%: %', ${sqlLiteral(expectedCode)}, v_error_detail;
-        end if;`
+        end if;
+        raise notice 'LOY_SQL_REJECTION_EVIDENCE: %', jsonb_build_object('code', v_error_code,
+          'message', v_error_message, 'details', v_error_detail);`
     : '';
   const requestSql = `${sqlLiteral(JSON.stringify(request))}::jsonb`;
   const opSql = sqlLiteral(operationType);
@@ -172,6 +175,8 @@ declare
   v_receipt jsonb;
   v_replay jsonb;
   v_error_detail text;
+  v_error_code text;
+  v_error_message text;
 begin
   v_hash := ${digest};
   ${isSuccess
@@ -184,6 +189,7 @@ begin
         ${expectedDetailsCheck}
         v_response := jsonb_build_object('success', false, 'code', ${sqlLiteral(expectedCode)});
       end;
+      ${mode.expectedDetails ? "if v_error_detail is null then raise exception 'LOY_EXPECTED_SQL_EXCEPTION_MISSING'; end if;" : ''}
       if v_response->>'success' = 'true' then raise exception 'LOY_UNEXPECTED_SUCCESS'; end if;
       if v_response->>'code' is not null and v_response->>'code' <> ${sqlLiteral(expectedCode)} then
         raise exception 'LOY_WRONG_REJECTION_CODE: %', v_response;
@@ -210,6 +216,14 @@ async function runRejectedSale(request, operationKey, expectedCode, operationTyp
     (select count(*) from private.pos_loyalty_entries where source_sale_id=${sqlLiteral(request.sale.id)}) || '|' ||
     (select count(*) from public.pos_financial_operations where idempotency_key=${sqlLiteral(operationKey)})`);
   assert.equal(effects, '0|0|0|0|0|0', `Rejected sale left economic effects: ${request.sale.id}: ${effects}`);
+  if (expectedDetails) {
+    const log = await readFile(join(evidence, `rejected-${request.sale.id}.log`), 'utf8');
+    const matches = [...log.matchAll(/LOY_SQL_REJECTION_EVIDENCE: (\{[^\n]+\})/gu)];
+    assert.equal(matches.length, 1, 'Expected exact SQL exception evidence');
+    const rejection = JSON.parse(matches[0][1]);
+    assert.deepEqual(rejection, { code: 'P0001', message: expectedCode, details: expectedDetails });
+    await writeFile(join(evidence, `rejection-${request.sale.id}.json`), JSON.stringify(rejection) + '\n');
+  }
 }
 
 function cancelSaleSql(saleId, { barrier = false } = {}) {
@@ -535,6 +549,10 @@ assert.equal(mainSummary.can_redeem, true);
 assert.equal(Number(mainSummary.spendable_balance), 30);
 assert.equal(mainSummary.policy.redemption_enabled, true, 'POS summary omitted the active policy');
 assert.deepEqual(mainSummary.policy.excluded_product_ids, []);
+assert.deepEqual(Object.keys(mainSummary.policy).sort(), [
+  'excluded_category_ids', 'excluded_laboratory_ids', 'excluded_product_ids',
+  'maximum_redemption_percent', 'redemption_enabled'
+]);
 
 const eligibilityFunding = makeSale({
   saleId: 'loy-eligibility-funding', customerId: 'loy-eligibility-customer',
@@ -543,16 +561,16 @@ const eligibilityFunding = makeSale({
 await runSale(eligibilityFunding, 'loy-eligibility-funding-key');
 const uncategorizedEligibilityRejection = makeSale({
   saleId: 'loy-eligibility-uncategorized', customerId: 'loy-eligibility-customer',
-  productId: 'loy-tender-product', total: 100, walletAmount: 3, externalMethod: 'cash',
+  productId: 'loy-eligibility-uncategorized-product', total: 100, walletAmount: 3, externalMethod: 'cash',
   extraRequest: {
     items: [{
-      id: 'loy-eligibility-uncategorized-line', product_id: 'loy-tender-product',
+      id: 'loy-eligibility-uncategorized-line', product_id: 'loy-eligibility-uncategorized-product',
       product_name: 'Uncategorized OTC product', category_id: null,
       quantity: 1, unit_price: 100, unit_cost: 1, line_subtotal: 100, line_total: 100
     }]
   }
 });
-const uncategorizedStock = await query("select stock from public.pos_products where id='loy-tender-product'");
+const uncategorizedStock = await query("select stock from public.pos_products where id='loy-eligibility-uncategorized-product'");
 await runRejectedSale(
   uncategorizedEligibilityRejection,
   'loy-eligibility-uncategorized-key',
@@ -561,20 +579,20 @@ await runRejectedSale(
   'LOY_LOYALTY_REDEMPTION_LIMIT_PRE_EFFECT_ROLLBACK_V1'
 );
 assert.equal(await query("select spendable_balance from private.pos_loyalty_accounts where license_id='00000000-0000-0000-0000-000000000001' and customer_id='loy-eligibility-customer'"), '30.000000');
-assert.equal(await query("select stock from public.pos_products where id='loy-tender-product'"), uncategorizedStock);
+assert.equal(await query("select stock from public.pos_products where id='loy-eligibility-uncategorized-product'"), uncategorizedStock);
 
 const mixedEligibleCart = makeSale({
   saleId: 'loy-eligibility-mixed-valid', customerId: 'loy-eligibility-customer',
-  productId: 'loy-wallet-product', total: 100, walletAmount: 3, externalMethod: 'cash',
+  productId: 'loy-eligibility-valid-product', total: 100, walletAmount: 3, externalMethod: 'cash',
   extraRequest: {
     items: [
       {
-        id: 'loy-eligibility-mixed-eligible-line', product_id: 'loy-wallet-product',
+        id: 'loy-eligibility-mixed-eligible-line', product_id: 'loy-eligibility-valid-product',
         category_id: 'loy-category', quantity: 1, unit_price: 15, unit_cost: 1,
         line_subtotal: 15, line_total: 15
       },
       {
-        id: 'loy-eligibility-mixed-uncategorized-line', product_id: 'loy-tender-product',
+        id: 'loy-eligibility-mixed-uncategorized-line', product_id: 'loy-eligibility-uncategorized-mixed',
         category_id: null, quantity: 1, unit_price: 85, unit_cost: 1,
         line_subtotal: 85, line_total: 85
       }

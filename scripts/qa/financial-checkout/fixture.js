@@ -33,7 +33,7 @@ const cloudCashSession = {
   opened_at: '2026-11-28T12:00:00.000Z'
 };
 
-const createFinancialQaTransport = () => {
+const createFinancialQaTransport = ({ walletScenario = false } = {}) => {
   const calls = [];
   const dispatches = [];
   const receipts = [];
@@ -123,7 +123,13 @@ const createFinancialQaTransport = () => {
         contract_version: 2, tenant_id: 'tenant-financial-qa', server_status: 'SUPPORTED',
         endpoint_families: ['financial_operations'],
         endpoints: ['pos_execute_financial_operation_v2', 'pos_get_financial_operation_receipt_v2'],
-        capabilities: ['historical_credit_preservation_v1', 'customer_projection_safe_apply_v1', 'financial_operation_result_v1']
+        capabilities: ['historical_credit_preservation_v1', 'customer_projection_safe_apply_v1', 'financial_operation_result_v1', ...(walletScenario ? ['loyalty_wallet_v1'] : [])]
+      }, error: null };
+      if (walletScenario && name === 'pos_loyalty_customer_summary_v1') return { data: {
+        success: true, available: true, program_status: 'active', can_redeem: true,
+        spendable_balance: 6, minimum_available_balance: 1, policy_version: 1,
+        policy: { redemption_enabled: true, maximum_redemption_percent: 20,
+          excluded_product_ids: [], excluded_category_ids: [], excluded_laboratory_ids: [] }
       }, error: null };
       if (name === 'pos_get_cash_station_state') return { data: {
         cash_station: { id: cloudStationId },
@@ -213,7 +219,13 @@ const createFinancialQaTransport = () => {
 async function boot() {
   if (location.hostname !== '127.0.0.1') throw new Error('Loopback required');
   const scenario = new URLSearchParams(location.search).get('scenario') || 'local';
-  const cloudScenario = scenario === 'cloud';
+  const walletScenario = scenario === 'wallet';
+  const cloudScenario = scenario === 'cloud' || walletScenario;
+  const walletRecordFields = { requiresPrescription: false, prescriptionType: 'otc',
+    syncStatus: 'synced', serverVersion: 1, lastSyncedAt: '2026-12-23T00:00:00Z' };
+  const walletOtherProduct = walletScenario ? { ...walletRecordFields, id: 'qa-wallet-valid',
+    name: 'Producto elegible QA', categoryId: 'qa-otc', price: 15, cost: 1, stock: 10, trackStock: true } : null;
+  if (walletScenario) Object.assign(product, walletRecordFields, { price: 85, cost: 1, categoryId: null });
   const shadowScenario = scenario === 'shadow';
   const identity = await resolveActiveTenantIdentity(licenseKey);
   localTenantAccessController.enable('financial_browser_qa');
@@ -258,6 +270,7 @@ async function boot() {
     { key: 'admin_session_token', value: 'synthetic-financial-qa-admin-token' }
   ]);
   if (!await db.table(STORES.MENU).get(product.id)) await db.table(STORES.MENU).put(product);
+  if (walletOtherProduct) await db.table(STORES.MENU).put(walletOtherProduct);
   await db.table(STORES.CUSTOMERS).put({ id: 'qa-customer', name: 'Cliente QA', phone: '5550000000', creditLimit: 0 });
   const sessionId = sessionStorage.getItem('qa-register');
   const session = cloudScenario ? {
@@ -268,7 +281,7 @@ async function boot() {
   if (!cloudScenario) sessionStorage.setItem('qa-register', session.id);
   let transport = null;
   if (cloudScenario || shadowScenario) {
-    transport = createFinancialQaTransport();
+    transport = createFinancialQaTransport({ walletScenario });
     supabaseClient.rpc = transport.rpc;
     // Keep synchronization transport local to the fixture; no realtime socket is needed for these paths.
     supabaseClient.channel = () => ({
@@ -286,7 +299,7 @@ async function boot() {
     }
     if (shadowScenario) registerSalesCloudSyncHandler();
     const { mountVisualCheckout } = await import('./visual.jsx');
-    mountVisualCheckout({ session, product, scenario: scenario === 'local' ? 'visual' : scenario });
+    mountVisualCheckout({ session, product, walletOtherProduct, scenario: scenario === 'local' ? 'visual' : scenario });
   }
   return {
     enableShadow() {

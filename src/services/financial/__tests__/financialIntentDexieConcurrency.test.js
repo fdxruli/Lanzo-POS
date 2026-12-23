@@ -446,7 +446,9 @@ describe('financial intent real Dexie fencing', () => {
     const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
     const discountRejection = code === 'P0001' && reason !== 'customer_rollback';
     const rejection = reason === 'loyalty_eligibility_rollback'
-      ? {
+      ? process.env.LOY_WALLET_SQL_REJECTION
+        ? JSON.parse(readFileSync(process.env.LOY_WALLET_SQL_REJECTION, 'utf8'))
+        : {
         code,
         message: 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED',
         details: 'LOY_LOYALTY_REDEMPTION_LIMIT_PRE_EFFECT_ROLLBACK_V1'

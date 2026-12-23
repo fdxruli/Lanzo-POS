@@ -7,7 +7,7 @@ begin
   v_definition := pg_get_functiondef(
     'public.pos_loyalty_customer_summary_v1(text,text,text,text,text)'::regprocedure
   );
-  if position($needle$'policy', coalesce(v_policy, private.pos_loyalty_default_pharmacy_policy_v1())$needle$ in v_definition) = 0
+  if position($needle$'policy', case when jsonb_typeof(v_policy) = 'object' then jsonb_build_object$needle$ in v_definition) = 0
      or not has_function_privilege('anon', 'public.pos_loyalty_customer_summary_v1(text,text,text,text,text)', 'EXECUTE')
      or not has_function_privilege('authenticated', 'public.pos_loyalty_customer_summary_v1(text,text,text,text,text)', 'EXECUTE') then
     raise exception 'LOY_CHECKOUT_ELIGIBILITY_AUTHORIZED_POLICY_SUMMARY_MISSING';

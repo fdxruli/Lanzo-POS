@@ -15,11 +15,6 @@ import { actorRuntimeController } from '../../services/auth/actorRuntimeControll
 import { hasSalesActorPermission } from '../../services/auth/salesPermissionPolicy';
 import { getLicenseKeyFromDetails, isCloudSalesCashierEnabled } from '../../services/sync/syncConstants';
 import { salesCloudCashierService } from '../../services/salesCloud/salesCloudCashierService';
-import { getLoyaltyCustomerSummary } from '../../services/salesCloud/loyaltyWalletRepository';
-import {
-  calculateLoyaltyWalletEligibility,
-  getLoyaltyCartFingerprint
-} from '../../services/salesCloud/loyaltyWalletEligibility';
 import { readCashierRollbackCode } from '../../services/financial/checkoutRollbackEvidence';
 
 const MIXED_METHODS = [['cash', 'Efectivo aplicado'], ['card', 'Tarjeta'], ['transfer', 'Transferencia']];
@@ -57,7 +52,9 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const [dueDate, setDueDate] = useState('');
   const [hasOverdueCredit, setHasOverdueCredit] = useState(false);
   const [loyaltyWalletState, setLoyaltyWalletState] = useState({ loading: false, summary: null, error: false, contextKey: null });
+  const [walletCatalog, setWalletCatalog] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [checkoutMessage, setCheckoutMessage] = useState(null);
   const activeTotals = orderTotals(currentOrder || {});
   const isEcommerceOrder = currentOrder?.origin === 'ecommerce';
@@ -105,6 +102,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     licenseKey,
     licenseDetails?.plan_code || licenseDetails?.plan?.code || null,
     canQueryLoyaltyWallet,
+    selectedCustomerId,
     actor.status,
     actor.actorKey,
     actor.sessionId,
@@ -116,7 +114,43 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const loyaltyWallet = loyaltyWalletState.contextKey === walletContextKey
     ? loyaltyWalletState
     : { loading: canQueryLoyaltyWallet, summary: null, error: false };
-  const walletEligibility = calculateLoyaltyWalletEligibility({ order: currentOrder, summary: loyaltyWallet.summary });
+  // Wallet eligibility is Cloud-only. Do not put this module in the offline
+  // POS startup closure; a failed download disables wallet, not external tender.
+  const walletCartFingerprint = walletCatalog?.api?.getLoyaltyCartFingerprint(currentOrder) ?? null;
+  const walletCatalogScope = JSON.stringify([walletContextKey, walletCartFingerprint]);
+  const readWalletCatalog = (order, handle, api) => api.readLoyaltyCartCatalogEvidence({
+    order,
+    readProduct: id => loadData(STORES.MENU, id),
+    readBatch: id => loadData(STORES.PRODUCT_BATCHES, id),
+    assertCurrent: () => handle.assertCurrent('pos')
+  });
+  useEffect(() => {
+    if (!canQueryLoyaltyWallet || paymentMethod !== 'mixed' || walletCatalog?.scope === walletCatalogScope) return undefined;
+    let current = true;
+    let api;
+    let scope = walletCatalogScope;
+    import('../../services/salesCloud/loyaltyWalletEligibility').then(module => {
+      if (!current) return null;
+      api = module;
+      scope = JSON.stringify([walletContextKey, api.getLoyaltyCartFingerprint(currentOrder)]);
+      const handle = actorRuntimeController.capture('pos');
+      return readWalletCatalog(currentOrder, handle, api);
+    }).then(evidence => {
+      if (current) setWalletCatalog({ scope, api, evidence });
+    }).catch(() => {
+      if (current) setWalletCatalog({ scope, api, evidence: null });
+    });
+    return () => { current = false; };
+    // Scope binds actor, customer, license and cart eligibility fields.
+  }, [canQueryLoyaltyWallet, paymentMethod, walletContextKey, walletCatalogScope]); // eslint-disable-line react-hooks/exhaustive-deps
+  const catalogCurrent = walletCatalog?.scope === walletCatalogScope;
+  const walletEligibility = catalogCurrent && walletCatalog.api
+    ? walletCatalog.api.calculateLoyaltyWalletEligibility({
+      order: currentOrder, summary: loyaltyWallet.summary, catalogEvidence: walletCatalog.evidence
+    })
+    : { allowed: false, maximumCents: 0, message: catalogCurrent
+      ? 'No se pudo cargar el monedero. Los demás medios siguen disponibles.'
+      : 'Verificando productos del carrito para el monedero…' };
   const reportLoyaltyWallet = useCallback((next) => {
     setLoyaltyWalletState({ ...next, contextKey: walletContextKey });
   }, [walletContextKey]);
@@ -157,6 +191,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
       setDueDate('');
       setHasOverdueCredit(false);
       setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
+      setWalletCatalog(null);
       setIsQuickAddOpen(false);
       setCheckoutMessage(null);
     }
@@ -264,12 +299,15 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (!canConfirm || isSubmitting) return;
+    if (!canConfirm || isSubmitting || submittingRef.current) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
 
     try {
       let walletActorHandle = null;
       if (isMixed && mixedWallet > 0) {
+        if (!catalogCurrent || !walletCatalog?.api) throw new Error('No se pudo validar el carrito para el monedero.');
+        const { calculateLoyaltyWalletEligibility, getLoyaltyCartFingerprint } = walletCatalog.api;
         const customerIdAtStart = selectedCustomerId;
         const cartAtStart = currentOrder;
         const cartFingerprintAtStart = getLoyaltyCartFingerprint(cartAtStart);
@@ -297,8 +335,8 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
           throw new Error('No se pudo validar la autoridad Cloud del monedero. El pedido no se envió; conserva efectivo, tarjeta o transferencia.');
         }
         walletActorHandle = actorRuntimeController.capture('pos');
-        walletActorHandle.assertCurrent('pos');
-        if (!hasSalesActorPermission(walletActorHandle, 'pos')) {
+        const currentWalletActor = walletActorHandle.assertCurrent('pos');
+        if (!hasSalesActorPermission(currentWalletActor, 'pos')) {
           throw new Error('La autorización POS cambió. El pedido no se envió; vuelve a validar el medio de pago.');
         }
 
@@ -312,11 +350,15 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
           throw new Error('El cliente o el monto del monedero cambió durante la validación. Revisa el pago y vuelve a confirmar.');
         }
 
+        const { getLoyaltyCustomerSummary } = await import('../../services/salesCloud/loyaltyWalletRepository');
+        walletActorHandle.assertCurrent('pos');
         const currentSummary = await getLoyaltyCustomerSummary({
           licenseKey: latestLicenseKey,
           customerId: customerIdAtStart,
           actorHandle: walletActorHandle
         });
+        walletActorHandle.assertCurrent('pos');
+        const currentCatalog = await readWalletCatalog(cartAtStart, walletActorHandle, walletCatalog.api);
         walletActorHandle.assertCurrent('pos');
         const orderAfterSummary = readLiveOrder();
         const latestLicenseAfterSummary = typeof useAppStore.getState === 'function'
@@ -334,7 +376,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
             || getLoyaltyCartFingerprint(orderAfterSummary) !== cartFingerprintAtStart) {
           throw new Error('El carrito o el cliente cambió durante la validación. Revisa el pago y vuelve a confirmar.');
         }
-        const currentEligibility = calculateLoyaltyWalletEligibility({ order: orderAfterSummary, summary: currentSummary });
+        const currentEligibility = calculateLoyaltyWalletEligibility({ order: orderAfterSummary, summary: currentSummary, catalogEvidence: currentCatalog });
         if (!currentEligibility.allowed || walletAmountAtStart > currentEligibility.maximumCents) {
           throw new Error(currentEligibility.message
             || `El canje supera el máximo actualizado de $${Money.toExactString(Money.fromCents(currentEligibility.maximumCents))} MXN. Reduce el monto o usa otro medio de pago.`);
@@ -378,6 +420,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
         setCheckoutMessage(error?.message || 'No se pudo confirmar el pago. Verifica su estado antes de continuar.');
       }
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
