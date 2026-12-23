@@ -1936,6 +1936,175 @@ const openZeroCashAndReturn = async (page) => {
   await opening.waitFor({ state: 'detached' });
 };
 
+// Run after the existing Cloud preparation acceptance, in a fresh browser
+// context. A deterministic PostgreSQL fault recreates the old rejection
+// envelope (P0001 without a rollback detail); actual FIN01 dispatch, POS,
+// ledger persistence, verification and the next sale remain unmocked.
+const runDirectBlockedContinuityProbe = async browser => {
+  assert.equal(database, 'pos_ecom_cloud_browser');
+  assert.equal(psql(['-c', 'select current_database()']), database);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await context.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+  await context.route(url => url.origin !== origin, route => route.abort());
+  const directPage = await context.newPage();
+  const tenant = "'00000000-0000-0000-0000-000000000001'";
+  const product = "'loy-r3-product-cancel'";
+  const effects = (saleId, key) => JSON.parse(psql(['-c', `select jsonb_build_object(
+    'sales',(select count(*) from public.pos_sales where license_id=${tenant} and id=${sqlQuote(saleId)}),
+    'payments',(select count(*) from public.pos_sale_payments where license_id=${tenant} and sale_id=${sqlQuote(saleId)}),
+    'cash',(select count(*) from public.pos_cash_movements where license_id=${tenant} and sale_id=${sqlQuote(saleId)}),
+    'cashAmount',(select coalesce(sum(amount),0) from public.pos_cash_movements where license_id=${tenant} and sale_id=${sqlQuote(saleId)}),
+    'inventory',(select count(*) from public.pos_inventory_movements where license_id=${tenant} and sale_id=${sqlQuote(saleId)}),
+    'receipts',(select count(*) from public.pos_financial_operations where license_id=${tenant}
+      and (idempotency_key=${sqlQuote(key)} or canonical_request #>> '{sale,id}'=${sqlQuote(saleId)})),
+    'folio',(select folio from public.pos_sales where license_id=${tenant} and id=${sqlQuote(saleId)}),
+    'stock',(select stock from public.pos_products where license_id=${tenant} and id=${product}),
+    'committed',(select committed_stock from public.pos_products where license_id=${tenant} and id=${product}))::text`]));
+  const financialCalls = () => rpcCalls.filter(call => ['pos_execute_financial_operation_v1','pos_execute_financial_operation_v2'].includes(call.name));
+  const readLocal = id => directPage.evaluate(id => globalThis.loyR3POS.readDirectBlockedProbe(id), id);
+  const fillCart = async () => {
+    await directPage.locator('#pos-product-search').fill('LOY R3 cancel product');
+    const card = directPage.getByRole('button', { name: /LOY R3 cancel product precio 10/i });
+    await card.waitFor({state:'visible'});
+    await card.click();
+    await waitFor(() => directPage.evaluate(() => {
+      const order = globalThis.loyR3POS.getCurrentOrder();
+      return order?.origin !== 'ecommerce' && order?.items?.length === 1 && order?.total === 10;
+    }), 'independent direct product selected');
+    const order = await directPage.evaluate(() => globalThis.loyR3POS.getCurrentOrder());
+    assert.ok(order.id.startsWith('sal_'));
+    return order.id;
+  };
+  const confirmCart = async () => {
+    await directPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    await directPage.locator('#payment-modal').waitFor({ state:'visible', timeout:12000 });
+    assert.equal((await directPage.locator('#payment-total').innerText()).replace(/[^0-9.]/g,''), '10');
+    await confirmExactCash(directPage);
+    await directPage.locator('#payment-modal').waitFor({state:'detached',timeout:30000});
+  };
+  let triggerInstalled=false;
+  try {
+    await directPage.goto(`${origin}/`);
+    await waitForFixtureBoot(directPage, 'direct BLOCKED fixture boot');
+    await directPage.evaluate(() => globalThis.loyR3POS.openCajaForProbe());
+    assert.equal(await directPage.evaluate(() => globalThis.loyR3POS.setSingleCommercialOrderMode()),0);
+    const rejectedId = await fillCart();
+    const before = effects(rejectedId,null);
+    for (const field of ['sales','payments','cash','inventory','receipts']) assert.equal(before[field],0,field);
+    assert.equal(Number(before.cashAmount),0);
+    const writersBefore = financialCalls().length;
+    // Scoped, disposable fault injection. It fails inside the real writer's
+    // transaction, with the exact legacy message and no proof detail.
+    psql(['-c', `create function private.qa_direct_blocked_733() returns trigger language plpgsql as $qa$
+      begin raise exception 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED' using errcode='P0001'; end; $qa$;
+      create trigger qa_direct_blocked_733 before insert on public.pos_sales for each row
+      when (new.license_id=${tenant} and (new.id=${sqlQuote(rejectedId)} or new.local_sale_id=${sqlQuote(rejectedId)}))
+      execute function private.qa_direct_blocked_733();`]);
+    triggerInstalled=true;
+    await confirmCart();
+    await waitFor(async () => {
+      const state=await readLocal(rejectedId);
+      return state.durableParked && state.activeParked
+        && await directPage.evaluate(() => globalThis.__loyR3PaymentProcessResult?.commerciallyParked === true);
+    }, 'new direct deterministic rejection parked');
+    const parked = await readLocal(rejectedId);
+    const rejection = financialCalls().slice(writersBefore).filter(call => call.saleId === rejectedId);
+    assert.equal(rejection.length,1);
+    assert.equal(rejection[0].sqlDispatched,true);
+    assert.equal(rejection[0].error?.code,'P0001');
+    assert.equal(rejection[0].error?.message,'LOYALTY_REDEMPTION_LIMIT_EXCEEDED');
+    assert.equal(rejection[0].error?.details,null);
+    assert.equal(parked.intentStatus,'BLOCKED');
+    assert.equal(parked.receiptStatus,'BLOCKED');
+    assert.equal(parked.dispatchCount,1);
+    assert.equal(parked.receiptPresent,false);
+    assert.equal(parked.durableLocked,true);
+    assert.equal(parked.activeParked,true);
+    assert.equal(parked.commercialCount,0);
+    assert.deepEqual(effects(rejectedId,parked.idempotencyKey),before,'rejection must roll back every economic effect');
+    // Keep the genuine ledger and lock, only restore the old marker shape.
+    // Close and reload the browser using the same IndexedDB, then inspect via UI.
+    await directPage.evaluate(id => globalThis.loyR3POS.simulatePrePatchDirectBlockedMarker(id),rejectedId);
+    await directPage.reload();
+    await waitForFixtureBoot(directPage,'direct historical reload');
+    await waitFor(async () => {
+      const history=await readLocal(rejectedId);
+      return history.durableLocked && history.commercialCount===1 && history.selectedOrderId===rejectedId;
+    }, 'old protected draft occupies the only commercial slot');
+    const legacy=await readLocal(rejectedId);
+    assert.equal(legacy.durableParked,false);
+    assert.equal(legacy.activeParked,false);
+    assert.equal(legacy.intentFingerprint,parked.intentFingerprint);
+    assert.equal(legacy.orderFingerprint,parked.orderFingerprint);
+    assert.equal(legacy.multipleOrdersEnabled,false);
+    const beforeVerifyWriters=financialCalls().length;
+    await directPage.getByRole('button',{name:'Verificar estado del cobro'}).click();
+    await waitFor(async () => (await readLocal(rejectedId)).activeParked,'explicit verification parks the old draft');
+    const verified=await readLocal(rejectedId);
+    assert.equal(verified.commercialCount,0);
+    assert.equal(verified.durableLocked,true);
+    assert.equal(verified.durableParked,true);
+    assert.equal(verified.intentFingerprint,legacy.intentFingerprint);
+    assert.equal(verified.orderFingerprint,legacy.orderFingerprint);
+    assert.equal(financialCalls().length,beforeVerifyWriters,'verification must never dispatch a payment');
+    assert.deepEqual(effects(rejectedId,parked.idempotencyKey),before);
+    await directPage.screenshot({path:join(output,'direct-blocked-733-verified.png'),fullPage:true});
+    await directPage.getByRole('button',{name:'Crear nueva orden'}).click();
+    await directPage.locator('.order-tab-form button[type=submit]').click();
+    await waitFor(() => directPage.evaluate(id => globalThis.loyR3POS.getCurrentOrder()?.id !== id,rejectedId),
+      'one independent commercial order available');
+    const nextId=await fillCart();
+    assert.notEqual(nextId,rejectedId);
+    assert.equal((await readLocal(rejectedId)).commercialCount,1);
+    const beforeNext=effects(nextId,null);
+    const writersBeforeNext=financialCalls().length;
+    await confirmCart();
+    await waitFor(() => effects(nextId,null).sales===1,'independent sale committed in PostgreSQL',30000);
+    await waitFor(() => directPage.evaluate(id => {
+      const result=globalThis.__loyR3PaymentProcessResult;
+      return result?.success===true && result.saleId===id;
+    }, nextId),'independent sale confirmed and projected',30000);
+    const sold=effects(nextId,null);
+    for(const field of ['sales','payments','cash','inventory','receipts']) assert.equal(sold[field],1,field);
+    assert.equal(Number(sold.cashAmount),10);
+    assert.ok(sold.folio);
+    assert.equal(sold.stock,beforeNext.stock-1);
+    assert.equal(sold.committed,beforeNext.committed);
+    assert.equal(financialCalls().slice(writersBeforeNext).filter(call=>call.saleId===nextId).length,1);
+    const rejectedAfter=effects(rejectedId,parked.idempotencyKey);
+    assert.deepEqual({...rejectedAfter,stock:before.stock},before,'only the separate sale may change stock');
+    const dismiss=directPage.getByRole('button',{name:'Ahora no',exact:true});
+    await dismiss.waitFor({state:'visible',timeout:12000});
+    await dismiss.click();
+    await dismiss.waitFor({state:'detached',timeout:12000});
+    await directPage.reload();
+    await waitForFixtureBoot(directPage,'reload after independent sale');
+    await waitFor(async () => (await readLocal(rejectedId)).activeParked,'historical review rehydrated intact');
+    const final=await readLocal(rejectedId);
+    assert.equal(final.durableLocked,true);
+    assert.equal(final.commercialCount,0);
+    assert.equal(final.multipleOrdersEnabled,false);
+    assert.equal(final.intentFingerprint,legacy.intentFingerprint);
+    assert.equal(final.orderFingerprint,legacy.orderFingerprint);
+    assert.deepEqual(effects(nextId,null),sold);
+    assert.deepEqual(effects(rejectedId,parked.idempotencyKey),rejectedAfter);
+    assert.equal(financialCalls().slice(writersBefore).filter(call=>call.saleId===rejectedId).length,1);
+    await directPage.screenshot({path:join(output,'direct-blocked-733-reloaded.png'),fullPage:true});
+    evidence.steps.push({
+      name:'Direct historical BLOCKED FIN01: genuine SQL rejection, verification, independent sale and reload',
+      status:'PASS',fault:'P0001 without rollback detail; disposable scoped trigger',
+      oldSlot:legacy.commercialCount,verifiedSlot:verified.commercialCount,reloadedSlot:final.commercialCount,
+      historicalLedgerAndOrderUnchanged:true,rejectedSaleEffects:rejectedAfter,independentSale:sold
+    });
+  } catch (error) {
+    await directPage.screenshot({path:join(output,'direct-blocked-733-failure.png'),fullPage:true}).catch(()=>{});
+    evidence.directBlockedFailure = { error:String(error.message), ui:(await directPage.locator('body').innerText().catch(()=>'')), state:await directPage.evaluate(()=>globalThis.loyR3POS?.readEvidence()).catch(()=>null) };
+    throw error;
+  } finally {
+    if(triggerInstalled) psql(['-c','drop trigger qa_direct_blocked_733 on public.pos_sales; drop function private.qa_direct_blocked_733();']);
+    await context.close();
+  }
+};
 const readUiEvidence = () => page.evaluate(() => globalThis.loyR3POS.readEvidence());
 
 const evidence = {
@@ -2787,6 +2956,7 @@ try {
         historicalEffects: historicalAfterEffects,
         independentSaleIds, independentSales, parkedAfterSales });
       }
+      await runDirectBlockedContinuityProbe(browser);
       break causalScenario;
     }
     if (causalReproOnly) {

@@ -532,6 +532,56 @@ const boot = async () => {
           intent.requestPayload?.sale?.local_sale_id === orderId).length
       };
     },
+    async readDirectBlockedProbe(orderId) {
+      const sales = db.table(STORES.SALES), intents = db.table(STORES.FINANCIAL_INTENTS);
+      const { row, intent } = await db.transaction('r', sales, intents, async () => {
+        const row = await sales.get(orderId);
+        return { row, intent: row?.checkoutFinancialIntentId ? await intents.get(row.checkoutFinancialIntentId) : null };
+      });
+      const state = useActiveOrders.getState();
+      const active = state.activeOrders.get(orderId);
+      return {
+        durableLocked: row?.isLockedForCheckout === true,
+        durableParked: Boolean(row?.checkoutAttemptId && row.checkoutParkedAttemptId === row.checkoutAttemptId),
+        activeParked: isCommerciallyParkedCheckout(active),
+        // Compare all synthetic persisted fields except the one commercial marker.
+        orderFingerprint: row ? await digest(JSON.stringify({ ...row, checkoutParkedAttemptId: null })) : null,
+        intentFingerprint: intent ? await digest(JSON.stringify(intent)) : null,
+        intentStatus: intent?.status ?? null,
+        receiptStatus: intent?.lastReceiptStatus ?? null,
+        dispatchCount: intent?.dispatchAttemptCount ?? null,
+        receiptPresent: Boolean(intent?.responsePayload),
+        idempotencyKey: intent?.idempotencyKey ?? null,
+        commercialCount: countCommercialOrders(state.activeOrders),
+        selectedOrderId: state.currentOrderId,
+        multipleOrdersEnabled: useAppStore.getState().enableMultipleOrders === true
+      };
+    },
+    async simulatePrePatchDirectBlockedMarker(orderId) {
+      // Disposable browser fixture ONLY. A genuine rejected SQL dispatch has
+      // already produced the protected order and ledger. Remove only the new
+      // commercial marker to reproduce the old persisted shape; never change
+      // financial status, bindings, payload, receipt, stock or cash.
+      const handle = actorRuntimeController.capture('pos');
+      const sales = db.table(STORES.SALES), intents = db.table(STORES.FINANCIAL_INTENTS);
+      await db.transaction('rw', sales, intents, async () => {
+        const row = await sales.get(orderId);
+        if (!checkoutAttemptRecovery.ownsDurableCheckout(row, row?.checkoutAttemptId, handle)
+          || !row.checkoutFinancialIntentId || row.checkoutParkedAttemptId !== row.checkoutAttemptId) {
+          throw new Error('QA_EXPECTED_OWNED_PARKED_DIRECT_CHECKOUT');
+        }
+        const intent = await intents.get(row.checkoutFinancialIntentId);
+        if (intent?.status !== 'BLOCKED' || intent.lastReceiptStatus !== 'BLOCKED'
+          || intent.dispatchAttemptCount !== 1 || intent.responsePayload
+          || intent.idempotencyKey !== row.checkoutFinancialIdempotencyKey
+          || intent.requestPayload?.sale?.local_sale_id !== orderId) {
+          throw new Error('QA_EXPECTED_EXACT_HISTORICAL_BLOCKED_INTENT');
+        }
+        handle.assertCurrent('pos');
+        if (await sales.update(orderId, { checkoutParkedAttemptId: null }) !== 1) throw new Error('QA_HISTORICAL_MARKER_NOT_RESET');
+        handle.assertCurrent('pos');
+      });
+    },
     async readOrderEvidence(orderId) {
       const active = useActiveOrders.getState().activeOrders.get(orderId) || null;
       const durable = await db.table(STORES.SALES).get(orderId);
