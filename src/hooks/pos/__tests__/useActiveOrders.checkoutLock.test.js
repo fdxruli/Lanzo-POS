@@ -628,3 +628,37 @@ it('does not manufacture a local successor draft when the predecessor SALES evid
     await database.delete();
   }
 });
+
+it('rehydrates an isolated direct BLOCKED review without spending the single commercial slot or erasing evidence', async () => {
+  const {countCommercialOrders} = await import('../../../services/financial/checkoutAttemptRecovery');
+  const {generateID} = await import('../../../services/utils');
+  const database = new Dexie('lanzo-direct-blocked-review-'+crypto.randomUUID());
+  database.version(1).stores({sales:'id,status',financial_intents:'id,idempotencyKey',transaction_log:'++id',menu:'id',product_batches:'id'});
+  await database.open();
+  dbState.realDatabase=database;
+  try {
+    const row = {...makeOrder('sal_historical'),status:'open',isSaved:false,checkoutDraft:true,
+      isLockedForCheckout:true,checkoutRecoveryVersion:1,checkoutAttemptId:'attempt-blocked',
+      checkoutFinancialIntentId:'intent-blocked',checkoutFinancialIdempotencyKey:'key-blocked',
+      checkoutParkedAttemptId:'attempt-blocked',checkoutActorKey:'actor-qa'};
+    const intent={id:'intent-blocked',idempotencyKey:'key-blocked',operationType:'sale.cashier',
+      status:'BLOCKED',dispatchAttemptCount:1,lastReceiptStatus:'BLOCKED'};
+    await database.table('sales').put(row);
+    await database.table('financial_intents').put(intent);
+    vi.mocked(generateID).mockReturnValueOnce('sal_next');
+    useActiveOrders.setState({activeOrders:new Map(),currentOrderId:null});
+    await useActiveOrders.getState().loadOrdersFromDB();
+    const state=useActiveOrders.getState();
+    expect(state.currentOrderId).toBe('sal_next');
+    expect(countCommercialOrders(state.activeOrders)).toBe(0);
+    expect(state.activeOrders.get(row.id)).toMatchObject({isLockedForCheckout:true,checkoutParkedAttemptId:'attempt-blocked'});
+    expect(getAdminUpdateCartState()).toEqual({checkoutLocked:false,hasOpenCart:false});
+    const orders=new Map(state.activeOrders);
+    orders.set('sal_next',{...orders.get('sal_next'),items:[{id:'product-2',quantity:1,price:10}],total:10});
+    useActiveOrders.setState({activeOrders:orders});
+    expect(countCommercialOrders(orders)).toBe(1);
+    expect(useActiveOrders.getState().createOrder()).toBeNull();
+    expect(await database.table('sales').get(row.id)).toEqual(row);
+    expect(await database.table('financial_intents').get(intent.id)).toEqual(intent);
+  } finally {dbState.realDatabase=null;database.close();await database.delete();}
+});
