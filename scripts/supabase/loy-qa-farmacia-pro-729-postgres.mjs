@@ -25,6 +25,7 @@ const businessName = 'Synthetic Loyalty QA Pharmacy 729';
 const authorizationReference = 'LAB-EXTERNAL-APPROVAL-729';
 const procedure = 'private.pos_loy_qa_provision_farmacia_pro_v1';
 const migrationPath = resolve(migrationDirectory, '20261223014707_loy_qa_farmacia_pro_fin01_v2_v1.sql');
+const fin01DiscoveryHotfixPath = resolve(migrationDirectory, '20261223030000_loy_fin01_discovery_active_protocol_hotfix_01.sql');
 const migrationSql = await readFile(migrationPath, 'utf8');
 assert.equal(createHash('sha256').update(migrationSql).digest('hex'),
   '739caad6a6f325f42e5c861f5b383c0d60a3b7fb3e69730ca93ffcd44a059be5', 'Pinned candidate migration hash changed');
@@ -172,6 +173,7 @@ drop trigger if exists trg_sync_license_plan_snapshot_before_write on public.lic
 create trigger trg_sync_license_plan_snapshot_before_write before insert or update on public.licenses
 for each row execute function public.sync_license_plan_snapshot();`);
 await runInline(latestFunction('private.license_entitlement_state_v1(uuid)'));
+await runInline(latestFunction('public.pos_fin01_sync_contract_v1(text,text,text,text,integer,text[])'));
 await runFile(resolve(migrationDirectory, '20261218010000_loy_foundation_01_wallet_core_v1.sql'), 'loyalty-wallet-core');
 await runFile(resolve(migrationDirectory, '20261220061144_loyalty_fin01_v2_activation_gate.sql'), 'loyalty-fin01-activation-gate');
 
@@ -483,11 +485,61 @@ const login = JSON.parse(await runInline(`select public.admin_login_on_device(
 )::text;`, { capture: true }));
 assert.equal(login.success, true);
 assert.equal(login.details.plan_code, 'pro_monthly');
-const discovery = await json(`select public.pos_fin01_sync_contract_v1(
+const discoverySql = (requestedContract = 2) => `select public.pos_fin01_sync_contract_v1(
   ${sqlLiteral(licenseKey)},${sqlLiteral(fingerprint)},${sqlLiteral(login.device_security_token)},
-  ${sqlLiteral(login.admin_session_token)},2,array['loyalty_wallet_v1']::text[]
-)::text;`);
+  ${sqlLiteral(login.admin_session_token)},${requestedContract},array['loyalty_wallet_v1']::text[]
+)::text;`;
+const discoveryBeforeHotfix = await json(discoverySql());
+assert.equal(discoveryBeforeHotfix.server_status, 'SUPPORTED');
+assert.ok(discoveryBeforeHotfix.capabilities.includes('loyalty_wallet_v1'));
+assert.throws(() => assert.equal(discoveryBeforeHotfix.active_protocol, 2), { code: 'ERR_ASSERTION' },
+  'real FIN01 v2 discovery must reproduce the missing active_protocol assertion before the hotfix');
+assert.equal(Object.hasOwn(discoveryBeforeHotfix, 'active_protocol'), false);
+
+await runFile(fin01DiscoveryHotfixPath, 'fin01-discovery-active-protocol-hotfix');
+
+const v1ClientDiscovery = await json(discoverySql(1));
+assert.deepEqual(v1ClientDiscovery, {
+  contract_version: 2,
+  server_status: 'UPDATE_REQUIRED',
+  tenant_id: licenseId,
+  requested_contract: 1,
+  required_contract: 2
+});
+
+const originalActivatedAt = await query(`select activated_at::text from private.pos_fin01_qa_pilots_v2
+  where license_id=${sqlLiteral(licenseId)}::uuid`);
+assert.notEqual(originalActivatedAt, '');
+await runInline(`update private.pos_fin01_qa_pilots_v2 set protocol=1, activated_at=null
+  where license_id=${sqlLiteral(licenseId)}::uuid`);
+const v1Discovery = await json(discoverySql());
+assert.deepEqual(v1Discovery, {
+  contract_version: 2,
+  server_status: 'UPDATE_REQUIRED',
+  tenant_id: licenseId,
+  active_protocol: 1,
+  reason: 'QA_PILOT_NOT_ENABLED'
+});
+
+await runInline(`update private.pos_fin01_qa_pilots_v2 set activated_at=${sqlLiteral(originalActivatedAt)}::timestamptz
+  where license_id=${sqlLiteral(licenseId)}::uuid`);
+const recoveryDiscovery = await json(discoverySql());
+assert.deepEqual(recoveryDiscovery, {
+  contract_version: 2,
+  server_status: 'SUPPORTED',
+  tenant_id: licenseId,
+  active_protocol: 1,
+  mode: 'RECOVERY_ONLY',
+  capabilities: ['historical_credit_preservation_v1', 'customer_projection_safe_apply_v1', 'financial_operation_result_v1', 'loyalty_wallet_v1'],
+  endpoint_families: ['financial_operations'],
+  endpoints: ['pos_get_financial_operation_receipt_v2']
+});
+
+await runInline(`update private.pos_fin01_qa_pilots_v2 set protocol=2, activated_at=${sqlLiteral(originalActivatedAt)}::timestamptz
+  where license_id=${sqlLiteral(licenseId)}::uuid`);
+const discovery = await json(discoverySql());
 assert.equal(discovery.server_status, 'SUPPORTED');
+assert.equal(discovery.active_protocol, 2);
 assert.ok(discovery.capabilities.includes('loyalty_wallet_v1'));
 assert.equal(await query(`select count(*) from private.pos_loyalty_programs
   where license_id=${sqlLiteral(licenseId)}::uuid and status='active'`), '0');
@@ -507,8 +559,10 @@ await writeFile(join(evidence, 'result.json'), JSON.stringify({
     'identical replay returns the same license; changed name/reference and wrong folio are rejected',
     'two independent PostgreSQL sessions overlap on the advisory lock and yield one license',
     'three injected transactional failures roll back license, FIN01, period, profile, events and provision record',
+    'real authenticated v2 discovery reproduces the missing active_protocol assertion before the hotfix and returns active_protocol=2 after it',
+    'real authenticated contract-v1, unactivated protocol-1 and RECOVERY_ONLY discovery responses retain their previous payloads',
     'real one-use invitation, owner enrollment, device registration, login and v2 discovery advertise loyalty_wallet_v1',
     'Loyalty program remains inactive after onboarding'
   ]
 }, null, 2) + '\n', 'utf8');
-process.stdout.write('[LOY-PILOT-BOOTSTRAP-02 PostgreSQL] PASS: disposable PostgreSQL 17 installation, atomic provisioning, concurrency and onboarding completed.\n');
+process.stdout.write('[LOY-PILOT-BOOTSTRAP-02 PostgreSQL] PASS: disposable PostgreSQL 17 installation, atomic provisioning, concurrency, onboarding and FIN01 discovery hotfix completed.\n');
