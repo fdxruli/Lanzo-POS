@@ -18,7 +18,7 @@ const evidence = resolve(process.env.LOY_QA_BOOTSTRAP_729_EVIDENCE_DIR);
 const psql = process.env.PSQL_BIN;
 const env = process.env;
 const exec = promisify(execFile);
-const baseArgs = ['-X', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', process.env.PGPORT,
+const baseArgs = ['-X', '-q', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', process.env.PGPORT,
   '-d', process.env.PGDATABASE];
 const folio = 'LOY-PILOT-BOOTSTRAP-01';
 const businessName = 'Synthetic Loyalty QA Pharmacy 729';
