@@ -11,7 +11,7 @@ import { withOrderTotals } from '../../../src/services/sales/orderTotals';
 const noop = () => {};
 const permit = async () => true;
 
-function Checkout({ session, product, scenario = 'local' }) {
+function Checkout({ session, product, walletOtherProduct, scenario = 'local' }) {
   const order = useActiveOrders(state => state.activeOrders.get(state.currentOrderId));
   const [activeModal, setModal] = useState(null);
   const [result, setResult] = useState('');
@@ -20,7 +20,7 @@ function Checkout({ session, product, scenario = 'local' }) {
       activeOrderId: order?.id, order: order?.items || [], cajaActual: session,
       verifySessionIntegrity: permit, asegurarCajaAbierta: async () => session
     },
-    posSearch: { menuVisual: [product], refreshOutOfStock: noop },
+    posSearch: { menuVisual: [product, walletOtherProduct].filter(Boolean), refreshOutOfStock: noop },
     modal: { activeModal, openModal: setModal, closeModal: () => setModal(null) },
     mobileCart: { closeCart: noop },
     prescription: { tempPrescriptionData: null, setTempPrescriptionData: noop, setPrescriptionItems: noop },
@@ -40,6 +40,11 @@ function Checkout({ session, product, scenario = 'local' }) {
       const id = state.currentOrderId || state.createOrder();
       await state.addItemToOrder(id, product);
     }}>Agregar producto QA</button>
+    {scenario === 'wallet' && <button type="button" onClick={async () => {
+      const state = useActiveOrders.getState();
+      const id = state.currentOrderId || state.createOrder();
+      await state.addItemToOrder(id, walletOtherProduct);
+    }}>Agregar elegible QA</button>}
     {scenario === 'cloud' && <button type="button" onClick={async () => {
       const id = useActiveOrders.getState().createOrder('qa-customer');
       if (!id) throw new Error('No se pudo crear el pedido B mediante el store real.');
@@ -73,7 +78,7 @@ function Checkout({ session, product, scenario = 'local' }) {
       const response = await checkout.handleInitiateCheckout();
       setResult(response?.code || '');
     }} />
-    <PaymentModal show={activeModal === 'payment'} total={order?.total || 0}
+    <PaymentModal show={activeModal === 'payment'} total={order?.total || 0} allowMixed={scenario === 'wallet'}
       onClose={() => checkout.handlePaymentModalClose()}
       onConfirm={async payment => {
         const response = await checkout.handleProcessOrder({ ...payment, sendReceipt: false });
@@ -84,8 +89,8 @@ function Checkout({ session, product, scenario = 'local' }) {
   </>;
 }
 
-export function mountVisualCheckout({ session, product, scenario = 'local' }) {
+export function mountVisualCheckout({ session, product, walletOtherProduct, scenario = 'local' }) {
   const container = document.createElement('div');
   document.body.append(container);
-  createRoot(container).render(<MemoryRouter><Checkout session={session} product={product} scenario={scenario} /></MemoryRouter>);
+  createRoot(container).render(<MemoryRouter><Checkout session={session} product={product} walletOtherProduct={walletOtherProduct} scenario={scenario} /></MemoryRouter>);
 }

@@ -23,7 +23,7 @@ const unavailableMessage = (summary) => {
   return 'El canje está deshabilitado por la política vigente.';
 };
 
-export default function LoyaltyWalletTender({ licenseKey, customerId, customerName = '', total, value, onChange, onSummaryChange }) {
+export default function LoyaltyWalletTender({ licenseKey, customerId, customerName = '', eligibility, value, onChange, onSummaryChange }) {
   const actor = useActorRuntimeSnapshot();
   const actorKey = JSON.stringify([
     actor.status,
@@ -86,20 +86,15 @@ export default function LoyaltyWalletTender({ licenseKey, customerId, customerNa
 
   const programStatus = String(summary.program_status || '').toLowerCase();
   const statusLabel = STATUS_LABELS[programStatus] || 'No disponible';
-  const canRedeem = summary.available === true
-    && ['active', 'suspended'].includes(programStatus)
-    && summary.can_redeem === true;
+  const canRedeem = eligibility?.allowed === true;
   const balance = Money.init(summary.spendable_balance || 0);
-  const maximumCents = Math.max(0, Math.min(
-    Money.toCents(balance),
-    Math.floor(Money.toCents(Money.init(total)) * Number(summary.maximum_redemption_percent || 0) / 100)
-  ));
+  const maximumCents = eligibility?.maximumCents || 0;
 
   return <div className="payment-loyalty-wallet" aria-live="polite">
     <strong>Monedero de {customerName || 'cliente'}</strong>
     <p>Estado: {statusLabel}{summary.available === false ? ' · No disponible' : ''}</p>
     <p>Saldo disponible: ${Money.toExactString(balance)} MXN</p>
-    {!canRedeem && <p className="ui-inline-help payment-inline-message" role="status">{unavailableMessage(summary)}</p>}
+    {!canRedeem && <p className="ui-inline-help payment-inline-message" role="status">{eligibility?.message || unavailableMessage(summary)}</p>}
     {programStatus === 'suspended' && canRedeem && <p className="ui-inline-help payment-inline-message">El programa está suspendido: no acumula nuevas recompensas; la política permite este canje.</p>}
     {canRedeem && <>
       <label className="payment-input-label">
@@ -107,7 +102,7 @@ export default function LoyaltyWalletTender({ licenseKey, customerId, customerNa
         <input className="payment-input" inputMode="decimal" value={value}
           onChange={(event) => onChange(event.target.value)} />
       </label>
-      <p className="ui-inline-help payment-inline-message">Canje estimado hasta ${Money.toExactString(Money.fromCents(maximumCents))} MXN; el servidor confirma el monto elegible de esta venta.</p>
+      <p className="ui-inline-help payment-inline-message">Canje máximo estimado para las líneas elegibles: ${Money.toExactString(Money.fromCents(maximumCents))} MXN. El servidor vuelve a validar la política y el importe al confirmar.</p>
     </>}
   </div>;
 }

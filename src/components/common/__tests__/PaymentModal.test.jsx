@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   saveCustomer: vi.fn(),
   loggerError: vi.fn(),
   getLoyaltyCustomerSummary: vi.fn(),
+  activeOrder: null,
+  catalog: new Map(),
+  actorController: null,
   licenseDetails: { valid: true, plan_code: 'pro_monthly', license_key: 'license-1', license_id: 'license-id-1', features: { cloud_sales_cashier: true } },
   actorSnapshot: {
     status: 'granted', actorKey: 'staff:cashier-1', actorId: 'cashier-1', actorType: 'staff',
@@ -19,10 +22,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../services/database', () => ({
-  loadData: (...args) => mocks.loadData(...args),
+  loadData: (store, key) => store === 'menu' ? Promise.resolve(mocks.catalog.get(key) || null) : mocks.loadData(store, key),
   saveDataSafe: (...args) => mocks.saveDataSafe(...args),
   DB_ERROR_CODES: { CONSTRAINT_VIOLATION: 'CONSTRAINT_VIOLATION' },
-  STORES: { CUSTOMERS: 'customers', SALES: 'sales' },
+  STORES: { CUSTOMERS: 'customers', SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches' },
   db: {
     table: () => ({
       where: () => ({
@@ -40,9 +43,21 @@ vi.mock('../../../store/useAppStore', () => ({
   useAppStore: (selector) => selector({ licenseDetails: mocks.licenseDetails })
 }));
 
-vi.mock('../../../services/auth/actorRuntimeController', () => ({
-  actorRuntimeController: { capture: () => ({ assertCurrent: vi.fn() }) }
-}));
+vi.mock('../../../services/auth/actorRuntimeController', async importOriginal => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    actorRuntimeController: {
+      capture: permission => {
+        if (mocks.actorController) return mocks.actorController.capture(permission);
+        // A captured handle is not a granted snapshot.
+        const { actorKey, actorId, actorType, sessionId, generation, tenant } = mocks.actorSnapshot;
+        return { actorKey, actorId, actorType, sessionId, generation, tenant,
+          assertCurrent: vi.fn(() => mocks.actorSnapshot) };
+      }
+    }
+  };
+});
 vi.mock('../../../services/auth/useActorRuntimeSnapshot', () => ({
   useActorRuntimeSnapshot: () => mocks.actorSnapshot
 }));
@@ -61,10 +76,18 @@ vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
 }));
 
 vi.mock('../../../hooks/pos/useActiveOrders', () => ({
-  useActiveOrders: (selector) => selector({
-    currentOrderId: null,
-    activeOrders: new Map()
-  })
+  useActiveOrders: Object.assign(
+    (selector) => selector({
+      currentOrderId: mocks.activeOrder?.id || null,
+      activeOrders: mocks.activeOrder ? new Map([[mocks.activeOrder.id, mocks.activeOrder]]) : new Map()
+    }),
+    {
+      getState: () => ({
+        currentOrderId: mocks.activeOrder?.id || null,
+        activeOrders: mocks.activeOrder ? new Map([[mocks.activeOrder.id, mocks.activeOrder]]) : new Map()
+      })
+    }
+  )
 }));
 
 vi.mock('../../../services/utils', () => ({ generateID: () => 'cust-quick' }));
@@ -74,6 +97,7 @@ vi.mock('../../../hooks/useDismissibleHistoryLayer', () => ({
 }));
 
 import PaymentModal from '../PaymentModal';
+import { createActorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { mapLocalCheckoutToCloudSale } from '../../../services/salesCloud/salesCloudCashierMapper';
 
 const queryWalletBalance = (amount) => screen.queryByText((_, element) => (
@@ -81,9 +105,42 @@ const queryWalletBalance = (amount) => screen.queryByText((_, element) => (
   && element.textContent?.replace(/\s+/g, ' ').trim() === `Saldo disponible: $${amount} MXN`
 ));
 
+const walletPolicy = {
+  redemption_enabled: true,
+  maximum_redemption_percent: 20,
+  excluded_product_ids: [],
+  excluded_category_ids: [],
+  excluded_laboratory_ids: []
+};
+const walletSummary = (overrides = {}) => ({
+  success: true, available: true, program_status: 'active', can_redeem: true,
+  spendable_balance: '120.00', minimum_available_balance: '10.00', policy_version: 4,
+  policy: walletPolicy,
+  ...overrides
+});
+const walletItem = (productId, amount, fields = {}) => ({
+  id: productId, productId, categoryId: 'otc', catalogCategoryId: 'otc',
+  requiresPrescription: false, prescriptionType: 'otc', cost: 1,
+  price: amount, quantity: 1, ...fields
+});
+const walletOrder = (...items) => {
+  for (const item of items) {
+    if (!mocks.catalog.has(item.productId)) mocks.catalog.set(item.productId, {
+      id: item.productId, categoryId: item.catalogCategoryId,
+      requiresPrescription: item.requiresPrescription, prescriptionType: item.prescriptionType,
+      cost: item.cost, syncStatus: 'synced', serverVersion: 1, lastSyncedAt: '2026-12-23T00:00:00Z'
+    });
+  }
+  return { id: 'sale-wallet-test', items, saleDiscount: null,
+    total: items.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0) };
+};
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  mocks.activeOrder = null;
+  mocks.catalog.clear();
+  mocks.actorController = null;
   mocks.licenseDetails = { valid: true, plan_code: 'pro_monthly', license_key: 'license-1', license_id: 'license-id-1', features: { cloud_sales_cashier: true } };
   mocks.actorSnapshot = {
     status: 'granted', actorKey: 'staff:cashier-1', actorId: 'cashier-1', actorType: 'staff',
@@ -726,17 +783,15 @@ describe('ordinary Cloud mixed payment', () => {
     const user = userEvent.setup();
     const customer = { id: 'wallet-customer', name: 'Cliente monedero', phone: '5552223333' };
     const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    mocks.activeOrder = walletOrder(walletItem('wallet-eligible-product', 100));
     mocks.loadData.mockResolvedValue([customer]);
-    mocks.getLoyaltyCustomerSummary.mockResolvedValue({
-      success: true, available: true, program_status: 'active', can_redeem: true,
-      spendable_balance: '120.00', minimum_available_balance: '10.00', maximum_redemption_percent: 20
-    });
+    mocks.getLoyaltyCustomerSummary.mockResolvedValue(walletSummary());
     render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
     await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente monedero');
     await user.click(await screen.findByText('Cliente monedero (5552223333)'));
     await user.click(screen.getByRole('button', { name: 'Mixto' }));
     const walletInput = await screen.findByLabelText('Monto a canjear del monedero');
-    expect(screen.getAllByText(/Canje estimado hasta/)).toHaveLength(1);
+    expect(screen.getAllByText(/Canje máximo estimado para las líneas elegibles/)).toHaveLength(1);
     await user.type(walletInput, '5');
     await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '95');
 
@@ -750,6 +805,161 @@ describe('ordinary Cloud mixed payment', () => {
         { method: 'loyalty_wallet', amount: '5', receivedAmount: '5', changeAmount: '0' }
       ]
     }));
+    expect(mocks.getLoyaltyCustomerSummary).toHaveBeenCalledTimes(2);
+  });
+
+  it('explains an exact server-confirmed eligibility rollback and offers other tenders', async () => {
+    const user = userEvent.setup();
+    mocks.activeOrder = walletOrder(walletItem('wallet-rejected-product', 100));
+    mocks.loadData.mockResolvedValue([{ id: 'wallet-rejected-customer', name: 'Cliente rechazo', phone: '5552223333' }]);
+    mocks.getLoyaltyCustomerSummary.mockResolvedValue(walletSummary());
+    const onConfirm = vi.fn().mockRejectedValue({
+      code: 'P0001',
+      message: 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED',
+      details: 'LOY_LOYALTY_REDEMPTION_LIMIT_PRE_EFFECT_ROLLBACK_V1'
+    });
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente rechazo');
+    await user.click(await screen.findByText('Cliente rechazo (5552223333)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await user.type(await screen.findByLabelText('Monto a canjear del monedero'), '5');
+    await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '95');
+    await user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+
+    expect(await screen.findByText(/Cloud rechazó y revirtió el canje.*reduce el monto del monedero o usa efectivo, tarjeta o transferencia/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Tarjeta', { selector: 'input' })).toBeEnabled();
+    expect(onConfirm).toHaveBeenCalledOnce();
+  });
+
+  it('disables only the wallet for an uncategorized line and keeps external tenders usable', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    mocks.activeOrder = walletOrder(walletItem('uncategorized-product', 100, {
+      categoryId: null, catalogCategoryId: null
+    }));
+    mocks.loadData.mockResolvedValue([{ id: 'uncategorized-customer', name: 'Cliente sin categoría', phone: '5552223333' }]);
+    mocks.getLoyaltyCustomerSummary.mockResolvedValue(walletSummary());
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente sin categoría');
+    await user.click(await screen.findByText('Cliente sin categoría (5552223333)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+
+    expect(await screen.findByText(/sin categoría acreditada/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Monto a canjear del monedero')).not.toBeInTheDocument();
+    const card = screen.getByLabelText('Tarjeta', { selector: 'input' });
+    expect(card).toBeEnabled();
+    await user.type(screen.getByLabelText('Efectivo aplicado'), '50');
+    await user.type(card, '50');
+    await user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      customerId: 'uncategorized-customer',
+      payments: [
+        { method: 'cash', amount: '50', receivedAmount: '50', changeAmount: '0' },
+        { method: 'card', amount: '50', receivedAmount: '50', changeAmount: '0' }
+      ]
+    }));
+  });
+
+  it.each(['admin', 'staff'])('dispatches a valid canje with a real %s ActorRuntime handle', async actorType => {
+    const controller = createActorRuntimeController({
+      getTenantAuthority: () => ({ opaqueId: 'tenant-qa', databaseName: 'db-qa', generation: 1 })
+    });
+    controller.beginAuthentication({ actorType });
+    mocks.actorSnapshot = controller.grant({
+      actorType, actorId: 'qa-id', sessionId: 'qa-session', permissions: ['pos'],
+      authorizationExpiresAt: new Date(Date.now() + 60_000).toISOString()
+    });
+    mocks.actorController = controller;
+    expect(controller.capture('pos')).not.toHaveProperty('status');
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    mocks.activeOrder = walletOrder(walletItem('runtime-product', 100));
+    mocks.loadData.mockResolvedValue([{ id: 'runtime-customer', name: 'Cliente runtime', phone: '5552223333' }]);
+    mocks.getLoyaltyCustomerSummary.mockResolvedValue(walletSummary());
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente runtime');
+    await user.click(await screen.findByText('Cliente runtime (5552223333)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await user.type(await screen.findByLabelText('Monto a canjear del monedero'), '3');
+    await user.type(screen.getByLabelText('Efectivo aplicado'), '97');
+    await user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledOnce());
+  });
+
+  it('blocks the preflight when the real staff permission is revoked during the policy read', async () => {
+    const controller = createActorRuntimeController({
+      getTenantAuthority: () => ({ opaqueId: 'tenant-qa', databaseName: 'db-qa', generation: 1 })
+    });
+    controller.beginAuthentication({ actorType: 'staff' });
+    mocks.actorSnapshot = controller.grant({ actorType: 'staff', actorId: 'qa-id', sessionId: 'qa-session', permissions: ['pos'] });
+    mocks.actorController = controller;
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    let resolvePolicy;
+    mocks.activeOrder = walletOrder(walletItem('revoked-product', 100));
+    mocks.loadData.mockResolvedValue([{ id: 'runtime-customer', name: 'Cliente runtime', phone: '5552223333' }]);
+    mocks.getLoyaltyCustomerSummary.mockResolvedValueOnce(walletSummary())
+      .mockImplementationOnce(() => new Promise(resolve => { resolvePolicy = resolve; }));
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente runtime');
+    await user.click(await screen.findByText('Cliente runtime (5552223333)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await user.type(await screen.findByLabelText('Monto a canjear del monedero'), '3');
+    await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '97');
+    await user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+    await waitFor(() => expect(resolvePolicy).toBeTypeOf('function'));
+    controller.refreshStaffPermissions({ captured: controller.capture('pos'), actorId: 'qa-id', permissions: [] });
+    await act(async () => resolvePolicy(walletSummary()));
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(await screen.findByText(/ACTOR_PERMISSION_DENIED/)).toBeInTheDocument();
+  });
+
+  it('rechecks the current policy and rejects a stale wallet amount before dispatch', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    mocks.activeOrder = walletOrder(walletItem('policy-change-product', 100));
+    mocks.loadData.mockResolvedValue([{ id: 'policy-change-customer', name: 'Cliente política', phone: '5552223333' }]);
+    mocks.getLoyaltyCustomerSummary
+      .mockResolvedValueOnce(walletSummary())
+      .mockResolvedValueOnce(walletSummary({
+        policy_version: 5,
+        policy: { ...walletPolicy, maximum_redemption_percent: 2 }
+      }));
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente política');
+    await user.click(await screen.findByText('Cliente política (5552223333)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await user.type(await screen.findByLabelText('Monto a canjear del monedero'), '5');
+    await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '95');
+    await user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+    expect(await screen.findByText(/máximo actualizado de \$2 MXN/)).toBeInTheDocument();
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(mocks.getLoyaltyCustomerSummary).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks the cart after the policy request settles', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    let resolveRevalidation;
+    mocks.activeOrder = walletOrder(walletItem('cart-change-product', 100));
+    mocks.loadData.mockResolvedValue([{ id: 'cart-change-customer', name: 'Cliente carrito', phone: '5552223333' }]);
+    mocks.getLoyaltyCustomerSummary
+      .mockResolvedValueOnce(walletSummary())
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRevalidation = resolve; }));
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={onConfirm} total={100} />);
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente carrito');
+    await user.click(await screen.findByText('Cliente carrito (5552223333)'));
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await user.type(await screen.findByLabelText('Monto a canjear del monedero'), '5');
+    await user.type(screen.getByLabelText('Tarjeta', { selector: 'input' }), '95');
+    const pendingConfirm = user.click(screen.getByRole('button', { name: 'Confirmar Pago' }));
+    await waitFor(() => expect(mocks.getLoyaltyCustomerSummary).toHaveBeenCalledTimes(2));
+    mocks.activeOrder = walletOrder(walletItem('cart-change-product', 100, { categoryId: 'changed' }));
+    await act(async () => resolveRevalidation(walletSummary()));
+    await pendingConfirm;
+
+    expect(await screen.findByText(/carrito o el cliente cambió durante la validación/)).toBeInTheDocument();
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -765,7 +975,7 @@ describe('ordinary Cloud mixed payment', () => {
     },
     {
       label: 'suspended with redemption permitted',
-      summary: { success: true, available: true, program_status: 'suspended', can_redeem: true, spendable_balance: '20', maximum_redemption_percent: 20 },
+      summary: walletSummary({ available: true, program_status: 'suspended', spendable_balance: '20' }),
       status: 'Suspendido', input: true
     },
     {
@@ -775,6 +985,7 @@ describe('ordinary Cloud mixed payment', () => {
     }
   ])('respects the server program state: $label', async ({ summary, status, input }) => {
     const user = userEvent.setup();
+    mocks.activeOrder = walletOrder(walletItem('wallet-state-product', 100));
     mocks.loadData.mockResolvedValue([{ id: 'wallet-state-customer', name: 'Cliente estado', phone: '5552223333' }]);
     mocks.getLoyaltyCustomerSummary.mockResolvedValue(summary);
     render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
@@ -792,13 +1003,11 @@ describe('ordinary Cloud mixed payment', () => {
 
   it('keeps mixed external payments available and retries a failed wallet summary', async () => {
     const user = userEvent.setup();
+    mocks.activeOrder = walletOrder(walletItem('wallet-retry-product', 100));
     mocks.loadData.mockResolvedValue([{ id: 'wallet-retry-customer', name: 'Cliente reintento', phone: '5553334444' }]);
     mocks.getLoyaltyCustomerSummary
       .mockRejectedValueOnce(new Error('Network unavailable'))
-      .mockResolvedValueOnce({
-        success: true, available: true, program_status: 'active', can_redeem: true,
-        spendable_balance: '30.00', maximum_redemption_percent: 20
-      });
+      .mockResolvedValueOnce(walletSummary({ spendable_balance: '30.00' }));
     render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
     await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente reintento');
     await user.click(await screen.findByText('Cliente reintento (5553334444)'));
@@ -814,6 +1023,7 @@ describe('ordinary Cloud mixed payment', () => {
     const user = userEvent.setup();
     const firstCustomer = { id: 'wallet-customer-a', name: 'Cliente Alfa', phone: '5551111111' };
     const secondCustomer = { id: 'wallet-customer-b', name: 'Cliente Beta', phone: '5552222222' };
+    mocks.activeOrder = walletOrder(walletItem('wallet-switch-product', 100));
     let resolveFirst;
     let resolveSecond;
     const firstRequest = new Promise((resolve) => { resolveFirst = resolve; });
@@ -829,10 +1039,7 @@ describe('ordinary Cloud mixed payment', () => {
     await user.click(await screen.findByText('Cliente Alfa (5551111111)'));
     await user.click(screen.getByRole('button', { name: 'Mixto' }));
     await screen.findByText('Consultando monedero de Cliente Alfa…');
-    await act(async () => resolveFirst({
-      success: true, available: true, program_status: 'active', can_redeem: true,
-      spendable_balance: '45.00', maximum_redemption_percent: 20
-    }));
+    await act(async () => resolveFirst(walletSummary({ spendable_balance: '45.00' })));
 
     const firstWalletInput = await screen.findByLabelText('Monto a canjear del monedero');
     await user.type(firstWalletInput, '5');
@@ -842,10 +1049,7 @@ describe('ordinary Cloud mixed payment', () => {
 
     expect(await screen.findByText('Consultando monedero de Cliente Beta…')).toBeInTheDocument();
     expect(queryWalletBalance('45')).not.toBeInTheDocument();
-    await act(async () => resolveSecond({
-      success: true, available: true, program_status: 'active', can_redeem: true,
-      spendable_balance: '8.00', maximum_redemption_percent: 20
-    }));
+    await act(async () => resolveSecond(walletSummary({ spendable_balance: '8.00' })));
     expect(await screen.findByLabelText('Monto a canjear del monedero')).toHaveValue('');
     expect(queryWalletBalance('8')).toBeInTheDocument();
   });
@@ -853,6 +1057,7 @@ describe('ordinary Cloud mixed payment', () => {
   it('clears wallet data across actor-session and license changes', async () => {
     const user = userEvent.setup();
     const customer = { id: 'wallet-context-customer', name: 'Cliente contexto', phone: '5559990000' };
+    mocks.activeOrder = walletOrder(walletItem('wallet-context-product', 100));
     let resolveSession;
     let resolveLicense;
     const sessionRequest = new Promise((resolve) => { resolveSession = resolve; });
@@ -861,10 +1066,7 @@ describe('ordinary Cloud mixed payment', () => {
     mocks.loadData.mockResolvedValue([customer]);
     mocks.getLoyaltyCustomerSummary.mockImplementation(() => {
       requestIndex += 1;
-      if (requestIndex === 1) return Promise.resolve({
-        success: true, available: true, program_status: 'active', can_redeem: true,
-        spendable_balance: '45.00', maximum_redemption_percent: 20
-      });
+      if (requestIndex === 1) return Promise.resolve(walletSummary({ spendable_balance: '45.00' }));
       return requestIndex === 2 ? sessionRequest : licenseRequest;
     });
     const view = render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
@@ -878,20 +1080,14 @@ describe('ordinary Cloud mixed payment', () => {
     view.rerender(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
     expect(await screen.findByText('Consultando monedero de Cliente contexto…')).toBeInTheDocument();
     expect(queryWalletBalance('45')).not.toBeInTheDocument();
-    await act(async () => resolveSession({
-      success: true, available: true, program_status: 'active', can_redeem: true,
-      spendable_balance: '20.00', maximum_redemption_percent: 20
-    }));
+    await act(async () => resolveSession(walletSummary({ spendable_balance: '20.00' })));
     await waitFor(() => expect(queryWalletBalance('20')).toBeInTheDocument());
 
     mocks.licenseDetails = { ...mocks.licenseDetails, license_id: 'license-id-2', license_key: 'license-2' };
     view.rerender(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
     expect(await screen.findByText('Consultando monedero de Cliente contexto…')).toBeInTheDocument();
     expect(queryWalletBalance('20')).not.toBeInTheDocument();
-    await act(async () => resolveLicense({
-      success: true, available: true, program_status: 'active', can_redeem: true,
-      spendable_balance: '8.00', maximum_redemption_percent: 20
-    }));
+    await act(async () => resolveLicense(walletSummary({ spendable_balance: '8.00' })));
     await waitFor(() => expect(queryWalletBalance('8')).toBeInTheDocument());
     expect(mocks.getLoyaltyCustomerSummary).toHaveBeenNthCalledWith(3, expect.objectContaining({ licenseKey: 'license-2' }));
   });
