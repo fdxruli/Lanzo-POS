@@ -154,9 +154,7 @@
   background: var(--input-background, transparent);
 }
 
-.pharmacy-wallet-settings__fields label,
-.pharmacy-wallet-settings__tier label,
-.pharmacy-wallet-settings__exclusions label {
+.pharmacy-wallet-settings__field {
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -175,8 +173,13 @@
   background: var(--input-background, transparent);
 }
 
-.pharmacy-wallet-settings__fields small {
+.pharmacy-wallet-settings__field small {
   font-weight: 400;
+}
+
+.pharmacy-wallet-settings__field-error {
+  color: var(--color-danger, #b42318);
+  font-weight: 500;
 }
 
 .pharmacy-wallet-settings__tiers {
