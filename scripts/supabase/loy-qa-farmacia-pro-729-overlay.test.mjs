@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { parseSqlStatements } from './ecom-free-local-720-overlay.mjs';
 import {
   SPEC, assertCandidatePin, prepare, verifyPending, verifyApplied,
-  parseCatalogProbeOutput, parseDryRunOutput, writeProof, verifyProof
+  parseCatalogProbeOutput, parseDryRunOutput, verifyFreshRemoteInventory,
+  writeProof, verifyProof
 } from './loy-qa-farmacia-pro-729-overlay.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -73,6 +74,102 @@ function prepareProofHistory(historyFiles, listedVersions = historyFiles.map(fil
   const proof = writeProof({ snapshotPath: paths.snapshotPath, dryRunPath, outputPath: proofPath,
     expectedGitSha: 'a'.repeat(40), runId: '729001', candidateBytes });
   return { ...paths, proofPath, proof };
+}
+
+function controlledApplyHarness(historyFiles) {
+  const paths = prepareProofHistory(historyFiles);
+  verifyProof({ proofPath: paths.proofPath, snapshotPath: paths.snapshotPath,
+    expectedGitSha: 'a'.repeat(40), expectedRunId: '729001', candidateBytes });
+  const releaseDirectory = path.dirname(path.dirname(paths.fetchedDirectory));
+  const workspace = path.resolve(new URL('../../', import.meta.url).pathname);
+  const remoteSource = path.join(paths.root, 'controlled-remote');
+  const fakeBin = path.join(paths.root, 'fake-bin');
+  const callsPath = path.join(paths.root, 'transport-calls.private.txt');
+  const listPath = path.join(paths.root, 'remote-list.private.txt');
+  const githubEnvPath = path.join(paths.root, 'github-env.private.txt');
+  fs.mkdirSync(path.join(releaseDirectory, 'supabase', '.temp'), { recursive: true });
+  fs.writeFileSync(path.join(releaseDirectory, 'supabase', '.temp', 'project-ref'), `${SPEC.projectRef}\n`);
+  fs.mkdirSync(remoteSource);
+  fs.mkdirSync(fakeBin);
+  fs.writeFileSync(path.join(fakeBin, 'supabase'), `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\t%s\\t%s\\n' "$1" "${'${2:-}'}" "$PWD" >> "$MOCK_CALLS"
+if [[ "$1" = link && "$2" = --project-ref && "$3" = odlrhijtfyavryeqivaa && "$4" = --password ]]; then
+  mkdir -p supabase/.temp
+  printf '%s\\n' "${'${MOCK_LINKED_PROJECT_REF:-$SUPABASE_PROJECT_REF}'}" > supabase/.temp/project-ref
+elif [[ "$1" = migration && "$2" = fetch && "$3" = --linked ]]; then
+  if [[ "${'${MOCK_FETCH_FAIL:-0}'}" = 1 ]]; then exit 27; fi
+  for item in "$MOCK_REMOTE_DIR"/*; do [[ -f "$item" ]] && cp "$item" supabase/migrations/; done
+elif [[ "$1" = migration && "$2" = list && "$3" = --linked ]]; then
+  if [[ "${'${MOCK_LIST_FAIL:-0}'}" = 1 ]]; then exit 28; fi
+  cat "$MOCK_LIST_FILE"
+elif [[ "$1" = db && "$2" = push && "${'${3:-}'}" = --linked && "${'${4:-}'}" = --yes ]]; then
+  :
+else
+  exit 29
+fi
+`, { mode: 0o700 });
+  fs.writeFileSync(path.join(fakeBin, 'git'), `#!/usr/bin/env bash
+set -euo pipefail
+printf 'git\\tls-remote\\t%s\\n' "$PWD" >> "$MOCK_CALLS"
+if [[ "$*" = 'ls-remote origin refs/heads/main' ]]; then
+  printf '%s\\trefs/heads/main\\n' "$MOCK_MAIN_SHA"
+else
+  exit 30
+fi
+`, { mode: 0o700 });
+  const expectedGitSha = 'a'.repeat(40);
+
+  return {
+    ...paths,
+    releaseDirectory,
+    expectedGitSha,
+    run({ remoteFiles = historyFiles, ledgerVersions = remoteFiles.map(file => file.filename.slice(0, 14)),
+      fetchFail = false, listFail = false, malformedList = false, mainSha = expectedGitSha,
+      snapshotTamper = false, overlayTamper = null, unexpectedFile = false,
+      linkedProjectRef = SPEC.projectRef } = {}) {
+      for (const name of fs.readdirSync(remoteSource)) fs.rmSync(path.join(remoteSource, name));
+      for (const item of remoteFiles) fs.writeFileSync(path.join(remoteSource, item.filename), item.bytes);
+      if (unexpectedFile) fs.writeFileSync(path.join(remoteSource, 'README.txt'), 'unexpected local evidence');
+      fs.writeFileSync(listPath, malformedList ? 'unparseable migration evidence\n' : migrationList(ledgerVersions));
+      fs.writeFileSync(callsPath, '');
+      if (snapshotTamper) {
+        const snapshot = JSON.parse(fs.readFileSync(paths.snapshotPath, 'utf8'));
+        fs.chmodSync(paths.snapshotPath, 0o600);
+        snapshot.files[0].sha256 = 'e'.repeat(64);
+        fs.writeFileSync(paths.snapshotPath, JSON.stringify(snapshot));
+      }
+      if (overlayTamper === 'history') fs.writeFileSync(path.join(paths.fetchedDirectory, historyFiles[0].filename), Buffer.from('select 7;\n'));
+      if (overlayTamper === 'candidate') fs.writeFileSync(path.join(paths.fetchedDirectory, SPEC.candidateFile), Buffer.from('altered candidate'));
+      const result = spawnSync(process.execPath, [
+        new URL('./loy-qa-farmacia-pro-729-overlay.mjs', import.meta.url).pathname,
+        'apply-guarded', releaseDirectory, paths.snapshotPath, SPEC.expectedVersions, expectedGitSha
+      ], {
+        cwd: workspace,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`,
+          RUNNER_TEMP: paths.root,
+          GITHUB_WORKSPACE: workspace,
+          GITHUB_ENV: githubEnvPath,
+          SUPABASE_PROJECT_REF: SPEC.projectRef,
+          SUPABASE_DB_PASSWORD: 'synthetic-lab-password',
+          MOCK_CALLS: callsPath,
+          MOCK_REMOTE_DIR: remoteSource,
+          MOCK_LIST_FILE: listPath,
+          MOCK_FETCH_FAIL: fetchFail ? '1' : '0',
+          MOCK_LIST_FAIL: listFail ? '1' : '0',
+          MOCK_MAIN_SHA: mainSha,
+          MOCK_LINKED_PROJECT_REF: linkedProjectRef
+        }
+      });
+      const calls = fs.existsSync(callsPath) ? fs.readFileSync(callsPath, 'utf8').trim().split('\n').filter(Boolean) : [];
+      const remoteRoot = fs.readFileSync(githubEnvPath, 'utf8').trim().split('FINAL_REMOTE_ROOT=').at(-1);
+      return { result, calls, remoteRoot };
+    },
+    cleanup() { fs.rmSync(paths.root, { recursive: true, force: true }); }
+  };
 }
 
 test('pins one release package, exact version, filename, and candidate bytes', () => {
@@ -254,6 +351,82 @@ test('DRY_RUN proof rejects a snapshot manipulated after approval', () => {
   } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
 });
 
+test('fresh remote verifier accepts only the authorized private historical inventory', () => {
+  const history = [
+    { filename: '20261201010000_history_a.sql', bytes: Buffer.from('select 1;\n') },
+    { filename: '20261202010000_history_b.sql', bytes: Buffer.from('select 2;\n') }
+  ];
+  const paths = prepareProofHistory(history);
+  const remoteFetchedDirectory = path.join(paths.root, 'final-independent-fetch', 'supabase', 'migrations');
+  fs.mkdirSync(remoteFetchedDirectory, { recursive: true });
+  try {
+    for (const item of history) fs.writeFileSync(path.join(remoteFetchedDirectory, item.filename), item.bytes);
+    const verified = verifyFreshRemoteInventory({ overlayDirectory: paths.fetchedDirectory, snapshotPath: paths.snapshotPath,
+      remoteFetchedDirectory, migrationListOutput: migrationList(history.map(item => item.filename.slice(0, 14))),
+      expectedVersions: SPEC.expectedVersions, candidateBytes });
+    assert.equal(verified.remoteInventoryVerified, true);
+    assert.equal(verified.remoteCount, 2);
+    fs.writeFileSync(path.join(remoteFetchedDirectory, history[0].filename), Buffer.from('select 9;\n'));
+    assert.throws(() => verifyFreshRemoteInventory({ overlayDirectory: paths.fetchedDirectory, snapshotPath: paths.snapshotPath,
+      remoteFetchedDirectory, migrationListOutput: migrationList(history.map(item => item.filename.slice(0, 14))),
+      expectedVersions: SPEC.expectedVersions, candidateBytes }), /differs from the authorized DRY_RUN inventory/);
+  } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+});
+
+test('apply-guarded consumes a fresh controlled remote fetch and never calls db push on mismatch or missing evidence', () => {
+  const fileA = { filename: '20261201010000_history_a.sql', bytes: Buffer.from('select 1;\n') };
+  const fileB = { filename: '20261202010000_history_b.sql', bytes: Buffer.from('select 2;\n') };
+  const fileC = { filename: '20261203010000_history_c.sql', bytes: Buffer.from('select 3;\n') };
+  const harness = controlledApplyHarness([fileA, fileB]);
+  try {
+    const accepted = harness.run();
+    assert.equal(accepted.result.status, 0, accepted.result.stderr);
+    const acceptedCalls = accepted.calls.map(line => line.split('\t'));
+    const fetchIndex = acceptedCalls.findIndex(call => call[0] === 'migration' && call[1] === 'fetch');
+    const pushIndex = acceptedCalls.findIndex(call => call[0] === 'db' && call[1] === 'push');
+    assert.ok(fetchIndex >= 0 && pushIndex > fetchIndex, 'fresh fetch and comparison must precede the only write');
+    assert.notEqual(acceptedCalls[fetchIndex][2], harness.releaseDirectory, 'remote fetch uses a separate private directory');
+    assert.ok(acceptedCalls[fetchIndex][2].startsWith(`${harness.root}${path.sep}loy-qa-farmacia-pro-729-preapply.`));
+    assert.equal(acceptedCalls.filter(call => call[0] === 'git' && call[1] === 'ls-remote').length, 1);
+    assert.equal(acceptedCalls.filter(call => call[0] === 'db' && call[1] === 'push').length, 1);
+    assert.equal(fs.existsSync(accepted.remoteRoot), false, 'successful final history directory is removed');
+
+    const failures = [
+      { label: 'historical SQL changed at same version', remoteFiles: [{ ...fileA, bytes: Buffer.from('select 8;\n') }, fileB] },
+      { label: 'historical filename changed at same version', remoteFiles: [{ ...fileA, filename: '20261201010000_renamed_history.sql' }, fileB] },
+      { label: 'additional version', remoteFiles: [fileA, fileB, fileC] },
+      { label: 'missing version', remoteFiles: [fileA] },
+      { label: 'duplicate version', remoteFiles: [fileA, { filename: '20261201010000_duplicate.sql', bytes: fileA.bytes }, fileB],
+        ledgerVersions: ['20261201010000', '20261201010000', '20261202010000'] },
+      { label: 'unexpected fetched file', unexpectedFile: true },
+      { label: 'fetch failure', fetchFail: true },
+      { label: 'migration list read failure', listFail: true },
+      { label: 'incomplete ledger evidence', malformedList: true },
+      { label: 'wrong linked project', linkedProjectRef: 'different-project' },
+      { label: 'main SHA changed', mainSha: 'b'.repeat(40) },
+      { label: 'snapshot changed after proof validation', snapshotTamper: true }
+    ];
+    for (const failure of failures) {
+      const rejected = harness.run(failure);
+      assert.notEqual(rejected.result.status, 0, `${failure.label} must stop APPLY`);
+      assert.equal(rejected.calls.filter(line => line.startsWith('db\tpush\t')).length, 0,
+        `${failure.label} must make zero db push calls`);
+      assert.equal(fs.existsSync(rejected.remoteRoot), false, `${failure.label} cleans the final fetch directory`);
+      assert.equal(rejected.result.stderr.includes(fileA.filename), false, 'private historical names stay out of logs');
+      assert.equal(rejected.result.stderr.includes('select 1'), false, 'historical SQL stays out of logs');
+    }
+    for (const overlayTamper of ['history', 'candidate']) {
+      const tamperedHarness = controlledApplyHarness([fileA, fileB]);
+      try {
+        const rejected = tamperedHarness.run({ overlayTamper });
+        assert.notEqual(rejected.result.status, 0, `tampered overlay ${overlayTamper} must stop APPLY`);
+        assert.equal(rejected.calls.filter(line => line.startsWith('db\tpush\t')).length, 0,
+          `tampered overlay ${overlayTamper} must make zero db push calls`);
+      } finally { tamperedHarness.cleanup(); }
+    }
+  } finally { harness.cleanup(); }
+});
+
 test('catalog probe counts accept only canonical safe nonnegative decimal integers', () => {
   const countColumns = ['provision_row_count', 'matching_period_count', 'matching_event_count'];
   const maxSafe = parseCatalogProbeOutput(catalogText({ ...pendingCatalog,
@@ -285,6 +458,13 @@ test('DRY_RUN parser rejects additional migrations and workflow pins Supabase ta
   assert.match(workflow, /loy_qa_farmacia_pro_729/u);
   assert.match(workflow, /EXPECTED_VERSIONS\}" = 20261223014707/u);
   assert.match(workflow, /LOY_QA_FARMACIA_PRO_729_PROOF/u);
+  const guardIndex = workflow.lastIndexOf('apply-guarded');
+  const guardedApply = workflow.slice(guardIndex - 180, guardIndex + 320);
+  assert.ok(guardIndex >= 0);
+  assert.match(guardedApply, /if \[ "\$\{RELEASE_PACKAGE\}" = loy_qa_farmacia_pro_729 \]; then/u);
+  assert.match(guardedApply, /apply-guarded/u);
+  assert.match(guardedApply, /else\s+supabase db push --linked --yes/u);
+  assert.match(workflow, /FINAL_REMOTE_ROOT.*loy-qa-farmacia-pro-729-preapply/u);
   assert.equal(spawnSync('node', ['--check', new URL('./loy-qa-farmacia-pro-729-overlay.mjs', import.meta.url).pathname]).status, 0);
 });
 

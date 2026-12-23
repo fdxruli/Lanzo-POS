@@ -296,6 +296,105 @@ export function verifyPending({ fetchedDirectory, snapshotPath, migrationListOut
   return { state: 'pending', snapshotUnchanged: true, pending: [spec.candidateFile], baselineUnchanged: true };
 }
 
+export function verifyFreshRemoteInventory({ overlayDirectory, remoteFetchedDirectory, snapshotPath,
+  migrationListOutput, expectedVersions, candidateBytes, spec = SPEC }) {
+  assertExpected(expectedVersions, spec);
+  assertCandidatePin(candidateBytes, spec);
+  const overlay = assertRunnerDirectory(overlayDirectory, 'private release overlay');
+  const remoteFetched = assertRunnerDirectory(remoteFetchedDirectory, 'fresh private remote history');
+  if (overlay === remoteFetched) fail('fresh remote history must use an independent private directory');
+  assertSnapshotPath(snapshotPath, overlay);
+  const snapshot = readSnapshot(snapshotPath);
+  if (snapshot.fetchedDirectory !== overlay || snapshot.expectedVersions !== expectedVersions
+      || !isValidPendingSnapshot(snapshot, spec)) {
+    fail('reviewed private overlay snapshot is incomplete or changed');
+  }
+  const overlayRows = inventory(overlay);
+  if (!same(overlayRows, snapshot.files)) fail('reviewed private overlay differs from its DRY_RUN snapshot');
+  const remoteRows = inventory(remoteFetched);
+  const remoteVersions = readRemoteVersions(migrationListOutput);
+  if (remoteVersions.uncertain || remoteVersions.includes(spec.candidateVersion)
+      || remoteVersions.includes(spec.previewOnlyVersion)
+      || !same(remoteVersions, snapshot.baseline.remoteVersions)
+      || !same(remoteRows, snapshot.baseline.historicalFiles)
+      || !same(remoteRows.map(row => row.version), remoteVersions)) {
+    fail('fresh remote migration history differs from the authorized DRY_RUN inventory');
+  }
+  return { state: 'pending', remoteInventoryVerified: true, remoteCount: remoteRows.length,
+    overlayCandidateVerified: true };
+}
+
+function runPrivateCommand(command, args, cwd, { captureStdout = false } = {}) {
+  try {
+    return execFileSync(command, args, {
+      cwd,
+      env: process.env,
+      encoding: captureStdout ? 'utf8' : undefined,
+      stdio: captureStdout ? ['ignore', 'pipe', 'ignore'] : 'ignore',
+      maxBuffer: 64 * 1024 * 1024
+    });
+  } catch {
+    fail('required final APPLY evidence or command failed; refusing to continue');
+  }
+}
+
+function currentMainSha(workspace) {
+  const output = runPrivateCommand('git', ['ls-remote', 'origin', 'refs/heads/main'], workspace, { captureStdout: true });
+  const rows = String(output).trim().split('\n').filter(Boolean);
+  const matching = rows.filter(row => /^[0-9a-f]{40}\s+refs\/heads\/main$/u.test(row));
+  if (matching.length !== 1) fail('current main SHA evidence is missing or ambiguous; refusing to apply');
+  return matching[0].split(/\s+/u)[0];
+}
+
+function linkedProjectRef(directory, label) {
+  try {
+    return fs.readFileSync(path.join(directory, 'supabase', '.temp', 'project-ref'), 'utf8').trim();
+  } catch {
+    fail(`${label} project link evidence is missing; refusing to apply`);
+  }
+}
+
+export function applyGuarded({ releaseDirectory, snapshotPath, expectedVersions, expectedGitSha, spec = SPEC }) {
+  assertExpected(expectedVersions, spec);
+  if (!/^[0-9a-f]{40}$/u.test(expectedGitSha || '')) fail('APPLY requires the full reviewed main SHA');
+  const candidateBytes = readPinnedCandidate(process.env.GITHUB_WORKSPACE || process.cwd());
+  const workspace = fs.realpathSync(process.env.GITHUB_WORKSPACE || process.cwd());
+  const release = assertRunnerDirectory(releaseDirectory, 'private release overlay');
+  const runnerTemp = assertRunnerDirectory(process.env.RUNNER_TEMP, 'RUNNER_TEMP', true);
+  if (process.env.SUPABASE_PROJECT_REF !== spec.projectRef
+      || linkedProjectRef(release, 'reviewed release') !== spec.projectRef) {
+    fail('reviewed release is not linked to the fixed Supabase project; refusing to apply');
+  }
+  if (!process.env.SUPABASE_DB_PASSWORD) fail('production database password is unavailable; refusing to apply');
+
+  const remoteRoot = fs.mkdtempSync(path.join(runnerTemp, 'loy-qa-farmacia-pro-729-preapply.'));
+  try {
+    if (process.env.GITHUB_ENV) {
+      fs.appendFileSync(process.env.GITHUB_ENV, `FINAL_REMOTE_ROOT=${remoteRoot}\n`, { mode: 0o600 });
+    }
+    fs.mkdirSync(path.join(remoteRoot, 'supabase', 'migrations'), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(path.join(workspace, 'supabase', 'config.toml'), path.join(remoteRoot, 'supabase', 'config.toml'), fs.constants.COPYFILE_EXCL);
+    runPrivateCommand('supabase', ['link', '--project-ref', spec.projectRef, '--password', process.env.SUPABASE_DB_PASSWORD], remoteRoot);
+    if (linkedProjectRef(remoteRoot, 'fresh remote history') !== spec.projectRef) {
+      fail('fresh remote history is linked to a different Supabase project; refusing to apply');
+    }
+    runPrivateCommand('supabase', ['migration', 'fetch', '--linked'], remoteRoot);
+    const migrationListOutput = runPrivateCommand('supabase', ['migration', 'list', '--linked'], remoteRoot, { captureStdout: true });
+    verifyFreshRemoteInventory({ overlayDirectory: path.join(release, 'supabase', 'migrations'),
+      remoteFetchedDirectory: path.join(remoteRoot, 'supabase', 'migrations'), snapshotPath,
+      migrationListOutput, expectedVersions, candidateBytes, spec });
+    if (linkedProjectRef(release, 'reviewed release') !== spec.projectRef
+        || linkedProjectRef(remoteRoot, 'fresh remote history') !== spec.projectRef
+        || currentMainSha(workspace) !== expectedGitSha) {
+      fail('project or main changed after final remote verification; refusing to apply');
+    }
+    runPrivateCommand('supabase', ['db', 'push', '--linked', '--yes'], release);
+    return { state: 'applied', version: spec.candidateVersion, remoteInventoryVerified: true };
+  } finally {
+    fs.rmSync(remoteRoot, { recursive: true, force: true });
+  }
+}
+
 export function verifyApplied({ fetchedDirectory, snapshotPath, migrationListOutput, catalogProbeOutput, expectedVersions, candidateBytes, spec = SPEC }) {
   assertExpected(expectedVersions, spec);
   assertCandidatePin(candidateBytes, spec);
@@ -400,6 +499,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     result = prepare({ fetchedDirectory: args[0], snapshotPath: args[1], migrationListOutput: fs.readFileSync(args[2], 'utf8'), catalogProbeOutput: fs.readFileSync(args[3], 'utf8'), expectedVersions: args[4], candidateBytes: candidateBytes() });
   } else if (command === 'verify' && args.length === 5) {
     result = verifyPending({ fetchedDirectory: args[0], snapshotPath: args[1], migrationListOutput: fs.readFileSync(args[2], 'utf8'), catalogProbeOutput: fs.readFileSync(args[3], 'utf8'), expectedVersions: args[4], candidateBytes: candidateBytes() });
+  } else if (command === 'verify-fresh-remote' && args.length === 5) {
+    result = verifyFreshRemoteInventory({ overlayDirectory: args[0], snapshotPath: args[1], remoteFetchedDirectory: args[2],
+      migrationListOutput: fs.readFileSync(args[3], 'utf8'), expectedVersions: args[4], candidateBytes: candidateBytes() });
+  } else if (command === 'apply-guarded' && args.length === 4) {
+    result = applyGuarded({ releaseDirectory: args[0], snapshotPath: args[1], expectedVersions: args[2], expectedGitSha: args[3] });
   } else if (command === 'verify-applied' && args.length === 5) {
     result = verifyApplied({ fetchedDirectory: args[0], snapshotPath: args[1], migrationListOutput: fs.readFileSync(args[2], 'utf8'), catalogProbeOutput: fs.readFileSync(args[3], 'utf8'), expectedVersions: args[4], candidateBytes: candidateBytes() });
     if (result.state !== 'already_applied_verified') process.exitCode = 2;
@@ -410,7 +514,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   } else if (command === 'verify-proof' && args.length === 4) {
     result = verifyProof({ proofPath: args[0], snapshotPath: args[1], expectedGitSha: args[2], expectedRunId: args[3], candidateBytes: candidateBytes() });
   } else {
-    fail('usage: prepare|verify <fetched-dir> <snapshot> <migration-list> <catalog-csv> <expected-version>; verify-applied <fetched-dir> <snapshot> <migration-list> <catalog-csv> <expected-version>; verify-dry-run <output> <expected-version>; write-proof <snapshot> <dry-run-output> <proof-out> <main-sha>; verify-proof <proof> <snapshot> <main-sha> <prior-run-id>');
+    fail('usage: prepare|verify <fetched-dir> <snapshot> <migration-list> <catalog-csv> <expected-version>; verify-fresh-remote <overlay-dir> <snapshot> <remote-fetch-dir> <migration-list> <expected-version>; apply-guarded <release-root> <snapshot> <expected-version> <main-sha>; verify-applied <fetched-dir> <snapshot> <migration-list> <catalog-csv> <expected-version>; verify-dry-run <output> <expected-version>; write-proof <snapshot> <dry-run-output> <proof-out> <main-sha>; verify-proof <proof> <snapshot> <main-sha> <prior-run-id>');
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }

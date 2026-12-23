@@ -486,7 +486,12 @@ jobs:
               "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
               "${RUNNER_TEMP}/migration-list.apply-confirm.txt" "${RUNNER_TEMP}/catalog-probe.apply-confirm.csv" "${EXPECTED_VERSIONS}"
           fi
-          supabase db push --linked --yes
+          if [ "${RELEASE_PACKAGE}" = loy_qa_farmacia_pro_729 ]; then
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-qa-farmacia-pro-729-overlay.mjs" apply-guarded \
+              "${RELEASE_ROOT}" "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_VERSIONS}" "${EXPECTED_GIT_SHA}"
+          else
+            supabase db push --linked --yes
+          fi
       - name: Verify final canonical ledger
         if: inputs.mode == 'APPLY' && (inputs.release_package != 'ecom_free_local_720' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'ecom_cloud_preparation_726' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_qa_farmacia_pro_729' || steps.prepare_release.outputs.release_state == 'pending')
         shell: bash
@@ -571,6 +576,10 @@ jobs:
           if [[ "${VERIFICATION_ROOT:-}" == "${RUNNER_TEMP}/loy-qa-farmacia-pro-729-verify."* ]]; then
             test ! -L "${VERIFICATION_ROOT}"
             rm -rf -- "${VERIFICATION_ROOT}"
+          fi
+          if [[ "${FINAL_REMOTE_ROOT:-}" == "${RUNNER_TEMP}/loy-qa-farmacia-pro-729-preapply."* ]]; then
+            test ! -L "${FINAL_REMOTE_ROOT}"
+            rm -rf -- "${FINAL_REMOTE_ROOT}"
           fi
           rm -rf -- "${RUNNER_TEMP}/loy-qa-farmacia-pro-729-prior-proof" \
             "${RUNNER_TEMP}/loy-qa-farmacia-pro-729-proof"
