@@ -32,6 +32,7 @@ on:
       - 'scripts/fin01/run-shadow-replication-tests.mjs'
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
       - 'scripts/supabase/run-loy-foundation-01-postgres.mjs'
+      - 'scripts/supabase/loy-checkout-eligibility-731-*'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-postgres.mjs'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-overlay.mjs'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-overlay.test.mjs'
@@ -228,6 +229,20 @@ jobs:
           name: loy-qa-farmacia-pro-729-postgres
           path: ${{ runner.temp }}/checkout-postgres/loy-qa-bootstrap-729/
           if-no-files-found: ignore
+      - name: Verify LOY checkout eligibility backend release and old-client compatibility
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: loy_checkout_eligibility_731_fixture
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          node --test scripts/supabase/loy-checkout-eligibility-731-overlay.test.mjs scripts/supabase/loy-fin01-discovery-730-overlay.test.mjs
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_checkout_eligibility_731_fixture
+          node scripts/supabase/loy-checkout-eligibility-731-postgres.mjs --isolated-fixture
       - name: Apply and exercise LOY Foundation on a disposable PostgreSQL clone
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
