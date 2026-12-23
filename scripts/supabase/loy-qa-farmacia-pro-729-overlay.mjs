@@ -275,6 +275,11 @@ export function verifyApplied({ fetchedDirectory, snapshotPath, migrationListOut
     matchingEventCount: snapshot.baseline.matchingEventCount
   };
   if (result.state !== 'already_applied_verified') return publish(result);
+  const historicSnapshot = snapshot.files.filter(row => row.version !== spec.candidateVersion);
+  const historicAfter = rows.filter(row => row.version !== spec.candidateVersion);
+  if (!same(historicAfter, historicSnapshot)) {
+    return publish({ state: 'uncertain', reason: 'post-apply historical SQL names or bytes differ from the reviewed overlay snapshot' });
+  }
   if (!same(remoteVersions, expectedRemoteVersions)) {
     return publish({ state: 'uncertain', reason: 'post-apply remote migration set differs from the pre-apply snapshot' });
   }

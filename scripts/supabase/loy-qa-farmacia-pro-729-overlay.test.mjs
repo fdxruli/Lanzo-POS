@@ -114,6 +114,11 @@ test('post-APPLY verification accepts only the exact new ledger row and unchange
       catalogProbeOutput: catalogText(appliedCatalog), expectedVersions: SPEC.expectedVersions, candidateBytes });
     assert.equal(result.state, 'already_applied_verified');
     assert.equal(result.dependenciesAndInertnessUnchanged, true);
+    fs.writeFileSync(path.join(paths.fetchedDirectory, baseFile), Buffer.from('select 2;\n'));
+    assert.equal(verifyApplied({ ...paths,
+      migrationListOutput: migrationList([...remote, SPEC.candidateVersion]),
+      catalogProbeOutput: catalogText(appliedCatalog), expectedVersions: SPEC.expectedVersions, candidateBytes }).state,
+    'uncertain', 'post-apply verification rejects changed historical bytes');
   } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
 });
 
