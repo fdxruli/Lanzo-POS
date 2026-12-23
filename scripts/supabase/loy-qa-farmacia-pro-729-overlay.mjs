@@ -24,7 +24,8 @@ export const SPEC = Object.freeze({
   candidateSha256: '739caad6a6f325f42e5c861f5b383c0d60a3b7fb3e69730ca93ffcd44a059be5',
   expectedVersions: '20261223014707',
   previewOnlyVersion: '20261008180000',
-  package: 'loy_qa_farmacia_pro_729'
+  package: 'loy_qa_farmacia_pro_729',
+  projectRef: 'odlrhijtfyavryeqivaa'
 });
 
 const versionOf = filename => filename.match(MIGRATION_FILE)?.[1];
@@ -73,23 +74,28 @@ function assertSnapshotPath(snapshotPath, fetchedDirectory) {
 function inventory(directory) {
   const rows = fs.readdirSync(directory, { withFileTypes: true }).map(entry => {
     if (!entry.isFile() || entry.isSymbolicLink() || !MIGRATION_FILE.test(entry.name)) {
-      fail(`invalid fetched migration entry: ${entry.name}`);
+      fail('private fetched migration history contains an invalid entry');
     }
     const bytes = fs.readFileSync(path.join(directory, entry.name));
     return { filename: entry.name, version: versionOf(entry.name), sha256: sha256(bytes) };
-  }).sort((left, right) => left.version.localeCompare(right.version));
+  }).sort((left, right) => left.version < right.version ? -1 : left.version > right.version ? 1 : 0);
   if (new Set(rows.map(row => row.version)).size !== rows.length) fail('fetched history contains duplicate versions');
   return rows;
 }
 
 export function parseCatalogProbeOutput(output) {
-  const lines = String(output).replace(/\r/g, '').split('\n').map(line => line.trim()).filter(Boolean);
-  const parsed = lines.map(line => line.split(',').map(value => value.trim().replace(/^"|"$/g, '')));
-  const matchingHeaders = parsed.map((row, index) => same(row, CATALOG_COLUMNS) ? index : -1).filter(index => index >= 0);
+  const lines = String(output).replace(/\r/g, '').split('\n').filter(line => line.trim());
+  const parsed = lines.map(line => line.split(',').map(raw => {
+    const cell = raw.trim();
+    const quoted = cell.startsWith('"') && cell.endsWith('"');
+    const text = quoted ? cell.slice(1, -1) : raw;
+    return { raw: text, value: text.trim() };
+  }));
+  const matchingHeaders = parsed.map((row, index) => same(row.map(cell => cell.value), CATALOG_COLUMNS) ? index : -1).filter(index => index >= 0);
   if (matchingHeaders.length !== 1) return { uncertain: 'catalog probe header is missing or ambiguous' };
-  const row = parsed.slice(matchingHeaders[0] + 1).filter(fields => !/^\(\d+ rows?\)$/u.test(fields[0] || ''));
+  const row = parsed.slice(matchingHeaders[0] + 1).filter(fields => !/^\(\d+ rows?\)$/u.test(fields[0]?.value || ''));
   if (row.length !== 1 || row[0].length !== CATALOG_COLUMNS.length) return { uncertain: 'catalog probe did not return exactly one row' };
-  const values = row[0].map(value => value.toLowerCase());
+  const values = row[0].map(cell => cell.value.toLowerCase());
   const countColumns = ['provision_row_count', 'matching_period_count', 'matching_event_count'];
   const booleanColumns = CATALOG_COLUMNS.filter(column => !countColumns.includes(column));
   if (booleanColumns.some(column => !['true', 'false', 't', 'f'].includes(values[CATALOG_COLUMNS.indexOf(column)]))) {
@@ -97,9 +103,13 @@ export function parseCatalogProbeOutput(output) {
   }
   const result = Object.fromEntries(CATALOG_COLUMNS.map((column, index) => [column, values[index]]));
   for (const column of booleanColumns) result[column] = ['true', 't'].includes(result[column]);
-  for (const column of countColumns) result[column] = Number(result[column]);
-  if (countColumns.some(column => !Number.isSafeInteger(result[column]) || result[column] < 0)) {
-    return { uncertain: 'catalog probe returned incomplete counts' };
+  for (const column of countColumns) {
+    const index = CATALOG_COLUMNS.indexOf(column);
+    const text = row[0][index].raw;
+    if (!/^(?:0|[1-9]\d*)$/u.test(text)) return { uncertain: `catalog probe returned a malformed ${column}` };
+    const count = Number(text);
+    if (!Number.isSafeInteger(count)) return { uncertain: `catalog probe returned an unsafe ${column}` };
+    result[column] = count;
   }
   return result;
 }
@@ -168,9 +178,10 @@ function classify({ directory, rows, remoteVersions, catalog, candidateBytes, sp
   return { state: 'already_applied_verified', reason: 'ledger, exact SQL, private ownership, RLS, ACLs, and inertness checks match' };
 }
 
-function baselineFields(catalog, remoteVersions) {
+function baselineFields(catalog, remoteVersions, historicalFiles) {
   return {
     remoteVersions,
+    historicalFiles,
     dependenciesPresent: catalog.dependencies_present,
     provisionRowCount: catalog.provision_row_count,
     matchingPeriodCount: catalog.matching_period_count,
@@ -178,6 +189,37 @@ function baselineFields(catalog, remoteVersions) {
     candidateTableExists: catalog.provision_table_exists,
     candidateFunctionExists: catalog.provision_function_exists
   };
+}
+
+function isCanonicalInventory(rows) {
+  if (!Array.isArray(rows)) return false;
+  const seen = new Set();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)
+        || Object.keys(row).sort().join(',') !== 'filename,sha256,version'
+        || typeof row.filename !== 'string' || typeof row.version !== 'string'
+        || versionOf(row.filename) !== row.version || !/^[0-9a-f]{64}$/u.test(row.sha256)) return false;
+    if (seen.has(row.version)) return false;
+    seen.add(row.version);
+  }
+  const sorted = [...rows].sort((left, right) => left.version < right.version ? -1 : left.version > right.version ? 1 : 0);
+  return same(rows, sorted);
+}
+
+function isValidPendingSnapshot(snapshot, spec = SPEC) {
+  if (!snapshot || snapshot.schema !== 1 || snapshot.package !== spec.package || snapshot.state !== 'pending'
+      || snapshot.expectedVersions !== spec.expectedVersions || snapshot.candidateFile !== spec.candidateFile
+      || snapshot.candidateSha256 !== spec.candidateSha256 || !snapshot.baseline
+      || !isCanonicalInventory(snapshot.baseline.historicalFiles) || !isCanonicalInventory(snapshot.files)
+      || !Array.isArray(snapshot.baseline.remoteVersions)) return false;
+  const historicalVersions = snapshot.baseline.historicalFiles.map(row => row.version);
+  const candidateRows = snapshot.files.filter(row => row.version === spec.candidateVersion);
+  const historicFiles = snapshot.files.filter(row => row.version !== spec.candidateVersion);
+  return !historicalVersions.includes(spec.candidateVersion)
+    && same(snapshot.baseline.remoteVersions, historicalVersions)
+    && same(historicFiles, snapshot.baseline.historicalFiles)
+    && candidateRows.length === 1 && candidateRows[0].filename === spec.candidateFile
+    && candidateRows[0].sha256 === spec.candidateSha256;
 }
 
 function publish(result) {
@@ -199,7 +241,9 @@ export function prepare({ fetchedDirectory, snapshotPath, migrationListOutput, c
   const catalog = parseCatalogProbeOutput(catalogProbeOutput);
   const result = classify({ directory: fetched, rows, remoteVersions, catalog, candidateBytes, spec });
   if (result.state === 'uncertain') return publish(result);
-  const baseline = baselineFields(catalog, remoteVersions);
+  const historicalFiles = rows.filter(row => row.version !== spec.candidateVersion);
+  const historicalVersions = remoteVersions.filter(version => version !== spec.candidateVersion);
+  const baseline = baselineFields(catalog, historicalVersions, historicalFiles);
   if (result.state === 'pending') {
     const target = path.join(fetched, spec.candidateFile);
     if (fs.existsSync(target)) return publish({ state: 'uncertain', reason: 'candidate file exists without a matching remote history row' });
@@ -234,15 +278,19 @@ export function verifyPending({ fetchedDirectory, snapshotPath, migrationListOut
   if (snapshot.schema !== 1 || snapshot.package !== spec.package || snapshot.state !== 'pending'
       || snapshot.expectedVersions !== expectedVersions || snapshot.fetchedDirectory !== fetched
       || snapshot.candidateFile !== spec.candidateFile || snapshot.candidateSha256 !== spec.candidateSha256
-      || !same(snapshot.files, rows)) fail('private overlay or candidate changed after preparation');
+      || !same(snapshot.files, rows) || !isValidPendingSnapshot(snapshot, spec)) {
+    fail('private overlay or candidate changed after preparation');
+  }
+  const historicalFiles = rows.filter(row => row.version !== spec.candidateVersion);
   const currentVersions = readRemoteVersions(migrationListOutput);
   const catalog = parseCatalogProbeOutput(catalogProbeOutput);
   if (currentVersions.uncertain || !same(currentVersions, snapshot.baseline.remoteVersions)
+      || !same(historicalFiles, snapshot.baseline.historicalFiles)
       || currentVersions.includes(spec.candidateVersion) || currentVersions.includes(spec.previewOnlyVersion)) {
     fail(`production history changed or became uncertain before APPLY${currentVersions.uncertain ? `: ${currentVersions.uncertain}` : ''}`);
   }
   if (catalog.uncertain || !candidateObjectsAbsent(catalog) || !catalog.dependencies_present || !noProvisionEffects(catalog)
-      || !same(baselineFields(catalog, currentVersions), snapshot.baseline)) {
+      || !same(baselineFields(catalog, currentVersions, historicalFiles), snapshot.baseline)) {
     fail(`catalog or provisioning state changed or became uncertain before APPLY${catalog.uncertain ? `: ${catalog.uncertain}` : ''}`);
   }
   return { state: 'pending', snapshotUnchanged: true, pending: [spec.candidateFile], baselineUnchanged: true };
@@ -257,8 +305,7 @@ export function verifyApplied({ fetchedDirectory, snapshotPath, migrationListOut
   const remoteVersions = readRemoteVersions(migrationListOutput);
   const catalog = parseCatalogProbeOutput(catalogProbeOutput);
   const result = classify({ directory: fetched, rows, remoteVersions, catalog, candidateBytes, spec });
-  if (snapshot.schema !== 1 || snapshot.package !== spec.package || snapshot.state !== 'pending'
-      || snapshot.expectedVersions !== expectedVersions || !snapshot.baseline || !Array.isArray(snapshot.baseline.remoteVersions)) {
+  if (snapshot.expectedVersions !== expectedVersions || !isValidPendingSnapshot(snapshot, spec)) {
     return publish({ state: 'uncertain', reason: 'pre-apply snapshot is invalid' });
   }
   const expectedRemoteVersions = [...snapshot.baseline.remoteVersions, spec.candidateVersion].sort();
@@ -275,7 +322,7 @@ export function verifyApplied({ fetchedDirectory, snapshotPath, migrationListOut
     matchingEventCount: snapshot.baseline.matchingEventCount
   };
   if (result.state !== 'already_applied_verified') return publish(result);
-  const historicSnapshot = snapshot.files.filter(row => row.version !== spec.candidateVersion);
+  const historicSnapshot = snapshot.baseline.historicalFiles;
   const historicAfter = rows.filter(row => row.version !== spec.candidateVersion);
   if (!same(historicAfter, historicSnapshot)) {
     return publish({ state: 'uncertain', reason: 'post-apply historical SQL names or bytes differ from the reviewed overlay snapshot' });
@@ -307,7 +354,7 @@ export function parseDryRunOutput(output, expectedVersions = SPEC.expectedVersio
     if (!match) fail(`unexpected CLI output around migration rows: ${line}`);
     migrations.push(match[1]);
   }
-  if (!same(migrations, [spec.candidateFile])) fail(`CLI dry-run migration set differs: ${migrations.join(',')}`);
+  if (!same(migrations, [spec.candidateFile])) fail('CLI dry-run migration set differs from the pinned candidate');
   return { dryRunConfirmed: true, migrations, versions: [spec.candidateVersion] };
 }
 
@@ -315,12 +362,12 @@ export function writeProof({ snapshotPath, dryRunPath, outputPath, expectedGitSh
   assertCandidatePin(candidateBytes, spec);
   if (!/^[0-9a-f]{40}$/u.test(expectedGitSha || '') || !/^\d+$/u.test(String(runId || ''))) fail('proof requires the immutable main SHA and workflow run id');
   const snapshot = readSnapshot(snapshotPath);
-  if (snapshot.package !== spec.package || snapshot.state !== 'pending' || snapshot.expectedVersions !== spec.expectedVersions) fail('proof can only be written for a pending DRY_RUN');
+  if (!isValidPendingSnapshot(snapshot, spec)) fail('proof can only be written for an intact pending DRY_RUN snapshot');
   const dryRunBytes = fs.readFileSync(dryRunPath);
   parseDryRunOutput(dryRunBytes.toString('utf8'), spec.expectedVersions, spec);
   const fingerprint = sha256(JSON.stringify(snapshot.baseline));
   const proof = { schema: 1, package: spec.package, mode: 'DRY_RUN', state: 'pending', expectedGitSha,
-    runId: String(runId), expectedVersions: spec.expectedVersions, candidateFile: spec.candidateFile,
+    runId: String(runId), projectRef: spec.projectRef, expectedVersions: spec.expectedVersions, candidateFile: spec.candidateFile,
     candidateSha256: spec.candidateSha256, baselineFingerprint: fingerprint, dryRunSha256: sha256(dryRunBytes) };
   fs.writeFileSync(outputPath, `${JSON.stringify(proof)}\n`, { flag: 'wx', mode: 0o600 });
   return { proofWritten: true, package: spec.package, runId: String(runId), baselineFingerprint: fingerprint };
@@ -330,8 +377,9 @@ export function verifyProof({ proofPath, snapshotPath, expectedGitSha, expectedR
   assertCandidatePin(candidateBytes, spec);
   const proof = JSON.parse(fs.readFileSync(proofPath, 'utf8'));
   const snapshot = readSnapshot(snapshotPath);
+  if (!isValidPendingSnapshot(snapshot, spec)) fail('prior DRY_RUN proof mismatch: snapshot is invalid or changed');
   const expected = { schema: 1, package: spec.package, mode: 'DRY_RUN', state: 'pending', expectedGitSha,
-    runId: String(expectedRunId), expectedVersions: spec.expectedVersions, candidateFile: spec.candidateFile,
+    runId: String(expectedRunId), projectRef: spec.projectRef, expectedVersions: spec.expectedVersions, candidateFile: spec.candidateFile,
     candidateSha256: spec.candidateSha256, baselineFingerprint: sha256(JSON.stringify(snapshot.baseline)) };
   for (const [key, value] of Object.entries(expected)) if (proof[key] !== value) fail(`prior DRY_RUN proof mismatch: ${key}`);
   if (!/^[0-9a-f]{64}$/u.test(proof.dryRunSha256 || '')) fail('prior DRY_RUN proof does not contain a valid output fingerprint');

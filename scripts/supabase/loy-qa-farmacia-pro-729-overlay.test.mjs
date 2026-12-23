@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { parseSqlStatements } from './ecom-free-local-720-overlay.mjs';
 import {
   SPEC, assertCandidatePin, prepare, verifyPending, verifyApplied,
-  parseDryRunOutput, writeProof, verifyProof
+  parseCatalogProbeOutput, parseDryRunOutput, writeProof, verifyProof
 } from './loy-qa-farmacia-pro-729-overlay.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -61,6 +61,20 @@ const dryRunOutput = [
 ].join('\n');
 const fetchedSerialization = bytes => Buffer.from(`${parseSqlStatements(bytes.toString('utf8')).join(';\n')};\n`);
 
+function prepareProofHistory(historyFiles, listedVersions = historyFiles.map(file => file.filename.slice(0, 14))) {
+  const paths = tempDirs();
+  for (const name of fs.readdirSync(paths.fetchedDirectory)) fs.rmSync(path.join(paths.fetchedDirectory, name));
+  for (const item of historyFiles) fs.writeFileSync(path.join(paths.fetchedDirectory, item.filename), item.bytes);
+  prepare({ ...paths, migrationListOutput: migrationList(listedVersions), catalogProbeOutput: catalogText(),
+    expectedVersions: SPEC.expectedVersions, candidateBytes });
+  const dryRunPath = path.join(paths.root, 'dry-run.private.txt');
+  const proofPath = path.join(paths.root, 'proof.json');
+  fs.writeFileSync(dryRunPath, dryRunOutput);
+  const proof = writeProof({ snapshotPath: paths.snapshotPath, dryRunPath, outputPath: proofPath,
+    expectedGitSha: 'a'.repeat(40), runId: '729001', candidateBytes });
+  return { ...paths, proofPath, proof };
+}
+
 test('pins one release package, exact version, filename, and candidate bytes', () => {
   assert.deepEqual(SPEC, {
     candidateFile: '20261223014707_loy_qa_farmacia_pro_fin01_v2_v1.sql',
@@ -68,7 +82,8 @@ test('pins one release package, exact version, filename, and candidate bytes', (
     candidateSha256: '739caad6a6f325f42e5c861f5b383c0d60a3b7fb3e69730ca93ffcd44a059be5',
     expectedVersions: '20261223014707',
     previewOnlyVersion: '20261008180000',
-    package: 'loy_qa_farmacia_pro_729'
+    package: 'loy_qa_farmacia_pro_729',
+    projectRef: 'odlrhijtfyavryeqivaa'
   });
   assert.equal(hash(candidateBytes), SPEC.candidateSha256);
   assertCandidatePin(candidateBytes);
@@ -85,6 +100,11 @@ test('prepares exactly one candidate over fetched Production names without chang
     assert.deepEqual(fs.readdirSync(paths.fetchedDirectory).sort(), [baseFile, SPEC.candidateFile].sort());
     assert.deepEqual(fs.readFileSync(path.join(paths.fetchedDirectory, baseFile)), before);
     assert.equal(hash(fs.readFileSync(path.join(paths.fetchedDirectory, SPEC.candidateFile))), SPEC.candidateSha256);
+    const snapshot = JSON.parse(fs.readFileSync(paths.snapshotPath, 'utf8'));
+    assert.deepEqual(snapshot.baseline.historicalFiles, [{ filename: baseFile, version: '20261201010000', sha256: hash(baseSql) }]);
+    assert.deepEqual(snapshot.baseline.remoteVersions, ['20261201010000']);
+    assert.equal(snapshot.baseline.historicalFiles.some(row => row.version === SPEC.candidateVersion), false,
+      'candidate SQL must stay out of the historical approval fingerprint');
     assert.equal(verifyPending({ ...paths, migrationListOutput: migrationList(['20261201010000']),
       catalogProbeOutput: catalogText(), expectedVersions: SPEC.expectedVersions, candidateBytes }).state, 'pending');
   } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
@@ -178,13 +198,80 @@ test('rejects changed ledger, catalog baseline, wrong package, extra version, an
     assert.equal(proof.proofWritten, true);
     assert.equal(verifyProof({ proofPath, snapshotPath: proofPaths.snapshotPath,
       expectedGitSha: 'a'.repeat(40), expectedRunId: '729001', candidateBytes }).proofVerified, true);
+    const saved = JSON.parse(fs.readFileSync(proofPath, 'utf8'));
+    assert.equal(saved.projectRef, SPEC.projectRef);
+    fs.writeFileSync(proofPath, JSON.stringify({ ...saved, projectRef: 'different-project' }));
+    assert.throws(() => verifyProof({ proofPath, snapshotPath: proofPaths.snapshotPath,
+      expectedGitSha: 'a'.repeat(40), expectedRunId: '729001', candidateBytes }), /proof mismatch: projectRef/);
+    fs.writeFileSync(proofPath, JSON.stringify(saved));
     assert.throws(() => verifyProof({ proofPath, snapshotPath: proofPaths.snapshotPath,
       expectedGitSha: 'a'.repeat(40), expectedRunId: '729002', candidateBytes }), /proof mismatch/);
-    const saved = JSON.parse(fs.readFileSync(proofPath, 'utf8'));
     fs.writeFileSync(proofPath, JSON.stringify({ ...saved, baselineFingerprint: 'b'.repeat(64) }));
     assert.throws(() => verifyProof({ proofPath, snapshotPath: proofPaths.snapshotPath,
       expectedGitSha: 'a'.repeat(40), expectedRunId: '729001', candidateBytes }), /proof mismatch/);
   } finally { fs.rmSync(proofPaths.root, { recursive: true, force: true }); }
+});
+
+test('DRY_RUN approval binds historical SQL names and bytes, canonicalizes order, and rejects changed APPLY history', () => {
+  const versionA = '20261201010000';
+  const versionB = '20261202010000';
+  const fileA = { filename: `${versionA}_history_a.sql`, bytes: Buffer.from('select 1;\n') };
+  const fileB = { filename: `${versionB}_history_b.sql`, bytes: Buffer.from('select 2;\n') };
+  const baseline = prepareProofHistory([fileA, fileB]);
+  const reordered = prepareProofHistory([fileB, fileA], [versionB, versionA]);
+  const changedSql = prepareProofHistory([{ ...fileA, bytes: Buffer.from('select 9;\n') }, fileB]);
+  const changedName = prepareProofHistory([{ ...fileA, filename: `${versionA}_renamed_history.sql` }, fileB]);
+  const extraVersion = prepareProofHistory([fileA, fileB,
+    { filename: '20261203010000_history_c.sql', bytes: Buffer.from('select 3;\n') }]);
+  const missingVersion = prepareProofHistory([fileA]);
+  try {
+    assert.equal(reordered.proof.baselineFingerprint, baseline.proof.baselineFingerprint,
+      'presentation order must not change a canonical historical inventory fingerprint');
+    for (const current of [baseline, reordered]) {
+      assert.equal(verifyProof({ proofPath: baseline.proofPath, snapshotPath: current.snapshotPath,
+        expectedGitSha: 'a'.repeat(40), expectedRunId: '729001', candidateBytes }).proofVerified, true);
+    }
+    for (const current of [changedSql, changedName, extraVersion, missingVersion]) {
+      assert.throws(() => verifyProof({ proofPath: baseline.proofPath, snapshotPath: current.snapshotPath,
+        expectedGitSha: 'a'.repeat(40), expectedRunId: '729001', candidateBytes }), /proof mismatch/);
+    }
+  } finally {
+    for (const current of [baseline, reordered, changedSql, changedName, extraVersion, missingVersion]) {
+      fs.rmSync(current.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('DRY_RUN proof rejects a snapshot manipulated after approval', () => {
+  const paths = prepareProofHistory([{ filename: baseFile, bytes: baseSql }]);
+  try {
+    const snapshot = JSON.parse(fs.readFileSync(paths.snapshotPath, 'utf8'));
+    fs.chmodSync(paths.snapshotPath, 0o600);
+    snapshot.files[0].sha256 = 'f'.repeat(64);
+    fs.writeFileSync(paths.snapshotPath, JSON.stringify(snapshot));
+    assert.throws(() => verifyProof({ proofPath: paths.proofPath, snapshotPath: paths.snapshotPath,
+      expectedGitSha: 'a'.repeat(40), expectedRunId: '729001', candidateBytes }), /snapshot|proof mismatch/u);
+  } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+});
+
+test('catalog probe counts accept only canonical safe nonnegative decimal integers', () => {
+  const countColumns = ['provision_row_count', 'matching_period_count', 'matching_event_count'];
+  const maxSafe = parseCatalogProbeOutput(catalogText({ ...pendingCatalog,
+    provision_row_count: '9007199254740991' }));
+  assert.equal(maxSafe.provision_row_count, Number.MAX_SAFE_INTEGER);
+  assert.equal(parseCatalogProbeOutput(catalogText()).matching_event_count, 0);
+  for (const column of countColumns) {
+    for (const value of ['', '   ', 'NULL', 'undefined', '0x0', '1e0', '-1', '1.5', 'NaN', 'Infinity',
+      '9007199254740992', '01']) {
+      const result = parseCatalogProbeOutput(catalogText({ ...pendingCatalog, [column]: value }));
+      assert.equal(result.uncertain && typeof result.uncertain, 'string', `${column} accepted ${JSON.stringify(value)}`);
+    }
+  }
+  const headerMissingColumn = `${columns.slice(0, -1).join(',')}\n${columns.map(key => pendingCatalog[key]).join(',')}\n`;
+  const rowMissingCell = `${columns.join(',')}\n${columns.slice(0, -1).map(key => pendingCatalog[key]).join(',')}\n`;
+  for (const malformed of [headerMissingColumn, rowMissingCell]) {
+    assert.match(parseCatalogProbeOutput(malformed).uncertain, /catalog probe/);
+  }
 });
 
 test('DRY_RUN parser rejects additional migrations and workflow pins Supabase target/version/package', () => {
