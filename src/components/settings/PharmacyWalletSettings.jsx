@@ -26,47 +26,69 @@ const DEFAULT_POLICY = {
   excluded_laboratory_ids: []
 };
 
+const displayList = (value) => (Array.isArray(value)
+  ? value.join('\n')
+  : typeof value === 'string' ? value : '');
+const parseList = (value) => displayList(value).split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
 const toForm = (policy = {}) => ({
   ...DEFAULT_POLICY,
   ...policy,
   margin_tiers: Array.isArray(policy.margin_tiers) ? policy.margin_tiers : DEFAULT_POLICY.margin_tiers,
-  excluded_product_ids: Array.isArray(policy.excluded_product_ids) ? policy.excluded_product_ids : [],
-  excluded_category_ids: Array.isArray(policy.excluded_category_ids) ? policy.excluded_category_ids : [],
-  excluded_laboratory_ids: Array.isArray(policy.excluded_laboratory_ids) ? policy.excluded_laboratory_ids : []
+  excluded_product_ids: displayList(policy.excluded_product_ids),
+  excluded_category_ids: displayList(policy.excluded_category_ids),
+  excluded_laboratory_ids: displayList(policy.excluded_laboratory_ids)
 });
 
-const parseList = (value) => String(value || '').split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
-const displayList = (value) => (Array.isArray(value) ? value.join('\n') : '');
-const numberValue = (value) => Number(value);
-const MONEY_PATTERN = /^[0-9]{1,12}(?:\.[0-9]{1,2})?$/;
-const PERCENT_PATTERN = /^[0-9]{1,3}(?:\.[0-9]{1,4})?$/;
+const parseDecimal = (value, { maxDecimals, min = 0, max }) => {
+  const text = String(value ?? '').trim();
+  const match = /^(?:(\d+)(?:\.(\d+))?|\.(\d+))$/.exec(text);
+  if (!match) return null;
+
+  const whole = (match[1] || '0').replace(/^0+(?=\d)/, '');
+  const fraction = match[2] ?? match[3] ?? '';
+  if (fraction.length > maxDecimals) return null;
+
+  const normalized = `${whole}${fraction ? `.${fraction}` : ''}`;
+  const number = Number(normalized);
+  if (!Number.isFinite(number) || number < min || number > max) return null;
+  return { normalized, number };
+};
+
 const MAX_MONEY = 999999999999;
+const DECIMAL_RULES = Object.freeze({
+  percent: { maxDecimals: 4, min: 0, max: 100 },
+  money: { maxDecimals: 2, min: 0, max: MAX_MONEY },
+  expiry: { maxDecimals: 0, min: 1, max: 3650 }
+});
+const NUMBER_FIELD_RULES = Object.freeze({
+  reference_reward_rate_percent: { rule: 'percent', message: 'Tasa de referencia: usa un porcentaje de 0 a 100 con hasta 4 decimales.' },
+  expiry_days: { rule: 'expiry', message: 'La vigencia debe ser un número entero entre 1 y 3650 días.' },
+  minimum_available_balance: { rule: 'money', message: 'Saldo mínimo: usa un importe de 0 a 999,999,999,999 con hasta 2 decimales.' },
+  maximum_redemption_percent: { rule: 'percent', message: 'Canje máximo por venta: usa un porcentaje de 0 a 100 con hasta 4 decimales.' },
+  monthly_budget: { rule: 'money', message: 'Presupuesto mensual: usa un importe de 0 a 999,999,999,999 con hasta 2 decimales.' },
+  maximum_reward_per_sale: { rule: 'money', message: 'Recompensa máxima por venta: usa un importe de 0 a 999,999,999,999 con hasta 2 decimales.' }
+});
+const EXCLUSION_FIELDS = Object.freeze([
+  ['excluded_product_ids', 'Productos excluidos', 'productos'],
+  ['excluded_category_ids', 'Categorías excluidas', 'categorías'],
+  ['excluded_laboratory_ids', 'Laboratorios excluidos', 'laboratorios']
+]);
+
+const normalizedNumber = (key, value) => parseDecimal(value, DECIMAL_RULES[NUMBER_FIELD_RULES[key].rule])?.number;
+const numberValue = (value) => Number(value);
 const validatePolicy = (policy = {}) => {
   const errors = {};
-  const validatePercent = (key, value, label) => {
-    const text = String(value ?? '').trim();
-    if (!PERCENT_PATTERN.test(text) || numberValue(text) > 100) {
-      errors[key] = `${label}: usa un porcentaje de 0 a 100 con hasta 4 decimales.`;
-      return false;
+  const validateNumber = (key, value, label) => {
+    const field = NUMBER_FIELD_RULES[key];
+    const parsed = parseDecimal(value, DECIMAL_RULES[field.rule]);
+    if (!parsed) {
+      errors[key] = label ? field.message.replace(/^[^:]+:/, `${label}:`) : field.message;
+      return null;
     }
-    return true;
-  };
-  const validateMoney = (key, value, label) => {
-    const text = String(value ?? '').trim();
-    if (!MONEY_PATTERN.test(text) || numberValue(text) > MAX_MONEY) {
-      errors[key] = `${label}: usa un importe de 0 a 999,999,999,999 con hasta 2 decimales.`;
-    }
+    return parsed.number;
   };
 
-  validatePercent('reference_reward_rate_percent', policy.reference_reward_rate_percent, 'Tasa de referencia');
-  const expiryText = String(policy.expiry_days ?? '').trim();
-  if (!/^[1-9][0-9]{0,3}$/.test(expiryText) || numberValue(expiryText) > 3650) {
-    errors.expiry_days = 'La vigencia debe ser un número entero entre 1 y 3650 días.';
-  }
-  validateMoney('minimum_available_balance', policy.minimum_available_balance, 'Saldo mínimo');
-  validatePercent('maximum_redemption_percent', policy.maximum_redemption_percent, 'Canje máximo por venta');
-  validateMoney('monthly_budget', policy.monthly_budget, 'Presupuesto mensual');
-  validateMoney('maximum_reward_per_sale', policy.maximum_reward_per_sale, 'Recompensa máxima por venta');
+  Object.entries(NUMBER_FIELD_RULES).forEach(([key]) => validateNumber(key, policy[key]));
 
   if (!Array.isArray(policy.margin_tiers) || policy.margin_tiers.length !== 3) {
     errors.margin_tiers = 'Se requieren exactamente tres tramos de margen.';
@@ -75,15 +97,25 @@ const validatePolicy = (policy = {}) => {
     policy.margin_tiers.forEach((tier, index) => {
       const minimumKey = `margin_tiers.${index}.minimum_margin_percent`;
       const rewardKey = `margin_tiers.${index}.reward_rate_percent`;
-      const minimumValid = validatePercent(minimumKey, tier?.minimum_margin_percent, `Margen mínimo del tramo ${index + 1}`);
-      validatePercent(rewardKey, tier?.reward_rate_percent, `Acumulación del tramo ${index + 1}`);
-      const margin = numberValue(tier?.minimum_margin_percent);
-      if (minimumValid && previousMargin !== null && margin <= previousMargin) {
+      const margin = parseDecimal(tier?.minimum_margin_percent, DECIMAL_RULES.percent)?.number;
+      if (margin === undefined) {
+        errors[minimumKey] = `Margen mínimo del tramo ${index + 1}: usa un porcentaje de 0 a 100 con hasta 4 decimales.`;
+      }
+      if (!parseDecimal(tier?.reward_rate_percent, DECIMAL_RULES.percent)) {
+        errors[rewardKey] = `Acumulación del tramo ${index + 1}: usa un porcentaje de 0 a 100 con hasta 4 decimales.`;
+      }
+      if (margin !== undefined && previousMargin !== null && margin <= previousMargin) {
         errors[minimumKey] = 'El margen mínimo debe ser mayor que el del tramo anterior.';
       }
-      if (minimumValid) previousMargin = margin;
+      if (margin !== undefined) previousMargin = margin;
     });
   }
+
+  EXCLUSION_FIELDS.forEach(([key, , label]) => {
+    if (parseList(policy[key]).length > 500) {
+      errors[key] = `Las exclusiones de ${label} admiten un máximo de 500 elementos.`;
+    }
+  });
 
   return errors;
 };
@@ -133,27 +165,55 @@ const activationBlockersFor = (policy = {}, version = 0, metrics = {}, fin01Comp
   }
   return blockers;
 };
-const friendlyError = (error) => {
-  const code = String(error?.code || error?.message || '');
-  if (code.includes('VERSION_CONFLICT')) return 'La configuración cambió en otra sesión. Recarga antes de guardar.';
-  if (code.includes('PHARMACY_PRO_CLOUD_REQUIRED')) return 'La configuración requiere una licencia Farmacia Pro Cloud activa.';
-  if (code.includes('ACTIVATION_CONFIRMATION_REQUIRED')) return 'Confirma la activación con la frase solicitada.';
-  if (code.includes('CLOSURE_CONFIRMATION_REQUIRED')) return 'Confirma el cierre con la frase solicitada.';
-  if (code.includes('MONTHLY_BUDGET_BELOW_USAGE')) return 'El presupuesto mensual es menor que el monto ya utilizado.';
-  if (code.includes('CUSTOMER_BALANCES_OUTSTANDING')) return 'No se puede cerrar mientras existan saldos de clientes o recuperaciones pendientes.';
-  if (code.includes('RESTORABLE_REDEMPTIONS_OUTSTANDING')) return 'No se puede cerrar mientras haya ventas con canjes cuya cancelación aún pueda restituir derechos.';
-  if (code.includes('POLICY_FEATURES_DISABLED')) return 'Activa explícitamente la acumulación o el canje y guarda la política antes de continuar.';
-  if (code.includes('POLICY_COMMERCIAL_LIMITS_INVALID')) return 'La política requiere límites comerciales válidos antes de activar el monedero.';
-  if (code.includes('LOYALTY_FIN01_V2_REQUIRED')) return 'No se puede activar el monedero: FIN01 v2 efectivo y loyalty_wallet_v1 son requisitos para esta licencia.';
-  if (code.includes('STATUS_CONFLICT') || code.includes('TRANSITION_INVALID')) return 'El estado cambió en otra sesión. Se actualizará la información antes de reintentar.';
-  if (code.includes('IDEMPOTENCY_CONFLICT')) return 'La operación ya existe con otros datos. Recarga el estado antes de continuar.';
-  if (code.includes('POLICY_NOT_PERSISTED') || code.includes('POLICY_UNAVAILABLE')) return 'Guarda una política versionada antes de cambiar el estado del programa.';
-  if (code.includes('POLICY_')) return 'Revisa los porcentajes, importes y listas de exclusión.';
-  if (code.includes('LIFECYCLE')) return 'No se pudo cambiar el estado del programa. Recarga la configuración e inténtalo de nuevo.';
-  return 'No se pudo guardar la configuración. Verifica tu conexión e inténtalo de nuevo.';
+const friendlyError = (error, action = 'guardar') => {
+  const signals = errorSignals(error);
+  const matches = (token) => signals.some((signal) => signal.includes(token));
+  if (matches('LOYALTY_PHARMACY_PRO_CLOUD_REQUIRED') || matches('PHARMACY_PRO_CLOUD_REQUIRED')) {
+    return 'La configuración requiere una licencia Farmacia Pro Cloud activa.';
+  }
+  if (matches('LOYALTY_POLICY_VERSION_CONFLICT') || matches('VERSION_CONFLICT')) {
+    return 'La configuración cambió en otra sesión. Recarga antes de guardar.';
+  }
+  if (matches('LOYALTY_POLICY_NUMBER_INVALID')) return 'Revisa los campos numéricos: hay un valor que no coincide con el formato admitido.';
+  if (matches('LOYALTY_POLICY_VALUE_OUT_OF_RANGE')) return 'La política contiene un porcentaje, importe o vigencia fuera de los límites permitidos.';
+  if (matches('LOYALTY_POLICY_TIER_INVALID')) return 'Los tres márgenes deben ser estrictamente ascendentes y las tasas deben estar dentro de sus límites.';
+  if (matches('LOYALTY_POLICY_EXCLUSIONS_INVALID')) return 'Revisa las listas de exclusión: cada una admite hasta 500 elementos.';
+  if (matches('ACTIVATION_CONFIRMATION_REQUIRED')) return 'Confirma la activación con la frase solicitada.';
+  if (matches('CLOSURE_CONFIRMATION_REQUIRED')) return 'Confirma el cierre con la frase solicitada.';
+  if (matches('MONTHLY_BUDGET_BELOW_USAGE')) return 'El presupuesto mensual es menor que el monto ya utilizado.';
+  if (matches('CUSTOMER_BALANCES_OUTSTANDING')) return 'No se puede cerrar mientras existan saldos de clientes o recuperaciones pendientes.';
+  if (matches('RESTORABLE_REDEMPTIONS_OUTSTANDING')) return 'No se puede cerrar mientras haya ventas con canjes cuya cancelación aún pueda restituir derechos.';
+  if (matches('POLICY_FEATURES_DISABLED')) return 'Activa explícitamente la acumulación o el canje y guarda la política antes de continuar.';
+  if (matches('POLICY_COMMERCIAL_LIMITS_INVALID')) return 'La política requiere límites comerciales válidos antes de activar el monedero.';
+  if (matches('LOYALTY_FIN01_V2_REQUIRED')) return 'No se puede activar el monedero: FIN01 v2 efectivo y loyalty_wallet_v1 son requisitos para esta licencia.';
+  if (matches('STATUS_CONFLICT') || matches('TRANSITION_INVALID')) return 'El estado cambió en otra sesión. Se actualizará la información antes de reintentar.';
+  if (matches('IDEMPOTENCY_CONFLICT')) return 'La operación ya existe con otros datos. Recarga el estado antes de continuar.';
+  if (matches('POLICY_NOT_PERSISTED') || matches('POLICY_UNAVAILABLE')) return 'Guarda una política versionada antes de cambiar el estado del programa.';
+  if (matches('POLICY_')) return 'Revisa los porcentajes, importes y listas de exclusión.';
+  if (matches('LOYALTY_PROGRAM_UNAVAILABLE')) return 'El servidor indica que el programa de fidelización no está disponible para esta licencia.';
+  if (matches('LIFECYCLE')) return 'No se pudo cambiar el estado del programa. Recarga la configuración e inténtalo de nuevo.';
+  if (isStructuredDomainRejection(error)) return 'El servidor rechazó la solicitud. Revisa la configuración e inténtalo de nuevo.';
+  if (isNetworkFailure(error)) {
+    const actionLabel = action === 'consultar' ? 'consultar el monedero' : action === 'cambiar estado' ? 'cambiar el estado del monedero' : 'guardar la configuración';
+    return `No se pudo ${actionLabel}. Verifica tu conexión e inténtalo de nuevo.`;
+  }
+  return 'No se pudo validar la respuesta del servidor. Inténtalo de nuevo.';
 };
-const isPharmacyLicenseRequired = (error) => String(error?.code || error?.message || '')
-  .includes('PHARMACY_PRO_CLOUD_REQUIRED');
+const errorSignals = (error) => [error?.code, error?.message, error?.details, error?.hint, typeof error === 'string' ? error : null]
+  .filter((signal) => signal !== undefined && signal !== null)
+  .map((signal) => String(signal).toUpperCase());
+const isStructuredDomainRejection = (error) => errorSignals(error).some((signal) => (
+  signal === 'P0001' || signal.includes('LOYALTY_')
+));
+const isNetworkFailure = (error) => {
+  const signals = errorSignals(error);
+  return error?.name === 'AbortError'
+    || error?.name === 'TypeError'
+    || signals.some((signal) => /NETWORK|FETCH|CONNECTION|TIMEOUT|ECONN|ENOTFOUND|OFFLINE/.test(signal));
+};
+const isPharmacyLicenseRequired = (error) => errorSignals(error).some((signal) => (
+  signal.includes('LOYALTY_PHARMACY_PRO_CLOUD_REQUIRED') || signal.includes('PHARMACY_PRO_CLOUD_REQUIRED')
+));
 
 const createInitialState = (contextKey) => ({
   loading: true,
@@ -205,16 +265,39 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       handle.assertCurrent('settings_controls');
       if (!active) return;
       if (policyRead.status === 'rejected') throw policyRead.reason;
-      const result = policyRead.value;
-      if (result?.success !== true) {
-        const isLicenseIneligible = result?.code === 'PHARMACY_PRO_CLOUD_REQUIRED';
+      if (compatibilityRead.status === 'rejected' && isPharmacyLicenseRequired(compatibilityRead.reason)) {
         setState({
           ...createInitialState(requestContextKey),
           loading: false,
           unavailable: true,
-          unavailableMessage: isLicenseIneligible
-            ? 'La licencia actual no cumple los requisitos de Farmacia Pro Cloud.'
-            : 'El servidor indica que el programa de fidelización no está disponible para esta licencia.'
+          unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
+        });
+        return;
+      }
+      const result = policyRead.value;
+      if (result?.success !== true) {
+        if (isPharmacyLicenseRequired(result)) {
+          setState({
+            ...createInitialState(requestContextKey),
+            loading: false,
+            unavailable: true,
+            unavailableMessage: 'La licencia actual no cumple los requisitos de Farmacia Pro Cloud.'
+          });
+          return;
+        }
+        if (isStructuredDomainRejection(result) && !errorSignals(result).some((signal) => signal.includes('LOYALTY_PROGRAM_UNAVAILABLE'))) {
+          setState({
+            ...createInitialState(requestContextKey),
+            loading: false,
+            loadError: friendlyError(result, 'consultar')
+          });
+          return;
+        }
+        setState({
+          ...createInitialState(requestContextKey),
+          loading: false,
+          unavailable: true,
+          unavailableMessage: 'El servidor indica que el programa de fidelización no está disponible para esta licencia.'
         });
         return;
       }
@@ -249,7 +332,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       setState({
         ...createInitialState(requestContextKey),
         loading: false,
-        loadError: friendlyError(error).replace('guardar', 'consultar')
+        loadError: friendlyError(error, 'consultar')
       });
     });
     return () => { active = false; };
@@ -292,19 +375,19 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
     }
     const policy = {
       ...state.policy,
-      reference_reward_rate_percent: numberValue(state.policy.reference_reward_rate_percent),
+      reference_reward_rate_percent: normalizedNumber('reference_reward_rate_percent', state.policy.reference_reward_rate_percent),
       margin_tiers: state.policy.margin_tiers.map((tier) => ({
-        minimum_margin_percent: numberValue(tier.minimum_margin_percent),
-        reward_rate_percent: numberValue(tier.reward_rate_percent)
+        minimum_margin_percent: parseDecimal(tier.minimum_margin_percent, DECIMAL_RULES.percent).number,
+        reward_rate_percent: parseDecimal(tier.reward_rate_percent, DECIMAL_RULES.percent).number
       })),
-      expiry_days: numberValue(state.policy.expiry_days),
-      minimum_available_balance: numberValue(state.policy.minimum_available_balance),
-      maximum_redemption_percent: numberValue(state.policy.maximum_redemption_percent),
-      monthly_budget: numberValue(state.policy.monthly_budget),
-      maximum_reward_per_sale: numberValue(state.policy.maximum_reward_per_sale),
-      excluded_product_ids: parseList(displayList(state.policy.excluded_product_ids)),
-      excluded_category_ids: parseList(displayList(state.policy.excluded_category_ids)),
-      excluded_laboratory_ids: parseList(displayList(state.policy.excluded_laboratory_ids))
+      expiry_days: normalizedNumber('expiry_days', state.policy.expiry_days),
+      minimum_available_balance: normalizedNumber('minimum_available_balance', state.policy.minimum_available_balance),
+      maximum_redemption_percent: normalizedNumber('maximum_redemption_percent', state.policy.maximum_redemption_percent),
+      monthly_budget: normalizedNumber('monthly_budget', state.policy.monthly_budget),
+      maximum_reward_per_sale: normalizedNumber('maximum_reward_per_sale', state.policy.maximum_reward_per_sale),
+      excluded_product_ids: parseList(state.policy.excluded_product_ids),
+      excluded_category_ids: parseList(state.policy.excluded_category_ids),
+      excluded_laboratory_ids: parseList(state.policy.excluded_laboratory_ids)
     };
     setState((current) => ({ ...current, saving: true, error: null, saved: false }));
     try {
@@ -313,27 +396,19 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       });
       handle.assertCurrent('settings_controls');
       if (result?.success !== true) {
-        if (result?.code === 'PHARMACY_PRO_CLOUD_REQUIRED') {
-          setState({
-            ...createInitialState(requestContextKey),
-            loading: false,
-            unavailable: true,
-            unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
-          });
-          return;
-        }
-        throw new Error(result?.code || 'LOYALTY_POLICY_SAVE_FAILED');
+        throw result || new Error('LOYALTY_POLICY_SAVE_FAILED');
       }
+      const savedPolicy = toForm({ ...policy, ...(result.policy || {}) });
       setState((current) => ({
         ...current, saving: false, saved: true, version: Number(result.policy_version || current.version),
-        status: result.program_status || current.status, policy: toForm(result.policy), error: null,
+        status: result.program_status || current.status, policy: savedPolicy, error: null,
         metrics: {
           ...(current.metrics || {}),
           success: true,
-          policy: toForm(result.policy),
+          policy: savedPolicy,
           program_status: result.program_status || current.status,
           policy_version: Number(result.policy_version || current.version),
-          monthly_budget_limit: Number(result.policy?.monthly_budget || 0)
+          monthly_budget_limit: Number(savedPolicy.monthly_budget || 0)
         }
       }));
     } catch (error) {
@@ -354,7 +429,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         });
         return;
       }
-      setState((current) => ({ ...current, saving: false, error: friendlyError(error) }));
+      setState((current) => ({ ...current, saving: false, error: friendlyError(error, 'guardar') }));
     }
   };
 
@@ -395,11 +470,10 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       });
       handle.assertCurrent('settings_controls');
       if (result?.success !== true) {
-        const code = result?.code || 'LOYALTY_LIFECYCLE_FAILED';
         // A returned rejection is definitive and audited; an explicit retry
         // after the operator resolves its cause needs a fresh idempotency key.
         transitionOperationRef.current = null;
-        if (isPharmacyLicenseRequired({ code })) {
+        if (isPharmacyLicenseRequired(result)) {
           setPendingTransition(null);
           setConfirmationText('');
           setState({
@@ -410,13 +484,15 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           });
           return;
         }
-        if (code.includes('STATUS_CONFLICT') || code.includes('VERSION_CONFLICT') || code.includes('IDEMPOTENCY_CONFLICT')) {
+        if (['STATUS_CONFLICT', 'VERSION_CONFLICT', 'IDEMPOTENCY_CONFLICT'].some((token) => (
+          errorSignals(result).some((signal) => signal.includes(token))
+        ))) {
           transitionOperationRef.current = null;
           setPendingTransition(null);
           setConfirmationText('');
           setRetryCount((current) => current + 1);
         }
-        setState((current) => ({ ...current, transitioning: false, error: friendlyError({ code }) }));
+        setState((current) => ({ ...current, transitioning: false, error: friendlyError(result, 'cambiar estado') }));
         return;
       }
 
@@ -469,7 +545,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         });
         return;
       }
-      setState((current) => ({ ...current, transitioning: false, error: friendlyError(error) }));
+      setState((current) => ({ ...current, transitioning: false, error: friendlyError(error, 'cambiar estado') }));
     }
   };
 
@@ -499,10 +575,12 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
     : 'El cambio solo se aplicará tras validar otra vez la licencia, la política guardada, el presupuesto y el actor administrativo.';
   const renderNumberField = (key, label, { min, max, step, hint } = {}) => {
     const inputId = `pharmacy-wallet-${key.replaceAll('_', '-')}`;
+    const hintId = hint ? `${inputId}-hint` : null;
     const error = validationErrors[key];
+    const describedBy = [hintId, error ? `${inputId}-error` : null].filter(Boolean).join(' ') || undefined;
     return (
-      <label key={key} htmlFor={inputId}>
-        {label}
+      <div key={key} className="pharmacy-wallet-settings__field">
+        <label htmlFor={inputId}>{label}</label>
         <input
           id={inputId}
           type="number"
@@ -511,22 +589,22 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           step={step}
           required
           aria-invalid={error ? 'true' : undefined}
-          aria-describedby={error ? `${inputId}-error` : undefined}
+          aria-describedby={describedBy}
           value={state.policy[key] ?? ''}
           onChange={(event) => update(key, event.target.value)}
         />
-        {hint && <small>{hint}</small>}
-        {error && <span id={`${inputId}-error`} className="pharmacy-wallet-settings__field-error" role="alert">{error}</span>}
-      </label>
+        {hint && <small id={hintId}>{hint}</small>}
+        {error && <span id={`${inputId}-error`} className="pharmacy-wallet-settings__field-error">{error}</span>}
+      </div>
     );
   };
   const renderTierField = (index, key, label) => {
     const fieldKey = `margin_tiers.${index}.${key}`;
-    const inputId = `pharmacy-wallet-margin-${index}-${key.replaceAll('_', '-')}`;
+    const inputId = `pharmacy-wallet-margin-tier-${index + 1}-${key.replaceAll('_', '-')}`;
     const error = validationErrors[fieldKey];
     return (
-      <label key={fieldKey} htmlFor={inputId}>
-        {label}
+      <div key={fieldKey} className="pharmacy-wallet-settings__field">
+        <label htmlFor={inputId}>{label}</label>
         <input
           id={inputId}
           type="number"
@@ -539,8 +617,30 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           value={state.policy.margin_tiers[index]?.[key] ?? ''}
           onChange={(event) => updateTier(index, key, event.target.value)}
         />
-        {error && <span id={`${inputId}-error`} className="pharmacy-wallet-settings__field-error" role="alert">{error}</span>}
-      </label>
+        {error && <span id={`${inputId}-error`} className="pharmacy-wallet-settings__field-error">{error}</span>}
+      </div>
+    );
+  };
+  const renderExclusionField = (key, label) => {
+    const inputId = `pharmacy-wallet-${key.replaceAll('_', '-')}`;
+    const hintId = `${inputId}-hint`;
+    const error = validationErrors[key];
+    const describedBy = [hintId, error ? `${inputId}-error` : null].filter(Boolean).join(' ');
+    return (
+      <div key={key} className="pharmacy-wallet-settings__field">
+        <label htmlFor={inputId}>{label}</label>
+        <textarea
+          id={inputId}
+          rows="3"
+          aria-invalid={error ? 'true' : undefined}
+          aria-describedby={describedBy}
+          value={state.policy[key]}
+          onChange={(event) => update(key, event.target.value)}
+          placeholder="Un ID por línea"
+        />
+        <small id={hintId}>Escribe un ID por línea o sepáralos con comas.</small>
+        {error && <span id={`${inputId}-error`} className="pharmacy-wallet-settings__field-error">{error}</span>}
+      </div>
     );
   };
 
@@ -690,8 +790,8 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           <legend>Acumulación según margen bruto verificado</legend>
           {validationErrors.margin_tiers && <p className="pharmacy-wallet-settings__field-error" role="alert">{validationErrors.margin_tiers}</p>}
           {state.policy.margin_tiers.map((tier, index) => <div className="pharmacy-wallet-settings__tier" key={index}>
-            {renderTierField(index, 'minimum_margin_percent', 'Margen mínimo (%)')}
-            {renderTierField(index, 'reward_rate_percent', 'Acumulación (%)')}
+            {renderTierField(index, 'minimum_margin_percent', `Margen mínimo del tramo ${index + 1} (%)`)}
+            {renderTierField(index, 'reward_rate_percent', `Acumulación del tramo ${index + 1} (%)`)}
           </div>)}
         </fieldset>
 
@@ -701,9 +801,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         </div>
 
         <div className="pharmacy-wallet-settings__exclusions">
-          <label>Productos excluidos<textarea rows="3" value={displayList(state.policy.excluded_product_ids)} onChange={(event) => update('excluded_product_ids', event.target.value)} placeholder="Un ID por línea" /></label>
-          <label>Categorías excluidas<textarea rows="3" value={displayList(state.policy.excluded_category_ids)} onChange={(event) => update('excluded_category_ids', event.target.value)} placeholder="Un ID por línea" /></label>
-          <label>Laboratorios excluidos<textarea rows="3" value={displayList(state.policy.excluded_laboratory_ids)} onChange={(event) => update('excluded_laboratory_ids', event.target.value)} placeholder="Un ID por línea" /></label>
+          {EXCLUSION_FIELDS.map(([key, label]) => renderExclusionField(key, label))}
         </div>
 
         {state.error && <p className="ui-inline-error" role="alert">{state.error}</p>}
