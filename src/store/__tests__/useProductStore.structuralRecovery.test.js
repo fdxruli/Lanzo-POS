@@ -31,6 +31,7 @@ const loggerMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../services/database', () => databaseMocks);
+vi.mock('../../services/db/dexie', () => databaseMocks);
 vi.mock('../../services/db/general', () => ({ categoriesRepository: categoryMocks }));
 vi.mock('../../services/Logger', () => ({ default: loggerMocks }));
 vi.mock('../../services/db/databaseRecoveryState', () => ({
