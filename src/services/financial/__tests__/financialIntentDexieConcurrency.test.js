@@ -1203,6 +1203,12 @@ it('R1.1 expired residual claims are quiescent only for a strictly bound review'
   const order = await runtime.database.table('sales').get(orderId);
   const row = await getFinancialIntent(intent.id);
   expect(isQuiescentDirectCheckoutReview(order, row, runtime.handle.tenant)).toBe(true);
+  for (const [recoveryLeaseId, recoveryLeaseUntil] of [[null, null], [undefined, undefined], [null, undefined], [undefined, null]]) {
+    expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseId, recoveryLeaseUntil }, runtime.handle.tenant)).toBe(true);
+  }
+  for (const [recoveryLeaseId, recoveryLeaseUntil] of [[false, false], [0, 0], ['', ''], [null, false], [0, null], [false, null], [null, 0], [null, ''], ['', null], ['lease', '   '], [{}, null]]) {
+    expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseId, recoveryLeaseUntil }, runtime.handle.tenant)).toBe(false);
+  }
   expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseUntil: new Date(Date.now() + 60000).toISOString() }, runtime.handle.tenant)).toBe(false);
   expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseUntil: 'invalid' }, runtime.handle.tenant)).toBe(false);
   expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseUntil: 0 }, runtime.handle.tenant)).toBe(false);

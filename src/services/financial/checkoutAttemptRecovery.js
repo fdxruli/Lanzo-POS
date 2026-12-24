@@ -63,7 +63,9 @@ export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolea
   && order.checkoutTenantDatabaseName === tenant?.databaseName
   && intent?.requestHash === order.checkoutDirectReviewHashV1
   && hasBoundDispatchedDirectReview(order, intent)
-  && ((!intent.recoveryLeaseId && !intent.recoveryLeaseUntil)
+  // Null and undefined are the two persisted absence representations.
+  // eslint-disable-next-line eqeqeq
+  && ((intent.recoveryLeaseId == null && intent.recoveryLeaseUntil == null)
     || (present(intent.recoveryLeaseId) && typeof intent.recoveryLeaseUntil === 'string'
       && Date.parse(intent.recoveryLeaseUntil) <= Date.now()))
 );
