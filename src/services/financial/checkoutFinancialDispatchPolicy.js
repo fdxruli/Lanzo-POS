@@ -1,4 +1,4 @@
-import { isCheckoutSaleIntent, ownsDurableCheckout } from './checkoutAttemptRecovery';
+import { isCheckoutPendingReview, isCheckoutSaleIntent, ownsDurableCheckout } from './checkoutAttemptRecovery';
 
 // Dispatch classification only. Never evidence of remote authority, a
 // rollback, or permission to close a financial attempt.
@@ -53,7 +53,8 @@ export const requiresCheckoutDispatchReview = (intent, durableOrders = []) => {
   const ids = checkoutDispatchSaleIds(intent);
   if (!ids.length) return true;
   const rows = durableOrders.filter(Boolean);
-  if (rows.some(order => evidence(order)
+  if (rows.some(order => (order.checkoutContinuityVersion === 1 && isCheckoutPendingReview(order))
+      || evidence(order)
       || (present(order.checkoutFinancialIntentId) && order.checkoutFinancialIntentId !== intent.id)
       || (present(order.checkoutFinancialIdempotencyKey) && order.checkoutFinancialIdempotencyKey !== intent.idempotencyKey)
       || (present(order.checkoutActorKey) && order.checkoutActorKey !== intent.originActorKey)

@@ -7,9 +7,9 @@ import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTest
 vi.mock('../../../services/db/dexie', async () => {
   const { default: Dexie } = await import('dexie');
   const db = new Dexie('checkout-unmount-recovery');
-  db.version(1).stores({ sales: 'id,status', menu: 'id', product_batches: 'id,productId',
+  db.version(1).stores({ intents: 'id,operationType', sales: 'id,status', menu: 'id', product_batches: 'id,productId',
     transaction_log: 'id', inventory_events: 'id,[saleId+productId]', sequences: 'id', company: 'id' });
-  return { db, STORES: { SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches',
+  return { db, STORES: { FINANCIAL_INTENTS: 'intents', SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches',
     TRANSACTION_LOG: 'transaction_log', INVENTORY_EVENTS: 'inventory_events', SEQUENCES: 'sequences', COMPANY: 'company' } };
 });
 vi.mock('../../../store/useAppStore', () => ({ useAppStore: { getState: () => ({
@@ -17,18 +17,22 @@ vi.mock('../../../store/useAppStore', () => ({ useAppStore: { getState: () => ({
 }) } }));
 vi.mock('../../../store/usePosCatalogStore', () => ({ usePosCatalogStore: { getState: () => ({ items: [] }) } }));
 vi.mock('../../../services/ecommerce/ecommerceOrderService', () => ({ releaseEcommerceOrderPosDraft: vi.fn() }));
-vi.mock('../../../services/utils', () => ({ generateID: () => crypto.randomUUID(),
+vi.mock('../../../services/utils', () => ({ generateID: prefix => prefix + '_' + crypto.randomUUID(),
   safeLocalStorageSet: vi.fn(), roundCurrency: value => Math.round(value * 100) / 100,
   showMessageModal: vi.fn(), showConfirmModal: vi.fn() }));
 vi.mock('../../../services/sync/syncConstants', async importOriginal => ({ ...await importOriginal(),
   isCloudSalesCashierEnabled: () => false, isCloudSalesCreditEnabled: () => false,
   isRestaurantOrdersCloudEnabled: () => false }));
 
-import { db } from '../../../services/db/dexie';
+import { webcrypto } from 'node:crypto';
+import { countCommercialOrders, checkoutAttemptFields } from '../../../services/financial/checkoutAttemptRecovery';
+import { financialRequestHashV1 } from '../../../services/financial/financialCanonicalV1';
+import { salesRepository } from '../../../services/db/sales';
+import { db, STORES } from '../../../services/db/dexie';
 import { useActiveOrders } from '../useActiveOrders';
 import { usePosCheckout } from '../usePosCheckout';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
-import { getActorCheckoutOwnerships, registerActorOperationalActiveOrders, installActorOperationalHandoffGuards,
+import { runTrackedActorOperationWithHandle, getActorCheckoutOwnerships, registerActorOperationalActiveOrders, installActorOperationalHandoffGuards,
   configureActorOperationalPersistence, refreshPersistedActorCheckoutOwnership, forgetPrepaymentCheckout
 } from '../../../services/auth/actorOperationalHandoff';
 
@@ -45,6 +49,9 @@ const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false
   })) };
 };
 beforeEach(async () => {
+  await db.intents.clear();
+  await db.transaction_log.clear();
+  await db.inventory_events.clear();
   await db.table('sales').clear();
   await db.table('menu').put({ id: 'p', name: 'Producto', price: 20, cost: 8, stock: 10, trackStock: false });
   await db.table('sales').put({ ...order, status: 'open' });
@@ -55,9 +62,9 @@ beforeEach(async () => {
   await refreshPersistedActorCheckoutOwnership({ tenant: actorRuntimeController.getState().tenant });
   await installActorOperationalHandoffGuards();
   registerActorOperationalActiveOrders({ useActiveOrders, db,
-    STORES: { SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches' } });
+    STORES });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 afterAll(async () => { await db.delete(); });
 
 it('recovers only cancellation of the same prepayment attempt after POS unmount', async () => {
@@ -172,4 +179,114 @@ it.each(['preflight', 'transaction'])('recovers cancellation after live POS revo
   expect(await db.table('transaction_log').count()).toBe(0);
   expect((await db.table('menu').get('p')).stock).toBe(10);
   second.unmount();
+});
+
+it.each([
+  ['BLOCKED', null], ['CONFLICT', null],
+  ...['live', 'invalid', 'foreign', 'tenant', 'device', 'hash', 'missing', 'legacy', 'replacement', 'during-write',
+    'sales.processSale', 'financialIntent.recover', 'checkout.verify'].map(control => ['CONFLICT', control])
+])('R1.4 verifies a rehydrated %s (%s)', async (status, control) => {
+  vi.stubGlobal('crypto', webcrypto);
+  const actor = actorRuntimeController.capture('pos');
+  const draft = { ...order, status: 'open', isSaved: false, checkoutDraft: true, isLockedForCheckout: true };
+  const requestPayload = { sale: { local_sale_id: order.id }, items: [], payments: [] };
+  const binding = { operationType: 'sale.cashier', cashSessionId: 'cash-a', cashStationId: 'station-a' };
+  const evidence = await financialRequestHashV1({ ...binding, request: requestPayload, actorKey: actor.actorKey });
+  const intent = {
+    ...binding, ...evidence, requestPayload, id: 'intent', idempotencyKey: 'key', ledgerVersion: 1,
+    requestContractVersion: 1, status, lastReceiptStatus: status, dispatchAttemptCount: 1,
+    firstDispatchAt: '2026-01-01T00:00:00.000Z', lastDispatchAt: '2026-01-01T00:00:00.000Z',
+    originActorKey: actor.actorKey, originActorType: actor.actorType, originActorId: actor.actorId,
+    originActorSessionId: actor.sessionId, originActorGeneration: actor.generation,
+    originTenantOpaqueId: actor.tenant.opaqueId, originTenantDatabaseName: actor.tenant.databaseName,
+    originDeviceRef: actor.deviceRef, recoveryLeaseId: 'residual',
+    recoveryLeaseUntil: new Date(Date.now() - 1000).toISOString()
+  };
+  if (control === 'live') intent.recoveryLeaseUntil = new Date(Date.now() + 60000).toISOString();
+  if (control === 'invalid') intent.recoveryLeaseUntil = '0';
+  if (control === 'foreign') intent.originActorKey = 'staff:other';
+  if (control === 'tenant') intent.originTenantOpaqueId = 'other';
+  if (control === 'device') intent.originDeviceRef = 'other';
+  if (control === 'hash') intent.requestHash = 'sha256:' + '0'.repeat(64);
+  if (control === 'missing') intent.dispatchAttemptCount = 0;
+  const row = { ...draft, ...checkoutAttemptFields(draft, 'original', actor, intent.firstDispatchAt),
+    checkoutFinancialIntentId: intent.id, checkoutFinancialIdempotencyKey: intent.idempotencyKey };
+  if (control === 'legacy') row.checkoutContinuityVersion = null;
+  await db.sales.put(row);
+  await db.intents.put(intent);
+  configureActorOperationalPersistence({ db, stores: STORES });
+  const reload = async () => {
+    useActiveOrders.setState({ activeOrders: new Map(), currentOrderId: null });
+    await useActiveOrders.getState().loadOrdersFromDB();
+    await refreshPersistedActorCheckoutOwnership({ tenant: actor.tenant });
+  };
+  await reload();
+  expect(getActorCheckoutOwnerships().map(o => o.orderId)).toContain(order.id);
+  const slots = () => countCommercialOrders(useActiveOrders.getState().activeOrders);
+  expect(slots()).toBe(1);
+  const hook = mount();
+  const digest = webcrypto.subtle.digest.bind(webcrypto.subtle);
+  const gate = Promise.withResolvers();
+  let writer, result;
+  const race = control === 'replacement' || control?.includes('.');
+  const startDuringWrite = changes => {
+    if (changes.checkoutParkedAttemptId) {
+      writer = runTrackedActorOperationWithHandle(actor, 'sales.processSale', () => gate.promise);
+    }
+  };
+  if (control === 'during-write') db.sales.hook('updating', startDuringWrite);
+  if (race) {
+    vi.spyOn(webcrypto.subtle, 'digest').mockImplementationOnce(async (...args) => {
+      if (control === 'replacement') {
+        intent.recoveryLeaseId = 'another-expired-owner';
+        await db.intents.put(intent);
+      } else {
+        writer = runTrackedActorOperationWithHandle(actor, control, () => gate.promise);
+      }
+      return digest(...args);
+    });
+  }
+  try {
+    await act(async () => { result = await hook.result.current.handleInitiateCheckout({ expectedOrderId: order.id }); });
+    if (race) expect(webcrypto.subtle.digest).toHaveBeenCalled();
+  } finally {
+    db.sales.hook('updating').unsubscribe(startDuringWrite);
+    gate.resolve();
+    await writer;
+    hook.unmount();
+  }
+  await reload();
+  expect(await db.intents.toArray()).toEqual([intent]);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  expect(await db.menu.get('p')).toMatchObject({ stock: 10 });
+  expect(slots()).toBe(control ? 1 : 0);
+  if (control === 'during-write') expect(writer).toBeDefined();
+  if (control) {
+    expect(result.commerciallyParked).not.toBe(true);
+    expect(await db.sales.toArray()).toEqual([row]);
+    return;
+  }
+  expect(result).toMatchObject({ commerciallyParked: true, financialStatus: status });
+  expect(await db.sales.toArray()).toEqual([{ ...row, checkoutParkedAttemptId: 'original', checkoutDirectReviewHashV1: intent.requestHash }]);
+  expect(getActorCheckoutOwnerships().map(o => o.orderId)).not.toContain(order.id);
+
+  const id = useActiveOrders.getState().currentOrderId;
+  expect(id).toMatch(/^sal_/);
+  const parked = await db.sales.get(order.id);
+  await db.menu.update('p', { trackStock: true });
+  await salesRepository.executeSaleTransaction({
+    id, items: [{ id: 'p', quantity: 1, price: 20 }], total: 20,
+    paymentMethod: 'tarjeta', payments: [{ method: 'tarjeta', amount: 20 }]
+  }, [], { assertAuthorized: () => actor.assertCurrent('pos') });
+  expect(await db.sales.where('status').equals('closed').toArray()).toMatchObject([
+    { id, total: 20, payments: [{ method: 'tarjeta', amount: 20 }] }
+  ]);
+  expect(await db.transaction_log.toArray()).toMatchObject([
+    { saleId: id, status: 'COMPLETED', type: 'SALE', amount: 20 }
+  ]);
+  expect(await db.inventory_events.toArray()).toMatchObject([{ saleId: id, delta: -1 }]);
+  expect(await db.menu.get('p')).toMatchObject({ stock: 9 });
+  expect(await db.sales.get(order.id)).toEqual(parked);
+  expect(await db.intents.toArray()).toEqual([intent]);
 });

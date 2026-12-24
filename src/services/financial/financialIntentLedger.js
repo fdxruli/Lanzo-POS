@@ -578,7 +578,8 @@ export const releaseFinancialIntentRecoveryClaim = async ({ intentId, leaseId, a
     if (row.recoveryLeaseId !== leaseId) {
       throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
     }
-    if (leaseExpired(row, Date.now())) throw new Error('FINANCIAL_RECOVERY_LEASE_EXPIRED');
+    // Clearing the exact claim is safe even after expiry. The transaction and
+    // identity check above prevent an old owner from clearing a replacement.
     actorHandle?.assertCurrent?.();
     const released = await table.update(intentId, {
       recoveryLeaseId: null,

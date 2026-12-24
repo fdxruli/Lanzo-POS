@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { canCreateCreditSale } from '../../services/auth/salesPermissionPolicy';
-import { rememberPrepaymentCheckout, forgetPrepaymentCheckout, recoverPrepaymentCheckout, refreshPersistedActorCheckoutOwnership, getPendingActorOperations } from '../../services/auth/actorOperationalHandoff';
+import { rememberPrepaymentCheckout, forgetPrepaymentCheckout, recoverPrepaymentCheckout, refreshPersistedActorCheckoutOwnership, getPendingActorOperations, runTrackedActorOperationWithHandle } from '../../services/auth/actorOperationalHandoff';
 import { getEcommercePosContextIdentity } from '../../services/ecommerce/ecommercePosDraftService';
 import { useAppStore } from '../../store/useAppStore';
 import { broadcastDBChange } from '../../services/products/productCatalogEvents';
@@ -11,7 +11,7 @@ import { db, STORES } from '../../services/db/dexie';
 import { SALE_STATUS } from '../../services/sales/financialStats';
 import { normalizeCartItems } from '../../utils/cartLineIdentity';
 import { resolveImmutableOrderCreatedAt } from '../../services/sales/stableSaleTimestamp';
-import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, isCheckoutSaleIntent, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutLeaseAllowsParking, checkoutIntentsForOrder, hasBoundDispatchedDirectReview, isCheckoutSaleIntent, isDirectCheckoutDraft, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { salesCloudShadowService } from '../../services/salesCloud/salesCloudShadowService';
 import { useActiveOrders } from './useActiveOrders';
@@ -72,10 +72,25 @@ const samePresentationOwner = (a, b) => Boolean(a && b && [
     'deviceRef', 'tenantId', 'tenantDatabase', 'tenantGeneration'
 ].every(key => a[key] === b[key]));
 
-const parkDurablePendingCloudCheckout = async (snapshot, result, { blockedOnly = false, historical = false } = {}) => {
+const DIRECT_REVIEW_MESSAGE = 'El intento FIN01 sigue protegido. No repitas el cobro. Puedes iniciar otra venta independiente.';
+
+const hasCheckoutWriter = (actorHandle, verificationId) => getPendingActorOperations().some(operation =>
+    operation.id !== verificationId && operation.actorKey === actorHandle.actorKey
+    && operation.tenantOpaqueId === actorHandle.tenant?.opaqueId
+    && ['sales.processSale', 'activeOrders.lockOrderForCheckout', 'checkout.verify', 'financialIntent.recover'].includes(operation.label));
+
+const parkDurablePendingCloudCheckout = async (snapshot, result, mode, verificationId) => {
+    const historical = mode === 'historical';
+    const prospective = mode === 'prospective';
+    const currentFailure = mode === 'current';
+    if (!historical && !prospective && !currentFailure) return false;
     const { orderId, checkoutAttemptId } = snapshot;
     if (snapshot.origin === 'ecommerce') return false;
-    if (!blockedOnly && (result?.saleId !== orderId || !result.financialIntentId || !result.financialIdempotencyKey)) return false;
+    if (currentFailure) {
+        snapshot.presentationHandle?.assertCurrent('pos');
+        if (!snapshot.presentationHandle || !snapshot.presentationFinancialStarted
+            || (result?.saleId && result.saleId !== orderId)) return false;
+    }
 
     const actorHandle = actorRuntimeController.capture('pos');
     const sales = db.table(STORES.SALES);
@@ -83,28 +98,21 @@ const parkDurablePendingCloudCheckout = async (snapshot, result, { blockedOnly =
     // A new session may inspect the same actor/device's historical attempt,
     // but the order and intent must retain their original common generation.
     const matchesOrder = order => ownsDurableCheckout(order, checkoutAttemptId, actorHandle)
-        && (historical || order.checkoutActorGeneration === actorHandle.generation);
+        && (historical || prospective || order.checkoutActorGeneration === actorHandle.generation);
     const readBound = async () => {
         const order = await sales.get(orderId);
         if (!matchesOrder(order) || !order.checkoutFinancialIntentId || !order.checkoutFinancialIdempotencyKey) return null;
-        if (!blockedOnly && (order.checkoutFinancialIntentId !== result.financialIntentId
-            || order.checkoutFinancialIdempotencyKey !== result.financialIdempotencyKey)) return null;
+        if (!historical && ((result?.financialIntentId && order.checkoutFinancialIntentId !== result.financialIntentId)
+            || (result?.financialIdempotencyKey && order.checkoutFinancialIdempotencyKey !== result.financialIdempotencyKey))) return null;
         const intent = await intents.get(order.checkoutFinancialIntentId);
-        if (!isCheckoutSaleIntent(intent)
-            || intent.id !== order.checkoutFinancialIntentId
-            || intent.idempotencyKey !== order.checkoutFinancialIdempotencyKey
-            || intent.requestPayload?.sale?.local_sale_id !== orderId
-            || intent.ledgerVersion !== 1 || intent.requestContractVersion !== 1
-            || !['DISPATCHING', 'PENDING_RECEIPT', 'COMPLETED', 'BLOCKED', 'CONFLICT'].includes(intent.status)
-            || !Number.isInteger(intent.dispatchAttemptCount) || intent.dispatchAttemptCount < 1
-            || !intent.firstDispatchAt || !intent.originActorSessionId) return null;
-        // This is commercial parking, not rollback or redispatch. Exact
-        // SERVER_ROLLBACK continues through its existing verification path.
-        if (blockedOnly && (intent.status !== 'BLOCKED' || intent.lastReceiptStatus !== 'BLOCKED'
-            || intent.responsePayload || !intent.lastDispatchAt
-            || !Number.isInteger(order.checkoutActorGeneration)
-            || intent.originActorGeneration !== order.checkoutActorGeneration
-            || (await checkoutIntentsForOrder(intents, orderId)).length !== 1)) return null;
+        if (!hasBoundDispatchedDirectReview(order, intent)
+            || (await checkoutIntentsForOrder(intents, orderId)).length !== 1) return null;
+        // Preserve the old explicit BLOCKED verification; other classifications
+        // are only accepted for checkouts created under this release.
+        if (historical ? intent.status !== 'BLOCKED' || intent.lastReceiptStatus !== 'BLOCKED'
+            : order.checkoutContinuityVersion !== 1
+              || (currentFailure && intent.originActorSessionId !== actorHandle.sessionId)
+              || (prospective && !checkoutLeaseAllowsParking(intent))) return null;
         return { order, intent };
     };
     const evidence = await db.transaction('r', sales, intents, readBound);
@@ -129,11 +137,21 @@ const parkDurablePendingCloudCheckout = async (snapshot, result, { blockedOnly =
             || current.intent.operationType !== intent.operationType
             || current.intent.originActorSessionId !== intent.originActorSessionId
             || current.intent.cashSessionId !== intent.cashSessionId || current.intent.cashStationId !== intent.cashStationId
+            || (!historical && (current.intent.status !== intent.status
+                || current.intent.lastReceiptStatus !== intent.lastReceiptStatus
+                || current.intent.dispatchAttemptCount !== intent.dispatchAttemptCount
+                || current.intent.firstDispatchAt !== intent.firstDispatchAt
+                || current.intent.lastDispatchAt !== intent.lastDispatchAt
+                || current.intent.recoveryLeaseId !== intent.recoveryLeaseId
+                || current.intent.recoveryLeaseUntil !== intent.recoveryLeaseUntil
+                || canonicalJsonV1(current.intent.responsePayload ?? null) !== canonicalJsonV1(intent.responsePayload ?? null)))
             || canonicalJsonV1(current.intent.canonicalRequest) !== canonicalJsonV1(canonicalRequest)
             || canonicalJsonV1(current.intent.requestPayload) !== canonicalJsonV1(intent.requestPayload)) return null;
         assertFinancialIntentRecoveryAuthority(current.intent, actorHandle);
-        const marker = { checkoutParkedAttemptId: checkoutAttemptId };
+        if (prospective && hasCheckoutWriter(actorHandle, verificationId)) return null;
+        const marker = { checkoutParkedAttemptId: checkoutAttemptId, ...(!historical ? { checkoutDirectReviewHashV1: requestHash } : {}) };
         if (await sales.update(orderId, marker) !== 1) return null;
+        if (prospective && hasCheckoutWriter(actorHandle, verificationId)) throw new Error('CHECKOUT_PROCESSING');
         actorHandle.assertCurrent('pos');
         return { ...current.order, ...marker };
     });
@@ -837,6 +855,12 @@ export function usePosCheckout({
                     }
                     snapshot.recoveryHandle?.assertCurrent('pos');
                     if (persisted?.checkoutFinancialIntentId && persisted.status === 'open') throw new Error('CHECKOUT_FINANCIAL_PENDING');
+                    if (snapshot.presentationFinancialStarted && isDirectCheckoutDraft(memoryOrder)
+                        && persisted?.status === 'closed') throw new Error('CHECKOUT_COMMITTED_REVIEW_REQUIRED');
+                    if (snapshot.presentationFinancialStarted && isDirectCheckoutDraft(persisted)
+                        && (await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), snapshot.orderId)).length) {
+                        throw new Error('CHECKOUT_FINANCIAL_PENDING');
+                    }
                     if (snapshot.origin === 'ecommerce') snapshot.presentationHandle?.assertCurrent('pos');
                     unlockResult = await useActiveOrders.getState().unlockOrder(snapshot.orderId, { expectedAttemptId: snapshot.checkoutAttemptId });
                     if (unlockResult?.success === false) {
@@ -850,7 +874,9 @@ export function usePosCheckout({
                     await unlock();
                 } else {
                     const sales = db.table(STORES.SALES);
-                    await db.transaction('rw', sales, async () => {
+                    const tables = snapshot.presentationFinancialStarted && isDirectCheckoutDraft(useActiveOrders.getState().activeOrders.get(snapshot.orderId))
+                        ? [sales, db.table(STORES.FINANCIAL_INTENTS)] : [sales];
+                    await db.transaction('rw', ...tables, async () => {
                         await unlock();
                         if (ownershipResult === 'owned' && await sales.get(snapshot.orderId)) {
                             await sales.update(snapshot.orderId, {
@@ -1294,14 +1320,11 @@ export function usePosCheckout({
 
     const verifyLockedCheckout = useCallback(async (orderId, durableOrder) => {
         const actorHandle = actorRuntimeController.capture('pos');
-        const pending = getPendingActorOperations().some(operation =>
-            operation.actorKey === actorHandle.actorKey
-            && operation.tenantOpaqueId === actorHandle.tenant?.opaqueId
-            && ['sales.processSale', 'activeOrders.lockOrderForCheckout'].includes(operation.label));
-        if (pending || processInFlightRef.current) {
+        if (hasCheckoutWriter(actorHandle) || processInFlightRef.current) {
             showMessageModal('El cobro sigue en curso. Espera su resultado antes de modificar el pedido.', null, { type: 'warning' });
             return { success: false, code: 'CHECKOUT_PROCESSING' };
         }
+        return runTrackedActorOperationWithHandle(actorHandle, 'checkout.verify', async ({ id }) => {
         const refreshOwnership = () => refreshPersistedActorCheckoutOwnership({ tenant: actorHandle.tenant });
         const complete = async (sale) => {
             actorHandle.assertCurrent('pos');
@@ -1390,10 +1413,12 @@ export function usePosCheckout({
                     return { success: false, code: 'CHECKOUT_PROCESSING' };
                 }
             }
-            if (intent?.status === 'BLOCKED' && intent.lastReceiptStatus === 'BLOCKED') {
+            const prospective = durableOrder?.checkoutContinuityVersion === 1;
+            if (intent && (prospective ? !durableOrder.checkoutParkedAttemptId
+                : intent.status === 'BLOCKED' && intent.lastReceiptStatus === 'BLOCKED')) {
                 const parked = await parkDurablePendingCloudCheckout({
                     orderId, checkoutAttemptId: durableOrder?.checkoutAttemptId, origin: durableOrder?.origin
-                }, null, { blockedOnly: true, historical: true });
+                }, null, prospective ? 'prospective' : 'historical', id);
                 if (parked) {
                     actorHandle.assertCurrent('pos');
                     const snapshot = checkoutSnapshotRef.current;
@@ -1402,8 +1427,9 @@ export function usePosCheckout({
                         checkoutSnapshotRef.current = null;
                     }
                     reflectDirectCheckoutParking(parked);
-                    showMessageModal('El intento FIN01 sigue bloqueado y protegido. No repitas el cobro. Puedes iniciar otra venta independiente.', null, { type: 'warning' });
-                    return { success: false, code: 'CHECKOUT_BLOCKED_REQUIRES_REVIEW', financialStatus: 'BLOCKED', commerciallyParked: true };
+                    if (prospective) await refreshOwnership();
+                    showMessageModal(DIRECT_REVIEW_MESSAGE, null, { type: 'warning' });
+                    return { success: false, code: 'CHECKOUT_BLOCKED_REQUIRES_REVIEW', financialStatus: intent.status, commerciallyParked: true };
                 }
             }
             if (intent && (!durableOrder?.checkoutFinancialIntentId || durableOrder.checkoutFinancialIntentId === intent.id)) {
@@ -1451,6 +1477,7 @@ export function usePosCheckout({
         }
         showMessageModal('El resultado del cobro todavía no está confirmado. No repitas el pago ni modifiques este pedido. Puedes verificar su estado nuevamente.', null, { type: 'warning' });
         return { success: false, code: 'CHECKOUT_RECOVERY_PENDING' };
+        });
     }, [posSearch]);
 
     const handleResumeEcommercePrepayment = useCallback(async ({
@@ -1626,6 +1653,39 @@ export function usePosCheckout({
             return blocked;
         }
         const checkoutOrigin = expectedOrigin || activeOrder?.origin || null;
+
+        const prior = checkoutSnapshotRef.current;
+        if (prior?.orderId !== activeOrderId && prior?.localCommitUncertain
+            && prior.origin !== 'ecommerce' && !processInFlightRef.current && prior.presentationHandle) {
+            try {
+                const handle = prior.presentationHandle;
+                handle.assertCurrent('pos');
+                const previous = await db.table(STORES.SALES).get(prior.orderId);
+                handle.assertCurrent('pos');
+                const binding = previous?.localCommitBinding;
+                if (checkoutSnapshotRef.current !== prior || previous?.checkoutAttemptId !== prior.checkoutAttemptId) {
+                    return buildCheckoutAlreadyActiveResult(prior);
+                }
+                if (previous?.status === 'closed' && previous.origin !== 'ecommerce'
+                    && binding?.actorKey === handle.actorKey
+                    && binding.sessionId === handle.sessionId && binding.deviceRef === handle.deviceRef
+                    && binding.tenant?.opaqueId === handle.tenant?.opaqueId
+                    && binding.tenant?.databaseName === handle.tenant?.databaseName) {
+                    const logs = await db.table(STORES.TRANSACTION_LOG).filter(log => log.saleId === prior.orderId).toArray();
+                    handle.assertCurrent('pos');
+                    if (hasCommittedCheckoutReceipt({ ...previous, isLockedForCheckout: true }, logs)) {
+                        await verifyLockedCheckout(prior.orderId, previous);
+                    }
+                } else if (previous?.checkoutContinuityVersion === 1 && !previous.checkoutParkedAttemptId
+                    && ownsDurableCheckout(previous, prior.checkoutAttemptId, handle)
+                    && previous.checkoutActorGeneration === handle.generation) {
+                    await verifyLockedCheckout(prior.orderId, previous);
+                }
+            } catch (error) {
+                if (String(error?.code || '').startsWith('ACTOR_')) throw error;
+                // Storage unavailable or insufficient proof: keep the original checkout fenced.
+            }
+        }
 
         const previousCheckoutError = await prepareForNewCheckout({
             expectedOrderId: activeOrderId,
@@ -2169,6 +2229,27 @@ export function usePosCheckout({
 
         let isSuccess = false;
         let isStockWarning = false;
+        const parkCurrentFailure = async result => {
+            if (snapshot.origin === 'ecommerce' || !snapshot.presentationFinancialStarted
+                || checkoutSnapshotRef.current !== snapshot || isSuccess) return false;
+            try {
+                const parked = await parkDurablePendingCloudCheckout(snapshot, result, 'current');
+                if (!parked || checkoutSnapshotRef.current !== snapshot) return false;
+                snapshot.localCommitUncertain = true;
+                snapshot.commitUncertainCode = 'CHECKOUT_BLOCKED_REQUIRES_REVIEW';
+                forgetPrepaymentCheckout(snapshot.orderId, snapshot.checkoutAttemptId);
+                checkoutSnapshotRef.current = null;
+                reflectDirectCheckoutParking(parked);
+                try {
+                    await refreshPersistedActorCheckoutOwnership({ tenant: snapshot.presentationHandle.tenant });
+                } catch { /* Keep the actor restart fence if storage is unavailable. */ }
+                showMessageModal(DIRECT_REVIEW_MESSAGE, null, { type: 'warning' });
+                return true;
+            } catch (error) {
+                console.warn('[Checkout recovery] No se pudo apartar la revisión FIN01:', error?.code || error?.message);
+                return false;
+            }
+        };
 
         try {
             const { processSale } = await import('../../services/salesService');
@@ -2235,32 +2316,17 @@ export function usePosCheckout({
                 result = await preserveDispatchedEcommerceFinancialAttempt(snapshot, result);
             }
 
-            if (result?.success === false && result.errorType === 'CLOUD_CASHIER_FAILED' && snapshot.origin !== 'ecommerce') {
-                try {
-                    snapshot.presentationHandle?.assertCurrent('pos');
-                    const parked = await parkDurablePendingCloudCheckout(snapshot, null, { blockedOnly: true });
-                    if (parked && checkoutSnapshotRef.current === snapshot) {
-                        snapshot.localCommitUncertain = true; // Never run ordinary unlock cleanup.
-                        snapshot.commitUncertainCode = 'CHECKOUT_BLOCKED_REQUIRES_REVIEW';
-                        forgetPrepaymentCheckout(snapshot.orderId, snapshot.checkoutAttemptId);
-                        checkoutSnapshotRef.current = null;
-                        reflectDirectCheckoutParking(parked);
-                        showMessageModal('El intento FIN01 sigue bloqueado y protegido. No repitas el cobro. Puedes iniciar otra venta independiente.', null, { type: 'warning' });
-                        return { ...result, commerciallyParked: true, retryable: false };
-                    }
-                } catch (error) {
-                    console.warn('[Checkout recovery] No se pudo apartar la revisión FIN01:', error?.code || error?.message);
-                }
+            if (result?.success === false && result.code !== 'LOCAL_COMMIT_UNCERTAIN'
+                && await parkCurrentFailure(result)) {
+                return { ...result, commerciallyParked: true, retryable: false };
             }
             if (['LOCAL_COMMIT_UNCERTAIN', 'CLOUD_COMMIT_UNCERTAIN'].includes(result.code)) {
                 snapshot.localCommitUncertain = true;
                 snapshot.commitUncertainCode = result.code;
                 let detached = false;
-                if (result.code === 'CLOUD_COMMIT_UNCERTAIN') {
+                if (result.code === 'CLOUD_COMMIT_UNCERTAIN' && snapshot.origin === 'ecommerce') {
                     try {
-                        const durable = snapshot.origin === 'ecommerce'
-                            ? await parkDurablePendingEcommerceCheckout(snapshot, result)
-                            : await parkDurablePendingCloudCheckout(snapshot, result);
+                        const durable = await parkDurablePendingEcommerceCheckout(snapshot, result);
                         if (durable && checkoutSnapshotRef.current === snapshot) {
                             // The payment modal is already closed. Keep the locked
                             // order and its FIN01 intent available for verification.
@@ -2488,6 +2554,9 @@ export function usePosCheckout({
         } catch (error) {
             const authorityResult = handlePosActorAuthorityError(error, 'checkout');
             if (authorityResult) return authorityResult;
+            if (await parkCurrentFailure(null)) return {
+                success: false, code: 'CHECKOUT_BLOCKED_REQUIRES_REVIEW', commerciallyParked: true, retryable: false
+            };
             console.error('[usePosCheckout] Error crítico en UI:', error);
             showMessageModal(`Error inesperado: ${error.message}`);
             return { success: false, message: error.message };
@@ -2499,7 +2568,14 @@ export function usePosCheckout({
                     expectedCheckoutAttemptId: snapshot.checkoutAttemptId
                 });
                 if (releaseResult.success) clearCheckoutSnapshotIfResolved(snapshot);
-                else clearOwnedPresentation(snapshot.presentationOwner);
+                else {
+                    const active = useActiveOrders.getState().activeOrders.get(snapshot.orderId);
+                    if (snapshot.presentationFinancialStarted && isDirectCheckoutDraft(active)) {
+                        snapshot.localCommitUncertain = true;
+                        snapshot.commitUncertainCode = 'CHECKOUT_OUTCOME_UNCERTAIN';
+                    }
+                    clearOwnedPresentation(snapshot.presentationOwner);
+                }
             }
         }
     }, [

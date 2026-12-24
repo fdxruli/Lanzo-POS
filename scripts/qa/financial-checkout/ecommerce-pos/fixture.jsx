@@ -25,7 +25,11 @@ import {
   beginActorRuntimeAuthentication,
   restoreActorRuntimeFromCurrentSessionCache
 } from '../../../../src/services/auth/actorSessionRuntimeBridge';
-import { registerActorOperationalActiveOrders } from '../../../../src/services/auth/actorOperationalHandoff';
+import {
+  registerActorOperationalActiveOrders, getActorCheckoutOwnerships,
+  assertActorOperationalHandoffClear, assertActorSessionCanClose
+} from '../../../../src/services/auth/actorOperationalHandoff';
+import { getAdminUpdateCartState } from '../../../../src/pwa/adminUpdateSafety';
 import { supabaseClient } from '../../../../src/services/supabase';
 import { saveLicenseToStorage } from '../../../../src/services/licenseStorage';
 import {
@@ -540,12 +544,18 @@ const boot = async () => {
       });
       const state = useActiveOrders.getState();
       const active = state.activeOrders.get(orderId);
+      const actor = actorRuntimeController.capture('pos');
+      const canRun = check => { try { check(); return true; } catch { return false; } };
       return {
+        actorOwnershipPresent: getActorCheckoutOwnerships().some(ownership => ownership.orderId === orderId),
+        sessionCloseAllowed: canRun(() => assertActorSessionCanClose({tenant:actor.tenant,actorKey:actor.actorKey})),
+        nextActorAllowed: canRun(() => assertActorOperationalHandoffClear({tenant:actor.tenant,actorKey:'staff:fixture-next-cashier'})),
+        updateCheckoutLocked: getAdminUpdateCartState().checkoutLocked,
         durableLocked: row?.isLockedForCheckout === true,
         durableParked: Boolean(row?.checkoutAttemptId && row.checkoutParkedAttemptId === row.checkoutAttemptId),
         activeParked: isCommerciallyParkedCheckout(active),
         // Compare all synthetic persisted fields except the one commercial marker.
-        orderFingerprint: row ? await digest(JSON.stringify({ ...row, checkoutParkedAttemptId: null })) : null,
+        orderFingerprint: row ? await digest(JSON.stringify({ ...row, checkoutParkedAttemptId: null, checkoutDirectReviewHashV1: null, checkoutContinuityVersion: null })) : null,
         intentFingerprint: intent ? await digest(JSON.stringify(intent)) : null,
         intentStatus: intent?.status ?? null,
         receiptStatus: intent?.lastReceiptStatus ?? null,
@@ -557,7 +567,7 @@ const boot = async () => {
         multipleOrdersEnabled: useAppStore.getState().enableMultipleOrders === true
       };
     },
-    async simulatePrePatchDirectBlockedMarker(orderId) {
+    async simulatePrePatchDirectBlockedMarker(orderId, futureConflict = false) {
       // Disposable browser fixture ONLY. A genuine rejected SQL dispatch has
       // already produced the protected order and ledger. Remove only the new
       // commercial marker to reproduce the old persisted shape; never change
@@ -571,14 +581,14 @@ const boot = async () => {
           throw new Error('QA_EXPECTED_OWNED_PARKED_DIRECT_CHECKOUT');
         }
         const intent = await intents.get(row.checkoutFinancialIntentId);
-        if (intent?.status !== 'BLOCKED' || intent.lastReceiptStatus !== 'BLOCKED'
+        if (intent?.status !== (futureConflict?'CONFLICT':'BLOCKED') || intent.lastReceiptStatus !== (futureConflict?'CONFLICT':'BLOCKED')
           || intent.dispatchAttemptCount !== 1 || intent.responsePayload
           || intent.idempotencyKey !== row.checkoutFinancialIdempotencyKey
           || intent.requestPayload?.sale?.local_sale_id !== orderId) {
           throw new Error('QA_EXPECTED_EXACT_HISTORICAL_BLOCKED_INTENT');
         }
         handle.assertCurrent('pos');
-        if (await sales.update(orderId, { checkoutParkedAttemptId: null }) !== 1) throw new Error('QA_HISTORICAL_MARKER_NOT_RESET');
+        if (await sales.update(orderId, { checkoutParkedAttemptId: null, checkoutDirectReviewHashV1: null, ...(futureConflict?{}:{checkoutContinuityVersion:null}) }) !== 1) throw new Error('QA_HISTORICAL_MARKER_NOT_RESET');
         handle.assertCurrent('pos');
       });
     },

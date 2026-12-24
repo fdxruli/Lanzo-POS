@@ -4,6 +4,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 import { execSync } from 'node:child_process';
 import packageJson from './package.json';
 import { incidentLabBuildPlugin, incidentLabInputs } from './scripts/incident-lab-build.mjs';
+import { rechartsHelpersPlugin } from './scripts/recharts-helpers.mjs';
 import { serializeAdminManifest } from './src/pwa/adminManifest';
 
 const ADMIN_LOCAL_OFFLINE_GLOB_PATTERNS = Object.freeze([
@@ -117,6 +118,7 @@ const buildInfoPlugin = () => ({
 export default defineConfig(() => ({
   plugins: [
     react(),
+    rechartsHelpersPlugin(),
     incidentLabBuildPlugin(process.env),
     adminManifestPlugin(),
     buildInfoPlugin(),

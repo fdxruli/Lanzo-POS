@@ -662,3 +662,161 @@ it('rehydrates an isolated direct BLOCKED review without spending the single com
     expect(await database.table('financial_intents').get(intent.id)).toEqual(intent);
   } finally {dbState.realDatabase=null;database.close();await database.delete();}
 });
+
+// Diagnostic fixture reproduces the reload following a conflict at the hook boundary.
+it.each([['CONFLICT',false],['PENDING_RECEIPT',false],['BLOCKED',true]])('R0 durable reload %s marked=%s',async(status,marked)=>{
+  const {countCommercialOrders}=await import('../../../services/financial/checkoutAttemptRecovery');
+  const {generateID}=await import('../../../services/utils');
+  const database=new Dexie('lanzo-r0-'+crypto.randomUUID());
+  database.version(1).stores({sales:'id,status',financial_intents:'id,idempotencyKey',transaction_log:'++id',menu:'id',product_batches:'id'});
+  await database.open();dbState.realDatabase=database;
+  try {
+    const row={...makeOrder('sal_r0_a'),status:'open',isSaved:false,checkoutDraft:true,isLockedForCheckout:true,checkoutRecoveryVersion:1,checkoutAttemptId:'attempt-a',checkoutActorKey:'actor-qa',checkoutFinancialIntentId:'intent-a',checkoutFinancialIdempotencyKey:'key-a',checkoutParkedAttemptId:marked?'attempt-a':null};
+    const intent={id:'intent-a',idempotencyKey:'key-a',operationType:'sale.cashier_inventory',status,dispatchAttemptCount:1,lastReceiptStatus:status};
+    await database.table('sales').put(row);await database.table('financial_intents').put(intent);
+    vi.mocked(generateID).mockReturnValueOnce('sal_r0_b');
+    useActiveOrders.setState({activeOrders:new Map(),currentOrderId:null});
+    await useActiveOrders.getState().loadOrdersFromDB();
+    const state=useActiveOrders.getState();
+    const count=countCommercialOrders(state.activeOrders);
+    console.info('R0 STORE OBSERVED',JSON.stringify({status,marked,count,selected:state.currentOrderId,updateState:getAdminUpdateCartState()}));
+    await expect(state.cancelOrder(row.id)).rejects.toThrow(/proceso de pago/);
+    expect(await database.table('sales').get(row.id)).toEqual(row);
+    expect(await database.table('financial_intents').get(intent.id)).toEqual(intent);
+    // Not a claim that a partial row suffices for an automatic park:
+    // verify the persisted marker is what drives the commercial slot.
+    expect(count).toBe(marked?0:1);
+    expect(state.currentOrderId).toBe(marked?'sal_r0_b':row.id);
+  }finally{dbState.realDatabase=null;database.close();await database.delete();}
+});
+
+// R1: the authenticated startup barrier reads the same durable review,
+// not the persisted session cart, before permitting a different cashier.
+it.each(['valid','legacy','wrong-hash','wrong-device','lease','duplicate','writer-active'])('R1 parked review actor handoff %s',async scenario=>{
+  const {
+    configureActorOperationalPersistence, refreshPersistedActorCheckoutOwnership,
+    getActorCheckoutOwnerships, assertActorOperationalHandoffClear, assertActorSessionCanClose,
+    runTrackedActorOperationWithHandle
+  }=await import('../../../services/auth/actorOperationalHandoff');
+  const {financialRequestHashV1}=await import('../../../services/financial/financialCanonicalV1');
+  const tenant={opaqueId:'r1-tenant',databaseName:'LanzoDB_t_r1',generation:1};
+  const actorKey='staff:qa-r1';
+  const orderId='sal_r1_handoff';
+  const requestPayload={sale:{local_sale_id:orderId},items:[],payments:[]};
+  const operationType='sale.cashier_inventory';
+  const cashSessionId='cash-r1',cashStationId='station-r1';
+  // The same original hash and identity that parking stores after dispatch.
+  const {canonicalRequest,requestHash}=await financialRequestHashV1({operationType,request:requestPayload,actorKey,cashSessionId,cashStationId});
+  const database=new Dexie('lanzo-r1-handoff-'+crypto.randomUUID());
+  database.version(1).stores({sales:'id,status',financial_intents:'id,idempotencyKey,operationType',transaction_log:'++id',menu:'id',product_batches:'id'});
+  await database.open();dbState.realDatabase=database;
+  const row={...makeOrder(orderId),status:'open',isSaved:false,checkoutDraft:true,isLockedForCheckout:true,
+    checkoutRecoveryVersion:1,checkoutContinuityVersion:scenario==='legacy'?null:1,checkoutAttemptId:'attempt-r1',
+    checkoutParkedAttemptId:'attempt-r1',checkoutActorKey:actorKey,checkoutActorGeneration:3,checkoutDeviceRef:'device-r1',
+    checkoutTenantOpaqueId:tenant.opaqueId,checkoutTenantDatabaseName:tenant.databaseName,
+    checkoutFinancialIntentId:'intent-r1',checkoutFinancialIdempotencyKey:'key-r1',checkoutDirectReviewHashV1:scenario==='legacy'?null:requestHash};
+  const intent={id:'intent-r1',idempotencyKey:'key-r1',ledgerVersion:1,requestContractVersion:1,operationType,requestPayload,canonicalRequest,
+    requestHash:scenario==='wrong-hash'?'sha256:'+'0'.repeat(64):requestHash,status:'CONFLICT',lastReceiptStatus:'CONFLICT',dispatchAttemptCount:1,
+    firstDispatchAt:'2026-12-23T13:40:00Z',lastDispatchAt:'2026-12-23T13:40:01Z',
+    originActorKey:actorKey,originActorSessionId:'session-r1',originActorGeneration:3,
+    originDeviceRef:scenario==='wrong-device'?'other':'device-r1',originTenantOpaqueId:tenant.opaqueId,originTenantDatabaseName:tenant.databaseName,
+    ...(scenario==='lease'?{recoveryLeaseId:'lease-r1',recoveryLeaseUntil:new Date(Date.now()+60000).toISOString()}:{})};
+  let settle,pending;
+  try {
+    await database.table('sales').put(row);await database.table('financial_intents').put(intent);
+    if(scenario==='duplicate')await database.table('financial_intents').put({...intent,id:'other-intent',idempotencyKey:'other-key'});
+    configureActorOperationalPersistence({db:database,stores:{SALES:'sales',FINANCIAL_INTENTS:'financial_intents'}});
+    if(scenario==='writer-active'){
+      const deferred=new Promise(resolve=>{settle=resolve;});
+      pending=runTrackedActorOperationWithHandle({actorKey,generation:3,tenant,assertCurrent:vi.fn()},'sales.processSale',()=>deferred);
+    }
+    await refreshPersistedActorCheckoutOwnership({tenant});
+    const owns=getActorCheckoutOwnerships().some(entry=>entry.orderId===orderId);
+    if(scenario==='valid'){
+      expect(owns).toBe(false);
+      expect(assertActorSessionCanClose({tenant,actorKey})).toBe(true);
+      expect(assertActorOperationalHandoffClear({tenant,actorKey:'staff:next'})).toBe(true);
+    }else{
+      expect(owns).toBe(true);
+      expect(()=>assertActorSessionCanClose({tenant,actorKey})).toThrow();
+      expect(()=>assertActorOperationalHandoffClear({tenant,actorKey:'staff:next'})).toThrow();
+    }
+    expect(await database.table('sales').get(orderId)).toEqual(row);
+    expect(await database.table('financial_intents').get(intent.id)).toEqual(intent);
+  }finally{
+    settle?.();await pending;
+    await database.table('sales').clear();
+    await refreshPersistedActorCheckoutOwnership({tenant});
+    dbState.realDatabase=null;database.close();await database.delete();
+  }
+});
+
+it('R1 the next cashier cannot select another actor’s parked direct review',async()=>{
+  const actor=vi.spyOn(actorRuntimeController,'getState').mockReturnValue({status:'granted',actorKey:'staff:next'});
+  const capture=vi.spyOn(actorRuntimeController,'capture').mockReturnValue({actorKey:'staff:next',assertCurrent:vi.fn()});
+  const row={...makeOrder('sal_foreign_review'),status:'open',isSaved:false,checkoutDraft:true,isLockedForCheckout:true,
+    checkoutContinuityVersion:1,checkoutAttemptId:'a',checkoutParkedAttemptId:'a',checkoutActorKey:'staff:old',
+    checkoutFinancialIntentId:'intent-a',checkoutFinancialIdempotencyKey:'key-a'};
+  try{
+    dbState.sales.set(row.id,row);
+    useActiveOrders.setState({activeOrders:new Map([[row.id,row],['order-c',makeOrder('order-c')]]),currentOrderId:'order-c'});
+    useActiveOrders.getState().switchOrder(row.id);
+    expect(useActiveOrders.getState().currentOrderId).toBe('order-c');
+    await expect(useActiveOrders.getState().loadOpenOrder(row.id)).resolves.toMatchObject({success:false,code:'CHECKOUT_OWNER_MISMATCH'});
+    expect(useActiveOrders.getState().currentOrderId).toBe('order-c');
+    expect(dbState.sales.get(row.id)).toEqual(row);
+  }finally{capture.mockRestore();actor.mockRestore();}
+});
+
+it.each([
+  ['lost-marker', 1, false, false, false, 'sal_review'],
+  ['still-parked', 1, true, false, false, 'sal_placeholder'],
+  ['cart-with-items', 1, false, true, false, 'sal_placeholder'],
+  ['multiple-orders', 1, false, false, true, 'sal_placeholder'],
+  ['legacy', null, false, false, false, 'sal_placeholder']
+])('R1 recarga con carrito seleccionado y revisión durable: %s', async (_case, version, parked, filled, multiple, expectedId) => {
+  const { useAppStore } = await import('../../../store/useAppStore');
+  const { countCommercialOrders, isEmptyUncommittedCommercialCart } = await import('../../../services/financial/checkoutAttemptRecovery');
+  const appState = vi.spyOn(useAppStore, 'getState').mockReturnValue({ enableMultipleOrders: multiple });
+  const database = new Dexie('lanzo-r1-selection-' + crypto.randomUUID());
+  database.version(1).stores({ sales: 'id,status', financial_intents: 'id,idempotencyKey,operationType', transaction_log: '++id', menu: 'id', product_batches: 'id' });
+  await database.open();
+  dbState.realDatabase = database;
+  const row = {
+    ...makeOrder('sal_review'), status: 'open', isSaved: false, checkoutDraft: true,
+    isLockedForCheckout: true, checkoutRecoveryVersion: 1, checkoutContinuityVersion: version,
+    checkoutAttemptId: 'attempt-r1', checkoutParkedAttemptId: parked ? 'attempt-r1' : null,
+    checkoutFinancialIntentId: 'intent-r1', checkoutFinancialIdempotencyKey: 'key-r1',
+    checkoutActorKey: 'staff:qa', checkoutDirectReviewHashV1: parked ? 'sha256:' + 'a'.repeat(64) : null
+  };
+  const intent = {
+    id: 'intent-r1', idempotencyKey: 'key-r1', operationType: 'sale.cashier_inventory',
+    status: 'CONFLICT', lastReceiptStatus: 'CONFLICT', dispatchAttemptCount: 1,
+    requestPayload: { sale: { local_sale_id: row.id }, items: [], payments: [] }
+  };
+  const selected = {
+    ...makeOrder('sal_placeholder'), isSaved: false,
+    items: filled ? [{ id: 'product-2', quantity: 1, price: 10 }] : [],
+    total: filled ? 10 : 0
+  };
+  try {
+    await database.table('sales').put(row);
+    await database.table('financial_intents').put(intent);
+    useActiveOrders.setState({ activeOrders: new Map([[selected.id, selected]]), currentOrderId: selected.id });
+    await useActiveOrders.getState().loadOrdersFromDB();
+    const state = useActiveOrders.getState();
+    expect(countCommercialOrders(state.activeOrders)).toBe((parked ? 0 : 1) + (filled ? 1 : 0));
+    expect(state.activeOrders.get(row.id)).toMatchObject({ isLockedForCheckout: true, checkoutAttemptId: row.checkoutAttemptId });
+    expect(isEmptyUncommittedCommercialCart(state.activeOrders.get(selected.id))).toBe(!filled);
+    expect(state.currentOrderId).toBe(expectedId);
+    expect(state.isCurrentOrderLocked).toBe(expectedId === row.id);
+    expect(await database.table('sales').get(row.id)).toEqual(row);
+    expect(await database.table('financial_intents').get(intent.id)).toEqual(intent);
+    if (expectedId === row.id) expect(state.createOrder()).toBeNull();
+  } finally {
+    appState.mockRestore();
+    dbState.realDatabase = null;
+    database.close();
+    await database.delete();
+  }
+});

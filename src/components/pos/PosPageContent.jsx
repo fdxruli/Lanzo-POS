@@ -1,4 +1,4 @@
-import { isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft } from '../../services/financial/checkoutAttemptRecovery';
+import { isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
 // src/components/pos/PosPageContent.jsx
 import PropTypes from 'prop-types';
 import ProductMenu from './ProductMenu';
@@ -14,6 +14,7 @@ import { resolveWithCacheResult } from '../../services/barcodeCache';
 import { playBeep, playErrorBeep } from '../../services/audioBeep';
 import { lazy, Suspense, useCallback, useRef, useState, useEffect, useSyncExternalStore } from 'react';
 import { useAppStore } from '../../store/useAppStore';
+import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { ENABLE_CLOUD_SALE_CANCELLATIONS, getLicenseKeyFromDetails, isCloudSalesCancellationEnabled, isCloudSalesInventoryEnabled } from '../../services/sync/syncConstants';
 import { showMessageModal } from '../../services/utils';
 import { clearRestaurantSplitDraft } from '../../services/sales/restaurantSplitDraft';
@@ -40,16 +41,15 @@ const ActiveOrderControls = ({ directRecoveryOnly }) => {
     const cancelOrder = useActiveOrders((state) => state.cancelOrder);
     const enableMultipleOrders = useAppStore((state) => state.enableMultipleOrders);
     const [isPausing, setIsPausing] = useState(false);
-    const orders = Array.from(activeOrders.values());
+    const actorKey = useSyncExternalStore(actorRuntimeController.subscribe, () => actorRuntimeController.getState().actorKey);
+    const orders = Array.from(activeOrders.values()).filter(order => !isForeignDirectCheckoutReview(order, actorKey));
     const hasPendingReview = orders.some(isCommerciallyParkedCheckout);
     const commercialCount = countCommercialOrders(activeOrders);
     const canCreateOrder = commercialCount === 0 || (enableMultipleOrders && !directRecoveryOnly && commercialCount < 10);
-    const shouldShowOrderTabs = hasPendingReview || activeOrders.size > 1 || (activeOrders.size >= 1 && enableMultipleOrders);
+    const shouldShowOrderTabs = hasPendingReview || orders.length > 1 || (orders.length >= 1 && enableMultipleOrders);
 
     if (directRecoveryOnly && !hasPendingReview) return null;
-    const visibleOrders = directRecoveryOnly
-        ? new Map(orders.filter(isDirectCheckoutDraft).map(order => [order.id, order]))
-        : activeOrders;
+    const visibleOrders = new Map((directRecoveryOnly ? orders.filter(isDirectCheckoutDraft) : orders).map(order => [order.id, order]));
     const handleCreateOrder = (name) => createOrder(null, directRecoveryOnly ? null : name || null);
     const handleDeleteOrder = async (id) => {
         try {
@@ -66,7 +66,7 @@ const ActiveOrderControls = ({ directRecoveryOnly }) => {
 
     return (
         <>
-            {activeOrders.size === 0 && (
+            {orders.length === 0 && (
                 <div style={{ padding: '12px', background: '#fff3cd', color: '#856404', textAlign: 'center' }}>
                     <span>No hay órdenes activas.</span>
                     <button type="button" onClick={() => handleCreateOrder()} style={{ marginLeft: '12px', padding: '4px 12px', background: 'var(--primary-color, #2e7d32)', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
