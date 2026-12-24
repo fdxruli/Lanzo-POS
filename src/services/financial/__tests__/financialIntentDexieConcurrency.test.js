@@ -1205,6 +1205,8 @@ it('R1.1 expired residual claims are quiescent only for a strictly bound review'
   expect(isQuiescentDirectCheckoutReview(order, row, runtime.handle.tenant)).toBe(true);
   expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseUntil: new Date(Date.now() + 60000).toISOString() }, runtime.handle.tenant)).toBe(false);
   expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseUntil: 'invalid' }, runtime.handle.tenant)).toBe(false);
+  expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseUntil: 0 }, runtime.handle.tenant)).toBe(false);
+  expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseId: null }, runtime.handle.tenant)).toBe(false);
   expect(isQuiescentDirectCheckoutReview(order, { ...row, requestHash: 'different' }, runtime.handle.tenant)).toBe(false);
   expect(countCommercialOrders(new Map([[orderId, order], ['new-sale', { id: 'new-sale', items: [{ id: 'x' }] }]]))).toBe(1);
   expect(row).toMatchObject({ status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, idempotencyKey: intent.idempotencyKey });

@@ -74,9 +74,10 @@ const recoverFinancialIntentInternal = async ({
 } = {}) => {
   let intent = await getFinancialIntent(intentId);
   if (!intent) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
-  assertFinancialIntentRecoveryAuthority(intent, actorHandle, {
+  const assertAuthority = () => assertFinancialIntentRecoveryAuthority(intent, actorHandle, {
     allowLegacyNullDevice: !explicitRetry && isProjectionRepair(intent)
   });
+  assertAuthority();
 
   if (explicitRetry) {
     if (!isExplicitSaleFinancialRetry(intent.operationType)) {
@@ -86,10 +87,10 @@ const recoverFinancialIntentInternal = async ({
     assertFinancialIntentRetryEquivalence(intent, candidateIntent, actorHandle);
   }
 
-  if (intent.status === FINANCIAL_INTENT_STATUS.ABORTED
-      || intent.status === FINANCIAL_INTENT_STATUS.CONFLICT || (
-    intent.status === FINANCIAL_INTENT_STATUS.BLOCKED && !explicitRetry
-  )) {
+  const isTerminal = () => intent.status === FINANCIAL_INTENT_STATUS.ABORTED
+    || intent.status === FINANCIAL_INTENT_STATUS.CONFLICT
+    || (intent.status === FINANCIAL_INTENT_STATUS.BLOCKED && !explicitRetry);
+  if (isTerminal()) {
     return { intentId, outcome: 'terminal_skipped' };
   }
 
@@ -103,20 +104,16 @@ const recoverFinancialIntentInternal = async ({
     throw error;
   }
 
+  const persist = (receipt, status, code = null) => persistReceipt({ intentId, actorHandle, receipt, status, code, recoveryLeaseId: claim.recoveryLeaseId });
   try {
     intent = await getFinancialIntent(intentId);
-    assertFinancialIntentRecoveryAuthority(intent, actorHandle, {
-      allowLegacyNullDevice: !explicitRetry && isProjectionRepair(intent)
-    });
+    assertAuthority();
     if (explicitRetry) assertFinancialIntentRetryEquivalence(intent, candidateIntent, actorHandle);
 
     if (intent.status === FINANCIAL_INTENT_STATUS.COMPLETED) {
       return await recoverProjectionOnly({ intent, actorHandle, project, recoveryLeaseId: claim.recoveryLeaseId });
     }
-    if (intent.status === FINANCIAL_INTENT_STATUS.ABORTED
-        || intent.status === FINANCIAL_INTENT_STATUS.CONFLICT || (
-      intent.status === FINANCIAL_INTENT_STATUS.BLOCKED && !explicitRetry
-    )) {
+    if (isTerminal()) {
       return { intentId, outcome: 'terminal_skipped' };
     }
     if (intent.status === FINANCIAL_INTENT_STATUS.PREPARED && Number(intent.dispatchAttemptCount || 0) > 0) {
@@ -140,15 +137,15 @@ const recoverFinancialIntentInternal = async ({
 
     switch (classifyFinancialReceipt(receipt)) {
       case FINANCIAL_RECEIPT_CLASSIFICATION.COMPLETED: {
-        await persistReceipt({ intentId, actorHandle, receipt, status: FINANCIAL_INTENT_STATUS.COMPLETED, recoveryLeaseId: claim.recoveryLeaseId });
+        await persist(receipt, FINANCIAL_INTENT_STATUS.COMPLETED);
         const completed = await getFinancialIntent(intentId);
         return await recoverProjectionOnly({ intent: completed, actorHandle, project, recoveryLeaseId: claim.recoveryLeaseId });
       }
       case FINANCIAL_RECEIPT_CLASSIFICATION.PROCESSING:
-        await persistReceipt({ intentId, actorHandle, receipt, status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT, recoveryLeaseId: claim.recoveryLeaseId });
+        await persist(receipt, FINANCIAL_INTENT_STATUS.PENDING_RECEIPT);
         return { intentId, outcome: 'receipt_processing' };
       case FINANCIAL_RECEIPT_CLASSIFICATION.CONFLICT:
-        await persistReceipt({ intentId, actorHandle, receipt, status: FINANCIAL_INTENT_STATUS.CONFLICT, code: 'IDEMPOTENCY_CONFLICT', recoveryLeaseId: claim.recoveryLeaseId });
+        await persist(receipt, FINANCIAL_INTENT_STATUS.CONFLICT, 'IDEMPOTENCY_CONFLICT');
         return { intentId, outcome: 'receipt_conflict' };
       case FINANCIAL_RECEIPT_CLASSIFICATION.NOT_FOUND:
         if (intent.status === FINANCIAL_INTENT_STATUS.PREPARED && Number(intent.dispatchAttemptCount || 0) === 0) {

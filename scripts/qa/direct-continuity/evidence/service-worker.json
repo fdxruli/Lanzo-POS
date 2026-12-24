@@ -1,0 +1,24 @@
+{
+  "chromium": "156.0.8078.79",
+  "origin": "http://127.0.0.1:44019",
+  "builds": [
+    {
+      "app": "lanzo-pos",
+      "version": "4.0.0",
+      "commit": "fb634cb74848f9861c6fa5ad55cf62a2e814cecd",
+      "builtAt": "2026-12-24T04:00:31.079Z",
+      "buildId": "fb634cb74848f9861c6fa5ad55cf62a2e814cecd:2026-12-24T04:00:31.079Z"
+    },
+    {
+      "app": "lanzo-pos",
+      "version": "4.0.0",
+      "commit": "860a4d0b182a643d95489196ce4d6b5749529778",
+      "builtAt": "2026-12-24T04:09:02.905Z",
+      "buildId": "860a4d0b182a643d95489196ce4d6b5749529778:2026-12-24T04:09:02.905Z"
+    }
+  ],
+  "waitingObserved": true,
+  "activeAfterClosingOldClient": "860a4d0b182a643d95489196ce4d6b5749529778:2026-12-24T04:09:02.905Z",
+  "reloaded": true,
+  "scope": "unauthenticated native worker replacement; no payment or guarded update flow"
+}

@@ -1,0 +1,17 @@
+{
+  "chromium": "156.0.8078.79",
+  "origin": "http://127.0.0.1:37507",
+  "results": [
+    {
+      "mode": "web-locks",
+      "duplicateBlocked": true,
+      "retryAfterOwnerClosed": true
+    },
+    {
+      "mode": "broadcast-channel",
+      "duplicateBlocked": true,
+      "retryAfterOwnerClosed": true
+    }
+  ],
+  "scope": "built application gate; no authenticated or financial flow"
+}

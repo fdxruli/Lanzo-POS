@@ -64,8 +64,7 @@ export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolea
   && intent?.requestHash === order.checkoutDirectReviewHashV1
   && hasBoundDispatchedDirectReview(order, intent)
   && ((!intent.recoveryLeaseId && !intent.recoveryLeaseUntil)
-    || (present(intent.recoveryLeaseId) && present(intent.recoveryLeaseUntil)
-      && Number.isFinite(Date.parse(intent.recoveryLeaseUntil))
+    || (present(intent.recoveryLeaseId) && typeof intent.recoveryLeaseUntil === 'string'
       && Date.parse(intent.recoveryLeaseUntil) <= Date.now()))
 );
 
