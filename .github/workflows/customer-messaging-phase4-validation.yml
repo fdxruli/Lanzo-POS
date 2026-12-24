@@ -19,6 +19,10 @@ on:
       - 'src/pages/CustomersPage.jsx'
       - '.github/workflows/customer-messaging-phase4-validation.yml'
 
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('lanzo-customer-messaging-phase4-validation-pr-{0}', github.event.pull_request.number) || format('lanzo-customer-messaging-phase4-validation-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

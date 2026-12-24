@@ -56,6 +56,10 @@ on:
       - '.github/workflows/pr127-global-comparison.yml'
       - 'docs/reports/SHARED.TERMINAL.4.CASH.STATION.FINANCIAL.HANDOFF.md'
 
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('lanzo-hotfix-dexie-validation-pr-{0}', github.event.pull_request.number) || format('lanzo-hotfix-dexie-validation-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
