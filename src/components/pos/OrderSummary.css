@@ -753,6 +753,13 @@
   border-color: var(--ui-border-warning);
 }
 
+.checkout-protected-notice--info,
+[data-theme="dark"] .checkout-protected-notice--info {
+  color: var(--ui-text-info);
+  background: var(--ui-bg-info-soft);
+  border-color: var(--ui-border-info);
+}
+
 [data-theme="dark"] .stock-error-container {
   color: #fecaca;
   background: rgba(127, 29, 29, 0.28);

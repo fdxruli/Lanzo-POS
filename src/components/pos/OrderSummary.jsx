@@ -238,6 +238,7 @@ export default function OrderSummary({
       }
     : isPreparingCheckout
       ? {
+        variant: presentation === 'confirmation' ? 'info' : undefined,
         title: presentation === 'quickCaja' ? 'Apertura de caja pendiente'
           : presentation === 'prescription' ? 'Captura de receta'
           : presentation === 'confirmation' ? 'Pago pendiente de confirmación'
@@ -247,7 +248,7 @@ export default function OrderSummary({
           : presentation === 'prescription'
           ? 'Completa o cancela la captura de receta. El pedido permanece protegido.'
           : presentation === 'confirmation'
-            ? 'Revisa los datos y confirma el pago. El pedido permanece protegido.'
+            ? 'Tu carrito está protegido temporalmente mientras preparas el pago. Todavía no se ha registrado ningún cobro. Puedes volver al carrito si necesitas hacer cambios.'
             : 'El pedido permanece protegido mientras se realizan las verificaciones.'
       }
     : presentation === 'processing'
@@ -656,7 +657,7 @@ export default function OrderSummary({
       )}
 
       {isCheckoutLocked && checkoutNotice && (
-        <aside className="checkout-protected-notice" role="status" aria-live="polite">
+        <aside className={`checkout-protected-notice${checkoutNotice.variant === 'info' ? ' checkout-protected-notice--info' : ''}`} role="status" aria-live="polite">
           <strong>{checkoutNotice.title}</strong>
           <p>{checkoutNotice.message}</p>
           {checkoutAttemptId && <p>Intento de checkout <code>{checkoutAttemptId}</code></p>}

@@ -269,6 +269,8 @@ describe('remote table review closure', () => {
     render(<OrderSummary {...props} />);
     expect(await screen.findByText('Cliente Cliente de prueba')).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Resultado incierto; el pedido sigue bloqueado');
+    expect(screen.getByRole('status')).not.toHaveClass('checkout-protected-notice--info');
+    expect(screen.queryByText(/Todavía no se ha registrado ningún cobro/)).not.toBeInTheDocument();
     expect(screen.getByText(/Motivo libre/)).toBeInTheDocument();
     expect(screen.getByText('Total protegido')).toHaveTextContent('$90');
     expect(screen.getByText('attempt-ref')).toBeInTheDocument();
@@ -321,10 +323,18 @@ describe('remote table review closure', () => {
     const presentation = { orderId: order.id, attemptId: 'attempt', ...presentationContext, phase };
     const view = render(<OrderSummary {...props} showRestaurantActions={false} checkoutPresentation={presentation} />);
     expect(screen.getByRole('status')).toHaveTextContent(title);
+    if (phase === 'confirmation') {
+      expect(screen.getByRole('status')).toHaveTextContent('Tu carrito está protegido temporalmente mientras preparas el pago. Todavía no se ha registrado ningún cobro. Puedes volver al carrito si necesitas hacer cambios.');
+      expect(screen.getByRole('status')).toHaveClass('checkout-protected-notice--info');
+    } else {
+      expect(screen.getByRole('status')).not.toHaveClass('checkout-protected-notice--info');
+      expect(screen.queryByText(/Todavía no se ha registrado ningún cobro/)).not.toBeInTheDocument();
+    }
     expect(screen.getByRole('button', { name: 'Pago en preparación' })).toBeDisabled();
     expect(screen.queryByText('Verificar estado del cobro')).not.toBeInTheDocument();
     view.rerender(<OrderSummary {...props} showRestaurantActions={false} checkoutPresentation={{ ...presentation, actorGeneration: 2 }} />);
     expect(screen.getByRole('button', { name: 'Verificar estado del cobro' })).toBeEnabled();
+    expect(screen.queryByText(/Todavía no se ha registrado ningún cobro/)).not.toBeInTheDocument();
     view.rerender(<OrderSummary {...props} showRestaurantActions={false} checkoutPresentation={{ ...presentation, tenantGeneration: 6 }} />);
     expect(screen.getByRole('button', { name: 'Verificar estado del cobro' })).toBeEnabled();
   });
@@ -335,6 +345,7 @@ describe('remote table review closure', () => {
     mocks.state = { ...mocks.state, currentOrderId: order.id, activeOrders: new Map([[order.id, order]]) };
     render(<OrderSummary {...props} checkoutPresentation={{ orderId: order.id, attemptId: 'attempt', ...presentationContext, phase: 'confirmation' }} />);
     expect(screen.getByRole('button', { name: 'Verificar estado del cobro' })).toBeEnabled();
+    expect(screen.queryByText(/Todavía no se ha registrado ningún cobro/)).not.toBeInTheDocument();
   });
 
   it('shows processing after the confirmed attempt starts and restores recovery if its live evidence is lost', () => {
@@ -343,6 +354,7 @@ describe('remote table review closure', () => {
     mocks.state = { ...mocks.state, currentOrderId: order.id, activeOrders: new Map([[order.id, order]]) };
     const view = render(<OrderSummary {...props} checkoutPresentation={{ orderId: order.id, attemptId: 'attempt', ...presentationContext, phase: 'processing' }} />);
     expect(screen.getByRole('status')).toHaveTextContent('Procesando el cobro');
+    expect(screen.queryByText(/Todavía no se ha registrado ningún cobro/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Procesando el cobro' })).toBeDisabled();
     view.rerender(<OrderSummary {...props} />);
     expect(screen.getByRole('button', { name: 'Verificar estado del cobro' })).toBeEnabled();
@@ -381,10 +393,12 @@ describe('remote table review closure', () => {
       activeOrders: new Map([[protectedOrder.id, protectedOrder]])
     };
 
-    render(<OrderSummary {...props} checkoutPresentation={{ orderId: protectedOrder.id, attemptId: 'attempt', ...presentationContext, phase: 'preparing' }} />);
+    render(<OrderSummary {...props} checkoutPresentation={{ orderId: protectedOrder.id, attemptId: 'attempt', ...presentationContext, phase: 'confirmation' }} />);
 
     expect(screen.getByRole('status')).toHaveTextContent('Revisión financiera protegida');
     expect(screen.getByRole('status')).toHaveTextContent('No agregues productos ni inicies otro cobro');
+    expect(screen.getByRole('status')).not.toHaveClass('checkout-protected-notice--info');
+    expect(screen.queryByText(/Todavía no se ha registrado ningún cobro/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Verificar estado del cobro' })).toBeInTheDocument();
     expect(screen.queryByText('Confirmando el cobro')).not.toBeInTheDocument();
   });
