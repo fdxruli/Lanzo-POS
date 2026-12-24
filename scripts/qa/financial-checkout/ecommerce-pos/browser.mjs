@@ -35,6 +35,10 @@ assert.ok(
     || (dynamicChunkFailureOnly && freeLocalCashOnly && database === 'ecom_chunk_free_725qa'),
   'Only the candidate or BASE disposable financial fixture is permitted'
 );
+if (process.env.DIRECT_TERMINAL === 'true') {
+  assert.ok(cloudAuthorityOnly && !dynamicChunkFailureOnly && database === 'pos_ecom_cloud_browser');
+  assert.equal(process.env.DIRECT_QA_ISOLATED, 'true', 'Requires a fresh disposable browser clone');
+}
 await mkdir(output, { recursive: true });
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 if (process.env.CANDIDATE) assert.equal(sha, process.env.CANDIDATE);
@@ -160,6 +164,10 @@ if (candidateFenceInstalled) {
   't', 'Candidate inbox must project the durable financial snapshot');
 }
 
+if (process.env.DIRECT_TERMINAL === 'true') {
+  const { prepareTerminal } = await import('../../direct-continuity/terminal.mjs');
+  prepareTerminal(psql);
+}
 if (cloudAuthorityOnly) {
   psql(['-c', `begin;
     update public.pos_cash_sessions set status='closed', closed_at=now()
@@ -253,6 +261,13 @@ const rpcSql = (name, args) => {
       throw Object.assign(new Error(`LOY_R3_RPC_NOT_ALLOWLISTED:${name}`), { code: 'LOY_R3_RPC_NOT_ALLOWLISTED' });
   }
 };
+
+if (process.env.DIRECT_TERMINAL === 'true') {
+  assert.ok(cloudAuthorityOnly);
+  const { run } = await import('../../direct-continuity/terminal.mjs');
+  await run({ psql, rpcSql, sqlQuote, output });
+  process.exit(0);
+}
 
 const safeRpcCall = (name, args) => ({
   name,
