@@ -218,18 +218,61 @@ def main():
               "select count(*) from public.pos_sync_events where entity_id like '%rollback';") == '0\n0'
     # Both devices enter separate PostgreSQL transactions and contend for the
     # same absent ID. Exactly one commits, independent of scheduling order.
-    def contend(index):
-        statement = recovery(*group('concurrent'), 200 + index, device=['device-a', 'device-b'][index])
+    statements = [recovery(*group('concurrent'), 200 + i, device=device)
+                  for i, device in enumerate(('device-a', 'device-b'))]
+
+    def contend(statement):
         try:
-            return json.loads(pg(statement))['outcome']
+            return json.loads(pg(statement))
         except AssertionError as error:
-            assert any(code in str(error) for code in ('RECOVERY_PRODUCT_ALREADY_EXISTS', 'DUPLICATE_PRODUCT_KEY', 'INITIAL_BATCHES_CREATE_ONLY'))
-            return 'conflict'
+            # READ COMMITTED can see the winner's lot after the absent-parent
+            # lookup but before pos_upsert_product. The loser must roll back.
+            assert re.search(
+                r'^ERROR:\s+(RECOVERY_PRODUCT_ALREADY_EXISTS|RECOVERY_BATCH_ALREADY_EXISTS|'
+                r'DUPLICATE_PRODUCT_KEY|INITIAL_BATCHES_CREATE_ONLY)$', str(error), re.MULTILINE
+            ), str(error)
+            return None
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = sorted(pool.map(contend, range(2)))
-        assert outcomes in (['conflict', 'created'], ['created', 'existing']), outcomes
-    assert pg("select stock || ':' || committed_stock from public.pos_products where id = 'concurrent';"
-              "select count(*) from public.pos_product_batches where product_id = 'concurrent';") == '4:0\n1'
+        results = list(pool.map(contend, statements))
+    outcomes = [r['outcome'] if r is not None else 'conflict' for r in results]
+    assert sorted(outcomes) in (['conflict', 'created'], ['created', 'existing']), outcomes
+    winner = outcomes.index('created')
+    write_key = f'catalog-recovery-write:{200 + winner:032x}'
+    expected = [('product.upsert', write_key)]
+    for i, receipt in enumerate(results):
+        if receipt is None:
+            continue
+        key = f'catalog-recovery:{200 + i:032x}'
+        assert receipt['success'] is True and receipt['idempotency_key'] == key
+        assert receipt['product']['id'] == 'concurrent'
+        assert [batch['id'] for batch in receipt['batches']] == ['lot-concurrent']
+        assert json.loads(pg(statements[i])) == receipt
+        expected.append(('product.recover_local_group_v1', key))
+
+    assert pg("""
+        select count(*), sum(stock), sum(committed_stock)
+        from public.pos_products where id = 'concurrent';
+        select count(*), min(id), sum(stock), sum(committed_stock)
+        from public.pos_product_batches where product_id = 'concurrent';
+    """) == '1|4|0\n1|lot-concurrent|4|0'
+    receipts = pg("""
+        select operation_type, idempotency_key, status, response_payload->>'success'
+        from public.pos_idempotency_keys where entity_id = 'concurrent'
+        order by operation_type, idempotency_key;
+    """)
+    assert receipts.splitlines() == sorted(
+        f'{op}|{key}|completed|true' for op, key in expected
+    ), receipts
+    events = pg("""
+        select entity_type, entity_id, operation, idempotency_key
+        from public.pos_sync_events where entity_id in ('concurrent', 'lot-concurrent')
+        order by entity_type;
+    """)
+    assert events.splitlines() == [
+        f'product|concurrent|create|{write_key}',
+        f'product_batch|lot-concurrent|create|{write_key}'
+    ], events
     print('PASS PostgreSQL 17: mixed catalog, pharmacy, versions, replay, rollback, permissions and concurrent creation')
 
 

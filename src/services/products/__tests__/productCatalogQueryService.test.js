@@ -54,7 +54,7 @@ const table = {
 vi.mock('../../db/general', () => ({
   categoriesRepository: { getActiveCategories: mocks.getActiveCategories }
 }));
-vi.mock('../../database', () => ({
+vi.mock('../../db/dexie', () => ({
   db: { table: () => table },
   STORES: { MENU: 'menu' },
   loadDataPaginated: mocks.loadDataPaginated

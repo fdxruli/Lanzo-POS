@@ -75,7 +75,7 @@ beforeAll(async () => {
     makeProductWithoutCreatedAt(2_305, 'legacy-missing-a')
   ]);
 
-  vi.doMock('../../database', () => ({
+  vi.doMock('../../db/dexie', () => ({
     db: isolatedDb,
     STORES,
     loadDataPaginated: vi.fn()
@@ -89,7 +89,7 @@ beforeAll(async () => {
 afterAll(async () => {
   isolatedDb.close();
   await isolatedDb.delete();
-  vi.doUnmock('../../database');
+  vi.doUnmock('../../db/dexie');
   vi.doUnmock('../../db/general');
 });
 

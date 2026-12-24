@@ -37,6 +37,7 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/useAppStore-*.js',
   'assets/useMessageStore-*.js',
   'assets/useInventoryCatalogStore-*.js',
+  'assets/usePosCatalogStore-*.js',
   'assets/Logger-*.js',
   'assets/ErrorBoundary-*.{js,css}',
   'assets/IncidentRecoveryPanel-*.{js,css}',
