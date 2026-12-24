@@ -72,6 +72,8 @@ const samePresentationOwner = (a, b) => Boolean(a && b && [
     'deviceRef', 'tenantId', 'tenantDatabase', 'tenantGeneration'
 ].every(key => a[key] === b[key]));
 
+const DIRECT_REVIEW_MESSAGE = 'El intento FIN01 sigue protegido. No repitas el cobro. Puedes iniciar otra venta independiente.';
+
 const parkDurablePendingCloudCheckout = async (snapshot, result, mode) => {
     const historical = mode === 'historical';
     const prospective = mode === 'prospective';
@@ -1422,7 +1424,7 @@ export function usePosCheckout({
                     }
                     reflectDirectCheckoutParking(parked);
                     if (prospective) await refreshOwnership();
-                    showMessageModal('El intento FIN01 sigue protegido. No repitas el cobro. Puedes iniciar otra venta independiente.', null, { type: 'warning' });
+                    showMessageModal(DIRECT_REVIEW_MESSAGE, null, { type: 'warning' });
                     return { success: false, code: 'CHECKOUT_BLOCKED_REQUIRES_REVIEW', financialStatus: intent.status, commerciallyParked: true };
                 }
             }
@@ -2236,7 +2238,7 @@ export function usePosCheckout({
                 try {
                     await refreshPersistedActorCheckoutOwnership({ tenant: snapshot.presentationHandle.tenant });
                 } catch { /* Keep the actor restart fence if storage is unavailable. */ }
-                showMessageModal('El intento FIN01 sigue protegido. No repitas el cobro. Puedes iniciar otra venta independiente.', null, { type: 'warning' });
+                showMessageModal(DIRECT_REVIEW_MESSAGE, null, { type: 'warning' });
                 return true;
             } catch (error) {
                 console.warn('[Checkout recovery] No se pudo apartar la revisión FIN01:', error?.code || error?.message);

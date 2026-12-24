@@ -767,3 +767,56 @@ it('R1 the next cashier cannot select another actor’s parked direct review',as
     expect(dbState.sales.get(row.id)).toEqual(row);
   }finally{capture.mockRestore();actor.mockRestore();}
 });
+
+it.each([
+  ['lost-marker', 1, false, false, false, 'sal_review'],
+  ['still-parked', 1, true, false, false, 'sal_placeholder'],
+  ['cart-with-items', 1, false, true, false, 'sal_placeholder'],
+  ['multiple-orders', 1, false, false, true, 'sal_placeholder'],
+  ['legacy', null, false, false, false, 'sal_placeholder']
+])('R1 recarga con carrito seleccionado y revisión durable: %s', async (_case, version, parked, filled, multiple, expectedId) => {
+  const { useAppStore } = await import('../../../store/useAppStore');
+  const { countCommercialOrders, isEmptyUncommittedCommercialCart } = await import('../../../services/financial/checkoutAttemptRecovery');
+  const appState = vi.spyOn(useAppStore, 'getState').mockReturnValue({ enableMultipleOrders: multiple });
+  const database = new Dexie('lanzo-r1-selection-' + crypto.randomUUID());
+  database.version(1).stores({ sales: 'id,status', financial_intents: 'id,idempotencyKey,operationType', transaction_log: '++id', menu: 'id', product_batches: 'id' });
+  await database.open();
+  dbState.realDatabase = database;
+  const row = {
+    ...makeOrder('sal_review'), status: 'open', isSaved: false, checkoutDraft: true,
+    isLockedForCheckout: true, checkoutRecoveryVersion: 1, checkoutContinuityVersion: version,
+    checkoutAttemptId: 'attempt-r1', checkoutParkedAttemptId: parked ? 'attempt-r1' : null,
+    checkoutFinancialIntentId: 'intent-r1', checkoutFinancialIdempotencyKey: 'key-r1',
+    checkoutActorKey: 'staff:qa', checkoutDirectReviewHashV1: parked ? 'sha256:' + 'a'.repeat(64) : null
+  };
+  const intent = {
+    id: 'intent-r1', idempotencyKey: 'key-r1', operationType: 'sale.cashier_inventory',
+    status: 'CONFLICT', lastReceiptStatus: 'CONFLICT', dispatchAttemptCount: 1,
+    requestPayload: { sale: { local_sale_id: row.id }, items: [], payments: [] }
+  };
+  const selected = {
+    ...makeOrder('sal_placeholder'), isSaved: false,
+    items: filled ? [{ id: 'product-2', quantity: 1, price: 10 }] : [],
+    total: filled ? 10 : 0
+  };
+  try {
+    await database.table('sales').put(row);
+    await database.table('financial_intents').put(intent);
+    useActiveOrders.setState({ activeOrders: new Map([[selected.id, selected]]), currentOrderId: selected.id });
+    await useActiveOrders.getState().loadOrdersFromDB();
+    const state = useActiveOrders.getState();
+    expect(countCommercialOrders(state.activeOrders)).toBe((parked ? 0 : 1) + (filled ? 1 : 0));
+    expect(state.activeOrders.get(row.id)).toMatchObject({ isLockedForCheckout: true, checkoutAttemptId: row.checkoutAttemptId });
+    expect(isEmptyUncommittedCommercialCart(state.activeOrders.get(selected.id))).toBe(!filled);
+    expect(state.currentOrderId).toBe(expectedId);
+    expect(state.isCurrentOrderLocked).toBe(expectedId === row.id);
+    expect(await database.table('sales').get(row.id)).toEqual(row);
+    expect(await database.table('financial_intents').get(intent.id)).toEqual(intent);
+    if (expectedId === row.id) expect(state.createOrder()).toBeNull();
+  } finally {
+    appState.mockRestore();
+    dbState.realDatabase = null;
+    database.close();
+    await database.delete();
+  }
+});

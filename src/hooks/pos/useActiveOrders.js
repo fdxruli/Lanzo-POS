@@ -38,7 +38,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, isForeignDirectCheckoutReview, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
+import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, isForeignDirectCheckoutReview, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -1774,7 +1774,14 @@ export const useActiveOrders = create(
         // 5️⃣ Activar orden: preferir la que estaba activa, o la primera disponible
         const selected = ordersMap.get(get().currentOrderId);
         const commercial = Array.from(ordersMap.values()).find(order => !isCommerciallyParkedCheckout(order));
-        const nextCurrentOrderId = selected && !isCommerciallyParkedCheckout(selected)
+        // A restored empty placeholder must not hide a direct review that
+        // again consumes the single commercial slot after losing its marker.
+        // Keep genuine carts, multiple-order mode and other flows unchanged.
+        const needsReview = commercial?.checkoutContinuityVersion === 1
+          && commercial.isLockedForCheckout && commercial.checkoutFinancialIntentId
+          && isDirectCheckoutDraft(commercial) && isEmptyUncommittedCommercialCart(selected)
+          && useAppStore.getState().enableMultipleOrders !== true;
+        const nextCurrentOrderId = selected && !isCommerciallyParkedCheckout(selected) && !needsReview
           ? selected.id
           : commercial?.id || null;
 
