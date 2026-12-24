@@ -1,4 +1,5 @@
-import { db, STORES } from '../database';
+// Use the same tenant-aware Dexie instance without loading the financial services in db/index.
+import { db, STORES } from '../db/dexie';
 import { categoriesRepository } from '../db/general';
 import {
   checkHasExpiredProductsForPosMenu,
