@@ -2180,6 +2180,76 @@ try {
   evidence.bootstrap = bootstrapEvidence;
 
   causalScenario: {
+    if (process.env.ZOMBIE_R21 === 'true') {
+      assert.ok(cloudAuthorityOnly && candidateFenceInstalled && !dynamicChunkFailureOnly);
+      const lost = process.env.ZOMBIE_LOST_REPLY === 'true';
+      const oid = orderIdFor('6');
+      const id = 'ecom-' + oid;
+      const rpc = 'ecommerce_reconcile_pos_financial_sale_v1';
+      const local = () => page.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+      const effects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+        'sales',(select count(*) from pos_sales where id='${id}'),
+        'folio',(select folio from pos_sales where id='${id}'),
+        'payments',(select count(*) from pos_sale_payments where sale_id='${id}' and method='cash' and amount=10),
+        'cash',(select count(*) from pos_cash_movements where sale_id='${id}' and amount=10),
+        'inventory',(select count(*) from pos_inventory_movements where sale_id='${id}'),
+        'stock',(select stock from pos_products where id='loy-r3-product-finalize'),
+        'operation',(select id from pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'))`]));
+      // A released synthetic draft is outside fresh generational admission.
+      psql(['-c', `update ecommerce_orders set pos_draft_status='released' where id=${uuid(oid)}`]);
+      await page.evaluate(() => globalThis.loyR3POS.openCajaForProbe());
+      await page.reload();
+      const checkout = await clickPrepare(page, '126');
+      const stock = effects().stock;
+      // Let the original hold expire naturally after FIN01, without releasing it.
+      psql(['-c', `update ecommerce_orders set fulfillment_hold_expires_at=now()+interval '10 seconds' where id=${uuid(oid)}`]);
+      await checkout.click();
+      await page.locator('#payment-modal').waitFor();
+      await control({ action: 'armTransportFailure', name: 'ecommerce_complete_pos_conversion', phase: 'before' });
+      await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+      await page.locator('#payment-modal').waitFor({ state: 'detached' });
+      await waitFor(async () => (await local()).status === 'confirmation_pending', 'legacy confirmation pending');
+      const pending = await local();
+      assert.ok(pending.locked && pending.actorOwnershipPresent && pending.receipt && pending.commercialCount === 1);
+      const before = effects();
+      assert.ok(before.operation && before.folio);
+      assert.deepEqual(before, { sales: 1, payments: 1, cash: 1, inventory: 1, stock: stock - 1,
+        operation: before.operation, folio: before.folio });
+      await waitFor(() => psql(['-c', `select fulfillment_hold_expires_at<=now() and pos_conversion_status='reserved'
+        from ecommerce_orders where id=${uuid(oid)}`]) === 't', 'expired reserved hold', 20000);
+      await page.goto(origin + '/pedidos-online');
+      await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
+      assert.equal((await local()).commercialCount, 1);
+      await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor('126')}`) }).click();
+      await page.getByRole('button', { name: 'Conciliar venta existente' }).click();
+      if (lost) await control({ action: 'armTransportFailure', name: rpc, phase: 'after' });
+      await page.getByRole('button', { name: 'Conciliar sin volver a cobrar' }).click();
+      await waitFor(() => callsFor(rpc).at(-1)?.response?.success, 'positive reconciliation');
+      assert.equal(Boolean(callsFor(rpc).at(-1).transportResponseLost), lost);
+      await page.getByRole('button', { name: 'Conciliar venta existente' }).waitFor({ state: 'detached' });
+      if (!lost) await waitFor(async () => !(await local()).active, 'inbox removed the local review');
+      const after = await local();
+      assert.equal(psql(['-c', `select pos_conversion_status,stock_reservation_status from ecommerce_orders where id=${uuid(oid)}`]), 'completed|consumed');
+      assert.deepEqual(effects(), before);
+      await page.goto(origin + '/');
+      await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
+      await waitFor(async () => !(await local()).active, 'reconciled presentation removed on reload');
+      const reload = await local();
+      for (const state of lost ? [reload] : [after, reload]) {
+        assert.equal(state.active, false);
+        assert.equal(state.actorOwnershipPresent, false);
+        assert.equal(state.commercialCount, 0);
+        assert.equal(state.durable, 'completed');
+        assert.equal(state.receipt, pending.receipt);
+      }
+      const replay = callFixtureRpcDirectly(rpc, { ...labAdminAuth, p_order_id: oid });
+      assert.ok(replay.success && replay.idempotent && replay.saleFolio === before.folio && replay.financialOperationId === before.operation);
+      assert.equal(rpcCalls.filter(call => call.name.startsWith('pos_execute_financial_operation') && call.ecommerceOrderId === oid).length, 1);
+      assert.notEqual(await page.evaluate(() => globalThis.loyR3POS.seedOfflineExistingCartForProbe()), id);
+      assert.deepEqual(effects(), before);
+      evidence.steps.push({ name: 'R2.1 legacy positive reconciliation', status: 'PASS', lost, before, pending, after, reload });
+      break causalScenario;
+    }
     if (dynamicChunkFailureOnly) {
       await runDynamicChunkFailureProbe();
       break causalScenario;

@@ -1226,7 +1226,7 @@ export function createEcommercePosCheckoutGate({ checkout }) {
     }
 
     const finalization = await conversionService.finalizeEcommerceConversionLocally({ orderId, saleId });
-    if (order.ecommerceCloudAuthorityGeneration && finalization?.success !== true) {
+    if (finalization?.success !== true) {
       return { ...saleResult, confirmationPending: true, confirmationError: finalization };
     }
     if (getOrderById(orderId)) {

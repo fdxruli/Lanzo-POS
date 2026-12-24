@@ -475,6 +475,19 @@ const boot = async () => {
     getBootstrapEvidence: () => ({ ...bootstrapEvidence }),
     getLastInitiationResult: () => globalThis.__loyR3CheckoutInitiationResult || null,
     getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
+    async readLegacyReview(id) {
+      const row = await db.table(STORES.SALES).get(id);
+      const active = useActiveOrders.getState().activeOrders.get(id);
+      const intent = await db.table(STORES.FINANCIAL_INTENTS).where('idempotencyKey').equals('ecommerce:' + id.slice(5)).first();
+      return {
+        active: Boolean(active), locked: active?.isLockedForCheckout === true,
+        status: active?.ecommerceConversionStatus, durable: row?.ecommerceConversionStatus,
+        commercialCount: countCommercialOrders(useActiveOrders.getState().activeOrders),
+        actorOwnershipPresent: getActorCheckoutOwnerships().some(owner => owner.orderId === id),
+        receipt: intent?.status === 'COMPLETED' && intent.projectionStatus === 'APPLIED'
+          && await digest(JSON.stringify([intent.id, intent.requestHash, intent.responsePayload, row?.folio]))
+      };
+    },
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
     async openCajaForProbe() {
       const current = await cashRepository.getCurrentCashSession({ force: true });

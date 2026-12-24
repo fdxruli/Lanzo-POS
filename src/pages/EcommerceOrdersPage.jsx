@@ -33,6 +33,7 @@ import { releaseEcommerceOrderPosDraft } from '../services/ecommerce/ecommerceOr
 import {
   inspectEcommercePosOrderFinancialState,
   restoreLocalEcommerceConfirmation,
+  finalizeReconciledEcommerceSale,
   reconcileEcommercePosFinancialSaleRemote
 } from '../services/ecommerce/ecommercePosConversionService';
 import {
@@ -1851,12 +1852,23 @@ export default function EcommerceOrdersPage() {
         || current.selectedEcommerceOrderLicenseIdentity !== scope.licenseIdentity
         || current.selectedEcommerceOrderActorIdentity !== scope.actorIdentity) return;
       if (result?.success !== true) {
-        showMessageModal('No se pudo acreditar la conciliación positiva. El pedido y la venta conservan su estado; no se inició otro cobro.', null, { type: 'warning' });
+        showMessageModal('No se pudo verificar el resultado de la conciliación. Actualiza el pedido antes de reintentar. No vuelvas a cobrar.', null, { type: 'warning' });
         await openOrder?.(scope.orderId, { force: true, markSeen: false });
         return;
       }
+      const local = await finalizeReconciledEcommerceSale(result);
+      const latestScope = useAppStore.getState();
+      if (latestScope.selectedEcommerceOrder?.id !== scope.orderId
+        || latestScope.selectedEcommerceOrderLicenseIdentity !== scope.licenseIdentity
+        || latestScope.selectedEcommerceOrderActorIdentity !== scope.actorIdentity) return;
       await openOrder?.(scope.orderId, { force: true, markSeen: false });
       await refreshOrders?.({ background: true });
+      if (!local.success) {
+        const pending = local.code === 'ECOMMERCE_CLOUD_PROJECTION_PENDING'
+          ? 'Falta aplicar la venta en esta terminal.' : 'Falta verificar el cierre de la pestaña en esta terminal.';
+        showMessageModal(`Venta conciliada. Folio original ${result.saleFolio}. ${pending} No vuelvas a cobrar.`, null, { type: 'warning' });
+        return;
+      }
       showMessageModal(`Venta existente conciliada con el pedido. Folio original ${result.saleFolio}. No se repitieron efectos financieros ni de inventario.`, null, { type: 'success' });
     } finally {
       setPosAction((current) => current?.orderId === scope.orderId ? null : current);

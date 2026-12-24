@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   actorState: null,
   getReceipt: vi.fn(),
   intentKeyLookup: vi.fn(),
+  project: vi.fn(),
+  operations: vi.fn(() => []),
   refreshOwnership: vi.fn()
 }));
 
@@ -86,6 +88,8 @@ vi.mock('../../auth/actorRuntimeController', () => ({
 }));
 
 vi.mock('../../auth/actorOperationalHandoff', () => ({
+  getActorCheckoutOwnerships: () => [],
+  getPendingActorOperations: () => mocks.operations(),
   refreshPersistedActorCheckoutOwnership: (...args) => mocks.refreshOwnership(...args)
 }));
 
@@ -104,6 +108,7 @@ vi.mock('../ecommercePosDraftServiceBase', () => ({
 }));
 
 vi.mock('../../financial/financialIntentLedger', () => ({
+  runFinancialProjectionUnderLease: args => mocks.project(args),
   bindPreparedCloudEcommerceFinancialIntent: (...args) => mocks.bindPreparedCloudIntent(...args),
   getFinancialIntent: (...args) => mocks.getFinancialIntent(...args),
   inspectCheckoutFinancialReceipt: (...args) => mocks.inspectReceipt(...args),
@@ -132,6 +137,8 @@ import {
   getEcommercePosConversionRemoteState,
   persistEcommerceCheckoutMetadata,
   protectEcommercePosFinancialReview,
+  finalizeReconciledEcommerceSale,
+  finalizeEcommerceConversionLocally,
   recoverEcommercePosConversion,
   restoreLocalEcommerceConfirmation
 } from '../ecommercePosConversionService';
@@ -1421,5 +1428,92 @@ describe('restoreLocalEcommerceConfirmation', () => {
       .toEqual({ success: true, completed: true });
     expect(mocks.state.activeOrders.size).toBe(0);
     expect(mocks.rpc.mock.calls.map(([name]) => name)).not.toContain('ecommerce_complete_pos_conversion');
+  });
+});
+
+it('does not report a rejected legacy removal as completed', async () => {
+  mocks.removeEcommerceDraftLocal.mockReturnValueOnce({ success: false });
+  const orderId = 'ecom-order-1';
+  const result = await finalizeEcommerceConversionLocally({ orderId, saleId: orderId });
+  expect(mocks.state.activeOrders.has(orderId)).toBe(true);
+  expect(result.success).toBe(false);
+});
+
+describe('positive legacy reconciliation', () => {
+  const remote = { success: true, orderId: 'order-1', conversionStatus: 'completed',
+    convertedSaleId: 'ecom-order-1', saleFolio: 'V-test' };
+  const key = getEcommerceConversionKey(remote.orderId);
+  beforeEach(() => {
+    const order = createOrder({ ecommerceCanonicalCheckoutAttemptId: 'checkout-attempt-1' });
+    configureState(order);
+    const metadata = { ecommerceOrderId: remote.orderId, ecommerceConversionKey: key };
+    mocks.getSale.mockResolvedValue({ ...order, status: 'closed', sourceMode: 'cloud_committed',
+      metadata, folio: remote.saleFolio, checkoutActorKey: 'admin:device', deviceId: 'device-a' });
+    mocks.financialIntent = {
+      id: 'intent', idempotencyKey: key, requestHash: 'hash', operationType: 'sale.cashier_inventory',
+      requestPayload: { sale: { local_sale_id: order.id, metadata } },
+      originDeviceRef: 'device-a', originActorKey: 'admin:device',
+      originTenantOpaqueId: 'tenant-a', originTenantDatabaseName: 'lanzo-tenant-a',
+      status: 'COMPLETED', lastReceiptStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      responsePayload: { success: true, idempotency_key: key,
+        sale: { id: order.id, status: 'closed', metadata, folio: remote.saleFolio } }
+    };
+    mocks.financialIntents = [mocks.financialIntent];
+  });
+
+  it.each([
+    { originDeviceRef: 'other' }, { originTenantOpaqueId: 'other' }, { originActorKey: 'other' },
+    { status: 'PENDING_RECEIPT' }, { responsePayload: null }, { recoveryLeaseId: 'busy' }
+  ])('preserves protected state for %j', async patch => {
+    Object.assign(mocks.financialIntent, patch);
+    expect((await finalizeReconciledEcommerceSale(remote)).success).toBe(false);
+    expect(mocks.removeEcommerceDraftLocal).not.toHaveBeenCalled();
+    expect(mocks.updateSale).not.toHaveBeenCalled();
+    expect(mocks.project).not.toHaveBeenCalled();
+  });
+
+  it('rejects a different attempt, an active writer and conflicting intent evidence', async () => {
+    expect((await finalizeReconciledEcommerceSale({ ...remote, conversionAttemptId: 'other' })).success).toBe(false);
+    mocks.operations.mockReturnValueOnce([{ label: 'sales.processSale', tenantOpaqueId: 'tenant-a' }]);
+    expect((await finalizeReconciledEcommerceSale(remote)).success).toBe(false);
+    mocks.financialIntents.push({ ...mocks.financialIntent, id: 'second' });
+    expect((await finalizeReconciledEcommerceSale(remote)).success).toBe(false);
+    expect(mocks.removeEcommerceDraftLocal).not.toHaveBeenCalled();
+  });
+
+  it('keeps a completed local tab when remote conversion or removal is unverified', async () => {
+    const orderId = remote.convertedSaleId;
+    mocks.state.activeOrders.get(orderId).ecommerceConversionStatus = 'completed';
+    expect((await recoverEcommercePosConversion({ orderId })).success).toBe(false);
+    expect(mocks.removeEcommerceDraftLocal).not.toHaveBeenCalled();
+    mocks.rpc.mockResolvedValueOnce({ data: { ...remoteState(), ...remote }, error: null });
+    mocks.removeEcommerceDraftLocal.mockReturnValueOnce({ success: false });
+    expect((await recoverEcommercePosConversion({ orderId })).success).toBe(false);
+    expect(mocks.removeEcommerceDraftLocal).toHaveBeenCalledOnce();
+    expect(mocks.state.activeOrders.has(orderId)).toBe(true);
+  });
+
+  it('does not remove a replaced checkout during the durable read', async () => {
+    mocks.getSale.mockImplementationOnce(async () => {
+      const original = mocks.state.activeOrders.get(remote.convertedSaleId);
+      mocks.state.activeOrders.set(original.id, { ...original, ecommerceConversionAttemptId: 'new-attempt' });
+      return { ...original, checkoutActorKey: 'admin:device', deviceId: 'device-a',
+        status: 'closed', sourceMode: 'cloud_committed', metadata: { ecommerceConversionKey: key }, folio: remote.saleFolio };
+    });
+    expect((await finalizeReconciledEcommerceSale(remote)).success).toBe(false);
+    expect(mocks.updateSale).not.toHaveBeenCalled();
+    expect(mocks.removeEcommerceDraftLocal).not.toHaveBeenCalled();
+  });
+
+  it('only projects the existing receipt and checks actual removal and ownership', async () => {
+    mocks.financialIntent.projectionStatus = 'PENDING';
+    expect(await finalizeReconciledEcommerceSale(remote)).toMatchObject({ success: false, code: 'ECOMMERCE_CLOUD_PROJECTION_PENDING' });
+    mocks.project.mockImplementationOnce(async () => { mocks.financialIntent.projectionStatus = 'APPLIED'; });
+    mocks.removeEcommerceDraftLocal.mockReturnValueOnce({ success: true });
+    expect((await finalizeReconciledEcommerceSale(remote)).success).toBe(false);
+    expect(await finalizeReconciledEcommerceSale(remote)).toMatchObject({ success: true, removed: true });
+    expect(mocks.refreshOwnership).toHaveBeenCalledOnce();
+    expect(mocks.recoverFinancialIntent).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 });
