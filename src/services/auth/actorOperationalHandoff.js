@@ -306,7 +306,7 @@ export const runTrackedActorOperationWithHandle = async (
 
   try {
     assertCurrent();
-    const result = await operation(Object.freeze({ assertCurrent, guardedWrite, handle }));
+    const result = await operation(Object.freeze({ id, assertCurrent, guardedWrite, handle }));
     assertCurrent();
     return result;
   } finally {

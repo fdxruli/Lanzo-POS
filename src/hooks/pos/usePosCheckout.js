@@ -11,7 +11,7 @@ import { db, STORES } from '../../services/db/dexie';
 import { SALE_STATUS } from '../../services/sales/financialStats';
 import { normalizeCartItems } from '../../utils/cartLineIdentity';
 import { resolveImmutableOrderCreatedAt } from '../../services/sales/stableSaleTimestamp';
-import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutIntentsForOrder, hasBoundDispatchedDirectReview, isCheckoutSaleIntent, isDirectCheckoutDraft, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutLeaseAllowsParking, checkoutIntentsForOrder, hasBoundDispatchedDirectReview, isCheckoutSaleIntent, isDirectCheckoutDraft, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { salesCloudShadowService } from '../../services/salesCloud/salesCloudShadowService';
 import { useActiveOrders } from './useActiveOrders';
@@ -74,7 +74,12 @@ const samePresentationOwner = (a, b) => Boolean(a && b && [
 
 const DIRECT_REVIEW_MESSAGE = 'El intento FIN01 sigue protegido. No repitas el cobro. Puedes iniciar otra venta independiente.';
 
-const parkDurablePendingCloudCheckout = async (snapshot, result, mode) => {
+const hasCheckoutWriter = (actorHandle, verificationId) => getPendingActorOperations().some(operation =>
+    operation.id !== verificationId && operation.actorKey === actorHandle.actorKey
+    && operation.tenantOpaqueId === actorHandle.tenant?.opaqueId
+    && ['sales.processSale', 'activeOrders.lockOrderForCheckout', 'checkout.verify', 'financialIntent.recover'].includes(operation.label));
+
+const parkDurablePendingCloudCheckout = async (snapshot, result, mode, verificationId) => {
     const historical = mode === 'historical';
     const prospective = mode === 'prospective';
     const currentFailure = mode === 'current';
@@ -107,7 +112,7 @@ const parkDurablePendingCloudCheckout = async (snapshot, result, mode) => {
         if (historical ? intent.status !== 'BLOCKED' || intent.lastReceiptStatus !== 'BLOCKED'
             : order.checkoutContinuityVersion !== 1
               || (currentFailure && intent.originActorSessionId !== actorHandle.sessionId)
-              || (prospective && (intent.recoveryLeaseId || intent.recoveryLeaseUntil))) return null;
+              || (prospective && !checkoutLeaseAllowsParking(intent))) return null;
         return { order, intent };
     };
     const evidence = await db.transaction('r', sales, intents, readBound);
@@ -143,8 +148,10 @@ const parkDurablePendingCloudCheckout = async (snapshot, result, mode) => {
             || canonicalJsonV1(current.intent.canonicalRequest) !== canonicalJsonV1(canonicalRequest)
             || canonicalJsonV1(current.intent.requestPayload) !== canonicalJsonV1(intent.requestPayload)) return null;
         assertFinancialIntentRecoveryAuthority(current.intent, actorHandle);
+        if (prospective && hasCheckoutWriter(actorHandle, verificationId)) return null;
         const marker = { checkoutParkedAttemptId: checkoutAttemptId, ...(!historical ? { checkoutDirectReviewHashV1: requestHash } : {}) };
         if (await sales.update(orderId, marker) !== 1) return null;
+        if (prospective && hasCheckoutWriter(actorHandle, verificationId)) throw new Error('CHECKOUT_PROCESSING');
         actorHandle.assertCurrent('pos');
         return { ...current.order, ...marker };
     });
@@ -1313,15 +1320,11 @@ export function usePosCheckout({
 
     const verifyLockedCheckout = useCallback(async (orderId, durableOrder) => {
         const actorHandle = actorRuntimeController.capture('pos');
-        const pending = getPendingActorOperations().some(operation =>
-            operation.actorKey === actorHandle.actorKey
-            && operation.tenantOpaqueId === actorHandle.tenant?.opaqueId
-            && ['sales.processSale', 'activeOrders.lockOrderForCheckout', 'checkout.verify', 'financialIntent.recover'].includes(operation.label));
-        if (pending || processInFlightRef.current) {
+        if (hasCheckoutWriter(actorHandle) || processInFlightRef.current) {
             showMessageModal('El cobro sigue en curso. Espera su resultado antes de modificar el pedido.', null, { type: 'warning' });
             return { success: false, code: 'CHECKOUT_PROCESSING' };
         }
-        return runTrackedActorOperationWithHandle(actorHandle, 'checkout.verify', async () => {
+        return runTrackedActorOperationWithHandle(actorHandle, 'checkout.verify', async ({ id }) => {
         const refreshOwnership = () => refreshPersistedActorCheckoutOwnership({ tenant: actorHandle.tenant });
         const complete = async (sale) => {
             actorHandle.assertCurrent('pos');
@@ -1415,7 +1418,7 @@ export function usePosCheckout({
                 : intent.status === 'BLOCKED' && intent.lastReceiptStatus === 'BLOCKED')) {
                 const parked = await parkDurablePendingCloudCheckout({
                     orderId, checkoutAttemptId: durableOrder?.checkoutAttemptId, origin: durableOrder?.origin
-                }, null, prospective ? 'prospective' : 'historical');
+                }, null, prospective ? 'prospective' : 'historical', id);
                 if (parked) {
                     actorHandle.assertCurrent('pos');
                     const snapshot = checkoutSnapshotRef.current;

@@ -107,7 +107,7 @@ vi.mock('../../supabase', () => ({
 }));
 
 import { createActorRuntimeController } from '../../auth/actorRuntimeController';
-import { checkoutIntentsForOrder, isParkedCloudEcommerceReview, isQuiescentDirectCheckoutReview, countCommercialOrders } from '../checkoutAttemptRecovery';
+import { classifyCheckoutLease, checkoutIntentsForOrder, isParkedCloudEcommerceReview, isQuiescentDirectCheckoutReview, countCommercialOrders } from '../checkoutAttemptRecovery';
 import { parkCloudEcommerceReview } from '../cloudEcommerceReviewParking';
 import { recoverFinancialIntent } from '../financialIntentRecovery';
 import { getPendingActorOperations, assertActorSessionCanClose } from '../../auth/actorOperationalHandoff';
@@ -1194,7 +1194,7 @@ it('R1.1 expired residual claims are quiescent only for a strictly bound review'
   const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('r11-quiescent');
   await runtime.database.table('financial_intents').update(intent.id, {
     status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, firstDispatchAt: '2026-01-01T00:00:00Z', lastDispatchAt: '2026-01-01T00:00:00Z',
-    recoveryLeaseId: 'abandoned', recoveryLeaseUntil: '2026-01-01T00:00:00Z'
+    recoveryLeaseId: 'abandoned', recoveryLeaseUntil: '2026-01-01T00:00:00.000Z'
   });
   await runtime.database.table('sales').update(orderId, {
     checkoutActorGeneration: runtime.handle.generation, checkoutContinuityVersion: 1,
@@ -1206,7 +1206,9 @@ it('R1.1 expired residual claims are quiescent only for a strictly bound review'
   for (const [recoveryLeaseId, recoveryLeaseUntil] of [[null, null], [undefined, undefined], [null, undefined], [undefined, null]]) {
     expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseId, recoveryLeaseUntil }, runtime.handle.tenant)).toBe(true);
   }
-  for (const [recoveryLeaseId, recoveryLeaseUntil] of [[false, false], [0, 0], ['', ''], [null, false], [0, null], [false, null], [null, 0], [null, ''], ['', null], ['lease', '   '], [{}, null]]) {
+  for (const [recoveryLeaseId, recoveryLeaseUntil] of [
+    ['lease', '0'], ['lease', '01/02/2000'], ['lease', '2001-02-29T00:00:00.000Z'],
+    ['lease', '2000-01-01T00:00:00Z'], [false, false], [0, 0], ['', ''], [null, false], [0, null], [false, null], [null, 0], [null, ''], ['', null], ['lease', '   '], [{}, null]]) {
     expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseId, recoveryLeaseUntil }, runtime.handle.tenant)).toBe(false);
   }
   expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseUntil: new Date(Date.now() + 60000).toISOString() }, runtime.handle.tenant)).toBe(false);
@@ -1216,4 +1218,19 @@ it('R1.1 expired residual claims are quiescent only for a strictly bound review'
   expect(isQuiescentDirectCheckoutReview(order, { ...row, requestHash: 'different' }, runtime.handle.tenant)).toBe(false);
   expect(countCommercialOrders(new Map([[orderId, order], ['new-sale', { id: 'new-sale', items: [{ id: 'x' }] }]]))).toBe(1);
   expect(row).toMatchObject({ status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, idempotencyKey: intent.idempotencyKey });
+});
+
+it('R1.4 requires a canonical expiry and a valid clock', () => {
+  const lease = { recoveryLeaseId: 'claim', recoveryLeaseUntil: new Date(1000).toISOString() };
+  expect(classifyCheckoutLease({})).toBe('ABSENT');
+  expect(classifyCheckoutLease(lease, 999)).toBe('ACTIVE');
+  expect(classifyCheckoutLease(lease, 1000)).toBe('EXPIRED');
+  expect(classifyCheckoutLease(lease, 1001)).toBe('EXPIRED');
+  for (const now of [NaN, Infinity, null, '1001', 1e20]) {
+    expect(classifyCheckoutLease(lease, now)).toBe('INVALID');
+  }
+  for (const value of [undefined, null, ' ', '', false, 0, {}]) {
+    expect(classifyCheckoutLease({ ...lease, recoveryLeaseId: value })).toBe('INVALID');
+    expect(classifyCheckoutLease({ ...lease, recoveryLeaseUntil: value })).toBe('INVALID');
+  }
 });

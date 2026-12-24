@@ -54,6 +54,18 @@ export const hasBoundDispatchedDirectReview = (order, intent) => Boolean(
 );
 
 // A valid expired lease is no longer an owner; it says nothing about payment.
+export const classifyCheckoutLease = ({ recoveryLeaseId: id, recoveryLeaseUntil: until }, now = Date.now()) => {
+  if (!Number.isFinite(now) || Math.abs(now) > 8.64e15) return 'INVALID';
+  // eslint-disable-next-line eqeqeq
+  if (id == null && until == null) return 'ABSENT';
+  if (!present(id) || typeof until !== 'string') return 'INVALID';
+  const expiry = new Date(until);
+  if (!Number.isFinite(expiry.getTime()) || expiry.toISOString() !== until) return 'INVALID';
+  return expiry.getTime() <= now ? 'EXPIRED' : 'ACTIVE';
+};
+
+export const checkoutLeaseAllowsParking = intent => ['ABSENT', 'EXPIRED'].includes(classifyCheckoutLease(intent));
+
 // Live work is separately fenced by the actor operational activity registry.
 // Only a new, hash-bound, quiescent review can vacate actor ownership.
 export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolean(
@@ -63,11 +75,7 @@ export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolea
   && order.checkoutTenantDatabaseName === tenant?.databaseName
   && intent?.requestHash === order.checkoutDirectReviewHashV1
   && hasBoundDispatchedDirectReview(order, intent)
-  // Null and undefined are the two persisted absence representations.
-  // eslint-disable-next-line eqeqeq
-  && ((intent.recoveryLeaseId == null && intent.recoveryLeaseUntil == null)
-    || (present(intent.recoveryLeaseId) && typeof intent.recoveryLeaseUntil === 'string'
-      && Date.parse(intent.recoveryLeaseUntil) <= Date.now()))
+  && checkoutLeaseAllowsParking(intent)
 );
 
 // Cloud preparation has independent remote, conversion and local checkout
