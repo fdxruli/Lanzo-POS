@@ -355,13 +355,13 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         console.log('PASS interruption');
         return;
       }
-      await check();
       const receipt = arm('receipt'),
         projection = arm('projection');
       verifying = true;
       await button('Verificar estado del cobro').click();
       const guard = async (gate, label) => {
         await wait(() => gate.held, label);
+        if (label === 'U2-receipt') await check();
         const r = await state(rejectedId);
         assert.ok(r.pending.includes('checkout.verify') && r.pending.includes('financialIntent.recover'));
         assert.ok(r.intent.recoveryLeaseId && Date.parse(r.intent.recoveryLeaseUntil) > Date.now());
