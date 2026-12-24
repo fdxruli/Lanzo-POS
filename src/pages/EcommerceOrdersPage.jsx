@@ -1863,6 +1863,10 @@ export default function EcommerceOrdersPage() {
         || latestScope.selectedEcommerceOrderActorIdentity !== scope.actorIdentity) return;
       await openOrder?.(scope.orderId, { force: true, markSeen: false });
       await refreshOrders?.({ background: true });
+      if (local.code === 'ECOMMERCE_LOCAL_NOT_PRESENT') {
+        showMessageModal(`Venta conciliada. Folio original ${result.saleFolio}. Esta terminal no tiene registro local del intento.`, null, { type: 'info' });
+        return;
+      }
       if (!local.success) {
         const pending = local.code === 'ECOMMERCE_CLOUD_PROJECTION_PENDING'
           ? 'Falta aplicar la venta en esta terminal.' : 'Falta verificar el cierre de la pestaña en esta terminal.';

@@ -370,6 +370,10 @@ jobs:
           test "$(sha256sum "$migration" | cut -d ' ' -f 1)" = "$expected_migration_sha"
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" pos_ecom_free_cash_browser
           "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql"
+          # Clone before the Cloud browser seeds or mutates its own fixture.
+          for variant in inbox lost projection; do
+            docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" "pos_ecom_r21_$variant"
+          done
           # The preceding isolated PostgreSQL fixture already installed v2 in
           # pos_ecom_cloud_browser from this exact candidate; verify it below.
           v2_contract="$($PSQL_BIN -d "$PGDATABASE" -qAt -c "select
@@ -387,6 +391,44 @@ jobs:
           export LOY_CLOUD_FRONTEND_SHA="$CANDIDATE"
           node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           node --input-type=module -e 'import { readFileSync } from "node:fs"; const e=JSON.parse(readFileSync(process.env.LOY_R4_INTEGRATION_EVIDENCE+"/cloud-authority-browser.json","utf8")); if(e.status!=="PASS"||e.candidate!==process.env.CANDIDATE||e.backendContractSha!==process.env.LOY_CLOUD_BACKEND_CONTRACT_SHA) process.exit(1)'
+      - name: Accept legacy reconciliation, lost reply and deferred projection in separate databases
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_CLOUD_AUTHORITY_ONLY: 'true'
+          ZOMBIE_R21: 'true'
+        run: |
+          set -euo pipefail
+          for variant in inbox lost projection; do
+            export PGDATABASE="pos_ecom_r21_$variant"
+            export LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/r21/$variant"
+            export ZOMBIE_LOST_REPLY=false ZOMBIE_PROJECTION=false
+            case "$variant" in
+              lost) export ZOMBIE_LOST_REPLY=true ;;
+              projection) export ZOMBIE_PROJECTION=true ;;
+            esac
+            node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+            node --input-type=module - "$variant" <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const variant = process.argv[2];
+          const data = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-${variant}.json`));
+          assert.equal(data.candidate, process.env.CANDIDATE);
+          assert.equal(data.status, 'PASS');
+          assert.ok(data.steps.some(step => step.variant === variant && step.status === 'PASS'));
+          JS
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checkout-pos-ecom-r21-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/r21/*/r21-*.json
+            ${{ runner.temp }}/r21/*/*.png
+          if-no-files-found: error
       - name: Checkout the pre-PR-639 BASE for the retained bootstrap reproduction
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4

@@ -1225,7 +1225,7 @@ export function createEcommercePosCheckoutGate({ checkout }) {
       return { ...saleResult, confirmationPending: true, confirmationError: confirmation };
     }
 
-    const finalization = await conversionService.finalizeEcommerceConversionLocally({ orderId, saleId });
+    const finalization = await conversionService.finalizeEcommerceConversionLocally({ orderId, saleId, confirmation });
     if (finalization?.success !== true) {
       return { ...saleResult, confirmationPending: true, confirmationError: finalization };
     }

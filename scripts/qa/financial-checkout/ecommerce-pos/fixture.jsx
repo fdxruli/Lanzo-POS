@@ -479,13 +479,17 @@ const boot = async () => {
       const row = await db.table(STORES.SALES).get(id);
       const active = useActiveOrders.getState().activeOrders.get(id);
       const intent = await db.table(STORES.FINANCIAL_INTENTS).where('idempotencyKey').equals('ecommerce:' + id.slice(5)).first();
+      const log = row?.localReceiptId && await db.table(STORES.TRANSACTION_LOG).get(row.localReceiptId);
       return {
         active: Boolean(active), locked: active?.isLockedForCheckout === true,
         status: active?.ecommerceConversionStatus, durable: row?.ecommerceConversionStatus,
         commercialCount: countCommercialOrders(useActiveOrders.getState().activeOrders),
         actorOwnershipPresent: getActorCheckoutOwnerships().some(owner => owner.orderId === id),
-        receipt: intent?.status === 'COMPLETED' && intent.projectionStatus === 'APPLIED'
-          && await digest(JSON.stringify([intent.id, intent.requestHash, intent.responsePayload, row?.folio]))
+        projection: intent?.projectionStatus, saleStatus: row?.status, folio: row?.folio,
+        operationId: intent?.responsePayload?.cloudSyncEnvelope?.operation?.operation_id,
+        receipt: intent?.status === 'COMPLETED'
+          ? await digest(JSON.stringify([intent.id, intent.requestHash, intent.responsePayload]))
+          : log?.status === 'COMPLETED' && log.type === 'SALE' && log.saleId === id && await digest(JSON.stringify(log))
       };
     },
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),

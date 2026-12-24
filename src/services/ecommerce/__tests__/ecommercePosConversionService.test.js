@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   getReceipt: vi.fn(),
   intentKeyLookup: vi.fn(),
   project: vi.fn(),
+  owners: vi.fn(() => []),
   operations: vi.fn(() => []),
   refreshOwnership: vi.fn()
 }));
@@ -88,7 +89,7 @@ vi.mock('../../auth/actorRuntimeController', () => ({
 }));
 
 vi.mock('../../auth/actorOperationalHandoff', () => ({
-  getActorCheckoutOwnerships: () => [],
+  getActorCheckoutOwnerships: () => mocks.owners(),
   getPendingActorOperations: () => mocks.operations(),
   refreshPersistedActorCheckoutOwnership: (...args) => mocks.refreshOwnership(...args)
 }));
@@ -1172,6 +1173,14 @@ describe('durable ecommerce checkout ownership', () => {
     ...overrides
   });
 
+  it('does not overwrite a completed legacy sale with a queued pending metadata write', async () => {
+    const order = createOrder({ ecommerceConversionStatus: 'confirmation_pending' });
+    configureState(order);
+    mocks.getSale.mockResolvedValue({ ...order, status: 'closed', ecommerceConversionStatus: 'completed' });
+    expect(await persistEcommerceCheckoutMetadata(order.id, order.ecommerceConversionAttemptId)).toBe(false);
+    expect(mocks.updateSale).not.toHaveBeenCalled();
+  });
+
   it('persists only operational ecommerce state under the durable attempt and business identity', async () => {
     const order = createOrder({
       ecommerceCheckoutLifecycleVersion: 1,
@@ -1431,14 +1440,6 @@ describe('restoreLocalEcommerceConfirmation', () => {
   });
 });
 
-it('does not report a rejected legacy removal as completed', async () => {
-  mocks.removeEcommerceDraftLocal.mockReturnValueOnce({ success: false });
-  const orderId = 'ecom-order-1';
-  const result = await finalizeEcommerceConversionLocally({ orderId, saleId: orderId });
-  expect(mocks.state.activeOrders.has(orderId)).toBe(true);
-  expect(result.success).toBe(false);
-});
-
 describe('positive legacy reconciliation', () => {
   const remote = { success: true, orderId: 'order-1', conversionStatus: 'completed',
     convertedSaleId: 'ecom-order-1', saleFolio: 'V-test' };
@@ -1459,6 +1460,73 @@ describe('positive legacy reconciliation', () => {
         sale: { id: order.id, status: 'closed', metadata, folio: remote.saleFolio } }
     };
     mocks.financialIntents = [mocks.financialIntent];
+  });
+
+  it('does not report a rejected legacy removal as completed', async () => {
+    mocks.removeEcommerceDraftLocal.mockReturnValueOnce({ success: false });
+    const orderId = remote.convertedSaleId;
+    const result = await finalizeEcommerceConversionLocally({ orderId, saleId: orderId, confirmation: remote });
+    expect(mocks.removeEcommerceDraftLocal).toHaveBeenCalledOnce();
+    expect(mocks.state.activeOrders.has(orderId)).toBe(true);
+    expect(result.success).toBe(false);
+  });
+
+  it('distinguishes absent evidence from a durable review outside Zustand', async () => {
+    mocks.state.activeOrders.clear();
+    expect(await finalizeReconciledEcommerceSale(remote)).toMatchObject({
+      success: false, removed: false, code: 'ECOMMERCE_LOCAL_FINALIZATION_PENDING'
+    });
+    mocks.getSale.mockResolvedValue(undefined);
+    mocks.financialIntents = [];
+    mocks.financialIntent = null;
+    expect(await finalizeReconciledEcommerceSale(remote)).toMatchObject({
+      success: false, removed: false, code: 'ECOMMERCE_LOCAL_NOT_PRESENT'
+    });
+    mocks.owners.mockReturnValueOnce([{ orderId: remote.convertedSaleId }]);
+    expect((await finalizeReconciledEcommerceSale(remote)).code).toBe('ECOMMERCE_LOCAL_FINALIZATION_PENDING');
+    expect(mocks.updateSale).not.toHaveBeenCalled();
+    expect(mocks.removeEcommerceDraftLocal).not.toHaveBeenCalled();
+  });
+
+  it('preserves a checkout already replaced in Zustand before the call', async () => {
+    const previous = mocks.state.activeOrders.get(remote.convertedSaleId);
+    const replacement = { ...previous, checkoutAttemptId: 'new', ecommerceCanonicalCheckoutAttemptId: 'new' };
+    mocks.state.activeOrders.set(previous.id, replacement);
+    expect((await finalizeReconciledEcommerceSale(remote)).success).toBe(false);
+    expect(mocks.state.activeOrders.get(previous.id)).toBe(replacement);
+    expect(mocks.updateSale).not.toHaveBeenCalled();
+  });
+
+  it('accepts legacy receipts without an operation UUID and equivalent UTC timestamps', async () => {
+    const row = await mocks.getSale();
+    mocks.getSale.mockResolvedValue({ ...row, checkoutSaleTimestamp: '2026-07-11T20:00:00Z' });
+    mocks.financialIntent.requestPayload.sale.sold_at = '2026-07-11T20:00:00.000Z';
+    mocks.financialIntent.responsePayload.sale.sold_at = '2026-07-11T20:00:00+00:00';
+    expect(await finalizeReconciledEcommerceSale({ ...remote, financialOperationId: 'server-id' }))
+      .toMatchObject({ success: true, removed: true });
+  });
+
+  it('rejects a conflicting FIN01 operation in the original receipt', async () => {
+    mocks.financialIntent.responsePayload.cloudSyncEnvelope = { operation: { operation_id: 'another-operation' } };
+    expect((await finalizeReconciledEcommerceSale({ ...remote, financialOperationId: 'expected' })).success).toBe(false);
+    expect(mocks.updateSale).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { checkoutFinancialIntentId: 'other' },
+    { checkoutFinancialIdempotencyKey: 'other' },
+    { ecommerceCheckoutLockAttemptId: 'other' },
+    { checkoutSaleTimestamp: '2026-07-11T20:15:00Z' }
+  ])('rejects a checkout replaced before recovery even if both local copies agree %j', async patch => {
+    const row = await mocks.getSale();
+    const replacement = { ...patch, checkoutAttemptId: 'replacement', ecommerceCanonicalCheckoutAttemptId: 'replacement' };
+    mocks.state.activeOrders.set(row.id, { ...mocks.order, ...replacement });
+    mocks.getSale.mockResolvedValue({ ...row, ...replacement });
+    mocks.financialIntent.requestPayload.sale.sold_at = '2026-07-11T20:00:00Z';
+    mocks.financialIntent.responsePayload.sale.sold_at = '2026-07-11T20:00:00.000+00:00';
+    expect((await finalizeReconciledEcommerceSale(remote)).success).toBe(false);
+    expect(mocks.updateSale).not.toHaveBeenCalled();
+    expect(mocks.removeEcommerceDraftLocal).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -19,17 +19,28 @@ const causalReproOnly = process.env.LOY_R6_CAUSAL_ONLY === 'true';
 const acquisitionReproOnly = process.env.LOY_R7_CAUSAL_ONLY === 'true';
 const cloudAuthorityOnly = process.env.LOY_CLOUD_AUTHORITY_ONLY === 'true';
 const freeLocalCashOnly = process.env.ECOM_FREE_LOCAL_CASH_ONLY === 'true';
+const zombie = process.env.ZOMBIE_R21 === 'true';
+const lost = process.env.ZOMBIE_LOST_REPLY === 'true';
+const project = process.env.ZOMBIE_PROJECTION === 'true';
+const ordinary = process.env.ZOMBIE_ORDINARY;
+const variant = lost ? 'lost' : project ? 'projection' : ordinary || 'inbox';
+const zombieClone = zombie && database === 'pos_ecom_r21_' + variant;
+if (zombie || lost || project || ordinary) {
+  assert.ok(zombie && cloudAuthorityOnly && !freeLocalCashOnly);
+  assert.ok(['inbox', 'lost', 'projection', 'normal', 'retry'].includes(variant));
+  assert.ok([lost, project, ordinary].filter(Boolean).length <= 1);
+}
 const dynamicChunkFailureOnly = process.env.ECOM_DYNAMIC_CHUNK_FAILURE_ONLY === 'true';
 assert.ok([causalReproOnly, acquisitionReproOnly, cloudAuthorityOnly, freeLocalCashOnly].filter(Boolean).length <= 1, 'Only one integration mode may run at a time');
 if (dynamicChunkFailureOnly) assert.equal(cloudAuthorityOnly || freeLocalCashOnly, true,
   'Dynamic chunk failure probe requires either the Pro Cloud or Free Local disposable fixture');
-if (cloudAuthorityOnly) assert.ok(['pos_ecom_cloud_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_cloud_725qa'] : [])].includes(database));
+if (cloudAuthorityOnly) assert.ok(zombieClone || ['pos_ecom_cloud_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_cloud_725qa'] : [])].includes(database));
 if (freeLocalCashOnly) assert.ok(['pos_ecom_free_cash_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_free_725qa'] : [])].includes(database));
 assert.ok(psqlBin, 'PSQL_BIN must point to the disposable PostgreSQL wrapper');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only loopback PostgreSQL is permitted');
 assert.ok(
   (['pr338_integrated_fixture', 'loy_r6_causal_base', 'loy_r7_causal_base'].includes(database) && !cloudAuthorityOnly)
-    || (cloudAuthorityOnly && database === 'pos_ecom_cloud_browser')
+    || (cloudAuthorityOnly && (database === 'pos_ecom_cloud_browser' || zombieClone))
     || (freeLocalCashOnly && database === 'pos_ecom_free_cash_browser')
     || (dynamicChunkFailureOnly && cloudAuthorityOnly && database === 'ecom_chunk_cloud_725qa')
     || (dynamicChunkFailureOnly && freeLocalCashOnly && database === 'ecom_chunk_free_725qa'),
@@ -460,6 +471,15 @@ ${databaseMerge}`);
   });`);
     }
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
+      if (project) {
+        const projection = 'const result = await project({ intent, actorHandle: handle });';
+        assert.ok(source.includes(projection));
+        source = source.replace(projection, `
+          if (globalThis.__holdLegacyProjection && intent.operationType === 'sale.cashier_inventory') {
+            throw new Error('QA_INTERRUPT_BEFORE_LOCAL_PROJECTION');
+          }
+          ${projection}`);
+      }
       assert.match(source, /const persistPreparedFinancialIntent = async/);
       return `${source}\nexport { persistPreparedFinancialIntent as __qaPersistPreparedFinancialIntent };\n`;
     }
@@ -2180,9 +2200,43 @@ try {
   evidence.bootstrap = bootstrapEvidence;
 
   causalScenario: {
-    if (process.env.ZOMBIE_R21 === 'true') {
+    if (process.env.ZOMBIE_FREE === 'true') {
+      const retry = process.env.ZOMBIE_FREE_RETRY === 'true';
+      const completion = 'ecommerce_confirm_free_local_sale_v1';
+      assert.ok(freeLocalCashOnly);
+      const id = 'ecom-' + orderIdFor('4');
+      await page.evaluate(() => globalThis.loyR3POS.openCajaForProbe());
+      await page.reload();
+      const checkout = await clickPrepare(page, '124');
+      await checkout.click();
+      await page.locator('#payment-modal').waitFor();
+      const local = () => page.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+      await page.getByLabel('Ofrecer comprobante como imagen al terminar').uncheck();
+      if (retry) await control({ action: 'armTransportFailure', name: completion, phase: 'before' });
+      await confirmExactCash(page);
+      let pending;
+      if (retry) {
+        const button = page.getByRole('button', { name: 'Reintentar confirmación' });
+        await button.waitFor();
+        pending = await local();
+        assert.ok(pending.receipt && pending.active && pending.saleStatus === 'closed');
+        await page.keyboard.press('Escape');
+        await button.click();
+      }
+      await waitFor(() => callsFor(completion).at(-1)?.response?.success, 'free sale confirmed');
+      await waitFor(async () => !(await local()).active, 'Free Local tab removed');
+      const after = await local();
+      assert.ok(after.receipt && after.folio && !after.operationId);
+      if (retry) assert.equal(after.receipt, pending.receipt);
+      assert.ok(after.saleStatus === 'closed' && after.durable === 'completed' && !after.actorOwnershipPresent && !after.commercialCount);
+      await page.reload();
+      await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
+      assert.deepEqual(await local(), after);
+      evidence.steps.push({ name: 'Free Local original receipt and presentation', status: 'PASS', retry, pending, after });
+      break causalScenario;
+    }
+    if (zombie) {
       assert.ok(cloudAuthorityOnly && candidateFenceInstalled && !dynamicChunkFailureOnly);
-      const lost = process.env.ZOMBIE_LOST_REPLY === 'true';
       const oid = orderIdFor('6');
       const id = 'ecom-' + oid;
       const rpc = 'ecommerce_reconcile_pos_financial_sale_v1';
@@ -2202,33 +2256,50 @@ try {
       const checkout = await clickPrepare(page, '126');
       const stock = effects().stock;
       // Let the original hold expire naturally after FIN01, without releasing it.
-      psql(['-c', `update ecommerce_orders set fulfillment_hold_expires_at=now()+interval '10 seconds' where id=${uuid(oid)}`]);
+      if (!ordinary) psql(['-c', `update ecommerce_orders set fulfillment_hold_expires_at=now()+interval '10 seconds' where id=${uuid(oid)}`]);
       await checkout.click();
       await page.locator('#payment-modal').waitFor();
-      await control({ action: 'armTransportFailure', name: 'ecommerce_complete_pos_conversion', phase: 'before' });
+      if (project) await page.evaluate(() => { globalThis.__holdLegacyProjection = true; });
+      else if (ordinary !== 'normal') await control({ action: 'armTransportFailure', name: 'ecommerce_complete_pos_conversion', phase: 'before' });
       await page.getByRole('button', { name: 'Confirmar Pago' }).click();
-      await page.locator('#payment-modal').waitFor({ state: 'detached' });
-      await waitFor(async () => (await local()).status === 'confirmation_pending', 'legacy confirmation pending');
+      if (project) await waitFor(async () => (await local()).projection === 'FAILED', 'projection interrupted');
+      else if (ordinary === 'normal') await waitFor(async () => !(await local()).active, 'checkout removed');
+      else await waitFor(async () => (await local()).status === 'confirmation_pending', 'legacy confirmation pending');
       const pending = await local();
-      assert.ok(pending.locked && pending.actorOwnershipPresent && pending.receipt && pending.commercialCount === 1);
+      if (ordinary !== 'normal') assert.ok(pending.locked && pending.actorOwnershipPresent && pending.commercialCount === 1);
+      assert.ok(pending.receipt);
+      if (project) assert.equal(pending.saleStatus, 'open');
       const before = effects();
       assert.ok(before.operation && before.folio);
+      assert.equal(pending.operationId, before.operation);
       assert.deepEqual(before, { sales: 1, payments: 1, cash: 1, inventory: 1, stock: stock - 1,
         operation: before.operation, folio: before.folio });
-      await waitFor(() => psql(['-c', `select fulfillment_hold_expires_at<=now() and pos_conversion_status='reserved'
-        from ecommerce_orders where id=${uuid(oid)}`]) === 't', 'expired reserved hold', 20000);
-      await page.goto(origin + '/pedidos-online');
-      await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
-      assert.equal((await local()).commercialCount, 1);
-      await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor('126')}`) }).click();
-      await page.getByRole('button', { name: 'Conciliar venta existente' }).click();
-      if (lost) await control({ action: 'armTransportFailure', name: rpc, phase: 'after' });
-      await page.getByRole('button', { name: 'Conciliar sin volver a cobrar' }).click();
-      await waitFor(() => callsFor(rpc).at(-1)?.response?.success, 'positive reconciliation');
-      assert.equal(Boolean(callsFor(rpc).at(-1).transportResponseLost), lost);
-      await page.getByRole('button', { name: 'Conciliar venta existente' }).waitFor({ state: 'detached' });
-      if (!lost) await waitFor(async () => !(await local()).active, 'inbox removed the local review');
+      if (ordinary === 'retry') {
+        await page.getByRole('button', { name: 'Ahora no', exact: true }).waitFor();
+        await page.keyboard.press('Escape');
+        const receipt = page.getByRole('button', { name: 'Ahora no', exact: true });
+        if (await receipt.isVisible()) await receipt.click();
+        await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
+        await waitFor(async () => !(await local()).active, 'retry removed the presentation');
+      } else if (!ordinary) {
+        await waitFor(() => psql(['-c', `select fulfillment_hold_expires_at<=now() and pos_conversion_status='reserved'
+          from ecommerce_orders where id=${uuid(oid)}`]) === 't', 'expired reserved hold', 20000);
+        await page.goto(origin + '/pedidos-online');
+        await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
+        assert.equal((await local()).commercialCount, 1);
+        await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor('126')}`) }).click();
+        await page.getByRole('button', { name: 'Conciliar venta existente' }).click();
+        if (project) assert.equal((await local()).projection, 'FAILED', 'no background projection before reconciliation');
+        if (lost) await control({ action: 'armTransportFailure', name: rpc, phase: 'after' });
+        await page.getByRole('button', { name: 'Conciliar sin volver a cobrar' }).click();
+        await waitFor(() => callsFor(rpc).at(-1)?.response?.success, 'positive reconciliation');
+        assert.equal(Boolean(callsFor(rpc).at(-1).transportResponseLost), lost);
+        assert.equal(callsFor(rpc).at(-1).response.financialOperationId, pending.operationId);
+        await page.getByRole('button', { name: 'Conciliar venta existente' }).waitFor({ state: 'detached' });
+        if (!lost) await waitFor(async () => !(await local()).active, 'inbox removed the local review');
+      }
       const after = await local();
+      if (lost) assert.ok(after.active && after.locked && after.commercialCount === 1);
       assert.equal(psql(['-c', `select pos_conversion_status,stock_reservation_status from ecommerce_orders where id=${uuid(oid)}`]), 'completed|consumed');
       assert.deepEqual(effects(), before);
       await page.goto(origin + '/');
@@ -2240,14 +2311,20 @@ try {
         assert.equal(state.actorOwnershipPresent, false);
         assert.equal(state.commercialCount, 0);
         assert.equal(state.durable, 'completed');
+        assert.equal(state.projection, 'APPLIED');
+        assert.equal(state.saleStatus, 'closed');
+        assert.equal(state.folio, before.folio);
+        assert.equal(state.operationId, before.operation);
         assert.equal(state.receipt, pending.receipt);
       }
-      const replay = callFixtureRpcDirectly(rpc, { ...labAdminAuth, p_order_id: oid });
-      assert.ok(replay.success && replay.idempotent && replay.saleFolio === before.folio && replay.financialOperationId === before.operation);
+      if (!ordinary) {
+        const replay = callFixtureRpcDirectly(rpc, { ...labAdminAuth, p_order_id: oid });
+        assert.ok(replay.success && replay.idempotent && replay.saleFolio === before.folio && replay.financialOperationId === before.operation);
+      }
       assert.equal(rpcCalls.filter(call => call.name.startsWith('pos_execute_financial_operation') && call.ecommerceOrderId === oid).length, 1);
       assert.notEqual(await page.evaluate(() => globalThis.loyR3POS.seedOfflineExistingCartForProbe()), id);
       assert.deepEqual(effects(), before);
-      evidence.steps.push({ name: 'R2.1 legacy positive reconciliation', status: 'PASS', lost, before, pending, after, reload });
+      evidence.steps.push({ name: 'R2.1 legacy completion', status: 'PASS', variant, before, pending, after, reload });
       break causalScenario;
     }
     if (dynamicChunkFailureOnly) {
@@ -3952,7 +4029,7 @@ try {
 
   evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
   evidence.status = 'PASS';
-  const evidenceFilename = dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
+  const evidenceFilename = zombie ? `r21-${variant}.json` : dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
     : freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
@@ -3983,7 +4060,7 @@ try {
     await page.screenshot({ path: join(output, screenshotFilename), fullPage: true }).catch(() => {});
   }
   evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
-  const evidenceFilename = dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
+  const evidenceFilename = zombie ? `r21-${variant}.json` : dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
     : freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
