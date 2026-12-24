@@ -15,6 +15,7 @@ import {
 } from './financialIntentLedger';
 import { applyFinancialProjection } from './financialProjectionRegistry';
 import { FINANCIAL_RECEIPT_CLASSIFICATION, classifyFinancialReceipt } from './financialReceiptClassifier';
+import { runTrackedActorOperationWithHandle } from '../auth/actorOperationalHandoff';
 
 const dispatchWithCheckoutReviewGuard = async (dispatch) => {
   try {
@@ -58,7 +59,7 @@ const recoverProjectionOnly = async ({ intent, actorHandle, project = applyFinan
  * recovery only executes the existing PREPARED + zero-attempt edge; the
  * BLOCKED redispatch edge is available only to an explicit sale retry.
  */
-export const recoverFinancialIntent = async ({
+const recoverFinancialIntentInternal = async ({
   intentId,
   licenseKey,
   actorHandle,
@@ -201,11 +202,15 @@ export const recoverFinancialIntent = async ({
       try {
         await releaseFinancialIntentRecoveryClaim({ intentId, leaseId: claim.recoveryLeaseId, actorHandle });
       } catch {
-        // A stale actor leaves the bounded lease to expire; it must not write.
+        // A stale actor or replaced owner cannot clear the durable claim.
       }
     }
   }
 };
+
+export const recoverFinancialIntent = (options = {}) => runTrackedActorOperationWithHandle(
+  options.actorHandle, 'financialIntent.recover', () => recoverFinancialIntentInternal(options)
+);
 
 const explicitRetryFailure = ({ intent, result }) => {
   if (result?.outcome === 'checkout_dispatch_review_required') return 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED';

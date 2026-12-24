@@ -107,9 +107,10 @@ vi.mock('../../supabase', () => ({
 }));
 
 import { createActorRuntimeController } from '../../auth/actorRuntimeController';
-import { checkoutIntentsForOrder, isParkedCloudEcommerceReview, countCommercialOrders } from '../checkoutAttemptRecovery';
+import { checkoutIntentsForOrder, isParkedCloudEcommerceReview, isQuiescentDirectCheckoutReview, countCommercialOrders } from '../checkoutAttemptRecovery';
 import { parkCloudEcommerceReview } from '../cloudEcommerceReviewParking';
 import { recoverFinancialIntent } from '../financialIntentRecovery';
+import { getPendingActorOperations, assertActorSessionCanClose } from '../../auth/actorOperationalHandoff';
 import {
   bindPreparedCloudEcommerceFinancialIntent,
   FINANCIAL_INTENT_STATUS,
@@ -1111,4 +1112,100 @@ it('R1 a commercially parked review cannot redispatch even under a new explicit 
     expect(await getFinancialIntent(intent.id)).toMatchObject({status:'BLOCKED',dispatchAttemptCount:1,requestHash:blocked.requestHash});
     expect(await runtime.database.table('sales').get(orderId)).toMatchObject({isLockedForCheckout:true,checkoutParkedAttemptId:attemptId});
   }finally{await releaseFinancialIntentRecoveryClaim({intentId:intent.id,leaseId:claim.recoveryLeaseId,actorHandle:runtime.handle});}
+});
+
+it('R1.1 tracks a delayed receipt until recovery finishes and leaves the attempted sale protected', async () => {
+  const intent = await createIntent('r11-delayed');
+  await runtime.database.table('financial_intents').update(intent.id, { status: 'PENDING_RECEIPT', dispatchAttemptCount: 1 });
+  let arrive, finish;
+  const entered = new Promise(resolve => { arrive = resolve; });
+  runtime.receipt.mockImplementation(() => { arrive(); return new Promise(resolve => { finish = resolve; }); });
+  const recovery = recoverFinancialIntent({ intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle });
+  await entered;
+  try {
+    expect(getPendingActorOperations()).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'financialIntent.recover' })]));
+    expect(() => assertActorSessionCanClose({ tenant: runtime.handle.tenant, actorKey: runtime.handle.actorKey })).toThrow('ACTOR_HANDOFF_PENDING_OPERATIONS');
+  } finally {
+    finish({ status: 'NOT_FOUND' });
+    await recovery;
+  }
+  expect(getPendingActorOperations()).toHaveLength(0);
+  expect(await getFinancialIntent(intent.id)).toMatchObject({ status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, recoveryLeaseId: null });
+  expect(executeCalls()).toHaveLength(0);
+});
+
+it('R1.1 clears an expired lease only for its unchanged owner', async () => {
+  const intent = await createIntent('r11-expired-release');
+  const claim = await claimFinancialIntentRecovery({ intentId: intent.id, actorHandle: runtime.handle, currentTime: Date.now() - 5000, leaseMs: 1000 });
+  await releaseFinancialIntentRecoveryClaim({ intentId: intent.id, leaseId: claim.recoveryLeaseId, actorHandle: runtime.handle });
+  expect(await getFinancialIntent(intent.id)).toMatchObject({ recoveryLeaseId: null, recoveryLeaseUntil: null, status: 'PREPARED', dispatchAttemptCount: 0 });
+});
+
+it('R1.1 keeps projection repair active until projection settles', async () => {
+  const intent = await createIntent('r11-projection');
+  await runtime.database.table('financial_intents').update(intent.id, {
+    status: 'COMPLETED', projectionStatus: 'PENDING', responsePayload: { success: true, sale: { id: 'cloud-a' } }
+  });
+  let arrive, finish;
+  const entered = new Promise(resolve => { arrive = resolve; });
+  const project = () => { arrive(); return new Promise(resolve => { finish = resolve; }); };
+  const recovery = recoverFinancialIntent({ intentId: intent.id, actorHandle: runtime.handle, project });
+  await entered;
+  try {
+    expect(getPendingActorOperations()).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'financialIntent.recover' })]));
+    expect((await getFinancialIntent(intent.id)).projectionStatus).toBe('PENDING');
+  } finally { finish({}); await recovery; }
+  expect(getPendingActorOperations()).toHaveLength(0);
+  expect(await getFinancialIntent(intent.id)).toMatchObject({ projectionStatus: 'APPLIED', recoveryLeaseId: null });
+  expect(executeCalls()).toHaveLength(0);
+});
+
+it('R1.1 interruption releases activity and the lease without redispatch', async () => {
+  const intent = await createIntent('r11-interrupted');
+  await runtime.database.table('financial_intents').update(intent.id, { status: 'PENDING_RECEIPT', dispatchAttemptCount: 1 });
+  runtime.receipt.mockRejectedValue(new Error('offline'));
+  await expect(recoverFinancialIntent({ intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle }))
+    .resolves.toMatchObject({ outcome: 'receipt_unavailable' });
+  expect(getPendingActorOperations()).toHaveLength(0);
+  expect(await getFinancialIntent(intent.id)).toMatchObject({ status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, recoveryLeaseId: null });
+  expect(executeCalls()).toHaveLength(0);
+});
+
+it('R1.1 remains active past lease expiry and rejects a late receipt without redispatch', async () => {
+  const intent = await createIntent('r11-late-receipt');
+  await runtime.database.table('financial_intents').update(intent.id, { status: 'PENDING_RECEIPT', dispatchAttemptCount: 1 });
+  let arrive, finish;
+  const entered = new Promise(resolve => { arrive = resolve; });
+  runtime.receipt.mockImplementation(() => { arrive(); return new Promise(resolve => { finish = resolve; }); });
+  const recovery = recoverFinancialIntent({ intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle });
+  await entered;
+  await runtime.database.table('financial_intents').update(intent.id, { recoveryLeaseUntil: '2020-01-01T00:00:00Z' });
+  try {
+    expect(getPendingActorOperations()).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'financialIntent.recover' })]));
+    expect(() => assertActorSessionCanClose({ tenant: runtime.handle.tenant, actorKey: runtime.handle.actorKey })).toThrow('ACTOR_HANDOFF_PENDING_OPERATIONS');
+  } finally { finish({ status: 'COMPLETED', result: { success: true, sale: { id: 'cloud-a' } } }); }
+  await expect(recovery).rejects.toThrow('FINANCIAL_RECOVERY_LEASE_EXPIRED');
+  expect(getPendingActorOperations()).toHaveLength(0);
+  expect(await getFinancialIntent(intent.id)).toMatchObject({ status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, recoveryLeaseId: null });
+  expect(executeCalls()).toHaveLength(0);
+});
+
+it('R1.1 expired residual claims are quiescent only for a strictly bound review', async () => {
+  const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('r11-quiescent');
+  await runtime.database.table('financial_intents').update(intent.id, {
+    status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, firstDispatchAt: '2026-01-01T00:00:00Z', lastDispatchAt: '2026-01-01T00:00:00Z',
+    recoveryLeaseId: 'abandoned', recoveryLeaseUntil: '2026-01-01T00:00:00Z'
+  });
+  await runtime.database.table('sales').update(orderId, {
+    checkoutActorGeneration: runtime.handle.generation, checkoutContinuityVersion: 1,
+    checkoutParkedAttemptId: attemptId, checkoutDirectReviewHashV1: intent.requestHash
+  });
+  const order = await runtime.database.table('sales').get(orderId);
+  const row = await getFinancialIntent(intent.id);
+  expect(isQuiescentDirectCheckoutReview(order, row, runtime.handle.tenant)).toBe(true);
+  expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseUntil: new Date(Date.now() + 60000).toISOString() }, runtime.handle.tenant)).toBe(false);
+  expect(isQuiescentDirectCheckoutReview(order, { ...row, recoveryLeaseUntil: 'invalid' }, runtime.handle.tenant)).toBe(false);
+  expect(isQuiescentDirectCheckoutReview(order, { ...row, requestHash: 'different' }, runtime.handle.tenant)).toBe(false);
+  expect(countCommercialOrders(new Map([[orderId, order], ['new-sale', { id: 'new-sale', items: [{ id: 'x' }] }]]))).toBe(1);
+  expect(row).toMatchObject({ status: 'PENDING_RECEIPT', dispatchAttemptCount: 1, idempotencyKey: intent.idempotencyKey });
 });

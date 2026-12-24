@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { canCreateCreditSale } from '../../services/auth/salesPermissionPolicy';
-import { rememberPrepaymentCheckout, forgetPrepaymentCheckout, recoverPrepaymentCheckout, refreshPersistedActorCheckoutOwnership, getPendingActorOperations } from '../../services/auth/actorOperationalHandoff';
+import { rememberPrepaymentCheckout, forgetPrepaymentCheckout, recoverPrepaymentCheckout, refreshPersistedActorCheckoutOwnership, getPendingActorOperations, runTrackedActorOperationWithHandle } from '../../services/auth/actorOperationalHandoff';
 import { getEcommercePosContextIdentity } from '../../services/ecommerce/ecommercePosDraftService';
 import { useAppStore } from '../../store/useAppStore';
 import { broadcastDBChange } from '../../services/products/productCatalogEvents';
@@ -1316,11 +1316,12 @@ export function usePosCheckout({
         const pending = getPendingActorOperations().some(operation =>
             operation.actorKey === actorHandle.actorKey
             && operation.tenantOpaqueId === actorHandle.tenant?.opaqueId
-            && ['sales.processSale', 'activeOrders.lockOrderForCheckout'].includes(operation.label));
+            && ['sales.processSale', 'activeOrders.lockOrderForCheckout', 'checkout.verify', 'financialIntent.recover'].includes(operation.label));
         if (pending || processInFlightRef.current) {
             showMessageModal('El cobro sigue en curso. Espera su resultado antes de modificar el pedido.', null, { type: 'warning' });
             return { success: false, code: 'CHECKOUT_PROCESSING' };
         }
+        return runTrackedActorOperationWithHandle(actorHandle, 'checkout.verify', async () => {
         const refreshOwnership = () => refreshPersistedActorCheckoutOwnership({ tenant: actorHandle.tenant });
         const complete = async (sale) => {
             actorHandle.assertCurrent('pos');
@@ -1473,6 +1474,7 @@ export function usePosCheckout({
         }
         showMessageModal('El resultado del cobro todavía no está confirmado. No repitas el pago ni modifiques este pedido. Puedes verificar su estado nuevamente.', null, { type: 'warning' });
         return { success: false, code: 'CHECKOUT_RECOVERY_PENDING' };
+        });
     }, [posSearch]);
 
     const handleResumeEcommercePrepayment = useCallback(async ({

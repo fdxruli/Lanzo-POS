@@ -53,6 +53,8 @@ export const hasBoundDispatchedDirectReview = (order, intent) => Boolean(
   && (intent.status === 'COMPLETED' ? present(intent.responsePayload?.sale?.id) : !intent.responsePayload)
 );
 
+// A valid expired lease is no longer an owner; it says nothing about payment.
+// Live work is separately fenced by the actor operational activity registry.
 // Only a new, hash-bound, quiescent review can vacate actor ownership.
 export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolean(
   isCheckoutPendingReview(order) && order.checkoutContinuityVersion === 1
@@ -61,7 +63,10 @@ export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolea
   && order.checkoutTenantDatabaseName === tenant?.databaseName
   && intent?.requestHash === order.checkoutDirectReviewHashV1
   && hasBoundDispatchedDirectReview(order, intent)
-  && !intent.recoveryLeaseId && !intent.recoveryLeaseUntil
+  && ((!intent.recoveryLeaseId && !intent.recoveryLeaseUntil)
+    || (present(intent.recoveryLeaseId) && present(intent.recoveryLeaseUntil)
+      && Number.isFinite(Date.parse(intent.recoveryLeaseUntil))
+      && Date.parse(intent.recoveryLeaseUntil) <= Date.now()))
 );
 
 // Cloud preparation has independent remote, conversion and local checkout

@@ -2,7 +2,7 @@
 import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { checkoutAttemptFields } from '../../../services/financial/checkoutAttemptRecovery';
-import { configureActorOperationalPersistence } from '../../../services/auth/actorOperationalHandoff';
+import { configureActorOperationalPersistence, getPendingActorOperations, assertActorSessionCanClose } from '../../../services/auth/actorOperationalHandoff';
 import { db, STORES } from '../../../services/db/dexie';
 import { webcrypto } from 'node:crypto';
 import { useState } from 'react';
@@ -1893,6 +1893,30 @@ describe('direct FIN01 BLOCKED commercial continuity', () => {
     expect(mocks.sales.get(row.id).isLockedForCheckout).toBe(true);
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(mocks.intents.get(intent.id)).toEqual(intent);
+  });
+
+  it('R1.1 tracks the entire explicit verification while the durable intent read waits', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    const actor = actorRuntimeController.capture('pos');
+    const order = makeOrder({ id: 'sal_r11_verify', isSaved: false, tableData: null, isLockedForCheckout: true });
+    const intent = await makeBlockedIntent({ order, actor, status: 'CONFLICT', lastReceiptStatus: 'CONFLICT' });
+    const row = populate({ order, attemptId: 'attempt-r11', actor, intent });
+    setOrders([row]);
+    configureActorOperationalPersistence({ db, stores: STORES });
+    const hook = renderHook(() => usePosCheckout(makeDeps().args));
+    const gate = createDeferred();
+    mocks.intentReadGate = gate.promise;
+    let verification;
+    await act(async () => { verification = hook.result.current.handleInitiateCheckout({ expectedOrderId: row.id }); });
+    try {
+      await waitFor(() => expect(getPendingActorOperations()).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'checkout.verify' })])));
+      expect(() => assertActorSessionCanClose({ tenant: actor.tenant, actorKey: actor.actorKey })).toThrow('ACTOR_HANDOFF_PENDING_OPERATIONS');
+    } finally {
+      gate.resolve();
+      await act(async () => { await verification; });
+    }
+    expect(getPendingActorOperations()).toHaveLength(0);
+    expect(mocks.processSale).not.toHaveBeenCalled();
   });
 
   it('R1 unexpected failure after a confirmed Local commit preserves receipt identity and permits new checkout',async()=>{
