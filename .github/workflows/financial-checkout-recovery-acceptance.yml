@@ -596,6 +596,8 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/node_modules" loy-pre639-base/node_modules
           cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-pre639-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-pre639-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
+          mkdir -p loy-pre639-base/scripts/qa/pwa-updates
+          cp scripts/qa/pwa-updates/build-pair.mjs loy-pre639-base/scripts/qa/pwa-updates/build-pair.mjs
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r6_causal_base
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
           cd loy-pre639-base
@@ -625,6 +627,8 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/node_modules" loy-r7-historical-base/node_modules
           cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-r7-historical-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-r7-historical-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
+          mkdir -p loy-r7-historical-base/scripts/qa/pwa-updates
+          cp scripts/qa/pwa-updates/build-pair.mjs loy-r7-historical-base/scripts/qa/pwa-updates/build-pair.mjs
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r7_causal_base
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
           cd loy-r7-historical-base
