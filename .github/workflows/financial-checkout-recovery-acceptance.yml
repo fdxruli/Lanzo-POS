@@ -535,6 +535,7 @@ jobs:
           assert.equal(buildARed.tabRemovedWithoutReceipt, true);
           assert.equal(buildARed.receiptReadsAdded, 0);
           assert.equal(buildARed.mountPreflightIsolated, true);
+          assert.equal(buildARed.retryRemoteCompleted, true);
           assert.equal(buildARed.oldFinalizerRemovedClonedTab, true);
           assert.equal(buildARed.tabRetainedInAtoBContext, true);
           assert.equal(buildARed.actorOwnershipRetainedInAtoBContext, true);

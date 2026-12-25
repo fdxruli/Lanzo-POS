@@ -2480,18 +2480,19 @@ try {
           const baselineContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
           await baselineContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
           let baselineMountPreflightHeld = false;
+          let baselineAllowPositiveRemoteState = false;
           await baselineContext.route(`${origin}/qa-rpc`, async route => {
             let name = null;
             try { name = JSON.parse(route.request().postData() || '{}').name; } catch { /* keep the request unchanged */ }
-            if (!baselineMountPreflightHeld && name === 'ecommerce_get_pos_conversion_state') {
+            if (!baselineAllowPositiveRemoteState && name === 'ecommerce_get_pos_conversion_state') {
               // Build A's automatic mount recovery races the real retry button.
-              // Hold only this isolated clone's first preflight so the user's
-              // click is the first recovery action tested against the completed
-              // remote conversion; the A→B IndexedDB specimen stays untouched.
+              // Hold isolated clone mount preflights so the user's click is the
+              // first recovery action tested against the completed remote
+              // conversion; the A→B IndexedDB specimen stays untouched.
               baselineMountPreflightHeld = true;
               await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({
                 transportFailure: true,
-                error: { code: 'QA_BUILD_A_MOUNT_PREFLIGHT_HELD', message: 'Isolated Build A mount preflight held for the manual retry RED.' }
+                error: { code: 'QA_BUILD_A_MOUNT_PREFLIGHT_HELD', message: 'Isolated Build A mount preflight held until the manual retry RED.' }
               }) });
               return;
             }
@@ -2515,11 +2516,16 @@ try {
           assert.equal(baselineBeforeRetry.saleStatus, 'closed');
           await control({ action: 'blockFinancialReceipts', blocked: false });
           const receiptReadsBeforeRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
+          const remoteStateCallsBeforeRetry = callsFor('ecommerce_get_pos_conversion_state').length;
           const financialDispatchesBeforeRetry = callsFor('pos_execute_financial_operation_v2')
             .filter(call => call.ecommerceOrderId === oid).length;
+          baselineAllowPositiveRemoteState = true;
           await baselinePage.getByRole('button', { name: 'Reintentar confirmación' }).click();
           await waitFor(async () => !(await baselinePage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
             'Build A legacy finalizer closes its isolated local tab');
+          const retryRemoteState = callsFor('ecommerce_get_pos_conversion_state').slice(remoteStateCallsBeforeRetry)
+            .findLast(call => call.sqlDispatched === true && call.response?.conversionStatus === 'completed');
+          assert.ok(retryRemoteState, 'Build A Retry must observe the positively completed remote conversion');
           const receiptReadsAfterRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
           assert.equal(receiptReadsAfterRetry, receiptReadsBeforeRetry,
             'Build A Retry must bypass the positive receipt-only recovery');
@@ -2544,6 +2550,7 @@ try {
             receiptLocallyPending: true, projectedLocalSale: true, tabRemovedWithoutReceipt: true,
             receiptReadsAdded: receiptReadsAfterRetry - receiptReadsBeforeRetry, financialDispatches: 1,
             mountPreflightIsolated: baselineMountPreflightHeld,
+            retryRemoteCompleted: true,
             tabRetainedInAtoBContext: mainBuildAState.active,
             oldFinalizerRemovedClonedTab: !oldBuildState.active,
             actorOwnershipRetainedInAtoBContext: mainBuildAState.actorOwnershipPresent,
