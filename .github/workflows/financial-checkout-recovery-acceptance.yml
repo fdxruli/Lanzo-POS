@@ -550,13 +550,13 @@ jobs:
           assert.equal(data.pwa.sameOrigin, true);
           assert.equal(data.pwa.sameContext, true);
           assert.equal(data.pwa.sameIndexedDb, true);
-          assert.ok(data.steps.some(step => step.name === 'Build A RED: positive remote receipt remains pending from Verificar FIN01'));
+          assert.ok(data.steps.some(step => step.name === 'Build A RED: positive remote receipt remains pending from Reintentar confirmación'));
           assert.ok(data.steps.some(step => step.name === 'PWA negative control: active FIN01 dispatch blocks worker activation'));
-          assert.ok(data.steps.some(step => step.name === 'PWA A→B safe reopen: same Chromium context and receipt recovered by B'));
-          assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Verificar FIN01 on Build B'));
+          assert.ok(data.steps.some(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01'));
+          assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Reintentar confirmación on Build B'));
           assert.equal(data.receiptRecovery.financialDispatches, 1);
           assert.ok(data.receiptRecovery.receiptReadsAfterRecovery > data.receiptRecovery.receiptReadsBeforeRecovery);
-          assert.deepEqual(data.steps.find(step => step.name === 'PWA A→B safe reopen: same Chromium context and receipt recovered by B')
+          assert.deepEqual(data.steps.find(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01')
             .financialControl?.financialEffects, { sales: 1, payments: 1, cash: 1, inventory: 1 });
           JS
       - uses: actions/upload-artifact@v4
