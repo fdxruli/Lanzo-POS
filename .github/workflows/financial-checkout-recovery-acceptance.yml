@@ -541,7 +541,9 @@ jobs:
           assert.equal(buildARed.actorOwnershipRetainedInAtoBContext, true);
           assert.equal(buildARed.projection.receiptStatus, 'COMPLETED');
           assert.match(buildARed.projection.receiptOperationId, /^[0-9a-f-]{36}$/);
-          assert.equal(buildARed.projection.saleId, data.uiEvidence.activeOrder.id);
+          assert.equal(buildARed.projection.saleId,
+            data.steps.find(step => step.name === 'FIN01 pending receipt recovery from Build B after safe reopen')
+              ?.pwa?.originalIdentityBeforeAndAfter?.posSaleUuid);
           assert.equal(buildARed.projection.saleStatus, 'closed');
           assert.equal(buildARed.projection.conversionStatus, 'completed');
           assert.equal(buildARed.projection.activeStatus, 'confirmation_pending');
