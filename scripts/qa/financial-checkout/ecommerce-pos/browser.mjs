@@ -2292,6 +2292,7 @@ let browser;
 let page;
 let pwaFinancialControl = null;
 let pwaOriginalIdentity = null;
+const browserDiagnostics = { pageErrors: [], consoleErrors: [], failedRequests: [], badResponses: [] };
 try {
   const { chromium } = await import(pathToFileURL(process.env.FINANCIAL_QA_PLAYWRIGHT).href);
   browser = await chromium.launch({ executablePath: process.env.FINANCIAL_QA_CHROMIUM });
@@ -2299,6 +2300,18 @@ try {
   await context.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
   await context.route((url) => url.origin !== origin, (route) => route.abort());
   page = await context.newPage();
+  page.on('pageerror', error => browserDiagnostics.pageErrors.push(String(error?.stack || error?.message || error).slice(0, 2000)));
+  page.on('console', message => {
+    if (message.type() === 'error') browserDiagnostics.consoleErrors.push(message.text().slice(0, 2000));
+  });
+  page.on('requestfailed', request => browserDiagnostics.failedRequests.push({
+    method: request.method(), path: new URL(request.url()).pathname, failure: request.failure()?.errorText || null
+  }));
+  page.on('response', response => {
+    if (response.status() >= 400) browserDiagnostics.badResponses.push({
+      status: response.status(), path: new URL(response.url()).pathname
+    });
+  });
   if (dynamicChunkFailureOnly) {
     page.on('pageerror', error => dynamicChunkBrowserLogs.push({ kind: 'pageerror', message: error.message }));
     page.on('console', message => {
@@ -4471,6 +4484,15 @@ try {
 } catch (error) {
   evidence.status = 'FAIL';
   evidence.error = { name: error?.name, message: String(error?.message || error), stack: error?.stack || null };
+  evidence.browserDiagnostics = {
+    pageErrors: browserDiagnostics.pageErrors.slice(-20),
+    consoleErrors: browserDiagnostics.consoleErrors.slice(-30),
+    failedRequests: browserDiagnostics.failedRequests.slice(-30),
+    badResponses: browserDiagnostics.badResponses.slice(-30),
+    page: page ? await page.evaluate(() => ({ url: location.pathname,
+      bodyText: document.body?.innerText?.slice(0, 2000) || '',
+      scripts: [...document.scripts].map(script => new URL(script.src, location.href).pathname) })).catch(() => null) : null
+  };
   if (dynamicChunkFailureOnly) {
     evidence.dynamicChunkFailure = {
       status: 'FAIL', chunkPath: preparationChunkPath,
