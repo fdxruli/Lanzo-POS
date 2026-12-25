@@ -2750,6 +2750,10 @@ try {
               && call.response.payload.result?.sale?.id === id
               && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
           assert.ok(candidateOriginalReceipt, 'candidate Retry must read the original positive FIN01 receipt');
+          const candidateReceiptOperationId = candidateOriginalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
+            || candidateOriginalReceipt.response.payload.result?.cloudSyncEnvelope?.operation?.operation_id || null;
+          assert.equal(candidateReceiptOperationId, pwaOriginalIdentity.operationId,
+            'candidate Retry must retain the original receipt operation identity');
           const candidateRecovered = await local();
           assert.equal(candidateRecovered.active, false);
           assert.equal(candidateRecovered.actorOwnershipPresent, false);
@@ -2789,7 +2793,7 @@ try {
             receiptReadsBeforeRecovery: candidateReceiptReadsBefore,
             receiptReadsAfterRecovery: candidateReceiptReadsAfter,
             financialDispatches: candidateDispatchesBefore,
-            receiptOperationId: candidateOriginalReceipt.response.payload.operation?.operation_id || null,
+            receiptOperationId: candidateReceiptOperationId,
             durableAfterReload: candidateRetryAfterReload.intentStatus === 'COMPLETED',
             tabActiveAfterReload: candidateRetryAfterReload.active,
             actorOwnershipPresentAfterReload: candidateRetryAfterReload.actorOwnershipPresent,
