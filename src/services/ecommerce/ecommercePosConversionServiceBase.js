@@ -852,7 +852,7 @@ const matchesCheckoutEvidence = (row, intent) => {
 
 // A completed legacy state read hides the conversion attempt. Bind both local
 // attempt IDs to the durable checkout and the unique FIN01 receipt instead.
-async function finalizeReconciledEcommerceSaleTracked(remote, handle, receiptOnly, operationId) {
+async function finalizeReconciledEcommerceSaleTracked(remote, handle, operationId) {
   const saleId = remote.convertedSaleId;
   const pending = pendingLocal(saleId);
   const orderId = `ecom-${remote.orderId}`;
@@ -917,7 +917,7 @@ async function finalizeReconciledEcommerceSaleTracked(remote, handle, receiptOnl
       && item.requestPayload?.sale?.local_sale_id === saleId
       && item.requestPayload.sale.metadata?.ecommerceConversionKey === key;
     if (!intent || intent.blocked) return pending;
-    if (!validReceipt(intent) && receiptOnly) {
+    if (!validReceipt(intent)) {
       const original = intent;
       const leaseId = globalThis.crypto?.randomUUID?.();
       if (!leaseId) return pending;
@@ -1027,13 +1027,13 @@ async function finalizeReconciledEcommerceSaleTracked(remote, handle, receiptOnl
   } catch { return pending; }
 }
 
-export async function finalizeReconciledEcommerceSale(remote, { receiptOnly = false } = {}) {
+export async function finalizeReconciledEcommerceSale(remote) {
   const pending = pendingLocal(remote?.convertedSaleId);
   try {
     const handle = actorRuntimeController.capture('pos');
     return await runTrackedActorOperationWithHandle(handle, 'ecommerce.reconcile.finalize', async ({ id }) => {
       const release = registerAdminUpdateBlocker('Estamos confirmando una operación financiera. Espera antes de actualizar.');
-      try { return await finalizeReconciledEcommerceSaleTracked(remote, handle, receiptOnly, id); }
+      try { return await finalizeReconciledEcommerceSaleTracked(remote, handle, id); }
       finally { release(); }
     }, 'pos');
   } catch { return pending; }
@@ -2001,7 +2001,7 @@ export async function retryEcommerceConversionConfirmation({ orderId } = {}) {
   return { ...result, saleId };
 }
 
-export async function recoverEcommercePosConversion({ orderId, allowPreparedFirstDispatch = false, explicitReceiptOnly = false } = {}) {
+export async function recoverEcommercePosConversion({ orderId, allowPreparedFirstDispatch = false } = {}) {
   const order = useActiveOrders.getState().activeOrders.get(orderId);
   if (!order || order.origin !== 'ecommerce') {
     return { success: false, code: 'ECOMMERCE_DRAFT_NOT_FOUND' };
@@ -2031,7 +2031,7 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
     if (remote.success === false || remote.orderId !== order.ecommerceOrderId) return pendingLocal(orderId);
     if (order.ecommerceSaleExecutionMode === 'local' && remote.conversionStatus === 'completed'
       && remote.convertedSaleId === orderId) return finalizeEcommerceConversionLocally({ orderId, saleId: orderId, confirmation: remote });
-    return finalizeReconciledEcommerceSale(remote, { receiptOnly: explicitReceiptOnly });
+    return finalizeReconciledEcommerceSale(remote);
   }
 
   const recoverableStatuses = [
@@ -2075,7 +2075,7 @@ export async function recoverEcommercePosConversion({ orderId, allowPreparedFirs
 
   if (remote.conversionStatus === 'completed' && order.ecommerceSaleExecutionMode !== 'local' && !order.ecommerceLocalConfirmationOnly) {
     if (remote.orderId !== order.ecommerceOrderId) return pendingLocal(orderId);
-    return finalizeReconciledEcommerceSale(remote, { receiptOnly: explicitReceiptOnly });
+    return finalizeReconciledEcommerceSale(remote);
   }
   const financialIntent = await getEcommerceFinancialIntent(order);
   if (financialIntent?.blocked) {

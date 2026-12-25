@@ -5,6 +5,7 @@ on:
       - '.github/workflows/financial-checkout-recovery-acceptance.yml'
       - 'src/components/pos/**'
       - 'scripts/qa/financial-checkout/**'
+      - 'scripts/qa/pwa-updates/**'
       - 'supabase/tests/fixtures/loy-r3/**'
       - 'src/hooks/pos/**'
       - 'src/services/financial/**'
@@ -371,7 +372,7 @@ jobs:
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" pos_ecom_free_cash_browser
           "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql"
           # Clone before the Cloud browser seeds or mutates its own fixture.
-          for variant in inbox lost projection lost_expired lost_active lost_invalid finlost projection_hold projection_replace projection_attempt projection_authority projection_expired projection_pending; do
+          for variant in inbox lost projection lost_expired lost_active lost_invalid finlost projection_hold projection_replace projection_attempt projection_authority projection_expired projection_pending finretry_red finretry_green finpwa_recovery; do
             docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" "pos_ecom_r21_$variant"
           done
           # The preceding isolated PostgreSQL fixture already installed v2 in
@@ -464,6 +465,100 @@ jobs:
           assert.ok(data.steps.some(step => step.name === required && step.status === 'PASS'));
           JS
           done
+      - name: Prove receipt-only Retry regression in Chromium on disposable PostgreSQL
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_CLOUD_AUTHORITY_ONLY: 'true'
+          ZOMBIE_R21: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -n "$BASE_SHA"
+          test -x "$PSQL_BIN"
+          base_worktree="$RUNNER_TEMP/r21-main-before-737"
+          git worktree add --detach "$base_worktree" "$BASE_SHA"
+          cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs "$base_worktree/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs"
+          cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx "$base_worktree/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx"
+          cp scripts/qa/pwa-updates/build-pair.mjs "$base_worktree/scripts/qa/pwa-updates/build-pair.mjs"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$base_worktree/node_modules"
+          export ZOMBIE_LOST_REPLY=false ZOMBIE_PROJECTION=false Z737_FIN_LOST=false Z737_FIN_RETRY=true
+          export Z737_HOLD_OPERATIONS=false Z737_REPLACE_LEASE=false Z737_REPLACE_ATTEMPT=false Z737_LOSE_AUTHORITY=false
+          export Z737_PROJECTION_EXPIRED=false Z737_PROJECTION_PENDING=false Z737_LEASE_CLASS=''
+          export CANDIDATE="$BASE_SHA" PGDATABASE=pos_ecom_r21_finretry_red
+          export Z737_EXPECT_PRE_CANDIDATE=true LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/r21/finretry-red"
+          (cd "$base_worktree" && node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs)
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const data = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-finretry.json`));
+          assert.equal(data.candidate, process.env.CANDIDATE);
+          assert.equal(data.status, 'PASS');
+          assert.ok(data.steps.some(step => step.name === 'RED: positive remote receipt remains pending from Reintentar confirmación'
+            && step.remoteCompleted === true && step.receiptReadsAdded === 0 && step.financialDispatches === 1));
+          JS
+          export CANDIDATE="${{ github.event.pull_request.head.sha || github.sha }}" PGDATABASE=pos_ecom_r21_finretry_green
+          export Z737_EXPECT_PRE_CANDIDATE=false LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/r21/finretry-green"
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const data = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-finretry.json`));
+          assert.equal(data.candidate, process.env.CANDIDATE);
+          assert.equal(data.status, 'PASS');
+          assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Reintentar confirmación'
+            && step.status === 'PASS'));
+          assert.deepEqual(data.receiptRecovery, {
+            route: 'Reintentar confirmación', receiptReadsBeforeRetry: data.receiptRecovery.receiptReadsBeforeRetry,
+            receiptReadsAfterRetry: data.receiptRecovery.receiptReadsAfterRetry, financialDispatches: 1, remoteCompleted: true
+          });
+          assert.ok(data.receiptRecovery.receiptReadsAfterRetry > data.receiptRecovery.receiptReadsBeforeRetry);
+          JS
+          git worktree remove --force "$base_worktree"
+      - name: Prove receipt recovery across main and candidate PWA builds
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pos_ecom_r21_finpwa_recovery
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/r21/finpwa
+          LOY_CLOUD_AUTHORITY_ONLY: 'true'
+          ZOMBIE_R21: 'true'
+          Z737_PWA_RECOVERY: 'true'
+          UPDATE_QA_BASELINE_REF: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -n "$BASE_SHA"
+          test -x "$PSQL_BIN"
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const data = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-finpwa.json`));
+          assert.equal(data.candidate, process.env.CANDIDATE);
+          assert.equal(data.status, 'PASS');
+          assert.equal(data.pwa.builds.A.commit, process.env.BASE_SHA);
+          assert.equal(data.pwa.builds.B.commit, process.env.CANDIDATE);
+          assert.equal(data.pwa.sameOrigin, true);
+          assert.equal(data.pwa.sameContext, true);
+          assert.equal(data.pwa.sameIndexedDb, true);
+          assert.ok(data.steps.some(step => step.name === 'Build A RED: positive remote receipt remains pending from Reintentar confirmación'));
+          assert.ok(data.steps.some(step => step.name === 'PWA negative control: active FIN01 dispatch blocks worker activation'));
+          assert.ok(data.steps.some(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01'));
+          assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Reintentar confirmación on Build B'));
+          assert.equal(data.receiptRecovery.financialDispatches, 1);
+          assert.ok(data.receiptRecovery.receiptReadsAfterRetry > data.receiptRecovery.receiptReadsBeforeRetry);
+          assert.deepEqual(data.steps.find(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01')
+            .financialControl?.financialEffects, { sales: 1, payments: 1, cash: 1, inventory: 1 });
+          JS
       - uses: actions/upload-artifact@v4
         if: always()
         with:

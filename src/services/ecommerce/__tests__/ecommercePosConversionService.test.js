@@ -111,6 +111,12 @@ vi.mock('../ecommercePosDraftServiceBase', () => ({
 
 vi.mock('../../financial/financialIntentLedger', () => ({
   runFinancialProjectionUnderLease: args => mocks.project(args),
+  assertFinancialIntentRecoveryAuthority: vi.fn(),
+  releaseFinancialIntentRecoveryClaim: async ({ intentId, leaseId }) => {
+    if (mocks.financialIntent?.id === intentId && mocks.financialIntent.recoveryLeaseId === leaseId) {
+      Object.assign(mocks.financialIntent, { recoveryLeaseId: null, recoveryLeaseUntil: null });
+    }
+  },
   bindPreparedCloudEcommerceFinancialIntent: (...args) => mocks.bindPreparedCloudIntent(...args),
   getFinancialIntent: (...args) => mocks.getFinancialIntent(...args),
   inspectCheckoutFinancialReceipt: (...args) => mocks.inspectReceipt(...args),
@@ -140,6 +146,7 @@ import {
   persistEcommerceCheckoutMetadata,
   protectEcommercePosFinancialReview,
   finalizeReconciledEcommerceSale,
+  retryEcommerceConversionConfirmation,
   finalizeEcommerceConversionLocally,
   recoverEcommercePosConversion,
   restoreLocalEcommerceConfirmation
@@ -1461,6 +1468,74 @@ describe('positive legacy reconciliation', () => {
         sale: { id: order.id, status: 'closed', metadata, folio: remote.saleFolio } }
     };
     mocks.financialIntents = [mocks.financialIntent];
+  });
+
+  const configurePendingReceipt = () => {
+    const soldAt = '2026-12-24T19:00:00.000Z';
+    const operation = {
+      operation_id: 'financial-operation-1',
+      operation_type: 'sale.cashier_inventory',
+      request_hash: 'hash',
+      idempotency_key: key
+    };
+    const result = {
+      success: true,
+      idempotency_key: key,
+      sale: {
+        id: remote.convertedSaleId,
+        status: 'closed',
+        metadata: { ecommerceOrderId: remote.orderId, ecommerceConversionKey: key },
+        folio: remote.saleFolio,
+        sold_at: soldAt
+      }
+    };
+    Object.assign(mocks.financialIntent, {
+      requestPayload: { sale: {
+        local_sale_id: remote.convertedSaleId,
+        sold_at: soldAt,
+        metadata: { ecommerceOrderId: remote.orderId, ecommerceConversionKey: key }
+      } },
+      responsePayload: null,
+      status: 'PENDING_RECEIPT',
+      lastReceiptStatus: 'NOT_FOUND',
+      dispatchAttemptCount: 1,
+      firstDispatchAt: soldAt,
+      lastDispatchAt: soldAt,
+      lastProtocolCode: null,
+      projectionStatus: 'APPLIED',
+      originDeviceRef: 'device-a',
+      originActorKey: 'admin:device',
+      originTenantOpaqueId: 'tenant-a',
+      originTenantDatabaseName: 'lanzo-tenant-a'
+    });
+    mocks.getReceipt.mockResolvedValue({
+      status: 'COMPLETED',
+      result,
+      cloudSyncEnvelope: { operation }
+    });
+    mocks.updateSale.mockImplementation(async (id, patch) => {
+      if (id === mocks.financialIntent.id) Object.assign(mocks.financialIntent, patch);
+      return 1;
+    });
+    mocks.rpc.mockImplementation(async name => name === 'ecommerce_get_pos_conversion_state'
+      ? { data: remoteState({ ...remote, conversionAttemptId: 'attempt-1', conversionKey: key,
+        draftId: remote.convertedSaleId, financialOperationId: operation.operation_id }), error: null }
+      : { data: { success: true, orderId: remote.orderId, protected: false }, error: null });
+    mocks.state.activeOrders.get(remote.convertedSaleId).ecommerceConversionStatus = ECOMMERCE_CONVERSION_STATUS.CONFIRMATION_PENDING;
+  };
+
+  it.each(['retry confirmation', 'verify FIN01'])('%s uses the positive remote receipt-only recovery', async route => {
+    configurePendingReceipt();
+
+    const result = route === 'retry confirmation'
+      ? await retryEcommerceConversionConfirmation({ orderId: remote.convertedSaleId })
+      : await recoverEcommercePosConversion({ orderId: remote.convertedSaleId });
+
+    expect(result).toMatchObject({ success: true, removed: true });
+    expect(mocks.getReceipt).toHaveBeenCalledOnce();
+    expect(mocks.recoverFinancialIntent).not.toHaveBeenCalled();
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).not.toContain('pos_execute_financial_operation_v2');
+    expect(mocks.state.activeOrders.has(remote.convertedSaleId)).toBe(false);
   });
 
   it('does not report a rejected legacy removal as completed', async () => {

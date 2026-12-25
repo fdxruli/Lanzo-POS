@@ -30,6 +30,9 @@ import {
   assertActorOperationalHandoffClear, assertActorSessionCanClose, getPendingActorOperations
 } from '../../../../src/services/auth/actorOperationalHandoff';
 import { getAdminUpdateCartState, getAdminUpdateDraftBlockReason } from '../../../../src/pwa/adminUpdateSafety';
+import { getAdminServiceWorkerState, activateAdminServiceWorkerUpdate, startAdminServiceWorker } from '../../../../src/pwa/adminServiceWorker';
+import { getAdminUpdateCheckState, requestAdminServiceWorkerUpdateCheck, startAdminServiceWorkerUpdateMonitor } from '../../../../src/pwa/adminServiceWorkerUpdateMonitor';
+import { APP_BUILD_ID } from '../../../../src/config/appVersion';
 import { supabaseClient } from '../../../../src/services/supabase';
 import { saveLicenseToStorage } from '../../../../src/services/licenseStorage';
 import {
@@ -477,7 +480,7 @@ const boot = async () => {
     getBootstrapEvidence: () => ({ ...bootstrapEvidence }),
     getLastInitiationResult: () => globalThis.__loyR3CheckoutInitiationResult || null,
     getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
-    recoverLegacyOrder: orderId => recoverEcommercePosConversion({ orderId, explicitReceiptOnly: true }),
+    recoverLegacyOrder: orderId => recoverEcommercePosConversion({ orderId }),
     readRecoveryOperationalProtection() {
       const actor = actorRuntimeController.capture('pos');
       const canRun = check => { try { check(); return true; } catch { return false; } };
@@ -512,9 +515,35 @@ const boot = async () => {
       const { loadPosReadyRuntime } = await import('../../../../src/components/common/PosApplicationBootstrap');
       const runtime = await loadPosReadyRuntime();
       runtime.activate();
-      const { activateAdminServiceWorkerUpdate } = await import('../../../../src/pwa/adminServiceWorker');
       try { await activateAdminServiceWorkerUpdate(); return { blocked: false }; }
       catch (error) { return { blocked: error.code === 'ADMIN_UPDATE_OPERATION_ACTIVE', code: error.code || null }; }
+    },
+    checkAdminUpdate: () => requestAdminServiceWorkerUpdateCheck({ force: true }),
+    async attemptAdminUpdateActivation() {
+      try { return { activated: await activateAdminServiceWorkerUpdate() }; }
+      catch (error) { return { blocked: error.code === 'ADMIN_UPDATE_OPERATION_ACTIVE', code: error.code || null }; }
+    },
+    async readAdminUpdateState() {
+      const registration = await navigator.serviceWorker.getRegistration('/');
+      const readBuildId = worker => new Promise(resolve => {
+        if (!worker || !window.MessageChannel) return resolve(null);
+        const channel = new MessageChannel();
+        const timer = window.setTimeout(() => { channel.port1.close(); resolve(null); }, 2000);
+        channel.port1.onmessage = event => {
+          window.clearTimeout(timer);
+          channel.port1.close();
+          resolve(event.data?.buildId || null);
+        };
+        worker.postMessage({ type: 'ADMIN_BUILD_INFO' }, [channel.port2]);
+      });
+      return {
+        runningBuildId: APP_BUILD_ID,
+        controllerBuildId: await readBuildId(navigator.serviceWorker.controller),
+        activeBuildId: await readBuildId(registration?.active),
+        waitingBuildId: await readBuildId(registration?.waiting),
+        update: getAdminServiceWorkerState(),
+        check: getAdminUpdateCheckState()
+      };
     },
     async replaceRecoveryLeaseDuringProjection(id) {
       const handle = actorRuntimeController.capture('pos');
@@ -776,6 +805,14 @@ const boot = async () => {
     staleTargetId,
     shutdown() { posRoot.unmount(); }
   };
+  if (import.meta.env.VITE_QA_PWA_PAIR === 'true') {
+    const { loadPosReadyRuntime } = await import('../../../../src/components/common/PosApplicationBootstrap');
+    const runtime = await loadPosReadyRuntime();
+    runtime.activate();
+    await startAdminServiceWorker();
+    startAdminServiceWorkerUpdateMonitor();
+    await requestAdminServiceWorkerUpdateCheck({ force: true });
+  }
   const trace = globalThis.__loyR4PreparationTrace;
   if (trace?.historicalOrderId && !globalThis.__loyR4ActiveOrderTraceSubscribed) {
     globalThis.__loyR4ActiveOrderTraceSubscribed = true;
