@@ -2607,7 +2607,8 @@ try {
 
           await control({ action: 'releaseRpcBarrier' });
           await waitFor(() => callsFor('pos_execute_financial_operation_v2').some(call => call.sqlDispatched
-            && call.response?.success === true && call.saleId === financialControlSaleId),
+            && (call.response?.success === true || call.response?.payload?.success === true)
+            && call.saleId === financialControlSaleId),
           'active FIN01 negative-control dispatch completed');
           const financialControlEffects = JSON.parse(psql(['-c', `select jsonb_build_object(
             'sales',(select count(*) from pos_sales where id=${sqlQuote(financialControlSaleId)} and status='closed'),
