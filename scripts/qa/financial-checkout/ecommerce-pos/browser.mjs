@@ -26,7 +26,6 @@ const lost = process.env.ZOMBIE_LOST_REPLY === 'true';
 const financialLost = process.env.Z737_FIN_LOST === 'true';
 const financialVerify = process.env.Z737_FIN_VERIFY === 'true';
 const pwaRecovery = process.env.Z737_PWA_RECOVERY === 'true';
-const expectPreCandidateVerify = process.env.Z737_EXPECT_PRE_CANDIDATE === 'true';
 const project = process.env.ZOMBIE_PROJECTION === 'true';
 const holdOps = process.env.Z737_HOLD_OPERATIONS === 'true';
 const replaceLease = process.env.Z737_REPLACE_LEASE === 'true';
@@ -2549,30 +2548,13 @@ try {
           await page.getByRole('button', { name: 'Verificar o recuperar FIN01' }).click();
           const receiptReadsBeforeVerify = callsFor('pos_get_financial_operation_receipt_v2').length;
           await page.getByRole('button', { name: 'Verificar intento original' }).click();
-          if (expectPreCandidateVerify) {
-            await page.waitForTimeout(1200);
-            const afterRetry = await local();
-            assert.ok(afterRetry.active && afterRetry.locked && afterRetry.actorOwnershipPresent);
-            assert.equal(afterRetry.intentStatus, 'PENDING_RECEIPT');
-            assert.equal(callsFor('pos_get_financial_operation_receipt_v2').length, receiptReadsBeforeVerify,
-              'the old Verify FIN01 route must not read the already positive receipt');
-            assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.ecommerceOrderId === oid).length, 1,
-              'the red control must not issue another financial dispatch');
-            assert.equal(psql(['-c', `select pos_conversion_status from public.ecommerce_orders where id=${uuid(oid)}`]), 'completed');
-            assert.deepEqual(effects(), before);
-            evidence.steps.push({
-              name: 'RED: positive remote receipt remains pending from Verificar FIN01', status: 'PASS',
-              route: 'Verificar FIN01', remoteCompleted: true, receiptLocallyPending: true,
-              receiptReadsAdded: 0, financialDispatches: 1, protected: afterRetry.active && afterRetry.locked,
-              effectsUnchanged: true, visible: (await page.locator('body').innerText()).slice(-1800)
-            });
-            await page.screenshot({ path: join(output, 'r21-finverify-red.png') });
-            break causalScenario;
-          }
           await waitFor(async () => !(await local()).active, 'Verify FIN01 uses receipt-only recovery');
           const receiptReadsAfterVerify = callsFor('pos_get_financial_operation_receipt_v2').length;
           assert.ok(receiptReadsAfterVerify > receiptReadsBeforeVerify,
             'the candidate Verify FIN01 route must read the original FIN01 receipt');
+          assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.ecommerceOrderId === oid).length, 1,
+            'Verify FIN01 must recover the original receipt without another financial dispatch');
+          assert.deepEqual(effects(), before);
           evidence.receiptRecovery = { route: 'Verificar FIN01', receiptReadsBeforeRecovery: receiptReadsBeforeVerify,
             receiptReadsAfterRecovery: receiptReadsAfterVerify, financialDispatches: 1, remoteCompleted: true };
           await page.screenshot({ path: join(output, 'r21-finverify-green.png') });
