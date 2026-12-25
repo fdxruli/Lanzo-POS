@@ -2688,7 +2688,16 @@ try {
           await waitFor(() => candidateMountPreflightHeld,
             'candidate Build B automatic mount preflight is held before manual retry');
           const candidatePending = await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
-          assert.ok(candidatePending.active && candidatePending.locked && candidatePending.actorOwnershipPresent);
+          assert.ok(candidatePending.active && candidatePending.locked && candidatePending.actorOwnershipPresent,
+            `candidate pending retry state: ${JSON.stringify({
+              active: candidatePending.active,
+              locked: candidatePending.locked,
+              actorOwnershipPresent: candidatePending.actorOwnershipPresent,
+              intentStatus: candidatePending.intentStatus,
+              saleStatus: candidatePending.saleStatus,
+              projection: candidatePending.projection,
+              receiptPayloadPresent: candidatePending.receiptPayloadPresent
+            })}`);
           assert.equal(candidatePending.intentStatus, 'PENDING_RECEIPT');
           assert.equal(candidatePending.receiptPayloadPresent, false);
           assert.equal(candidatePending.saleStatus, 'closed');
