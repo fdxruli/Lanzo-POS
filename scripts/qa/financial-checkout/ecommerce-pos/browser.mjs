@@ -2414,17 +2414,26 @@ try {
           p_security_token: 'z737-token-b', p_staff_session_token: 'z737-session-b', p_order_id: oid });
         assert.equal(reconciled.success, true, JSON.stringify(reconciled));
         assert.equal(reconciled.financialOperationId, before.operation);
-        const unavailable = await page.evaluate(orderId => globalThis.loyR3POS.recoverLegacyOrder(orderId), id);
-        assert.equal(unavailable.success, false);
-        assert.ok((await local()).active);
-        assert.deepEqual(effects(), before);
-        await control({ action: 'blockFinancialReceipts', blocked: false });
-        await control({ action: 'contradictFinancialReceipt', enabled: true });
-        const contradictory = await page.evaluate(orderId => globalThis.loyR3POS.recoverLegacyOrder(orderId), id);
-        assert.equal(contradictory.success, false);
-        assert.ok((await local()).active);
-        assert.deepEqual(effects(), before);
-        await control({ action: 'contradictFinancialReceipt', enabled: false });
+        let unavailable = null;
+        let contradictory = null;
+        if (financialRetry || pwaRecovery) {
+          // The dedicated differential only exercises positive receipt recovery.
+          // Receipt unavailability and contradictory-receipt guards remain in
+          // the existing Z737 acceptance above and are not part of this RED case.
+          await control({ action: 'blockFinancialReceipts', blocked: false });
+        } else {
+          unavailable = await page.evaluate(orderId => globalThis.loyR3POS.recoverLegacyOrder(orderId), id);
+          assert.equal(unavailable.success, false);
+          assert.ok((await local()).active);
+          assert.deepEqual(effects(), before);
+          await control({ action: 'blockFinancialReceipts', blocked: false });
+          await control({ action: 'contradictFinancialReceipt', enabled: true });
+          contradictory = await page.evaluate(orderId => globalThis.loyR3POS.recoverLegacyOrder(orderId), id);
+          assert.equal(contradictory.success, false);
+          assert.ok((await local()).active);
+          assert.deepEqual(effects(), before);
+          await control({ action: 'contradictFinancialReceipt', enabled: false });
+        }
         if (pwaRecovery) {
           await page.keyboard.press('Escape');
           const dismissReceipt = page.getByRole('button', { name: 'Ahora no', exact: true });
