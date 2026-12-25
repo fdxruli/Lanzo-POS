@@ -149,6 +149,9 @@ describe('financial projection real Dexie ownership', () => {
 
     expect(snapshotCalls).toBe(1);
     expect(payloadCalls).toBe(1);
+    expect(synchronousProject).toHaveBeenCalledWith(expect.objectContaining({
+      recoveryLeaseId: expect.stringMatching(/^financial:v1:/)
+    }));
     expect(await getFinancialIntent(intentId)).toMatchObject({
       status: FINANCIAL_INTENT_STATUS.COMPLETED,
       projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
@@ -237,5 +240,53 @@ describe('financial projection real Dexie ownership', () => {
       recoveryLeaseId: null
     });
     expect(replacementProject).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a replacement between acquisition and the projector read without invoking projection', async () => {
+    const baseTime = Date.now();
+    const table = runtime.database.table('financial_intents');
+    const originalGet = table.get.bind(table);
+    let reads = 0;
+    let replacementWritten = false;
+    const localProjectionWrites = [];
+    const project = vi.fn(async ({ recoveryLeaseId }) => {
+      localProjectionWrites.push({ leaseId: recoveryLeaseId });
+    });
+    const get = vi.spyOn(table, 'get').mockImplementation(async key => {
+      reads += 1;
+      // The first read is the caller's initial intent; the second occurs in
+      // claimFinancialIntentRecovery. Replace that exact acquired lease
+      // before runFinancialProjectionUnderLease performs its second read.
+      if (reads === 3 && !replacementWritten) {
+        replacementWritten = true;
+        await table.update(intentId, {
+          recoveryLeaseId: 'replacement-owner-lease',
+          recoveryLeaseUntil: new Date(baseTime + 60_000).toISOString()
+        });
+      }
+      return originalGet(key);
+    });
+
+    try {
+      await expect(runFinancialProjectionUnderLease({
+        intentId,
+        actorHandle: runtime.handle,
+        leaseMs: 5000,
+        currentTime: baseTime,
+        project
+      })).rejects.toMatchObject({ code: 'FINANCIAL_RECOVERY_LEASE_HELD' });
+    } finally {
+      get.mockRestore();
+    }
+
+    expect(replacementWritten).toBe(true);
+    expect(project).not.toHaveBeenCalled();
+    expect(localProjectionWrites).toEqual([]);
+    expect(await getFinancialIntent(intentId)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.COMPLETED,
+      projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING,
+      recoveryLeaseId: 'replacement-owner-lease',
+      recoveryLeaseUntil: new Date(baseTime + 60_000).toISOString()
+    });
   });
 });

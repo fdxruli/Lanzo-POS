@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   getReceipt: vi.fn(),
   intentKeyLookup: vi.fn(),
   project: vi.fn(),
+  applyProjection: vi.fn(),
   owners: vi.fn(() => []),
   operations: vi.fn(() => []),
   refreshOwnership: vi.fn()
@@ -125,6 +126,10 @@ vi.mock('../../financial/financialIntentLedger', () => ({
 
 vi.mock('../../financial/financialIntentRecovery', () => ({
   recoverFinancialIntent: (...args) => mocks.recoverFinancialIntent(...args)
+}));
+
+vi.mock('../../financial/financialProjectionRegistry', () => ({
+  applyFinancialProjection: (...args) => mocks.applyProjection(...args)
 }));
 
 import {
@@ -1658,6 +1663,33 @@ describe('positive legacy reconciliation', () => {
     expect(await finalizeReconciledEcommerceSale(remote)).toMatchObject({ success: true, removed: true });
     expect(mocks.refreshOwnership).toHaveBeenCalledOnce();
     expect(mocks.recoverFinancialIntent).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it('passes the acquired lease to the ecommerce projector when the reread carries a replacement lease', async () => {
+    mocks.financialIntent.projectionStatus = 'PENDING';
+    mocks.financialIntent.recoveryLeaseId = null;
+    mocks.project.mockImplementationOnce(async ({ project }) => {
+      const result = await project({
+        intent: { ...mocks.financialIntent, recoveryLeaseId: 'replacement-lease' },
+        actorHandle: mocks.actorHandle,
+        recoveryLeaseId: 'acquired-lease'
+      });
+      mocks.financialIntent.projectionStatus = 'APPLIED';
+      return result;
+    });
+    mocks.applyProjection.mockResolvedValue({ projected: true });
+
+    await expect(finalizeReconciledEcommerceSale(remote)).resolves.toMatchObject({ success: true, removed: true });
+
+    expect(mocks.applyProjection).toHaveBeenCalledWith(expect.objectContaining({
+      projectionLease: expect.objectContaining({
+        intentId: 'intent',
+        leaseId: 'acquired-lease'
+      })
+    }));
+    expect(mocks.applyProjection.mock.calls[0][0].projectionLease.leaseId).not.toBe('replacement-lease');
+    expect(mocks.removeEcommerceDraftLocal).toHaveBeenCalledOnce();
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 });

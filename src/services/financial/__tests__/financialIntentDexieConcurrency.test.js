@@ -114,6 +114,7 @@ import { getPendingActorOperations, assertActorSessionCanClose } from '../../aut
 import {
   bindPreparedCloudEcommerceFinancialIntent,
   FINANCIAL_INTENT_STATUS,
+  FINANCIAL_PROJECTION_STATUS,
   claimFinancialIntentRecovery,
   createFinancialIntent,
   createOrGetCustomerPaymentIntent,
@@ -173,6 +174,40 @@ const createIntent = (idempotencyKey = 'race-k') => createFinancialIntent({
   actorHandle: runtime.handle,
   projectionRequired: false
 });
+
+const createCompletedProjectionRepair = async ({
+  idempotencyKey = 'completed-projection-k',
+  ecommerce = true,
+  recoveryLeaseId = null,
+  recoveryLeaseUntil = null
+} = {}) => {
+  const request = saleRequest();
+  if (ecommerce) {
+    request.sale = {
+      ...request.sale,
+      metadata: { ecommerceConversionKey: 'ecommerce:synthetic-order' }
+    };
+  }
+  const intent = await createFinancialIntent({
+    operationType: SALE_OPERATION,
+    request,
+    licenseKey: 'fixture-license',
+    idempotencyKey,
+    cashSessionId: 'session-a',
+    actorHandle: runtime.handle,
+    projectionRequired: true
+  });
+  await runtime.database.table('financial_intents').update(intent.id, {
+    status: FINANCIAL_INTENT_STATUS.COMPLETED,
+    dispatchAttemptCount: 1,
+    responsePayload: { success: true, sale: { id: 'cloud-sale-race-1', folio: 'F-ORIGINAL' } },
+    completedAt: new Date().toISOString(),
+    projectionStatus: FINANCIAL_PROJECTION_STATUS.FAILED,
+    recoveryLeaseId,
+    recoveryLeaseUntil
+  });
+  return getFinancialIntent(intent.id);
+};
 
 beforeEach(async () => {
   const name = `lanzo-financial-concurrency-${crypto.randomUUID()}`;
@@ -652,6 +687,85 @@ describe('financial intent real Dexie fencing', () => {
 
     expect(await getFinancialIntent(intent.id)).toMatchObject({
       lastRecoveryCode: 'REPLACEMENT_OWNER_WRITE',
+      recoveryLeaseId: null,
+      recoveryLeaseUntil: null
+    });
+  });
+
+  it('does not replace, release, or project through a malformed ecommerce repair lease in automatic recovery', async () => {
+    const intent = await createCompletedProjectionRepair({
+      idempotencyKey: 'automatic-ecommerce-malformed-lease-k',
+      recoveryLeaseId: 'malformed-ecommerce-lease',
+      recoveryLeaseUntil: 'not-an-iso-date'
+    });
+    const before = await getFinancialIntent(intent.id);
+    const rpcCallsBeforeRecovery = runtime.rpcCalls.length;
+    const project = vi.fn(async () => ({ wroteProjection: true }));
+
+    await expect(recoverFinancialIntent({
+      intentId: intent.id,
+      licenseKey: 'fixture-license',
+      actorHandle: runtime.handle,
+      project
+    })).resolves.toMatchObject({ outcome: 'lease_held' });
+
+    expect(project).not.toHaveBeenCalled();
+    expect(runtime.rpcCalls).toHaveLength(rpcCallsBeforeRecovery);
+    const after = await getFinancialIntent(intent.id);
+    expect(after).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.COMPLETED,
+      projectionStatus: FINANCIAL_PROJECTION_STATUS.FAILED,
+      recoveryLeaseId: before.recoveryLeaseId,
+      recoveryLeaseUntil: before.recoveryLeaseUntil
+    });
+    expect(after.recoveryAttemptCount).toBe(before.recoveryAttemptCount);
+  });
+
+  it('allows an authority-checked expired ecommerce repair lease to be claimed and recovered', async () => {
+    const intent = await createCompletedProjectionRepair({
+      idempotencyKey: 'automatic-ecommerce-expired-lease-k',
+      recoveryLeaseId: 'expired-ecommerce-lease',
+      recoveryLeaseUntil: new Date(Date.now() - 1000).toISOString()
+    });
+    const project = vi.fn(async () => ({ wroteProjection: true }));
+
+    await expect(recoverFinancialIntent({
+      intentId: intent.id,
+      licenseKey: 'fixture-license',
+      actorHandle: runtime.handle,
+      project
+    })).resolves.toMatchObject({ outcome: 'projection_applied' });
+
+    expect(project).toHaveBeenCalledOnce();
+    expect(project.mock.calls[0][0].recoveryLeaseId).toMatch(/^financial:v1:/);
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.COMPLETED,
+      projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
+      recoveryLeaseId: null,
+      recoveryLeaseUntil: null,
+      recoveryAttemptCount: 1
+    });
+  });
+
+  it('keeps malformed-lease recovery behavior for direct non-ecommerce sales', async () => {
+    const intent = await createCompletedProjectionRepair({
+      idempotencyKey: 'automatic-direct-sale-malformed-lease-k',
+      ecommerce: false,
+      recoveryLeaseId: 'legacy-direct-sale-lease',
+      recoveryLeaseUntil: 'not-an-iso-date'
+    });
+    const project = vi.fn(async () => ({ wroteProjection: true }));
+
+    await expect(recoverFinancialIntent({
+      intentId: intent.id,
+      licenseKey: 'fixture-license',
+      actorHandle: runtime.handle,
+      project
+    })).resolves.toMatchObject({ outcome: 'projection_applied' });
+
+    expect(project).toHaveBeenCalledOnce();
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
       recoveryLeaseId: null,
       recoveryLeaseUntil: null
     });

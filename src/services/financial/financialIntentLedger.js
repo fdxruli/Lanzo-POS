@@ -797,9 +797,19 @@ export const runFinancialProjectionUnderLease = async ({
       return { intentId, outcome: 'projection_not_required' };
     }
 
+    // The row can be replaced after claim acquisition and before this second
+    // read. Revalidate the executor's immutable lease before handing control to
+    // a projector; never let the reread supply a replacement owner's identity.
+    await assertSuppliedProjectionLease({
+      intentId,
+      actorHandle: handle,
+      recoveryLeaseId: ownedLeaseId,
+      currentTime
+    });
+
     try {
       handle.assertCurrent?.();
-      const result = await project({ intent, actorHandle: handle });
+      const result = await project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId });
       handle.assertCurrent?.();
       await updateFinancialIntentForRecovery(intentId, {
         projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,

@@ -1009,11 +1009,11 @@ async function finalizeReconciledEcommerceSaleTracked(remote, handle, operationI
       try {
         const { applyFinancialProjection } = await import('../financial/financialProjectionRegistry');
         await runFinancialProjectionUnderLease({ intentId: intent.id, actorHandle: handle, strictCheckoutLease: true,
-          project: ({ intent: projectedIntent, actorHandle }) => applyFinancialProjection({
+          project: ({ intent: projectedIntent, actorHandle, recoveryLeaseId }) => applyFinancialProjection({
             intent: projectedIntent, actorHandle,
             projectionLease: { intentId: projectedIntent.id, requestHash: projectedIntent.requestHash,
               idempotencyKey: projectedIntent.idempotencyKey, operationType: projectedIntent.operationType,
-              response: canonicalJsonV1(projectedIntent.responsePayload), leaseId: projectedIntent.recoveryLeaseId,
+              response: canonicalJsonV1(projectedIntent.responsePayload), leaseId: recoveryLeaseId,
               orderId, verifyOrder: (sale, financial) => matches(sale) && matches(current()) && !busy()
                 && matchesCheckoutEvidence(sale, financial) && matchesCheckoutEvidence(current(), financial) }
           }) });

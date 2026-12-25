@@ -2648,6 +2648,128 @@ try {
             waitingBuildId: reopened.waitingBuildId, localDbRetained: true, originalIdentityRetained: true,
             financialControl: pwaFinancialControl });
 
+          // Exercise the candidate's explicit Retry button in a fresh
+          // Chromium profile against the same remote completed operation and
+          // the same synthetic projected/pending local snapshot used by the
+          // Build A differential. Hold mount preflight so the button is the
+          // first recovery action in this candidate profile.
+          const candidateRetryContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+          await candidateRetryContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+          let candidateMountPreflightHeld = false;
+          let candidateAllowPositiveRemoteState = false;
+          await candidateRetryContext.route(`${origin}/qa-rpc`, async route => {
+            let name = null;
+            try { name = JSON.parse(route.request().postData() || '{}').name; } catch { /* leave request unchanged */ }
+            if (!candidateAllowPositiveRemoteState && name === 'ecommerce_get_pos_conversion_state') {
+              candidateMountPreflightHeld = true;
+              await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({
+                transportFailure: true,
+                error: { code: 'QA_BUILD_B_MOUNT_PREFLIGHT_HELD', message: 'Candidate mount preflight held until the manual retry.' }
+              }) });
+              return;
+            }
+            await route.continue();
+          });
+          await candidateRetryContext.route(url => url.origin !== origin, route => route.abort());
+          const candidateRetryPage = await candidateRetryContext.newPage();
+          await candidateRetryPage.goto(origin + '/');
+          await waitFor(() => candidateRetryPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'candidate Build B retry profile boot');
+          assert.equal(await candidateRetryPage.evaluate(() => globalThis.loyR3POSError), undefined);
+          await waitFor(async () => {
+            const state = await candidateRetryPage.evaluate(() => globalThis.loyR3POS.readAdminUpdateState());
+            return state.runningBuildId === pwaBuildInfo.B.buildId
+              && state.controllerBuildId === pwaBuildInfo.B.buildId
+              && state.activeBuildId === pwaBuildInfo.B.buildId;
+          }, 'fresh Chromium profile is executing candidate Build B');
+          await candidateRetryPage.evaluate(snapshot => globalThis.loyR3POS.importProjectedPendingReceiptPwaScenario(snapshot), baselineSnapshot);
+          await waitFor(() => candidateRetryPage.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
+            'candidate Build B retry confirmation button');
+          await waitFor(() => candidateMountPreflightHeld,
+            'candidate Build B automatic mount preflight is held before manual retry');
+          const candidatePending = await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+          assert.ok(candidatePending.active && candidatePending.locked && candidatePending.actorOwnershipPresent);
+          assert.equal(candidatePending.intentStatus, 'PENDING_RECEIPT');
+          assert.equal(candidatePending.receiptPayloadPresent, false);
+          assert.equal(candidatePending.saleStatus, 'closed');
+          const candidateIdentityBefore = readOriginalIdentity();
+          const candidateReceiptReadsBefore = callsFor('pos_get_financial_operation_receipt_v2').length;
+          const candidateRemoteStateCallsBefore = callsFor('ecommerce_get_pos_conversion_state').length;
+          const candidateDispatchesBefore = callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length;
+          assert.equal(candidateDispatchesBefore, 1,
+            'candidate Retry starts from the original single completed FIN01 dispatch');
+          candidateAllowPositiveRemoteState = true;
+          await candidateRetryPage.getByRole('button', { name: 'Reintentar confirmación' }).click();
+          await waitFor(async () => !(await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
+            'candidate Build B Retry closes the original projected ecommerce tab');
+          const candidateRemoteState = callsFor('ecommerce_get_pos_conversion_state').slice(candidateRemoteStateCallsBefore)
+            .findLast(call => call.sqlDispatched === true && call.response?.conversionStatus === 'completed');
+          assert.ok(candidateRemoteState, 'candidate Retry must observe the completed remote conversion');
+          const candidateReceiptReadsAfter = callsFor('pos_get_financial_operation_receipt_v2').length;
+          assert.ok(candidateReceiptReadsAfter > candidateReceiptReadsBefore,
+            'candidate Retry must query the original FIN01 receipt');
+          const candidateOriginalReceipt = callsFor('pos_get_financial_operation_receipt_v2')
+            .slice(candidateReceiptReadsBefore)
+            .findLast(call => call.sqlDispatched === true
+              && call.response?.payload?.status === 'COMPLETED'
+              && call.response.payload.result?.sale?.id === id
+              && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
+          assert.ok(candidateOriginalReceipt, 'candidate Retry must read the original positive FIN01 receipt');
+          const candidateRecovered = await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+          assert.equal(candidateRecovered.active, false);
+          assert.equal(candidateRecovered.actorOwnershipPresent, false);
+          assert.equal(candidateRecovered.commercialCount, 0);
+          assert.equal(candidateRecovered.intentStatus, 'COMPLETED');
+          assert.equal(candidateRecovered.saleStatus, 'closed');
+          assert.ok(candidateRecovered.receipt);
+          assert.equal(candidateRecovered.operationId, pwaOriginalIdentity.operationId);
+          assert.equal(candidateRecovered.folio, pwaOriginalIdentity.folio);
+          assert.equal(candidateRecovered.receiptContent,
+            createHash('sha256').update(canonicalJsonV1(candidateOriginalReceipt.response.payload.result)).digest('hex'));
+          assert.equal(callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
+          assert.deepEqual(readOriginalIdentity(), candidateIdentityBefore);
+          assert.deepEqual(effects(), before);
+          await candidateRetryPage.reload();
+          await waitFor(() => candidateRetryPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'candidate Build B Retry durable reload');
+          assert.equal(await candidateRetryPage.evaluate(() => globalThis.loyR3POSError), undefined);
+          const candidateRetryAfterReload = await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+          assert.equal(candidateRetryAfterReload.active, false);
+          assert.equal(candidateRetryAfterReload.actorOwnershipPresent, false);
+          assert.equal(candidateRetryAfterReload.commercialCount, 0);
+          assert.equal(candidateRetryAfterReload.intentStatus, 'COMPLETED');
+          assert.equal(candidateRetryAfterReload.folio, candidateRecovered.folio);
+          assert.equal(candidateRetryAfterReload.operationId, candidateRecovered.operationId);
+          assert.deepEqual(readOriginalIdentity(), candidateIdentityBefore);
+          assert.deepEqual(effects(), before);
+          assert.equal(callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
+          await candidateRetryPage.screenshot({ path: join(output, 'r21-finpwa-build-b-retry-green.png') });
+          evidence.retryConfirmationRecovery = {
+            route: 'Reintentar confirmación', buildId: pwaBuildInfo.B.buildId,
+            remoteCompleted: true, projectedLocalSale: true, receiptLocallyPending: true,
+            mountPreflightIsolated: candidateMountPreflightHeld,
+            receiptReadsBeforeRecovery: candidateReceiptReadsBefore,
+            receiptReadsAfterRecovery: candidateReceiptReadsAfter,
+            financialDispatches: candidateDispatchesBefore,
+            receiptOperationId: candidateOriginalReceipt.response.payload.operation?.operation_id || null,
+            durableAfterReload: candidateRetryAfterReload.intentStatus === 'COMPLETED',
+            tabActiveAfterReload: candidateRetryAfterReload.active,
+            actorOwnershipPresentAfterReload: candidateRetryAfterReload.actorOwnershipPresent,
+            commercialCountAfterReload: candidateRetryAfterReload.commercialCount,
+            folio: candidateRetryAfterReload.folio,
+            operationId: candidateRetryAfterReload.operationId,
+            originalIdentityRetained: true,
+            effectsIntact: true
+          };
+          evidence.steps.push({
+            name: 'Candidate Build B Reintentar confirmación uses positive FIN01 receipt-only recovery',
+            status: 'PASS', ...evidence.retryConfirmationRecovery
+          });
+          await candidateRetryContext.close();
+
           const receiptReadsBeforeBRecovery = callsFor('pos_get_financial_operation_receipt_v2').length;
           await page.goto(origin + '/');
           await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS)), 'Build B POS route boot after safe reopen');

@@ -590,6 +590,7 @@ const boot = async () => {
         commercialCount: countCommercialOrders(useActiveOrders.getState().activeOrders),
         actorOwnershipPresent: getActorCheckoutOwnerships().some(owner => owner.orderId === id),
         intentStatus: intent?.status, dispatchCount: intent?.dispatchAttemptCount,
+        receiptPayloadPresent: Boolean(intent?.responsePayload),
         checkoutAttempt: row?.checkoutAttemptId || null,
         leaseId: intent?.recoveryLeaseId || null, leaseUntil: intent?.recoveryLeaseUntil || null,
         projection: intent?.projectionStatus, saleStatus: row?.status, folio: row?.folio,
