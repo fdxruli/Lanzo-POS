@@ -528,11 +528,15 @@ jobs:
           assert.equal(data.pwa.sameOrigin, true);
           assert.equal(data.pwa.sameContext, true);
           assert.equal(data.pwa.sameIndexedDb, true);
-          const buildARed = data.steps.find(step => step.name === 'Build A RED: positive remote receipt remains pending from Reintentar confirmación');
+          const buildARed = data.steps.find(step => step.name === 'Build A RED: Reintentar confirmación bypasses receipt-only recovery');
           assert.ok(buildARed);
           assert.equal(buildARed.projectedLocalSale, true);
           assert.equal(buildARed.receiptLocallyPending, true);
+          assert.equal(buildARed.tabRemovedWithoutReceipt, true);
           assert.equal(buildARed.receiptReadsAdded, 0);
+          assert.equal(buildARed.oldFinalizerRemovedClonedTab, true);
+          assert.equal(buildARed.tabRetainedInAtoBContext, true);
+          assert.equal(buildARed.actorOwnershipRetainedInAtoBContext, true);
           assert.equal(buildARed.projection.receiptStatus, 'COMPLETED');
           assert.match(buildARed.projection.receiptOperationId, /^[0-9a-f-]{36}$/);
           assert.equal(buildARed.projection.saleId, data.uiEvidence.activeOrder.id);
@@ -544,7 +548,7 @@ jobs:
           assert.equal(buildARed.projection.operationProjectedThroughProductionProjector, true);
           assert.ok(data.steps.some(step => step.name === 'PWA negative control: active FIN01 dispatch blocks worker activation'));
           assert.ok(data.steps.some(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01'));
-          assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Reintentar confirmación on Build B'));
+          assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Build B after safe reopen'));
           assert.equal(data.receiptRecovery.financialDispatches, 1);
           assert.ok(data.receiptRecovery.receiptReadsAfterRecovery > data.receiptRecovery.receiptReadsBeforeRecovery);
           assert.deepEqual(data.steps.find(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01')

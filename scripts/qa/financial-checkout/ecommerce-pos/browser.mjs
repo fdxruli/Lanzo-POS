@@ -2454,6 +2454,10 @@ try {
           await control({ action: 'contradictFinancialReceipt', enabled: false });
         }
         if (pwaRecovery) {
+          // Keep the POS conversion panel unmounted while creating this exact
+          // persisted split state; its mount recovery is exercised in Build B.
+          await page.goto(origin + '/pedidos-online');
+          await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
           pwaProjectionEvidence = await page.evaluate(id =>
             globalThis.loyR3POS.prepareProjectedPendingReceiptPwaScenario(id), id);
           assert.deepEqual(pwaProjectionEvidence, {
@@ -2465,35 +2469,69 @@ try {
           assert.deepEqual(effects(), before, 'receipt projection must not add a financial dispatch or duplicate effects');
           pwaOriginalIdentity = readOriginalIdentity();
           assert.equal(pwaOriginalIdentity.remoteSaleUuid, id);
-          await page.keyboard.press('Escape');
-          const dismissReceipt = page.getByRole('button', { name: 'Ahora no', exact: true });
-          if (await dismissReceipt.isVisible().catch(() => false)) await dismissReceipt.click();
-          const receiptReadsBeforeRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
           const projectedPending = await local();
           assert.ok(projectedPending.active && projectedPending.locked && projectedPending.actorOwnershipPresent);
           assert.equal(projectedPending.saleStatus, 'closed');
           assert.equal(projectedPending.intentStatus, 'PENDING_RECEIPT');
-          await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
-          await page.waitForTimeout(1200);
+          const baselineSnapshot = await page.evaluate(id =>
+            globalThis.loyR3POS.exportProjectedPendingReceiptPwaScenario(id), id);
+          // Exercise the defective A button in an isolated same-origin profile
+          // so its local removal cannot consume the A→B persistence specimen.
+          const baselineContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+          await baselineContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+          await baselineContext.route((url) => url.origin !== origin, route => route.abort());
+          const baselinePage = await baselineContext.newPage();
+          const receiptCallsBeforeBaselineMount = callsFor('pos_get_financial_operation_receipt_v2').length;
+          await control({ action: 'blockFinancialReceipts', blocked: true });
+          await baselinePage.goto(origin + '/');
+          await waitFor(() => baselinePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'isolated Build A baseline UI boot');
+          assert.equal(await baselinePage.evaluate(() => globalThis.loyR3POSError), undefined);
+          await baselinePage.evaluate(snapshot => globalThis.loyR3POS.importProjectedPendingReceiptPwaScenario(snapshot), baselineSnapshot);
+          await waitFor(() => baselinePage.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
+            'Build A retry confirmation button from cloned synthetic local snapshot');
+          await waitFor(() => callsFor('pos_get_financial_operation_receipt_v2').slice(receiptCallsBeforeBaselineMount)
+            .some(call => call.sqlDispatched === false), 'Build A mount holds its receipt check at the synthetic unavailable boundary');
+          const baselineBeforeRetry = await baselinePage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+          assert.ok(baselineBeforeRetry.active && baselineBeforeRetry.locked && baselineBeforeRetry.actorOwnershipPresent);
+          assert.equal(baselineBeforeRetry.intentStatus, 'PENDING_RECEIPT');
+          assert.equal(baselineBeforeRetry.saleStatus, 'closed');
+          await control({ action: 'blockFinancialReceipts', blocked: false });
+          const receiptReadsBeforeRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
+          const financialDispatchesBeforeRetry = callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length;
+          await baselinePage.getByRole('button', { name: 'Reintentar confirmación' }).click();
+          await waitFor(async () => !(await baselinePage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
+            'Build A legacy finalizer closes its isolated local tab');
           const receiptReadsAfterRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
           assert.equal(receiptReadsAfterRetry, receiptReadsBeforeRetry,
             'Build A Retry must bypass the positive receipt-only recovery');
-          const oldBuildState = await local();
-          assert.ok(oldBuildState.active && oldBuildState.locked && oldBuildState.actorOwnershipPresent);
+          const oldBuildState = await baselinePage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+          assert.equal(oldBuildState.active, false);
           assert.equal(oldBuildState.intentStatus, 'PENDING_RECEIPT');
-          assert.equal(callsFor('pos_get_financial_operation_receipt_v2').length, receiptReadsBeforeRetry,
-            'Build A must leave the positive remote receipt pending through Reintentar confirmación');
+          assert.equal(oldBuildState.actorOwnershipPresent, false);
+          assert.equal(oldBuildState.commercialCount, 0);
+          assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.ecommerceOrderId === oid).length,
+            financialDispatchesBeforeRetry, 'Build A Retry must not issue a second financial dispatch');
+          assert.deepEqual(effects(), before);
+          const baselineVisible = (await baselinePage.locator('body').innerText()).slice(-1800);
+          await baselinePage.screenshot({ path: join(output, 'r21-finpwa-build-a-red.png') });
+          await baselineContext.close();
+          const mainBuildAState = await local();
+          assert.ok(mainBuildAState.active && mainBuildAState.locked && mainBuildAState.actorOwnershipPresent);
+          assert.equal(mainBuildAState.intentStatus, 'PENDING_RECEIPT');
           assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.ecommerceOrderId === oid).length, 1);
           evidence.steps.push({
-            name: 'Build A RED: positive remote receipt remains pending from Reintentar confirmación',
+            name: 'Build A RED: Reintentar confirmación bypasses receipt-only recovery',
             status: 'PASS', buildId: pwaBuildInfo.A.buildId, remoteCompleted: true,
-            receiptLocallyPending: true, projectedLocalSale: true,
+            receiptLocallyPending: true, projectedLocalSale: true, tabRemovedWithoutReceipt: true,
             receiptReadsAdded: receiptReadsAfterRetry - receiptReadsBeforeRetry, financialDispatches: 1,
-            tabRetained: oldBuildState.active, actorOwnershipRetained: oldBuildState.actorOwnershipPresent,
+            tabRetainedInAtoBContext: mainBuildAState.active,
+            oldFinalizerRemovedClonedTab: !oldBuildState.active,
+            actorOwnershipRetainedInAtoBContext: mainBuildAState.actorOwnershipPresent,
             projection: pwaProjectionEvidence,
-            visible: (await page.locator('body').innerText()).slice(-1800)
+            visible: baselineVisible
           });
-          await page.screenshot({ path: join(output, 'r21-finpwa-build-a-red.png') });
 
           const financialControlContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
           await financialControlContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
@@ -2573,15 +2611,16 @@ try {
             financialControl: pwaFinancialControl });
 
           const receiptReadsBeforeBRecovery = callsFor('pos_get_financial_operation_receipt_v2').length;
-          await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
-          await waitFor(async () => !(await local()).active, 'Build B recovered original ecommerce conversion');
+          await page.goto(origin + '/');
+          await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS)), 'Build B POS route boot after safe reopen');
+          await waitFor(async () => !(await local()).active, 'Build B POS recovery finalized the original ecommerce conversion');
           const receiptReadsAfterBRecovery = callsFor('pos_get_financial_operation_receipt_v2').length;
           assert.ok(receiptReadsAfterBRecovery > receiptReadsBeforeBRecovery,
-            'Build B must read the original positive FIN01 receipt without another dispatch');
+            'Build B must read the original positive FIN01 receipt during UI recovery without another dispatch');
           pwaFinancialControl.receiptReadsBeforeBRecovery = receiptReadsBeforeBRecovery;
           pwaFinancialControl.receiptReadsAfterBRecovery = receiptReadsAfterBRecovery;
           await page.screenshot({ path: join(output, 'r21-finpwa-build-b-green.png') });
-          evidence.receiptRecovery = { route: 'Reintentar confirmación on Build B',
+          evidence.receiptRecovery = { route: 'Build B POS UI recovery after safe reopen',
             receiptReadsBeforeRecovery: receiptReadsBeforeBRecovery, receiptReadsAfterRecovery: receiptReadsAfterBRecovery,
             financialDispatches: 1, remoteCompleted: true };
         } else if (financialVerify) {
@@ -2659,10 +2698,10 @@ try {
         assert.deepEqual(effects(), before);
         assert.equal(rpcCalls.filter(call => call.name.startsWith('pos_execute_financial_operation') && call.ecommerceOrderId === oid).length, 1);
         evidence.steps.push({
-          name: pwaRecovery ? 'FIN01 pending receipt recovery from Reintentar confirmación on Build B'
+          name: pwaRecovery ? 'FIN01 pending receipt recovery from Build B after safe reopen'
             : financialVerify ? 'FIN01 pending receipt recovery from Verificar FIN01'
               : 'FIN01 response lost before reconciliation by another terminal',
-          status: 'PASS', route: pwaRecovery ? 'Build B retry confirmation' : financialVerify ? 'verify FIN01' : 'verify FIN01',
+          status: 'PASS', route: pwaRecovery ? 'Build B POS UI recovery after safe reopen' : financialVerify ? 'verify FIN01' : 'verify FIN01',
           pending, before, after, reload, unavailable, contradictory, independent,
           ...(pwaRecovery ? { pwa: { builds: pwaBuildInfo, financialControl: pwaFinancialControl,
             originalIdentityBeforeAndAfter: pwaOriginalIdentity, projection: pwaProjectionEvidence,

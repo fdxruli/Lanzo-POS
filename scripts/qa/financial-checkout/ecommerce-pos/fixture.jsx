@@ -657,6 +657,49 @@ const boot = async () => {
         operationProjectedThroughProductionProjector: true
       };
     },
+    async exportProjectedPendingReceiptPwaScenario(id) {
+      const sale = await db.table(STORES.SALES).get(id);
+      const intent = await db.table(STORES.FINANCIAL_INTENTS)
+        .where('idempotencyKey').equals('ecommerce:' + id.slice(5)).first();
+      const activeOrder = useActiveOrders.getState().activeOrders.get(id);
+      if (!sale || intent?.status !== 'PENDING_RECEIPT' || !activeOrder?.isLockedForCheckout) {
+        throw new Error('QA_EXPECTED_PROJECTED_PENDING_RECEIPT_SNAPSHOT');
+      }
+      const transactionLog = sale.localReceiptId
+        ? await db.table(STORES.TRANSACTION_LOG).get(sale.localReceiptId) : null;
+      return {
+        sale: JSON.parse(JSON.stringify(sale)),
+        intent: JSON.parse(JSON.stringify(intent)),
+        activeOrder: JSON.parse(JSON.stringify(activeOrder)),
+        ...(transactionLog ? { transactionLog: JSON.parse(JSON.stringify(transactionLog)) } : {})
+      };
+    },
+    async importProjectedPendingReceiptPwaScenario(snapshot) {
+      const actorHandle = actorRuntimeController.capture('pos');
+      if (!snapshot?.sale?.id || snapshot.sale.origin !== 'ecommerce'
+        || snapshot.intent?.status !== 'PENDING_RECEIPT'
+        || snapshot.intent.requestPayload?.sale?.local_sale_id !== snapshot.sale.id
+        || snapshot.activeOrder?.id !== snapshot.sale.id || snapshot.activeOrder.isLockedForCheckout !== true) {
+        throw new Error('QA_INVALID_PROJECTED_PENDING_RECEIPT_SNAPSHOT');
+      }
+      const sales = db.table(STORES.SALES);
+      const intents = db.table(STORES.FINANCIAL_INTENTS);
+      const logs = db.table(STORES.TRANSACTION_LOG);
+      await db.transaction('rw', sales, intents, logs, async () => {
+        await sales.put(snapshot.sale);
+        await intents.put(snapshot.intent);
+        if (snapshot.transactionLog) await logs.put(snapshot.transactionLog);
+      });
+      actorHandle.assertCurrent('pos');
+      const state = useActiveOrders.getState();
+      const activeOrders = new Map(state.activeOrders);
+      activeOrders.set(snapshot.activeOrder.id, snapshot.activeOrder);
+      useActiveOrders.setState({ activeOrders, currentOrderId: snapshot.activeOrder.id, isCurrentOrderLocked: true });
+      const imported = await globalThis.loyR3POS.readLegacyReview(snapshot.sale.id);
+      if (!imported.active || !imported.locked || imported.intentStatus !== 'PENDING_RECEIPT'
+        || imported.saleStatus !== 'closed') throw new Error('QA_PROJECTED_PENDING_RECEIPT_IMPORT_FAILED');
+      return imported;
+    },
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
     async openCajaForProbe() {
       const current = await cashRepository.getCurrentCashSession({ force: true });
