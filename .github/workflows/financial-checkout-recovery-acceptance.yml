@@ -553,6 +553,13 @@ jobs:
           assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Build B after safe reopen'));
           assert.equal(data.receiptRecovery.financialDispatches, 1);
           assert.ok(data.receiptRecovery.receiptReadsAfterRecovery > data.receiptRecovery.receiptReadsBeforeRecovery);
+          assert.equal(data.receiptRecovery.durableAfterReload, true);
+          assert.equal(data.receiptRecovery.activeAfterReload, false);
+          assert.equal(data.receiptRecovery.actorOwnershipReleased, true);
+          assert.equal(data.receiptRecovery.commercialCountAfterReload, 0);
+          assert.equal(data.receiptRecovery.intentStatusAfterReload, 'COMPLETED');
+          assert.equal(data.receiptRecovery.saleStatusAfterReload, 'closed');
+          assert.equal(data.receiptRecovery.receiptRetainedAfterReload, true);
           assert.deepEqual(data.steps.find(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01')
             .financialControl?.financialEffects, { sales: 1, payments: 1, cash: 1, inventory: 1 });
           JS

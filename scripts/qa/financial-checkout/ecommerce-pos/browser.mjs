@@ -2632,7 +2632,12 @@ try {
           }, 'B controls the reopened application after normal worker activation');
           const reopened = await page.evaluate(() => globalThis.loyR3POS.readAdminUpdateState());
           const recoveredPending = await local();
-          assert.ok(recoveredPending.active && recoveredPending.locked && recoveredPending.actorOwnershipPresent);
+          assert.ok(recoveredPending.active && recoveredPending.locked,
+            `Build B must reopen with the blocked pending-receipt tab: ${JSON.stringify({
+              active: recoveredPending.active,
+              locked: recoveredPending.locked,
+              actorOwnershipPresent: recoveredPending.actorOwnershipPresent
+            })}`);
           assert.equal(recoveredPending.intentStatus, 'PENDING_RECEIPT');
           assert.equal(recoveredPending.receipt, null);
           assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity);
@@ -2650,12 +2655,46 @@ try {
           const receiptReadsAfterBRecovery = callsFor('pos_get_financial_operation_receipt_v2').length;
           assert.ok(receiptReadsAfterBRecovery > receiptReadsBeforeBRecovery,
             'Build B must read the original positive FIN01 receipt during UI recovery without another dispatch');
+          const buildBRecovered = await local();
+          assert.equal(buildBRecovered.active, false, 'Build B must remove the recovered local ecommerce tab');
+          assert.equal(buildBRecovered.actorOwnershipPresent, false,
+            'Build B must leave no operational ownership after receipt recovery');
+          assert.equal(buildBRecovered.commercialCount, 0, 'Build B must leave zero local commercial checkout slots');
+          assert.equal(buildBRecovered.intentStatus, 'COMPLETED');
+          assert.equal(buildBRecovered.saleStatus, 'closed');
+          assert.ok(buildBRecovered.receipt, 'Build B must durably retain the original FIN01 receipt');
+          assert.equal(callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length, 1,
+          'Build B receipt recovery must not add another financial dispatch');
           pwaFinancialControl.receiptReadsBeforeBRecovery = receiptReadsBeforeBRecovery;
           pwaFinancialControl.receiptReadsAfterBRecovery = receiptReadsAfterBRecovery;
           await page.screenshot({ path: join(output, 'r21-finpwa-build-b-green.png') });
+          await page.reload();
+          await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'Build B full reload after receipt recovery');
+          assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+          await waitFor(async () => !(await local()).active,
+            'Build B reload preserves durable receipt closure and zero checkout slots');
+          const afterRecoveryReload = await local();
+          assert.equal(afterRecoveryReload.actorOwnershipPresent, false);
+          assert.equal(afterRecoveryReload.commercialCount, 0);
+          assert.equal(afterRecoveryReload.intentStatus, 'COMPLETED');
+          assert.equal(afterRecoveryReload.saleStatus, 'closed');
+          assert.ok(afterRecoveryReload.receipt);
+          assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity);
+          assert.deepEqual(effects(), before);
+          assert.equal(callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length, 1);
+          await page.screenshot({ path: join(output, 'r21-finpwa-build-b-after-reload.png') });
           evidence.receiptRecovery = { route: 'Build B POS UI recovery after safe reopen',
             receiptReadsBeforeRecovery: receiptReadsBeforeBRecovery, receiptReadsAfterRecovery: receiptReadsAfterBRecovery,
-            financialDispatches: 1, remoteCompleted: true };
+            financialDispatches: 1, remoteCompleted: true, durableAfterReload: true,
+            activeAfterReload: afterRecoveryReload.active,
+            actorOwnershipReleased: !afterRecoveryReload.actorOwnershipPresent,
+            commercialCountAfterReload: afterRecoveryReload.commercialCount,
+            intentStatusAfterReload: afterRecoveryReload.intentStatus,
+            saleStatusAfterReload: afterRecoveryReload.saleStatus,
+            receiptRetainedAfterReload: Boolean(afterRecoveryReload.receipt) };
         } else if (financialVerify) {
           await page.getByRole('button', { name: 'Verificar o recuperar FIN01' }).click();
           const receiptReadsBeforeVerify = callsFor('pos_get_financial_operation_receipt_v2').length;
