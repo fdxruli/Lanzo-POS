@@ -2475,6 +2475,9 @@ try {
           assert.equal(projectedPending.intentStatus, 'PENDING_RECEIPT');
           await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
           await page.waitForTimeout(1200);
+          const receiptReadsAfterRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
+          assert.equal(receiptReadsAfterRetry, receiptReadsBeforeRetry,
+            'Build A Retry must bypass the positive receipt-only recovery');
           const oldBuildState = await local();
           assert.ok(oldBuildState.active && oldBuildState.locked && oldBuildState.actorOwnershipPresent);
           assert.equal(oldBuildState.intentStatus, 'PENDING_RECEIPT');
@@ -2484,7 +2487,8 @@ try {
           evidence.steps.push({
             name: 'Build A RED: positive remote receipt remains pending from Reintentar confirmación',
             status: 'PASS', buildId: pwaBuildInfo.A.buildId, remoteCompleted: true,
-            receiptLocallyPending: true, projectedLocalSale: true, receiptReadsAdded: 0, financialDispatches: 1,
+            receiptLocallyPending: true, projectedLocalSale: true,
+            receiptReadsAdded: receiptReadsAfterRetry - receiptReadsBeforeRetry, financialDispatches: 1,
             tabRetained: oldBuildState.active, actorOwnershipRetained: oldBuildState.actorOwnershipPresent,
             projection: pwaProjectionEvidence,
             visible: (await page.locator('body').innerText()).slice(-1800)
