@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { getLoyaltyCustomerSummary } from '../../services/salesCloud/loyaltyWalletRepository';
-import { formatMoneyValue, normalizeMoney } from '../../services/customerMessaging';
-import { getSaleDisplayReference, getSaleIdentityReferences } from '../../services/sales/saleReference';
+import { formatMoneyValue, isDisplayReference, normalizeMoney } from '../../services/customerMessaging';
+import { getSaleIdentityReferences } from '../../services/sales/saleReference';
 import './CustomerLoyaltySection.css';
 
 const STATUS_LABELS = Object.freeze({
@@ -49,22 +49,70 @@ const formatMovement = (entry, event) => {
   return { text: `${sign}${formatMoney(entry.amount)} MXN`, direction };
 };
 
+// source_sale_id is a foreign key to the canonical Cloud sale. Reports can
+// remap id to the local ID while retaining cloudSaleId; credit rows use id.
+// Never infer this relationship from a display folio or a metadata alias.
+const identityText = (value) => typeof value === 'string' || typeof value === 'number'
+  ? String(value).trim()
+  : '';
+const uniqueIdentities = (values) => [...new Set(values.map(identityText).filter(Boolean))];
+
+const canonicalSaleIdentity = (sale) => {
+  const cloud = uniqueIdentities([sale.cloudSaleId, sale.cloud_sale_id, sale.sale_id]);
+  const local = uniqueIdentities([sale.localSaleId, sale.local_sale_id, sale.local_id]);
+  const id = identityText(sale.id);
+  const saleId = identityText(sale.saleId);
+  if (cloud.length > 1 || local.length > 1) return null;
+  const canonical = cloud[0] || id;
+  if (!canonical || [id, saleId].some((alias) => alias && alias !== canonical && alias !== local[0])) return null;
+  return { canonical, local: local[0] || null };
+};
+
+// POS folios follow format_pos_operational_folio_v1: business prefix (up to
+// 12), terminal (up to 4) and numeric sequence (padding up to 12). Cloud uses
+// V-sequence; F-sequence is the legacy financial presentation. Reject other
+// strings rather than displaying unverified or technical references.
+const OPERATIONAL_FOLIO = /^[A-Z0-9ÁÉÍÓÚÜÑ]{1,12}-[A-Z0-9]{1,4}-[0-9]{1,12}$/iu;
+const FINANCIAL_FOLIO = /^(?:V|F)-[0-9]{1,12}$/i;
+
+const OPERATIONAL_FIELDS = ['posFolio', 'pos_folio', 'operationalFolio', 'operational_folio'];
+const FINANCIAL_FIELDS = [
+  ['folio'],
+  ['cloudFolio', 'cloud_folio'],
+  ['localFolio', 'local_folio']
+];
+
 const saleReferenceForEntry = (entry, sales = []) => {
-  const saleId = entry?.source_sale_id;
-  if (!saleId) return null;
-  // Only sale rows already supplied by the authorized history can resolve a
-  // folio. getSaleDisplayReference can fall back to an internal ID; don't show
-  // that fallback as a commercial reference or guess by amount or date.
-  const references = new Set();
-  for (const sale of sales) {
-    const identities = getSaleIdentityReferences(sale);
-    if (!identities.some((reference) => reference === String(saleId))) continue;
-    const display = getSaleDisplayReference(sale);
-    if (display && !identities.some((id) => id.toLowerCase() === display.toLowerCase())) {
-      references.add(display);
-    }
+  const source = identityText(entry?.source_sale_id);
+  if (!source) return null;
+  const rowIdentities = (sale) => uniqueIdentities([...getSaleIdentityReferences(sale), sale.local_id]);
+  const matching = sales.filter((sale) => sale && rowIdentities(sale).includes(source));
+  if (!matching.length) return null;
+
+  const identities = matching.map(canonicalSaleIdentity);
+  if (identities.some((identity) => !identity || identity.canonical !== source)) return null;
+  if (uniqueIdentities(identities.map((identity) => identity.local)).length > 1) return null;
+
+  const technicalIds = new Set(matching.flatMap(rowIdentities).map((id) => id.toLowerCase()));
+  const collect = (fields, pattern) => new Set(matching.flatMap((sale) => fields.map((field) => sale[field]))
+    .filter((value) => typeof value === 'string')
+    .map((value) => value.trim())
+    .filter((folio) => pattern.test(folio) && isDisplayReference(folio) && !technicalIds.has(folio.toLowerCase())));
+
+  // Apply the shared sale-display priority across all proven projections,
+  // not separately to each row. Accept legacy operational-shaped folios in
+  // financial fields only if no explicit POS folio exists.
+  const ranks = [
+    [OPERATIONAL_FIELDS, OPERATIONAL_FOLIO],
+    [FINANCIAL_FIELDS.flat(), OPERATIONAL_FOLIO],
+    ...FINANCIAL_FIELDS.map((fields) => [fields, FINANCIAL_FOLIO])
+  ];
+  for (const [fields, pattern] of ranks) {
+    const references = collect(fields, pattern);
+    if (references.size > 1) return null;
+    if (references.size === 1) return references.values().next().value;
   }
-  return references.size === 1 ? references.values().next().value : null;
+  return null;
 };
 
 const queryErrorMessage = () => {

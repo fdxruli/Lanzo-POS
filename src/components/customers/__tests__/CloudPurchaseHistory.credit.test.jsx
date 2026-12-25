@@ -285,6 +285,105 @@ describe('Cloud purchase credit balances', () => {
     expect(region).not.toHaveTextContent('$9.00');
   });
 
+  it('reconciles credit and report projections of the same canonical sale, preferring its operational folio', async () => {
+    mocks.summary = creditSummary({ credit_sales: [{
+      ...mocks.summary.credit_sales[0], pos_folio: null, folio: 'V-000076'
+    }] });
+    renderHistory();
+    const region = await screen.findByRole('region', { name: 'Movimientos recientes del monedero' });
+    expect(await within(region).findByText('Venta: FM-01-000076')).toBeInTheDocument();
+    expect(region).not.toHaveTextContent('Venta: V-000076');
+  });
+
+  it('prefers the recognized legacy operational-shaped folio on the same canonical identity', async () => {
+    mocks.loyaltySummary.entries = [{ event_type: 'earn', amount: '1', source_sale_id: 'canonical-sale' }];
+    render(<CustomerLoyaltySection customer={{ id: 'customer-muse' }} licenseKey="LANZO-QA-PRO"
+      actor={mocks.actor} context="context" canRead sales={[
+        { id: 'canonical-sale', folio: 'V-000020' },
+        { id: 'canonical-sale', folio: 'FM-01-000020' }
+      ]} />);
+    const region = await screen.findByRole('region', { name: 'Movimientos recientes del monedero' });
+    expect(within(region).getByText('Venta: FM-01-000020')).toBeInTheDocument();
+  });
+
+  it('uses the canonical cloud identity even when the report has a different local display ID', async () => {
+    mocks.loyaltySummary.entries = [{ event_type: 'earn', amount: '1', source_sale_id: 'canonical-sale' }];
+    render(<CustomerLoyaltySection customer={{ id: 'customer-muse' }} licenseKey="LANZO-QA-PRO"
+      actor={mocks.actor} context="context" canRead sales={[
+        { id: 'canonical-sale', folio: 'V-000020' },
+        { id: 'local-sale', localSaleId: 'local-sale', cloudSaleId: 'canonical-sale', cloud_sale_id: 'canonical-sale', posFolio: 'ÑÁ-AB12-000020' }
+      ]} />);
+    const region = await screen.findByRole('region', { name: 'Movimientos recientes del monedero' });
+    expect(within(region).getByText('Venta: ÑÁ-AB12-000020')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['a colliding alias on a different canonical sale', [
+      { id: 'canonical-sale', folio: 'V-000020' },
+      { id: 'different-sale', localSaleId: 'canonical-sale' }
+    ]],
+    ['contradictory canonical aliases in one report row', [
+      { id: 'canonical-sale', cloudSaleId: 'canonical-sale', cloud_sale_id: 'different-sale', folio: 'V-000020' }
+    ]],
+    ['a contradictory saleId on a canonical row', [
+      { id: 'canonical-sale', saleId: 'different-sale', folio: 'V-000020' }
+    ]],
+    ['a raw local_id colliding with another canonical row', [
+      { id: 'canonical-sale', folio: 'V-000020' },
+      { id: 'different-sale', local_id: 'canonical-sale' }
+    ]],
+    ['two different operational folios for the same canonical sale', [
+      { id: 'canonical-sale', posFolio: 'FM-01-000020' },
+      { id: 'canonical-sale', pos_folio: 'FM-01-000021' }
+    ]],
+    ['a matching local alias without the canonical sale', [
+      { id: 'different-sale', localSaleId: 'canonical-sale', folio: 'V-000021' }
+    ]]
+  ])('withholds the folio for %s', async (_, sales) => {
+    mocks.loyaltySummary.entries = [{ event_type: 'earn', amount: '1', source_sale_id: 'canonical-sale' }];
+    render(<CustomerLoyaltySection customer={{ id: 'customer-muse' }} licenseKey="LANZO-QA-PRO"
+      actor={mocks.actor} context="context" canRead sales={sales} />);
+    const region = await screen.findByRole('region', { name: 'Movimientos recientes del monedero' });
+    expect(within(region).getByText('Folio no disponible en esta vista')).toBeInTheDocument();
+    expect(region).not.toHaveTextContent('Venta:');
+  });
+
+  it.each([
+    '11111111-1111-4111-8111-111111111111',
+    '018f46aa-ae03-7b53-8f31-73edeeaad695',
+    'sal_mxr96qww_be33f57c', 'sale_internal', 'raw-unknown-reference', 'ledger-335991'
+  ])('never presents a technical or unrecognized folio: %s', async (folio) => {
+    mocks.loyaltySummary.entries = [{ event_type: 'earn', amount: '1', source_sale_id: 'canonical-sale' }];
+    render(<CustomerLoyaltySection customer={{ id: 'customer-muse' }} licenseKey="LANZO-QA-PRO"
+      actor={mocks.actor} context="context" canRead sales={[{ id: 'canonical-sale', folio }]} />);
+    const region = await screen.findByRole('region', { name: 'Movimientos recientes del monedero' });
+    expect(within(region).getByText('Folio no disponible en esta vista')).toBeInTheDocument();
+    expect(region).not.toHaveTextContent(folio);
+  });
+
+  it('uses an already-authorized credit folio for staff without Reports', async () => {
+    mocks.actor = { ...mocks.actor, actorType: 'staff', actorId: 'staff-1',
+      actorKey: 'staff:qa', permissions: ['pos', 'customers'] };
+    renderHistory();
+    const region = await screen.findByRole('region', { name: 'Movimientos recientes del monedero' });
+    expect(within(region).getByText('Venta: FM-01-000076')).toBeInTheDocument();
+    expect(mocks.getSalesFinalHistory).not.toHaveBeenCalled();
+    expect(mocks.getLoyaltyCustomerSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves staff own-report scope and does not query other sales for missing folios', async () => {
+    mocks.actor = { ...mocks.actor, actorType: 'staff', actorId: 'staff-1',
+      actorKey: 'staff:qa', permissions: ['pos', 'customers', 'reports'] };
+    mocks.summary = creditSummary({ credit_sales: [], ledger_entries: [] });
+    mocks.loyaltySummary.entries.push({ event_type: 'redeem', amount: '3', source_sale_id: 'other-sale' });
+    renderHistory();
+    const region = await screen.findByRole('region', { name: 'Movimientos recientes del monedero' });
+    expect(await within(region).findByText('Venta: FM-01-000076')).toBeInTheDocument();
+    expect(within(region).getByText('Folio no disponible en esta vista')).toBeInTheDocument();
+    expect(mocks.getSalesFinalHistory).toHaveBeenCalledExactlyOnceWith({ customerId: 'customer-muse', scope: 'mine' });
+    expect(mocks.getLoyaltyCustomerSummary).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a zero balance, draft state, and empty movement message from the server', async () => {
     mocks.loyaltySummary = {
       success: true, available: false, program_status: 'draft', unit_code: 'MXN',
