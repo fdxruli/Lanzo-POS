@@ -2648,16 +2648,12 @@ try {
             waitingBuildId: reopened.waitingBuildId, localDbRetained: true, originalIdentityRetained: true,
             financialControl: pwaFinancialControl });
 
-          // Exercise the candidate's explicit Retry button in a fresh
-          // Chromium profile against the same remote completed operation and
-          // the same synthetic projected/pending local snapshot used by the
-          // Build A differential. Hold mount preflight so the button is the
-          // first recovery action in this candidate profile.
-          const candidateRetryContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
-          await candidateRetryContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+          // Exercise Build B's explicit Retry in the same Chromium context and
+          // IndexedDB that safely reopened from A. Hold the POS mount preflight
+          // so the button click is the first positive recovery read.
           let candidateMountPreflightHeld = false;
           let candidateAllowPositiveRemoteState = false;
-          await candidateRetryContext.route(`${origin}/qa-rpc`, async route => {
+          const candidateRetryRoute = async route => {
             let name = null;
             try { name = JSON.parse(route.request().postData() || '{}').name; } catch { /* leave request unchanged */ }
             if (!candidateAllowPositiveRemoteState && name === 'ecommerce_get_pos_conversion_state') {
@@ -2669,25 +2665,23 @@ try {
               return;
             }
             await route.continue();
-          });
-          await candidateRetryContext.route(url => url.origin !== origin, route => route.abort());
-          const candidateRetryPage = await candidateRetryContext.newPage();
-          await candidateRetryPage.goto(origin + '/');
-          await waitFor(() => candidateRetryPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
-            'candidate Build B retry profile boot');
-          assert.equal(await candidateRetryPage.evaluate(() => globalThis.loyR3POSError), undefined);
+          };
+          await context.route(`${origin}/qa-rpc`, candidateRetryRoute);
+          await page.goto(origin + '/');
+          await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'candidate Build B same-profile retry boot');
+          assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
           await waitFor(async () => {
-            const state = await candidateRetryPage.evaluate(() => globalThis.loyR3POS.readAdminUpdateState());
+            const state = await page.evaluate(() => globalThis.loyR3POS.readAdminUpdateState());
             return state.runningBuildId === pwaBuildInfo.B.buildId
               && state.controllerBuildId === pwaBuildInfo.B.buildId
               && state.activeBuildId === pwaBuildInfo.B.buildId;
-          }, 'fresh Chromium profile is executing candidate Build B');
-          await candidateRetryPage.evaluate(snapshot => globalThis.loyR3POS.importProjectedPendingReceiptPwaScenario(snapshot), baselineSnapshot);
-          await waitFor(() => candidateRetryPage.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
+          }, 'same Chromium profile is executing candidate Build B');
+          await waitFor(() => page.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
             'candidate Build B retry confirmation button');
           await waitFor(() => candidateMountPreflightHeld,
             'candidate Build B automatic mount preflight is held before manual retry');
-          const candidatePending = await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+          const candidatePending = await local();
           assert.ok(candidatePending.active && candidatePending.locked,
             `candidate pending retry state: ${JSON.stringify({
               active: candidatePending.active,
@@ -2709,9 +2703,9 @@ try {
           assert.equal(candidateDispatchesBefore, 1,
             'candidate Retry starts from the original single completed FIN01 dispatch');
           candidateAllowPositiveRemoteState = true;
-          await candidateRetryPage.getByRole('button', { name: 'Reintentar confirmación' }).click();
+          await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
           try {
-            await waitFor(async () => !(await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
+            await waitFor(async () => !(await local()).active,
               'candidate Build B Retry closes the original projected ecommerce tab');
           } catch (error) {
             const summarizeCall = call => ({
@@ -2724,13 +2718,13 @@ try {
               code: call.response?.code ?? call.response?.error?.code ?? null,
               operationId: call.response?.payload?.cloudSyncEnvelope?.operation?.operation_id ?? null
             });
-            const diagnosticState = await candidateRetryPage.evaluate(async id => ({
+            const diagnosticState = await page.evaluate(async id => ({
               recovery: await globalThis.loyR3POS.readLegacyReview(id),
               pendingOperations: globalThis.loyR3POS.recoveryPendingLabels(),
               appError: globalThis.loyR3POSError?.message || null
             }), id);
-            const bodyTail = (await candidateRetryPage.locator('body').innerText().catch(() => '')).slice(-1200);
-            await candidateRetryPage.screenshot({ path: join(output, 'r21-finpwa-build-b-retry-timeout.png') });
+            const bodyTail = (await page.locator('body').innerText().catch(() => '')).slice(-1200);
+            await page.screenshot({ path: join(output, 'r21-finpwa-build-b-retry-timeout.png') });
             error.message += `; candidate diagnostic ${JSON.stringify({
               state: diagnosticState,
               remoteStateCalls: callsFor('ecommerce_get_pos_conversion_state')
@@ -2756,7 +2750,7 @@ try {
               && call.response.payload.result?.sale?.id === id
               && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
           assert.ok(candidateOriginalReceipt, 'candidate Retry must read the original positive FIN01 receipt');
-          const candidateRecovered = await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+          const candidateRecovered = await local();
           assert.equal(candidateRecovered.active, false);
           assert.equal(candidateRecovered.actorOwnershipPresent, false);
           assert.equal(candidateRecovered.commercialCount, 0);
@@ -2771,11 +2765,12 @@ try {
             .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
           assert.deepEqual(readOriginalIdentity(), candidateIdentityBefore);
           assert.deepEqual(effects(), before);
-          await candidateRetryPage.reload();
-          await waitFor(() => candidateRetryPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+          await context.unroute(`${origin}/qa-rpc`, candidateRetryRoute);
+          await page.reload();
+          await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
             'candidate Build B Retry durable reload');
-          assert.equal(await candidateRetryPage.evaluate(() => globalThis.loyR3POSError), undefined);
-          const candidateRetryAfterReload = await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+          assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+          const candidateRetryAfterReload = await local();
           assert.equal(candidateRetryAfterReload.active, false);
           assert.equal(candidateRetryAfterReload.actorOwnershipPresent, false);
           assert.equal(candidateRetryAfterReload.commercialCount, 0);
@@ -2786,7 +2781,7 @@ try {
           assert.deepEqual(effects(), before);
           assert.equal(callsFor('pos_execute_financial_operation_v2')
             .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
-          await candidateRetryPage.screenshot({ path: join(output, 'r21-finpwa-build-b-retry-green.png') });
+          await page.screenshot({ path: join(output, 'r21-finpwa-build-b-retry-green.png') });
           evidence.retryConfirmationRecovery = {
             route: 'Reintentar confirmación', buildId: pwaBuildInfo.B.buildId,
             remoteCompleted: true, projectedLocalSale: true, receiptLocallyPending: true,
@@ -2808,13 +2803,8 @@ try {
             name: 'Candidate Build B Reintentar confirmación uses positive FIN01 receipt-only recovery',
             status: 'PASS', ...evidence.retryConfirmationRecovery
           });
-          await candidateRetryContext.close();
-
-          const receiptReadsBeforeBRecovery = callsFor('pos_get_financial_operation_receipt_v2').length;
-          await page.goto(origin + '/');
-          await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS)), 'Build B POS route boot after safe reopen');
-          await waitFor(async () => !(await local()).active, 'Build B POS recovery finalized the original ecommerce conversion');
-          const receiptReadsAfterBRecovery = callsFor('pos_get_financial_operation_receipt_v2').length;
+          const receiptReadsBeforeBRecovery = candidateReceiptReadsBefore;
+          const receiptReadsAfterBRecovery = candidateReceiptReadsAfter;
           assert.ok(receiptReadsAfterBRecovery > receiptReadsBeforeBRecovery,
             'Build B must read the original positive FIN01 receipt during UI recovery without another dispatch');
           const buildBRecovered = await local();
@@ -2848,7 +2838,7 @@ try {
           assert.equal(callsFor('pos_execute_financial_operation_v2')
             .filter(call => call.ecommerceOrderId === oid).length, 1);
           await page.screenshot({ path: join(output, 'r21-finpwa-build-b-after-reload.png') });
-          evidence.receiptRecovery = { route: 'Build B POS UI recovery after safe reopen',
+          evidence.receiptRecovery = { route: 'Reintentar confirmación after safe reopen',
             receiptReadsBeforeRecovery: receiptReadsBeforeBRecovery, receiptReadsAfterRecovery: receiptReadsAfterBRecovery,
             financialDispatches: 1, remoteCompleted: true, durableAfterReload: true,
             activeAfterReload: afterRecoveryReload.active,
