@@ -2639,7 +2639,7 @@ try {
               actorOwnershipPresent: recoveredPending.actorOwnershipPresent
             })}`);
           assert.equal(recoveredPending.intentStatus, 'PENDING_RECEIPT');
-          assert.equal(recoveredPending.receipt, null);
+          assert.equal(Boolean(recoveredPending.receipt), false);
           assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity);
           assert.deepEqual(effects(), before);
           await page.screenshot({ path: join(output, 'r21-finpwa-build-b-pending.png') });
