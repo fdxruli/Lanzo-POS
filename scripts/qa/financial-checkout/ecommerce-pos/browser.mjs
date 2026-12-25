@@ -492,7 +492,7 @@ ${databaseMerge}`);
     }
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
       if (project) {
-        const projection = 'const result = await project({ intent, actorHandle: handle });';
+        const projection = 'const result = await project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId });';
         assert.ok(source.includes(projection));
         source = source.replace(projection, `
           if (globalThis.__holdLegacyProjection && intent.operationType === 'sale.cashier_inventory') {
