@@ -2716,7 +2716,8 @@ try {
               conversionStatus: call.response?.conversionStatus ?? null,
               convertedSaleId: call.response?.convertedSaleId ?? null,
               code: call.response?.code ?? call.response?.error?.code ?? null,
-              operationId: call.response?.payload?.cloudSyncEnvelope?.operation?.operation_id ?? null
+              operationId: call.response?.operation?.operation_id
+                ?? call.response?.payload?.cloudSyncEnvelope?.operation?.operation_id ?? null
             });
             const diagnosticState = await page.evaluate(async id => ({
               recovery: await globalThis.loyR3POS.readLegacyReview(id),
@@ -2750,7 +2751,8 @@ try {
               && call.response.payload.result?.sale?.id === id
               && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
           assert.ok(candidateOriginalReceipt, 'candidate Retry must read the original positive FIN01 receipt');
-          const candidateReceiptOperationId = candidateOriginalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
+          const candidateReceiptOperationId = candidateOriginalReceipt.response.operation?.operation_id
+            || candidateOriginalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
             || candidateOriginalReceipt.response.payload.result?.cloudSyncEnvelope?.operation?.operation_id || null;
           assert.equal(candidateReceiptOperationId, pwaOriginalIdentity.operationId,
             'candidate Retry must retain the original receipt operation identity');
