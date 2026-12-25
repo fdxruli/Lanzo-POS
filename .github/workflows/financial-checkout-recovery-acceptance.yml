@@ -371,7 +371,7 @@ jobs:
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" pos_ecom_free_cash_browser
           "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql"
           # Clone before the Cloud browser seeds or mutates its own fixture.
-          for variant in inbox lost projection lost_expired lost_active lost_invalid finlost projection_hold projection_replace projection_expired projection_pending; do
+          for variant in inbox lost projection lost_expired lost_active lost_invalid finlost projection_hold projection_replace projection_attempt projection_authority projection_expired projection_pending; do
             docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" "pos_ecom_r21_$variant"
           done
           # The preceding isolated PostgreSQL fixture already installed v2 in
@@ -432,15 +432,17 @@ jobs:
           ZOMBIE_R21: 'true'
         run: |
           set -euo pipefail
-          for variant in lost_expired lost_active lost_invalid finlost projection_hold projection_replace projection_expired projection_pending; do
+          for variant in lost_expired lost_active lost_invalid finlost projection_hold projection_replace projection_attempt projection_authority projection_expired projection_pending; do
             export PGDATABASE="pos_ecom_r21_$variant"
             export LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/r21/$variant"
-            export ZOMBIE_LOST_REPLY=false ZOMBIE_PROJECTION=false Z737_FIN_LOST=false Z737_HOLD_OPERATIONS=false Z737_REPLACE_LEASE=false Z737_PROJECTION_EXPIRED=false Z737_PROJECTION_PENDING=false Z737_LEASE_CLASS=''
+            export ZOMBIE_LOST_REPLY=false ZOMBIE_PROJECTION=false Z737_FIN_LOST=false Z737_HOLD_OPERATIONS=false Z737_REPLACE_LEASE=false Z737_REPLACE_ATTEMPT=false Z737_LOSE_AUTHORITY=false Z737_PROJECTION_EXPIRED=false Z737_PROJECTION_PENDING=false Z737_LEASE_CLASS=''
             case "$variant" in
               lost_*) export ZOMBIE_LOST_REPLY=true Z737_LEASE_CLASS="${variant#lost_}" ;;
               finlost) export Z737_FIN_LOST=true ;;
               projection_hold) export ZOMBIE_PROJECTION=true Z737_HOLD_OPERATIONS=true ;;
               projection_replace) export ZOMBIE_PROJECTION=true Z737_HOLD_OPERATIONS=true Z737_REPLACE_LEASE=true ;;
+              projection_attempt) export ZOMBIE_PROJECTION=true Z737_HOLD_OPERATIONS=true Z737_REPLACE_ATTEMPT=true ;;
+              projection_authority) export ZOMBIE_PROJECTION=true Z737_HOLD_OPERATIONS=true Z737_LOSE_AUTHORITY=true ;;
               projection_expired) export ZOMBIE_PROJECTION=true Z737_PROJECTION_EXPIRED=true ;;
               projection_pending) export ZOMBIE_PROJECTION=true Z737_PROJECTION_PENDING=true ;;
             esac
@@ -454,6 +456,8 @@ jobs:
           assert.equal(data.status, 'PASS');
           const required = variant === 'finlost' ? 'FIN01 response lost before reconciliation by another terminal'
             : variant === 'projection_replace' ? 'replaced lease survives stale projection owner'
+              : variant === 'projection_attempt' ? 'replaced attempt rejects stale projection owner'
+                : variant === 'projection_authority' ? 'lost authority rejects stale projection owner'
               : variant === 'projection_hold' ? 'operational protection released after recovery'
                 : ['lost_active', 'lost_invalid'].includes(variant) ? 'active or malformed lease remains protected'
                   : 'R2.1 legacy completion';

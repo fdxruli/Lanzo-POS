@@ -1013,7 +1013,9 @@ async function finalizeReconciledEcommerceSaleTracked(remote, handle, receiptOnl
             intent: projectedIntent, actorHandle,
             projectionLease: { intentId: projectedIntent.id, requestHash: projectedIntent.requestHash,
               idempotencyKey: projectedIntent.idempotencyKey, operationType: projectedIntent.operationType,
-              response: canonicalJsonV1(projectedIntent.responsePayload), leaseId: projectedIntent.recoveryLeaseId }
+              response: canonicalJsonV1(projectedIntent.responsePayload), leaseId: projectedIntent.recoveryLeaseId,
+              orderId, verifyOrder: (sale, financial) => matches(sale) && matches(current()) && !busy()
+                && matchesCheckoutEvidence(sale, financial) && matchesCheckoutEvidence(current(), financial) }
           }) });
         if ((await getFinancialIntent(intent.id))?.projectionStatus !== 'APPLIED') return projectionPending;
       } catch { return projectionPending; }

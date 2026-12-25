@@ -528,6 +528,17 @@ const boot = async () => {
       catch (error) { rejected = error.message === 'FINANCIAL_RECOVERY_LEASE_LOST'; }
       return { rejected, leaseId: (await table.get(intent.id)).recoveryLeaseId };
     },
+    async replaceAttemptDuringProjection(id) {
+      const table = db.table(STORES.SALES);
+      const row = await table.get(id);
+      if (!row?.checkoutAttemptId || !row?.isLockedForCheckout) throw new Error('QA_EXPECTED_LOCKED_CHECKOUT');
+      await table.update(id, { checkoutAttemptId: 'z737-replacement-attempt' });
+    },
+    loseActorAuthorityDuringRecovery() {
+      actorRuntimeController.lock('z737-synthetic-authority-loss');
+      return actorRuntimeController.getState().status;
+    },
+    recoveryPendingLabels: () => getPendingActorOperations().map(operation => operation.label),
     async setRecoveryLeaseForProbe(id, kind) {
       const table = db.table(STORES.FINANCIAL_INTENTS);
       const intent = await table.where('idempotencyKey').equals('ecommerce:' + id.slice(5)).first();
@@ -547,6 +558,7 @@ const boot = async () => {
         commercialCount: countCommercialOrders(useActiveOrders.getState().activeOrders),
         actorOwnershipPresent: getActorCheckoutOwnerships().some(owner => owner.orderId === id),
         intentStatus: intent?.status, dispatchCount: intent?.dispatchAttemptCount,
+        checkoutAttempt: row?.checkoutAttemptId || null,
         leaseId: intent?.recoveryLeaseId || null, leaseUntil: intent?.recoveryLeaseUntil || null,
         projection: intent?.projectionStatus, saleStatus: row?.status, folio: row?.folio,
         operationId: intent?.responsePayload?.cloudSyncEnvelope?.operation?.operation_id,

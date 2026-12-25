@@ -23,6 +23,10 @@ const assertProjectionLease = async (transaction, lease) => {
     || intent.recoveryLeaseId !== lease.leaseId || classifyCheckoutLease(intent) !== 'ACTIVE') {
     throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
   }
+  const sale = await transaction.table(STORES.SALES).get(lease.orderId);
+  if (typeof lease.verifyOrder !== 'function' || !lease.verifyOrder(sale, intent)) {
+    throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+  }
 };
 
 const ensureOpen = async () => {

@@ -26,18 +26,20 @@ const financialLost = process.env.Z737_FIN_LOST === 'true';
 const project = process.env.ZOMBIE_PROJECTION === 'true';
 const holdOps = process.env.Z737_HOLD_OPERATIONS === 'true';
 const replaceLease = process.env.Z737_REPLACE_LEASE === 'true';
+const replaceAttempt = process.env.Z737_REPLACE_ATTEMPT === 'true';
+const loseAuthority = process.env.Z737_LOSE_AUTHORITY === 'true';
 const expiredProjection = process.env.Z737_PROJECTION_EXPIRED === 'true';
 const pendingProjection = process.env.Z737_PROJECTION_PENDING === 'true';
 const leaseProbe = process.env.Z737_LEASE_CLASS || (process.env.Z737_EXPIRED_LEASE === 'true' ? 'expired' : '');
 assert.ok(['', 'expired', 'active', 'invalid'].includes(leaseProbe));
 const ordinary = process.env.ZOMBIE_ORDINARY;
 const variant = financialLost ? 'finlost' : lost && leaseProbe
-  ? `lost_${leaseProbe}` : lost ? 'lost' : project && replaceLease ? 'projection_replace' : project && holdOps ? 'projection_hold' : project && pendingProjection ? 'projection_pending' : project && expiredProjection ? 'projection_expired' : project ? 'projection' : ordinary || 'inbox';
+  ? `lost_${leaseProbe}` : lost ? 'lost' : project && replaceLease ? 'projection_replace' : project && replaceAttempt ? 'projection_attempt' : project && loseAuthority ? 'projection_authority' : project && holdOps ? 'projection_hold' : project && pendingProjection ? 'projection_pending' : project && expiredProjection ? 'projection_expired' : project ? 'projection' : ordinary || 'inbox';
 const zombieClone = zombie && database === 'pos_ecom_r21_' + variant;
 if (zombie || lost || project || ordinary) {
   assert.ok(zombie && cloudAuthorityOnly && !freeLocalCashOnly);
-  assert.ok(['inbox', 'lost', 'projection', 'normal', 'retry', 'finlost', 'lost_expired', 'lost_active', 'lost_invalid', 'projection_hold', 'projection_replace', 'projection_expired', 'projection_pending'].includes(variant));
-  if (replaceLease) assert.ok(project && holdOps);
+  assert.ok(['inbox', 'lost', 'projection', 'normal', 'retry', 'finlost', 'lost_expired', 'lost_active', 'lost_invalid', 'projection_hold', 'projection_replace', 'projection_attempt', 'projection_authority', 'projection_expired', 'projection_pending'].includes(variant));
+  if (replaceLease || replaceAttempt || loseAuthority) assert.ok(project && holdOps);
   assert.ok([lost, project, ordinary].filter(Boolean).length <= 1);
 }
 const dynamicChunkFailureOnly = process.env.ECOM_DYNAMIC_CHUNK_FAILURE_ONLY === 'true';
@@ -2427,20 +2429,24 @@ try {
               const replacement = await page.evaluate(orderId => globalThis.loyR3POS.replaceRecoveryLeaseDuringProjection(orderId), id);
               assert.deepEqual(replacement, { rejected: true, leaseId: 'z737-replacement' });
             }
+            if (replaceAttempt) await page.evaluate(orderId => globalThis.loyR3POS.replaceAttemptDuringProjection(orderId), id);
+            if (loseAuthority) assert.equal(await page.evaluate(() => globalThis.loyR3POS.loseActorAuthorityDuringRecovery()), 'locked');
           } finally {
             await page.evaluate(() => { globalThis.__z737HoldProjection = false; globalThis.__z737ReleaseProjection(); });
           }
           evidence.steps.push({ name: 'operational protection during held projection', status: 'PASS', protection, verifiedTransitions });
         }
-        if (replaceLease) {
-          await waitFor(async () => !(await page.evaluate(() => globalThis.loyR3POS.readRecoveryOperationalProtection())).pendingLabels.includes('ecommerce.reconcile.finalize'), 'stale projection owner released');
+        if (replaceLease || replaceAttempt || loseAuthority) {
+          await waitFor(async () => !(await page.evaluate(() => globalThis.loyR3POS.recoveryPendingLabels())).includes('ecommerce.reconcile.finalize'), 'stale projection owner released');
           const retained = await local();
-          assert.equal(retained.leaseId, 'z737-replacement');
+          if (replaceLease) assert.equal(retained.leaseId, 'z737-replacement');
+          if (replaceAttempt) assert.equal(retained.checkoutAttempt, 'z737-replacement-attempt');
           assert.ok(retained.active && retained.locked);
           assert.equal(retained.saleStatus, 'open');
           assert.deepEqual(effects(), before);
           assert.equal(rpcCalls.filter(call => call.name.startsWith('pos_execute_financial_operation') && call.ecommerceOrderId === oid).length, 1);
-          evidence.steps.push({ name: 'replaced lease survives stale projection owner', status: 'PASS', retained, before });
+          evidence.steps.push({ name: replaceLease ? 'replaced lease survives stale projection owner'
+            : replaceAttempt ? 'replaced attempt rejects stale projection owner' : 'lost authority rejects stale projection owner', status: 'PASS', retained, before });
           break causalScenario;
         }
         await waitFor(() => callsFor(rpc).at(-1)?.response?.success, 'positive reconciliation');
