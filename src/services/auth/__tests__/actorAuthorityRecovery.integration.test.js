@@ -41,7 +41,8 @@ vi.mock('../../supabase', () => ({
 vi.mock('../../tenant/tenantScopedStorage', () => ({
   hydrateTenantStorageConsumers: mocks.hydrate, resumeTenantStorageWrites: vi.fn()
 }));
-vi.mock('../actorOperationalHandoff', () => ({
+vi.mock('../actorOperationalHandoff', async (importOriginal) => ({
+  getPendingActorOperations: (await importOriginal()).getPendingActorOperations,
   configureActorOperationalPersistence: vi.fn(), installActorOperationalHandoffGuards: vi.fn(),
   refreshPersistedActorCheckoutOwnership: vi.fn(), assertActorOperationalHandoffClear: vi.fn(),
   rebindActorOperationalOwnership: vi.fn()
