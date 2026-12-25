@@ -2479,9 +2479,26 @@ try {
           // so its local removal cannot consume the A→B persistence specimen.
           const baselineContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
           await baselineContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+          let baselineMountPreflightHeld = false;
+          await baselineContext.route(`${origin}/qa-rpc`, async route => {
+            let name = null;
+            try { name = JSON.parse(route.request().postData() || '{}').name; } catch { /* keep the request unchanged */ }
+            if (!baselineMountPreflightHeld && name === 'ecommerce_get_pos_conversion_state') {
+              // Build A's automatic mount recovery races the real retry button.
+              // Hold only this isolated clone's first preflight so the user's
+              // click is the first recovery action tested against the completed
+              // remote conversion; the A→B IndexedDB specimen stays untouched.
+              baselineMountPreflightHeld = true;
+              await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({
+                transportFailure: true,
+                error: { code: 'QA_BUILD_A_MOUNT_PREFLIGHT_HELD', message: 'Isolated Build A mount preflight held for the manual retry RED.' }
+              }) });
+              return;
+            }
+            await route.continue();
+          });
           await baselineContext.route((url) => url.origin !== origin, route => route.abort());
           const baselinePage = await baselineContext.newPage();
-          const receiptCallsBeforeBaselineMount = callsFor('pos_get_financial_operation_receipt_v2').length;
           await control({ action: 'blockFinancialReceipts', blocked: true });
           await baselinePage.goto(origin + '/');
           await waitFor(() => baselinePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
@@ -2490,8 +2507,8 @@ try {
           await baselinePage.evaluate(snapshot => globalThis.loyR3POS.importProjectedPendingReceiptPwaScenario(snapshot), baselineSnapshot);
           await waitFor(() => baselinePage.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
             'Build A retry confirmation button from cloned synthetic local snapshot');
-          await waitFor(() => callsFor('pos_get_financial_operation_receipt_v2').slice(receiptCallsBeforeBaselineMount)
-            .some(call => call.sqlDispatched === false), 'Build A mount holds its receipt check at the synthetic unavailable boundary');
+          await waitFor(() => baselineMountPreflightHeld,
+            'Build A automatic mount preflight is held before the manual retry button');
           const baselineBeforeRetry = await baselinePage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
           assert.ok(baselineBeforeRetry.active && baselineBeforeRetry.locked && baselineBeforeRetry.actorOwnershipPresent);
           assert.equal(baselineBeforeRetry.intentStatus, 'PENDING_RECEIPT');
@@ -2526,6 +2543,7 @@ try {
             status: 'PASS', buildId: pwaBuildInfo.A.buildId, remoteCompleted: true,
             receiptLocallyPending: true, projectedLocalSale: true, tabRemovedWithoutReceipt: true,
             receiptReadsAdded: receiptReadsAfterRetry - receiptReadsBeforeRetry, financialDispatches: 1,
+            mountPreflightIsolated: baselineMountPreflightHeld,
             tabRetainedInAtoBContext: mainBuildAState.active,
             oldFinalizerRemovedClonedTab: !oldBuildState.active,
             actorOwnershipRetainedInAtoBContext: mainBuildAState.actorOwnershipPresent,
