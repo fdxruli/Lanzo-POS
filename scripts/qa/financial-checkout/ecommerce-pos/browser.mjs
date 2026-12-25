@@ -2710,8 +2710,39 @@ try {
             'candidate Retry starts from the original single completed FIN01 dispatch');
           candidateAllowPositiveRemoteState = true;
           await candidateRetryPage.getByRole('button', { name: 'Reintentar confirmación' }).click();
-          await waitFor(async () => !(await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
-            'candidate Build B Retry closes the original projected ecommerce tab');
+          try {
+            await waitFor(async () => !(await candidateRetryPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
+              'candidate Build B Retry closes the original projected ecommerce tab');
+          } catch (error) {
+            const summarizeCall = call => ({
+              sqlDispatched: call.sqlDispatched === true,
+              transportResponseLost: call.transportResponseLost === true,
+              success: call.response?.success ?? call.response?.payload?.success ?? null,
+              status: call.response?.status ?? call.response?.payload?.status ?? null,
+              conversionStatus: call.response?.conversionStatus ?? null,
+              convertedSaleId: call.response?.convertedSaleId ?? null,
+              code: call.response?.code ?? call.response?.error?.code ?? null,
+              operationId: call.response?.payload?.cloudSyncEnvelope?.operation?.operation_id ?? null
+            });
+            const diagnosticState = await candidateRetryPage.evaluate(async id => ({
+              recovery: await globalThis.loyR3POS.readLegacyReview(id),
+              pendingOperations: globalThis.loyR3POS.recoveryPendingLabels(),
+              appError: globalThis.loyR3POSError?.message || null
+            }), id);
+            const bodyTail = (await candidateRetryPage.locator('body').innerText().catch(() => '')).slice(-1200);
+            await candidateRetryPage.screenshot({ path: join(output, 'r21-finpwa-build-b-retry-timeout.png') });
+            error.message += `; candidate diagnostic ${JSON.stringify({
+              state: diagnosticState,
+              remoteStateCalls: callsFor('ecommerce_get_pos_conversion_state')
+                .slice(candidateRemoteStateCallsBefore).map(summarizeCall),
+              receiptCalls: callsFor('pos_get_financial_operation_receipt_v2')
+                .slice(candidateReceiptReadsBefore).map(summarizeCall),
+              financialDispatches: callsFor('pos_execute_financial_operation_v2')
+                .filter(call => call.ecommerceOrderId === oid).length,
+              bodyTail
+            })}`;
+            throw error;
+          }
           const candidateRemoteState = callsFor('ecommerce_get_pos_conversion_state').slice(candidateRemoteStateCallsBefore)
             .findLast(call => call.sqlDispatched === true && call.response?.conversionStatus === 'completed');
           assert.ok(candidateRemoteState, 'candidate Retry must observe the completed remote conversion');
