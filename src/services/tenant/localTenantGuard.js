@@ -1,5 +1,6 @@
 import { db as defaultDatabase } from '../db/dexie';
 import { ensureLocalDatabaseReady } from '../db/databaseRuntime';
+import { getPendingActorOperations } from '../auth/actorOperationalHandoff';
 import { closeTenantRuntime, getActiveTenantDatabase, getActiveTenantRuntime, getTenantRuntimeReadiness, markTenantRuntimeReady, openTenantRuntime, TenantRuntimeError } from '../db/tenantRuntimeRouter';
 import {
   inspectActiveTenantStorageSnapshot,
@@ -935,11 +936,15 @@ export const createLocalTenantGuard = ({
 
   const assertLocalTenantAccess = async (source, { reason = 'license_validation' } = {}) => {
     const activeIdentity = await resolveIdentity(source);
-    lastAttemptedTenantIdentity = activeIdentity;
     const controllerState = controller.getState();
     const alreadyGranted = controller.isGrantedFor(activeIdentity);
     const runtimeReady = database !== defaultDatabase || getTenantRuntimeReadiness().ready;
     const runtimePreparationRequired = !alreadyGranted || !runtimeReady;
+    if (database === defaultDatabase && runtimePreparationRequired
+      && getPendingActorOperations().some(operation => operation.label === 'ecommerce.reconcile.finalize')) {
+      throw Object.assign(new Error('ACTOR_HANDOFF_PENDING_OPERATIONS'), { code: 'ACTOR_HANDOFF_PENDING_OPERATIONS' });
+    }
+    lastAttemptedTenantIdentity = activeIdentity;
     const retryingAuthorizedRuntimeRecovery = !alreadyGranted
       && controllerState.enabled
       && controllerState.status === LOCAL_TENANT_STATUS.LOCKED

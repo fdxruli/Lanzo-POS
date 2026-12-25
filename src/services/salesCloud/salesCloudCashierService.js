@@ -273,7 +273,7 @@ const createAuthorityGuardedActorHandle = ({ actorHandle, authoritySnapshot } = 
 // Reuses the same committed-snapshot + payload projection sequence as normal
 // execution.  It receives only durable request/response evidence and never
 // invokes a financial RPC.
-export const applySalesFinancialResponseProjection = async ({ operationType, requestPayload, responsePayload, intent, actorHandle }) => {
+export const applySalesFinancialResponseProjection = async ({ operationType, requestPayload, responsePayload, intent, actorHandle, projectionLease = null }) => {
   actorHandle?.assertCurrent?.();
   const resolvedOperationType = operationType || intent?.operationType;
   const resolvedRequestPayload = requestPayload || intent?.requestPayload || {};
@@ -295,10 +295,11 @@ export const applySalesFinancialResponseProjection = async ({ operationType, req
       customerLedgerId: response.sale?.customer_ledger_id || response.ledger_charge?.id || null
     },
     response,
-    actorHandle
+    actorHandle,
+    projectionLease
   });
   actorHandle?.assertCurrent?.();
-  const appliedPayload = await salesCloudLocalRepository.applyCloudSalesPayload(response, { actorHandle });
+  const appliedPayload = await salesCloudLocalRepository.applyCloudSalesPayload(response, { actorHandle, projectionLease });
   return { localSale, appliedPayload };
 };
 

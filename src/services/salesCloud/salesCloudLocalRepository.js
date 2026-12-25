@@ -1,5 +1,7 @@
 import { bindActorTransaction } from '../auth/bindActorTransaction';
 import { db, STORES } from '../db/dexie';
+import { classifyCheckoutLease } from '../financial/checkoutAttemptRecovery';
+import { canonicalJsonV1 } from '../financial/financialCanonicalV1';
 import { getCommittedStock, normalizeStock } from '../db/utils';
 import { cloudSaleToLocalSyncPatch, cloudSaleCreditBalancePatch } from './salesCloudMapper';
 import { projectCloudPharmacyCostAuthority } from '../inventory/pharmacyCostAuthority';
@@ -11,6 +13,17 @@ import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_OPERATIONS } from '../sync/syncCon
 
 const CLOUD_SALE_CACHE_PREFIX = 'cloud_sale:';
 const nowIso = () => new Date().toISOString();
+
+const assertProjectionLease = async (transaction, lease) => {
+  if (!lease) return;
+  const intent = await transaction.table(STORES.FINANCIAL_INTENTS).get(lease.intentId);
+  if (!intent || intent.status !== 'COMPLETED' || intent.requestHash !== lease.requestHash
+    || intent.idempotencyKey !== lease.idempotencyKey || intent.operationType !== lease.operationType
+    || canonicalJsonV1(intent.responsePayload) !== lease.response
+    || intent.recoveryLeaseId !== lease.leaseId || classifyCheckoutLease(intent) !== 'ACTIVE') {
+    throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+  }
+};
 
 const ensureOpen = async () => {
   if (!db.isOpen()) await db.open();
@@ -412,7 +425,7 @@ export const salesCloudLocalRepository = {
     return { ...existing, ...patch };
   },
 
-  async saveCloudCommittedSaleSnapshot({ localSale = {}, response = {}, actorHandle = null, recoveryRead = false } = {}) {
+  async saveCloudCommittedSaleSnapshot({ localSale = {}, response = {}, actorHandle = null, recoveryRead = false, projectionLease = null } = {}) {
     actorHandle?.assertCurrent();
     await ensureOpen();
     actorHandle?.assertCurrent();
@@ -429,9 +442,10 @@ export const salesCloudLocalRepository = {
 
     await db.transaction(
       'rw',
-      [db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG)],
+      [db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG), ...(projectionLease ? [db.table(STORES.FINANCIAL_INTENTS)] : [])],
       async (transaction) => {
         bindActorTransaction(transaction, actorHandle);
+        await assertProjectionLease(transaction, projectionLease);
         const existing = await transaction.table(STORES.SALES).get(saleId);
         actorHandle?.assertCurrent();
         if (isTerminalLocalSale(existing) || existing?.sourceMode === 'shadow' || existing?.cloudShadowIdempotencyKey) {
@@ -487,6 +501,7 @@ export const salesCloudLocalRepository = {
           creditLedgerChargeId: localSnapshot.creditLedgerChargeId || null,
           creditLedgerPaymentId: localSnapshot.creditLedgerPaymentId || null
         });
+        await assertProjectionLease(transaction, projectionLease);
         actorHandle?.assertCurrent();
       }
     );
@@ -578,15 +593,16 @@ export const salesCloudLocalRepository = {
     }
   },
 
-  async applyCloudSalesPayload(response = {}, { actorHandle = null } = {}) {
+  async applyCloudSalesPayload(response = {}, { actorHandle = null, projectionLease = null } = {}) {
     actorHandle?.assertCurrent();
     await ensureOpen();
     const sales = Array.isArray(response.sales) ? response.sales : (response.sale ? [response.sale] : []);
     const items = Array.isArray(response.items) ? response.items : [];
     const payments = Array.isArray(response.payments) ? response.payments : [];
     actorHandle?.assertCurrent?.();
-    return db.transaction('rw', [STORES.SYNC_CACHE, STORES.SALES], async (transaction) => {
+    return db.transaction('rw', [STORES.SYNC_CACHE, STORES.SALES, ...(projectionLease ? [STORES.FINANCIAL_INTENTS] : [])], async (transaction) => {
       bindActorTransaction(transaction, actorHandle);
+      await assertProjectionLease(transaction, projectionLease);
       let cached = 0;
       let patchedLocal = 0;
       actorHandle?.assertCurrent?.();
@@ -664,6 +680,7 @@ export const salesCloudLocalRepository = {
       patchedLocal += 1;
       }
 
+      await assertProjectionLease(transaction, projectionLease);
       actorHandle?.assertCurrent?.();
       return { cached, patchedLocal };
     });

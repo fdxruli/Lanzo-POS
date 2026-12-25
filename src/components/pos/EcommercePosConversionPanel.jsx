@@ -773,6 +773,7 @@ export default function EcommercePosConversionPanel({
     try {
       const result = await recoverEcommercePosConversion({
         orderId,
+        explicitReceiptOnly: true,
         allowPreparedFirstDispatch: true
       });
       if (result?.success === false) {

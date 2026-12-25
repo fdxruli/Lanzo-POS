@@ -91,6 +91,7 @@ vi.mock('../../auth/actorRuntimeController', () => ({
 vi.mock('../../auth/actorOperationalHandoff', () => ({
   getActorCheckoutOwnerships: () => mocks.owners(),
   getPendingActorOperations: () => mocks.operations(),
+  runTrackedActorOperationWithHandle: async (handle, label, operation) => operation({ handle }),
   refreshPersistedActorCheckoutOwnership: (...args) => mocks.refreshOwnership(...args)
 }));
 

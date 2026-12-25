@@ -27,20 +27,22 @@ import {
 } from '../../../../src/services/auth/actorSessionRuntimeBridge';
 import {
   registerActorOperationalActiveOrders, getActorCheckoutOwnerships,
-  assertActorOperationalHandoffClear, assertActorSessionCanClose
+  assertActorOperationalHandoffClear, assertActorSessionCanClose, getPendingActorOperations
 } from '../../../../src/services/auth/actorOperationalHandoff';
-import { getAdminUpdateCartState } from '../../../../src/pwa/adminUpdateSafety';
+import { getAdminUpdateCartState, getAdminUpdateDraftBlockReason } from '../../../../src/pwa/adminUpdateSafety';
 import { supabaseClient } from '../../../../src/services/supabase';
 import { saveLicenseToStorage } from '../../../../src/services/licenseStorage';
 import {
   getEcommerceClaimIdentity,
   getEcommerceActorIdentity,
+  recoverEcommercePosConversion,
   getEcommercePosConversionRemoteState
 } from '../../../../src/services/ecommerce/ecommercePosConversionService';
 import { buildEcommerceCheckoutSnapshot } from '../../../../src/services/ecommerce/ecommercePosCheckoutConversion';
 import { canPrepareEcommercePosDraft, getEcommercePosContextIdentity } from '../../../../src/services/ecommerce/ecommercePosDraftService';
 import { buildEcommerceCheckoutDiagnostic, getEcommerceCheckoutAuthority, getRemoteOwnershipFailureMessage } from '../../../../src/services/ecommerce/ecommercePosOwnershipDiagnostics';
 import * as checkoutAttemptRecovery from '../../../../src/services/financial/checkoutAttemptRecovery';
+import { canonicalJsonV1 } from '../../../../src/services/financial/financialCanonicalV1';
 
 // The historical bootstrap reproduction injects this fixture into a pre-PR
 // checkout module, which predates the commercial-cart helpers below. That
@@ -475,6 +477,65 @@ const boot = async () => {
     getBootstrapEvidence: () => ({ ...bootstrapEvidence }),
     getLastInitiationResult: () => globalThis.__loyR3CheckoutInitiationResult || null,
     getCurrentOrder: () => safeOrder(useActiveOrders.getState().activeOrders.get(useActiveOrders.getState().currentOrderId)),
+    recoverLegacyOrder: orderId => recoverEcommercePosConversion({ orderId, explicitReceiptOnly: true }),
+    readRecoveryOperationalProtection() {
+      const actor = actorRuntimeController.capture('pos');
+      const canRun = check => { try { check(); return true; } catch { return false; } };
+      return {
+        pendingLabels: getPendingActorOperations().map(operation => operation.label),
+        sessionCloseAllowed: canRun(() => assertActorSessionCanClose({ tenant: actor.tenant, actorKey: actor.actorKey })),
+        nextActorAllowed: canRun(() => assertActorOperationalHandoffClear({ tenant: actor.tenant, actorKey: 'staff:fixture-next' })),
+        updateBlockReason: getAdminUpdateDraftBlockReason()
+      };
+    },
+    attemptAdminLogoutDuringRecovery: () => useAppStore.getState().logoutAdmin(),
+    attemptOperatorSwitchDuringRecovery() {
+      const before = actorRuntimeController.getState();
+      try { beginActorRuntimeAuthentication('staff'); return { blocked: false }; }
+      catch (error) {
+        const after = actorRuntimeController.getState();
+        return { blocked: error.code === 'ACTOR_HANDOFF_REQUIRED', sameActor: before.actorKey === after.actorKey && after.status === 'granted' };
+      }
+    },
+    async attemptBusinessSwitchDuringRecovery() {
+      const before = getActiveTenantRuntime();
+      try {
+        await assertLocalTenantAccess({ license_key: 'z737-independent-business' }, { reason: 'z737-switch-probe' });
+        return { blocked: false };
+      } catch (error) {
+        const after = getActiveTenantRuntime();
+        return { blocked: error.code === 'ACTOR_HANDOFF_PENDING_OPERATIONS', sameDatabase: before?.databaseName === after?.databaseName };
+      }
+    },
+    async attemptPwaUpdateDuringRecovery() {
+      if (import.meta.env.VITE_QA_Z737_HOLD !== 'true') throw new Error('QA_OPERATION_HOLD_REQUIRED');
+      const { loadPosReadyRuntime } = await import('../../../../src/components/common/PosApplicationBootstrap');
+      const runtime = await loadPosReadyRuntime();
+      runtime.activate();
+      const { activateAdminServiceWorkerUpdate } = await import('../../../../src/pwa/adminServiceWorker');
+      try { await activateAdminServiceWorkerUpdate(); return { blocked: false }; }
+      catch (error) { return { blocked: error.code === 'ADMIN_UPDATE_OPERATION_ACTIVE', code: error.code || null }; }
+    },
+    async replaceRecoveryLeaseDuringProjection(id) {
+      const handle = actorRuntimeController.capture('pos');
+      const table = db.table(STORES.FINANCIAL_INTENTS);
+      const intent = await table.where('idempotencyKey').equals('ecommerce:' + id.slice(5)).first();
+      if (!intent?.recoveryLeaseId || checkoutAttemptRecovery.classifyCheckoutLease(intent) !== 'ACTIVE') throw new Error('QA_EXPECTED_ACTIVE_PROJECTION_LEASE');
+      await table.update(intent.id, { recoveryLeaseId: 'z737-replacement', recoveryLeaseUntil: new Date(Date.now() + 60000).toISOString() });
+      const { releaseFinancialIntentRecoveryClaim } = await import('../../../../src/services/financial/financialIntentLedger');
+      let rejected = false;
+      try { await releaseFinancialIntentRecoveryClaim({ intentId: intent.id, leaseId: intent.recoveryLeaseId, actorHandle: handle }); }
+      catch (error) { rejected = error.message === 'FINANCIAL_RECOVERY_LEASE_LOST'; }
+      return { rejected, leaseId: (await table.get(intent.id)).recoveryLeaseId };
+    },
+    async setRecoveryLeaseForProbe(id, kind) {
+      const table = db.table(STORES.FINANCIAL_INTENTS);
+      const intent = await table.where('idempotencyKey').equals('ecommerce:' + id.slice(5)).first();
+      if (intent?.status !== 'COMPLETED' || !['APPLIED', 'FAILED', 'PENDING'].includes(intent.projectionStatus)) throw new Error('QA_EXPECTED_COMPLETED_INTENT');
+      const until = kind === 'invalid' ? 'invalid' : new Date(Date.now() + (kind === 'active' ? 60000 : -60000)).toISOString();
+      await table.update(intent.id, { recoveryLeaseId: 'z737-owner', recoveryLeaseUntil: until,
+        ...(kind === 'pending' ? { projectionStatus: 'PENDING' } : {}) });
+    },
     async readLegacyReview(id) {
       const row = await db.table(STORES.SALES).get(id);
       const active = useActiveOrders.getState().activeOrders.get(id);
@@ -485,8 +546,13 @@ const boot = async () => {
         status: active?.ecommerceConversionStatus, durable: row?.ecommerceConversionStatus,
         commercialCount: countCommercialOrders(useActiveOrders.getState().activeOrders),
         actorOwnershipPresent: getActorCheckoutOwnerships().some(owner => owner.orderId === id),
+        intentStatus: intent?.status, dispatchCount: intent?.dispatchAttemptCount,
+        leaseId: intent?.recoveryLeaseId || null, leaseUntil: intent?.recoveryLeaseUntil || null,
         projection: intent?.projectionStatus, saleStatus: row?.status, folio: row?.folio,
         operationId: intent?.responsePayload?.cloudSyncEnvelope?.operation?.operation_id,
+        receiptContent: intent?.status === 'COMPLETED' ? await digest(canonicalJsonV1(Object.fromEntries(
+          Object.entries(intent.responsePayload || {}).filter(([key]) => key !== 'cloudSyncEnvelope')
+        ))) : null,
         receipt: intent?.status === 'COMPLETED'
           ? await digest(JSON.stringify([intent.id, intent.requestHash, intent.responsePayload]))
           : log?.status === 'COMPLETED' && log.type === 'SALE' && log.saleId === id && await digest(JSON.stringify(log))
