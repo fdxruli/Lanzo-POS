@@ -2421,7 +2421,6 @@ try {
           'folio',(select folio from public.pos_sales where id=${sqlQuote(id)}),
           'operationId',(select id from public.pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'),
           'operationStatus',(select status from public.pos_financial_operations where idempotency_key='ecommerce:${oid}'))` ]));
-        if (pwaRecovery) pwaOriginalIdentity = readOriginalIdentity();
         const bDevice = 'ef030000-0000-4000-8000-000000000811';
         const bSession = 'ef030000-0000-4000-8000-000000000812';
         psql(['-c', `insert into public.license_devices(id,license_id,device_fingerprint,security_token,is_active,device_mode,device_role)
@@ -2433,6 +2432,7 @@ try {
           p_security_token: 'z737-token-b', p_staff_session_token: 'z737-session-b', p_order_id: oid });
         assert.equal(reconciled.success, true, JSON.stringify(reconciled));
         assert.equal(reconciled.financialOperationId, before.operation);
+        let pwaProjectionEvidence = null;
         let unavailable = null;
         let contradictory = null;
         if (financialVerify || pwaRecovery) {
@@ -2454,10 +2454,25 @@ try {
           await control({ action: 'contradictFinancialReceipt', enabled: false });
         }
         if (pwaRecovery) {
+          pwaProjectionEvidence = await page.evaluate(id =>
+            globalThis.loyR3POS.prepareProjectedPendingReceiptPwaScenario(id), id);
+          assert.deepEqual(pwaProjectionEvidence, {
+            receiptStatus: 'COMPLETED', receiptOperationId: before.operation,
+            saleId: id, saleStatus: 'closed', conversionStatus: 'completed',
+            activeStatus: 'confirmation_pending', intentStatus: 'PENDING_RECEIPT',
+            financialDispatchCount: 1, operationProjectedThroughProductionProjector: true
+          });
+          assert.deepEqual(effects(), before, 'receipt projection must not add a financial dispatch or duplicate effects');
+          pwaOriginalIdentity = readOriginalIdentity();
+          assert.equal(pwaOriginalIdentity.remoteSaleUuid, id);
           await page.keyboard.press('Escape');
           const dismissReceipt = page.getByRole('button', { name: 'Ahora no', exact: true });
           if (await dismissReceipt.isVisible().catch(() => false)) await dismissReceipt.click();
           const receiptReadsBeforeRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
+          const projectedPending = await local();
+          assert.ok(projectedPending.active && projectedPending.locked && projectedPending.actorOwnershipPresent);
+          assert.equal(projectedPending.saleStatus, 'closed');
+          assert.equal(projectedPending.intentStatus, 'PENDING_RECEIPT');
           await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
           await page.waitForTimeout(1200);
           const oldBuildState = await local();
@@ -2469,8 +2484,9 @@ try {
           evidence.steps.push({
             name: 'Build A RED: positive remote receipt remains pending from Reintentar confirmación',
             status: 'PASS', buildId: pwaBuildInfo.A.buildId, remoteCompleted: true,
-            receiptLocallyPending: true, receiptReadsAdded: 0, financialDispatches: 1,
+            receiptLocallyPending: true, projectedLocalSale: true, receiptReadsAdded: 0, financialDispatches: 1,
             tabRetained: oldBuildState.active, actorOwnershipRetained: oldBuildState.actorOwnershipPresent,
+            projection: pwaProjectionEvidence,
             visible: (await page.locator('body').innerText()).slice(-1800)
           });
           await page.screenshot({ path: join(output, 'r21-finpwa-build-a-red.png') });
@@ -2645,7 +2661,8 @@ try {
           status: 'PASS', route: pwaRecovery ? 'Build B retry confirmation' : financialVerify ? 'verify FIN01' : 'verify FIN01',
           pending, before, after, reload, unavailable, contradictory, independent,
           ...(pwaRecovery ? { pwa: { builds: pwaBuildInfo, financialControl: pwaFinancialControl,
-            originalIdentityBeforeAndAfter: pwaOriginalIdentity, recoveredOriginalOrderAfterSafeReopen: true } } : {})
+            originalIdentityBeforeAndAfter: pwaOriginalIdentity, projection: pwaProjectionEvidence,
+            recoveredOriginalOrderAfterSafeReopen: true } } : {})
         });
         break causalScenario;
       }

@@ -46,6 +46,9 @@ import { canPrepareEcommercePosDraft, getEcommercePosContextIdentity } from '../
 import { buildEcommerceCheckoutDiagnostic, getEcommerceCheckoutAuthority, getRemoteOwnershipFailureMessage } from '../../../../src/services/ecommerce/ecommercePosOwnershipDiagnostics';
 import * as checkoutAttemptRecovery from '../../../../src/services/financial/checkoutAttemptRecovery';
 import { canonicalJsonV1 } from '../../../../src/services/financial/financialCanonicalV1';
+import { getFinancialIntentReceiptForRecovery } from '../../../../src/services/financial/financialIntentLedger';
+import { applySalesFinancialResponseProjection } from '../../../../src/services/salesCloud/salesCloudCashierService';
+import { ecommercePosConversionServiceInternals } from '../../../../src/services/ecommerce/ecommercePosConversionService';
 
 // The historical bootstrap reproduction injects this fixture into a pre-PR
 // checkout module, which predates the commercial-cart helpers below. That
@@ -597,6 +600,61 @@ const boot = async () => {
         receipt: intent?.status === 'COMPLETED'
           ? await digest(JSON.stringify([intent.id, intent.requestHash, intent.responsePayload]))
           : log?.status === 'COMPLETED' && log.type === 'SALE' && log.saleId === id && await digest(JSON.stringify(log))
+      };
+    },
+    async prepareProjectedPendingReceiptPwaScenario(id) {
+      const actorHandle = actorRuntimeController.capture('pos');
+      const intent = await db.table(STORES.FINANCIAL_INTENTS)
+        .where('idempotencyKey').equals('ecommerce:' + id.slice(5)).first();
+      if (intent?.status !== 'PENDING_RECEIPT' || intent.responsePayload
+        || intent.requestPayload?.sale?.local_sale_id !== id || intent.dispatchAttemptCount !== 1) {
+        throw new Error('QA_EXPECTED_REAL_PENDING_ECOMMERCE_RECEIPT');
+      }
+      const receipt = await getFinancialIntentReceiptForRecovery({ intent, licenseKey, actorHandle });
+      actorHandle.assertCurrent('pos');
+      if (receipt?.status !== 'COMPLETED' || receipt.result?.success !== true
+        || receipt.result.sale?.id !== id || receipt.result.sale?.status !== 'closed'
+        || receipt.cloudSyncEnvelope?.operation?.operation_id === null
+        || receipt.cloudSyncEnvelope?.operation?.operation_id === undefined
+        || receipt.cloudSyncEnvelope.operation.request_hash !== intent.requestHash
+        || receipt.cloudSyncEnvelope.operation.idempotency_key !== intent.idempotencyKey) {
+        throw new Error('QA_EXPECTED_POSITIVE_FIN01_RECEIPT');
+      }
+      const responsePayload = { ...receipt.result, cloudSyncEnvelope: receipt.cloudSyncEnvelope };
+      await applySalesFinancialResponseProjection({
+        operationType: intent.operationType,
+        requestPayload: intent.requestPayload,
+        responsePayload,
+        intent,
+        actorHandle
+      });
+      actorHandle.assertCurrent('pos');
+      const order = useActiveOrders.getState().activeOrders.get(id);
+      if (!order) throw new Error('QA_EXPECTED_ACTIVE_ECOMMERCE_TAB');
+      const remote = await getEcommercePosConversionRemoteState({ order });
+      actorHandle.assertCurrent('pos');
+      if (remote?.success !== true || remote.conversionStatus !== 'completed' || remote.convertedSaleId !== id) {
+        throw new Error('QA_EXPECTED_REMOTE_COMPLETED_ECOMMERCE_CONVERSION');
+      }
+      const moved = ecommercePosConversionServiceInternals.moveRecoveredSaleToConfirmationPending({
+        orderId: id, saleId: id, remote
+      });
+      const projected = await db.table(STORES.SALES).get(id);
+      const stillPending = await db.table(STORES.FINANCIAL_INTENTS).get(intent.id);
+      if (!moved?.success || projected?.status !== 'closed' || projected?.sourceMode !== 'cloud_committed'
+        || stillPending?.status !== 'PENDING_RECEIPT' || stillPending?.responsePayload) {
+        throw new Error('QA_PROJECTED_RECEIPT_PENDING_SCENARIO_INVALID');
+      }
+      return {
+        receiptStatus: receipt.status,
+        receiptOperationId: receipt.cloudSyncEnvelope.operation.operation_id,
+        saleId: projected.id,
+        saleStatus: projected.status,
+        conversionStatus: remote.conversionStatus,
+        activeStatus: useActiveOrders.getState().activeOrders.get(id)?.ecommerceConversionStatus || null,
+        intentStatus: stillPending.status,
+        financialDispatchCount: stillPending.dispatchAttemptCount,
+        operationProjectedThroughProductionProjector: true
       };
     },
     getOrder: (orderId) => safeOrder(useActiveOrders.getState().activeOrders.get(orderId)),
