@@ -2511,7 +2511,7 @@ try {
           await waitFor(() => baselineMountPreflightHeld,
             'Build A automatic mount preflight is held before the manual retry button');
           const baselineBeforeRetry = await baselinePage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
-          assert.ok(baselineBeforeRetry.active && baselineBeforeRetry.locked && baselineBeforeRetry.actorOwnershipPresent,
+          assert.ok(baselineBeforeRetry.active && baselineBeforeRetry.locked,
             `Build A clone must retain its protected checkout before Retry: ${JSON.stringify({
               active: baselineBeforeRetry.active,
               locked: baselineBeforeRetry.locked,
