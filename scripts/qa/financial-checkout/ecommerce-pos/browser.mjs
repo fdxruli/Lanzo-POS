@@ -584,7 +584,14 @@ const buildOptionsFor = (buildRoot, outDir, includePwa) => ({
     ...(!includePwa ? [react()] : []),
     exposeFinancialIntentPreparation,
     ...(includePwa ? [{ name: 'financial-fixture-entry', enforce: 'pre',
-      transformIndexHtml: { order: 'pre', handler: html => html.replace('/src/main.jsx', '/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx') }
+      transformIndexHtml: { order: 'pre', handler: html => {
+        const productionMount = '<div id="root"></div>';
+        assert.ok(html.includes(productionMount), 'Production PWA HTML must retain the root mount before fixture injection');
+        return html.replace(productionMount,
+          '<main><h1>LOY R3 Store to POS checkout</h1><p>Actor: <output id="qa-actor"></output></p>'
+            + '<div id="qa-pos"></div><pre id="qa-evidence">Loading</pre></main>')
+          .replace('/src/main.jsx', '/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx');
+      } }
     }] : [])
   ],
   root: includePwa ? buildRoot : fixtureRoot,
