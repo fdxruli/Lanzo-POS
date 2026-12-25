@@ -468,7 +468,7 @@ jobs:
       - name: Prove receipt-only Retry regression in Chromium on disposable PostgreSQL
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RED_SHA: be2e26630a6f293a16d41422e97a782fd65139ab
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}
           PGHOST: 127.0.0.1
           PGPORT: '5432'
@@ -478,20 +478,20 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test -n "$BASE_SHA"
+          test -n "$RED_SHA"
           test -x "$PSQL_BIN"
-          base_worktree="$RUNNER_TEMP/r21-main-before-737"
-          git worktree add --detach "$base_worktree" "$BASE_SHA"
-          cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs "$base_worktree/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs"
-          cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx "$base_worktree/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx"
-          cp scripts/qa/pwa-updates/build-pair.mjs "$base_worktree/scripts/qa/pwa-updates/build-pair.mjs"
-          ln -s "$GITHUB_WORKSPACE/node_modules" "$base_worktree/node_modules"
+          red_worktree="$RUNNER_TEMP/r21-before-z737-04"
+          git worktree add --detach "$red_worktree" "$RED_SHA"
+          cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs "$red_worktree/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs"
+          cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx "$red_worktree/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx"
+          cp scripts/qa/pwa-updates/build-pair.mjs "$red_worktree/scripts/qa/pwa-updates/build-pair.mjs"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$red_worktree/node_modules"
           export ZOMBIE_LOST_REPLY=false ZOMBIE_PROJECTION=false Z737_FIN_LOST=false Z737_FIN_RETRY=true
           export Z737_HOLD_OPERATIONS=false Z737_REPLACE_LEASE=false Z737_REPLACE_ATTEMPT=false Z737_LOSE_AUTHORITY=false
           export Z737_PROJECTION_EXPIRED=false Z737_PROJECTION_PENDING=false Z737_LEASE_CLASS=''
-          export CANDIDATE="$BASE_SHA" PGDATABASE=pos_ecom_r21_finretry_red
+          export CANDIDATE="$RED_SHA" PGDATABASE=pos_ecom_r21_finretry_red
           export Z737_EXPECT_PRE_CANDIDATE=true LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/r21/finretry-red"
-          (cd "$base_worktree" && node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs)
+          (cd "$red_worktree" && node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs)
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           import { readFileSync } from 'node:fs';
@@ -518,7 +518,7 @@ jobs:
           });
           assert.ok(data.receiptRecovery.receiptReadsAfterRetry > data.receiptRecovery.receiptReadsBeforeRetry);
           JS
-          git worktree remove --force "$base_worktree"
+          git worktree remove --force "$red_worktree"
       - name: Prove receipt recovery across main and candidate PWA builds
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
