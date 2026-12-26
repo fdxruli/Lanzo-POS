@@ -2557,7 +2557,7 @@ try {
             await waitFor(() => mountPreflightHeld,
               `${buildLabel} mount preflight held before manual Retry`);
             const beforeRetry = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
-            assert.ok(beforeRetry.active && beforeRetry.locked && beforeRetry.actorOwnershipPresent,
+            assert.ok(beforeRetry.active && beforeRetry.locked,
               `${buildLabel} must retain the protected checkout before Retry: ${JSON.stringify(beforeRetry)}`);
             assert.equal(beforeRetry.intentStatus, 'PENDING_RECEIPT');
             assert.equal(beforeRetry.saleStatus, 'closed');

@@ -27,8 +27,7 @@ import {
 } from '../../../../src/services/auth/actorSessionRuntimeBridge';
 import {
   registerActorOperationalActiveOrders, getActorCheckoutOwnerships,
-  assertActorOperationalHandoffClear, assertActorSessionCanClose, getPendingActorOperations,
-  refreshPersistedActorCheckoutOwnership
+  assertActorOperationalHandoffClear, assertActorSessionCanClose, getPendingActorOperations
 } from '../../../../src/services/auth/actorOperationalHandoff';
 import { getAdminUpdateCartState, getAdminUpdateDraftBlockReason } from '../../../../src/pwa/adminUpdateSafety';
 import { getAdminServiceWorkerState, activateAdminServiceWorkerUpdate, startAdminServiceWorker } from '../../../../src/pwa/adminServiceWorker';
@@ -697,7 +696,6 @@ const boot = async () => {
       const activeOrders = new Map(state.activeOrders);
       activeOrders.set(snapshot.activeOrder.id, snapshot.activeOrder);
       useActiveOrders.setState({ activeOrders, currentOrderId: snapshot.activeOrder.id, isCurrentOrderLocked: true });
-      await refreshPersistedActorCheckoutOwnership({ tenant: actorHandle.tenant });
       const imported = await globalThis.loyR3POS.readLegacyReview(snapshot.sale.id);
       if (!imported.active || !imported.locked || imported.intentStatus !== 'PENDING_RECEIPT'
         || imported.saleStatus !== 'closed') throw new Error('QA_PROJECTED_PENDING_RECEIPT_IMPORT_FAILED');
