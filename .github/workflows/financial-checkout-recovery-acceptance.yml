@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/financial-checkout-recovery-acceptance.yml'
+      - '.github/workflows/supabase-production-migrations.yml'
       - 'src/components/pos/**'
       - 'scripts/qa/financial-checkout/**'
       - 'supabase/tests/fixtures/loy-r3/**'
@@ -33,6 +34,7 @@ on:
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
       - 'scripts/supabase/run-loy-foundation-01-postgres.mjs'
       - 'scripts/supabase/loy-checkout-eligibility-731-*'
+      - 'scripts/supabase/loy-reporting-01-*'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-postgres.mjs'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-overlay.mjs'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-overlay.test.mjs'
@@ -120,6 +122,13 @@ jobs:
             src/workers/__tests__/backup.portability.test.js \
             src/services/salesCloud/__tests__/salesCloudFinancialRetry.integration.test.js \
             src/services/financial/__tests__
+      - name: Verify wallet reporting release package guards
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          node --test scripts/supabase/loy-reporting-01-overlay.test.mjs scripts/supabase/loy-checkout-eligibility-731-overlay.test.mjs
       - name: Verify discount attribution and profitability consumers
         run: |
           npm exec -- vitest run --reporter=json --outputFile=acceptance/revenue-attribution.json \
@@ -281,6 +290,20 @@ jobs:
           node --check scripts/supabase/run-loy-foundation-01-postgres.mjs
           node --test scripts/supabase/loy-int-01-lifecycle-contract.node-test.mjs
           node scripts/supabase/run-loy-foundation-01-postgres.mjs --isolated-fixture
+      - name: Verify reporting against the real allocation-refund writer
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: loy_reporting_refund_fixture
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_REPORTING_EVIDENCE_DIR: ${{ runner.temp }}/checkout-postgres/loy-reporting-refund
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pos_ecom_recovery_fence loy_reporting_refund_fixture
+          node scripts/supabase/loy-reporting-01-real-refund.mjs --isolated-fixture
       - name: Apply ecommerce fencing and combined FAR/FEFO acceptance in a disposable PostgreSQL clone
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -561,6 +584,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           python3 scripts/supabase/pharmacy_stage3_deferred_pg_regression.py \
             --isolated-fixture --current-financial --far-001-reports --loy-00-3-only
+      - name: Verify wallet reporting reconciliation in isolated PostgreSQL 17
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          python3 scripts/supabase/pharmacy_stage3_deferred_pg_regression.py \
+            --isolated-fixture --current-financial --far-001-reports --loy-reporting-01
       - name: Verify ecommerce reservation catalog events in isolated PostgreSQL 17
         env:
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}

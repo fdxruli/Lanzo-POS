@@ -77,8 +77,27 @@ $after$);
   if revised = definition then raise exception 'LOY_REPORTING_01_ANCHOR_MISSING: far_initial_paid'; end if;
   definition := revised;
   revised := replace(definition, $before$      'initial_collected_total', v_overview->'far_initial_paid',$before$, $after$      'initial_collected_total', v_overview->'far_initial_paid'->'money',
-      'wallet_applied_total', v_overview->'far_initial_paid'->'wallet',$after$);
+      'wallet_applied_total', v_overview->'far_initial_paid'->'wallet',
+      'wallet_reporting_available', private.pos_loyalty_license_eligible_v1(v_license_id) and exists (
+        select 1 from private.pos_loyalty_programs lp
+        where lp.license_id = v_license_id and lp.program_key = 'pharmacy.wallet'
+          and lp.adapter_key = 'pharmacy.margin_v1' and lp.unit_code = 'MXN'
+          and lp.status in ('active','suspended')
+      ),$after$);
   if revised = definition then raise exception 'LOY_REPORTING_01_ANCHOR_MISSING: initial_collected_total'; end if;
+  definition := revised;
+  -- The real allocation-refund writer attaches the later-payment reversal to
+  -- the refunded sale. Include only this explicit reversal family, once, in
+  -- period collections; ordinary sale-linked credit reversals remain excluded.
+  if (length(definition) - length(replace(definition,
+        $before$where l.sale_id is null and l.type in ('PAYMENT','CANCEL_PAYMENT')$before$, '')))
+       / length($before$where l.sale_id is null and l.type in ('PAYMENT','CANCEL_PAYMENT')$before$) <> 2 then
+    raise exception 'LOY_REPORTING_01_ANCHOR_MISSING: later_payment_reversals';
+  end if;
+  revised := replace(definition,
+    $before$where l.sale_id is null and l.type in ('PAYMENT','CANCEL_PAYMENT')$before$,
+    $after$where (l.sale_id is null and l.type in ('PAYMENT','CANCEL_PAYMENT')
+      or l.type = 'CANCEL_PAYMENT' and l.reference_type = 'credit_allocation_refund_v1')$after$);
   execute revised;
 end;
 $migration$;

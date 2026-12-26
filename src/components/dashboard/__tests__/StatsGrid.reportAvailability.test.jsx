@@ -124,7 +124,7 @@ describe('Cloud official dashboard report availability', () => {
 
   it('mounts wallet independently and keeps old contracts unavailable without showing another period', () => {
     const report = cloud(15, 5);
-    Object.assign(report.overview, { initial_collected_total: 12, wallet_applied_total: 3,
+    Object.assign(report.overview, { wallet_reporting_available: true, initial_collected_total: 12, wallet_applied_total: 3,
       originated_credit_total: 0, current_debt_total: 0, current_debt_scope: 'license' });
     const { container, rerender } = render(view(report));
     expectCloudValues(container, '$15.00', '$12.00', '$5.00');
@@ -135,9 +135,33 @@ describe('Cloud official dashboard report availability', () => {
     expect(within(screen.getByText('Pendiente por cobrar').closest('.stat-card-modern')).getByText('$0.00')).toBeVisible();
     rerender(view({ ...report, overview: { ...report.overview, wallet_applied_total: null } }));
     expect(within(screen.getByText('Monedero aplicado').closest('.stat-card-modern')).getByText('Incompleto')).toBeVisible();
-    rerender(view(cloud()));
+    rerender(view({ ...cloud(), overview: { ...cloud().overview, wallet_reporting_available: true } }));
     expect(within(screen.getByText('Monedero aplicado').closest('.stat-card-modern')).getByText('No disponible')).toBeVisible();
     rerender(view(report, { requestedRange: { ...requestedRange, dateFrom: '2026-12-07T00:00:00.000Z' } }));
+    expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+  });
+
+  it('requires confirmed wallet availability and displays an accredited zero', () => {
+    const report = cloud(0, 0);
+    Object.assign(report.overview, { wallet_reporting_available: true, wallet_applied_total: 0 });
+    const { rerender } = render(view(report));
+    expect(within(screen.getByText('Monedero aplicado').closest('.stat-card-modern')).getByText('$0.00')).toBeVisible();
+    for (const available of [false, null, undefined]) {
+      rerender(view({ ...report, overview: { ...report.overview, wallet_reporting_available: available } }));
+      expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+    }
+    rerender(view({ ...report, source: { mode: 'cloud_final', final: true, stale: true } }));
+    expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+  });
+
+  it('does not reuse wallet visibility or amounts across actor contexts', () => {
+    const report = cloud(15, 5);
+    Object.assign(report.overview, { wallet_reporting_available: true, wallet_applied_total: 3 });
+    report.statsRequestContext = { customerId: null, scope: 'mine', contextKey: 'actor-a',
+      cacheContextKey: 'actor-a', ...requestedRange };
+    const { rerender } = render(view(report, { statsCustomerContextKey: 'actor-a' }));
+    expect(screen.getByText('Monedero aplicado')).toBeVisible();
+    rerender(view(report, { statsCustomerContextKey: 'actor-b' }));
     expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
   });
 
