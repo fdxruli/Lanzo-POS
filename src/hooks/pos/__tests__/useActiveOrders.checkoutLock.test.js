@@ -858,8 +858,11 @@ it.each([undefined, 1])('keeps protected SALES out of another session across bot
     items: [{ id: 'product-1', trackStock: true, quantity: 1, price: 20 }] };
   const intent = { id: 'intent', status: 'BLOCKED', dispatchAttemptCount: 1 };
   try {
-    await database.sales.put(sale);
+    await database.sales.put({ ...sale, checkoutParkedAttemptId: null });
     await database.financial_intents.put(intent);
+    await signIn('original');
+    expect(useActiveOrders.getState()).toMatchObject({ currentOrderId: sale.id, isCurrentOrderLocked: true });
+    await database.sales.put(sale);
     await signIn('original');
     expect(useActiveOrders.getState().activeOrders.has(sale.id)).toBe(true);
     useActiveOrders.getState().switchOrder(sale.id);

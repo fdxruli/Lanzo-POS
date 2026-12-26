@@ -443,7 +443,7 @@ const exposeFinancialIntentPreparation = {
     if (file.endsWith('/src/hooks/pos/useActiveOrders.js')
       && freeLocalCashOnly && !causalReproOnly && !acquisitionReproOnly) {
       const persistedMerge = '      const currentOrderId = persistedState?.currentOrderId ?? currentState.currentOrderId;';
-      const databaseMerge = '        set({ activeOrders: ordersMap });';
+      const databaseMerge = '        const selected = ordersMap.get(get().currentOrderId);';
       assert.equal(source.split(persistedMerge).length - 1, 1, 'Rehydration trace merge anchor must be unique');
       assert.equal(source.split(databaseMerge).length - 1, 1, 'Database order load trace anchor must be unique');
       source = source.replace(persistedMerge, `${persistedMerge}

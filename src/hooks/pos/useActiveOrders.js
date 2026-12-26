@@ -2101,10 +2101,9 @@ export const useActiveOrders = create(
         ? new Map(persistedState.activeOrders)
         : currentState.activeOrders;
       const actor = actorRuntimeController.getState();
-      const selected = persistedState?.currentOrderId ?? currentState.currentOrderId;
+      const currentOrderId = persistedState?.currentOrderId ?? currentState.currentOrderId;
       const visible = new Map(persistedOrders);
       isolateDrafts(visible, actor.status === 'granted' ? actor : null);
-      const currentOrderId = visible.has(selected) ? selected : null;
 
       return {
         ...currentState,
@@ -2124,7 +2123,7 @@ export const useActiveOrders = create(
             items: normalizeCartItems(order?.items)
           }
         ])),
-        currentOrderId
+        currentOrderId: visible.has(currentOrderId) ? currentOrderId : null
       };
     }
   })
@@ -2237,18 +2236,6 @@ export const resetAndHydrateActiveOrdersForTenant = async () => {
     }
   }
   if (!normalized) return;
-  let currentOrderId = activeOrders.has(hydrated.currentOrderId)
-    && !isCommerciallyParkedCheckout(activeOrders.get(hydrated.currentOrderId))
-    ? hydrated.currentOrderId : Array.from(activeOrders.values()).find(order => !isCommerciallyParkedCheckout(order))?.id;
-  if (!currentOrderId) {
-    currentOrderId = generateID('sal');
-    const now = new Date().toISOString();
-    activeOrders.set(currentOrderId, {
-      id: currentOrderId, items: [], customer: null, tableData: null,
-      createdAt: now, updatedAt: now, revision: 0, deviceId: getOrderDeviceId(),
-      total: 0, isSaved: false, folio: null
-    });
-  }
   // During HANDOFF_CHECK only publish the commercial carts. The next
   // ActorRuntime transition either grants the verified owner or discards
   // this snapshot. A tenant reset invalidates it independently.
@@ -2256,10 +2243,33 @@ export const resetAndHydrateActiveOrdersForTenant = async () => {
     const orders = new Map(activeOrders);
     for (const sale of linked) orders.set(sale.id, hydrateOpenSale(sale));
     const protectedStock = isolateDrafts(orders, actor);
-    setActiveOrdersStateUnsafe({ activeOrders: orders, currentOrderId, protectedStock, isCurrentOrderLocked: false });
+    // Select after isolation. An unparked protected draft must take its
+    // original place before deciding whether an empty cart is needed.
+    let currentOrderId = orders.has(hydrated.currentOrderId)
+      && !isCommerciallyParkedCheckout(orders.get(hydrated.currentOrderId))
+      ? hydrated.currentOrderId : Array.from(orders.values()).find(order => !isCommerciallyParkedCheckout(order))?.id;
+    if (isEmptyUncommittedCommercialCart(orders.get(currentOrderId))
+      && useAppStore.getState().enableMultipleOrders !== true) {
+      const pending = linked.find(sale => orders.has(sale.id) && !isCheckoutPendingReview(sale));
+      if (pending) currentOrderId = pending.id;
+    }
+    if (!currentOrderId) {
+      currentOrderId = generateID('sal');
+      const now = new Date().toISOString();
+      orders.set(currentOrderId, {
+        id: currentOrderId, items: [], customer: null, tableData: null,
+        createdAt: now, updatedAt: now, revision: 0, deviceId: getOrderDeviceId(),
+        total: 0, isSaved: false, folio: null
+      });
+    }
+    setActiveOrdersStateUnsafe({ activeOrders: orders, currentOrderId, protectedStock,
+      isCurrentOrderLocked: Boolean(orders.get(currentOrderId)?.isLockedForCheckout) });
   };
   const actor = actorRuntimeController.getState();
-  if (actor.status === 'handoff_check' && linked.length) publishAfterGrant = restore;
+  if (actor.status === 'handoff_check' && linked.length) {
+    publishAfterGrant = restore;
+    return;
+  }
   restore(actor.status === 'granted' ? actor : null);
 };
 registerTenantStorageHydrator(resetAndHydrateActiveOrdersForTenant);
