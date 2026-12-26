@@ -28,7 +28,7 @@ export const isCheckoutPendingReview = order => Boolean(
 // Keep another cashier's protected draft out of the editable/visible session,
 // without deleting the durable row or its provisional inventory claims.
 export const isForeignDirectCheckoutReview = (order, actorKey) => (
-  order?.checkoutContinuityVersion === 1 && isCheckoutPendingReview(order)
+  isCheckoutPendingReview(order)
   && order.checkoutActorKey !== actorKey
 );
 
@@ -76,6 +76,20 @@ export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolea
   && intent?.requestHash === order.checkoutDirectReviewHashV1
   && hasBoundDispatchedDirectReview(order, intent)
   && checkoutLeaseAllowsParking(intent)
+);
+
+// Pre-R1 parking stored only the attempt marker. Never downgrade a partial
+// modern marker to legacy. This proves inactivity only, never a rollback.
+export const matchesParkedDirectEvidence = (order, intent, tenant) => (
+  isQuiescentDirectCheckoutReview(order, intent, tenant)
+  || (isCheckoutPendingReview(order)
+    && order.checkoutContinuityVersion === undefined
+    && order.checkoutDirectReviewHashV1 === undefined
+    && order.checkoutTenantOpaqueId === tenant?.opaqueId
+    && order.checkoutTenantDatabaseName === tenant?.databaseName
+    && intent?.status === 'BLOCKED' && intent.lastReceiptStatus === 'BLOCKED'
+    && hasBoundDispatchedDirectReview(order, intent)
+    && checkoutLeaseAllowsParking(intent))
 );
 
 // Cloud preparation has independent remote, conversion and local checkout

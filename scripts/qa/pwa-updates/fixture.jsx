@@ -90,3 +90,34 @@ createRoot(document.getElementById('root')).render(<main>
   <h1>QA aislado del actualizador</h1><p id="build">{APP_BUILD_ID}</p>
   <UpdateControls showApply /><UpdatePrompt />
 </main>);
+
+// Separate database so the previous bundle can persist the exact pre-R1 shape.
+import { configureActorOperationalPersistence, refreshPersistedActorCheckoutOwnership } from '../../../src/services/auth/actorOperationalHandoff';
+import { financialRequestHashV1 } from '../../../src/services/financial/financialCanonicalV1';
+const reviews = new Dexie('update-qa-reviews');
+reviews.version(1).stores({ sales: 'id', financial_intents: 'id,operationType' });
+const tenant = { opaqueId: 'qa', databaseName: reviews.name, generation: 1 };
+configureActorOperationalPersistence({ db: reviews, salesStore: 'sales' });
+window.qa.seedReview = async () => {
+  const operationType = 'sale.cashier_inventory';
+  const request = { sale: { local_sale_id: 'held' }, items: [], payments: [] };
+  const actorKey = 'staff:fixture';
+  const evidence = await financialRequestHashV1({ operationType, request, actorKey });
+  await reviews.sales.put({
+    id: 'held', status: 'open', isLockedForCheckout: true, checkoutDraft: true, checkoutRecoveryVersion: 1,
+    checkoutAttemptId: 'attempt', checkoutParkedAttemptId: 'attempt', checkoutActorKey: actorKey,
+    checkoutActorGeneration: 1, checkoutDeviceRef: 'device', checkoutTenantOpaqueId: tenant.opaqueId,
+    checkoutTenantDatabaseName: tenant.databaseName, checkoutFinancialIntentId: 'intent', checkoutFinancialIdempotencyKey: 'key'
+  });
+  await reviews.financial_intents.put({
+    id: 'intent', idempotencyKey: 'key', ledgerVersion: 1, requestContractVersion: 1, operationType,
+    requestPayload: request, ...evidence, originActorKey: actorKey, originActorGeneration: 1,
+    originActorSessionId: 'session', originDeviceRef: 'device', originTenantOpaqueId: tenant.opaqueId,
+    originTenantDatabaseName: tenant.databaseName, status: 'BLOCKED', lastReceiptStatus: 'BLOCKED',
+    dispatchAttemptCount: 1, firstDispatchAt: '2026-01-01T00:00:00Z', lastDispatchAt: '2026-01-01T00:00:00Z'
+  });
+};
+window.qa.inspectReview = async () => ({
+  owners: (await refreshPersistedActorCheckoutOwnership({ tenant })).length,
+  sales: await reviews.sales.toArray(), intents: await reviews.financial_intents.toArray()
+});

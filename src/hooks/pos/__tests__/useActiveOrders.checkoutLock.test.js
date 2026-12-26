@@ -715,7 +715,7 @@ it.each(['valid','legacy','wrong-hash','wrong-device','lease','duplicate','write
     checkoutParkedAttemptId:'attempt-r1',checkoutActorKey:actorKey,checkoutActorGeneration:3,checkoutDeviceRef:'device-r1',
     checkoutTenantOpaqueId:tenant.opaqueId,checkoutTenantDatabaseName:tenant.databaseName,
     checkoutFinancialIntentId:'intent-r1',checkoutFinancialIdempotencyKey:'key-r1',checkoutDirectReviewHashV1:scenario==='legacy'?null:requestHash};
-  const intent={id:'intent-r1',idempotencyKey:'key-r1',ledgerVersion:1,requestContractVersion:1,operationType,requestPayload,canonicalRequest,
+  const intent={id:'intent-r1',idempotencyKey:'key-r1',ledgerVersion:1,requestContractVersion:1,operationType,cashSessionId,cashStationId,requestPayload,canonicalRequest,
     requestHash:scenario==='wrong-hash'?'sha256:'+'0'.repeat(64):requestHash,status:'CONFLICT',lastReceiptStatus:'CONFLICT',dispatchAttemptCount:1,
     firstDispatchAt:'2026-12-23T13:40:00Z',lastDispatchAt:'2026-12-23T13:40:01Z',
     originActorKey:actorKey,originActorSessionId:'session-r1',originActorGeneration:3,

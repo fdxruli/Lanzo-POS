@@ -16,6 +16,7 @@ let skipWaitingSent = false;
 let currentController = null;
 let activatedUpdateObserved = false;
 let reloadGuard = null;
+let verifyPersistence = null;
 let navigatorRef = null;
 let windowRef = null;
 
@@ -44,6 +45,10 @@ export function setAdminPublishedBuild(build, runningBuildId) {
 }
 
 export function reloadAdminWebUpdate() {
+  return verifyPersistence ? verifiedTransition(reloadWebNow) : reloadWebNow();
+}
+
+function reloadWebNow() {
   if (navigatorRef?.serviceWorker?.controller) {
     return Promise.reject(new Error('Actualización pendiente de completar. Vuelve a buscar actualizaciones.'));
   }
@@ -53,7 +58,7 @@ export function reloadAdminWebUpdate() {
   if (!canReloadNow()) {
     return Promise.reject(new Error(getReloadBlockReason()));
   }
-  return Promise.resolve(requestSafeReload());
+  return Promise.resolve(reloadNow());
 }
 
 export function refreshAdminServiceWorkerBuild() {
@@ -89,7 +94,8 @@ export function subscribeAdminServiceWorker(listener) {
   return () => listeners.delete(listener);
 }
 
-export function setAdminServiceWorkerReloadGuard(guard) {
+export function setAdminServiceWorkerReloadGuard(guard, verify = null) {
+  verifyPersistence = verify;
   reloadGuard = typeof guard === 'function' ? guard : null;
 }
 
@@ -132,7 +138,23 @@ function rejectCurrentActivation(error) {
   reject?.(error);
 }
 
+// Keep the synchronous guard as the last check after every async read.
+async function verifiedTransition(transition) {
+  const verify = verifyPersistence;
+  try {
+    if (await verify() !== true || verify !== verifyPersistence) throw new Error();
+  } catch {
+    publish({ reloadDeferred: true });
+    throw new Error('No se pudo verificar el estado de los cobros. Conserva los pedidos protegidos e intenta actualizar más tarde.');
+  }
+  return transition();
+}
+
 function requestSafeReload() {
+  return verifyPersistence ? verifiedTransition(reloadNow) : reloadNow();
+}
+
+function reloadNow() {
   if (!windowRef?.location?.reload) return false;
   if (!canReloadNow()) {
     publish({ reloadDeferred: true });
@@ -250,6 +272,10 @@ export function startAdminServiceWorker({
 }
 
 export function activateAdminServiceWorkerUpdate() {
+  return verifyPersistence ? verifiedTransition(activateNow) : activateNow();
+}
+
+function activateNow() {
   if (activationPromise) return activationPromise;
   if (!canReloadNow()) {
     return Promise.reject(Object.assign(
@@ -339,5 +365,6 @@ export function resetAdminServiceWorkerForTests() {
   navigatorRef = null;
   windowRef = null;
   reloadGuard = null;
+  verifyPersistence = null;
   state = { registered: false, installing: false, waiting: false, active: false, error: false, reloadDeferred: false, publishedBuild: null, updateId: null };
 }

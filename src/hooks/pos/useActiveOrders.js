@@ -2096,9 +2096,12 @@ export const useActiveOrders = create(
 
 // Consultar siempre el estado vigente; no cargar el runtime POS por una actualización.
 setAdminUpdateCartStateReader(() => {
-  const orders = Array.from(useActiveOrders.getState().activeOrders.values())
-    .filter((order) => !isCommerciallyParkedCheckout(order));
+  const all = Array.from(useActiveOrders.getState().activeOrders.values());
+  const orders = all.filter(order => !isCommerciallyParkedCheckout(order));
   return {
+    parkedCheckouts: all.filter(isCheckoutPendingReview).map(order => ({
+      id: order.id, attempt: order.checkoutAttemptId, intent: order.checkoutFinancialIntentId
+    })),
     checkoutLocked: orders.some((order) => order?.isLockedForCheckout === true),
     hasOpenCart: orders.some((order) =>
       Array.isArray(order?.items)
@@ -2154,6 +2157,12 @@ export const resetAndHydrateActiveOrdersForTenant = async () => {
   const hydrated = useActiveOrders.getState();
   const activeOrders = new Map(hydrated.activeOrders);
   let normalized = false;
+  // Session storage deliberately redacts parking. Restore only from SALES
+  // before the PWA cart reader can mistake a protected draft for live work.
+  for (const sale of allOpenSales.filter(isCheckoutPendingReview)) {
+    activeOrders.set(sale.id, hydrateOpenSale(sale));
+    normalized = true;
+  }
   for (const durableReview of protectedHistoricalReviews) {
     const activeReview = activeOrders.get(durableReview.id);
     if (isParkedEcommerceFinancialReview(activeReview)) continue;
@@ -2168,7 +2177,8 @@ export const resetAndHydrateActiveOrdersForTenant = async () => {
   }
   if (!normalized) return;
   let currentOrderId = activeOrders.has(hydrated.currentOrderId)
-    ? hydrated.currentOrderId : activeOrders.keys().next().value || null;
+    && !isCommerciallyParkedCheckout(activeOrders.get(hydrated.currentOrderId))
+    ? hydrated.currentOrderId : Array.from(activeOrders.values()).find(order => !isCommerciallyParkedCheckout(order))?.id;
   if (!currentOrderId) {
     currentOrderId = generateID('sal');
     const now = new Date().toISOString();

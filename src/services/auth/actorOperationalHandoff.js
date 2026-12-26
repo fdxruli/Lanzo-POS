@@ -4,7 +4,7 @@ import {
   actorRuntimeController,
   ActorRuntimeError
 } from './actorRuntimeController';
-import { checkoutIntentsForOrder, isQuiescentDirectCheckoutReview, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
+import { checkoutIntentsForOrder, isCheckoutPendingReview, matchesParkedDirectEvidence, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
 
 export const ACTOR_HANDOFF_PENDING_OPERATIONS = 'ACTOR_HANDOFF_PENDING_OPERATIONS';
 export const ACTOR_HANDOFF_CHECKOUT_OWNED = 'ACTOR_HANDOFF_CHECKOUT_OWNED';
@@ -86,45 +86,61 @@ export const configureActorOperationalPersistence = ({
   return true;
 };
 
-export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null } = {}) => {
+export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null, expectedReviews = [], assertCurrent } = {}) => {
   if (!operationalDb || !operationalStores?.SALES) {
     throw new ActorRuntimeError(ACTOR_RUNTIME_ERROR_CODES.CONTEXT_LOCKED, {
       reason: 'actor_operational_persistence_not_configured'
     });
   }
 
-  const lockedSales = await operationalDb.table(operationalStores.SALES)
-    .filter((sale) => sale?.isLockedForCheckout === true
-      && !isParkedCloudEcommerceReview(sale)
-      && !isParkedEcommerceFinancialReview(sale))
-    .toArray();
-  // The commercial marker alone is not enough to detach actor ownership.
-  // Recheck the exact new review and its unique intent in one transaction.
-  // Legacy reviews, active leases, failed reads and live writers stay fenced.
-  const directReviews = lockedSales.filter(sale => sale.checkoutDirectReviewHashV1);
-  const quiescent = new Set();
-  if (directReviews.length && tenant?.opaqueId && tenant?.databaseName) {
+  const sales = operationalDb.table(operationalStores.SALES);
+  const readLocks = () => sales.filter(sale => sale?.isLockedForCheckout === true
+    && !isParkedCloudEcommerceReview(sale)
+    && !isParkedEcommerceFinancialReview(sale)).toArray();
+  let activeSales = await readLocks();
+  const candidates = activeSales.filter(isCheckoutPendingReview);
+  let confirmed = [];
+  if (candidates.length && tenant?.opaqueId && tenant?.databaseName) {
     try {
-      const sales = operationalDb.table(operationalStores.SALES);
       const intents = operationalDb.table(operationalStores.FINANCIAL_INTENTS || 'financial_intents');
-      const verified = await operationalDb.transaction('r', sales, intents, async () => {
-        const ids = [];
-        for (const candidate of directReviews) {
-          const order = await sales.get(candidate.id);
-          if (order?.checkoutAttemptId !== candidate.checkoutAttemptId
-            || order.checkoutDirectReviewHashV1 !== candidate.checkoutDirectReviewHashV1) continue;
-          const linked = await checkoutIntentsForOrder(intents, candidate.id);
-          if (linked.length === 1 && isQuiescentDirectCheckoutReview(order, linked[0], tenant)) ids.push(order.id);
+      // WebCrypto can outlive an IndexedDB transaction. Hash outside, then
+      // compare the complete intent and recheck all locks in one snapshot.
+      const { financialRequestHashV1, canonicalJsonV1 } = await import('../financial/financialCanonicalV1');
+      const verified = new Map();
+      for (const order of candidates) {
+        const intent = await intents.get(order.checkoutFinancialIntentId);
+        if (!matchesParkedDirectEvidence(order, intent, tenant)) continue;
+        const { canonicalRequest, requestHash } = await financialRequestHashV1({
+          operationType: intent.operationType, request: intent.requestPayload, actorKey: intent.originActorKey,
+          cashSessionId: intent.cashSessionId, cashStationId: intent.cashStationId
+        });
+        if (requestHash === intent.requestHash && canonicalJsonV1(canonicalRequest) === canonicalJsonV1(intent.canonicalRequest)) {
+          verified.set(order.id, { attempt: order.checkoutAttemptId, intent: canonicalJsonV1(intent) });
         }
-        return ids;
-      });
-      if (!getPendingActorOperations().some(op => op.tenantOpaqueId === tenant.opaqueId
-        && ['sales.processSale', 'activeOrders.lockOrderForCheckout'].includes(op.label))) {
-        verified.forEach(id => quiescent.add(id));
       }
-    } catch { /* The conservative ownership list is unchanged. */ }
+      const snapshot = await operationalDb.transaction('r', sales, intents, async () => {
+        const locks = await readLocks();
+        const idle = new Set();
+        for (const order of locks) {
+          const proof = verified.get(order.id);
+          if (!proof || proof.attempt !== order.checkoutAttemptId) continue;
+          const linked = await checkoutIntentsForOrder(intents, order.id);
+          if (linked.length === 1 && matchesParkedDirectEvidence(order, linked[0], tenant)
+            && canonicalJsonV1(linked[0]) === proof.intent) idle.add(order.id);
+        }
+        return { locks, idle };
+      });
+      const writing = getPendingActorOperations().some(op => op.tenantOpaqueId === tenant.opaqueId
+        && ['sales.processSale', 'activeOrders.lockOrderForCheckout', 'financialIntent.recover'].includes(op.label));
+      confirmed = snapshot.locks.filter(order => snapshot.idle.has(order.id));
+      activeSales = writing ? snapshot.locks : snapshot.locks.filter(order => !snapshot.idle.has(order.id));
+    } catch { /* Keep ownership for every original lock on unverifiable evidence. */ }
   }
-  const activeSales = lockedSales.filter(sale => !quiescent.has(sale.id));
+  assertCurrent?.();
+  if (expectedReviews.some(expected => !confirmed.some(order => order.id === expected.id
+    && order.checkoutAttemptId === expected.attempt && order.checkoutFinancialIntentId === expected.intent))) {
+    throw new Error('CHECKOUT_REVIEW_UNVERIFIED');
+  }
   const persistedIds = new Set(activeSales.map((sale) => sale.id).filter(Boolean));
   let changed = false;
 
