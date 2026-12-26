@@ -500,7 +500,9 @@ jobs:
       - name: Prove receipt recovery across main and candidate PWA builds
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.sha || format('origin/{0}', github.event.repository.default_branch) }}
+          PRE_Z737_HISTORICAL_SHA: ed706f92702656b9ae4ef6a33bc364c17f5a179c
+          Z737_RECEIPT_FIX_SHA: fc5a0ec2cdf02c273dd1eced70f8448da670d285
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}
           PGHOST: 127.0.0.1
           PGPORT: '5432'
@@ -510,51 +512,113 @@ jobs:
           LOY_CLOUD_AUTHORITY_ONLY: 'true'
           ZOMBIE_R21: 'true'
           Z737_PWA_RECOVERY: 'true'
-          UPDATE_QA_BASELINE_REF: ${{ github.event.pull_request.base.sha }}
+          UPDATE_QA_BASELINE_REF: ${{ github.event.pull_request.base.sha || format('origin/{0}', github.event.repository.default_branch) }}
+          UPDATE_QA_HISTORICAL_REF: ed706f92702656b9ae4ef6a33bc364c17f5a179c
+          UPDATE_QA_Z737_FIX_REF: fc5a0ec2cdf02c273dd1eced70f8448da670d285
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test -n "$BASE_SHA"
+          test -n "$BASE_REF"
+          BASE_SHA="$(git rev-parse "$BASE_REF^{commit}")"
+          export BASE_SHA
+          test "$(git rev-parse "$BASE_SHA^{commit}")" = "$BASE_SHA"
+          test "$(git rev-parse "$PRE_Z737_HISTORICAL_SHA^{commit}")" = "$PRE_Z737_HISTORICAL_SHA"
+          test "$(git rev-parse "$Z737_RECEIPT_FIX_SHA^{commit}")" = "$Z737_RECEIPT_FIX_SHA"
+          test "$(git rev-parse "$Z737_RECEIPT_FIX_SHA^")" = "$PRE_Z737_HISTORICAL_SHA"
+          git merge-base --is-ancestor "$Z737_RECEIPT_FIX_SHA" "$BASE_SHA"
           test -x "$PSQL_BIN"
           node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           import { readFileSync } from 'node:fs';
           const data = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-finpwa.json`));
+          const historical = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-finpwa-historical-red.json`));
+          const step = name => {
+            const found = data.steps.find(item => item.name === name);
+            assert.ok(found, `Missing evidence step: ${name}`);
+            assert.equal(found.status, 'PASS');
+            return found;
+          };
           assert.equal(data.candidate, process.env.CANDIDATE);
           assert.equal(data.status, 'PASS');
           assert.equal(data.pwa.builds.A.commit, process.env.BASE_SHA);
           assert.equal(data.pwa.builds.B.commit, process.env.CANDIDATE);
+          assert.equal(data.pwa.builds.HISTORICAL.commit, process.env.PRE_Z737_HISTORICAL_SHA);
+          assert.equal(data.pwa.historicalContract.preZ737Commit, process.env.PRE_Z737_HISTORICAL_SHA);
+          assert.equal(data.pwa.historicalContract.z737FixCommit, process.env.Z737_RECEIPT_FIX_SHA);
+          assert.equal(data.pwa.historicalContract.verifiedDirectParent, true);
           assert.equal(data.pwa.sameOrigin, true);
           assert.equal(data.pwa.sameContext, true);
           assert.equal(data.pwa.sameIndexedDb, true);
-          const buildARed = data.steps.find(step => step.name === 'Build A RED: Reintentar confirmación bypasses receipt-only recovery');
-          assert.ok(buildARed);
-          assert.equal(buildARed.projectedLocalSale, true);
-          assert.equal(buildARed.receiptLocallyPending, true);
-          assert.equal(buildARed.tabRemovedWithoutReceipt, true);
-          assert.equal(buildARed.receiptReadsAdded, 0);
-          assert.equal(buildARed.mountPreflightIsolated, true);
-          assert.equal(buildARed.retryRemoteCompleted, true);
-          assert.equal(buildARed.oldFinalizerRemovedClonedTab, true);
-          assert.equal(buildARed.tabRetainedInAtoBContext, true);
-          assert.equal(buildARed.actorOwnershipRetainedInAtoBContext, true);
-          assert.equal(buildARed.projection.receiptStatus, 'COMPLETED');
-          assert.match(buildARed.projection.receiptOperationId, /^[0-9a-f-]{36}$/);
-          assert.equal(buildARed.projection.saleId,
-            data.steps.find(step => step.name === 'FIN01 pending receipt recovery from Build B after safe reopen')
-              ?.pwa?.originalIdentityBeforeAndAfter?.posSaleUuid);
-          assert.equal(buildARed.projection.saleStatus, 'closed');
-          assert.equal(buildARed.projection.conversionStatus, 'completed');
-          assert.equal(buildARed.projection.activeStatus, 'confirmation_pending');
-          assert.equal(buildARed.projection.intentStatus, 'PENDING_RECEIPT');
-          assert.equal(buildARed.projection.financialDispatchCount, 1);
-          assert.equal(buildARed.projection.operationProjectedThroughProductionProjector, true);
-          assert.ok(data.steps.some(step => step.name === 'PWA negative control: active FIN01 dispatch blocks worker activation'));
-          assert.ok(data.steps.some(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01'));
-          assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Build B after safe reopen'));
-          const candidateRetry = data.steps.find(step => step.name === 'Candidate Build B Reintentar confirmación uses positive FIN01 receipt-only recovery');
-          assert.ok(candidateRetry);
+          const mainGreen = step('Main Build A GREEN: Retry queries and durably applies original FIN01 receipt');
+          assert.equal(mainGreen.role, 'GREEN_MAIN');
+          assert.equal(mainGreen.buildLabel, 'A');
+          assert.equal(mainGreen.commit, process.env.BASE_SHA);
+          assert.equal(mainGreen.projectedLocalSale, true);
+          assert.equal(mainGreen.receiptLocallyPendingBeforeRetry, true);
+          assert.equal(mainGreen.mountPreflightIsolated, true);
+          assert.equal(mainGreen.retryRemoteCompleted, true);
+          assert.ok(mainGreen.receiptReadsAdded > 0);
+          assert.deepEqual(mainGreen.receiptPendingAtRead,
+            { active: true, intentStatus: 'PENDING_RECEIPT', receiptPayloadPresent: false });
+          assert.equal(mainGreen.receiptBypassed, false);
+          assert.equal(mainGreen.receiptRecoveryDurableAfterReload, true);
+          assert.equal(mainGreen.actorOwnershipReleasedAfterReload, true);
+          assert.equal(mainGreen.commercialCountAfterReload, 0);
+          assert.equal(mainGreen.financialDispatches, 1);
+          assert.equal(mainGreen.originalIdentityRetained, true);
+          assert.equal(mainGreen.effectsIntact, true);
+          assert.equal(mainGreen.receiptOperationId, mainGreen.originalIdentity.operationId);
+          assert.equal(mainGreen.requestHash, mainGreen.originalIdentity.requestHash);
+          assert.equal(mainGreen.idempotencyKey, mainGreen.originalIdentity.idempotencyKey);
+          assert.equal(mainGreen.saleId, mainGreen.originalIdentity.posSaleUuid);
+          assert.equal(mainGreen.folio, mainGreen.originalIdentity.folio);
+          assert.match(mainGreen.receiptHash, /^[0-9a-f]{64}$/);
+
+          assert.equal(historical.revision.role, 'PRE_Z737_HISTORICAL');
+          assert.equal(historical.revision.sha, process.env.PRE_Z737_HISTORICAL_SHA);
+          assert.equal(historical.revision.z737FixCommit, process.env.Z737_RECEIPT_FIX_SHA);
+          assert.equal(historical.revision.verifiedDirectParentOfZ737Fix, true);
+          assert.equal(historical.status, 'PASS');
+          const historicalRed = historical.scenario;
+          assert.equal(historicalRed.role, 'HISTORICAL_RED');
+          assert.equal(historicalRed.commit, process.env.PRE_Z737_HISTORICAL_SHA);
+          assert.equal(historicalRed.projectedLocalSale, true);
+          assert.equal(historicalRed.receiptLocallyPendingBeforeRetry, true);
+          assert.equal(historicalRed.mountPreflightIsolated, true);
+          assert.equal(historicalRed.retryRemoteCompleted, true);
+          assert.equal(historicalRed.receiptReadsAdded, 0);
+          assert.equal(historicalRed.receiptPendingAtRead, null);
+          assert.equal(historicalRed.receiptBypassed, true);
+          assert.equal(historicalRed.tabRemovedAfterRetry, true);
+          assert.equal(historicalRed.historicalPendingPersistsAfterReload, true);
+          assert.equal(historicalRed.actorOwnershipReleasedAfterReload, true);
+          assert.equal(historicalRed.commercialCountAfterReload, 0);
+          assert.equal(historicalRed.financialDispatches, 1);
+          assert.equal(historicalRed.originalIdentityRetained, true);
+          assert.equal(historicalRed.effectsIntact, true);
+          assert.deepEqual(historicalRed.originalIdentity, mainGreen.originalIdentity);
+
+          const upgrade = step('PWA A→B safe reopen: same Chromium context and durable pending FIN01');
+          assert.equal(upgrade.activeBuildId, data.pwa.builds.B.buildId);
+          assert.equal(upgrade.runningBuildId, data.pwa.builds.B.buildId);
+          assert.equal(upgrade.waitingBuildId, null);
+          assert.equal(upgrade.localDbRetained, true);
+          assert.equal(upgrade.originalIdentityRetained, true);
+          assert.ok(upgrade.financialControl?.updateBlocked);
+          assert.ok(step('PWA negative control: active FIN01 dispatch blocks worker activation'));
+          const recovered = step('FIN01 pending receipt recovery from Build B after safe reopen');
+          assert.equal(recovered.pwa.projection.receiptStatus, 'COMPLETED');
+          assert.equal(recovered.pwa.projection.receiptOperationId, recovered.pwa.originalIdentityBeforeAndAfter.operationId);
+          assert.equal(recovered.pwa.projection.saleId, recovered.pwa.originalIdentityBeforeAndAfter.posSaleUuid);
+          assert.equal(recovered.pwa.projection.saleStatus, 'closed');
+          assert.equal(recovered.pwa.projection.conversionStatus, 'completed');
+          assert.equal(recovered.pwa.projection.activeStatus, 'confirmation_pending');
+          assert.equal(recovered.pwa.projection.intentStatus, 'PENDING_RECEIPT');
+          assert.equal(recovered.pwa.projection.financialDispatchCount, 1);
+          assert.equal(recovered.pwa.projection.operationProjectedThroughProductionProjector, true);
+          assert.equal(recovered.pwa.originalIdentityBeforeAndAfter.requestHash, mainGreen.originalIdentity.requestHash);
+          const candidateRetry = step('Candidate Build B Reintentar confirmación uses positive FIN01 receipt-only recovery');
           assert.equal(candidateRetry.route, 'Reintentar confirmación');
           assert.equal(candidateRetry.buildId, data.pwa.builds.B.buildId);
           assert.equal(candidateRetry.remoteCompleted, true);
@@ -563,8 +627,18 @@ jobs:
           assert.equal(candidateRetry.mountPreflightIsolated, true);
           assert.equal(candidateRetry.financialDispatches, 1);
           assert.ok(candidateRetry.receiptReadsAfterRecovery > candidateRetry.receiptReadsBeforeRecovery);
+          assert.deepEqual(candidateRetry.receiptPendingAtRead,
+            { active: true, intentStatus: 'PENDING_RECEIPT', receiptPayloadPresent: false });
           assert.match(candidateRetry.receiptOperationId, /^[0-9a-f-]{36}$/);
-          assert.equal(candidateRetry.receiptOperationId, buildARed.projection.receiptOperationId);
+          assert.equal(candidateRetry.receiptOperationId, candidateRetry.originalIdentity.operationId);
+          assert.deepEqual(candidateRetry.originalIdentity, mainGreen.originalIdentity);
+          assert.equal(candidateRetry.receiptOperationId, mainGreen.receiptOperationId);
+          assert.equal(candidateRetry.receiptHash, mainGreen.receiptHash);
+          assert.equal(candidateRetry.requestHash, candidateRetry.originalIdentity.requestHash);
+          assert.equal(candidateRetry.idempotencyKey, candidateRetry.originalIdentity.idempotencyKey);
+          assert.equal(candidateRetry.saleId, candidateRetry.originalIdentity.posSaleUuid);
+          assert.equal(candidateRetry.folio, candidateRetry.originalIdentity.folio);
+          assert.match(candidateRetry.receiptHash, /^[0-9a-f]{64}$/);
           assert.equal(candidateRetry.durableAfterReload, true);
           assert.equal(candidateRetry.tabActiveAfterReload, false);
           assert.equal(candidateRetry.actorOwnershipPresentAfterReload, false);
@@ -582,8 +656,7 @@ jobs:
           assert.equal(data.receiptRecovery.intentStatusAfterReload, 'COMPLETED');
           assert.equal(data.receiptRecovery.saleStatusAfterReload, 'closed');
           assert.equal(data.receiptRecovery.receiptRetainedAfterReload, true);
-          assert.deepEqual(data.steps.find(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01')
-            .financialControl?.financialEffects, { sales: 1, payments: 1, cash: 1, inventory: 1 });
+          assert.deepEqual(upgrade.financialControl?.financialEffects, { sales: 1, payments: 1, cash: 1, inventory: 1 });
           JS
       - uses: actions/upload-artifact@v4
         if: always()
