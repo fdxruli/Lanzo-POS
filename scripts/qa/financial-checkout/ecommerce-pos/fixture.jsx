@@ -600,13 +600,28 @@ const boot = async () => {
             && row?.checkoutActorKey === actorHandle.actorKey),
           device: Boolean(row?.deviceId === actorHandle.deviceRef
             && (!row?.checkoutDeviceRef || row.checkoutDeviceRef === actorHandle.deviceRef)),
-          tenant: Boolean(row?.checkoutTenantOpaqueId === actorHandle.tenant?.opaqueId
-            && row?.checkoutTenantDatabaseName === actorHandle.tenant?.databaseName),
+          tenant: Boolean((!row?.checkoutTenantOpaqueId || row.checkoutTenantOpaqueId === actorHandle.tenant?.opaqueId)
+            && (!row?.checkoutTenantDatabaseName || row.checkoutTenantDatabaseName === actorHandle.tenant?.databaseName)),
           claim: Boolean(row?.ecommerceClaimToken && row.ecommerceClaimToken === active?.ecommerceClaimToken),
           attempts: Boolean(row?.checkoutAttemptId && row.checkoutAttemptId === active?.checkoutAttemptId
             && row.checkoutAttemptId === row?.ecommerceCanonicalCheckoutAttemptId
             && row.ecommerceConversionAttemptId === active?.ecommerceConversionAttemptId),
-          orderIdentity: Boolean(row?.id === id && row.origin === 'ecommerce' && row.ecommerceOrderId === id.slice(5))
+          orderIdentity: Boolean(row?.id === id && row.origin === 'ecommerce' && row.ecommerceOrderId === id.slice(5)),
+          legacyMode: Boolean(!row?.ecommerceCloudAuthorityGeneration && !row?.ecommerceCloudAuthorityState
+            && !row?.ecommerceLocalConfirmationOnly && row?.ecommerceSaleExecutionMode !== 'local'
+            && !row?.ecommerceFinancialReview && !row?.ecommerceFinancialReviewGeneration
+            && !row?.ecommerceFinancialReviewState && !row?.checkoutEcommerceReview
+            && !row?.ecommerceFinancialReviewFence && !row?.ecommerceFinancialReviewPersistencePending),
+          intentActor: Boolean(intent?.originActorKey === actorHandle.actorKey),
+          intentDevice: Boolean(intent?.originDeviceRef === actorHandle.deviceRef),
+          intentTenant: Boolean(intent?.originTenantOpaqueId === actorHandle.tenant?.opaqueId
+            && intent?.originTenantDatabaseName === actorHandle.tenant?.databaseName),
+          intentRequest: Boolean(intent?.requestPayload?.sale?.local_sale_id === id
+            && intent?.requestPayload?.sale?.metadata?.ecommerceConversionKey === `ecommerce:${id.slice(5)}`),
+          checkoutEvidence: Boolean((!row?.checkoutFinancialIntentId || row.checkoutFinancialIntentId === intent?.id)
+            && (!row?.checkoutFinancialIdempotencyKey || row.checkoutFinancialIdempotencyKey === intent?.idempotencyKey)
+            && (!row?.checkoutSaleTimestamp || !intent?.requestPayload?.sale?.sold_at
+              || Date.parse(row.checkoutSaleTimestamp) === Date.parse(intent.requestPayload.sale.sold_at)))
         } : null,
         leaseId: intent?.recoveryLeaseId || null, leaseUntil: intent?.recoveryLeaseUntil || null,
         projection: intent?.projectionStatus, saleStatus: row?.status, folio: row?.folio,
