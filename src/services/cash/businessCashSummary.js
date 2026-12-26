@@ -169,13 +169,31 @@ export const getCashSessionAge = (openedAt, now = Date.now()) => {
         : `Abierta hace ${hours} h`;
 
   if (hours >= CASH_SESSION_AGE_THRESHOLDS_HOURS.review) {
-    return { level: 'review', label: 'Requiere revisión', durationLabel: label, detail: `${label}. Esta caja lleva varios días abierta.` };
+    return {
+      level: 'review',
+      label,
+      durationLabel: label,
+      message: 'Turno abierto desde hace 3 días o más',
+      detail: 'Te recomendamos revisar este turno y realizar el corte cuando corresponda.'
+    };
   }
   if (hours >= CASH_SESSION_AGE_THRESHOLDS_HOURS.important) {
-    return { level: 'important', label, durationLabel: label, detail: 'Caja abierta por más de 24 horas.' };
+    return {
+      level: 'important',
+      label,
+      durationLabel: label,
+      message: 'Turno abierto desde hace más de 24 horas',
+      detail: 'Este recordatorio se debe al tiempo que lleva abierto el turno. Por sí solo no indica un descuadre. Revisa tu corte cuando corresponda.'
+    };
   }
   if (hours >= CASH_SESSION_AGE_THRESHOLDS_HOURS.warning) {
-    return { level: 'warning', label, durationLabel: label, detail: 'Caja abierta por más de 12 horas.' };
+    return {
+      level: 'warning',
+      label,
+      durationLabel: label,
+      message: 'Turno abierto desde hace más de 12 horas',
+      detail: 'Turno abierto desde hace más de 12 horas.'
+    };
   }
-  return { level: 'normal', label, durationLabel: label, detail: label };
+  return { level: 'normal', label, durationLabel: label, message: label, detail: label };
 };

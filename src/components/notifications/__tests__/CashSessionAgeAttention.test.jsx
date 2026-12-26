@@ -7,7 +7,7 @@ import CashSessionAgeAttention from '../CashSessionAgeAttention';
 afterEach(cleanup);
 
 describe('CashSessionAgeAttention', () => {
-  it('shows one grouped incident and preserves the higher three day classification', () => {
+  it('groups age reminders, identifies each age range, and preserves the three day recommendation', () => {
     const onReview = vi.fn();
     render(
       <CashSessionAgeAttention
@@ -17,11 +17,27 @@ describe('CashSessionAgeAttention', () => {
     );
 
     expect(screen.getByRole('heading', {
-      name: 'Tienes 2 cajas abiertas que requieren revisión'
+      name: 'Hay 2 turnos abiertos con recordatorios de antigüedad'
     })).toBeInTheDocument();
-    expect(screen.getByText(/1 caja lleva 3 días o más abierta y requiere atención prioritaria/)).toBeInTheDocument();
+    expect(screen.getByText(/1 turno abierto desde hace más de 24 horas/)).toBeInTheDocument();
+    expect(screen.getByText(/Por sí solo no indica un descuadre/)).toBeInTheDocument();
+    expect(screen.getByText(/1 turno abierto desde hace 3 días o más/)).toBeInTheDocument();
+    expect(screen.getByText(/Te recomendamos revisar este turno y realizar el corte cuando corresponda/)).toBeInTheDocument();
+    expect(document.querySelector('.cash-session-age-attention')).toHaveAttribute('data-priority', 'recommendation');
     fireEvent.click(screen.getByRole('button', { name: 'Revisar cajas' }));
     expect(onReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('names a single three day session directly and uses the clock recommendation variant', () => {
+    render(
+      <CashSessionAgeAttention
+        attention={{ status: 'success', pendingCount: 1, reviewCount: 1 }}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: 'Turno abierto desde hace 3 días o más' })).toBeInTheDocument();
+    expect(screen.getByText(/Te recomendamos revisar este turno/)).toBeInTheDocument();
+    expect(document.querySelector('.cash-session-age-attention__icon svg')).toHaveClass(/clock/i);
   });
 
   it('shows an unavailable state without claiming there are zero sessions', () => {
@@ -32,9 +48,9 @@ describe('CashSessionAgeAttention', () => {
     );
 
     expect(screen.getByRole('heading', {
-      name: 'Consulta de cajas no disponible'
+      name: 'Consulta de turnos no disponible'
     })).toBeInTheDocument();
-    expect(screen.getByText(/No se pudo confirmar el estado de las cajas/)).toBeInTheDocument();
+    expect(screen.getByText(/No se pudo verificar el estado de Caja/)).toBeInTheDocument();
     expect(screen.queryByText(/Tienes 0 cajas/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Revisar cajas' })).not.toBeInTheDocument();
   });

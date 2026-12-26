@@ -363,7 +363,7 @@
   background: var(--ui-bg-warning-soft);
   border-left: 3px solid var(--ui-border-warning);
 }
-.caja-page .caja-grid .business-cash-session--review { border-left-color: var(--ui-border-danger); }
+.caja-page .caja-grid .business-cash-session--review { border-left-color: var(--ui-border-warning); }
 .caja-page .caja-grid .business-cash-session-value {
   display: grid;
   align-content: start;

@@ -99,6 +99,19 @@ describe('getCashSessionAge', () => {
   });
 
   it.each([
+    [11 * 60 + 59, 'normal', null],
+    [12 * 60, 'warning', 'Turno abierto desde hace más de 12 horas'],
+    [23 * 60 + 59, 'warning', 'Turno abierto desde hace más de 12 horas'],
+    [24 * 60, 'important', 'Turno abierto desde hace más de 24 horas'],
+    [71 * 60 + 59, 'important', 'Turno abierto desde hace más de 24 horas'],
+    [72 * 60, 'review', 'Turno abierto desde hace 3 días o más']
+  ])('keeps the %s minute threshold at %s and returns age-only copy', (minutes, level, message) => {
+    const age = getCashSessionAge(new Date(now - minutes * 60_000).toISOString(), now);
+    expect(age.level).toBe(level);
+    if (message) expect(age.message).toBe(message);
+  });
+
+  it.each([
     [new Date(now - 30_000).toISOString(), 'Recién abierta'],
     [new Date(now - 5 * 60_000).toISOString(), 'Abierta hace 5 min'],
     [new Date(now - 45 * 60_000).toISOString(), 'Abierta hace 45 min'],

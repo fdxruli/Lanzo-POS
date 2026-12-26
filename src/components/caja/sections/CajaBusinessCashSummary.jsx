@@ -11,16 +11,25 @@ import { getCashSessionAttentionDomId } from '../../../services/cash/cashSession
 import { areCashStationsEquivalent, isCanonicalCashStation, isLocalStationKey } from '../../../services/cash/cashStation';
 import BusinessInstantValue from '../BusinessInstantValue';
 
-const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value || 0), 'Dato no disponible');
+const formatMoney = (value) => {
+  if (value === null || value === undefined || value === '') return 'No disponible';
+  try {
+    return formatCurrencyMXN(Money.toNumber(value), 'No disponible');
+  } catch {
+    return 'No disponible';
+  }
+};
 
-const getResponsibleName = (session = {}) => (
-  session.responsible_name ||
-  session.responsibleName ||
-  session.responsable_apertura ||
-  session.staff_display_name ||
-  session.staffDisplayName ||
-  'Responsable no asignado'
-);
+const getResponsibleName = (session = {}) => {
+  const value = [
+    session.responsible_name,
+    session.responsibleName,
+    session.responsable_apertura,
+    session.staff_display_name,
+    session.staffDisplayName
+  ].find((candidate) => typeof candidate === 'string' && candidate.trim());
+  return value?.trim() || 'No disponible';
+};
 
 const getOpenedAt = (session = {}) => session.opened_at || session.fecha_apertura;
 
@@ -37,7 +46,7 @@ const formatOpenedAt = (value, timeZone) => {
 };
 
 const getExpectedCash = (session = {}) => (
-  session.expected_cash_total ?? session.total_teorico_cloud ?? 0
+  session.expected_cash_total ?? session.total_teorico_cloud ?? null
 );
 
 const getStationIdentity = (session = {}) => [
@@ -65,11 +74,7 @@ const CashSessionCard = ({
   const sessionId = getSessionId(session);
   const isAttentionTarget = Boolean(attentionSessionId && String(sessionId) === String(attentionSessionId));
   const needsReview = age.level === 'important' || age.level === 'review';
-  const ageLabel = age.level === 'important'
-    ? `Requiere revisión · ${age.label}`
-    : age.level === 'review'
-      ? `Revisión prioritaria · ${age.durationLabel}`
-      : age.label;
+  const ageLabel = age.message || age.label;
 
   return (
     <article
@@ -110,7 +115,6 @@ const CashSessionCard = ({
         <span className="business-cash-session-value__label">Efectivo esperado</span>
         <span>Estado: Abierta</span>
         <span className={['business-cash-age', `business-cash-age--${age.level}`].join(' ')} title={age.detail || age.label}>
-          {age.level !== 'normal' && <AlertTriangle size={13} aria-hidden="true" />}
           <Clock3 size={13} aria-hidden="true" />{ageLabel}
         </span>
       </div>
@@ -212,7 +216,7 @@ const CajaBusinessCashSummary = ({
           const sameStation = Boolean(activeStationId && sessionStationId
             && areCashStationsEquivalent(sessionStationId, activeStationId));
           const stationRelationship = sameStation
-            ? 'Misma estación · otro turno'
+            ? 'Otro turno en esta estación'
             : activeStationVerified && sessionStationId
               ? 'Otra estación'
               : 'Relación de estación no verificada';

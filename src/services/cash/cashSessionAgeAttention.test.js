@@ -84,8 +84,9 @@ describe('getConfirmedOpenCashSessions', () => {
 describe('getAgedOpenCashSessions', () => {
   it('groups only 24 hour and older sessions, keeping three day sessions highest', () => {
     const aged = getAgedOpenCashSessions([
-      session('warning', 12),
+      session('warning', 23 + 59 / 60),
       session('important', 24),
+      session('before-review', 71 + 59 / 60),
       session('review', 72),
       session('invalid', 100, { opened_at: 'not-a-date' }),
       session('closed', 100, { status: 'closed' })
@@ -93,6 +94,7 @@ describe('getAgedOpenCashSessions', () => {
 
     expect(aged.map(({ session: item, age }) => [item.id, age.level])).toEqual([
       ['review', 'review'],
+      ['before-review', 'important'],
       ['important', 'important']
     ]);
   });

@@ -80,7 +80,7 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     const row = screen.getByText('Caja objetivo').closest('article');
     expect(row).toHaveClass('business-cash-session--needs-review');
     expect(row).toHaveClass('business-cash-session--attention-target');
-    expect(screen.getByText(/Requiere revisión/)).toBeInTheDocument();
+    expect(screen.getByText(/Turno abierto desde hace más de 24 horas/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Revisar' }));
     expect(onReviewSession).toHaveBeenCalledWith(session);
@@ -102,7 +102,7 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
 
     const currentStation = document.querySelector('.business-cash-current-station');
     expect(currentStation).toHaveTextContent('Hay 1 turno abierto en esta estación');
-    expect(screen.getByText('Misma estación · otro turno').closest('article')).toHaveTextContent('Chrome/Linux');
+    expect(screen.getByText('Otro turno en esta estación').closest('article')).toHaveTextContent('Chrome/Linux');
     expect(screen.getByText('Otra estación').closest('article')).toHaveTextContent('Chrome/Android');
     expect(screen.getByText('$50.00')).toBeVisible();
     expect(screen.queryByText('$75.00')).not.toBeInTheDocument();
@@ -136,7 +136,7 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
 
     expect(screen.getByText('3 turnos abiertos')).toBeVisible();
     expect(screen.getByText('Mi turno')).toBeVisible();
-    expect(screen.getByText('Misma estación · otro turno').closest('article')).toHaveTextContent('$50.00');
+    expect(screen.getByText('Otro turno en esta estación').closest('article')).toHaveTextContent('$50.00');
     expect(screen.getByText('Otra estación').closest('article')).toHaveTextContent('$75.00');
     expect(document.querySelectorAll('.business-cash-session')).toHaveLength(3);
   });
@@ -172,16 +172,26 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     />);
 
     const ownCard = screen.getByText('Mi turno').closest('article');
-    const otherCard = screen.getByText('Misma estación · otro turno').closest('article');
+    const otherCard = screen.getByText('Otro turno en esta estación').closest('article');
     expect(ownCard).toHaveTextContent('Responsable actual');
-    expect(ownCard).toHaveTextContent('Revisión prioritaria');
+    expect(ownCard).toHaveTextContent('Turno abierto desde hace 3 días o más');
     expect(otherCard).toHaveTextContent('Responsable anterior');
     expect(otherCard).toHaveClass('business-cash-session--attention-target');
-    expect(otherCard).toHaveTextContent('Revisión prioritaria');
+    expect(otherCard).toHaveTextContent('Turno abierto desde hace 3 días o más');
     expect(document.querySelectorAll('.business-cash-session')).toHaveLength(2);
     expect(document.querySelectorAll('[id="cash-session-attention-other-actor-turn"]')).toHaveLength(1);
 
     fireEvent.click(within(otherCard).getByRole('button', { name: 'Revisar' }));
     expect(onReviewSession).toHaveBeenCalledWith(otherActorTurn);
+  });
+
+  it('does not invent a responsible, opening date, or expected amount when fields are absent', () => {
+    render(<CajaBusinessCashSummary adminOpenSessions={[{ id: 'cash-unknown', status: 'open' }]} />);
+
+    const card = document.querySelector('.business-cash-session');
+    expect(card).toHaveTextContent('ResponsableNo disponible');
+    expect(card).toHaveTextContent('Fecha de apertura no disponible');
+    expect(card).toHaveTextContent('No disponible');
+    expect(card).not.toHaveTextContent('$0.00');
   });
 });

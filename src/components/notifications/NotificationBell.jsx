@@ -217,11 +217,13 @@ export default function NotificationBell({
     const localIncidentCount = safeActiveCount + (hasConfirmedCashAttention ? 1 : 0)
       + (hasLocalAgedCashSessions ? 1 : 0) + (hasBackupAttention ? 1 : 0);
     const badge = localIncidentCount > 99 ? '99+' : localIncidentCount;
-    const localOpenLabelBase = backupAttention.enabled || !localInventoryEnabled
-      ? `Abrir alertas locales, ${localIncidentCount} ${localIncidentCount === 1 ? 'incidencia activa' : 'incidencias activas'}${hasBackupAttention ? '; respaldos necesitan atención' : ''}`
-      : hasConfirmedCashAttention
-      ? `Abrir alertas locales, ${localIncidentCount} ${localIncidentCount === 1 ? 'incidencia activa' : 'incidencias activas'}; una agrupa ${cashPendingCount} cajas para conciliación`
-      : `Abrir alertas operativas de inventario, ${safeActiveCount} activas`;
+    const localOpenLabelBase = hasLocalAgedCashSessions
+      ? `Abrir alertas locales, ${localIncidentCount} ${localIncidentCount === 1 ? 'alerta local activa' : 'alertas locales activas'}; ${cashSessionAgeAttention.pendingCount} turnos abiertos con recordatorio por antigüedad de Caja${hasConfirmedCashAttention ? `; ${cashPendingCount} cajas pendientes de conciliación` : ''}`
+      : backupAttention.enabled || !localInventoryEnabled
+        ? `Abrir alertas locales, ${localIncidentCount} ${localIncidentCount === 1 ? 'incidencia activa' : 'incidencias activas'}${hasBackupAttention ? '; respaldos necesitan atención' : ''}`
+        : hasConfirmedCashAttention
+          ? `Abrir alertas locales, ${localIncidentCount} ${localIncidentCount === 1 ? 'incidencia activa' : 'incidencias activas'}; una agrupa ${cashPendingCount} cajas para conciliación`
+          : `Abrir alertas operativas de inventario, ${safeActiveCount} activas`;
     const localOpenLabel = `${localOpenLabelBase}${localTimezoneReminder ? '; zona horaria pendiente' : ''}`;
     const localButtonClassName = [
       'notification-bell',
@@ -260,17 +262,7 @@ export default function NotificationBell({
             onOpen?.();
             setIsLocalOpen(true);
           }}
-          aria-label={
-            isLocalOpen
-              ? 'Cerrar alertas locales'
-              : hasLocalAgedCashSessions
-                ? 'Abrir alertas locales, ' + localIncidentCount
-                  + (localIncidentCount === 1 ? ' incidencia activa' : ' incidencias activas')
-                  + '; una agrupa '
-                  + cashSessionAgeAttention.pendingCount + ' cajas abiertas antiguas'
-                  + (localTimezoneReminder ? '; zona horaria pendiente' : '')
-                : localOpenLabel
-          }
+          aria-label={isLocalOpen ? 'Cerrar alertas locales' : localOpenLabel}
           aria-haspopup="dialog"
           aria-expanded={isLocalOpen}
           aria-controls="local-inventory-operational-alerts-drawer"
@@ -280,11 +272,13 @@ export default function NotificationBell({
           {localIncidentCount > 0 && (
             <span
               className="notification-bell__badge"
-              aria-label={hasBackupAttention
-                ? `${localIncidentCount} ${localIncidentCount === 1 ? 'incidencia activa' : 'incidencias activas'}: ${safeActiveCount} de inventario, ${hasConfirmedCashAttention ? 1 : 0} de Caja y conciliación y 1 de respaldos`
-                : hasConfirmedCashAttention
-              ? `${localIncidentCount} ${localIncidentCount === 1 ? 'incidencia' : 'incidencias'} activas: ${safeActiveCount} de inventario y 1 de Caja y conciliación`
-                : `${safeActiveCount} alertas operativas activas`}
+              aria-label={hasLocalAgedCashSessions
+                ? `${localIncidentCount} ${localIncidentCount === 1 ? 'alerta local activa' : 'alertas locales activas'}; incluye 1 recordatorio por antigüedad de Caja para ${cashSessionAgeAttention.pendingCount} turnos${hasConfirmedCashAttention ? ` y ${cashPendingCount} cajas pendientes de conciliación` : ''}`
+                : hasBackupAttention
+                  ? `${localIncidentCount} ${localIncidentCount === 1 ? 'incidencia activa' : 'incidencias activas'}: ${safeActiveCount} de inventario, ${hasConfirmedCashAttention ? 1 : 0} de Caja y conciliación y 1 de respaldos`
+                  : hasConfirmedCashAttention
+                    ? `${localIncidentCount} ${localIncidentCount === 1 ? 'incidencia' : 'incidencias'} activas: ${safeActiveCount} de inventario y 1 de Caja y conciliación`
+                    : `${safeActiveCount} alertas operativas activas`}
             >
               {badge}
             </span>
@@ -339,7 +333,7 @@ export default function NotificationBell({
   );
 
   const openLabel = [
-    hasCloudAgedCashSessions ? 'una incidencia de Caja abierta requiere revisión' : '',
+    hasCloudAgedCashSessions ? 'recordatorio de antigüedad de Caja para turnos abiertos' : '',
     `Abrir centro de notificaciones, ${safeUnseenCount} nuevas`,
     hasLocalOperationalWarning ? 'alerta operacional de ecommerce activa' : '',
     cloudTimezoneReminder ? 'zona horaria pendiente' : ''
@@ -361,7 +355,7 @@ export default function NotificationBell({
         aria-label={isOpen
           ? 'Cerrar centro de notificaciones'
           : hasCloudAgedCashSessions
-            ? openLabel + ', hay cajas abiertas que requieren revisión'
+            ? openLabel + ', hay turnos abiertos con recordatorio de antigüedad'
             : openLabel}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
@@ -372,8 +366,8 @@ export default function NotificationBell({
         {(safeUnseenCount > 0 || hasCloudAgedCashSessions) && (
           <span className="notification-bell__badge" aria-label={hasCloudAgedCashSessions
             ? safeUnseenCount > 0
-              ? safeUnseenCount + ' notificaciones nuevas y 1 incidencia de Caja'
-              : '1 incidencia de Caja requiere revisión'
+              ? safeUnseenCount + ' notificaciones nuevas y 1 recordatorio por antigüedad de Caja'
+              : '1 recordatorio por antigüedad de Caja'
             : safeUnseenCount + ' notificaciones nuevas'}>
             {safeUnseenCount + (hasCloudAgedCashSessions ? 1 : 0) > 99
               ? '99+'
@@ -384,7 +378,7 @@ export default function NotificationBell({
           <span
             className="notification-bell__warning-dot"
             aria-label={hasCloudAgedCashSessions
-              ? 'Alerta de Caja: sesiones abiertas que requieren revisión'
+              ? 'Recordatorio: hay turnos de Caja abiertos por antigüedad'
               : cloudTimezoneReminder
                 ? 'Recordatorio: zona horaria pendiente'
                 : 'Alerta operacional: productos publicados sin stock'}

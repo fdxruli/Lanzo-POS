@@ -1596,8 +1596,8 @@
   overflow-wrap: anywhere;
 }
 
-.cash-session-age-attention[data-priority='review'] {
-  border-color: var(--ui-border-danger, var(--error-color));
+.cash-session-age-attention[data-priority='recommendation'] {
+  border-width: 2px;
 }
 
 .cash-session-age-attention__heading {
