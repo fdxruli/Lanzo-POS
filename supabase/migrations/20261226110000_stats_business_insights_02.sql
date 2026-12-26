@@ -141,6 +141,7 @@ begin
       s.id as sale_id,
       s.sold_at,
       s.discount_total,
+      round(s.total * 100) as historical_cents,
       i.id as sale_item_id,
       nullif(btrim(i.product_id), '') as product_id,
       nullif(btrim(coalesce(i.metadata->>'variant_id', i.metadata->>'variantId', i.metadata->'variant'->>'id')), '') as variant_id,
@@ -150,7 +151,7 @@ begin
       round(i.discount_amount * 100)::bigint as line_discount_cents,
       sum(round(i.discount_amount * 100)::bigint) over (partition by s.id) as sale_line_discount_cents,
       sum(greatest(round(i.line_total * 100)::bigint, 0)) over (partition by s.id) as sale_line_total_cents,
-      bool_and(i.line_total is not null and i.discount_amount is not null) over (partition by s.id) as line_discount_evidence_complete
+      bool_and(i.line_total is not null and i.line_total >= 0 and i.discount_amount is not null and i.discount_amount >= 0) over (partition by s.id) as line_discount_evidence_complete
     from current_sales s
     join public.pos_sale_items i on i.license_id = s.license_id and i.sale_id = s.id
   ), sale_discount_pool as (
@@ -179,18 +180,26 @@ begin
       row_number() over (partition by sale_id order by share_remainder desc, sale_item_id asc) as residual_order,
       sale_discount_pool_cents - sum(share_floor_cents) over (partition by sale_id) as residual_cents
     from sale_discount_floors
-  ), attributed_items as (
+  ), allocated_items as (
     select *,
       case when sale_discount_pool_cents is null or exact_share_cents is null then null
         else line_total_cents - share_floor_cents
           - case when residual_order <= residual_cents then 1 else 0 end
-      end as attributed_line_cents
+      end as allocated_cents
     from sale_discount_ranked
+  ), attributed_items as (
+    -- Never compensate a short receipt with another sale or an inferred fee.
+    select *,
+      case when bool_and(allocated_cents is not null) over receipt
+             and sum(allocated_cents) over receipt = historical_cents
+        then allocated_cents end as attributed_line_cents
+    from allocated_items
+    window receipt as (partition by sale_id)
   ), product_aggregates as (
     select product_id, variant_id,
       (array_agg(product_name order by sold_at desc, sale_item_id desc))[1] as product_name,
       sum(quantity) filter (where quantity > 0) as known_quantity,
-      bool_and(quantity > 0) as quantity_complete,
+      bool_and(quantity is not null and quantity > 0) as quantity_complete,
       bool_and(attributed_line_cents is not null) as revenue_complete,
       sum(attributed_line_cents) filter (where attributed_line_cents is not null) as known_revenue_cents
     from attributed_items
@@ -213,7 +222,7 @@ begin
     select product_id, variant_id, product_name, known_quantity as quantity,
       case when revenue_complete then known_revenue_cents::numeric / 100 else null end as net_sales_total
     from product_aggregates
-    where product_id is not null and product_name is not null and known_quantity is not null
+    where product_id is not null and product_name is not null and quantity_complete and known_quantity is not null
   ), product_rows_by_revenue as (
     select product_id, variant_id, product_name,
       case when quantity_complete then known_quantity end as quantity,

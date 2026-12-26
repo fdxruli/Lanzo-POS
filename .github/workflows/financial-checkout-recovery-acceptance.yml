@@ -36,6 +36,8 @@ on:
       - 'scripts/supabase/run-loy-foundation-01-postgres.mjs'
       - 'scripts/supabase/loy-checkout-eligibility-731-*'
       - 'scripts/supabase/loy-reporting-01-*'
+      - 'scripts/supabase/stats-business-only-02-*'
+      - 'supabase/migrations/20261226110000_stats_business_insights_02.sql'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-postgres.mjs'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-overlay.mjs'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-overlay.test.mjs'
@@ -129,6 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          node --test scripts/supabase/stats-business-only-02-*.node-test.mjs
           node --test scripts/supabase/loy-reporting-01-overlay.node-test.mjs scripts/supabase/loy-checkout-eligibility-731-overlay.test.mjs
       - name: Verify discount attribution and profitability consumers
         run: |
@@ -885,7 +888,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           python3 scripts/supabase/pharmacy_stage3_deferred_pg_regression.py \
-            --isolated-fixture --current-financial --far-001-reports --loy-reporting-01
+            --isolated-fixture --current-financial --far-001-reports --loy-reporting-01 --stats-business-only-02
       - name: Verify ecommerce reservation catalog events in isolated PostgreSQL 17
         env:
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}

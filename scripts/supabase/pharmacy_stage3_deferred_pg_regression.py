@@ -912,6 +912,9 @@ try:
        sql(cad_migration[timezone_start:timezone_end] + "\nrevoke all on function private.pos_cad_business_timezone(uuid) from public,anon,authenticated,service_role;")
        stats_migration = Path('supabase/migrations/20261226110000_stats_business_insights_02.sql')
        sql(stats_migration.read_text())
+       for suffix, expected in [('', 'cdd046373c806c5d6175f9b1262fcfb7'), ('_unlimited', 'f621e78c2ba74362855040ed5327b246')]:
+        definition = scalar("SELECT md5(replace(pg_get_functiondef(oid),chr(13),'')) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname="+lit('pos_get_sales_final_business_insights'+suffix))
+        assert definition == expected, (suffix, definition)
        timezone = scalar("SELECT private.pos_cad_business_timezone("+lit(L)+"::uuid)")
        tz = lit(timezone)
        current_start = scalar("SELECT ((DATE '2099-01-10'::timestamp) AT TIME ZONE "+tz+")")
@@ -979,6 +982,13 @@ try:
        assert c1['purchases'] == 4 and c1['net_sales_total'] == 171.99
        assert all(row['customer_id'] != 'general' for row in customers)
 
+       sql("UPDATE public.pos_sales SET total=100,subtotal=100,discount_total=0 WHERE id='stats-a'; DELETE FROM public.pos_sale_items WHERE id='stats-a-p2';")
+       partial = business_report(current_start,current_to,previous_start,current_start)
+       assert partial['current_period']['net_sales_total'] == 1206.99
+       assert partial['rankings']['product_coverage']['unknown_revenue_sales'] == 2
+       assert partial['rankings']['product_coverage']['complete_for_quantity']
+       assert partial['rankings']['products_by_quantity'][0]['net_sales_total'] is None
+       assert not any(r['product_id']=='stats-p1' for r in partial['rankings']['products_by_revenue'])
        staff_actor = "'lab-license-a','lab-device-b','lab-device-token-b','lab-staff-session'"
        staff_business = business_report(current_start,current_to,previous_start,current_start,staff_actor,'mine')
        assert staff_business['current_period']['net_sales_total'] == 30 and staff_business['current_period']['sales_count'] == 1, staff_business

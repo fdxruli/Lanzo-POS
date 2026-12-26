@@ -18,3 +18,11 @@ The frontend dashboard change in PR #743 calls `pos_get_sales_final_business_ins
 3. Release the frontend PR #743 update. Older clients do not call the new RPC; clients that call it before the backend release retain their verified financial overview and show rankings as unavailable.
 
 Do not apply this SQL as part of the frontend PR or in an unreviewed production session.
+
+## R2 release controls
+
+Use the canonical production migrations workflow with package `stats_business_only_02` and only version `20261226110000`. The SHA-256 of `20261226110000_stats_business_insights_02.sql` is `462155b0559ba5296cbb3f77dba3848a8ddc182e9c07fc8a4566fb79bb724ada`.
+
+After #745, run a separate DRY_RUN on the reviewed main commit. An authorized APPLY must reference that successful run and the same commit. The private overlay checks the #742 overview, the exact FAR-001 null history exception, dependencies and both RPCs. Stop on any drift. Verify the ledger, definitions and ACLs before releasing #743.
+
+Product revenue requires equality in cents between the discounted lines and each recorded receipt. An unexplained difference invalidates that receipt's product amounts while leaving independently evidenced quantities and official financial totals intact.
