@@ -19,3 +19,8 @@ Todo el contenido de esta carpeta usa `Abarrotes Muse — DEMO`, folios `POS-DEM
 El recorrido abre Ventas → Historial, expande la venta, pulsa “Ver comprobante”, cambia filtros visuales de tema, imprime el documento aislado y solicita compartir. El harness reproducible está en [sales-history-receipt-01](../../../../scripts/qa/sales-history-receipt-01/README.md).
 
 En la sesión Chromium interactiva el botón Imprimir abrió el documento aislado. El Chromium de esta sesión no mostró el diálogo nativo de impresión/Guardar como PDF. La impresión nativa y el destino Web Share quedan para validación manual en un navegador que los exponga. El recorrido usa un resolver sintético: no cubre la autoridad real, Dexie, un tenant Cloud ni el arranque PWA offline; esos recorridos siguen pendientes.
+
+
+## PWA update
+
+`pwa-update-browser.json` y `pwa-update-mobile-update.png`, `pwa-update-mobile-current.png`, `pwa-update-mobile-offline.png` registran el flujo sintético BASE `9f195e8` → candidata `dff3171` en Chromium con Service Worker y caché reales. Pasaron las guardas de checkout/escrituras, la preservación de sesión y datos, la recuperación al cerrar clientes A, la espera de otra pestaña y la navegación shell offline. El flujo no aplicó desde caché offline ni valida una instalación Android. El actor, negocio y filas de IndexedDB son fixtures inventados.
