@@ -37,7 +37,7 @@ on:
       - 'scripts/supabase/loy-checkout-eligibility-731-*'
       - 'scripts/supabase/loy-reporting-01-*'
       - 'scripts/supabase/stats-business-only-02-*'
-      - 'supabase/migrations/20261226110000_stats_business_insights_02.sql'
+      - 'supabase/migrations/20261226180000_stats_business_insights_02.sql'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-postgres.mjs'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-overlay.mjs'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-overlay.test.mjs'

@@ -21,7 +21,7 @@ Do not apply this SQL as part of the frontend PR or in an unreviewed production 
 
 ## R2 release controls
 
-Use the canonical production migrations workflow with package `stats_business_only_02` and only version `20261226110000`. The SHA-256 of `20261226110000_stats_business_insights_02.sql` is `462155b0559ba5296cbb3f77dba3848a8ddc182e9c07fc8a4566fb79bb724ada`.
+Use the canonical production migrations workflow with package `stats_business_only_02` and only version `20261226180000`. The SHA-256 of `20261226180000_stats_business_insights_02.sql` is `462155b0559ba5296cbb3f77dba3848a8ddc182e9c07fc8a4566fb79bb724ada`.
 
 After #745, run a separate DRY_RUN on the reviewed main commit. An authorized APPLY must reference that successful run and the same commit. The private overlay checks the #742 overview, the exact FAR-001 null history exception, dependencies and both RPCs. Stop on any drift. Verify the ledger, definitions and ACLs before releasing #743.
 

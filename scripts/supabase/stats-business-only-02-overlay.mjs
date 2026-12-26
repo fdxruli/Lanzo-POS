@@ -26,10 +26,10 @@ const AFTER_MD5 = Object.freeze({ wrapper_definition_md5: 'cdd046373c806c5d6175f
 const ACL_MD5 = Object.freeze({});
 
 export const SPEC = Object.freeze({
-  candidateFile: '20261226110000_stats_business_insights_02.sql',
-  candidateVersion: '20261226110000',
+  candidateFile: '20261226180000_stats_business_insights_02.sql',
+  candidateVersion: '20261226180000',
   candidateSha256: '462155b0559ba5296cbb3f77dba3848a8ddc182e9c07fc8a4566fb79bb724ada',
-  expectedVersions: '20261226110000',
+  expectedVersions: '20261226180000',
   previewOnlyVersion: '20261008180000',
   package: 'stats_business_only_02',
   projectRef: 'odlrhijtfyavryeqivaa'

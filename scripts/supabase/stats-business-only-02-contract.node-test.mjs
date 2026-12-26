@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const migration = (await readFile(
-  `${root}/supabase/migrations/20261226110000_stats_business_insights_02.sql`,
+  `${root}/supabase/migrations/20261226180000_stats_business_insights_02.sql`,
   'utf8'
 )).replace(/\r\n/gu, '\n');
 

@@ -910,7 +910,7 @@ try:
        timezone_start = cad_migration.index('create or replace function private.pos_cad_business_timezone(')
        timezone_end = cad_migration.index('$timezone$;', timezone_start) + len('$timezone$;')
        sql(cad_migration[timezone_start:timezone_end] + "\nrevoke all on function private.pos_cad_business_timezone(uuid) from public,anon,authenticated,service_role;")
-       stats_migration = Path('supabase/migrations/20261226110000_stats_business_insights_02.sql')
+       stats_migration = Path('supabase/migrations/20261226180000_stats_business_insights_02.sql')
        sql(stats_migration.read_text())
        for suffix, expected in [('', 'cdd046373c806c5d6175f9b1262fcfb7'), ('_unlimited', 'f621e78c2ba74362855040ed5327b246')]:
         definition = scalar("SELECT md5(replace(pg_get_functiondef(oid),chr(13),'')) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname="+lit('pos_get_sales_final_business_insights'+suffix))

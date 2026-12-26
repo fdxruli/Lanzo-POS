@@ -78,7 +78,7 @@ jobs:
           if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261226010000,* ]]; then
             test "${{ inputs.release_package }}" = loy_reporting_01
           fi
-          if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261226110000,* ]]; then
+          if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261226180000,* ]]; then
             test "${{ inputs.release_package }}" = stats_business_only_02
           fi
           if [ "${APPLY_MODE}" = APPLY ]; then
@@ -106,7 +106,7 @@ jobs:
             if [ "${APPLY_MODE}" = APPLY ]; then [[ "${DRY_RUN_RUN_ID}" =~ ^[0-9]+$ ]]; fi
           fi
           if [ "${{ inputs.release_package }}" = stats_business_only_02 ]; then
-            test "${EXPECTED_VERSIONS}" = 20261226110000
+            test "${EXPECTED_VERSIONS}" = 20261226180000
             if [ "${APPLY_MODE}" = APPLY ]; then [[ "${DRY_RUN_RUN_ID}" =~ ^[0-9]+$ ]]; fi
           fi
       - id: prepare_release

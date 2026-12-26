@@ -36,8 +36,16 @@ select
     and md5(replace(pg_get_functiondef(h.oid), chr(13), '')) = '3ee818f902b2cf7d4262e5bcfe6fe1cd'
     and (select count(*) = 1 from supabase_migrations.schema_migrations
       where version = '20261226010000' and name = 'loy_reporting_01_wallet_reconciliation' and cardinality(statements) > 0)
+    and (select count(*) = 2
+      and count(*) filter (where version = '20261226164442' and name = 'pharmacy_batch_receipt_01' and cardinality(statements) > 0) = 1
+      and count(*) filter (where version = '20261226170721' and name = 'pharmacy_parent_cost_projection' and cardinality(statements) > 0) = 1
+      from supabase_migrations.schema_migrations
+      where version in ('20261226164442','20261226170721'))
     and not exists (select from supabase_migrations.schema_migrations
-      where version > '20261226010000' and version <> '20261226110000')
+      where version > '20261226010000'
+        and version not in ('20261226164442','20261226170721','20261226180000'))
+    and not exists (select from supabase_migrations.schema_migrations
+      where version = '20261226180000' and name <> 'stats_business_insights_02')
     and pg_get_userbyid(s.proowner) = 'postgres' and s.prosecdef
     and s.prorettype = 'jsonb'::regtype and s.proconfig @> array['search_path=""']
     and s.proacl @> array['postgres=X/postgres','service_role=X/postgres']::aclitem[]

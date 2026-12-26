@@ -33,7 +33,7 @@ const migrationList = (versions, includeLegacy = true) => [
   'Local | Remote | Time', '------|--------|-----',
   ...(includeLegacy && !versions.includes(legacyVersion) ? [legacyVersion, ...versions] : versions).map(version => `${version} | ${version} | 2026-01-01 00:00:00`)
 ].join('\n');
-const candidateBytes = fs.readFileSync(new URL('../../supabase/migrations/20261226110000_stats_business_insights_02.sql', import.meta.url));
+const candidateBytes = fs.readFileSync(new URL('../../supabase/migrations/20261226180000_stats_business_insights_02.sql', import.meta.url));
 const baseFile = '20261201010000_production_historical_name_not_in_repository.sql';
 const baseSql = Buffer.from('select 1;\n');
 
@@ -176,10 +176,10 @@ fi
 
 test('pins one release package, exact version, filename, and candidate bytes', () => {
   assert.deepEqual(SPEC, {
-    candidateFile: '20261226110000_stats_business_insights_02.sql',
-    candidateVersion: '20261226110000',
+    candidateFile: '20261226180000_stats_business_insights_02.sql',
+    candidateVersion: '20261226180000',
     candidateSha256: '462155b0559ba5296cbb3f77dba3848a8ddc182e9c07fc8a4566fb79bb724ada',
-    expectedVersions: '20261226110000',
+    expectedVersions: '20261226180000',
     previewOnlyVersion: '20261008180000',
     package: 'stats_business_only_02',
     projectRef: 'odlrhijtfyavryeqivaa'
@@ -206,6 +206,39 @@ test('prepares exactly one candidate over fetched Production names without chang
       'candidate SQL must stay out of the historical approval fingerprint');
     assert.equal(verifyPending({ ...paths, migrationListOutput: migrationList(['20261201010000']),
       catalogProbeOutput: catalogText(), expectedVersions: SPEC.expectedVersions, candidateBytes }).state, 'pending');
+  } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+});
+
+test('the main-updated pharmacy ledger leaves only the renamed statistics migration pending', () => {
+  const paths = tempDirs();
+  const pharmacyEntries = [
+    { filename: '20261226164442_pharmacy_batch_receipt_01.sql', bytes: Buffer.from('select 2;\n') },
+    { filename: '20261226170721_pharmacy_parent_cost_projection.sql', bytes: Buffer.from('select 3;\n') }
+  ];
+  const remote = ['20261201010000', ...pharmacyEntries.map(entry => entry.filename.slice(0, 14))];
+  try {
+    for (const entry of pharmacyEntries) fs.writeFileSync(path.join(paths.fetchedDirectory, entry.filename), entry.bytes);
+    const prepared = prepare({ ...paths, migrationListOutput: migrationList(remote),
+      catalogProbeOutput: catalogText(), expectedVersions: SPEC.expectedVersions, candidateBytes });
+    assert.equal(prepared.state, 'pending');
+    const snapshot = JSON.parse(fs.readFileSync(paths.snapshotPath, 'utf8'));
+    assert.deepEqual(snapshot.baseline.remoteVersions, [legacyVersion, ...remote]);
+    assert.deepEqual(snapshot.baseline.historicalFiles.map(row => row.version), [
+      legacyVersion, '20261201010000', '20261226164442', '20261226170721'
+    ]);
+    assert.deepEqual(snapshot.files.filter(row => !snapshot.baseline.remoteVersions.includes(row.version))
+      .map(row => [row.version, row.filename]), [[SPEC.candidateVersion, SPEC.candidateFile]]);
+    assert.equal(verifyPending({ ...paths, migrationListOutput: migrationList(remote),
+      catalogProbeOutput: catalogText(), expectedVersions: SPEC.expectedVersions, candidateBytes }).state, 'pending');
+    const probe = fs.readFileSync(new URL('./stats-business-only-02-catalog-probe.sql', import.meta.url), 'utf8');
+    for (const [version, name] of [
+      ['20261226164442', 'pharmacy_batch_receipt_01'],
+      ['20261226170721', 'pharmacy_parent_cost_projection'],
+      [SPEC.candidateVersion, 'stats_business_insights_02']
+    ]) {
+      assert.ok(probe.includes(version) && probe.includes(name), `catalog guard must pin ${version} ${name}`);
+    }
+    assert.match(probe, /version not in \('20261226164442','20261226170721','20261226180000'\)/u);
   } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
 });
 
@@ -475,7 +508,7 @@ test('DRY_RUN parser rejects additional migrations and workflow pins Supabase ta
   const workflow = fs.readFileSync(new URL('../../.github/workflows/supabase-production-migrations.yml', import.meta.url), 'utf8');
   assert.match(workflow, /SUPABASE_PROJECT_REF: odlrhijtfyavryeqivaa/u);
   assert.match(workflow, /stats_business_only_02/u);
-  assert.match(workflow, /EXPECTED_VERSIONS\}" = 20261226110000/u);
+  assert.match(workflow, /EXPECTED_VERSIONS\}" = 20261226180000/u);
   assert.match(workflow, /STATS_BUSINESS_ONLY_02_PROOF/u);
   const applyStep = workflow.slice(workflow.indexOf('- name: Apply exactly the reviewed set'), workflow.indexOf('- name: Verify final canonical ledger'));
   const guardIndex = applyStep.indexOf('stats-business-only-02-overlay.mjs" apply-guarded');
