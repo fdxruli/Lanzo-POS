@@ -1,7 +1,7 @@
 import {
-  buildBusinessCashSummary,
   CASH_SESSION_AGE_THRESHOLDS_HOURS,
   getCashSessionAge,
+  getUniqueOpenBusinessCashSessions,
   isOpenBusinessCashSession
 } from './businessCashSummary';
 import { getBusinessInstantStatus } from '../../utils/businessTime';
@@ -51,7 +51,7 @@ export const getConfirmedOpenCashSessions = ({
     const normalizedSessions = Array.isArray(result.adminOpenSessions)
       ? result.adminOpenSessions
       : rawSessions;
-    return buildBusinessCashSummary(normalizedSessions, result.cashSession).sessions;
+    return getUniqueOpenBusinessCashSessions(normalizedSessions, result.cashSession);
   }
 
   const ownSession = result.cashSession;

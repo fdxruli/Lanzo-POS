@@ -5,6 +5,7 @@ import { Bell } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../../store/useAppStore';
+import { resolveBusinessTimeZone } from '../../utils/businessTime';
 import { useEcommercePublishedStockAlerts } from '../../hooks/useEcommercePublishedStockAlerts';
 import { useInventoryOperationalAlertsSnapshot } from '../../hooks/useInventoryOperationalAlertsSnapshot';
 import useCashSessionAgeAttention from '../../hooks/useCashSessionAgeAttention';
@@ -47,6 +48,7 @@ export default function NotificationBell({
   const currentAdminUser = useAppStore((state) => state.currentAdminUser);
   const currentStaffUser = useAppStore((state) => state.currentStaffUser);
   const companyProfile = useAppStore((state) => state.companyProfile);
+  const businessTimezone = resolveBusinessTimeZone(companyProfile?.timezone);
   const syncNotificationRuntime = useAppStore((state) => state.syncNotificationRuntime);
   const notificationAuthorizationKey = getNotificationAuthorizationKey({ licenseDetails }, actorAccess);
   const storedAuthorizationKey = useAppStore((state) => state.notificationAuthorizationKey);
@@ -245,6 +247,7 @@ export default function NotificationBell({
         cashSessionAgeAttention={canLoadCashSessionAgeAttention && !isCloudCash
           ? cashSessionAgeAttention
           : null}
+        businessTimezone={businessTimezone}
         onReviewCashSessions={handleReviewCashSessions}
       />
     );
@@ -319,6 +322,7 @@ export default function NotificationBell({
         cashSessionAgeAttention={canLoadCashSessionAgeAttention && isCloudCash
           ? cashSessionAgeAttention
           : null}
+        businessTimezone={businessTimezone}
         onReviewCashSessions={handleReviewCashSessions}
       />
       <EcommercePublishedStockOperationalAlert

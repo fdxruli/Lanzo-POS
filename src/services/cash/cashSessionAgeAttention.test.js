@@ -57,6 +57,20 @@ describe('getConfirmedOpenCashSessions', () => {
     expect(sessions.map((item) => item.id)).toEqual(['current', 'old']);
   });
 
+  it('keeps valid and malformed-amount open sessions available for age reminders', () => {
+    const valid = session('valid-cash', 25, { expected_cash_total: '125.50' });
+    const malformed = session('malformed-cash', 74, { expected_cash_total: 'dato-invalido' });
+    const sessions = getConfirmedOpenCashSessions({
+      result: cloudResult([valid, malformed]),
+      isCloudCash: true,
+      actorKey
+    });
+
+    expect(sessions.map((item) => item.id)).toEqual(['valid-cash', 'malformed-cash']);
+    expect(getAgedOpenCashSessions(sessions, now).map(({ session: item, age }) => [item.id, age.level]))
+      .toEqual([['malformed-cash', 'review'], ['valid-cash', 'important']]);
+  });
+
   it('uses only the current actor own local session', () => {
     const own = session('local-own', 30);
     const other = session('local-other', 45, { actor_key: 'admin:other' });

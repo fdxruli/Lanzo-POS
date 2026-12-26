@@ -361,6 +361,44 @@ describe('NotificationBell', () => {
     expect(screen.getByRole('heading', { name: '2 cajas pendientes de revisión' })).toBeInTheDocument();
   });
 
+  it('opens and closes a local age reminder without triggering cash or notification writes', () => {
+    store.state.currentAdminUser = { ...store.state.currentAdminUser, is_owner: true };
+    store.state.licenseDetails.features.local_inventory_alerts = false;
+    const refreshAge = vi.fn();
+    cashAge.attention = {
+      scopeKey: 'owner-local',
+      status: 'success',
+      isCloudCash: false,
+      sessions: [],
+      agedSessions: [{ session: { id: 'old-local-session' }, age: { level: 'important' } }],
+      pendingCount: 1,
+      reviewCount: 0,
+      refresh: refreshAge
+    };
+    local.cashPending = {
+      eligible: false,
+      online: true,
+      status: 'ready',
+      pendingCount: 0,
+      isPostDowngrade: false,
+      downgradedAt: null,
+      scopeKey: null,
+      refresh: local.refresh
+    };
+
+    renderBell();
+    fireEvent.click(screen.getByRole('button', { name: /Abrir alertas locales/ }));
+    const drawer = screen.getByRole('dialog');
+    expect(drawer).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Cerrar alertas locales' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(refreshAge).not.toHaveBeenCalled();
+    expect(local.refresh).not.toHaveBeenCalled();
+    expect(local.markSeen).not.toHaveBeenCalled();
+    expect(cashAttention.markRead).not.toHaveBeenCalled();
+  });
+
   it('renders the dedicated local inventory bell for Free/Local', () => {
     renderBell();
 

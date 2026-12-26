@@ -1374,6 +1374,7 @@
 .caja-grid .business-cash-session > div > strong { color: var(--text-dark); overflow-wrap: anywhere; }
 .caja-grid .business-cash-age { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--text-light); font-size: 0.72rem; }
 .caja-grid .business-cash-session-value { text-align: right; }
+.caja-grid .business-cash-age-explanation { grid-column: 1 / -1; margin: 0; color: var(--text-light); font-size: 0.76rem; line-height: 1.4; overflow-wrap: anywhere; }
 .caja-grid .business-cash-age--warning { color: var(--ui-text-warning); }
 .caja-grid .business-cash-age--important, .caja-grid .business-cash-age--review { color: var(--ui-text-warning); font-weight: 700; }
 .caja-grid .business-cash-empty { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; color: var(--text-light); font-size: 0.8rem; }

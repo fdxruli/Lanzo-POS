@@ -79,7 +79,7 @@ const sessionKey = (session, index) => String(session?.id || session?.cash_sessi
 
 // The current-session RPC includes the active actor in admin_open_sessions. This
 // normalizer intentionally deduplicates it by ID before calculating any amount.
-const uniqueOpenSessions = (openSessions = [], currentCashSession = null) => {
+export const getUniqueOpenBusinessCashSessions = (openSessions = [], currentCashSession = null) => {
   const sessions = Array.isArray(openSessions) ? openSessions : [];
   const byId = new Map();
 
@@ -100,7 +100,7 @@ const addAmount = (summary, field, value) => {
 };
 
 export const buildBusinessCashSummary = (openSessions = [], currentCashSession = null) => {
-  const sessions = uniqueOpenSessions(openSessions, currentCashSession);
+  const sessions = getUniqueOpenBusinessCashSessions(openSessions, currentCashSession);
   const currentId = currentCashSession?.id || currentCashSession?.cash_session_id || null;
   const summary = {
     openCount: sessions.length,

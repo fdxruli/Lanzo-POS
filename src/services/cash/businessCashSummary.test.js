@@ -3,7 +3,8 @@ import {
   buildBusinessCashSummary,
   canShowBusinessCashSummary,
   getCashSessionAge,
-  getCashSessionStationLabel
+  getCashSessionStationLabel,
+  getUniqueOpenBusinessCashSessions
 } from './businessCashSummary';
 
 const session = (id, expected, overrides = {}) => ({
@@ -57,6 +58,22 @@ describe('buildBusinessCashSummary', () => {
     ]);
     expect(summary).toMatchObject({ openCount: 1, expectedCashTotal: '0' });
     expect(Number.isNaN(Number(summary.expectedCashTotal))).toBe(false);
+  });
+});
+
+describe('getUniqueOpenBusinessCashSessions', () => {
+  it('deduplicates by the existing session identity rules without parsing cash amounts', () => {
+    const original = { id: 'cash-a', status: 'open', expected_cash_total: 'dato-invalido' };
+    const duplicate = { id: 'cash-a', status: 'open', expected_cash_total: '125.50' };
+    const current = { id: 'cash-b', status: 'open', expected_cash_total: 'dato-invalido' };
+    const sessions = getUniqueOpenBusinessCashSessions([
+      original,
+      duplicate,
+      current,
+      { id: 'cash-closed', status: 'closed', expected_cash_total: 'dato-invalido' }
+    ], current);
+
+    expect(sessions).toEqual([duplicate, current]);
   });
 });
 

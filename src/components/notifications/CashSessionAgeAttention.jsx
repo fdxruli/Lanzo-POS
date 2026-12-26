@@ -1,5 +1,9 @@
 import { useId } from 'react';
 import { Clock3 } from 'lucide-react';
+import { Money } from '../../utils/moneyMath';
+import { formatCurrencyMXN } from '../../utils/formatCurrencyMXN';
+import { getBusinessInstantPresentation } from '../../utils/businessTime';
+import { getCashSessionStationLabel } from '../../services/cash/businessCashSummary';
 
 const getTitle = (count, reviewCount) => {
   if (count === 1) {
@@ -39,15 +43,83 @@ const getAgeDescriptions = (count, reviewCount) => {
   return descriptions;
 };
 
+const getSessionOpenedAt = (session = {}) => session.opened_at || session.fecha_apertura;
+
+const getResponsibleName = (session = {}) => (
+  [
+    session.responsible_name,
+    session.responsibleName,
+    session.responsable_apertura,
+    session.staff_display_name,
+    session.staffDisplayName
+  ].find((value) => typeof value === 'string' && value.trim())?.trim() || 'No disponible'
+);
+
+const getExpectedCash = (session = {}) => (
+  session.expected_cash_total ?? session.total_teorico_cloud
+);
+
+const formatExpectedCash = (value) => {
+  if (value === null || value === undefined || value === '') return 'No disponible';
+  try {
+    return formatCurrencyMXN(Money.toNumber(value), 'No disponible');
+  } catch {
+    return 'No disponible';
+  }
+};
+
+const CashSessionAgeDetails = ({ agedSession, businessTimezone }) => {
+  const session = agedSession?.session || {};
+  const presentation = getBusinessInstantPresentation(getSessionOpenedAt(session), businessTimezone);
+  const openedAt = presentation.status === 'valid' && presentation.formatted && presentation.dateTime
+    ? <time dateTime={presentation.dateTime}>{presentation.formatted}</time>
+    : presentation.status === 'missing'
+      ? 'Fecha y hora de apertura no disponible'
+      : presentation.status === 'future'
+        ? 'Fecha de apertura inconsistente'
+        : 'Fecha y hora de apertura inválida';
+  const ageLabel = agedSession?.age?.durationLabel || agedSession?.age?.label || 'Antigüedad no disponible';
+
+  return (
+    <dl className="cash-session-age-attention__session-details">
+      <div>
+        <dt>Fecha y hora de apertura</dt>
+        <dd>{openedAt}</dd>
+      </div>
+      <div>
+        <dt>Antigüedad</dt>
+        <dd>{ageLabel}</dd>
+      </div>
+      <div>
+        <dt>Responsable</dt>
+        <dd>{getResponsibleName(session)}</dd>
+      </div>
+      <div>
+        <dt>Estación</dt>
+        <dd>{getCashSessionStationLabel(session)}</dd>
+      </div>
+      <div>
+        <dt>Efectivo teórico</dt>
+        <dd>{formatExpectedCash(getExpectedCash(session))}</dd>
+      </div>
+    </dl>
+  );
+};
+
 export default function CashSessionAgeAttention({
   attention,
   onReview,
-  className = ''
+  className = '',
+  businessTimezone = null
 }) {
   const titleId = useId();
   const count = Number(attention?.pendingCount || 0);
   const reviewCount = Math.min(count, Number(attention?.reviewCount || 0));
   const descriptions = getAgeDescriptions(count, reviewCount);
+  const agedSessions = Array.isArray(attention?.agedSessions) ? attention.agedSessions : [];
+  const singleAgedSession = count === 1 && agedSessions.length === 1
+    ? agedSessions[0]
+    : null;
   const isUnavailable = attention?.status === 'unavailable';
 
   if (!attention || (!isUnavailable && !(attention.status === 'success' && count > 0))) {
@@ -78,6 +150,12 @@ export default function CashSessionAgeAttention({
       ) : (
         <>
           {descriptions.map((description) => <p key={description}>{description}</p>)}
+          {singleAgedSession && (
+            <CashSessionAgeDetails
+              agedSession={singleAgedSession}
+              businessTimezone={businessTimezone}
+            />
+          )}
           <div className="cash-session-age-attention__actions">
             <button
               type="button"
