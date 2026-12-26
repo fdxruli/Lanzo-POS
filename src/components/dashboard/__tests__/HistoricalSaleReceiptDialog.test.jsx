@@ -76,6 +76,34 @@ const renderDialog = ({
 );
 
 describe('HistoricalSaleReceiptDialog', () => {
+  it.each(['Imprimir', 'Descargar imagen', 'Compartir'])('blocks %s after revocation', async name => {
+    const assertCurrent = vi.fn().mockResolvedValue(true);
+    const popup = { print: vi.fn(), close: vi.fn(), document: { write: vi.fn() } };
+    renderDialog({ service: { resolve: async () => receiptResult(assertCurrent) },
+      windowRef: { open: () => popup } });
+    await waitFor(() => expect(assertCurrent).toHaveBeenCalledTimes(2));
+    assertCurrent.mockRejectedValue(new Error('REPORTS_REVOKED'));
+    fireEvent.click(screen.getByRole('button', { name }));
+    await waitFor(() => expect(assertCurrent).toHaveBeenCalledTimes(3));
+    expect(popup.document.write).not.toHaveBeenCalled();
+    expect(popup.print).not.toHaveBeenCalled();
+    expect(downloadCustomerMessageImage).not.toHaveBeenCalled();
+    expect(shareCustomerMessageImage).not.toHaveBeenCalled();
+  });
+
+  it.each(['PAYMENT', 'LINE'])('disables every output for %s conflicts', async kind => {
+    const service = { resolve: async () => ({
+      status: 'unavailable', code: 'RECEIPT_' + kind + '_FINANCIAL_CONFLICT',
+      message: 'Importes incompatibles', model: null
+    }) };
+    renderDialog({ service });
+    expect(await screen.findByText(/Importes incompatibles/)).toBeVisible();
+    for (const name of ['Imprimir', 'Descargar imagen', 'Compartir']) {
+      expect(screen.getByRole('button', { name })).toBeDisabled();
+    }
+    expect(renderReceiptModelImage).not.toHaveBeenCalled();
+  });
+
   it('shows the receipt model and prints only the receipt HTML', async () => {
     const print = vi.fn();
     const documentRef = { open: vi.fn(), write: vi.fn(), close: vi.fn() };
